@@ -4,6 +4,7 @@
 // expect: TESTW0 = 42
 // expect: TESTW1 = 62
 // expect: TESTW2 = 1
+// expect: TESTW3 = 2
 state main () [] {
     var n: int = 20;
     let a = twice(n: 21);
@@ -12,8 +13,14 @@ state main () [] {
     $tests::set_raw(slot: 1, value: b);
     if a > 40 {
         $tests::set_raw(slot: 2, value: 1);
-        done;
+        // A `goto` is a checkpoint too, if its arguments can't fail.
+        goto after(n: wrap(b - 60));
     }
+    done;
+}
+
+state after (n: int) [n] {
+    $tests::set_raw(slot: 3, value: n);
     done;
 }
 

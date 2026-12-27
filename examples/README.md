@@ -26,5 +26,7 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   `check`, `alarm`, and the `continue` error policy.
 - [ranged_types.moon](ranged_types.moon): ranged types, `clamp`, and the checks range analysis
   removes, with the build report.
+- [restart_safety.moon](restart_safety.moon): states and `goto`, effects (`once` and
+  `repeatable`), and the once rule: a `once` call goes just before a checkpoint.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
   together: time to the ground, the descent phase, and a bounded loop.

@@ -7,8 +7,8 @@
 //!
 //! After a restart, everything between the last checkpoint and the restart runs again, so a
 //! `once` call in that stretch is made again. The rule narrows the stretch to the call itself:
-//! from a `once` call, every path must reach a checkpoint (`done`, and in phase 3 `goto` and
-//! `yield`) through nothing but [`free`] statements. In a sub, which has no checkpoints, every
+//! from a `once` call, every path must reach a checkpoint (`done` or `goto`, and later `yield`)
+//! through nothing but [`free`] statements. In a sub, which has no checkpoints, every
 //! path must reach the `return`, so the rule at the sub's call site covers the call.
 
 use syntax::{Code, Diagnostic, Diagnostics, Span, index::IndexVec};
@@ -258,7 +258,7 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
             Code::OnceBeforeCheckpoint,
             "a `once` call must be followed at once by a checkpoint",
             "a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice",
-            "make the call the last thing before `done`, or (in phase 3) before a `goto` or a `yield`",
+            "make the call the last thing before `done` or a `goto`, and work out the `goto`'s arguments before the call",
         ),
         BodyKind::Sub => (
             Code::OnceNotLast,

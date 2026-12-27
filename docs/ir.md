@@ -413,10 +413,11 @@ and E0403 in a sub, labelled at both the call and what follows it, with the poin
 back to. Free means it changes nothing a restart can see and can't fail: an assignment whose
 arithmetic wraps, saturates or can't fail, and `SetRaw`. A call, an `Asm`, a `Fail` and an
 `Alarm` aren't. A path that comes back to the call is an error too; `Done` and `Return` end a path
-cleanly. Phase 3's `Yield` and `GotoState` will end one too. `check_initialisers` is the
-initialiser rule: a state's `Init` body must be `Repeatable` (E0404, one error at each `once`
-statement in it). A `goto` runs the target's `Init` as staging, so that body is checked, not the
-`goto`, and the once rule skips `Init` bodies.
+cleanly, and so does `GotoState`, whose arguments are worked out before it and checked like any
+statement. `Yield` will too. `check_initialisers` is the initialiser rule: a state's `Init` body
+must be `Repeatable` (E0404, one error at each `once` statement in it). A `goto` runs the
+target's `Init` as staging, so that body is checked, not the `goto`, and the once rule skips
+`Init` bodies.
 
 `analysis::ranges::analyse` is range analysis (semantics 3.2): the interval each slot's value is
 in at each point, from the types' ranges, the operations, and the conditions of the branches
