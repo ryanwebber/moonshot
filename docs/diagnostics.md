@@ -1,6 +1,3 @@
-| E0402 | A `once` call in a state is followed at once by a checkpoint (`done`): nothing between but moves and arithmetic that can't fail (semantics 6.4) | `err_once_before_checkpoint` |
-| E0403 | A `once` call in a sub is the last thing it does before it returns, so the rule at the sub's call site covers it (semantics 6.4) | `err_once_not_last` |
-| E0304 | An `@asm` declaration is `effect: repeatable` or `effect: once`, given at most once | `err_asm_declaration` |
 # Diagnostic codes
 
 Every error and warning the compiler reports has a code (warnings are `W` codes, and don't stop the build). This table maps each code to its rule and to the
@@ -72,8 +69,12 @@ the analyses.
 | E0301 | The instruction is one the compiler knows (`agc::isa`) | `err_asm_unknown_instruction` |
 | E0302 | The operand is the kind the instruction takes: a variable or erasable symbol for erasable memory, a code symbol for a jump | `err_asm_operand`, `err_asm_symbol_kind` |
 | E0303 | `@asm` names only symbols the runtime defines (`agc::runtime::Symbol`) | `err_asm_unknown_symbol` |
+| E0304 | An `@asm` declaration is `effect: repeatable` or `effect: once`, given at most once | `err_asm_declaration` |
 | **Analyses** | | |
 | E0401 | No recursion, direct or mutual: each sub has one static workspace | `err_recursion`, `err_mutual_recursion` |
+| E0402 | A `once` call in a state is followed at once by a checkpoint (`done`): nothing between but moves and arithmetic that can't fail (semantics 6.4) | `err_once_before_checkpoint` |
+| E0403 | A `once` call in a sub is the last thing it does before it returns, so the rule at the sub's call site covers it (semantics 6.4) | `err_once_not_last` |
+| E0404 | A state's initialisers call only `repeatable` functions, since a restart while staging runs them again (semantics 6.4) | `err_once_in_initialiser` |
 | **Control flow** | | |
 | E0501 | A state ends with `done` (or, later, `goto`), never `return` | `err_return_in_state` |
 | E0502 | Only a state can be `done` | `err_done_in_sub` |

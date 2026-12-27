@@ -1762,10 +1762,19 @@ covers:
    engine's lag. A program that wants that can compute it itself.
 2. **Landing radar in tests** gets a fifth yaAGC patch (architecture.md 11.4), by phase 9.
 
-Nothing is open now.
+Nothing is open now but 17.3.
 
 The Luminary facts the design relied on were checked against the source; the answers, with file
 and line, are in [luminary-notes.md](luminary-notes.md).
+
+### 17.3 Open
+
+1. **Calls deferred to the next commit** (6.4, 8.2). `$waitlist::schedule` from a job takes effect
+   only when the job commits, so a restart before the commit drops it and one after doesn't repeat
+   it: it's safe anywhere a `repeatable` call is, without being one. An earlier runtime interface
+   draft gave it a third effect, `committed`. The compiler models only the two classes of 6.4, so
+   whether this is an effect or a property of the call is left to phase 4, which brings
+   `$waitlist::schedule` in.
 
 ## 18. Appendix: runtime modules used in this document
 
@@ -1784,7 +1793,7 @@ These signatures are illustrative. The real set comes from the runtime work.
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
 | `$imu::attitude() -> vec<sp<B0, rev>>` | repeatable | the CDU angles |
 | `$rcs::fire(jets: Jets)` | repeatable | set the RCS jet channels: an absolute command |
-| `$waitlist::schedule(task: Task, after: time)` | committed | section 6.4 |
+| `$waitlist::schedule(task: Task, after: time)` | (committed: 17.3) | from a job, made at its next commit (section 8.2) |
 | `$program::change(to: P)` | (ends the state) | section 9.1 |
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |
 | `$runtime::sleep_until(t: time)` | (internal) | used by the compiler's `yield` lowering |

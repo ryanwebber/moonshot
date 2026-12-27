@@ -211,6 +211,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     if !c.has_errors() {
         let effects = analysis::effects::Effects::infer(&mir);
         analysis::effects::check_once(&mir, &effects, &c.interner, &mut c.diagnostics);
+        analysis::effects::check_initialisers(&mir, &effects, &c.interner, &mut c.diagnostics);
     }
     c.mir = Some(mir);
     if c.has_errors() {

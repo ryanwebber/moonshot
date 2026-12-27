@@ -407,8 +407,10 @@ and E0403 in a sub, labelled at both the call and what follows it, with the poin
 back to. Free means it changes nothing a restart can see and can't fail: an assignment whose
 arithmetic wraps, saturates or can't fail, and `SetRaw`. A call, an `Asm`, a `Fail` and an
 `Alarm` aren't. A path that comes back to the call is an error too; `Done` and `Return` end a path
-cleanly. Phase 3's `Yield` and `GotoState` will end one too, and a state's `Init` body counts as
-called from each `GotoState` into it, so the initialiser rule is "that body is `Repeatable`".
+cleanly. Phase 3's `Yield` and `GotoState` will end one too. `check_initialisers` is the
+initialiser rule: a state's `Init` body must be `Repeatable` (E0404, one error at each `once`
+statement in it). A `goto` runs the target's `Init` as staging, so that body is checked, not the
+`goto`, and the once rule skips `Init` bodies.
 
 `analysis::ranges::analyse` is range analysis (semantics 3.2): the interval each slot's value is
 in at each point, from the types' ranges, the operations, and the conditions of the branches
@@ -716,7 +718,8 @@ are fixed there.
 | LIR items are one flat list (5.7) | The same, with a label at each block. The phase-0 draft of this doc proposed keeping MIR's blocks in LIR; that's left for checkpoint A to decide, since WCET and peephole can rebuild the CFG from labels and jumps | Checkpoint A |
 | `Branch { cond: Operand }` (5.6) | `cond: Cond`, either `Test(Operand)` on a `bool` or `Compare { op, l, r }`. A comparison that only decides a branch never becomes a `bool`, and lowering picks one subtraction and one `BZF`/`BZMF` for it | — (proposed as the design) |
 | `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
-| `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement, with its effect: `@asm(effect: repeatable) OP` declares it, and a run of consecutive `@asm`s counts as one block for the once rule. Effects are only `repeatable` and `once` (semantics 6.4); runtime.md's `committed` isn't modelled, since nothing declares it yet | Phase 2's multi-instruction `@asm` blocks, with their checks |
+| `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement, with its effect: `@asm(effect: repeatable) OP` declares it, and a run of consecutive `@asm`s counts as one block for the once rule. Effects are only `repeatable` and `once` (semantics 6.4); a call deferred to the next commit is semantics 17.3 | Phase 2's multi-instruction `@asm` blocks, with their checks |
+| Declared effects are checked against inferred ones | Nothing to check: the only declarations are `@asm`'s, which can't be checked (semantics 13), and the runtime interface's, which the compiler doesn't read yet. Subs' effects are always inferred | When the compiler reads `runtime/interface.moon`: a binding written in Moonshot gets its inferred effect compared with the one it declares |
 | `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
 | `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds, `check`). Range analysis removes a check with a fact keyed on its operation, `(body, Point, Check)`, and lowering emits the unchecked code for it | — (proposed as the design) |
 | `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It does when both ends are constants. With an end computed as the program runs, the result has `x`'s type, and range analysis still knows its interval. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | — (semantics 2.5 says the same) |

@@ -134,6 +134,8 @@ codes! {
     OnceBeforeCheckpoint = "E0402",
     /// A `once` call in a sub that isn't the last thing the sub does (semantics 6.4).
     OnceNotLast = "E0403",
+    /// A state's initialiser that makes a `once` call (semantics 6.4).
+    OnceInInitialiser = "E0404",
 
     // Control flow.
     /// `return` in a state.

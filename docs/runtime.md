@@ -171,7 +171,7 @@ The fields, in this order:
 | Field | Values | Required | Meaning |
 |---|---|---|---|
 | `label` | a string | always | The routine's label in the runtime. |
-| `effect` | `repeatable`, `once`, `committed` | except `$runtime::` | Semantics 6.4. |
+| `effect` | `repeatable`, `once` | except `$runtime::` | Semantics 6.4. A call deferred to the next commit, such as `$waitlist::schedule` from a job, is an open question (semantics 17.3). |
 | `cost` | `Nmct` | no | The cost in memory cycles from the calling `TC` through the return to the instruction after the calling sequence. Given only where it's fixed; phase 5 bounds the rest. |
 | `contexts` | `any`, or a list of `job`, `interrupt`, `pinball`, `restart` | always | Semantics 8.4: where it may be called. |
 | `interp` | `true` | no | It uses the interpreter, and so needs a VAC area. Written only when true; none does yet. |

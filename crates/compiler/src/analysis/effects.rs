@@ -292,3 +292,47 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
     }
     d.with_note(note).with_help(help)
 }
+
+/// Checks that a state's initialisers make no `once` call: a restart while a `goto` stages the
+/// state's values runs them again, and there's no checkpoint inside them to stop it.
+pub fn check_initialisers(mir: &Mir, effects: &Effects, interner: &Interner, diagnostics: &mut Diagnostics) {
+    for (id, body) in mir.bodies.iter_enumerated() {
+        if body.kind != BodyKind::Init || effects.of[id] == Effect::Repeatable {
+            continue;
+        }
+        let reachable = body.reachable();
+        let once = body
+            .blocks
+            .iter_enumerated()
+            .filter(|(block, _)| reachable[*block])
+            .flat_map(|(_, b)| &b.stmts)
+            .filter(|s| effects.of_stmt(s) == Effect::Once);
+        for stmt in once {
+            let (label, why) = effects.explain(mir, interner, stmt);
+            let mut d = Diagnostic::error(
+                Code::OnceInInitialiser,
+                "a state's initialisers may call only `repeatable` functions",
+                stmt.span(),
+                label,
+            );
+            for (span, text) in why {
+                d = d.with_secondary(span, text);
+            }
+            // The state the initialisers belong to: an `Init` body's origin is the state's item.
+            let state = body.origin.map_or(id, |f| mir.body_of[f]);
+            diagnostics.emit(
+                d.with_secondary(
+                    body.span,
+                    format!(
+                        "a restart while entering `{}` runs its initialisers again",
+                        interner.get(mir.bodies[state].name)
+                    ),
+                )
+                .with_note(
+                    "a `goto` stages the new state's values before it commits, and a restart before the commit stages them again",
+                )
+                .with_help("make the call in the state's body, just before a checkpoint, and assign the value there"),
+            );
+        }
+    }
+}
