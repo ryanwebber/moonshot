@@ -11,7 +11,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
@@ -23,16 +23,16 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # yaYUL and yaAGC, built from the Virtual AGC commit pinned in scripts/virtualagc.env.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .agc-tools
           key: agc-tools-${{ runner.os }}-${{ hashFiles('scripts/virtualagc.env', 'scripts/install-agc-tools.sh') }}
       - run: scripts/install-agc-tools.sh
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
