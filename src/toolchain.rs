@@ -8,7 +8,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
     time::{Duration, Instant},
 };
 
@@ -75,31 +78,66 @@ impl Toolchain {
 
     /// Runs `rope` under yaAGC's debugger until it reaches `EXIT`, then reads `symbols`.
     ///
-    /// Fails if the program doesn't reach `EXIT` within `timeout` of wall-clock time.
+    /// The `print` commands are only sent once the breakpoint has been hit: yaAGC reads stdin
+    /// while the program runs, and commands that arrive early get lost. Fails if the program
+    /// doesn't reach `EXIT` within `timeout` of wall-clock time.
     pub fn run_to_exit(&self, rope: &Rope, symbols: &[&str], timeout: Duration) -> anyhow::Result<RunResult> {
-        let mut script = format!("break {EXIT_LABEL}\nrun\n");
-        for symbol in symbols {
-            script.push_str(&format!("print {symbol}\n"));
-        }
-        script.push_str("quit\n");
-
         let dir = rope.path.parent().expect("rope has a parent directory");
-        let output = run_with_timeout(
-            Command::new(&self.yaagc).current_dir(dir).arg(&rope.path),
-            script.as_bytes(),
-            timeout,
-        )?;
+        let mut child = Command::new(&self.yaagc)
+            .current_dir(dir)
+            .arg(&rope.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("spawning yaAGC")?;
 
-        let Some(output) = output else {
-            bail!(
-                "yaAGC did not reach {EXIT_LABEL} within {:.1}s (rope: {})",
-                timeout.as_secs_f32(),
-                rope.path.display()
-            );
-        };
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        stdin.write_all(format!("break {EXIT_LABEL}\nrun\n").as_bytes())?;
+        let mut stdin = Some(stdin);
 
-        let transcript = String::from_utf8_lossy(&output).into_owned();
-        RunResult::parse(transcript, symbols)
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let (chunks, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(n @ 1..) = stdout.read(&mut buffer) {
+                if chunks.send(buffer[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let breakpoint = format!("Breakpoint 1, {EXIT_LABEL} ");
+        let deadline = Instant::now() + timeout;
+        let mut output = Vec::new();
+        loop {
+            match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(chunk) => output.extend(chunk),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    child.kill()?;
+                    child.wait()?;
+                    bail!(
+                        "yaAGC did not reach {EXIT_LABEL} within {:.1}s (rope: {})",
+                        timeout.as_secs_f32(),
+                        rope.path.display()
+                    );
+                }
+            }
+
+            if stdin.is_some() && String::from_utf8_lossy(&output).contains(&breakpoint) {
+                let mut stdin = stdin.take().expect("checked above");
+                let mut script = String::new();
+                for symbol in symbols {
+                    script.push_str(&format!("print {symbol}\n"));
+                }
+                script.push_str("quit\n");
+                stdin.write_all(script.as_bytes())?;
+            }
+        }
+        child.wait()?;
+
+        RunResult::parse(String::from_utf8_lossy(&output).into_owned(), symbols)
     }
 }
 
@@ -125,42 +163,6 @@ fn locate_tool(name: &str, env: &str) -> anyhow::Result<PathBuf> {
              or set {env} (or {TOOLS_DIR_ENV}) to point at it."
         )
     })
-}
-
-/// Runs `command` with `input` on stdin. Returns its stdout, or `None` if it was killed after
-/// `timeout`.
-fn run_with_timeout(command: &mut Command, input: &[u8], timeout: Duration) -> anyhow::Result<Option<Vec<u8>>> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("spawning yaAGC")?;
-
-    child.stdin.take().expect("stdin is piped").write_all(input)?;
-
-    let mut stdout = child.stdout.take().expect("stdout is piped");
-    let reader = std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        stdout.read_to_end(&mut buffer).map(|_| buffer)
-    });
-
-    let deadline = Instant::now() + timeout;
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
-        }
-
-        if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
-            return Ok(None);
-        }
-
-        std::thread::sleep(Duration::from_millis(5));
-    }
-
-    Ok(Some(reader.join().expect("reader thread panicked")?))
 }
 
 /// An assembled program: the `.bin` image yaAGC loads.
