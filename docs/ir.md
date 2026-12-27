@@ -363,7 +363,9 @@ reports is about paths.
   scrutinee is a value of its type: an enum word is one of its variants' indices, and a niche
   `Option`'s is its payload's or the `None` word. Only `@asm` can make another word (there's no
   `as` into an enum, but an `@asm` writes a `var` of any type, unchecked), so a word that isn't
-  one, from `@asm` or a fault, takes the last arm rather than an alarm. Every test runs
+  one, from `@asm` or a fault, takes the last arm rather than an alarm. Phase 3, which brings in
+  values from outside the program (erasables kept over a restart, I/O channels), must check that
+  each enum or niche word it reads is a valid one. Every test runs
   before any arm, so a value `match` can assign straight into its destination even when an arm
   reads it. There's no `Terminator::Match` (architecture 5.5); see the table at the end.
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing
