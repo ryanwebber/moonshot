@@ -67,6 +67,10 @@ codes! {
     BadTypeArgument = "E0115",
     /// A scale beyond what any number needs, written or computed.
     ScaleOutOfRange = "E0116",
+    /// A `type` item named like a built-in type.
+    BuiltinTypeName = "E0120",
+    /// A type defined in terms of itself.
+    RecursiveType = "E0121",
 
     // Calls and returns.
     UnknownArgument = "E0201",

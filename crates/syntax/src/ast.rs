@@ -34,15 +34,24 @@ pub enum ItemKind {
         ret: Option<TypeRef>,
         body: Block,
     },
+    /// `type X = …;`.
+    Type { name: Ident, def: TypeDef },
 }
 
 impl Item {
     #[must_use]
     pub fn name(&self) -> &Ident {
         match &self.kind {
-            ItemKind::State { name, .. } | ItemKind::Sub { name, .. } => name,
+            ItemKind::State { name, .. } | ItemKind::Sub { name, .. } | ItemKind::Type { name, .. } => name,
         }
     }
+}
+
+/// What a `type` item defines.
+#[derive(Debug, Clone)]
+pub enum TypeDef {
+    /// `type Rate = sp<B9>;`: another name for a type.
+    Alias(TypeRef),
 }
 
 /// A type as written: `int`, `sp<B3>`, `dp<B-6>`.

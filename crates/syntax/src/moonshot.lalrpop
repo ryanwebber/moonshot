@@ -34,6 +34,7 @@ extern {
         "state" => Tok::State,
         "sub" => Tok::Sub,
         "true" => Tok::True,
+        "type" => Tok::Type,
         "var" => Tok::Var,
         "while" => Tok::While,
         "@asm" => Tok::AtAsm,
@@ -77,6 +78,10 @@ Item: Item = {
     },
     <lo:@L> "sub" <name:Ident> "(" <params:Comma<Param>> ")" <ret:("->" <TypeRef>)?> <body:Block> <hi:@R> => Item {
         kind: ItemKind::Sub { name, params, ret, body },
+        span: Span::new(file, lo, hi),
+    },
+    <lo:@L> "type" <name:Ident> "=" <ty:TypeRef> ";" <hi:@R> => Item {
+        kind: ItemKind::Type { name, def: TypeDef::Alias(ty) },
         span: Span::new(file, lo, hi),
     },
 }

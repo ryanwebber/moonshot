@@ -104,10 +104,13 @@ enum ExprKind {
 }
 ```
 
-**Built by** `resolve`, in two passes, then filled in by `typeck`:
-- The first declares every function in every module, including the stdlib, which is parsed as
-  the module `$tests`.
-- The second resolves the bodies. A `let` resolves its initialiser before it binds its name, so
+**Built by** `resolve`, in passes, then filled in by `typeck`:
+- The first declares every name in every module, including the stdlib, which is parsed as the
+  module `$tests`: subs, states and `type` items share one namespace per module.
+- The second resolves every `type` item, each when first named, so module-level declarations
+  are order-independent (semantics 2.1.1). An alias is the type it names, with no `TyId` of its
+  own, so diagnostics print the type, not the alias. A cycle is E0121.
+- The third resolves the functions' parameter and return types, and the fourth their bodies. A `let` resolves its initialiser before it binds its name, so
   `let a: int = a + 1;` shadows an outer `a`. Named arguments are matched to parameters here,
   so later layers never see argument names. Written types become `TyId`s, but every
   expression's type, and a `let`'s without one, is left `TyId::UNKNOWN`. A literal stays as

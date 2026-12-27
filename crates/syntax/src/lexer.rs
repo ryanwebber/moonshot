@@ -33,6 +33,7 @@ pub enum Tok<'input> {
     State,
     Sub,
     True,
+    Type,
     Var,
     While,
     AtAsm,
@@ -101,6 +102,7 @@ impl fmt::Display for Tok<'_> {
             Tok::State => "state",
             Tok::Sub => "sub",
             Tok::True => "true",
+            Tok::Type => "type",
             Tok::Var => "var",
             Tok::While => "while",
             Tok::AtAsm => "@asm",
@@ -156,6 +158,7 @@ const KEYWORDS: &[(&str, Tok<'static>)] = &[
     ("state", Tok::State),
     ("sub", Tok::Sub),
     ("true", Tok::True),
+    ("type", Tok::Type),
     ("var", Tok::Var),
     ("while", Tok::While),
 ];

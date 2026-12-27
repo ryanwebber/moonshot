@@ -20,9 +20,9 @@ the analyses.
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | E0006 | A `0o` number with a digit that isn't octal, or none | `err_bad_octal` |
 | **Names and types** | | |
-| E0101 | A function is defined twice in one module | `err_duplicate_function` |
+| E0101 | A name (a sub, a state or a `type`) is defined once in a module | `err_duplicate_function`, `err_type_items` |
 | E0102 | A program has a `state main` | `err_no_main` |
-| E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`) | `err_unknown_type` |
+| E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`, or a `type` item in the module) | `err_unknown_type`, `err_type_items` |
 | E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope | `err_unknown_name` |
 | E0105 | A called sub must exist | `err_unknown_sub` |
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
@@ -34,8 +34,10 @@ the analyses.
 | E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). Anything else needs an `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp` |
 | E0113 | A literal with a fraction has a numeric type around it to give its scale: a declared type, the other operand, or an `as` | `err_scale_untyped_fraction` |
 | E0114 | `as` converts a number to a number; `bool` isn't one | `err_scale_cast_bool` |
-| E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`); `int` and `bool` take none | `err_scale_bad_type_argument` |
+| E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`); `int`, `bool` and a `type` alias take none | `err_scale_bad_type_argument`, `err_type_items` |
 | E0116 | A scale, written or computed (a product adds its operands' scales), is within ±1000 | `err_scale_out_of_range` |
+| E0120 | A `type` item can't take a built-in type's name (`int`, `bool`, `sp`, `dp`) | `err_type_items` |
+| E0121 | A type isn't defined in terms of itself | `err_type_items` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument`, `err_clamp_and_check_arguments` |
 | E0202 | An argument is given once | `err_duplicate_argument` |

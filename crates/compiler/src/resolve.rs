@@ -1,7 +1,8 @@
 //! Name resolution: AST → HIR.
 //!
-//! Two passes over the modules. The first declares every function, so bodies can call functions
-//! defined after them; the second resolves the bodies. Names become ids, written types become
+//! Declarations come first, so a body can call a function defined after it and a type can name
+//! one declared after it: every name in every module, then every `type` item, then each
+//! function's signature, then the bodies. Names become ids, written types become
 //! `TyId`s and named arguments are matched to parameters; the rest is `typeck`'s, so every
 //! expression's type is left `UNKNOWN`. Every error is collected, and an expression that fails
 //! becomes `ExprKind::Error` so one mistake doesn't cause others.
@@ -14,7 +15,7 @@ use agc::{
     runtime::{self, SymbolKind},
 };
 use syntax::{
-    Code, Diagnostic, Diagnostics, ErrorReported, FileId, Span, ast,
+    Code, Diagnostic, Diagnostics, ErrorReported, FileId, Span, ast, define_id,
     index::{Idx, IndexVec, to_u32},
 };
 
@@ -39,9 +40,9 @@ pub struct ParsedFile<'a> {
 }
 
 /// Resolves the entry file and the standard library's modules, each with its name (`$tests`).
-pub fn resolve(
-    entry: ParsedFile,
-    stdlib: &[(&str, ParsedFile)],
+pub fn resolve<'ast>(
+    entry: ParsedFile<'ast>,
+    stdlib: &[(&str, ParsedFile<'ast>)],
     interner: &mut Interner,
     types: &mut Types,
     diagnostics: &mut Diagnostics,
@@ -52,12 +53,12 @@ pub fn resolve(
         diagnostics,
         modules: IndexVec::new(),
         fns: IndexVec::new(),
+        type_defs: IndexVec::new(),
         defs: HashMap::new(),
         named: HashMap::new(),
         reported: None,
     };
 
-    let mut bodies = Vec::new();
     let entry_module = cx.add_module(ModuleName::Entry, entry);
     debug_assert_eq!(entry_module, ModuleId::ENTRY);
     let mut files = vec![(entry_module, entry)];
@@ -65,19 +66,33 @@ pub fn resolve(
         let name = ModuleName::Named(cx.interner.intern(name));
         files.push((cx.add_module(name, file), file));
     }
+
+    // Declarations are order-independent (semantics 2.1.1): every name is declared before any
+    // type is resolved, and every type before any signature uses it.
+    let mut fns = Vec::new();
     for (module, file) in files {
         for item in &file.ast.items {
-            let id = cx.declare(module, item);
-            bodies.push((id, item));
+            match &item.kind {
+                ast::ItemKind::Type { name, def } => cx.declare_type(module, name, def),
+                ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => fns.push((cx.declare(module, item), item)),
+            }
         }
     }
-
-    for (id, item) in bodies {
+    for id in cx.type_defs.ids() {
+        cx.type_of(id, None);
+    }
+    for &(id, item) in &fns {
+        cx.resolve_signature(id, item);
+    }
+    for (id, item) in fns {
         cx.resolve_body(id, item);
     }
 
     let main_symbol = cx.interner.intern("main");
-    let main = cx.defs.get(&(ModuleId::ENTRY, main_symbol)).map(|&Def::Fn(f)| f);
+    let main = match cx.defs.get(&(ModuleId::ENTRY, main_symbol)) {
+        Some(&Def::Fn(f)) => Some(f),
+        Some(Def::Type(_)) | None => None,
+    };
     if let Some(main) = main {
         cx.check_main(main);
     } else {
@@ -94,19 +109,42 @@ pub fn resolve(
     })
 }
 
-/// What a name in a module stands for. Types join functions here when records do (phase 1,
-/// step 6), so a type and a sub can't share a name.
+/// What a name in a module stands for. Types and functions share the one namespace, so a type
+/// and a sub can't share a name.
 #[derive(Clone, Copy)]
 enum Def {
     Fn(FnId),
+    Type(TypeDefId),
 }
 
-struct Resolver<'a> {
+define_id!(struct TypeDefId, "type");
+
+/// A `type` item, which is resolved when first named, so it may name types declared after it.
+struct TypeDecl<'ast> {
+    module: ModuleId,
+    name: &'ast ast::Ident,
+    def: &'ast ast::TypeDef,
+    state: TypeState,
+}
+
+#[derive(Clone, Copy)]
+enum TypeState {
+    Declared,
+    /// Being resolved: naming it now is a cycle.
+    Resolving,
+    Resolved(TyId),
+}
+
+/// The type names the compiler defines, which a `type` item can't take.
+const BUILTIN_TYPES: [&str; 4] = ["int", "bool", "sp", "dp"];
+
+struct Resolver<'a, 'ast> {
     interner: &'a mut Interner,
     types: &'a mut Types,
     diagnostics: &'a mut Diagnostics,
     modules: IndexVec<ModuleId, Module>,
     fns: IndexVec<FnId, Function>,
+    type_defs: IndexVec<TypeDefId, TypeDecl<'ast>>,
     /// Every module's definitions, by name.
     defs: HashMap<(ModuleId, Symbol), Def>,
     /// The modules a path can name: all but the entry file's.
@@ -122,7 +160,7 @@ struct Scope {
     names: Vec<(Symbol, LocalId)>,
 }
 
-impl Resolver<'_> {
+impl<'ast> Resolver<'_, 'ast> {
     fn add_module(&mut self, name: ModuleName, file: ParsedFile) -> ModuleId {
         let id = self.modules.push(Module { name, file: file.file });
         if let ModuleName::Named(symbol) = name {
@@ -176,6 +214,7 @@ impl Resolver<'_> {
                 (FnKind::State, name, params, None)
             }
             ast::ItemKind::Sub { name, params, ret, .. } => (FnKind::Sub, name, params, ret.as_ref()),
+            ast::ItemKind::Type { .. } => unreachable!("a type isn't a function"),
         };
 
         let mut locals = IndexVec::new();
@@ -193,15 +232,15 @@ impl Resolver<'_> {
                     .with_secondary(earlier, "first declared here"),
                 );
             }
-            let ty = self.resolve_type(&param.ty);
+            // Types are resolved once every type is declared: `resolve_signature`.
             locals.push(hir::Local {
                 name: symbol,
-                ty,
+                ty: TyId::UNKNOWN,
                 kind: LocalKind::Param,
                 span: param.name.span,
             });
         }
-        let ret = ret.map_or(TyId::UNIT, |t| self.resolve_type(t));
+        let ret = if ret.is_some() { TyId::UNKNOWN } else { TyId::UNIT };
 
         let symbol = self.interner.intern(&name.name);
         let id = self.fns.push(Function {
@@ -217,8 +256,18 @@ impl Resolver<'_> {
             },
             span: name.span,
         });
-        if let Some(&Def::Fn(earlier)) = self.defs.get(&(module, symbol)) {
-            let earlier = self.fns[earlier].span;
+        self.define(module, name, Def::Fn(id));
+        id
+    }
+
+    /// Adds `def` to `module` under `name`, unless something there has the name already.
+    fn define(&mut self, module: ModuleId, name: &ast::Ident, def: Def) {
+        let symbol = self.interner.intern(&name.name);
+        if let Some(&earlier) = self.defs.get(&(module, symbol)) {
+            let earlier = match earlier {
+                Def::Fn(f) => self.fns[f].span,
+                Def::Type(t) => self.type_defs[t].name.span,
+            };
             self.error(
                 Diagnostic::error(
                     Code::DuplicateDefinition,
@@ -229,14 +278,83 @@ impl Resolver<'_> {
                 .with_secondary(earlier, "first defined here"),
             );
         } else {
-            self.defs.insert((module, symbol), Def::Fn(id));
+            self.defs.insert((module, symbol), def);
         }
-        id
     }
 
-    /// A type the programmer wrote: `int`, `bool`, `sp<Bk>` or `dp<Bk>`. A wrong one is reported
-    /// and becomes `Error`, so the code that uses it is still checked without more errors about it.
-    fn resolve_type(&mut self, ty: &ast::TypeRef) -> TyId {
+    /// Declares a `type` item. It's resolved later, by `type_of`.
+    fn declare_type(&mut self, module: ModuleId, name: &'ast ast::Ident, def: &'ast ast::TypeDef) {
+        if BUILTIN_TYPES.contains(&name.name.as_str()) {
+            self.error(Diagnostic::error(
+                Code::BuiltinTypeName,
+                format!("`{}` is a built-in type, so a `type` can't take its name", name.name),
+                name.span,
+                "a built-in type",
+            ));
+            return;
+        }
+        let id = self.type_defs.push(TypeDecl {
+            module,
+            name,
+            def,
+            state: TypeState::Declared,
+        });
+        self.define(module, name, Def::Type(id));
+    }
+
+    /// The type a `type` item defines, resolving it the first time. `at` is where it's named,
+    /// if it is: a cycle is reported there.
+    fn type_of(&mut self, id: TypeDefId, at: Option<Span>) -> TyId {
+        let decl = &self.type_defs[id];
+        match decl.state {
+            TypeState::Resolved(ty) => ty,
+            TypeState::Resolving => {
+                let (name, defined) = (decl.name.name.clone(), decl.name.span);
+                let at = at.expect("only a named type can be met again");
+                self.error(
+                    Diagnostic::error(
+                        Code::RecursiveType,
+                        format!("type `{name}` is defined in terms of itself"),
+                        at,
+                        format!("`{name}` again"),
+                    )
+                    .with_secondary(defined, format!("`{name}` is defined here")),
+                );
+                TyId::ERROR
+            }
+            TypeState::Declared => {
+                let (module, def) = (decl.module, decl.def);
+                self.type_defs[id].state = TypeState::Resolving;
+                let ty = match def {
+                    ast::TypeDef::Alias(ty) => self.resolve_type(module, ty),
+                };
+                self.type_defs[id].state = TypeState::Resolved(ty);
+                ty
+            }
+        }
+    }
+
+    /// Resolves the types of a function's parameters and its return type.
+    fn resolve_signature(&mut self, id: FnId, item: &ast::Item) {
+        let (params, ret) = match &item.kind {
+            ast::ItemKind::State { params, .. } => (params, None),
+            ast::ItemKind::Sub { params, ret, .. } => (params, ret.as_ref()),
+            ast::ItemKind::Type { .. } => unreachable!("a type isn't a function"),
+        };
+        let module = self.fns[id].module;
+        for (param, p) in params.iter().zip(self.fns[id].params()) {
+            let ty = self.resolve_type(module, &param.ty);
+            self.fns[id].locals[p].ty = ty;
+        }
+        if let Some(ret) = ret {
+            self.fns[id].ret = self.resolve_type(module, ret);
+        }
+    }
+
+    /// A type the programmer wrote in `module`: `int`, `bool`, `sp<Bk>`, `dp<Bk>` or a `type`
+    /// declared there. A wrong one is reported and becomes `Error`, so the code that uses it is
+    /// still checked without more errors about it.
+    fn resolve_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
         let name = ty.name.name.as_str();
         let precision = match name {
             "sp" => Precision::Single,
@@ -253,18 +371,7 @@ impl Resolver<'_> {
                 }
                 return if name == "int" { TyId::INT } else { TyId::BOOL };
             }
-            _ => {
-                self.error(
-                    Diagnostic::error(
-                        Code::UnknownType,
-                        format!("unknown type `{name}`"),
-                        ty.name.span,
-                        "not a type",
-                    )
-                    .with_help("the types so far are `int`, `bool`, `sp<Bk>` and `dp<Bk>`"),
-                );
-                return TyId::ERROR;
-            }
+            _ => return self.named_type(module, ty),
         };
         let bad_argument = |span| {
             Diagnostic::error(
@@ -309,9 +416,38 @@ impl Resolver<'_> {
         self.types.num(arith::Ty { precision, scale })
     }
 
+    /// A type named by a `type` item in `module`.
+    fn named_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
+        let name = &ty.name.name;
+        let symbol = self.interner.intern(name);
+        let label = match self.defs.get(&(module, symbol)) {
+            Some(&Def::Type(id)) => {
+                if let Some(arg) = ty.args.first() {
+                    self.error(Diagnostic::error(
+                        Code::BadTypeArgument,
+                        format!("`{name}` takes no type arguments"),
+                        arg.span(),
+                        "remove this",
+                    ));
+                    return TyId::ERROR;
+                }
+                return self.type_of(id, Some(ty.name.span));
+            }
+            Some(Def::Fn(f)) if self.fns[*f].kind == FnKind::State => "a state, not a type",
+            Some(Def::Fn(_)) => "a sub, not a type",
+            None => "not a type",
+        };
+        self.error(
+            Diagnostic::error(Code::UnknownType, format!("unknown type `{name}`"), ty.name.span, label)
+                .with_help("a type is `int`, `bool`, `sp<Bk>`, `dp<Bk>` or one a `type` item declares"),
+        );
+        TyId::ERROR
+    }
+
     fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
         let body = match &item.kind {
             ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
+            ast::ItemKind::Type { .. } => unreachable!("a type has no body"),
         };
         let f = &self.fns[id];
         let mut scope = Scope {
@@ -359,7 +495,7 @@ impl Resolver<'_> {
             ast::StmtKind::Let { binding, name, ty, init } => {
                 // The initialiser is resolved before the name is bound, so `let x = x + 1`
                 // reads the outer `x`. Without a type, typeck gives the local its initialiser's.
-                let ty = ty.as_ref().map_or(TyId::UNKNOWN, |ty| self.resolve_type(ty));
+                let ty = ty.as_ref().map_or(TyId::UNKNOWN, |ty| self.resolve_type(scope.module, ty));
                 let init = self.resolve_expr(scope, init);
                 let kind = match binding {
                     ast::Binding::Let => LocalKind::Let,
@@ -692,7 +828,7 @@ impl Resolver<'_> {
                     }
                 }
                 ast::ExprKind::Cast { expr, ty } => {
-                    let to = self.resolve_type(ty);
+                    let to = self.resolve_type(scope.module, ty);
                     let operand = self.resolve_expr(scope, expr);
                     if to == TyId::ERROR {
                         ExprKind::Error(self.reported())

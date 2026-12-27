@@ -1,0 +1,37 @@
+error[E0121]: type `A` is defined in terms of itself
+ --> tests/programs/err_type_items.moon:7:10
+  |
+6 | type A = B;
+  |      - `A` is defined here
+7 | type B = A;
+  |          ^ `A` again
+
+error[E0120]: `int` is a built-in type, so a `type` can't take its name
+ --> tests/programs/err_type_items.moon:8:6
+  |
+8 | type int = sp<B3>;
+  |      ^^^ a built-in type
+
+error[E0115]: `Rate` takes no type arguments
+  --> tests/programs/err_type_items.moon:11:15
+   |
+11 | sub f(r: Rate<B3>, g: f) {}
+   |               ^^ remove this
+
+error[E0103]: unknown type `f`
+  --> tests/programs/err_type_items.moon:11:23
+   |
+11 | sub f(r: Rate<B3>, g: f) {}
+   |                       ^ a sub, not a type
+   |
+   = help: a type is `int`, `bool`, `sp<Bk>`, `dp<Bk>` or one a `type` item declares
+
+error[E0101]: `f` is defined more than once
+  --> tests/programs/err_type_items.moon:12:6
+   |
+11 | sub f(r: Rate<B3>, g: f) {}
+   |     - first defined here
+12 | type f = int;
+   |      ^ defined again here
+
+error: could not compile: 5 errors
