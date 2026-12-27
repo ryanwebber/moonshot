@@ -227,6 +227,8 @@ compared by id.
 
 ```rust
 enum Ty {
+    Unit,                                   // no value: a sub with no return type
+    Error,                                  // failed to resolve, already reported; agrees with all
     Int,                                    // one word, scale B14, no unit
     Bool,
     Fixed { words: Words, scale: i8, unit: Unit, range: Option<Range> },   // sp/dp, ranged or not

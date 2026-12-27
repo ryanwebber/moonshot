@@ -1,16 +1,30 @@
 //! Types, interned into a table so they compare by id.
 //!
-//! Phase 0 has one type, `int` (written `WORD` today): a single word at scale B14, no unit.
-//! Phase 1 adds fixed point, units, ranges, records and options as more variants of `Ty`.
+//! Phase 0 has one type of value, `int` (written `WORD` today): a single word at scale B14, no
+//! unit. `Unit` is the type of a call to a sub that returns nothing, and `Error` the type of an
+//! expression that didn't resolve. Phase 1 adds fixed point, units, ranges, records and options
+//! as more variants of `Ty`.
 
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 use syntax::{define_id, index::IndexVec};
 
 define_id!(pub struct TyId, "ty");
 
+impl TyId {
+    /// The types every table has, at fixed ids, so passes can name them without the table.
+    pub const UNIT: TyId = TyId(0);
+    pub const ERROR: TyId = TyId(1);
+    pub const INT: TyId = TyId(2);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ty {
+    /// No value: what a sub without a return type returns.
+    Unit,
+    /// The type of something that failed to resolve, whose error has been reported. Checks accept
+    /// it wherever a type is expected, so one error doesn't cause others.
+    Error,
     /// One word, scale B14, no unit: whole numbers from −16383 to 16383.
     Int,
 }
@@ -19,6 +33,7 @@ impl Ty {
     /// How many words a value of this type takes.
     pub fn words(self) -> u32 {
         match self {
+            Ty::Unit | Ty::Error => 0,
             Ty::Int => 1,
         }
     }
@@ -34,36 +49,65 @@ impl Ty {
 
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Ty::Int => f.write_str("WORD"),
-        }
+        f.write_str(match self {
+            Ty::Unit => "()",
+            Ty::Error => "{error}",
+            Ty::Int => "WORD",
+        })
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Types {
     tys: IndexVec<TyId, Ty>,
+    ids: HashMap<Ty, TyId>,
+}
+
+impl Default for Types {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Types {
-    pub fn intern(&mut self, ty: Ty) -> TyId {
-        let found = self.tys.iter_enumerated().find(|(_, t)| **t == ty).map(|(id, _)| id);
-        match found {
-            Some(id) => id,
-            None => self.tys.push(ty),
+    pub fn new() -> Self {
+        let mut types = Types {
+            tys: IndexVec::new(),
+            ids: HashMap::new(),
+        };
+        for (id, ty) in [(TyId::UNIT, Ty::Unit), (TyId::ERROR, Ty::Error), (TyId::INT, Ty::Int)] {
+            let interned = types.intern(ty);
+            debug_assert_eq!(interned, id);
         }
+        types
     }
 
-    /// The id of `ty`, which must already be interned.
-    pub fn id(&self, ty: Ty) -> TyId {
-        self.tys
-            .iter_enumerated()
-            .find(|(_, t)| **t == ty)
-            .map(|(id, _)| id)
-            .expect("type not interned")
+    #[must_use]
+    pub fn intern(&mut self, ty: Ty) -> TyId {
+        *self.ids.entry(ty).or_insert_with(|| self.tys.push(ty))
     }
 
+    #[must_use]
     pub fn get(&self, id: TyId) -> Ty {
         self.tys[id]
+    }
+
+    /// The type as the programmer writes it, for diagnostics and dumps.
+    pub fn display(&self, id: TyId) -> impl fmt::Display + use<> {
+        self.get(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interning_gives_one_id_per_type() {
+        let mut types = Types::new();
+        assert_eq!(types.intern(Ty::Int), TyId::INT);
+        assert_eq!(types.intern(Ty::Unit), TyId::UNIT);
+        assert_eq!(types.get(TyId::ERROR), Ty::Error);
+        assert_eq!(types.display(TyId::INT).to_string(), "WORD");
     }
 }

@@ -39,7 +39,8 @@ pub struct Body {
     pub func: FnId,
     /// `name` or `$module::name`, for dumps and listings.
     pub name: String,
-    pub ret: Option<TyId>,
+    /// `Unit` when it returns nothing.
+    pub ret: TyId,
     /// The parameters are the first slots, in order.
     pub params: Vec<SlotId>,
     pub slots: IndexVec<SlotId, SlotDecl>,
@@ -149,7 +150,11 @@ impl Mir {
         let mut out = String::new();
         for (id, body) in self.bodies.iter_enumerated() {
             let params: Vec<String> = body.params.iter().map(|p| p.to_string()).collect();
-            let ret = body.ret.map(|t| format!(" -> {}", types.get(t))).unwrap_or_default();
+            let ret = if body.ret == TyId::UNIT {
+                String::new()
+            } else {
+                format!(" -> {}", types.display(body.ret))
+            };
             let main = if id == self.main { "  // main" } else { "" };
             let _ = writeln!(
                 out,
@@ -276,13 +281,13 @@ impl Mir {
                         if args.len() != callee_body.params.len() {
                             return Err(format!("{block}: call to {callee} has the wrong number of arguments"));
                         }
-                        if dst.is_some() != callee_body.ret.is_some() {
+                        if dst.is_some() != (callee_body.ret != TyId::UNIT) {
                             return Err(format!(
                                 "{block}: call to {callee}: result slot doesn't match its return type"
                             ));
                         }
                         if let Some(dst) = dst {
-                            if Some(slot(*dst)?) != callee_body.ret {
+                            if slot(*dst)? != callee_body.ret {
                                 return Err(format!("{block}: call to {callee}: result slot has the wrong type"));
                             }
                         }
@@ -305,11 +310,11 @@ impl Mir {
                 _ => {}
             }
             if let Terminator::Return { value, .. } = &b.term {
-                if value.is_some() != body.ret.is_some() {
+                if value.is_some() != (body.ret != TyId::UNIT) {
                     return Err(format!("{block}: return doesn't match the return type"));
                 }
                 if let Some(v) = value {
-                    if operand(v)?.is_some_and(|t| Some(t) != body.ret) {
+                    if operand(v)?.is_some_and(|t| t != body.ret) {
                         return Err(format!("{block}: return value has the wrong type"));
                     }
                 }

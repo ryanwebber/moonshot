@@ -9,6 +9,7 @@ use crate::{
     hir::{self, ExprKind, FnId, FnKind, Hir, LocalId, StmtKind},
     mir::{self, Block, BlockId, Body, BodyId, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
+    types::TyId,
 };
 
 pub fn build(hir: &Hir, interner: &Interner) -> Mir {
@@ -63,7 +64,7 @@ fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &
     }
     // Falling off the end returns. A body that returns a value always has a `return`, so its
     // last block is the dead one after it.
-    if f.ret.is_none() {
+    if f.ret == TyId::UNIT {
         b.blocks[b.current].term = b.end(None, f.end);
     }
 
@@ -94,7 +95,7 @@ impl Builder<'_> {
 
     fn temp(&mut self, e: &hir::Expr) -> SlotId {
         self.slots.push(SlotDecl {
-            ty: e.ty.expect("a temp holds a value"),
+            ty: e.ty,
             kind: SlotKind::Temp,
             span: e.span,
         })
@@ -178,7 +179,7 @@ impl Builder<'_> {
                     .into_iter()
                     .map(|v| v.expect("HIR checked every parameter is given"))
                     .collect();
-                let dst = e.ty.map(|_| self.temp(e));
+                let dst = (e.ty != TyId::UNIT).then(|| self.temp(e));
                 self.push(Stmt::Call {
                     dst,
                     callee: self.body_of[*callee],

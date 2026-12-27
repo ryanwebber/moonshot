@@ -46,7 +46,8 @@ pub struct Function {
     pub name: Symbol,
     /// The parameters, in declaration order. They are the first locals.
     pub params: Vec<LocalId>,
-    pub ret: Option<TyId>,
+    /// `Unit` for a state, or a sub that returns nothing.
+    pub ret: TyId,
     pub locals: IndexVec<LocalId, Local>,
     pub body: Vec<Stmt>,
     /// The function's name where it's defined.
@@ -89,8 +90,8 @@ pub enum AsmOperand {
 
 pub struct Expr {
     pub kind: ExprKind,
-    /// `None` for a call to a sub that returns nothing.
-    pub ty: Option<TyId>,
+    /// `Unit` for a call to a sub that returns nothing, `Error` for `ExprKind::Error`.
+    pub ty: TyId,
     pub span: Span,
 }
 
@@ -151,7 +152,11 @@ impl Hir {
                 .iter()
                 .map(|&p| format!("{p} {}: {}", interner.get(f.locals[p].name), ty(f.locals[p].ty)))
                 .collect();
-            let ret = f.ret.map(|t| format!(" -> {}", ty(t))).unwrap_or_default();
+            let ret = if f.ret == TyId::UNIT {
+                String::new()
+            } else {
+                format!(" -> {}", ty(f.ret))
+            };
             let main = if id == self.main { "  // main" } else { "" };
             let _ = writeln!(
                 out,
@@ -239,13 +244,13 @@ impl Hir {
             for stmt in &f.body {
                 let checked = match &stmt.kind {
                     StmtKind::Let { local, init } => match f.locals.get(*local) {
-                        Some(l) if l.kind == LocalKind::Let && init.ty == Some(l.ty) => self.verify_expr(f, init),
+                        Some(l) if l.kind == LocalKind::Let && init.ty == l.ty => self.verify_expr(f, init),
                         _ => Err(format!("bad let of {local}")),
                     },
                     StmtKind::Expr(e) => self.verify_expr(f, e),
-                    StmtKind::Return(value) => match (value, f.ret) {
-                        (None, None) => Ok(()),
-                        (Some(e), Some(ret)) if e.ty == Some(ret) => self.verify_expr(f, e),
+                    StmtKind::Return(value) => match value {
+                        None if f.ret == TyId::UNIT => Ok(()),
+                        Some(e) if f.ret != TyId::UNIT && e.ty == f.ret => self.verify_expr(f, e),
                         _ => Err("return doesn't match the return type".to_string()),
                     },
                     StmtKind::Asm { operand, .. } => match operand {
@@ -257,7 +262,7 @@ impl Hir {
                     return fail(id, what);
                 }
             }
-            if f.ret.is_some() && !f.body.iter().any(|s| matches!(s.kind, StmtKind::Return(Some(_)))) {
+            if f.ret != TyId::UNIT && !f.body.iter().any(|s| matches!(s.kind, StmtKind::Return(Some(_)))) {
                 return fail(id, "returns a value but has no return".to_string());
             }
         }
@@ -268,7 +273,7 @@ impl Hir {
         match &e.kind {
             ExprKind::Int(_) => Ok(()),
             ExprKind::Local(l) => match f.locals.get(*l) {
-                Some(local) if Some(local.ty) == e.ty => Ok(()),
+                Some(local) if local.ty == e.ty => Ok(()),
                 _ => Err(format!("bad use of {l}")),
             },
             ExprKind::Call { callee, args } => {
@@ -285,7 +290,7 @@ impl Hir {
                         _ => return Err(format!("call to {callee}: bad parameter {}", arg.param)),
                     }
                     let param_ty = callee_fn.locals[callee_fn.params[arg.param]].ty;
-                    if arg.value.ty != Some(param_ty) {
+                    if arg.value.ty != param_ty {
                         return Err(format!("call to {callee}: argument {} has the wrong type", arg.param));
                     }
                     self.verify_expr(f, &arg.value)?;
@@ -296,7 +301,7 @@ impl Hir {
                 Ok(())
             }
             ExprKind::Binary { lhs, rhs, .. } => {
-                if lhs.ty.is_none() || lhs.ty != rhs.ty || lhs.ty != e.ty {
+                if lhs.ty == TyId::UNIT || lhs.ty != rhs.ty || lhs.ty != e.ty {
                     return Err("binary operands have mismatched types".to_string());
                 }
                 self.verify_expr(f, lhs)?;

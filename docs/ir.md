@@ -30,8 +30,10 @@ returns a new value, and pushes diagnostics as it goes. No pass changes an earli
 The conventions are the ones in architecture.md section 5.1:
 - Arenas with typed `u32` ids (`IndexVec<FnId, Function>`, `define_id!` in `syntax::index`),
   never `Rc` graphs.
-- Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has only `Ty::Int`
-  today, written `WORD`.
+- Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Int`, written
+  `WORD`, plus `Unit` (a call that returns nothing) and `Error` (an expression that failed to
+  resolve, whose error is already reported). These three have fixed ids: `TyId::UNIT`,
+  `TyId::ERROR` and `TyId::INT`.
 - Every node has a `Span { file, lo, hi }`.
 
 A `Compilation` owns the source map, the interner, the type table, the diagnostics and each
@@ -65,13 +67,13 @@ struct Function {
     module: Option<Symbol>,               // `$tests` for the stdlib, None for the program
     name: Symbol,
     params: Vec<LocalId>,                 // the first locals, in declaration order
-    ret: Option<TyId>,
+    ret: TyId,                            // Unit for a state, or a sub with no return type
     locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let, span }
     body: Vec<Stmt>,
     span: Span, end: Span,                // the function's name, and its closing brace
 }
 enum StmtKind { Let { local, init }, Expr(Expr), Return(Option<Expr>), Asm { op: agc::Op, operand } }
-struct Expr { kind: ExprKind, ty: Option<TyId>, span: Span }   // ty is None for a call with no value
+struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value
 enum ExprKind {
     Int(i16), Local(LocalId),
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: usize, value: Expr }, in source order
@@ -135,7 +137,7 @@ struct Mir {
 }
 struct Body {
     func: FnId,                                       // the HIR function it is the code of
-    kind: FnKind, name: String, ret: Option<TyId>,
+    kind: FnKind, name: String, ret: TyId,           // Unit when it returns nothing
     params: Vec<SlotId>,                              // the first slots
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Temp, span }
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry

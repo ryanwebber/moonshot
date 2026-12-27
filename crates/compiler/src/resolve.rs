@@ -30,10 +30,9 @@ pub fn resolve(
     types: &mut Types,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Hir> {
-    let int = types.intern(Ty::Int);
     let mut cx = Resolver {
         interner,
-        int,
+        types,
         diagnostics,
         fns: IndexVec::new(),
         by_name: HashMap::new(),
@@ -72,7 +71,7 @@ pub fn resolve(
 
 struct Resolver<'a> {
     interner: &'a mut Interner,
-    int: TyId,
+    types: &'a mut Types,
     diagnostics: &'a mut Vec<Diagnostic>,
     fns: IndexVec<FnId, Function>,
     by_name: HashMap<(Option<Symbol>, Symbol), FnId>,
@@ -142,7 +141,7 @@ impl Resolver<'_> {
                 span: param.name.span,
             }));
         }
-        let ret = ret.map(|t| self.resolve_type(t));
+        let ret = ret.map_or(TyId::UNIT, |t| self.resolve_type(t));
 
         let symbol = self.interner.intern(&name.name);
         let id = self.fns.push(Function {
@@ -173,21 +172,22 @@ impl Resolver<'_> {
         id
     }
 
-    /// An unknown type is reported and treated as `WORD`, so the code that uses it is still
-    /// checked.
+    /// An unknown type is reported and becomes `Error`, so the code that uses it is still checked
+    /// without more errors about it.
     fn resolve_type(&mut self, ty: &ast::TypeRef) -> TyId {
-        if Ty::from_source_name(&ty.name.name).is_none() {
-            self.error(
-                Diagnostic::error(
-                    E_UNKNOWN_TYPE,
-                    format!("unknown type `{}`", ty.name.name),
-                    ty.name.span,
-                    "not a type",
-                )
-                .with_help("the only type so far is `WORD`"),
-            );
+        if let Some(known) = Ty::from_source_name(&ty.name.name) {
+            return self.types.intern(known);
         }
-        self.int
+        self.error(
+            Diagnostic::error(
+                E_UNKNOWN_TYPE,
+                format!("unknown type `{}`", ty.name.name),
+                ty.name.span,
+                "not a type",
+            )
+            .with_help(format!("the only type so far is `{}`", Ty::Int)),
+        );
+        TyId::ERROR
     }
 
     fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
@@ -209,9 +209,8 @@ impl Resolver<'_> {
         }
 
         let f = &self.fns[id];
-        if let Some(ret) = f.ret
-            && !stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(_)))
-        {
+        let ret = f.ret;
+        if ret != TyId::UNIT && !stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(_))) {
             let name = self.interner.get(f.name).to_string();
             let span = f.span;
             self.error(
@@ -219,17 +218,12 @@ impl Resolver<'_> {
                     E_MISSING_RETURN,
                     format!("`{name}` never returns a value"),
                     span,
-                    format!("declared to return {}", self.types_name(ret)),
+                    format!("declared to return {}", self.types.display(ret)),
                 )
                 .with_help("end it with `return <value>;`"),
             );
         }
         self.fns[id].body = stmts;
-    }
-
-    fn types_name(&self, _ty: TyId) -> &'static str {
-        // Phase 0 has one type.
-        "WORD"
     }
 
     fn resolve_stmt(&mut self, scope: &mut Scope, stmt: &ast::Stmt) -> Option<StmtKind> {
@@ -254,17 +248,17 @@ impl Resolver<'_> {
                 let f = &self.fns[scope.f];
                 let (name, ret) = (self.interner.get(f.name).to_string(), f.ret);
                 let value = value.as_ref().map(|v| self.resolve_value(scope, v));
-                match (&value, ret) {
-                    (Some(v), None) => self.error(
+                match (&value, ret == TyId::UNIT) {
+                    (Some(v), true) => self.error(
                         Diagnostic::error(
                             E_UNEXPECTED_RETURN_VALUE,
                             format!("`{name}` doesn't return a value"),
                             v.span,
                             "this value has nowhere to go",
                         )
-                        .with_help(format!("declare the return type: `sub {name}(…) -> WORD`")),
+                        .with_help(format!("declare the return type: `sub {name}(…) -> {}`", Ty::Int)),
                     ),
-                    (None, Some(_)) => self.error(Diagnostic::error(
+                    (None, false) => self.error(Diagnostic::error(
                         E_MISSING_RETURN_VALUE,
                         format!("`{name}` must return a value"),
                         stmt.span,
@@ -358,7 +352,7 @@ impl Resolver<'_> {
     /// error here.
     fn resolve_value(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {
         let mut value = self.resolve_expr(scope, e);
-        if let (None, ExprKind::Call { callee, .. }) = (value.ty, &value.kind) {
+        if let (TyId::UNIT, ExprKind::Call { callee, .. }) = (value.ty, &value.kind) {
             let callee = &self.fns[*callee];
             let name = self.interner.get(callee.name).to_string();
             let defined = callee.span;
@@ -372,6 +366,7 @@ impl Resolver<'_> {
                 .with_secondary(defined, "declared with no return type here"),
             );
             value.kind = ExprKind::Error;
+            value.ty = TyId::ERROR;
         }
         value
     }
@@ -380,8 +375,8 @@ impl Resolver<'_> {
         let span = e.span;
         let (kind, ty) = match &e.kind {
             ast::ExprKind::Number(text) => match self.literal(text, span) {
-                Some(n) => (ExprKind::Int(n), Some(self.int)),
-                None => (ExprKind::Error, Some(self.int)),
+                Some(n) => (ExprKind::Int(n), TyId::INT),
+                None => (ExprKind::Error, TyId::ERROR),
             },
             ast::ExprKind::Name(path) => {
                 if let Some(module) = &path.module {
@@ -391,11 +386,11 @@ impl Resolver<'_> {
                         module.span.to(path.name.span),
                         "only calls can name a module",
                     ));
-                    (ExprKind::Error, Some(self.int))
+                    (ExprKind::Error, TyId::ERROR)
                 } else {
                     match self.lookup_local(scope, &path.name) {
-                        Some(l) => (ExprKind::Local(l), Some(self.fns[scope.f].locals[l].ty)),
-                        None => (ExprKind::Error, Some(self.int)),
+                        Some(l) => (ExprKind::Local(l), self.fns[scope.f].locals[l].ty),
+                        None => (ExprKind::Error, TyId::ERROR),
                     }
                 }
             }
@@ -406,13 +401,18 @@ impl Resolver<'_> {
                 let op = match op {
                     ast::BinOp::Add => BinOp::Add,
                 };
+                let ty = if lhs.ty == TyId::ERROR || rhs.ty == TyId::ERROR {
+                    TyId::ERROR
+                } else {
+                    TyId::INT
+                };
                 (
                     ExprKind::Binary {
                         op,
                         lhs: Box::new(lhs),
                         rhs: Box::new(rhs),
                     },
-                    Some(self.int),
+                    ty,
                 )
             }
         };
@@ -420,12 +420,11 @@ impl Resolver<'_> {
     }
 
     fn resolve_call(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> Expr {
-        let error = |ty| Expr {
+        let error = || Expr {
             kind: ExprKind::Error,
-            ty,
+            ty: TyId::ERROR,
             span,
         };
-        let int = Some(self.int);
 
         let module = match &path.module {
             None => scope.module,
@@ -442,7 +441,7 @@ impl Resolver<'_> {
                         d = d.with_note("including other files isn't supported yet");
                     }
                     self.error(d);
-                    return error(int);
+                    return error();
                 }
                 Some(symbol)
             }
@@ -460,7 +459,7 @@ impl Resolver<'_> {
             for arg in args {
                 self.resolve_expr(scope, &arg.value);
             }
-            return error(int);
+            return error();
         };
 
         let callee_name = self.interner.get(self.fns[callee].name).to_string();
@@ -479,7 +478,7 @@ impl Resolver<'_> {
             for arg in args {
                 self.resolve_expr(scope, &arg.value);
             }
-            return error(int);
+            return error();
         }
         let mut resolved: Vec<Arg> = Vec::new();
         let mut given: Vec<Option<Span>> = vec![None; self.fns[callee].params.len()];
@@ -526,7 +525,6 @@ impl Resolver<'_> {
             .filter(|(_, g)| g.is_none())
             .map(|(i, _)| format!("`{}`", self.interner.get(f.locals[f.params[i]].name)))
             .collect();
-        let ret = f.ret;
         if !missing.is_empty() {
             let (s, list) = if missing.len() == 1 {
                 ("", missing[0].clone())
@@ -546,11 +544,11 @@ impl Resolver<'_> {
         }
 
         if !ok {
-            return error(ret);
+            return error();
         }
         Expr {
             kind: ExprKind::Call { callee, args: resolved },
-            ty: ret,
+            ty: self.fns[callee].ret,
             span,
         }
     }
@@ -581,7 +579,8 @@ impl Resolver<'_> {
                         "too large",
                     )
                     .with_note(format!(
-                        "a WORD is 15-bit ones' complement: −{0} to {0}",
+                        "a {} is 15-bit ones' complement: −{1} to {1}",
+                        Ty::Int,
                         agc::Word::MAX_MAGNITUDE
                     )),
                 );
