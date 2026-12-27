@@ -28,5 +28,7 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   removes, with the build report.
 - [restart_safety.moon](restart_safety.moon): states and `goto`, effects (`once` and
   `repeatable`), and the once rule: a `once` call goes just before a checkpoint.
+- [states.moon](states.moon): states, their parameters and values, `goto` and `done`; `yield`,
+  `yield at` and `yield after`, a local kept across a yield, and `$clock::now()`.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
   together: time to the ground, the descent phase, and a bounded loop.
