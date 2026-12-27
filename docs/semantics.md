@@ -438,7 +438,7 @@ state countdown (from: int) [
    name and type.
 2. **Initialisers run on `goto` entry, never on restart.** Initialisers may call only
    `repeatable` functions (section 6.4), because a restart during staging runs them again.
-3. **Changes to values are transactional between checkpoints.** Checkpoints are `yield`, `goto`
+3. **Changes to values are transactional between checkpoints.** Checkpoints are `yield`, `goto`,
    `done` and `$program::change`.
    - The body works on a **working copy** of each value it assigns. It reads its own writes.
    - At the next checkpoint the working copies are committed.
