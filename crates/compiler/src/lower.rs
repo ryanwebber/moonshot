@@ -29,6 +29,7 @@ use syntax::{
 
 use crate::{
     alarm::Check,
+    analysis::ranges::{Facts, Point},
     hir::{ArithOp, CmpOp, Guard},
     lir::{
         CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
@@ -41,7 +42,7 @@ use crate::{
 };
 
 #[must_use]
-pub fn lower(mir: &Mir, types: &Types) -> Lir {
+pub fn lower(mir: &Mir, types: &Types, facts: &Facts) -> Lir {
     let mut pool = Pool::default();
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
@@ -49,7 +50,7 @@ pub fn lower(mir: &Mir, types: &Types) -> Lir {
         .bodies
         .iter_enumerated()
         .map(|(id, body)| {
-            let (items, scratch) = lower_body(mir, types, &instance_of, id, body, &mut pool);
+            let (items, scratch) = lower_body(mir, types, facts, &instance_of, id, body, &mut pool);
             LirBody {
                 body: id,
                 kind: body.kind,
@@ -92,7 +93,7 @@ fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
             words: words(decl.ty),
             what: match decl.kind {
                 SlotKind::Param(name) => SlotUse::Param(name),
-                SlotKind::Local(name) => SlotUse::Local(name),
+                SlotKind::Local(name) | SlotKind::Var(name) => SlotUse::Local(name),
                 SlotKind::Temp => SlotUse::Temp,
             },
         })
@@ -117,6 +118,8 @@ impl Pool {
 struct Lowerer<'a> {
     mir: &'a Mir,
     types: &'a Types,
+    facts: &'a Facts,
+    id: BodyId,
     body: &'a Body,
     instance_of: &'a IndexVec<BodyId, InstanceId>,
     instance: InstanceId,
@@ -129,10 +132,19 @@ struct Lowerer<'a> {
 }
 
 /// The scratch words a division uses: the dividend's two, then the divisor's, then
-/// the divisor.s magnitude less one, for the guard.
+/// the divisor's magnitude less one, for the guard.
 const DIVIDEND: u8 = 0;
 const DIVISOR: u8 = 2;
 const BOUND: u8 = 3;
+
+/// The tests before a `DV` that range analysis proved can't fail.
+#[derive(Clone, Copy)]
+struct Tests {
+    /// The divisor is never ±0.
+    nonzero: bool,
+    /// The quotient always fits.
+    fits: bool,
+}
 
 /// Whether converting a `from` to an `into` can lose bits off the top: only a shift left can.
 fn narrows(from: arith::Ty, into: arith::Ty) -> bool {
@@ -142,6 +154,7 @@ fn narrows(from: arith::Ty, into: arith::Ty) -> bool {
 fn lower_body(
     mir: &Mir,
     types: &Types,
+    facts: &Facts,
     instance_of: &IndexVec<BodyId, InstanceId>,
     id: BodyId,
     body: &Body,
@@ -151,6 +164,8 @@ fn lower_body(
     let mut l = Lowerer {
         mir,
         types,
+        facts,
+        id,
         body,
         instance_of,
         instance,
@@ -164,16 +179,18 @@ fn lower_body(
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
     }
 
-    let reachable = body.reachable();
-    let order: Vec<BlockId> = body.blocks.ids().filter(|&b| reachable[b]).collect();
+    let order: Vec<BlockId> = body.blocks.ids().filter(|&b| facts.live(id, b)).collect();
     for (i, &block) in order.iter().enumerate() {
         let next = order.get(i + 1).copied();
         l.items.push(Item::Label(l.block_label(block)));
         let b = &body.blocks[block];
-        for stmt in &b.stmts {
-            l.stmt(stmt);
+        for (s, stmt) in b.stmts.iter().enumerate() {
+            l.stmt(stmt, Point { block, stmt: s });
         }
-        l.term(&b.term, next);
+        match facts.decided(id, block) {
+            Some(target) => l.jump(target, next, b.term.span()),
+            None => l.term(&b.term, next),
+        }
     }
 
     // Keep only the block labels something jumps to.
@@ -419,9 +436,9 @@ impl Lowerer<'_> {
         self.emit(Op::Dxch, dst.clone(), span);
     }
 
-    fn stmt(&mut self, stmt: &Stmt) {
+    fn stmt(&mut self, stmt: &Stmt, point: Point) {
         match stmt {
-            Stmt::Assign { dst, rv, span } => self.assign(*dst, rv, *span),
+            Stmt::Assign { dst, rv, span } => self.assign(*dst, rv, point, *span),
             Stmt::Call { dst, callee, args, span } => {
                 let target = self.instance_of[*callee];
                 let place = |slot| {
@@ -460,8 +477,11 @@ impl Lowerer<'_> {
         }
     }
 
-    fn assign(&mut self, dst: Place, rv: &Rvalue, span: Span) {
+    /// `dst = rv`. A check the range analysis proved can't fail at `point` lowers as the code
+    /// without it: the `Wrap` add, no guard on a conversion, no test before `DV`.
+    fn assign(&mut self, dst: Place, rv: &Rvalue, point: Point, span: Span) {
         let to = self.memory(&dst.operand());
+        let proven = |check| self.facts.removed(self.id, point, check);
         match rv {
             Rvalue::Use(value) => self.copy(value, to, span),
             Rvalue::Neg(value) if self.is_double(value) => {
@@ -477,19 +497,28 @@ impl Lowerer<'_> {
                 self.copy(&mir::Operand::Const(Const::Num(n.abs())), to, span);
             }
             Rvalue::Abs(value) => self.abs(value, &to, span),
-            Rvalue::Binary { op, mode, l, r } => match (self.is_double(l), mode.guard()) {
-                (false, None) => self.add(dst, *op, l, r, span),
-                (false, Some(guard)) => self.add_guarded(*op, l, r, guard, &to, span),
-                (true, guard) => self.add_double(dst, *op, l, r, guard, span),
-            },
+            Rvalue::Binary { op, mode, l, r } => {
+                let guard = mode.guard().filter(|_| !proven(Check::Overflow));
+                match (self.is_double(l), guard) {
+                    (false, None) if mode.guard().is_some() => self.add_fitting(*op, l, r, &to, span),
+                    (false, None) => self.add(dst, *op, l, r, span),
+                    (false, Some(guard)) => self.add_guarded(*op, l, r, guard, &to, span),
+                    (true, guard) => self.add_double(dst, *op, l, r, guard, span),
+                }
+            }
             Rvalue::Mul { l, r } => self.mul(l, r, &to, span),
             Rvalue::Div { l, r, guard } => {
                 let quotient = self.ty(&dst.operand()).num().expect("a quotient is a number");
-                self.div(l, r, quotient, *guard, &to, span);
+                let proven = Tests {
+                    nonzero: proven(Check::DivideByZero),
+                    fits: proven(Check::Quotient),
+                };
+                self.div(l, r, quotient, *guard, proven, &to, span);
             }
             Rvalue::Convert { value, guard } => {
                 let into = self.ty(&dst.operand()).num().expect("a conversion makes a number");
-                self.convert_guarded(value, into, *guard, &to, span);
+                let guard = guard.filter(|_| !proven(Check::Narrowing));
+                self.convert_guarded(value, into, guard, &to, span);
             }
         }
     }
@@ -526,6 +555,18 @@ impl Lowerer<'_> {
         self.emit(Op::Tcf, Operand::Label(fits), span);
         self.limit(guard, Check::Overflow, dst, false, span);
         self.place(fits);
+    }
+
+    /// `dst = l + r` or `dst = l - r`, one word each, proved to fit: `add_guarded` without the
+    /// skip `TS` takes on overflow.
+    fn add_fitting(&mut self, op: ArithOp, l: &mir::Operand, r: &mir::Operand, dst: &Operand, span: Span) {
+        self.load(l, span);
+        let r = self.word(r, 0);
+        match op {
+            ArithOp::Add => self.emit(Op::Ad, r, span),
+            ArithOp::Sub => self.subtract_word(r, span),
+        }
+        self.emit(Op::Ts, dst.clone(), span);
     }
 
     /// `dst = l + r` or `dst = l - r`, one word each, wrapping. `ADS` adds A into memory, so one
@@ -661,9 +702,21 @@ impl Lowerer<'_> {
     /// quotient fits when the dividend's upper word is smaller than the divisor in magnitude:
     /// `CCS` gives both magnitudes less one. A dividend that doesn't fit its `dp` is too large
     /// too, and the conversion jumps out with the bits it shifted out in A.
-    fn div(&mut self, l: &mir::Operand, r: &mir::Operand, quotient: arith::Ty, guard: Guard, dst: &Operand, span: Span) {
+    ///
+    /// A test `proven` unnecessary is left out: with both, it's the conversion and `DV`.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one division")]
+    fn div(
+        &mut self,
+        l: &mir::Operand,
+        r: &mir::Operand,
+        quotient: arith::Ty,
+        guard: Guard,
+        proven: Tests,
+        dst: &Operand,
+        span: Span,
+    ) {
         let done = self.local();
-        // `DV` takes its divisor from erasable. `bound` is |divisor| − 1.
+        // `DV` takes its divisor from erasable. `bound` is |divisor| − 1, when it's tested.
         let (divisor, bound) = match r {
             mir::Operand::Const(Const::Num(d)) if d.is_zero() => return self.by_zero(l, guard, dst, span),
             mir::Operand::Const(Const::Num(d)) => {
@@ -671,24 +724,37 @@ impl Lowerer<'_> {
                 self.load(r, span);
                 self.emit(Op::Ts, scratch.clone(), span);
                 let magnitude = u16::try_from(d.units().unsigned_abs()).expect("an sp is a word");
-                (scratch, self.word_const(Word::from_bits(magnitude - 1)))
+                let bound = (!proven.fits).then(|| self.word_const(Word::from_bits(magnitude - 1)));
+                (scratch, bound)
             }
             mir::Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_)) => {
                 unreachable!("compiler bug: a divisor that isn't a number")
             }
             mir::Operand::Slot(_) | mir::Operand::Part(_) => {
+                // `CCS` gives |divisor| − 1 and skips by its sign: ±0 skips once or three times.
                 let divisor = self.memory(r);
-                let (nonzero, zero) = (self.local(), self.local());
-                self.emit(Op::Ccs, divisor.clone(), span);
-                self.emit(Op::Tcf, Operand::Label(nonzero), span);
-                self.emit(Op::Tcf, Operand::Label(zero), span);
-                self.emit(Op::Tcf, Operand::Label(nonzero), span);
-                self.place(zero);
-                self.by_zero(l, guard, dst, span);
-                self.emit(Op::Tcf, Operand::Label(done), span);
-                self.place(nonzero);
-                let bound = self.scratch(BOUND, BOUND + 1);
-                self.emit(Op::Ts, bound.clone(), span);
+                let nonzero = self.local();
+                if !(proven.nonzero && proven.fits) {
+                    self.emit(Op::Ccs, divisor.clone(), span);
+                    self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                    if proven.nonzero {
+                        // ±0 can't happen.
+                        self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                        self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                    } else {
+                        let zero = self.local();
+                        self.emit(Op::Tcf, Operand::Label(zero), span);
+                        self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                        self.place(zero);
+                        self.by_zero(l, guard, dst, span);
+                        self.emit(Op::Tcf, Operand::Label(done), span);
+                    }
+                    self.place(nonzero);
+                }
+                let bound = (!proven.fits).then(|| self.scratch(BOUND, BOUND + 1));
+                if let Some(bound) = &bound {
+                    self.emit(Op::Ts, bound.clone(), span);
+                }
                 (divisor, bound)
             }
         };
@@ -696,12 +762,18 @@ impl Lowerer<'_> {
         let scale = quotient.scale.exponent() + self.num(r).scale.exponent();
         let dividend_ty = arith::Ty::dp(Scale::new(scale));
         let dividend = self.scratch(DIVIDEND, DIVISOR);
-        let shifted_out = narrows(self.num(l), dividend_ty).then(|| self.local());
+        // A quotient proved to fit shifts no bits out of the dividend.
+        let shifted_out = (bound.is_some() && narrows(self.num(l), dividend_ty)).then(|| self.local());
         self.convert(l, dividend_ty, &dividend, shifted_out, span);
         // `DV` needs words that agree, and so does the guard. An upper word of +0 under a
         // negative lower one counts: see yaAGC's quirk in the channel notes.
         self.emit(Op::Dca, dividend.clone(), span);
         self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
+        let Some(bound) = bound else {
+            self.emit(Op::Dv, divisor, span);
+            self.emit(Op::Xch, dst.clone(), span);
+            return self.place(done);
+        };
         self.emit(Op::Dxch, dividend.clone(), span);
 
         let (upper, fits, large) = (self.local(), self.local(), self.local());

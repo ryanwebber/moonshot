@@ -1,0 +1,8 @@
+warning[W0002]: this check always fails
+  --> tests/programs/alarms_and_checks.moon:15:5
+   |
+15 |     check(a > b, alarm: 0o4003);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^ every path here fails it
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+

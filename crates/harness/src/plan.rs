@@ -21,7 +21,8 @@
 //!   `--on-error` option. Abort without it.
 //!
 //! A program that fails to compile can also have a snapshot of its rendered diagnostics beside
-//! it, `<name>.stderr`. `MOONSHOT_BLESS=1` writes or rewrites the snapshots.
+//! it, `<name>.stderr`, and one that compiles with warnings must: so a warning that comes or goes
+//! shows in the diff. `MOONSHOT_BLESS=1` writes or rewrites the snapshots.
 
 use std::path::{Path, PathBuf};
 
@@ -49,8 +50,15 @@ pub struct ExpectedError {
 /// so the harness doesn't depend on the compiler.
 #[derive(Debug, Clone)]
 pub enum CompileOutcome {
-    Compiled { assembly: String },
-    Failed { diagnostics: Vec<Diagnostic>, rendered: String },
+    /// `warnings` is how its warnings render, if it has any.
+    Compiled {
+        assembly: String,
+        warnings: Option<String>,
+    },
+    Failed {
+        diagnostics: Vec<Diagnostic>,
+        rendered: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,7 +205,10 @@ impl TestPlan {
                 self.check_snapshot(rendered).map(|()| None)
             }
             (_, CompileOutcome::Failed { rendered, .. }) => Err(format!("failed to compile:\n{rendered}")),
-            (_, CompileOutcome::Compiled { assembly }) => Ok(Some(assembly)),
+            (_, CompileOutcome::Compiled { assembly, warnings }) => match warnings {
+                Some(rendered) => self.check_snapshot(rendered).map(|()| Some(assembly.as_str())),
+                None => Ok(Some(assembly)),
+            },
         }
     }
 

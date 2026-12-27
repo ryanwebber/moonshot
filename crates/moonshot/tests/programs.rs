@@ -150,6 +150,9 @@ fn straight_line_cost(name: &str, source: &str) {
 /// the table in docs/ir.md ("What checks cost"), measured on yaAGC. Each case is one statement, and
 /// its cost is the run from `SYSMAIN` to `SYSEXIT` less the same program without it. A failing
 /// case runs under `continue`, so it includes `CHKFAIL` recording its first code.
+///
+/// The second table is checks range analysis proved can't fail, on ranged variables: each lowers
+/// as the code without its check. It has its own setup, so the first table's runs don't change.
 #[test]
 fn check_costs_match_yaagc() {
     let Some(toolchain) = locate_toolchain() else { return };
@@ -167,7 +170,8 @@ fn check_costs_match_yaagc() {
         ("dp_checked", "let r: dp<B14> = x + x;", 41),
         ("dp_checked_overflow", "let r: dp<B14> = y + y;", 99),
         ("dp_saturate_overflow", "let r: dp<B14> = saturate(y + y);", 54),
-        ("div_checked", "let r: int = (a / b) as int;", 43),
+        // At `sp<B3>`, as `int`'s quotient of two `int`s always fits.
+        ("div_checked", "let r: sp<B3> = (a / b) as sp<B3>;", 43),
         ("div_by_zero", "let r: int = (a / z) as int;", 65),
         ("div_saturate_by_zero", "let r: int = saturate((a / z) as int);", 20),
         ("div_quotient_too_large", "let r: sp<B1> = (big / b) as sp<B1>;", 114),
@@ -181,11 +185,22 @@ fn check_costs_match_yaagc() {
         ("check_fails", "check(a > b, alarm: 0o4001);", 52),
         ("alarm", "alarm(0o4001);", 40),
     ];
+    const TYPES: &str = "type Tiny = int in 0..7;\ntype Positive = int in 1..100;\ntype Few = dp<B14> in 0..100;\n";
+    const RANGED: &str = "    var a: int = 5;\n    var b: int = 7;\n    var s: Tiny = 5;\n    \
+                          var p: Positive = 7;\n    var f: Few = 5;\n";
+    const PROVEN: &[(&str, &str, u64)] = &[
+        ("sp_proven", "let r: int = s + s;", 6),
+        ("dp_proven", "let r: dp<B14> = f + f;", 39),
+        // The divisor may be zero, but the quotient fits.
+        ("div_proven_quotient", "let r: int = (a / b) as int;", 30),
+        ("div_proven", "let r: sp<B3> = (s / p) as sp<B3>;", 27),
+        ("narrow_proven", "let r: sp<B3> = s as sp<B3>;", 8),
+    ];
     let options = moonshot::Options {
         on_error: moonshot::OnError::Continue,
     };
-    let run = |name: &str, body: &str| {
-        let source = format!("state main () [] {{\n{SETUP}{body}    done;\n}}\n");
+    let run = |name: &str, prelude: &str, setup: &str, body: &str| {
+        let source = format!("{prelude}state main () [] {{\n{setup}{body}    done;\n}}\n");
         let compilation = moonshot::compile_source(&format!("{name}.moon"), &source, options);
         let assembly = compilation
             .assembly()
@@ -202,13 +217,15 @@ fn check_costs_match_yaagc() {
             .cycles_between(agc::runtime::SYSMAIN, agc::runtime::SYSEXIT)
             .unwrap_or_else(|| panic!("{name} didn't go from SYSMAIN to SYSEXIT:\n{}", observation.transcript))
     };
-    let baseline = run("check_cost_baseline", "");
     let mut wrong = Vec::new();
-    for &(name, stmt, expected) in CASES {
-        let measured = run(&format!("check_cost_{name}"), &format!("    {stmt}\n")) - baseline;
-        eprintln!("{name}: {measured} MCT");
-        if measured != expected {
-            wrong.push(format!("{name}: {measured} MCT, the table says {expected}"));
+    for (table, prelude, setup, cases) in [("check_cost", "", SETUP, CASES), ("proven_cost", TYPES, RANGED, PROVEN)] {
+        let baseline = run(&format!("{table}_baseline"), prelude, setup, "");
+        for &(name, stmt, expected) in cases {
+            let measured = run(&format!("{table}_{name}"), prelude, setup, &format!("    {stmt}\n")) - baseline;
+            eprintln!("{name}: {measured} MCT");
+            if measured != expected {
+                wrong.push(format!("{name}: {measured} MCT, the table says {expected}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use agc::{
     Op, OperandKind,
-    arith::{self, Precision},
+    arith::{self, Fixed, Precision},
     runtime::{self, SymbolKind},
 };
 use syntax::{
@@ -29,7 +29,7 @@ use crate::{
     literal::{self, Literal},
     symbol::{Interner, Symbol},
     typeck::scale_out_of_range,
-    types::{EnumDef, EnumId, FieldIdx, Num, Ty, TyId, Types, VariantIdx, scale_in_range},
+    types::{EnumDef, EnumId, FieldIdx, Num, Ty, TyId, Types, VariantIdx, exact, scale_in_range},
     units::{MAX_POWER, Unit, UnitError},
 };
 
@@ -585,6 +585,15 @@ impl<'ast> Resolver<'_, 'ast> {
     /// declared there. A wrong one is reported and becomes `Error`, so the code that uses it is
     /// still checked without more errors about it.
     fn resolve_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
+        let base = self.unranged_type(module, ty);
+        match &ty.range {
+            Some(range) => self.ranged(base, range),
+            None => base,
+        }
+    }
+
+    /// The type `ty` names, without the range written after it.
+    fn unranged_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
         let name = ty.name.name.as_str();
         let precision = match name {
             "sp" => Precision::Single,
@@ -699,10 +708,80 @@ impl<'ast> Resolver<'_, 'ast> {
                 return TyId::ERROR;
             }
         };
-        self.types.number(Num {
-            repr: arith::Ty { precision, scale },
-            unit,
-        })
+        self.types.number(Num::new(arith::Ty { precision, scale }, unit))
+    }
+
+    /// `ty in lo..hi` (semantics 2.5): `ty`, holding only `lo` to `hi`. The bounds are constants
+    /// of `ty`, in its unit, within any range `ty` already has.
+    fn ranged(&mut self, ty: TyId, range: &ast::TypeRange) -> TyId {
+        if ty == TyId::ERROR {
+            return TyId::ERROR;
+        }
+        let Some(num) = self.types.get(ty).number() else {
+            let name = self.types.display(ty);
+            self.error(
+                Diagnostic::error(
+                    Code::BadTypeArgument,
+                    format!("`{name}` has no range"),
+                    range.span,
+                    "remove this",
+                )
+                .with_note("only a number type declares a range, such as `int in 0..7`"),
+            );
+            return TyId::ERROR;
+        };
+        let (lo, hi) = (self.bound(num, &range.lo), self.bound(num, &range.hi));
+        let (Ok(lo), Ok(hi)) = (lo, hi) else {
+            return TyId::ERROR;
+        };
+        if Fixed::compare(lo, hi).is_gt() {
+            self.error(
+                Diagnostic::error(
+                    Code::EmptyRange,
+                    format!("the range {}..{} is empty", exact(lo), exact(hi)),
+                    range.span,
+                    "no value is in it",
+                )
+                .with_note("a range includes both ends, and goes up: `0..7` is 0 to 7"),
+            );
+            return TyId::ERROR;
+        }
+        self.types.number(num.in_range(lo, hi))
+    }
+
+    /// One end of a type's range: a literal, as a value of `num`.
+    fn bound(&mut self, num: Num, e: &ast::Expr) -> Result<Fixed, ErrorReported> {
+        let Some(literal) = self.literal_of(e)? else {
+            return Err(self.error(
+                Diagnostic::error(
+                    Code::NotConstant,
+                    "a type's range must be a constant",
+                    e.span,
+                    "not a constant",
+                )
+                .with_note("a range is part of the type, known when the program is compiled"),
+            ));
+        };
+        let converts = literal.unit.is_none() == num.unit.is_none() && literal.unit.factor_to(num.unit).is_some();
+        if !converts {
+            let has = if literal.unit.is_none() {
+                "has no unit".to_string()
+            } else {
+                format!("is in `{}`", literal.unit)
+            };
+            let is_in = if num.unit.is_none() {
+                "has no unit".to_string()
+            } else {
+                format!("is in `{}`", num.unit)
+            };
+            return Err(self.error(Diagnostic::error(
+                Code::UnitMismatch,
+                format!("`{literal}` {has}, but `{num}` {is_in}"),
+                e.span,
+                "a range's ends are in its type's unit",
+            )));
+        }
+        literal::typed(literal, num, e.span, self.diagnostics)
     }
 
     /// A type named by a `type` item in `module`.
@@ -712,6 +791,7 @@ impl<'ast> Resolver<'_, 'ast> {
             [ast::TypeArg::Name(name)] => ast::TypeRef {
                 name: name.clone(),
                 args: Vec::new(),
+                range: None,
                 span: name.span,
             },
             args => {
@@ -917,6 +997,10 @@ impl<'ast> Resolver<'_, 'ast> {
                     );
                     return None;
                 }
+                // `i` is `int in lo..hi` (semantics 2.5).
+                let int = |units: i16| Fixed::from_units(arith::Ty::INT, i32::from(units)).expect("an `int` is a word");
+                let counter = Num::plain(arith::Ty::INT).in_range(int(lo_value), int(hi_value));
+                self.fns[scope.f].locals[local].ty = self.types.number(counter);
                 StmtKind::For {
                     local,
                     lo: lo_value,
@@ -1519,6 +1603,7 @@ impl<'ast> Resolver<'_, 'ast> {
             &ast::TypeRef {
                 name: name.clone(),
                 args: Vec::new(),
+                range: None,
                 span: name.span,
             },
         );

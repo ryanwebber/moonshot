@@ -1,0 +1,32 @@
+warning[W0002]: this always overflows
+  --> tests/programs/warn_check_always_fails.moon:14:20
+   |
+14 |     let sum: int = h + h;
+   |                    ^^^^^ it's 20000..32000, and `int` holds -16383..16383
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this always divides by zero
+  --> tests/programs/warn_check_always_fails.moon:15:25
+   |
+15 |     let quotient: int = (h / zero) as int;
+   |                         ^^^^^^^^^^^^^^^^^ the divisor is always 0
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this value is never in the range it's converted to
+  --> tests/programs/warn_check_always_fails.moon:16:26
+   |
+16 |     let scaled: sp<B3> = h as sp<B3>;
+   |                          ^^^^^^^^^^^ it's 10000..16000, and `sp<B3>` holds -7.99951171875..7.99951171875
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this value is never in the range it's converted to
+  --> tests/programs/warn_check_always_fails.moon:17:22
+   |
+17 |     let slot: Slot = h as Slot;
+   |                      ^^^^^^^^^ every path here fails it
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+

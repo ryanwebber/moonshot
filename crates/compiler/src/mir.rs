@@ -110,8 +110,11 @@ pub struct SlotDecl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
     Param(Symbol),
-    /// A `let`, a `var` or a `for` counter.
+    /// A `let` or a `for` counter.
     Local(Symbol),
+    /// A `var`. Range analysis knows it only by its type's range after it's assigned (semantics
+    /// 3.2), so every write to one is its final value: never an intermediate one.
+    Var(Symbol),
     /// An intermediate value: the result of an operator or a call, or a loop's bound.
     Temp,
 }
@@ -395,6 +398,7 @@ impl Mir {
                 let what = match decl.kind {
                     SlotKind::Param(name) => format!("param {}", interner.get(name)),
                     SlotKind::Local(name) => format!("local {}", interner.get(name)),
+                    SlotKind::Var(name) => format!("var {}", interner.get(name)),
                     SlotKind::Temp => "temp".to_string(),
                 };
                 let _ = writeln!(out, "    {slot}: {}  // {what}", types.display(decl.ty));
@@ -516,8 +520,10 @@ impl Mir {
     }
 }
 
-/// `ty` with no unit. Units were checked by `typeck` and generate no code (semantics 2.2), and a
-/// constant has none, so the MIR's types are compared without them.
+/// `ty` with no unit and no range. Units were checked by `typeck` and generate no code (semantics
+/// 2.2), and a constant has none, so the MIR's types are compared without them. So are ranges:
+/// `typeck` checked that a value converts to its place's range, and the MIR that puts one in a
+/// narrower range (`clamp`, a ranged `as`) tests it first, which a type can't say.
 fn erased(ty: Ty) -> Ty {
     match ty {
         Ty::Num(n) => Ty::Num(Num::plain(n.repr)),

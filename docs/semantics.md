@@ -273,12 +273,14 @@ type Slot   = int in 0..7;
 - The range doesn't change the storage. The scale does that.
 - Getting a value into a ranged type follows section 2.4: implicit if the source's range fits,
   `as` (checked) if it might not, or `clamp` and `saturate`, whose results carry the bounds they
-  were given.
+  were given. A `clamp` carries them when they are constants; with bounds computed as the program
+  runs, its result has the type of `x`.
 - The point is the range analysis. Without declared ranges, it knows nothing about a parameter or
   value beyond its scale, so every boundary between states and subs puts checks back in. With
   them, a check is paid once, where the value enters the range, and is free everywhere after.
 - `for i in 0..2` gives `i` the type `int in 0..2`, so `v[i]` on a `vec` needs no index check. An
   index must have a type in `0..2`; anything else needs a `clamp` or an `as` first.
+- A range's ends are literals in the type's unit, and `lo <= hi`.
 - **Arithmetic forgets ranges.** `a + b` on two `Cmd`s is a `Rate` (the base type), and range
   analysis knows its range. Getting it back into `Cmd` follows the rules above. The arms of an
   `if` or `match` used as a value unify the same way: each arm converts implicitly to the first
@@ -346,6 +348,11 @@ checked. `clamp(x, lo: a, hi: b)` is an ordinary bound, not a failure handler.
 - literals and constants;
 - `clamp` and `saturate` results;
 - conditions on the current path (inside `if remaining > 0`, `remaining` is at least 1).
+
+The ranges are intervals, one per value, and nothing relational: inside `if a < b`, `a` is below
+`b`'s largest value and `b` above `a`'s smallest, but `b - a` is still anything their intervals
+allow. A value that keeps growing round a loop widens, after two rounds, to the next of 0, its
+type's declared range and its scale's limits. That keeps what the compiler proves predictable.
 
 It omits checks it can prove unnecessary, so safety doesn't cost fixed memory where it isn't
 needed. A check that can be proved always to fail is a warning, because the code may be on a path

@@ -25,7 +25,7 @@ use crate::{
     literal::{self, Literal},
     pattern,
     symbol::{Interner, Symbol},
-    types::{self, FieldIdx, Num, RecordId, Ty, TyId, Types, scale_in_range},
+    types::{self, FieldIdx, Num, RecordId, Ty, TyId, Types, exact, scale_in_range},
     units::{MAX_POWER, Unit},
 };
 
@@ -138,6 +138,17 @@ enum Hint {
     Error,
     /// The `Option` type of the place it goes: what `None` is, and `Some`'s value converts to.
     Option(TyId),
+}
+
+impl Hint {
+    /// The hint for an operand of arithmetic, which forgets ranges (semantics 2.5): a literal in
+    /// `a + 1` takes `a`'s type without its range.
+    fn base(self) -> Hint {
+        match self {
+            Hint::Num(num) => Hint::Num(num.base()),
+            hint => hint,
+        }
+    }
 }
 
 impl Checker<'_> {
@@ -392,10 +403,22 @@ impl Checker<'_> {
             let reported = self.error(d);
             return error_expr(reported, e.span);
         }
-        if to.repr.holds(from.repr) {
+        if to.holds(from) {
             return widen(e, want);
         }
         let (want_name, got_name) = (self.types.display(want), self.types.display(e.ty));
+        let help = match to.range {
+            // `as` takes a type's name, and a ranged one has a name only when a `type` gives it.
+            Some(_) if to.repr.holds(from.repr) => {
+                let (lo, hi) = to.bounds();
+                format!(
+                    "bound it with `clamp(…, lo: {}, hi: {})`, or check it with `as` and the name its `type` gives it",
+                    exact(lo),
+                    exact(hi)
+                )
+            }
+            _ => format!("convert it with `as {want_name}`, which checks that the value fits"),
+        };
         let reported = self.error(
             Diagnostic::error(
                 Code::NoImplicitConversion,
@@ -405,7 +428,7 @@ impl Checker<'_> {
             )
             .with_note(self.declared(place, want))
             .with_note(format!("`{want_name}` doesn't hold every value of `{got_name}`"))
-            .with_help(format!("convert it with `as {want_name}`, which checks that the value fits")),
+            .with_help(help),
         );
         error_expr(reported, e.span)
     }
@@ -486,7 +509,7 @@ impl Checker<'_> {
                 op: op @ (UnOp::Neg | UnOp::Abs),
                 operand,
             } => {
-                let operand = self.value(*operand, hint);
+                let operand = self.value(*operand, hint.base());
                 self.number_op(op, operand, span)
             }
             ExprKind::Unary { op: UnOp::Not, operand } => {
@@ -498,9 +521,9 @@ impl Checker<'_> {
                 let operand = Box::new(operand);
                 self.typed(ExprKind::Unary { op: UnOp::Not, operand }, TyId::BOOL, span)
             }
-            ExprKind::Binary { op, mode, lhs, rhs } => self.sum(op, mode, *lhs, *rhs, span, hint),
+            ExprKind::Binary { op, mode, lhs, rhs } => self.sum(op, mode, *lhs, *rhs, span, hint.base()),
             ExprKind::Mul { lhs, rhs } => self.product(*lhs, *rhs, span),
-            ExprKind::Div { lhs, rhs, guard } => self.quotient(*lhs, *rhs, guard, span, hint),
+            ExprKind::Div { lhs, rhs, guard } => self.quotient(*lhs, *rhs, guard, span, hint.base()),
             ExprKind::Compare { op, lhs, rhs } => {
                 if let Some(none) = [&lhs, &rhs].into_iter().find(|side| matches!(side.kind, ExprKind::None)) {
                     return error_expr(self.no_option_compare(op, none.span), span);
@@ -839,12 +862,12 @@ impl Checker<'_> {
         }
     }
 
-    /// `-x` or `abs(x)`: a number of the same type.
+    /// `-x` or `abs(x)`: a number of the same type, less its range (semantics 2.5).
     fn number_op(&mut self, op: UnOp, operand: Expr, span: Span) -> Expr {
-        let ty = operand.ty;
-        if let Err(reported) = self.operand_num(&operand, || format!("`{}` works on numbers", op.symbol())) {
-            return error_expr(reported, span);
-        }
+        let ty = match self.operand_num(&operand, || format!("`{}` works on numbers", op.symbol())) {
+            Ok(num) => self.types.number(num.base()),
+            Err(reported) => return error_expr(reported, span),
+        };
         let operand = Box::new(operand);
         Expr {
             kind: ExprKind::Unary { op, operand },
@@ -856,7 +879,7 @@ impl Checker<'_> {
     /// The two operands of `+`, `-` or a comparison. A literal takes its type from the other
     /// operand (semantics 2.3), so that one is checked first.
     fn operands(&mut self, lhs: Expr, rhs: Expr, hint: Hint) -> (Expr, Expr) {
-        let from = |cx: &Self, e: &Expr| cx.types.get(e.ty).number().map_or(hint, Hint::Num);
+        let from = |cx: &Self, e: &Expr| cx.types.get(e.ty).number().map_or(hint, |n| Hint::Num(n.base()));
         let is_literal = |e: &Expr| matches!(e.kind, ExprKind::Literal(_));
         match (is_literal(&lhs), is_literal(&rhs)) {
             (false, true) => {
@@ -890,10 +913,7 @@ impl Checker<'_> {
             let reported = self.unit_mismatch(message, &lhs, &rhs, span);
             return error_expr(reported, span);
         }
-        let ty = self.types.number(Num {
-            repr: arith::Ty::common(a.repr, b.repr),
-            unit: a.unit,
-        });
+        let ty = self.types.number(Num::new(arith::Ty::common(a.repr, b.repr), a.unit));
         let (lhs, rhs) = (Box::new(widen(lhs, ty)), Box::new(widen(rhs, ty)));
         Expr {
             kind: ExprKind::Binary { op, mode, lhs, rhs },
@@ -938,10 +958,7 @@ impl Checker<'_> {
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
         Expr {
             kind: ExprKind::Mul { lhs, rhs },
-            ty: self.types.number(Num {
-                repr: arith::Ty::dp(scale),
-                unit,
-            }),
+            ty: self.types.number(Num::new(arith::Ty::dp(scale), unit)),
             span,
         }
     }
@@ -988,10 +1005,7 @@ impl Checker<'_> {
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
         Expr {
             kind: ExprKind::Div { lhs, rhs, guard },
-            ty: self.types.number(Num {
-                repr: arith::Ty::sp(scale),
-                unit,
-            }),
+            ty: self.types.number(Num::new(arith::Ty::sp(scale), unit)),
             span,
         }
     }
@@ -1062,10 +1076,7 @@ impl Checker<'_> {
                     );
                     return error_expr(reported, span);
                 };
-                let ty = self.types.number(Num {
-                    repr: exact,
-                    unit: a.unit,
-                });
+                let ty = self.types.number(Num::new(exact, a.unit));
                 (widen(lhs, ty), widen(rhs, ty))
             }
             _ if op.is_ordering() => {
@@ -1135,39 +1146,52 @@ impl Checker<'_> {
         if let Err(reported) = self.cast_unit(from_num.unit, to_num.unit, span) {
             return error_expr(reported, span);
         }
-        if from_num.repr == to_num.repr {
-            if guard == Guard::Saturate
-                && of_division
-                && let ExprKind::Div { guard: g, .. } = &mut value.kind
-            {
-                *g = guard;
-            }
-            if value.ty == to {
-                return Expr { span, ..value };
-            }
-            // Only the unit changes. The HIR says so with a widening, which takes no code.
-            return Expr {
-                kind: ExprKind::Convert {
-                    operand: Box::new(value),
-                    kind: Conversion::Widen,
-                },
-                ty: to,
-                span,
-            };
+        if guard == Guard::Saturate
+            && of_division
+            && from_num.repr == to_num.repr
+            && let ExprKind::Div { guard: g, .. } = &mut value.kind
+        {
+            *g = guard;
         }
-        let kind = if to_num.repr.holds(from_num.repr) {
-            Conversion::Widen
-        } else {
-            Conversion::Narrow(guard)
-        };
-        Expr {
+        if value.ty == to {
+            return Expr { span, ..value };
+        }
+        let convert = |operand: Expr, kind: Conversion, ty: TyId| Expr {
             kind: ExprKind::Convert {
-                operand: Box::new(value),
+                operand: Box::new(operand),
                 kind,
             },
-            ty: to,
+            ty,
             span,
+        };
+        // The units are checked: what's left is the representation and the range. A widening
+        // that changes only the unit takes no code.
+        let from_num = Num {
+            unit: to_num.unit,
+            ..from_num
+        };
+        if to_num.holds(from_num) {
+            return convert(value, Conversion::Widen, to);
         }
+        if to_num.range.is_none() {
+            return convert(value, Conversion::Narrow(guard), to);
+        }
+        // Into a ranged type: into its base first, saturating, and then into its range, which
+        // is where the check is. A value that doesn't fit the base isn't in the range either, so
+        // it fails once.
+        let base = to_num.base();
+        let value = if from_num.base() == base {
+            value
+        } else {
+            let kind = if base.holds(from_num) {
+                Conversion::Widen
+            } else {
+                Conversion::Narrow(Guard::Saturate)
+            };
+            let ty = self.types.number(base);
+            convert(value, kind, ty)
+        };
+        convert(value, Conversion::Narrow(guard), to)
     }
 
     /// A call: `resolve` has matched its arguments to parameters, each of which they must convert
@@ -1192,12 +1216,13 @@ impl Checker<'_> {
         self.typed(ExprKind::Call { callee, args }, self.fns[callee].ret, span)
     }
 
-    /// `clamp(x, lo: a, hi: b)`: `x`'s type, which `a` and `b` convert to. Constant ends must be
+    /// `clamp(x, lo: a, hi: b)`: `x`'s type less its range, which `a` and `b` convert to, and in
+    /// `a..b` when they are constants (semantics 2.5). Constant ends must be
     /// in order; ends known only as the program runs give `b` when they aren't.
     fn clamp(&mut self, value: Expr, lo: Expr, hi: Expr, span: Span, hint: Hint) -> Expr {
-        let value = self.value(value, hint);
-        let ty = match self.operand_num(&value, || "`clamp` works on numbers".to_string()) {
-            Ok(ty) => self.types.number(ty),
+        let value = self.value(value, hint.base());
+        let num = match self.operand_num(&value, || "`clamp` works on numbers".to_string()) {
+            Ok(num) => num.base(),
             Err(reported) => {
                 // The ends, for the errors in them.
                 self.value(lo, Hint::None);
@@ -1205,6 +1230,7 @@ impl Checker<'_> {
                 return error_expr(reported, span);
             }
         };
+        let ty = self.types.number(num);
         let end = |cx: &mut Self, e: Expr, which: &'static str| {
             let e = cx.value(e, cx.hint(ty));
             cx.coerce(e, ty, Place::ClampEnd(which))
@@ -1231,6 +1257,13 @@ impl Checker<'_> {
             );
             return error_expr(reported, span);
         }
+        // Constant ends are the result's range (semantics 2.5).
+        let ty = match (&lo.kind, &hi.kind) {
+            (ExprKind::Num(a), ExprKind::Num(b)) if a.ty() == num.repr && b.ty() == num.repr => {
+                self.types.number(num.in_range(*a, *b))
+            }
+            _ => ty,
+        };
         Expr {
             kind: ExprKind::Clamp {
                 value: Box::new(value),
@@ -1276,10 +1309,7 @@ impl Checker<'_> {
     fn literal(&mut self, literal: Literal, span: Span, hint: Hint) -> Expr {
         let converts = |num: Num| literal.unit.is_none() == num.unit.is_none() && literal.unit.factor_to(num.unit).is_some();
         let smallest = |cx: &mut Self| match literal::smallest_sp(literal.value) {
-            Some(repr) => Ok(Num {
-                repr,
-                unit: literal.unit,
-            }),
+            Some(repr) => Ok(Num::new(repr, literal.unit)),
             None => Err(cx.error(scale_out_of_range(format!("`{literal}` is beyond every scale"), span))),
         };
         let ty = match hint {
@@ -1288,10 +1318,7 @@ impl Checker<'_> {
                 Ok(num) => num,
                 Err(reported) => return error_expr(reported, span),
             },
-            Hint::None | Hint::Option(_) if literal.value.is_whole() => Num {
-                repr: arith::Ty::INT,
-                unit: literal.unit,
-            },
+            Hint::None | Hint::Option(_) if literal.value.is_whole() => Num::new(arith::Ty::INT, literal.unit),
             Hint::None | Hint::Option(_) => {
                 let reported = self.error(
                     Diagnostic::error(

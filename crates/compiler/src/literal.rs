@@ -8,7 +8,7 @@ use agc::arith::{Fixed, Precision, Scale, Ty, fixed::decimal};
 use syntax::{Code, Diagnostic, Diagnostics, ErrorReported, Span, ast::Decimal};
 
 use crate::{
-    types::{MAX_SCALE, Num},
+    types::{MAX_SCALE, Num, exact},
     units::{Factor, Unit, reduce},
 };
 
@@ -68,6 +68,19 @@ pub fn typed(literal: Literal, num: Num, span: Span, diagnostics: &mut Diagnosti
         }
         return Err(diagnostics.emit(d.with_note(range)));
     };
+    if !num.contains(value) {
+        let (lo, hi) = num.bounds();
+        let too_large = Fixed::compare(value, hi).is_gt();
+        return Err(diagnostics.emit(
+            Diagnostic::error(
+                Code::LiteralOutOfRange,
+                format!("`{literal}` is outside `{num}`"),
+                span,
+                if too_large { "too large" } else { "too negative" },
+            )
+            .with_note(format!("`{num}` holds {} to {}", exact(lo), exact(hi))),
+        ));
+    }
     let error = relative_error(numerator, denominator, value);
     if error > 0.001 {
         let (units, exponent) = value.exact();
@@ -274,10 +287,7 @@ mod tests {
             negative: false,
             unit: unit(from),
         };
-        let num = Num {
-            repr: ty,
-            unit: unit(to),
-        };
+        let num = Num::new(ty, unit(to));
         let mut diagnostics = Diagnostics::new();
         let span = Span::new(<syntax::FileId as syntax::index::Idx>::new(0), 0, 0);
         let value = typed(literal, num, span, &mut diagnostics).map_err(|_| "error".to_string())?;

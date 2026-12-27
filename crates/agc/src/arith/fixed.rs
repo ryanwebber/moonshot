@@ -122,7 +122,7 @@ impl Ty {
     }
 
     /// The binary exponent of one unit, k − 14 or k − 28.
-    fn unit_exponent(self) -> i32 {
+    pub fn unit_exponent(self) -> i32 {
         i32::from(self.scale.0) - self.precision.fraction_bits() as i32
     }
 }
@@ -252,8 +252,10 @@ impl Fixed {
         }
     }
 
-    /// The value in `ty`, truncated toward zero, whether or not it fits.
-    fn rescaled(self, ty: Ty) -> i64 {
+    /// The value in units of `ty`, truncated toward zero, whether or not it fits: the ideal
+    /// result of a conversion, before any check. Past 2^62 it saturates. It never decreases as
+    /// the value grows, so the ends of a range of values convert to the ends of the result's.
+    pub fn rescaled(self, ty: Ty) -> i64 {
         shift(i64::from(self.units), self.ty.unit_exponent() - ty.unit_exponent())
     }
 
@@ -450,7 +452,8 @@ impl fmt::Display for Fixed {
 }
 
 /// `numerator × 2^exponent` as an exact decimal. Every such number has one.
-pub fn decimal(numerator: i32, exponent: i32) -> String {
+pub fn decimal(numerator: impl Into<i64>, exponent: i32) -> String {
+    let numerator: i64 = numerator.into();
     let sign = if numerator < 0 { "-" } else { "" };
     let magnitude = u128::from(numerator.unsigned_abs());
     if exponent >= 0 {
@@ -508,32 +511,40 @@ enum Quotient {
     Fits(Fixed),
 }
 
-/// The quotient `a / b` in units of `sp<scale>`, truncated toward zero.
-fn quotient(a: Fixed, b: Sp, scale: Scale) -> Quotient {
+/// The quotient `a / b` in units of `sp<scale>`, truncated toward zero, whether or not it fits,
+/// or `None` if `b` is ±0: the ideal result of a division, before any check. Past 2^62 it
+/// saturates. For divisors of one sign, it moves one way as either operand grows, so the
+/// corners of a range of operands give the ends of the quotient's.
+pub fn exact_quotient(a: Fixed, b: Sp, scale: Scale) -> Option<i64> {
     let b = b.0;
     if b.units == 0 {
-        return Quotient::ByZero;
-    }
-    let ty = Ty::sp(scale);
-    let negative = (a.units < 0) != (b.units < 0);
-    if a.units == 0 {
-        return Quotient::Fits(Fixed::zero(ty));
+        return None;
     }
     // q = (a.units × 2^ea) / (b.units × 2^eb) / 2^eq, so q = a.units × 2^(ea − eb − eq) / b.units.
-    let exponent = a.ty.unit_exponent() - b.ty.unit_exponent() - ty.unit_exponent();
+    let exponent = a.ty.unit_exponent() - b.ty.unit_exponent() - Ty::sp(scale).unit_exponent();
     // |a.units| < 2^28 and |b.units| ≥ 1: past these shifts the answer is already known.
-    let q = if exponent > 64 {
-        return Quotient::TooLarge { negative };
-    } else if exponent < -64 {
+    let q = if a.units == 0 || exponent < -64 {
         0
+    } else if exponent > 64 {
+        let negative = (a.units < 0) != (b.units < 0);
+        if negative { -(1 << 62) } else { 1 << 62 }
     } else if exponent >= 0 {
         (i128::from(a.units) << exponent) / i128::from(b.units)
     } else {
         i128::from(a.units) / (i128::from(b.units) << -exponent)
     };
-    match i64::try_from(q).ok().and_then(|q| Fixed::in_range(ty, q)) {
-        Some(value) => Quotient::Fits(value),
-        None => Quotient::TooLarge { negative },
+    Some(q.clamp(-(1 << 62), 1 << 62) as i64)
+}
+
+/// The quotient `a / b` in `sp<scale>`.
+fn quotient(a: Fixed, b: Sp, scale: Scale) -> Quotient {
+    let negative = (a.units < 0) != (b.0.units < 0);
+    match exact_quotient(a, b, scale) {
+        None => Quotient::ByZero,
+        Some(q) => match Fixed::in_range(Ty::sp(scale), q) {
+            Some(value) => Quotient::Fits(value),
+            None => Quotient::TooLarge { negative },
+        },
     }
 }
 

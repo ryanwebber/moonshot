@@ -266,7 +266,11 @@ its operand, so they generate no code (`crates/moonshot/tests/units.rs` checks t
 
 Scales and ranges use exact arithmetic (`Fixed128`, an `i128` with a binary point), never
 floats. A `0.6667Hz` literal is converted once, with its rounding error reported if it's too
-large for its scale.
+large for its scale. *Today* a `Num` has `range: Option<Range>`, and a `Range` is its two ends
+as whole numbers of the representation's unit (an `i32`, 2^-k for `sp<Bk>`): every value a type
+can hold is one of those, so they are exact without `Fixed128`. A range the representation
+already has is `None`, so `int in -16383..16383` is `int`. MIR slots keep their ranges for range
+analysis, but its verifier compares types without them, as without units.
 
 ### 5.4 The program model (`compiler::model`)
 
@@ -337,8 +341,8 @@ in `goto`, `done` or a program change" simple properties of the CFG.
 Each is the mode of the operation that can fail (`ArithMode` on `+` and `-`, a `Guard` on a
 division or a narrowing conversion), because the failure is only visible inside the operation:
 the `TS` skip after a sum, the compare before `DV`. A statement after it would need hidden state.
-Range analysis will remove one with a fact keyed on the operation, and the report counts the
-operations still `Checked`. Checks that aren't one operation (`while` bounds, `check()`) stay statements.
+Range analysis removes one with a fact keyed on the operation (section 5.6), and the report counts
+the operations still `Checked`. Checks that aren't one operation (`while` bounds, `check()`) stay statements.
 [ir.md](ir.md) has the details and the deferrals row.
 
 ### 5.6 Facts (`compiler::analysis`)
@@ -358,6 +362,13 @@ struct Facts {
 }
 enum Context { Job(JobId), Interrupt, Pinball, RestartPath }
 ```
+
+*As built (phase 1):* `analysis::ranges::Facts` is the ranges part, and holds less than the
+sketch: no per-slot `Range`s, only what lowering and the report read. Those are the checks
+proven unnecessary, keyed by `(BodyId, Point, Check)` where a `Point` is a block and a statement
+index; the blocks no path reaches; the branches that always go one way; and a `CheckRecord` for
+every check, with its outcome and the values that decided it. `lower` takes `&Facts`. ir.md has
+the details.
 
 ### 5.7 LIR (`compiler::lir`)
 

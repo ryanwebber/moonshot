@@ -1,0 +1,8 @@
+warning[W0002]: this quotient never fits its type
+  --> tests/programs/checks_abort.moon:11:37
+   |
+11 |     $tests::set_raw(slot: 1, value: (n / d) as sp<B3>);
+   |                                     ^^^^^^^^^^^^^^^^^ it's 14.28564453125, and `sp<B3>` holds -7.99951171875..7.99951171875
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+

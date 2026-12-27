@@ -30,13 +30,13 @@ the analyses.
 | E0109 | `main` must be a state with no parameters: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters` |
 | E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch`, `err_match_arm_types`, `err_record_type` |
 | E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand | `err_assign_to_let`, `err_asm_writes_parameter` |
-| E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). Anything else needs an `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp`, `err_match_arm_types`, `err_const_type` |
+| E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). A ranged type (semantics 2.5) also holds every value the other range has: a wider one needs `clamp` or `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp`, `err_match_arm_types`, `err_const_type`, `err_ranged_types` |
 | E0113 | A literal with a fraction has a numeric type around it to give its scale: a declared type, the other operand, or an `as` | `err_scale_untyped_fraction` |
 | E0114 | `as` converts a number to a number; `bool` isn't one | `err_scale_cast_bool` |
-| E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`), and then a unit if they have one (`sp<B9, m/s>`); `int`, `bool` and a `type` alias take none | `err_scale_bad_type_argument`, `err_unit_in_scale_slot`, `err_type_items` |
+| E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`), and then a unit if they have one (`sp<B9, m/s>`); `int`, `bool` and a `type` alias take none; only a number type has a range (`int in 0..7`) | `err_scale_bad_type_argument`, `err_unit_in_scale_slot`, `err_type_items`, `err_ranged_types` |
 | E0116 | A scale, written or computed (a product adds its operands' scales), is within ±1000 | `err_scale_out_of_range` |
 | E0117 | A unit is made of the named units (semantics 2.2), each with a power from 2 to 9 written after it (`m/s2`); programs can't define more | `err_unit_unknown` |
-| E0118 | Units agree: `+`, `-` and comparisons take one unit on both sides, a value has its place's unit (a `let`, a parameter, a return), a literal with no unit is plain, and a `for` range or `while` bound is plain (semantics 2.2, 3.1) | `err_unit_add_dimensions`, `err_unit_add_same_dimension`, `err_unit_argument`, `err_unit_compare`, `err_unit_literal_missing`, `err_unit_literal_wrong`, `err_unit_quotient_mismatch`, `err_unit_conversion` |
+| E0118 | Units agree: `+`, `-` and comparisons take one unit on both sides, a value has its place's unit (a `let`, a parameter, a return), a literal with no unit is plain, and a `for` range or `while` bound is plain, and a type range's ends are in its type's unit (semantics 2.2, 2.5, 3.1) | `err_unit_add_dimensions`, `err_unit_add_same_dimension`, `err_unit_argument`, `err_unit_compare`, `err_unit_literal_missing`, `err_unit_literal_wrong`, `err_unit_quotient_mismatch`, `err_unit_conversion`, `err_ranged_types` |
 | E0119 | `as` never converts between dimensions: `m` to `m/s` | `err_unit_cast_dimension` |
 | E0120 | A `type` item can't take a built-in type's name (`int`, `bool`, `sp`, `dp`) | `err_type_items` |
 | E0121 | A type isn't defined in terms of itself | `err_type_items`, `err_record_items` |
@@ -60,7 +60,7 @@ the analyses.
 | E0205 | A sub with no return type returns no value | `err_unexpected_return_value` |
 | E0206 | A sub with a return type returns a value | `err_missing_return_value` |
 | E0207 | Every path through a sub with a return type ends in `return` (found on MIR, so a path after a `return` or a `done` is no path) | `err_missing_return` |
-| E0208 | A literal fits in its type: an `sp<B3>` holds values strictly between -8 and 8, an `int` -16383 to 16383 | `err_literal_out_of_range`, `err_scale_literal_too_large` |
+| E0208 | A literal fits in its type: an `sp<B3>` holds values strictly between -8 and 8, an `int` -16383 to 16383, and a ranged type its range | `err_literal_out_of_range`, `err_scale_literal_too_large`, `err_ranged_types` |
 | **`@asm`** | | |
 | E0301 | The instruction is one the compiler knows (`agc::isa`) | `err_asm_unknown_instruction` |
 | E0302 | The operand is the kind the instruction takes: a variable or erasable symbol for erasable memory, a code symbol for a jump | `err_asm_operand`, `err_asm_symbol_kind` |
@@ -71,8 +71,8 @@ the analyses.
 | E0501 | A state ends with `done` (or, later, `goto`), never `return` | `err_return_in_state` |
 | E0502 | Only a state can be `done` | `err_done_in_sub` |
 | E0503 | Every path through a state ends in `done` | `err_missing_done` |
-| E0504 | A `for` range and a `while` bound are constants | `err_not_constant` |
-| E0505 | A `for` range isn't empty: `lo..hi` needs `lo <= hi` | `err_empty_range` |
+| E0504 | A `for` range and a `while` bound are constants, and so are a type range's ends | `err_not_constant`, `err_ranged_types` |
+| E0505 | A `for` range isn't empty: `lo..hi` needs `lo <= hi`, and so does a type range | `err_empty_range`, `err_ranged_types` |
 | E0506 | A `while` bound is at least 1 | `err_bad_bound` |
 | **Checks** | | |
 | E0601 | `saturate(e)` is around a `+`, `-`, `/` or `as`, and `wrap(e)` around a `+` or `-`, that doesn't already saturate or wrap | `err_nothing_to_saturate` |
@@ -84,6 +84,7 @@ the analyses.
 | E0703 | A pattern can match the scrutinee's type: `true` and `false` a `bool`, `Enum::Variant` that enum; `_` matches anything | `err_match_bad_pattern` |
 | **Warnings** | | |
 | W0001 | A literal its type rounds by more than 0.1% (`0.3` as an `sp<B9>` is 0.3125). A warning doesn't stop the build | `err_scale_literal_too_large` |
+| W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.

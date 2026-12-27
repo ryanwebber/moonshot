@@ -1,0 +1,16 @@
+warning[W0002]: this value is never in the range it's converted to
+  --> tests/programs/ranged_types.moon:23:37
+   |
+23 |     $tests::set_raw(slot: 3, value: big as Slot);
+   |                                     ^^^^^^^^^^^ every path here fails it
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this value is never in the range it's converted to
+  --> tests/programs/ranged_types.moon:24:37
+   |
+24 |     $tests::set_raw(slot: 4, value: small as Slot);
+   |                                     ^^^^^^^^^^^^^ every path here fails it
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+

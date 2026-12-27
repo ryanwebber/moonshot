@@ -347,10 +347,27 @@ reports is about paths.
   `done` (E0503): `Body::reachable` decides, on the graph alone: a constant condition doesn't
   make either side dead. A sub that returns nothing returns there instead.
 
-**The analyses** read MIR and return diagnostics or facts, and never change it. There's one
+**The analyses** read MIR and return diagnostics or facts, and never change it. There are two
 today. `analysis::check_recursion` builds the call graph and reports a cycle for each back edge
 of a depth-first search (E0401). Each cycle has a label at every call in it, on the first call
 from each caller to each callee.
+
+`analysis::ranges::analyse` is range analysis (semantics 3.2): the interval each slot's value is
+in at each point, from the types' ranges, the operations, and the conditions of the branches
+taken, with no relation between slots. Once a block's entry has grown twice, a growing interval
+jumps to the next of its slot's type's ends, its representation's, or zero (widening). It
+returns `Facts`, a side table that lowering reads:
+- `removed(body, point, check)`: the check `check` of the operation at `point` (a block and a
+  statement index) can't fail, so it lowers as the unchecked operation;
+- `live(body, block)` and `decided(body, block)`: blocks no path reaches aren't lowered, and a
+  branch that always goes one way becomes a jump;
+- `checks()`: every check with its outcome, `Removed(Proof)`, `Kept(Doubt)` or
+  `AlwaysFails(Doubt)`, and the values that decided it. The build report reads these, and
+  `analysis::ranges::warn_always_failing` warns of each that fails every time it runs (W0002).
+
+What it proves holds whatever the error policy: it assumes a failed check goes on with the
+saturated value, and knows parameters, call results and `var`s only by their types' ranges, so a
+loop over a plain `int` `var` proves nothing, and one over a ranged `var` can.
 
 **The verifier** checks:
 - every slot and block an operand or terminator names exists;
@@ -391,7 +408,7 @@ sum.
 
 **How it grows.** This is the layer most of the later phases extend, as architecture.md 5.5
 sketches. The shape stays the same: new statements, rvalues and terminators, not new layers.
-- **Phase 1:** records and options. `Facts` (5.6) arrive with range analysis.
+- **Phase 1:** records and options. `Facts` (5.6) arrived with range analysis, as a side table beside MIR.
 - **Phase 2:** `Callee` replaces `BodyId` in calls, for runtime routines.
 - **Phase 3:** `GotoState`, `Yield(Plain)`, and `Value` slots. `Done` keeps its meaning.
 - **Phase 4:** `Start`, `Schedule`, `Output`, `Yield(At)`, and `Shared` slots.
@@ -507,6 +524,9 @@ when A is ±0) in both words, and the store takes what it needs.
   the sign of their product (03002). Bits shifted out of the dividend count as not fitting.
 - **A narrowing `Convert`** checks the bits it shifts out of the top, and the words it drops,
   are zero (03004). A constant folds, saturating.
+- **A check range analysis removed** lowers as the plain code, and an `sp` sum keeps `TS` (it's
+  a cycle cheaper than `ADS`). A division whose divisor is proven nonzero has no `CCS` test; one
+  whose quotient is proven to fit skips the magnitude compare and goes straight to `DV`.
 
 **What checks cost.** In MCT, for one `let r = …` on slots, from `check_costs_match_yaagc` in
 `crates/moonshot/tests/programs.rs`, which measures each on yaAGC. A failing `Checked` case runs
@@ -516,8 +536,13 @@ under `continue`, and about 45 MCT of it is `CHKFAIL` recording the code.
 |---|---|---|---|---|
 | `sp` `+` | 8 | 7 | 18 | 63 |
 | `dp` `+` | 39 | 41 | 54 | 99 |
-| `/` | — | 43 | 20 (by zero) | 65 (by zero), 114 (quotient) |
+| `/` (to `sp<B3>`) | — | 43 | 20 (by zero) | 65 (by zero), 114 (quotient) |
 | narrowing `as` | — | 11 | 21 | 66 |
+
+With the check proven unnecessary (the `PROVEN` table, on ranged operands such as
+`Tiny = int in 0..7`): an `sp` `+` costs 6, a `dp` `+` 39 (the `wrap` cost), a narrowing `as` 8,
+and a `/` to `sp<B3>` 27. An `int / int` quotient always fits, so `(a / b) as int` keeps only the
+zero test, at 30.
 
 The intrinsics, measured the same way: `clamp` on `int`s costs 18 MCT when the value is between
 its ends, 19 below and 22 above. A `check` that holds costs 8, one that fails 52 (with
@@ -630,8 +655,10 @@ are fixed there.
 | `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
 | `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement | Phase 2's multi-instruction `@asm` blocks, with their checks |
 | `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
-| `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds, `check`) | Phase 5's range analysis, which removes a check with a fact keyed on its operation |
-| `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It gives `x`'s type and no range, since there are no ranged types yet. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | Phase 1, step 5: ranged types |
+| `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds, `check`). Range analysis removes a check with a fact keyed on its operation, `(body, Point, Check)`, and lowering emits the unchecked code for it | — (proposed as the design) |
+| `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It does when both ends are constants. With an end computed as the program runs, the result has `x`'s type, and range analysis still knows its interval. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | — (semantics 2.5 says the same) |
+| `Facts` (5.6) holds a `Range` for each slot at each point | `analysis::ranges::Facts` holds only what the passes after it read: the checks proven unnecessary, keyed by `(body, Point, Check)`, the blocks no path reaches, the branches that always go one way, and a `CheckRecord` for every check. The intervals stay inside the analysis | When a pass needs a slot's interval: WCET's loop bounds (phase 5) |
+| A `Range` is two `Fixed128` ends (5.3) | Two `i32`s in units of the representation's scale (2^-k for `sp<Bk>`). Every value a type holds is one of those, so they're exact, and a range the representation already has is `None`. The analysis's intervals are `i64`, to hold a `dp`'s | — |
 | `as` between units of one dimension multiplies by the factor (semantics 2.4) | Only a factor of exactly 1 converts (`m*rad` to `m`), with no code. Any other is E0140, with the factor in a note. Literals convert exactly at compile time | When a program needs one at run time: a multiply by the factor's nearest constant, and a range check |
 | Alarm codes are named constants, `alarm(ALM_NEG_ALT)` (semantics 10.1) | A literal, written in octal, `alarm(0o4001)`, or an `int` `const` whose value is one. The compiler's checks' block (030xx) and the runtime's (011xx and 012xx) are refused, so a program's alarm can't be taken for theirs (`compiler::alarm::AlarmCode`) | — |
 | `Rvalue::Field { x, field }` and `Rvalue::Record { fields }` (5.5) | Operands and destinations name words of a slot: `Operand::Part` and `Place::Part`, a `Part { slot, word, ty }`. A field read is an operand, not a statement and a temp, so `a.b.c + 1` is one `AD`; a nested field is one `Part` whatever its depth; and a record literal is one assignment per field, straight into the destination. An `Option`'s payload and tag are parts the same way. Records have no constants: a literal's constant fields are each a `Use` of a `Const` | — (proposed as the design) |
