@@ -20,7 +20,18 @@ cargo test
   | `// expect-error: 5:5 error[E0002]: unexpected` | Compiling must fail with an error whose primary span starts at line 5, column 5, and whose first line (`error[CODE]: message`) contains the text. |
   | `// expect-timeout: SECONDS` | The program must *not* reach `EXIT` within `SECONDS` of AGC time. |
   | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. |
+  | `// restart-at: count.yield#1, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a sleep, or the middle of a commit routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
   | `// on-error: continue` | Compile under this error policy, `abort` or `continue` (the compiler's `--on-error`). Any other value fails the test. Without it, `abort`. |
+
+  A `restart-at:` point is one the compiler names for each state `s`, or a runtime label in
+  capitals (`WAKER`: a `yield after`'s wait is over and the job not yet woken). The compiler's
+  (`crates/compiler/src/points.rs`), which `Compilation::restart_points` lists with their
+  labels: `s.entry` (the state's first instruction), `s.body` (the start of each `goto`, `yield`
+  or `done` in the body, counted together: the work since the last checkpoint is done and none
+  of it committed), `s.commit` (the commit routine that enters `s`, the commit pending),
+  `s.yield#k` (just after the `k`th yield in source order commits, where the job then gives way
+  or sleeps, and where a restart resumes) and `s.yield#k.commit` (that yield's commit routine).
+  Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`.
 
   Repeat `expect-error:` for a program with several errors: each line must match. A program
   that must fail also has a snapshot of its rendered diagnostics beside it, `<name>.stderr`, and

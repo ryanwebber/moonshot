@@ -969,6 +969,16 @@ fn lir_a_restart_resumes_only_a_state() {
 }
 
 #[test]
+fn lir_only_a_state_has_checkpoints() {
+    lir_breaks(Some(TWICE), "only a state has checkpoints", |l| {
+        let at = InstanceId::new(TWICE);
+        l.instances[at]
+            .items
+            .insert(1, Item::Label(Label::Checkpoint(at, mir::BlockId::new(0))));
+    });
+}
+
+#[test]
 fn lir_only_a_state_has_committed_values() {
     lir_breaks(Some(TWICE), "only a state has committed values", |l| {
         l.instances[InstanceId::new(TWICE)].frame.committed.push(SlotId::new(0));

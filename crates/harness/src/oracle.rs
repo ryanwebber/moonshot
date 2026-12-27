@@ -84,7 +84,12 @@ impl Script {
     }
 
     pub fn at(mut self, when: When, action: Action) -> Self {
-        if let When::Point { label, .. } = &when {
+        let labels = match &when {
+            When::Cycle(_) => &[][..],
+            When::Point { label, .. } => std::slice::from_ref(label),
+            When::Reached { labels, .. } => &labels[..],
+        };
+        for label in labels {
             if !self.points.contains(label) {
                 self.points.push(label.clone());
             }
@@ -106,6 +111,10 @@ pub enum When {
     Cycle(u64),
     /// The `hit`th time (counting from 1) the program reaches `label`.
     Point { label: String, hit: usize },
+    /// `after` MCTs past the `hit`th time (counting from 1) the program reaches any of `labels`,
+    /// counted together: one named point of a program can be several labels. A restart test's
+    /// `restart-at:` (semantics 16.6) is one of these.
+    Reached { labels: Vec<String>, hit: usize, after: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,23 +264,25 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
         }
     }
 
+    // The timed events still to come, the next last. A `Reached` event with an `after` adds one
+    // when its point is reached.
     let mut cycle_events: Vec<(u64, Action)> = script
         .events
         .iter()
         .filter_map(|event| match event.when {
             When::Cycle(cycle) => Some((cycle, event.action)),
-            When::Point { .. } => None,
+            When::Point { .. } | When::Reached { .. } => None,
         })
         .collect();
-    cycle_events.sort_by_key(|(cycle, _)| *cycle);
-    let mut cycle_events = cycle_events.into_iter().peekable();
+    let sort = |events: &mut Vec<(u64, Action)>| events.sort_by_key(|(cycle, _)| std::cmp::Reverse(*cycle));
+    sort(&mut cycle_events);
 
     // yaAGC keeps one stop cycle: the next timed event, or the end of the run.
     let stop_at_next = |debugger: &mut Debugger, next_event: Option<u64>| {
         let target = next_event.map_or(script.max_cycles, |cycle| cycle.min(script.max_cycles));
         debugger.command(&format!("until-cycle {target}")).map(drop)
     };
-    stop_at_next(debugger, cycle_events.peek().map(|(cycle, _)| *cycle))?;
+    stop_at_next(debugger, cycle_events.last().map(|(cycle, _)| *cycle))?;
 
     let mut answer = debugger.command("run")?;
     loop {
@@ -299,26 +310,42 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
                 observation.exit = Some(cycle);
                 break;
             }
-            let hit = observation.hits.iter().filter(|h| h.label == label).count();
+            let hits = |labels: &[String]| observation.hits.iter().filter(|h| labels.contains(&h.label)).count();
+            let mut scheduled = false;
             for event in &script.events {
-                if event.when
-                    == (When::Point {
-                        label: label.to_string(),
-                        hit,
-                    })
-                {
-                    act(debugger, event.action)?;
+                match &event.when {
+                    When::Cycle(_) => {}
+                    When::Point { label: at, hit } => {
+                        if at == label && hits(std::slice::from_ref(at)) == *hit {
+                            act(debugger, event.action)?;
+                        }
+                    }
+                    When::Reached { labels, hit, after } => {
+                        if labels.iter().any(|l| l == label) && hits(labels) == *hit {
+                            if *after == 0 {
+                                act(debugger, event.action)?;
+                            } else {
+                                cycle_events.push((cycle + after, event.action));
+                                scheduled = true;
+                            }
+                        }
+                    }
                 }
+            }
+            if scheduled {
+                sort(&mut cycle_events);
+                stop_at_next(debugger, cycle_events.last().map(|(cycle, _)| *cycle))?;
             }
         }
         if stopped {
             if cycle >= script.max_cycles {
                 break;
             }
-            while let Some((_, action)) = cycle_events.next_if(|(at, _)| *at <= cycle) {
+            while cycle_events.last().is_some_and(|(at, _)| *at <= cycle) {
+                let (_, action) = cycle_events.pop().expect("just looked");
                 act(debugger, action)?;
             }
-            stop_at_next(debugger, cycle_events.peek().map(|(cycle, _)| *cycle))?;
+            stop_at_next(debugger, cycle_events.last().map(|(cycle, _)| *cycle))?;
         }
         answer = debugger.command("cont")?;
     }

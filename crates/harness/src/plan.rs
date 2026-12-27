@@ -17,6 +17,13 @@
 //!   or go with `expect:` lines. Without it, a run that reaches `EXIT` must leave `FAILREG`
 //!   clear, so a check that fails unexpectedly fails the test, except for a FAILREG word an
 //!   `expect:` line names.
+//! - `// restart-at: POINT, hit N` or `// restart-at: POINT, hit N, after C cycles`, perhaps with
+//!   a comment after ` #`: a restart
+//!   test (semantics 16.6). Besides the normal run, the program runs once more for each such
+//!   line, with a GOJAM forced the `N`th time it reaches `POINT` (or `C` MCTs after), and must
+//!   still do what its `expect:` lines say. `POINT` is one the compiler names (`state.entry`,
+//!   `state.body`, `state.commit`, `state.yield#K`, `state.yield#K.commit`: see the compiler's
+//!   `points` module) or a label of the runtime, such as `WAKER`. The GOJAM must happen.
 //! - `// on-error: abort` or `// on-error: continue`: what a failed check does, the compiler's
 //!   `--on-error` option. Abort without it.
 //!
@@ -28,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 use agc::runtime::{FAILREG_WORDS, OnError};
 
-use crate::oracle::{Observation, Script, cycles};
+use crate::oracle::{Action, Observation, Script, When, cycles};
 
 pub const BLESS_ENV: &str = "MOONSHOT_BLESS";
 
@@ -54,6 +61,8 @@ pub enum CompileOutcome {
     Compiled {
         assembly: String,
         warnings: Option<String>,
+        /// The points a `restart-at:` can name, each with the labels it stands for.
+        points: Vec<(String, Vec<String>)>,
     },
     Failed {
         diagnostics: Vec<Diagnostic>,
@@ -99,6 +108,57 @@ pub struct TestPlan {
     pub alarms: [u16; 3],
     /// The error policy to compile it under.
     pub on_error: OnError,
+    /// Its `restart-at:` lines, a run each.
+    pub restarts: Vec<RestartAt>,
+}
+
+/// A `restart-at:` line: a GOJAM `after` MCTs past the `hit`th arrival at `point`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartAt {
+    pub point: String,
+    pub hit: usize,
+    pub after: u64,
+}
+
+impl std::fmt::Display for RestartAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "restart-at: {}, hit {}", self.point, self.hit)?;
+        if self.after > 0 {
+            write!(f, ", after {} cycles", self.after)?;
+        }
+        Ok(())
+    }
+}
+
+impl RestartAt {
+    /// `POINT, hit N` or `POINT, hit N, after C cycles`, then perhaps a comment: ` # why`.
+    fn parse(text: &str) -> Result<Self, String> {
+        let text = text.split_once(" #").map_or(text, |(text, _comment)| text);
+        let mut parts = text.split(',').map(str::trim);
+        let point = parts.next().filter(|p| !p.is_empty()).ok_or("needs a point")?;
+        let hit = parts
+            .next()
+            .and_then(|p| p.strip_prefix("hit "))
+            .and_then(|n| n.trim().parse().ok())
+            .filter(|&n: &usize| n > 0)
+            .ok_or("needs `hit N` after the point, N from 1")?;
+        let after = match parts.next() {
+            None => 0,
+            Some(p) => p
+                .strip_prefix("after ")
+                .and_then(|p| p.strip_suffix(" cycles"))
+                .and_then(|n| n.trim().parse().ok())
+                .ok_or("the last part is `after C cycles`")?,
+        };
+        if parts.next().is_some() {
+            return Err("too many parts".into());
+        }
+        Ok(Self {
+            point: point.to_string(),
+            hit,
+            after,
+        })
+    }
 }
 
 impl TestPlan {
@@ -108,6 +168,7 @@ impl TestPlan {
         let mut timeout = None;
         let mut alarms = None;
         let mut on_error = None;
+        let mut restarts = Vec::new();
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -121,6 +182,8 @@ impl TestPlan {
                 timeout = Some(seconds);
             } else if let Some(rest) = line.strip_prefix("expect-alarm:") {
                 alarms = Some(parse_alarms(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("restart-at:") {
+                restarts.push(RestartAt::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("on-error:") {
                 let policy =
                     OnError::from_name(rest.trim()).ok_or_else(|| format!("bad `{line}`: the policy is abort or continue"))?;
@@ -143,11 +206,15 @@ impl TestPlan {
                 );
             }
         };
+        if !restarts.is_empty() && !matches!(expectation, Expectation::Values(_)) {
+            return Err("`restart-at:` needs `expect:` lines, what the program must still do".into());
+        }
         Ok(Self {
             path: path.to_path_buf(),
             expectation,
             alarms: alarms.unwrap_or_default(),
             on_error: on_error.unwrap_or_default(),
+            restarts,
         })
     }
 
@@ -171,6 +238,51 @@ impl TestPlan {
             ),
             Expectation::Timeout { seconds } => Some(Script::to_exit().max_seconds(*seconds)),
         }
+    }
+
+    /// The script for each `restart-at:` line: the normal one, with its GOJAM. `points` are the
+    /// compiler's (see [`CompileOutcome::Compiled`]); a point that isn't one of them must be a
+    /// label of the runtime, in capitals.
+    pub fn restart_scripts(&self, points: &[(String, Vec<String>)]) -> Result<Vec<(RestartAt, Script)>, String> {
+        let script = self.script().ok_or("a program that shouldn't compile doesn't restart")?;
+        self.restarts
+            .iter()
+            .map(|restart| {
+                let labels = match points.iter().find(|(name, _)| *name == restart.point) {
+                    Some((_, labels)) => labels.clone(),
+                    None if restart.point.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) => {
+                        vec![restart.point.clone()]
+                    }
+                    None => {
+                        let known: Vec<&str> = points.iter().map(|(name, _)| name.as_str()).collect();
+                        return Err(format!(
+                            "`{restart}`: the program has no point {}. It has: {}",
+                            restart.point,
+                            known.join(", ")
+                        ));
+                    }
+                };
+                let when = When::Reached {
+                    labels,
+                    hit: restart.hit,
+                    after: restart.after,
+                };
+                Ok((restart.clone(), script.clone().at(when, Action::Gojam)))
+            })
+            .collect()
+    }
+
+    /// Checks a run with a `restart-at:`: the GOJAM happened, and the program still did what
+    /// its `expect:` lines say.
+    pub fn check_restart(&self, restart: &RestartAt, observation: &Observation) -> Result<(), String> {
+        if observation.restarts.is_empty() {
+            return Err(format!(
+                "`{restart}`: there was no GOJAM: the run never reached {} that many times, or ended \
+                 before the cycles after it",
+                restart.point
+            ));
+        }
+        self.check_run(observation).map_err(|e| format!("`{restart}`: {e}"))
     }
 
     /// Checks the compile result. Returns the assembly when the program is meant to run.
@@ -205,7 +317,7 @@ impl TestPlan {
                 self.check_snapshot(rendered).map(|()| None)
             }
             (_, CompileOutcome::Failed { rendered, .. }) => Err(format!("failed to compile:\n{rendered}")),
-            (_, CompileOutcome::Compiled { assembly, warnings }) => match warnings {
+            (_, CompileOutcome::Compiled { assembly, warnings, .. }) => match warnings {
                 Some(rendered) => self.check_snapshot(rendered).map(|()| Some(assembly.as_str())),
                 None => Ok(Some(assembly)),
             },
@@ -387,6 +499,60 @@ mod tests {
         );
         assert!(plan("// on-error: Continue\n// expect: A = 1\n").is_err());
         assert!(plan("// on-error: abort\n// on-error: continue\n// expect: A = 1\n").is_err());
+    }
+
+    #[test]
+    fn parses_restart_points() {
+        let p = plan(
+            "// expect: A = 1\n// restart-at: count.yield#1, hit 3    # asleep\n\
+             // restart-at: WAKER, hit 1, after 200 cycles\n",
+        )
+        .unwrap();
+        let at = |point: &str, hit, after| RestartAt {
+            point: point.into(),
+            hit,
+            after,
+        };
+        assert_eq!(p.restarts, [at("count.yield#1", 3, 0), at("WAKER", 1, 200)]);
+        assert!(plan("// expect: A = 1\n// restart-at: count.body\n").is_err());
+        assert!(plan("// expect: A = 1\n// restart-at: count.body, hit 0\n").is_err());
+        assert!(plan("// expect: A = 1\n// restart-at: count.body, hit 1, after 2\n").is_err());
+        assert!(plan("// expect-timeout: 1\n// restart-at: count.body, hit 1\n").is_err());
+
+        // A point is the compiler's, or a runtime label; the GOJAM goes at any of its labels.
+        let points = vec![("count.body".to_string(), vec!["L0000001".to_string(), "L0000004".to_string()])];
+        let p = plan("// expect: A = 1\n// restart-at: count.body, hit 2\n// restart-at: WAKER, hit 1\n").unwrap();
+        let scripts = p.restart_scripts(&points).unwrap();
+        assert_eq!(
+            scripts[0].1.events[0].when,
+            When::Reached {
+                labels: points[0].1.clone(),
+                hit: 2,
+                after: 0
+            }
+        );
+        assert!(scripts[0].1.points.contains(&"L0000004".to_string()));
+        assert_eq!(scripts[1].1.points.last().map(String::as_str), Some("WAKER"));
+        let p = plan("// expect: A = 1\n// restart-at: count.entry, hit 1\n").unwrap();
+        let err = p.restart_scripts(&points).unwrap_err();
+        assert!(err.contains("no point count.entry. It has: count.body"), "{err}");
+    }
+
+    #[test]
+    fn a_restart_test_needs_its_gojam() {
+        let p = plan("// expect: A = 1\n// restart-at: WAKER, hit 1\n").unwrap();
+        let mut run = Observation {
+            exit: Some(100),
+            symbols: std::iter::once("A")
+                .chain(FAILREG_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == "A"))))
+                .collect(),
+            ..Observation::default()
+        };
+        let err = p.check_restart(&p.restarts[0], &run).unwrap_err();
+        assert!(err.contains("there was no GOJAM"), "{err}");
+        run.restarts.push(crate::oracle::Restart { cycle: 50, alarm: None });
+        p.check_restart(&p.restarts[0], &run).unwrap();
     }
 
     #[test]

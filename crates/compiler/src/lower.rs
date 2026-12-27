@@ -1236,11 +1236,13 @@ impl Lowerer<'_> {
                 self.emit(Op::Return, Operand::None, *span);
             }
             Terminator::Done { span } => {
+                self.place(Label::Checkpoint(self.instance, self.block));
                 self.emit(Op::Tcf, Operand::Label(Label::Start(StartLabel::Done)), *span);
             }
             Terminator::GotoState { state, args, span } => {
                 // The arguments, evaluated in this state, go to the initialisers' parameters;
                 // the initialisers stage the new values; the commit makes them the state's.
+                self.place(Label::Checkpoint(self.instance, self.block));
                 let target = &self.mir.bodies[*state];
                 if let Some(init) = target.init {
                     let instance = self.instance_of[init];
@@ -1266,6 +1268,7 @@ impl Lowerer<'_> {
                 // deadline. After a restart, the deadline is the committed one: the wait is
                 // armed again against it, not from the restart.
                 let block = self.block;
+                self.place(Label::Checkpoint(self.instance, block));
                 self.yields.push(block);
                 self.items
                     .extend(commit(Label::YieldCommit(self.instance, block), Some(*span)));

@@ -534,6 +534,8 @@ enum Label {
     Commit(InstanceId),                                           // a state's commit routine
     YieldCommit(InstanceId, BlockId),                             // the commit routine of the yield ending a block
     Resume(InstanceId, BlockId),                                  // where the state goes on after that yield: a restart point
+    Checkpoint(InstanceId, BlockId),                              // the start of the goto, yield or done ending a block of a
+                                                                  // state: nothing jumps here; restart tests break here
 }
 enum Operand {
     None,
@@ -713,7 +715,7 @@ with `CAF` from the pool, and erasable with `CAE`.
 - every instruction in a body has a span;
 - `Data` only follows `TC CHKFAIL`, `TC ALARM`, `TC COMMIT` or `TC PHSCHNGX`;
 - a phase change is only in a commit routine, `CADR` names only one, a restart goes to a state's
-  entry or resume point or `SYSMAIN`, and only a state has committed values.
+  entry or resume point or `SYSMAIN`, and only a state has committed values and checkpoints.
 
 **Dump** of `main`. Each body's header gives its frame size in words, and the sum of its
 instructions' costs. `EXTEND` is shown with the instruction it prefixes, and counted in its
@@ -766,7 +768,10 @@ following architecture.md 5.8:
 - simple bank placement in phase 2;
 - restart tables in phase 3 (done: `CADRS`, the pool of commit routine addresses, and a name,
   `C` and seven hex digits, for each commit routine; a yield's commit routine and resume point
-  are named like block labels);
+  are named like block labels, and a checkpoint `P` and seven hex digits, numbered apart so the
+  other names don't depend on them). `points::restart_points` gives the names of
+  the labels a restart test can name (`s.entry`, `s.body`, `s.commit`, `s.yield#k`,
+  `s.yield#k.commit`: docs/testing.md), from the LIR and the layout;
 - noun tables in phase 7;
 - the interference graph, overlay and full bank placement in phase 8.
 

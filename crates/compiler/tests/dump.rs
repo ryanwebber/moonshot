@@ -100,6 +100,7 @@ fn lir() {
                 CAE i0.s1
                 XCH i2.s0
                 TC i2
+              i0.bb0.checkpoint:
                 TCF SYSDONE
             i1: sub twice  // body1, frame: 4 words, every instruction once: 22 MCT
               i1:
@@ -204,7 +205,7 @@ fn assembly() {
             		XCH	W0000002 + 1
             		TC	F0000002
             		# done;
-            		TCF	SYSDONE
+            P0000000	TCF	SYSDONE
 
             # SUB twice (main.moon:7:5)
             		# sub twice(n: int) -> int {

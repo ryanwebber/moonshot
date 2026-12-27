@@ -17,7 +17,7 @@ pub mod rng;
 pub mod sweep;
 
 pub use oracle::{Action, Observation, Oracle, Script, When, YaAgc};
-pub use plan::{CompileOutcome, Diagnostic, Severity, TestPlan};
+pub use plan::{CompileOutcome, Diagnostic, RestartAt, Severity, TestPlan};
 
 use std::{
     path::{Path, PathBuf},

@@ -19,6 +19,7 @@ pub mod lower;
 pub mod mir;
 pub mod mir_build;
 pub mod pattern;
+pub mod points;
 pub mod promote;
 pub mod report;
 pub mod resolve;
@@ -89,6 +90,7 @@ pub struct Compilation {
     facts: Option<analysis::ranges::Facts>,
     lir: Option<Lir>,
     assembly: Option<String>,
+    points: Vec<points::RestartPoint>,
 }
 
 impl Compilation {
@@ -116,6 +118,13 @@ impl Compilation {
     #[must_use]
     pub fn assembly(&self) -> Option<&str> {
         self.assembly.as_deref()
+    }
+
+    /// The points a restart test can force a GOJAM at, with their labels in the assembly: empty
+    /// unless the program compiled.
+    #[must_use]
+    pub fn restart_points(&self) -> &[points::RestartPoint] {
+        &self.points
     }
 
     /// The LIR, if the compiler got as far as building it.
@@ -156,6 +165,7 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         facts: None,
         lir: None,
         assembly: None,
+        points: Vec::new(),
     };
     run(&mut c, entry, options);
     c.diagnostics.sort();
@@ -228,5 +238,6 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     verified(|| lir.verify());
     let layout = Layout::new(&lir);
     c.assembly = Some(emit::emit(&lir, &layout, options.on_error, &c.sources, &c.interner));
+    c.points = points::restart_points(mir, &lir, &layout, &c.interner);
     c.lir = Some(lir);
 }
