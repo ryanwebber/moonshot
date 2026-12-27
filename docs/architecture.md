@@ -1,0 +1,663 @@
+# Moonshot architecture (draft)
+
+This is the target architecture for the whole toolchain: everything [semantics.md](semantics.md)
+designs. It also says how the architecture grows, phase by phase, through
+[implementation-plan.md](implementation-plan.md). The semantics doc says *what* the language
+means. This doc says *how the toolchain is built* to deliver it.
+
+Contents:
+1. [Goals and constraints](#1-goals-and-constraints)
+2. [The systems](#2-the-systems)
+3. [Repository and crate layout](#3-repository-and-crate-layout)
+4. [The compiler pipeline](#4-the-compiler-pipeline)
+5. [Major data structures](#5-major-data-structures)
+6. [The analyses](#6-the-analyses)
+7. [The backend](#7-the-backend)
+8. [The runtime and its interface](#8-the-runtime-and-its-interface)
+9. [Diagnostics and reports](#9-diagnostics-and-reports)
+10. [Correctness](#10-correctness)
+11. [Testing](#11-testing)
+12. [Fast, simple, maintainable](#12-fast-simple-maintainable)
+13. [How the architecture grows, phase by phase](#13-how-the-architecture-grows-phase-by-phase)
+14. [Decisions to make, and when](#14-decisions-to-make-and-when)
+
+---
+
+## 1. Goals and constraints
+
+**What the toolchain must do:**
+- compile a Moonshot program, together with a runtime adapted from Luminary, into one AGC rope;
+- prove what the language promises: units and scales, checked arithmetic, restart safety, one
+  writer, untorn reads, timing, load and capacity. It reports what it couldn't prove;
+- run programs on yaAGC, under test, including forced restarts and crew input;
+- explain itself: errors a programmer can act on, and a build report they can trust.
+
+**Constraints that shape everything:**
+- **Programs are small.** The whole rope is 36 K words of fixed memory and 2 K of erasable.
+  Whole-program compilation is cheap, so there's no need for incremental compilation, separate
+  compilation or a linker. Every analysis can see the whole program.
+- **The target is one machine.** There's no portability layer and no target abstraction. The AGC
+  is the IR's last layer, not a plugin behind a trait.
+- **yaYUL and yaAGC are the ground truth** for assembly and execution. They're pinned, built from
+  source, and never reimplemented without a reason and a cross-check (section 14).
+- **No new dependencies from crates.io.** The build sandbox here can't reach it. Today's
+  dependencies are `anyhow`, `lalrpop` and `lalrpop-util`, plus `indoc` for tests. The small
+  things we'd otherwise pull in, a diagnostic renderer and a JSON writer, we write.
+- **One person directs it, and many agents build it.** The architecture has to be easy to pick up
+  cold: obvious places for things, narrow interfaces, and tests that say what broke.
+
+---
+
+## 2. The systems
+
+```
+                ┌────────────────────────────────────────────────────────────┐
+                │                    moonshot (the CLI)                      │
+                │      build · run · test · report · dump · explain          │
+                └───────┬───────────────────────────┬────────────────────────┘
+                        │                           │
+          ┌─────────────▼─────────────┐   ┌─────────▼──────────────────────┐
+          │        the compiler        │   │         the harness            │
+          │ syntax → HIR → MIR → LIR   │   │ test plans, oracles, sweeps,   │
+          │ analyses · layout · emit   │   │ keys, cycle measurement        │
+          └──┬──────────┬──────────┬───┘   └──────┬───────────────┬─────────┘
+             │          │          │              │               │
+   ┌─────────▼──┐ ┌─────▼──────┐ ┌─▼───────────┐ ┌▼────────────┐ ┌▼────────────────┐
+   │ the AGC    │ │ the runtime│ │ the reports │ │ yaYUL/yaAGC │ │ the reference   │
+   │ model: ISA,│ │ Luminary   │ │ build, mem, │ │ (pinned,    │ │ model (shared   │
+   │ costs,     │ │ source +   │ │ timing,     │ │  external)  │ │  with the AGC   │
+   │ arithmetic │ │ interface  │ │ trusted     │ │             │ │  model)         │
+   └────────────┘ └────────────┘ └─────────────┘ └─────────────┘ └─────────────────┘
+```
+
+| System | What it owns | Doesn't own |
+|---|---|---|
+| **The compiler** | turning source into a rope, and every static check | running anything |
+| **The AGC model** | facts about the machine: instructions, operands, cycle costs, registers each one reads and writes, ones'-complement arithmetic, the interpreter's operations and costs | anything about Moonshot |
+| **The runtime** | the Luminary-derived AGC source, and the interface that tells the compiler what each runtime routine is: type, effect, cost, allowed contexts | compiling |
+| **The harness** | running tests: planning them from headers, driving yaAGC, forcing restarts, feeding keys, measuring cycles, checking results | knowing how the compiler works inside |
+| **The reports** | the build report's data model and its text and JSON forms | computing the facts: analyses do that |
+| **The CLI** | the commands, and wiring the rest together | logic of its own |
+| **External tools** | yaYUL (assembler) and yaAGC (simulator), pinned and built by `scripts/install-agc-tools.sh` | |
+
+**The AGC model is the one place the machine is described.** The backend uses it to emit and
+count instructions. The `@asm` checker uses it to see what a block writes. WCET uses its costs.
+The constant folder and the test oracle both use its arithmetic. One table, so they can't
+disagree.
+
+---
+
+## 3. Repository and crate layout
+
+One Cargo workspace with a handful of crates. Each one exists because it's a real boundary,
+either of dependencies or of build time. The LALRPOP build is the slow part, so it gets its own
+crate.
+
+```
+moonshot/
+├── Cargo.toml                 workspace
+├── crates/
+│   ├── agc/                   the AGC model: isa.rs, cost.rs, arith.rs, interp.rs
+│   ├── syntax/                lexer, LALRPOP grammar, AST, spans, source map
+│   ├── compiler/              HIR, types, MIR, analyses, LIR, layout, emit, reports
+│   ├── harness/               test plans, yaAGC driver, sweeps, keys, observations
+│   └── moonshot/              the CLI binary; thin
+├── runtime/
+│   ├── luminary/              extracted Luminary source, as close to the original as possible
+│   ├── adapted/               our changes, one file per adaptation
+│   ├── interface.moon         what the compiler knows about each runtime routine
+│   └── erasable.agc           the runtime's erasable map
+├── tests/
+│   ├── programs/              run tests and error tests, by area: arith/, states/, restart/ …
+│   ├── diagnostics/           .moon + .stderr snapshot pairs
+│   ├── runtime/               assembly-only tests of the runtime
+│   └── generated/             seeds and saved failing cases for the generated tests
+├── docs/                      semantics, architecture, implementation plan, testing, luminary notes
+└── scripts/                   tool installation, nightly sweeps
+```
+
+| Crate | Depends on |
+|---|---|
+| `agc` | nothing |
+| `syntax` | nothing (`lalrpop-util`) |
+| `compiler` | `agc`, `syntax` |
+| `harness` | `agc` (to decode words), and the compiler only through its public `compile()` and `Output` |
+| `moonshot` (CLI) | all of them |
+
+The harness doesn't reach into compiler internals. It sees a rope, a listing, a symbol table and
+the report, exactly as a user would. That keeps tests honest, and lets the compiler change
+inside without touching them.
+
+---
+
+## 4. The compiler pipeline
+
+```
+ files ──► SourceMap
+             │ lex                      (syntax)
+             ▼
+           tokens ──► parse ──► AST     (syntax: spans on every node)
+                                 │ resolve + elaborate
+                                 ▼
+                          HIR + ProgramModel   (names, types, units, scales, ranges; jobs,
+                                 │               states, tasks, programs, shared, outputs)
+                                 │ typecheck · const-eval
+                                 ▼
+                                MIR      one CFG per body: state, sub, task, verb, initialiser
+                                 │ analyses ─► Facts (ranges, effects, contexts, writers, liveness)
+                                 │ check elimination · phase splitting · yield promotion
+                                 ▼
+                                LIR      AGC instructions, per body, per context instance
+                                 │ WCET · inhibited stretches · @asm checks
+                                 ▼
+                              Layout     erasable allocation and overlay, bank placement,
+                                 │       restart tables, noun tables
+                                 ▼
+                               emit ──► program.agc + runtime ──► yaYUL ──► rope + listing
+                                                                              │
+                                                              Report ◄────────┘ (addresses)
+```
+
+**Rules for the pipeline:**
+- **Passes are functions.** Each takes its input by reference, returns a new value or facts, and
+  pushes diagnostics into a sink. No pass mutates an earlier layer. There's no global state.
+- **Each layer is checked on the way out.** A verifier runs after every pass that builds or
+  rewrites a layer, in debug builds and in tests: well-formed CFGs, every slot typed, every
+  checkpoint where the rules want one. A broken invariant is a compiler bug, and it's caught at
+  the pass that broke it.
+- **Errors stop at phase boundaries, not at the first one.** Parse errors stop before resolution.
+  Type errors stop before MIR. Analysis errors stop before the backend. Within a phase, collect
+  everything.
+- **The order is fixed and written in one function**, `compile()`, which reads top to bottom
+  like the diagram. There's no pass manager and no plugin registry.
+- **Every layer can be dumped.** `moonshot dump --hir/--mir/--lir/--layout` prints a stable text
+  form. It's the main debugging tool and the format of the few snapshot tests.
+
+**Why three IRs.** Each one exists for a kind of reasoning the others make awkward:
+- **HIR** is the source with meaning attached. Types and units are checked against what the
+  programmer wrote, so errors point at the code they wrote.
+- **MIR** is where the language's semantics are explicit: checks, commits, checkpoints, effects
+  and contexts are all visible as operations and terminators, so the analyses are graph
+  problems.
+- **LIR** is where cost and placement are explicit: real instructions with real cycle counts.
+
+Fewer layers would push AGC details into the analyses, or language rules into codegen. More
+layers would be ceremony.
+
+---
+
+## 5. Major data structures
+
+These are sketches. The shapes and ownership matter; the exact fields will move.
+
+### 5.1 Conventions
+
+- **Arenas and typed indices**, not `Rc` graphs. `IndexVec<StateId, State>`, `IndexVec<SlotId,
+  Slot>`. Ids are `u32` newtypes. Cross-references are ids, so the structures are plain data:
+  easy to dump, to compare and to test. Today's `Rc<Function>` call graph is replaced by this.
+- **Interned names**: one `Symbol(u32)` per distinct identifier, in an interner owned by the
+  compilation.
+- **Spans everywhere**: `Span { file: FileId, lo: u32, hi: u32 }`. Every HIR node and every MIR
+  statement carries one, so any later error can point at source.
+- **Owned by a `Compilation`**, which holds the source map, the interner, the diagnostics sink,
+  and each layer once it's built. Layers are immutable once built.
+
+### 5.2 Source and diagnostics (`syntax`)
+
+```rust
+struct SourceMap { files: IndexVec<FileId, SourceFile> }      // text + line starts
+struct Span { file: FileId, lo: u32, hi: u32 }
+
+struct Diagnostic {
+    code: Code,                     // E0301 …; stable, documented, links to a semantics section
+    severity: Severity,             // Error | Warning | Note
+    message: String,
+    primary: Label,                 // the span and what's wrong there
+    secondary: Vec<Label>,          // "the other writer is here"
+    notes: Vec<String>,             // why the rule exists, in one line
+    help: Option<String>,           // what to do
+}
+struct Label { span: Span, text: String }
+```
+
+### 5.3 Types (`compiler::types`)
+
+The type system is small, so types are a single enum, interned into a table so they can be
+compared by id.
+
+```rust
+enum Ty {
+    Int,                                    // one word, scale B14, no unit
+    Bool,
+    Fixed { words: Words, scale: i8, unit: Unit, range: Option<Range> },   // sp/dp, ranged or not
+    Vec { elem: TyId, len: u8 },            // vec<sp>/vec<dp>: three components
+    Mat { elem: TyId },
+    Record(RecordId),
+    Option(TyId),
+    Time,                                   // dp<B28, cs>, with its own rules
+    Task, Noun, Key,                        // the built-in handles
+}
+enum Words { Single, Double }
+
+struct Unit { dims: [i8; 3], named: NamedUnit }   // exponents of length, time, mass,
+                                                   // plus angle units, which are dimensionless
+struct Range { lo: Fixed128, hi: Fixed128 }        // exact rationals in the type's scale
+```
+
+Scales and ranges use exact arithmetic (`Fixed128`, an `i128` with a binary point), never
+floats. A `0.6667Hz` literal is converted once, with its rounding error reported if it's too
+large for its scale.
+
+### 5.4 The program model (`compiler::model`)
+
+The whole-program structure, built during elaboration. Analyses that need the whole program,
+such as writers per program, contexts and load, work on this.
+
+```rust
+struct ProgramModel {
+    programs: IndexVec<ProgramId, Program>,   // jobs, tasks, on_error, safe, load_limit, background
+    jobs:     IndexVec<JobId, Job>,           // priority, start state, on_error, group (assigned)
+    states:   IndexVec<StateId, State>,       // params, values, body: BodyId, job: JobId
+    tasks:    IndexVec<TaskId, Task>,         // period, budget, interrupt, body
+    subs:     IndexVec<SubId, Sub>,
+    verbs:    IndexVec<VerbId, Verb>,
+    nouns:    IndexVec<NounId, Noun>,
+    shared:   IndexVec<SharedId, Shared>,     // type, initialiser
+    outputs:  IndexVec<OutputId, Output>,     // from the runtime interface: throttle, jets, discretes
+    runtime:  IndexVec<RtFnId, RuntimeFn>,    // signature, effect, cost, contexts, interp use
+}
+```
+
+### 5.5 MIR (`compiler::mir`)
+
+One `Body` per state, sub, task, verb and initialiser block. A CFG of basic blocks over typed
+slots. Small and explicit: everything the semantics doc says happens is an operation here.
+
+```rust
+struct Body { kind: BodyKind, slots: IndexVec<SlotId, SlotDecl>, blocks: IndexVec<BlockId, Block> }
+struct SlotDecl { ty: TyId, kind: SlotKind, span: Span }   // Local | Param | Value | Shared(SharedId) | Temp
+struct Block { stmts: Vec<Stmt>, term: Terminator }
+
+enum Stmt {
+    Assign { dst: SlotId, rv: Rvalue, span: Span },
+    Check  { kind: CheckKind, on: SlotId, span: Span },       // overflow, div, narrowing, check()
+    Call   { dst: Option<SlotId>, callee: Callee, args: Vec<Operand>, span: Span },
+    Output { out: OutputId, args: Vec<Operand>, span: Span }, // via the runtime interface
+    Start  { job: JobId, args: Vec<Operand>, span: Span },    // journaled with the next commit
+    Schedule { task: TaskId, after: Operand, span: Span },
+    Asm    { block: AsmId, span: Span },
+}
+enum Rvalue {
+    Use(Operand),
+    Binary { op: BinOp, mode: ArithMode, l: Operand, r: Operand },  // mode: Checked|Saturate|Wrap
+    Unary  { op: UnOp, x: Operand },
+    Convert { x: Operand, to: TyId, mode: ArithMode },
+    Intrinsic { f: Intrinsic, args: Vec<Operand> },       // dot, cross, sqrt …: marked interpretive
+    Field { x: Operand, field: u8 }, Record { fields: Vec<Operand> }, Some(Operand), None,
+}
+enum Terminator {
+    Goto(BlockId),
+    Branch { cond: Operand, then: BlockId, else_: BlockId },
+    Match  { on: Operand, arms: Vec<(Pattern, BlockId)> },
+    Yield  { kind: YieldKind, next: BlockId },             // a checkpoint: Plain | At(t) | Flash(req)
+    GotoState { state: StateId, args: Vec<Operand> },      // stage, commit, enter
+    Done,
+    ProgramChange { to: ProgramId },
+    Return(Option<Operand>),                               // subs only
+    Unreachable,
+}
+```
+
+**Checks are statements, not hidden in operators.** Range analysis removes them, the report counts
+them, and the verification mode (section 10) turns removed ones into traps. **Checkpoints are
+terminators.** That makes "a `once` call must be followed by a checkpoint" and "every path ends
+in `goto`, `done` or a program change" simple properties of the CFG.
+
+### 5.6 Facts (`compiler::analysis`)
+
+Analyses return facts, keyed by ids, and never rewrite MIR themselves. The passes after them
+read the facts.
+
+```rust
+struct Facts {
+    ranges:   HashMap<(BodyId, SlotId, Point), Range>,   // or per-block summaries
+    effects:  IndexVec<SubId, Effect>,                   // Repeatable | Once
+    contexts: IndexVec<SubId, ContextSet>,               // which contexts reach each sub
+    writers:  HashMap<(ProgramId, Writable), Context>,   // Writable = Shared(id) | Output(id)
+    exposed_reads: HashSet<(BodyId, Point)>,             // reads that need INHINT
+    live_across_yield: HashMap<(BodyId, YieldId), Vec<SlotId>>,
+    checks:   Vec<CheckRecord>,                          // every check, kept or removed, and why
+}
+enum Context { Job(JobId), Interrupt, Pinball, RestartPath }
+```
+
+### 5.7 LIR (`compiler::lir`)
+
+AGC code per **body instance**: one instance per (body, context), because subs get one workspace
+copy per context.
+
+```rust
+struct LirBody { instance: InstanceId, items: Vec<Item> }
+enum Item {
+    Label(LabelId),
+    Insn { op: agc::Op, operand: Operand, span: Span },   // basic instruction; cost from agc::cost
+    Interp(Vec<agc::InterpOp>),                            // a packed interpretive region
+    Data(Word),                                            // constants in fixed memory
+    InhibitBegin, InhibitEnd,                              // markers: INHINT/RELINT, for the stretch analysis
+    CheckpointMark(PhaseId),                               // for listings, restart-at points, the report
+}
+enum Operand { None, Slot(SlotRef), Label(LabelId), Const(ConstId), Channel(u16), Register(Reg) }
+```
+
+LIR is still symbolic: slots, not addresses; labels, not banks. Layout makes it concrete.
+
+### 5.8 Layout (`compiler::layout`)
+
+```rust
+struct Layout {
+    erasable: IndexVec<SlotRef, ErasableAddr>,     // after overlay: many slots, one address
+    regions:  Vec<Region>,                         // class, lifetime, members, size; for the report
+    placement: IndexVec<InstanceId, Bank>,         // code banks
+    restart_tables: Vec<RestartEntry>,             // (group, phase) → entry label
+    noun_tables: Vec<NounEntry>,
+}
+```
+
+The overlay is computed from an **interference graph** of lifetime classes. Two job values
+interfere if the same job's states hold both at once, or if their jobs can be live together in
+one program. Sub workspaces interfere along the call graph, within one context. Erasable is
+then assigned greedily, largest first. That's simple and predictable, and the report shows the
+result.
+
+### 5.9 The report (`compiler::report`)
+
+```rust
+struct Report {
+    checks:   Vec<CheckLine>,        // remaining runtime checks with spans
+    memory:   MemoryReport,          // fixed per bank, erasable per class, overlay savings
+    timing:   TimingReport,          // WCET per task, segment, verb; load per program; latency
+    capacity: CapacityReport,        // groups, core sets, VAC areas, Waitlist slots: used / available
+    trusted:  Vec<TrustedItem>,      // runtime declarations, @asm blocks, budgets
+}
+```
+
+The report is data first. Text and JSON are two renderings of the same struct, and tests read
+the JSON.
+
+---
+
+## 6. The analyses
+
+All run on MIR plus the program model, in a fixed order. Each states what it assumes and what it
+produces.
+
+| # | Analysis | Input | Produces | Rules it enforces (semantics §) |
+|---|---|---|---|---|
+| 1 | **Call graph** | MIR | edges, SCCs | no recursion (4) |
+| 2 | **Contexts** | call graph, model | `ContextSet` per sub; body instances | task/verb restrictions (8.2, 9.3), workspace copies (8.4) |
+| 3 | **Effects** | call graph, runtime interface | `Effect` per sub | once must precede a checkpoint; initialisers repeatable; no once in tasks (6.4) |
+| 4 | **Writers** | contexts, model | writer per program per shared/output | one writer (8.3, 13); pinball-owned loads |
+| 5 | **Ranges** | MIR, types | interval per slot per point | check elimination, always-failing warnings (3.2) |
+| 6 | **Liveness across yields** | MIR | promoted locals | yield splitting (7) |
+| 7 | **Exposed reads** | writers, contexts | reads needing INHINT, double-buffered task data | untorn reads (8.3), task stores (8.2) |
+| 8 | **Path endings** | MIR | — | every path ends (6.3); once placement |
+| 9 | **WCET** (on LIR) | LIR, agc costs, runtime costs | WCET per instance and segment | budgets, deadlines (12) |
+| 10 | **Inhibited stretches** (on LIR) | LIR | longest stretch | blocking in response time (12.3) |
+| 11 | **Load and response time** | WCET, periods, model | per-program load, latencies | load limit, deadlines (12.3) |
+| 12 | **Capacity** | model, layout | counts vs runtime tables | 12.4 |
+
+**Keep each analysis simple enough to explain in its error message.** Ranges are intervals with
+path conditions, nothing relational. WCET is the longest path over a DAG, with loops multiplied by
+their bounds; no cache, and no pipeline to model on the AGC. Response time is the textbook
+fixed-priority recurrence. If a programmer can't predict an analysis, they can't fix what it
+reports.
+
+---
+
+## 7. The backend
+
+**MIR → LIR lowering** is a set of templates, one per MIR operation and type, written in terms
+of the AGC model:
+- A, L and Q are the only registers. There's no register allocator: every MIR slot lives in
+  erasable, and an expression is evaluated through A (and L for doubles) with temporaries in the
+  body's workspace. That's how Luminary's hand code works, and it keeps lowering predictable.
+- A check lowers to its skip-and-alarm pattern (`TS` overflow skip, the magnitude compare before
+  `DV`), or to a saturating variant.
+- Interpretive operations are grouped into **maximal interpretive regions** before lowering.
+  Consecutive `vec<dp>` work becomes one `TC INTPRET … EXIT` region, so the entry cost is paid
+  once.
+- `GotoState`, `Yield`, `Done` and `ProgramChange` lower to the commit sequence (semantics 16.7),
+  produced by one function, which is the only code that knows the journal protocol.
+- A small peephole pass over LIR: redundant loads and stores, and `TCF` to the next label.
+  Nothing clever: the listing should still read like the source.
+
+**Layout** (5.8) assigns erasable, places code in banks, inserts `BANKCALL`/`POSTJUMP` and
+`EBANK=` where an instance calls across banks, and generates the restart and noun tables.
+
+**Emit** writes one yaYUL source file: the program's code and data, then `$`-includes of the
+runtime. It runs yaYUL, and reads the listing back for the symbol table and addresses. The
+harness and the report use that table. The compiler never guesses an address.
+
+**The `@asm` checker** decodes each block's instructions with the AGC model. It compares what
+the instructions write and clobber with the declaration, and counts the block's cost when it has
+no backward jumps.
+
+---
+
+## 8. The runtime and its interface
+
+- **`runtime/luminary/`** is extracted Luminary source, as close to verbatim as yaYUL allows,
+  with Luminary's labels and comments. A diff against the original shows only cuts.
+- **`runtime/adapted/`** holds each change the design needs, one file and one commit each. Every
+  one has a test that fails on unmodified Luminary:
+  - the `PHASCHNG` variant;
+  - the commit-pending check;
+  - restart-loop escalation;
+  - T5RUPT dispatch;
+  - latched discretes;
+  - pinball's untorn reads and blank registers.
+- **`runtime/interface.moon`** is the only description of the runtime the compiler uses. It's
+  Moonshot syntax with one extra form, accepted only in this file:
+
+  ```moonshot
+  extern fn now() -> time
+      { label: "CLOCKNOW", effect: repeatable, cost: 4mct, contexts: any, interp: false }
+  extern output set_thrust(value: Thrust)
+      { label: "SETTHRST", effect: repeatable, cost: 40mct, contexts: [job, interrupt] }
+  ```
+
+  Every `cost` here is **trusted**, so it's listed in the report, and a harness test measures
+  each one on yaAGC so the declaration can't drift from the code.
+- **`runtime/erasable.agc`** is the runtime's own erasable map. The compiler allocates around it.
+
+---
+
+## 9. Diagnostics and reports
+
+**Every rule in the semantics doc has a diagnostic code.** For example, `E0803`: "a shared
+variable has two writers in one program", linked to section 8.3. That gives:
+- a table in `docs/diagnostics.md` from each code to its rule, its section, an example, and the
+  test that covers it;
+- `moonshot explain E0803`, which prints that entry;
+- traceability. A rule with no code isn't enforced. A code with no test isn't tested. A script
+  checks both.
+
+**What a good message has**, as the plan's "Points of focus" says: what's wrong, where (with the other
+place, when there's one), why the rule exists in a line, and what to do. The renderer prints the
+source with carets, like rustc, in about 200 lines of our own code.
+
+**The build report** is the user interface of the analyses (5.9). `moonshot build` prints a
+one-screen summary. `moonshot report` prints the full text, or `--json`.
+
+---
+
+## 10. Correctness
+
+**Three lines of defence, from cheapest to strongest.**
+
+**1. Invariants, checked at every pass boundary.** There's a verifier for each layer. Debug
+builds and every test run them. Ids are typed, so a `StateId` can't index the slots table.
+
+**2. Every analysis is checked against execution.** An analysis that's wrong in the safe
+direction costs a little. One that's wrong the other way breaks a promise. So each analysis that
+removes something or claims something has a dynamic counterpart that the test suite runs:
+
+| Static claim | How tests check it |
+|---|---|
+| range analysis removed a check | **verification mode** (`--verify-analyses`): removed checks are compiled as traps that raise a distinctive alarm. Every test runs in this mode too; a trap firing is a compiler bug. |
+| WCET bound | the harness measures each segment on yaAGC; measured > static fails the test |
+| one writer, contexts | in verification mode, writes to shared data and outputs go through a tagged path that records the context; the harness checks the log against the writer table |
+| overlay is safe | verification mode fills each overlaid region with a pattern on entry; reading the pattern traps |
+| a commit is atomic | the restart sweep (section 11) |
+| a runtime cost declaration | measured on yaAGC by a harness test |
+
+Verification mode is a compiler flag, not a different compiler, so it tests the real one.
+
+**3. Differential testing against the reference model.** `agc::arith` is a precise Rust model of
+ones'-complement `sp`/`dp` arithmetic, scaling, saturation, −0, and the interpreter's operations.
+- It's tested directly against yaAGC: single instructions, on random operands.
+- It is the compiler's constant folder, so folding at compile time and running on the AGC can't
+  disagree.
+- It's the oracle for generated tests: random typed expressions are compiled, run, and compared
+  with the model, including which check fails.
+
+The model is shared, so a bug in it could hide in both. The direct instruction-level comparison
+with yaAGC is what guards against that, and it runs in CI.
+
+**What isn't proved, and is said so.** The runtime code, interface costs, and `@asm` blocks are
+trusted. They're listed in every report, and kept small.
+
+---
+
+## 11. Testing
+
+### 11.1 The harness's structure
+
+```
+ .moon file + header lines ──► TestPlan ──► compile (in-process) ──► Output
+                                   │                                   │
+                                   │           ┌───────────────────────┘
+                                   ▼           ▼
+                              Oracle::run(rope, Script) ──► Observation ──► assertions
+```
+
+- **`TestPlan`** comes from the header lines:
+  - `expect:`, `expect-error:` (with a location), and `expect-alarm:`;
+  - `restart-at:`, `sweep:` and `keys:`;
+  - `expect-report:` (JSON paths, e.g. `checks.remaining = 1`);
+  - `timeout:`.
+- **`Script`** is what to do to the running machine: GOJAM at a point, keys to press, symbols to
+  read, segments to time.
+- **`Oracle`** is a trait with one implementation today: yaAGC, driven through its debugger and
+  DSKY socket. A second implementation (section 14) would slot in here and be checked against the
+  first.
+- **`Observation`** is plain data: exit, symbols, alarms raised, the DSKY's display, output
+  channels, and cycle counts per segment. Assertions compare it with the plan.
+
+### 11.2 The kinds of test
+
+| Kind | Lives in | Runs |
+|---|---|---|
+| Unit tests | each crate | every `cargo test` |
+| Run, error and report tests | `tests/programs/<area>/` | every `cargo test`, in parallel |
+| Diagnostic snapshots | `tests/diagnostics/` | every `cargo test`; `MOONSHOT_BLESS=1` rewrites them |
+| IR snapshots | a few, for the trickiest lowerings | every `cargo test` |
+| Runtime tests (assembly only) | `tests/runtime/` | every `cargo test` |
+| Differential (model vs yaAGC, programs vs model) | generated, seeded | a small run always; a large run nightly |
+| Restart sweeps | `tests/programs/restart/`, with a `sweep:` header | small ones always; full ones nightly |
+| Verification mode | every run test, a second time | always |
+| Luminary comparison (P66) | `tests/bench/` | nightly; the numbers are kept in the report history |
+
+**The restart sweep.** For a program with a `sweep:` header:
+1. Run it once to record every instruction address it executes.
+2. Then, for each address (or every Nth one, for big programs), run it again with a GOJAM when
+   it first reaches that address.
+3. Check the final result every time.
+
+This is the strongest test of the commit protocol, and it's embarrassingly parallel.
+
+### 11.3 Rules
+
+- Every rule in the semantics doc has a code (section 9), and every code has an error test.
+- Every feature has a run test, plus a sweep if it touches a commit.
+- Every bug fixed gets the test that would have caught it.
+- Generated tests print their seed, and a failing seed is saved under `tests/generated/` as a
+  fixed test.
+- CI stays under about 5 minutes. The rest runs nightly (`scripts/nightly.sh`, and a scheduled
+  workflow).
+
+---
+
+## 12. Fast, simple, maintainable
+
+**Fast**
+- **Compile time isn't a problem**: programs are tiny. Keep it that way: no quadratic passes
+  over the whole program, and analyses that run per body where they can. The target is under
+  100 ms for a whole P63–P66 build, with yaYUL taking most of it.
+- **Test time is the real cost.** Every run starts yaAGC, and sweeps start it thousands of
+  times. So:
+  - tests run in parallel, each in its own directory (as today);
+  - the runtime is assembled with the program every time, because yaYUL has no linker, so
+    measure that early;
+  - a sweep reuses one yaAGC process per worker where the debugger allows it;
+  - if sweeps are still too slow, see the simulator decision in section 14.
+- `--release` for the generated-test and sweep runs.
+
+**Simple**
+- One pipeline, written as one function. No pass manager, no query engine, no incremental
+  compilation, no target abstraction, no plugin points.
+- Enums and `match`, not trait hierarchies. A trait only where there really are two
+  implementations: `Oracle`, and the diagnostic sink in tests.
+- Data in arenas, referenced by ids. Easy to print, compare and test.
+- The AGC is described once (`agc`), and the journal protocol is generated by one function.
+- No speculative generality. The language is for one machine, and the compiler is too.
+
+**Maintainable**
+- **Find things by concept.** A rule lives in one analysis, its message has one code, its test
+  is named after the code, and `docs/diagnostics.md` links all three to its section of the
+  semantics doc.
+- **Narrow interfaces between crates.** The harness sees only `compile()`'s output, and the
+  compiler sees only the AGC model and the runtime interface.
+- **Every layer dumps as text**, so a bug report is "here's the MIR".
+- **The docs stay true.** A change to a rule changes semantics.md, the diagnostic table and the
+  test together. This doc changes when a boundary in it changes.
+- **Readable generated code.** The listing interleaves source lines as comments, so assembly can
+  be traced back to the source by eye.
+
+---
+
+## 13. How the architecture grows, phase by phase
+
+The architecture isn't built first and filled in later. Each phase of the implementation plan
+builds the parts it needs, in their final shape but with only the cases it needs.
+
+| Plan phase | Systems and structures it adds or grows |
+|---|---|
+| **0. Foundations** | Workspace and crates. `syntax`: lexer, spans, `SourceMap`, `Diagnostic` and the renderer. `compiler`: `Compilation`, HIR, MIR and LIR with only today's features (`Int`, calls, `let`, `+`), the verifiers, and `dump`. `agc`: the ISA table and costs for the instructions we emit. `harness`: `TestPlan`, `Oracle` (yaAGC), `Observation`, located `expect-error`, snapshots, cycle measurement. Diagnostic codes for the existing errors. `docs/ir.md`. |
+| **1. Sequential language** | `Ty` grows to `Fixed`, `Unit`, `Range`, `Record`, `Option`, `Vec<sp>`. MIR: `Check`, `ArithMode`, `Branch`/`Match`. Analyses 1, 5 and 8. `agc::arith` (the model) and the constant folder on top of it. Differential tests. The report, with its checks section. Verification mode for removed checks. |
+| **2. Runtime** | `runtime/` with Luminary extracts and the adaptations. `interface.moon` and the `extern` form. Emit includes the runtime, and the listing reader learns banks. Simple bank placement in layout. `tests/runtime/`. |
+| **3. States and restarts** | Model: states, jobs (one, implicit), groups and phases. MIR: `GotoState`, `Done`, `Yield(Plain)`. Analyses 3 and 6. The commit generator. Restart tables in layout. Harness: `restart-at`, `sweep`. |
+| **4. Concurrency** | Model: jobs, tasks, shared, outputs, contexts. MIR: `Start`, `Schedule`, `Yield(At)`, `Output`. Analyses 2, 4 and 7; body instances per context in LIR. Task double buffers. Verification-mode write logging. Harness: timing offsets. |
+| **5. Timing** | Analyses 9 to 12. The report's timing and capacity sections. The harness compares measured with static on every run. Interface costs measured. |
+| **6. Interpreter** | `agc::interp` (opcodes, costs, model). Interpretive regions in lowering. VAC areas, push-down depth. Differential tests over the interpreter. |
+| **7. DSKY and programs** | Model: programs, nouns, verbs. MIR: `ProgramChange`, `Yield(Flash)`. Noun tables in layout. Pinball in the runtime. Harness: `keys:`, reading the DSKY and output channels. `safe:`, stale-`Option` clearing. |
+| **8. Memory** | The interference graph and overlay; full bank placement and `EBANK=`. The memory report; the report as one JSON document. Overlay pattern checks in verification mode. |
+| **9. P66** | `tests/bench/`. Report history. |
+
+Checkpoint A (the end of phase 0) is when the shapes in section 5 are fixed for real. Later
+phases add variants and fields, not new layers.
+
+---
+
+## 14. Decisions to make, and when
+
+| Decision | Recommendation | Decide by |
+|---|---|---|
+| Keep LALRPOP, or write a parser by hand | Keep LALRPOP behind our own lexer. Revisit only if its error recovery gives poor messages, which phase 0's snapshots will show. | checkpoint A |
+| The IR shapes in section 5 | As sketched, written up in `docs/ir.md` and reviewed | checkpoint A |
+| How much of Luminary to extract | Only what the design lowers onto, extended as phases need it. Never a rewrite. | phase 2 start |
+| The runtime interface format | `interface.moon` with `extern` (section 8) | checkpoint C |
+| An in-process AGC simulator | **Not yet.** yaAGC stays the oracle. If sweeps or generated tests are too slow with yaAGC, write a small Rust simulator behind the `Oracle` trait, using `agc`'s ISA table, and cross-check it against yaAGC on every program in the suite. The trigger is a measured number, not a guess: say, a full sweep of the phase 3 tests taking over 10 minutes. | after phase 3, on measurements |
+| Our own assembler instead of yaYUL | **No.** yaYUL is the reference assembler for this code, and the runtime is written for it. | — |
+| Multi-file programs and modules | One module system with `use`, resolved in HIR, replacing `inc`; whole-program compilation always | phase 1 |
+| Report history across commits | A JSON file per bench run, kept in the repo or as a CI artifact | phase 9 |

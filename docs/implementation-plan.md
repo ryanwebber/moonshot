@@ -3,6 +3,8 @@
 This turns the design in [semantics.md](semantics.md) into a sequence of buildable steps. Each
 phase ends in something that runs on yaAGC and a checkpoint that has to hold before the next
 phase leans on it. It replaces the short list in section 15 of the semantics doc.
+[architecture.md](architecture.md) describes the toolchain this plan builds, and how each phase
+grows it.
 
 ## Where we start
 
@@ -205,7 +207,7 @@ the biggest unknown in the plan.
 - **The runtime's interface.** The design says every runtime function declares its type, effect,
   cost, interpreter use and allowed contexts, but it doesn't say where. Decide it here: an
   interface file in Moonshot syntax under `runtime/`, readable only by the compiler, e.g.
-  `extern fn now() -> time { effect: repeatable, cost: 4mct, contexts: any } = "CLOCKNOW"`. It's
+  `extern fn now() -> time { label: "CLOCKNOW", effect: repeatable, cost: 4mct, contexts: any }`. It's
   not user syntax.
 - **Tests in assembly**, run by the same harness: a job that sleeps and wakes, a Waitlist task,
   two jobs at different priorities, a GOJAM in the middle of each, and the restart path resuming
