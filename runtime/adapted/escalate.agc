@@ -17,6 +17,14 @@
 #		restart after every few commits, never escalate. A fresh start zeroes
 #		the counts (CLRCMTS).
 #
+#		A fresh start gets the same treatment. Luminary's restart tables
+#		say nothing about one under way: a GOJAM in the middle of PROGSTRT,
+#		with some groups set up and others not, would restart only those.
+#		So DOFSTRT1 counts the fresh starts begun in FSTRTPND, and zeroes it
+#		once PROGSTRT returns. While it is set, the restart path (GOPROG3,
+#		before anything else) does the fresh start again, up to N times;
+#		then it zeroes the count and aborts with alarm 1110.
+#
 #		RSTLIMIT is the program's: an EQUALS for N, 3 unless the program
 #		says otherwise.
 

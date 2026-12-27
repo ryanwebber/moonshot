@@ -1,6 +1,7 @@
 //! Assembly tests of the runtime (`runtime/`), one program each in `tests/runtime/`. They don't
 //! depend on the compiler.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir, sweep};
@@ -213,6 +214,23 @@ fn restarts_with_progress_never_escalate() {
     assert_eq!((value("BOOTS"), value("SAFES"), value("VALUE")), (1, 0, 30));
 }
 
+/// Adaptation 3, for a fresh start: a restart in the middle of PROGSTRT starts it again, and a
+/// fresh start that never finishes aborts after RSTLIMIT (3) more tries, with alarm 1110, rather
+/// than restarting for ever. Luminary restarts whatever groups PROGSTRT had set up so far, here
+/// none, and idles.
+#[test]
+fn a_fresh_start_that_never_finishes_aborts() {
+    let script = ["BOOTS", "FAILREG", "FAILREG1", "FAILREG2"]
+        .iter()
+        .fold(Script::to_exit().max_seconds(0.5), |script, symbol| script.read(*symbol));
+    let Some(observation) = run("fsloop", &script) else { return };
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(value("BOOTS"), 4, "the fresh start and 3 more");
+    assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
+    assert!(observation.restarts.iter().all(|restart| restart.alarm == Some(0o4)));
+    assert_eq!(["FAILREG", "FAILREG1", "FAILREG2"].map(value), [0o1107, 0o1110, 0]);
+}
+
 /// Adaptation 4: the program's T5RUPT task runs every period, and on after a restart. Luminary's
 /// restart hands T5RUPT back to DAPIDLER, which only idles.
 #[test]
@@ -286,14 +304,14 @@ const SWEEP_COUNTERS: [&str; 4] = ["BOOTS", "COUNTA", "COUNTB", "TDONE"];
 fn sweep_script() -> Script {
     SWEEP_COUNTERS
         .iter()
-        .fold(Script::to_exit().max_seconds(1.0).point("STARTED"), |script, counter| {
+        .fold(Script::to_exit().max_seconds(1.0).point("ENDRSTRT"), |script, counter| {
             script.read(*counter)
         })
 }
 
-/// What the Checkpoint C program must end with, disturbed or not: one fresh start, both jobs'
-/// counts, and the task's flag, at EXIT after exactly the restarts forced.
-fn check_sweep(observation: &Observation, gojams: usize) -> Result<(), String> {
+/// What the Checkpoint C program must end with, disturbed or not: both jobs' counts and the
+/// task's flag, at EXIT after exactly the restarts forced, with `boots` runs of PROGSTRT.
+fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u16>) -> Result<(), String> {
     if observation.exit.is_none() {
         return Err(format!("never reached EXIT; restarts {:?}", observation.restarts));
     }
@@ -304,29 +322,30 @@ fn check_sweep(observation: &Observation, gojams: usize) -> Result<(), String> {
         .iter()
         .map(|counter| observation.value(counter).map_or(u16::MAX, |word| word.bits()))
         .collect();
-    if values != [1, 5, 5, 1] {
+    if !boots.contains(&values[0]) || values[1..] != [5, 5, 1] {
         return Err(format!("{SWEEP_COUNTERS:?} are {values:?}"));
     }
     Ok(())
 }
 
 /// Checkpoint C: two jobs and a task, restarted through Luminary's restart tables, survive a GOJAM
-/// at every cycle from the end of PROGSTRT to EXIT, one GOJAM a run, and end exactly as an
-/// undisturbed run does.
+/// at every cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A
+/// GOJAM before the fresh start is done (the first ENDRSTRT) may run PROGSTRT a second time.
 #[test]
 fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     let Some(program) = Program::assemble("sweep") else { return };
     let clean = program.run(&sweep_script()).unwrap();
-    check_sweep(&clean, 0).unwrap();
-    let start = clean.hits.iter().find(|hit| hit.label == "STARTED").unwrap().cycle;
+    check_sweep(&clean, 0, 1..=1).unwrap();
+    let fresh_start_done = clean.hits.iter().find(|hit| hit.label == "ENDRSTRT").unwrap().cycle;
     let end = clean.exit.unwrap();
 
-    let failures: Vec<String> = sweep::each_cycle(start..end, |cycle| {
+    let failures: Vec<String> = sweep::each_cycle(1..end, |cycle| {
         let script = sweep_script().at(When::Cycle(cycle), Action::Gojam);
+        let boots = if cycle < fresh_start_done { 1..=2 } else { 1..=1 };
         program
             .run(&script)
             .map_err(|e| format!("{e:#}"))
-            .and_then(|observation| check_sweep(&observation, 1))
+            .and_then(|observation| check_sweep(&observation, 1, boots))
     })
     .into_iter()
     .filter_map(|(cycle, result)| result.err().map(|e| format!("GOJAM at cycle {cycle}: {e}")))
@@ -334,9 +353,9 @@ fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     let shown: Vec<&str> = failures.iter().take(10).map(String::as_str).collect();
     assert!(
         failures.is_empty(),
-        "{} of {} GOJAMs in {start}..{end} failed, first:\n{}",
+        "{} of {} GOJAMs in 1..{end} failed, first:\n{}",
         failures.len(),
-        end - start,
+        end - 1,
         shown.join("\n")
     );
 }
