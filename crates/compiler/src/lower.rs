@@ -190,11 +190,11 @@ impl Lowerer<'_> {
             },
             Stmt::Call { dst, callee, args, span } => {
                 let target = self.instance_of[*callee];
-                for (i, arg) in args.iter().enumerate() {
+                for (arg, param) in args.iter().zip(self.mir.bodies[*callee].params()) {
                     self.load(arg, *span);
                     let param = Operand::Slot(SlotRef {
                         instance: target,
-                        slot: FrameSlot::Mir(self.mir.bodies[*callee].params[i]),
+                        slot: FrameSlot::Mir(param),
                     });
                     self.emit(Op::Xch, param, *span);
                 }

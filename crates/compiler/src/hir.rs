@@ -17,6 +17,7 @@ use crate::{
 
 define_id!(pub struct FnId, "fn");
 define_id!(pub struct LocalId, "l");
+define_id!(pub struct ParamIdx, "p");
 
 /// The whole program: the entry file's functions, then the standard library's.
 pub struct Hir {
@@ -44,8 +45,8 @@ pub struct Function {
     /// The module it's in: `None` for the entry file, `$tests` for the standard library's.
     pub module: Option<Symbol>,
     pub name: Symbol,
-    /// The parameters, in declaration order. They are the first locals.
-    pub params: Vec<LocalId>,
+    /// How many parameters it has. They are the first locals, in declaration order.
+    pub param_count: u32,
     /// `Unit` for a state, or a sub that returns nothing.
     pub ret: TyId,
     pub locals: IndexVec<LocalId, Local>,
@@ -54,6 +55,19 @@ pub struct Function {
     pub span: Span,
     /// The closing brace of its body, where falling off the end returns.
     pub end: Span,
+}
+
+impl Function {
+    /// The parameters' locals, in declaration order.
+    pub fn params(&self) -> impl ExactSizeIterator<Item = LocalId> + use<> {
+        (0..self.param_count as usize).map(LocalId::new)
+    }
+
+    /// The local of parameter `i`.
+    pub fn param(&self, i: ParamIdx) -> LocalId {
+        debug_assert!(i.index() < self.param_count as usize);
+        LocalId::new(i.index())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,8 +128,8 @@ pub enum ExprKind {
 }
 
 pub struct Arg {
-    /// Which of the callee's parameters it's for, as an index into `Fn::params`.
-    pub param: usize,
+    /// Which of the callee's parameters it's for.
+    pub param: ParamIdx,
     pub value: Expr,
 }
 
@@ -148,9 +162,8 @@ impl Hir {
         let ty = |t: TyId| types.get(t).to_string();
         for (id, f) in self.fns.iter_enumerated() {
             let params: Vec<String> = f
-                .params
-                .iter()
-                .map(|&p| format!("{p} {}: {}", interner.get(f.locals[p].name), ty(f.locals[p].ty)))
+                .params()
+                .map(|p| format!("{p} {}: {}", interner.get(f.locals[p].name), ty(f.locals[p].ty)))
                 .collect();
             let ret = if f.ret == TyId::UNIT {
                 String::new()
@@ -212,7 +225,7 @@ impl Hir {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    let param = &self.fns[*callee].locals[self.fns[*callee].params[arg.param]];
+                    let param = &self.fns[*callee].locals[self.fns[*callee].param(arg.param)];
                     let _ = write!(out, "{}: ", interner.get(param.name));
                     self.dump_expr(out, &arg.value, interner);
                 }
@@ -236,10 +249,9 @@ impl Hir {
             return Err(format!("HIR: main {} doesn't exist", self.main));
         }
         for (id, f) in self.fns.iter_enumerated() {
-            for (i, &p) in f.params.iter().enumerate() {
-                if p.index() != i || f.locals.get(p).map(|l| l.kind) != Some(LocalKind::Param) {
-                    return fail(id, format!("parameter {i} isn't local {i}"));
-                }
+            let params = f.locals.iter().take_while(|l| l.kind == LocalKind::Param).count();
+            if params != f.params().len() || f.locals.iter().skip(params).any(|l| l.kind == LocalKind::Param) {
+                return fail(id, "the parameters aren't the first locals".to_string());
             }
             for stmt in &f.body {
                 let checked = match &stmt.kind {
@@ -283,13 +295,13 @@ impl Hir {
                 if e.ty != callee_fn.ret {
                     return Err(format!("call to {callee} has the wrong type"));
                 }
-                let mut given = vec![false; callee_fn.params.len()];
+                let mut given = vec![false; callee_fn.params().len()];
                 for arg in args {
-                    match given.get_mut(arg.param) {
+                    match given.get_mut(arg.param.index()) {
                         Some(seen @ false) => *seen = true,
                         _ => return Err(format!("call to {callee}: bad parameter {}", arg.param)),
                     }
-                    let param_ty = callee_fn.locals[callee_fn.params[arg.param]].ty;
+                    let param_ty = callee_fn.locals[callee_fn.param(arg.param)].ty;
                     if arg.value.ty != param_ty {
                         return Err(format!("call to {callee}: argument {} has the wrong type", arg.param));
                     }

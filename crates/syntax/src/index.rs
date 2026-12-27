@@ -3,6 +3,13 @@
 
 use std::{fmt, marker::PhantomData, ops};
 
+/// A count or index as a `u32`. The compiler's tables never get near 2^32 entries, so this
+/// panics rather than truncating if one does.
+#[must_use]
+pub fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).expect("more than u32::MAX entries")
+}
+
 /// An id that indexes an `IndexVec`. Use `define_id!` to make one.
 pub trait Idx: Copy + Eq + Ord + fmt::Debug {
     fn new(index: usize) -> Self;
@@ -18,7 +25,7 @@ macro_rules! define_id {
 
         impl $crate::index::Idx for $name {
             fn new(index: usize) -> Self {
-                Self(u32::try_from(index).expect("too many ids"))
+                Self($crate::index::to_u32(index))
             }
             fn index(self) -> usize {
                 self.0 as usize

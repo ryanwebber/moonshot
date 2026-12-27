@@ -42,11 +42,18 @@ pub struct Body {
     /// `Unit` when it returns nothing.
     pub ret: TyId,
     /// The parameters are the first slots, in order.
-    pub params: Vec<SlotId>,
+    pub param_count: u32,
     pub slots: IndexVec<SlotId, SlotDecl>,
     /// `bb0` is the entry.
     pub blocks: IndexVec<BlockId, Block>,
     pub span: Span,
+}
+
+impl Body {
+    /// The parameters' slots, in declaration order.
+    pub fn params(&self) -> impl ExactSizeIterator<Item = SlotId> + use<> {
+        (0..self.param_count as usize).map(SlotId::new)
+    }
 }
 
 pub struct SlotDecl {
@@ -149,7 +156,7 @@ impl Mir {
     pub fn dump(&self, interner: &Interner, types: &Types) -> String {
         let mut out = String::new();
         for (id, body) in self.bodies.iter_enumerated() {
-            let params: Vec<String> = body.params.iter().map(|p| p.to_string()).collect();
+            let params: Vec<String> = body.params().map(|p| p.to_string()).collect();
             let ret = if body.ret == TyId::UNIT {
                 String::new()
             } else {
@@ -248,10 +255,10 @@ impl Mir {
             }
         };
 
-        for (i, &p) in body.params.iter().enumerate() {
-            if p.index() != i || !matches!(body.slots.get(p).map(|d| d.kind), Some(SlotKind::Param(_))) {
-                return Err(format!("parameter {i} isn't slot {i}"));
-            }
+        let is_param = |d: &SlotDecl| matches!(d.kind, SlotKind::Param(_));
+        let params = body.slots.iter().take_while(|d| is_param(d)).count();
+        if params != body.params().len() || body.slots.iter().skip(params).any(is_param) {
+            return Err("the parameters aren't the first slots".to_string());
         }
         if body.blocks.is_empty() {
             return Err("no entry block".into());
@@ -278,7 +285,7 @@ impl Mir {
                         let Some(callee_body) = self.bodies.get(*callee) else {
                             return Err(format!("{block}: call to unknown {callee}"));
                         };
-                        if args.len() != callee_body.params.len() {
+                        if args.len() != callee_body.params().len() {
                             return Err(format!("{block}: call to {callee} has the wrong number of arguments"));
                         }
                         if dst.is_some() != (callee_body.ret != TyId::UNIT) {
@@ -291,7 +298,7 @@ impl Mir {
                                 return Err(format!("{block}: call to {callee}: result slot has the wrong type"));
                             }
                         }
-                        for (arg, &param) in args.iter().zip(&callee_body.params) {
+                        for (arg, param) in args.iter().zip(callee_body.params()) {
                             if operand(arg)?.is_some_and(|t| t != callee_body.slots[param].ty) {
                                 return Err(format!("{block}: call to {callee}: an argument has the wrong type"));
                             }

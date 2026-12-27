@@ -66,7 +66,7 @@ struct Function {
     kind: FnKind,                         // State | Sub
     module: Option<Symbol>,               // `$tests` for the stdlib, None for the program
     name: Symbol,
-    params: Vec<LocalId>,                 // the first locals, in declaration order
+    param_count: u32,                     // they are the first locals; params() lists them
     ret: TyId,                            // Unit for a state, or a sub with no return type
     locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let, span }
     body: Vec<Stmt>,
@@ -76,7 +76,7 @@ enum StmtKind { Let { local, init }, Expr(Expr), Return(Option<Expr>), Asm { op:
 struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value
 enum ExprKind {
     Int(i16), Local(LocalId),
-    Call { callee: FnId, args: Vec<Arg> },          // Arg { param: usize, value: Expr }, in source order
+    Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
     Binary { op: BinOp, lhs, rhs },
     Error,                                           // stands in after a reported error; never verified
 }
@@ -138,7 +138,7 @@ struct Mir {
 struct Body {
     func: FnId,                                       // the HIR function it is the code of
     kind: FnKind, name: String, ret: TyId,           // Unit when it returns nothing
-    params: Vec<SlotId>,                              // the first slots
+    param_count: u32,                                 // they are the first slots
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Temp, span }
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry
     span: Span,

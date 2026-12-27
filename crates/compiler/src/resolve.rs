@@ -7,11 +7,16 @@
 use std::collections::HashMap;
 
 use agc::{Op, OperandKind};
-use syntax::{Diagnostic, FileId, Span, ast, index::IndexVec};
+use syntax::{
+    Diagnostic, FileId, Span, ast,
+    index::{Idx, IndexVec, to_u32},
+};
 
 use crate::{
     codes::*,
-    hir::{self, Arg, AsmOperand, BinOp, Expr, ExprKind, FnId, FnKind, Function, Hir, LocalId, LocalKind, Stmt, StmtKind},
+    hir::{
+        self, Arg, AsmOperand, BinOp, Expr, ExprKind, FnId, FnKind, Function, Hir, LocalId, LocalKind, ParamIdx, Stmt, StmtKind,
+    },
     symbol::{Interner, Symbol},
     types::{Ty, TyId, Types},
 };
@@ -114,14 +119,9 @@ impl Resolver<'_> {
         };
 
         let mut locals = IndexVec::new();
-        let mut param_ids = Vec::new();
         for param in params {
             let symbol = self.interner.intern(&param.name.name);
-            if let Some(earlier) = param_ids
-                .iter()
-                .map(|&p: &LocalId| &locals[p])
-                .find(|l: &&hir::Local| l.name == symbol)
-            {
+            if let Some(earlier) = locals.iter().find(|l: &&hir::Local| l.name == symbol) {
                 let earlier = earlier.span;
                 self.error(
                     Diagnostic::error(
@@ -134,12 +134,12 @@ impl Resolver<'_> {
                 );
             }
             let ty = self.resolve_type(&param.ty);
-            param_ids.push(locals.push(hir::Local {
+            locals.push(hir::Local {
                 name: symbol,
                 ty,
                 kind: LocalKind::Param,
                 span: param.name.span,
-            }));
+            });
         }
         let ret = ret.map_or(TyId::UNIT, |t| self.resolve_type(t));
 
@@ -148,7 +148,7 @@ impl Resolver<'_> {
             kind,
             module,
             name: symbol,
-            params: param_ids,
+            param_count: to_u32(locals.len()),
             ret,
             locals,
             body: Vec::new(),
@@ -198,7 +198,7 @@ impl Resolver<'_> {
         let mut scope = Scope {
             module: f.module,
             f: id,
-            names: f.params.iter().map(|&p| (f.locals[p].name, p)).collect(),
+            names: f.params().map(|p| (f.locals[p].name, p)).collect(),
         };
 
         let mut stmts = Vec::new();
@@ -481,13 +481,13 @@ impl Resolver<'_> {
             return error();
         }
         let mut resolved: Vec<Arg> = Vec::new();
-        let mut given: Vec<Option<Span>> = vec![None; self.fns[callee].params.len()];
+        let mut given: Vec<Option<Span>> = vec![None; self.fns[callee].params().len()];
         let mut ok = true;
         for arg in args {
             let value = self.resolve_value(scope, &arg.value);
             let symbol = self.interner.intern(&arg.name.name);
             let f = &self.fns[callee];
-            let Some(param) = f.params.iter().position(|&p| f.locals[p].name == symbol) else {
+            let Some(param) = f.params().position(|p| f.locals[p].name == symbol).map(ParamIdx::new) else {
                 self.error(
                     Diagnostic::error(
                         E_UNKNOWN_ARGUMENT,
@@ -500,7 +500,7 @@ impl Resolver<'_> {
                 ok = false;
                 continue;
             };
-            if let Some(first) = given[param] {
+            if let Some(first) = given[param.index()] {
                 self.error(
                     Diagnostic::error(
                         E_DUPLICATE_ARGUMENT,
@@ -513,7 +513,7 @@ impl Resolver<'_> {
                 ok = false;
                 continue;
             }
-            given[param] = Some(arg.span);
+            given[param.index()] = Some(arg.span);
             ok &= !matches!(value.kind, ExprKind::Error);
             resolved.push(Arg { param, value });
         }
@@ -523,7 +523,7 @@ impl Resolver<'_> {
             .iter()
             .enumerate()
             .filter(|(_, g)| g.is_none())
-            .map(|(i, _)| format!("`{}`", self.interner.get(f.locals[f.params[i]].name)))
+            .map(|(i, _)| format!("`{}`", self.interner.get(f.locals[f.param(ParamIdx::new(i))].name)))
             .collect();
         if !missing.is_empty() {
             let (s, list) = if missing.len() == 1 {

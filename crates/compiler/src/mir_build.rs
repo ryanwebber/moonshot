@@ -44,20 +44,15 @@ fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &
     };
     b.current = b.blocks.push(Block::new());
 
-    let params: Vec<SlotId> = f
-        .params
-        .iter()
-        .map(|&p| {
-            let local = &f.locals[p];
-            let slot = b.slots.push(SlotDecl {
-                ty: local.ty,
-                kind: SlotKind::Param(local.name),
-                span: local.span,
-            });
-            b.locals[p.index()] = Some(slot);
-            slot
-        })
-        .collect();
+    for p in f.params() {
+        let local = &f.locals[p];
+        let slot = b.slots.push(SlotDecl {
+            ty: local.ty,
+            kind: SlotKind::Param(local.name),
+            span: local.span,
+        });
+        b.locals[p.index()] = Some(slot);
+    }
 
     for stmt in &f.body {
         b.stmt(stmt);
@@ -73,7 +68,7 @@ fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &
         func: id,
         name: hir.qualified_name(id, interner),
         ret: f.ret,
-        params,
+        param_count: f.param_count,
         slots: b.slots,
         blocks: b.blocks,
         span: f.span,
@@ -171,9 +166,9 @@ impl Builder<'_> {
             ExprKind::Call { callee, args } => {
                 // Every argument is evaluated, in the order written, before any parameter is
                 // written: an argument may call the same sub and overwrite its parameters.
-                let mut values: Vec<Option<Operand>> = vec![None; self.hir.fns[*callee].params.len()];
+                let mut values: Vec<Option<Operand>> = vec![None; self.hir.fns[*callee].params().len()];
                 for arg in args {
-                    values[arg.param] = Some(self.value(&arg.value));
+                    values[arg.param.index()] = Some(self.value(&arg.value));
                 }
                 let args = values
                     .into_iter()
