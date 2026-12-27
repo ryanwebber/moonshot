@@ -427,15 +427,16 @@ iterating to a fixed point so a cycle needs no special case. Intrinsics are repe
 body keeps why, so a diagnostic can follow the chain down to the `@asm`. `check_once` then walks
 each reachable `Once` statement forward: a run of consecutive `Asm`s is one statement (the block
 form of semantics 13), and the first thing after it that isn't free is an error, E0402 in a state
-and E0403 in a sub, labelled at both the call and what follows it, with the point a restart goes
-back to. Free means it changes nothing a restart can see and can't fail: an assignment whose
-arithmetic wraps, saturates or can't fail, and `SetRaw`. A call, an `Asm`, a `Fail` and an
-`Alarm` aren't. A path that comes back to the call is an error too; `Done` and `Return` end a path
-cleanly, and so does `GotoState`, whose arguments are worked out before it and checked like any
-statement. So does `Yield`. `check_initialisers` is the initialiser rule: a state's `Init` body
-must be `Repeatable` (E0404, one error at each `once` statement in it). A `goto` runs the
-target's `Init` as staging, so that body is checked, not the `goto`, and the once rule skips
-`Init` bodies.
+and E0403 in a sub, labelled at both the call and what follows it, with the points a restart goes
+back to: the state's entry or a `yield`, whichever a path to the call last passed, found by
+walking back from the call and stopping at each `Yield`'s `next`. Free means it changes nothing
+a restart can see and can't fail: an assignment whose arithmetic wraps, saturates or can't fail,
+`$clock::now`, and `SetRaw`. A call, an `Asm`, a `Fail` and an `Alarm` aren't. A path that comes
+back to the call is an error too; `Done` and `Return` end a path cleanly, and so do `GotoState`
+and `Yield`, whose arguments and `yield at` time are worked out before them and checked like any
+statement. `check_initialisers` is the initialiser rule: a state's `Init` body must be
+`Repeatable` (E0404, one error at each `once` statement in it). A `goto` runs the target's `Init`
+as staging, so that body is checked, not the `goto`, and the once rule skips `Init` bodies.
 
 `analysis::ranges::analyse` is range analysis (semantics 3.2): the interval each slot's value is
 in at each point, from the types' ranges, the operations, and the conditions of the branches

@@ -1,4 +1,4 @@
-// expect: ASSRTVAL = 9
+// expect: ASSRTVAL = 11
 //
 // Restart safety: effects and the once rule.
 //
@@ -12,11 +12,11 @@
 // The compiler works out each sub's effect from what it calls.
 //
 // The once rule: after a `once` call, a state may only move values, do arithmetic that can't
-// fail, and branch, until it reaches a checkpoint (`done` or a `goto`). Anything else could fail
-// and restart the state, and the call would run again (E0402, which points at the call and at
-// what follows it). So work out what the checkpoint needs first, and make the `once` call the
-// last thing before it. A state's initialisers run again on a restart too, so they may call only
-// `repeatable` functions (E0404).
+// fail, and branch, until it reaches a checkpoint (`done`, a `goto` or a `yield`). Anything else
+// could fail and restart the state, and the call would run again (E0402, which points at the
+// call, at what follows it and at where a restart goes back to). So work out what the checkpoint
+// needs first, and make the `once` call the last thing before it. A state's initialisers run again
+// on a restart too, so they may call only `repeatable` functions (E0404).
 
 // The jets: a stand-in for `$imu::torque`, which isn't built yet. A plain `@asm` is `once`.
 sub fire_jets(pulses: int) {
@@ -53,7 +53,15 @@ state burn (cycles: int, impulse: int) [
     goto coast(impulse: next_total);
 }
 
+// Two trim pulses, a cycle apart. A `yield` is a checkpoint too: it commits what the state has
+// made, and a restart after it comes back to the `yield`, not the state's entry, so the trim
+// before it isn't fired again.
 state coast (impulse: int) [impulse] {
+    for trim in 1..2 {
+        impulse = impulse + 1;
+        fire_jets(pulses: 1);
+        yield;
+    }
     $tests::exit_with(value: impulse);
     done;
 }
