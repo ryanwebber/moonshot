@@ -59,7 +59,9 @@ pub fn resolve(
 
     let main_symbol = cx.interner.intern("main");
     let main = cx.by_name.get(&(None, main_symbol)).copied();
-    if main.is_none() {
+    if let Some(main) = main {
+        cx.check_main(main);
+    } else {
         let entry = modules.first().map(|m| m.file).expect("there is an entry file");
         cx.diagnostics.emit(
             Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry, 0, 0))
@@ -92,6 +94,22 @@ struct Scope {
 impl Resolver<'_> {
     fn error(&mut self, diagnostic: Diagnostic) -> ErrorReported {
         self.diagnostics.emit(diagnostic)
+    }
+
+    /// The program starts in `main` with nothing to give it, so it must be a state with no
+    /// parameters.
+    fn check_main(&mut self, main: FnId) {
+        let f = &self.fns[main];
+        let problem = match (f.kind, f.param_count) {
+            (FnKind::State, 0) => return,
+            (FnKind::Sub, _) => "`main` is a sub, but the program starts in a state",
+            (FnKind::State, _) => "`main` has parameters, but nothing gives them values",
+        };
+        let span = f.span;
+        self.error(
+            Diagnostic::error(Code::BadMain, problem, span, "the program starts here")
+                .with_help("declare it `state main () [] { … }`"),
+        );
     }
 
     fn declare(&mut self, module: Option<Symbol>, item: &ast::Item) -> FnId {

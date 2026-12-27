@@ -1,0 +1,9 @@
+error[E0109]: `main` is a sub, but the program starts in a state
+ --> tests/programs/err_main_is_a_sub.moon:2:5
+  |
+2 | sub main () {
+  |     ^^^^ the program starts here
+  |
+  = help: declare it `state main () [] { … }`
+
+error: could not compile: 1 error

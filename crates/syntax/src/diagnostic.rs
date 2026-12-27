@@ -49,6 +49,8 @@ codes! {
     UnknownModule = "E0106",
     DuplicateParameter = "E0107",
     CallToState = "E0108",
+    /// `main` isn't a state with no parameters.
+    BadMain = "E0109",
 
     // Calls and returns.
     UnknownArgument = "E0201",
@@ -330,7 +332,7 @@ mod tests {
     #[test]
     fn renders_primary_with_note_and_help() {
         let mut sources = SourceMap::new();
-        let file = sources.add("prog.moon", "state main () [] {\n    let a: WORD = b;\n}\n");
+        let file = sources.add("prog.moon", "state main () [] {\n    let a: int = b;\n}\n");
         let diagnostic = Diagnostic::error(
             Code::Syntax,
             "unknown variable `b`",
@@ -347,10 +349,10 @@ mod tests {
             diagnostic.render(&sources),
             "\
 error[E0002]: unknown variable `b`
- --> prog.moon:2:19
+ --> prog.moon:2:18
   |
-2 |     let a: WORD = b;
-  |                   ^ not found
+2 |     let a: int = b;
+  |                  ^ not found
   |
   = note: names must be declared before use
   = help: declare `b` with `let`

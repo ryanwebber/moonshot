@@ -21,12 +21,13 @@ the analyses.
 | **Names and types** | | |
 | E0101 | A function is defined twice in one module | `err_duplicate_function` |
 | E0102 | A program has a `state main` | `err_no_main` |
-| E0103 | A type name must be a known type (`WORD`) | `err_unknown_type` |
+| E0103 | A type name must be a known type (`int`) | `err_unknown_type` |
 | E0104 | A name must be a parameter or a `let` in scope | `err_unknown_name` |
 | E0105 | A called sub must exist | `err_unknown_sub` |
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
 | E0107 | A parameter is declared once | `err_duplicate_parameter` |
 | E0108 | A state can't be called; states are entered with `goto` (phase 3) | `err_call_to_state` |
+| E0109 | `main` must be a state with no parameters: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument` |
 | E0202 | An argument is given once | `err_duplicate_argument` |
