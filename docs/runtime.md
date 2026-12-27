@@ -210,8 +210,8 @@ of each, the restart path resuming every group, one test per adaptation, the int
 Checkpoint C's sweep. The sweep (`two_jobs_and_a_task_survive_a_gojam_at_every_cycle`) runs
 `tests/runtime/sweep.agc`, two jobs and a task in three restart groups, once for each cycle from
 power-up to EXIT with a GOJAM at that cycle, and checks every run ends as an undisturbed one does.
-By default it runs a sample, every 16th cycle and every cycle near a restart-path label, in about
-45 s; `MOONSHOT_SWEEP=full` runs every cycle, in about a minute, and CI sets it ([testing.md](testing.md)).
+By default it runs a smoke test, every 64th cycle and the cycles either side of each restart-path
+label, in a few seconds; `MOONSHOT_SWEEP=full` runs every cycle, in about a minute, and CI sets it ([testing.md](testing.md)).
 
 Writing one of these by hand: [testing.md](testing.md) lists the yaAGC and yaYUL traps that
 catch hand-written programs out.

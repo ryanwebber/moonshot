@@ -328,14 +328,14 @@ fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u
     Ok(())
 }
 
-/// Where restarts are decided: a sampled sweep still takes every cycle near each hit of these.
+/// Where restarts are decided: a sampled sweep takes the cycles either side of each hit of these.
 const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "COMMIT", "PHSCHNGX", "TASKOVER", "ENDOFJOB"];
 
 /// Checkpoint C: two jobs and a task, restarted through Luminary's restart tables, survive a GOJAM
 /// at every cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A
 /// GOJAM before the fresh start is done (the first ENDRSTRT) may run PROGSTRT a second time.
-/// Every cycle with `MOONSHOT_SWEEP=full`; otherwise a sample that still takes every cycle near
-/// each label in [`SWEEP_NEAR`].
+/// Every cycle with `MOONSHOT_SWEEP=full`; otherwise a sample that takes the cycles either side
+/// of each label in [`SWEEP_NEAR`].
 #[test]
 fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     let Some(program) = Program::assemble("sweep") else { return };

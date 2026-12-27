@@ -12,11 +12,11 @@ use std::{
 };
 
 /// Without `MOONSHOT_SWEEP=full`, a sweep runs every `STRIDE`th cycle...
-pub const STRIDE: u64 = 16;
-/// ...and every cycle from `BEFORE` cycles before a label hit to `AFTER` cycles after it: enough
-/// for a whole COMMIT, about 80 cycles with a short routine.
+pub const STRIDE: u64 = 64;
+/// ...and every cycle from `BEFORE` cycles before a label hit to `AFTER` cycles after it. It's a
+/// smoke test for the edit-test loop; the full sweep, in CI, is the proof.
 pub const BEFORE: u64 = 4;
-pub const AFTER: u64 = 96;
+pub const AFTER: u64 = 4;
 
 /// Whether `MOONSHOT_SWEEP=full` asks for every cycle.
 pub fn full() -> bool {

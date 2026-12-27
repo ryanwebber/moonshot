@@ -44,10 +44,10 @@ cargo test
   fewer cases.
 - **`crates/harness/tests/runtime.rs`**: the runtime in `runtime/`, on hand-written programs in
   `tests/runtime/` ([runtime.md](runtime.md) section 7). Its GOJAM sweep forces a restart at one
-  cycle a run. By default it runs a sample, every 16th cycle and every cycle within 96 after a hit
-  of a restart-path label (`ENDRSTRT`, `COMMIT`, `PHSCHNGX`, `TASKOVER`, `ENDOFJOB`) in an
-  undisturbed run, so those routines are still covered cycle by cycle. Set `MOONSHOT_SWEEP=full`
-  to run every cycle; CI does. The harness's `sweep::cycles` picks them, for any other sweep.
+  cycle a run. By default it runs a smoke test: every 64th cycle, and 4 cycles either side of each
+  hit of a restart-path label (`ENDRSTRT`, `COMMIT`, `PHSCHNGX`, `TASKOVER`, `ENDOFJOB`) in an
+  undisturbed run. Set `MOONSHOT_SWEEP=full` to run every cycle; CI does. The harness's
+  `sweep::cycles` picks the cycles, for any other sweep.
 - **`examples_compile`**: everything in `examples/` must compile.
 
 To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. Programs
