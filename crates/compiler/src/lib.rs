@@ -163,7 +163,7 @@ fn run(c: &mut Compilation, entry: FileId) {
     let mir = c.mir.as_ref().expect("just built");
 
     // The backend.
-    let lir = lower::lower(mir, &c.types, &c.interner);
+    let lir = lower::lower(mir, &c.types);
     verified(|| lir.verify());
     let layout = Layout::new(&lir);
     c.assembly = Some(emit::emit(&lir, &layout, &c.sources, &c.interner));

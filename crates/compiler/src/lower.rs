@@ -19,12 +19,11 @@ use crate::{
         StartLabel,
     },
     mir::{self, AsmOperand, Body, BodyId, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
-    symbol::Interner,
     types::{TyId, Types},
 };
 
 #[must_use]
-pub fn lower(mir: &Mir, types: &Types, interner: &Interner) -> Lir {
+pub fn lower(mir: &Mir, types: &Types) -> Lir {
     let mut consts = IndexVec::new();
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
@@ -35,7 +34,7 @@ pub fn lower(mir: &Mir, types: &Types, interner: &Interner) -> Lir {
             body: id,
             kind: body.kind,
             name: body.name,
-            frame: frame(body, types, interner),
+            frame: frame(body, types),
             items: lower_body(mir, &instance_of, id, body, &mut consts),
             span: body.span,
         })
@@ -59,7 +58,7 @@ fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
 }
 
 /// The frame's parts, each as big as its type.
-fn frame(body: &Body, types: &Types, interner: &Interner) -> Frame {
+fn frame(body: &Body, types: &Types) -> Frame {
     let words = |ty: TyId| u8::try_from(types.get(ty).words()).expect("a type is a few words");
     let header = (body.kind == FnKind::Sub).then(|| CallHeader {
         ret_words: words(body.ret),
@@ -70,8 +69,8 @@ fn frame(body: &Body, types: &Types, interner: &Interner) -> Frame {
         .map(|decl| FrameSlotInfo {
             words: words(decl.ty),
             what: match decl.kind {
-                SlotKind::Param(name) => SlotUse::Param(interner.get(name).to_string()),
-                SlotKind::Local(name) => SlotUse::Local(interner.get(name).to_string()),
+                SlotKind::Param(name) => SlotUse::Param(name),
+                SlotKind::Local(name) => SlotUse::Local(name),
                 SlotKind::Temp => SlotUse::Temp,
             },
         })
@@ -220,5 +219,78 @@ impl Lowerer<'_> {
                 self.emit(*op, operand, *span);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use syntax::SourceMap;
+
+    use super::*;
+    use crate::{Compilation, compile};
+
+    fn compiled(text: &str) -> Compilation {
+        let mut sources = SourceMap::new();
+        let entry = sources.add("main.moon", text);
+        let c = compile(sources, entry);
+        assert!(!c.has_errors(), "{}", c.render_diagnostics());
+        c
+    }
+
+    /// The frame of the instance named `name`, with its slots as (words, what, name).
+    fn frame_of(c: &Compilation, name: &str) -> (Option<CallHeader>, Vec<(u8, &'static str, String)>) {
+        let lir = c.lir.as_ref().expect("it lowers");
+        let body = lir
+            .instances
+            .iter()
+            .find(|b| c.interner.get(b.name) == name)
+            .expect("the body is there");
+        let slots = body
+            .frame
+            .slots
+            .iter()
+            .map(|slot| match slot.what {
+                SlotUse::Param(n) => (slot.words, "param", c.interner.get(n).to_string()),
+                SlotUse::Local(n) => (slot.words, "local", c.interner.get(n).to_string()),
+                SlotUse::Temp => (slot.words, "temp", String::new()),
+            })
+            .collect();
+        (body.frame.header, slots)
+    }
+
+    #[test]
+    fn a_state_has_no_call_header() {
+        let c = compiled("state main () [] { let a: WORD = 1; }\n");
+        let (header, slots) = frame_of(&c, "main");
+        assert_eq!(header, None);
+        assert_eq!(slots, [(1, "local", "a".to_string())]);
+    }
+
+    #[test]
+    fn a_sub_returns_as_many_words_as_its_type() {
+        let c = compiled(
+            "state main () [] { nothing(); let b: WORD = one(); }\n\
+             sub nothing() {}\n\
+             sub one() -> WORD { return 1; }\n",
+        );
+        assert_eq!(frame_of(&c, "nothing").0, Some(CallHeader { ret_words: 0 }));
+        assert_eq!(frame_of(&c, "one").0, Some(CallHeader { ret_words: 1 }));
+    }
+
+    #[test]
+    fn parameters_come_first_in_order() {
+        let c = compiled(
+            "state main () [] { f(x: 1, y: 2); }\n\
+             sub f(x: WORD, y: WORD) { let z: WORD = x + y; }\n",
+        );
+        let (_, slots) = frame_of(&c, "f");
+        let kinds: Vec<(&str, &str)> = slots.iter().map(|(_, what, name)| (*what, name.as_str())).collect();
+        assert_eq!(kinds[..2], [("param", "x"), ("param", "y")]);
+        assert!(kinds[2..].contains(&("local", "z")), "{kinds:?}");
+        assert!(kinds[2..].iter().all(|(what, _)| *what != "param"), "{kinds:?}");
+        assert!(
+            slots.iter().all(|(words, ..)| *words == 1),
+            "every WORD is one word: {slots:?}"
+        );
     }
 }

@@ -36,9 +36,9 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
             }
         }
         for (slot, info) in body.frame.slots.iter_enumerated() {
-            let what = match &info.what {
-                SlotUse::Param(name) => format!("PARAMETER '{name}'"),
-                SlotUse::Local(name) => format!("LOCAL '{name}'"),
+            let what = match info.what {
+                SlotUse::Param(name) => format!("PARAMETER '{}'", interner.get(name)),
+                SlotUse::Local(name) => format!("LOCAL '{}'", interner.get(name)),
                 SlotUse::Temp => "TEMPORARY".to_string(),
             };
             parts.push((FrameSlot::Mir(slot), info.words, what));

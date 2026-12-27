@@ -129,6 +129,103 @@ fn lir() {
     );
 }
 
+/// The code the compiler generates: the two `CODE GENERATION` sections of the output, which hold
+/// the workspace (erasable) and the code, start code and constants (fixed). The runtime around
+/// them is `runtime/embed.agc.in`, copied as it is.
+#[test]
+fn assembly() {
+    const BEGIN: &str = "# ***************** BEGIN CODE GENERATION *****************";
+    const END: &str = "# ****************** END CODE GENERATION ******************";
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", PROGRAM);
+    let c = compile(sources, entry);
+    let assembly = c.assembly().expect("it compiles");
+    let sections: Vec<&str> = assembly
+        .split(BEGIN)
+        .skip(1)
+        .map(|section| section.split(END).next().unwrap().trim_matches('\n'))
+        .collect();
+    assert_eq!(sections.len(), 2, "{assembly}");
+    assert_eq!(
+        sections.join("\n\n# ...\n\n") + "\n",
+        indoc! {"
+            # WORKSPACE :: STATE main (main.moon:1:7)
+            W0000000	ERASE		# LOCAL 'a' (+0)
+            		ERASE		# TEMPORARY (+1)
+            		ERASE		# TEMPORARY (+2)
+
+            # WORKSPACE :: SUB twice (main.moon:6:5)
+            W0000001	ERASE		# RETURN ADDRESS (+0)
+            		ERASE		# RETURN VALUE (+1)
+            		ERASE		# PARAMETER 'n' (+2)
+            		ERASE		# TEMPORARY (+3)
+
+            # WORKSPACE :: SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
+            W0000002	ERASE		# RETURN ADDRESS (+0)
+            		ERASE		# PARAMETER 'value' (+1)
+
+            # ...
+
+            # STATE main (main.moon:1:7)
+            		# let a: WORD = 1;
+            S0000000	CAF	CONSTS + 0
+            		XCH	W0000000 + 0
+            		# $tests::exit_with(value: twice(n: a + 2));
+            		CAF	CONSTS + 1
+            		XCH	W0000000 + 1
+            		CAE	W0000000 + 0
+            		ADS	W0000000 + 1
+            		CAE	W0000000 + 1
+            		XCH	W0000001 + 2
+            		TC	F0000001
+            		CAE	W0000001 + 1
+            		XCH	W0000000 + 2
+            		CAE	W0000000 + 2
+            		XCH	W0000002 + 1
+            		TC	F0000002
+            		# }
+            		TC	SYSEXIT
+
+            # SUB twice (main.moon:6:5)
+            		# sub twice(n: WORD) -> WORD {
+            F0000001	EXTEND
+            		QXCH	W0000001 + 0
+            		# return n + n;
+            		CAE	W0000001 + 2
+            		XCH	W0000001 + 3
+            		CAE	W0000001 + 2
+            		ADS	W0000001 + 3
+            		CAE	W0000001 + 3
+            		XCH	W0000001 + 1
+            		EXTEND
+            		QXCH	W0000001 + 0
+            		RETURN
+
+            # SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
+            		# sub exit_with (value: WORD) {
+            F0000002	EXTEND
+            		QXCH	W0000002 + 0
+            		# @asm CAE (value);
+            		CAE	W0000002 + 1
+            		# @asm XCH ASSRTVAL;
+            		XCH	ASSRTVAL
+            		# @asm TC EXIT;
+            		TC	EXIT
+            		# }
+            		EXTEND
+            		QXCH	W0000002 + 0
+            		RETURN
+
+            SYSMAIN		TC	S0000000
+            SYSEXIT		TC	EXIT
+
+            # CONSTANT POOL
+            CONSTS		DEC	1
+            		DEC	2
+        "}
+    );
+}
+
 #[test]
 fn errors_stop_the_pipeline_at_their_phase() {
     let mut sources = SourceMap::new();

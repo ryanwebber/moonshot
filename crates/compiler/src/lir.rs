@@ -107,10 +107,10 @@ pub struct FrameSlotInfo {
 }
 
 /// What a slot is for, as the listing's comments say it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotUse {
-    Param(String),
-    Local(String),
+    Param(Symbol),
+    Local(Symbol),
     Temp,
 }
 
