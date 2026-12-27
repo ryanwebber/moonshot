@@ -1,0 +1,297 @@
+//! MIR: one control-flow graph per function, over typed slots. Evaluation order is explicit:
+//! every intermediate value has a slot, every call's arguments are operands that were computed
+//! before it. `build` makes it from HIR.
+//!
+//! Phase 0's bodies are straight-line, so each has one block, plus a dead block after each
+//! `return` for the statements that follow it. Branches, checks and checkpoints come with the
+//! language features that need them.
+
+use std::fmt::Write;
+
+use agc::Op;
+use syntax::{
+    Span, define_id,
+    index::{Idx, IndexVec},
+};
+
+use crate::{
+    hir::{BinOp, FnId, FnKind},
+    symbol::{Interner, Symbol},
+    types::{TyId, Types},
+};
+
+define_id!(pub struct SlotId, "s");
+define_id!(pub struct BlockId, "bb");
+
+/// One body per HIR function, with the same ids.
+pub struct Mir {
+    pub bodies: IndexVec<FnId, Body>,
+    pub main: FnId,
+}
+
+pub struct Body {
+    pub kind: FnKind,
+    /// `name` or `$module::name`, for dumps and listings.
+    pub name: String,
+    pub ret: Option<TyId>,
+    /// The parameters are the first slots, in order.
+    pub params: Vec<SlotId>,
+    pub slots: IndexVec<SlotId, SlotDecl>,
+    /// `bb0` is the entry.
+    pub blocks: IndexVec<BlockId, Block>,
+    pub span: Span,
+}
+
+pub struct SlotDecl {
+    pub ty: TyId,
+    pub kind: SlotKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotKind {
+    Param(Symbol),
+    Local(Symbol),
+    /// An intermediate value: the result of an operator or a call.
+    Temp,
+}
+
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub term: Terminator,
+}
+
+pub enum Stmt {
+    Assign {
+        dst: SlotId,
+        rv: Rvalue,
+        span: Span,
+    },
+    /// `args` are in the callee's parameter order. `dst` is set when the callee returns a value.
+    Call {
+        dst: Option<SlotId>,
+        callee: FnId,
+        args: Vec<Operand>,
+        span: Span,
+    },
+    Asm {
+        op: Op,
+        operand: AsmOperand,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsmOperand {
+    None,
+    Label(String),
+    Slot(SlotId),
+}
+
+pub enum Rvalue {
+    Use(Operand),
+    Binary {
+        op: BinOp,
+        mode: ArithMode,
+        l: Operand,
+        r: Operand,
+    },
+}
+
+/// What happens when a result doesn't fit. Phase 0 has only `Wrap`, which is what the hardware
+/// does today; `Checked` and `Saturate` arrive with the arithmetic rules in phase 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArithMode {
+    Wrap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operand {
+    Slot(SlotId),
+    /// A whole number in one word.
+    Const(i16),
+}
+
+pub enum Terminator {
+    /// Subs and states alike, for now: a state's `return` goes back to whoever started it.
+    Return { value: Option<Operand>, span: Span },
+    /// No path reaches here.
+    Unreachable,
+}
+
+impl Block {
+    pub fn new() -> Self {
+        Block {
+            stmts: Vec::new(),
+            term: Terminator::Unreachable,
+        }
+    }
+}
+
+impl Default for Block {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mir {
+    /// The stable text form behind `--dump=mir`.
+    pub fn dump(&self, interner: &Interner, types: &Types) -> String {
+        let mut out = String::new();
+        for (id, body) in self.bodies.iter_enumerated() {
+            let params: Vec<String> = body.params.iter().map(|p| p.to_string()).collect();
+            let ret = body.ret.map(|t| format!(" -> {}", types.get(t))).unwrap_or_default();
+            let main = if id == self.main { "  // main" } else { "" };
+            let _ = writeln!(
+                out,
+                "{id}: {} {}({}){ret}{main}",
+                body.kind.keyword(),
+                body.name,
+                params.join(", ")
+            );
+            for (slot, decl) in body.slots.iter_enumerated() {
+                let what = match decl.kind {
+                    SlotKind::Param(name) => format!("param {}", interner.get(name)),
+                    SlotKind::Local(name) => format!("let {}", interner.get(name)),
+                    SlotKind::Temp => "temp".to_string(),
+                };
+                let _ = writeln!(out, "    {slot}: {}  // {what}", types.get(decl.ty));
+            }
+            for (block, b) in body.blocks.iter_enumerated() {
+                let _ = writeln!(out, "  {block}:");
+                for stmt in &b.stmts {
+                    let _ = writeln!(out, "    {}", self.stmt_text(stmt));
+                }
+                let term = match &b.term {
+                    Terminator::Return { value: None, .. } => "return".to_string(),
+                    Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op)),
+                    Terminator::Unreachable => "unreachable".to_string(),
+                };
+                let _ = writeln!(out, "    {term}");
+            }
+        }
+        out
+    }
+
+    fn stmt_text(&self, stmt: &Stmt) -> String {
+        match stmt {
+            Stmt::Assign { dst, rv, .. } => match rv {
+                Rvalue::Use(op) => format!("{dst} = {}", operand_text(op)),
+                Rvalue::Binary { op, mode, l, r } => {
+                    let op = match op {
+                        BinOp::Add => "add",
+                    };
+                    let mode = match mode {
+                        ArithMode::Wrap => "wrap",
+                    };
+                    format!("{dst} = {op}.{mode} {}, {}", operand_text(l), operand_text(r))
+                }
+            },
+            Stmt::Call { dst, callee, args, .. } => {
+                let args: Vec<String> = args.iter().map(operand_text).collect();
+                let call = format!("call {callee} {}({})", self.bodies[*callee].name, args.join(", "));
+                match dst {
+                    Some(dst) => format!("{dst} = {call}"),
+                    None => call,
+                }
+            }
+            Stmt::Asm { op, operand, .. } => match operand {
+                AsmOperand::None => format!("asm {op}"),
+                AsmOperand::Label(label) => format!("asm {op} {label}"),
+                AsmOperand::Slot(slot) => format!("asm {op} ({slot})"),
+            },
+        }
+    }
+
+    /// Checks the invariants LIR lowering relies on. A failure is a compiler bug.
+    pub fn verify(&self) -> Result<(), String> {
+        if !self.bodies.contains(self.main) {
+            return Err(format!("MIR: main {} doesn't exist", self.main));
+        }
+        for (id, body) in self.bodies.iter_enumerated() {
+            self.verify_body(body).map_err(|e| format!("MIR {id} {}: {e}", body.name))?;
+        }
+        Ok(())
+    }
+
+    fn verify_body(&self, body: &Body) -> Result<(), String> {
+        let slot =
+            |s: SlotId| -> Result<TyId, String> { body.slots.get(s).map(|d| d.ty).ok_or_else(|| format!("unknown slot {s}")) };
+        let operand = |op: &Operand| -> Result<(), String> {
+            match op {
+                Operand::Slot(s) => slot(*s).map(|_| ()),
+                Operand::Const(n) => match agc::Word::from_i16(*n) {
+                    Some(_) => Ok(()),
+                    None => Err(format!("constant {n} doesn't fit in a word")),
+                },
+            }
+        };
+
+        for (i, &p) in body.params.iter().enumerate() {
+            if p.index() != i || !matches!(body.slots.get(p).map(|d| d.kind), Some(SlotKind::Param(_))) {
+                return Err(format!("parameter {i} isn't slot {i}"));
+            }
+        }
+        if body.blocks.is_empty() {
+            return Err("no entry block".into());
+        }
+
+        for (block, b) in body.blocks.iter_enumerated() {
+            for stmt in &b.stmts {
+                match stmt {
+                    Stmt::Assign { dst, rv, .. } => {
+                        slot(*dst)?;
+                        if matches!(body.slots[*dst].kind, SlotKind::Param(_)) {
+                            return Err(format!("{block}: assigns to parameter {dst}"));
+                        }
+                        match rv {
+                            Rvalue::Use(op) => operand(op)?,
+                            Rvalue::Binary { l, r, .. } => {
+                                operand(l)?;
+                                operand(r)?;
+                            }
+                        }
+                    }
+                    Stmt::Call { dst, callee, args, .. } => {
+                        let Some(callee_body) = self.bodies.get(*callee) else {
+                            return Err(format!("{block}: call to unknown {callee}"));
+                        };
+                        if args.len() != callee_body.params.len() {
+                            return Err(format!("{block}: call to {callee} has the wrong number of arguments"));
+                        }
+                        if dst.is_some() != callee_body.ret.is_some() {
+                            return Err(format!(
+                                "{block}: call to {callee}: result slot doesn't match its return type"
+                            ));
+                        }
+                        if let Some(dst) = dst {
+                            slot(*dst)?;
+                        }
+                        args.iter().try_for_each(operand)?;
+                    }
+                    Stmt::Asm { operand, .. } => {
+                        if let AsmOperand::Slot(s) = operand {
+                            slot(*s)?;
+                        }
+                    }
+                }
+            }
+            if let Terminator::Return { value, .. } = &b.term {
+                if value.is_some() != body.ret.is_some() {
+                    return Err(format!("{block}: return doesn't match the return type"));
+                }
+                if let Some(v) = value {
+                    operand(v)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn operand_text(op: &Operand) -> String {
+    match op {
+        Operand::Slot(s) => s.to_string(),
+        Operand::Const(n) => n.to_string(),
+    }
+}

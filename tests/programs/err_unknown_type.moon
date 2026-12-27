@@ -1,4 +1,4 @@
-// expect-error: Unknown type: i15
+// expect-error: error[E0103]: unknown type `i15`
 state main () [] {}
 
 sub f() -> i15 {

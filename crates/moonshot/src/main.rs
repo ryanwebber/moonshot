@@ -2,12 +2,16 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, bail};
 use harness::{Toolchain, WorkDir};
+use moonshot::{CompileFailed, Stage};
 
 const USAGE: &str = "\
 Usage:
-  moonshot <file.moon>                  Compile to yaYUL assembly on stdout
-  moonshot build <file.moon> [-o FILE]  Compile to yaYUL assembly (stdout unless -o)
+  moonshot <file.moon> [--dump=STAGE]   Compile to yaYUL assembly on stdout
+  moonshot build <file.moon> [-o FILE] [--dump=STAGE]
+                                        Compile to yaYUL assembly (stdout unless -o)
   moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT
+
+--dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
 
 Options for run:
   --print SYMBOL     Print an erasable symbol's value at EXIT (repeatable; default ASSRTVAL)
@@ -19,7 +23,10 @@ repository's .agc-tools/bin (scripts/install-agc-tools.sh) or PATH.";
 
 fn main() {
     if let Err(e) = try_main(std::env::args().skip(1).collect()) {
-        eprintln!("Error: {e:#}");
+        match e.downcast_ref::<CompileFailed>() {
+            Some(failed) => eprintln!("{failed}"),
+            None => eprintln!("Error: {e:#}"),
+        }
         std::process::exit(1);
     }
 }
@@ -32,10 +39,7 @@ fn try_main(args: Vec<String>) -> anyhow::Result<()> {
         }
         Some("build") => build(&args[1..]),
         Some("run") => run(&args[1..]),
-        Some(file) if !file.starts_with('-') && args.len() == 1 => {
-            print!("{}", moonshot::compile_file(&PathBuf::from(file))?);
-            Ok(())
-        }
+        Some(file) if !file.starts_with('-') => build(&args),
         Some(_) => bail!("unrecognised arguments: {}\n\n{USAGE}", args.join(" ")),
     }
 }
@@ -43,21 +47,38 @@ fn try_main(args: Vec<String>) -> anyhow::Result<()> {
 fn build(args: &[String]) -> anyhow::Result<()> {
     let mut input = None;
     let mut output = None;
+    let mut dump = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-o" | "--output" => output = Some(PathBuf::from(args.next().context("-o needs a file name")?)),
+            other if other.starts_with("--dump=") => {
+                let stage = &other["--dump=".len()..];
+                dump = Some(Stage::from_name(stage).with_context(|| format!("--dump takes hir, mir or lir, not `{stage}`"))?);
+            }
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
     }
 
     let input = input.context("build needs a source file")?;
-    let assembly = moonshot::compile_file(&input)?;
+    let compilation = moonshot::compile_path(&input)?;
+    let text = match dump {
+        // A layer that was built is printed even if a later phase failed: that's when it helps.
+        Some(stage) => match compilation.dump(stage) {
+            Some(text) if !compilation.has_errors() => text,
+            Some(text) => {
+                print!("{text}");
+                return moonshot::assembly(compilation).map(drop);
+            }
+            None => return moonshot::assembly(compilation).map(drop),
+        },
+        None => moonshot::assembly(compilation)?,
+    };
     match output {
-        Some(path) => std::fs::write(&path, assembly).with_context(|| format!("writing {}", path.display())),
+        Some(path) => std::fs::write(&path, text).with_context(|| format!("writing {}", path.display())),
         None => {
-            print!("{assembly}");
+            print!("{text}");
             Ok(())
         }
     }

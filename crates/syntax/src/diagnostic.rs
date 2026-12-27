@@ -1,0 +1,297 @@
+//! Diagnostics, and the renderer that prints them with the source line and carets.
+
+use std::fmt::Write;
+
+use crate::source::{SourceMap, Span};
+
+/// A stable error code, such as `E0201`. Each one is listed in `docs/diagnostics.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Code(pub &'static str);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+    Note,
+}
+
+impl Severity {
+    fn as_str(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Note => "note",
+        }
+    }
+}
+
+/// A span and what to say about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Label {
+    pub span: Span,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub code: Code,
+    pub severity: Severity,
+    pub message: String,
+    /// Where it's wrong, and what's wrong there.
+    pub primary: Label,
+    /// Other places that explain it: "the other definition is here".
+    pub secondary: Vec<Label>,
+    /// Why the rule exists, in a line each.
+    pub notes: Vec<String>,
+    /// What to do about it.
+    pub help: Option<String>,
+}
+
+impl Diagnostic {
+    pub fn error(code: Code, message: impl Into<String>, span: Span, label: impl Into<String>) -> Self {
+        Self {
+            code,
+            severity: Severity::Error,
+            message: message.into(),
+            primary: Label {
+                span,
+                text: label.into(),
+            },
+            secondary: Vec::new(),
+            notes: Vec::new(),
+            help: None,
+        }
+    }
+
+    pub fn with_secondary(mut self, span: Span, text: impl Into<String>) -> Self {
+        self.secondary.push(Label { span, text: text.into() });
+        self
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(note.into());
+        self
+    }
+
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+
+    /// Renders the diagnostic as text, like rustc does:
+    ///
+    /// ```text
+    /// error[E0201]: `sum` has no parameter `c`
+    ///  --> prog.moon:3:46
+    ///   |
+    /// 3 |     $tests::exit_with(value: sum(a: 1, b: 2, c: 3));
+    ///   |                                              ^ unknown argument
+    ///   |
+    ///   = help: `sum` takes `a` and `b`
+    /// ```
+    pub fn render(&self, sources: &SourceMap) -> String {
+        let mut out = String::new();
+        writeln!(out, "{}[{}]: {}", self.severity.as_str(), self.code.0, self.message).unwrap();
+
+        // Labels in the primary's file are shown together; others get a section of their own.
+        let mut sections: Vec<Vec<(&Label, bool)>> = vec![vec![(&self.primary, true)]];
+        for label in &self.secondary {
+            match sections.iter_mut().find(|s| s[0].0.span.file == label.span.file) {
+                Some(section) => section.push((label, false)),
+                None => sections.push(vec![(label, false)]),
+            }
+        }
+
+        let max_line = sections
+            .iter()
+            .flatten()
+            .map(|(label, _)| sources.file(label.span.file).line_col(label.span.lo).0)
+            .max()
+            .unwrap_or(1);
+        let gutter = max_line.to_string().len();
+        let pad = " ".repeat(gutter);
+
+        for (i, section) in sections.iter().enumerate() {
+            let first = section[0].0.span;
+            let arrow = if i == 0 { "-->" } else { ":::" };
+            writeln!(out, "{pad}{arrow} {}", sources.location(first)).unwrap();
+            writeln!(out, "{pad} |").unwrap();
+            render_section(&mut out, sources, section, gutter);
+        }
+
+        if !self.notes.is_empty() || self.help.is_some() {
+            writeln!(out, "{pad} |").unwrap();
+        }
+        for note in &self.notes {
+            writeln!(out, "{pad} = note: {note}").unwrap();
+        }
+        if let Some(help) = &self.help {
+            writeln!(out, "{pad} = help: {help}").unwrap();
+        }
+        out
+    }
+}
+
+/// Prints each source line that has a label, with its labels underneath. A label on several
+/// lines is underlined to the end of its first line.
+fn render_section(out: &mut String, sources: &SourceMap, labels: &[(&Label, bool)], gutter: usize) {
+    let file = sources.file(labels[0].0.span.file);
+    let mut lines: Vec<usize> = labels.iter().map(|(l, _)| file.line_index(l.span.lo)).collect();
+    lines.sort();
+    lines.dedup();
+
+    let mut previous = None;
+    for line in lines {
+        if previous.is_some_and(|p| line > p + 1) {
+            writeln!(out, "...").unwrap();
+        }
+        previous = Some(line);
+
+        let text = file.line(line);
+        writeln!(out, "{:>gutter$} | {}", line + 1, expand_tabs(text)).unwrap();
+
+        let start = file.line_start(line);
+        let mut on_line: Vec<&(&Label, bool)> = labels.iter().filter(|(l, _)| file.line_index(l.span.lo) == line).collect();
+        // The primary first, then left to right.
+        on_line.sort_by_key(|(l, primary)| (!primary, l.span.lo));
+        for (label, primary) in on_line {
+            let lo = (label.span.lo - start) as usize;
+            let hi = ((label.span.hi - start) as usize).min(text.len()).max(lo);
+            let indent = display_width(&text[..lo]);
+            let width = display_width(&text[lo..hi]).max(1);
+            let mark = if *primary { "^" } else { "-" };
+            let underline = format!("{}{}", " ".repeat(indent), mark.repeat(width));
+            if label.text.is_empty() {
+                writeln!(out, "{} | {underline}", " ".repeat(gutter)).unwrap();
+            } else {
+                writeln!(out, "{} | {underline} {}", " ".repeat(gutter), label.text).unwrap();
+            }
+        }
+    }
+}
+
+const TAB: &str = "    ";
+
+fn expand_tabs(text: &str) -> String {
+    text.replace('\t', TAB)
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars().map(|c| if c == '\t' { TAB.len() } else { 1 }).sum()
+}
+
+/// Renders every diagnostic, separated by blank lines, then a one-line summary of the errors.
+pub fn render_all(diagnostics: &[Diagnostic], sources: &SourceMap) -> String {
+    let mut out = String::new();
+    for diagnostic in diagnostics {
+        out.push_str(&diagnostic.render(sources));
+        out.push('\n');
+    }
+    match diagnostics.iter().filter(|d| d.is_error()).count() {
+        0 => {}
+        1 => out.push_str("error: could not compile: 1 error\n"),
+        n => writeln!(out, "error: could not compile: {n} errors").unwrap(),
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: Code = Code("E9999");
+
+    fn span_of(sources: &SourceMap, file: crate::source::FileId, needle: &str, nth: usize) -> Span {
+        let text = &sources.file(file).text;
+        let lo = text.match_indices(needle).nth(nth).unwrap().0 as u32;
+        Span::new(file, lo, lo + needle.len() as u32)
+    }
+
+    #[test]
+    fn renders_primary_with_note_and_help() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("prog.moon", "state main () [] {\n    let a: WORD = b;\n}\n");
+        let diagnostic = Diagnostic::error(CODE, "unknown variable `b`", span_of(&sources, file, "b;", 0), "not found")
+            .with_note("names must be declared before use")
+            .with_help("declare `b` with `let`");
+        // The span is `b;`; trim it to `b`.
+        let mut diagnostic = diagnostic;
+        diagnostic.primary.span.hi -= 1;
+
+        assert_eq!(
+            diagnostic.render(&sources),
+            "\
+error[E9999]: unknown variable `b`
+ --> prog.moon:2:19
+  |
+2 |     let a: WORD = b;
+  |                   ^ not found
+  |
+  = note: names must be declared before use
+  = help: declare `b` with `let`
+"
+        );
+    }
+
+    #[test]
+    fn renders_secondary_labels_in_line_order() {
+        let mut sources = SourceMap::new();
+        let text = "sub f() {}\n\n\n\n\n\n\n\n\nsub f() {}\n";
+        let file = sources.add("dup.moon", text);
+        let diagnostic = Diagnostic::error(CODE, "`f` is defined twice", span_of(&sources, file, "f", 1), "defined again")
+            .with_secondary(span_of(&sources, file, "f", 0), "first defined here");
+
+        assert_eq!(
+            diagnostic.render(&sources),
+            "\
+error[E9999]: `f` is defined twice
+  --> dup.moon:10:5
+   |
+ 1 | sub f() {}
+   |     - first defined here
+...
+10 | sub f() {}
+   |     ^ defined again
+"
+        );
+    }
+
+    #[test]
+    fn renders_labels_in_other_files_and_at_end_of_file() {
+        let mut sources = SourceMap::new();
+        let a = sources.add("a.moon", "\tx(");
+        let b = sources.add("b.moon", "sub x() {}");
+        let end = Span::new(a, 3, 3);
+        let diagnostic = Diagnostic::error(CODE, "unexpected end of file", end, "expected `)`")
+            .with_secondary(span_of(&sources, b, "x", 0), "`x` is here");
+
+        assert_eq!(
+            diagnostic.render(&sources),
+            "\
+error[E9999]: unexpected end of file
+ --> a.moon:1:4
+  |
+1 |     x(
+  |       ^ expected `)`
+ ::: b.moon:1:5
+  |
+1 | sub x() {}
+  |     - `x` is here
+"
+        );
+    }
+
+    #[test]
+    fn summarises_errors() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t", "ab");
+        let d = Diagnostic::error(CODE, "bad", Span::new(file, 0, 1), "");
+        let rendered = render_all(&[d.clone(), d], &sources);
+        assert!(rendered.ends_with("\nerror: could not compile: 2 errors\n"), "{rendered}");
+        assert!(rendered.contains("1 | ab\n  | ^\n"), "{rendered}");
+    }
+}

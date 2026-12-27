@@ -1,4 +1,4 @@
-// expect-error: Recursion isn't supported (each function has one static workspace): f -> f
+// expect-error: error[E0401]: recursion isn't supported: f -> f
 state main () [] {
     $tests::exit_with(value: f(n: 1));
 }

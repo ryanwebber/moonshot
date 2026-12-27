@@ -1,0 +1,308 @@
+//! HIR: the source with meaning attached. Names are resolved to ids, every expression has a type,
+//! literals are values and arguments are matched to parameters. It is still shaped like the
+//! source: nested expressions, statements in a block. `resolve` builds it from the AST.
+
+use std::fmt::Write;
+
+use agc::Op;
+use syntax::{
+    Span, define_id,
+    index::{Idx, IndexVec},
+};
+
+use crate::{
+    symbol::{Interner, Symbol},
+    types::{TyId, Types},
+};
+
+define_id!(pub struct FnId, "fn");
+define_id!(pub struct LocalId, "l");
+
+/// The whole program: the entry file's functions, then the standard library's.
+pub struct Hir {
+    pub fns: IndexVec<FnId, Function>,
+    pub main: FnId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FnKind {
+    State,
+    Sub,
+}
+
+impl FnKind {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            FnKind::State => "state",
+            FnKind::Sub => "sub",
+        }
+    }
+}
+
+pub struct Function {
+    pub kind: FnKind,
+    /// The module it's in: `None` for the entry file, `$tests` for the standard library's.
+    pub module: Option<Symbol>,
+    pub name: Symbol,
+    /// The parameters, in declaration order. They are the first locals.
+    pub params: Vec<LocalId>,
+    pub ret: Option<TyId>,
+    pub locals: IndexVec<LocalId, Local>,
+    pub body: Vec<Stmt>,
+    /// The function's name where it's defined.
+    pub span: Span,
+    /// The closing brace of its body, where falling off the end returns.
+    pub end: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalKind {
+    Param,
+    Let,
+}
+
+pub struct Local {
+    pub name: Symbol,
+    pub ty: TyId,
+    pub kind: LocalKind,
+    pub span: Span,
+}
+
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+pub enum StmtKind {
+    Let { local: LocalId, init: Expr },
+    Expr(Expr),
+    Return(Option<Expr>),
+    Asm { op: Op, operand: AsmOperand },
+}
+
+pub enum AsmOperand {
+    None,
+    /// A label the runtime defines, such as `EXIT`.
+    Label(String),
+    Local(LocalId),
+}
+
+pub struct Expr {
+    pub kind: ExprKind,
+    /// `None` for a call to a sub that returns nothing.
+    pub ty: Option<TyId>,
+    pub span: Span,
+}
+
+pub enum ExprKind {
+    Int(i16),
+    Local(LocalId),
+    /// Arguments in the order they're written, which is the order they're evaluated in.
+    Call {
+        callee: FnId,
+        args: Vec<Arg>,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// An expression that didn't resolve. Its error has been reported, and HIR with errors
+    /// never goes on to MIR.
+    Error,
+}
+
+pub struct Arg {
+    /// Which of the callee's parameters it's for, as an index into `Fn::params`.
+    pub param: usize,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+}
+
+impl BinOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+        }
+    }
+}
+
+impl Hir {
+    /// `name` or `$module::name`.
+    pub fn qualified_name(&self, f: FnId, interner: &Interner) -> String {
+        let f = &self.fns[f];
+        match f.module {
+            Some(module) => format!("{}::{}", interner.get(module), interner.get(f.name)),
+            None => interner.get(f.name).to_string(),
+        }
+    }
+
+    /// The stable text form behind `--dump=hir`.
+    pub fn dump(&self, interner: &Interner, types: &Types) -> String {
+        let mut out = String::new();
+        let ty = |t: TyId| types.get(t).to_string();
+        for (id, f) in self.fns.iter_enumerated() {
+            let params: Vec<String> = f
+                .params
+                .iter()
+                .map(|&p| format!("{p} {}: {}", interner.get(f.locals[p].name), ty(f.locals[p].ty)))
+                .collect();
+            let ret = f.ret.map(|t| format!(" -> {}", ty(t))).unwrap_or_default();
+            let main = if id == self.main { "  // main" } else { "" };
+            let _ = writeln!(
+                out,
+                "{id}: {} {}({}){ret}{main}",
+                f.kind.keyword(),
+                self.qualified_name(id, interner),
+                params.join(", ")
+            );
+            for stmt in &f.body {
+                let _ = write!(out, "    ");
+                match &stmt.kind {
+                    StmtKind::Let { local, init } => {
+                        let l = &f.locals[*local];
+                        let _ = write!(out, "let {local} {}: {} = ", interner.get(l.name), ty(l.ty));
+                        self.dump_expr(&mut out, init, interner);
+                    }
+                    StmtKind::Expr(e) => self.dump_expr(&mut out, e, interner),
+                    StmtKind::Return(None) => out.push_str("return"),
+                    StmtKind::Return(Some(e)) => {
+                        out.push_str("return ");
+                        self.dump_expr(&mut out, e, interner);
+                    }
+                    StmtKind::Asm { op, operand } => {
+                        let _ = write!(out, "@asm {op}");
+                        match operand {
+                            AsmOperand::None => {}
+                            AsmOperand::Label(label) => {
+                                let _ = write!(out, " {label}");
+                            }
+                            AsmOperand::Local(l) => {
+                                let _ = write!(out, " ({l})");
+                            }
+                        }
+                    }
+                }
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    fn dump_expr(&self, out: &mut String, e: &Expr, interner: &Interner) {
+        match &e.kind {
+            ExprKind::Int(n) => {
+                let _ = write!(out, "{n}");
+            }
+            ExprKind::Local(l) => {
+                let _ = write!(out, "{l}");
+            }
+            ExprKind::Call { callee, args } => {
+                let _ = write!(out, "{callee} {}(", self.qualified_name(*callee, interner));
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    let param = &self.fns[*callee].locals[self.fns[*callee].params[arg.param]];
+                    let _ = write!(out, "{}: ", interner.get(param.name));
+                    self.dump_expr(out, &arg.value, interner);
+                }
+                out.push(')');
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                out.push('(');
+                self.dump_expr(out, lhs, interner);
+                let _ = write!(out, " {} ", op.symbol());
+                self.dump_expr(out, rhs, interner);
+                out.push(')');
+            }
+            ExprKind::Error => out.push_str("<error>"),
+        }
+    }
+
+    /// Checks the invariants later passes rely on. A failure is a compiler bug.
+    pub fn verify(&self) -> Result<(), String> {
+        let fail = |f: FnId, what: String| Err(format!("HIR {f}: {what}"));
+        if !self.fns.contains(self.main) {
+            return Err(format!("HIR: main {} doesn't exist", self.main));
+        }
+        for (id, f) in self.fns.iter_enumerated() {
+            for (i, &p) in f.params.iter().enumerate() {
+                if p.index() != i || f.locals.get(p).map(|l| l.kind) != Some(LocalKind::Param) {
+                    return fail(id, format!("parameter {i} isn't local {i}"));
+                }
+            }
+            for stmt in &f.body {
+                let checked = match &stmt.kind {
+                    StmtKind::Let { local, init } => match f.locals.get(*local) {
+                        Some(l) if l.kind == LocalKind::Let && init.ty == Some(l.ty) => self.verify_expr(f, init),
+                        _ => Err(format!("bad let of {local}")),
+                    },
+                    StmtKind::Expr(e) => self.verify_expr(f, e),
+                    StmtKind::Return(value) => match (value, f.ret) {
+                        (None, None) => Ok(()),
+                        (Some(e), Some(ret)) if e.ty == Some(ret) => self.verify_expr(f, e),
+                        _ => Err("return doesn't match the return type".to_string()),
+                    },
+                    StmtKind::Asm { operand, .. } => match operand {
+                        AsmOperand::Local(l) if !f.locals.contains(*l) => Err(format!("@asm names unknown {l}")),
+                        _ => Ok(()),
+                    },
+                };
+                if let Err(what) = checked {
+                    return fail(id, what);
+                }
+            }
+            if f.ret.is_some() && !f.body.iter().any(|s| matches!(s.kind, StmtKind::Return(Some(_)))) {
+                return fail(id, "returns a value but has no return".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_expr(&self, f: &Function, e: &Expr) -> Result<(), String> {
+        match &e.kind {
+            ExprKind::Int(_) => Ok(()),
+            ExprKind::Local(l) => match f.locals.get(*l) {
+                Some(local) if Some(local.ty) == e.ty => Ok(()),
+                _ => Err(format!("bad use of {l}")),
+            },
+            ExprKind::Call { callee, args } => {
+                let Some(callee_fn) = self.fns.get(*callee) else {
+                    return Err(format!("call to unknown {callee}"));
+                };
+                if e.ty != callee_fn.ret {
+                    return Err(format!("call to {callee} has the wrong type"));
+                }
+                let mut given = vec![false; callee_fn.params.len()];
+                for arg in args {
+                    match given.get_mut(arg.param) {
+                        Some(seen @ false) => *seen = true,
+                        _ => return Err(format!("call to {callee}: bad parameter {}", arg.param)),
+                    }
+                    let param_ty = callee_fn.locals[callee_fn.params[arg.param]].ty;
+                    if arg.value.ty != Some(param_ty) {
+                        return Err(format!("call to {callee}: argument {} has the wrong type", arg.param));
+                    }
+                    self.verify_expr(f, &arg.value)?;
+                }
+                if given.contains(&false) {
+                    return Err(format!("call to {callee} is missing an argument"));
+                }
+                Ok(())
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                if lhs.ty.is_none() || lhs.ty != rhs.ty || lhs.ty != e.ty {
+                    return Err("binary operands have mismatched types".to_string());
+                }
+                self.verify_expr(f, lhs)?;
+                self.verify_expr(f, rhs)
+            }
+            ExprKind::Error => Err("error expression".to_string()),
+        }
+    }
+}

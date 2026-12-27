@@ -1,4 +1,4 @@
-// expect-error: Recursion isn't supported (each function has one static workspace): even -> odd -> even
+// expect-error: error[E0401]: recursion isn't supported: even -> odd -> even
 state main () [] {
     $tests::exit_with(value: even(n: 1));
 }

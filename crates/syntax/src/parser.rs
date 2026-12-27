@@ -1,140 +1,190 @@
-use std::fmt;
-use std::fmt::Display;
-use std::fmt::Formatter;
+//! Parsing: lex a file, run the LALRPOP grammar over the tokens, and turn its errors into
+//! diagnostics.
 
-use crate::ast;
-use crate::types::{self, Numeric};
 use lalrpop_util::{ParseError, lalrpop_mod};
 
+use crate::{
+    ast,
+    diagnostic::{Code, Diagnostic},
+    lexer::{self, Tok},
+    source::{FileId, SourceMap, Span},
+};
+
 lalrpop_mod!(
-    #[allow(clippy::all)]
-    pub moonshot
+    #[allow(clippy::all, unused)]
+    grammar,
+    "/moonshot.rs"
 );
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum SemanticError {
-    InvalidNumberLiteral,
-}
+pub const E_SYNTAX: Code = Code("E0002");
 
-impl Display for SemanticError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        use self::SemanticError::*;
-        match *self {
-            InvalidNumberLiteral => write!(f, "Invalid number literal"),
+/// Parses one file. The module is usable even when there are errors: statements that didn't
+/// parse are `StmtKind::Error`.
+pub fn parse(sources: &SourceMap, file: FileId) -> (ast::Module, Vec<Diagnostic>) {
+    let text = &sources.file(file).text;
+    let (tokens, mut diagnostics) = lexer::lex(file, text);
+    let end = text.len() as u32;
+
+    let mut recovered = Vec::new();
+    let result = grammar::ModuleParser::new().parse(file, &mut recovered, tokens.into_iter().map(Ok::<_, ()>));
+    diagnostics.extend(recovered.into_iter().map(|r| syntax_error(file, end, r.error)));
+    let module = match result {
+        Ok(module) => module,
+        Err(error) => {
+            diagnostics.push(syntax_error(file, end, error));
+            ast::Module { items: Vec::new() }
         }
-    }
+    };
+    (module, diagnostics)
 }
 
-/// A parse failure, located by line and column (both 1-based) in the source.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyntaxError {
-    pub line: usize,
-    pub column: usize,
-    pub message: String,
-}
-
-impl Display for SyntaxError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}: {}", self.line, self.column, self.message)
-    }
-}
-
-impl std::error::Error for SyntaxError {}
-
-impl SyntaxError {
-    fn at(src: &str, offset: usize, message: String) -> Self {
-        let before = &src[..offset.min(src.len())];
-        let line = before.matches('\n').count() + 1;
-        let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
-        Self { line, column, message }
-    }
-}
-
-pub fn parse(src: &str) -> Result<ast::ProgramFragment, SyntaxError> {
-    let parser = moonshot::ProgramFragmentParser::new();
-    parser.parse(src).map_err(|error| {
-        let expected = |expected: &[String]| match expected {
-            [] => String::new(),
-            [one] => format!(", expected {one}"),
-            many => format!(", expected one of {}", many.join(" ")),
-        };
-
-        match error {
-            ParseError::InvalidToken { location } => SyntaxError::at(src, location, "invalid token".to_string()),
-            ParseError::UnrecognizedEof { location, expected: e } => {
-                SyntaxError::at(src, location, format!("unexpected end of file{}", expected(&e)))
-            }
-            ParseError::UnrecognizedToken {
-                token: (start, token, _),
-                expected: e,
-            } => SyntaxError::at(src, start, format!("unexpected `{}`{}", token.1, expected(&e))),
-            ParseError::ExtraToken {
-                token: (start, token, _),
-            } => SyntaxError::at(src, start, format!("unexpected extra `{}`", token.1)),
-            ParseError::User { error } => SyntaxError::at(src, 0, error.to_string()),
+fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> Diagnostic {
+    match error {
+        ParseError::UnrecognizedToken {
+            token: (lo, tok, hi),
+            expected,
+        } => Diagnostic::error(
+            E_SYNTAX,
+            format!("unexpected `{tok}`"),
+            Span::new(file, lo, hi),
+            expected_text(&expected),
+        ),
+        ParseError::UnrecognizedEof { location, expected } => Diagnostic::error(
+            E_SYNTAX,
+            "unexpected end of file",
+            Span::new(file, location.min(end), location.min(end)),
+            expected_text(&expected),
+        ),
+        ParseError::ExtraToken { token: (lo, tok, hi) } => Diagnostic::error(
+            E_SYNTAX,
+            format!("unexpected `{tok}`"),
+            Span::new(file, lo, hi),
+            "expected nothing more",
+        ),
+        // Our lexer reports its own errors and never hands the parser an invalid token.
+        ParseError::InvalidToken { location } => {
+            Diagnostic::error(E_SYNTAX, "invalid token", Span::new(file, location, location), "")
         }
-    })
+        ParseError::User { error: () } => unreachable!("the grammar raises no errors of its own"),
+    }
 }
 
-fn to_string(s: &str) -> String {
-    s.to_string()
-}
-
-fn to_numeric(s: &str) -> Result<Numeric, SemanticError> {
-    // The grammar only produces decimal digit strings here. Range checks against the target word
-    // size happen in the compiler.
-    let value: i32 = s.parse().map_err(|_| SemanticError::InvalidNumberLiteral)?;
-    Ok(Numeric::Real(value.into()))
+/// "expected `;`", "expected `)` or `,`", "expected one of `a`, `b` or `c`".
+fn expected_text(expected: &[String]) -> String {
+    let names: Vec<String> = expected
+        .iter()
+        .map(|name| match name.trim_matches('"') {
+            "identifier" => "a name".to_string(),
+            "number" => "a number".to_string(),
+            other => format!("`{other}`"),
+        })
+        .collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => format!("expected {one}"),
+        [init @ .., last] if init.len() == 1 => format!("expected {} or {last}", init[0]),
+        [init @ .., last] => format!("expected one of {} or {last}", init.join(", ")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use moonshot::{DirectiveParser, StringParser};
-
     use super::*;
 
-    #[test]
-    fn test_parse_string() {
-        StringParser::new().parse("\"hello\"").unwrap();
-        assert!(StringParser::new().parse("hello").is_err());
-        assert!(StringParser::new().parse("\"hello").is_err());
-        assert!(StringParser::new().parse("hello\"").is_err());
+    fn parse_text(text: &str) -> (ast::Module, Vec<String>) {
+        let mut sources = SourceMap::new();
+        let file = sources.add("test.moon", text);
+        let (module, diagnostics) = parse(&sources, file);
+        let messages = diagnostics
+            .iter()
+            .map(|d| format!("{}: {} ({})", sources.location(d.primary.span), d.message, d.primary.text))
+            .collect();
+        (module, messages)
     }
 
     #[test]
-    fn test_include_directive() {
-        DirectiveParser::new().parse("inc \"hello\" as world").unwrap();
-        assert!(DirectiveParser::new().parse("inc \"hello\" as \"world\"").is_err());
-        assert!(DirectiveParser::new().parse("inc \"hello\" world").is_err());
-        assert!(DirectiveParser::new().parse("inc \"hello\"").is_err());
-    }
-
-    #[test]
-    fn test_program_directive() {
-        let src = indoc::indoc! {"
-            prog {
-                .verb = 00;
-                .noun = 01;
-                .entry = my_entry;
+    fn parses_states_and_subs() {
+        let (module, errors) = parse_text(indoc::indoc! {"
+            state main (x: WORD) [ y: WORD = 2; ] {
+                let z: WORD = x + y + f(a: 1, b: (2 + 3));
+                @asm CAE (z);
+                @asm TC EXIT;
+                $tests::exit_with(value: z);
+                return;
             }
-        "};
 
-        DirectiveParser::new().parse(src).unwrap();
+            sub f(a: WORD, b: WORD,) -> WORD {
+                return a + b;
+            }
+        "});
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(module.items.len(), 2);
+        let ast::ItemKind::State { body, values, .. } = &module.items[0].kind else {
+            panic!("not a state")
+        };
+        assert_eq!(values.len(), 1);
+        assert_eq!(body.stmts.len(), 5);
+        assert!(matches!(module.items[1].kind, ast::ItemKind::Sub { ret: Some(_), .. }));
     }
 
     #[test]
-    fn test_state_directive() {
-        let src = indoc::indoc! {"
-            state my_state (x: i15, y: BLAH) [
-                x: i15 = x;
-                y: BLAH = y;
-            ] {
-                32;
-                thirty_two;
-                let z: s = 32;
-            }
-        "};
+    fn every_node_has_a_span() {
+        let (module, _) = parse_text("sub f() -> WORD {\n    return a + 12;\n}\n");
+        let ast::ItemKind::Sub { body, .. } = &module.items[0].kind else {
+            panic!()
+        };
+        let ast::StmtKind::Return(Some(expr)) = &body.stmts[0].kind else {
+            panic!()
+        };
+        assert_eq!((expr.span.lo, expr.span.hi), (29, 35)); // `a + 12`
+        assert_eq!((body.stmts[0].span.lo, body.stmts[0].span.hi), (22, 35)); // `return a + 12`
+        assert_eq!((module.items[0].span.lo, module.items[0].span.hi), (0, 38));
+    }
 
-        DirectiveParser::new().parse(src).unwrap();
+    #[test]
+    fn addition_is_left_associative() {
+        let (module, _) = parse_text("sub f() { 1 + 2 + 3; }");
+        let ast::ItemKind::Sub { body, .. } = &module.items[0].kind else {
+            panic!()
+        };
+        let ast::StmtKind::Expr(expr) = &body.stmts[0].kind else {
+            panic!()
+        };
+        let ast::ExprKind::Binary { lhs, rhs, .. } = &expr.kind else {
+            panic!()
+        };
+        assert!(matches!(lhs.kind, ast::ExprKind::Binary { .. }));
+        assert!(matches!(rhs.kind, ast::ExprKind::Number(ref n) if n == "3"));
+    }
+
+    #[test]
+    fn reports_several_errors() {
+        let (_, errors) = parse_text("state main () [] {\n    goto x;\n    let = 3;\n    f(a: 1);\n}\n");
+        assert_eq!(
+            errors,
+            vec![
+                "test.moon:2:5: unexpected `goto` (expected one of `let`, `return`, `@asm`, `(`, `}`, a name or a number)",
+                "test.moon:3:9: unexpected `=` (expected a name)",
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_unexpected_end_of_file() {
+        let (_, errors) = parse_text("sub f() {");
+        assert_eq!(
+            errors,
+            vec![
+                "test.moon:1:10: unexpected end of file (expected one of `let`, `return`, `@asm`, `(`, `}`, a name or a number)"
+            ]
+        );
+    }
+
+    #[test]
+    fn prog_and_inc_are_gone() {
+        let (_, errors) = parse_text("inc \"x\" as y\n");
+        assert_eq!(errors[0], "test.moon:1:5: unexpected character `\"` (not part of any token)");
+        let (_, errors) = parse_text("prog { }\n");
+        assert_eq!(errors, vec!["test.moon:1:1: unexpected `prog` (expected `state` or `sub`)"]);
     }
 }

@@ -1,0 +1,576 @@
+//! Name resolution and type checking: AST → HIR.
+//!
+//! Two passes over the modules. The first declares every function, so bodies can call functions
+//! defined after them; the second resolves the bodies. Every error is collected, and an
+//! expression that fails becomes `ExprKind::Error` so one mistake doesn't cause others.
+
+use std::collections::HashMap;
+
+use agc::{Op, OperandKind};
+use syntax::{Diagnostic, FileId, Span, ast, index::IndexVec};
+
+use crate::{
+    codes::*,
+    hir::{self, Arg, AsmOperand, BinOp, Expr, ExprKind, FnId, FnKind, Function, Hir, LocalId, LocalKind, Stmt, StmtKind},
+    symbol::{Interner, Symbol},
+    types::{Ty, TyId, Types},
+};
+
+/// One parsed file and the module it defines: `None` for the entry file, `$tests` for the
+/// standard library's.
+pub struct ParsedModule<'a> {
+    pub module: Option<&'a str>,
+    pub file: FileId,
+    pub ast: &'a ast::Module,
+}
+
+pub fn resolve(
+    modules: &[ParsedModule],
+    interner: &mut Interner,
+    types: &mut Types,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Hir> {
+    let int = types.intern(Ty::Int);
+    let mut cx = Resolver {
+        interner,
+        int,
+        diagnostics,
+        fns: IndexVec::new(),
+        by_name: HashMap::new(),
+        modules: HashMap::new(),
+    };
+
+    let mut bodies = Vec::new();
+    for module in modules {
+        let symbol = module.module.map(|m| cx.interner.intern(m));
+        cx.modules.insert(symbol, module.file);
+        for item in &module.ast.items {
+            let id = cx.declare(symbol, item);
+            bodies.push((id, item));
+        }
+    }
+
+    for (id, item) in bodies {
+        cx.resolve_body(id, item);
+    }
+
+    let main_symbol = cx.interner.intern("main");
+    let main = cx.by_name.get(&(None, main_symbol)).copied();
+    if main.is_none() {
+        let entry = modules.first().map(|m| m.file).expect("there is an entry file");
+        cx.diagnostics.push(
+            Diagnostic::error(E_NO_MAIN, "the program has no `main`", Span::new(entry, 0, 0), "")
+                .with_help("add `state main () [] { … }`, where the program starts"),
+        );
+    }
+
+    Some(Hir {
+        fns: cx.fns,
+        main: main?,
+    })
+}
+
+struct Resolver<'a> {
+    interner: &'a mut Interner,
+    int: TyId,
+    diagnostics: &'a mut Vec<Diagnostic>,
+    fns: IndexVec<FnId, Function>,
+    by_name: HashMap<(Option<Symbol>, Symbol), FnId>,
+    modules: HashMap<Option<Symbol>, FileId>,
+}
+
+/// The locals in scope while resolving a body: later entries shadow earlier ones.
+struct Scope {
+    module: Option<Symbol>,
+    f: FnId,
+    names: Vec<(Symbol, LocalId)>,
+}
+
+impl Resolver<'_> {
+    fn error(&mut self, diagnostic: Diagnostic) {
+        self.diagnostics.push(diagnostic);
+    }
+
+    fn declare(&mut self, module: Option<Symbol>, item: &ast::Item) -> FnId {
+        let body = match &item.kind {
+            ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
+        };
+        let end = Span::new(body.span.file, body.span.hi.saturating_sub(1), body.span.hi);
+        let (kind, name, params, ret) = match &item.kind {
+            ast::ItemKind::State {
+                name, params, values, ..
+            } => {
+                if let Some(first) = values.first() {
+                    let span = first.span.to(values.last().unwrap().span);
+                    self.error(Diagnostic::error(
+                        E_UNSUPPORTED,
+                        "state values aren't supported yet",
+                        span,
+                        "not supported yet",
+                    ));
+                }
+                (FnKind::State, name, params, None)
+            }
+            ast::ItemKind::Sub { name, params, ret, .. } => (FnKind::Sub, name, params, ret.as_ref()),
+        };
+
+        let mut locals = IndexVec::new();
+        let mut param_ids = Vec::new();
+        for param in params {
+            let symbol = self.interner.intern(&param.name.name);
+            if let Some(earlier) = param_ids
+                .iter()
+                .map(|&p: &LocalId| &locals[p])
+                .find(|l: &&hir::Local| l.name == symbol)
+            {
+                let earlier = earlier.span;
+                self.error(
+                    Diagnostic::error(
+                        E_DUPLICATE_PARAMETER,
+                        format!("parameter `{}` is declared twice", param.name.name),
+                        param.name.span,
+                        "declared again here",
+                    )
+                    .with_secondary(earlier, "first declared here"),
+                );
+            }
+            let ty = self.resolve_type(&param.ty);
+            param_ids.push(locals.push(hir::Local {
+                name: symbol,
+                ty,
+                kind: LocalKind::Param,
+                span: param.name.span,
+            }));
+        }
+        let ret = ret.map(|t| self.resolve_type(t));
+
+        let symbol = self.interner.intern(&name.name);
+        let id = self.fns.push(Function {
+            kind,
+            module,
+            name: symbol,
+            params: param_ids,
+            ret,
+            locals,
+            body: Vec::new(),
+            span: name.span,
+            end,
+        });
+        if let Some(&earlier) = self.by_name.get(&(module, symbol)) {
+            let earlier = self.fns[earlier].span;
+            self.error(
+                Diagnostic::error(
+                    E_DUPLICATE_DEFINITION,
+                    format!("`{}` is defined more than once", name.name),
+                    name.span,
+                    "defined again here",
+                )
+                .with_secondary(earlier, "first defined here"),
+            );
+        } else {
+            self.by_name.insert((module, symbol), id);
+        }
+        id
+    }
+
+    /// An unknown type is reported and treated as `WORD`, so the code that uses it is still
+    /// checked.
+    fn resolve_type(&mut self, ty: &ast::TypeRef) -> TyId {
+        if Ty::from_source_name(&ty.name.name).is_none() {
+            self.error(
+                Diagnostic::error(
+                    E_UNKNOWN_TYPE,
+                    format!("unknown type `{}`", ty.name.name),
+                    ty.name.span,
+                    "not a type",
+                )
+                .with_help("the only type so far is `WORD`"),
+            );
+        }
+        self.int
+    }
+
+    fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
+        let body = match &item.kind {
+            ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
+        };
+        let f = &self.fns[id];
+        let mut scope = Scope {
+            module: f.module,
+            f: id,
+            names: f.params.iter().map(|&p| (f.locals[p].name, p)).collect(),
+        };
+
+        let mut stmts = Vec::new();
+        for stmt in &body.stmts {
+            if let Some(kind) = self.resolve_stmt(&mut scope, stmt) {
+                stmts.push(Stmt { kind, span: stmt.span });
+            }
+        }
+
+        let f = &self.fns[id];
+        if let Some(ret) = f.ret
+            && !stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(Some(_))))
+        {
+            let name = self.interner.get(f.name).to_string();
+            let span = f.span;
+            self.error(
+                Diagnostic::error(
+                    E_MISSING_RETURN,
+                    format!("`{name}` never returns a value"),
+                    span,
+                    format!("declared to return {}", self.types_name(ret)),
+                )
+                .with_help("end it with `return <value>;`"),
+            );
+        }
+        self.fns[id].body = stmts;
+    }
+
+    fn types_name(&self, _ty: TyId) -> &'static str {
+        // Phase 0 has one type.
+        "WORD"
+    }
+
+    fn resolve_stmt(&mut self, scope: &mut Scope, stmt: &ast::Stmt) -> Option<StmtKind> {
+        Some(match &stmt.kind {
+            ast::StmtKind::Let { name, ty, init } => {
+                // The initialiser is resolved before the name is bound, so `let x = x + 1`
+                // reads the outer `x`.
+                let init = self.resolve_value(scope, init);
+                let ty = self.resolve_type(ty);
+                let symbol = self.interner.intern(&name.name);
+                let local = self.fns[scope.f].locals.push(hir::Local {
+                    name: symbol,
+                    ty,
+                    kind: LocalKind::Let,
+                    span: name.span,
+                });
+                scope.names.push((symbol, local));
+                StmtKind::Let { local, init }
+            }
+            ast::StmtKind::Expr(e) => StmtKind::Expr(self.resolve_expr(scope, e)),
+            ast::StmtKind::Return(value) => {
+                let f = &self.fns[scope.f];
+                let (name, ret) = (self.interner.get(f.name).to_string(), f.ret);
+                let value = value.as_ref().map(|v| self.resolve_value(scope, v));
+                match (&value, ret) {
+                    (Some(v), None) => self.error(
+                        Diagnostic::error(
+                            E_UNEXPECTED_RETURN_VALUE,
+                            format!("`{name}` doesn't return a value"),
+                            v.span,
+                            "this value has nowhere to go",
+                        )
+                        .with_help(format!("declare the return type: `sub {name}(…) -> WORD`")),
+                    ),
+                    (None, Some(_)) => self.error(Diagnostic::error(
+                        E_MISSING_RETURN_VALUE,
+                        format!("`{name}` must return a value"),
+                        stmt.span,
+                        "returns nothing",
+                    )),
+                    _ => {}
+                }
+                StmtKind::Return(value)
+            }
+            ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm)?,
+            ast::StmtKind::Error => return None,
+        })
+    }
+
+    fn resolve_asm(&mut self, scope: &Scope, asm: &ast::Asm) -> Option<StmtKind> {
+        let Some(op) = Op::from_mnemonic(&asm.op.name) else {
+            let known: Vec<&str> = Op::ALL.iter().map(|op| op.mnemonic()).collect();
+            self.error(
+                Diagnostic::error(
+                    E_UNKNOWN_INSTRUCTION,
+                    format!("unknown instruction `{}`", asm.op.name),
+                    asm.op.span,
+                    "not an instruction @asm knows",
+                )
+                .with_help(format!("@asm knows {}", known.join(", "))),
+            );
+            return None;
+        };
+
+        let operand = match (&asm.operand, op.operand()) {
+            (None, OperandKind::None) => AsmOperand::None,
+            (Some(operand), OperandKind::None) => {
+                let span = match operand {
+                    ast::AsmOperand::Label(i) | ast::AsmOperand::Local(i) => i.span,
+                };
+                self.error(Diagnostic::error(
+                    E_ASM_OPERAND,
+                    format!("`{op}` takes no operand"),
+                    span,
+                    "remove this",
+                ));
+                return None;
+            }
+            (None, _) => {
+                self.error(Diagnostic::error(
+                    E_ASM_OPERAND,
+                    format!("`{op}` needs an operand"),
+                    asm.op.span,
+                    "no operand",
+                ));
+                return None;
+            }
+            (Some(ast::AsmOperand::Label(label)), _) => AsmOperand::Label(label.name.clone()),
+            (Some(ast::AsmOperand::Local(name)), kind) => {
+                let local = self.lookup_local(scope, name)?;
+                if kind != OperandKind::Erasable {
+                    let what = if kind == OperandKind::Fixed {
+                        "reads fixed memory"
+                    } else {
+                        "jumps to code"
+                    };
+                    self.error(Diagnostic::error(
+                        E_ASM_OPERAND,
+                        format!("`{op}` {what}, but `{}` is a variable in erasable memory", name.name),
+                        name.span,
+                        "a variable",
+                    ));
+                    return None;
+                }
+                AsmOperand::Local(local)
+            }
+        };
+        Some(StmtKind::Asm { op, operand })
+    }
+
+    fn lookup_local(&mut self, scope: &Scope, name: &ast::Ident) -> Option<LocalId> {
+        let symbol = self.interner.intern(&name.name);
+        let found = scope.names.iter().rev().find(|(n, _)| *n == symbol).map(|&(_, l)| l);
+        if found.is_none() {
+            self.error(Diagnostic::error(
+                E_UNKNOWN_NAME,
+                format!("unknown name `{}`", name.name),
+                name.span,
+                "not a parameter or a `let` in scope",
+            ));
+        }
+        found
+    }
+
+    /// Resolves an expression whose value is used: a call to a sub that returns nothing is an
+    /// error here.
+    fn resolve_value(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {
+        let mut value = self.resolve_expr(scope, e);
+        if let (None, ExprKind::Call { callee, .. }) = (value.ty, &value.kind) {
+            let callee = &self.fns[*callee];
+            let name = self.interner.get(callee.name).to_string();
+            let defined = callee.span;
+            self.error(
+                Diagnostic::error(
+                    E_NO_VALUE,
+                    format!("`{name}` doesn't return a value, but its result is used"),
+                    value.span,
+                    "used as a value here",
+                )
+                .with_secondary(defined, "declared with no return type here"),
+            );
+            value.kind = ExprKind::Error;
+        }
+        value
+    }
+
+    fn resolve_expr(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {
+        let span = e.span;
+        let (kind, ty) = match &e.kind {
+            ast::ExprKind::Number(text) => match self.literal(text, span) {
+                Some(n) => (ExprKind::Int(n), Some(self.int)),
+                None => (ExprKind::Error, Some(self.int)),
+            },
+            ast::ExprKind::Name(path) => {
+                if let Some(module) = &path.module {
+                    self.error(Diagnostic::error(
+                        E_UNSUPPORTED,
+                        "names from other modules aren't supported yet",
+                        module.span.to(path.name.span),
+                        "only calls can name a module",
+                    ));
+                    (ExprKind::Error, Some(self.int))
+                } else {
+                    match self.lookup_local(scope, &path.name) {
+                        Some(l) => (ExprKind::Local(l), Some(self.fns[scope.f].locals[l].ty)),
+                        None => (ExprKind::Error, Some(self.int)),
+                    }
+                }
+            }
+            ast::ExprKind::Call { callee, args } => return self.resolve_call(scope, callee, args, span),
+            ast::ExprKind::Binary { op, lhs, rhs } => {
+                let lhs = self.resolve_value(scope, lhs);
+                let rhs = self.resolve_value(scope, rhs);
+                let op = match op {
+                    ast::BinOp::Add => BinOp::Add,
+                };
+                (
+                    ExprKind::Binary {
+                        op,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                    },
+                    Some(self.int),
+                )
+            }
+        };
+        Expr { kind, ty, span }
+    }
+
+    fn resolve_call(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> Expr {
+        let error = |ty| Expr {
+            kind: ExprKind::Error,
+            ty,
+            span,
+        };
+        let int = Some(self.int);
+
+        let module = match &path.module {
+            None => scope.module,
+            Some(m) => {
+                let symbol = self.interner.intern(&m.name);
+                if !self.modules.contains_key(&Some(symbol)) {
+                    let mut d = Diagnostic::error(
+                        E_UNKNOWN_MODULE,
+                        format!("unknown module `{}`", m.name),
+                        m.span,
+                        "no module by this name",
+                    );
+                    if !m.name.starts_with('$') {
+                        d = d.with_note("including other files isn't supported yet");
+                    }
+                    self.error(d);
+                    return error(int);
+                }
+                Some(symbol)
+            }
+        };
+
+        let symbol = self.interner.intern(&path.name.name);
+        let Some(&callee) = self.by_name.get(&(module, symbol)) else {
+            self.error(Diagnostic::error(
+                E_UNKNOWN_SUB,
+                format!("unknown sub `{}`", path.name.name),
+                path.name.span,
+                "nothing by this name to call",
+            ));
+            // Resolve the arguments anyway, for the errors in them.
+            for arg in args {
+                self.resolve_expr(scope, &arg.value);
+            }
+            return error(int);
+        };
+
+        let callee_name = self.interner.get(self.fns[callee].name).to_string();
+        let defined = self.fns[callee].span;
+        let mut resolved: Vec<Arg> = Vec::new();
+        let mut given: Vec<Option<Span>> = vec![None; self.fns[callee].params.len()];
+        let mut ok = true;
+        for arg in args {
+            let value = self.resolve_value(scope, &arg.value);
+            let symbol = self.interner.intern(&arg.name.name);
+            let f = &self.fns[callee];
+            let Some(param) = f.params.iter().position(|&p| f.locals[p].name == symbol) else {
+                self.error(
+                    Diagnostic::error(
+                        E_UNKNOWN_ARGUMENT,
+                        format!("`{callee_name}` has no parameter `{}`", arg.name.name),
+                        arg.name.span,
+                        "no such parameter",
+                    )
+                    .with_secondary(defined, format!("`{callee_name}` is defined here")),
+                );
+                ok = false;
+                continue;
+            };
+            if let Some(first) = given[param] {
+                self.error(
+                    Diagnostic::error(
+                        E_DUPLICATE_ARGUMENT,
+                        format!("parameter `{}` of `{callee_name}` is given more than once", arg.name.name),
+                        arg.span,
+                        "given again here",
+                    )
+                    .with_secondary(first, "first given here"),
+                );
+                ok = false;
+                continue;
+            }
+            given[param] = Some(arg.span);
+            ok &= !matches!(value.kind, ExprKind::Error);
+            resolved.push(Arg { param, value });
+        }
+
+        let f = &self.fns[callee];
+        let missing: Vec<String> = given
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.is_none())
+            .map(|(i, _)| format!("`{}`", self.interner.get(f.locals[f.params[i]].name)))
+            .collect();
+        let ret = f.ret;
+        if !missing.is_empty() {
+            let (s, list) = if missing.len() == 1 {
+                ("", missing[0].clone())
+            } else {
+                ("s", missing.join(", "))
+            };
+            self.error(
+                Diagnostic::error(
+                    E_MISSING_ARGUMENT,
+                    format!("call to `{callee_name}` is missing parameter{s} {list}"),
+                    span,
+                    format!("missing {list}"),
+                )
+                .with_secondary(defined, format!("`{callee_name}` is defined here")),
+            );
+            ok = false;
+        }
+
+        if !ok {
+            return error(ret);
+        }
+        Expr {
+            kind: ExprKind::Call { callee, args: resolved },
+            ty: ret,
+            span,
+        }
+    }
+
+    /// A number token as a word. Only plain whole numbers mean anything so far.
+    fn literal(&mut self, text: &str, span: Span) -> Option<i16> {
+        let digits: String = text.chars().filter(|&c| c != '_').collect();
+        if !digits.chars().all(|c| c.is_ascii_digit()) {
+            self.error(
+                Diagnostic::error(
+                    E_UNSUPPORTED_LITERAL,
+                    format!("`{text}`: only whole numbers are supported so far"),
+                    span,
+                    "fractions and units aren't supported yet",
+                )
+                .with_note("fixed-point numbers with units arrive in phase 1"),
+            );
+            return None;
+        }
+        match digits.parse::<u32>() {
+            Ok(n) if n <= agc::Word::MAX_MAGNITUDE as u32 => Some(n as i16),
+            _ => {
+                self.error(
+                    Diagnostic::error(
+                        E_LITERAL_OUT_OF_RANGE,
+                        format!("integer literal {text} doesn't fit in a word"),
+                        span,
+                        "too large",
+                    )
+                    .with_note(format!(
+                        "a WORD is 15-bit ones' complement: −{0} to {0}",
+                        agc::Word::MAX_MAGNITUDE
+                    )),
+                );
+                None
+            }
+        }
+    }
+}

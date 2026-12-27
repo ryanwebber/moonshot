@@ -10,3 +10,6 @@ repository.workspace = true
 agc.workspace = true
 syntax.workspace = true
 anyhow.workspace = true
+
+[dev-dependencies]
+indoc.workspace = true

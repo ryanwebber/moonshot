@@ -16,10 +16,11 @@ project started to learn more about the AGC architecture and software.
 
 ## Example
 
-This is where the language is headed; `inc`, `goto`, `yield` and the `dsky`, `mem` and `timer`
-libraries aren't implemented yet. [examples/dsky.moon](examples/dsky.moon) is a program that
-compiles and runs today. [docs/semantics.md](docs/semantics.md) is the draft design for the
-language's semantics.
+This is an early sketch of where the language is headed. `inc` and `prog` have since been removed
+(modules with `use` will replace them; see [docs/architecture.md](docs/architecture.md)), and `goto`,
+`yield` and the `dsky`, `mem` and `timer` libraries aren't implemented yet.
+[examples/dsky.moon](examples/dsky.moon) is a program that compiles and runs today.
+[docs/semantics.md](docs/semantics.md) is the draft design for the language's semantics.
 
 ```
 // main.mns

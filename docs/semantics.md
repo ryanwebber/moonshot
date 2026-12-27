@@ -1147,7 +1147,8 @@ Today the compiler has:
 - checks for recursion, for unknown, duplicate and missing arguments, for a missing or duplicate
   `main`, and for literal range.
 
-`prog`, `inc` and `[values]` parse but are ignored or unimplemented.
+`[values]` parse but are unimplemented. `prog` and `inc` were removed in phase 0b; modules with `use`
+replace them.
 
 The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
 

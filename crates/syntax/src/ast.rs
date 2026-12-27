@@ -1,150 +1,151 @@
-use crate::types::Numeric;
+//! The parse tree. Every node has a span; nothing here is resolved or checked.
 
+use crate::source::Span;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+/// One source file.
 #[derive(Debug, Clone)]
-pub struct ProgramFragment {
-    pub directives: Vec<Directive>,
+pub struct Module {
+    pub items: Vec<Item>,
 }
 
 #[derive(Debug, Clone)]
-pub enum Directive {
-    Include {
-        path: String,
-        alias: String,
-    },
-    UserProgram {
-        spec: Vec<SpecEntry>,
-    },
+pub struct Item {
+    pub kind: ItemKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ItemKind {
     State {
-        name: String,
-        parameters: Vec<ValueDeclaration>,
-        values: Vec<ValueDefinition>,
+        name: Ident,
+        params: Vec<Param>,
+        values: Vec<ValueDef>,
         body: Block,
     },
-    Subroutine {
-        name: String,
-        parameters: Vec<ValueDeclaration>,
-        return_type: Option<String>,
+    Sub {
+        name: Ident,
+        params: Vec<Param>,
+        ret: Option<TypeRef>,
         body: Block,
     },
+}
+
+impl Item {
+    pub fn name(&self) -> &Ident {
+        match &self.kind {
+            ItemKind::State { name, .. } | ItemKind::Sub { name, .. } => name,
+        }
+    }
+}
+
+/// A type as written. Phase 0 has one: `WORD`.
+#[derive(Debug, Clone)]
+pub struct TypeRef {
+    pub name: Ident,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: Ident,
+    pub ty: TypeRef,
+    pub span: Span,
+}
+
+/// A state's value, `[x: WORD = 1;]`. Parsed, but not yet given a meaning.
+#[derive(Debug, Clone)]
+pub struct ValueDef {
+    pub name: Ident,
+    pub ty: TypeRef,
+    pub init: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
 pub struct Block {
-    pub statements: Vec<Statement>,
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
-pub enum Statement {
-    Definition(ValueDefinition),
-    Expression(Expression),
-    InlineAssembly(AssemblyString),
-    Return(Option<Expression>),
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
-pub struct AssemblyString {
-    pub instruction: String,
-    pub operand: Option<AssemblyOperand>,
-}
-
-#[derive(Debug, Clone)]
-pub enum AssemblyOperand {
-    Label(String),
-    Reference(String),
-}
-
-#[derive(Debug, Clone)]
-pub struct ValueDeclaration {
-    pub identifier: String,
-    pub value_type: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ValueDefinition {
-    pub declaration: ValueDeclaration,
-    pub expression: Expression,
-}
-
-#[derive(Debug, Clone)]
-pub enum Expression {
-    BinaryOperation {
-        op: BinaryOperator,
-        lhs: Box<Expression>,
-        rhs: Box<Expression>,
+pub enum StmtKind {
+    Let {
+        name: Ident,
+        ty: TypeRef,
+        init: Expr,
     },
-    FunctionCall {
-        function: ValueIdentifier,
-        arguments: Vec<Argument>,
+    Expr(Expr),
+    Asm(Asm),
+    Return(Option<Expr>),
+    /// A statement that didn't parse. Its error has been reported.
+    Error,
+}
+
+/// `@asm OP`, `@asm OP LABEL` or `@asm OP (local)`.
+#[derive(Debug, Clone)]
+pub struct Asm {
+    pub op: Ident,
+    pub operand: Option<AsmOperand>,
+}
+
+#[derive(Debug, Clone)]
+pub enum AsmOperand {
+    /// A label in the runtime, such as `EXIT` or `ASSRTVAL`.
+    Label(Ident),
+    /// A local or parameter of the enclosing body: `(value)`.
+    Local(Ident),
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    /// A number token as written, unit and all.
+    Number(String),
+    Name(Path),
+    Call {
+        callee: Path,
+        args: Vec<Arg>,
     },
-    NumberLiteral(Numeric),
-    VariableReference(ValueIdentifier),
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
 }
 
-impl Expression {
-    pub fn brief(&self) -> ExpressionBrief<'_> {
-        ExpressionBrief { expression: self }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
 }
 
-pub struct ExpressionBrief<'a> {
-    expression: &'a Expression,
-}
-
-impl std::fmt::Display for ExpressionBrief<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.expression {
-            Expression::BinaryOperation { op, lhs, rhs } => {
-                write!(f, "({} {} {})", op, lhs.brief(), rhs.brief())
-            }
-            Expression::FunctionCall { function, arguments } => {
-                write!(f, "{}(", function)?;
-                for arg in arguments.iter() {
-                    write!(f, "{}:", arg.name)?;
-                }
-                write!(f, ")")
-            }
-            Expression::NumberLiteral(n) => write!(f, "{}", n),
-            Expression::VariableReference(v) => write!(f, "{}", v),
-        }
-    }
-}
-
+/// `name` or `module::name`.
 #[derive(Debug, Clone)]
-pub enum BinaryOperator {
-    Addition,
+pub struct Path {
+    pub module: Option<Ident>,
+    pub name: Ident,
+    pub span: Span,
 }
 
-impl std::fmt::Display for BinaryOperator {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            BinaryOperator::Addition => write!(f, "+"),
-        }
-    }
-}
-
+/// A named argument: `value: a + 1`.
 #[derive(Debug, Clone)]
-pub struct Argument {
-    pub name: String,
-    pub expression: Expression,
-}
-
-#[derive(Debug, Clone)]
-pub struct SpecEntry {
-    pub property: String,
-    pub expression: Expression,
-}
-
-#[derive(Debug, Clone)]
-pub enum ValueIdentifier {
-    Implicit(String),
-    Namespaced(String, String),
-}
-
-impl std::fmt::Display for ValueIdentifier {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ValueIdentifier::Implicit(name) => write!(f, "{}", name),
-            ValueIdentifier::Namespaced(namespace, name) => write!(f, "{}::{}", namespace, name),
-        }
-    }
+pub struct Arg {
+    pub name: Ident,
+    pub value: Expr,
+    pub span: Span,
 }

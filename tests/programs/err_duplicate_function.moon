@@ -1,4 +1,4 @@
-// expect-error: 'f' is defined more than once
+// expect-error: error[E0101]: `f` is defined more than once
 state main () [] {
     $tests::exit_with(value: 1);
 }

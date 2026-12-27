@@ -1,147 +1,128 @@
-use lalrpop_util::ParseError;
+// The Moonshot grammar. Tokens come from our own lexer (lexer.rs); the grammar stays LR(1).
 
-use super::SemanticError;
-use super::ast;
-use super::types;
+use lalrpop_util::ErrorRecovery;
 
-grammar;
+use crate::ast::*;
+use crate::lexer::Tok;
+use crate::source::{FileId, Span};
+
+grammar<'input, 'err>(file: FileId, errors: &'err mut Vec<ErrorRecovery<u32, Tok<'input>, ()>>);
 
 extern {
-    type Error = SemanticError;
-    type Location = usize;
-}
+    type Location = u32;
+    type Error = ();
 
-pub ProgramFragment: ast::ProgramFragment = {
-    <Directive*> => ast::ProgramFragment {
-        directives: <>,
+    enum Tok<'input> {
+        "goto" => Tok::Goto,
+        "let" => Tok::Let,
+        "return" => Tok::Return,
+        "state" => Tok::State,
+        "sub" => Tok::Sub,
+        "@asm" => Tok::AtAsm,
+        "+" => Tok::Plus,
+        ";" => Tok::Semi,
+        "," => Tok::Comma,
+        ":" => Tok::Colon,
+        "::" => Tok::ColonColon,
+        "->" => Tok::Arrow,
+        "=" => Tok::Eq,
+        "(" => Tok::LParen,
+        ")" => Tok::RParen,
+        "{" => Tok::LBrace,
+        "}" => Tok::RBrace,
+        "[" => Tok::LBracket,
+        "]" => Tok::RBracket,
+        "identifier" => Tok::Ident(<&'input str>),
+        "number" => Tok::Number(<&'input str>),
     }
 }
 
-pub Directive: ast::Directive = {
-    "inc" <path:String> "as" <alias:Identifier> => ast::Directive::Include {
-        path,
-        alias,
+pub Module: Module = {
+    <items:Item*> => Module { items },
+}
+
+Item: Item = {
+    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" "[" <values:ValueDef*> "]" <body:Block> <hi:@R> => Item {
+        kind: ItemKind::State { name, params, values, body },
+        span: Span::new(file, lo, hi),
     },
-    "prog" "{" <SpecList> "}" => ast::Directive::UserProgram {
-        spec: <>
-    },
-    "state" <name:Identifier> "(" <parameters:ParameterList> ")" "[" <values:ValueDefinitionList> "]" <body:Block> => ast::Directive::State {
-        name,
-        parameters,
-        values,
-        body,
-    },
-    "sub" <name:Identifier> "(" <parameters:ParameterList> ")" <return_type:("->" <Identifier>)?> <body:Block> => ast::Directive::Subroutine {
-        name,
-        parameters,
-        return_type,
-        body,
+    <lo:@L> "sub" <name:Ident> "(" <params:Comma<Param>> ")" <ret:("->" <TypeRef>)?> <body:Block> <hi:@R> => Item {
+        kind: ItemKind::Sub { name, params, ret, body },
+        span: Span::new(file, lo, hi),
     },
 }
 
-pub Block: ast::Block = {
-    "{" <(<Statement> ";")*> "}" => ast::Block { statements: <> }
+Param: Param = {
+    <lo:@L> <name:Ident> ":" <ty:TypeRef> <hi:@R> => Param { name, ty, span: Span::new(file, lo, hi) },
 }
 
-pub Statement: ast::Statement = {
-    "let" <ValueDefinition> => ast::Statement::Definition(<>),
-    "return" <Expression?> => ast::Statement::Return(<>),
-    "@asm" <AssemblyString> => ast::Statement::InlineAssembly(<>),
-    <Expression> => ast::Statement::Expression(<>),
-}
-
-pub AssemblyString: ast::AssemblyString = {
-    <instruction:IdentifierLiteral> <operand:AssemblyOperand?> => ast::AssemblyString {
-        instruction: super::to_string(instruction),
-        operand,
-    }
-}
-
-pub AssemblyOperand: ast::AssemblyOperand = {
-    <IdentifierLiteral> => ast::AssemblyOperand::Label(super::to_string(<>)),
-    "(" <IdentifierLiteral> ")" => ast::AssemblyOperand::Reference(super::to_string(<>)),
-}
-
-pub ParameterList = CommaSeparated<ValueDeclaration>;
-
-pub ValueDeclaration: ast::ValueDeclaration = {
-    <identifier:Identifier> ":" <value_type:Identifier> => ast::ValueDeclaration {
-        identifier,
-        value_type,
-    }
-}
-
-pub ValueDefinitionList: Vec<ast::ValueDefinition> = {
-    <(<ValueDefinition> ";")*> => <>,
-}
-
-pub ValueDefinition: ast::ValueDefinition = {
-    <declaration:ValueDeclaration> "=" <expression:Expression> => ast::ValueDefinition {
-        declaration,
-        expression,
-    }
-}
-
-pub SpecList: Vec<ast::SpecEntry> = {
-    <SpecEntry*> => <>,
-}
-
-pub SpecEntry: ast::SpecEntry = {
-    <property:SpecKey> "=" <expression:Expression> ";" => ast::SpecEntry {
-        property,
-        expression
-    }
-}
-
-pub Expression: ast::Expression = {
-    #[precedence(level="0")]
-    <Number> => ast::Expression::NumberLiteral(<>),
-    <ValueIdentifier> => ast::Expression::VariableReference(<>),
-    <f:ValueIdentifier> "(" <args:ArgumentList> ")" => ast::Expression::FunctionCall {
-        function: f,
-        arguments: args,
+ValueDef: ValueDef = {
+    <lo:@L> <name:Ident> ":" <ty:TypeRef> "=" <init:Expr> ";" <hi:@R> => ValueDef {
+        name, ty, init, span: Span::new(file, lo, hi),
     },
-    "(" <Expression> ")" => <>,
-    #[precedence(level="1")] #[assoc(side="left")]
-    <lhs:Expression> "+" <rhs:Expression> => ast::Expression::BinaryOperation {
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-        op: ast::BinaryOperator::Addition,
-    }
 }
 
-pub ArgumentList = CommaSeparated<Argument>;
-
-pub Argument: ast::Argument = {
-    <i:Identifier> ":" <e:Expression> => ast::Argument {
-        name: i,
-        expression: e
-    }
+TypeRef: TypeRef = {
+    <name:Ident> => TypeRef { name },
 }
 
-Number: types::Numeric = {
-    Digits =>? super::to_numeric(<>)
-        .map_err(|error| ParseError::User { error })
-};
-
-pub String: String = {
-    <s:StringLiteral> => super::to_string(&s[1..s.len()-1])
+Block: Block = {
+    <lo:@L> "{" <stmts:(<Stmt> ";")*> "}" <hi:@R> => Block { stmts, span: Span::new(file, lo, hi) },
 }
 
-pub SpecKey: String = {
-    <s:SpecifierLiteral> => super::to_string(&s[1..])
+Stmt: Stmt = {
+    <lo:@L> <kind:StmtKind> <hi:@R> => Stmt { kind, span: Span::new(file, lo, hi) },
 }
 
-pub ValueIdentifier: ast::ValueIdentifier = {
-    <Identifier> => ast::ValueIdentifier::Implicit(<>),
-    <Identifier> "::" <Identifier> => ast::ValueIdentifier::Namespaced(<>),
+StmtKind: StmtKind = {
+    "let" <name:Ident> ":" <ty:TypeRef> "=" <init:Expr> => StmtKind::Let { name, ty, init },
+    "return" <Expr?> => StmtKind::Return(<>),
+    "@asm" <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { op, operand }),
+    <Expr> => StmtKind::Expr(<>),
+    // Skip a statement that doesn't parse, up to its `;`, so the next one can be checked.
+    <error:!> => {
+        errors.push(error);
+        StmtKind::Error
+    },
 }
 
-pub Identifier: String = {
-    <IdentifierLiteral> => super::to_string(<>)
+AsmOperand: AsmOperand = {
+    <Ident> => AsmOperand::Label(<>),
+    "(" <Ident> ")" => AsmOperand::Local(<>),
 }
 
-CommaSeparated<T>: Vec<T> = {
+Expr: Expr = {
+    <lo:@L> <lhs:Expr> "+" <rhs:Term> <hi:@R> => Expr {
+        kind: ExprKind::Binary { op: BinOp::Add, lhs: Box::new(lhs), rhs: Box::new(rhs) },
+        span: Span::new(file, lo, hi),
+    },
+    Term,
+}
+
+Term: Expr = {
+    <lo:@L> <n:"number"> <hi:@R> => Expr { kind: ExprKind::Number(n.to_string()), span: Span::new(file, lo, hi) },
+    <lo:@L> <p:Path> <hi:@R> => Expr { kind: ExprKind::Name(p), span: Span::new(file, lo, hi) },
+    <lo:@L> <callee:Path> "(" <args:Comma<Arg>> ")" <hi:@R> => Expr {
+        kind: ExprKind::Call { callee, args },
+        span: Span::new(file, lo, hi),
+    },
+    "(" <Expr> ")",
+}
+
+Arg: Arg = {
+    <lo:@L> <name:Ident> ":" <value:Expr> <hi:@R> => Arg { name, value, span: Span::new(file, lo, hi) },
+}
+
+Path: Path = {
+    <lo:@L> <name:Ident> <hi:@R> => Path { module: None, name, span: Span::new(file, lo, hi) },
+    <lo:@L> <module:Ident> "::" <name:Ident> <hi:@R> => Path { module: Some(module), name, span: Span::new(file, lo, hi) },
+}
+
+Ident: Ident = {
+    <lo:@L> <name:"identifier"> <hi:@R> => Ident { name: name.to_string(), span: Span::new(file, lo, hi) },
+}
+
+Comma<T>: Vec<T> = {
     <mut v:(<T> ",")*> <e:T?> => match e {
         None => v,
         Some(e) => {
@@ -150,43 +131,3 @@ CommaSeparated<T>: Vec<T> = {
         }
     }
 };
-
-match {
-    "+",
-    "*",
-    ";",
-    ",",
-    "&",
-    "(",
-    ")",
-    "{",
-    "}",
-    "[",
-    "]",
-    "=",
-    "\"",
-    "::",
-    "->",
-    "as",
-    "let",
-    "goto",
-    "inc",
-    "prog",
-    "return",
-    "state",
-    "sub",
-
-    "@asm",
-
-    r"[0-9]+" => Digits,
-    r#""[^"]*""# => StringLiteral,
-} else {
-    ":",
-    "-",
-    r"\.(\w|[0-9])*" => SpecifierLiteral,
-    r"(\$|\w)(\w|[0-9])*" => IdentifierLiteral,
-} else {
-    // Ignore whitespace and comments
-    r"\s*" => { },
-    r"//[^\n\r]*[\n\r]*" => { },
-}

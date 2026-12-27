@@ -1,0 +1,43 @@
+# Diagnostic codes
+
+Every error the compiler reports has a code. This table maps each code to its rule and to the
+test that covers it. A rule with no code isn't enforced, and a code with no test isn't tested
+(architecture.md section 9). The codes are defined in `crates/compiler/src/codes.rs`, except the
+first two, which `syntax` reports.
+
+The hundreds group codes by the phase that reports them. Errors stop the build at the end of a
+phase: syntax errors stop it before names are resolved, and name and type errors stop it before
+the analyses.
+
+| Code | Rule | Test |
+|---|---|---|
+| **Front end** | | |
+| E0001 | A character that isn't part of any token | `err_invalid_character` |
+| E0002 | A syntax error. This includes the removed `prog` and `inc` | `err_syntax`, `err_include_removed` |
+| E0003 | A literal must be a whole number for now: no fractions and no units | `err_fractional_literal` |
+| E0004 | A form that parses but has no meaning yet (state `[values]`) | `err_state_values` |
+| **Names and types** | | |
+| E0101 | A function is defined twice in one module | `err_duplicate_function` |
+| E0102 | A program has a `state main` | `err_no_main` |
+| E0103 | A type name must be a known type (`WORD`) | `err_unknown_type` |
+| E0104 | A name must be a parameter or a `let` in scope | `err_unknown_name` |
+| E0105 | A called sub must exist | `err_unknown_sub` |
+| E0106 | A module (`$name::`) must exist | `err_unknown_module` |
+| E0107 | A parameter is declared once | `err_duplicate_parameter` |
+| **Calls and returns** | | |
+| E0201 | An argument names a parameter of the callee | `err_unknown_argument` |
+| E0202 | An argument is given once | `err_duplicate_argument` |
+| E0203 | Every parameter gets an argument | `err_missing_argument` |
+| E0204 | A call used as a value must return one | `err_void_call_as_value` |
+| E0205 | A sub with no return type returns no value | `err_unexpected_return_value` |
+| E0206 | A sub with a return type returns a value | `err_missing_return_value` |
+| E0207 | A sub with a return type ends in `return` | `err_missing_return` |
+| E0208 | A literal fits in a word (±16383) | `err_literal_out_of_range` |
+| **`@asm`** | | |
+| E0301 | The instruction is one the compiler knows (`agc::isa`) | `err_asm_unknown_instruction` |
+| E0302 | The operand is the kind the instruction takes | `err_asm_operand` |
+| **Analyses** | | |
+| E0401 | No recursion, direct or mutual: each sub has one static workspace | `err_recursion`, `err_mutual_recursion` |
+
+The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
+all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.
