@@ -1,14 +1,14 @@
 //! How errors render. The wording and the carets are reviewed here until the harness's
 //! `.stderr` snapshots (phase 0c) take over.
 
-use compiler::compile;
+use compiler::{Options, compile};
 use indoc::indoc;
 use syntax::SourceMap;
 
 fn render(text: &str) -> String {
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", text);
-    compile(sources, entry).render_diagnostics()
+    compile(sources, entry, Options::default()).render_diagnostics()
 }
 
 #[test]

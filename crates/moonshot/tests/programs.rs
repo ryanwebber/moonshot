@@ -46,7 +46,7 @@ fn examples_compile() {
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "moon") {
-            moonshot::compile_file(&path)
+            moonshot::compile_file(&path, moonshot::Options::default())
                 .and_then(moonshot::assembly)
                 .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
             count += 1;
@@ -62,7 +62,11 @@ fn examples_compile() {
 fn exit_idles_without_restarting() {
     let Some(toolchain) = locate_toolchain() else { return };
     let name = "exit_idles";
-    let compilation = moonshot::compile_source("exit_idles.moon", "state main () [] { done; }\n");
+    let compilation = moonshot::compile_source(
+        "exit_idles.moon",
+        "state main () [] { done; }\n",
+        moonshot::Options::default(),
+    );
     let assembly = compilation.assembly().expect("it compiles");
     let dir = WorkDir::new(name).unwrap();
     let seconds = 0.2;
@@ -96,7 +100,7 @@ fn straight_line_cost_matches_yaagc() {
                   \x20   b = 0 - a;\n\
                   \x20   done;\n\
                   }\n";
-    let compilation = moonshot::compile_source("straight_line_cost.moon", source);
+    let compilation = moonshot::compile_source("straight_line_cost.moon", source, moonshot::Options::default());
     let lir = compilation.lir().expect("it compiles");
     let expected = u64::from(agc::Op::Tc.cost() + compiler::lir::cost(&lir.instances[lir.main].items));
 

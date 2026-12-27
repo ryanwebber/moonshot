@@ -809,12 +809,12 @@ mod tests {
     use syntax::SourceMap;
 
     use super::*;
-    use crate::{Compilation, compile};
+    use crate::{Compilation, Options, compile};
 
     fn compiled(text: &str) -> Compilation {
         let mut sources = SourceMap::new();
         let entry = sources.add("main.moon", text);
-        let c = compile(sources, entry);
+        let c = compile(sources, entry, Options::default());
         assert!(!c.has_errors(), "{}", c.render_diagnostics());
         c
     }

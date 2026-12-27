@@ -498,6 +498,7 @@ are fixed there.
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
 | `typecheck` turns HIR into MIR (section 4) | `typeck` fills in HIR in place, between `resolve` and `mir_build`: `resolve` leaves the types `UNKNOWN`, the literals as written and `as` unchecked. One HIR type, not an untyped and a typed one | — |
+| Each job and program has an `on_error` (semantics 10.2; architecture 5.4's `Program` and `Job`) | One policy for the whole program, `compiler::Options::on_error` (`--on-error=abort\|continue`, a test's `// on-error:` header), which only sets the template's `CHKPOL`: the code is the same under both. No `restart` (`BAILOUT`) | Phase 3's jobs and programs |
 | `moonshot dump --hir/--mir/--lir/--layout` | `moonshot build --dump=hir\|mir\|lir`, as implementation-plan.md 0b says. No layout dump | The memory report (phase 8) |
 | `Insn { span: Span }` | `Option<Span>`, since the start code has no source. The verifier requires `Some` in every body | — |
 | Emit runs yaYUL and reads the listing (section 7) | Emit stops at text, and the runtime comes from a template | Phase 2 |

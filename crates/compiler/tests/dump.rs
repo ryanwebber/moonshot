@@ -1,7 +1,7 @@
 //! The text form of each layer for one small program. These are the few snapshot tests: when a
 //! change to a pass changes its output on purpose, update the expected text here.
 
-use compiler::{Stage, compile};
+use compiler::{Options, Stage, compile};
 use indoc::indoc;
 use syntax::SourceMap;
 
@@ -20,7 +20,7 @@ const PROGRAM: &str = indoc! {"
 fn dump(stage: Stage) -> String {
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", PROGRAM);
-    let c = compile(sources, entry);
+    let c = compile(sources, entry, Options::default());
     assert!(!c.has_errors(), "{}", c.render_diagnostics());
     c.dump(stage).expect("every layer is built")
 }
@@ -142,7 +142,7 @@ fn assembly() {
     const END: &str = "# ****************** END CODE GENERATION ******************";
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", PROGRAM);
-    let c = compile(sources, entry);
+    let c = compile(sources, entry, Options::default());
     let assembly = c.assembly().expect("it compiles");
     let sections: Vec<&str> = assembly
         .split(BEGIN)
@@ -234,7 +234,7 @@ fn assembly() {
 fn errors_stop_the_pipeline_at_their_phase() {
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", "state main () [] { f(); }\nsub f() { f(); }\n");
-    let c = compile(sources, entry);
+    let c = compile(sources, entry, Options::default());
     // Recursion is found in the analyses over MIR, so MIR is built but LIR isn't.
     assert!(c.has_errors());
     assert!(c.dump(Stage::Mir).is_some());

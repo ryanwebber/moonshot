@@ -147,6 +147,50 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word by a label, not as `FAILREG +1`, so the program's template names the other two.
 pub const FAILREG_WORDS: [&str; 3] = [FAILREG, "FAILREG1", "FAILREG2"];
 
+/// What `CHKFAIL` does once it has recorded a failed check's code: the program's `CHKPOL`
+/// (docs/runtime.md section 3, semantics 10.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnError {
+    /// End the program at `EXIT`: `CHKPOL` 0.
+    #[default]
+    Abort,
+    /// Go on past the check, with its substitute value: `CHKPOL` 1.
+    Continue,
+}
+
+impl OnError {
+    pub const ALL: [OnError; 2] = [OnError::Abort, OnError::Continue];
+
+    /// Its name, as the CLI and a test's `// on-error:` header write it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            OnError::Abort => "abort",
+            OnError::Continue => "continue",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<OnError> {
+        OnError::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// The value of `CHKPOL`.
+    #[must_use]
+    pub const fn chkpol(self) -> u8 {
+        match self {
+            OnError::Abort => 0,
+            OnError::Continue => 1,
+        }
+    }
+}
+
+impl fmt::Display for OnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +201,14 @@ mod tests {
             assert_eq!(Symbol::from_name(s.name()), Some(s));
         }
         assert_eq!(Symbol::from_name("NOPE"), None);
+    }
+
+    #[test]
+    fn policies_round_trip() {
+        for p in OnError::ALL {
+            assert_eq!(OnError::from_name(p.name()), Some(p));
+        }
+        assert_eq!(OnError::from_name("restart"), None);
+        assert_eq!(OnError::default().chkpol(), 0);
     }
 }

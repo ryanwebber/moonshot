@@ -946,6 +946,10 @@ chose case by case: a restart for Executive overload (the 1202s), an abort for a
 going on unsafe, and an alarm and carry on for bad radar data. So the programmer chooses each time,
 and the choice is visible in the declaration.
 
+Until phase 3 brings jobs and programs, phase 1 takes the policy as a compiler option for the whole
+program, `--on-error=abort` or `--on-error=continue` (abort if it's not given), and has no `restart`.
+The compiled code is the same under both: only the runtime's `CHKPOL` differs.
+
 | `on_error` | Lowering | Effect |
 |---|---|---|
 | `restart` | `BAILOUT` | a software restart: every active group resumes from its last checkpoint. That's what happened at the 1202s on Apollo 11. |

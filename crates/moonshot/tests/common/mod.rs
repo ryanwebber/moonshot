@@ -63,8 +63,9 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
     let path = Path::new(REPO_ROOT).join(relative);
     let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
 
-    let compilation = moonshot::compile_source(relative, source);
-    let again = moonshot::compile_source(relative, source);
+    let options = moonshot::Options { on_error: plan.on_error };
+    let compilation = moonshot::compile_source(relative, source, options);
+    let again = moonshot::compile_source(relative, source, options);
     if compilation.assembly() != again.assembly() {
         return Err("compiled to different assembly on a second run".into());
     }

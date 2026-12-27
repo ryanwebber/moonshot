@@ -36,6 +36,18 @@ const STDLIB: &[(&str, &str, &str)] = &[("$tests", "<stdlib>/tests.moon", includ
 /// `$tests::set_raw(slot: n, value: e)` to store values in and the harness to read.
 pub const TEST_WORDS: u8 = 16;
 
+/// What a failed check does: phase 1 takes it as a compiler option for the whole program
+/// (semantics 10.2). Phase 3 gives each job and program its own `on_error`, and `restart`.
+pub use agc::runtime::OnError;
+
+/// How to compile a program.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The program's `CHKPOL`. The code is the same under both policies; only the template's
+    /// `CHKPOL` differs. Abort unless the CLI or a test's header says otherwise.
+    pub on_error: OnError,
+}
+
 /// A layer `--dump` can print.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -116,7 +128,7 @@ impl Compilation {
 /// Compiles the program whose entry point is `entry`, one of `sources`' files. The standard
 /// library is added to the source map.
 #[must_use]
-pub fn compile(sources: SourceMap, entry: FileId) -> Compilation {
+pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilation {
     let mut c = Compilation {
         sources,
         interner: Interner::default(),
@@ -127,12 +139,12 @@ pub fn compile(sources: SourceMap, entry: FileId) -> Compilation {
         lir: None,
         assembly: None,
     };
-    run(&mut c, entry);
+    run(&mut c, entry, options);
     c.diagnostics.sort();
     c
 }
 
-fn run(c: &mut Compilation, entry: FileId) {
+fn run(c: &mut Compilation, entry: FileId, options: Options) {
     // Parse. Every file is parsed, whatever the errors in the others.
     let mut files = vec![(None, entry)];
     for (module, name, text) in STDLIB {
@@ -165,7 +177,6 @@ fn run(c: &mut Compilation, entry: FileId) {
         return;
     }
     verified(|| hir.verify(&c.types));
-    verified(|| hir.verify(&c.types));
 
     // MIR, and the analyses over it.
     let mir = mir_build::build(&hir, &c.types, &mut c.interner, &mut c.diagnostics);
@@ -187,6 +198,6 @@ fn run(c: &mut Compilation, entry: FileId) {
     let lir = lower::lower(mir, &c.types);
     verified(|| lir.verify());
     let layout = Layout::new(&lir);
-    c.assembly = Some(emit::emit(&lir, &layout, &c.sources, &c.interner));
+    c.assembly = Some(emit::emit(&lir, &layout, options.on_error, &c.sources, &c.interner));
     c.lir = Some(lir);
 }
