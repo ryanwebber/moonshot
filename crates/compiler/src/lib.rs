@@ -49,6 +49,10 @@ pub struct Options {
     /// The program's `CHKPOL`. The code is the same under both policies; only the template's
     /// `CHKPOL` differs. Abort unless the CLI or a test's header says otherwise.
     pub on_error: OnError,
+    /// Verification mode (architecture 10): every check range analysis removed is compiled
+    /// anyway, and so is every branch it decided, raising [`alarm::ANALYSIS_WRONG`] if the
+    /// analysis was wrong. The test suite runs every program this way too.
+    pub verify_analyses: bool,
 }
 
 /// A layer `--dump` can print.
@@ -212,7 +216,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     analysis::ranges::warn_always_failing(&facts, &mut c.diagnostics);
 
     // The backend.
-    let lir = lower::lower(mir, &c.types, &facts);
+    let lir = lower::lower(mir, &c.types, &facts, options.verify_analyses);
     c.facts = Some(facts);
     verified(|| lir.verify());
     let layout = Layout::new(&lir);

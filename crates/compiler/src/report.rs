@@ -112,6 +112,43 @@ impl Report {
         }
     }
 
+    /// The summary `moonshot build` prints: how many checks remain and how many were removed,
+    /// the remaining ones by kind, and each one that fails every time.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let mut out = format!(
+            "Checks: {} remain, {} removed by range analysis\n",
+            self.checks.len(),
+            self.removed
+        );
+        // By kind, in the order of `Check::BUILTIN`, then the program's own checks.
+        let kinds: Vec<String> = Check::BUILTIN
+            .iter()
+            .map(|&kind| (kind.name(), self.checks.iter().filter(|c| c.check == kind).count()))
+            .chain([(
+                "check",
+                self.checks.iter().filter(|c| matches!(c.check, Check::User(_))).count(),
+            )])
+            .filter(|&(_, n)| n > 0)
+            .map(|(name, n)| format!("{n} {name}"))
+            .collect();
+        if !kinds.is_empty() {
+            let _ = writeln!(out, "  {}", kinds.join(", "));
+        }
+        for c in self.checks.iter().filter(|c| c.fails == Fails::Always) {
+            let _ = writeln!(
+                out,
+                "  fails every time: {}:{}:{} {} in `{}`",
+                c.at.file,
+                c.at.line,
+                c.at.column,
+                c.check.name(),
+                c.source
+            );
+        }
+        out
+    }
+
     /// The report as `moonshot report` prints it.
     #[must_use]
     pub fn text(&self) -> String {

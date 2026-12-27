@@ -65,7 +65,10 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
     let path = Path::new(REPO_ROOT).join(relative);
     let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
 
-    let options = moonshot::Options { on_error: plan.on_error };
+    let options = moonshot::Options {
+        on_error: plan.on_error,
+        ..Default::default()
+    };
     let compilation = moonshot::compile_source(relative, source, options);
     let again = moonshot::compile_source(relative, source, options);
     if compilation.assembly() != again.assembly() {
@@ -82,17 +85,42 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
         return Ok(None);
     };
 
-    let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
     let script = plan.script().expect("a program that compiles has a script");
-    oracle
-        .toolchain
-        .assemble(assembly, &dir, name)
-        .and_then(|rope| oracle.run(&rope, &script))
-        .map_err(|e| format!("{e:#}"))
-        .and_then(|observation| {
-            plan.check_run(&observation)
-                .map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))?;
-            Ok(Some(observation))
-        })
-        .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
+    let run = |name: &str, assembly: &str| {
+        let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
+        oracle
+            .toolchain
+            .assemble(assembly, &dir, name)
+            .and_then(|rope| oracle.run(&rope, &script))
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|observation| {
+                plan.check_run(&observation)
+                    .map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))?;
+                Ok(observation)
+            })
+            .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
+    };
+    let observation = run(name, assembly)?;
+
+    // Verification mode (architecture 10): the checks range analysis removed are compiled as
+    // traps, and the program must still do what its header says. A trap raises its own alarm,
+    // which no header expects.
+    let verified = moonshot::compile_source(
+        relative,
+        source,
+        moonshot::Options {
+            verify_analyses: true,
+            ..options
+        },
+    );
+    let verified = verified
+        .assembly()
+        .ok_or_else(|| format!("didn't compile with --verify-analyses:\n{}", verified.render_diagnostics()))?;
+    run(&format!("{name}-verified"), verified).map_err(|e| {
+        format!(
+            "with --verify-analyses (alarm {:05o} means range analysis was wrong): {e}",
+            compiler::alarm::ANALYSIS_WRONG
+        )
+    })?;
+    Ok(Some(observation))
 }

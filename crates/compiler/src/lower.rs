@@ -28,7 +28,7 @@ use syntax::{
 };
 
 use crate::{
-    alarm::Check,
+    alarm::{ANALYSIS_WRONG, Check},
     analysis::ranges::{Facts, Point},
     hir::{ArithOp, CmpOp, Guard},
     lir::{
@@ -41,8 +41,11 @@ use crate::{
     types::{OptionLayout, Ty, TyId, Types},
 };
 
+/// With `verify`, what range analysis removed is compiled anyway, raising
+/// [`alarm::ANALYSIS_WRONG`](crate::alarm::ANALYSIS_WRONG) where the analysis was wrong (see
+/// `Lowerer::verify`).
 #[must_use]
-pub fn lower(mir: &Mir, types: &Types, facts: &Facts) -> Lir {
+pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     let mut pool = Pool::default();
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
@@ -50,7 +53,7 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts) -> Lir {
         .bodies
         .iter_enumerated()
         .map(|(id, body)| {
-            let (items, scratch) = lower_body(mir, types, facts, &instance_of, id, body, &mut pool);
+            let (items, scratch) = lower_body(mir, types, facts, verify, &instance_of, id, &mut pool);
             LirBody {
                 body: id,
                 kind: body.kind,
@@ -119,6 +122,18 @@ struct Lowerer<'a> {
     mir: &'a Mir,
     types: &'a Types,
     facts: &'a Facts,
+    /// Verification mode: a check range analysis removed is kept, and fails with
+    /// `ANALYSIS_WRONG` instead of its own code (`claimed`); a branch it decided is kept, and
+    /// its other edge goes through a trap that raises `ANALYSIS_WRONG` (`decided`, `traps`).
+    verify: bool,
+    /// The checks of the statement being lowered that range analysis removed, in verification
+    /// mode.
+    claimed: Vec<Check>,
+    /// Where the branch being lowered always goes, by range analysis, in verification mode.
+    decided: Option<BlockId>,
+    /// The traps on the edges `decided` says aren't taken: each one's label, and where the edge
+    /// goes.
+    traps: Vec<(Label, BlockId, Span)>,
     id: BodyId,
     body: &'a Body,
     instance_of: &'a IndexVec<BodyId, InstanceId>,
@@ -155,16 +170,21 @@ fn lower_body(
     mir: &Mir,
     types: &Types,
     facts: &Facts,
+    verify: bool,
     instance_of: &IndexVec<BodyId, InstanceId>,
     id: BodyId,
-    body: &Body,
     pool: &mut Pool,
 ) -> (Vec<Item>, u8) {
+    let body = &mir.bodies[id];
     let instance = instance_of[id];
     let mut l = Lowerer {
         mir,
         types,
         facts,
+        verify,
+        claimed: Vec::new(),
+        decided: None,
+        traps: Vec::new(),
         id,
         body,
         instance_of,
@@ -188,9 +208,27 @@ fn lower_body(
             l.stmt(stmt, Point { block, stmt: s });
         }
         match facts.decided(id, block) {
-            Some(target) => l.jump(target, next, b.term.span()),
-            None => l.term(&b.term, next),
+            Some(target) if !verify => l.jump(target, next, b.term.span()),
+            decided => {
+                l.decided = decided;
+                l.term(&b.term, next);
+                l.decided = None;
+            }
         }
+    }
+    // A trap records the analysis's mistake, then goes where the edge went: under `continue` the
+    // program goes on as it would without the analysis. A block the analysis found no path to
+    // isn't compiled, so an edge to one ends the program instead.
+    for (label, target, span) in std::mem::take(&mut l.traps) {
+        l.place(label);
+        l.emit(Op::Tc, Operand::Runtime(Symbol::Chkfail), span);
+        l.items.push(Item::Data(Word::from_bits(ANALYSIS_WRONG)));
+        let to = if facts.live(id, target) {
+            l.block_label(target)
+        } else {
+            Label::Start(StartLabel::Exit)
+        };
+        l.emit(Op::Tcf, Operand::Label(to), span);
     }
 
     // Keep only the block labels something jumps to.
@@ -478,10 +516,16 @@ impl Lowerer<'_> {
     }
 
     /// `dst = rv`. A check the range analysis proved can't fail at `point` lowers as the code
-    /// without it: the `Wrap` add, no guard on a conversion, no test before `DV`.
+    /// without it: the `Wrap` add, no guard on a conversion, no test before `DV`. In
+    /// verification mode it's kept, and claimed: its failure raises `ANALYSIS_WRONG`.
     fn assign(&mut self, dst: Place, rv: &Rvalue, point: Point, span: Span) {
         let to = self.memory(&dst.operand());
-        let proven = |check| self.facts.removed(self.id, point, check);
+        let (facts, id, verify) = (self.facts, self.id, self.verify);
+        let removed = |check| facts.removed(id, point, check);
+        if verify {
+            self.claimed = Check::BUILTIN.into_iter().filter(|&c| removed(c)).collect();
+        }
+        let proven = |check| !verify && removed(check);
         match rv {
             Rvalue::Use(value) => self.copy(value, to, span),
             Rvalue::Neg(value) if self.is_double(value) => {
@@ -521,22 +565,30 @@ impl Lowerer<'_> {
                 self.convert_guarded(value, into, guard, &to, span);
             }
         }
+        self.claimed.clear();
     }
 
-    /// Records a failed check: `TC CHKFAIL` and its alarm code. Under the continue policy
-    /// `CHKFAIL` returns past the code, so what follows runs.
+    /// Records a failed check: `TC CHKFAIL` and its alarm code, or `ANALYSIS_WRONG` for a check
+    /// range analysis removed (`claimed`). Under the continue policy `CHKFAIL` returns past the
+    /// code, so what follows runs.
     fn fail(&mut self, check: Check, span: Span) {
+        let code = if self.claimed.contains(&check) {
+            ANALYSIS_WRONG
+        } else {
+            check.code()
+        };
         self.emit(Op::Tc, Operand::Runtime(Symbol::Chkfail), span);
-        self.items.push(Item::Data(Word::from_bits(check.code())));
+        self.items.push(Item::Data(Word::from_bits(code)));
     }
 
     /// For a result that doesn't fit, with its sign in A (or in L when A is ±0): puts the largest
     /// value of that sign in `dst`, one word or two, and records `check`'s failure if it's
-    /// checked. The saturated value goes in first, so under continue it's the result.
+    /// checked, or claimed by range analysis in verification mode. The saturated value goes in
+    /// first, so under continue it's the result.
     fn limit(&mut self, guard: Guard, check: Check, dst: &Operand, double: bool, span: Span) {
         self.emit(Op::Tc, Operand::Runtime(Symbol::Limit), span);
         self.emit(if double { Op::Dxch } else { Op::Xch }, dst.clone(), span);
-        if guard == Guard::Checked {
+        if guard == Guard::Checked || self.claimed.contains(&check) {
             self.fail(check, span);
         }
     }
@@ -1007,8 +1059,26 @@ impl Lowerer<'_> {
     }
 
     fn jump(&mut self, target: BlockId, next: Option<BlockId>, span: Span) {
-        if Some(target) != next {
-            self.emit(Op::Tcf, Operand::Label(self.block_label(target)), span);
+        self.goto(self.block_label(target), next, span);
+    }
+
+    /// `TCF label`, unless it's the block that comes next.
+    fn goto(&mut self, label: Label, next: Option<BlockId>, span: Span) {
+        if next.map(|b| self.block_label(b)) != Some(label) {
+            self.emit(Op::Tcf, Operand::Label(label), span);
+        }
+    }
+
+    /// Where a branch's edge to `to` jumps: the block, or in verification mode, a trap when range
+    /// analysis decided the branch goes the other way.
+    fn edge(&mut self, to: BlockId, span: Span) -> Label {
+        match self.decided {
+            Some(decided) if decided != to => {
+                let trap = self.local();
+                self.traps.push((trap, to, span));
+                trap
+            }
+            _ => self.block_label(to),
         }
     }
 
@@ -1019,8 +1089,9 @@ impl Lowerer<'_> {
                 Cond::Test(op) => {
                     // false is +0: BZF goes to `else_` on it.
                     self.load(op, *span);
-                    self.emit(Op::Bzf, Operand::Label(self.block_label(*else_)), *span);
-                    self.jump(*then, next, *span);
+                    let (else_, then) = (self.edge(*else_, *span), self.edge(*then, *span));
+                    self.emit(Op::Bzf, Operand::Label(else_), *span);
+                    self.goto(then, next, *span);
                 }
                 Cond::Compare { op, l, r } => self.compare(*op, (l, r), *then, *else_, next, *span),
             },
@@ -1065,7 +1136,7 @@ impl Lowerer<'_> {
             CmpOp::Ne => (l, r, Op::Bzf, false),
         };
         let (taken, fall) = if to_then { (then, else_) } else { (else_, then) };
-        let (taken, fall) = (self.block_label(taken), self.block_label(fall));
+        let (taken, fall) = (self.edge(taken, span), self.edge(fall, span));
         if self.is_double(a) {
             let lower = self.local();
             let (ah, bh) = (self.word(a, 0), self.word(b, 0));
@@ -1084,8 +1155,7 @@ impl Lowerer<'_> {
         self.load_word(aw, span);
         self.subtract_word(bw, span);
         self.emit(branch, Operand::Label(taken), span);
-        let Label::Block(_, fall) = fall else { unreachable!() };
-        self.jump(fall, next, span);
+        self.goto(fall, next, span);
     }
 }
 
@@ -1123,6 +1193,49 @@ mod tests {
             })
             .collect();
         (body.frame.header, slots)
+    }
+
+    /// The alarm codes `main`'s code raises, in order, compiled with `verify_analyses` or not.
+    fn codes_raised(text: &str, verify_analyses: bool) -> Vec<u16> {
+        let mut sources = SourceMap::new();
+        let entry = sources.add("main.moon", text);
+        let options = Options {
+            verify_analyses,
+            ..Options::default()
+        };
+        let c = compile(sources, entry, options);
+        assert!(!c.has_errors(), "{}", c.render_diagnostics());
+        let lir = c.lir.as_ref().expect("it lowers");
+        let items = &lir.instances[lir.main].items;
+        items
+            .windows(2)
+            .filter_map(|pair| match pair {
+                [
+                    Item::Insn {
+                        operand: Operand::Runtime(Symbol::Chkfail | Symbol::Alarm),
+                        ..
+                    },
+                    Item::Data(code),
+                ] => Some(code.bits()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn verification_mode_keeps_what_range_analysis_removed_as_traps() {
+        // The add can't overflow, and the `if` never goes into its block.
+        let program = "type Tiny = int in 0..7;\n\
+                       state main () [] {\n\
+                       \x20   var s: Tiny = 5;\n\
+                       \x20   let r: int = s + s;\n\
+                       \x20   if s > 7 { alarm(0o4001); }\n\
+                       \x20   done;\n\
+                       }\n";
+        assert_eq!(codes_raised(program, false), []);
+        // The add's guard, and the trap on the edge into the `if`'s block. That block is still left
+        // out: the trap ends the program instead of going there.
+        assert_eq!(codes_raised(program, true), [ANALYSIS_WRONG, ANALYSIS_WRONG]);
     }
 
     #[test]

@@ -70,6 +70,11 @@ impl Check {
     }
 }
 
+/// The alarm code verification mode (`Options::verify_analyses`) raises where range analysis
+/// was wrong: a check it removed would have failed, or a branch it decided went the other way.
+/// A program never sees it unless the compiler has a bug, so it is the last of the checks' block.
+pub const ANALYSIS_WRONG: u16 = 0o3077;
+
 /// An alarm code a program raises with `alarm(code)` or `check(cond, alarm: code)`: one the
 /// compiler's checks and the runtime don't use, so a program's alarm can't be taken for theirs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -133,15 +138,17 @@ mod tests {
     #[test]
     fn codes_are_distinct_and_fit_in_a_word() {
         let mut codes: Vec<u16> = Check::BUILTIN.iter().map(|c| c.code()).collect();
+        codes.push(ANALYSIS_WRONG);
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), Check::BUILTIN.len());
+        assert_eq!(codes.len(), Check::BUILTIN.len() + 1);
         // FAILREG keeps a code in 14 bits: bit 15 marks "more alarms than three".
         assert!(codes.iter().all(|&c| c < 0o40000));
     }
 
     #[test]
     fn the_checks_codes_are_reserved_for_them() {
+        assert_eq!(AlarmCode::new(ANALYSIS_WRONG.into()), Err(BadAlarmCode::Check));
         for check in Check::BUILTIN {
             assert!(AlarmCode::CHECKS.contains(&check.code()), "{check:?}");
             assert_eq!(AlarmCode::new(check.code().into()), Err(BadAlarmCode::Check));

@@ -11,6 +11,7 @@ Usage:
   moonshot build <file.moon> [-o FILE] [--dump=STAGE] [--on-error=POLICY]
                                         Compile to yaYUL assembly (stdout unless -o). It includes
                                         $runtime/runtime.agc: assemble it beside a runtime/ link
+                                        A summary of the checks that remain goes to stderr
   moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT
   moonshot report <file.moon> [--json] [--on-error=POLICY]
                                         Compile, and print the build report: the checks that
@@ -19,6 +20,8 @@ Usage:
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
 --on-error=abort|continue says what a failed check does: end the program at EXIT (abort, the
 default), or record its alarm and go on with a substitute value (continue).
+--verify-analyses (build, run, report) compiles the checks range analysis removed anyway, and the
+branches it decided, raising alarm 03077 if the analysis was wrong: a compiler bug.
 
 Options for run:
   --print SYMBOL     Print an erasable symbol's value at EXIT (repeatable; default ASSRTVAL)
@@ -67,6 +70,7 @@ fn build(args: &[String]) -> anyhow::Result<()> {
                 dump = Some(Stage::from_name(stage).with_context(|| format!("--dump takes hir, mir or lir, not `{stage}`"))?);
             }
             other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
+            "--verify-analyses" => options.verify_analyses = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
@@ -84,7 +88,15 @@ fn build(args: &[String]) -> anyhow::Result<()> {
             }
             None => return moonshot::assembly(compilation).map(drop),
         },
-        None => moonshot::assembly(compilation)?,
+        None => {
+            let report = compilation.report();
+            let text = moonshot::assembly(compilation)?;
+            if let Some(report) = report {
+                eprint!("{}", report.summary());
+                eprintln!("`moonshot report {}` lists where each check is and why.", input.display());
+            }
+            text
+        }
     };
     match output {
         Some(path) => std::fs::write(&path, text).with_context(|| format!("writing {}", path.display())),
@@ -114,6 +126,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             }
             "--keep" => keep = true,
             other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
+            "--verify-analyses" => options.verify_analyses = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
@@ -160,6 +173,7 @@ fn report(args: &[String]) -> anyhow::Result<()> {
         match arg.as_str() {
             "--json" => json = true,
             other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
+            "--verify-analyses" => options.verify_analyses = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }

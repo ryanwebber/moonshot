@@ -957,6 +957,7 @@ clear of Luminary's codes, and can move when the real alarm list is drawn up.
 | 03003 | division by zero |
 | 03004 | a narrowing `as` |
 | 03005 | a `while` bound ran out, with no `else` |
+| 03077 | only under `--verify-analyses`: a check range analysis removed, or a branch it decided, was wrong (a compiler bug) |
 
 The compiler has the one copy of this table (`compiler::alarm`). The runtime records the code in
 `FAILREG`, three words as Luminary keeps them: the first code, the second, and the most recent.

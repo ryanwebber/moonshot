@@ -92,6 +92,7 @@ fn program(seed: u64) -> String {
         let source = Program::generate(seed, shape).test_program(|fault| compiler::alarm::Check::from(fault).code());
         let options = moonshot::Options {
             on_error: moonshot::OnError::Continue,
+            ..Default::default()
         };
         let compilation = moonshot::compile_source("generated.moon", &source, options);
         let fits = compilation.lir().is_none_or(|lir| lir.fixed_words() <= FIXED_BUDGET);

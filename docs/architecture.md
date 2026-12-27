@@ -431,8 +431,8 @@ fails every time, and why it stayed: the values it may see against the range tha
 divisor that may be zero, or a user check or narrowing that is simply reached. A check lowered to
 several guards (both ends of a narrowing) is one line. `Compilation::report()` builds it when the
 program has no errors, and tests read the struct, with one snapshot per rendering
-(`crates/compiler/tests/report.rs`). `moonshot report [--json]` prints it; `moonshot build`'s
-one-screen summary is still to come.
+(`crates/compiler/tests/report.rs`). `moonshot report [--json]` prints it, and `moonshot build` prints
+`Report::summary` on stderr: the counts by kind, and each check that fails every time.
 
 ---
 
@@ -575,6 +575,14 @@ removes something or claims something has a dynamic counterpart that the test su
 | a runtime cost declaration | measured on yaAGC by a harness test |
 
 Verification mode is a compiler flag, not a different compiler, so it tests the real one.
+
+*As built (phase 1):* `--verify-analyses` (`Options::verify_analyses`) covers range analysis. A
+removed check is compiled with its guard, and its failure raises 03077 (`alarm::ANALYSIS_WRONG`)
+instead of its own code; a saturating one raises it too. A branch the analysis decided is compiled
+whole, and its other edge goes through a trap that raises 03077, then goes on where the edge went
+(or to `EXIT`, if the analysis found no path to that block, which isn't compiled). The programs
+test runs every program that runs a second time in this mode, against the same header, and so
+does the differential test.
 
 **3. Differential testing against the reference model.** `agc::arith` is a precise Rust model of
 ones'-complement `sp`/`dp` arithmetic, scaling, saturation, −0, and the interpreter's operations.

@@ -37,7 +37,9 @@ cargo test
   Each run prints the cycle at which it reached `EXIT` and writes it to
   `target/tmp/cycles/<name>.txt`. On failure the program's directory (assembly, listing, rope,
   I/O log) is kept and its path printed, with the debugger transcript. Each program is also
-  compiled twice, and the two outputs must be identical.
+  compiled twice, and the two outputs must be identical. A program that runs is run a second
+  time compiled with `--verify-analyses` (architecture 10), and must meet its header the same
+  way: alarm 03077 there means range analysis removed a check, or decided a branch, wrongly.
 - **`crates/harness/tests/yaagc_patches.rs`**: one or more tests per yaAGC patch, on small
   hand-written programs in `crates/harness/tests/agc/`. Each fails on an unpatched yaAGC.
 - **`crates/harness/tests/arith_machine.rs`**: `agc::arith::machine` against yaAGC. One program

@@ -216,6 +216,7 @@ fn check_costs_match_yaagc() {
     ];
     let options = moonshot::Options {
         on_error: moonshot::OnError::Continue,
+        ..Default::default()
     };
     let run = |name: &str, prelude: &str, setup: &str, body: &str| {
         let source = format!("{prelude}state main () [] {{\n{setup}{body}    done;\n}}\n");

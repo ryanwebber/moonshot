@@ -93,6 +93,18 @@ fn lists_each_check_that_stays_and_why() {
 }
 
 #[test]
+fn summary() {
+    assert_eq!(
+        report().summary(),
+        indoc! {"
+            Checks: 10 remain, 5 removed by range analysis
+              7 overflow, 1 divide-by-zero, 1 narrowing, 1 check
+              fails every time: main.moon:9:13 overflow in `saturate(big + big)`
+        "}
+    );
+}
+
+#[test]
 fn text() {
     assert_eq!(
         report().text(),

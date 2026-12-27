@@ -222,7 +222,14 @@ mod tests {
         let assembly = |on_error| {
             let mut sources = syntax::SourceMap::new();
             let entry = sources.add("main.moon", PROGRAM);
-            let c = crate::compile(sources, entry, crate::Options { on_error });
+            let c = crate::compile(
+                sources,
+                entry,
+                crate::Options {
+                    on_error,
+                    ..Default::default()
+                },
+            );
             c.assembly()
                 .unwrap_or_else(|| panic!("{}", c.render_diagnostics()))
                 .to_string()

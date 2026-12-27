@@ -550,6 +550,8 @@ when A is ±0) in both words, and the store takes what it needs.
 - **A check range analysis removed** lowers as the plain code, and an `sp` sum keeps `TS` (it's
   a cycle cheaper than `ADS`). A division whose divisor is proven nonzero has no `CCS` test; one
   whose quotient is proven to fit skips the magnitude compare and goes straight to `DV`.
+  Under `--verify-analyses` it lowers as if it weren't removed, but fails with 03077, and a
+  decided branch keeps its test, with a trap on the edge the analysis ruled out (architecture 10).
 
 **What checks cost.** In MCT, for one `let r = …` on slots, from `check_costs_match_yaagc` in
 `crates/moonshot/tests/programs.rs`, which measures each on yaAGC. A failing `Checked` case runs
