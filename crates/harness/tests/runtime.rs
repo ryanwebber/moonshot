@@ -109,3 +109,15 @@ fn restart_resumes_every_group() {
     ];
     assert_eq!(values, expected);
 }
+
+/// Adaptation 1: PHSCHNGX changes phase without releasing interrupts, so a commit can do its
+/// copy and its phase change under one INHINT. Luminary's PHASCHNG always ends with RELINT.
+#[test]
+fn phschngx_leaves_interrupts_inhibited() {
+    let script = Script::to_exit().read("SEEN").read("PHASE1").read("-PHASE1");
+    let Some(observation) = run("phschngx", &script) else { return };
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    assert_eq!(observation.value("SEEN").unwrap().bits(), 1, "the task ran inside the INHINT");
+    let phase = observation.value("PHASE1").unwrap().bits();
+    assert_eq!((phase, observation.value("-PHASE1").unwrap().bits()), (1, !phase & 0o77777));
+}

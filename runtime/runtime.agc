@@ -25,3 +25,4 @@ $runtime/luminary/ALARM_AND_ABORT.agc
 $runtime/luminary/DAPIDLER_PROGRAM.agc
 $runtime/constants.agc
 $runtime/stubs.agc
+$runtime/adapted/phschngx.agc
