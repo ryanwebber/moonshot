@@ -20,6 +20,7 @@ cargo test
   | `// expect-error: 5:5 error[E0002]: unexpected` | Compiling must fail with an error whose primary span starts at line 5, column 5, and whose first line (`error[CODE]: message`) contains the text. |
   | `// expect-timeout: SECONDS` | The program must *not* reach `EXIT` within `SECONDS` of AGC time. |
   | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. |
+  | `// on-error: continue` | Compile under this error policy, `abort` or `continue` (the compiler's `--on-error`). Any other value fails the test. Without it, `abort`. |
 
   Repeat `expect-error:` for a program with several errors: each line must match. A program
   that must fail also has a snapshot of its rendered diagnostics beside it, `<name>.stderr`, and

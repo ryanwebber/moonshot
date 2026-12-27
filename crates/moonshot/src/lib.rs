@@ -1,23 +1,23 @@
 use std::{fmt, path::Path};
 
 use anyhow::Context;
-pub use compiler::{Compilation, Stage};
+pub use compiler::{Compilation, OnError, Options, Stage};
 use syntax::SourceMap;
 
 /// Compiles a single-file program held in memory. `name` names the source in diagnostics and
 /// in comments in the output.
 #[must_use]
-pub fn compile_source(name: &str, text: &str) -> Compilation {
+pub fn compile_source(name: &str, text: &str, options: Options) -> Compilation {
     let mut sources = SourceMap::new();
     let entry = sources.add(name, text);
-    compiler::compile(sources, entry)
+    compiler::compile(sources, entry, options)
 }
 
 /// Compiles the program whose entry point is `path`. Diagnostics name the file as `path` is
 /// written.
-pub fn compile_file(path: &Path) -> anyhow::Result<Compilation> {
+pub fn compile_file(path: &Path, options: Options) -> anyhow::Result<Compilation> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(compile_source(&path.display().to_string(), &text))
+    Ok(compile_source(&path.display().to_string(), &text, options))
 }
 
 /// The assembly of a compiled program, or its diagnostics as an error whose text is exactly what the CLI prints.

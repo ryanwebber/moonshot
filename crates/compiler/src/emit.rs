@@ -7,6 +7,7 @@ use agc::{Op, arith::Words};
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
+    OnError,
     layout::{CONSTS, Layout},
     lir::{FrameSlot, Item, Label, Lir, Operand, SlotUse, words_text},
     mir::BodyKind,
@@ -14,7 +15,7 @@ use crate::{
 };
 
 #[must_use]
-pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner) -> String {
+pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, interner: &Interner) -> String {
     let e = Emitter { layout, sources };
     let mut data = String::new();
     let mut code = String::new();
@@ -86,7 +87,18 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
         }
     }
 
-    format!(include_str!("program.agc.in"), data = data, code = code)
+    // The policy reaches the template only as `CHKPOL`'s value.
+    let chkpol_comment = match on_error {
+        OnError::Abort => "A FAILED CHECK ABORTS THE PROGRAM AT EXIT.",
+        OnError::Continue => "A FAILED CHECK RECORDS ITS ALARM AND GOES ON.",
+    };
+    format!(
+        include_str!("program.agc.in"),
+        chkpol = on_error.chkpol(),
+        chkpol_comment = chkpol_comment,
+        data = data,
+        code = code
+    )
 }
 
 struct Emitter<'a> {
@@ -185,7 +197,7 @@ fn address(base: &str, offset: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use agc::runtime::{Symbol, SymbolKind};
+    use agc::runtime::{OnError, Symbol, SymbolKind};
 
     const TEMPLATE: &str = include_str!("program.agc.in");
 
@@ -197,6 +209,33 @@ mod tests {
             .collect()
     }
 
+    /// The error policy changes `CHKPOL` and nothing else: the code is the same under both.
+    #[test]
+    fn the_policies_differ_only_in_chkpol() {
+        const PROGRAM: &str = "state main () [] {\n\
+                               \x20   var n: int = 0;\n\
+                               \x20   while n < 10 bound 4 { n = n + 1; }\n\
+                               \x20   let q: sp<B3> = (n as sp<B4>) / 3.0;\n\
+                               \x20   let r: sp<B1> = q as sp<B1>;\n\
+                               \x20   done;\n\
+                               }\n";
+        let assembly = |on_error| {
+            let mut sources = syntax::SourceMap::new();
+            let entry = sources.add("main.moon", PROGRAM);
+            let c = crate::compile(sources, entry, crate::Options { on_error });
+            c.assembly()
+                .unwrap_or_else(|| panic!("{}", c.render_diagnostics()))
+                .to_string()
+        };
+        let (abort, go_on) = (assembly(OnError::Abort), assembly(OnError::Continue));
+        assert_eq!(abort.lines().count(), go_on.lines().count());
+        let differ: Vec<(&str, &str)> = abort.lines().zip(go_on.lines()).filter(|(a, b)| a != b).collect();
+        let [(a, b)] = differ[..] else {
+            panic!("{} lines differ: {differ:#?}", differ.len())
+        };
+        assert!(a.starts_with("CHKPOL\t\tEQUALS\t0\t"), "{a}");
+        assert!(b.starts_with("CHKPOL\t\tEQUALS\t1\t"), "{b}");
+    }
     #[test]
     fn an_offset_past_seven_is_decimal() {
         assert_eq!(super::address("CONSTS", 7), "CONSTS + 7");

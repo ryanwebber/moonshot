@@ -8,7 +8,7 @@ use syntax::{
 
 use super::{VerifyError, Where};
 use crate::{
-    Compilation, compile,
+    Compilation, Options, compile,
     hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, StmtKind},
     lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
     mir::{self, BodyId, Cond, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
@@ -31,7 +31,7 @@ sub twice(n: int) -> int {
 fn compiled() -> Compilation {
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", PROGRAM);
-    let c = compile(sources, entry);
+    let c = compile(sources, entry, Options::default());
     assert!(!c.has_errors(), "{}", c.render_diagnostics());
     c
 }

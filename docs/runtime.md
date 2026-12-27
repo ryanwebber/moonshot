@@ -76,7 +76,7 @@ and then defines:
 | `EXIT` | Where a test program ends. The harness stops there. |
 
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
-`RSTLIMIT` 3, `CHKPOL` 0, a `PROGSTRT` that starts `SYSMAIN` as a `NOVAC` job at priority 20, a
+`RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`), a `PROGSTRT` that starts `SYSMAIN` as a `NOVAC` job at priority 20, a
 `PROGSAFE` that does nothing, and restart tables with every group at `NOSPOT`. It also has what
 compiled code uses beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of
 the `dp` in A and L agree in sign, and the test words `ASSRTVAL` and `TESTW0` to `TESTW15`. Its code and

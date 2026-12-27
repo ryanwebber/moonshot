@@ -2,22 +2,26 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use harness::{Oracle, Script, Toolchain, WorkDir, YaAgc};
-use moonshot::{CompileFailed, Stage};
+use moonshot::{CompileFailed, OnError, Options, Stage};
 
 const USAGE: &str = "\
 Usage:
-  moonshot <file.moon> [--dump=STAGE]   Compile to yaYUL assembly on stdout
-  moonshot build <file.moon> [-o FILE] [--dump=STAGE]
+  moonshot <file.moon> [--dump=STAGE] [--on-error=POLICY]
+                                        Compile to yaYUL assembly on stdout
+  moonshot build <file.moon> [-o FILE] [--dump=STAGE] [--on-error=POLICY]
                                         Compile to yaYUL assembly (stdout unless -o). It includes
                                         $runtime/runtime.agc: assemble it beside a runtime/ link
   moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT
 
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
+--on-error=abort|continue says what a failed check does: end the program at EXIT (abort, the
+default), or record its alarm and go on with a substitute value (continue).
 
 Options for run:
   --print SYMBOL     Print an erasable symbol's value at EXIT (repeatable; default ASSRTVAL)
   --timeout SECONDS  Give up if EXIT isn't reached in this much AGC time (default 10)
   --keep             Keep the assembly, listing and rope, and print where they are
+  --on-error=POLICY  As for build
 
 run finds yaYUL and yaAGC through MOONSHOT_YAYUL/MOONSHOT_YAAGC, MOONSHOT_AGC_TOOLS, the
 repository's .agc-tools/bin (scripts/install-agc-tools.sh) or PATH.";
@@ -49,6 +53,7 @@ fn build(args: &[String]) -> anyhow::Result<()> {
     let mut input = None;
     let mut output = None;
     let mut dump = None;
+    let mut options = Options::default();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -57,13 +62,14 @@ fn build(args: &[String]) -> anyhow::Result<()> {
                 let stage = &other["--dump=".len()..];
                 dump = Some(Stage::from_name(stage).with_context(|| format!("--dump takes hir, mir or lir, not `{stage}`"))?);
             }
+            other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
     }
 
     let input = input.context("build needs a source file")?;
-    let compilation = moonshot::compile_file(&input)?;
+    let compilation = moonshot::compile_file(&input, options)?;
     let text = match dump {
         // A layer that was built is printed even if a later phase failed: that's when it helps.
         Some(stage) => match compilation.dump(stage) {
@@ -90,6 +96,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let mut symbols = Vec::new();
     let mut seconds = 10.0;
     let mut keep = false;
+    let mut options = Options::default();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -102,6 +109,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
                     .context("--timeout")?;
             }
             "--keep" => keep = true,
+            other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
@@ -112,7 +120,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         symbols.push(agc::runtime::ASSRTVAL.to_string());
     }
 
-    let assembly = moonshot::assembly(moonshot::compile_file(&input)?)?;
+    let assembly = moonshot::assembly(moonshot::compile_file(&input, options)?)?;
     let oracle = YaAgc::new(Toolchain::locate()?);
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("program");
     let mut dir = WorkDir::new(name)?;
@@ -138,4 +146,10 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
     eprintln!("EXIT at cycle {exit}");
     Ok(())
+}
+
+/// The policy in `--on-error=POLICY`.
+fn on_error(arg: &str) -> anyhow::Result<OnError> {
+    let name = &arg["--on-error=".len()..];
+    OnError::from_name(name).with_context(|| format!("--on-error takes abort or continue, not `{name}`"))
 }
