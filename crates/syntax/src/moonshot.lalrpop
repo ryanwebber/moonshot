@@ -98,15 +98,19 @@ ValueDef: ValueDef = {
 
 // A type where no expression can follow it, so a plain `<` opens its arguments.
 TypeRef: TypeRef = {
-    <lo:@L> <name:Ident> <args:("<" <Comma<TypeArg>> ">")?> <hi:@R> => TypeRef {
-        name, args: args.unwrap_or_default(), span: Span::new(file, lo, hi),
+    <lo:@L> <name:Ident> <args:("<" <Comma<TypeArg>> ">")?> <range:TypeRange?> <hi:@R> => TypeRef {
+        name, args: args.unwrap_or_default(), range, span: Span::new(file, lo, hi),
     },
+}
+
+TypeRange: Box<TypeRange> = {
+    <lo:@L> "in" <min:Sum> ".." <max:Sum> <hi:@R> => Box::new(TypeRange { lo: min, hi: max, span: Span::new(file, lo, hi) }),
 }
 
 // The type after `as`.
 CastType: TypeRef = {
     <lo:@L> <name:Ident> <args:("type <" <Comma<TypeArg>> ">")?> <hi:@R> => TypeRef {
-        name, args: args.unwrap_or_default(), span: Span::new(file, lo, hi),
+        name, args: args.unwrap_or_default(), range: None, span: Span::new(file, lo, hi),
     },
 }
 

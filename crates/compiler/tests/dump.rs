@@ -85,19 +85,13 @@ fn lir() {
     assert_eq!(
         dump(Stage::Lir),
         indoc! {"
-            i0: state main  // body0, frame: 3 words, every instruction once: 30 MCT
+            i0: state main  // body0, frame: 3 words, every instruction once: 25 MCT
               i0:
                 CAF k0
                 XCH i0.s0
                 CAE i0.s0
                 AD k1
                 TS i0.s2
-                TCF i0.l0
-                TC LIMIT
-                XCH i0.s2
-                TC CHKFAIL
-                OCT 03001
-              i0.l0:
                 CAE i0.s2
                 XCH i1.s0
                 TC i1
@@ -188,12 +182,7 @@ fn assembly() {
             		CAE	W0000000 + 0
             		AD	CONSTS + 1
             		TS	W0000000 + 2
-            		TCF	L0000000
-            		TC	LIMIT
-            		XCH	W0000000 + 2
-            		TC	CHKFAIL
-            		OCT	03001
-            L0000000	CAE	W0000000 + 2
+            		CAE	W0000000 + 2
             		XCH	W0000001 + 2
             		TC	F0000001
             		CAE	W0000001 + 1
@@ -212,12 +201,12 @@ fn assembly() {
             		CAE	W0000001 + 2
             		AD	W0000001 + 2
             		TS	W0000001 + 3
-            		TCF	L0000001
+            		TCF	L0000000
             		TC	LIMIT
             		XCH	W0000001 + 3
             		TC	CHKFAIL
             		OCT	03001
-            L0000001	CAE	W0000001 + 3
+            L0000000	CAE	W0000001 + 3
             		XCH	W0000001 + 1
             		EXTEND
             		QXCH	W0000001 + 0

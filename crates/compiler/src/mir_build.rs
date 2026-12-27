@@ -10,7 +10,10 @@ use syntax::{
 
 use crate::{
     alarm::Check,
-    hir::{self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Hir, LocalId, LogicOp, StmtKind, UnOp},
+    hir::{
+        self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Guard, Hir, LocalId, LocalKind, LogicOp, StmtKind,
+        UnOp,
+    },
     mir::{self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
     types::{TyId, Types},
@@ -162,7 +165,10 @@ impl Builder<'_> {
         let decl = &self.f.locals[l];
         let slot = self.slots.push(SlotDecl {
             ty: decl.ty,
-            kind: SlotKind::Local(decl.name),
+            kind: match decl.kind {
+                LocalKind::Var => SlotKind::Var(decl.name),
+                LocalKind::Let | LocalKind::For | LocalKind::Param => SlotKind::Local(decl.name),
+            },
             span: decl.span,
         });
         self.locals[l.index()] = Some(slot);
@@ -386,40 +392,95 @@ impl Builder<'_> {
         }
     }
 
-    /// `dst = clamp(value, lo, hi)`: `value`, raised to `lo` if it's below it, then lowered to
-    /// `hi` if it's above it, so when `lo > hi` the result is `hi`. The ends are evaluated
-    /// before anything is written, and the result goes through a temporary when an end reads
-    /// `dst`, which is written before `hi` is compared.
+    /// `dst = clamp(value, lo, hi)`. The ends are evaluated before anything is written.
     fn clamp(&mut self, dst: SlotId, ty: TyId, value: &hir::Expr, lo: &hir::Expr, hi: &hir::Expr, span: Span) {
         let value = self.value(value);
         let lo = self.value(lo);
         let hi = self.value(hi);
-        let result = if hi == Operand::Slot(dst) { self.temp(ty, span) } else { dst };
-        let raise = self.new_block(span);
-        let keep = self.new_block(span);
-        let upper = self.new_block(span);
-        let lower = self.new_block(span);
-        let join = self.new_block(span);
-        self.compare(CmpOp::Lt, value, lo, raise, keep, span);
-        for (block, from) in [(raise, lo), (keep, value)] {
-            self.current = block;
+        self.bound(dst, ty, value, Some(lo), Some(hi), None, span);
+    }
+
+    /// `dst = value as ty` into a ranged type of the same representation: `value`, moved into
+    /// the range if it's outside it, which is a failed `Narrowing` check unless it saturates.
+    /// Only the ends `value`'s type can be past are tested.
+    fn range_check(&mut self, dst: SlotId, ty: TyId, value: &hir::Expr, guard: Guard, span: Span) {
+        let from = self.types.get(value.ty).number().expect("HIR checked this converts a number");
+        let into = self.types.get(ty).number().expect("HIR checked this converts to a number");
+        let value = self.value(value);
+        let ((from_lo, from_hi), (lo, hi)) = (from.bounds(), into.bounds());
+        let lo = Fixed::compare(from_lo, lo).is_lt().then_some(Operand::Const(Const::Num(lo)));
+        let hi = Fixed::compare(from_hi, hi).is_gt().then_some(Operand::Const(Const::Num(hi)));
+        let fail = (guard == Guard::Checked).then_some(Check::Narrowing);
+        self.bound(dst, ty, value, lo, hi, fail, span);
+    }
+
+    /// `dst = value`, raised to `lo` if it's below it, then lowered to `hi` if it's above it, so
+    /// when `lo > hi` the result is `hi`. Each end is tested only if there is one, and moving the
+    /// value to it is the failed check `fail`, if there is one. The result goes through a
+    /// temporary when `hi` reads `dst`, which is written before `hi` is compared, and when `dst`
+    /// is a `var`, whose every write is its final value.
+    #[expect(clippy::too_many_arguments, reason = "each end is optional, so they don't group")]
+    fn bound(
+        &mut self,
+        dst: SlotId,
+        ty: TyId,
+        value: Operand,
+        lo: Option<Operand>,
+        hi: Option<Operand>,
+        fail: Option<Check>,
+        span: Span,
+    ) {
+        let is_var = matches!(self.slots[dst].kind, SlotKind::Var(_));
+        let result = if hi == Some(Operand::Slot(dst)) || is_var {
+            self.temp(ty, span)
+        } else {
+            dst
+        };
+        let failed = |cx: &mut Self| {
+            if let Some(check) = fail {
+                cx.push(Stmt::Fail { check, span });
+            }
+        };
+        match lo {
+            Some(lo) => {
+                let raise = self.new_block(span);
+                let keep = self.new_block(span);
+                let upper = self.new_block(span);
+                self.compare(CmpOp::Lt, value, lo, raise, keep, span);
+                for (block, from) in [(raise, lo), (keep, value)] {
+                    self.current = block;
+                    self.push(Stmt::Assign {
+                        dst: result,
+                        rv: Rvalue::Use(from),
+                        span,
+                    });
+                    if block == raise {
+                        failed(self);
+                    }
+                    self.goto(upper, span);
+                }
+                self.current = upper;
+            }
+            None => self.push(Stmt::Assign {
+                dst: result,
+                rv: Rvalue::Use(value),
+                span,
+            }),
+        }
+        if let Some(hi) = hi {
+            let lower = self.new_block(span);
+            let join = self.new_block(span);
+            self.compare(CmpOp::Gt, Operand::Slot(result), hi, lower, join, span);
+            self.current = lower;
             self.push(Stmt::Assign {
                 dst: result,
-                rv: Rvalue::Use(from),
+                rv: Rvalue::Use(hi),
                 span,
             });
-            self.goto(upper, span);
+            failed(self);
+            self.goto(join, span);
+            self.current = join;
         }
-        self.current = upper;
-        self.compare(CmpOp::Gt, Operand::Slot(result), hi, lower, join, span);
-        self.current = lower;
-        self.push(Stmt::Assign {
-            dst: result,
-            rv: Rvalue::Use(hi),
-            span,
-        });
-        self.goto(join, span);
-        self.current = join;
         if result != dst {
             self.push(Stmt::Assign {
                 dst,
@@ -502,6 +563,14 @@ impl Builder<'_> {
                 let l = self.value(lhs);
                 let r = self.value(rhs);
                 Rvalue::Div { l, r, guard: *guard }
+            }
+            // Into a range of the same representation: a compare and pick, which the range
+            // analysis sees through, not a conversion.
+            ExprKind::Convert {
+                operand,
+                kind: Conversion::Narrow(guard),
+            } if self.types.get(operand.ty).num() == self.types.get(e.ty).num() => {
+                return self.range_check(dst, e.ty, operand, *guard, span);
             }
             ExprKind::Convert { operand, kind } => match self.value(operand) {
                 // A widened constant is a constant: no bits are lost when the type holds it.

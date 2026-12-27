@@ -78,6 +78,7 @@ pub struct Compilation {
     diagnostics: Diagnostics,
     hir: Option<Hir>,
     mir: Option<Mir>,
+    facts: Option<analysis::ranges::Facts>,
     lir: Option<Lir>,
     assembly: Option<String>,
 }
@@ -137,6 +138,7 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         diagnostics: Diagnostics::new(),
         hir: None,
         mir: None,
+        facts: None,
         lir: None,
         assembly: None,
     };
@@ -197,9 +199,12 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         return;
     }
     let mir = c.mir.as_ref().expect("just built");
+    let facts = analysis::ranges::analyse(mir, &c.types);
+    analysis::ranges::warn_always_failing(&facts, &mut c.diagnostics);
 
     // The backend.
-    let lir = lower::lower(mir, &c.types);
+    let lir = lower::lower(mir, &c.types, &facts);
+    c.facts = Some(facts);
     verified(|| lir.verify());
     let layout = Layout::new(&lir);
     c.assembly = Some(emit::emit(&lir, &layout, options.on_error, &c.sources, &c.interner));

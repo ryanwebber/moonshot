@@ -12,8 +12,10 @@ pub const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 /// What the harness needs from a compilation. It only sees this, never the compiler.
 pub fn outcome(compilation: &Compilation) -> CompileOutcome {
     if let (false, Some(assembly)) = (compilation.has_errors(), compilation.assembly()) {
+        let warnings = (!compilation.diagnostics().is_empty()).then(|| compilation.render_diagnostics());
         return CompileOutcome::Compiled {
             assembly: assembly.to_string(),
+            warnings,
         };
     }
     let diagnostics = compilation

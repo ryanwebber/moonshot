@@ -1,0 +1,55 @@
+error[E0505]: the range 5..1 is empty
+  --> tests/programs/err_ranged_types.moon:10:18
+   |
+10 | type Empty = int in 5..1;
+   |                  ^^^^^^^ no value is in it
+   |
+   = note: a range includes both ends, and goes up: `0..7` is 0 to 7
+
+error[E0115]: `bool` has no range
+  --> tests/programs/err_ranged_types.moon:11:18
+   |
+11 | type Flag = bool in 0..1;
+   |                  ^^^^^^^ remove this
+   |
+   = note: only a number type declares a range, such as `int in 0..7`
+
+error[E0118]: `100` has no unit, but `sp<B9, m/s>` is in `m/s`
+  --> tests/programs/err_ranged_types.moon:12:37
+   |
+12 | type Speed = sp<B9, m/s> in 0.0m/s..100;
+   |                                     ^^^ a range's ends are in its type's unit
+
+error[E0118]: `100s` is in `s`, but `sp<B9, m>` is in `m`
+  --> tests/programs/err_ranged_types.moon:13:32
+   |
+13 | type Length = sp<B9, m> in 0m..100s;
+   |                                ^^^^ a range's ends are in its type's unit
+
+error[E0504]: a type's range must be a constant
+  --> tests/programs/err_ranged_types.moon:19:23
+   |
+19 | type Wide = int in 0..limit();
+   |                       ^^^^^^^ not a constant
+   |
+   = note: a range is part of the type, known when the program is compiled
+
+error[E0112]: `int` doesn't implicitly convert to `int in 0..7`
+  --> tests/programs/err_ranged_types.moon:23:19
+   |
+23 |     let s: Slot = n;
+   |                   ^ this is `int`
+   |
+   = note: `s` is declared `int in 0..7`
+   = note: `int in 0..7` doesn't hold every value of `int`
+   = help: bound it with `clamp(…, lo: 0, hi: 7)`, or check it with `as` and the name its `type` gives it
+
+error[E0208]: `8` is outside `int in 0..7`
+  --> tests/programs/err_ranged_types.moon:24:19
+   |
+24 |     let t: Slot = 8;
+   |                   ^ too large
+   |
+   = note: `int in 0..7` holds 0 to 7
+
+error: could not compile: 7 errors

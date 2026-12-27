@@ -1,0 +1,16 @@
+warning[W0002]: this check always fails
+ --> tests/programs/checks_user_continue.moon:9:5
+  |
+9 |     check(a > 4, alarm: 0o5001);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^ every path here fails it
+  |
+  = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this check always fails
+  --> tests/programs/checks_user_continue.moon:11:5
+   |
+11 |     check(not (a == 3), alarm: 0o5002);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ every path here fails it
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+

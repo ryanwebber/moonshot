@@ -7,7 +7,7 @@ use std::{cmp::Ordering, fmt::Write};
 
 use agc::{
     Op,
-    arith::{Fixed, Precision, Scale},
+    arith::{self, Fixed, Precision, Scale},
 };
 use syntax::{
     ErrorReported, FileId, Span, define_id,
@@ -19,7 +19,7 @@ use crate::{
     alarm::AlarmCode,
     literal::Literal,
     symbol::{Interner, Symbol},
-    types::{TyId, Types},
+    types::{Num, TyId, Types},
     verify::{VerifyError, Where},
 };
 
@@ -790,8 +790,13 @@ impl Verifier<'_> {
             }
             StmtKind::For { local: l, lo, hi, body } => {
                 self.block(f, body, fail);
-                if local(*l, &[LocalKind::For])? != TyId::INT {
-                    return Err(format!("the counter {l} isn't an int"));
+                let counter = self.types.get(local(*l, &[LocalKind::For])?).number();
+                let ends = counter.filter(|n| n.base() == Num::plain(arith::Ty::INT)).map(|n| {
+                    let (lo, hi) = n.bounds();
+                    (lo.units(), hi.units())
+                });
+                if ends != Some((i32::from(*lo), i32::from(*hi))) {
+                    return Err(format!("the counter {l} isn't an `int in {lo}..{hi}`"));
                 }
                 if lo > hi {
                     return Err(format!("the range {lo}..{hi} is empty"));
@@ -948,8 +953,12 @@ impl Verifier<'_> {
                 self.expr(f, cond)
             }
             ExprKind::Clamp { value, lo, hi } => {
+                // The ends are of the value's type without its range; the result may have a
+                // narrower one.
                 num(value)?;
-                if lo.ty != value.ty || hi.ty != value.ty || e.ty != value.ty {
+                let base = |x: &Expr| self.types.get(x.ty).number().map(Num::base);
+                let want = base(value);
+                if self.types.get(lo.ty).number() != want || hi.ty != lo.ty || base(e) != want {
                     return Err("`clamp` has mismatched types".to_string());
                 }
                 self.expr(f, value)?;

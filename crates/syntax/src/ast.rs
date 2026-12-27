@@ -54,11 +54,21 @@ pub enum TypeDef {
     Alias(TypeRef),
 }
 
-/// A type as written: `int`, `sp<B3>`, `dp<B-6>`, `sp<B9, m/s>`.
+/// A type as written: `int`, `sp<B3>`, `dp<B-6>`, `sp<B9, m/s>`, `int in 0..7`.
 #[derive(Debug, Clone)]
 pub struct TypeRef {
     pub name: Ident,
     pub args: Vec<TypeArg>,
+    /// The range it declares (semantics 2.5), if any. Not after `as`.
+    pub range: Option<Box<TypeRange>>,
+    pub span: Span,
+}
+
+/// `in lo..hi` after a type: inclusive, and the bounds are constants.
+#[derive(Debug, Clone)]
+pub struct TypeRange {
+    pub lo: Expr,
+    pub hi: Expr,
     pub span: Span,
 }
 

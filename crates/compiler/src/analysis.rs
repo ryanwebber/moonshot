@@ -1,7 +1,10 @@
 //! Whole-program analyses over MIR. They return facts or diagnostics and never change MIR.
 //!
-//! Phase 0 has one: every function has a single static workspace, so a call cycle would
-//! overwrite a frame that's still in use. Recursion, direct or not, is an error.
+//! Every function has a single static workspace, so a call cycle would overwrite a frame that's
+//! still in use: recursion, direct or not, is an error. [`ranges`] finds the checks that can't
+//! fail, and those that always do.
+
+pub mod ranges;
 
 use std::collections::HashSet;
 

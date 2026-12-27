@@ -125,6 +125,8 @@ codes! {
     // Warnings.
     /// A literal its type rounds by more than 0.1%.
     LiteralRounded = "W0001",
+    /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.
+    CheckAlwaysFails = "W0002",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
