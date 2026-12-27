@@ -3,30 +3,56 @@
 
 use std::path::Path;
 
-use harness::{Action, Observation, Oracle, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir};
+use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir, sweep};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
+
+/// An assembled test program, with the directory that holds it.
+struct Program {
+    oracle: YaAgc,
+    dir: WorkDir,
+    rope: Rope,
+}
+
+impl Program {
+    /// Assembles `tests/runtime/<name>.agc` with the runtime, or returns `None` when the tools are
+    /// missing and `MOONSHOT_SKIP_AGC=1` is set.
+    fn assemble(name: &str) -> Option<Self> {
+        let toolchain = match Toolchain::locate() {
+            Ok(toolchain) => toolchain,
+            Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => return None,
+            Err(e) => panic!("{e:#}\n\nTo skip the tests that need yaAGC, set {SKIP_AGC_ENV}=1."),
+        };
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/runtime")
+            .join(format!("{name}.agc"));
+        let source = std::fs::read_to_string(&path).unwrap();
+        let mut dir = WorkDir::new(name).unwrap();
+        let rope = dir
+            .link("runtime", &runtime_dir())
+            .and_then(|()| toolchain.assemble(&source, &dir, name));
+        match rope {
+            Ok(rope) => Some(Self {
+                oracle: YaAgc::new(toolchain),
+                dir,
+                rope,
+            }),
+            Err(e) => panic!("{e:#}\n(files kept in {})", dir.keep().display()),
+        }
+    }
+
+    fn run(&self, script: &Script) -> anyhow::Result<Observation> {
+        self.oracle.run(&self.rope, script)
+    }
+}
 
 /// Assembles `tests/runtime/<name>.agc` with the runtime and runs it, or returns `None` when the
 /// tools are missing and `MOONSHOT_SKIP_AGC=1` is set.
 fn run(name: &str, script: &Script) -> Option<Observation> {
-    let toolchain = match Toolchain::locate() {
-        Ok(toolchain) => toolchain,
-        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => return None,
-        Err(e) => panic!("{e:#}\n\nTo skip the tests that need yaAGC, set {SKIP_AGC_ENV}=1."),
-    };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/runtime")
-        .join(format!("{name}.agc"));
-    let source = std::fs::read_to_string(&path).unwrap();
-    let mut dir = WorkDir::new(name).unwrap();
-    let result = dir
-        .link("runtime", &runtime_dir())
-        .and_then(|()| toolchain.assemble(&source, &dir, name))
-        .and_then(|rope| YaAgc::new(toolchain).run(&rope, script));
-    match result {
+    let mut program = Program::assemble(name)?;
+    match program.run(script) {
         Ok(observation) => Some(observation),
-        Err(e) => panic!("{e:#}\n(files kept in {})", dir.keep().display()),
+        Err(e) => panic!("{e:#}\n(files kept in {})", program.dir.keep().display()),
     }
 }
 
@@ -240,4 +266,64 @@ fn a_software_restart_keeps_the_engine_latched() {
     assert_eq!(engine & 0o30000, 0o10000, "channel 11 is {engine:05o}");
     let writes: Vec<_> = observation.writes_to(0o14).collect();
     assert_eq!(drive & 0o10, 0o10, "channel 14 is {drive:05o}, after {writes:?}");
+}
+
+const SWEEP_COUNTERS: [&str; 4] = ["BOOTS", "COUNTA", "COUNTB", "TDONE"];
+
+fn sweep_script() -> Script {
+    SWEEP_COUNTERS
+        .iter()
+        .fold(Script::to_exit().max_seconds(1.0).point("STARTED"), |script, counter| {
+            script.read(*counter)
+        })
+}
+
+/// What the Checkpoint C program must end with, disturbed or not: one fresh start, both jobs'
+/// counts, and the task's flag, at EXIT after exactly the restarts forced.
+fn check_sweep(observation: &Observation, gojams: usize) -> Result<(), String> {
+    if observation.exit.is_none() {
+        return Err(format!("never reached EXIT; restarts {:?}", observation.restarts));
+    }
+    if observation.restarts.len() != gojams {
+        return Err(format!("restarts {:?}", observation.restarts));
+    }
+    let values: Vec<u16> = SWEEP_COUNTERS
+        .iter()
+        .map(|counter| observation.value(counter).map_or(u16::MAX, |word| word.bits()))
+        .collect();
+    if values != [1, 5, 5, 1] {
+        return Err(format!("{SWEEP_COUNTERS:?} are {values:?}"));
+    }
+    Ok(())
+}
+
+/// Checkpoint C: two jobs and a task, restarted through Luminary's restart tables, survive a GOJAM
+/// at every cycle from the end of PROGSTRT to EXIT, one GOJAM a run, and end exactly as an
+/// undisturbed run does.
+#[test]
+fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
+    let Some(program) = Program::assemble("sweep") else { return };
+    let clean = program.run(&sweep_script()).unwrap();
+    check_sweep(&clean, 0).unwrap();
+    let start = clean.hits.iter().find(|hit| hit.label == "STARTED").unwrap().cycle;
+    let end = clean.exit.unwrap();
+
+    let failures: Vec<String> = sweep::each_cycle(start..end, |cycle| {
+        let script = sweep_script().at(When::Cycle(cycle), Action::Gojam);
+        program
+            .run(&script)
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|observation| check_sweep(&observation, 1))
+    })
+    .into_iter()
+    .filter_map(|(cycle, result)| result.err().map(|e| format!("GOJAM at cycle {cycle}: {e}")))
+    .collect();
+    let shown: Vec<&str> = failures.iter().take(10).map(String::as_str).collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} GOJAMs in {start}..{end} failed, first:\n{}",
+        failures.len(),
+        end - start,
+        shown.join("\n")
+    );
 }

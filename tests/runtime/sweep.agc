@@ -1,0 +1,154 @@
+# Checkpoint C: two jobs and a task survive a GOJAM anywhere, through Luminary's restart tables.
+# PROGSTRT puts group 1 in phase 1.3 and starts JOBA, group 2 in phase 2.3 and starts JOBB, and
+# group 3 in a type C phase that restarts TASKC 20 ms after TBASE3, then schedules TASKC.
+#	JOBA counts COUNTA to 5 and JOBB counts COUNTB to 5, one commit a step: stage the next value,
+#	then COMMIT a routine that copies it and leaves the phase alone. A restart starts each job
+#	again from its loop, which carries on from the last committed value.
+#	TASKC sets TDONE and ends its group (phase 3.0), in a commit.
+#	JOBA ends its group in a commit when done. JOBB, the lower priority, waits for JOBA and
+#	TASKC, then goes to EXIT.
+# Every step is idempotent or committed, so with one GOJAM anywhere after PROGSTRT the run ends
+# with COUNTA 5, COUNTB 5, TDONE 1 and one fresh start (BOOTS 1).
+
+$runtime/runtime.agc
+
+RSTLIMIT	EQUALS	3
+
+		SETLOC	END-UE
+BOOTS		ERASE
+COUNTA		ERASE
+STAGEA		ERASE
+COUNTB		ERASE
+STAGEB		ERASE
+TDONE		ERASE
+FAILREG1	EQUALS	FAILREG +1	# FOR A TEST TO READ.
+
+		BANK	05
+		COUNT*	$$/TEST
+
+PROGSTRT	INCR	BOOTS
+		TC	PHSCHNGX
+		OCT	00031
+		CAF	PRIO20
+		TC	NOVAC
+		EBANK=	LST1
+		2CADR	JOBA
+
+		TC	PHSCHNGX
+		OCT	00032
+		CAF	PRIO10
+		TC	NOVAC
+		EBANK=	LST1
+		2CADR	JOBB
+
+		TC	PHSCHNGX
+		OCT	47013
+		DEC	2
+		2CADR	TASKC
+		CAF	TWO
+		TC	WAITLIST
+		EBANK=	LST1
+		2CADR	TASKC
+STARTED		TCF	SWRETURN
+
+PROGSAFE	TC	Q
+
+JOBA		CS	COUNTA		# DONE AT 5.
+		AD	FIVE
+		EXTEND
+		BZF	ADONE
+		CA	COUNTA
+		AD	ONE
+		TS	STAGEA
+		INHINT
+		CAF	CMTAADR
+		TC	COMMIT
+		DEC	1
+		RELINT
+		TCF	JOBA
+
+ADONE		INHINT			# GROUP 1 INACTIVE, IN A COMMIT.
+		CAF	ENDAADR
+		TC	COMMIT
+		DEC	1
+		RELINT
+		TC	ENDOFJOB
+
+JOBB		CS	COUNTB
+		AD	FIVE
+		EXTEND
+		BZF	BWAIT
+		CA	COUNTB
+		AD	ONE
+		TS	STAGEB
+		INHINT
+		CAF	CMTBADR
+		TC	COMMIT
+		DEC	2
+		RELINT
+		TCF	JOBB
+
+BWAIT		CCS	PHASE1		# JOBA STILL RUNNING?
+		TCF	BSLEEP
+		CCS	TDONE		# TASKC NOT RUN YET?
+		TCF	EXIT
+BSLEEP		CAF	ONE
+		TC	DELAYJOB
+		TCF	BWAIT
+
+EXIT		CA	NEWJOB
+		TCF	EXIT
+
+TASKC		CAF	ENDCADR		# TDONE AND GROUP 3 INACTIVE, IN A COMMIT.
+		TC	COMMIT
+		DEC	3
+		TC	TASKOVER
+
+CMTA		CA	STAGEA
+		TS	COUNTA
+		TCF	SWRETURN
+
+CMTB		CA	STAGEB
+		TS	COUNTB
+		TCF	SWRETURN
+
+ENDA		TC	PHSCHNGX
+		OCT	00001
+		TCF	SWRETURN
+
+ENDC		CAF	ONE
+		TS	TDONE
+		TC	PHSCHNGX
+		OCT	00003
+		TCF	SWRETURN
+
+CMTAADR		CADR	CMTA
+CMTBADR		CADR	CMTB
+ENDAADR		CADR	ENDA
+ENDCADR		CADR	ENDC
+
+		BANK	01
+		SETLOC	RESTART
+		BANK
+
+SIZETAB		TC	1.2SPOT -12006
+		TC	1.3SPOT -12004
+		TC	NOSPOT -12006
+		TC	2.3SPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+
+1.3SPOT		OCT	20000		# 1.3: JOBA.
+		2CADR	JOBA
+
+2.3SPOT		OCT	10000		# 2.3: JOBB.
+		2CADR	JOBB
+
+1.2SPOT		EQUALS
+NOSPOT		EQUALS
