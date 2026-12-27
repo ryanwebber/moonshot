@@ -1,0 +1,43 @@
+error[E0110]: expected `Option<int>`, found `int`
+  --> tests/programs/err_sub_types.moon:14:22
+   |
+14 |     let o = maybe(v: 3);
+   |                      ^ this is `int`
+   |
+   = note: parameter `v` of `maybe` is `Option<int>`
+   = help: write `Some(…)` for an `Option` that holds it
+
+error[E0118]: this value is in `m`, but parameter `at` of `push` is in `m/s`
+  --> tests/programs/err_sub_types.moon:15:22
+   |
+15 |     let w = push(at: [1.0m, 2.0m, 3.0m]);
+   |                      ^^^^^^^^^^^^^^^^^^ this is `vec<sp<B2, m>>`
+   |
+   = note: parameter `at` of `push` is `vec<sp<B9, m/s>>`
+   = note: `m` is a length, and `m/s` is a speed
+
+error[E0110]: expected `int`, found `Vec2`
+  --> tests/programs/err_sub_types.moon:20:12
+   |
+20 |     return of;
+   |            ^^ this is `Vec2`
+   |
+   = note: `length` returns `int`
+
+error[E0110]: expected `Option<Vec2>`, found `Option<int>`
+  --> tests/programs/err_sub_types.moon:24:12
+   |
+24 |     return v;
+   |            ^ this is `Option<int>`
+   |
+   = note: `maybe` returns `Option<Vec2>`
+
+error[E0110]: expected `vec<sp<B9, m/s>>`, found `sp<B9, m/s>`
+  --> tests/programs/err_sub_types.moon:28:12
+   |
+28 |     return at[0];
+   |            ^^^^^ this is `sp<B9, m/s>`
+   |
+   = note: `push` returns `vec<sp<B9, m/s>>`
+
+error: could not compile: 5 errors

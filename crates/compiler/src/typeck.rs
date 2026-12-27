@@ -453,15 +453,23 @@ impl Checker<'_> {
             return e;
         }
         let (want_name, got_name) = (self.types.display(want), self.types.display(e.ty));
-        let reported = self.error(
-            Diagnostic::error(
-                Code::TypeMismatch,
-                format!("expected `{want_name}`, found `{got_name}`"),
-                e.span,
-                format!("this is `{got_name}`"),
-            )
-            .with_note(label),
-        );
+        let d = Diagnostic::error(
+            Code::TypeMismatch,
+            format!("expected `{want_name}`, found `{got_name}`"),
+            e.span,
+            format!("this is `{got_name}`"),
+        )
+        .with_note(label);
+        // An `Option` isn't made implicitly: say how, when the value would be its payload.
+        let d = match self.types.get(want) {
+            Ty::Option(payload)
+                if payload == e.ty || matches!((self.types.get(payload), self.types.get(e.ty)), (Ty::Num(_), Ty::Num(_))) =>
+            {
+                d.with_help("write `Some(…)` for an `Option` that holds it")
+            }
+            _ => d,
+        };
+        let reported = self.error(d);
         error_expr(reported, e.span)
     }
 
