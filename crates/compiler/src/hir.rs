@@ -2,15 +2,19 @@
 //! literals are values and arguments are matched to parameters. It is still shaped like the
 //! source: nested expressions, statements in nested blocks. `resolve` builds it from the AST.
 
-use std::fmt::Write;
+use std::{cmp::Ordering, fmt::Write};
 
-use agc::Op;
+use agc::{
+    Op,
+    arith::{Fixed, Precision, Scale},
+};
 use syntax::{
     ErrorReported, Span, define_id,
     index::{Idx, IndexVec},
 };
 
 use crate::{
+    TEST_WORDS,
     symbol::{Interner, Symbol},
     types::{TyId, Types},
     verify::{VerifyError, Where},
@@ -157,7 +161,8 @@ pub struct Expr {
 }
 
 pub enum ExprKind {
-    Int(i16),
+    /// A number: a literal, possibly negated, rounded to its type.
+    Num(Fixed),
     Bool(bool),
     Local(LocalId),
     /// Arguments in the order they're written, which is the order they're evaluated in.
@@ -165,15 +170,31 @@ pub enum ExprKind {
         callee: FnId,
         args: Vec<Arg>,
     },
+    /// The operand and the result have the same type.
     Unary {
         op: UnOp,
         operand: Box<Expr>,
     },
-    /// Arithmetic: both sides and the result have the same type.
+    /// `+` and `-`: both sides and the result have the same number type.
     Binary {
         op: ArithOp,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
+    },
+    /// `a * b`, at least one of them an `sp`: a `dp` at the sum of their scales.
+    Mul {
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// `a / b`, `b` an `sp`: an `sp` at the scale the context asks for (semantics 3.1).
+    Div {
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// A number converted to the expression's number type: implicitly, or by `as`.
+    Convert {
+        operand: Box<Expr>,
+        kind: Conversion,
     },
     /// Both sides have the same type; the result is a `bool`.
     Compare {
@@ -187,9 +208,25 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
+    /// `$tests::set_raw(slot: n, value: e)`: stores the words of `e`, a number, in the test
+    /// words from `slot` on, for the harness to read. A `Unit` expression.
+    SetRaw {
+        slot: u8,
+        value: Box<Expr>,
+    },
     /// An expression that didn't resolve. Its error has been reported, and HIR with errors
     /// never goes on to MIR.
     Error(ErrorReported),
+}
+
+/// How a conversion can go wrong, which decides whether it's checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conversion {
+    /// To a type that holds the source's range (`Ty::holds`): it can lose low-order bits but
+    /// never fails. Implicit conversions are all widening, and so is an `as` that can't fail.
+    Widen,
+    /// An `as` to a type that may not hold the value: checked (semantics 2.4).
+    Narrow,
 }
 
 pub struct Arg {
@@ -200,8 +237,10 @@ pub struct Arg {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
-    /// `-x`, on an `int`.
+    /// `-x`, on a number.
     Neg,
+    /// `abs(x)`, on a number.
+    Abs,
     /// `not b`, on a `bool`.
     Not,
 }
@@ -234,6 +273,7 @@ impl UnOp {
         match self {
             UnOp::Neg => "-",
             UnOp::Not => "not ",
+            UnOp::Abs => "abs",
         }
     }
 }
@@ -280,16 +320,16 @@ impl CmpOp {
         }
     }
 
-    /// Whether it holds for `l` and `r`, for constant folding and tests.
+    /// Whether it holds when the left side is `order` to the right, for constant folding.
     #[must_use]
-    pub fn holds(self, l: i16, r: i16) -> bool {
+    pub fn holds(self, order: Ordering) -> bool {
         match self {
-            CmpOp::Lt => l < r,
-            CmpOp::Le => l <= r,
-            CmpOp::Gt => l > r,
-            CmpOp::Ge => l >= r,
-            CmpOp::Eq => l == r,
-            CmpOp::Ne => l != r,
+            CmpOp::Lt => order.is_lt(),
+            CmpOp::Le => order.is_le(),
+            CmpOp::Gt => order.is_gt(),
+            CmpOp::Ge => order.is_ge(),
+            CmpOp::Eq => order.is_eq(),
+            CmpOp::Ne => order.is_ne(),
         }
     }
 }
@@ -441,8 +481,8 @@ impl Dumper<'_> {
 
     fn expr(&mut self, e: &Expr) {
         match &e.kind {
-            ExprKind::Int(n) => {
-                let _ = write!(self.out, "{n}");
+            ExprKind::Num(n) => {
+                let _ = write!(self.out, "{}", num_text(*n));
             }
             ExprKind::Bool(b) => {
                 let _ = write!(self.out, "{b}");
@@ -463,13 +503,37 @@ impl Dumper<'_> {
                 }
                 self.out.push(')');
             }
+            ExprKind::Unary { op: UnOp::Abs, operand } => {
+                self.out.push_str("abs(");
+                self.expr(operand);
+                self.out.push(')');
+            }
             ExprKind::Unary { op, operand } => {
                 self.out.push_str(op.symbol());
                 self.expr(operand);
             }
             ExprKind::Binary { op, lhs, rhs } => self.infix(lhs, op.symbol(), rhs),
+            ExprKind::Mul { lhs, rhs } => self.infix(lhs, "*", rhs),
+            ExprKind::Div { lhs, rhs } => {
+                self.infix(lhs, "/", rhs);
+                let _ = write!(self.out, ": {}", self.types.display(e.ty));
+            }
+            ExprKind::Convert { operand, kind } => {
+                let how = match kind {
+                    Conversion::Widen => "widen",
+                    Conversion::Narrow => "as",
+                };
+                let _ = write!(self.out, "{how}<{}>(", self.types.display(e.ty));
+                self.expr(operand);
+                self.out.push(')');
+            }
             ExprKind::Compare { op, lhs, rhs } => self.infix(lhs, op.symbol(), rhs),
             ExprKind::Logic { op, lhs, rhs } => self.infix(lhs, op.symbol(), rhs),
+            ExprKind::SetRaw { slot, value } => {
+                let _ = write!(self.out, "set_raw({slot}, ");
+                self.expr(value);
+                self.out.push(')');
+            }
             ExprKind::Error(_) => self.out.push_str("<error>"),
         }
     }
@@ -482,13 +546,22 @@ impl Dumper<'_> {
         self.out.push(')');
     }
 }
+/// A number as the dumps print it: an `int` as a whole number, anything else exactly, with its
+/// type.
+pub(crate) fn num_text(n: Fixed) -> String {
+    if n.ty() == agc::arith::Ty::INT {
+        n.units().to_string()
+    } else {
+        n.to_string()
+    }
+}
 
 impl Hir {
     /// Checks the invariants later passes rely on, and returns every one that's broken. A
     /// failure is a compiler bug. Within a statement, checking stops at the first broken
     /// expression, since what is under it may not make sense.
     #[must_use]
-    pub fn verify(&self) -> Vec<VerifyError> {
+    pub fn verify(&self, types: &Types) -> Vec<VerifyError> {
         let mut errors = Vec::new();
         if !self.fns.contains(self.main) {
             errors.push(VerifyError::new(
@@ -496,33 +569,45 @@ impl Hir {
                 format!("main {} doesn't exist", self.main),
             ));
         }
+        let v = Verifier { hir: self, types };
         for (id, f) in self.fns.iter_enumerated() {
             let mut fail = |what: String| errors.push(VerifyError::new(Where::Hir(Some(id)), what));
             let params = f.locals.iter().take_while(|l| l.kind == LocalKind::Param).count();
             if params != f.params().len() || f.locals.iter().skip(params).any(|l| l.kind == LocalKind::Param) {
                 fail("the parameters aren't the first locals".to_string());
             }
-            self.verify_block(f, &f.body, &mut fail);
+            v.block(f, &f.body, &mut fail);
         }
         errors
     }
+}
 
-    fn verify_block(&self, f: &Function, block: &Block, fail: &mut impl FnMut(String)) {
+struct Verifier<'a> {
+    hir: &'a Hir,
+    types: &'a Types,
+}
+
+impl Verifier<'_> {
+    fn num(&self, ty: TyId) -> Option<agc::arith::Ty> {
+        self.types.get(ty).num()
+    }
+
+    fn block(&self, f: &Function, block: &Block, fail: &mut impl FnMut(String)) {
         for stmt in &block.stmts {
-            if let Err(what) = self.verify_stmt(f, stmt, fail) {
+            if let Err(what) = self.stmt(f, stmt, fail) {
                 fail(what);
             }
         }
     }
 
     /// Checks one statement. Errors in the blocks it holds go to `fail`, so each is reported.
-    fn verify_stmt(&self, f: &Function, stmt: &Stmt, fail: &mut impl FnMut(String)) -> Result<(), String> {
+    fn stmt(&self, f: &Function, stmt: &Stmt, fail: &mut impl FnMut(String)) -> Result<(), String> {
         let local = |l: LocalId, kinds: &[LocalKind]| match f.locals.get(l) {
             Some(local) if kinds.contains(&local.kind) => Ok(local.ty),
             _ => Err(format!("{l} isn't a local of the right kind")),
         };
         let cond = |e: &Expr| match e.ty {
-            TyId::BOOL => self.verify_expr(f, e),
+            TyId::BOOL => self.expr(f, e),
             _ => Err("a condition isn't a bool".to_string()),
         };
         match &stmt.kind {
@@ -530,24 +615,24 @@ impl Hir {
                 if local(*l, &[LocalKind::Let, LocalKind::Var])? != init.ty {
                     return Err(format!("bad let of {l}"));
                 }
-                self.verify_expr(f, init)
+                self.expr(f, init)
             }
             StmtKind::Assign { local: l, value } => {
                 if local(*l, &[LocalKind::Var])? != value.ty {
                     return Err(format!("assignment to {l} has the wrong type"));
                 }
-                self.verify_expr(f, value)
+                self.expr(f, value)
             }
-            StmtKind::Expr(e) => self.verify_expr(f, e),
+            StmtKind::Expr(e) => self.expr(f, e),
             StmtKind::If { cond: c, then, else_ } => {
-                self.verify_block(f, then, fail);
+                self.block(f, then, fail);
                 if let Some(else_) = else_ {
-                    self.verify_block(f, else_, fail);
+                    self.block(f, else_, fail);
                 }
                 cond(c)
             }
             StmtKind::For { local: l, lo, hi, body } => {
-                self.verify_block(f, body, fail);
+                self.block(f, body, fail);
                 if local(*l, &[LocalKind::For])? != TyId::INT {
                     return Err(format!("the counter {l} isn't an int"));
                 }
@@ -562,9 +647,9 @@ impl Hir {
                 body,
                 else_,
             } => {
-                self.verify_block(f, body, fail);
+                self.block(f, body, fail);
                 if let Some(else_) = else_ {
-                    self.verify_block(f, else_, fail);
+                    self.block(f, else_, fail);
                 }
                 if *bound == 0 {
                     return Err("a while has bound 0".to_string());
@@ -574,7 +659,7 @@ impl Hir {
             StmtKind::Return(value) => match value {
                 _ if f.kind == FnKind::State => Err("a state returns".to_string()),
                 None if f.ret == TyId::UNIT => Ok(()),
-                Some(e) if f.ret != TyId::UNIT && e.ty == f.ret => self.verify_expr(f, e),
+                Some(e) if f.ret != TyId::UNIT && e.ty == f.ret => self.expr(f, e),
                 _ => Err("return doesn't match the return type".to_string()),
             },
             StmtKind::Done if f.kind == FnKind::Sub => Err("a sub is done".to_string()),
@@ -589,21 +674,22 @@ impl Hir {
         }
     }
 
-    fn verify_expr(&self, f: &Function, e: &Expr) -> Result<(), String> {
+    fn expr(&self, f: &Function, e: &Expr) -> Result<(), String> {
         let both = |lhs: &Expr, rhs: &Expr| {
-            self.verify_expr(f, lhs)?;
-            self.verify_expr(f, rhs)
+            self.expr(f, lhs)?;
+            self.expr(f, rhs)
         };
+        let num = |e: &Expr| self.num(e.ty).ok_or_else(|| "an operand isn't a number".to_string());
         match &e.kind {
-            ExprKind::Int(_) if e.ty == TyId::INT => Ok(()),
+            ExprKind::Num(n) if self.num(e.ty) == Some(n.ty()) => Ok(()),
             ExprKind::Bool(_) if e.ty == TyId::BOOL => Ok(()),
-            ExprKind::Int(_) | ExprKind::Bool(_) => Err("a literal has the wrong type".to_string()),
+            ExprKind::Num(_) | ExprKind::Bool(_) => Err("a literal has the wrong type".to_string()),
             ExprKind::Local(l) => match f.locals.get(*l) {
                 Some(local) if local.ty == e.ty => Ok(()),
                 _ => Err(format!("bad use of {l}")),
             },
             ExprKind::Call { callee, args } => {
-                let Some(callee_fn) = self.fns.get(*callee) else {
+                let Some(callee_fn) = self.hir.fns.get(*callee) else {
                     return Err(format!("call to unknown {callee}"));
                 };
                 if e.ty != callee_fn.ret {
@@ -619,7 +705,7 @@ impl Hir {
                     if arg.value.ty != param_ty {
                         return Err(format!("call to {callee}: argument {} has the wrong type", arg.param));
                     }
-                    self.verify_expr(f, &arg.value)?;
+                    self.expr(f, &arg.value)?;
                 }
                 if given.contains(&false) {
                     return Err(format!("call to {callee} is missing an argument"));
@@ -627,26 +713,52 @@ impl Hir {
                 Ok(())
             }
             ExprKind::Unary { op, operand } => {
-                let want = match op {
-                    UnOp::Neg => TyId::INT,
-                    UnOp::Not => TyId::BOOL,
+                let fits = match op {
+                    UnOp::Neg | UnOp::Abs => self.num(operand.ty).is_some(),
+                    UnOp::Not => operand.ty == TyId::BOOL,
                 };
-                if operand.ty != want || e.ty != want {
+                if !fits || operand.ty != e.ty {
                     return Err(format!("`{}` has the wrong types", op.symbol().trim()));
                 }
-                self.verify_expr(f, operand)
+                self.expr(f, operand)
             }
             ExprKind::Binary { lhs, rhs, .. } => {
-                if lhs.ty != TyId::INT || rhs.ty != TyId::INT || e.ty != TyId::INT {
-                    return Err("binary operands have mismatched types".to_string());
+                num(lhs)?;
+                if lhs.ty != rhs.ty || e.ty != lhs.ty {
+                    return Err("`+` or `-` has mismatched types".to_string());
                 }
                 both(lhs, rhs)
             }
+            ExprKind::Mul { lhs, rhs } => {
+                let (a, b) = (num(lhs)?, num(rhs)?);
+                let single = |t: agc::arith::Ty| t.precision == Precision::Single;
+                let want = agc::arith::Ty::dp(Scale::product(a.scale, b.scale));
+                if !(single(a) || single(b)) || self.num(e.ty) != Some(want) {
+                    return Err("`*` has the wrong types".to_string());
+                }
+                both(lhs, rhs)
+            }
+            ExprKind::Div { lhs, rhs } => {
+                num(lhs)?;
+                let divisor = num(rhs)?;
+                let quotient = num(e)?;
+                if divisor.precision != Precision::Single || quotient.precision != Precision::Single {
+                    return Err("`/` has the wrong types".to_string());
+                }
+                both(lhs, rhs)
+            }
+            ExprKind::Convert { operand, kind } => {
+                let (from, to) = (num(operand)?, num(e)?);
+                if *kind == Conversion::Widen && !to.holds(from) {
+                    return Err(format!("a widening from {from} to {to} narrows"));
+                }
+                self.expr(f, operand)
+            }
             ExprKind::Compare { op, lhs, rhs } => {
-                let comparable = match lhs.ty {
-                    TyId::INT => true,
-                    TyId::BOOL => !op.is_ordering(),
-                    _ => false,
+                let comparable = if self.num(lhs.ty).is_some() {
+                    true
+                } else {
+                    lhs.ty == TyId::BOOL && !op.is_ordering()
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));
@@ -658,6 +770,13 @@ impl Hir {
                     return Err(format!("`{}` has operands that aren't bools", op.symbol()));
                 }
                 both(lhs, rhs)
+            }
+            ExprKind::SetRaw { slot, value } => {
+                let words = self.types.get(value.ty).words();
+                if num(value).is_err() || e.ty != TyId::UNIT || u32::from(*slot) + words > u32::from(TEST_WORDS) {
+                    return Err(format!("set_raw of slot {slot} is malformed"));
+                }
+                self.expr(f, value)
             }
             ExprKind::Error(_) => Err("error expression".to_string()),
         }

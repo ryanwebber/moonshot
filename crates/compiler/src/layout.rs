@@ -2,16 +2,18 @@
 //! erasable memory; constants go in one pool in fixed memory.
 //!
 //! A sub's workspace is its return address, its return value (if it has one), then its MIR slots
-//! in order, parameters first. A state's is just its MIR slots, since it's never called. Each part
-//! takes as many words as its type needs. There's no overlay yet: every workspace is its own.
+//! in order, parameters first, then the scratch words lowering uses. A state's is just its slots and
+//! scratch, since it's never called. Each part takes as many words as its type needs. There's no
+//! overlay yet: every workspace is its own.
 
 use std::collections::HashMap;
 
+use agc::arith::Words;
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
-    lir::{Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef},
-    mir::{BlockId, BodyKind, SlotId},
+    lir::{ConstId, Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef},
+    mir::{BodyKind, SlotId},
 };
 
 /// The label of the constant pool.
@@ -19,10 +21,12 @@ pub const CONSTS: &str = "CONSTS";
 
 pub struct Layout {
     pub entries: IndexVec<InstanceId, String>,
-    /// The label of each block something jumps to, numbered through the program. Blocks at one
-    /// place share a label.
-    pub blocks: HashMap<(InstanceId, BlockId), String>,
+    /// The name of each block and local label something jumps to, numbered through the program.
+    /// Labels at one place share a name.
+    pub labels: HashMap<Label, String>,
     pub workspaces: IndexVec<InstanceId, Workspace>,
+    /// Each constant's offset in the pool: a pair takes two words.
+    pub consts: IndexVec<ConstId, u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +38,8 @@ pub struct Workspace {
     pub ret_value: Option<u32>,
     /// Each MIR slot's offset.
     pub slots: IndexVec<SlotId, u32>,
+    /// The scratch words' offset, if the frame has any.
+    pub scratch: Option<u32>,
     pub words: u32,
 }
 
@@ -56,11 +62,13 @@ impl Workspace {
             None => (None, None),
         };
         let slots = frame.slots.iter().map(|s| place(u32::from(s.words))).collect();
+        let scratch = (frame.scratch > 0).then(|| place(u32::from(frame.scratch)));
         Workspace {
             label,
             ret_address,
             ret_value,
             slots,
+            scratch,
             words: next,
         }
     }
@@ -72,6 +80,7 @@ impl Workspace {
             FrameSlot::ReturnAddress => self.ret_address,
             FrameSlot::ReturnValue => self.ret_value,
             FrameSlot::Mir(s) => self.slots.get(s).copied(),
+            FrameSlot::Scratch => self.scratch,
         };
         offset.unwrap_or_else(|| panic!("compiler bug: {slot:?} isn't in {}", self.label))
     }
@@ -82,7 +91,7 @@ impl Layout {
     pub fn new(lir: &Lir) -> Self {
         let mut entries = IndexVec::new();
         let mut workspaces = IndexVec::new();
-        let mut blocks = HashMap::new();
+        let mut labels = HashMap::new();
         let mut named = 0;
         for (id, body) in lir.instances.iter_enumerated() {
             // yaYUL labels are at most 8 characters: a letter and seven hex digits.
@@ -98,30 +107,44 @@ impl Layout {
             for item in &body.items {
                 match item {
                     Item::Label(Label::Entry(_)) => here = Some(entries[id].clone()),
-                    Item::Label(Label::Block(instance, block)) => {
+                    Item::Label(label @ (Label::Block(..) | Label::Local(..))) => {
                         let name = here.get_or_insert_with(|| {
                             named += 1;
                             format!("L{:07X}", named - 1)
                         });
-                        blocks.insert((*instance, *block), name.clone());
+                        labels.insert(*label, name.clone());
                     }
                     Item::Label(Label::Start(_)) => {}
                     Item::Insn { .. } | Item::Data(_) => here = None,
                 }
             }
         }
+        let mut next = 0;
+        let consts = lir
+            .consts
+            .iter()
+            .map(|words| {
+                let at = next;
+                next += match words {
+                    Words::Single(_) => 1,
+                    Words::Double(_) => 2,
+                };
+                at
+            })
+            .collect();
         Layout {
             entries,
-            blocks,
+            labels,
             workspaces,
+            consts,
         }
     }
 
-    /// Where a slot is: its workspace's label and its offset there.
+    /// Where a word of a frame is: its workspace's label and its offset there.
     #[must_use]
     pub fn place(&self, slot: SlotRef) -> (&str, u32) {
         let ws = &self.workspaces[slot.instance];
-        (&ws.label, ws.offset(slot.slot))
+        (&ws.label, ws.offset(slot.slot) + u32::from(slot.word))
     }
 }
 
@@ -133,6 +156,7 @@ mod tests {
     fn frame(header: Option<CallHeader>, words: &[u8]) -> Frame {
         Frame {
             header,
+            scratch: 0,
             slots: words
                 .iter()
                 .map(|&words| FrameSlotInfo {

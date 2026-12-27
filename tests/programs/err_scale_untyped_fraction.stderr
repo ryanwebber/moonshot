@@ -1,0 +1,9 @@
+error[E0113]: `0.5` needs a type
+ --> tests/programs/err_scale_untyped_fraction.moon:5:13
+  |
+5 |     let a = 0.5;
+  |             ^^^ a fraction could have any scale
+  |
+  = help: give it one, as in `let a: sp<B0> = 0.5;`, or with `as`
+
+error: could not compile: 1 error

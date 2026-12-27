@@ -1,0 +1,9 @@
+error[E0003]: `2.5m`: units aren't supported yet
+ --> tests/programs/err_unit_literal.moon:4:21
+  |
+4 |     let a: sp<B3> = 2.5m;
+  |                     ^^^^ a unit
+  |
+  = note: units arrive in phase 1b
+
+error: could not compile: 1 error

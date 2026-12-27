@@ -3,12 +3,12 @@
 
 use std::fmt::Write;
 
-use agc::Op;
+use agc::{Op, arith::Words};
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
     layout::{CONSTS, Layout},
-    lir::{FrameSlot, Item, Label, Lir, Operand, SlotUse},
+    lir::{FrameSlot, Item, Label, Lir, Operand, SlotUse, words_text},
     mir::BodyKind,
     symbol::Interner,
 };
@@ -44,6 +44,9 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
             };
             parts.push((FrameSlot::Mir(slot), info.words, what));
         }
+        if body.frame.scratch > 0 {
+            parts.push((FrameSlot::Scratch, body.frame.scratch, "SCRATCH".to_string()));
+        }
         for (i, (slot, words, what)) in parts.iter().enumerate() {
             let label = (i == 0).then_some(ws.label.as_str());
             // `ERASE +N` reserves N + 1 words.
@@ -63,8 +66,23 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
 
     if !lir.consts.is_empty() {
         code.push_str("\n# CONSTANT POOL\n");
-        for (k, value) in lir.consts.iter_enumerated() {
-            line(&mut code, (k.index() == 0).then_some(CONSTS), &format!("DEC\t{value}"));
+        for (k, words) in lir.consts.iter_enumerated() {
+            let label = (k.index() == 0).then_some(CONSTS);
+            match *words {
+                Words::Single(w) => line(
+                    &mut code,
+                    label,
+                    &format!("OCT\t{:05o}\t\t# {}", w.bits(), words_text(*words)),
+                ),
+                Words::Double(d) => {
+                    line(
+                        &mut code,
+                        label,
+                        &format!("OCT\t{:05o}\t\t# {}", d.hi.bits(), words_text(*words)),
+                    );
+                    line(&mut code, None, &format!("OCT\t{:05o}", d.lo.bits()));
+                }
+            }
         }
     }
 
@@ -134,7 +152,7 @@ impl Emitter<'_> {
     fn label(&self, label: &Label) -> String {
         match label {
             Label::Entry(f) => self.layout.entries[*f].clone(),
-            Label::Block(instance, block) => self.layout.blocks[&(*instance, *block)].clone(),
+            Label::Block(..) | Label::Local(..) => self.layout.labels[label].clone(),
             Label::Start(start) => start.name().to_string(),
         }
     }
@@ -147,7 +165,9 @@ impl Emitter<'_> {
                 address(label, offset as usize)
             }
             Operand::Label(label) => self.label(label),
-            Operand::Const(k) => address(CONSTS, k.index()),
+            Operand::Const(k) => address(CONSTS, self.layout.consts[*k] as usize),
+            Operand::L => "L".to_string(),
+            Operand::TestWord(n) => format!("TESTW{n}"),
             Operand::Runtime(symbol) => symbol.name().to_string(),
         }
     }

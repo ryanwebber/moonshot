@@ -165,6 +165,12 @@ impl Op {
         )
     }
 
+    /// Whether the operand is the first of two words, K and K + 1.
+    #[must_use]
+    pub fn is_double(self) -> bool {
+        matches!(self, Op::Das | Op::Dca | Op::Dcs | Op::Dxch)
+    }
+
     /// Whether the instruction writes the memory its operand names. `@asm` uses it: only a
     /// `var` may be written.
     #[must_use]

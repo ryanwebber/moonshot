@@ -1,0 +1,11 @@
+error[E0112]: `dp<B28>` doesn't implicitly convert to `int`
+ --> tests/programs/err_scale_int_product_to_int.moon:7:30
+  |
+7 |     $tests::exit_with(value: a * b);
+  |                              ^^^^^ this is `dp<B28>`
+  |
+  = note: parameter `value` of `exit_with` is `int`
+  = note: `int` doesn't hold every value of `dp<B28>`
+  = help: convert it with `as int`, which checks that the value fits
+
+error: could not compile: 1 error

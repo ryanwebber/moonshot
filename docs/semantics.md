@@ -235,7 +235,8 @@ context, `2s` is exactly 200 cs, and `15ms` rounds to 2 cs with the usual warnin
 
 - **Implicit conversion** happens only when the target type's range holds the source type's
   range, for example `sp<B9>` to `sp<B12>`, `sp` to `dp` of the same or a larger scale, or a
-  ranged type (section 2.5) into any type that holds its range. Low-order bits may be lost; that's
+  ranged type (section 2.5) into any type that holds its range. `dp` to `sp` never is, whatever
+  the scales: dropping a word is always written. Otherwise low-order bits may be lost; that's
   the nature of fixed point. A lint, off by default, flags precision loss. The decision depends
   only on the types, never on what range analysis manages to prove, so whether code compiles
   doesn't change between compiler versions.

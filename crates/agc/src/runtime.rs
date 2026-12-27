@@ -19,6 +19,9 @@ pub enum Symbol {
     /// An erasable word set aside for tests: programs store the value they check there. The
     /// program defines it.
     Assrtval,
+    /// Makes the two words of a double-length value in A and L agree in sign, keeping the value
+    /// (Luminary's `ALSIGNAG`). The program defines it.
+    Agree,
     /// Three erasable words of alarm and failed-check codes: the first, the second, the latest.
     Failreg,
     /// `$clock::now`.
@@ -50,12 +53,13 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 21] = [
+    pub const ALL: [Symbol; 22] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Sysmain,
         Symbol::Sysexit,
         Symbol::Assrtval,
+        Symbol::Agree,
         Symbol::Failreg,
         Symbol::Clocknow,
         Symbol::Alarm,
@@ -83,6 +87,7 @@ impl Symbol {
             Symbol::Sysmain => "SYSMAIN",
             Symbol::Sysexit => "SYSEXIT",
             Symbol::Assrtval => "ASSRTVAL",
+            Symbol::Agree => "AGREE",
             Symbol::Failreg => "FAILREG",
             Symbol::Clocknow => "CLOCKNOW",
             Symbol::Alarm => "ALARM",
@@ -118,7 +123,10 @@ impl Symbol {
     /// Whether the compiled program defines it, rather than the runtime.
     #[must_use]
     pub const fn is_the_programs(self) -> bool {
-        matches!(self, Symbol::Exit | Symbol::Sysmain | Symbol::Sysexit | Symbol::Assrtval)
+        matches!(
+            self,
+            Symbol::Exit | Symbol::Sysmain | Symbol::Sysexit | Symbol::Assrtval | Symbol::Agree
+        )
     }
 }
 

@@ -13,6 +13,7 @@ pub mod emit;
 pub mod hir;
 pub mod layout;
 pub mod lir;
+pub mod literal;
 pub mod lower;
 pub mod mir;
 pub mod mir_build;
@@ -29,6 +30,10 @@ use crate::{
 
 /// The standard library: each module's name, file name and source.
 const STDLIB: &[(&str, &str, &str)] = &[("$tests", "<stdlib>/tests.moon", include_str!("stdlib/tests.moon"))];
+
+/// How many test words the program template reserves, `TESTRAW0` on, for
+/// `$tests::set_raw(slot: n, value: e)` to store values in and the harness to read.
+pub const TEST_WORDS: u8 = 16;
 
 /// A layer `--dump` can print.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,16 +160,16 @@ fn run(c: &mut Compilation, entry: FileId) {
         return;
     }
     let hir = hir.expect("resolve makes HIR when there are no errors");
-    verified(|| hir.verify());
+    verified(|| hir.verify(&c.types));
 
     // MIR, and the analyses over it.
-    let mir = mir_build::build(&hir, &mut c.interner, &mut c.diagnostics);
+    let mir = mir_build::build(&hir, &c.types, &mut c.interner, &mut c.diagnostics);
     c.hir = Some(hir);
     if c.has_errors() {
         c.mir = Some(mir);
         return;
     }
-    verified(|| mir.verify());
+    verified(|| mir.verify(&c.types));
     let calls = analysis::CallGraph::build(&mir);
     analysis::check_recursion(&mir, &calls, &c.interner, &mut c.diagnostics);
     c.mir = Some(mir);

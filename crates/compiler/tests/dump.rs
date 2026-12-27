@@ -224,8 +224,8 @@ fn assembly() {
             SYSEXIT		TC	EXIT
 
             # CONSTANT POOL
-            CONSTS		DEC	1
-            		DEC	2
+            CONSTS		OCT	00001		# 1
+            		OCT	00002		# 2
         "}
     );
 }

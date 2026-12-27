@@ -77,7 +77,9 @@ and then defines:
 
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
 `RSTLIMIT` 3, `CHKPOL` 0, a `PROGSTRT` that starts `SYSMAIN` as a `NOVAC` job at priority 20, a
-`PROGSAFE` that does nothing, and restart tables with every group at `NOSPOT`. Its code and
+`PROGSAFE` that does nothing, and restart tables with every group at `NOSPOT`. It also has what
+compiled code uses beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of
+the `dp` in A and L agree in sign, and the test words `ASSRTVAL` and `TESTW0` to `TESTW15`. Its code and
 constants go in bank 05, so for now a compiled program must fit in one bank; bank placement lifts
 that. `crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`),
 and the harness checks them against the runtime's listing and the interface.

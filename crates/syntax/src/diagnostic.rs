@@ -55,6 +55,16 @@ codes! {
     TypeMismatch = "E0110",
     /// An assignment to something that isn't a `var`.
     AssignToImmutable = "E0111",
+    /// A value whose type is a number its place's type doesn't hold, so it needs an `as`.
+    NoImplicitConversion = "E0112",
+    /// A fraction with no numeric type around it to say its scale.
+    UntypedLiteral = "E0113",
+    /// An `as` that can't convert: a `bool` on either side.
+    BadCast = "E0114",
+    /// A type with the wrong type arguments, such as `sp` without a scale.
+    BadTypeArgument = "E0115",
+    /// A scale beyond what any number needs, written or computed.
+    ScaleOutOfRange = "E0116",
 
     // Calls and returns.
     UnknownArgument = "E0201",
@@ -88,6 +98,10 @@ codes! {
     EmptyRange = "E0505",
     /// A `while` bound below 1.
     BadBound = "E0506",
+
+    // Warnings.
+    /// A literal its type rounds by more than 0.1%.
+    LiteralRounded = "W0001",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +162,13 @@ impl Diagnostic {
             notes: Vec::new(),
             help: None,
         }
+    }
+
+    /// A warning: worth saying, but the program still builds.
+    pub fn warning(code: Code, message: impl Into<String>, span: Span, label: impl Into<String>) -> Self {
+        let mut d = Self::error(code, message, span, label);
+        d.severity = Severity::Warning;
+        d
     }
 
     pub fn with_secondary(mut self, span: Span, text: impl Into<String>) -> Self {
@@ -247,9 +268,15 @@ impl Diagnostics {
 
     /// Reports an error.
     pub fn emit(&mut self, diagnostic: Diagnostic) -> ErrorReported {
-        assert!(diagnostic.is_error(), "only errors are reported so far");
+        assert!(diagnostic.is_error(), "`warn` reports a warning");
         self.list.push(diagnostic);
         ErrorReported(())
+    }
+
+    /// Reports a warning, which proves nothing went wrong.
+    pub fn warn(&mut self, diagnostic: Diagnostic) {
+        assert_eq!(diagnostic.severity, Severity::Warning, "`emit` reports an error");
+        self.list.push(diagnostic);
     }
 
     /// Takes another pass's diagnostics, keeping their order.

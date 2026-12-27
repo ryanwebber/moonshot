@@ -47,8 +47,8 @@ fn assert_reports(errors: &[VerifyError], body: Where, what: &str) {
 #[test]
 fn the_program_verifies() {
     let c = compiled();
-    assert_eq!(c.hir.as_ref().unwrap().verify(), []);
-    assert_eq!(c.mir.as_ref().unwrap().verify(), []);
+    assert_eq!(c.hir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.mir.as_ref().unwrap().verify(&c.types), []);
     assert_eq!(c.lir.as_ref().unwrap().verify(), []);
 }
 
@@ -62,9 +62,14 @@ fn display_names_the_layer_body_and_block() {
 // HIR
 
 fn hir_breaks(body: usize, what: &str, f: impl FnOnce(&mut Hir)) {
-    let mut hir = compiled().hir.unwrap();
+    let c = compiled();
+    let mut hir = c.hir.unwrap();
     f(&mut hir);
-    assert_reports(&hir.verify(), Where::Hir((body != usize::MAX).then(|| FnId::new(body))), what);
+    assert_reports(
+        &hir.verify(&c.types),
+        Where::Hir((body != usize::MAX).then(|| FnId::new(body))),
+        what,
+    );
 }
 
 const PROGRAM_WIDE: usize = usize::MAX;
@@ -182,7 +187,7 @@ fn hir_each_parameter_is_given_once() {
     hir_breaks(MAIN, "call to fn2: bad parameter p0", |h| {
         let call = exit_call(h);
         let value = hir::Expr {
-            kind: ExprKind::Int(0),
+            kind: ExprKind::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)),
             ty: TyId::INT,
             span: call.span,
         };
@@ -207,7 +212,7 @@ fn hir_every_parameter_is_given() {
 
 #[test]
 fn hir_binary_operands_agree() {
-    hir_breaks(TWICE, "binary operands have mismatched types", |h| {
+    hir_breaks(TWICE, "`+` or `-` has mismatched types", |h| {
         let ExprKind::Binary { rhs, .. } = &mut twice_sum(h).kind else {
             unreachable!()
         };
@@ -228,10 +233,11 @@ fn hir_has_no_error_expressions() {
 
 #[test]
 fn hir_reports_every_broken_function() {
-    let mut hir = compiled().hir.unwrap();
+    let c = compiled();
+    let mut hir = c.hir.unwrap();
     fun(&mut hir, TWICE).ret = TyId::UNIT;
     args(exit_call(&mut hir)).clear();
-    let errors = hir.verify();
+    let errors = hir.verify(&c.types);
     assert_reports(
         &errors,
         Where::Hir(Some(FnId::new(TWICE))),
@@ -243,9 +249,10 @@ fn hir_reports_every_broken_function() {
 // MIR
 
 fn mir_breaks(body: Option<usize>, what: &str, f: impl FnOnce(&mut Mir)) {
-    let mut mir = compiled().mir.unwrap();
+    let c = compiled();
+    let mut mir = c.mir.unwrap();
     f(&mut mir);
-    assert_reports(&mir.verify(), Where::Mir(body.map(BodyId::new)), what);
+    assert_reports(&mir.verify(&c.types), Where::Mir(body.map(BodyId::new)), what);
 }
 
 fn body(mir: &mut Mir, b: usize) -> &mut mir::Body {
@@ -316,7 +323,7 @@ fn mir_parameters_are_never_assigned() {
 
 #[test]
 fn mir_an_assignment_has_its_slots_type() {
-    mir_breaks(Some(MAIN), "assignment to s2 has the wrong type", |m| {
+    mir_breaks(Some(MAIN), "assignment to s0 has the wrong type", |m| {
         slot(m, MAIN, 0).ty = TyId::UNIT
     });
 }
@@ -413,23 +420,24 @@ fn mir_a_return_value_has_the_return_type() {
 }
 
 #[test]
-fn mir_constants_fit_in_a_word() {
-    mir_breaks(Some(MAIN), "constant -32768 doesn't fit in a word", |m| {
+fn mir_only_numbers_are_negated() {
+    mir_breaks(Some(MAIN), "true isn't a number", |m| {
         let Stmt::Assign { rv, .. } = stmt(m, MAIN, 0) else {
             unreachable!()
         };
-        *rv = Rvalue::Use(mir::Operand::Const(i16::MIN));
+        *rv = Rvalue::Neg(mir::Operand::Const(mir::Const::Bool(true)));
     });
 }
 
 #[test]
 fn mir_errors_name_their_block() {
-    let mut mir = compiled().mir.unwrap();
+    let c = compiled();
+    let mut mir = c.mir.unwrap();
     let Terminator::Return { span, .. } = *term(&mut mir, EXIT_WITH) else {
         unreachable!()
     };
     *term(&mut mir, EXIT_WITH) = Terminator::Done { span };
-    let errors = mir.verify();
+    let errors = mir.verify(&c.types);
     assert_eq!(errors.len(), 1, "{errors:#?}");
     assert_eq!(errors[0].block, Some(mir::BlockId::new(0)));
 }
@@ -516,7 +524,7 @@ fn mir_bools_have_no_order() {
             Cond::Compare {
                 op: CmpOp::Lt,
                 l,
-                r: mir::Operand::Const(1),
+                r: mir::Operand::Const(mir::Const::Bool(true)),
             },
         );
     });
@@ -570,6 +578,7 @@ fn lir_a_slot_is_in_its_frame() {
         *op = Operand::Slot(SlotRef {
             instance: InstanceId::new(MAIN),
             slot: FrameSlot::ReturnAddress,
+            word: 0,
         });
     });
 }

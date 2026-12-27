@@ -7,10 +7,11 @@ use std::{
     fmt::{self, Write},
 };
 
-use agc::{Op, OperandKind, runtime::SymbolKind};
+use agc::{Op, OperandKind, Word, arith::Words, runtime::SymbolKind};
 use syntax::{Span, define_id, index::IndexVec};
 
 use crate::{
+    TEST_WORDS,
     mir::BodyKind,
     mir::{BlockId, BodyId, SlotId},
     symbol::{Interner, Symbol},
@@ -28,8 +29,9 @@ pub struct Lir {
     pub main: InstanceId,
     /// The code the runtime starts: `SYSMAIN` calls `main`, then `SYSEXIT` goes to `EXIT`.
     pub start: Vec<Item>,
-    /// Constants, in fixed memory: each distinct value once.
-    pub consts: IndexVec<ConstId, i16>,
+    /// Constants, in fixed memory: each distinct word or pair of words once. A `dp`'s pair is
+    /// one constant, for the double-word instructions; a single word of it is another.
+    pub consts: IndexVec<ConstId, Words>,
 }
 
 pub struct LirBody {
@@ -61,6 +63,9 @@ pub enum Label {
     Entry(InstanceId),
     /// The start of a MIR block, in a body.
     Block(InstanceId, BlockId),
+    /// A place inside one statement's code, such as the end of `abs`: lowering numbers them
+    /// through the body.
+    Local(InstanceId, u32),
     /// A label of the start code.
     Start(StartLabel),
 }
@@ -90,8 +95,12 @@ pub enum Operand {
     Slot(SlotRef),
     Label(Label),
     Const(ConstId),
-    /// A name the runtime defines, written in `@asm`: `EXIT`, `ASSRTVAL`.
+    /// A name the runtime or the program template defines: `EXIT`, `ASSRTVAL`, `AGREE`.
     Runtime(agc::runtime::Symbol),
+    /// The L register, which the double-word instructions and `MP` use with A.
+    L,
+    /// A test word, `TESTW0` to `TESTW15`, which `$tests::set_raw` writes.
+    TestWord(u8),
 }
 
 /// What a body's static workspace holds, and how big each part is. Layout turns it into offsets.
@@ -101,6 +110,9 @@ pub struct Frame {
     pub header: Option<CallHeader>,
     /// The MIR slots, parameters first.
     pub slots: IndexVec<SlotId, FrameSlotInfo>,
+    /// Words lowering uses within a statement, after the slots: a divisor or the difference of
+    /// a comparison.
+    pub scratch: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,13 +136,14 @@ pub enum SlotUse {
 }
 
 impl Frame {
-    /// Whether `slot` is in this frame.
+    /// The words of `slot`, if it is in this frame.
     #[must_use]
-    pub fn has(&self, slot: FrameSlot) -> bool {
+    pub fn words_of(&self, slot: FrameSlot) -> Option<u8> {
         match slot {
-            FrameSlot::Mir(s) => self.slots.contains(s),
-            FrameSlot::ReturnAddress => self.header.is_some(),
-            FrameSlot::ReturnValue => self.header.is_some_and(|h| h.ret_words > 0),
+            FrameSlot::Mir(s) => self.slots.get(s).map(|s| s.words),
+            FrameSlot::ReturnAddress => self.header.map(|_| 1),
+            FrameSlot::ReturnValue => self.header.map(|h| h.ret_words).filter(|&w| w > 0),
+            FrameSlot::Scratch => Some(self.scratch).filter(|&w| w > 0),
         }
     }
 
@@ -138,15 +151,17 @@ impl Frame {
     #[must_use]
     pub fn words(&self) -> u32 {
         let header = self.header.map_or(0, |h| 1 + u32::from(h.ret_words));
-        header + self.slots.iter().map(|s| u32::from(s.words)).sum::<u32>()
+        header + self.slots.iter().map(|s| u32::from(s.words)).sum::<u32>() + u32::from(self.scratch)
     }
 }
 
-/// A place in a body's frame, its static workspace in erasable memory.
+/// A word of a body's frame, its static workspace in erasable memory: `word` words into `slot`.
+/// An instruction on two words names the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotRef {
     pub instance: InstanceId,
     pub slot: FrameSlot,
+    pub word: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +171,8 @@ pub enum FrameSlot {
     /// Where the body leaves its result for the caller to copy.
     ReturnValue,
     Mir(SlotId),
+    /// The frame's scratch words.
+    Scratch,
 }
 
 impl fmt::Display for Label {
@@ -163,6 +180,7 @@ impl fmt::Display for Label {
         match self {
             Label::Entry(body) => write!(f, "{body}"),
             Label::Block(instance, block) => write!(f, "{instance}.{block}"),
+            Label::Local(instance, n) => write!(f, "{instance}.l{n}"),
             Label::Start(start) => f.write_str(start.name()),
         }
     }
@@ -172,15 +190,39 @@ impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Operand::None => Ok(()),
-            Operand::Slot(SlotRef { instance, slot }) => match slot {
-                FrameSlot::ReturnAddress => write!(f, "{instance}.ra"),
-                FrameSlot::ReturnValue => write!(f, "{instance}.rv"),
-                FrameSlot::Mir(s) => write!(f, "{instance}.{s}"),
-            },
+            Operand::Slot(SlotRef { instance, slot, word }) => {
+                match slot {
+                    FrameSlot::ReturnAddress => write!(f, "{instance}.ra"),
+                    FrameSlot::ReturnValue => write!(f, "{instance}.rv"),
+                    FrameSlot::Mir(s) => write!(f, "{instance}.{s}"),
+                    FrameSlot::Scratch => write!(f, "{instance}.t"),
+                }?;
+                if *word > 0 {
+                    write!(f, "+{word}")?;
+                }
+                Ok(())
+            }
             Operand::Label(label) => write!(f, "{label}"),
             Operand::Const(k) => write!(f, "{k}"),
             Operand::Runtime(symbol) => write!(f, "{symbol}"),
+            Operand::L => f.write_str("L"),
+            Operand::TestWord(n) => write!(f, "TESTW{n}"),
         }
+    }
+}
+
+/// A constant's words as the dump shows them: a word as a signed number, a pair as two.
+pub(crate) fn words_text(words: Words) -> String {
+    let word = |w: Word| {
+        if w.is_negative_zero() {
+            "-0".to_string()
+        } else {
+            w.as_i16().to_string()
+        }
+    };
+    match words {
+        Words::Single(w) => word(w),
+        Words::Double(d) => format!("{}, {}", word(d.hi), word(d.lo)),
     }
 }
 
@@ -225,7 +267,7 @@ impl Lir {
         items(&mut out, &self.start);
         out.push_str("consts:\n");
         for (k, value) in self.consts.iter_enumerated() {
-            let _ = writeln!(out, "  {k} = {value}");
+            let _ = writeln!(out, "  {k} = {}", words_text(*value));
         }
         out
     }
@@ -253,7 +295,7 @@ impl Lir {
             for item in items {
                 let &Item::Label(label) = item else { continue };
                 let owner = match label {
-                    Label::Entry(i) | Label::Block(i, _) => Some(i),
+                    Label::Entry(i) | Label::Block(i, _) | Label::Local(i, _) => Some(i),
                     Label::Start(_) => None,
                 };
                 if owner != whose {
@@ -324,16 +366,25 @@ impl Lir {
         errors
     }
 
-    /// Whether `operand` is the kind `op` takes, and names something that exists.
+    /// Whether `operand` is the kind `op` takes, names something that exists, and has as many
+    /// words there as `op` reads or writes.
     fn fits(&self, op: Op, operand: &Operand, defined: &HashSet<Label>) -> bool {
+        let words: u8 = if op.is_double() { 2 } else { 1 };
         match (op.operand(), operand) {
             (OperandKind::None, Operand::None) => true,
             (OperandKind::Code, Operand::Runtime(s)) => s.kind() == SymbolKind::Code,
             (OperandKind::Erasable | OperandKind::Memory, Operand::Runtime(s)) => s.kind() == SymbolKind::Erasable,
-            (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot })) => {
-                self.instances.get(*instance).is_some_and(|b| b.frame.has(*slot))
-            }
-            (OperandKind::Fixed | OperandKind::Memory, Operand::Const(k)) => self.consts.contains(*k),
+            (OperandKind::Erasable | OperandKind::Memory, Operand::L) => words == 1,
+            (OperandKind::Erasable | OperandKind::Memory, Operand::TestWord(n)) => n + words <= TEST_WORDS,
+            (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot, word })) => self
+                .instances
+                .get(*instance)
+                .and_then(|b| b.frame.words_of(*slot))
+                .is_some_and(|has| word + words <= has),
+            (OperandKind::Fixed | OperandKind::Memory, Operand::Const(k)) => self.consts.get(*k).is_some_and(|w| match w {
+                Words::Single(_) => words == 1,
+                Words::Double(_) => words == 2,
+            }),
             (OperandKind::Code, Operand::Label(label)) => defined.contains(label),
             _ => false,
         }

@@ -53,7 +53,11 @@ cargo test
 
 To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. Programs
 report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to
-`EXIT`.
+`EXIT`. For numbers that aren't `int`s, `$tests::set_raw(slot: n, value: e)` stores the words
+of `e` (one for an `sp`, two for a `dp`, upper first) in the test words `TESTW0` to `TESTW15`
+from `TESTWn` on, and `// expect: TESTWn = N` reads each word as a signed integer: a value's raw
+units, not the value. A `dp`'s words agree in sign, but its upper word can be −0 or +0 for a
+small negative value, so a test that doesn't know which compares the decoded value.
 
 ## Writing AGC test code by hand
 

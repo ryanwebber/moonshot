@@ -1,6 +1,6 @@
 # Diagnostic codes
 
-Every error the compiler reports has a code. This table maps each code to its rule and to the
+Every error and warning the compiler reports has a code (warnings are `W` codes, and don't stop the build). This table maps each code to its rule and to the
 test that covers it. A rule with no code isn't enforced, and a code with no test isn't tested
 (architecture.md section 9). The codes are the variants of `syntax::Code`
 (`crates/syntax/src/diagnostic.rs`), and `crates/moonshot/tests/codes.rs` checks that every one
@@ -15,13 +15,13 @@ the analyses.
 | **Front end** | | |
 | E0001 | A character that isn't part of any token | `err_invalid_character` |
 | E0002 | A syntax error. This includes the removed `prog` and `inc` | `err_syntax`, `err_include_removed` |
-| E0003 | A literal must be a whole number for now: no fractions and no units | `err_fractional_literal` |
-| E0004 | A form that parses but has no meaning yet (state `[values]`; `as`, `*` and `/` until the fixed-point types) | `err_state_values` |
+| E0003 | A literal has no unit for now (units come with phase 1b) | `err_unit_literal` |
+| E0004 | A form that parses but has no meaning yet (state `[values]`; `dp` times `dp` and dividing by a `dp`, which are the interpreter's) | `err_state_values`, `err_scale_dp_times_dp`, `err_scale_dp_divisor` |
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | **Names and types** | | |
 | E0101 | A function is defined twice in one module | `err_duplicate_function` |
 | E0102 | A program has a `state main` | `err_no_main` |
-| E0103 | A type name must be a known type (`int`, `bool`) | `err_unknown_type` |
+| E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`) | `err_unknown_type` |
 | E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope | `err_unknown_name` |
 | E0105 | A called sub must exist | `err_unknown_sub` |
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
@@ -30,6 +30,11 @@ the analyses.
 | E0109 | `main` must be a state with no parameters: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters` |
 | E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch` |
 | E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand | `err_assign_to_let`, `err_asm_writes_parameter` |
+| E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). Anything else needs an `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp` |
+| E0113 | A literal with a fraction has a numeric type around it to give its scale: a declared type, the other operand, or an `as` | `err_scale_untyped_fraction` |
+| E0114 | `as` converts a number to a number; `bool` isn't one | `err_scale_cast_bool` |
+| E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`); `int` and `bool` take none | `err_scale_bad_type_argument` |
+| E0116 | A scale, written or computed (a product adds its operands' scales), is within ±1000 | `err_scale_out_of_range` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument` |
 | E0202 | An argument is given once | `err_duplicate_argument` |
@@ -38,7 +43,7 @@ the analyses.
 | E0205 | A sub with no return type returns no value | `err_unexpected_return_value` |
 | E0206 | A sub with a return type returns a value | `err_missing_return_value` |
 | E0207 | Every path through a sub with a return type ends in `return` (found on MIR, so a path after a `return` or a `done` is no path) | `err_missing_return` |
-| E0208 | A literal fits in a word (±16383) | `err_literal_out_of_range` |
+| E0208 | A literal fits in its type: an `sp<B3>` holds values strictly between -8 and 8, an `int` -16383 to 16383 | `err_literal_out_of_range`, `err_scale_literal_too_large` |
 | **`@asm`** | | |
 | E0301 | The instruction is one the compiler knows (`agc::isa`) | `err_asm_unknown_instruction` |
 | E0302 | The operand is the kind the instruction takes: a variable or erasable symbol for erasable memory, a code symbol for a jump | `err_asm_operand`, `err_asm_symbol_kind` |
@@ -52,6 +57,8 @@ the analyses.
 | E0504 | A `for` range and a `while` bound are constants | `err_not_constant` |
 | E0505 | A `for` range isn't empty: `lo..hi` needs `lo <= hi` | `err_empty_range` |
 | E0506 | A `while` bound is at least 1 | `err_bad_bound` |
+| **Warnings** | | |
+| W0001 | A literal its type rounds by more than 0.1% (`0.3` as an `sp<B9>` is 0.3125). A warning doesn't stop the build | `err_scale_literal_too_large` |
 
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.

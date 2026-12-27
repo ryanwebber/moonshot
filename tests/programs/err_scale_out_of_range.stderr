@@ -1,0 +1,9 @@
+error[E0116]: scale 1001 is out of range
+ --> tests/programs/err_scale_out_of_range.moon:5:15
+  |
+5 |     let a: sp<B1001> = 1;
+  |               ^^^^^ out of range
+  |
+  = note: scales are B-1000 to B1000, far more than any quantity needs
+
+error: could not compile: 1 error

@@ -554,8 +554,8 @@ as `saturating_`/`wrapping_` operations. Where semantics.md doesn't say, it deci
 - **Bits that are dropped are truncated toward zero**: aligning an operand to a larger scale,
   `D * S`, quotients, a narrowing `as`, and `dp` to `sp`. That's what the shifts and `DV` give.
 - **Overflow is of the exact value**: `a + b` fails if the exact sum doesn't fit its type. For a
-  `dp` whose words disagree in sign, `DAS`'s upper-word overflow can differ, so the compiler makes
-  the signs agree before `DAS`.
+  `dp` whose words disagree in sign, `DAS`'s upper-word overflow can differ, so every `dp` the
+  compiler stores has words that agree: a `DAS` result goes through the template's `AGREE`.
 - **`wrap` is `AD` then `TS`**: a sum past the limit comes back 2^14 units lower (2^28 for a `dp`).
 - **Comparisons are exact**: `a < b` is decided on the true values, so bits below the coarser
   scale count, and ±0 are equal. The compiler aligns to the finer scale, in `dp` if needed.

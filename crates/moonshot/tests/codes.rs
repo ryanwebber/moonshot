@@ -14,7 +14,9 @@ fn documented() -> Vec<(String, Vec<String>)> {
         .filter_map(|line| {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
             // "| E0201 | rule | `test`, `test` |" splits into ["", code, rule, tests, ""].
-            let code = cells.get(1).filter(|c| c.starts_with('E') && c.len() == 5)?;
+            let code = cells
+                .get(1)
+                .filter(|c| (c.starts_with('E') || c.starts_with('W')) && c.len() == 5)?;
             let tests = cells.get(3).map_or(Vec::new(), |t| {
                 t.split(',').map(|name| name.trim().trim_matches('`').to_string()).collect()
             });

@@ -1,9 +1,9 @@
-error[E0208]: integer literal 16384 doesn't fit in a word
- --> tests/programs/err_literal_out_of_range.moon:3:30
+error[E0208]: `16384` doesn't fit in `int`
+ --> tests/programs/err_literal_out_of_range.moon:4:30
   |
-3 |     $tests::exit_with(value: 16384);
+4 |     $tests::exit_with(value: 16384);
   |                              ^^^^^ too large
   |
-  = note: a int is 15-bit ones' complement: −16383 to 16383
+  = note: `int` holds -16383 to 16383
 
 error: could not compile: 1 error

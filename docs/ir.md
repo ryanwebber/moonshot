@@ -176,17 +176,22 @@ enum Stmt {
     Assign { dst: SlotId, rv: Rvalue, span },
     Call   { dst: Option<SlotId>, callee: BodyId, args: Vec<Operand>, span },   // args in parameter order
     Asm    { op: agc::Op, operand: AsmOperand, span },                        // None | Runtime | Slot
+    SetRaw { slot: u8, value: Operand, span },        // $tests::set_raw: the value's words into TESTWn on
     Fail   { check: Check, span },                    // a check failed: record its alarm (compiler::alarm)
 }
 enum Rvalue {
-    Use(Operand), Neg(Operand),
-    Binary { op: ArithOp, mode: ArithMode, l: Operand, r: Operand },
+    Use(Operand), Neg(Operand), Abs(Operand),
+    Binary { op: ArithOp, mode: ArithMode, l: Operand, r: Operand },   // + and -: one number type throughout
+    Mul { l: Operand, r: Operand },                   // exact: a dp at the sum of the scales; not dp * dp
+    Div { l: Operand, r: Operand },                   // an sp at the destination's scale; the divisor an sp
+    Convert(Operand),                                 // to the destination's number type, towards zero
 }
 enum ArithMode { Wrap }                               // Checked and Saturate come with phase 1's checks
-enum Operand { Slot(SlotId), Const(i16) }
+enum Operand { Slot(SlotId), Const(Const) }
+enum Const { Bool(bool), Num(agc::arith::Fixed) }     // a number is exact, with its type and scale
 enum Cond {
     Test(Operand),                                    // a bool: true is +1, false +0
-    Compare { op: CmpOp, l: Operand, r: Operand },    // two ints, or two bools for == and !=
+    Compare { op: CmpOp, l: Operand, r: Operand },    // two numbers of one type, or two bools for == and !=
 }
 enum Terminator {
     Goto { target, span },
@@ -212,6 +217,9 @@ reports is about paths.
 - `while c bound N` keeps a temp counting down from N. When `c` still holds and the count is
   zero, the `else` block runs; without one, a `Fail { LoopBound }` records alarm 03005 and the
   loop is left (under the abort policy, the program has already ended there).
+- Operands of different number types are converted first: HIR marks each implicit conversion,
+  and each becomes a `Convert` into a temp, so `+`, `-` and comparisons see one type. Widening a
+  constant folds into a constant, since no bits are lost.
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing
   reaches. That keeps the CFG well formed without a special case for dead code.
 - Falling off the end of a body is a block ending in `Unreachable` at the closing brace. If
@@ -228,11 +236,13 @@ from each caller to each callee.
 - every slot and block an operand or terminator names exists;
 - parameters are the first slots, and nothing writes them: no assignment, call result or `@asm`
   that writes its operand;
-- constants fit in a word;
+- a `Mul` has at most one `dp` and makes a `dp` at the sum of the scales, a `Div` has an `sp`
+  divisor and result, a `Convert` is from a number to a number, and `SetRaw` stays within the test
+  words;
 - types: an assignment's operands have the type of its slot and its operator takes them, a
   call's arguments have the types of the callee's parameters, and its result slot has the
   callee's return type; a `Test` is a `bool`, a `Compare`'s operands have one type and only
-  `==` and `!=` compare `bool`s;
+  `==` and `!=` compare `bool`s; `+` and `-` take operands of their result's type;
 - each `return` matches the body's return type;
 - only subs `return`, and only states are `Done`;
 - no reachable block ends in `Unreachable`.
@@ -276,9 +286,9 @@ Lowering (`compiler::lower`) is the only pass that knows which instructions the 
 becomes.
 
 ```rust
-struct Lir { instances: IndexVec<InstanceId, LirBody>, main: InstanceId, start: Vec<Item>, consts: IndexVec<ConstId, i16> }
+struct Lir { instances: IndexVec<InstanceId, LirBody>, main: InstanceId, start: Vec<Item>, consts: IndexVec<ConstId, agc::arith::Words> }
 struct LirBody { body: BodyId, kind: BodyKind, name: Symbol, frame: Frame, items: Vec<Item>, span: Span }
-struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo> }   // header in subs only
+struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo>, scratch: u8 }   // header in subs only
 struct CallHeader { ret_words: u8 }                         // 0 for a sub that returns nothing
 struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(name) | Local(name) | Temp
 enum Item {
@@ -286,15 +296,21 @@ enum Item {
     Insn { op: agc::Op, operand: Operand, span: Option<Span> },   // Some in every body; None only in the start code
     Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL`
 }
-enum Label { Entry(InstanceId), Block(InstanceId, BlockId), Start(StartLabel) }   // StartLabel::Main = SYSMAIN, ::Exit = SYSEXIT
+enum Label {
+    Entry(InstanceId), Block(InstanceId, BlockId),
+    Local(InstanceId, u32),                                       // inside one statement's code: abs, a dp comparison
+    Start(StartLabel),                                            // StartLabel::Main = SYSMAIN, ::Exit = SYSEXIT
+}
 enum Operand {
     None,
-    Slot(SlotRef),          // SlotRef { instance: InstanceId, slot: FrameSlot }
+    Slot(SlotRef),          // SlotRef { instance: InstanceId, slot: FrameSlot, word: u8 }: a word of a slot, or the first of two
     Label(Label),
-    Const(ConstId),         // a word in the constant pool, in fixed memory
+    Const(ConstId),         // one word or two in the constant pool, in fixed memory
+    L,                      // the L register, for moving a product's lower word
+    TestWord(u8),           // TESTW0 to TESTW15, which $tests::set_raw writes
     Runtime(agc::runtime::Symbol),   // a runtime symbol named by @asm: ASSRTVAL, EXIT; each is code or erasable
 }
-enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId) }   // the first two need a call header
+enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId), Scratch }   // the first two need a call header
 ```
 
 **Bodies and instances.** A MIR body is the code of one function, or later of a task, verb or
@@ -304,10 +320,12 @@ body per function and one instance per body, and `Mir.body_of` and the lowering 
 them, so nothing else assumes the ids are equal.
 
 **The calling convention** has no stack, since the AGC has none. Each body has one static
-workspace in erasable memory. For a sub, that's its call header (the return address, then
-the return value if it has one), then its MIR slots, parameters first. That's why recursion is an error. A state is never called, so its
-workspace is just its slots. Lowering sizes each part by its type, so LIR stands alone: emit
-reads only LIR and the layout, never MIR.
+workspace in erasable memory, which is why recursion is an error. For a sub, that's its call
+header (the return address, then the return value if it has one), then its MIR slots,
+parameters first. A state is never called, so its workspace starts with its slots. Last come
+the scratch words its code needs, if any: a division keeps its dividend and a constant divisor
+there. Lowering sizes each part by its type, so LIR stands alone: emit reads only LIR and the
+layout, never MIR.
 - **A call** stores each argument straight into the callee's parameter slots, then does
   `TC entry`. A result is copied out of the callee's return-value slot.
 - **A sub's prologue** saves the return address: `EXTEND; QXCH ra`.
@@ -332,6 +350,25 @@ nothing jumps to.
   records the code in `FAILREG` and, under the abort policy, ends the program; under continue
   it returns past the code word.
 
+**Numbers.** An `int`, `bool` or `sp` is one word and a `dp` two, upper first, and a `SlotRef`
+names a word of its slot. Every `dp` lowering stores has words that agree in sign (an upper
+word of ±0 takes the lower one's sign); dividing, comparing and narrowing rely on it.
+- **`+` and `-`** are `ADS` on one word. On a `dp` they're `DCA`/`DCS`, `DXCH` and `DAS`, and the
+  sum then goes through the template's `AGREE` (Luminary's `ALSIGNAG`), since `DAS` can leave the
+  words disagreeing.
+- **A scale change** is a shift: `MP` by 2^n, whose two-word product is the value shifted right
+  by 14 − n bits, or, read from L, left by n. Either way bits are dropped towards zero, as
+  semantics 3.1 says. Shifts of 14 or more move a word to the other half of the pair.
+- **`*`** is `MP` for `sp` × `sp`. For `dp` × `sp`, the lower word's product's upper word is
+  added to the upper word's product with `DAS`; it agrees with it, so no `AGREE` is needed.
+- **`/`** converts the dividend to the `dp` scale that gives the quotient's (B(q + b) over a
+  divisor at Bb) in the frame's scratch words, makes its words agree, and does `DV`. A constant
+  divisor goes into scratch first: `DV` reads only erasable.
+- **`abs`** is `CCS`, which takes |x| − 1 into A and skips by the sign; a `dp` with an upper word
+  of ±0 decides by its lower word. A comparison of `dp`s compares the upper words and, when
+  they're equal, the lower words. These use `Label::Local`s, inside the statement's code.
+- **`set_raw`** copies the value's words into `TESTWn` on, for the harness to read.
+
 There's no register allocation (architecture.md section 7). The accumulator holds one value
 between two instructions, and never across a statement or a block boundary. Constants are read
 with `CAF` from the pool, and erasable with `CAE`.
@@ -340,7 +377,8 @@ with `CAF` from the pool, and erasable with `CAE`.
 - each operand is the kind its op takes (`agc::isa` says which: none, erasable, fixed or code;
   `agc::runtime::Symbol::kind` says which a runtime symbol is);
 - every slot exists in the frame of the body it names, only subs have a call header, and
-  `rv` exists only when the sub returns a value;
+  `rv` exists only when the sub returns a value; an operand has as many words there as its op
+  reads or writes: two for `DCA`, `DCS`, `DAS` and `DXCH`, one for the rest;
 - every label and constant exists; a body defines only its own labels, each once;
 - each body starts with its entry label, and can't run off its end: its last instruction is a
   `TCF` or a `RETURN`;
@@ -375,7 +413,7 @@ branches or calls it is the body's time, and `straight_line_cost_matches_yaagc` 
 `crates/moonshot/tests/programs.rs` checks that against yaAGC.
 
 **How it grows.** Following architecture.md 5.7, in phase order:
-- **Phase 1:** typed constants, and a word offset in `SlotRef` for `dp`.
+- **Phase 1:** checks: `TS` after a sum, division guards, and narrowing `as`.
 - **Phase 2:** operands for channels and registers from the runtime interface.
 - **Phase 3:** `CheckpointMark`.
 - **Phase 4:** `InhibitBegin`/`InhibitEnd`. A body gets one instance per context it runs in.
@@ -390,7 +428,8 @@ branches or calls it is the body's time, and `straight_line_cost_matches_yaagc` 
 **Layout** makes LIR concrete. Today it's a name for every body's entry (`S` or `F` and seven
 hex digits of the id, for states and subs), every workspace (`W…`), and the offset of every
 frame slot in its workspace, a running sum of the words before it. Each block label that
-something jumps to gets a name too (`L` and seven hex digits). yaYUL takes one label a line, so
+something jumps to gets a name too (`L` and seven hex digits), and so does each local label. A
+constant has its offset in the pool, one word or two. yaYUL takes one label a line, so
 labels with no instruction between them (an empty block, or a block at a body's entry) share
 one name. There's no overlay: every workspace has its own erasable words. Later phases add,
 following architecture.md 5.8:
@@ -406,7 +445,8 @@ program must (docs/runtime.md section 3); emit fills in:
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.
 - The start code (`SYSMAIN`, `SYSEXIT`).
-- The constant pool (`CONSTS`), and `Data` words as `OCT`.
+- The constant pool (`CONSTS`), one `OCT` a word commented with its value, and `Data` words as
+  `OCT`.
 
 An address past the start of a workspace or the pool is written `W0000001 + 3`, and `+ 10D` from
 8 on: yaYUL reads an offset's digits as octal when they can be, so a bare `+ 10` is 8.
@@ -436,9 +476,8 @@ are fixed there.
 | `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
 | `ArithMode::{Checked, Saturate, Wrap}` | Only `Wrap`, which is today's behaviour | Phase 1's checks (step 3) |
 | `Match` and the phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | `match` (phase 1), then phases 3 to 7 |
-| Constants as typed values | `i16`, in MIR's `Operand::Const` and LIR's pool. This can't hold −0, double words or a scale | Phase 1 step 2, with `sp`/`dp`: words with their `TyId`, pooled once each |
+| Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` | Phase 2's bank placement |
-| `SlotRef` names a word of a slot | It names a slot. Every value is one word today, so every access is a whole slot | Phase 1 step 2: `dp` adds a word offset, and the verifier checks a one-word op touches a one-word slot |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
 | Type checking in a pass of its own | In resolve, as each expression is resolved (E0110) | — |
 | `moonshot dump --hir/--mir/--lir/--layout` | `moonshot build --dump=hir\|mir\|lir`, as implementation-plan.md 0b says. No layout dump | The memory report (phase 8) |

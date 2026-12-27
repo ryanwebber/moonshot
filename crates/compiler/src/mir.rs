@@ -5,7 +5,10 @@
 
 use std::fmt::Write;
 
-use agc::Op;
+use agc::{
+    Op,
+    arith::{Fixed, Precision},
+};
 use syntax::{
     Span, define_id,
     index::{Idx, IndexVec},
@@ -13,9 +16,9 @@ use syntax::{
 
 use crate::{
     alarm::Check,
-    hir::{ArithOp, CmpOp, FnId, FnKind},
+    hir::{ArithOp, CmpOp, FnId, FnKind, num_text},
     symbol::{Interner, Symbol},
-    types::{TyId, Types},
+    types::{Ty, TyId, Types},
     verify::{VerifyError, Where},
 };
 
@@ -138,6 +141,12 @@ pub enum Stmt {
         operand: AsmOperand,
         span: Span,
     },
+    /// `$tests::set_raw`: stores the words of `value`, a number, in the test words from `slot` on.
+    SetRaw {
+        slot: u8,
+        value: Operand,
+        span: Span,
+    },
     /// A check failed: records its alarm. Under the abort policy the program ends here; under
     /// continue, it goes on with the next statement.
     Fail {
@@ -155,14 +164,31 @@ pub enum AsmOperand {
 
 pub enum Rvalue {
     Use(Operand),
-    /// `-x`, on an `int`. It always fits: ones' complement is symmetric.
+    /// `-x`, on a number. It always fits: ones' complement is symmetric.
     Neg(Operand),
+    /// `abs(x)`, on a number. It always fits, for the same reason.
+    Abs(Operand),
+    /// `+` or `-`: both operands and the result have the same number type.
     Binary {
         op: ArithOp,
         mode: ArithMode,
         l: Operand,
         r: Operand,
     },
+    /// The exact product, a `dp` at the sum of the scales (semantics 3.1). At least one operand
+    /// is an `sp`.
+    Mul {
+        l: Operand,
+        r: Operand,
+    },
+    /// The quotient, an `sp` at the destination's scale. The divisor is an `sp`.
+    Div {
+        l: Operand,
+        r: Operand,
+    },
+    /// A number converted to the destination's number type: its value, rounded towards zero to
+    /// the destination's resolution. A value the destination doesn't hold wraps for now.
+    Convert(Operand),
 }
 
 /// What happens when a result doesn't fit. Phase 0 has only `Wrap`, which is what the hardware
@@ -175,8 +201,25 @@ pub enum ArithMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operand {
     Slot(SlotId),
-    /// A whole number in one word: an `int`, or a `bool` as +0 or +1.
-    Const(i16),
+    Const(Const),
+}
+
+/// A value known when the program is compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Const {
+    Bool(bool),
+    Num(Fixed),
+}
+
+impl Const {
+    /// Its type.
+    #[must_use]
+    pub fn ty(self) -> Ty {
+        match self {
+            Const::Bool(_) => Ty::Bool,
+            Const::Num(n) => Ty::Num(n.ty()),
+        }
+    }
 }
 
 /// The condition of a branch. Architecture 5.6 sketches a branch on an operand; a comparison
@@ -186,7 +229,7 @@ pub enum Operand {
 pub enum Cond {
     /// A `bool`: true when it's +1.
     Test(Operand),
-    /// Two `int`s, or two `bool`s for `==` and `!=`.
+    /// Two numbers of one type, or two `bool`s for `==` and `!=`.
     Compare { op: CmpOp, l: Operand, r: Operand },
 }
 
@@ -296,6 +339,7 @@ impl Mir {
             Stmt::Assign { dst, rv, .. } => match rv {
                 Rvalue::Use(op) => format!("{dst} = {}", operand_text(op)),
                 Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op)),
+                Rvalue::Abs(op) => format!("{dst} = abs {}", operand_text(op)),
                 Rvalue::Binary { op, mode, l, r } => {
                     let op = match op {
                         ArithOp::Add => "add",
@@ -306,6 +350,9 @@ impl Mir {
                     };
                     format!("{dst} = {op}.{mode} {}, {}", operand_text(l), operand_text(r))
                 }
+                Rvalue::Mul { l, r } => format!("{dst} = mul {}, {}", operand_text(l), operand_text(r)),
+                Rvalue::Div { l, r } => format!("{dst} = div {}, {}", operand_text(l), operand_text(r)),
+                Rvalue::Convert(op) => format!("{dst} = convert {}", operand_text(op)),
             },
             Stmt::Call { dst, callee, args, .. } => {
                 let args: Vec<String> = args.iter().map(operand_text).collect();
@@ -324,13 +371,14 @@ impl Mir {
                 AsmOperand::Runtime(symbol) => format!("asm {op} {symbol}"),
                 AsmOperand::Slot(slot) => format!("asm {op} ({slot})"),
             },
+            Stmt::SetRaw { slot, value, .. } => format!("set_raw {slot}, {}", operand_text(value)),
             Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
         }
     }
 
     /// Checks the invariants later passes rely on, and returns every one that's broken. A
     /// failure is a compiler bug. Checking goes on after a broken statement or terminator.
-    pub fn verify(&self) -> Vec<VerifyError> {
+    pub fn verify(&self, types: &Types) -> Vec<VerifyError> {
         let mut errors = Vec::new();
         if !self.bodies.contains(self.main) {
             errors.push(VerifyError::new(
@@ -354,12 +402,9 @@ impl Mir {
                 errors.push(fail("no entry block".to_string()));
             }
             let reachable = body.reachable();
+            let v = BodyVerifier { mir: self, body, types };
             for (block, b) in body.blocks.iter_enumerated() {
-                let checks = b
-                    .stmts
-                    .iter()
-                    .map(|s| self.verify_stmt(body, s))
-                    .chain([verify_term(body, &b.term)]);
+                let checks = b.stmts.iter().map(|s| v.stmt(s)).chain([v.term(&b.term)]);
                 for what in checks.filter_map(Result::err) {
                     errors.push(fail(what).in_block(block));
                 }
@@ -370,41 +415,51 @@ impl Mir {
         }
         errors
     }
+}
 
-    fn verify_stmt(&self, body: &Body, stmt: &Stmt) -> Result<(), String> {
-        let slot = |s: SlotId| slot_ty(body, s);
-        let operand = |op: &Operand| operand_ty(body, op);
-        let written = |s: SlotId| -> Result<TyId, String> {
-            let ty = slot(s)?;
-            if matches!(body.slots[s].kind, SlotKind::Param(_)) {
-                return Err(format!("writes parameter {s}"));
-            }
-            Ok(ty)
-        };
+/// Checks one body's statements and terminators against its slots' types.
+struct BodyVerifier<'a> {
+    mir: &'a Mir,
+    body: &'a Body,
+    types: &'a Types,
+}
+
+impl BodyVerifier<'_> {
+    fn slot(&self, s: SlotId) -> Result<Ty, String> {
+        self.body
+            .slots
+            .get(s)
+            .map(|d| self.types.get(d.ty))
+            .ok_or_else(|| format!("unknown slot {s}"))
+    }
+
+    fn operand(&self, op: &Operand) -> Result<Ty, String> {
+        match op {
+            Operand::Slot(s) => self.slot(*s),
+            Operand::Const(c) => Ok(c.ty()),
+        }
+    }
+
+    /// The number type of an operand, or why it isn't one.
+    fn num(&self, op: &Operand) -> Result<agc::arith::Ty, String> {
+        self.operand(op)?
+            .num()
+            .ok_or_else(|| format!("{} isn't a number", operand_text(op)))
+    }
+
+    fn written(&self, s: SlotId) -> Result<Ty, String> {
+        let ty = self.slot(s)?;
+        if matches!(self.body.slots[s].kind, SlotKind::Param(_)) {
+            return Err(format!("writes parameter {s}"));
+        }
+        Ok(ty)
+    }
+
+    fn stmt(&self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
-            Stmt::Assign { dst, rv, .. } => {
-                let want = written(*dst)?;
-                let tys = match rv {
-                    Rvalue::Use(op) => vec![operand(op)?],
-                    Rvalue::Neg(op) => {
-                        if want != TyId::INT {
-                            return Err(format!("negation into {dst} isn't an int"));
-                        }
-                        vec![operand(op)?]
-                    }
-                    Rvalue::Binary { l, r, .. } => {
-                        if want != TyId::INT {
-                            return Err(format!("arithmetic into {dst} isn't an int"));
-                        }
-                        vec![operand(l)?, operand(r)?]
-                    }
-                };
-                if tys.iter().flatten().any(|&t| t != want) {
-                    return Err(format!("assignment to {dst} has the wrong type"));
-                }
-            }
+            Stmt::Assign { dst, rv, .. } => self.assign(*dst, rv),
             Stmt::Call { dst, callee, args, .. } => {
-                let Some(callee_body) = self.bodies.get(*callee) else {
+                let Some(callee_body) = self.mir.bodies.get(*callee) else {
                     return Err(format!("call to unknown {callee}"));
                 };
                 if args.len() != callee_body.params().len() {
@@ -414,101 +469,144 @@ impl Mir {
                     return Err(format!("call to {callee}: result slot doesn't match its return type"));
                 }
                 if let Some(dst) = dst
-                    && written(*dst)? != callee_body.ret
+                    && self.written(*dst)? != self.types.get(callee_body.ret)
                 {
                     return Err(format!("call to {callee}: result slot has the wrong type"));
                 }
                 for (arg, param) in args.iter().zip(callee_body.params()) {
-                    if operand(arg)?.is_some_and(|t| t != callee_body.slots[param].ty) {
+                    if self.operand(arg)? != self.types.get(callee_body.slots[param].ty) {
                         return Err(format!("call to {callee}: an argument has the wrong type"));
                     }
                 }
+                Ok(())
             }
             Stmt::Asm { op, operand, .. } => {
                 if let AsmOperand::Slot(s) = operand {
                     if op.writes_operand() {
-                        written(*s)?;
+                        self.written(*s)?;
                     } else {
-                        slot(*s)?;
+                        self.slot(*s)?;
                     }
                 }
+                Ok(())
             }
-            Stmt::Fail { .. } => {}
+            Stmt::SetRaw { slot, value, .. } => {
+                let words = Ty::Num(self.num(value)?).words();
+                if u32::from(*slot) + words > u32::from(crate::TEST_WORDS) {
+                    return Err(format!("set_raw at {slot} goes past the test words"));
+                }
+                Ok(())
+            }
+            Stmt::Fail { .. } => Ok(()),
+        }
+    }
+
+    fn assign(&self, dst: SlotId, rv: &Rvalue) -> Result<(), String> {
+        let want = self.written(dst)?;
+        let wrong = || Err(format!("assignment to {dst} has the wrong type"));
+        match rv {
+            Rvalue::Use(op) => {
+                if self.operand(op)? != want {
+                    return wrong();
+                }
+            }
+            Rvalue::Neg(op) | Rvalue::Abs(op) | Rvalue::Binary { l: op, .. } => {
+                if Ty::Num(self.num(op)?) != want {
+                    return wrong();
+                }
+                if let Rvalue::Binary { r, .. } = rv
+                    && self.operand(r)? != want
+                {
+                    return wrong();
+                }
+            }
+            Rvalue::Mul { l, r } => {
+                let (a, b) = (self.num(l)?, self.num(r)?);
+                if a.precision == Precision::Double && b.precision == Precision::Double {
+                    return Err("a product of two dps".to_string());
+                }
+                let scale = i32::from(a.scale.exponent()) + i32::from(b.scale.exponent());
+                if want
+                    .num()
+                    .is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale)
+                {
+                    return Err(format!("the product into {dst} isn't a dp at B{scale}"));
+                }
+            }
+            Rvalue::Div { l, r } => {
+                self.num(l)?;
+                if self.num(r)?.precision != Precision::Single {
+                    return Err("a division by a dp".to_string());
+                }
+                if want.num().is_none_or(|t| t.precision != Precision::Single) {
+                    return Err(format!("the quotient into {dst} isn't an sp"));
+                }
+            }
+            Rvalue::Convert(op) => {
+                self.num(op)?;
+                if want.num().is_none() {
+                    return Err(format!("a conversion into {dst}, which isn't a number"));
+                }
+            }
         }
         Ok(())
     }
-}
 
-fn verify_term(body: &Body, term: &Terminator) -> Result<(), String> {
-    match (term, body.kind) {
-        (Terminator::Return { .. }, BodyKind::State) => return Err("a state returns".to_string()),
-        (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
-        _ => {}
-    }
-    for target in term.successors() {
-        if !body.blocks.contains(target) {
-            return Err(format!("goes to unknown {target}"));
+    fn term(&self, term: &Terminator) -> Result<(), String> {
+        let body = self.body;
+        match (term, body.kind) {
+            (Terminator::Return { .. }, BodyKind::State) => return Err("a state returns".to_string()),
+            (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
+            _ => {}
         }
-    }
-    match term {
-        Terminator::Return { value, .. } => {
-            if value.is_some() != (body.ret != TyId::UNIT) {
-                return Err("return doesn't match the return type".to_string());
-            }
-            if let Some(v) = value
-                && operand_ty(body, v)?.is_some_and(|t| t != body.ret)
-            {
-                return Err("return value has the wrong type".to_string());
+        for target in term.successors() {
+            if !body.blocks.contains(target) {
+                return Err(format!("goes to unknown {target}"));
             }
         }
-        Terminator::Branch { cond, .. } => match cond {
-            Cond::Test(op) => {
-                if operand_ty(body, op)?.is_some_and(|t| t != TyId::BOOL) {
-                    return Err("a branch tests something that isn't a bool".to_string());
+        match term {
+            Terminator::Return { value, .. } => {
+                if value.is_some() != (body.ret != TyId::UNIT) {
+                    return Err("return doesn't match the return type".to_string());
                 }
-            }
-            Cond::Compare { op, l, r } => {
-                let (l, r) = (operand_ty(body, l)?, operand_ty(body, r)?);
-                if let (Some(l), Some(r)) = (l, r)
-                    && l != r
+                if let Some(v) = value
+                    && self.operand(v)? != self.types.get(body.ret)
                 {
-                    return Err("a comparison's operands have different types".to_string());
-                }
-                let ty = l.or(r);
-                let fits = match ty {
-                    Some(TyId::INT) | None => true,
-                    Some(TyId::BOOL) => !op.is_ordering(),
-                    Some(_) => false,
-                };
-                if !fits {
-                    return Err(format!("`{}` can't compare its operands' type", op.symbol()));
+                    return Err("return value has the wrong type".to_string());
                 }
             }
-        },
-        Terminator::Goto { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
-    }
-    Ok(())
-}
-
-fn slot_ty(body: &Body, s: SlotId) -> Result<TyId, String> {
-    body.slots.get(s).map(|d| d.ty).ok_or_else(|| format!("unknown slot {s}"))
-}
-
-/// An operand's type. A constant is a word, which fits a slot of any type there is today.
-fn operand_ty(body: &Body, op: &Operand) -> Result<Option<TyId>, String> {
-    match op {
-        Operand::Slot(s) => slot_ty(body, *s).map(Some),
-        Operand::Const(n) => match agc::Word::from_i16(*n) {
-            Some(_) => Ok(None),
-            None => Err(format!("constant {n} doesn't fit in a word")),
-        },
+            Terminator::Branch { cond, .. } => match cond {
+                Cond::Test(op) => {
+                    if self.operand(op)? != Ty::Bool {
+                        return Err("a branch tests something that isn't a bool".to_string());
+                    }
+                }
+                Cond::Compare { op, l, r } => {
+                    let (l, r) = (self.operand(l)?, self.operand(r)?);
+                    if l != r {
+                        return Err("a comparison's operands have different types".to_string());
+                    }
+                    let fits = match l {
+                        Ty::Num(_) => true,
+                        Ty::Bool => !op.is_ordering(),
+                        Ty::Unit | Ty::Error => false,
+                    };
+                    if !fits {
+                        return Err(format!("`{}` can't compare its operands' type", op.symbol()));
+                    }
+                }
+            },
+            Terminator::Goto { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
+        }
+        Ok(())
     }
 }
 
 fn operand_text(op: &Operand) -> String {
     match op {
         Operand::Slot(s) => s.to_string(),
-        Operand::Const(n) => n.to_string(),
+        Operand::Const(Const::Bool(b)) => b.to_string(),
+        Operand::Const(Const::Num(n)) => num_text(*n),
     }
 }
 

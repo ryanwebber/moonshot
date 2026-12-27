@@ -1,0 +1,25 @@
+error[E0208]: `9.0` doesn't fit in `sp<B3>`
+ --> tests/programs/err_scale_literal_too_large.moon:6:21
+  |
+6 |     let a: sp<B3> = 9.0;
+  |                     ^^^ too large
+  |
+  = note: `sp<B3>` holds values strictly between -8.0 and 8.0
+
+error[E0208]: `-8.0` doesn't fit in `sp<B3>`
+ --> tests/programs/err_scale_literal_too_large.moon:7:21
+  |
+7 |     let b: sp<B3> = -8.0;
+  |                     ^^^^ too negative
+  |
+  = note: `sp<B3>` holds values strictly between -8.0 and 8.0
+
+warning[W0001]: `0.3` is 0.3125 as an `sp<B9>`
+ --> tests/programs/err_scale_literal_too_large.moon:8:21
+  |
+8 |     let c: sp<B9> = 0.3;
+  |                     ^^^ rounded by 4.2%
+  |
+  = help: a smaller scale has finer steps
+
+error: could not compile: 2 errors

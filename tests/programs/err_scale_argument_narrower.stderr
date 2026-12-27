@@ -1,0 +1,11 @@
+error[E0112]: `sp<B6>` doesn't implicitly convert to `sp<B3>`
+ --> tests/programs/err_scale_argument_narrower.moon:5:10
+  |
+5 |     f(x: y);
+  |          ^ this is `sp<B6>`
+  |
+  = note: parameter `x` of `f` is `sp<B3>`
+  = note: `sp<B3>` doesn't hold every value of `sp<B6>`
+  = help: convert it with `as sp<B3>`, which checks that the value fits
+
+error: could not compile: 1 error

@@ -2,6 +2,7 @@
 //! flow into blocks. It also reports the paths that run off the end of a body without a
 //! `return` value or a `done` (E0207, E0503).
 
+use agc::arith::{self, Fixed};
 use syntax::{
     Code, Diagnostic, Diagnostics, Span,
     index::{Idx, IndexVec},
@@ -10,19 +11,19 @@ use syntax::{
 use crate::{
     alarm::Check,
     hir::{self, ArithOp, CmpOp, ExprKind, FnId, FnKind, Hir, LocalId, LogicOp, StmtKind, UnOp},
-    mir::{self, Block, BlockId, Body, BodyId, Cond, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
+    mir::{self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
-    types::TyId,
+    types::{TyId, Types},
 };
 
 #[must_use]
-pub fn build(hir: &Hir, interner: &mut Interner, diagnostics: &mut Diagnostics) -> Mir {
+pub fn build(hir: &Hir, types: &Types, interner: &mut Interner, diagnostics: &mut Diagnostics) -> Mir {
     // One body per function, in the same order.
     let body_of: IndexVec<FnId, BodyId> = hir.fns.ids().map(|f| BodyId::new(f.index())).collect();
     let bodies = hir
         .fns
         .ids()
-        .map(|id| build_body(hir, &body_of, id, interner, diagnostics))
+        .map(|id| build_body(hir, types, &body_of, id, interner, diagnostics))
         .collect();
     let main = body_of[hir.main];
     Mir { bodies, body_of, main }
@@ -30,6 +31,7 @@ pub fn build(hir: &Hir, interner: &mut Interner, diagnostics: &mut Diagnostics) 
 
 struct Builder<'a> {
     hir: &'a Hir,
+    types: &'a Types,
     body_of: &'a IndexVec<FnId, BodyId>,
     f: &'a hir::Function,
     slots: IndexVec<SlotId, SlotDecl>,
@@ -41,6 +43,7 @@ struct Builder<'a> {
 
 fn build_body(
     hir: &Hir,
+    types: &Types,
     body_of: &IndexVec<FnId, BodyId>,
     id: FnId,
     interner: &mut Interner,
@@ -49,6 +52,7 @@ fn build_body(
     let f = &hir.fns[id];
     let mut b = Builder {
         hir,
+        types,
         body_of,
         f,
         slots: IndexVec::new(),
@@ -212,7 +216,7 @@ impl Builder<'_> {
                 let i = self.declare(*local);
                 self.push(Stmt::Assign {
                     dst: i,
-                    rv: Rvalue::Use(Operand::Const(*lo)),
+                    rv: Rvalue::Use(int(*lo)),
                     span,
                 });
                 let body_bb = self.new_block(body.end);
@@ -228,7 +232,7 @@ impl Builder<'_> {
                     cond: Cond::Compare {
                         op: CmpOp::Eq,
                         l: Operand::Slot(i),
-                        r: Operand::Const(*hi),
+                        r: int(*hi),
                     },
                     then: exit,
                     else_: step,
@@ -241,7 +245,7 @@ impl Builder<'_> {
                         op: ArithOp::Add,
                         mode: mir::ArithMode::Wrap,
                         l: Operand::Slot(i),
-                        r: Operand::Const(1),
+                        r: int(1),
                     },
                     span: body.end,
                 });
@@ -260,7 +264,7 @@ impl Builder<'_> {
                 let bound = i16::try_from(*bound).expect("a bound fits in a word");
                 self.push(Stmt::Assign {
                     dst: left,
-                    rv: Rvalue::Use(Operand::Const(bound)),
+                    rv: Rvalue::Use(int(bound)),
                     span,
                 });
                 let header = self.new_block(span);
@@ -276,7 +280,7 @@ impl Builder<'_> {
                     cond: Cond::Compare {
                         op: CmpOp::Eq,
                         l: Operand::Slot(left),
-                        r: Operand::Const(0),
+                        r: int(0),
                     },
                     then: ran_out,
                     else_: step,
@@ -289,7 +293,7 @@ impl Builder<'_> {
                         op: ArithOp::Sub,
                         mode: mir::ArithMode::Wrap,
                         l: Operand::Slot(left),
-                        r: Operand::Const(1),
+                        r: int(1),
                     },
                     span,
                 });
@@ -350,7 +354,11 @@ impl Builder<'_> {
                 let r = self.value(rhs);
                 match (l, r) {
                     (Operand::Const(l), Operand::Const(r)) => {
-                        self.goto(if op.holds(l, r) { then } else { else_ }, span);
+                        let order = match (l, r) {
+                            (Const::Num(l), Const::Num(r)) => Fixed::compare(l, r),
+                            (l, r) => (l == Const::Bool(true)).cmp(&(r == Const::Bool(true))),
+                        };
+                        self.goto(if op.holds(order) { then } else { else_ }, span);
                     }
                     _ => self.terminate(Terminator::Branch {
                         cond: Cond::Compare { op: *op, l, r },
@@ -379,8 +387,17 @@ impl Builder<'_> {
     /// Lowers `e`, returning where its value is, or `None` for a call that returns nothing.
     fn expr(&mut self, e: &hir::Expr) -> Option<Operand> {
         match &e.kind {
-            ExprKind::Int(n) => Some(Operand::Const(*n)),
-            ExprKind::Bool(b) => Some(Operand::Const(i16::from(*b))),
+            ExprKind::Num(n) => Some(Operand::Const(Const::Num(*n))),
+            ExprKind::Bool(b) => Some(Operand::Const(Const::Bool(*b))),
+            ExprKind::SetRaw { slot, value } => {
+                let value = self.value(value);
+                self.push(Stmt::SetRaw {
+                    slot: *slot,
+                    value,
+                    span: e.span,
+                });
+                None
+            }
             ExprKind::Local(l) => Some(Operand::Slot(self.local(*l))),
             ExprKind::Call { .. } if e.ty == TyId::UNIT => {
                 self.call(None, e);
@@ -398,8 +415,27 @@ impl Builder<'_> {
     fn assign(&mut self, dst: SlotId, e: &hir::Expr) {
         let span = e.span;
         let rv = match &e.kind {
-            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Local(_) => Rvalue::Use(self.value(e)),
+            ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Local(_) => Rvalue::Use(self.value(e)),
             ExprKind::Unary { op: UnOp::Neg, operand } => Rvalue::Neg(self.value(operand)),
+            ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
+            ExprKind::Mul { lhs, rhs } => {
+                let l = self.value(lhs);
+                let r = self.value(rhs);
+                Rvalue::Mul { l, r }
+            }
+            ExprKind::Div { lhs, rhs } => {
+                let l = self.value(lhs);
+                let r = self.value(rhs);
+                Rvalue::Div { l, r }
+            }
+            ExprKind::Convert { operand, .. } => match self.value(operand) {
+                // A widened constant is a constant: no bits are lost when the type holds it.
+                Operand::Const(Const::Num(n)) if self.types.get(e.ty).num().is_some_and(|t| t.holds(n.ty())) => {
+                    let ty = self.types.get(e.ty).num().expect("checked above");
+                    Rvalue::Use(Operand::Const(Const::Num(n.widen(ty))))
+                }
+                op => Rvalue::Convert(op),
+            },
             ExprKind::Binary { op, lhs, rhs } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);
@@ -417,11 +453,11 @@ impl Builder<'_> {
                 let no = self.new_block(span);
                 let join = self.new_block(span);
                 self.cond(e, yes, no);
-                for (block, value) in [(yes, 1), (no, 0)] {
+                for (block, value) in [(yes, true), (no, false)] {
                     self.current = block;
                     self.push(Stmt::Assign {
                         dst,
-                        rv: Rvalue::Use(Operand::Const(value)),
+                        rv: Rvalue::Use(Operand::Const(Const::Bool(value))),
                         span,
                     });
                     self.goto(join, span);
@@ -429,6 +465,7 @@ impl Builder<'_> {
                 self.current = join;
                 return;
             }
+            ExprKind::SetRaw { .. } => unreachable!("`set_raw` has no value"),
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
         self.push(Stmt::Assign { dst, rv, span });
@@ -455,4 +492,10 @@ impl Builder<'_> {
             span: e.span,
         });
     }
+}
+
+/// The `int` constant `n`.
+fn int(n: i16) -> Operand {
+    let n = Fixed::from_units(arith::Ty::INT, i32::from(n)).expect("an `i16` in a loop is a word");
+    Operand::Const(Const::Num(n))
 }

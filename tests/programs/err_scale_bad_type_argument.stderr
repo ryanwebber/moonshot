@@ -1,0 +1,31 @@
+error[E0115]: `sp` takes a scale, such as `sp<B3>`
+ --> tests/programs/err_scale_bad_type_argument.moon:7:15
+  |
+7 |     let a: sp<b3> = 1;
+  |               ^^ expected one scale, `Bk`
+  |
+  = note: `Bk` stores a value as value / 2^k: an `sp<B3>` holds values between -8 and 8
+
+error[E0115]: `dp` takes a scale, such as `dp<B3>`
+ --> tests/programs/err_scale_bad_type_argument.moon:8:12
+  |
+8 |     let b: dp = 1;
+  |            ^^ expected one scale, `Bk`
+  |
+  = note: `Bk` stores a value as value / 2^k: an `sp<B3>` holds values between -8 and 8
+
+error[E0115]: `dp` takes a scale, such as `dp<B3>`
+ --> tests/programs/err_scale_bad_type_argument.moon:9:19
+  |
+9 |     let c: dp<B2, B3> = 1;
+  |                   ^^ expected one scale, `Bk`
+  |
+  = note: `Bk` stores a value as value / 2^k: an `sp<B3>` holds values between -8 and 8
+
+error[E0115]: `int` takes no scale
+  --> tests/programs/err_scale_bad_type_argument.moon:10:16
+   |
+10 |     let d: int<B3> = 1;
+   |                ^^ remove this
+
+error: could not compile: 4 errors

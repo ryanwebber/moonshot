@@ -1,0 +1,11 @@
+error[E0112]: `sp<B5>` doesn't implicitly convert to `sp<B2>`
+ --> tests/programs/err_scale_sum_too_wide.moon:7:21
+  |
+7 |     let c: sp<B2> = a + b;
+  |                     ^^^^^ this is `sp<B5>`
+  |
+  = note: `c` is declared `sp<B2>`
+  = note: `sp<B2>` doesn't hold every value of `sp<B5>`
+  = help: convert it with `as sp<B2>`, which checks that the value fits
+
+error: could not compile: 1 error

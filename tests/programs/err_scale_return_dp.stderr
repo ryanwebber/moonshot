@@ -1,0 +1,11 @@
+error[E0112]: `dp<B4>` doesn't implicitly convert to `sp<B4>`
+ --> tests/programs/err_scale_return_dp.moon:8:12
+  |
+8 |     return a * b;
+  |            ^^^^^ this is `dp<B4>`
+  |
+  = note: `area` returns `sp<B4>`
+  = note: `sp<B4>` doesn't hold every value of `dp<B4>`
+  = help: convert it with `as sp<B4>`, which checks that the value fits
+
+error: could not compile: 1 error

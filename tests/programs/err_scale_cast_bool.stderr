@@ -1,0 +1,9 @@
+error[E0114]: `as` can't convert `bool` to `int`
+ --> tests/programs/err_scale_cast_bool.moon:5:18
+  |
+5 |     let n: int = flag as int;
+  |                  ^^^^^^^^^^^ `as` converts a number to a number
+  |
+  = help: use an `if` to choose a number for each value
+
+error: could not compile: 1 error
