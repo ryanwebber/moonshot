@@ -5,9 +5,9 @@ project started to learn more about the AGC architecture and software.
 
 ## Current Status
 
- * ✅ Basic langage parsing, compilation, and code generation
+ * ✅ Basic language parsing, compilation, and code generation
  * ✅ Basic function calls working
- * ✅ Basic integration tests with `yaAGC`
+ * ✅ Integration tests that run every test program on `yaAGC`
  * ❌ Most program validation
  * ❌ Type validation between i15s and fixed point values
  * ❌ Major language features (loops, if statements, binary arithmetic)
@@ -15,6 +15,10 @@ project started to learn more about the AGC architecture and software.
  * ❌ Runtime support for states and program dispatch
 
 ## Example
+
+This is where the language is headed; `inc`, `goto`, `yield` and the `dsky`, `mem` and `timer`
+libraries aren't implemented yet. [examples/dsky.moon](examples/dsky.moon) is a program that
+compiles and runs today.
 
 ```
 // main.mns
@@ -64,32 +68,28 @@ sub calculate_next (current: i15) -> i15 {
 
 ## Getting Started
 
-The compiler is written in rust. Build the `moonshot` compiler by running:
+The compiler is written in Rust (1.85 or newer). It compiles a program to AGC assembly, which the
+[yaYUL](https://www.ibiblio.org/apollo/yaYUL.html) assembler turns into a 'rope' that
+[yaAGC](https://www.ibiblio.org/apollo/yaAGC.html) runs. Both come from the
+[Virtual AGC](https://github.com/virtualagc/virtualagc) project; a script builds them from a
+pinned commit (needs curl, make and a C compiler):
 
 ```bash
+scripts/install-agc-tools.sh       # builds yaYUL and yaAGC into .agc-tools/bin
 cargo build
+
+cargo run -- run examples/dsky.moon               # compile, assemble, run: ASSRTVAL = 3
+cargo run -- build examples/dsky.moon -o dsky.agc  # just the assembly
 ```
 
-The Moonshot compiler  will compile a program to AGC assembly code. The assembly can be assembled
-into a virtual AGC program 'rope' by running the [yaYUL](https://www.ibiblio.org/apollo/yaYUL.html)
-assembler to produce an exeuctable binary that can then be run with
-[yaAGC](https://www.ibiblio.org/apollo/yaAGC.html).
-
-A Dockerfile is provided that will bootstrap a container with the following tools installed:
- * The `moonshot` compiler
- * The `yaYUL` assembler
- * The `yaAGC` AGC emulator
-
-With podman (or docker) installed, you can run a suite of integration tests that compile
-moonshot programs, assemble them with `yaYUL`, and run them on `yaAGC`:
+## Testing
 
 ```bash
-# Build the container and run the integration tests
-podman build -t moonshot/test -f Dockerfile
-
-# Drop into a shell in the container
-podman run -ti moonshot/test /bin/sh
+cargo test
 ```
+
+This compiles every program in `tests/programs`, runs it on yaAGC and checks the values it
+leaves behind, plus the compile errors it should produce. See [docs/testing.md](docs/testing.md).
 
 ## Helpful Links
  * [The Virtual AGC Project](https://www.ibiblio.org/apollo/index.html) homepage
