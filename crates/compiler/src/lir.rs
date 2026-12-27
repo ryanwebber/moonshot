@@ -155,6 +155,8 @@ pub enum SlotUse {
     Param(Symbol),
     Local(Symbol),
     Temp,
+    /// A state's value, or a staged value in its initialisers' frame.
+    Value(crate::mir::ValueOrigin),
 }
 
 impl Frame {
@@ -365,9 +367,10 @@ impl Lir {
         }
         for (id, body) in self.instances.iter_enumerated() {
             let fail = |what: &str| VerifyError::new(Where::Lir(Some(id)), what);
-            // Only a sub has a return address and value: a state is never called.
-            if body.frame.header.is_some() != (body.kind == BodyKind::Sub) {
-                errors.push(fail("only a sub's frame has a call header"));
+            // Only a sub or initialisers have a return address and value: a state is never called.
+            let called = matches!(body.kind, BodyKind::Sub | BodyKind::Init);
+            if body.frame.header.is_some() != called {
+                errors.push(fail("only a sub's or initialisers' frame has a call header"));
             }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
                 errors.push(fail("doesn't start with its entry label"));

@@ -1,0 +1,12 @@
+error[E0801]: `limit` is a parameter of `count`, which only its initialisers can read
+ --> tests/programs/err_param_in_body.moon:7:15
+  |
+6 | state count (limit: int) [left: int = limit] {
+  |              ----- the parameter
+7 |     if left > limit {
+  |               ^^^^^ read in the body
+  |
+  = note: the body reads the state's values, which keep what it needs across a restart
+  = help: keep it as a value: `[limit]`
+
+error: could not compile: 1 error

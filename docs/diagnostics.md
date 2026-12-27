@@ -18,7 +18,7 @@ the analyses.
 | **Front end** | | |
 | E0001 | A character that isn't part of any token | `err_invalid_character` |
 | E0002 | A syntax error. This includes the removed `prog` and `inc` | `err_syntax`, `err_include_removed` |
-| E0004 | A form that parses but has no meaning yet (state `[values]`; `dp` times `dp` and dividing by a `dp`, which are the interpreter's) | `err_state_values`, `err_scale_dp_times_dp`, `err_scale_dp_divisor` |
+| E0004 | A form that parses but has no meaning yet (`dp` times `dp` and dividing by a `dp`, which are the interpreter's) | `err_scale_dp_times_dp`, `err_scale_dp_divisor` |
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | E0006 | A `0o` number with a digit that isn't octal, or none | `err_bad_octal` |
 | **Names and types** | | |
@@ -89,6 +89,10 @@ the analyses.
 | E0701 | A `match` is exhaustive: some arm matches every value of the scrutinee's type. The message lists what no arm covers | `err_match_not_exhaustive` |
 | E0702 | Every arm of a `match` can be reached: the arms above it don't already match all it would | `err_match_unreachable_arm` |
 | E0703 | A pattern can match the scrutinee's type: `true` and `false` a `bool`, `Enum::Variant` that enum; `_` matches anything | `err_match_bad_pattern` |
+| **States and restarts** | | |
+| E0801 | A state's body reads its values, not its parameters: only the `[values]` initialisers read parameters (semantics 6.1, rule 1). `[x]` keeps the parameter `x` as a value | `err_param_in_body` |
+| E0802 | The shorthand value `[x]` keeps a parameter `x` of the same name, so the state has one | `err_value_without_parameter` |
+| E0803 | A state declares each value once | `err_duplicate_value` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

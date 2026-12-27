@@ -19,8 +19,8 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, Expr, ExprKind, FieldValue, FnId, Function,
-        Guard, Hir, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        self, Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, Expr, ExprKind, FieldValue, FnId,
+        Function, Guard, Hir, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
@@ -68,7 +68,8 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         let mut locals = mem::take(&mut f.locals);
         let end = f.body.end;
         let body = mem::replace(&mut f.body, Block { stmts: Vec::new(), end });
-        let body = Checker {
+        let values = mem::take(&mut f.values);
+        let mut checker = Checker {
             fns: &hir.fns,
             params: &params,
             consts: &hir.consts,
@@ -77,10 +78,12 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             diagnostics,
             f: id,
             locals: &mut locals,
-        }
-        .block(body);
+        };
+        let values = values.into_iter().map(|v| checker.value_def(v)).collect();
+        let body = checker.block(body);
         let f = &mut hir.fns[id];
         f.locals = locals;
+        f.values = values;
         f.body = body;
     }
 }
@@ -174,6 +177,14 @@ impl Checker<'_> {
             stmts: block.stmts.into_iter().map(|s| self.stmt(s)).collect(),
             end: block.end,
         }
+    }
+
+    /// A state's value: its initialiser, checked against its declared type.
+    fn value_def(&mut self, v: hir::Value) -> hir::Value {
+        let ty = self.locals[v.local].ty;
+        let init = self.value(v.init, self.hint(ty));
+        let init = self.coerce(init, ty, Place::Let(self.locals[v.local].name));
+        hir::Value { local: v.local, init }
     }
 
     fn stmt(&mut self, stmt: Stmt) -> Stmt {

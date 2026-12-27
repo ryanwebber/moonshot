@@ -27,8 +27,8 @@ define_id!(pub struct SlotId, "s");
 define_id!(pub struct BodyId, "body");
 define_id!(pub struct BlockId, "bb");
 
-/// The program as bodies of code. Each state and sub is one body today; tasks, verbs and
-/// initialisers will be bodies too, and bodies the compiler makes have no HIR function.
+/// The program as bodies of code. Each state and sub is one body, and each state's initialisers
+/// another; tasks and verbs will be bodies too. Bodies the compiler makes have no HIR function.
 pub struct Mir {
     pub bodies: IndexVec<BodyId, Body>,
     /// The body of each HIR function.
@@ -44,8 +44,11 @@ pub struct Body {
     pub name: Symbol,
     /// `Unit` when it returns nothing.
     pub ret: TyId,
-    /// The parameters are the first slots, in order.
+    /// The parameters are the first slots, in order. A state has none: its initialisers read them.
     pub param_count: u32,
+    /// A state's initialisers, which a `goto` to it runs (semantics 6.1, rule 4). `None` for any
+    /// other body.
+    pub init: Option<BodyId>,
     pub slots: IndexVec<SlotId, SlotDecl>,
     /// `bb0` is the entry.
     pub blocks: IndexVec<BlockId, Block>,
@@ -56,6 +59,15 @@ impl Body {
     /// The parameters' slots, in declaration order.
     pub fn params(&self) -> impl ExactSizeIterator<Item = SlotId> + use<> {
         (0..self.param_count as usize).map(SlotId::new)
+    }
+
+    /// The `Value` slots: a state's values, or the staged values its initialisers write. They
+    /// come in the same order in both.
+    pub fn values(&self) -> impl Iterator<Item = SlotId> + '_ {
+        self.slots
+            .iter_enumerated()
+            .filter(|(_, s)| matches!(s.kind, SlotKind::Value(_)))
+            .map(|(id, _)| id)
     }
 
     /// Which blocks a path from `bb0` reaches.
@@ -74,11 +86,15 @@ impl Body {
     }
 }
 
-/// What a body is the code of (architecture 5.5). Tasks, verbs and initialisers join with the
-/// features that make them.
+/// What a body is the code of (architecture 5.5). Tasks and verbs join with the features that
+/// make them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyKind {
     State,
+    /// A state's initialisers: its parameters, then the staged values it computes from them, in
+    /// the state's order. A `goto` runs it, so nothing calls it with `Stmt::Call`. It ends in
+    /// `Return`.
+    Init,
     Sub,
 }
 
@@ -88,6 +104,7 @@ impl BodyKind {
     pub fn keyword(self) -> &'static str {
         match self {
             BodyKind::State => "state",
+            BodyKind::Init => "init",
             BodyKind::Sub => "sub",
         }
     }
@@ -118,6 +135,17 @@ pub enum SlotKind {
     Var(Symbol),
     /// An intermediate value: the result of an operator or a call, or a loop's bound.
     Temp,
+    /// One of a state's values (semantics 6.1), or in an `Init` body, the staged value for it.
+    /// It keeps its value across a restart: a state's body works on a copy of it, which each
+    /// checkpoint commits.
+    Value(ValueOrigin),
+}
+
+/// Why a state has a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueOrigin {
+    /// Declared in its `[values]`.
+    Declared(Symbol),
 }
 
 /// Statements, then the terminator that says where control goes next. A block has no span of
@@ -439,6 +467,7 @@ impl Mir {
                     SlotKind::Local(name) => format!("local {}", interner.get(name)),
                     SlotKind::Var(name) => format!("var {}", interner.get(name)),
                     SlotKind::Temp => "temp".to_string(),
+                    SlotKind::Value(ValueOrigin::Declared(name)) => format!("value {}", interner.get(name)),
                 };
                 let _ = writeln!(out, "    {slot}: {}  // {what}", types.display(decl.ty));
             }
@@ -536,10 +565,34 @@ impl Mir {
         }
         for (id, body) in self.bodies.iter_enumerated() {
             let fail = |what: String| VerifyError::new(Where::Mir(Some(id)), what);
+            // An initialiser's function is its state, whose body points at it.
+            let owner = match body.kind {
+                BodyKind::Init => body.origin.and_then(|f| self.body_of.get(f)).copied(),
+                _ => Some(id),
+            };
             if let Some(f) = body.origin
+                && body.kind != BodyKind::Init
                 && self.body_of.get(f) != Some(&id)
             {
                 errors.push(fail(format!("isn't the body of its function {f}")));
+            }
+            if body.kind == BodyKind::Init && owner.and_then(|o| self.bodies.get(o)).and_then(|o| o.init) != Some(id) {
+                errors.push(fail("is the initialisers of no state".to_string()));
+            }
+            if let Some(init) = body.init {
+                let ok = body.kind == BodyKind::State
+                    && self.bodies.get(init).is_some_and(|i| {
+                        i.kind == BodyKind::Init
+                            && i.origin == body.origin
+                            && i.values().count() == body.values().count()
+                            && i.values().zip(body.values()).all(|(a, b)| i.slots[a].ty == body.slots[b].ty)
+                    });
+                if !ok {
+                    errors.push(fail(format!("{init} isn't initialisers for this state's values")));
+                }
+            }
+            if body.kind != BodyKind::State && body.kind != BodyKind::Init && body.values().next().is_some() {
+                errors.push(fail("only a state and its initialisers have values".to_string()));
             }
             let is_param = |d: &SlotDecl| matches!(d.kind, SlotKind::Param(_));
             let params = body.slots.iter().take_while(|d| is_param(d)).count();
@@ -742,6 +795,7 @@ impl BodyVerifier<'_> {
         match (term, body.kind) {
             (Terminator::Return { .. }, BodyKind::State) => return Err("a state returns".to_string()),
             (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
+            (Terminator::Done { .. }, BodyKind::Init) => return Err("initialisers are done".to_string()),
             _ => {}
         }
         for target in term.successors() {

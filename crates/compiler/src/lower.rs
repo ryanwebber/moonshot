@@ -65,12 +65,32 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
         })
         .collect();
 
-    let start = vec![
-        Item::Label(Label::Start(StartLabel::Main)),
+    // The job starts by running main's initialisers, then moves what they staged into main's
+    // values and enters main.
+    let mut start = vec![Item::Label(Label::Start(StartLabel::Main))];
+    if let Some(init) = mir.bodies[mir.main].init {
+        start.push(insn(Op::Tc, Operand::Label(Label::Entry(instance_of[init])), None));
+        let staged = mir.bodies[init].values();
+        for (from, to) in staged.zip(mir.bodies[mir.main].values()) {
+            let ty = mir.bodies[init].slots[from].ty;
+            for word in 0..u8::try_from(types.words(ty)).expect("a type is a few words") {
+                let slot = |instance, slot| {
+                    Operand::Slot(SlotRef {
+                        instance,
+                        slot: FrameSlot::Mir(slot),
+                        word,
+                    })
+                };
+                start.push(insn(Op::Ca, slot(instance_of[init], from), None));
+                start.push(insn(Op::Ts, slot(instance_of[mir.main], to), None));
+            }
+        }
+    }
+    start.extend([
         insn(Op::Tc, Operand::Label(Label::Entry(instance_of[mir.main])), None),
         Item::Label(Label::Start(StartLabel::Exit)),
         insn(Op::Tc, Operand::Runtime(Symbol::Exit), None),
-    ];
+    ]);
     Lir {
         main: instance_of[mir.main],
         instances,
@@ -86,7 +106,7 @@ fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
 fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
     let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a type is a few words");
-    let header = (body.kind == BodyKind::Sub).then(|| CallHeader {
+    let header = matches!(body.kind, BodyKind::Sub | BodyKind::Init).then(|| CallHeader {
         ret_words: words(body.ret),
     });
     let slots = body
@@ -98,6 +118,7 @@ fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
                 SlotKind::Param(name) => SlotUse::Param(name),
                 SlotKind::Local(name) | SlotKind::Var(name) => SlotUse::Local(name),
                 SlotKind::Temp => SlotUse::Temp,
+                SlotKind::Value(origin) => SlotUse::Value(origin),
             },
         })
         .collect();
@@ -194,8 +215,9 @@ fn lower_body(
         locals: 0,
         scratch: 0,
     };
-    // A sub's prologue keeps its return address. A state is never called, so has none.
-    if body.kind == BodyKind::Sub {
+    // A sub's or initialiser's prologue keeps its return address. A state is never called, so has
+    // none.
+    if matches!(body.kind, BodyKind::Sub | BodyKind::Init) {
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
     }
 
@@ -1190,6 +1212,7 @@ mod tests {
                 SlotUse::Param(n) => (slot.words, "param", c.interner.get(n).to_string()),
                 SlotUse::Local(n) => (slot.words, "local", c.interner.get(n).to_string()),
                 SlotUse::Temp => (slot.words, "temp", String::new()),
+                SlotUse::Value(crate::mir::ValueOrigin::Declared(n)) => (slot.words, "value", c.interner.get(n).to_string()),
             })
             .collect();
         (body.frame.header, slots)

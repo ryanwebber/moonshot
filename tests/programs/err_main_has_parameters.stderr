@@ -1,7 +1,7 @@
 error[E0109]: `main` has parameters, but nothing gives them values
  --> tests/programs/err_main_has_parameters.moon:2:7
   |
-2 | state main (x: int) [] {
+2 | state main (x: int) [x] {
   |       ^^^^ the program starts here
   |
   = help: declare it `state main () [] { … }`

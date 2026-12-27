@@ -241,20 +241,7 @@ impl<'ast> Resolver<'_, 'ast> {
 
     fn declare(&mut self, module: ModuleId, item: &ast::Item) -> FnId {
         let (kind, name, params, ret) = match &item.kind {
-            ast::ItemKind::State {
-                name, params, values, ..
-            } => {
-                if let Some(first) = values.first() {
-                    let span = first.span.to(values.last().unwrap().span);
-                    self.error(Diagnostic::error(
-                        Code::Unsupported,
-                        "state values aren't supported yet",
-                        span,
-                        "not supported yet",
-                    ));
-                }
-                (FnKind::State, name, params, None)
-            }
+            ast::ItemKind::State { name, params, .. } => (FnKind::State, name, params, None),
             ast::ItemKind::Sub { name, params, ret, .. } => (FnKind::Sub, name, params, ret.as_ref()),
             ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only states and subs are functions"),
         };
@@ -282,6 +269,36 @@ impl<'ast> Resolver<'_, 'ast> {
                 span: param.name.span,
             });
         }
+        let param_count = to_u32(locals.len());
+        // A state's values follow its parameters. `resolve_signature` resolves their types, and
+        // `resolve_body` their initialisers.
+        if let ast::ItemKind::State { values, .. } = &item.kind {
+            for value in values {
+                let symbol = self.interner.intern(&value.name.name);
+                let earlier = locals
+                    .iter()
+                    .skip(param_count as usize)
+                    .find(|l: &&hir::Local| l.name == symbol);
+                if let Some(earlier) = earlier {
+                    let earlier = earlier.span;
+                    self.error(
+                        Diagnostic::error(
+                            Code::DuplicateValue,
+                            format!("value `{}` is declared twice", value.name.name),
+                            value.name.span,
+                            "declared again here",
+                        )
+                        .with_secondary(earlier, "first declared here"),
+                    );
+                }
+                locals.push(hir::Local {
+                    name: symbol,
+                    ty: TyId::UNKNOWN,
+                    kind: LocalKind::Value,
+                    span: value.name.span,
+                });
+            }
+        }
         let ret = if ret.is_some() { TyId::UNKNOWN } else { TyId::UNIT };
 
         let symbol = self.interner.intern(&name.name);
@@ -289,9 +306,10 @@ impl<'ast> Resolver<'_, 'ast> {
             kind,
             module,
             name: symbol,
-            param_count: to_u32(locals.len()),
+            param_count,
             ret,
             locals,
+            values: Vec::new(),
             body: hir::Block {
                 stmts: Vec::new(),
                 end: name.span,
@@ -580,6 +598,42 @@ impl<'ast> Resolver<'_, 'ast> {
         if let Some(ret) = ret {
             self.fns[id].ret = self.resolve_type(module, ret);
         }
+        if let ast::ItemKind::State { values, .. } = &item.kind {
+            let first = self.fns[id].param_count as usize;
+            for (i, value) in values.iter().enumerate() {
+                let ty = match &value.def {
+                    Some((ty, _)) => self.resolve_type(module, ty),
+                    None => match self.kept_param(id, &value.name) {
+                        Some(param) => self.fns[id].locals[param].ty,
+                        None => TyId::ERROR,
+                    },
+                };
+                self.fns[id].locals[LocalId::new(first + i)].ty = ty;
+            }
+        }
+    }
+
+    /// The parameter the shorthand value `[name]` keeps. Without one, reports the error.
+    fn kept_param(&mut self, f: FnId, name: &ast::Ident) -> Option<LocalId> {
+        let symbol = self.interner.intern(&name.name);
+        let func = &self.fns[f];
+        if let Some(param) = func.params().find(|&p| func.locals[p].name == symbol) {
+            return Some(param);
+        }
+        let state = self.fn_name(f);
+        self.error(
+            Diagnostic::error(
+                Code::ValueWithoutParameter,
+                format!(
+                    "`{}` has no type or initialiser, and `{state}` has no parameter `{}` to keep",
+                    name.name, name.name
+                ),
+                name.span,
+                "no parameter of this name",
+            )
+            .with_help(format!("give it a type and an initialiser: `{}: T = …`", name.name)),
+        );
+        None
     }
 
     /// A type the programmer wrote in `module`: `int`, `bool`, `sp<Bk>`, `dp<Bk>` or a `type`
@@ -877,6 +931,33 @@ impl<'ast> Resolver<'_, 'ast> {
             f: id,
             names: f.params().map(|p| (f.locals[p].name, p)).collect(),
         };
+        // A state's initialisers read its parameters, and its body its values (rule 1).
+        if let ast::ItemKind::State { values, .. } = &item.kind {
+            let first = f.param_count as usize;
+            let mut resolved = Vec::with_capacity(values.len());
+            for (i, value) in values.iter().enumerate() {
+                let local = LocalId::new(first + i);
+                let init = match &value.def {
+                    Some((_, init)) => self.resolve_expr(&scope, init),
+                    None => {
+                        let symbol = self.interner.intern(&value.name.name);
+                        let kind = match scope.names.iter().find(|&&(n, _)| n == symbol) {
+                            Some(&(_, param)) => ExprKind::Local(param),
+                            None => ExprKind::Error(self.reported()),
+                        };
+                        Expr {
+                            kind,
+                            ty: TyId::UNKNOWN,
+                            span: value.name.span,
+                        }
+                    }
+                };
+                resolved.push(hir::Value { local, init });
+            }
+            let f = &self.fns[id];
+            scope.names = resolved.iter().map(|v| (f.locals[v.local].name, v.local)).collect();
+            self.fns[id].values = resolved;
+        }
         self.fns[id].body = self.resolve_block(&mut scope, body);
     }
 
@@ -1290,7 +1371,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let l = &self.fns[scope.f].locals[local];
         let (kind, declared) = (l.kind, l.span);
         let what = match kind {
-            LocalKind::Var => return Some(()),
+            LocalKind::Var | LocalKind::Value => return Some(()),
             LocalKind::Let => "a `let`",
             LocalKind::Param => "a parameter",
             LocalKind::For => "a `for` counter",
@@ -1317,15 +1398,35 @@ impl<'ast> Resolver<'_, 'ast> {
 
     fn lookup_local(&mut self, scope: &Scope, name: &ast::Ident) -> Result<LocalId, ErrorReported> {
         let symbol = self.interner.intern(&name.name);
-        match scope.names.iter().rev().find(|(n, _)| *n == symbol) {
-            Some(&(_, local)) => Ok(local),
-            None => Err(self.error(Diagnostic::error(
-                Code::UnknownName,
-                format!("unknown name `{}`", name.name),
-                name.span,
-                "not a parameter or a `let` in scope",
-            ))),
+        if let Some(&(_, local)) = scope.names.iter().rev().find(|(n, _)| *n == symbol) {
+            return Ok(local);
         }
+        let f = &self.fns[scope.f];
+        if f.kind == FnKind::State
+            && let Some(param) = f.params().find(|&p| f.locals[p].name == symbol)
+        {
+            let (state, declared) = (self.fn_name(scope.f), f.locals[param].span);
+            return Err(self.error(
+                Diagnostic::error(
+                    Code::ParamInBody,
+                    format!(
+                        "`{}` is a parameter of `{state}`, which only its initialisers can read",
+                        name.name
+                    ),
+                    name.span,
+                    "read in the body",
+                )
+                .with_secondary(declared, "the parameter")
+                .with_note("the body reads the state's values, which keep what it needs across a restart")
+                .with_help(format!("keep it as a value: `[{}]`", name.name)),
+            ));
+        }
+        Err(self.error(Diagnostic::error(
+            Code::UnknownName,
+            format!("unknown name `{}`", name.name),
+            name.span,
+            "not a parameter or a `let` in scope",
+        )))
     }
 
     fn resolve_expr(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {

@@ -315,7 +315,8 @@ impl<'a> Analysis<'a> {
             .slots
             .iter_enumerated()
             .map(|(s, decl)| match decl.kind {
-                SlotKind::Param(_) => self.declared(s),
+                // A state's values hold what its initialisers or a commit stored, in their range.
+                SlotKind::Param(_) | SlotKind::Value(_) => self.declared(s),
                 _ => self.full(s),
             })
             .collect();
@@ -400,11 +401,11 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// A `var` is known by its type's range once it's written. Nothing follows a part.
+    /// A `var` or value is known by its type's range once it's written. Nothing follows a part.
     fn write(&self, env: &mut Env, dst: Place, value: Interval) {
         let Place::Slot(dst) = dst else { return };
         env[dst] = match self.body.slots[dst].kind {
-            SlotKind::Var(_) => self.declared(dst),
+            SlotKind::Var(_) | SlotKind::Value(_) => self.declared(dst),
             _ => value.clamped(self.full(dst)),
         };
     }

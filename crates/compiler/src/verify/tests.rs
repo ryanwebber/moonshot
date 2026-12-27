@@ -12,6 +12,7 @@ use crate::{
     hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, ModuleId, ModuleName, StmtKind},
     lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
     mir::{self, BodyId, Cond, Mir, Part, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    symbol::Symbol,
     types::{FieldIdx, TyId},
 };
 
@@ -178,6 +179,46 @@ fn hir_asm_writes_only_a_var() {
     });
 }
 
+/// A value of main's kept in `l0`, `a`, initialised by reading `a`.
+fn value_reading_a(h: &mut Hir, f: usize) {
+    let span = exit_call(h).span;
+    let f = fun(h, f);
+    let l = LocalId::new(0);
+    let ty = f.locals[l].ty;
+    f.values.push(hir::Value {
+        local: l,
+        init: hir::Expr {
+            kind: ExprKind::Local(l),
+            ty,
+            span,
+        },
+    });
+}
+
+#[test]
+fn hir_a_state_body_reads_no_parameter() {
+    hir_breaks(MAIN, "the state's body reads its parameter l0", |h| {
+        fun(h, MAIN).locals[LocalId::new(0)].kind = LocalKind::Param;
+    });
+}
+
+#[test]
+fn hir_an_initialiser_reads_only_parameters() {
+    hir_breaks(MAIN, "an initialiser reads l0, which isn't a parameter", |h| {
+        value_reading_a(h, MAIN)
+    });
+}
+
+#[test]
+fn hir_a_value_is_a_value_local() {
+    hir_breaks(MAIN, "bad value l0", |h| value_reading_a(h, MAIN));
+}
+
+#[test]
+fn hir_a_sub_has_no_values() {
+    hir_breaks(TWICE, "a sub has values", |h| value_reading_a(h, TWICE));
+}
+
 #[test]
 fn hir_a_local_use_has_its_type() {
     hir_breaks(TWICE, "bad use of l5", |h| {
@@ -339,7 +380,8 @@ fn slot(mir: &mut Mir, b: usize, s: usize) -> &mut mir::SlotDecl {
 }
 
 // body0: s0 = 1; s2 = add s0, 2; s1 = call body1(s2); call body2(s1); done.
-// body1: s1 = add s0, s0; return s1. body2: three @asm; return.
+// body1: s1 = add s0, s0; return s1. body2: three @asm; return. main has no values, so no
+// initialisers.
 
 #[test]
 fn mir_main_exists() {
@@ -350,6 +392,27 @@ fn mir_main_exists() {
 fn mir_a_body_is_its_functions() {
     mir_breaks(Some(MAIN), "isn't the body of its function fn0", |m| {
         m.body_of[FnId::new(0)] = BodyId::new(1);
+    });
+}
+
+#[test]
+fn mir_initialisers_belong_to_a_state() {
+    mir_breaks(Some(TWICE), "is the initialisers of no state", |m| {
+        body(m, TWICE).kind = mir::BodyKind::Init;
+    });
+}
+
+#[test]
+fn mir_a_state_points_at_its_initialisers() {
+    mir_breaks(Some(MAIN), "body1 isn't initialisers for this state's values", |m| {
+        body(m, MAIN).init = Some(BodyId::new(TWICE));
+    });
+}
+
+#[test]
+fn mir_only_states_have_values() {
+    mir_breaks(Some(TWICE), "only a state and its initialisers have values", |m| {
+        slot(m, TWICE, 1).kind = SlotKind::Value(mir::ValueOrigin::Declared(Symbol::new(0)));
     });
 }
 
@@ -640,7 +703,7 @@ fn lir_main_is_a_state() {
 
 #[test]
 fn lir_only_subs_have_a_call_header() {
-    lir_breaks(Some(MAIN), "only a sub's frame has a call header", |l| {
+    lir_breaks(Some(MAIN), "only a sub's or initialisers' frame has a call header", |l| {
         l.instances[InstanceId::new(MAIN)].frame.header = Some(CallHeader { ret_words: 0 });
     });
 }
