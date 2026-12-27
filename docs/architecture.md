@@ -465,18 +465,31 @@ no backward jumps.
   - latched discretes;
   - pinball's untorn reads and blank registers.
 - **`runtime/interface.moon`** is the only description of the runtime the compiler uses. It's
-  Moonshot syntax with one extra form, accepted only in this file:
+  Moonshot syntax with two extra forms, `extern fn` and `extern output`, accepted only in this
+  file:
 
   ```moonshot
-  extern fn now() -> time
-      { label: "CLOCKNOW", effect: repeatable, cost: 4mct, contexts: any, interp: false }
-  extern output set_thrust(value: Thrust)
-      { label: "SETTHRST", effect: repeatable, cost: 40mct, contexts: [job, interrupt] }
+  extern fn $clock::now() -> time {
+      label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any, interp: false,
+      interrupts: any, result: AL,
+  }
+  extern output $dps::engine_on() {
+      label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt], interp: false,
+      interrupts: inhibited, latch: "ENGONFLG",
+  }
   ```
 
+  Besides the effect, cost, contexts and interpreter use, each declaration says how its arguments
+  and result are passed and what it does to interrupts, and `$runtime::` declarations give
+  lowering its calling sequences (commit, start, schedule, sleep, end, abort). docs/runtime.md
+  section 5 has the format.
+
   Every `cost` here is **trusted**, so it's listed in the report, and a harness test measures
-  each one on yaAGC so the declaration can't drift from the code.
+  each one on yaAGC so the declaration can't drift from the code. The same test checks every
+  label is in the runtime.
 - **`runtime/erasable.agc`** is the runtime's own erasable map. The compiler allocates around it.
+- **docs/runtime.md** describes the runtime: its memory, what a program must supply (PROGSTRT,
+  PROGSAFE, the restart tables), its calling conventions, and where it departs from Luminary.
 
 ---
 
@@ -742,7 +755,7 @@ phases add variants and fields, not new layers.
 | Keep LALRPOP, or write a parser by hand | Keep LALRPOP behind our own lexer. Revisit only if its error recovery gives poor messages, which phase 0's snapshots will show. | checkpoint A |
 | The IR shapes in section 5 | As sketched, written up in `docs/ir.md` and reviewed | checkpoint A |
 | How much of Luminary to extract | **Decided (Ryan, 26 Dec):** copy each piece into `runtime/` when a phase first needs it, since we will change it. Only what the design lowers onto. Never a rewrite. | phase 2 start |
-| The runtime interface format | `interface.moon` with `extern` (section 8) | checkpoint C |
+| The runtime interface format | **Proposed, for review at checkpoint C:** `interface.moon` with `extern fn` and `extern output` (section 8, docs/runtime.md section 5) | checkpoint C |
 | An in-process AGC simulator | **Decided (Ryan, 26 Dec): not yet.** yaAGC stays the oracle, patched to run unpaced (11.4). If sweeps or generated tests are too slow with yaAGC, write a small Rust simulator behind the `Oracle` trait, using `agc`'s ISA table, and cross-check it against yaAGC on every program in the suite. The trigger is a measured number, not a guess: say, a full sweep of the phase 3 tests taking over 10 minutes. | after phase 3, on measurements |
 | Our own assembler instead of yaYUL | **No.** yaYUL is the reference assembler for this code, and the runtime is written for it. | — |
 | Multi-file programs and modules | One module system with `use`, resolved in HIR, replacing `inc`; whole-program compilation always | phase 1 |

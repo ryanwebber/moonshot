@@ -56,12 +56,16 @@ Two things in yaAGC catch hand-written programs out:
 - **Fill the whole interrupt vector table** (04000 to 04053). An interrupt you didn't expect, such
   as DOWNRUPT, otherwise lands in whatever code follows the vectors.
 
-And two in yaYUL:
+And in yaYUL, and its symbols in the debugger:
 - **The last two words of every fixed bank are its checksum** (05776 and 05777 in bank 02).
   yaYUL writes them over whatever was assembled there, without a warning. Keep code and constants
   below them.
 - **`SU`, `DV`, `TS`, `LXCH`, `DAS` and the other erasable-only instructions take a 10-bit
   address.** A constant in fixed memory is "Operand out of range": copy it to erasable first.
+- **A plain `TC` into another switched bank assembles without a word.** It jumps to the same
+  address in the current bank. Call across banks with `BANKCALL`.
+- **A breakpoint can't be set on a label defined with `EQUALS`** (yaAGC's debugger says "Illegal
+  syntax for break"), so the harness can't stop at one. Put the point on an instruction.
 
 ## Without yaYUL and yaAGC
 

@@ -359,3 +359,89 @@ fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
         shown.join("\n")
     );
 }
+
+/// One `extern` declaration in `runtime/interface.moon`: its label, and its cost if it declares one.
+#[derive(Debug)]
+struct Extern {
+    label: String,
+    cost: Option<u64>,
+}
+
+/// The declarations in `runtime/interface.moon`, read just far enough to check them. The compiler
+/// has the real parser.
+fn interface() -> Vec<Extern> {
+    let path = runtime_dir().join("interface.moon");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let field = |body: &str, name: &str| -> Option<String> {
+        let start = body.find(&format!("{name}: "))? + name.len() + 2;
+        let value = &body[start..];
+        Some(value[..value.find([',', '\n', '}']).unwrap_or(value.len())].trim().to_owned())
+    };
+    text.split("\nextern ")
+        .skip(1)
+        .map(|declaration| {
+            let body = &declaration[declaration.find('{').unwrap()..];
+            let label = field(body, "label").expect("every extern has a label");
+            Extern {
+                label: label.trim_matches('"').to_owned(),
+                cost: field(body, "cost").map(|cost| cost.strip_suffix("mct").unwrap().parse().unwrap()),
+            }
+        })
+        .collect()
+}
+
+/// The names in a yaYUL listing's symbol table, whose entries read `12,F:   NAME   05,2000`.
+fn symbols(listing: &str) -> Vec<&str> {
+    let table = &listing[listing.find("\nSymbol Table\n").unwrap()..];
+    let tokens: Vec<&str> = table.split_whitespace().collect();
+    tokens
+        .windows(2)
+        .filter(|pair| pair[0].ends_with(':') && pair[0].contains(','))
+        .map(|pair| pair[1])
+        .collect()
+}
+
+/// Every label `runtime/interface.moon` names is in the runtime, and every cost it declares is the
+/// one yaAGC measures, from the calling TC to the instruction after the calling sequence.
+#[test]
+fn the_interface_matches_the_runtime() {
+    // The points in tests/runtime/costs.agc around each call.
+    let measured = [
+        ("CLOCKNOW", "NOWCALL", "NOWBACK"),
+        ("ENGINEON", "NOWBACK", "ONBACK"),
+        ("ENGINOFF", "ONBACK", "OFFBACK"),
+        ("T5START", "T5ONCALL", "T5ONBACK"),
+        ("T5STOP", "T5ONBACK", "T5OFBACK"),
+    ];
+    let externs = interface();
+    assert!(!externs.is_empty(), "no extern declarations read");
+
+    let Some(program) = Program::assemble("costs") else { return };
+    let symbols = symbols(&program.rope.listing);
+    let missing: Vec<&str> = externs
+        .iter()
+        .map(|e| e.label.as_str())
+        .filter(|label| !symbols.contains(label))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "labels interface.moon names that the runtime doesn't have: {missing:?}"
+    );
+
+    let script = measured
+        .iter()
+        .fold(Script::to_exit(), |script, (_, from, to)| script.point(*from).point(*to));
+    let observation = program.run(&script).unwrap();
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    for e in &externs {
+        let Some(cost) = e.cost else { continue };
+        let (_, from, to) = measured
+            .iter()
+            .find(|(label, ..)| *label == e.label)
+            .unwrap_or_else(|| panic!("{} declares a cost that costs.agc doesn't measure", e.label));
+        let actual = observation
+            .cycles_between(from, to)
+            .unwrap_or_else(|| panic!("{from} to {to} never ran"));
+        assert_eq!(actual, cost, "{} costs {actual} mct, interface.moon says {cost}", e.label);
+    }
+}

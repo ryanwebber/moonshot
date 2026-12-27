@@ -30,3 +30,4 @@ $runtime/adapted/commit.agc
 $runtime/adapted/escalate.agc
 $runtime/adapted/t5disp.agc
 $runtime/adapted/latch.agc
+$runtime/clock.agc

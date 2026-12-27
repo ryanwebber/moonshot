@@ -11,8 +11,8 @@
 #		code: it marks the call in TEMPSW2, which PHASCHNG sets to 1 and
 #		2PHSCHNG to 0 or BIT15, with 2, and BELOW4 in
 #		PHASE_TABLE_MAINTENANCE.agc skips the RELINT for a 2. Like PHASCHNG,
-#		it uses the ITEMP and RUPTREG temporaries, so no interrupt handler
-#		may call it.
+#		it uses the ITEMP and RUPTREG temporaries, so a caller in an interrupt
+#		(a task's commit routine) must hold nothing in them across the call.
 #
 #		CALLING SEQUENCE
 #			INHINT

@@ -1,0 +1,83 @@
+// The runtime's interface: everything the compiler knows about the runtime it emits against.
+// docs/runtime.md describes the format. The compiler reads this file and nothing else about the
+// runtime; the harness checks it against the assembled runtime (crates/harness/tests/runtime.rs,
+// `the_interface_matches_the_runtime`): every label exists, and every cost is what yaAGC measures.
+//
+// Costs count memory cycles from the calling TC through the return to the instruction after the
+// calling sequence (a return through `TC Q` is 2 of them). An entry with no cost has one that
+// depends on its arguments or on the state of the runtime; phase 5 bounds it.
+
+// Functions a program calls.
+
+extern fn $clock::now() -> time {
+    label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any, interp: false,
+    interrupts: any, result: AL,
+}
+
+extern fn alarm(code: int) {
+    label: "ALARM", effect: repeatable, contexts: any, interp: false,
+    interrupts: releases, pass: { code: inline },
+}
+
+// Outputs (semantics 13). Entries that name the same latch are one output, with one writer.
+
+extern output $dps::engine_on() {
+    label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt], interp: false,
+    interrupts: inhibited, latch: "ENGONFLG",
+}
+
+extern output $dps::engine_off() {
+    label: "ENGINOFF", effect: repeatable, cost: 19mct, contexts: [job, interrupt], interp: false,
+    interrupts: inhibited, latch: "ENGONFLG",
+}
+
+// The calling sequences lowering uses. A program can't name `$runtime::`; these have no effect,
+// since the analyses see the yield, start or commit they lower, not the call.
+
+extern fn $runtime::commit(routine: Cadr, group: int) {
+    label: "COMMIT", contexts: [job, interrupt, pinball], interp: false,
+    interrupts: inhibited, pass: { routine: A, group: inline },
+}
+
+extern fn $runtime::phase_change(phase: Phase) {
+    label: "PHSCHNGX", contexts: [job, interrupt, pinball, restart], interp: false,
+    interrupts: inhibited, pass: { phase: inline },
+}
+
+extern fn $runtime::start(job: Job, priority: int) {
+    label: "NOVAC", contexts: any, interp: false,
+    interrupts: inhibits, pass: { priority: A, job: inline2 },
+}
+
+extern fn $runtime::schedule(task: Task, after: int) {
+    label: "WAITLIST", contexts: any, interp: false,
+    interrupts: inhibits, pass: { after: A, task: inline2 },
+}
+
+extern fn $runtime::sleep(after: int) {
+    label: "DELAYJOB", contexts: [job], interp: false,
+    interrupts: releases, pass: { after: A },
+}
+
+extern fn $runtime::end_job() {
+    label: "ENDOFJOB", contexts: [job, pinball], interp: false, returns: false,
+}
+
+extern fn $runtime::end_task() {
+    label: "TASKOVER", contexts: [interrupt], interp: false, returns: false,
+}
+
+extern fn $runtime::t5_start(task: Task, period: int) {
+    label: "T5START", cost: 27mct, contexts: any, interp: false,
+    interrupts: inhibited, pass: { period: A, task: inline2 },
+}
+
+extern fn $runtime::t5_stop() {
+    label: "T5STOP", cost: 7mct, contexts: any, interp: false,
+    interrupts: any,
+}
+
+extern fn $runtime::abort(code: int) {
+    label: "POODOO", contexts: any, interp: false,
+    returns: false, pass: { code: inline },
+}
