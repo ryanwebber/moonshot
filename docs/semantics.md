@@ -43,7 +43,8 @@ against the Virtual AGC sources (pinned at tag 20221005) before anything is buil
    memory doesn't belong in the language.
 2. **Safe by default, unsafe by declaration.** Arithmetic is checked. Scales and units are
    checked. Shared data has one writer and reads are never torn. Loops are bounded. Each relaxation is
-   spelled out at the point of use (`saturate`, `wrap`, `@asm unsafe`).
+   spelled out where it applies: `saturate` and `wrap` at the operation, `on_error: continue` on
+   the job or program, and `@asm` blocks, which nothing checks.
 3. **Restarts are part of the language.** A program has to survive a hardware restart in the
    middle of anything, as Luminary did. States, values and checkpoints say what survives. The
    compiler generates the phase bookkeeping that Luminary's programmers wrote by hand.
@@ -68,10 +69,13 @@ The whole list:
 | Declarations | `type` `enum` `const` `shared` `sub` `state` `job` `task` `program` `noun` `verb` |
 | Statements | `let` `var` `if` `else` `match` `for` `in` `while` `bound` `return` `goto` `done` `yield` `start` |
 | Expressions | `as` `not` `and` `or` `true` `false` |
-| Contextual (only after `yield` or `@asm`) | `after` `at` `unsafe` |
+| Contextual (only after `yield`) | `after` `at` |
 
 Everything else is a name: intrinsics such as `saturate` and `clamp`, runtime functions such as
-`change_program`, and `Some` and `None`.
+`$program::change`, and `Some` and `None`. `_` is the wildcard pattern in `match`.
+
+Annotations (`@period`, `@budget` and the rest, section 12.2) are written before the declaration
+they apply to.
 
 ## 2. Types and scaling
 
@@ -117,7 +121,9 @@ The other types:
 | `Option<T>` | T plus 1 word | a value that may be missing, such as a stale radar reading. `match` must handle `None`. |
 
 There are no user-defined generic types, arrays (beyond `vec` and `mat`), strings or pointers.
-`vec`, `mat` and `Option` are built in.
+`vec`, `mat` and `Option` are built in. So are three types that name declarations: `Task` (a
+declared `task`, for `$waitlist::schedule`), `Noun` (a declared `noun`) and `Key` (the crew's
+response to a flash: `Key::Proceed`, `Key::Enter` or `Key::Terminate`).
 
 ### 2.1.1 Records
 
@@ -155,17 +161,21 @@ combine under `*` and `/`. They must match under `+`, `-` and comparison. A type
 dimensionless. Units are a compile-time check and generate no code. A conversion between units of
 the same dimension (section 2.4) generates a multiply by a constant.
 
-There are four dimensions: length, time, mass and angle. A unit's dimension is a product of
-their powers, so `m/s2`, `1/s` and the Moon's `GM` in `m3/s2` all work without being listed. The
-named units are fixed, and limited to what AGC programs need:
+There are three dimensions: length, time and mass. A unit's dimension is a product of their
+powers, so `m/s2`, `1/s` and the Moon's `GM` in `m3/s2` all work without being listed. The named
+units are fixed, and limited to what AGC programs need:
 
 | Dimension | Units | Why |
 |---|---|---|
 | length | `m`, `ft`, `nmi` | guidance works in metres; the crew saw feet and nautical miles |
-| time | `cs`, `ms`, `s` | the AGC clock counts centiseconds |
+| time | `cs`, `ms`, `s`, `mct` | the AGC clock counts centiseconds; budgets count memory cycles (1 mct = 11.72 µs) |
 | mass | `kg` | |
-| force | `N` (= `kg·m/s2`) | thrust |
-| angle | `rev`, `rad`, `deg` | CDU and IMU angles are fractions of a revolution; displays use degrees |
+| length × mass / time² | `N` (= `kg·m/s2`) | thrust |
+| none | `rev`, `rad`, `deg` | angles |
+
+Angles are dimensionless, as in physics, so `rad/s` is a rate and `m * rad` is a length. But they
+keep their name, so an angle in `deg` can't be added to one in `rev` without an `as`, which
+multiplies by the factor. CDU and IMU angles are fractions of a revolution; displays use degrees.
 
 Programs can't define new units.
 
@@ -181,8 +191,11 @@ type Accel     = sp<B4, m/s2>;     // ±16 m/s², about 0.001 m/s² resolution
 
 A numeric literal is an exact decimal until it gets a type. It gets its type from context: the
 declared type of what it's assigned to, or the other operand of `+`, `-` or a comparison, or the
-parameter it's passed to. In `*` and `/`, a literal with no type from context is given the smallest
-single-precision scale that holds it.
+parameter it's passed to. Against a ranged type (section 2.5), a literal takes the base type, so
+`commanded + 1.0 m/s` type-checks and range analysis decides whether it fits. In `*` and `/`, a
+literal with no type from context is given the smallest single-precision scale that holds it. A
+`let` with no type and only a literal, such as `let a = 3`, is an `int` if the literal is a whole
+number, and an error otherwise.
 
 The compiler rounds a literal to the nearest representable value. It rejects one that doesn't
 fit, and warns when rounding changes the value by more than 0.1%.
@@ -194,9 +207,8 @@ let bad: Rate   = 600.0 m/s;      // error: 600 m/s does not fit sp<B9, m/s> (ma
 let c: Rate     = 0.3048 m/s;     // warning: rounds to 0.3125 m/s (2.5% error); use a finer scale
 ```
 
-Durations are written with `cs`, `ms` or `s`. Time units convert at compile time: in a `cs`
-context, `2s` is 200 cs. A duration that doesn't land on a whole number of the target type's
-resolution is an error.
+Durations are written with `cs`, `ms`, `s` or `mct`. They're literals like any other: in a `cs`
+context, `2s` is exactly 200 cs, and `15ms` rounds to 2 cs with the usual warning.
 
 ### 2.4 Conversions
 
@@ -211,7 +223,8 @@ resolution is an error.
 - `as` also converts between units of the same dimension, such as `x as dp<B24, ft>` or `t as
   sp<B14, s>` from `cs`. It inserts a multiply by the constant factor, and a range check if the
   result could overflow. It never converts between dimensions: `m` to `m/s` is a compile error.
-- `as` may drop a unit when the target has none, as in `t as int`. The scale must hold the range.
+- `as` may drop a unit when the target has none, as in `t as int`. It's an ordinary `as`:
+  checked if the range could be lost, free if not.
 
 ### 2.5 Ranged types
 
@@ -231,7 +244,12 @@ type Slot   = int in 0..7;
 - The point is the range analysis. Without declared ranges, it knows nothing about a parameter or
   value beyond its scale, so every boundary between states and subs puts checks back in. With
   them, a check is paid once, where the value enters the range, and is free everywhere after.
-- `for i in 0..2` gives `i` the type `int in 0..2`, so `v[i]` on a `vec` needs no index check.
+- `for i in 0..2` gives `i` the type `int in 0..2`, so `v[i]` on a `vec` needs no index check. An
+  index must have a type in `0..2`; anything else needs a `clamp` or an `as` first.
+- **Arithmetic forgets ranges.** `a + b` on two `Cmd`s is a `Rate` (the base type), and range
+  analysis knows its range. Getting it back into `Cmd` follows the rules above. The arms of an
+  `if` or `match` used as a value unify the same way: each arm converts implicitly to the first
+  arm's type, or it's an error.
 
 ## 3. Arithmetic and safety
 
@@ -246,11 +264,21 @@ S and D below stand for single and double precision. "Basic" means ordinary AGC 
 | S `*` S | `dp<B(a+b)>`; units multiply | `MP`, which gives the double-length product. Basic. |
 | D `*` S | `dp<B(a+b)>` | two `MP`s and an add, through a small runtime routine. Basic. |
 | D `*` D | `dp<B(a+b)>` | `DMP`. Interp. |
-| S `/` S, D `/` S | `sp<B(a−b)>`; units divide | `DV` divides a double-length dividend in A and L by a single-length divisor, giving a single-length quotient. Basic. |
-| D `/` D | `dp<B(a−b)>` | `DDV`. Interp. |
+| S `/` S, D `/` S | `sp`; units divide. The scale comes from context (below). | `DV` divides a double-length dividend in A and L by a single-length divisor, giving a single-length quotient. Basic. |
+| D `/` D | `dp`, scaled the same way | `DDV`. Interp. |
 | `-a`, `abs(a)` | the same type | `CS`, or `CCS`-based. Can't overflow. Basic. |
 | `a < b` and the other comparisons | `bool`. The operands must have the same unit. `−0` and `+0` compare equal. | basic |
-| `vec` and `mat` operations: `v * s`, `dot`, `cross`, `unit`, `m * v`, `abs(v)` | per operation; scales add as for `*` | Interp |
+| element by element on `vec<sp>`: `a + b`, `a - b`, `v * s` | as for the scalar operation, per component | basic: three of each |
+| `vec<dp>` and `mat`: the same, and `m * v` | as for `*`, at B(a+b), plus 2 for `m * v` (three terms summed) | Interp |
+| `dot(a, b)` | B(a+b+2): three products summed | Interp |
+| `cross(a, b)` | B(a+b+1): two products differenced | Interp |
+| `abs(v)` (length), `unit(v)` | B(k+1); `unit` is B1 and dimensionless | Interp |
+| `sqrt(x)`, `sin(x)`, `cos(x)`, `asin(x)`, `acos(x)` | `sqrt` of B2k is Bk; the trigonometric functions take and give `rev` or B1 *(scaling to confirm against the interpreter)* | Interp |
+
+**The scale of a quotient** is the scale of what it's assigned or converted to: `let t: Seconds =
+h / v` divides straight into `Seconds`, and so does `(h / v) as Seconds`. That's how Luminary
+programmers chose their quotients, by shifting the dividend first. With no type from context it's
+B(a−b). Either way, a quotient that doesn't fit its scale is a failed division guard (section 3.2).
 
 Scalar `sp` and `dp` arithmetic is all basic except `D * D` and `D / D`.
 
@@ -287,22 +315,25 @@ checked. `clamp(x, lo: a, hi: b)` is an ordinary bound, not a failure handler.
 - conditions on the current path (inside `if remaining > 0`, `remaining` is at least 1).
 
 It omits checks it can prove unnecessary, so safety doesn't cost fixed memory where it isn't
-needed. A check that can be proved always to fail is a compile error. A `var` or value is known
+needed. A check that can be proved always to fail is a warning, because the code may be on a path
+that never runs, and the check stays in. A `var` or value is known
 only by its type's range after it's assigned. The build's report lists every check that remains,
 so the programmer can see where failures can still happen.
 
 ### 3.3 Minus zero
 
-Ones' complement has a −0. All comparisons treat ±0 as equal, so `x == 0` is true for both. Values
+Ones' complement has a −0. It arises from arithmetic (adding a number to its negative gives −0, and so does negating +0) and in a `dp` whose two words have different signs. All comparisons treat ±0 as equal, so
+`x == 0` is true for both, and the compiler normalises a `dp`'s signs where it matters. Values
 read from hardware are normalised to +0 when they're stored. Only `@asm` can observe −0.
 
 ### 3.4 The interpreter
 
-`vec` and `mat` operations, `D * D` and `D / D` compile to Luminary's interpreter: `TC INTPRET`,
-packed opcode pairs, `STORE`/`STODL`, the push-down list and `EXIT`. The developer doesn't choose
-which code runs where; the compiler does, from the types. Interpretive code runs only in a job that
-has a VAC area (section 8.1). Using an interpretive operation in a `task` or an extended verb is a
-compile error. Basic `sp` and `dp` arithmetic is allowed in both.
+`vec<dp>` and `mat` operations, `D * D`, `D / D` and the math functions compile to Luminary's
+interpreter: `TC INTPRET`, packed opcode pairs, `STORE`/`STODL`, the push-down list and `EXIT`.
+The developer doesn't choose which code runs where; the compiler does, from the types.
+Interpretive code runs only in a job that has a VAC area (section 8.1). Using an interpretive
+operation in a `task` or an extended verb is a compile error; a verb that needs one starts a job.
+Basic `sp` and `dp` arithmetic, including element-by-element `vec<sp>`, is allowed everywhere.
 
 ```moonshot
 let g: vec<dp<B2, m/s2>> = unit(r) * (-GM_MOON / dot(r, r));
@@ -363,9 +394,11 @@ sub clamp_rate(r: Rate, limit: Rate) -> Rate {
   **The compiler makes one copy per context that can reach the sub** (section 8.4). A sub called
   from two jobs, or from a job and a task, therefore can't corrupt itself, even if a job switch
   happens in the middle of a call. Copies that can never be live together share memory (section
-  11).
-- A sub is **pure** if it makes no runtime calls other than pure ones, and writes no values and no
-  shared data. Section 6.1 relies on this.
+  11). The AGC has no base register, so a sub's instructions name its workspace's addresses
+  directly, and each copy of the workspace needs its own copy of the code. That costs fixed
+  memory, which the memory report shows per sub. Most subs are reached from one context and cost
+  nothing extra.
+- A sub's effect (section 6.4) is inferred from what it calls.
 
 ### 5.2 Intrinsics
 
@@ -375,6 +408,7 @@ operator, and any further arguments by name:
 | Intrinsic | Meaning |
 |---|---|
 | `abs(x)`, `dot(a, b)`, `cross(a, b)`, `unit(v)` | math; `dot` and `cross` take both operands positionally |
+| `sqrt(x)`, `sin(x)`, `cos(x)`, `asin(x)`, `acos(x)` | interpretive math (section 3.1) |
 | `saturate(e)` | the outermost operation of `e` saturates instead of failing (section 3.2) |
 | `wrap(e)` | the outermost `+` or `-` of `e` wraps (section 3.2) |
 | `clamp(x, lo: a, hi: b)` | the result has the type of `x`, with its range narrowed to [a, b] (section 2.5). Literal bounds take the type of `x`. |
@@ -402,10 +436,10 @@ state countdown (from: int) [
    the `[values]` initialisers. The body reads and writes values and its own locals. The shorthand
    `[remaining]` means `[remaining: T = remaining]`, a value that keeps a parameter of the same
    name and type.
-2. **Initialisers run on `goto` entry, never on restart.** Initialisers may call only pure subs and
-   `pure` runtime functions (section 6.4), because a restart during staging runs them again.
+2. **Initialisers run on `goto` entry, never on restart.** Initialisers may call only
+   `repeatable` functions (section 6.4), because a restart during staging runs them again.
 3. **Changes to values are transactional between checkpoints.** Checkpoints are `yield`, `goto`
-   and `done`.
+   `done` and `$program::change`.
    - The body works on a **working copy** of each value it assigns. It reads its own writes.
    - At the next checkpoint the working copies are committed.
    - A restart discards uncommitted changes, and the working copies are reloaded from the committed
@@ -420,10 +454,14 @@ state countdown (from: int) [
       area. This step may read the current state's values freely, so `goto
       countdown(from: remaining - 1)` works. It's interruptible. A restart here resumes the old
       state.
-   2. **Commit.** `INHINT`. Set the group's *commit-pending* word. Copy staging and the working
-      copies into the committed values. `PHASCHNG` to (the job's group, S's entry phase). Clear
-      commit-pending. `RELINT`.
+   2. **Commit.** `INHINT`. Set the group's *commit-pending* word. Copy staging into S's values,
+      and the working copies of shared data into the shared data. The working copies of the old
+      state's values are dropped: S's values replace them. `PHASCHNG` to (the job's group, S's
+      entry phase). Clear commit-pending. `RELINT`.
    3. **Enter.** Jump to S's body.
+
+   A `yield` commits the same way, minus staging: the working copies of the state's values and of
+   shared data are copied in, and the phase is the yield's.
 
    GOJAM ignores `INHINT`, so a restart can land in the middle of the copy. The restart path checks
    each group's commit-pending word before anything else. If it's set, staging was complete,
@@ -451,26 +489,35 @@ one is always safe.
     loop. Values and locals persist.
   - **To start over**, `goto` the state itself. Values are rebuilt from their initialisers, and
     whatever must carry over is passed as a parameter (`goto countdown(from: remaining - 1)`).
-- `done` commits, ends the job (`ENDOFJOB`), and deactivates its restart group. The memory of its
-  values can then be reused.
-- A path through a state body that reaches the end with no `goto` or `done` is a compile error.
+- `done` commits, ends the job (`ENDOFJOB`), and deactivates its restart group. The deactivation
+  is part of the commit (a `PHASCHNG` to phase 0 inside it), so a restart sees either the job
+  still in its last state or the job gone, never a finished job that runs again. The memory of
+  its values can then be reused.
+- `$program::change(to: P)` also ends a state (section 9.1).
+- A path through a state body that reaches the end with no `goto`, `done` or program change is a
+  compile error.
 
 ### 6.4 Effects
 
 An effect is what a call does to the world outside the program's erasable memory. For AGC programs
-the question that matters is: **what happens if a restart makes it happen twice?** There are three
-answers, so three classes:
+the question that matters is: **what happens if a restart makes it happen twice?** There are two
+answers, so two classes:
 
-- `pure`: reads only, such as the clock or a sensor's last sample. Allowed anywhere, including
-  initialisers. Pure calls can also be moved, merged or dropped by the optimiser.
-- `idempotent`: repeating it is harmless because it sets an absolute value, such as the throttle
-  command, an engine-on discrete or a display selection. Allowed in bodies, but not in
-  initialisers.
-- `once`: repeating it does more, because it's incremental or irreversible, such as gyro torquing
-  pulses, CDU drive pulses or firing a pyro.
+- `repeatable`: doing it again is harmless. That covers reads (the clock, a sensor's last sample)
+  and writes of an absolute value (the throttle command, an engine-on discrete, a display
+  selection, an alarm). Allowed anywhere, including initialisers. The optimiser may drop a
+  repeatable call whose result is unused, but never merges or moves one, because a read of the
+  clock or a sensor gives a different answer at a different time.
+- `once`: doing it again does more, because it's incremental or irreversible, such as gyro
+  torquing pulses or CDU drive pulses.
+
+An earlier draft split `repeatable` into `pure` (reads) and `idempotent` (absolute writes). Nothing
+in the language treated them differently once the optimiser stopped moving reads, so they're one
+class.
 
 **Programs never write an effect; there's no syntax for it.** A `sub`'s effect is inferred as the
-strongest effect it calls, and `@asm` counts as `once`. The only place effects are written is the
+strongest effect it calls, and an `@asm` block is `once` unless it declares `effect: repeatable`
+(section 13). The only place effects are written is the
 runtime's interface (section 18), once per runtime function, by whoever writes the binding. That's
 because the runtime is assembly copied from Luminary, and the compiler can't tell from assembly
 whether a write to an output is absolute (the throttle) or incremental (gyro torquing pulses). A
@@ -482,12 +529,16 @@ can't see inside it: its worst-case cost, whether it uses the interpreter, and w
 call it. For code written in Moonshot the compiler works all three out itself.
 
 After a restart, code between the last checkpoint and the restart point runs again, so effects in
-that stretch can repeat. **A `once` effect must be followed immediately by a `yield`, or be the
-last thing before a `goto` or `done`.** The compiler enforces this. It narrows the window to a few
+that stretch can repeat. **A `once` call must be followed immediately by a `yield`, or be the
+last thing before a `goto` or `done`.** The rule applies where a state body makes the call. A sub
+that makes a `once` call is itself `once`, and the call must be the sub's last action, so the
+rule at the sub's call site covers it. The compiler enforces this. It narrows the window to a few
 instructions, but it can't close it: an effect on the outside world can't be part of an erasable
 commit. Each restart in the window can repeat the effect once, and a burst of restarts can repeat
-it several times. So `once` functions in the runtime are designed to tolerate repeats. For
-example, firing a pyro that has already fired does nothing.
+it several times. So `once` functions in the runtime are designed to tolerate repeats where they
+can, for example by journaling a pulse count before issuing it.
+
+A task can't make `once` calls (section 8.2): it has no checkpoints to put after them.
 
 The common runtime operations aren't `once`, because the runtime records them as part of the
 commit:
@@ -523,7 +574,7 @@ into internal phases:
 | Form | Committed with the checkpoint | Lowering | On restart |
 |---|---|---|---|
 | `yield` | nothing extra | the commit, then a priority check (section 8.1) | continue after the yield |
-| `yield after d` | the deadline, `now + d` | the same as `yield at` | the same as `yield at` |
+| `yield after d` | sugar for `yield at $clock::now() + d` | the same as `yield at` | the same as `yield at` |
 | `yield at t` | `t` | a Waitlist wake task, then `JOBSLEEP`; the task does `JOBWAKE`. Luminary's `DELAYJOB` may be the better fit *(to confirm)*. | re-arm for the remaining time, or wake at once if `t` has passed |
 | `yield $dsky::flash(…)` | the request | pinball's flash-and-wait | flash the same request again |
 
@@ -531,45 +582,52 @@ The bare `yield;` is for the middle of a long computation. It records a restart 
 restart doesn't repeat the expensive part, and it gives higher-priority jobs a chance to run. It
 also satisfies the rule in section 6.4 that a `once` effect must be followed by a `yield`.
 
-There's no "wait for a condition". Work that should happen when something occurs at interrupt
-level is a job that the task `start`s (section 8.2), which is how Luminary does it.
+There's no "wait for a condition". A job that should react to something polls it on its own
+cycle, or a periodic task that sees it `start`s a job (section 8.2), which is how Luminary does
+it.
 
 ## 8. Jobs, tasks and shared data
 
 ### 8.1 Jobs
 
 A job is a state machine run by the Executive. It's a Luminary job with a priority and a restart
-group.
+group. The compiler assigns the groups and their phases.
 
 ```moonshot
 job rod_guidance {
     priority: 22,
-    group:    3,                           // restart group; the compiler assigns phases
-    start:    rod_hold(rate: -1.0 m/s, seen: rod_clicks),
+    start:    rod_hold(rate: -1.0 m/s, seen: $lm::rod_clicks()),
     on_error: restart,                     // section 10
 }
 ```
 
 - A job is a singleton. `start rod_guidance` creates it in its `start:` state. The arguments
-  there are evaluated when the `start` runs, so they can read shared data: `start: rod_hold(rate:
-  -1.0 m/s, seen: rod_clicks)`.
-- **`start` is journaled like a `goto`:**
-  1. it stages the first state's initialisers;
-  2. under `INHINT` and commit-pending, it copies them in and activates the job's group with
-     `PHASCHNG`;
-  3. it creates the job, with `NOVAC`, or with `FINDVAC` if the job uses the interpreter (the
+  there are evaluated when the `start` runs, so they can read shared data and call repeatable
+  functions.
+- **`start` is journaled.**
+  1. It stages the first state's arguments and initialisers into the *starter's* staging area.
+  2. Under `INHINT` and commit-pending, it copies them into the new job's values and activates
+     the new job's group with `PHASCHNG`. A `start` from a job happens in the starting job's next
+     commit, along with its own; a `start` from a task happens at once, since the task already
+     runs with interrupts inhibited.
+  3. It creates the job, with `NOVAC`, or with `FINDVAC` if the job uses the interpreter (the
      compiler infers which).
 
   If a restart lands after step 2, the restart path creates the job from the group's phase, even
   if the `NOVAC` never happened. That's how Luminary's restart tables re-create jobs.
-- Starting a job that's already running raises `ALM_JOB_RUNNING`. Overload is an alarm, not a
-  silent duplicate.
+- **Starting a job that's already running** is tested inside the commit, so it can't race with
+  the job ending. The `start` is dropped and `ALM_JOB_RUNNING` is raised as a plain alarm: the
+  running job carries on, and the starter isn't affected. Overload shows on the PROG light rather
+  than as a silent duplicate.
 - A higher-priority job pre-empts at the next priority check. In Luminary that's `CCS NEWJOB` then
   `TC CHANG1` *(to confirm)*, or at `ENDOFJOB` and `JOBSLEEP`. The compiler inserts priority checks
   at suspension points and at the back-edges of long loops, including loops inside subs, according
   to the timing analysis (section 12).
-- A file with `state main` and no `job` or `program` declarations is a test program. The compiler
-  wraps it in `job main { priority: 1, group: 1, start: main(), on_error: abort }`.
+- A state may belong to only one job. A state reachable by `goto` from two jobs' `start:` states
+  is a compile error, because its values and phases belong to one restart group.
+- **Test programs.** A file with no `program` is a test program: every job in it is started at a
+  fresh start. A file with `state main` and no `job` gets
+  `job main { priority: 1, start: main(), on_error: abort }`.
 
 ### 8.2 Tasks
 
@@ -585,30 +643,36 @@ task read_radar() {
 ```
 
 The compiler restricts tasks:
-- no `yield`, `goto`, interpretive operations, or `once` effects;
-- every loop has a constant bound;
+- no `yield`, `goto`, interpretive operations, or `once` calls;
 - the worst case fits the task's `@budget`, or 1 ms (about 85 MCT) if there isn't one;
 - a task may `start` a job, `$waitlist::schedule` a task, and write shared data it owns.
 
-**Scheduling.**
-- `@period(t)` makes a task recurring: the task reschedules itself at its end, and the period
-  feeds the load analysis.
-- A task can also be scheduled from a job, with `$waitlist::schedule(task: …, after: …)`. That's
-  committed with the job's next checkpoint (section 6.4).
-- A task can also be scheduled by the runtime on an event, such as a switch change. Its
-  `@period` is then the shortest interval between events, which the load analysis assumes. If
-  events come faster, the runtime raises an alarm.
+**Scheduling.** A task runs in one of two ways:
+- `@period(t)` makes it periodic: it runs every `t` while its program is selected. It's
+  rescheduled from its *nominal* time (the time it was due), not from when it ran, so it doesn't
+  drift. The period feeds the load analysis.
+- Without `@period`, it runs only when a job or task schedules it, with
+  `$waitlist::schedule(task: …, after: …)`. From a job that's committed with the job's next
+  checkpoint (section 6.4).
+
+Hardware events, such as a click of the ROD switch, aren't tasks. The runtime handles them, as
+Luminary does, and exposes what a program needs as a repeatable read, such as the running total
+`$lm::rod_clicks()`. A job compares it with the total it last saw, so no event is lost and none is
+counted twice.
 
 **Restarts.** A restart empties the Waitlist. The restart path re-establishes:
-- every `@period` task of the selected program;
-- every task a job had scheduled and committed;
+- every `@period` task of the selected program, at its next nominal time after the restart. The
+  nominal times are kept in erasable that is never overlaid, so a restart neither skips a period
+  nor runs one twice in quick succession;
+- every task a job had scheduled and committed. Its record is cleared when it starts, so a
+  restart after that doesn't run it again;
 - every job's pending `yield` timer.
 
 A task's own writes take effect at once; they aren't transactional. A GOJAM in the middle of a
 task's few instructions is the one window the language doesn't close. So tasks are written
 **read, compute, store**: the stored result depends only on things the task read, never on a
-half-updated earlier store. Then a re-run after a restart is harmless. Section 16.4 shows the
-pattern with the accelerometer counters.
+half-updated earlier store. Then a re-run after a restart is harmless. Section 16.5's
+`read_radar` is the simplest case: it reads one sample and stores it.
 
 **The digital autopilot isn't a task.** The DAP is the LM's attitude control: about ten times a
 second it compares the LM's attitude with the commanded one, fires RCS jets, and trims the descent
@@ -627,13 +691,14 @@ shared altitude_rate: Option<Rate> = None;           // written by a task
 shared velocity: vec<dp<B13, m/s>> = [0.0, 0.0, 0.0] m/s;  // written by a job
 ```
 
-- **One writer.** Every shared variable has exactly one writer context: one job, or the interrupt
-  context (section 8.4). A write from anywhere else is a compile error.
+- **One writer.** Every shared variable has exactly one writer context (section 8.4): one job,
+  the interrupt context, or the pinball context. A write from anywhere else is a compile error.
 - **Initialised once.** Shared data is initialised at a fresh start (power-up, or `V36`). After
   that it keeps its value across restarts and program changes. A program that needs a fresh value
   sets it itself.
 - **Writes from a job are transactional.** They go into the job's working copy and are committed at
-  its checkpoints (rule 3). Every reader sees only committed values.
+  its checkpoints (rule 3). Every reader sees only committed values. The pinball context works
+  the same way: an extended verb's or a load's writes are committed when it finishes.
 - **Writes from the interrupt context take effect at once** (section 8.2).
 - **Reads are never torn.** A multi-word value written at interrupt level can change halfway
   through a job's read, leaving a `dp` with the high word old and the low word new. This was a real
@@ -652,34 +717,43 @@ shared velocity: vec<dp<B13, m/s>> = [0.0, 0.0, 0.0] m/s;  // written by a job
 
 The contexts are:
 - each job;
-- the interrupt context, shared by all tasks and extended verbs, which can't pre-empt each other;
+- the interrupt context, shared by all tasks, which can't pre-empt each other;
+- the pinball context: pinball's own job, in which extended verbs and noun loads run (section
+  9.3). It's a job like any other for pre-emption and torn reads, but it has no states and
+  can't `yield`;
 - the restart path.
 
 For every `sub`, the compiler works out which contexts can reach it and gives it one workspace copy
-for each. That's what makes static workspaces safe with concurrency. It holds even when a job
-switch happens in the middle of a call, because the other job has its own copy.
+for each (section 5.1). That's what makes static workspaces safe with concurrency. It holds even
+when a job switch happens in the middle of a call, because the other job has its own copy.
 
 ## 9. Programs, nouns and verbs (the DSKY)
 
 ### 9.1 Programs (major modes)
 
 ```moonshot
+@load_limit(85%)
 program P66 "rate of descent" {
     jobs:     [rod_guidance],
     tasks:    [read_radar],
-    on_error: restart,             // for its tasks and extended verbs (section 10)
-    @load_limit(85%),
+    on_error: restart,             // for its tasks, extended verbs and loads (section 10)
 }
 ```
 
-- A program is selected with `V37 E 66 E`, or from code with `change_program(P66)`, which is how
-  Luminary moves from P63 to P64 automatically.
-- **Entering** a program starts its jobs and its `@period` tasks. **Leaving** it stops all of them;
-  the runtime enforces this. That's what lets the compiler overlap the job values of different
-  programs.
-- `change_program(P)` doesn't return. It's journaled: one commit records the new major mode and
-  activates the new program's groups. The old program's jobs, including the caller, are ended. A
-  restart before the commit continues in the old program; a restart after it starts the new one.
+- A program is selected with `V37 E 66 E`, or from code with `$program::change(to: P66)`, which is
+  how Luminary moves from P63 to P64 automatically. In Luminary a click of the ROD switch in P64
+  enters P66 *(to confirm)*; here that's P64's guidance job seeing `$lm::rod_clicks()` change.
+- **Entering** a program starts its jobs and its `@period` tasks. **Leaving** it stops the old
+  program's jobs and tasks that the new one doesn't list; the runtime enforces this. A job or
+  task listed in both keeps running undisturbed. Overlapping the job values of different programs
+  (section 11) is worked out per job, from which programs list it.
+- `$program::change(to: P)` doesn't return. It's journaled: one commit records the new major mode,
+  commits the caller's working copies, activates the groups of the new program's jobs and
+  deactivates the groups of the old jobs that end. A job that ends doesn't stop at once: the
+  generated priority checks and yields test whether its group is still active, and end it there.
+  A restart before the commit continues in the old program; a restart after it starts the new one.
+- A job listed in P can't call `$program::change(to: P)`; that's a compile error. It would end
+  the state it's called from with nowhere to go.
 - The PROG display shows the current program.
 
 ### 9.2 Nouns
@@ -690,18 +764,27 @@ A noun is a display or load descriptor: which values appear in R1 to R3, and how
 noun N60 {
     r1: display(horizontal_velocity, fmt: "xxxx.x", unit: ft/s),
     r2: display(altitude_rate,       fmt: "xxxx.x", unit: ft/s),
-    r3: display(altitude,            fmt: "xxxxx",  unit: ft),
+    r3: display(altitude,            fmt: "xxxxx",  unit: ft),    // declared in 0..30 km: fits
+}
+
+noun N89 {
+    r1: load(landing_site_lat, fmt: "xxx.xx", unit: deg),        // V25 N89: the crew keys it in
 }
 ```
 
 - A noun names `shared` data, which is never overlaid and always valid. An `Option` shows as a
   blank register when it's `None`.
-- The compiler converts units for display: the crew saw feet, the guidance works in metres.
+- `display(x, …)` shows a value; `load(x, …)` also lets the crew key one in with V21 to V25. A
+  loaded variable's writer is the pinball context (section 8.4), so nothing else may write it.
+  The keyed value is range-checked against the variable's type before it's stored; a value out of
+  range is rejected with the operator error light, as pinball does.
+- The compiler converts units for display and load: the crew saw feet, the guidance works in
+  metres. It checks that the format can show the variable's whole range, after conversion, or the
+  noun is an error.
 - The compiler generates the noun tables in the format Luminary's pinball reads: the address,
   scale and format code for each register *(to confirm the table format)*. Pinball itself is
-  copied from Luminary, unchanged as far as possible.
-- Pinball runs at job level, so the generated tables read multi-word values with interrupts
-  inhibited where section 8.3 says they must be.
+  copied from Luminary, with two changes: it reads multi-word values with interrupts inhibited
+  where section 8.3 says they must be, and it blanks a register for `None`.
 
 **Why the language declares nouns, rather than using Luminary's noun tables directly.** A thinner
 layer would mean less compiler work, but Luminary's tables point at fixed erasable addresses, and
@@ -721,8 +804,10 @@ verb V58 "enable/disable R2 radar" {
 }
 ```
 
-An extended verb runs in the interrupt context, under the same restrictions as a task: no `yield`,
-bounded, and it writes only data that the interrupt context owns.
+An extended verb runs in the pinball context (section 8.4), at job level, as Luminary's do. It
+runs to completion: no `yield`, no interpretive operations, and only bounded loops. It writes
+only data that the pinball context owns, and its writes are committed when it finishes, so a
+restart in the middle leaves no half-done verb. A verb that needs more starts a job.
 
 ### 9.4 Crew dialogue
 
@@ -753,8 +838,8 @@ most recent. The runtime raises the Executive overflow alarms 1201 and 1202 itse
 
 A failed safety check is handled according to a policy. The failed checks are: overflow, a
 division guard, a narrowing `as`, a `while` bound running out with no `else`, and `check`. The
-policy is the job's `on_error` for code in a job, and the program's `on_error` for its tasks and
-extended verbs.
+policy is the job's `on_error` for code in a job, and the program's `on_error` for its tasks,
+extended verbs and noun loads.
 
 **`on_error` is required** on every job and every program. No default would be obvious. Luminary
 chose case by case: a restart for Executive overload (the 1202s), an abort for a failure that made
@@ -824,7 +909,7 @@ Static analysis answers "is there time?", with annotations for what the compiler
 | Annotation | On | Meaning |
 |---|---|---|
 | `@budget(t)` | task, verb, sub, state | WCET must be ≤ t (in `mct`, `ms` or `cs`); otherwise it's an error. On a state, it applies to each segment. |
-| `@period(t)` | task, job | the activation period, or for a task scheduled by events the shortest interval between them; for the load analysis |
+| `@period(t)` | task, job | on a task, makes it periodic (section 8.2). On a job, declares how often it's activated, when the compiler can't work that out. |
 | `@deadline(t)` | job, state | each segment must finish within `t` of the job waking, including pre-emption by higher priorities |
 | `@load_limit(p)` | program | the total CPU load must be ≤ p |
 | `@background(p)` | program | load the program can't see, such as cycle stealing by PIPA and CDU counter increments, a DAP owned by the runtime, and downlink |
@@ -832,16 +917,20 @@ Static analysis answers "is there time?", with annotations for what the compiler
 ### 12.3 The load check
 
 For each program, the compiler adds up:
-- WCET / period for each periodic task and job;
-- WCET × rate for each event task;
+- WCET / period for each periodic task;
+- WCET / period for each job. A job's activation rate is worked out from what wakes it: its own
+  `yield at` and `yield after` cycle, or the rate of the task or job that starts it. Where that
+  can't be worked out, such as a job started by a crew verb, the job needs `@period`, or it's an
+  error;
 - the runtime's interrupt handlers;
 - `@background`.
 
 It compares the total with `@load_limit`. For deadlines it runs a standard response-time analysis
 over the priorities. The report shows the margin per program.
 
-On Apollo 11 the 1202s came from radar cycle stealing that nobody had planned for. With the
-background declared honestly, that would show up here as "load 103%" at compile time.
+On Apollo 11 the 1202s came from cycle stealing by the rendezvous radar's CDUs, which nobody had
+planned for. With the background declared honestly, that would show up here as "load 103%" at
+compile time.
 
 ### 12.4 Capacity
 
@@ -851,8 +940,7 @@ The runtime has fixed tables. The compiler checks the worst case against each:
 - **Waitlist slots**: periodic tasks, scheduled tasks and `yield` timers that can be pending at
   once (Luminary has 8 or 9 *(to confirm)*).
 
-Running out of any of these at runtime is the 1201/1202 class of alarm. Here it's a compile error,
-unless a program declares that it accepts the risk.
+Running out of any of these at runtime is the 1201/1202 class of alarm. Here it's a compile error.
 
 ### 12.5 Checking the analysis
 
@@ -863,26 +951,34 @@ analysis is never trusted alone.
 ## 13. Hardware access and `@asm`
 
 - Hardware is reached only through typed runtime modules (section 18): `$imu`, `$pipa`, `$lr`
-  (landing radar), `$dps` (descent engine), `$dsky`, `$clock` and `$lm` (switches). They wrap
-  counters such as `THRUST`, `CDUX` and `PIPAX`, and the I/O channels. They return scaled, typed
-  values, for example `$lr::velocity_z() -> Option<Rate>`, and declare their effect class and cost.
+  (landing radar), `$dps` (descent engine), `$dsky`, `$clock`, `$lm` (switches) and `$program`.
+  They wrap counters such as `THRUST`, `CDUX` and `PIPAX`, and the I/O channels. They return
+  scaled, typed values, for example `$lr::velocity_z() -> Option<Rate>`, and declare their effect
+  class and cost.
 - **Radar readings arrive asynchronously.** The landing radar is sampled over RADARUPT across tens
   of milliseconds *(to confirm)*. `$lr::…` functions return the runtime's last sample, or `None`
-  when it's stale. They're `pure`.
-- **Outputs and restarts.** GOJAM resets output channels *(to confirm which)*, possibly including
-  engine and throttle discretes. So the runtime latches the last commanded value of every
-  `idempotent` output (throttle, engine on, displays) in erasable that is never overlaid. The restart path
-  re-issues those values at once, instead of waiting up to a cycle for the job to issue them again.
-- **`@asm` is unsafe** and needs a declaration:
+  when it's stale. They're repeatable.
+- **Outputs and restarts.** Programs command outputs as absolute values, so the commands are
+  repeatable, even where the hardware is incremental:
+  - The descent engine's throttle is driven through the `THRUST` counter, which takes a change,
+    not a level *(to confirm)*. So `$dps::set_thrust` journals the commanded total in erasable
+    that is never overlaid, and outputs the difference from what was last sent. Repeating it sends
+    nothing more.
+  - GOJAM resets some output channels *(to confirm which)*, possibly including engine discretes.
+    The runtime latches the last commanded value of each such absolute discrete (engine on, a
+    display selection) in erasable that is never overlaid, and the restart path re-issues it at
+    once, instead of waiting up to a cycle for the job to issue it again.
+- **`@asm`** needs a declaration:
 
   ```moonshot
-  @asm unsafe(writes: [KEY], clobbers: [A, L]) {
+  @asm(writes: [KEY], clobbers: [A, L], effect: repeatable) {
       CAE  p
       XCH  KEY
   }
   ```
 
-  Nothing inside `@asm` is checked. The block must declare what it writes and what it clobbers.
+  Nothing inside `@asm` is checked; the block is the language's one unchecked construct. It must
+  declare what it writes and what it clobbers. Its effect is `once` unless it declares otherwise.
   Writing anything undeclared is the author's problem. A block needs a `@budget` before it can be
   used in a task. Today's single-instruction form, `@asm INSTR (operand)`, becomes this block form.
 
@@ -890,17 +986,17 @@ analysis is never trusted alone.
 
 | Construct | AGC / Luminary mechanism |
 |---|---|
-| `sp`/`dp` arithmetic | `AD`, `SU`, `MP`, `DV`, `DAS`, `DCA`, `DXCH`, with the `TS` overflow skip |
-| `vec`/`mat` and `D*D`, `D/D` | interpretive: `TC INTPRET`, `VXM`, `MXV`, `DOT`, `UNIT`, `VXSC`, `DMP`, `DDV`, `STORE`, `EXIT` |
+| `sp`/`dp` arithmetic, element-by-element `vec<sp>` | `AD`, `SU`, `MP`, `DV`, `DAS`, `DCA`, `DXCH`, with the `TS` overflow skip |
+| `vec<dp>`/`mat`, `D*D`, `D/D` and the math functions | interpretive: `TC INTPRET`, `VXM`, `MXV`, `DOT`, `UNIT`, `VXSC`, `DMP`, `DDV`, `SQRT`, `SIN`, `STORE`, `EXIT` |
 | `state` | one restart phase for its entry and for each checkpoint, in the job's group. Restart table entries point at the body, not the initialisers. |
 | `goto`, `yield`, `done`: the commit | stage, then `INHINT`, commit-pending, copy, `PHASCHNG`, clear, `RELINT` |
 | `yield at`/`after` | a committed deadline, then a Waitlist wake task and `JOBSLEEP`/`JOBWAKE` (or `DELAYJOB`) |
 | `yield $dsky::flash` | pinball flash-and-wait |
-| `done` | commit, `ENDOFJOB`, deactivate the group |
+| `done` | commit with a `PHASCHNG` to phase 0 inside it, then `ENDOFJOB` |
 | `job` / `start` | a journaled group activation, then `NOVAC`/`FINDVAC`; restart table entries |
 | `task` / `schedule` | `WAITLIST` / `LONGCALL`, `TASKOVER` |
 | a job's read of multi-word shared data written at interrupt level | `INHINT` … `RELINT`, inserted by the compiler |
-| `program` / `change_program` | a major mode: `V37` dispatch, the PROG display, a journaled start and stop of its jobs |
+| `program` / `$program::change` | a major mode: `V37` dispatch, the PROG display, a journaled start and stop of its jobs |
 | `noun`, `verb` | pinball noun tables and extended-verb dispatch |
 | `alarm` and the error policies | `ALARM`, `BAILOUT`, `POODOO` |
 | A cross-bank call | `BANKCALL`/`POSTJUMP`, chosen by the placement pass |
@@ -939,7 +1035,7 @@ All in the proposed syntax. The runtime functions they use are listed in section
 ### 16.1 Types, checked arithmetic and control flow
 
 ```moonshot
-// A pure calculation: scales and units are checked; overflow is impossible, saturated or a
+// A calculation: scales and units are checked; overflow is impossible, saturated or a
 // failed check.
 
 type Altitude = dp<B24, m>;
@@ -953,9 +1049,8 @@ sub time_to_ground(h: Altitude, hdot: Rate) -> Seconds {
     if hdot >= 0.0 m/s {
         return 16_383.0 s;                    // climbing or level: "never"
     }
-    // D / S gives an sp quotient: B24 - B9 = B15, unit m / (m/s) = s.
-    let t = saturate(h / -hdot);              // sp<B15, s>; too big a quotient saturates
-    return saturate(t as Seconds);            // B15 -> B14 can overflow: saturate
+    // m / (m/s) = s. The quotient is scaled straight into Seconds (3.1); too big saturates.
+    return saturate(h / -hdot);
 }
 
 sub classify(h: Altitude) -> Phase {
@@ -1017,7 +1112,7 @@ state spin () [] {
 // Count down on the DSKY once a second, then finish.
 //   - `from` is a parameter: readable only in the initialisers.
 //   - `remaining` is initialised from it. `tick_at` comes from no parameter. A `goto` always
-//     enters afresh (6.3), so it's recomputed on every entry. $clock::now is pure, so it may be
+//     enters afresh (6.3), so it's recomputed on every entry. $clock::now is repeatable, so it may be
 //     used in an initialiser.
 //   - The state goes to itself: staging reads the old values, then the commit replaces them.
 
@@ -1026,7 +1121,7 @@ shared display_value: int = 0;                // written only by job `counter`
 noun N91 { r1: display(display_value, fmt: "xxxxx") }
 
 state start_countdown () [] {
-    $dsky::show(verb: 16, noun: N91);         // monitor N91; idempotent
+    $dsky::show(verb: 16, noun: N91);         // monitor N91; repeatable
     goto countdown(from: 10);
 }
 
@@ -1042,7 +1137,7 @@ state countdown (from: int) [
     goto countdown(from: remaining - 1);      // range analysis: remaining >= 1 here, so no check
 }
 
-job counter { priority: 10, group: 4, start: start_countdown(), on_error: abort }
+job counter { priority: 10, start: start_countdown(), on_error: abort }
 ```
 
 On a restart while suspended at the `yield`, the job re-arms the wait for what's left of the
@@ -1078,7 +1173,7 @@ state settle (n: int) [ samples: int = n ] {
     let start = $clock::now();
     yield after 50ms;
     let elapsed = $clock::now() - start;      // `start` is live across the yield
-    $tests::record(value: elapsed as int);
+    $tests::set(slot: samples, value: elapsed as int);
     if samples < 4 { goto settle(n: samples + 1); }
     done;
 }
@@ -1096,9 +1191,9 @@ state settle (n: int) [
     __deadline = $clock::now() + 50ms;        // working copy
     // ── commit: working copies → values; PHASCHNG to phase settle.1 ──
     // ── phase settle.1: the restart point. Re-arm and wait until __deadline. ──
-    $runtime::sleep_until(__deadline);
+    $runtime::sleep_until(t: __deadline);
     let elapsed = $clock::now() - __start;
-    $tests::record(value: elapsed as int);
+    $tests::set(slot: samples, value: elapsed as int);
     if samples < 4 { goto settle(n: samples + 1); }
     done;
 }
@@ -1108,14 +1203,15 @@ Written instead as `state settle () [ samples: int = 0 ]` with `goto settle()`, 
 0 on every entry and the job would never finish, because a `goto` always enters afresh (6.3). A
 count that carries over is a parameter, as here, or the counter of a loop inside the state.
 
-### 16.4 Jobs, tasks, shared data and a record
+### 16.4 A cycling job, shared data and a record
 
 ```moonshot
-// A task samples the accelerometers every 2 s and starts a job to integrate them.
+// The servicer integrates the accelerometers every 2 s.
 //
-// The task follows "read, compute, store". It reads the PIPA counters without zeroing them, and
-// the change since the last sample is current − last. If a restart repeats the task before `last`
-// is stored, the next run computes the same change again: nothing is lost or counted twice.
+// It reads the PIPA counters without zeroing them, and the change since the last cycle is
+// current − last. `last` is passed to the next cycle by the self-goto, and the goto commits it
+// together with the new navigation state. So whatever a restart does, every pulse is counted
+// exactly once.
 
 type NavState = {
     position: vec<dp<B24, m>>,                // ±16,777 km
@@ -1123,51 +1219,50 @@ type NavState = {
     at:       time,
 };
 
-shared pipa_last: vec<int> = [0, 0, 0];                       // written by the task
-shared delta_v:   vec<dp<B10, m/s>> = [0.0, 0.0, 0.0] m/s;    // written by the task
-shared nav: NavState = NavState {                             // written by servicer
+shared nav: NavState = NavState {             // written by servicer
     position: [0.0, 0.0, 0.0] m,
     velocity: [0.0, 0.0, 0.0] m/s,
     at:       0cs,
 };
 
-const PIPA_SCALE: sp<B-4, m/s> = 0.01 m/s;     // velocity per LM PIPA pulse (to confirm)
+const PIPA_SCALE: sp<B-4, m/s> = 0.01 m/s;    // velocity per LM PIPA pulse (to confirm)
 
-@period(2s)
-@budget(200 mct)
-task read_accs() {
-    let now = $pipa::counts();                           // pure: vec<int>, the counters as they are
-    let pulses = wrap(now - pipa_last);                  // element by element; the counters wrap
-    delta_v = pulses * PIPA_SCALE;                       // basic: three S×S products, B14+B-4 = B10
-    pipa_last = now;
-    start servicer;                                      // journaled; alarms if still running
+job servicer {
+    priority: 20,
+    start:    integrate(last: $pipa::counts(), at: $clock::now()),
+    on_error: restart,
 }
 
-job servicer { priority: 20, group: 2, start: integrate(), on_error: restart }
-
 @deadline(1500ms)
-state integrate () [] {
-    let dv = delta_v;                                    // 6 words from interrupt level: read untorn
-    let g  = $nav::gravity(at: nav.position);            // interpretive → servicer uses FINDVAC
-    let v  = nav.velocity + dv + g * 2s;                 // m/s + m/s + (m/s² × s)
-    nav = NavState {                                     // one write: transactional, and readers
-        position: nav.position + (nav.velocity + v) * 1s,   // see all three fields agree
-        velocity: v,                                     // (average velocity × 2 s)
-        at:       nav.at + 2s,
+state integrate (last: vec<int>, at: time) [
+    pipa_last: vec<int> = last,
+    due:       time     = at + 2s,
+] {
+    yield at due;                                        // the end of this 2 s interval
+    let now    = $pipa::counts();                        // repeatable: the counters as they are
+    let pulses = wrap(now - pipa_last);                  // element by element; the counters wrap
+    let dv     = pulses * PIPA_SCALE;                    // basic: three S×S products, B14+B-4 = B10
+    let g      = $nav::gravity(at: nav.position);        // interpretive → servicer uses FINDVAC
+    let v      = nav.velocity + dv + g * 2s;             // m/s + m/s + (m/s² × s)
+    nav = NavState {                                     // one write: readers see the fields agree
+        position: nav.position + (nav.velocity + v) * 1s,   // average velocity × 2 s
+        velocity: v,
+        at:       due,
     };
-    yield;                                               // committed: a restart won't add dv twice
-    $dsky::refresh();                                    // idempotent
-    done;
+    goto integrate(last: now, at: due);                  // commits nav and the next cycle together
 }
 ```
 
+On a restart before the `goto` commits, the job resumes at the yield. The deadline has passed, so
+it goes on at once, reads the counters again (they've counted a little more since `pipa_last`, and
+those pulses are included now), and commits. On a restart after the commit, it waits for the next
+`due`. Passing `at: due` rather than reading the clock keeps the cycle at exactly 2 s.
+
 The compiler reports for this example:
 - `servicer` uses interpretive math, so it's started with `FINDVAC` and needs a VAC area.
-- `delta_v` is 6 words written at interrupt level, and `read_accs` can interrupt `servicer` in the
-  middle of reading it. So the compiler reads it with interrupts inhibited, and the timing report
-  shows the cost.
-- A second writer to `nav`, or a write to `pipa_last` from a job, would be an error.
-- Load: (`read_accs` 200 MCT + `servicer` WCET) / 2 s is added to the program's total.
+- `nav` is written only by `servicer`, at its commits, so its reads need no `INHINT`. A second
+  writer would be an error.
+- Load: `servicer`'s WCET every 2 s, a rate taken from its `yield at` cycle.
 
 ### 16.5 A small P66: rate of descent, crew input, throttle
 
@@ -1181,10 +1276,9 @@ type Cmd    = Rate in -10.0 m/s .. 1.0 m/s;           // the limits on the comma
 type Accel  = sp<B4, m/s2>;
 type Thrust = sp<B16, N> in 4_500.0 N .. 27_000.0 N;  // about 10% to 60% of the DPS's ~45,000 N
 
-const CLICK:   sp<B0, m/s> = 0.3048 m/s;      // 1 ft/s; B0 resolves it to 0.002%
-const INV_TAU: sp<B0, 1/s> = 0.6667 /s;       // 1 / 1.5 s response time: multiply, don't divide
+const CLICK:   sp<B0, m/s> = 0.3048 m/s;      // 1 ft/s; B0 resolves it to about 0.003%
+const INV_TAU: sp<B0, 1/s> = 0.6667 1/s;      // 1 / 1.5 s response time: multiply, don't divide
 
-shared rod_clicks:    int          = 0;       // written by the rod_switch task
 shared altitude_rate: Option<Rate> = None;    // written by the read_radar task
 
 noun N60 {
@@ -1196,21 +1290,14 @@ noun N60 {
 @period(100ms)
 @budget(150 mct)
 task read_radar() {
-    altitude_rate = $lr::velocity_z();        // pure: the last RADARUPT sample, None if stale
-}
-
-@period(100ms)                                // scheduled per click; at most one per 100 ms
-@budget(60 mct)
-task rod_switch() {
-    rod_clicks = saturate(rod_clicks + $lm::rod_click());   // pure: +1 or −1
+    altitude_rate = $lr::velocity_z();        // repeatable: the last RADARUPT sample, None if stale
 }
 
 // ── The guidance job ────────────────────────────────────────────────────────
 
 job rod_guidance {
     priority: 22,
-    group:    3,
-    start:    rod_hold(rate: -1.0 m/s, seen: rod_clicks),  // evaluated when it's started
+    start:    rod_hold(rate: -1.0 m/s, seen: $lm::rod_clicks()),   // evaluated when it's started
     on_error: restart,
 }
 
@@ -1219,9 +1306,9 @@ state rod_hold (rate: Cmd, seen: int) [
     commanded:   Cmd = rate,
     clicks_seen: int = seen,
 ] {
-    // Apply the switch clicks since the last cycle.
-    let clicks = rod_clicks;                  // one word: can't tear
-    let new_clicks = clicks - clicks_seen;    // can overflow in principle: checked
+    // Apply the switch clicks since the last cycle. The runtime counts them (8.2).
+    let clicks = $lm::rod_clicks();           // repeatable: the running total, +1 or −1 per click
+    let new_clicks = wrap(clicks - clicks_seen);   // the total may wrap; the difference is small
 
     // The sum is dp<B14, m/s>. Saturating into Cmd keeps it inside Cmd's range.
     let cmd = saturate((commanded + CLICK * new_clicks) as Cmd);
@@ -1236,18 +1323,18 @@ state rod_hold (rate: Cmd, seen: int) [
     let err = saturate(cmd - measured);                         // Rate
     let a   = saturate((err * INV_TAU) as Accel) + $nav::lunar_g();   // B9 → B4: saturate
     let thr = saturate(($nav::mass() * a) as Thrust);           // into the throttling range
-    $dps::set_thrust(value: thr);             // idempotent: absolute; latched for restarts (13)
+    $dps::set_thrust(value: thr);             // repeatable: an absolute command (13)
 
     yield after 200ms;
     goto rod_hold(rate: cmd, seen: clicks);
 }
 
+@load_limit(85%)
+@background(15%)                              // counter increments, DAP, downlink
 program P66 "rate of descent" {
     jobs:     [rod_guidance],
-    tasks:    [read_radar, rod_switch],
+    tasks:    [read_radar],
     on_error: restart,
-    @load_limit(85%),
-    @background(15%),                         // counter increments, DAP, downlink
 }
 ```
 
@@ -1255,27 +1342,26 @@ What the compiler checks in this program:
 - **Units.** `CLICK * new_clicks` is m/s, `err * INV_TAU` is m/s², and `mass * a` is N.
 - **Ranges.** `cmd` is a `Cmd`, so `commanded` is known to lie in [−10, 1] m/s on every entry,
   with no check at the `goto`. `thr` is a `Thrust`, so the throttle command is always inside the
-  throttling range. Two runtime checks remain, and the build report lists them:
-  `clicks - clicks_seen`, and adding `$nav::lunar_g()` to the saturated acceleration.
-- **One writer per shared variable.** `rod_clicks` and `altitude_rate` are written only in the
-  interrupt context. `rod_clicks` is one word. `altitude_rate` is two (the `Option` and the rate),
-  so the job reads it with interrupts inhibited. The rate and its validity are one variable, so
-  they can't disagree.
-- **Time.** `read_radar` and `rod_switch` must fit their budgets, and `rod_hold`'s segment must
-  meet its deadline. The program's load adds up to:
+  throttling range. One runtime check remains, and the build report lists it: adding
+  `$nav::lunar_g()` to the saturated acceleration.
+- **One writer per shared variable.** `altitude_rate` is written only in the interrupt context.
+  It's two words (the `Option` and the rate), so the job reads it with interrupts inhibited. The
+  rate and its validity are one variable, so they can't disagree.
+- **Time.** `read_radar` must fit its budget, and `rod_hold`'s segment must meet its deadline.
+  The program's load adds up to:
   - `read_radar`: 150 MCT every 100 ms;
-  - `rod_switch`: at most 60 MCT every 100 ms;
-  - `rod_hold`'s WCET every 200 ms;
+  - `rod_hold`'s WCET every 200 ms, a rate taken from its `yield after`;
   - the runtime's interrupt handlers;
   - the 15% background.
 
   That total is checked against 85%.
-- **Capacity.** One restart group, one core set, and Waitlist slots for the two tasks and one
-  `yield` timer.
+- **Capacity.** One restart group, one core set, and Waitlist slots for the task and one `yield`
+  timer.
 
 On a restart while the job is sleeping, the wait is re-armed with `commanded`, `clicks_seen` and the
-promoted locals `cmd` and `clicks` intact. The restart path re-issues the latched throttle command
-at once.
+promoted locals `cmd` and `clicks` intact. Clicks that came during the restart are in the next
+cycle's total, so none is lost. The throttle holds its last command, because `$dps::set_thrust`
+sends only changes (section 13).
 
 ### 16.6 Testing restarts
 
@@ -1300,7 +1386,7 @@ state countdown (from: int) [ remaining: int = from ] {
     goto countdown(from: remaining - 1);
 }
 
-job t { priority: 10, group: 4, start: countdown(from: 10), on_error: restart }
+job t { priority: 10, start: countdown(from: 10), on_error: restart }
 ```
 
 The body runs to completion 11 times, for `remaining` from 10 down to 0, so the right answer is 10
@@ -1314,8 +1400,9 @@ The harness gets the addresses of the named points from the compiler's listing.
 
 ### 16.7 What one `goto` becomes
 
-`goto countdown(from: remaining - 1)` from 16.2, in generated assembly. The phase parameter word,
-the labels and the `tick_at` initialiser (left out) are illustrative.
+`goto countdown(from: remaining - 1)` from 16.2, in generated assembly. The compiler gave job
+`counter` restart group 4. The phase parameter word, the labels and the `tick_at` initialiser
+(left out) are illustrative.
 
 ```
                 # 1. stage (interruptible; may read the old values)
@@ -1330,10 +1417,12 @@ the labels and the `tick_at` initialiser (left out) are illustrative.
                 INHINT
                 CAF     CDWN.COMMIT            # describes what to copy and the phase to set
                 TS      G4.PENDING             # from here on, a restart rolls the commit forward
-                CA      G4.STAGE+0
+                CA      G4.STAGE+0             # staging -> the new state's values
                 TS      CDWN.REMAINING
                 DCA     G4.STAGE+1             # two-word load into A and L
                 DXCH    CDWN.TICKAT
+                CA      G4.WC.DISPVAL          # shared data's working copy -> display_value
+                TS      DISPLAY_VALUE
                 TC      PHASCHNG               # (a variant that leaves interrupts inhibited)
                 OCT     04024                  # group 4, phase 2 = countdown entry (encoding to confirm)
                 CAF     ZERO
@@ -1344,58 +1433,75 @@ the labels and the `tick_at` initialiser (left out) are illustrative.
                 TCF     CDWN.BODY
 ```
 
-The restart table entry for (group 4, phase 2) points at `CDWN.BODY`, not at the staging code, so a
-restart never re-runs the initialisers (rule 2). On a restart, before anything else, the runtime
-checks `G4.PENDING`. If it's set, the runtime redoes the copy and the `PHASCHNG` that
+The old state's own working copies aren't copied anywhere: the new state's values replace them
+(rule 4). The restart table entry for (group 4, phase 2) points at `CDWN.BODY`, not at the staging
+code, so a restart never re-runs the initialisers (rule 2). On a restart, before anything else, the
+runtime checks `G4.PENDING`. If it's set, the runtime redoes the copy and the `PHASCHNG` that
 `CDWN.COMMIT` describes, then restarts group 4 at its new phase (rule 4).
 
 ## 17. Decisions and open questions
 
 ### 17.1 Decided
 
-These answer the open questions of the first two drafts. Each is reflected in the sections given.
+These answer the open questions of the first three drafts. Each is reflected in the sections given.
 
 1. **Self-`goto`** (6.3). A `goto` always enters afresh, including to the same state. There's no
    `goto … with`. To carry on, loop inside the state with a `yield`; to start over, `goto` the
    state and pass what carries over as parameters. One rule, and each form says what it means.
-2. **Effects** (6.4). Three classes, `pure`, `idempotent` and `once`, which answer the one question
-   restarts ask: what if this happens twice? Only runtime functions declare them; for subs they're
-   inferred. They feed restart safety, the optimiser (pure calls can move) and the
-   initialiser rule. A "safe to repeat once" class was considered and dropped: restarts can come
-   in bursts, so it would mean nothing.
+2. **Effects** (6.4). Two classes, `repeatable` and `once`, which answer the one question
+   restarts ask: what if this happens twice? Only runtime functions and `@asm` blocks declare
+   them; for subs they're inferred. They feed restart safety and the initialiser rule. A "safe to
+   repeat once" class was considered and dropped: restarts can come in bursts, so it would mean
+   nothing. A separate `pure` class was dropped too: the optimiser doesn't move reads, so nothing
+   needed it.
 3. **The DAP** (8.2). Part of the runtime for now, copied from Luminary. If it's ever written in
    Moonshot, it's a `task` with an interrupt annotation, not a new kind of code.
-4. **Pinball** (9.2). Pinball's code is Luminary's. The language declares nouns and the compiler
-   writes the tables, because it has to write them anyway and declaring them lets it check them.
+4. **Pinball** (9). Pinball's code is Luminary's, with two small changes. The language declares
+   nouns, for display and load, and the compiler writes the tables, because it has to write them
+   anyway and declaring them lets it check them. Extended verbs and loads run in pinball's job,
+   with transactional writes.
 5. **Error policy** (10.2). `on_error` is required on every job and program, because no default
    would be obvious.
-6. **Units** (2.2). Four dimensions, with algebra over them, and a fixed list of named units
-   needed by AGC programs. No user-defined units.
+6. **Units** (2.2). Three dimensions, with algebra over them, angles as named dimensionless
+   units, and a fixed list of named units needed by AGC programs. No user-defined units.
 7. **Loop bounds** (4). Every `while` has a constant `bound`. Running out is a failed check, which
    the loop's optional `else` handles where the loop is.
 8. **Ranged types** (2.5). `T in lo..hi`, inclusive. They let a check be paid once, where a value
-   enters the range.
+   enters the range. Arithmetic gives the base type.
 9. **Vector intrinsics** (5.2). Element by element.
 10. **Records** (2.1.1). Declared with `type`, built with every field named, read untorn as a
     whole. For values that must agree.
+11. **Tasks** (8.2). Periodic, or scheduled by a job or task. Hardware events aren't tasks: the
+    runtime counts them and programs read the count.
+12. **`start`** (8.1). Committed with the starting job's next checkpoint. Starting a running job
+    is an alarm, and the start is dropped.
+13. **Program changes** (9.1). Jobs listed in both programs keep running; the others end at their
+    next priority check or yield.
+14. **Explicit `[values]`** (6.1). Kept, as Ryan asked, rather than making parameters the values.
 
-The same pass also removed what the compiler can work out, or what another feature already
+The same passes also removed what the compiler can work out, or what another feature already
 covers:
 - `checkpoint` became the bare `yield;`.
 - `atomic` went: the compiler makes exposed reads untorn by itself (8.3).
 - `shared protected` and plain `shared` became one `shared`.
 - `flag` became a stored `bool`.
-- Event flags, `signal` and `yield until` went: a task `start`s a job instead.
+- Event flags, `signal` and `yield until` went: a job polls, or a task `start`s a job.
 - `start … with` went: `start:` arguments are evaluated at the `start`.
-- `@rate` became `@period` on an event-scheduled task.
+- `@rate` and event-scheduled tasks went: the runtime counts events.
 - The six saturating and wrapping intrinsics became `saturate(e)` and `wrap(e)`.
+- The `group:` field went: the compiler assigns restart groups.
+- The `unsafe` keyword went: `@asm` is the one unchecked construct, and says so by being `@asm`.
+- `pure` and `idempotent` became `repeatable`.
+- The "accepts the risk" escape from the capacity check went.
 
 ### 17.2 Still open
 
 1. **Luminary facts to confirm** before building on them: `PHASCHNG`'s interrupt handling and
-   parameter encoding; the restart group, core set, VAC area and Waitlist counts; `DELAYJOB`;
-   `CCS NEWJOB` / `CHANG1`; which output channels GOJAM resets; RADARUPT timing; the noun table
-   format; `V36` fresh start; the PIPA scale.
+   parameter encoding; the restart group, core set, VAC area and Waitlist counts; restart phases
+   per group; `DELAYJOB`; `CCS NEWJOB` / `CHANG1`; which output channels GOJAM resets; whether the
+   `THRUST` counter takes changes; RADARUPT timing; the noun table format; `V36` fresh start; the
+   PIPA scale; how P64 hands over to P66 on a ROD click; the interpreter's scaling for `SQRT`,
+   `SIN` and `COS`.
 
 ## 18. Appendix: runtime modules used in this document
 
@@ -1403,19 +1509,20 @@ These signatures are illustrative. The real set comes from the runtime work.
 
 | Function | Effect | Notes |
 |---|---|---|
-| `$clock::now() -> time` | pure | TIME2/TIME1 |
-| `$dsky::show(verb: int, noun: Noun)` | idempotent | select a display or monitor verb and noun |
-| `$dsky::refresh()` | idempotent | update the current display |
-| `yield $dsky::flash(verb: int, noun: Noun) -> Key` | (a yield) | flash and wait. `Key` is `Proceed`, `Enter` or `Terminate`. |
-| `$pipa::counts() -> vec<int>` | pure | the PIPA counters, unzeroed |
-| `$lr::velocity_z() -> Option<Rate>` | pure | the last landing radar sample, or `None` if stale |
-| `$lm::rod_click() -> int` | pure | +1 or −1 for the click that scheduled the task |
-| `$dps::set_thrust(value: Thrust)` | idempotent | the throttle command, latched for restarts |
+| `$clock::now() -> time` | repeatable | TIME2/TIME1 |
+| `$dsky::show(verb: int, noun: Noun)` | repeatable | select a display or monitor verb and noun |
+| `$dsky::refresh()` | repeatable | update the current display |
+| `yield $dsky::flash(verb: int, noun: Noun) -> Key` | (a yield) | flash and wait |
+| `$pipa::counts() -> vec<int>` | repeatable | the PIPA counters, unzeroed |
+| `$lr::velocity_z() -> Option<Rate>` | repeatable | the last landing radar sample, or `None` if stale |
+| `$lm::rod_clicks() -> int` | repeatable | the running total of ROD switch clicks, +1 or −1 each; wraps |
+| `$dps::set_thrust(value: Thrust)` | repeatable | the throttle command, absolute. The runtime journals it and sends the change (section 13). |
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
-| `$nav::gravity(at: vec<dp<B24, m>>) -> vec<dp<B2, m/s2>>` | pure | interpretive |
-| `$nav::lunar_g() -> Accel` | pure | local vertical gravity |
-| `$nav::mass() -> sp<B15, kg>` | pure | the current LM mass estimate |
+| `$nav::gravity(at: vec<dp<B24, m>>) -> vec<dp<B2, m/s2>>` | repeatable | interpretive |
+| `$nav::lunar_g() -> Accel` | repeatable | local vertical gravity |
+| `$nav::mass() -> sp<B15, kg>` | repeatable | the current LM mass estimate |
 | `$waitlist::schedule(task: Task, after: time)` | committed | section 6.4 |
+| `$program::change(to: P)` | (ends the state) | section 9.1 |
+| `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |
 | `$runtime::sleep_until(t: time)` | (internal) | used by the compiler's `yield` lowering |
-| `$tests::exit_with(value: int)`, `$tests::record(value: int)` | idempotent | test harness |
-| `change_program(P)` | (does not return) | section 9.1 |
+| `$tests::exit_with(value: int)`, `$tests::set(slot: int, value: int)` | repeatable | test harness: `set` stores into a numbered result slot |
