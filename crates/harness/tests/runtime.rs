@@ -173,3 +173,26 @@ fn restarts_with_progress_never_escalate() {
     assert_eq!(observation.restarts.len(), 29, "{:?}", observation.restarts);
     assert_eq!((value("BOOTS"), value("SAFES"), value("VALUE")), (1, 0, 30));
 }
+
+/// Adaptation 4: the program's T5RUPT task runs every period, and on after a restart. Luminary's
+/// restart hands T5RUPT back to DAPIDLER, which only idles.
+#[test]
+fn the_t5rupt_task_runs_on_after_a_restart() {
+    let gojam = cycles(0.2);
+    let script = Script::to_exit()
+        .max_seconds(0.5)
+        .point("T5TASK")
+        .at(When::Cycle(gojam), Action::Gojam);
+    let Some(observation) = run("t5", &script) else { return };
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let runs: Vec<u64> = observation
+        .hits
+        .iter()
+        .filter(|hit| hit.label == "T5TASK")
+        .map(|hit| hit.cycle)
+        .collect();
+    let (before, after) = runs.iter().partition::<Vec<u64>, _>(|cycle| **cycle < gojam);
+    // Every 20 ms: about 10 runs before the GOJAM, and about 15 in the 0.3 s after it.
+    assert!(before.len() >= 9, "{} runs before the GOJAM", before.len());
+    assert!(after.len() >= 13, "{} runs after the GOJAM", after.len());
+}
