@@ -3,6 +3,8 @@
 //! Phase 0 has one: every function has a single static workspace, so a call cycle would
 //! overwrite a frame that's still in use. Recursion, direct or not, is an error.
 
+use std::collections::HashSet;
+
 use syntax::{
     Code, Diagnostic, Diagnostics, Span,
     index::{Idx, IndexVec},
@@ -27,9 +29,10 @@ impl CallGraph {
             .iter()
             .map(|body| {
                 let mut callees: Vec<(BodyId, Span)> = Vec::new();
+                let mut seen = HashSet::new();
                 for stmt in body.blocks.iter().flat_map(|b| &b.stmts) {
                     if let Stmt::Call { callee, span, .. } = stmt
-                        && !callees.iter().any(|(c, _)| c == callee)
+                        && seen.insert(*callee)
                     {
                         callees.push((*callee, *span));
                     }
