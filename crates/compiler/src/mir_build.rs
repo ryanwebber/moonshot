@@ -7,17 +7,21 @@ use syntax::{
 
 use crate::{
     hir::{self, ExprKind, FnId, FnKind, Hir, LocalId, StmtKind},
-    mir::{self, Block, BlockId, Body, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
+    mir::{self, Block, BlockId, Body, BodyId, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
 };
 
 pub fn build(hir: &Hir, interner: &Interner) -> Mir {
-    let bodies = hir.fns.ids().map(|id| build_body(hir, id, interner)).collect();
-    Mir { bodies, main: hir.main }
+    // One body per function, in the same order.
+    let body_of: IndexVec<FnId, BodyId> = hir.fns.ids().map(|f| BodyId::new(f.index())).collect();
+    let bodies = hir.fns.ids().map(|id| build_body(hir, &body_of, id, interner)).collect();
+    let main = body_of[hir.main];
+    Mir { bodies, body_of, main }
 }
 
 struct Builder<'a> {
     hir: &'a Hir,
+    body_of: &'a IndexVec<FnId, BodyId>,
     f: &'a hir::Function,
     slots: IndexVec<SlotId, SlotDecl>,
     /// The slot of each HIR local, once its `let` has been reached.
@@ -26,10 +30,11 @@ struct Builder<'a> {
     current: BlockId,
 }
 
-fn build_body(hir: &Hir, id: FnId, interner: &Interner) -> Body {
+fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &Interner) -> Body {
     let f = &hir.fns[id];
     let mut b = Builder {
         hir,
+        body_of,
         f,
         slots: IndexVec::new(),
         locals: vec![None; f.locals.len()],
@@ -64,6 +69,7 @@ fn build_body(hir: &Hir, id: FnId, interner: &Interner) -> Body {
 
     Body {
         kind: f.kind,
+        func: id,
         name: hir.qualified_name(id, interner),
         ret: f.ret,
         params,
@@ -175,7 +181,7 @@ impl Builder<'_> {
                 let dst = e.ty.map(|_| self.temp(e));
                 self.push(Stmt::Call {
                     dst,
-                    callee: *callee,
+                    callee: self.body_of[*callee],
                     args,
                     span: e.span,
                 });

@@ -11,14 +11,17 @@ use syntax::{
 };
 
 use crate::{
-    hir::{FnId, FnKind},
-    mir::SlotId,
+    hir::FnKind,
+    mir::{BodyId, SlotId},
 };
 
 define_id!(pub struct ConstId, "k");
+// An instance is a body's code for one context. A sub called from a job and from an interrupt
+// will have two, each with its own workspace. Today every body has exactly one.
+define_id!(pub struct InstanceId, "i");
 
 pub struct Lir {
-    pub bodies: IndexVec<FnId, LirBody>,
+    pub instances: IndexVec<InstanceId, LirBody>,
     /// The code the runtime starts: `SYSMAIN` calls `main`, then `SYSEXIT` goes to `EXIT`.
     pub start: Vec<Item>,
     /// Constants, in fixed memory: each distinct value once.
@@ -26,6 +29,8 @@ pub struct Lir {
 }
 
 pub struct LirBody {
+    /// The MIR body this is an instance of.
+    pub body: BodyId,
     pub kind: FnKind,
     pub name: String,
     /// How many MIR slots the body's frame holds, after the return address and value.
@@ -48,7 +53,7 @@ pub enum Item {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Label {
     /// A body's first instruction.
-    Entry(FnId),
+    Entry(InstanceId),
     /// A label of the start code: `SYSMAIN` or `SYSEXIT`.
     Start(&'static str),
 }
@@ -66,7 +71,7 @@ pub enum Operand {
 /// A word in a body's frame, its static workspace in erasable memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotRef {
-    pub body: FnId,
+    pub instance: InstanceId,
     pub slot: FrameSlot,
 }
 
@@ -92,10 +97,10 @@ impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Operand::None => Ok(()),
-            Operand::Slot(SlotRef { body, slot }) => match slot {
-                FrameSlot::ReturnAddress => write!(f, "{body}.ra"),
-                FrameSlot::ReturnValue => write!(f, "{body}.rv"),
-                FrameSlot::Mir(s) => write!(f, "{body}.{s}"),
+            Operand::Slot(SlotRef { instance, slot }) => match slot {
+                FrameSlot::ReturnAddress => write!(f, "{instance}.ra"),
+                FrameSlot::ReturnValue => write!(f, "{instance}.rv"),
+                FrameSlot::Mir(s) => write!(f, "{instance}.{s}"),
             },
             Operand::Label(label) => write!(f, "{label}"),
             Operand::Const(k) => write!(f, "{k}"),
@@ -125,12 +130,13 @@ impl Lir {
                 }
             }
         };
-        for (id, body) in self.bodies.iter_enumerated() {
+        for (id, body) in self.instances.iter_enumerated() {
             let _ = writeln!(
                 out,
-                "{id}: {} {}  // slots: {}, straight through: {} MCT",
+                "{id}: {} {}  // {}, slots: {}, straight through: {} MCT",
                 body.kind.keyword(),
                 body.name,
+                body.body,
                 body.slots,
                 cost(&body.items)
             );
@@ -149,7 +155,7 @@ impl Lir {
     /// failure is a compiler bug.
     pub fn verify(&self) -> Result<(), String> {
         let defined = |label: &Label| match label {
-            Label::Entry(f) => self.bodies.contains(*f),
+            Label::Entry(f) => self.instances.contains(*f),
             Label::Start(_) => self.start.contains(&Item::Label(*label)),
         };
         let check = |items: &[Item], whose: &str| -> Result<(), String> {
@@ -160,7 +166,7 @@ impl Lir {
                 let fits = match (op.operand(), operand) {
                     (OperandKind::None, Operand::None) => true,
                     (_, Operand::Extern(_)) => op.operand() != OperandKind::None,
-                    (OperandKind::Erasable, Operand::Slot(SlotRef { body, slot })) => match self.bodies.get(*body) {
+                    (OperandKind::Erasable, Operand::Slot(SlotRef { instance, slot })) => match self.instances.get(*instance) {
                         Some(b) => match slot {
                             FrameSlot::Mir(s) => s.index() < b.slots,
                             // Only a sub has a return address and value: a state is never called.
@@ -178,7 +184,7 @@ impl Lir {
             }
             Ok(())
         };
-        for (id, body) in self.bodies.iter_enumerated() {
+        for (id, body) in self.instances.iter_enumerated() {
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
                 return Err(format!("LIR {id}: doesn't start with its entry label"));
             }

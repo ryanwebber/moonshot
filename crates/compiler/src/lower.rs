@@ -7,29 +7,38 @@
 //! else can call the callee again.
 
 use agc::Op;
-use syntax::{Span, index::IndexVec};
+use syntax::{
+    Span,
+    index::{Idx, IndexVec},
+};
 
 use crate::{
-    hir::{BinOp, FnId, FnKind},
-    lir::{ConstId, FrameSlot, Item, Label, Lir, LirBody, Operand, SlotRef},
-    mir::{self, AsmOperand, Body, Mir, Rvalue, SlotId, Stmt, Terminator},
+    hir::{BinOp, FnKind},
+    lir::{ConstId, FrameSlot, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef},
+    mir::{self, AsmOperand, Body, BodyId, Mir, Rvalue, SlotId, Stmt, Terminator},
 };
 
 pub fn lower(mir: &Mir) -> Lir {
     let mut consts = IndexVec::new();
-    let bodies = mir
+    // One instance per body, until phase 4 gives subs one per context.
+    let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
+    let instances = mir
         .bodies
         .iter_enumerated()
-        .map(|(id, body)| lower_body(mir, id, body, &mut consts))
+        .map(|(id, body)| lower_body(mir, &instance_of, id, body, &mut consts))
         .collect();
 
     let start = vec![
         Item::Label(Label::Start("SYSMAIN")),
-        insn(Op::Tc, Operand::Label(Label::Entry(mir.main)), None),
+        insn(Op::Tc, Operand::Label(Label::Entry(instance_of[mir.main])), None),
         Item::Label(Label::Start("SYSEXIT")),
         insn(Op::Tc, Operand::Extern("EXIT".to_string()), None),
     ];
-    Lir { bodies, start, consts }
+    Lir {
+        instances,
+        start,
+        consts,
+    }
 }
 
 fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
@@ -38,16 +47,25 @@ fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
 
 struct Lowerer<'a> {
     mir: &'a Mir,
-    id: FnId,
+    instance_of: &'a IndexVec<BodyId, InstanceId>,
+    instance: InstanceId,
     items: Vec<Item>,
     consts: &'a mut IndexVec<ConstId, i16>,
 }
 
-fn lower_body(mir: &Mir, id: FnId, body: &Body, consts: &mut IndexVec<ConstId, i16>) -> LirBody {
+fn lower_body(
+    mir: &Mir,
+    instance_of: &IndexVec<BodyId, InstanceId>,
+    id: BodyId,
+    body: &Body,
+    consts: &mut IndexVec<ConstId, i16>,
+) -> LirBody {
+    let instance = instance_of[id];
     let mut l = Lowerer {
         mir,
-        id,
-        items: vec![Item::Label(Label::Entry(id))],
+        instance_of,
+        instance,
+        items: vec![Item::Label(Label::Entry(instance))],
         consts,
     };
     // A sub's prologue keeps its return address. A state is never called, so has none.
@@ -77,6 +95,7 @@ fn lower_body(mir: &Mir, id: FnId, body: &Body, consts: &mut IndexVec<ConstId, i
     }
 
     LirBody {
+        body: id,
         kind: body.kind,
         name: body.name.clone(),
         slots: body.slots.len(),
@@ -91,7 +110,10 @@ impl Lowerer<'_> {
     }
 
     fn frame(&self, slot: FrameSlot) -> Operand {
-        Operand::Slot(SlotRef { body: self.id, slot })
+        Operand::Slot(SlotRef {
+            instance: self.instance,
+            slot,
+        })
     }
 
     fn slot(&self, slot: SlotId) -> Operand {
@@ -142,19 +164,20 @@ impl Lowerer<'_> {
                 }
             },
             Stmt::Call { dst, callee, args, span } => {
+                let target = self.instance_of[*callee];
                 for (i, arg) in args.iter().enumerate() {
                     self.load(arg, *span);
                     let param = Operand::Slot(SlotRef {
-                        body: *callee,
+                        instance: target,
                         slot: FrameSlot::Mir(self.mir.bodies[*callee].params[i]),
                     });
                     self.emit(Op::Xch, param, *span);
                 }
-                self.emit(Op::Tc, Operand::Label(Label::Entry(*callee)), *span);
+                self.emit(Op::Tc, Operand::Label(Label::Entry(target)), *span);
                 if let Some(dst) = dst {
                     // The callee's return value slot is overwritten by its next call.
                     let rv = Operand::Slot(SlotRef {
-                        body: *callee,
+                        instance: target,
                         slot: FrameSlot::ReturnValue,
                     });
                     self.emit(Op::Cae, rv, *span);

@@ -21,16 +21,22 @@ use crate::{
 };
 
 define_id!(pub struct SlotId, "s");
+define_id!(pub struct BodyId, "body");
 define_id!(pub struct BlockId, "bb");
 
-/// One body per HIR function, with the same ids.
+/// The program as bodies of code. Each state and sub is one body today; tasks, verbs and
+/// initialisers will be bodies too, with no HIR function of their own.
 pub struct Mir {
-    pub bodies: IndexVec<FnId, Body>,
-    pub main: FnId,
+    pub bodies: IndexVec<BodyId, Body>,
+    /// The body of each HIR function.
+    pub body_of: IndexVec<FnId, BodyId>,
+    pub main: BodyId,
 }
 
 pub struct Body {
     pub kind: FnKind,
+    /// The HIR function the body is the code of.
+    pub func: FnId,
     /// `name` or `$module::name`, for dumps and listings.
     pub name: String,
     pub ret: Option<TyId>,
@@ -70,7 +76,7 @@ pub enum Stmt {
     /// `args` are in the callee's parameter order. `dst` is set when the callee returns a value.
     Call {
         dst: Option<SlotId>,
-        callee: FnId,
+        callee: BodyId,
         args: Vec<Operand>,
         span: Span,
     },
@@ -211,6 +217,11 @@ impl Mir {
     pub fn verify(&self) -> Result<(), String> {
         if !self.bodies.contains(self.main) {
             return Err(format!("MIR: main {} doesn't exist", self.main));
+        }
+        for (id, body) in self.bodies.iter_enumerated() {
+            if self.body_of.get(body.func) != Some(&id) {
+                return Err(format!("MIR {id}: isn't the body of its function {}", body.func));
+            }
         }
         for (id, body) in self.bodies.iter_enumerated() {
             self.verify_body(body).map_err(|e| format!("MIR {id} {}: {e}", body.name))?;

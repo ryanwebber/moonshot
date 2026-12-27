@@ -18,7 +18,7 @@ pub fn emit(lir: &Lir, mir: &Mir, layout: &Layout, sources: &SourceMap, interner
     let mut data = String::new();
     let mut code = String::new();
 
-    for (id, body) in lir.bodies.iter_enumerated() {
+    for (id, body) in lir.instances.iter_enumerated() {
         let what = match body.kind {
             FnKind::State => "STATE",
             FnKind::Sub => "SUB",
@@ -32,7 +32,7 @@ pub fn emit(lir: &Lir, mir: &Mir, layout: &Layout, sources: &SourceMap, interner
             words.push((FrameSlot::ReturnAddress, "RETURN ADDRESS".to_string()));
             words.push((FrameSlot::ReturnValue, "RETURN VALUE".to_string()));
         }
-        for (slot, decl) in mir.bodies[id].slots.iter_enumerated() {
+        for (slot, decl) in mir.bodies[body.body].slots.iter_enumerated() {
             let what = match decl.kind {
                 SlotKind::Param(name) => format!("PARAMETER '{}'", interner.get(name)),
                 SlotKind::Local(name) => format!("LOCAL '{}'", interner.get(name)),
@@ -139,7 +139,7 @@ impl Emitter<'_> {
         match operand {
             Operand::None => String::new(),
             Operand::Slot(slot) => {
-                let ws = &self.layout.workspaces[slot.body];
+                let ws = &self.layout.workspaces[slot.instance];
                 format!("{} + {}", ws.label, Layout::offset(ws.kind, slot.slot))
             }
             Operand::Label(label) => self.label(label),

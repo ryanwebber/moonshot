@@ -47,17 +47,17 @@ fn mir() {
     assert_eq!(
         dump(Stage::Mir),
         indoc! {"
-            fn0: state main()  // main
+            body0: state main()  // main
                 s0: WORD  // let a
                 s1: WORD  // temp
                 s2: WORD  // temp
               bb0:
                 s0 = 1
                 s1 = add.wrap s0, 2
-                s2 = call fn1 twice(s1)
-                call fn2 $tests::exit_with(s2)
+                s2 = call body1 twice(s1)
+                call body2 $tests::exit_with(s2)
                 done
-            fn1: sub twice(s0) -> WORD
+            body1: sub twice(s0) -> WORD
                 s0: WORD  // param n
                 s1: WORD  // temp
               bb0:
@@ -65,7 +65,7 @@ fn mir() {
                 return s1
               bb1:
                 unreachable
-            fn2: sub $tests::exit_with(s0)
+            body2: sub $tests::exit_with(s0)
                 s0: WORD  // param value
               bb0:
                 asm CAE (s0)
@@ -81,45 +81,45 @@ fn lir() {
     assert_eq!(
         dump(Stage::Lir),
         indoc! {"
-            fn0: state main  // slots: 3, straight through: 27 MCT
-              fn0:
+            i0: state main  // body0, slots: 3, straight through: 27 MCT
+              i0:
                 CAF k0
-                XCH fn0.s0
+                XCH i0.s0
                 CAF k1
-                XCH fn0.s1
-                CAE fn0.s0
-                ADS fn0.s1
-                CAE fn0.s1
-                XCH fn1.s0
-                TC fn1
-                CAE fn1.rv
-                XCH fn0.s2
-                CAE fn0.s2
-                XCH fn2.s0
-                TC fn2
+                XCH i0.s1
+                CAE i0.s0
+                ADS i0.s1
+                CAE i0.s1
+                XCH i1.s0
+                TC i1
+                CAE i1.rv
+                XCH i0.s2
+                CAE i0.s2
+                XCH i2.s0
+                TC i2
                 TC SYSEXIT
-            fn1: sub twice  // slots: 2, straight through: 19 MCT
-              fn1:
-                EXTEND QXCH fn1.ra
-                CAE fn1.s0
-                XCH fn1.s1
-                CAE fn1.s0
-                ADS fn1.s1
-                CAE fn1.s1
-                XCH fn1.rv
-                EXTEND QXCH fn1.ra
+            i1: sub twice  // body1, slots: 2, straight through: 19 MCT
+              i1:
+                EXTEND QXCH i1.ra
+                CAE i1.s0
+                XCH i1.s1
+                CAE i1.s0
+                ADS i1.s1
+                CAE i1.s1
+                XCH i1.rv
+                EXTEND QXCH i1.ra
                 RETURN
-            fn2: sub $tests::exit_with  // slots: 1, straight through: 12 MCT
-              fn2:
-                EXTEND QXCH fn2.ra
-                CAE fn2.s0
+            i2: sub $tests::exit_with  // body2, slots: 1, straight through: 12 MCT
+              i2:
+                EXTEND QXCH i2.ra
+                CAE i2.s0
                 XCH ASSRTVAL
                 TC EXIT
-                EXTEND QXCH fn2.ra
+                EXTEND QXCH i2.ra
                 RETURN
             start:
               SYSMAIN:
-                TC fn0
+                TC i0
               SYSEXIT:
                 TC EXIT
             consts:

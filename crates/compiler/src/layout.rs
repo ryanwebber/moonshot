@@ -7,8 +7,8 @@
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
-    hir::{FnId, FnKind},
-    lir::{FrameSlot, Lir},
+    hir::FnKind,
+    lir::{FrameSlot, InstanceId, Lir},
     mir::SlotId,
 };
 
@@ -16,8 +16,8 @@ use crate::{
 pub const CONSTS: &str = "CONSTS";
 
 pub struct Layout {
-    pub entries: IndexVec<FnId, String>,
-    pub workspaces: IndexVec<FnId, Workspace>,
+    pub entries: IndexVec<InstanceId, String>,
+    pub workspaces: IndexVec<InstanceId, Workspace>,
 }
 
 pub struct Workspace {
@@ -30,7 +30,7 @@ impl Layout {
     pub fn new(lir: &Lir) -> Self {
         let mut entries = IndexVec::new();
         let mut workspaces = IndexVec::new();
-        for (id, body) in lir.bodies.iter_enumerated() {
+        for (id, body) in lir.instances.iter_enumerated() {
             // yaYUL labels are at most 8 characters: a letter and seven hex digits.
             let prefix = match body.kind {
                 FnKind::State => 'S',

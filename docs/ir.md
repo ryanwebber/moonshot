@@ -123,13 +123,18 @@ fn1: sub twice(l0 n: WORD) -> WORD
 
 ## MIR: one CFG per body (`compiler::mir`)
 
-MIR makes the language's meaning explicit. Each function is a `Body`: a control-flow graph of
-basic blocks over typed slots. Expressions are flattened into statements on slots and
+MIR makes the language's meaning explicit. Each function is a `Body`, with its own `BodyId`: a
+control-flow graph of basic blocks over typed slots. Expressions are flattened into statements on slots and
 constants, and arguments are in parameter order. Every analysis is a graph problem on MIR.
 
 ```rust
-struct Mir { bodies: IndexVec<FnId, Body>, main: FnId }
+struct Mir {
+    bodies: IndexVec<BodyId, Body>,
+    body_of: IndexVec<FnId, BodyId>,                  // the body of each HIR function
+    main: BodyId,
+}
 struct Body {
+    func: FnId,                                       // the HIR function it is the code of
     kind: FnKind, name: String, ret: Option<TyId>,
     params: Vec<SlotId>,                              // the first slots
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Temp, span }
@@ -139,7 +144,7 @@ struct Body {
 struct Block { stmts: Vec<Stmt>, term: Terminator }
 enum Stmt {
     Assign { dst: SlotId, rv: Rvalue, span },
-    Call   { dst: Option<SlotId>, callee: FnId, args: Vec<Operand>, span },   // args in parameter order
+    Call   { dst: Option<SlotId>, callee: BodyId, args: Vec<Operand>, span },   // args in parameter order
     Asm    { op: agc::Op, operand: AsmOperand, span },                        // None | Label | Slot
 }
 enum Rvalue { Use(Operand), Binary { op: BinOp, mode: ArithMode, l: Operand, r: Operand } }
@@ -177,15 +182,15 @@ from each caller to each callee.
 
 **Dump** of `main`, showing a call:
 ```
-fn0: state main()  // main
+body0: state main()  // main
     s0: WORD  // let a
     s1: WORD  // temp
     s2: WORD  // temp
   bb0:
     s0 = 1
     s1 = add.wrap s0, 2
-    s2 = call fn1 twice(s1)
-    call fn2 $tests::exit_with(s2)
+    s2 = call body1 twice(s1)
+    call body2 $tests::exit_with(s2)
     done
 ```
 
@@ -193,7 +198,7 @@ fn0: state main()  // main
 sketches. The shape stays the same: new statements, rvalues and terminators, not new layers.
 - **Phase 1:** `Check`, the other `ArithMode`s, `Unary`, `Convert`, records and options, and the
   `Goto`, `Branch` and `Match` terminators. `Facts` (5.6) arrive with range analysis.
-- **Phase 2:** `Callee` replaces `FnId` in calls, for runtime routines.
+- **Phase 2:** `Callee` replaces `BodyId` in calls, for runtime routines.
 - **Phase 3:** `GotoState`, `Yield(Plain)`, and `Value` slots. `Done` keeps its meaning.
 - **Phase 4:** `Start`, `Schedule`, `Output`, `Yield(At)`, and `Shared` slots.
 - **Phase 6:** `Intrinsic`, which lowers to the interpreter.
@@ -203,25 +208,31 @@ sketches. The shape stays the same: new statements, rvalues and terminators, not
 
 ## LIR: AGC instructions (`compiler::lir`)
 
-LIR makes cost explicit. It's a list of real AGC instructions per body, each with its cost in
-MCT from `agc::isa`. It's still symbolic: operands are slots and labels, not addresses.
+LIR makes cost explicit. It's a list of real AGC instructions per body instance, each with its
+cost in MCT from `agc::isa`. It's still symbolic: operands are slots and labels, not addresses.
 Lowering (`compiler::lower`) is the only pass that knows which instructions the language
 becomes.
 
 ```rust
-struct Lir { bodies: IndexVec<FnId, LirBody>, start: Vec<Item>, consts: IndexVec<ConstId, i16> }
-struct LirBody { kind: FnKind, name: String, slots: usize, items: Vec<Item>, span: Span }
+struct Lir { instances: IndexVec<InstanceId, LirBody>, start: Vec<Item>, consts: IndexVec<ConstId, i16> }
+struct LirBody { body: BodyId, kind: FnKind, name: String, slots: usize, items: Vec<Item>, span: Span }
 enum Item { Label(Label), Insn { op: agc::Op, operand: Operand, span: Option<Span> } }
-enum Label { Entry(FnId), Start(&'static str) }      // SYSMAIN, SYSEXIT
+enum Label { Entry(InstanceId), Start(&'static str) }      // SYSMAIN, SYSEXIT
 enum Operand {
     None,
-    Slot(SlotRef),          // SlotRef { body: FnId, slot: FrameSlot }
+    Slot(SlotRef),          // SlotRef { instance: InstanceId, slot: FrameSlot }
     Label(Label),
     Const(ConstId),         // a word in the constant pool, in fixed memory
     Extern(String),         // a runtime symbol named by @asm: ASSRTVAL, EXIT
 }
 enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId) }   // the first two in subs only
 ```
+
+**Bodies and instances.** A MIR body is the code of one function, or later of a task, verb or
+initialiser. An LIR instance is a body's code for one context: from phase 4, a sub called from a
+job and from an interrupt has two instances, each with its own workspace. Today there's one
+body per function and one instance per body, and `Mir.body_of` and the lowering map between
+them, so nothing else assumes the ids are equal.
 
 **The calling convention** has no stack, since the AGC has none. Each body has one static
 workspace in erasable memory. For a sub, that's its return address, its return value, then its
@@ -249,22 +260,22 @@ pool, and erasable with `CAE`.
 **Dump** of `main`. Each body's header gives its slot count, and the sum of its instructions'
 costs. `EXTEND` is shown with the instruction it prefixes, and counted in its cost.
 ```
-fn0: state main  // slots: 3, straight through: 27 MCT
-  fn0:
+i0: state main  // body0, slots: 3, straight through: 27 MCT
+  i0:
     CAF k0
-    XCH fn0.s0
+    XCH i0.s0
     CAF k1
-    XCH fn0.s1
-    CAE fn0.s0
-    ADS fn0.s1
-    CAE fn0.s1
-    XCH fn1.s0
-    TC fn1
-    CAE fn1.rv
-    XCH fn0.s2
-    CAE fn0.s2
-    XCH fn2.s0
-    TC fn2
+    XCH i0.s1
+    CAE i0.s0
+    ADS i0.s1
+    CAE i0.s1
+    XCH i1.s0
+    TC i1
+    CAE i1.rv
+    XCH i0.s2
+    CAE i0.s2
+    XCH i2.s0
+    TC i2
     TC SYSEXIT
 ```
 "Straight through" counts every instruction once, dead ones too, and not the callees. It's a
@@ -276,7 +287,7 @@ sanity check, not a timing bound.
   and keeping MIR's blocks is cheaper than rebuilding it from labels.
 - **Phase 2:** `Data`, and operands for channels and registers from the runtime interface.
 - **Phase 3:** `CheckpointMark`.
-- **Phase 4:** `InhibitBegin`/`InhibitEnd`. Bodies become body instances, one per context.
+- **Phase 4:** `InhibitBegin`/`InhibitEnd`. A body gets one instance per context it runs in.
 - **Phase 5:** WCET, as a pass over the blocks, built on the same per-instruction costs.
 - **Phase 6:** `Interp`, for interpretive regions.
 
@@ -309,15 +320,14 @@ harness do. Phase 2 replaces the template with the runtime's own files, pulled i
 
 Each of these is the smallest form that carries today's features. They're proposed deferrals,
 and checkpoint A is where to accept them or adopt the full form now. Section 13 says the shapes
-are fixed there. The first is the one that matters most.
+are fixed there.
 
 | architecture.md | Phase 0 | Becomes the sketch when |
 |---|---|---|
-| `BodyId` in MIR, and `InstanceId` in LIR (one per body and context) | `FnId` keys every layer: MIR bodies, LIR bodies, `SlotRef`, `Label::Entry`, layout | Tasks and verbs, and contexts (phases 4 and 7). Then the keys of all of these change. Adding the two ids now, one to one with `FnId`, would cost about an hour |
 | `ProgramModel` (5.4) | None. `Hir.main` stands in for the one program, its one job and its start state | Phase 3 |
 | States end in `GotoState` or `Done`, and are entered by the Executive | `Done` is `TC SYSEXIT`. `main` is entered with `TC` from `SYSMAIN` | Phase 3 |
 | `LabelId` | A `Label` enum: entries, and the start code (`Lir.start`), which has no body | Phase 1's branches need labels inside a body |
-| `Callee` (sub, runtime routine, intrinsic) | `FnId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
+| `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
 | `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement | Phase 2's multi-instruction `@asm` blocks, with their checks |
 | `Operand::Channel`, `Register` | `Operand::Extern(String)` for the runtime symbols `@asm` names, with no kind check | Phase 2, when the runtime interface declares them |
 | `ArithMode::{Checked, Saturate, Wrap}` | Only `Wrap`, which is today's behaviour | Phase 1's checks |

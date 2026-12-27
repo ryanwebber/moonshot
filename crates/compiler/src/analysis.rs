@@ -10,14 +10,14 @@ use syntax::{
 
 use crate::{
     codes::E_RECURSION,
-    hir::FnId,
+    mir::BodyId,
     mir::{Mir, Stmt},
 };
 
 /// Who calls whom: each body's callees in the order they're first called, with the span of
 /// that first call.
 pub struct CallGraph {
-    pub calls: IndexVec<FnId, Vec<(FnId, Span)>>,
+    pub calls: IndexVec<BodyId, Vec<(BodyId, Span)>>,
 }
 
 impl CallGraph {
@@ -26,7 +26,7 @@ impl CallGraph {
             .bodies
             .iter()
             .map(|body| {
-                let mut callees: Vec<(FnId, Span)> = Vec::new();
+                let mut callees: Vec<(BodyId, Span)> = Vec::new();
                 for stmt in body.blocks.iter().flat_map(|b| &b.stmts) {
                     if let Stmt::Call { callee, span, .. } = stmt
                         && !callees.iter().any(|(c, _)| c == callee)
@@ -60,11 +60,11 @@ pub fn check_recursion(mir: &Mir, graph: &CallGraph, diagnostics: &mut Vec<Diagn
 
 /// `path` holds, for each body from the root down, the call it made to the next one.
 fn visit(
-    f: FnId,
+    f: BodyId,
     mir: &Mir,
     graph: &CallGraph,
     marks: &mut [Mark],
-    path: &mut Vec<(FnId, Span)>,
+    path: &mut Vec<(BodyId, Span)>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     marks[f.index()] = Mark::OnPath;
@@ -85,8 +85,8 @@ fn visit(
 
 /// `cycle` is each call in the cycle as (caller, span of its call to the next one); the last
 /// one calls the first.
-fn recursion_error(mir: &Mir, cycle: &[(FnId, Span)]) -> Diagnostic {
-    let name = |f: FnId| mir.bodies[f].name.as_str();
+fn recursion_error(mir: &Mir, cycle: &[(BodyId, Span)]) -> Diagnostic {
+    let name = |f: BodyId| mir.bodies[f].name.as_str();
     let callee_of = |i: usize| cycle[(i + 1) % cycle.len()].0;
     let mut names: Vec<&str> = cycle.iter().map(|(f, _)| name(*f)).collect();
     names.push(name(cycle[0].0));
