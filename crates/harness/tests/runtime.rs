@@ -57,13 +57,15 @@ fn run(name: &str, script: &Script) -> Option<Observation> {
     }
 }
 
-/// The fresh start runs the program's PROGSTRT, whose job runs once.
+/// The fresh start runs the program's PROGSTRT, whose job runs once. Power-up is a fresh start but
+/// not a failure, so FAILREG stays empty: Luminary records alarm 1107 for it.
 #[test]
 fn boots_and_runs_the_first_job() {
-    let script = Script::to_exit().read("RUNS").read("REDOCTR");
+    let script = Script::to_exit().read("RUNS").read("REDOCTR").read("FAILREG");
     let Some(observation) = run("boot", &script) else { return };
     assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
     assert_eq!(observation.value("RUNS").unwrap().bits(), 1);
+    assert_eq!(observation.value("FAILREG").unwrap().bits(), 0, "FAILREG");
     assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
 }
 
@@ -198,8 +200,7 @@ fn a_restart_loop_escalates_to_an_abort() {
     assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
     assert_eq!((value("BOOTS"), value("RUNS"), value("SAFES")), (1, 4, 1));
     let alarms = ["FAILREG", "FAILREG1", "FAILREG2"].map(value);
-    // 1107 is power-up: PHASE and -PHASE start at 0, which disagree, so it is a fresh start.
-    assert_eq!(alarms, [0o1107, 0o1110, 0]);
+    assert_eq!(alarms, [0o1110, 0, 0]);
 }
 
 /// Restarts with a commit in between never escalate, however many there are: the 1202 case.
@@ -228,7 +229,7 @@ fn a_fresh_start_that_never_finishes_aborts() {
     assert_eq!(value("BOOTS"), 4, "the fresh start and 3 more");
     assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
     assert!(observation.restarts.iter().all(|restart| restart.alarm == Some(0o4)));
-    assert_eq!(["FAILREG", "FAILREG1", "FAILREG2"].map(value), [0o1107, 0o1110, 0]);
+    assert_eq!(["FAILREG", "FAILREG1", "FAILREG2"].map(value), [0o1110, 0, 0]);
 }
 
 /// Adaptation 4: the program's T5RUPT task runs every period, and on after a restart. Luminary's
@@ -297,6 +298,32 @@ fn a_software_restart_keeps_the_engine_latched() {
     assert_eq!(engine & 0o30000, 0o10000, "channel 11 is {engine:05o}");
     let writes: Vec<_> = observation.writes_to(0o14).collect();
     assert_eq!(drive & 0o10, 0o10, "channel 14 is {drive:05o}, after {writes:?}");
+}
+
+/// With CHKPOL 1, a failed check returns past its code, and FAILREG keeps the first two codes and
+/// the most recent, marked as one of more than three.
+#[test]
+fn failed_checks_go_on_and_fill_failreg() {
+    let script = ["PASSED", "FAILREG", "FAILREG1", "FAILREG2"]
+        .iter()
+        .fold(Script::to_exit(), |script, symbol| script.read(*symbol));
+    let Some(observation) = run("chkfail", &script) else { return };
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(value("PASSED"), 1);
+    assert_eq!(["FAILREG", "FAILREG1", "FAILREG2"].map(value), [0o3001, 0o3002, 0o43004]);
+}
+
+/// With CHKPOL 0, a failed check records its code and ends the program at EXIT.
+#[test]
+fn a_failed_check_aborts_to_exit() {
+    let script = Script::to_exit().read("PASSED").read("FAILREG");
+    let Some(observation) = run("chkabort", &script) else { return };
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    assert_eq!(observation.value("PASSED").unwrap().bits(), 0, "the code after the check ran");
+    assert_eq!(observation.value("FAILREG").unwrap().bits(), 0o3005);
 }
 
 const SWEEP_COUNTERS: [&str; 4] = ["BOOTS", "COUNTA", "COUNTB", "TDONE"];

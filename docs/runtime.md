@@ -26,6 +26,7 @@ what a program must supply, how the compiler calls it, and where it departs from
 | `erasable.agc` | Luminary's erasable assignments, cut to the registers the runtime uses, in Luminary's order. |
 | `constants.agc`, `stubs.agc` | Constants Luminary kept elsewhere, and handlers for the interrupts whose Luminary programs aren't here yet (they resume). |
 | `clock.agc` | `CLOCKNOW`, for `$clock::now`. |
+| `check.agc` | `CHKFAIL`, where compiled code goes when a runtime check fails. |
 | `interface.moon` | What the compiler knows about all of it (section 5). |
 
 The source is virtualagc's `Luminary099`, at the commit `scripts/install-agc-tools.sh` pins.
@@ -68,6 +69,7 @@ and then defines:
 | Symbol | What it is |
 |---|---|
 | `RSTLIMIT` | An `EQUALS`: how many restarts a group may have with no commit in between before it aborts (semantics 10.3). 3 unless the program says otherwise. |
+| `CHKPOL` | An `EQUALS`: what `CHKFAIL` does once it has recorded a failed check's code. 0 aborts the program (`TC EXIT`); 1 returns past the code and goes on. |
 | `PROGSTRT` | The fresh start's program set-up: it starts the program's jobs and tasks and sets their restart groups. It's entered through `BANKCALL` under `INHINT`, must leave interrupts inhibited, and ends with `TCF SWRETURN`. |
 | `PROGSAFE` | The program's safe state (semantics 10.2), run first on every abort, under `INHINT`, through `BANKCALL`. It ends with `TC Q`, or `TCF SWRETURN` from another bank. |
 | `SIZETAB` | The restart tables, in bank 01 after `SETLOC RESTART`, in Luminary's format: twelve entries, a 2SPOT and a 3SPOT for each of the six groups, then the spots. A group with no restarts points both entries at `NOSPOT`, an `EQUALS` the program defines. |
@@ -195,6 +197,15 @@ Beyond the adaptations, the cuts change these behaviours. Each is marked `MOONSH
   runtime has no spot of its own. A restart in the middle of an abort resumes the groups as they
   were, and the program meets its abort again.
 - **Alarm 1110** is new: a restart loop or a fresh start that never finishes.
+- **Power-up records no alarm.** At power-up the phase tables are all zero, which Luminary takes
+  for a failure: alarm 1107 and a fresh start, after which the crew's DSKY fresh start (`SLAP1`)
+  cleared `FAILREG`. The runtime has no crew, so the first restart since erasable was all zero
+  (`REDOCTR` is 1) does the fresh start with no alarm, and `FAILREG` starts empty. A later 1107 is
+  still recorded.
+- **Failed checks.** `CHKFAIL` records a code as `ALARM` does: the first in `FAILREG`, the second
+  in `FAILREG +1`, the latest in `FAILREG +2`, with bit 15 once there have been more than three.
+  The compiler's codes are 03001 to 03005. A fresh start after a restart keeps `FAILREG`, as in
+  Luminary, so it still says why.
 - **No DAP.** `DAPIDLER` is an idler, and T5RUPT dispatches to the program's task (adaptation 4).
   T4RUPT keeps only its clock; it drove the DSKY relays and the IMU, which the runtime doesn't
   have yet.

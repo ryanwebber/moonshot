@@ -8,6 +8,7 @@
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
+CHKPOL		EQUALS	0
 
 		SETLOC	END-UE
 BOOTS		ERASE

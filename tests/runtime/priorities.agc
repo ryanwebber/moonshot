@@ -5,6 +5,7 @@
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
+CHKPOL		EQUALS	0
 
 		BANK	05
 		COUNT*	$$/TEST

@@ -81,3 +81,10 @@ extern fn $runtime::abort(code: int) {
     label: "POODOO", contexts: any,
     returns: false, pass: { code: inline },
 }
+
+// A failed runtime check: CHKFAIL records the code in FAILREG, then aborts at EXIT or returns past
+// the code, as the program's CHKPOL says (docs/runtime.md section 3), so it may not return.
+extern fn $runtime::check_failed(code: int) {
+    label: "CHKFAIL", contexts: any,
+    interrupts: releases, pass: { code: inline },
+}
