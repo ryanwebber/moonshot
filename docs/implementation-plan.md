@@ -103,7 +103,7 @@ source → tokens → AST → HIR → MIR → LIR → yaYUL text
 - **`expect-error` gains a location**: `// expect-error: 4:12 unknown argument`. Plus
   **diagnostic snapshots**: a test `foo.moon` with a `foo.stderr` beside it must produce exactly
   that rendered output. That's how the wording of errors gets reviewed.
-- **Cycle counts.** yaAGC counts cycles as it runs; whether its debugger exposes the count, or we add a small patch (we build it from source anyway), is the first thing to find out. Each run records
+- **Cycle counts.** yaAGC counts every MCT, but its debugger doesn't print the count, so the first step is the yaAGC patch series (architecture.md 11.4): `info cycles`, plus `--fast` so runs aren't paced to real time. Each run records
   MCTs between named points. This is groundwork for phase 5: from then on every test compares
   what it measured with the static bound.
 - **A structured result** from each run (exit, symbols, alarms raised, cycle counts) instead of
@@ -338,7 +338,7 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
   - stale `Option`s set to `None`;
   - `safe:` on abort;
   - all three `on_error` policies.
-- The `keys:` header: a script of DSKY keystrokes fed to yaAGC over its DSKY socket, and the DSKY's display read
+- The `keys:` header: a script of DSKY keystrokes injected through the patched debugger (architecture.md 11.4), and the DSKY's display decoded from the channel log
   back, so a test can check "V16 N60 shows −00010".
 
 ### Checkpoint H

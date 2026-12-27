@@ -548,8 +548,8 @@ trusted. They're listed in every report, and kept small.
   - `timeout:`.
 - **`Script`** is what to do to the running machine: GOJAM at a point, keys to press, symbols to
   read, segments to time.
-- **`Oracle`** is a trait with one implementation today: yaAGC, driven through its debugger and
-  DSKY socket. A second implementation (section 14) would slot in here and be checked against the
+- **`Oracle`** is a trait with one implementation today: yaAGC with our patches (11.4), driven
+  through its debugger. A second implementation (section 14) would slot in here and be checked against the
   first.
 - **`Observation`** is plain data: exit, symbols, alarms raised, the DSKY's display, output
   channels, and cycle counts per segment. Assertions compare it with the plan.
@@ -585,6 +585,39 @@ This is the strongest test of the commit protocol, and it's embarrassingly paral
   fixed test.
 - CI stays under about 5 minutes. The rest runs nightly (`scripts/nightly.sh`, and a scheduled
   workflow).
+
+### 11.4 What yaAGC gives the harness, and the patches it needs
+
+This comes from reading yaAGC's source at the pinned commit (0cfe36b): `agc_engine.c`,
+`agc_simulator.c`, `agc_gdbmi.c` and `SocketAPI.c`.
+
+| Need | What yaAGC has | Gap |
+|---|---|---|
+| **Cycle counts** | `State->CycleCounter` counts every MCT since start. That includes the extra MCTs of each instruction (its `InstructionTiming` table) and the MCTs stolen by counter increments. | The debugger never prints it. |
+| **Speed** | `SimExecute` paces the engine to **real time**, about 85,000 MCT/s, and has no flag to turn that off. A test that simulates 10 s of AGC time takes 10 s. | A sweep of thousands of runs would take hours. |
+| **Forced restart (GOJAM)** | A hardware alarm leads to the GOJAM sequence (Z=4000, interrupts cleared, channels 5–14 and 34–35 cleared, RESTART light). | The debugger can't trigger it. Setting the parity-fail flag only acts at the next 1/3200 s scaler tick, so it isn't exact to the instruction. |
+| **DSKY keys** | A TCP socket. yaAGC listens on `--port` (default 19697) and the nine ports after it. Packets are 4 bytes: a channel number and a 15-bit value. A packet on channel 015 sets the keycode and raises KEYRUPT1. PRO is a bit in channel 032. | (1) Every yaAGC binds the same ports, and a failed bind is silent. Parallel tests then share one server, so keys can reach the wrong test. (2) Input timing depends on wall-clock time and socket polling (new clients are accepted only every 8,192 MCTs), so it isn't reproducible. |
+| **DSKY display** | The display goes out as relay words on channel 010, with lights on 011 and 0163, and is sent to socket clients. | Channel 010 is multiplexed, so its value at the end of a run says nothing. The harness needs the stream of writes. |
+
+**Decision: keep a small patch series on the pinned yaAGC**, in `scripts/yaagc-patches/`.
+`install-agc-tools.sh` applies it after the checksum check, since we build from source anyway.
+Each patch is a few lines, and each has a harness test that would fail without it.
+
+1. `info cycles` in the debugger: prints `CycleCounter`.
+2. `--fast`: skips the real-time pacing in `SimExecute`. Simulated time doesn't change, only how
+   fast it passes, because the AGC's timers are driven by `CycleCounter`, not the host clock.
+3. `gojam` in the debugger: the alarm path's GOJAM sequence, moved into a function and run
+   before the next instruction. A sweep sets a breakpoint, continues to it, then runs `gojam`.
+4. `inject <channel> <value>` in the debugger, and `--io-log=FILE`. The first writes an input
+   channel and raises the interrupt the socket path would raise (KEYRUPT1 for channel 015). The
+   second appends `cycle channel value` for every output write. `keys:` becomes a list of
+   injections at breakpoints or at cycle counts, so it is reproducible and needs no ports. The
+   DSKY display is decoded from channel 010 in the log.
+
+Tests also pass a distinct `--port` to every yaAGC, so a stray yaDSKY or a parallel test can't
+connect to it.
+
+With patch 2, the in-process simulator in section 14 is much less likely to be needed.
 
 ---
 
@@ -657,7 +690,7 @@ phases add variants and fields, not new layers.
 | The IR shapes in section 5 | As sketched, written up in `docs/ir.md` and reviewed | checkpoint A |
 | How much of Luminary to extract | Only what the design lowers onto, extended as phases need it. Never a rewrite. | phase 2 start |
 | The runtime interface format | `interface.moon` with `extern` (section 8) | checkpoint C |
-| An in-process AGC simulator | **Not yet.** yaAGC stays the oracle. If sweeps or generated tests are too slow with yaAGC, write a small Rust simulator behind the `Oracle` trait, using `agc`'s ISA table, and cross-check it against yaAGC on every program in the suite. The trigger is a measured number, not a guess: say, a full sweep of the phase 3 tests taking over 10 minutes. | after phase 3, on measurements |
+| An in-process AGC simulator | **Not yet.** yaAGC stays the oracle, patched to run unpaced (11.4). If sweeps or generated tests are too slow with yaAGC, write a small Rust simulator behind the `Oracle` trait, using `agc`'s ISA table, and cross-check it against yaAGC on every program in the suite. The trigger is a measured number, not a guess: say, a full sweep of the phase 3 tests taking over 10 minutes. | after phase 3, on measurements |
 | Our own assembler instead of yaYUL | **No.** yaYUL is the reference assembler for this code, and the runtime is written for it. | — |
 | Multi-file programs and modules | One module system with `use`, resolved in HIR, replacing `inc`; whole-program compilation always | phase 1 |
 | Report history across commits | A JSON file per bench run, kept in the repo or as a CI artifact | phase 9 |
