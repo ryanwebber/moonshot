@@ -39,4 +39,12 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --locked
+      - name: cargo test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee test.log || {
+            # Surface the failures as annotations, which are readable without log access.
+            grep -E "FAILED|panicked|^[a-z_]+: |expected|got:|error" test.log | head -40 | sed "s/^/::error::/"
+            exit 1
+          }
