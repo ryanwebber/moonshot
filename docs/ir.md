@@ -138,8 +138,9 @@ struct Mir {
     main: BodyId,
 }
 struct Body {
-    func: FnId,                                       // the HIR function it is the code of
-    kind: FnKind, name: Symbol, ret: TyId,           // name interned once, as `$module::name`; ret Unit when it returns nothing
+    kind: BodyKind,                                   // State | Sub; tasks, verbs and initialisers later
+    origin: Option<FnId>,                             // the HIR function it is the code of; None for bodies the compiler makes
+    name: Symbol, ret: TyId,                          // name interned once, as `$module::name`; ret Unit when it returns nothing
     param_count: u32,                                 // they are the first slots
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Temp, span }
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry

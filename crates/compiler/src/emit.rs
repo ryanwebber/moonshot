@@ -6,9 +6,9 @@ use agc::Op;
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
-    hir::FnKind,
     layout::{CONSTS, Layout},
     lir::{FrameSlot, Item, Label, Lir, Operand, SlotUse},
+    mir::BodyKind,
     symbol::Interner,
 };
 
@@ -20,8 +20,8 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
 
     for (id, body) in lir.instances.iter_enumerated() {
         let what = match body.kind {
-            FnKind::State => "STATE",
-            FnKind::Sub => "SUB",
+            BodyKind::State => "STATE",
+            BodyKind::Sub => "SUB",
         };
         let place = sources.location(body.span);
 

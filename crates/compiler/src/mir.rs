@@ -26,7 +26,7 @@ define_id!(pub struct BodyId, "body");
 define_id!(pub struct BlockId, "bb");
 
 /// The program as bodies of code. Each state and sub is one body today; tasks, verbs and
-/// initialisers will be bodies too, with no HIR function of their own.
+/// initialisers will be bodies too, and bodies the compiler makes have no HIR function.
 pub struct Mir {
     pub bodies: IndexVec<BodyId, Body>,
     /// The body of each HIR function.
@@ -35,9 +35,9 @@ pub struct Mir {
 }
 
 pub struct Body {
-    pub kind: FnKind,
-    /// The HIR function the body is the code of.
-    pub func: FnId,
+    pub kind: BodyKind,
+    /// The HIR function the body is the code of, if it has one.
+    pub origin: Option<FnId>,
     /// `name` or `$module::name`, for dumps and listings.
     pub name: Symbol,
     /// `Unit` when it returns nothing.
@@ -54,6 +54,34 @@ impl Body {
     /// The parameters' slots, in declaration order.
     pub fn params(&self) -> impl ExactSizeIterator<Item = SlotId> + use<> {
         (0..self.param_count as usize).map(SlotId::new)
+    }
+}
+
+/// What a body is the code of (architecture 5.5). Tasks, verbs and initialisers join with the
+/// features that make them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyKind {
+    State,
+    Sub,
+}
+
+impl BodyKind {
+    /// The keyword in dumps.
+    #[must_use]
+    pub fn keyword(self) -> &'static str {
+        match self {
+            BodyKind::State => "state",
+            BodyKind::Sub => "sub",
+        }
+    }
+}
+
+impl From<FnKind> for BodyKind {
+    fn from(kind: FnKind) -> Self {
+        match kind {
+            FnKind::State => BodyKind::State,
+            FnKind::Sub => BodyKind::Sub,
+        }
     }
 }
 
@@ -244,8 +272,10 @@ impl Mir {
         }
         for (id, body) in self.bodies.iter_enumerated() {
             let fail = |what: String| VerifyError::new(Where::Mir(Some(id)), what);
-            if self.body_of.get(body.func) != Some(&id) {
-                errors.push(fail(format!("isn't the body of its function {}", body.func)));
+            if let Some(f) = body.origin
+                && self.body_of.get(f) != Some(&id)
+            {
+                errors.push(fail(format!("isn't the body of its function {f}")));
             }
             let is_param = |d: &SlotDecl| matches!(d.kind, SlotKind::Param(_));
             let params = body.slots.iter().take_while(|d| is_param(d)).count();
@@ -320,8 +350,8 @@ impl Mir {
 
 fn verify_term(body: &Body, term: &Terminator) -> Result<(), String> {
     match (term, body.kind) {
-        (Terminator::Return { .. }, FnKind::State) => return Err("a state returns".to_string()),
-        (Terminator::Done { .. }, FnKind::Sub) => return Err("a sub is done".to_string()),
+        (Terminator::Return { .. }, BodyKind::State) => return Err("a state returns".to_string()),
+        (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
         _ => {}
     }
     if let Terminator::Return { value, .. } = term {

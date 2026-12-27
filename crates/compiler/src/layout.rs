@@ -8,8 +8,8 @@
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
-    hir::FnKind,
     lir::{Frame, FrameSlot, InstanceId, Lir, SlotRef},
+    mir::BodyKind,
     mir::SlotId,
 };
 
@@ -81,8 +81,8 @@ impl Layout {
         for (id, body) in lir.instances.iter_enumerated() {
             // yaYUL labels are at most 8 characters: a letter and seven hex digits.
             let prefix = match body.kind {
-                FnKind::State => 'S',
-                FnKind::Sub => 'F',
+                BodyKind::State => 'S',
+                BodyKind::Sub => 'F',
             };
             entries.push(format!("{prefix}{:07X}", id.index()));
             workspaces.push(Workspace::new(format!("W{:07X}", id.index()), &body.frame));

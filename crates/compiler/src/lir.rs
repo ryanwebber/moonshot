@@ -8,7 +8,7 @@ use agc::{Op, OperandKind};
 use syntax::{Span, define_id, index::IndexVec};
 
 use crate::{
-    hir::FnKind,
+    mir::BodyKind,
     mir::{BodyId, SlotId},
     symbol::{Interner, Symbol},
     verify::{VerifyError, Where},
@@ -30,7 +30,7 @@ pub struct Lir {
 pub struct LirBody {
     /// The MIR body this is an instance of.
     pub body: BodyId,
-    pub kind: FnKind,
+    pub kind: BodyKind,
     pub name: Symbol,
     pub frame: Frame,
     pub items: Vec<Item>,
@@ -249,7 +249,7 @@ impl Lir {
         let mut shape = Vec::new();
         for (id, body) in self.instances.iter_enumerated() {
             // Only a sub has a return address and value: a state is never called.
-            if body.frame.header.is_some() != (body.kind == FnKind::Sub) {
+            if body.frame.header.is_some() != (body.kind == BodyKind::Sub) {
                 shape.push(VerifyError::new(Where::Lir(Some(id)), "only a sub's frame has a call header"));
             }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {

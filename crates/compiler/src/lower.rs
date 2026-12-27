@@ -13,12 +13,12 @@ use syntax::{
 };
 
 use crate::{
-    hir::{BinOp, FnKind},
+    hir::BinOp,
     lir::{
         CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
         StartLabel,
     },
-    mir::{self, AsmOperand, Body, BodyId, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    mir::{self, AsmOperand, Body, BodyId, BodyKind, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     types::{TyId, Types},
 };
 
@@ -60,7 +60,7 @@ fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
 /// The frame's parts, each as big as its type.
 fn frame(body: &Body, types: &Types) -> Frame {
     let words = |ty: TyId| u8::try_from(types.get(ty).words()).expect("a type is a few words");
-    let header = (body.kind == FnKind::Sub).then(|| CallHeader {
+    let header = (body.kind == BodyKind::Sub).then(|| CallHeader {
         ret_words: words(body.ret),
     });
     let slots = body
@@ -102,7 +102,7 @@ fn lower_body(
         consts,
     };
     // A sub's prologue keeps its return address. A state is never called, so has none.
-    if body.kind == FnKind::Sub {
+    if body.kind == BodyKind::Sub {
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
     }
 

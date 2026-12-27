@@ -65,8 +65,8 @@ fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &
     }
 
     Body {
-        kind: f.kind,
-        func: id,
+        kind: f.kind.into(),
+        origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
         ret: f.ret,
         param_count: f.param_count,
