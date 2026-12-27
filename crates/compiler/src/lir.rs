@@ -234,10 +234,10 @@ impl Lir {
                 let fits = match (op.operand(), operand) {
                     (OperandKind::None, Operand::None) => true,
                     (_, Operand::Extern(_)) => op.operand() != OperandKind::None,
-                    (OperandKind::Erasable, Operand::Slot(SlotRef { instance, slot })) => {
+                    (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot })) => {
                         self.instances.get(*instance).is_some_and(|b| b.frame.has(*slot))
                     }
-                    (OperandKind::Fixed, Operand::Const(k)) => self.consts.contains(*k),
+                    (OperandKind::Fixed | OperandKind::Memory, Operand::Const(k)) => self.consts.contains(*k),
                     (OperandKind::Code, Operand::Label(label)) => defined(label),
                     _ => false,
                 };

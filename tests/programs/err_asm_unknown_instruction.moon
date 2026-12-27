@@ -1,4 +1,4 @@
-// expect-error: error[E0301]: unknown instruction `MP`
+// expect-error: error[E0301]: unknown instruction `WAND`
 state main () [] {
-    @asm MP ASSRTVAL;
+    @asm WAND ASSRTVAL;
 }

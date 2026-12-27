@@ -1,9 +1,9 @@
-error[E0301]: unknown instruction `MP`
+error[E0301]: unknown instruction `WAND`
  --> tests/programs/err_asm_unknown_instruction.moon:3:10
   |
-3 |     @asm MP ASSRTVAL;
-  |          ^^ not an instruction @asm knows
+3 |     @asm WAND ASSRTVAL;
+  |          ^^^^ not an instruction @asm knows
   |
-  = help: @asm knows ADS, CAE, CAF, QXCH, TC, XCH, NOOP, RETURN
+  = help: @asm knows AD, ADS, BZF, BZMF, CA, CAE, CAF, CCS, CS, DAS, DCA, DCS, DV, DXCH, LXCH, MASK, MP, QXCH, SU, TC, TCF, TS, XCH, NOOP, RETURN
 
 error: could not compile: 1 error
