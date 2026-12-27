@@ -26,7 +26,7 @@ pub mod verify;
 use syntax::{Diagnostic, Diagnostics, FileId, SourceMap, diagnostic::render_all};
 
 use crate::{
-    hir::Hir, layout::Layout, lir::Lir, mir::Mir, resolve::ParsedModule, symbol::Interner, types::Types, verify::verified,
+    hir::Hir, layout::Layout, lir::Lir, mir::Mir, resolve::ParsedFile, symbol::Interner, types::Types, verify::verified,
 };
 
 /// The standard library: each module's name, file name and source.
@@ -146,30 +146,33 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
 
 fn run(c: &mut Compilation, entry: FileId, options: Options) {
     // Parse. Every file is parsed, whatever the errors in the others.
-    let mut files = vec![(None, entry)];
-    for (module, name, text) in STDLIB {
-        files.push((Some(*module), c.sources.add(*name, *text)));
-    }
-    let asts: Vec<_> = files
+    let stdlib: Vec<(&str, FileId)> = STDLIB
         .iter()
-        .map(|&(_, file)| {
-            let (ast, diagnostics) = syntax::parser::parse(&c.sources, file);
-            c.diagnostics.append(diagnostics);
-            ast
-        })
+        .map(|&(module, name, text)| (module, c.sources.add(name, text)))
         .collect();
+    let mut parse = |file| {
+        let (ast, diagnostics) = syntax::parser::parse(&c.sources, file);
+        c.diagnostics.append(diagnostics);
+        ast
+    };
+    let entry_ast = parse(entry);
+    let stdlib_asts: Vec<_> = stdlib.iter().map(|&(_, file)| parse(file)).collect();
     if c.has_errors() {
         return;
     }
 
     // Resolve names, then check types. Types are checked even where names failed to resolve, so
     // one run reports both.
-    let modules: Vec<ParsedModule> = files
+    let entry = ParsedFile {
+        file: entry,
+        ast: &entry_ast,
+    };
+    let stdlib: Vec<(&str, ParsedFile)> = stdlib
         .iter()
-        .zip(&asts)
-        .map(|(&(module, file), ast)| ParsedModule { module, file, ast })
+        .zip(&stdlib_asts)
+        .map(|(&(module, file), ast)| (module, ParsedFile { file, ast }))
         .collect();
-    let Some(mut hir) = resolve::resolve(&modules, &mut c.interner, &mut c.types, &mut c.diagnostics) else {
+    let Some(mut hir) = resolve::resolve(entry, &stdlib, &mut c.interner, &mut c.types, &mut c.diagnostics) else {
         return;
     };
     typeck::check(&mut hir, &c.interner, &mut c.types, &mut c.diagnostics);
