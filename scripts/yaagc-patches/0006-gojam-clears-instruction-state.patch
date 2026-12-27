@@ -1,0 +1,33 @@
+yaAGC: make GOJAM drop the instruction in progress.
+
+agc_gojam (patch 3) set Z to 4000 but left the sequencer's state for the
+next instruction alone: a pending EXTEND, an INDEX's addend, a RESUME's
+substitution, a multi-MCT instruction's countdown. A GOJAM forced just
+after an INDEX or EXTEND therefore changed the TC 4000's target: the
+restart ran a different first instruction, or an extended one. The real
+GOJAM starts from a clean sequencer. A sweep forcing a GOJAM at every
+cycle of a runtime program hit this at about 100 of 1511 cycles. Now
+agc_gojam clears that state too.
+
+This is a fix, not one of the features in docs/architecture.md 11.4.
+
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -1872,6 +1872,16 @@
+   State->AllowInterrupt = 1;
+   State->ParityFail = 0;
+ 
++  // GOJAM also drops whatever the instruction sequencer was carrying into the
++  // next instruction: a pending EXTEND, an INDEX's addend or a RESUME's BRUPT
++  // substitution, and the count of a multi-MCT instruction in progress.
++  // Without this, an INDEX or EXTEND just before a GOJAM changes the TC 4000.
++  State->ExtraCode = 0;
++  State->IndexValue = AGC_P0;
++  State->SubstituteInstruction = 0;
++  State->PendFlag = 0;
++  State->PendDelay = 0;
++
+   // HANDRUPT traps are all disabled.
+   State->Trap31A = 0;
+   State->Trap31B = 0;

@@ -151,3 +151,22 @@ fn io_log_records_output_writes() {
         writes[0].cycle
     );
 }
+
+/// Patch 6: a GOJAM just after an INDEX doesn't index the first instruction of the restart.
+#[test]
+fn gojam_drops_a_pending_index() {
+    let script = Script::to_exit().read("BOOTS").read("OTHER").at(
+        When::Point {
+            label: "READY".into(),
+            hit: 1,
+        },
+        Action::Gojam,
+    );
+    let Some(observation) = run("indexed", &script) else { return };
+    assert_eq!(
+        observation.value("OTHER").unwrap().as_i16(),
+        0,
+        "the INDEX outlived the GOJAM"
+    );
+    assert_eq!(observation.value("BOOTS").unwrap().as_i16(), 2);
+}
