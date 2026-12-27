@@ -1,0 +1,9 @@
+error[E0006]: `0o4081` isn't an octal number
+ --> tests/programs/err_bad_octal.moon:4:11
+  |
+4 |     alarm(0o4081);
+  |           ^^^^^^ not octal
+  |
+  = note: an octal number is `0o` and the digits 0 to 7
+
+error: could not compile: 1 error

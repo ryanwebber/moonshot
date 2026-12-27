@@ -218,6 +218,9 @@ literal with no type from context is given the smallest single-precision scale t
 `let` with no type and only a literal, such as `let a = 3`, is an `int` if the literal is a whole
 number, and an error otherwise.
 
+A whole number can be written in octal, as the AGC's documents write words and alarm codes: `0o`
+and the digits 0 to 7, such as `0o1202` (642). It has no fraction and no unit.
+
 The compiler rounds a literal to the nearest representable value. It rejects one that doesn't
 fit, and warns when rounding changes the value by more than 0.1%.
 
@@ -438,7 +441,7 @@ operator, and any further arguments by name:
 | `sqrt(x)`, `sin(x)`, `cos(x)`, `asin(x)`, `acos(x)` | interpretive math (section 3.1) |
 | `saturate(e)` | the outermost operation of `e` saturates instead of failing (section 3.2) |
 | `wrap(e)` | the outermost `+` or `-` of `e` wraps (section 3.2) |
-| `clamp(x, lo: a, hi: b)` | the result has the type of `x`, with its range narrowed to [a, b] (section 2.5). Literal bounds take the type of `x`. |
+| `clamp(x, lo: a, hi: b)` | the result has the type of `x`, with its range narrowed to [a, b] (section 2.5). Literal bounds take the type of `x`. Constant bounds out of order are an error; bounds out of order as the program runs give `b`. |
 | `alarm(code)`, `check(cond, alarm: code)` | section 10 |
 
 On a `vec`, every operation and intrinsic that makes sense element by element works element by
@@ -918,6 +921,15 @@ check(h > 0.0m, alarm: ALM_NEG_ALT);   // a failed safety check if the condition
 
 Alarm codes are octal constants, as on the DSKY. V05 N09 shows the first alarm, the second, and the
 most recent. The runtime raises the Executive overflow alarms 1201 and 1202 itself.
+
+A program can't raise a code the compiler's checks use (the 030 block, 03000 to 03077, below) or
+the runtime does (the 011 and 012 blocks: the Executive's, the Waitlist's and the restarts'), nor
+0, which is an empty alarm word, nor one beyond 14 bits: `FAILREG` keeps bit 15 to mark more than
+three alarms. Until there are constants a code is written as a literal, `alarm(0o4001)`.
+
+`alarm(code)` records the code and the program goes on, whatever the error policy. A `check` that
+fails is a failed safety check like the compiler's own, so the error policy (10.2) decides what
+happens next; under continue, the program goes on after the `check`.
 
 A safety check that fails (section 10.2) raises its own code. These are provisional: they keep
 clear of Luminary's codes, and can move when the real alarm list is drawn up.

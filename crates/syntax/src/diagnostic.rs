@@ -39,6 +39,8 @@ codes! {
     Unsupported = "E0004",
     /// A number literal with more digits than any value needs.
     NumberTooLong = "E0005",
+    /// A `0o` number with a digit that isn't octal, or none.
+    BadOctal = "E0006",
 
     // Names and types.
     DuplicateDefinition = "E0101",
@@ -102,6 +104,11 @@ codes! {
     // Checks.
     /// `saturate` or `wrap` around an expression whose outermost operation it doesn't apply to.
     NothingToHandle = "E0601",
+    /// An `alarm` or `check` code that isn't a whole number written out, or one a program can't
+    /// raise: zero, beyond 14 bits, or in a block the compiler's checks or the runtime use.
+    BadAlarmCode = "E0602",
+    /// `clamp(x, lo: a, hi: b)` with constant ends and `a` greater than `b`.
+    EmptyClamp = "E0603",
 
     // Warnings.
     /// A literal its type rounds by more than 0.1%.

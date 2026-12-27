@@ -228,6 +228,8 @@ impl<'input> Lexer<'input> {
                 self.eat_while(char::is_whitespace);
             } else if c == '/' && self.peek2() == Some('/') {
                 self.eat_while(|c| c != '\n');
+            } else if c == '0' && self.peek2() == Some('o') {
+                self.octal(start);
             } else if c.is_ascii_digit() {
                 self.number(start);
             } else if is_ident_start(c) {
@@ -316,6 +318,41 @@ impl<'input> Lexer<'input> {
             }
         });
         self.push(start, Tok::Number(NumberTok { text, value, unit }));
+    }
+
+    /// `0o` and octal digits, with `_` separators: a whole number, as alarm codes are written.
+    /// A digit 8 or 9, a fraction or a unit is an error, and so is `0o` with no digits.
+    fn octal(&mut self, start: usize) {
+        self.pos += 2;
+        let digits_start = self.pos;
+        self.eat_while(|c| c.is_ascii_alphanumeric() || c == '_');
+        let text = &self.text[start..self.pos];
+        let digits = &self.text[digits_start..self.pos];
+        let value = digits
+            .chars()
+            .filter(|&c| c != '_')
+            .try_fold(0u128, |v, c| {
+                let d = c.to_digit(8)?;
+                v.checked_mul(8)?.checked_add(u128::from(d))
+            })
+            .filter(|_| digits.chars().any(|c| c.is_digit(8)));
+        let value = value.unwrap_or_else(|| {
+            self.diagnostics.emit(
+                Diagnostic::error(
+                    Code::BadOctal,
+                    format!("`{text}` isn't an octal number"),
+                    self.span(start),
+                    "not octal",
+                )
+                .with_note("an octal number is `0o` and the digits 0 to 7"),
+            );
+            0
+        });
+        let value = Decimal {
+            digits: value,
+            frac_digits: 0,
+        };
+        self.push(start, Tok::Number(NumberTok { text, value, unit: None }));
     }
 
     fn punctuation(&mut self, start: usize, c: char) {
@@ -482,6 +519,17 @@ mod tests {
             }
         );
         assert_eq!(number("16383").unit, None);
+    }
+
+    #[test]
+    fn octal_numbers() {
+        assert_eq!(number("0o3001").value.digits, 0o3001);
+        assert_eq!(number("0o1_202").value.digits, 0o1202);
+        assert_eq!(number("0o3001").text, "0o3001");
+        for bad in ["0o", "0o18", "0o12m"] {
+            let (_, diagnostics) = lex(FileId::new(0), bad);
+            assert_eq!(diagnostics.len(), 1, "{bad}");
+        }
     }
 
     #[test]

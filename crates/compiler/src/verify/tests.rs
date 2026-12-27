@@ -220,6 +220,51 @@ fn hir_binary_operands_agree() {
     });
 }
 
+/// `n` in twice, an `int`, at `span`.
+fn n_in_twice(span: syntax::Span) -> hir::Expr {
+    hir::Expr {
+        kind: ExprKind::Local(LocalId::new(0)),
+        ty: TyId::INT,
+        span,
+    }
+}
+
+#[test]
+fn hir_clamp_ends_have_its_type() {
+    hir_breaks(TWICE, "`clamp` has mismatched types", |h| {
+        let e = twice_sum(h);
+        let span = e.span;
+        let lo = hir::Expr {
+            kind: ExprKind::Bool(true),
+            ty: TyId::BOOL,
+            span,
+        };
+        e.kind = ExprKind::Clamp {
+            value: Box::new(n_in_twice(span)),
+            lo: Box::new(lo),
+            hi: Box::new(n_in_twice(span)),
+        };
+    });
+}
+
+#[test]
+fn hir_check_tests_a_bool() {
+    hir_breaks(MAIN, "`check` has the wrong types", |h| {
+        let e = exit_call(h);
+        let span = e.span;
+        let code = crate::alarm::AlarmCode::new(0o4001).unwrap();
+        e.kind = ExprKind::Check {
+            cond: Box::new(hir::Expr {
+                kind: ExprKind::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)),
+                ty: TyId::INT,
+                span,
+            }),
+            code,
+        };
+        e.ty = TyId::UNIT;
+    });
+}
+
 #[test]
 fn hir_has_no_error_expressions() {
     hir_breaks(MAIN, "error expression", |h| {
@@ -627,7 +672,7 @@ fn lir_a_body_defines_only_its_own_labels() {
 
 #[test]
 fn lir_data_follows_a_check_failure() {
-    lir_breaks(Some(MAIN), "data that doesn't follow `TC CHKFAIL`", |l| {
+    lir_breaks(Some(MAIN), "data that doesn't follow `TC CHKFAIL` or `TC ALARM`", |l| {
         items(l, MAIN).insert(1, Item::Data(agc::Word::from_bits(0o3001)));
     });
 }

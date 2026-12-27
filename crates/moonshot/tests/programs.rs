@@ -121,7 +121,7 @@ fn straight_line_cost_matches_yaagc() {
 }
 
 /// What each way of handling a failure costs, on the path that fits and the one that doesn't:
-/// the table in docs/ir.md ("What checks cost"), measured on yaAGC. Each case is one `let`, and
+/// the table in docs/ir.md ("What checks cost"), measured on yaAGC. Each case is one statement, and
 /// its cost is the run from `SYSMAIN` to `SYSEXIT` less the same program without it. A failing
 /// case runs under `continue`, so it includes `CHKFAIL` recording its first code.
 #[test]
@@ -130,24 +130,30 @@ fn check_costs_match_yaagc() {
     const SETUP: &str = "    var a: int = 5;\n    var b: int = 7;\n    var z: int = 0;\n    \
                          var big: int = 16000;\n    var k: int = 1000;\n    var x: dp<B14> = 5;\n    \
                          var y: dp<B14> = 10000;\n";
-    // (name, the `let`'s type and value, MCT)
+    // (name, the statement, MCT)
     const CASES: &[(&str, &str, u64)] = &[
-        ("sp_wrap", "int = wrap(a + b)", 8),
-        ("sp_checked", "int = a + b", 7),
-        ("sp_saturate", "int = saturate(a + b)", 7),
-        ("sp_checked_overflow", "int = big + k", 63),
-        ("sp_saturate_overflow", "int = saturate(big + k)", 18),
-        ("dp_wrap", "dp<B14> = wrap(x + x)", 39),
-        ("dp_checked", "dp<B14> = x + x", 41),
-        ("dp_checked_overflow", "dp<B14> = y + y", 99),
-        ("dp_saturate_overflow", "dp<B14> = saturate(y + y)", 54),
-        ("div_checked", "int = (a / b) as int", 43),
-        ("div_by_zero", "int = (a / z) as int", 65),
-        ("div_saturate_by_zero", "int = saturate((a / z) as int)", 20),
-        ("div_quotient_too_large", "sp<B1> = (big / b) as sp<B1>", 114),
-        ("narrow_checked", "sp<B3> = a as sp<B3>", 11),
-        ("narrow_checked_lost", "sp<B3> = big as sp<B3>", 66),
-        ("narrow_saturate_lost", "sp<B3> = saturate(big as sp<B3>)", 21),
+        ("sp_wrap", "let r: int = wrap(a + b);", 8),
+        ("sp_checked", "let r: int = a + b;", 7),
+        ("sp_saturate", "let r: int = saturate(a + b);", 7),
+        ("sp_checked_overflow", "let r: int = big + k;", 63),
+        ("sp_saturate_overflow", "let r: int = saturate(big + k);", 18),
+        ("dp_wrap", "let r: dp<B14> = wrap(x + x);", 39),
+        ("dp_checked", "let r: dp<B14> = x + x;", 41),
+        ("dp_checked_overflow", "let r: dp<B14> = y + y;", 99),
+        ("dp_saturate_overflow", "let r: dp<B14> = saturate(y + y);", 54),
+        ("div_checked", "let r: int = (a / b) as int;", 43),
+        ("div_by_zero", "let r: int = (a / z) as int;", 65),
+        ("div_saturate_by_zero", "let r: int = saturate((a / z) as int);", 20),
+        ("div_quotient_too_large", "let r: sp<B1> = (big / b) as sp<B1>;", 114),
+        ("narrow_checked", "let r: sp<B3> = a as sp<B3>;", 11),
+        ("narrow_checked_lost", "let r: sp<B3> = big as sp<B3>;", 66),
+        ("narrow_saturate_lost", "let r: sp<B3> = saturate(big as sp<B3>);", 21),
+        ("clamp_inside", "let r: int = clamp(a, lo: z, hi: b);", 18),
+        ("clamp_below", "let r: int = clamp(z, lo: a, hi: b);", 19),
+        ("clamp_above", "let r: int = clamp(big, lo: a, hi: b);", 22),
+        ("check_holds", "check(a < b, alarm: 0o4001);", 8),
+        ("check_fails", "check(a > b, alarm: 0o4001);", 52),
+        ("alarm", "alarm(0o4001);", 40),
     ];
     let options = moonshot::Options {
         on_error: moonshot::OnError::Continue,
@@ -172,8 +178,8 @@ fn check_costs_match_yaagc() {
     };
     let baseline = run("check_cost_baseline", "");
     let mut wrong = Vec::new();
-    for &(name, binding, expected) in CASES {
-        let measured = run(&format!("check_cost_{name}"), &format!("    let r: {binding};\n")) - baseline;
+    for &(name, stmt, expected) in CASES {
+        let measured = run(&format!("check_cost_{name}"), &format!("    {stmt}\n")) - baseline;
         eprintln!("{name}: {measured} MCT");
         if measured != expected {
             wrong.push(format!("{name}: {measured} MCT, the table says {expected}"));

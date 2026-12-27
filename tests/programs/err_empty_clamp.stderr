@@ -1,0 +1,9 @@
+error[E0603]: `clamp`'s `lo` is above its `hi`
+ --> tests/programs/err_empty_clamp.moon:5:18
+  |
+5 |     let y: int = clamp(x, lo: 10, hi: -10);
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^ no value is between these
+  |                               -- `lo`
+  |                                       --- `hi`
+
+error: could not compile: 1 error

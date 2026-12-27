@@ -18,6 +18,7 @@ the analyses.
 | E0003 | A literal has no unit for now (units come with phase 1b) | `err_unit_literal` |
 | E0004 | A form that parses but has no meaning yet (state `[values]`; `dp` times `dp` and dividing by a `dp`, which are the interpreter's) | `err_state_values`, `err_scale_dp_times_dp`, `err_scale_dp_divisor` |
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
+| E0006 | A `0o` number with a digit that isn't octal, or none | `err_bad_octal` |
 | **Names and types** | | |
 | E0101 | A function is defined twice in one module | `err_duplicate_function` |
 | E0102 | A program has a `state main` | `err_no_main` |
@@ -36,9 +37,9 @@ the analyses.
 | E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`); `int` and `bool` take none | `err_scale_bad_type_argument` |
 | E0116 | A scale, written or computed (a product adds its operands' scales), is within ±1000 | `err_scale_out_of_range` |
 | **Calls and returns** | | |
-| E0201 | An argument names a parameter of the callee | `err_unknown_argument` |
+| E0201 | An argument names a parameter of the callee | `err_unknown_argument`, `err_clamp_and_check_arguments` |
 | E0202 | An argument is given once | `err_duplicate_argument` |
-| E0203 | Every parameter gets an argument | `err_missing_argument` |
+| E0203 | Every parameter gets an argument | `err_missing_argument`, `err_clamp_and_check_arguments` |
 | E0204 | A call used as a value must return one | `err_void_call_as_value` |
 | E0205 | A sub with no return type returns no value | `err_unexpected_return_value` |
 | E0206 | A sub with a return type returns a value | `err_missing_return_value` |
@@ -59,6 +60,8 @@ the analyses.
 | E0506 | A `while` bound is at least 1 | `err_bad_bound` |
 | **Checks** | | |
 | E0601 | `saturate(e)` is around a `+`, `-`, `/` or `as`, and `wrap(e)` around a `+` or `-`, that doesn't already saturate or wrap | `err_nothing_to_saturate` |
+| E0602 | An `alarm` or `check` code that isn't a whole number written out, or that a program can't raise: 0, beyond 14 bits, or in the compiler's checks' block (030xx) or the runtime's (011xx, 012xx) | `err_bad_alarm_code` |
+| E0603 | `clamp` with constant ends and `lo` above `hi` | `err_empty_clamp` |
 | **Warnings** | | |
 | W0001 | A literal its type rounds by more than 0.1% (`0.3` as an `sp<B9>` is 0.3125). A warning doesn't stop the build | `err_scale_literal_too_large` |
 

@@ -75,7 +75,7 @@ pub enum Item {
         operand: Operand,
         span: Option<Span>,
     },
-    /// A word of data in the code: the alarm code after `TC CHKFAIL`.
+    /// A word of data in the code: the alarm code after `TC CHKFAIL` or `TC ALARM`.
     Data(agc::Word),
 }
 
@@ -343,13 +343,13 @@ impl Lir {
                                 prev,
                                 Item::Insn {
                                     op: Op::Tc,
-                                    operand: Operand::Runtime(agc::runtime::Symbol::Chkfail),
+                                    operand: Operand::Runtime(agc::runtime::Symbol::Chkfail | agc::runtime::Symbol::Alarm),
                                     ..
                                 }
                             )
                         });
                         if !after_call {
-                            errors.push(fail("data that doesn't follow `TC CHKFAIL`".to_string()));
+                            errors.push(fail("data that doesn't follow `TC CHKFAIL` or `TC ALARM`".to_string()));
                         }
                     }
                     Item::Insn { op, operand, span } => {

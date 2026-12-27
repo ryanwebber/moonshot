@@ -16,6 +16,7 @@ use syntax::{
 
 use crate::{
     TEST_WORDS,
+    alarm::AlarmCode,
     literal::Literal,
     symbol::{Interner, Symbol},
     types::{TyId, Types},
@@ -219,6 +220,22 @@ pub enum ExprKind {
     SetRaw {
         slot: u8,
         value: Box<Expr>,
+    },
+    /// `alarm(code)`: records the alarm `code` and goes on, whatever the error policy. A `Unit`
+    /// expression.
+    Alarm(AlarmCode),
+    /// `check(cond, alarm: code)`: when `cond`, a `bool`, is false, fails like a compiler check
+    /// with the alarm `code` (semantics 10.1). A `Unit` expression.
+    Check {
+        cond: Box<Expr>,
+        code: AlarmCode,
+    },
+    /// `clamp(x, lo: a, hi: b)`: `x`, raised to `a` if it's below it, then lowered to `b` if it's
+    /// above it. All three have the expression's number type. When `a > b` the result is `b`.
+    Clamp {
+        value: Box<Expr>,
+        lo: Box<Expr>,
+        hi: Box<Expr>,
     },
     /// A number literal as written. Only `resolve` makes one: `typeck` gives it a type from
     /// where it's used and makes it a `Num`.
@@ -611,6 +628,23 @@ impl Dumper<'_> {
                 self.expr(value);
                 self.out.push(')');
             }
+            ExprKind::Alarm(code) => {
+                let _ = write!(self.out, "alarm({code})");
+            }
+            ExprKind::Check { cond, code } => {
+                self.out.push_str("check(");
+                self.expr(cond);
+                let _ = write!(self.out, ", alarm: {code})");
+            }
+            ExprKind::Clamp { value, lo, hi } => {
+                self.out.push_str("clamp(");
+                self.expr(value);
+                self.out.push_str(", lo: ");
+                self.expr(lo);
+                self.out.push_str(", hi: ");
+                self.expr(hi);
+                self.out.push(')');
+            }
             ExprKind::Literal(literal) => {
                 let _ = write!(self.out, "{literal}");
             }
@@ -867,6 +901,26 @@ impl Verifier<'_> {
                     return Err(format!("set_raw of slot {slot} is malformed"));
                 }
                 self.expr(f, value)
+            }
+            ExprKind::Alarm(_) => {
+                if e.ty != TyId::UNIT {
+                    return Err("`alarm` has a value".to_string());
+                }
+                Ok(())
+            }
+            ExprKind::Check { cond, .. } => {
+                if cond.ty != TyId::BOOL || e.ty != TyId::UNIT {
+                    return Err("`check` has the wrong types".to_string());
+                }
+                self.expr(f, cond)
+            }
+            ExprKind::Clamp { value, lo, hi } => {
+                num(value)?;
+                if lo.ty != value.ty || hi.ty != value.ty || e.ty != value.ty {
+                    return Err("`clamp` has mismatched types".to_string());
+                }
+                self.expr(f, value)?;
+                both(lo, hi)
             }
             ExprKind::Literal(_) | ExprKind::As { .. } => Err("an expression typeck didn't check".to_string()),
             ExprKind::Error(_) => Err("error expression".to_string()),
