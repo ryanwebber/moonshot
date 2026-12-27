@@ -6,6 +6,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Every cycle of the runtime's GOJAM sweep, not the local default's sample (docs/testing.md).
+  MOONSHOT_SWEEP: full
 
 jobs:
   lint:

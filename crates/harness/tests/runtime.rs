@@ -328,18 +328,28 @@ fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u
     Ok(())
 }
 
+/// Where restarts are decided: a sampled sweep still takes every cycle near each hit of these.
+const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "COMMIT", "PHSCHNGX", "TASKOVER", "ENDOFJOB"];
+
 /// Checkpoint C: two jobs and a task, restarted through Luminary's restart tables, survive a GOJAM
 /// at every cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A
 /// GOJAM before the fresh start is done (the first ENDRSTRT) may run PROGSTRT a second time.
+/// Every cycle with `MOONSHOT_SWEEP=full`; otherwise a sample that still takes every cycle near
+/// each label in [`SWEEP_NEAR`].
 #[test]
 fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     let Some(program) = Program::assemble("sweep") else { return };
-    let clean = program.run(&sweep_script()).unwrap();
+    let clean = program
+        .run(&SWEEP_NEAR.iter().fold(sweep_script(), |script, label| script.point(*label)))
+        .unwrap();
     check_sweep(&clean, 0, 1..=1).unwrap();
     let fresh_start_done = clean.hits.iter().find(|hit| hit.label == "ENDRSTRT").unwrap().cycle;
     let end = clean.exit.unwrap();
 
-    let failures: Vec<String> = sweep::each_cycle(1..end, |cycle| {
+    let hits: Vec<u64> = clean.hits.iter().map(|hit| hit.cycle).collect();
+    let cycles = sweep::cycles(1..end, &hits);
+    eprintln!("sweeping {} of the {} cycles in 1..{end}", cycles.len(), end - 1);
+    let failures: Vec<String> = sweep::each(&cycles, |cycle| {
         let script = sweep_script().at(When::Cycle(cycle), Action::Gojam);
         let boots = if cycle < fresh_start_done { 1..=2 } else { 1..=1 };
         program
@@ -355,7 +365,7 @@ fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
         failures.is_empty(),
         "{} of {} GOJAMs in 1..{end} failed, first:\n{}",
         failures.len(),
-        end - 1,
+        cycles.len(),
         shown.join("\n")
     );
 }

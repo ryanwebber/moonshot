@@ -78,6 +78,10 @@ commit routine (section 4), because Luminary writes `PHASE` and `-PHASE` apart a
 the two is alarm 1107 and a fresh start, which loses every group. PROGSTRT is safe without one:
 until it returns the restart path does the whole fresh start again (adaptation 3).
 
+So every phase change a compiled program makes outside PROGSTRT, and every `$runtime::phase_change`,
+must be inside a commit: that is the compiler's obligation, not the runtime's. The runtime cannot
+check it. A LIR verifier check will, once the lowering exists (phase 1a).
+
 ## 4. Calling the runtime
 
 **Calling sequences.** Each routine's header gives its calling sequence: the TC, what goes in A
@@ -206,7 +210,8 @@ of each, the restart path resuming every group, one test per adaptation, the int
 Checkpoint C's sweep. The sweep (`two_jobs_and_a_task_survive_a_gojam_at_every_cycle`) runs
 `tests/runtime/sweep.agc`, two jobs and a task in three restart groups, once for each cycle from
 power-up to EXIT with a GOJAM at that cycle, and checks every run ends as an undisturbed one does.
-It takes about a minute.
+By default it runs a sample, every 16th cycle and every cycle near a restart-path label, in about
+45 s; `MOONSHOT_SWEEP=full` runs every cycle, in about a minute, and CI sets it ([testing.md](testing.md)).
 
 Writing one of these by hand: [testing.md](testing.md) lists the yaAGC and yaYUL traps that
 catch hand-written programs out.

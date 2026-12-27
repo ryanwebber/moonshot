@@ -1,29 +1,71 @@
 //! Many runs of one program in parallel, one for each cycle in a range: for a GOJAM sweep, which
 //! forces a restart at every instruction in turn.
+//!
+//! A full sweep runs every cycle. By default a sweep runs a sample instead: every `STRIDE`th cycle,
+//! and every cycle near a label hit (see [`cycles`]). `MOONSHOT_SWEEP=full` runs every cycle; CI
+//! sets it.
 
 use std::{
     ops::Range,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
+
+/// Without `MOONSHOT_SWEEP=full`, a sweep runs every `STRIDE`th cycle...
+pub const STRIDE: u64 = 16;
+/// ...and every cycle from `BEFORE` cycles before a label hit to `AFTER` cycles after it: enough
+/// for a whole COMMIT, about 80 cycles with a short routine.
+pub const BEFORE: u64 = 4;
+pub const AFTER: u64 = 96;
+
+/// Whether `MOONSHOT_SWEEP=full` asks for every cycle.
+pub fn full() -> bool {
+    std::env::var("MOONSHOT_SWEEP").is_ok_and(|value| value == "full")
+}
+
+/// The cycles to sweep in `range`: all of them with `MOONSHOT_SWEEP=full`, otherwise every
+/// `STRIDE`th one and those near each cycle in `hits` (a clean run's label hits, so that the code
+/// at those labels, such as a commit routine, is swept cycle by cycle).
+pub fn cycles(range: Range<u64>, hits: &[u64]) -> Vec<u64> {
+    if full() {
+        range.collect()
+    } else {
+        sample(range, STRIDE, hits, BEFORE, AFTER)
+    }
+}
+
+fn sample(range: Range<u64>, stride: u64, hits: &[u64], before: u64, after: u64) -> Vec<u64> {
+    range
+        .clone()
+        .filter(|cycle| {
+            (cycle - range.start) % stride == 0
+                || hits
+                    .iter()
+                    .any(|&hit| hit.saturating_sub(before) <= *cycle && *cycle <= hit + after)
+        })
+        .collect()
+}
 
 /// Calls `run` once for each cycle in `cycles`, on one thread per core, and returns the results in
 /// cycle order.
 pub fn each_cycle<T: Send>(cycles: Range<u64>, run: impl Fn(u64) -> T + Sync) -> Vec<(u64, T)> {
+    each(&cycles.collect::<Vec<_>>(), run)
+}
+
+/// Calls `run` once for each of `cycles`, on one thread per core, and returns the results in cycle
+/// order.
+pub fn each<T: Send>(cycles: &[u64], run: impl Fn(u64) -> T + Sync) -> Vec<(u64, T)> {
     let threads = thread::available_parallelism().map_or(1, |n| n.get());
-    let next = AtomicU64::new(cycles.start);
+    let next = AtomicUsize::new(0);
     let mut results: Vec<(u64, T)> = thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
                     let mut done = Vec::new();
-                    loop {
-                        let cycle = next.fetch_add(1, Ordering::Relaxed);
-                        if cycle >= cycles.end {
-                            return done;
-                        }
+                    while let Some(&cycle) = cycles.get(next.fetch_add(1, Ordering::Relaxed)) {
                         done.push((cycle, run(cycle)));
                     }
+                    done
                 })
             })
             .collect();
@@ -55,5 +97,11 @@ mod tests {
     #[test]
     fn an_empty_range_runs_nothing() {
         assert!(each_cycle(5..5, |_| -> u64 { unreachable!() }).is_empty());
+    }
+
+    #[test]
+    fn a_sample_takes_the_stride_and_every_cycle_near_a_hit() {
+        let chosen = sample(1..100, 10, &[2, 50], 1, 3);
+        assert_eq!(chosen, [1, 2, 3, 4, 5, 11, 21, 31, 41, 49, 50, 51, 52, 53, 61, 71, 81, 91]);
     }
 }
