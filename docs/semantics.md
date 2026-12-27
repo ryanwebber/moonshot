@@ -1132,7 +1132,7 @@ Today the compiler has:
 
 `prog`, `inc` and `[values]` parse but are ignored or unimplemented.
 
-The order of work. Each step lands with test programs (`// expect:` headers, run on yaAGC).
+The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
 
 1. **An expression IR and control flow:** comparisons, `-`, `var`, `if`, `match`, `for`, bounded
    `while`. Every later step needs the IR.
