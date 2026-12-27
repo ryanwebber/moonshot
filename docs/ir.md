@@ -359,7 +359,11 @@ reports is about paths.
 - A `match` evaluates its scrutinee once, then tests the arms in order, each with a
   `Compare { Eq }` against its pattern's constant, to its body or the next test; `_` needs no
   test. The last arm isn't tested either: typeck proved the `match` exhaustive, so what reaches
-  it matches, and no reachable `Unreachable` is left for a value no arm takes. Every test runs
+  it matches, and no reachable `Unreachable` is left for a value no arm takes. That assumes the
+  scrutinee is a value of its type: an enum word is one of its variants' indices, and a niche
+  `Option`'s is its payload's or the `None` word. Only `@asm` can make another word (there's no
+  `as` into an enum, but an `@asm` writes a `var` of any type, unchecked), so a word that isn't
+  one, from `@asm` or a fault, takes the last arm rather than an alarm. Every test runs
   before any arm, so a value `match` can assign straight into its destination even when an arm
   reads it. There's no `Terminator::Match` (architecture 5.5); see the table at the end.
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing

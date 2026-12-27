@@ -1246,6 +1246,8 @@ type Seconds  = sp<B14, s>;
 
 enum Phase { Braking, Approach, Terminal }
 
+const ALM_NO_CONVERGE: int = 0o4001;     // an alarm code (10.1)
+
 // Time to reach the ground at the current rate, saturated at 16383 s.
 sub time_to_ground(h: Altitude, hdot: Rate) -> Seconds {
     if hdot >= 0.0m/s {
@@ -1265,7 +1267,7 @@ sub classify(h: Altitude) -> Phase {
 sub settle_error(e0: Rate) -> Rate {
     var e = e0;
     while abs(e) > 0.1m/s bound 8 {
-        e = e * 0.5;                          // S × S: dp<B9>, converts back to Rate implicitly
+        e = (e * 0.5) as Rate;                // S × S is dp<B9>: `as` checks it back into a Rate
     } else {
         alarm(ALM_NO_CONVERGE);               // ran out: record it, return what there is
     }
