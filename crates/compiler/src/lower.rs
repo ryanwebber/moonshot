@@ -14,18 +14,29 @@ use syntax::{
 
 use crate::{
     hir::{BinOp, FnKind},
-    lir::{ConstId, FrameSlot, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef},
-    mir::{self, AsmOperand, Body, BodyId, Mir, Rvalue, SlotId, Stmt, Terminator},
+    lir::{
+        CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
+    },
+    mir::{self, AsmOperand, Body, BodyId, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    symbol::Interner,
+    types::{TyId, Types},
 };
 
-pub fn lower(mir: &Mir) -> Lir {
+pub fn lower(mir: &Mir, types: &Types, interner: &Interner) -> Lir {
     let mut consts = IndexVec::new();
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
     let instances = mir
         .bodies
         .iter_enumerated()
-        .map(|(id, body)| lower_body(mir, &instance_of, id, body, &mut consts))
+        .map(|(id, body)| LirBody {
+            body: id,
+            kind: body.kind,
+            name: body.name.clone(),
+            frame: frame(body, types, interner),
+            items: lower_body(mir, &instance_of, id, body, &mut consts),
+            span: body.span,
+        })
         .collect();
 
     let start = vec![
@@ -45,6 +56,27 @@ fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
     Item::Insn { op, operand, span }
 }
 
+/// The frame's parts, each as big as its type.
+fn frame(body: &Body, types: &Types, interner: &Interner) -> Frame {
+    let words = |ty: TyId| u8::try_from(types.get(ty).words()).expect("a type is a few words");
+    let header = (body.kind == FnKind::Sub).then(|| CallHeader {
+        ret_words: words(body.ret),
+    });
+    let slots = body
+        .slots
+        .iter()
+        .map(|decl| FrameSlotInfo {
+            words: words(decl.ty),
+            what: match decl.kind {
+                SlotKind::Param(name) => SlotUse::Param(interner.get(name).to_string()),
+                SlotKind::Local(name) => SlotUse::Local(interner.get(name).to_string()),
+                SlotKind::Temp => SlotUse::Temp,
+            },
+        })
+        .collect();
+    Frame { header, slots }
+}
+
 struct Lowerer<'a> {
     mir: &'a Mir,
     instance_of: &'a IndexVec<BodyId, InstanceId>,
@@ -59,7 +91,7 @@ fn lower_body(
     id: BodyId,
     body: &Body,
     consts: &mut IndexVec<ConstId, i16>,
-) -> LirBody {
+) -> Vec<Item> {
     let instance = instance_of[id];
     let mut l = Lowerer {
         mir,
@@ -94,14 +126,7 @@ fn lower_body(
         }
     }
 
-    LirBody {
-        body: id,
-        kind: body.kind,
-        name: body.name.clone(),
-        slots: body.slots.len(),
-        items: l.items,
-        span: body.span,
-    }
+    l.items
 }
 
 impl Lowerer<'_> {

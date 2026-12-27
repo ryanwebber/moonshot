@@ -5,10 +5,7 @@
 use std::fmt::{self, Write};
 
 use agc::{Op, OperandKind};
-use syntax::{
-    Span, define_id,
-    index::{Idx, IndexVec},
-};
+use syntax::{Span, define_id, index::IndexVec};
 
 use crate::{
     hir::FnKind,
@@ -33,8 +30,7 @@ pub struct LirBody {
     pub body: BodyId,
     pub kind: FnKind,
     pub name: String,
-    /// How many MIR slots the body's frame holds, after the return address and value.
-    pub slots: usize,
+    pub frame: Frame,
     pub items: Vec<Item>,
     pub span: Span,
 }
@@ -68,7 +64,55 @@ pub enum Operand {
     Extern(String),
 }
 
-/// A word in a body's frame, its static workspace in erasable memory.
+/// What a body's static workspace holds, and how big each part is. Layout turns it into offsets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// A sub's return address and value. A state is never called, so has neither.
+    pub header: Option<CallHeader>,
+    /// The MIR slots, parameters first.
+    pub slots: IndexVec<SlotId, FrameSlotInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallHeader {
+    /// The return value's size: 0 for a sub that returns nothing. The return address is a word.
+    pub ret_words: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameSlotInfo {
+    pub words: u8,
+    pub what: SlotUse,
+}
+
+/// What a slot is for, as the listing's comments say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotUse {
+    Param(String),
+    Local(String),
+    Temp,
+}
+
+impl Frame {
+    /// Whether `slot` is in this frame.
+    #[must_use]
+    pub fn has(&self, slot: FrameSlot) -> bool {
+        match slot {
+            FrameSlot::Mir(s) => self.slots.contains(s),
+            FrameSlot::ReturnAddress => self.header.is_some(),
+            FrameSlot::ReturnValue => self.header.is_some_and(|h| h.ret_words > 0),
+        }
+    }
+
+    /// Its size in words.
+    #[must_use]
+    pub fn words(&self) -> u32 {
+        let header = self.header.map_or(0, |h| 1 + u32::from(h.ret_words));
+        header + self.slots.iter().map(|s| u32::from(s.words)).sum::<u32>()
+    }
+}
+
+/// A place in a body's frame, its static workspace in erasable memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotRef {
     pub instance: InstanceId,
@@ -133,11 +177,11 @@ impl Lir {
         for (id, body) in self.instances.iter_enumerated() {
             let _ = writeln!(
                 out,
-                "{id}: {} {}  // {}, slots: {}, straight through: {} MCT",
+                "{id}: {} {}  // {}, frame: {} words, straight through: {} MCT",
                 body.kind.keyword(),
                 body.name,
                 body.body,
-                body.slots,
+                body.frame.words(),
                 cost(&body.items)
             );
             items(&mut out, &body.items);
@@ -166,14 +210,9 @@ impl Lir {
                 let fits = match (op.operand(), operand) {
                     (OperandKind::None, Operand::None) => true,
                     (_, Operand::Extern(_)) => op.operand() != OperandKind::None,
-                    (OperandKind::Erasable, Operand::Slot(SlotRef { instance, slot })) => match self.instances.get(*instance) {
-                        Some(b) => match slot {
-                            FrameSlot::Mir(s) => s.index() < b.slots,
-                            // Only a sub has a return address and value: a state is never called.
-                            FrameSlot::ReturnAddress | FrameSlot::ReturnValue => b.kind == FnKind::Sub,
-                        },
-                        None => false,
-                    },
+                    (OperandKind::Erasable, Operand::Slot(SlotRef { instance, slot })) => {
+                        self.instances.get(*instance).is_some_and(|b| b.frame.has(*slot))
+                    }
                     (OperandKind::Fixed, Operand::Const(k)) => self.consts.contains(*k),
                     (OperandKind::Code, Operand::Label(label)) => defined(label),
                     _ => false,
@@ -185,6 +224,10 @@ impl Lir {
             Ok(())
         };
         for (id, body) in self.instances.iter_enumerated() {
+            // Only a sub has a return address and value: a state is never called.
+            if body.frame.header.is_some() != (body.kind == FnKind::Sub) {
+                return Err(format!("LIR {id}: only a sub's frame has a call header"));
+            }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
                 return Err(format!("LIR {id}: doesn't start with its entry label"));
             }

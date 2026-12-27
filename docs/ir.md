@@ -217,7 +217,10 @@ becomes.
 
 ```rust
 struct Lir { instances: IndexVec<InstanceId, LirBody>, start: Vec<Item>, consts: IndexVec<ConstId, i16> }
-struct LirBody { body: BodyId, kind: FnKind, name: String, slots: usize, items: Vec<Item>, span: Span }
+struct LirBody { body: BodyId, kind: FnKind, name: String, frame: Frame, items: Vec<Item>, span: Span }
+struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo> }   // header in subs only
+struct CallHeader { ret_words: u8 }                         // 0 for a sub that returns nothing
+struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(name) | Local(name) | Temp
 enum Item { Label(Label), Insn { op: agc::Op, operand: Operand, span: Option<Span> } }
 enum Label { Entry(InstanceId), Start(&'static str) }      // SYSMAIN, SYSEXIT
 enum Operand {
@@ -227,7 +230,7 @@ enum Operand {
     Const(ConstId),         // a word in the constant pool, in fixed memory
     Extern(String),         // a runtime symbol named by @asm: ASSRTVAL, EXIT
 }
-enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId) }   // the first two in subs only
+enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId) }   // the first two need a call header
 ```
 
 **Bodies and instances.** A MIR body is the code of one function, or later of a task, verb or
@@ -237,9 +240,10 @@ body per function and one instance per body, and `Mir.body_of` and the lowering 
 them, so nothing else assumes the ids are equal.
 
 **The calling convention** has no stack, since the AGC has none. Each body has one static
-workspace in erasable memory. For a sub, that's its return address, its return value, then its
-MIR slots, parameters first. That's why recursion is an error. A state is never called, so its
-workspace is just its slots.
+workspace in erasable memory. For a sub, that's its call header (the return address, then
+the return value if it has one), then its MIR slots, parameters first. That's why recursion is an error. A state is never called, so its
+workspace is just its slots. Lowering sizes each part by its type, so LIR stands alone: emit
+reads only LIR and the layout, never MIR.
 - **A call** stores each argument straight into the callee's parameter slots, then does
   `TC entry`. A result is copied out of the callee's return-value slot.
 - **A sub's prologue** saves the return address: `EXTEND; QXCH ra`.
@@ -255,14 +259,15 @@ pool, and erasable with `CAE`.
 - each operand is the kind its op takes (`agc::isa` says which: none, erasable, fixed or code),
   except `Extern`, which any op with an operand accepts, because the runtime's symbols have no
   declared kinds yet;
-- every slot exists in the frame of the body it names, and only subs have `ra` and `rv`;
+- every slot exists in the frame of the body it names, only subs have a call header, and
+  `rv` exists only when the sub returns a value;
 - every label and constant exists;
 - each body starts with its entry label.
 
-**Dump** of `main`. Each body's header gives its slot count, and the sum of its instructions'
+**Dump** of `main`. Each body's header gives its frame size in words, and the sum of its instructions'
 costs. `EXTEND` is shown with the instruction it prefixes, and counted in its cost.
 ```
-i0: state main  // body0, slots: 3, straight through: 27 MCT
+i0: state main  // body0, frame: 3 words, straight through: 27 MCT
   i0:
     CAF k0
     XCH i0.s0
@@ -298,8 +303,8 @@ sanity check, not a timing bound.
 ## Layout and emit (`compiler::layout`, `compiler::emit`)
 
 **Layout** makes LIR concrete. Today it's a name for every body's entry (`S` or `F` and seven
-hex digits of the id, for states and subs), every workspace (`W…`), and the size of each
-workspace. There's no overlay: every workspace has its own erasable words. Later phases add,
+hex digits of the id, for states and subs), every workspace (`W…`), and the offset of every
+frame slot in its workspace, a running sum of the words before it. There's no overlay: every workspace has its own erasable words. Later phases add,
 following architecture.md 5.8:
 - simple bank placement in phase 2;
 - restart tables in phase 3;
@@ -307,7 +312,8 @@ following architecture.md 5.8:
 - the interference graph, overlay and full bank placement in phase 8.
 
 **Emit** prints yaYUL text into the runtime template (`runtime/embed.agc.in`) with `format!`:
-- The workspaces as `ERASE` lines, each commented with its slot (`# PARAMETER 'n' (+2)`).
+- The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented
+  with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.
 - The start code (`SYSMAIN`, `SYSEXIT`).
 - The constant pool (`CONSTS`).

@@ -81,7 +81,7 @@ fn lir() {
     assert_eq!(
         dump(Stage::Lir),
         indoc! {"
-            i0: state main  // body0, slots: 3, straight through: 27 MCT
+            i0: state main  // body0, frame: 3 words, straight through: 27 MCT
               i0:
                 CAF k0
                 XCH i0.s0
@@ -98,7 +98,7 @@ fn lir() {
                 XCH i2.s0
                 TC i2
                 TC SYSEXIT
-            i1: sub twice  // body1, slots: 2, straight through: 19 MCT
+            i1: sub twice  // body1, frame: 4 words, straight through: 19 MCT
               i1:
                 EXTEND QXCH i1.ra
                 CAE i1.s0
@@ -109,7 +109,7 @@ fn lir() {
                 XCH i1.rv
                 EXTEND QXCH i1.ra
                 RETURN
-            i2: sub $tests::exit_with  // body2, slots: 1, straight through: 12 MCT
+            i2: sub $tests::exit_with  // body2, frame: 2 words, straight through: 12 MCT
               i2:
                 EXTEND QXCH i2.ra
                 CAE i2.s0

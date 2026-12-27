@@ -1,14 +1,15 @@
-//! Layout: where everything goes. Each body gets an entry label and a static workspace in
+//! Layout: where everything goes. Each body instance gets an entry label and a static workspace in
 //! erasable memory; constants go in one pool in fixed memory.
 //!
-//! A sub's workspace is its return address (+0), its return value (+1), then its MIR slots in
-//! order, parameters first. A state's is just its MIR slots, since it's never called. There's no overlay yet: every body's workspace is its own.
+//! A sub's workspace is its return address, its return value (if it has one), then its MIR slots
+//! in order, parameters first. A state's is just its MIR slots, since it's never called. Each part
+//! takes as many words as its type needs. There's no overlay yet: every workspace is its own.
 
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
     hir::FnKind,
-    lir::{FrameSlot, InstanceId, Lir},
+    lir::{Frame, FrameSlot, InstanceId, Lir, SlotRef},
     mir::SlotId,
 };
 
@@ -20,13 +21,60 @@ pub struct Layout {
     pub workspaces: IndexVec<InstanceId, Workspace>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
-    pub kind: FnKind,
     pub label: String,
+    /// The return address's offset, for a sub.
+    pub ret_address: Option<u32>,
+    /// The return value's offset, for a sub that returns one.
+    pub ret_value: Option<u32>,
+    /// Each MIR slot's offset.
+    pub slots: IndexVec<SlotId, u32>,
     pub words: u32,
 }
 
+impl Workspace {
+    /// Offsets as a running sum of the frame's parts.
+    #[must_use]
+    pub fn new(label: String, frame: &Frame) -> Self {
+        let mut next = 0;
+        let mut place = |words: u32| {
+            let at = next;
+            next += words;
+            at
+        };
+        let (ret_address, ret_value) = match frame.header {
+            Some(header) => {
+                let ra = place(1);
+                let rv = (header.ret_words > 0).then(|| place(u32::from(header.ret_words)));
+                (Some(ra), rv)
+            }
+            None => (None, None),
+        };
+        let slots = frame.slots.iter().map(|s| place(u32::from(s.words))).collect();
+        Workspace {
+            label,
+            ret_address,
+            ret_value,
+            slots,
+            words: next,
+        }
+    }
+
+    /// A slot's offset. The LIR verifier has checked the slot is in the frame.
+    #[must_use]
+    pub fn offset(&self, slot: FrameSlot) -> u32 {
+        let offset = match slot {
+            FrameSlot::ReturnAddress => self.ret_address,
+            FrameSlot::ReturnValue => self.ret_value,
+            FrameSlot::Mir(s) => self.slots.get(s).copied(),
+        };
+        offset.unwrap_or_else(|| panic!("compiler bug: {slot:?} isn't in {}", self.label))
+    }
+}
+
 impl Layout {
+    #[must_use]
     pub fn new(lir: &Lir) -> Self {
         let mut entries = IndexVec::new();
         let mut workspaces = IndexVec::new();
@@ -37,25 +85,77 @@ impl Layout {
                 FnKind::Sub => 'F',
             };
             entries.push(format!("{prefix}{:07X}", id.index()));
-            workspaces.push(Workspace {
-                kind: body.kind,
-                label: format!("W{:07X}", id.index()),
-                words: Self::offset(body.kind, FrameSlot::Mir(SlotId::new(0))) + body.slots as u32,
-            });
+            workspaces.push(Workspace::new(format!("W{:07X}", id.index()), &body.frame));
         }
         Layout { entries, workspaces }
     }
 
-    /// A slot's offset in its body's workspace.
-    pub fn offset(kind: FnKind, slot: FrameSlot) -> u32 {
-        let frame = match kind {
-            FnKind::Sub => 2,
-            FnKind::State => 0,
-        };
-        match slot {
-            FrameSlot::ReturnAddress => 0,
-            FrameSlot::ReturnValue => 1,
-            FrameSlot::Mir(s) => frame + s.index() as u32,
+    /// Where a slot is: its workspace's label and its offset there.
+    #[must_use]
+    pub fn place(&self, slot: SlotRef) -> (&str, u32) {
+        let ws = &self.workspaces[slot.instance];
+        (&ws.label, ws.offset(slot.slot))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lir::{CallHeader, FrameSlotInfo, SlotUse};
+
+    fn frame(header: Option<CallHeader>, words: &[u8]) -> Frame {
+        Frame {
+            header,
+            slots: words
+                .iter()
+                .map(|&words| FrameSlotInfo {
+                    words,
+                    what: SlotUse::Temp,
+                })
+                .collect(),
         }
+    }
+
+    fn slot(i: usize) -> FrameSlot {
+        FrameSlot::Mir(SlotId::new(i))
+    }
+
+    #[test]
+    fn a_sub_has_its_return_address_and_value_first() {
+        let ws = Workspace::new("W".into(), &frame(Some(CallHeader { ret_words: 1 }), &[1, 1]));
+        assert_eq!(ws.offset(FrameSlot::ReturnAddress), 0);
+        assert_eq!(ws.offset(FrameSlot::ReturnValue), 1);
+        assert_eq!((ws.offset(slot(0)), ws.offset(slot(1))), (2, 3));
+        assert_eq!(ws.words, 4);
+    }
+
+    #[test]
+    fn a_sub_with_no_value_has_no_return_value_word() {
+        let ws = Workspace::new("W".into(), &frame(Some(CallHeader { ret_words: 0 }), &[1]));
+        assert_eq!(ws.ret_value, None);
+        assert_eq!(ws.offset(slot(0)), 1);
+        assert_eq!(ws.words, 2);
+    }
+
+    #[test]
+    fn a_state_has_no_header() {
+        let ws = Workspace::new("W".into(), &frame(None, &[1, 1]));
+        assert_eq!(ws.ret_address, None);
+        assert_eq!(ws.offset(slot(0)), 0);
+        assert_eq!(ws.words, 2);
+    }
+
+    #[test]
+    fn offsets_are_a_running_sum_of_sizes() {
+        let ws = Workspace::new("W".into(), &frame(Some(CallHeader { ret_words: 2 }), &[2, 1, 2]));
+        assert_eq!(ws.offset(FrameSlot::ReturnValue), 1);
+        assert_eq!((ws.offset(slot(0)), ws.offset(slot(1)), ws.offset(slot(2))), (3, 5, 6));
+        assert_eq!(ws.words, 8);
+    }
+
+    #[test]
+    #[should_panic(expected = "isn't in")]
+    fn a_state_has_no_return_address() {
+        let _ = Workspace::new("W".into(), &frame(None, &[1])).offset(FrameSlot::ReturnAddress);
     }
 }

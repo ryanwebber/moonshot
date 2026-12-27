@@ -8,12 +8,10 @@ use syntax::{SourceMap, Span, index::Idx};
 use crate::{
     hir::FnKind,
     layout::{CONSTS, Layout},
-    lir::{FrameSlot, Item, Label, Lir, Operand},
-    mir::{Mir, SlotKind},
-    symbol::Interner,
+    lir::{FrameSlot, Item, Label, Lir, Operand, SlotUse},
 };
 
-pub fn emit(lir: &Lir, mir: &Mir, layout: &Layout, sources: &SourceMap, interner: &Interner) -> String {
+pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap) -> String {
     let e = Emitter { layout, sources };
     let mut data = String::new();
     let mut code = String::new();
@@ -27,26 +25,30 @@ pub fn emit(lir: &Lir, mir: &Mir, layout: &Layout, sources: &SourceMap, interner
 
         let _ = writeln!(data, "\n# WORKSPACE :: {what} {} ({place})", body.name);
         let ws = &layout.workspaces[id];
-        let mut words = Vec::new();
-        if body.kind == FnKind::Sub {
-            words.push((FrameSlot::ReturnAddress, "RETURN ADDRESS".to_string()));
-            words.push((FrameSlot::ReturnValue, "RETURN VALUE".to_string()));
+        // Each part of the frame, with how many words it takes.
+        let mut parts = Vec::new();
+        if let Some(header) = body.frame.header {
+            parts.push((FrameSlot::ReturnAddress, 1, "RETURN ADDRESS".to_string()));
+            if header.ret_words > 0 {
+                parts.push((FrameSlot::ReturnValue, header.ret_words, "RETURN VALUE".to_string()));
+            }
         }
-        for (slot, decl) in mir.bodies[body.body].slots.iter_enumerated() {
-            let what = match decl.kind {
-                SlotKind::Param(name) => format!("PARAMETER '{}'", interner.get(name)),
-                SlotKind::Local(name) => format!("LOCAL '{}'", interner.get(name)),
-                SlotKind::Temp => "TEMPORARY".to_string(),
+        for (slot, info) in body.frame.slots.iter_enumerated() {
+            let what = match &info.what {
+                SlotUse::Param(name) => format!("PARAMETER '{name}'"),
+                SlotUse::Local(name) => format!("LOCAL '{name}'"),
+                SlotUse::Temp => "TEMPORARY".to_string(),
             };
-            words.push((FrameSlot::Mir(slot), what));
+            parts.push((FrameSlot::Mir(slot), info.words, what));
         }
-        for (i, (slot, what)) in words.iter().enumerate() {
+        for (i, (slot, words, what)) in parts.iter().enumerate() {
             let label = (i == 0).then_some(ws.label.as_str());
-            line(
-                &mut data,
-                label,
-                &format!("ERASE\t\t# {what} (+{})", Layout::offset(body.kind, *slot)),
-            );
+            // `ERASE +N` reserves N + 1 words.
+            let erase = match words {
+                1 => "ERASE".to_string(),
+                n => format!("ERASE\t+{}", n - 1),
+            };
+            line(&mut data, label, &format!("{erase}\t\t# {what} (+{})", ws.offset(*slot)));
         }
 
         let _ = writeln!(code, "\n# {what} {} ({place})", body.name);
@@ -139,8 +141,8 @@ impl Emitter<'_> {
         match operand {
             Operand::None => String::new(),
             Operand::Slot(slot) => {
-                let ws = &self.layout.workspaces[slot.instance];
-                format!("{} + {}", ws.label, Layout::offset(ws.kind, slot.slot))
+                let (label, offset) = self.layout.place(*slot);
+                format!("{label} + {offset}")
             }
             Operand::Label(label) => self.label(label),
             Operand::Const(k) => format!("{CONSTS} + {}", k.index()),
