@@ -4,7 +4,11 @@
 //! `scripts/yaagc-patches/`: `info cycles`, `until-cycle`, `--fast`, `gojam`, `inject` and
 //! `--io-log`.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use agc::{
     Word,
@@ -199,6 +203,7 @@ impl Oracle for YaAgc {
         observation.transcript = debugger.quit()?;
 
         let log = std::fs::read_to_string(&io_log).with_context(|| format!("reading {}", io_log.display()))?;
+        std::fs::remove_file(&io_log).with_context(|| format!("removing {}", io_log.display()))?;
         let io = parse_io_log(&log)?;
         // A hardware alarm logs channel 077 at the cycle of its GOJAM, just before the restart.
         for restart in &mut observation.restarts {
@@ -214,8 +219,11 @@ impl Oracle for YaAgc {
     }
 }
 
+/// A fresh I/O log beside the rope for each run, so runs of one rope can go in parallel.
 fn io_log_path(rope: &Rope) -> PathBuf {
-    rope.path.with_extension("io.log")
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    rope.path
+        .with_extension(format!("{}.io.log", RUNS.fetch_add(1, Ordering::Relaxed)))
 }
 
 fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observation> {
