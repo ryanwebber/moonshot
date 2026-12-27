@@ -4,6 +4,8 @@
 
 $runtime/runtime.agc
 
+RSTLIMIT	EQUALS	3
+
 		BANK	05
 		COUNT*	$$/TEST
 

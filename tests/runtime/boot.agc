@@ -3,6 +3,8 @@
 
 $runtime/runtime.agc
 
+RSTLIMIT	EQUALS	3
+
 		SETLOC	END-UE
 RUNS		ERASE
 

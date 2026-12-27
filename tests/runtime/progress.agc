@@ -1,0 +1,74 @@
+# Restarts with progress in between never escalate, as with Apollo 11's 1202s. On each pass JOB1
+# commits VALUE + 1 into VALUE and phase 1.3, whose restart comes back to PASS, then crashes: a TC
+# loop trips the TC trap and a GOJAM. So the group restarts on every pass, ten times RSTLIMIT,
+# but each restart follows a commit, and the job finishes when VALUE reaches PASSES.
+
+$runtime/runtime.agc
+
+RSTLIMIT	EQUALS	3
+
+		SETLOC	END-UE
+BOOTS		ERASE
+SAFES		ERASE
+STAGED		ERASE
+VALUE		ERASE
+
+		BANK	05
+		COUNT*	$$/TEST
+
+PROGSTRT	INCR	BOOTS
+		CAF	PRIO20
+		TC	NOVAC
+		EBANK=	LST1
+		2CADR	PASS
+		TCF	SWRETURN
+
+PROGSAFE	INCR	SAFES
+		TC	Q
+
+PASS		CA	VALUE
+		AD	ONE
+		TS	STAGED
+		INHINT
+		CAF	CMT1ADR
+		TC	COMMIT
+		DEC	1
+		RELINT
+		CS	VALUE
+		AD	PASSES
+		EXTEND
+		BZF	EXIT
+CRASH		TC	CRASH
+
+EXIT		CA	NEWJOB
+		TCF	EXIT
+
+CMT1		CA	STAGED
+		TS	VALUE
+		TC	PHSCHNGX
+		OCT	00031
+		TCF	SWRETURN
+
+CMT1ADR		CADR	CMT1
+PASSES		DEC	30
+
+		BANK	01
+		SETLOC	RESTART
+		BANK
+
+SIZETAB		TC	NOSPOT -12006
+		TC	1.3SPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+
+1.3SPOT		OCT	20000		# 1.3: PASS.
+		2CADR	PASS
+NOSPOT		EQUALS

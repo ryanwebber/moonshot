@@ -11,6 +11,8 @@
 
 $runtime/runtime.agc
 
+RSTLIMIT	EQUALS	3
+
 		SETLOC	END-UE
 BOOTS		ERASE
 R1		ERASE

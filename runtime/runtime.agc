@@ -27,3 +27,4 @@ $runtime/constants.agc
 $runtime/stubs.agc
 $runtime/adapted/phschngx.agc
 $runtime/adapted/commit.agc
+$runtime/adapted/escalate.agc

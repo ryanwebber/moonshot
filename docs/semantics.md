@@ -967,9 +967,13 @@ is a compile error.
 
 ### 10.3 Restart loop protection
 
-If the same group restarts more than N times in a window, the runtime escalates to `abort`,
-including the program's `safe:` sub, so a deterministic bug can't loop forever. N is a runtime
-setting.
+If a group restarts more than N times with no commit in between, the runtime escalates to
+`abort`, including the program's `safe:` sub, so a deterministic bug can't loop forever. A commit
+is progress only when a running job makes it: the commit the restart path redoes (section 6.1)
+doesn't reset the count, so a crash right after the redo still counts. Restarts with commits in
+between, like Apollo 11's 1202s, never escalate, however many there are. The counts live in
+erasable memory and only a fresh start zeroes them. N is a program EQUALS, `RSTLIMIT`, 3 unless
+the program says otherwise. The abort raises alarm 1110.
 
 ## 11. Memory model
 

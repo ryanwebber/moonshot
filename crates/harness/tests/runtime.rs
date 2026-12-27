@@ -144,3 +144,32 @@ fn gojam_in_a_commit_redoes_it() {
     assert_eq!(value("BOOTS"), 1, "a fresh start");
     assert_eq!((value("OUT"), value("ENTERED"), value("COMMIT1")), (5, 1, 0));
 }
+
+/// Adaptation 3: a group that keeps restarting with no commit in between escalates to an abort
+/// on the restart after RSTLIMIT (3): the program's PROGSAFE, then POODOO with alarm 1110.
+/// Luminary restarts it for ever.
+#[test]
+fn a_restart_loop_escalates_to_an_abort() {
+    let script = ["BOOTS", "RUNS", "SAFES", "FAILREG", "FAILREG1", "FAILREG2"]
+        .iter()
+        .fold(Script::to_exit().max_seconds(0.5), |script, symbol| script.read(*symbol));
+    let Some(observation) = run("escalate", &script) else { return };
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
+    assert_eq!((value("BOOTS"), value("RUNS"), value("SAFES")), (1, 4, 1));
+    let alarms = ["FAILREG", "FAILREG1", "FAILREG2"].map(value);
+    // 1107 is power-up: PHASE and -PHASE start at 0, which disagree, so it is a fresh start.
+    assert_eq!(alarms, [0o1107, 0o1110, 0]);
+}
+
+/// Restarts with a commit in between never escalate, however many there are: the 1202 case.
+#[test]
+fn restarts_with_progress_never_escalate() {
+    let script = ["BOOTS", "SAFES", "VALUE"]
+        .iter()
+        .fold(Script::to_exit(), |script, symbol| script.read(*symbol));
+    let Some(observation) = run("progress", &script) else { return };
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(observation.restarts.len(), 29, "{:?}", observation.restarts);
+    assert_eq!((value("BOOTS"), value("SAFES"), value("VALUE")), (1, 0, 30));
+}
