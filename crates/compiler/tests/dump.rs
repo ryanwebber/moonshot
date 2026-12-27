@@ -55,7 +55,7 @@ fn mir() {
                 s2: int  // temp
               bb0:
                 s0 = 1
-                s2 = add.wrap s0, 2
+                s2 = add.checked s0, 2
                 s1 = call body1 twice(s2)
                 call body2 $tests::exit_with(s1)
                 done
@@ -65,7 +65,7 @@ fn mir() {
                 s0: int  // param n
                 s1: int  // temp
               bb0:
-                s1 = add.wrap s0, s0
+                s1 = add.checked s0, s0
                 return s1
               bb1:
                 unreachable
@@ -85,14 +85,19 @@ fn lir() {
     assert_eq!(
         dump(Stage::Lir),
         indoc! {"
-            i0: state main  // body0, frame: 3 words, every instruction once: 27 MCT
+            i0: state main  // body0, frame: 3 words, every instruction once: 30 MCT
               i0:
                 CAF k0
                 XCH i0.s0
-                CAF k1
-                XCH i0.s2
                 CAE i0.s0
-                ADS i0.s2
+                AD k1
+                TS i0.s2
+                TCF i0.l0
+                TC LIMIT
+                XCH i0.s2
+                TC CHKFAIL
+                OCT 03001
+              i0.l0:
                 CAE i0.s2
                 XCH i1.s0
                 TC i1
@@ -102,13 +107,18 @@ fn lir() {
                 XCH i2.s0
                 TC i2
                 TCF SYSEXIT
-            i1: sub twice  // body1, frame: 4 words, every instruction once: 19 MCT
+            i1: sub twice  // body1, frame: 4 words, every instruction once: 22 MCT
               i1:
                 EXTEND QXCH i1.ra
                 CAE i1.s0
+                AD i1.s0
+                TS i1.s1
+                TCF i1.l0
+                TC LIMIT
                 XCH i1.s1
-                CAE i1.s0
-                ADS i1.s1
+                TC CHKFAIL
+                OCT 03001
+              i1.l0:
                 CAE i1.s1
                 XCH i1.rv
                 EXTEND QXCH i1.ra
@@ -175,11 +185,15 @@ fn assembly() {
             S0000000	CAF	CONSTS + 0
             		XCH	W0000000 + 0
             		# $tests::exit_with(value: twice(n: a + 2));
-            		CAF	CONSTS + 1
-            		XCH	W0000000 + 2
             		CAE	W0000000 + 0
-            		ADS	W0000000 + 2
-            		CAE	W0000000 + 2
+            		AD	CONSTS + 1
+            		TS	W0000000 + 2
+            		TCF	L0000000
+            		TC	LIMIT
+            		XCH	W0000000 + 2
+            		TC	CHKFAIL
+            		OCT	03001
+            L0000000	CAE	W0000000 + 2
             		XCH	W0000001 + 2
             		TC	F0000001
             		CAE	W0000001 + 1
@@ -196,10 +210,14 @@ fn assembly() {
             		QXCH	W0000001 + 0
             		# return n + n;
             		CAE	W0000001 + 2
+            		AD	W0000001 + 2
+            		TS	W0000001 + 3
+            		TCF	L0000001
+            		TC	LIMIT
             		XCH	W0000001 + 3
-            		CAE	W0000001 + 2
-            		ADS	W0000001 + 3
-            		CAE	W0000001 + 3
+            		TC	CHKFAIL
+            		OCT	03001
+            L0000001	CAE	W0000001 + 3
             		XCH	W0000001 + 1
             		EXTEND
             		QXCH	W0000001 + 0

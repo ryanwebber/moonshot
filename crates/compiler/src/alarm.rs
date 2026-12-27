@@ -18,6 +18,18 @@ pub enum Check {
     LoopBound,
 }
 
+impl From<agc::arith::Fault> for Check {
+    /// The check that finds an arithmetic fault the model (`agc::arith`) reports.
+    fn from(fault: agc::arith::Fault) -> Check {
+        match fault {
+            agc::arith::Fault::Overflow => Check::Overflow,
+            agc::arith::Fault::Quotient => Check::Quotient,
+            agc::arith::Fault::DivideByZero => Check::DivideByZero,
+            agc::arith::Fault::Narrowing => Check::Narrowing,
+        }
+    }
+}
+
 impl Check {
     pub const ALL: [Check; 5] = [
         Check::Overflow,

@@ -10,7 +10,7 @@ use syntax::{
 
 use crate::{
     alarm::Check,
-    hir::{self, ArithOp, CmpOp, ExprKind, FnId, FnKind, Hir, LocalId, LogicOp, StmtKind, UnOp},
+    hir::{self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Hir, LocalId, LogicOp, StmtKind, UnOp},
     mir::{self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
     types::{TyId, Types},
@@ -243,7 +243,7 @@ impl Builder<'_> {
                     dst: i,
                     rv: Rvalue::Binary {
                         op: ArithOp::Add,
-                        mode: mir::ArithMode::Wrap,
+                        mode: ArithMode::Wrap,
                         l: Operand::Slot(i),
                         r: int(1),
                     },
@@ -291,7 +291,7 @@ impl Builder<'_> {
                     dst: left,
                     rv: Rvalue::Binary {
                         op: ArithOp::Sub,
-                        mode: mir::ArithMode::Wrap,
+                        mode: ArithMode::Wrap,
                         l: Operand::Slot(left),
                         r: int(1),
                     },
@@ -423,25 +423,31 @@ impl Builder<'_> {
                 let r = self.value(rhs);
                 Rvalue::Mul { l, r }
             }
-            ExprKind::Div { lhs, rhs } => {
+            ExprKind::Div { lhs, rhs, guard } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);
-                Rvalue::Div { l, r }
+                Rvalue::Div { l, r, guard: *guard }
             }
-            ExprKind::Convert { operand, .. } => match self.value(operand) {
+            ExprKind::Convert { operand, kind } => match self.value(operand) {
                 // A widened constant is a constant: no bits are lost when the type holds it.
                 Operand::Const(Const::Num(n)) if self.types.get(e.ty).num().is_some_and(|t| t.holds(n.ty())) => {
                     let ty = self.types.get(e.ty).num().expect("checked above");
                     Rvalue::Use(Operand::Const(Const::Num(n.widen(ty))))
                 }
-                op => Rvalue::Convert(op),
+                value => Rvalue::Convert {
+                    value,
+                    guard: match kind {
+                        Conversion::Widen => None,
+                        Conversion::Narrow(guard) => Some(*guard),
+                    },
+                },
             },
-            ExprKind::Binary { op, lhs, rhs } => {
+            ExprKind::Binary { op, mode, lhs, rhs } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);
                 Rvalue::Binary {
                     op: *op,
-                    mode: mir::ArithMode::Wrap,
+                    mode: *mode,
                     l,
                     r,
                 }

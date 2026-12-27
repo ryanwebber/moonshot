@@ -99,6 +99,10 @@ codes! {
     /// A `while` bound below 1.
     BadBound = "E0506",
 
+    // Checks.
+    /// `saturate` or `wrap` around an expression whose outermost operation it doesn't apply to.
+    NothingToHandle = "E0601",
+
     // Warnings.
     /// A literal its type rounds by more than 0.1%.
     LiteralRounded = "W0001",

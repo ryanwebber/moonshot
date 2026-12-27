@@ -1,0 +1,9 @@
+error[E0005]: `0.0000076293944744065811391919851303100586` has too many digits
+ --> tests/programs/err_number_too_long_fraction.moon:4:23
+  |
+4 |     var a: dp<B-16> = 0.0000076293944744065811391919851303100586;
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ too many digits
+  |
+  = note: a number has at most 38 digits
+
+error: could not compile: 1 error

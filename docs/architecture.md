@@ -321,6 +321,14 @@ them, and the verification mode (section 10) turns removed ones into traps. **Ch
 terminators.** That makes "a `once` call must be followed by a checkpoint" and "every path ends
 in `goto`, `done` or a program change" simple properties of the CFG.
 
+*As built (phase 1):* overflow, division and narrowing checks aren't separate `Check` statements.
+Each is the mode of the operation that can fail (`ArithMode` on `+` and `-`, a `Guard` on a
+division or a narrowing conversion), because the failure is only visible inside the operation:
+the `TS` skip after a sum, the compare before `DV`. A statement after it would need hidden state.
+Range analysis will remove one with a fact keyed on the operation, and the report counts the
+operations still `Checked`. Checks that aren't one operation (`while` bounds, `check()`) stay statements.
+[ir.md](ir.md) has the details and the deferrals row.
+
 ### 5.6 Facts (`compiler::analysis`)
 
 Analyses return facts, keyed by ids, and never rewrite MIR themselves. The passes after them

@@ -17,8 +17,8 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        Arg, ArithOp, Block, CmpOp, Conversion, Expr, ExprKind, FnId, Function, Hir, Local, LocalId, LogicOp, Stmt, StmtKind,
-        UnOp,
+        Arg, ArithMode, ArithOp, Block, CmpOp, Conversion, Expr, ExprKind, FnId, Function, Guard, Hir, Local, LocalId, LogicOp,
+        Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -310,15 +310,15 @@ impl Checker<'_> {
                 let operand = Box::new(operand);
                 self.typed(ExprKind::Unary { op: UnOp::Not, operand }, TyId::BOOL, span)
             }
-            ExprKind::Binary { op, lhs, rhs } => self.sum(op, *lhs, *rhs, span, hint),
+            ExprKind::Binary { op, mode, lhs, rhs } => self.sum(op, mode, *lhs, *rhs, span, hint),
             ExprKind::Mul { lhs, rhs } => self.product(*lhs, *rhs, span),
-            ExprKind::Div { lhs, rhs } => self.quotient(*lhs, *rhs, span, hint),
+            ExprKind::Div { lhs, rhs, guard } => self.quotient(*lhs, *rhs, guard, span, hint),
             ExprKind::Compare { op, lhs, rhs } => {
                 let (lhs, rhs) = self.operands(*lhs, *rhs, Hint::None);
                 self.compare(op, lhs, rhs, span)
             }
             ExprKind::Logic { op, lhs, rhs } => self.logic(op, *lhs, *rhs, span),
-            ExprKind::As { operand, to } => self.cast(*operand, to, span),
+            ExprKind::As { operand, to, guard } => self.cast(*operand, to, guard, span),
             ExprKind::SetRaw { slot, value } => self.set_raw(slot, *value, span),
             ExprKind::Error(reported) => error_expr(reported, span),
             ExprKind::Num(_) | ExprKind::Convert { .. } => unreachable!("only typeck makes numbers and conversions"),
@@ -401,7 +401,7 @@ impl Checker<'_> {
     }
 
     /// `a + b` or `a - b`: at the larger scale, and `dp` if either is (semantics 3.1).
-    fn sum(&mut self, op: ArithOp, lhs: Expr, rhs: Expr, span: Span, hint: Hint) -> Expr {
+    fn sum(&mut self, op: ArithOp, mode: ArithMode, lhs: Expr, rhs: Expr, span: Span, hint: Hint) -> Expr {
         let (lhs, rhs) = self.operands(lhs, rhs, hint);
         let (a, b) = match self.operand_nums(&lhs, &rhs, op.symbol()) {
             Ok(tys) => tys,
@@ -410,7 +410,7 @@ impl Checker<'_> {
         let ty = self.types.num(arith::Ty::common(a, b));
         let (lhs, rhs) = (Box::new(widen(lhs, ty)), Box::new(widen(rhs, ty)));
         Expr {
-            kind: ExprKind::Binary { op, lhs, rhs },
+            kind: ExprKind::Binary { op, mode, lhs, rhs },
             ty,
             span,
         }
@@ -454,7 +454,7 @@ impl Checker<'_> {
     }
 
     /// `a / b`: an `sp` at the scale of what the quotient goes into, or B(a−b) (semantics 3.1).
-    fn quotient(&mut self, lhs: Expr, rhs: Expr, span: Span, hint: Hint) -> Expr {
+    fn quotient(&mut self, lhs: Expr, rhs: Expr, guard: Guard, span: Span, hint: Hint) -> Expr {
         let lhs = self.value(lhs, Hint::Factor);
         let rhs = self.value(rhs, Hint::Factor);
         let (a, b) = match self.operand_nums(&lhs, &rhs, "/") {
@@ -490,7 +490,7 @@ impl Checker<'_> {
         };
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
         Expr {
-            kind: ExprKind::Div { lhs, rhs },
+            kind: ExprKind::Div { lhs, rhs, guard },
             ty: self.types.num(arith::Ty::sp(scale)),
             span,
         }
@@ -569,8 +569,11 @@ impl Checker<'_> {
 
     /// `value as to`: a conversion between numbers, checked when it can lose range (semantics
     /// 2.4). `resolve` has reported a `to` that failed to resolve.
-    fn cast(&mut self, value: Expr, to: TyId, span: Span) -> Expr {
-        let value = self.value(value, self.hint(to));
+    fn cast(&mut self, value: Expr, to: TyId, guard: Guard, span: Span) -> Expr {
+        // `saturate(a / b as T)` saturates the quotient, which the `as` gives its type; around
+        // another `as`, it applies to that one only.
+        let of_division = matches!(value.kind, ExprKind::Div { .. });
+        let mut value = self.value(value, self.hint(to));
         if let ExprKind::Error(reported) = value.kind {
             return error_expr(reported, span);
         }
@@ -588,12 +591,18 @@ impl Checker<'_> {
             return error_expr(reported, span);
         };
         if from_num == to_num {
+            if guard == Guard::Saturate
+                && of_division
+                && let ExprKind::Div { guard: g, .. } = &mut value.kind
+            {
+                *g = guard;
+            }
             return Expr { span, ..value };
         }
         let kind = if to_num.holds(from_num) {
             Conversion::Widen
         } else {
-            Conversion::Narrow
+            Conversion::Narrow(guard)
         };
         Expr {
             kind: ExprKind::Convert {

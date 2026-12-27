@@ -91,14 +91,14 @@ enum ExprKind {
     Num(Fixed), Bool(bool), Local(LocalId),         // Num: a literal rounded to its type
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
     Unary { op: UnOp, operand },                    // `-` and abs on numbers, `not` on bool
-    Binary { op: ArithOp, lhs, rhs },               // + -: both sides and the result one number type
+    Binary { op: ArithOp, mode: ArithMode, lhs, rhs }, // + -: both sides and the result one number type
     Mul { lhs, rhs },                               // a dp at the sum of the scales; one side an sp
-    Div { lhs, rhs },                               // an sp divisor; the quotient's scale from its place
-    Convert { operand, kind: Widen | Narrow },      // implicit widenings, and `as`
+    Div { lhs, rhs, guard: Guard },                 // an sp divisor; the quotient's scale from its place
+    Convert { operand, kind: Widen | Narrow(Guard) }, // implicit widenings, and `as`
     Compare { op: CmpOp, lhs, rhs },                // both sides one type, the result bool
     Logic { op: LogicOp, lhs, rhs },                // and, or: the right side only when it decides
     SetRaw { slot: u8, value },                     // $tests::set_raw: a number's words to TESTWn..
-    Literal(Literal), As { operand, to: TyId },     // only between resolve and typeck
+    Literal(Literal), As { operand, to: TyId, guard }, // only between resolve and typeck
     Error(ErrorReported),                            // stands in for a reported error; never verified
 }
 ```
@@ -110,11 +110,15 @@ enum ExprKind {
   `let a: int = a + 1;` shadows an outer `a`. Named arguments are matched to parameters here,
   so later layers never see argument names. Written types become `TyId`s, but every
   expression's type, and a `let`'s without one, is left `TyId::UNKNOWN`. A literal stays as
-  written (`ExprKind::Literal`), and an `as` unchecked (`ExprKind::As`).
+  written (`ExprKind::Literal`), and an `as` unchecked (`ExprKind::As`). `saturate(e)` and
+  `wrap(e)` leave no node of their own: they set the mode of `e`'s outermost `+` or `-`, or the
+  guard of its division or `as`, which is `Checked` otherwise.
 - `typeck` then walks each body in order, the one pass that changes an earlier layer. It checks
   each expression against the type its context expects, so an error points at the operand
   that's wrong (E0110). A literal takes its type from that context and becomes a `Num`, an
-  implicit widening becomes a `Convert`, and so does an `as`.
+  implicit widening becomes a `Convert`, and so does an `as`. An `as` that doesn't change the
+  number type is dropped; under `saturate`, its guard goes to a division directly inside it, so
+  `saturate((a / d) as sp<B3>)` saturates the quotient.
 
 Everything wrong with a program's names and types is reported by these two, as many errors as
 there are in one run: `typeck` runs on HIR whose names failed too, passing over the `Error`
@@ -124,7 +128,9 @@ nodes. `resolve` reports:
 - assigning (or writing with `@asm`) anything but a `var` (E0111);
 - `return` in a state and `done` in a sub, literal `for` ranges with `lo <= hi`, and `while`
   bounds;
-- `@asm` operand kinds.
+- `@asm` operand kinds;
+- a `saturate` or `wrap` around something it can't handle (E0601): `wrap` of a division or an
+  `as`, or either of a call, a name or an operation that always fits.
 
 and `typeck`:
 - type mismatches, and implicit conversions that would lose range;
@@ -201,10 +207,11 @@ enum Rvalue {
     Use(Operand), Neg(Operand), Abs(Operand),
     Binary { op: ArithOp, mode: ArithMode, l: Operand, r: Operand },   // + and -: one number type throughout
     Mul { l: Operand, r: Operand },                   // exact: a dp at the sum of the scales; not dp * dp
-    Div { l: Operand, r: Operand },                   // an sp at the destination's scale; the divisor an sp
-    Convert(Operand),                                 // to the destination's number type, towards zero
+    Div { l: Operand, r: Operand, guard: Guard },     // an sp at the destination's scale; the divisor an sp
+    Convert { value: Operand, guard: Option<Guard> }, // to the destination's type, towards zero; None widens
 }
-enum ArithMode { Wrap }                               // Checked and Saturate come with phase 1's checks
+enum ArithMode { Checked, Saturate, Wrap }            // what + and - do when the result doesn't fit
+enum Guard { Checked, Saturate }                      // the same for a quotient or a narrowing; nothing wraps them
 enum Operand { Slot(SlotId), Const(Const) }
 enum Const { Bool(bool), Num(agc::arith::Fixed) }     // a number is exact, with its type and scale
 enum Cond {
@@ -255,8 +262,8 @@ from each caller to each callee.
 - parameters are the first slots, and nothing writes them: no assignment, call result or `@asm`
   that writes its operand;
 - a `Mul` has at most one `dp` and makes a `dp` at the sum of the scales, a `Div` has an `sp`
-  divisor and result, a `Convert` is from a number to a number, and `SetRaw` stays within the test
-  words;
+  divisor and result, a `Convert` is from a number to a number and has a guard when the
+  destination doesn't hold every value of the source, and `SetRaw` stays within the test words;
 - types: an assignment's operands have the type of its slot and its operator takes them, a
   call's arguments have the types of the callee's parameters, and its result slot has the
   callee's return type; a `Test` is a `bool`, a `Compare`'s operands have one type and only
@@ -286,8 +293,7 @@ sum.
 
 **How it grows.** This is the layer most of the later phases extend, as architecture.md 5.5
 sketches. The shape stays the same: new statements, rvalues and terminators, not new layers.
-- **Phase 1:** the other `ArithMode`s, `Check`, `Convert`, typed constants, records and
-  options, and `Match`. `Facts` (5.6) arrive with range analysis.
+- **Phase 1:** records and options, and `Match`. `Facts` (5.6) arrive with range analysis.
 - **Phase 2:** `Callee` replaces `BodyId` in calls, for runtime routines.
 - **Phase 3:** `GotoState`, `Yield(Plain)`, and `Value` slots. `Done` keeps its meaning.
 - **Phase 4:** `Start`, `Schedule`, `Output`, `Yield(At)`, and `Shared` slots.
@@ -387,6 +393,35 @@ word of ±0 takes the lower one's sign); dividing, comparing and narrowing rely 
   they're equal, the lower words. These use `Label::Local`s, inside the statement's code.
 - **`set_raw`** copies the value's words into `TESTWn` on, for the harness to read.
 
+**Checks.** Each operation that can fail lowers with its check (the `ArithMode` or `Guard`):
+`Wrap` is the plain code, and `Saturate` and `Checked` are the same code except that `Checked`
+ends with a failed check after it has stored the saturated value. The template's `LIMIT` makes
+the saturated value: it replaces the `dp` in A and L with the largest of its sign (A's, or L's
+when A is ±0) in both words, and the store takes what it needs.
+- **An `sp` `+` or `-`** is `AD`, then `TS` into the destination, which skips the next
+  instruction on overflow and leaves ±1 in A; without overflow a `TCF` jumps past `LIMIT`.
+- **A `dp` `+` or `-`** sees the ±1 `DAS` leaves in A.
+- **`/`** checks the divisor first: ±0 saturates by the dividend's sign (alarm 03003), and a
+  constant ±0 is known at compile time. It then compares the dividend's upper word with the
+  divisor's magnitude, and a quotient that wouldn't fit (`DV` leaves garbage) saturates by
+  the sign of their product (03002). Bits shifted out of the dividend count as not fitting.
+- **A narrowing `Convert`** checks the bits it shifts out of the top, and the words it drops,
+  are zero (03004). A constant folds, saturating.
+
+**What checks cost.** In MCT, for one `let r = …` on slots, from `check_costs_match_yaagc` in
+`crates/moonshot/tests/programs.rs`, which measures each on yaAGC. A failing `Checked` case runs
+under `continue`, and about 45 MCT of it is `CHKFAIL` recording the code.
+
+| Operation | `wrap` | fits (checked or `saturate`) | fails, `saturate` | fails, checked |
+|---|---|---|---|---|
+| `sp` `+` | 8 | 7 | 18 | 63 |
+| `dp` `+` | 39 | 41 | 54 | 99 |
+| `/` | — | 43 | 20 (by zero) | 65 (by zero), 114 (quotient) |
+| narrowing `as` | — | 11 | 21 | 66 |
+
+A checked `sp` sum is a cycle cheaper than a wrapping one: `TS` stores and tests at once, while
+`ADS` needs the other operand in the destination first.
+
 There's no register allocation (architecture.md section 7). The accumulator holds one value
 between two instructions, and never across a statement or a block boundary. Constants are read
 with `CAF` from the pool, and erasable with `CAE`.
@@ -431,7 +466,6 @@ branches or calls it is the body's time, and `straight_line_cost_matches_yaagc` 
 `crates/moonshot/tests/programs.rs` checks that against yaAGC.
 
 **How it grows.** Following architecture.md 5.7, in phase order:
-- **Phase 1:** checks: `TS` after a sum, division guards, and narrowing `as`.
 - **Phase 2:** operands for channels and registers from the runtime interface.
 - **Phase 3:** `CheckpointMark`.
 - **Phase 4:** `InhibitBegin`/`InhibitEnd`. A body gets one instance per context it runs in.
@@ -492,7 +526,7 @@ are fixed there.
 | `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
 | `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement | Phase 2's multi-instruction `@asm` blocks, with their checks |
 | `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
-| `ArithMode::{Checked, Saturate, Wrap}` | Only `Wrap`, which is today's behaviour | Phase 1's checks (step 3) |
+| `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds) | Phase 5's range analysis, which removes a check with a fact keyed on its operation |
 | `Match` and the phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | `match` (phase 1), then phases 3 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` | Phase 2's bank placement |

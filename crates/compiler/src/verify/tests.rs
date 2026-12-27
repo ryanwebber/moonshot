@@ -648,3 +648,17 @@ fn lir_a_body_never_runs_off_its_end() {
         items(l, TWICE).pop();
     });
 }
+
+#[test]
+fn mir_a_narrowing_conversion_is_guarded() {
+    mir_breaks(Some(MAIN), "an unguarded conversion from dp<B14> to sp<B14>", |m| {
+        let Stmt::Assign { rv, .. } = stmt(m, MAIN, 0) else {
+            unreachable!()
+        };
+        let dp = agc::arith::Ty::dp(agc::arith::Scale::INT);
+        *rv = Rvalue::Convert {
+            value: mir::Operand::Const(mir::Const::Num(agc::arith::Fixed::zero(dp))),
+            guard: None,
+        };
+    });
+}

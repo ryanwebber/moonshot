@@ -1,0 +1,33 @@
+error[E0601]: `saturate` has nothing to saturate: its argument's outermost operation isn't a `+`, `-`, `/` or `as`
+ --> tests/programs/err_nothing_to_saturate.moon:9:46
+  |
+9 |     $tests::set_raw(slot: 0, value: saturate(a));
+  |                                              ^ not an operation that can fail
+  |
+  = note: only the outermost operation saturates or wraps: `saturate(a + b + c)` still checks `a + b`
+
+error[E0601]: `wrap` has nothing to wrap: its argument's outermost operation isn't a `+` or `-`
+  --> tests/programs/err_nothing_to_saturate.moon:10:42
+   |
+10 |     $tests::set_raw(slot: 1, value: wrap(a / a));
+   |                                          ^^^^^ this can saturate, but not wrap
+   |
+   = note: only the outermost operation saturates or wraps: `saturate(a + b + c)` still checks `a + b`
+
+error[E0601]: `saturate` has nothing to saturate: its argument's outermost operation isn't a `+`, `-`, `/` or `as`
+  --> tests/programs/err_nothing_to_saturate.moon:11:46
+   |
+11 |     $tests::set_raw(slot: 2, value: saturate(-a));
+   |                                              ^^ not an operation that can fail
+   |
+   = note: only the outermost operation saturates or wraps: `saturate(a + b + c)` still checks `a + b`
+
+error[E0601]: `saturate` has nothing to saturate: its argument's outermost operation isn't a `+`, `-`, `/` or `as`
+  --> tests/programs/err_nothing_to_saturate.moon:12:46
+   |
+12 |     $tests::set_raw(slot: 3, value: saturate(wrap(a + a)));
+   |                                              ^^^^^^^^^^^ this already saturates or wraps
+   |
+   = note: only the outermost operation saturates or wraps: `saturate(a + b + c)` still checks `a + b`
+
+error: could not compile: 4 errors

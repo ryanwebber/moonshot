@@ -22,6 +22,10 @@ pub enum Symbol {
     /// Makes the two words of a double-length value in A and L agree in sign, keeping the value
     /// (Luminary's `ALSIGNAG`). The program defines it.
     Agree,
+    /// Replaces the double-length value in A and L with the largest one of its sign, in both A
+    /// and L: the saturated result of a check. The sign is A's, or L's when A is ±0, and + for
+    /// zero. The program defines it.
+    Limit,
     /// Three erasable words of alarm and failed-check codes: the first, the second, the latest.
     Failreg,
     /// `$clock::now`.
@@ -53,13 +57,14 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 22] = [
+    pub const ALL: [Symbol; 23] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Sysmain,
         Symbol::Sysexit,
         Symbol::Assrtval,
         Symbol::Agree,
+        Symbol::Limit,
         Symbol::Failreg,
         Symbol::Clocknow,
         Symbol::Alarm,
@@ -88,6 +93,7 @@ impl Symbol {
             Symbol::Sysexit => "SYSEXIT",
             Symbol::Assrtval => "ASSRTVAL",
             Symbol::Agree => "AGREE",
+            Symbol::Limit => "LIMIT",
             Symbol::Failreg => "FAILREG",
             Symbol::Clocknow => "CLOCKNOW",
             Symbol::Alarm => "ALARM",
@@ -125,7 +131,7 @@ impl Symbol {
     pub const fn is_the_programs(self) -> bool {
         matches!(
             self,
-            Symbol::Exit | Symbol::Sysmain | Symbol::Sysexit | Symbol::Assrtval | Symbol::Agree
+            Symbol::Exit | Symbol::Sysmain | Symbol::Sysexit | Symbol::Assrtval | Symbol::Agree | Symbol::Limit
         )
     }
 }

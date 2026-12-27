@@ -16,7 +16,7 @@ use syntax::{
 
 use crate::{
     alarm::Check,
-    hir::{ArithOp, CmpOp, FnId, FnKind, num_text},
+    hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, num_text},
     symbol::{Interner, Symbol},
     types::{Ty, TyId, Types},
     verify::{VerifyError, Where},
@@ -181,21 +181,20 @@ pub enum Rvalue {
         l: Operand,
         r: Operand,
     },
-    /// The quotient, an `sp` at the destination's scale. The divisor is an `sp`.
+    /// The quotient, an `sp` at the destination's scale. The divisor is an `sp`. A divisor of
+    /// ±0, or a quotient the destination doesn't hold, is handled as `guard` says.
     Div {
         l: Operand,
         r: Operand,
+        guard: Guard,
     },
     /// A number converted to the destination's number type: its value, rounded towards zero to
-    /// the destination's resolution. A value the destination doesn't hold wraps for now.
-    Convert(Operand),
-}
-
-/// What happens when a result doesn't fit. Phase 0 has only `Wrap`, which is what the hardware
-/// does today; `Checked` and `Saturate` arrive with the arithmetic rules in phase 1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArithMode {
-    Wrap,
+    /// the destination's resolution. `guard` is how a value the destination doesn't hold is
+    /// handled, and `None` for a widening, which always fits.
+    Convert {
+        value: Operand,
+        guard: Option<Guard>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,13 +345,22 @@ impl Mir {
                         ArithOp::Sub => "sub",
                     };
                     let mode = match mode {
+                        ArithMode::Checked => "checked",
+                        ArithMode::Saturate => "saturate",
                         ArithMode::Wrap => "wrap",
                     };
                     format!("{dst} = {op}.{mode} {}, {}", operand_text(l), operand_text(r))
                 }
                 Rvalue::Mul { l, r } => format!("{dst} = mul {}, {}", operand_text(l), operand_text(r)),
-                Rvalue::Div { l, r } => format!("{dst} = div {}, {}", operand_text(l), operand_text(r)),
-                Rvalue::Convert(op) => format!("{dst} = convert {}", operand_text(op)),
+                Rvalue::Div { l, r, guard } => {
+                    let guard = guard_text(*guard);
+                    format!("{dst} = div.{guard} {}, {}", operand_text(l), operand_text(r))
+                }
+                Rvalue::Convert { value, guard: None } => format!("{dst} = convert {}", operand_text(value)),
+                Rvalue::Convert {
+                    value,
+                    guard: Some(guard),
+                } => format!("{dst} = convert.{} {}", guard_text(*guard), operand_text(value)),
             },
             Stmt::Call { dst, callee, args, .. } => {
                 let args: Vec<String> = args.iter().map(operand_text).collect();
@@ -533,7 +541,7 @@ impl BodyVerifier<'_> {
                     return Err(format!("the product into {dst} isn't a dp at B{scale}"));
                 }
             }
-            Rvalue::Div { l, r } => {
+            Rvalue::Div { l, r, .. } => {
                 self.num(l)?;
                 if self.num(r)?.precision != Precision::Single {
                     return Err("a division by a dp".to_string());
@@ -542,10 +550,13 @@ impl BodyVerifier<'_> {
                     return Err(format!("the quotient into {dst} isn't an sp"));
                 }
             }
-            Rvalue::Convert(op) => {
-                self.num(op)?;
-                if want.num().is_none() {
+            Rvalue::Convert { value, guard } => {
+                let from = self.num(value)?;
+                let Some(to) = want.num() else {
                     return Err(format!("a conversion into {dst}, which isn't a number"));
+                };
+                if guard.is_none() && !to.holds(from) {
+                    return Err(format!("an unguarded conversion from {from} to {to}"));
                 }
             }
         }
@@ -599,6 +610,13 @@ impl BodyVerifier<'_> {
             Terminator::Goto { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
         }
         Ok(())
+    }
+}
+
+fn guard_text(guard: Guard) -> &'static str {
+    match guard {
+        Guard::Checked => "checked",
+        Guard::Saturate => "saturate",
     }
 }
 

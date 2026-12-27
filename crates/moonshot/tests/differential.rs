@@ -29,12 +29,12 @@ const PROGRAMS_ENV: &str = "MOONSHOT_PROGRAMS";
 const PROGRAMS: u64 = 48;
 const SAVED: &str = "tests/generated";
 
-/// Until the compiler has `saturate`, `wrap` and the `continue` policy, programs use checked
-/// arithmetic only, and keep only the expressions whose checks pass.
+/// Checked, saturating and wrapping arithmetic, run under the `continue` policy so a failed
+/// check gives its substitute and the program goes on.
 const SHAPE: Shape = Shape {
     cases: 12,
     max_depth: 3,
-    saturate_and_wrap: false,
+    saturate_and_wrap: true,
 };
 
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -80,12 +80,34 @@ fn generated_programs_match_the_model() {
     }
 }
 
+/// Fixed memory a generated program's code may take. A compiled program must fit in bank 05 with
+/// the template's routines (docs/runtime.md), and a seed with many guarded divisions can be
+/// bigger than that.
+const FIXED_BUDGET: u32 = 900;
+
+/// The program from `seed`: with fewer cases, if that's what it takes to fit [`FIXED_BUDGET`].
+fn program(seed: u64) -> String {
+    let mut shape = SHAPE;
+    loop {
+        let source = Program::generate(seed, shape).test_program(|fault| compiler::alarm::Check::from(fault).code());
+        let options = moonshot::Options {
+            on_error: moonshot::OnError::Continue,
+        };
+        let compilation = moonshot::compile_source("generated.moon", &source, options);
+        let fits = compilation.lir().is_none_or(|lir| lir.fixed_words() <= FIXED_BUDGET);
+        if fits || shape.cases == 1 {
+            return source;
+        }
+        shape.cases -= 1;
+    }
+}
+
 /// Checks the program from `seed`, and saves it if it fails. A panic (in the compiler, say) is a
 /// failure of this seed's, not of the test's.
 fn check_seed(seed: u64) -> Result<(), String> {
     let name = format!("seed_{seed}");
     let relative = format!("{SAVED}/{name}.moon");
-    let source = Program::generate(seed, SHAPE).test_program();
+    let source = program(seed);
     std::panic::catch_unwind(|| common::check_program(&name, &relative, &source))
         .unwrap_or_else(|panic| {
             let message = (panic.downcast_ref::<String>().map(String::as_str))

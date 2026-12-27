@@ -182,6 +182,7 @@ pub enum ExprKind {
     /// `+` and `-`: both sides and the result have the same number type.
     Binary {
         op: ArithOp,
+        mode: ArithMode,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
@@ -194,6 +195,7 @@ pub enum ExprKind {
     Div {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
+        guard: Guard,
     },
     /// A number converted to the expression's number type: implicitly, or by `as`.
     Convert {
@@ -226,6 +228,9 @@ pub enum ExprKind {
     As {
         operand: Box<Expr>,
         to: TyId,
+        /// `Saturate` inside `saturate(...)`; typeck gives it to the conversion, or to a division
+        /// the `as` gives its type.
+        guard: Guard,
     },
     /// An expression that didn't resolve. Its error has been reported, and HIR with errors
     /// never goes on to MIR.
@@ -238,8 +243,8 @@ pub enum Conversion {
     /// To a type that holds the source's range (`Ty::holds`): it can lose low-order bits but
     /// never fails. Implicit conversions are all widening, and so is an `as` that can't fail.
     Widen,
-    /// An `as` to a type that may not hold the value: checked (semantics 2.4).
-    Narrow,
+    /// An `as` to a type that may not hold the value: guarded (semantics 2.4).
+    Narrow(Guard),
 }
 
 pub struct Arg {
@@ -262,6 +267,60 @@ pub enum UnOp {
 pub enum ArithOp {
     Add,
     Sub,
+}
+
+/// What `+` or `-` does when its result doesn't fit its type (semantics 3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArithMode {
+    /// A failed check: the overflow alarm, with the saturated value as the result.
+    Checked,
+    /// `saturate(a + b)`: the type's largest value of the result's sign.
+    Saturate,
+    /// `wrap(a + b)`: the carry out of the top bit is lost, as the hardware does.
+    Wrap,
+}
+
+/// What a division or a narrowing `as` does when its result doesn't fit. `wrap` doesn't apply
+/// to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    /// A failed check: its alarm, with the saturated value as the result.
+    Checked,
+    /// `saturate(…)`.
+    Saturate,
+}
+
+impl ArithMode {
+    /// The intrinsic that asks for it, or `None` for the default.
+    #[must_use]
+    pub fn intrinsic(self) -> Option<&'static str> {
+        match self {
+            ArithMode::Checked => None,
+            ArithMode::Saturate => Some("saturate"),
+            ArithMode::Wrap => Some("wrap"),
+        }
+    }
+
+    /// The guard a result that doesn't fit gets: what the two modes besides `Wrap` share.
+    #[must_use]
+    pub fn guard(self) -> Option<Guard> {
+        match self {
+            ArithMode::Checked => Some(Guard::Checked),
+            ArithMode::Saturate => Some(Guard::Saturate),
+            ArithMode::Wrap => None,
+        }
+    }
+}
+
+impl Guard {
+    /// The intrinsic that asks for it, or `None` for the default.
+    #[must_use]
+    pub fn intrinsic(self) -> Option<&'static str> {
+        match self {
+            Guard::Checked => None,
+            Guard::Saturate => Some("saturate"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,16 +584,21 @@ impl Dumper<'_> {
                 self.out.push_str(op.symbol());
                 self.expr(operand);
             }
-            ExprKind::Binary { op, lhs, rhs } => self.infix(lhs, op.symbol(), rhs),
+            ExprKind::Binary { op, mode, lhs, rhs } => {
+                self.out.push_str(mode.intrinsic().unwrap_or(""));
+                self.infix(lhs, op.symbol(), rhs);
+            }
             ExprKind::Mul { lhs, rhs } => self.infix(lhs, "*", rhs),
-            ExprKind::Div { lhs, rhs } => {
+            ExprKind::Div { lhs, rhs, guard } => {
+                self.out.push_str(guard.intrinsic().unwrap_or(""));
                 self.infix(lhs, "/", rhs);
                 let _ = write!(self.out, ": {}", self.types.display(e.ty));
             }
             ExprKind::Convert { operand, kind } => {
                 let how = match kind {
                     Conversion::Widen => "widen",
-                    Conversion::Narrow => "as",
+                    Conversion::Narrow(Guard::Checked) => "as",
+                    Conversion::Narrow(Guard::Saturate) => "saturate_as",
                 };
                 let _ = write!(self.out, "{how}<{}>(", self.types.display(e.ty));
                 self.expr(operand);
@@ -550,8 +614,9 @@ impl Dumper<'_> {
             ExprKind::Literal(literal) => {
                 let _ = write!(self.out, "{literal}");
             }
-            ExprKind::As { operand, to } => {
-                self.out.push_str("as<");
+            ExprKind::As { operand, to, guard } => {
+                self.out
+                    .push_str(if *guard == Guard::Checked { "as<" } else { "saturate_as<" });
                 let _ = write!(self.out, "{}>(", self.types.display(*to));
                 self.expr(operand);
                 self.out.push(')');
@@ -763,7 +828,7 @@ impl Verifier<'_> {
                 }
                 both(lhs, rhs)
             }
-            ExprKind::Div { lhs, rhs } => {
+            ExprKind::Div { lhs, rhs, .. } => {
                 num(lhs)?;
                 let divisor = num(rhs)?;
                 let quotient = num(e)?;

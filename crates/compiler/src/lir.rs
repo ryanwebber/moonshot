@@ -34,6 +34,28 @@ pub struct Lir {
     pub consts: IndexVec<ConstId, Words>,
 }
 
+impl Lir {
+    /// The words of fixed memory the compiled code and its constants take, which for now must
+    /// fit in one bank beside the template's (docs/runtime.md).
+    #[must_use]
+    pub fn fixed_words(&self) -> u32 {
+        let items = self.instances.iter().flat_map(|body| &body.items).chain(&self.start);
+        let code: u32 = items
+            .map(|item| match item {
+                Item::Insn { op, .. } => 1 + u32::from(op.is_extended()),
+                Item::Data(_) => 1,
+                Item::Label(_) => 0,
+            })
+            .sum();
+        let consts: u32 = self
+            .consts
+            .iter()
+            .map(|k| if matches!(k, Words::Double(_)) { 2 } else { 1 })
+            .sum();
+        code + consts
+    }
+}
+
 pub struct LirBody {
     /// The MIR body this is an instance of.
     pub body: BodyId,

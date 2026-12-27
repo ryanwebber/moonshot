@@ -57,6 +57,8 @@ the analyses.
 | E0504 | A `for` range and a `while` bound are constants | `err_not_constant` |
 | E0505 | A `for` range isn't empty: `lo..hi` needs `lo <= hi` | `err_empty_range` |
 | E0506 | A `while` bound is at least 1 | `err_bad_bound` |
+| **Checks** | | |
+| E0601 | `saturate(e)` is around a `+`, `-`, `/` or `as`, and `wrap(e)` around a `+` or `-`, that doesn't already saturate or wrap | `err_nothing_to_saturate` |
 | **Warnings** | | |
 | W0001 | A literal its type rounds by more than 0.1% (`0.3` as an `sp<B9>` is 0.3125). A warning doesn't stop the build | `err_scale_literal_too_large` |
 

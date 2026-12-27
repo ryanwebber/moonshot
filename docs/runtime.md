@@ -79,7 +79,8 @@ A compiled program gets these from the compiler's template, `crates/compiler/src
 `RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`), a `PROGSTRT` that starts `SYSMAIN` as a `NOVAC` job at priority 20, a
 `PROGSAFE` that does nothing, and restart tables with every group at `NOSPOT`. It also has what
 compiled code uses beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of
-the `dp` in A and L agree in sign, and the test words `ASSRTVAL` and `TESTW0` to `TESTW15`. Its code and
+the `dp` in A and L agree in sign, `LIMIT`, which replaces it with the largest value of its sign
+(the saturated value of a failed or `saturate`d operation), and the test words `ASSRTVAL` and `TESTW0` to `TESTW15`. Its code and
 constants go in bank 05, so for now a compiled program must fit in one bank; bank placement lifts
 that. `crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`),
 and the harness checks them against the runtime's listing and the interface.

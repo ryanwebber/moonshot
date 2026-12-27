@@ -135,6 +135,9 @@ impl fmt::Display for Tok<'_> {
 }
 
 /// The keywords, as written.
+/// The most digits a number literal may have, counting leading zeros.
+const MAX_DIGITS: u32 = 38;
+
 const KEYWORDS: &[(&str, Tok<'static>)] = &[
     ("and", Tok::And),
     ("as", Tok::As),
@@ -266,16 +269,16 @@ impl<'input> Lexer<'input> {
             digits: 0,
             frac_digits: 0,
         });
-        let digit = |value: &mut Option<Decimal>, c: char, frac: bool| {
+        // Every digit written counts, leading zeros too: 10^38 is the largest power of ten a
+        // `u128` holds, and later code divides by 10^frac_digits.
+        let mut count = 0;
+        let mut digit = |value: &mut Option<Decimal>, c: char, frac: bool| {
             if let (Some(d), Some(n)) = (value.as_mut(), c.to_digit(10)) {
-                *value = d
-                    .digits
-                    .checked_mul(10)
-                    .and_then(|v| v.checked_add(u128::from(n)))
-                    .map(|digits| Decimal {
-                        digits,
-                        frac_digits: d.frac_digits + u32::from(frac),
-                    });
+                count += 1;
+                *value = (count <= MAX_DIGITS).then(|| Decimal {
+                    digits: d.digits * 10 + u128::from(n),
+                    frac_digits: d.frac_digits + u32::from(frac),
+                });
             }
         };
         while let Some(c) = self.peek().filter(|c| c.is_ascii_digit() || *c == '_') {
@@ -305,7 +308,7 @@ impl<'input> Lexer<'input> {
                     Span::new(self.file, to_u32(start), to_u32(number_end)),
                     "too many digits",
                 )
-                .with_note("a number has at most 38 digits"),
+                .with_note(format!("a number has at most {MAX_DIGITS} digits")),
             );
             Decimal {
                 digits: 0,

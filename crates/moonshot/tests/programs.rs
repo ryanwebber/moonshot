@@ -83,8 +83,8 @@ fn exit_idles_without_restarting() {
     assert!(observation.cycles >= harness::oracle::cycles(seconds));
 }
 
-/// For code with no branches or calls, the LIR's static cost (each instruction once, as the
-/// `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
+/// For code with no branches or calls (so `wrap`, which has no check), the LIR's static cost
+/// (each instruction once, as the `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
 /// against yaAGC: from `SYSMAIN` to `SYSEXIT` is the start code's `TC` into `main`, then `main`.
 #[test]
 fn straight_line_cost_matches_yaagc() {
@@ -92,12 +92,12 @@ fn straight_line_cost_matches_yaagc() {
     let name = "straight_line_cost";
     let source = "state main () [] {\n\
                   \x20   var a: int = 5;\n\
-                  \x20   var b: int = a + 7;\n\
-                  \x20   b = b - a;\n\
+                  \x20   var b: int = wrap(a + 7);\n\
+                  \x20   b = wrap(b - a);\n\
                   \x20   a = -b;\n\
-                  \x20   let c: int = a - 3;\n\
-                  \x20   a = c + b;\n\
-                  \x20   b = 0 - a;\n\
+                  \x20   let c: int = wrap(a - 3);\n\
+                  \x20   a = wrap(c + b);\n\
+                  \x20   b = wrap(0 - a);\n\
                   \x20   done;\n\
                   }\n";
     let compilation = moonshot::compile_source("straight_line_cost.moon", source, moonshot::Options::default());
@@ -118,4 +118,66 @@ fn straight_line_cost_matches_yaagc() {
         .unwrap_or_else(|| panic!("didn't go from SYSMAIN to SYSEXIT:\n{}", observation.transcript));
     eprintln!("{name}: {measured} MCT from SYSMAIN to SYSEXIT");
     assert_eq!(measured, expected, "{}", compilation.dump(compiler::Stage::Lir).unwrap());
+}
+
+/// What each way of handling a failure costs, on the path that fits and the one that doesn't:
+/// the table in docs/ir.md ("What checks cost"), measured on yaAGC. Each case is one `let`, and
+/// its cost is the run from `SYSMAIN` to `SYSEXIT` less the same program without it. A failing
+/// case runs under `continue`, so it includes `CHKFAIL` recording its first code.
+#[test]
+fn check_costs_match_yaagc() {
+    let Some(toolchain) = locate_toolchain() else { return };
+    const SETUP: &str = "    var a: int = 5;\n    var b: int = 7;\n    var z: int = 0;\n    \
+                         var big: int = 16000;\n    var k: int = 1000;\n    var x: dp<B14> = 5;\n    \
+                         var y: dp<B14> = 10000;\n";
+    // (name, the `let`'s type and value, MCT)
+    const CASES: &[(&str, &str, u64)] = &[
+        ("sp_wrap", "int = wrap(a + b)", 8),
+        ("sp_checked", "int = a + b", 7),
+        ("sp_saturate", "int = saturate(a + b)", 7),
+        ("sp_checked_overflow", "int = big + k", 63),
+        ("sp_saturate_overflow", "int = saturate(big + k)", 18),
+        ("dp_wrap", "dp<B14> = wrap(x + x)", 39),
+        ("dp_checked", "dp<B14> = x + x", 41),
+        ("dp_checked_overflow", "dp<B14> = y + y", 99),
+        ("dp_saturate_overflow", "dp<B14> = saturate(y + y)", 54),
+        ("div_checked", "int = (a / b) as int", 43),
+        ("div_by_zero", "int = (a / z) as int", 65),
+        ("div_saturate_by_zero", "int = saturate((a / z) as int)", 20),
+        ("div_quotient_too_large", "sp<B1> = (big / b) as sp<B1>", 114),
+        ("narrow_checked", "sp<B3> = a as sp<B3>", 11),
+        ("narrow_checked_lost", "sp<B3> = big as sp<B3>", 66),
+        ("narrow_saturate_lost", "sp<B3> = saturate(big as sp<B3>)", 21),
+    ];
+    let options = moonshot::Options {
+        on_error: moonshot::OnError::Continue,
+    };
+    let run = |name: &str, body: &str| {
+        let source = format!("state main () [] {{\n{SETUP}{body}    done;\n}}\n");
+        let compilation = moonshot::compile_source(&format!("{name}.moon"), &source, options);
+        let assembly = compilation
+            .assembly()
+            .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
+        let dir = WorkDir::new(name).unwrap();
+        let script = Script::for_seconds(0.1)
+            .point(agc::runtime::SYSMAIN)
+            .point(agc::runtime::SYSEXIT);
+        let observation = toolchain
+            .assemble(assembly, &dir, name)
+            .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &script))
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        observation
+            .cycles_between(agc::runtime::SYSMAIN, agc::runtime::SYSEXIT)
+            .unwrap_or_else(|| panic!("{name} didn't go from SYSMAIN to SYSEXIT:\n{}", observation.transcript))
+    };
+    let baseline = run("check_cost_baseline", "");
+    let mut wrong = Vec::new();
+    for &(name, binding, expected) in CASES {
+        let measured = run(&format!("check_cost_{name}"), &format!("    let r: {binding};\n")) - baseline;
+        eprintln!("{name}: {measured} MCT");
+        if measured != expected {
+            wrong.push(format!("{name}: {measured} MCT, the table says {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

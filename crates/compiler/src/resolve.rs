@@ -21,8 +21,8 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        self, Arg, ArithOp, AsmOperand, CmpOp, Expr, ExprKind, FnId, FnKind, Function, Hir, LocalId, LocalKind, LogicOp,
-        ParamIdx, Stmt, StmtKind, UnOp,
+        self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, Expr, ExprKind, FnId, FnKind, Function, Guard, Hir, LocalId, LocalKind,
+        LogicOp, ParamIdx, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -630,16 +630,22 @@ impl Resolver<'_> {
                     match op {
                         ast::BinOp::Add => ExprKind::Binary {
                             op: ArithOp::Add,
+                            mode: ArithMode::Checked,
                             lhs,
                             rhs,
                         },
                         ast::BinOp::Sub => ExprKind::Binary {
                             op: ArithOp::Sub,
+                            mode: ArithMode::Checked,
                             lhs,
                             rhs,
                         },
                         ast::BinOp::Mul => ExprKind::Mul { lhs, rhs },
-                        ast::BinOp::Div => ExprKind::Div { lhs, rhs },
+                        ast::BinOp::Div => ExprKind::Div {
+                            lhs,
+                            rhs,
+                            guard: Guard::Checked,
+                        },
                         ast::BinOp::And => ExprKind::Logic {
                             op: LogicOp::And,
                             lhs,
@@ -667,6 +673,7 @@ impl Resolver<'_> {
                         ExprKind::As {
                             operand: Box::new(operand),
                             to,
+                            guard: Guard::Checked,
                         }
                     }
                 }
@@ -720,6 +727,8 @@ impl Resolver<'_> {
         let Some(&callee) = self.by_name.get(&(module, symbol)) else {
             let intrinsic = match (path.module.as_ref().map(|m| m.name.as_str()), path.name.name.as_str()) {
                 (None, "abs") => Some(Intrinsic::Abs),
+                (None, "saturate") => Some(Intrinsic::Saturate),
+                (None, "wrap") => Some(Intrinsic::Wrap),
                 (Some("$tests"), "set_raw") => Some(Intrinsic::SetRaw),
                 _ => None,
             };
@@ -869,28 +878,21 @@ impl Resolver<'_> {
     /// A call to something the compiler provides rather than a sub.
     fn intrinsic(&mut self, scope: &Scope, intrinsic: Intrinsic, args: &[ast::Arg], span: Span) -> ExprKind {
         match intrinsic {
-            Intrinsic::Abs => {
-                let [arg] = args else {
-                    self.resolve_args_for_errors(scope, args);
-                    return ExprKind::Error(self.error(Diagnostic::error(
-                        Code::MissingArgument,
-                        format!("`abs` takes one argument, but this gives it {}", args.len()),
-                        span,
-                        "expected `abs(x)`",
-                    )));
-                };
-                if let Some(name) = &arg.name {
-                    self.resolve_args_for_errors(scope, args);
-                    return ExprKind::Error(self.error(Diagnostic::error(
-                        Code::UnknownArgument,
-                        format!("`abs` has no parameter `{}`", name.name),
-                        name.span,
-                        "write `abs(x)`, with no name",
-                    )));
-                }
-                let operand = Box::new(self.resolve_expr(scope, &arg.value));
-                ExprKind::Unary { op: UnOp::Abs, operand }
-            }
+            Intrinsic::Abs => match self.only_arg(scope, "abs", "x", args, span) {
+                Ok(operand) => ExprKind::Unary {
+                    op: UnOp::Abs,
+                    operand: Box::new(operand),
+                },
+                Err(reported) => ExprKind::Error(reported),
+            },
+            Intrinsic::Saturate => match self.only_arg(scope, "saturate", "e", args, span) {
+                Ok(e) => self.handle_overflow(e, ArithMode::Saturate),
+                Err(reported) => ExprKind::Error(reported),
+            },
+            Intrinsic::Wrap => match self.only_arg(scope, "wrap", "e", args, span) {
+                Ok(e) => self.handle_overflow(e, ArithMode::Wrap),
+                Err(reported) => ExprKind::Error(reported),
+            },
             Intrinsic::SetRaw => {
                 let params = [self.interner.intern("slot"), self.interner.intern("value")];
                 let (matched, reported) = self.match_args(scope, "set_raw", span, &params, args, span);
@@ -923,6 +925,93 @@ impl Resolver<'_> {
                 }
             }
         }
+    }
+
+    /// The one unnamed argument of the intrinsic `name`, resolved: `name(x)`, with `x` its
+    /// argument's name in the message.
+    fn only_arg(&mut self, scope: &Scope, name: &str, x: &str, args: &[ast::Arg], span: Span) -> Result<Expr, ErrorReported> {
+        let [arg] = args else {
+            self.resolve_args_for_errors(scope, args);
+            return Err(self.error(Diagnostic::error(
+                Code::MissingArgument,
+                format!("`{name}` takes one argument, but this gives it {}", args.len()),
+                span,
+                format!("expected `{name}({x})`"),
+            )));
+        };
+        if let Some(param) = &arg.name {
+            self.resolve_args_for_errors(scope, args);
+            return Err(self.error(Diagnostic::error(
+                Code::UnknownArgument,
+                format!("`{name}` has no parameter `{}`", param.name),
+                param.span,
+                format!("write `{name}({x})`, with no name"),
+            )));
+        }
+        Ok(self.resolve_expr(scope, &arg.value))
+    }
+
+    /// `saturate(e)` or `wrap(e)`: `e`'s outermost operation saturates or wraps instead of
+    /// failing (semantics 3.2). `saturate` applies to `+`, `-`, `/` and `as`; `wrap` to `+` and
+    /// `-`, which are the operations that wrap in ones' complement.
+    fn handle_overflow(&mut self, mut e: Expr, mode: ArithMode) -> ExprKind {
+        let name = mode.intrinsic().expect("saturate or wrap");
+        let applies = match (&mut e.kind, mode.guard()) {
+            (ExprKind::Error(_), _) => return e.kind,
+            (
+                ExprKind::Binary {
+                    mode: m @ ArithMode::Checked,
+                    ..
+                },
+                _,
+            ) => {
+                *m = mode;
+                true
+            }
+            (
+                ExprKind::Div {
+                    guard: g @ Guard::Checked,
+                    ..
+                }
+                | ExprKind::As {
+                    guard: g @ Guard::Checked,
+                    ..
+                },
+                Some(guard),
+            ) => {
+                *g = guard;
+                true
+            }
+            _ => false,
+        };
+        if applies {
+            return e.kind;
+        }
+        let (what, operations) = match mode {
+            ArithMode::Wrap => ("wrap", "a `+` or `-`"),
+            _ => ("saturate", "a `+`, `-`, `/` or `as`"),
+        };
+        let outermost = match &e.kind {
+            ExprKind::Div {
+                guard: Guard::Checked, ..
+            }
+            | ExprKind::As {
+                guard: Guard::Checked, ..
+            } => "this can saturate, but not wrap",
+            ExprKind::Binary { .. } | ExprKind::Div { .. } | ExprKind::As { .. } => "this already saturates or wraps",
+            _ => "not an operation that can fail",
+        };
+        ExprKind::Error(
+            self.error(
+                Diagnostic::error(
+                    Code::NothingToHandle,
+                    format!("`{name}` has nothing to {what}: its argument's outermost operation isn't {operations}"),
+                    e.span,
+                    outermost,
+                )
+                .with_note("only the outermost operation saturates or wraps: `saturate(a + b + c)` still checks `a + b`"),
+            ),
+        )
     }
 
     /// The literal `e` is, with the minus in front of it if there is one: `3` or `-3`. Units
@@ -962,6 +1051,10 @@ impl Resolver<'_> {
 enum Intrinsic {
     /// `abs(x)`.
     Abs,
+    /// `saturate(e)`: `e`'s outermost operation saturates.
+    Saturate,
+    /// `wrap(e)`: `e`'s outermost `+` or `-` wraps.
+    Wrap,
     /// `$tests::set_raw(slot: n, value: e)`.
     SetRaw,
 }

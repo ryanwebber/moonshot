@@ -28,7 +28,8 @@ use syntax::{
 };
 
 use crate::{
-    hir::{ArithOp, CmpOp},
+    alarm::Check,
+    hir::{ArithOp, CmpOp, Guard},
     lir::{
         CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
         StartLabel,
@@ -125,9 +126,16 @@ struct Lowerer<'a> {
     scratch: u8,
 }
 
-/// The scratch words a division uses: the dividend's two, then the divisor's.
+/// The scratch words a division uses: the dividend's two, then the divisor's, then
+/// the divisor.s magnitude less one, for the guard.
 const DIVIDEND: u8 = 0;
 const DIVISOR: u8 = 2;
+const BOUND: u8 = 3;
+
+/// Whether converting a `from` to an `into` can lose bits off the top: only a shift left can.
+fn narrows(from: arith::Ty, into: arith::Ty) -> bool {
+    into.scale.exponent() < from.scale.exponent()
+}
 
 fn lower_body(
     mir: &Mir,
@@ -394,10 +402,7 @@ impl Lowerer<'_> {
                 self.emit(*op, operand, *span);
             }
             Stmt::SetRaw { slot, value, span } => self.copy(value, Operand::TestWord(*slot), *span),
-            Stmt::Fail { check, span } => {
-                self.emit(Op::Tc, Operand::Runtime(Symbol::Chkfail), *span);
-                self.items.push(Item::Data(Word::from_bits(check.code())));
-            }
+            Stmt::Fail { check, span } => self.fail(*check, *span),
         }
     }
 
@@ -418,28 +423,55 @@ impl Lowerer<'_> {
                 self.copy(&mir::Operand::Const(Const::Num(n.abs())), to, span);
             }
             Rvalue::Abs(value) => self.abs(value, &to, span),
-            Rvalue::Binary {
-                op,
-                mode: mir::ArithMode::Wrap,
-                l,
-                r,
-            } => {
-                if self.is_double(l) {
-                    self.add_double(dst, *op, l, r, span);
-                } else {
-                    self.add(dst, *op, l, r, span);
-                }
-            }
+            Rvalue::Binary { op, mode, l, r } => match (self.is_double(l), mode.guard()) {
+                (false, None) => self.add(dst, *op, l, r, span),
+                (false, Some(guard)) => self.add_guarded(*op, l, r, guard, &to, span),
+                (true, guard) => self.add_double(dst, *op, l, r, guard, span),
+            },
             Rvalue::Mul { l, r } => self.mul(l, r, &to, span),
-            Rvalue::Div { l, r } => {
+            Rvalue::Div { l, r, guard } => {
                 let quotient = self.ty(&mir::Operand::Slot(dst)).num().expect("a quotient is a number");
-                self.div(l, r, quotient, &to, span);
+                self.div(l, r, quotient, *guard, &to, span);
             }
-            Rvalue::Convert(value) => {
+            Rvalue::Convert { value, guard } => {
                 let into = self.ty(&mir::Operand::Slot(dst)).num().expect("a conversion makes a number");
-                self.convert(value, into, &to, span);
+                self.convert_guarded(value, into, *guard, &to, span);
             }
         }
+    }
+
+    /// Records a failed check: `TC CHKFAIL` and its alarm code. Under the continue policy
+    /// `CHKFAIL` returns past the code, so what follows runs.
+    fn fail(&mut self, check: Check, span: Span) {
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Chkfail), span);
+        self.items.push(Item::Data(Word::from_bits(check.code())));
+    }
+
+    /// For a result that doesn't fit, with its sign in A (or in L when A is ±0): puts the largest
+    /// value of that sign in `dst`, one word or two, and records `check`'s failure if it's
+    /// checked. The saturated value goes in first, so under continue it's the result.
+    fn limit(&mut self, guard: Guard, check: Check, dst: &Operand, double: bool, span: Span) {
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Limit), span);
+        self.emit(if double { Op::Dxch } else { Op::Xch }, dst.clone(), span);
+        if guard == Guard::Checked {
+            self.fail(check, span);
+        }
+    }
+
+    /// `dst = l + r` or `dst = l - r`, one word each, guarded. `TS` skips on overflow, and leaves
+    /// ±1 in A with the sum's sign.
+    fn add_guarded(&mut self, op: ArithOp, l: &mir::Operand, r: &mir::Operand, guard: Guard, dst: &Operand, span: Span) {
+        let fits = self.local();
+        self.load(l, span);
+        let r = self.word(r, 0);
+        match op {
+            ArithOp::Add => self.emit(Op::Ad, r, span),
+            ArithOp::Sub => self.subtract_word(r, span),
+        }
+        self.emit(Op::Ts, dst.clone(), span);
+        self.emit(Op::Tcf, Operand::Label(fits), span);
+        self.limit(guard, Check::Overflow, dst, false, span);
+        self.place(fits);
     }
 
     /// `dst = l + r` or `dst = l - r`, one word each, wrapping. `ADS` adds A into memory, so one
@@ -465,8 +497,9 @@ impl Lowerer<'_> {
         self.emit(Op::Ads, self.slot(dst), span);
     }
 
-    /// `dst = l + r` or `dst = l - r` on `dp`s, wrapping: the same as `add`, with `DAS`.
-    fn add_double(&mut self, dst: SlotId, op: ArithOp, l: &mir::Operand, r: &mir::Operand, span: Span) {
+    /// `dst = l + r` or `dst = l - r` on `dp`s: the same as `add`, with `DAS`. It leaves ±1 in A
+    /// on overflow, with the sum's sign, and +0 otherwise; with a guard, an overflow saturates.
+    fn add_double(&mut self, dst: SlotId, op: ArithOp, l: &mir::Operand, r: &mir::Operand, guard: Option<Guard>, span: Span) {
         let dst_op = mir::Operand::Slot(dst);
         let to = self.slot(dst);
         let load = match op {
@@ -488,6 +521,13 @@ impl Lowerer<'_> {
             self.emit(Op::Dca, pair, span);
         }
         self.emit(Op::Das, to.clone(), span);
+        if let Some(guard) = guard {
+            // The largest value's words agree, so it can go through `AGREE` too.
+            let fits = self.local();
+            self.emit(Op::Bzf, Operand::Label(fits), span);
+            self.limit(guard, Check::Overflow, &to, true, span);
+            self.place(fits);
+        }
         self.agree(&to, span);
     }
 
@@ -561,40 +601,128 @@ impl Lowerer<'_> {
 
     /// `l / r` to an `sp` at `quotient`'s scale. `DV` divides two words by one, so the dividend
     /// goes to the `dp` scale that makes the quotient's: `B(q + b)` over a divisor at `Bb`.
-    fn div(&mut self, l: &mir::Operand, r: &mir::Operand, quotient: arith::Ty, dst: &Operand, span: Span) {
-        // `DV` takes its divisor from erasable.
-        let divisor = match r {
-            mir::Operand::Slot(s) => self.slot(*s),
-            mir::Operand::Const(_) => {
+    ///
+    /// `DV` gives nonsense for a divisor of ±0 or a quotient that doesn't fit, so both are tested
+    /// first, and a quotient that wouldn't fit saturates with `guard`. With agreeing words, the
+    /// quotient fits when the dividend's upper word is smaller than the divisor in magnitude:
+    /// `CCS` gives both magnitudes less one. A dividend that doesn't fit its `dp` is too large
+    /// too, and the conversion jumps out with the bits it shifted out in A.
+    fn div(&mut self, l: &mir::Operand, r: &mir::Operand, quotient: arith::Ty, guard: Guard, dst: &Operand, span: Span) {
+        let done = self.local();
+        // `DV` takes its divisor from erasable. `bound` is |divisor| − 1.
+        let (divisor, bound) = match r {
+            mir::Operand::Const(Const::Num(d)) if d.is_zero() => return self.by_zero(l, guard, dst, span),
+            mir::Operand::Const(Const::Num(d)) => {
                 let scratch = self.scratch(DIVISOR, DIVISOR + 1);
                 self.load(r, span);
                 self.emit(Op::Ts, scratch.clone(), span);
-                scratch
+                let magnitude = u16::try_from(d.units().unsigned_abs()).expect("an sp is a word");
+                (scratch, self.word_const(Word::from_bits(magnitude - 1)))
+            }
+            mir::Operand::Const(Const::Bool(_)) => unreachable!("compiler bug: a bool divisor"),
+            mir::Operand::Slot(s) => {
+                let divisor = self.slot(*s);
+                let (nonzero, zero) = (self.local(), self.local());
+                self.emit(Op::Ccs, divisor.clone(), span);
+                self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                self.emit(Op::Tcf, Operand::Label(zero), span);
+                self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                self.place(zero);
+                self.by_zero(l, guard, dst, span);
+                self.emit(Op::Tcf, Operand::Label(done), span);
+                self.place(nonzero);
+                let bound = self.scratch(BOUND, BOUND + 1);
+                self.emit(Op::Ts, bound.clone(), span);
+                (divisor, bound)
             }
         };
+
         let scale = quotient.scale.exponent() + self.num(r).scale.exponent();
         let dividend_ty = arith::Ty::dp(Scale::new(scale));
         let dividend = self.scratch(DIVIDEND, DIVISOR);
-        self.convert(l, dividend_ty, &dividend, span);
-        // `DV` needs words that agree, and an upper word of +0 under a negative lower one counts:
-        // see yaAGC's quirk in the channel notes.
-        self.emit(Op::Dca, dividend, span);
+        let shifted_out = narrows(self.num(l), dividend_ty).then(|| self.local());
+        self.convert(l, dividend_ty, &dividend, shifted_out, span);
+        // `DV` needs words that agree, and so does the guard. An upper word of +0 under a
+        // negative lower one counts: see yaAGC's quirk in the channel notes.
+        self.emit(Op::Dca, dividend.clone(), span);
         self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
-        self.emit(Op::Dv, divisor, span);
+        self.emit(Op::Dxch, dividend.clone(), span);
+
+        let (upper, fits, large) = (self.local(), self.local(), self.local());
+        self.emit(Op::Ccs, dividend.clone(), span);
+        self.emit(Op::Tcf, Operand::Label(upper), span);
+        self.emit(Op::Tcf, Operand::Label(fits), span);
+        self.emit(Op::Tcf, Operand::Label(upper), span);
+        self.emit(Op::Tcf, Operand::Label(fits), span);
+        // It fits if (|divisor| − 1) − (|upper| − 1) > 0.
+        self.place(upper);
+        self.emit(Op::Ts, Operand::L, span);
+        self.load_word(bound, span);
+        self.emit(Op::Su, Operand::L, span);
+        self.emit(Op::Bzmf, Operand::Label(large), span);
+        self.place(fits);
+        self.emit(Op::Dca, dividend.clone(), span);
+        self.emit(Op::Dv, divisor.clone(), span);
         self.emit(Op::Xch, dst.clone(), span);
+        self.emit(Op::Tcf, Operand::Label(done), span);
+
+        // Too large: the quotient's sign is the product's of the upper word (or the bits shifted
+        // out of the dividend) and the divisor.
+        self.place(large);
+        self.emit(Op::Cae, dividend, span);
+        if let Some(shifted_out) = shifted_out {
+            self.place(shifted_out);
+        }
+        self.emit(Op::Mp, divisor, span);
+        self.limit(guard, Check::Quotient, dst, false, span);
+        self.place(done);
+    }
+
+    /// The quotient of a division by ±0: the largest with the dividend's sign, + for zero.
+    fn by_zero(&mut self, l: &mir::Operand, guard: Guard, dst: &Operand, span: Span) {
+        if self.is_double(l) {
+            let pair = self.pair(l);
+            self.emit(Op::Dca, pair, span);
+        } else {
+            self.load(l, span);
+            self.emit(Op::Ts, Operand::L, span);
+        }
+        self.limit(guard, Check::DivideByZero, dst, false, span);
+    }
+
+    /// `value` converted to `into` in `dst`: with `guard`, a value `into` doesn't hold saturates.
+    fn convert_guarded(&mut self, value: &mir::Operand, into: arith::Ty, guard: Option<Guard>, dst: &Operand, span: Span) {
+        if let (mir::Operand::Const(Const::Num(n)), Some(Guard::Saturate)) = (value, guard) {
+            return self.copy(
+                &mir::Operand::Const(Const::Num(n.saturating_convert(into))),
+                dst.clone(),
+                span,
+            );
+        }
+        let Some(guard) = guard.filter(|_| narrows(self.num(value), into)) else {
+            return self.convert(value, into, dst, None, span);
+        };
+        let (lost, done) = (self.local(), self.local());
+        self.convert(value, into, dst, Some(lost), span);
+        self.emit(Op::Tcf, Operand::Label(done), span);
+        self.place(lost);
+        self.limit(guard, Check::Narrowing, dst, into.precision == Precision::Double, span);
+        self.place(done);
     }
 
     /// `value` at `into`'s type and scale in `dst`. The value is the pair (upper, lower) at its
     /// own scale (an `sp`'s lower word is zero), shifted right or left by the difference of
     /// the scales. An `sp` result is the upper word of the shifted pair: with agreeing words,
     /// the lower word only adds bits below it.
-    fn convert(&mut self, value: &mir::Operand, into: arith::Ty, dst: &Operand, span: Span) {
-        if let mir::Operand::Const(Const::Num(n)) = value {
-            // The same truncation the code would do, but wrapping is still undefined for constants
-            // until the checks come: `as` of a constant that doesn't fit is a type error.
-            if let Ok(n) = n.convert(into) {
-                return self.copy(&mir::Operand::Const(Const::Num(n)), dst.clone(), span);
-            }
+    ///
+    /// A shift left loses the bits it shifts out of the top. With `lost`, each time A holds some
+    /// of them, a nonzero A goes there: it has the value's sign. Without, they're dropped.
+    fn convert(&mut self, value: &mir::Operand, into: arith::Ty, dst: &Operand, lost: Option<Label>, span: Span) {
+        if let mir::Operand::Const(Const::Num(n)) = value
+            && let Ok(n) = n.convert(into)
+        {
+            // The same truncation the code does.
+            return self.copy(&mir::Operand::Const(Const::Num(n)), dst.clone(), span);
         }
         let from = self.num(value);
         let hi = self.word(value, 0);
@@ -640,7 +768,8 @@ impl Lowerer<'_> {
                 self.emit(Op::Dxch, dst.clone(), span);
             }
             // Left by 1 to 13: the upper word's product's lower word, and the lower word's
-            // product's upper word, make the upper word.
+            // product's upper word, make the upper word. The upper word's product's upper word
+            // is what's shifted out.
             (true, n @ -13..=-1) => {
                 let k = self.power_of_two(-n);
                 match lo {
@@ -650,6 +779,7 @@ impl Lowerer<'_> {
                         self.emit(Op::Dxch, dst.clone(), span);
                         self.load_word(hi, span);
                         self.emit(Op::Mp, k, span);
+                        self.lost_if_nonzero(lost, span);
                         self.emit(Op::Xch, Operand::L, span);
                         self.emit(Op::Ad, dst.clone(), span);
                         self.emit(Op::Ts, dst.clone(), span);
@@ -657,6 +787,7 @@ impl Lowerer<'_> {
                     None => {
                         self.load_word(hi, span);
                         self.emit(Op::Mp, k, span);
+                        self.lost_if_nonzero(lost, span);
                         self.emit(Op::Lxch, dst.clone(), span);
                         let zero = self.zero();
                         self.emit(Op::Caf, zero, span);
@@ -666,15 +797,11 @@ impl Lowerer<'_> {
             }
             // Left by 14 to 27: the lower word, shifted, is the upper word.
             (true, n @ -27..=-14) if lo.is_some() => {
-                self.shifted_lower(lo.expect("a dp has a lower word"), -n - 14, dst, span);
+                self.load_word(hi, span);
+                self.lost_if_nonzero(lost, span);
+                self.shifted_lower(lo.expect("a dp has a lower word"), -n - 14, dst, lost, span);
                 let zero = self.zero();
                 self.emit(Op::Caf, zero, span);
-                self.emit(Op::Ts, dst1(), span);
-            }
-            (true, _) => {
-                let zero = self.zero();
-                self.emit(Op::Caf, zero, span);
-                self.emit(Op::Ts, dst.clone(), span);
                 self.emit(Op::Ts, dst1(), span);
             }
             (false, 0) => {
@@ -691,6 +818,7 @@ impl Lowerer<'_> {
                 let k = self.power_of_two(-n);
                 self.load_word(hi, span);
                 self.emit(Op::Mp, k.clone(), span);
+                self.lost_if_nonzero(lost, span);
                 self.emit(Op::Lxch, dst.clone(), span);
                 if let Some(lo) = lo {
                     self.load_word(lo, span);
@@ -699,22 +827,51 @@ impl Lowerer<'_> {
                 }
             }
             (false, n @ -27..=-14) if lo.is_some() => {
-                self.shifted_lower(lo.expect("a dp has a lower word"), -n - 14, dst, span);
+                self.load_word(hi, span);
+                self.lost_if_nonzero(lost, span);
+                self.shifted_lower(lo.expect("a dp has a lower word"), -n - 14, dst, lost, span);
             }
-            (false, _) => {
+            // Every bit is shifted out, either way: the result is zero, and one shifted left was
+            // lost unless it was zero.
+            _ => {
+                if shift < 0 {
+                    self.load_word(hi, span);
+                    self.lost_if_nonzero(lost, span);
+                    if let Some(lo) = lo {
+                        self.load_word(lo, span);
+                        self.lost_if_nonzero(lost, span);
+                    }
+                }
                 let zero = self.zero();
                 self.emit(Op::Caf, zero, span);
-                self.emit(Op::Xch, dst.clone(), span);
+                if to_dp {
+                    self.emit(Op::Ts, dst.clone(), span);
+                    self.emit(Op::Ts, dst1(), span);
+                } else {
+                    self.emit(Op::Xch, dst.clone(), span);
+                }
             }
         }
     }
 
-    /// Stores `lo` shifted left by `n` (0 to 13), wrapping, in `dst`.
-    fn shifted_lower(&mut self, lo: Operand, n: i32, dst: &Operand, span: Span) {
+    /// With A holding bits a conversion shifts out, goes to `lost` unless they're ±0.
+    fn lost_if_nonzero(&mut self, lost: Option<Label>, span: Span) {
+        if let Some(lost) = lost {
+            let kept = self.local();
+            self.emit(Op::Bzf, Operand::Label(kept), span);
+            self.emit(Op::Tcf, Operand::Label(lost), span);
+            self.place(kept);
+        }
+    }
+
+    /// Stores `lo` shifted left by `n` (0 to 13) in `dst`, going to `lost` with what's shifted
+    /// out, if that's given and nonzero.
+    fn shifted_lower(&mut self, lo: Operand, n: i32, dst: &Operand, lost: Option<Label>, span: Span) {
         self.load_word(lo, span);
         if n > 0 {
             let k = self.power_of_two(n);
             self.emit(Op::Mp, k, span);
+            self.lost_if_nonzero(lost, span);
             self.emit(Op::Lxch, dst.clone(), span);
         } else {
             self.emit(Op::Xch, dst.clone(), span);
