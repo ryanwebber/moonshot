@@ -326,6 +326,29 @@ mod tests {
     }
 
     #[test]
+    fn consts_have_a_type_and_a_value() {
+        let (module, errors) = parse_text("const A: sp<B3, m/s> = -1.5m/s; const B: int = A;");
+        assert!(errors.is_empty(), "{errors:?}");
+        let ast::ItemKind::Const { name, ty, value } = &module.items[0].kind else {
+            panic!()
+        };
+        assert_eq!((name.name.as_str(), ty.name.name.as_str()), ("A", "sp"));
+        assert!(matches!(value.kind, ast::ExprKind::Unary { op: ast::UnOp::Neg, .. }));
+        assert!(matches!(
+            &module.items[1].kind,
+            ast::ItemKind::Const {
+                value: ast::Expr {
+                    kind: ast::ExprKind::Name(_),
+                    ..
+                },
+                ..
+            }
+        ));
+        let (_, errors) = parse_text("const A = 1;");
+        assert_eq!(errors, vec!["test.moon:1:9: unexpected `=` (expected `:`)"]);
+    }
+
+    #[test]
     fn comparisons_do_not_chain() {
         let (_, errors) = parse_text("sub f() { a < b < c; }");
         assert_eq!(
@@ -425,7 +448,7 @@ mod tests {
         let (_, errors) = parse_text("prog { }\n");
         assert_eq!(
             errors,
-            vec!["test.moon:1:1: unexpected `prog` (expected one of `enum`, `state`, `sub` or `type`)"]
+            vec!["test.moon:1:1: unexpected `prog` (expected one of `const`, `enum`, `state`, `sub` or `type`)"]
         );
     }
 }

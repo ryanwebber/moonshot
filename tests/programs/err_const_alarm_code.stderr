@@ -1,0 +1,33 @@
+error[E0602]: `0o1202` is an alarm code the runtime uses: the runtime's are `0o1100` to `0o1277`
+  --> tests/programs/err_const_alarm_code.moon:12:11
+   |
+12 |     alarm(RUNTIME);
+   |           ^^^^^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: `-0o4001` isn't an alarm code: a code is above zero
+  --> tests/programs/err_const_alarm_code.moon:13:11
+   |
+13 |     alarm(NEGATIVE);
+   |           ^^^^^^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: `FRACTION` is a `sp<B3>`, but an alarm code is an `int`
+  --> tests/programs/err_const_alarm_code.moon:14:11
+   |
+14 |     alarm(FRACTION);
+   |           ^^^^^^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: `FLAG` is a `bool`, but an alarm code is an `int`
+  --> tests/programs/err_const_alarm_code.moon:15:24
+   |
+15 |     check(FLAG, alarm: FLAG);
+   |                        ^^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error: could not compile: 4 errors

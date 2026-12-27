@@ -23,8 +23,8 @@ use crate::{
     TEST_WORDS,
     alarm::{AlarmCode, BadAlarmCode},
     hir::{
-        self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, Expr, ExprKind, FnId, FnKind, Function, Guard, Hir, LocalId, LocalKind,
-        LogicOp, Module, ModuleId, ModuleName, ParamIdx, Stmt, StmtKind, UnOp,
+        self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FnId, FnKind, Function, Guard,
+        Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -55,6 +55,8 @@ pub fn resolve<'ast>(
         modules: IndexVec::new(),
         fns: IndexVec::new(),
         type_defs: IndexVec::new(),
+        const_decls: IndexVec::new(),
+        consts: IndexVec::new(),
         defs: HashMap::new(),
         named: HashMap::new(),
         reported: None,
@@ -75,12 +77,17 @@ pub fn resolve<'ast>(
         for item in &file.ast.items {
             match &item.kind {
                 ast::ItemKind::Type { name, def } => cx.declare_type(module, name, def),
+                ast::ItemKind::Const { name, ty, value } => cx.declare_const(module, name, ty, value),
                 ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => fns.push((cx.declare(module, item), item)),
             }
         }
     }
     for id in cx.type_defs.ids() {
         cx.type_of(id, None);
+    }
+    for id in cx.const_decls.ids() {
+        // An error is reported, and each use becomes `ExprKind::Error`.
+        let _ = cx.const_of(id, None);
     }
     for &(id, item) in &fns {
         cx.resolve_signature(id, item);
@@ -92,7 +99,7 @@ pub fn resolve<'ast>(
     let main_symbol = cx.interner.intern("main");
     let main = match cx.defs.get(&(ModuleId::ENTRY, main_symbol)) {
         Some(&Def::Fn(f)) => Some(f),
-        Some(Def::Type(_)) | None => None,
+        Some(Def::Type(_) | Def::Const(_)) | None => None,
     };
     if let Some(main) = main {
         cx.check_main(main);
@@ -106,19 +113,48 @@ pub fn resolve<'ast>(
     Some(Hir {
         modules: cx.modules,
         fns: cx.fns,
+        consts: cx.consts,
         main: main?,
     })
 }
 
-/// What a name in a module stands for. Types and functions share the one namespace, so a type
-/// and a sub can't share a name.
+/// What a name in a module stands for. Types, constants and functions share the one namespace, so
+/// a type and a sub can't share a name.
 #[derive(Clone, Copy)]
 enum Def {
     Fn(FnId),
     Type(TypeDefId),
+    Const(ConstDeclId),
 }
 
 define_id!(struct TypeDefId, "type");
+define_id!(struct ConstDeclId, "constdecl");
+
+/// A `const` item, which like a type is resolved when first named, so it may name a `const`
+/// declared after it.
+struct ConstDecl<'ast> {
+    module: ModuleId,
+    name: &'ast ast::Ident,
+    ty: &'ast ast::TypeRef,
+    value: &'ast ast::Expr,
+    state: ConstState,
+}
+
+#[derive(Clone, Copy)]
+enum ConstState {
+    Declared,
+    /// Being resolved: naming it now is a cycle.
+    Resolving,
+    Resolved(Result<ResolvedConst, ErrorReported>),
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedConst {
+    id: ConstDefId,
+    ty: TyId,
+    /// The literal its value comes to, for an alarm code: `None` for a `bool`.
+    literal: Option<Literal>,
+}
 
 /// A `type` item, which is resolved when first named, so it may name types declared after it.
 struct TypeDecl<'ast> {
@@ -146,6 +182,9 @@ struct Resolver<'a, 'ast> {
     modules: IndexVec<ModuleId, Module>,
     fns: IndexVec<FnId, Function>,
     type_defs: IndexVec<TypeDefId, TypeDecl<'ast>>,
+    const_decls: IndexVec<ConstDeclId, ConstDecl<'ast>>,
+    /// The resolved `const`s, each after those it names.
+    consts: IndexVec<ConstDefId, ConstDef>,
     /// Every module's definitions, by name.
     defs: HashMap<(ModuleId, Symbol), Def>,
     /// The modules a path can name: all but the entry file's.
@@ -215,7 +254,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 (FnKind::State, name, params, None)
             }
             ast::ItemKind::Sub { name, params, ret, .. } => (FnKind::Sub, name, params, ret.as_ref()),
-            ast::ItemKind::Type { .. } => unreachable!("a type isn't a function"),
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only states and subs are functions"),
         };
 
         let mut locals = IndexVec::new();
@@ -268,6 +307,7 @@ impl<'ast> Resolver<'_, 'ast> {
             let earlier = match earlier {
                 Def::Fn(f) => self.fns[f].span,
                 Def::Type(t) => self.type_defs[t].name.span,
+                Def::Const(c) => self.const_decls[c].name.span,
             };
             self.error(
                 Diagnostic::error(
@@ -301,6 +341,137 @@ impl<'ast> Resolver<'_, 'ast> {
             state: TypeState::Declared,
         });
         self.define(module, name, Def::Type(id));
+    }
+
+    /// Declares a `const` item. It's resolved later, by `const_of`.
+    fn declare_const(&mut self, module: ModuleId, name: &'ast ast::Ident, ty: &'ast ast::TypeRef, value: &'ast ast::Expr) {
+        let id = self.const_decls.push(ConstDecl {
+            module,
+            name,
+            ty,
+            value,
+            state: ConstState::Declared,
+        });
+        self.define(module, name, Def::Const(id));
+    }
+
+    /// The `const` `id`, resolving it the first time. `at` is where it's named, if it is: a cycle
+    /// is reported there.
+    fn const_of(&mut self, id: ConstDeclId, at: Option<Span>) -> Result<ResolvedConst, ErrorReported> {
+        let decl = &self.const_decls[id];
+        match decl.state {
+            ConstState::Resolved(resolved) => resolved,
+            ConstState::Resolving => {
+                let (name, defined) = (decl.name.name.clone(), decl.name.span);
+                let at = at.expect("only a named `const` can be met again");
+                Err(self.error(
+                    Diagnostic::error(
+                        Code::RecursiveConst,
+                        format!("`{name}` is defined in terms of itself"),
+                        at,
+                        format!("`{name}` again"),
+                    )
+                    .with_secondary(defined, format!("`{name}` is defined here")),
+                ))
+            }
+            ConstState::Declared => {
+                let (module, name, ty, value) = (decl.module, decl.name, decl.ty, decl.value);
+                self.const_decls[id].state = ConstState::Resolving;
+                let ty = self.resolve_type(module, ty);
+                let resolved = self.const_value(module, value).map(|(value, literal)| ResolvedConst {
+                    id: self.consts.push(ConstDef {
+                        name: self.interner.intern(&name.name),
+                        ty,
+                        value,
+                        span: name.span,
+                    }),
+                    ty,
+                    literal,
+                });
+                self.const_decls[id].state = ConstState::Resolved(resolved);
+                resolved
+            }
+        }
+    }
+
+    /// A `const`'s value, and the literal it comes to: a literal, `true` or `false`, another
+    /// `const`, or minus a `const` (a minus on a literal is part of the literal).
+    fn const_value(&mut self, module: ModuleId, e: &ast::Expr) -> Result<(Expr, Option<Literal>), ErrorReported> {
+        let expr = |kind| Expr {
+            kind,
+            ty: TyId::UNKNOWN,
+            span: e.span,
+        };
+        if let Some(literal) = self.literal_of(e)? {
+            return Ok((expr(ExprKind::Literal(literal)), Some(literal)));
+        }
+        let (negative, operand) = match &e.kind {
+            ast::ExprKind::Bool(b) => return Ok((expr(ExprKind::Bool(*b)), None)),
+            ast::ExprKind::Unary {
+                op: ast::UnOp::Neg,
+                operand,
+            } => (true, &**operand),
+            _ => (false, e),
+        };
+        let ast::ExprKind::Name(ast::Path { module: None, name, .. }) = &operand.kind else {
+            return Err(self.error(
+                Diagnostic::error(
+                    Code::BadConstValue,
+                    "a `const`'s value must be a literal, another `const`, or minus either",
+                    e.span,
+                    "not a literal or a `const`",
+                )
+                .with_help("arithmetic on constants isn't supported yet: write the value out"),
+            ));
+        };
+        let named = match self.module_const(module, name) {
+            Some(named) => named?,
+            None => {
+                return Err(self.error(Diagnostic::error(
+                    Code::UnknownName,
+                    format!("unknown name `{}`", name.name),
+                    name.span,
+                    "not a `const`",
+                )));
+            }
+        };
+        let value = expr(ExprKind::Const(named.id));
+        if !negative {
+            return Ok((value, named.literal));
+        }
+        let value = expr(ExprKind::Unary {
+            op: UnOp::Neg,
+            operand: Box::new(Expr {
+                span: name.span,
+                ..value
+            }),
+        });
+        let literal = named.literal.map(|l| Literal {
+            negative: !l.negative,
+            ..l
+        });
+        Ok((value, literal))
+    }
+
+    /// The `const` `name` names in `module`, or `None` if it names something else or nothing.
+    fn module_const(&mut self, module: ModuleId, name: &ast::Ident) -> Option<Result<ResolvedConst, ErrorReported>> {
+        let symbol = self.interner.intern(&name.name);
+        let &Def::Const(id) = self.defs.get(&(module, symbol))? else {
+            return None;
+        };
+        Some(self.const_of(id, Some(name.span)))
+    }
+
+    /// The `const` `path` names where `scope` is, or `None` if it's a local or names no `const`.
+    fn scope_const(&mut self, scope: &Scope, path: &ast::Path) -> Option<Result<ResolvedConst, ErrorReported>> {
+        if path.module.is_some() {
+            return None;
+        }
+        let symbol = self.interner.intern(&path.name.name);
+        if scope.names.iter().any(|&(n, _)| n == symbol) {
+            return None;
+        }
+        self.module_const(scope.module, &path.name)
     }
 
     /// The type a `type` item defines, resolving it the first time. `at` is where it's named,
@@ -369,7 +540,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let (params, ret) = match &item.kind {
             ast::ItemKind::State { params, .. } => (params, None),
             ast::ItemKind::Sub { params, ret, .. } => (params, ret.as_ref()),
-            ast::ItemKind::Type { .. } => unreachable!("a type isn't a function"),
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only states and subs are functions"),
         };
         let module = self.fns[id].module;
         for (param, p) in params.iter().zip(self.fns[id].params()) {
@@ -523,6 +694,7 @@ impl<'ast> Resolver<'_, 'ast> {
             }
             Some(Def::Fn(f)) if self.fns[*f].kind == FnKind::State => "a state, not a type",
             Some(Def::Fn(_)) => "a sub, not a type",
+            Some(Def::Const(_)) => "a `const`, not a type",
             None => "not a type",
         };
         self.error(
@@ -535,7 +707,7 @@ impl<'ast> Resolver<'_, 'ast> {
     fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
         let body = match &item.kind {
             ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
-            ast::ItemKind::Type { .. } => unreachable!("a type has no body"),
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only a function has a body"),
         };
         let f = &self.fns[id];
         let mut scope = Scope {
@@ -1034,6 +1206,12 @@ impl<'ast> Resolver<'_, 'ast> {
                 Err(reported) => ExprKind::Error(reported),
             };
         }
+        if let Some(named) = self.scope_const(scope, path) {
+            return match named {
+                Ok(named) => ExprKind::Const(named.id),
+                Err(reported) => ExprKind::Error(reported),
+            };
+        }
         if let Some(module) = &path.module {
             return ExprKind::Error(self.error(Diagnostic::error(
                 Code::Unsupported,
@@ -1325,7 +1503,7 @@ impl<'ast> Resolver<'_, 'ast> {
                         "write `alarm(code)`, with no name",
                     )));
                 }
-                match self.alarm_code(&arg.value) {
+                match self.alarm_code(scope, &arg.value) {
                     Ok(code) => ExprKind::Alarm(code),
                     Err(reported) => ExprKind::Error(reported),
                 }
@@ -1333,7 +1511,7 @@ impl<'ast> Resolver<'_, 'ast> {
             Intrinsic::Check => {
                 let params = [self.interner.intern("alarm")];
                 let (cond, named) = self.first_and_named(scope, "check", "check(cond, alarm: code)", &params, args, span);
-                let code = named[0].map(|a| self.alarm_code(&a.value));
+                let code = named[0].map(|a| self.alarm_code(scope, &a.value));
                 match (cond, code) {
                     (Ok(cond), Some(Ok(code))) => ExprKind::Check {
                         cond: Box::new(cond),
@@ -1458,13 +1636,27 @@ impl<'ast> Resolver<'_, 'ast> {
 
     /// The alarm code `e` is: a whole number written out, such as `0o4001`, that a program may
     /// raise (`AlarmCode::new`).
-    fn alarm_code(&mut self, e: &ast::Expr) -> Result<AlarmCode, ErrorReported> {
-        let literal = self.literal_of(e)?;
+    fn alarm_code(&mut self, scope: &Scope, e: &ast::Expr) -> Result<AlarmCode, ErrorReported> {
+        let literal = match &e.kind {
+            ast::ExprKind::Name(path) => match self.scope_const(scope, path).transpose()? {
+                Some(c) if c.ty == TyId::ERROR => return Err(self.reported()),
+                // An `int` `const` is checked as its literal would be, where it's used.
+                Some(c) if self.types.get(c.ty) == Ty::INT => Ok(c.literal),
+                Some(c) => Err(format!(
+                    "`{}` is a `{}`, but an alarm code is an `int`",
+                    path.name.name,
+                    self.types.display(c.ty)
+                )),
+                None => Ok(None),
+            },
+            _ => Ok(self.literal_of(e)?),
+        };
         let why = match literal {
-            None => "an alarm code must be a number written out, such as `0o4001`".to_string(),
-            Some(l) if !l.value.is_whole() => format!("`{l}` isn't an alarm code: a code is a whole number"),
-            Some(l) if l.negative => format!("`-0o{:o}` isn't an alarm code: a code is above zero", l.value.digits),
-            Some(l) => match AlarmCode::new(l.value.digits) {
+            Err(why) => why,
+            Ok(None) => "an alarm code must be a number written out, such as `0o4001`".to_string(),
+            Ok(Some(l)) if !l.value.is_whole() => format!("`{l}` isn't an alarm code: a code is a whole number"),
+            Ok(Some(l)) if l.negative => format!("`-0o{:o}` isn't an alarm code: a code is above zero", l.value.digits),
+            Ok(Some(l)) => match AlarmCode::new(l.value.digits) {
                 Ok(code) => return Ok(code),
                 Err(BadAlarmCode::Zero) => "0 isn't an alarm code: an empty alarm word means no alarm".to_string(),
                 Err(BadAlarmCode::TooLarge) => {

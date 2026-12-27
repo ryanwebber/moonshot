@@ -1,0 +1,25 @@
+error[E0104]: unknown name `MISSING`
+ --> tests/programs/err_const_unknown.moon:6:16
+  |
+6 | const A: int = MISSING;
+  |                ^^^^^^^ not a `const`
+
+error[E0104]: unknown name `main`
+ --> tests/programs/err_const_unknown.moon:7:16
+  |
+7 | const B: int = main;
+  |                ^^^^ not a `const`
+
+error[E0104]: unknown name `ONE`
+ --> tests/programs/err_const_unknown.moon:8:16
+  |
+8 | const C: int = ONE;
+  |                ^^^ not a `const`
+
+error[E0104]: unknown name `UNDEFINED`
+  --> tests/programs/err_const_unknown.moon:10:13
+   |
+10 |     let a = UNDEFINED;
+   |             ^^^^^^^^^ not a parameter or a `let` in scope
+
+error: could not compile: 4 errors

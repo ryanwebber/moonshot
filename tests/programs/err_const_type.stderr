@@ -1,0 +1,44 @@
+error[E0110]: expected `bool`, found `int`
+ --> tests/programs/err_const_type.moon:7:20
+  |
+7 | const FLAG: bool = 3;
+  |                    ^ this is `int`
+  |
+  = note: `FLAG` is declared `bool`
+
+error[E0208]: `4.0` doesn't fit in `sp<B1>`
+ --> tests/programs/err_const_type.moon:8:21
+  |
+8 | const BIG: sp<B1> = 4.0;
+  |                     ^^^ too large
+  |
+  = note: `sp<B1>` holds values strictly between -2.0 and 2.0
+
+error[E0112]: `sp<B3>` doesn't implicitly convert to `sp<B1>`
+  --> tests/programs/err_const_type.moon:10:24
+   |
+10 | const NARROW: sp<B1> = WIDE;
+   |                        ^^^^ this is `sp<B3>`
+   |
+   = note: `NARROW` is declared `sp<B1>`
+   = note: `sp<B1>` doesn't hold every value of `sp<B3>`
+   = help: convert it with `as sp<B1>`, which checks that the value fits
+
+error[E0118]: `1.5s` is in `s`, but `STEP` is declared in `m`
+  --> tests/programs/err_const_type.moon:11:25
+   |
+11 | const STEP: sp<B3, m> = 1.5s;
+   |                         ^^^^ this is `sp<B1, s>`
+   |
+   = note: `STEP` is declared `sp<B3, m>`
+   = note: `s` is a time, and `m` is a length
+
+error[E0110]: expected `int`, found `bool`
+  --> tests/programs/err_const_type.moon:12:20
+   |
+12 | const COUNT: int = true;
+   |                    ^^^^ this is `bool`
+   |
+   = note: `COUNT` is declared `int`
+
+error: could not compile: 5 errors

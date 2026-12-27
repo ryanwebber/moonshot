@@ -19,8 +19,8 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, Conversion, Expr, ExprKind, FnId, Function, Guard, Hir, Local, LocalId,
-        LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, Expr, ExprKind, FnId, Function, Guard, Hir,
+        Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
@@ -38,6 +38,31 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         .iter()
         .map(|f| f.params().map(|p| (f.locals[p].name, f.locals[p].ty)).collect())
         .collect();
+    // Each `const` names only those before it (`resolve` orders them), and is folded to a value
+    // that each use copies.
+    for id in hir.consts.ids() {
+        let c = &mut hir.consts[id];
+        let (name, ty, span) = (c.name, c.ty, c.span);
+        let placeholder = Expr {
+            kind: ExprKind::Bool(false),
+            ty: TyId::UNKNOWN,
+            span,
+        };
+        let value = mem::replace(&mut c.value, placeholder);
+        let value = Checker {
+            fns: &hir.fns,
+            params: &params,
+            consts: &hir.consts,
+            interner,
+            types,
+            diagnostics,
+            // A `const`'s value has no locals and no `return`.
+            f: hir.main,
+            locals: &mut IndexVec::new(),
+        }
+        .const_value(value, name, ty);
+        hir.consts[id].value = value;
+    }
     for id in hir.fns.ids() {
         let f = &mut hir.fns[id];
         let mut locals = mem::take(&mut f.locals);
@@ -46,6 +71,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         let body = Checker {
             fns: &hir.fns,
             params: &params,
+            consts: &hir.consts,
             interner,
             types,
             diagnostics,
@@ -64,6 +90,8 @@ struct Checker<'a> {
     fns: &'a IndexVec<FnId, Function>,
     /// Each function's parameters' names and types.
     params: &'a IndexVec<FnId, Vec<(Symbol, TyId)>>,
+    /// The `const`s checked so far: all of them once functions are checked.
+    consts: &'a IndexVec<ConstDefId, ConstDef>,
     interner: &'a Interner,
     types: &'a mut Types,
     diagnostics: &'a mut Diagnostics,
@@ -76,6 +104,8 @@ struct Checker<'a> {
 enum Place {
     /// `let a: T = …`.
     Let(Symbol),
+    /// `const A: T = …`.
+    Const(Symbol),
     /// `a = …`.
     Assign(Symbol),
     /// `return …` in a sub.
@@ -256,7 +286,7 @@ impl Checker<'_> {
     fn declared(&self, place: Place, ty: TyId) -> String {
         let ty = self.types.display(ty);
         match place {
-            Place::Let(name) => format!("`{}` is declared `{ty}`", self.name(name)),
+            Place::Let(name) | Place::Const(name) => format!("`{}` is declared `{ty}`", self.name(name)),
             Place::Assign(name) => format!("`{}` is a `{ty}`", self.name(name)),
             Place::Return(f) => format!("`{}` returns `{ty}`", self.name(self.fns[f].name)),
             Place::Param { callee, name } => {
@@ -279,7 +309,7 @@ impl Checker<'_> {
             (format!("is in `{unit}`"), format!("in `{unit}`"))
         };
         match place {
-            Place::Let(name) => format!("`{}` is declared {has}", self.name(name)),
+            Place::Let(name) | Place::Const(name) => format!("`{}` is declared {has}", self.name(name)),
             Place::Assign(name) => format!("`{}` {is_in}", self.name(name)),
             Place::Return(f) if unit.is_none() => format!("`{}` returns a plain number", self.name(self.fns[f].name)),
             Place::Return(f) => format!("`{}` returns a value in `{unit}`", self.name(self.fns[f].name)),
@@ -398,6 +428,20 @@ impl Checker<'_> {
         match e.kind {
             ExprKind::Literal(literal) => self.literal(literal, span, hint),
             ExprKind::Bool(b) => self.typed(ExprKind::Bool(b), TyId::BOOL, span),
+            ExprKind::Const(c) => {
+                let value = &self.consts[c].value;
+                let kind = match value.kind {
+                    ExprKind::Num(n) => ExprKind::Num(n),
+                    ExprKind::Bool(b) => ExprKind::Bool(b),
+                    ExprKind::Error(reported) => ExprKind::Error(reported),
+                    _ => unreachable!("a `const`'s value is folded"),
+                };
+                Expr {
+                    kind,
+                    ty: value.ty,
+                    span,
+                }
+            }
             ExprKind::Local(l) => {
                 let ty = self.locals[l].ty;
                 self.typed(ExprKind::Local(l), ty, span)
@@ -447,6 +491,32 @@ impl Checker<'_> {
             ExprKind::Error(reported) => error_expr(reported, span),
             ExprKind::Num(_) | ExprKind::Convert { .. } => unreachable!("only typeck makes numbers and conversions"),
         }
+    }
+
+    /// A `const`'s value, checked as a `let`'s would be and folded to a number or a `bool`.
+    fn const_value(&mut self, value: Expr, name: Symbol, ty: TyId) -> Expr {
+        let value = self.value(value, self.hint(ty));
+        let value = self.coerce(value, ty, Place::Const(name));
+        self.fold(value)
+    }
+
+    /// `e`, a `const`'s checked value, as one number: the minus and the widening done.
+    fn fold(&self, e: Expr) -> Expr {
+        let kind = match e.kind {
+            ExprKind::Unary { op: UnOp::Neg, operand } => match self.fold(*operand).kind {
+                ExprKind::Num(n) => ExprKind::Num(-n),
+                kind => kind,
+            },
+            ExprKind::Convert {
+                operand,
+                kind: Conversion::Widen,
+            } => match (self.fold(*operand).kind, self.types.get(e.ty).number()) {
+                (ExprKind::Num(n), Some(to)) => ExprKind::Num(n.widen(to.repr)),
+                (kind, _) => kind,
+            },
+            kind => kind,
+        };
+        Expr { kind, ..e }
     }
 
     /// A `match` that gives a value. Every arm converts implicitly to the first arm's type

@@ -592,7 +592,7 @@ impl Builder<'_> {
                 return;
             }
             ExprKind::SetRaw { .. } | ExprKind::Alarm(_) | ExprKind::Check { .. } => unreachable!("this has no value"),
-            ExprKind::Literal(_) | ExprKind::As { .. } => unreachable!("typeck replaces these"),
+            ExprKind::Literal(_) | ExprKind::Const(_) | ExprKind::As { .. } => unreachable!("typeck replaces these"),
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
         self.push(Stmt::Assign { dst, rv, span });

@@ -80,6 +80,10 @@ codes! {
     UnknownVariant = "E0122",
     /// An `enum` with two variants of one name.
     DuplicateVariant = "E0123",
+    /// A `const` whose value names itself, directly or through others.
+    RecursiveConst = "E0124",
+    /// A `const` whose value isn't a literal, another `const`, or minus either.
+    BadConstValue = "E0125",
     /// An `as` between units of one dimension whose factor isn't 1, such as `ft` to `m`: not
     /// supported yet.
     UnsupportedUnitConversion = "E0140",

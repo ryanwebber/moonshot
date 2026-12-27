@@ -27,6 +27,7 @@ define_id!(pub struct ModuleId, "mod");
 define_id!(pub struct FnId, "fn");
 define_id!(pub struct LocalId, "l");
 define_id!(pub struct ParamIdx, "p");
+define_id!(pub struct ConstDefId, "const");
 
 impl ModuleId {
     /// The entry file's module, always the first.
@@ -38,7 +39,18 @@ pub struct Hir {
     /// The entry file's module at `ModuleId::ENTRY`, then the standard library's.
     pub modules: IndexVec<ModuleId, Module>,
     pub fns: IndexVec<FnId, Function>,
+    /// Each `const` item, after any it names: `typeck` checks them in order.
+    pub consts: IndexVec<ConstDefId, ConstDef>,
     pub main: FnId,
+}
+
+/// `const NAME: T = value;`. `resolve` allows a literal, another `const`, or minus either as the
+/// value; `typeck` checks it against `ty` and puts it in place of each `ExprKind::Const`.
+pub struct ConstDef {
+    pub name: Symbol,
+    pub ty: TyId,
+    pub value: Expr,
+    pub span: Span,
 }
 
 /// One file's worth of definitions.
@@ -198,6 +210,8 @@ pub enum ExprKind {
     Num(Fixed),
     Bool(bool),
     Local(LocalId),
+    /// A `const` item's value, which `typeck` puts in its place.
+    Const(ConstDefId),
     /// `Phase::Braking`.
     Variant {
         of: EnumId,
@@ -516,6 +530,11 @@ impl Hir {
             types,
             out: String::new(),
         };
+        for (id, c) in self.consts.iter_enumerated() {
+            let _ = write!(d.out, "{id}: const {}: {} = ", interner.get(c.name), types.display(c.ty));
+            d.expr(&c.value);
+            d.out.push('\n');
+        }
         for (id, f) in self.fns.iter_enumerated() {
             let params: Vec<String> = f.params().map(|p| d.local(f, p)).collect();
             let ret = if f.ret == TyId::UNIT {
@@ -652,6 +671,9 @@ impl Dumper<'_> {
             }
             ExprKind::Local(l) => {
                 let _ = write!(self.out, "{l}");
+            }
+            ExprKind::Const(c) => {
+                let _ = write!(self.out, "{c}");
             }
             ExprKind::Variant { of, variant } => {
                 let _ = write!(self.out, "{}", self.variant(*of, *variant));
@@ -799,6 +821,13 @@ impl Hir {
             program_wide(&mut errors, format!("main {} doesn't exist", self.main));
         } else if self.fns[self.main].module != ModuleId::ENTRY {
             program_wide(&mut errors, format!("main {} isn't in the entry module", self.main));
+        }
+        for (id, c) in self.consts.iter_enumerated() {
+            // Each use is a copy of the value, checked where it's used.
+            let folded = matches!(c.value.kind, ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Error(_));
+            if !folded || (c.value.ty != c.ty && c.value.ty != TyId::ERROR) {
+                program_wide(&mut errors, format!("{id}'s value isn't one of its type"));
+            }
         }
         let v = Verifier { hir: self, types };
         for (id, f) in self.fns.iter_enumerated() {
@@ -1074,7 +1103,9 @@ impl Verifier<'_> {
                 self.expr(f, value)?;
                 both(lo, hi)
             }
-            ExprKind::Literal(_) | ExprKind::As { .. } => Err("an expression typeck didn't check".to_string()),
+            ExprKind::Literal(_) | ExprKind::Const(_) | ExprKind::As { .. } => {
+                Err("an expression typeck didn't check".to_string())
+            }
             ExprKind::Error(_) => Err("error expression".to_string()),
         }
     }

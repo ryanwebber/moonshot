@@ -20,6 +20,7 @@ extern {
         "and" => Tok::And,
         "as" => Tok::As,
         "bound" => Tok::Bound,
+        "const" => Tok::Const,
         "done" => Tok::Done,
         "else" => Tok::Else,
         "enum" => Tok::Enum,
@@ -86,6 +87,10 @@ Item: Item = {
     },
     <lo:@L> "type" <name:Ident> "=" <ty:TypeRef> ";" <hi:@R> => Item {
         kind: ItemKind::Type { name, def: TypeDef::Alias(ty) },
+        span: Span::new(file, lo, hi),
+    },
+    <lo:@L> "const" <name:Ident> ":" <ty:TypeRef> "=" <value:Expr> ";" <hi:@R> => Item {
+        kind: ItemKind::Const { name, ty, value },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "enum" <name:Ident> "{" <first:Ident> <mut variants:("," <Ident>)*> ","? "}" <hi:@R> => Item {

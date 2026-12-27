@@ -36,13 +36,18 @@ pub enum ItemKind {
     },
     /// `type X = …;`.
     Type { name: Ident, def: TypeDef },
+    /// `const X: T = …;`: a named value, known at compile time.
+    Const { name: Ident, ty: TypeRef, value: Expr },
 }
 
 impl Item {
     #[must_use]
     pub fn name(&self) -> &Ident {
         match &self.kind {
-            ItemKind::State { name, .. } | ItemKind::Sub { name, .. } | ItemKind::Type { name, .. } => name,
+            ItemKind::State { name, .. }
+            | ItemKind::Sub { name, .. }
+            | ItemKind::Type { name, .. }
+            | ItemKind::Const { name, .. } => name,
         }
     }
 }

@@ -933,7 +933,8 @@ most recent. The runtime raises the Executive overflow alarms 1201 and 1202 itse
 A program can't raise a code the compiler's checks use (the 030 block, 03000 to 03077, below) or
 the runtime does (the 011 and 012 blocks: the Executive's, the Waitlist's and the restarts'), nor
 0, which is an empty alarm word, nor one beyond 14 bits: `FAILREG` keeps bit 15 to mark more than
-three alarms. Until there are constants a code is written as a literal, `alarm(0o4001)`.
+three alarms. A code is written as a literal, `alarm(0o4001)`, or as an `int` `const` whose value
+is one, `alarm(ALM_LOW)`.
 
 `alarm(code)` records the code and the program goes on, whatever the error policy. A `check` that
 fails is a failed safety check like the compiler's own, so the error policy (10.2) decides what

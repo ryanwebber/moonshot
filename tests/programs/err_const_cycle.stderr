@@ -1,0 +1,16 @@
+error[E0124]: `A` is defined in terms of itself
+ --> tests/programs/err_const_cycle.moon:6:17
+  |
+5 | const A: int = B;
+  |       - `A` is defined here
+6 | const B: int = -A;
+  |                 ^ `A` again
+
+error[E0124]: `C` is defined in terms of itself
+ --> tests/programs/err_const_cycle.moon:7:16
+  |
+7 | const C: int = C;
+  |                ^ `C` again
+  |       - `C` is defined here
+
+error: could not compile: 2 errors

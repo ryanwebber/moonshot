@@ -68,7 +68,8 @@ expression has its type. HIR keeps the shape of the source, with nested expressi
 statements, so an error about the program can point at what the programmer wrote.
 
 ```rust
-struct Hir { modules: IndexVec<ModuleId, Module>, fns: IndexVec<FnId, Function>, main: FnId }
+struct Hir { modules: IndexVec<ModuleId, Module>, fns: IndexVec<FnId, Function>, consts: IndexVec<ConstDefId, ConstDef>, main: FnId }
+struct ConstDef { name: Symbol, ty: TyId, value: Expr, span: Span } // each after the ones it names; typeck folds value to a Num or Bool
 struct Module { name: ModuleName, file: FileId }   // ModuleName: Entry (at ModuleId::ENTRY) | Named(`$tests`)
 struct Function {
     kind: FnKind,                         // State | Sub
@@ -104,16 +105,22 @@ enum ExprKind {
     Logic { op: LogicOp, lhs, rhs },                // and, or: the right side only when it decides
     SetRaw { slot: u8, value },                     // $tests::set_raw: a number's words to TESTWn..
     Literal(Literal), As { operand, to: TyId, guard }, // only between resolve and typeck
+    Const(ConstDefId),                              // a `const`'s value: typeck copies it in, so also only before typeck
     Error(ErrorReported),                            // stands in for a reported error; never verified
 }
 ```
 
 **Built by** `resolve`, in passes, then filled in by `typeck`:
 - The first declares every name in every module, including the stdlib, which is parsed as the
-  module `$tests`: subs, states and `type` items share one namespace per module.
+  module `$tests`: subs, states, `type` and `const` items share one namespace per module.
 - The second resolves every `type` item, each when first named, so module-level declarations
   are order-independent (semantics 2.1.1). An alias is the type it names, with no `TyId` of its
   own, so diagnostics print the type, not the alias. A cycle is E0121.
+  `const` items are resolved the same way, each when first named (a cycle is E0124), and pushed
+  to `Hir.consts` once their value is, so each comes after the ones it names. The value is a
+  literal, `true` or `false`, another `const`, or minus a `const` (E0125): constant arithmetic is
+  deferred. A name in a body that isn't a local and names a `const` is `ExprKind::Const`; an
+  `int` one is an alarm code, checked against its literal as one written out would be (E0602).
 - The third resolves the functions' parameter and return types, and the fourth their bodies. A `let` resolves its initialiser before it binds its name, so
   `let a: int = a + 1;` shadows an outer `a`. Named arguments are matched to parameters here,
   so later layers never see argument names. Written types become `TyId`s, but every
@@ -121,7 +128,10 @@ enum ExprKind {
   written (`ExprKind::Literal`), and an `as` unchecked (`ExprKind::As`). `saturate(e)` and
   `wrap(e)` leave no node of their own: they set the mode of `e`'s outermost `+` or `-`, or the
   guard of its division or `as`, which is `Checked` otherwise.
-- `typeck` then walks each body in order, the one pass that changes an earlier layer. It checks
+- `typeck` first checks each `const`'s value as a `let` of its type would be, so scales,
+  units and conversions are checked by the same code, and folds it (a minus, a widening) to a
+  `Num` or a `Bool`, which each `ExprKind::Const` becomes. It then walks each body in order, the
+  one pass that changes an earlier layer. It checks
   each expression against the type its context expects, so an error points at the operand
   that's wrong (E0110). A literal takes its type from that context and becomes a `Num`, an
   implicit widening becomes a `Convert`, and so does an `as`. An `as` that doesn't change the
@@ -568,8 +578,9 @@ are fixed there.
 | `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds, `check`) | Phase 5's range analysis, which removes a check with a fact keyed on its operation |
 | `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It gives `x`'s type and no range, since there are no ranged types yet. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | Phase 1, step 5: ranged types |
 | `as` between units of one dimension multiplies by the factor (semantics 2.4) | Only a factor of exactly 1 converts (`m*rad` to `m`), with no code. Any other is E0140, with the factor in a note. Literals convert exactly at compile time | When a program needs one at run time: a multiply by the factor's nearest constant, and a range check |
-| Alarm codes are named constants, `alarm(ALM_NEG_ALT)` (semantics 10.1) | A literal, written in octal: `alarm(0o4001)`. The compiler's checks' block (030xx) and the runtime's (011xx and 012xx) are refused, so a program's alarm can't be taken for theirs (`compiler::alarm::AlarmCode`) | Named constants, which no phase lists yet |
+| Alarm codes are named constants, `alarm(ALM_NEG_ALT)` (semantics 10.1) | A literal, written in octal, `alarm(0o4001)`, or an `int` `const` whose value is one. The compiler's checks' block (030xx) and the runtime's (011xx and 012xx) are refused, so a program's alarm can't be taken for theirs (`compiler::alarm::AlarmCode`) | — |
 | `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays | When a `match` long enough to need a table shows up, or an option's payload needs a terminator that binds it |
+| A `const`'s value is computed at compile time (semantics 1, 2.1.1) | A literal, `true` or `false`, another `const`, or minus a `const` (E0125). No arithmetic, calls or record values | When a program needs a derived constant: fold `+`, `-`, `*` and `/` through the same checks as at run time, failing at compile time instead of raising an alarm |
 | The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | Phases 3 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |

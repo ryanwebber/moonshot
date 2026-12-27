@@ -860,3 +860,18 @@ fn mir_enums_are_not_ordered() {
         "`<` can't compare",
     );
 }
+
+#[test]
+fn hir_a_const_is_a_value_of_its_type() {
+    let mut sources = SourceMap::new();
+    let entry = sources.add(
+        "main.moon",
+        "const A: int = 3;\nconst B: bool = true;\nstate main () [] { done; }\n",
+    );
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let mut hir = c.hir.unwrap();
+    assert!(hir.verify(&c.types).is_empty());
+    hir.consts[hir::ConstDefId::new(0)].ty = TyId::BOOL;
+    assert_reports(&hir.verify(&c.types), Where::Hir(None), "isn't one of its type");
+}

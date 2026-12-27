@@ -1,0 +1,25 @@
+error[E0125]: a `const`'s value must be a literal, another `const`, or minus either
+ --> tests/programs/err_const_value.moon:7:18
+  |
+7 | const TWO: int = ONE + ONE;
+  |                  ^^^^^^^^^ not a literal or a `const`
+  |
+  = help: arithmetic on constants isn't supported yet: write the value out
+
+error[E0125]: a `const`'s value must be a literal, another `const`, or minus either
+ --> tests/programs/err_const_value.moon:8:18
+  |
+8 | const ABS: int = abs(-1);
+  |                  ^^^^^^^ not a literal or a `const`
+  |
+  = help: arithmetic on constants isn't supported yet: write the value out
+
+error[E0125]: a `const`'s value must be a literal, another `const`, or minus either
+ --> tests/programs/err_const_value.moon:9:20
+  |
+9 | const TWICE: int = --ONE;
+  |                    ^^^^^ not a literal or a `const`
+  |
+  = help: arithmetic on constants isn't supported yet: write the value out
+
+error: could not compile: 3 errors

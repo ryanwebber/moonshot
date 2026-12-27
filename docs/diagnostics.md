@@ -22,7 +22,7 @@ the analyses.
 | E0101 | A name (a sub, a state or a `type`) is defined once in a module | `err_duplicate_function`, `err_type_items` |
 | E0102 | A program has a `state main` | `err_no_main` |
 | E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`, with a unit `sp<Bk, u>`, or a `type` item in the module) | `err_unknown_type`, `err_type_items` |
-| E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope | `err_unknown_name` |
+| E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope, or a `const` | `err_unknown_name`, `err_const_unknown` |
 | E0105 | A called sub must exist | `err_unknown_sub` |
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
 | E0107 | A parameter is declared once | `err_duplicate_parameter` |
@@ -30,7 +30,7 @@ the analyses.
 | E0109 | `main` must be a state with no parameters: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters` |
 | E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch`, `err_match_arm_types` |
 | E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand | `err_assign_to_let`, `err_asm_writes_parameter` |
-| E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). Anything else needs an `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp`, `err_match_arm_types` |
+| E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). Anything else needs an `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp`, `err_match_arm_types`, `err_const_type` |
 | E0113 | A literal with a fraction has a numeric type around it to give its scale: a declared type, the other operand, or an `as` | `err_scale_untyped_fraction` |
 | E0114 | `as` converts a number to a number; `bool` isn't one | `err_scale_cast_bool` |
 | E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`), and then a unit if they have one (`sp<B9, m/s>`); `int`, `bool` and a `type` alias take none | `err_scale_bad_type_argument`, `err_unit_in_scale_slot`, `err_type_items` |
@@ -42,6 +42,8 @@ the analyses.
 | E0121 | A type isn't defined in terms of itself | `err_type_items` |
 | E0122 | `Enum::Name` names a variant the enum has | `err_enum_items` |
 | E0123 | An `enum`'s variants have different names | `err_enum_items` |
+| E0124 | A `const` isn't defined in terms of itself, directly or through other `const`s | `err_const_cycle` |
+| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals) | `err_const_value` |
 | E0140 | `as` between two units of one dimension whose factor isn't 1 (`m` to `ft`) isn't supported yet (ir.md, deferrals). Attaching a unit, dropping one, and a factor of 1 (`m*rad` to `m`) are | `err_unit_conversion` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument`, `err_clamp_and_check_arguments` |
@@ -67,7 +69,7 @@ the analyses.
 | E0506 | A `while` bound is at least 1 | `err_bad_bound` |
 | **Checks** | | |
 | E0601 | `saturate(e)` is around a `+`, `-`, `/` or `as`, and `wrap(e)` around a `+` or `-`, that doesn't already saturate or wrap | `err_nothing_to_saturate` |
-| E0602 | An `alarm` or `check` code that isn't a whole number written out, or that a program can't raise: 0, beyond 14 bits, or in the compiler's checks' block (030xx) or the runtime's (011xx, 012xx) | `err_bad_alarm_code` |
+| E0602 | An `alarm` or `check` code that isn't a whole number written out, or that a program can't raise: 0, beyond 14 bits, or in the compiler's checks' block (030xx) or the runtime's (011xx, 012xx) | `err_bad_alarm_code`, `err_const_alarm_code` |
 | E0603 | `clamp` with constant ends and `lo` above `hi` | `err_empty_clamp` |
 | **`match`** | | |
 | E0701 | A `match` is exhaustive: some arm matches every value of the scrutinee's type. The message lists what no arm covers | `err_match_not_exhaustive` |
