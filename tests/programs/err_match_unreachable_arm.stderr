@@ -1,0 +1,25 @@
+error[E0702]: this arm can't be reached
+  --> tests/programs/err_match_unreachable_arm.moon:11:9
+   |
+11 |         Phase::Braking => alarm(0o2),
+   |         ^^^^^^^^^^^^^^ the arms above match everything this would
+   |
+   = help: remove the arm
+
+error[E0702]: this arm can't be reached
+  --> tests/programs/err_match_unreachable_arm.moon:17:9
+   |
+17 |         Phase::Approach => alarm(0o5),
+   |         ^^^^^^^^^^^^^^^ the arms above match everything this would
+   |
+   = help: remove the arm
+
+error[E0702]: this arm can't be reached
+  --> tests/programs/err_match_unreachable_arm.moon:23:9
+   |
+23 |         _ => 3,
+   |         ^ the arms above match everything this would
+   |
+   = help: remove the arm
+
+error: could not compile: 3 errors

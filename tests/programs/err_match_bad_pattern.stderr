@@ -1,0 +1,36 @@
+error[E0703]: this pattern can't match a `Phase`
+  --> tests/programs/err_match_bad_pattern.moon:11:9
+   |
+10 |     match p {
+   |           - this is a `Phase`
+11 |         true => alarm(0o1),
+   |         ^^^^ this matches a `bool`
+
+error[E0703]: this pattern can't match a `Phase`
+  --> tests/programs/err_match_bad_pattern.moon:12:9
+   |
+10 |     match p {
+   |           - this is a `Phase`
+...
+12 |         Mode::Auto => alarm(0o2),
+   |         ^^^^^^^^^^ this matches a `Mode`
+
+error[E0703]: this pattern can't match a `int`
+  --> tests/programs/err_match_bad_pattern.moon:16:9
+   |
+15 |     match 3 {
+   |           - this is a `int`
+16 |         Phase::Braking => alarm(0o4),
+   |         ^^^^^^^^^^^^^^ this matches a `Phase`
+   |
+   = help: a number is matched only by `_`; compare it with `==` instead
+
+error[E0004]: a block can't give a value yet
+  --> tests/programs/err_match_bad_pattern.moon:20:27
+   |
+20 |         Phase::Braking => { let one = 1; }
+   |                           ^^^^^^^^^^^^^^^^ a block as a value
+   |
+   = help: write the arm as one expression, or use the `match` as a statement
+
+error: could not compile: 4 errors

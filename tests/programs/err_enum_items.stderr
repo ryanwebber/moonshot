@@ -1,0 +1,30 @@
+error[E0123]: `Phase` has two variants named `Braking`
+ --> tests/programs/err_enum_items.moon:5:33
+  |
+5 | enum Phase { Braking, Approach, Braking }
+  |                                 ^^^^^^^ named again here
+  |              ------- first named here
+
+error[E0122]: `Phase` has no variant `Landing`
+ --> tests/programs/err_enum_items.moon:9:20
+  |
+9 |     let p = Phase::Landing;
+  |                    ^^^^^^^ not a variant
+  |
+  = help: its variants are `Braking`, `Approach`
+
+error[E0122]: `Rate` isn't an enum, so it has no variants
+  --> tests/programs/err_enum_items.moon:10:13
+   |
+10 |     let r = Rate::Fast;
+   |             ^^^^^^^^^^ `Rate` is `sp<B3>`
+
+error[E0004]: a pattern can't bind a name yet
+  --> tests/programs/err_enum_items.moon:12:9
+   |
+12 |         Braking => alarm(0o1),
+   |         ^^^^^^^ a name
+   |
+   = help: name a variant with its enum, as in `Phase::Braking`, or match anything with `_`
+
+error: could not compile: 4 errors

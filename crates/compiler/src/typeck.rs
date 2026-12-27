@@ -19,12 +19,13 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        Arg, ArithMode, ArithOp, Block, CmpOp, Conversion, Expr, ExprKind, FnId, Function, Guard, Hir, Local, LocalId, LogicOp,
-        Stmt, StmtKind, UnOp,
+        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, Conversion, Expr, ExprKind, FnId, Function, Guard, Hir, Local, LocalId,
+        LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
+    pattern,
     symbol::{Interner, Symbol},
-    types::{self, Num, TyId, Types, scale_in_range},
+    types::{self, Num, Ty, TyId, Types, scale_in_range},
     units::{MAX_POWER, Unit},
 };
 
@@ -83,6 +84,9 @@ enum Place {
     Param { callee: FnId, name: Symbol },
     /// One of `clamp`'s ends, `lo` or `hi`.
     ClampEnd(&'static str),
+    /// An arm of a `match` that gives a value. `first` is the index of the arm whose type the
+    /// others take: the first that isn't a literal.
+    MatchArm { first: usize },
 }
 
 /// What a literal takes its type from (semantics 2.3), and a quotient its scale (3.1).
@@ -165,6 +169,21 @@ impl Checker<'_> {
                 body: self.block(body),
                 else_: else_.map(|b| self.block(b)),
             },
+            StmtKind::Match { scrutinee, arms } => {
+                let scrutinee = self.value(scrutinee, Hint::None);
+                let arms: Vec<_> = arms
+                    .into_iter()
+                    .map(|arm| Arm {
+                        body: self.block(arm.body),
+                        ..arm
+                    })
+                    .collect();
+                let patterns: Vec<_> = arms.iter().map(|a| a.pattern).collect();
+                match self.patterns(&scrutinee, &patterns) {
+                    Ok(()) => StmtKind::Match { scrutinee, arms },
+                    Err(reported) => StmtKind::Expr(error_expr(reported, span)),
+                }
+            }
             StmtKind::Return(value) => StmtKind::Return(self.return_value(value, span)),
             kind @ (StmtKind::Done | StmtKind::Asm { .. }) => kind,
         };
@@ -225,6 +244,15 @@ impl Checker<'_> {
     }
 
     /// What `place` is declared, for a note: "`a` is declared `sp<B9, m/s>`".
+    /// The arm of a `match` whose type the others take, for a message.
+    fn first_arm(first: usize) -> &'static str {
+        if first == 0 {
+            "the first arm of this `match`"
+        } else {
+            "the first arm of this `match` that isn't a literal"
+        }
+    }
+
     fn declared(&self, place: Place, ty: TyId) -> String {
         let ty = self.types.display(ty);
         match place {
@@ -239,6 +267,7 @@ impl Checker<'_> {
                 )
             }
             Place::ClampEnd(which) => format!("`clamp`'s `{which}` converts to its value's type, `{ty}`"),
+            Place::MatchArm { first } => format!("{} is `{ty}`", Self::first_arm(first)),
         }
     }
 
@@ -262,6 +291,7 @@ impl Checker<'_> {
                 )
             }
             Place::ClampEnd(_) => format!("`clamp`'s value {is_in}"),
+            Place::MatchArm { first } => format!("{} {is_in}", Self::first_arm(first)),
         }
     }
 
@@ -409,9 +439,133 @@ impl Checker<'_> {
                 self.typed(ExprKind::Check { cond, code }, TyId::UNIT, span)
             }
             ExprKind::Clamp { value, lo, hi } => self.clamp(*value, *lo, *hi, span, hint),
+            ExprKind::Variant { of, variant } => {
+                let ty = self.types.intern(Ty::Enum(of));
+                self.typed(ExprKind::Variant { of, variant }, ty, span)
+            }
+            ExprKind::Match { scrutinee, arms } => self.match_value(*scrutinee, arms, span, hint),
             ExprKind::Error(reported) => error_expr(reported, span),
             ExprKind::Num(_) | ExprKind::Convert { .. } => unreachable!("only typeck makes numbers and conversions"),
         }
+    }
+
+    /// A `match` that gives a value. Every arm converts implicitly to the first arm's type
+    /// (semantics 2.5), except that a literal arm takes its type from the others: the arms' type
+    /// is the first arm's that isn't a literal, and a literal takes it as it would from the other
+    /// operand of `+`. When every arm is a literal, they take their type from the place.
+    fn match_value(&mut self, scrutinee: Expr, arms: Vec<Arm<Expr>>, span: Span, hint: Hint) -> Expr {
+        let scrutinee = self.value(scrutinee, Hint::None);
+        let is_literal = |e: &Expr| matches!(e.kind, ExprKind::Literal(_));
+        let (literals, others): (Vec<_>, Vec<_>) = arms.into_iter().enumerate().partition(|(_, a)| is_literal(&a.body));
+        let mut checked: Vec<(usize, Arm<Expr>)> = others
+            .into_iter()
+            .map(|(i, a)| {
+                let body = self.value(a.body, hint);
+                (i, Arm { body, ..a })
+            })
+            .collect();
+        let first = checked.first().map(|(i, a)| (*i, a.body.ty));
+        let literal_hint = first.map_or(hint, |(_, ty)| self.hint(ty));
+        for (i, a) in literals {
+            let body = self.value(a.body, literal_hint);
+            checked.push((i, Arm { body, ..a }));
+        }
+        checked.sort_by_key(|&(i, _)| i);
+        let (first, ty) = first.unwrap_or((0, checked[0].1.body.ty));
+        let arms: Vec<_> = checked
+            .into_iter()
+            .map(|(_, a)| Arm {
+                body: self.coerce(a.body, ty, Place::MatchArm { first }),
+                ..a
+            })
+            .collect();
+        let patterns: Vec<_> = arms.iter().map(|a| a.pattern).collect();
+        if let Err(reported) = self.patterns(&scrutinee, &patterns) {
+            return error_expr(reported, span);
+        }
+        if let Some(reported) = arms.iter().find_map(|a| match a.body.kind {
+            ExprKind::Error(reported) => Some(reported),
+            _ => None,
+        }) {
+            return error_expr(reported, span);
+        }
+        let scrutinee = Box::new(scrutinee);
+        Expr {
+            kind: ExprKind::Match { scrutinee, arms },
+            ty,
+            span,
+        }
+    }
+
+    /// Checks a `match`'s patterns against its scrutinee (semantics 4): that each can match its
+    /// type, that each arm can be reached, and that together they match every value.
+    fn patterns(&mut self, scrutinee: &Expr, patterns: &[Pattern]) -> Result<(), ErrorReported> {
+        if let ExprKind::Error(reported) = scrutinee.kind {
+            return Err(reported);
+        }
+        let ty = scrutinee.ty;
+        let ty_name = self.types.display(ty).to_string();
+        let mut result = Ok(());
+        let mut fitting = true;
+        let mut earlier = Vec::with_capacity(patterns.len());
+        for p in patterns {
+            let matches = match p.kind {
+                PatternKind::Wild => None,
+                PatternKind::Bool(_) => Some(TyId::BOOL),
+                PatternKind::Variant(of, _) => Some(self.types.intern(Ty::Enum(of))),
+            };
+            if let Some(other) = matches.filter(|&other| other != ty) {
+                let mut d = Diagnostic::error(
+                    Code::BadPattern,
+                    format!("this pattern can't match a `{ty_name}`"),
+                    p.span,
+                    format!("this matches a `{}`", self.types.display(other)),
+                )
+                .with_secondary(scrutinee.span, format!("this is a `{ty_name}`"));
+                if self.types.get(ty).num().is_some() {
+                    d = d.with_help("a number is matched only by `_`; compare it with `==` instead");
+                }
+                result = Err(self.error(d));
+                fitting = false;
+                continue;
+            }
+            if !pattern::reachable(self.types, self.interner, ty, &earlier, p.kind) {
+                result = Err(self.error(
+                    Diagnostic::error(
+                        Code::UnreachableArm,
+                        "this arm can't be reached",
+                        p.span,
+                        "the arms above match everything this would",
+                    )
+                    .with_help("remove the arm"),
+                ));
+            }
+            earlier.push(p.kind);
+        }
+        let missing = pattern::uncovered(self.types, self.interner, ty, &earlier);
+        if fitting && !missing.is_empty() {
+            let d = if missing == ["_"] {
+                Diagnostic::error(
+                    Code::NonExhaustiveMatch,
+                    format!("a `match` on a `{ty_name}` needs a `_` arm"),
+                    scrutinee.span,
+                    format!("a `{ty_name}` has too many values to list"),
+                )
+                .with_help("add `_ => …` for the values the other arms don't match")
+            } else {
+                let (all, any) = (list(&missing, "and"), list(&missing, "or"));
+                let verb = if missing.len() == 1 { "isn't" } else { "aren't" };
+                Diagnostic::error(
+                    Code::NonExhaustiveMatch,
+                    format!("this `match` isn't exhaustive: {all} {verb} covered"),
+                    scrutinee.span,
+                    format!("this `{ty_name}` can be {any}"),
+                )
+                .with_help("add an arm for each, or `_ => …` for the rest")
+            };
+            result = Err(self.error(d));
+        }
+        result
     }
 
     /// An expression of type `ty`. A local or a call whose type failed to resolve is an error
@@ -1020,6 +1174,16 @@ impl Checker<'_> {
             ExprKind::Call { callee, .. } => format!("{}(…)", self.name(self.fns[*callee].name)),
             _ => return None,
         })
+    }
+}
+
+/// `` `a` ``, `` `a` and `b` `` or `` `a`, `b` and `c` ``, with `conjunction` for `and`.
+fn list(items: &[String], conjunction: &str) -> String {
+    let quoted: Vec<String> = items.iter().map(|i| format!("`{i}`")).collect();
+    match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} {conjunction} {last}", rest.join(", ")),
+        None => String::new(),
     }
 }
 

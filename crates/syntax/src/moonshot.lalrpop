@@ -22,12 +22,14 @@ extern {
         "bound" => Tok::Bound,
         "done" => Tok::Done,
         "else" => Tok::Else,
+        "enum" => Tok::Enum,
         "false" => Tok::False,
         "for" => Tok::For,
         "goto" => Tok::Goto,
         "if" => Tok::If,
         "in" => Tok::In,
         "let" => Tok::Let,
+        "match" => Tok::Match,
         "not" => Tok::Not,
         "or" => Tok::Or,
         "return" => Tok::Return,
@@ -37,6 +39,7 @@ extern {
         "type" => Tok::Type,
         "var" => Tok::Var,
         "while" => Tok::While,
+        "_" => Tok::Underscore,
         "@asm" => Tok::AtAsm,
         "+" => Tok::Plus,
         "-" => Tok::Minus,
@@ -55,6 +58,7 @@ extern {
         ":" => Tok::Colon,
         "::" => Tok::ColonColon,
         "->" => Tok::Arrow,
+        "=>" => Tok::FatArrow,
         "=" => Tok::Eq,
         "(" => Tok::LParen,
         ")" => Tok::RParen,
@@ -82,6 +86,10 @@ Item: Item = {
     },
     <lo:@L> "type" <name:Ident> "=" <ty:TypeRef> ";" <hi:@R> => Item {
         kind: ItemKind::Type { name, def: TypeDef::Alias(ty) },
+        span: Span::new(file, lo, hi),
+    },
+    <lo:@L> "enum" <name:Ident> "{" <first:Ident> <mut variants:("," <Ident>)*> ","? "}" <hi:@R> => Item {
+        kind: ItemKind::Type { name, def: TypeDef::Enum({ variants.insert(0, first); variants }) },
         span: Span::new(file, lo, hi),
     },
 }
@@ -148,10 +156,10 @@ Stmt: Stmt = {
 
 // Statements that end in `;`.
 SimpleStmt: StmtKind = {
-    "let" <name:Ident> <ty:(":" <TypeRef>)?> "=" <init:Expr> => StmtKind::Let { binding: Binding::Let, name, ty, init },
-    "var" <name:Ident> <ty:(":" <TypeRef>)?> "=" <init:Expr> => StmtKind::Let { binding: Binding::Var, name, ty, init },
-    <target:Ident> "=" <value:Expr> => StmtKind::Assign { target, value },
-    "return" <Expr?> => StmtKind::Return(<>),
+    "let" <name:Ident> <ty:(":" <TypeRef>)?> "=" <init:Value> => StmtKind::Let { binding: Binding::Let, name, ty, init },
+    "var" <name:Ident> <ty:(":" <TypeRef>)?> "=" <init:Value> => StmtKind::Let { binding: Binding::Var, name, ty, init },
+    <target:Ident> "=" <value:Value> => StmtKind::Assign { target, value },
+    "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
     "@asm" <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { op, operand }),
     <Expr> => StmtKind::Expr(<>),
@@ -162,6 +170,7 @@ BlockStmt: StmtKind = {
     If,
     "for" <var:Ident> "in" <lo:Sum> ".." <hi:Sum> <body:Block> => StmtKind::For { var, lo, hi, body },
     "while" <cond:Expr> "bound" <bound:Expr> <body:Block> <else_:("else" <Block>)?> => StmtKind::While { cond, bound, body, else_ },
+    Match => StmtKind::Expr(<>),
 }
 
 If: StmtKind = {
@@ -245,7 +254,7 @@ Atom: Expr = {
         kind: ExprKind::Call { callee, args },
         span: Span::new(file, lo, hi),
     },
-    "(" <Expr> ")",
+    "(" <Value> ")",
 }
 
 Number: Number = {
@@ -257,7 +266,7 @@ Number: Number = {
 }
 
 Arg: Arg = {
-    <lo:@L> <name:(<Ident> ":")?> <value:Expr> <hi:@R> => Arg { name, value, span: Span::new(file, lo, hi) },
+    <lo:@L> <name:(<Ident> ":")?> <value:Value> <hi:@R> => Arg { name, value, span: Span::new(file, lo, hi) },
 }
 
 Path: Path = {
@@ -278,3 +287,38 @@ Comma<T>: Vec<T> = {
         }
     }
 };
+
+// An expression, or a `match`, which can't be an operand without parentheses: a statement that
+// starts with `match` is the statement form, whose arms' values are dropped.
+Value: Expr = {
+    Expr,
+    Match,
+}
+
+Match: Expr = {
+    <lo:@L> "match" <scrutinee:Expr> "{" <arms:Arms> "}" <hi:@R> => Expr {
+        kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms },
+        span: Span::new(file, lo, hi),
+    },
+}
+
+// At least one arm. A comma ends each, except that it's optional after a block and the last.
+Arms: Vec<Arm> = {
+    <arm:ExprArm> <rest:("," <Arms?>)?> => prepend(arm, rest.flatten()),
+    <arm:BlockArm> ","? <rest:Arms?> => prepend(arm, rest),
+}
+
+ExprArm: Arm = {
+    <lo:@L> <pattern:Pattern> "=>" <value:Value> <hi:@R> => Arm { pattern, body: ArmBody::Expr(value), span: Span::new(file, lo, hi) },
+}
+
+BlockArm: Arm = {
+    <lo:@L> <pattern:Pattern> "=>" <block:Block> <hi:@R> => Arm { pattern, body: ArmBody::Block(block), span: Span::new(file, lo, hi) },
+}
+
+Pattern: Pattern = {
+    <lo:@L> "_" <hi:@R> => Pattern { kind: PatternKind::Wild, span: Span::new(file, lo, hi) },
+    <lo:@L> "true" <hi:@R> => Pattern { kind: PatternKind::Bool(true), span: Span::new(file, lo, hi) },
+    <lo:@L> "false" <hi:@R> => Pattern { kind: PatternKind::Bool(false), span: Span::new(file, lo, hi) },
+    <lo:@L> <path:Path> <hi:@R> => Pattern { kind: PatternKind::Path(path), span: Span::new(file, lo, hi) },
+}

@@ -19,7 +19,7 @@ use crate::{
     alarm::AlarmCode,
     literal::Literal,
     symbol::{Interner, Symbol},
-    types::{TyId, Types},
+    types::{EnumId, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
 };
 
@@ -162,6 +162,12 @@ pub enum StmtKind {
         body: Block,
         else_: Option<Block>,
     },
+    /// `match` as a statement: the arm whose pattern first matches runs. An arm written as an
+    /// expression is a block of that one statement.
+    Match {
+        scrutinee: Expr,
+        arms: Vec<Arm<Block>>,
+    },
     /// Only in a sub.
     Return(Option<Expr>),
     /// Only in a state.
@@ -192,6 +198,17 @@ pub enum ExprKind {
     Num(Fixed),
     Bool(bool),
     Local(LocalId),
+    /// `Phase::Braking`.
+    Variant {
+        of: EnumId,
+        variant: VariantIdx,
+    },
+    /// `match` as a value: the value of the arm whose pattern first matches. Every arm has the
+    /// expression's type.
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<Arm<Expr>>,
+    },
     /// Arguments in the order they're written, which is the order they're evaluated in.
     Call {
         callee: FnId,
@@ -284,6 +301,30 @@ pub enum Conversion {
     Widen,
     /// An `as` to a type that may not hold the value: guarded (semantics 2.4).
     Narrow(Guard),
+}
+
+/// `pattern => body`. Some arm matches every value of the scrutinee's type (typeck checks), and
+/// each matches one an earlier arm doesn't.
+pub struct Arm<B> {
+    pub pattern: Pattern,
+    pub body: B,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternKind {
+    /// `_`: anything.
+    Wild,
+    /// `true` or `false`, matching a `bool`.
+    Bool(bool),
+    /// `Phase::Braking`, matching that variant of an `enum`.
+    Variant(EnumId, VariantIdx),
 }
 
 pub struct Arg {
@@ -568,6 +609,17 @@ impl Dumper<'_> {
                     self.braced(f, else_, depth);
                 }
             }
+            StmtKind::Match { scrutinee, arms } => {
+                self.out.push_str("match ");
+                self.expr(scrutinee);
+                self.out.push_str(" {\n");
+                for arm in arms {
+                    let _ = write!(self.out, "{}{} =>", "    ".repeat(depth + 1), self.pattern(&arm.pattern));
+                    self.braced(f, &arm.body, depth + 1);
+                    self.out.push('\n');
+                }
+                let _ = write!(self.out, "{}}}", "    ".repeat(depth));
+            }
             StmtKind::Return(None) => self.out.push_str("return"),
             StmtKind::Return(Some(e)) => {
                 self.out.push_str("return ");
@@ -600,6 +652,20 @@ impl Dumper<'_> {
             }
             ExprKind::Local(l) => {
                 let _ = write!(self.out, "{l}");
+            }
+            ExprKind::Variant { of, variant } => {
+                let _ = write!(self.out, "{}", self.variant(*of, *variant));
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.out.push_str("match ");
+                self.expr(scrutinee);
+                self.out.push_str(" { ");
+                for arm in arms {
+                    let _ = write!(self.out, "{} => ", self.pattern(&arm.pattern));
+                    self.expr(&arm.body);
+                    self.out.push_str(", ");
+                }
+                self.out.push('}');
             }
             ExprKind::Call { callee, args } => {
                 let _ = write!(self.out, "{callee} {}(", self.hir.qualified_name(*callee, self.interner));
@@ -681,6 +747,20 @@ impl Dumper<'_> {
         }
     }
 
+    /// `Phase::Braking`.
+    fn variant(&self, of: EnumId, variant: VariantIdx) -> String {
+        let def = self.types.enum_def(of);
+        format!("{}::{}", def.text, self.interner.get(def.variants[variant]))
+    }
+
+    fn pattern(&self, p: &Pattern) -> String {
+        match p.kind {
+            PatternKind::Wild => "_".to_string(),
+            PatternKind::Bool(b) => b.to_string(),
+            PatternKind::Variant(of, variant) => self.variant(of, variant),
+        }
+    }
+
     fn infix(&mut self, lhs: &Expr, op: &str, rhs: &Expr) {
         self.out.push('(');
         self.expr(lhs);
@@ -749,6 +829,24 @@ impl Verifier<'_> {
         self.types.get(ty).num()
     }
 
+    /// Checks that each pattern can match a value of type `ty`, and that there is at least one.
+    fn arms<'p>(&self, patterns: impl ExactSizeIterator<Item = &'p Pattern>, ty: TyId) -> Result<(), String> {
+        if patterns.len() == 0 {
+            return Err("a match has no arms".to_string());
+        }
+        for p in patterns {
+            let fits = match (p.kind, self.types.get(ty)) {
+                (PatternKind::Wild, _) | (PatternKind::Bool(_), Ty::Bool) => true,
+                (PatternKind::Variant(of, v), Ty::Enum(e)) => of == e && v.index() < self.types.enum_def(e).variants.len(),
+                _ => false,
+            };
+            if !fits {
+                return Err(format!("a pattern can't match a `{}`", self.types.display(ty)));
+            }
+        }
+        Ok(())
+    }
+
     fn block(&self, f: &Function, block: &Block, fail: &mut impl FnMut(String)) {
         for stmt in &block.stmts {
             if let Err(what) = self.stmt(f, stmt, fail) {
@@ -813,6 +911,13 @@ impl Verifier<'_> {
                 }
                 cond(c)
             }
+            StmtKind::Match { scrutinee, arms } => {
+                for arm in arms {
+                    self.block(f, &arm.body, fail);
+                }
+                self.arms(arms.iter().map(|a| &a.pattern), scrutinee.ty)?;
+                self.expr(f, scrutinee)
+            }
             StmtKind::Return(value) => match value {
                 _ if f.kind == FnKind::State => Err("a state returns".to_string()),
                 None if f.ret == TyId::UNIT => Ok(()),
@@ -845,6 +950,20 @@ impl Verifier<'_> {
                 Some(local) if local.ty == e.ty => Ok(()),
                 _ => Err(format!("bad use of {l}")),
             },
+            ExprKind::Variant { of, variant } => {
+                if self.types.get(e.ty) != Ty::Enum(*of) || variant.index() >= self.types.enum_def(*of).variants.len() {
+                    return Err(format!("bad variant {variant} of {of}"));
+                }
+                Ok(())
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.arms(arms.iter().map(|a| &a.pattern), scrutinee.ty)?;
+                if arms.iter().any(|a| a.body.ty != e.ty) {
+                    return Err("a match arm has the wrong type".to_string());
+                }
+                self.expr(f, scrutinee)?;
+                arms.iter().try_for_each(|a| self.expr(f, &a.body))
+            }
             ExprKind::Call { callee, args } => {
                 let Some(callee_fn) = self.hir.fns.get(*callee) else {
                     return Err(format!("call to unknown {callee}"));
@@ -912,10 +1031,10 @@ impl Verifier<'_> {
                 self.expr(f, operand)
             }
             ExprKind::Compare { op, lhs, rhs } => {
-                let comparable = if self.num(lhs.ty).is_some() {
-                    true
-                } else {
-                    lhs.ty == TyId::BOOL && !op.is_ordering()
+                let comparable = match self.types.get(lhs.ty) {
+                    Ty::Num(_) => true,
+                    Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
+                    Ty::Unit | Ty::Error | Ty::Unknown => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));

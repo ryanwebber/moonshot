@@ -33,7 +33,8 @@ The conventions are the ones in architecture.md section 5.1:
 - Arenas with typed `u32` ids (`IndexVec<FnId, Function>`, `define_id!` in `syntax::index`),
   never `Rc` graphs.
 - Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Bool` and
-  `Ty::Num` (`sp<Bk>` and `dp<Bk>`; `int` is `sp<B14>`), plus `Unit` (a call that returns
+  `Ty::Num` (`sp<Bk>` and `dp<Bk>`; `int` is `sp<B14>`) and `Ty::Enum(EnumId)`, whose
+  `EnumDef` (its name and variants, `IndexVec<VariantIdx, Symbol>`) is in `Types`, plus `Unit` (a call that returns
   nothing), `Error` (an expression that failed to resolve, whose error is already reported) and
   `Unknown` (not type-checked yet). Five have fixed ids: `TyId::UNIT`, `TyId::ERROR`,
   `TyId::INT`, `TyId::BOOL` and `TyId::UNKNOWN`.
@@ -84,12 +85,15 @@ enum StmtKind {
     If { cond, then: Block, else_: Option<Block> },
     For { local, lo: i16, hi: i16, body: Block },                 // both ends included, lo <= hi
     While { cond, bound: u16, body: Block, else_: Option<Block> }, // else_ runs if the bound runs out
+    Match { scrutinee: Expr, arms: Vec<Arm<Block>> },               // a `match` statement; an expression arm is a one-statement block
     Return(Option<Expr>), Done,                                    // Return only in subs, Done only in states
     Asm { op: agc::Op, operand },
 }
 struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value; UNKNOWN until typeck
 enum ExprKind {
     Num(Fixed), Bool(bool), Local(LocalId),         // Num: a literal rounded to its type
+    Variant { of: EnumId, variant: VariantIdx },     // `Phase::Braking`
+    Match { scrutinee, arms: Vec<Arm<Expr>> },       // a `match` with a value; every arm has its type
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
     Unary { op: UnOp, operand },                    // `-` and abs on numbers, `not` on bool
     Binary { op: ArithOp, mode: ArithMode, lhs, rhs }, // + -: both sides and the result one number type
@@ -123,6 +127,15 @@ enum ExprKind {
   implicit widening becomes a `Convert`, and so does an `as`. An `as` that doesn't change the
   number type is dropped; under `saturate`, its guard goes to a division directly inside it, so
   `saturate((a / d) as sp<B3>)` saturates the quotient.
+- `match` arms are `Arm { pattern, body, span }`, and a `Pattern` is `Wild`, `Bool(b)` or
+  `Variant(EnumId, VariantIdx)`. `resolve` turns `Enum::Variant` into a variant wherever a value
+  or a pattern names it (E0122); a bare name as a pattern would bind it, which waits for `Option`.
+  `typeck` checks the patterns in `compiler::pattern`: each can match the scrutinee's type
+  (E0703), each arm can be reached (E0702), and together they match every value (E0701, which
+  lists what's missing). A value `match` has its first arm's type, and each arm converts to it
+  implicitly (semantics 2.5); a literal arm takes the first non-literal arm's type instead, as
+  it would from the other side of a `+`, or the place's when every arm is a literal. A block arm in a value
+  `match` is E0004 until blocks have tail values.
 
 Everything wrong with a program's names and types is reported by these two, as many errors as
 there are in one run: `typeck` runs on HIR whose names failed too, passing over the `Error`
@@ -155,6 +168,8 @@ checks:
   its initialiser, an assignment names a `Var`, and a `for` names a `For`;
 - calls have the callee's arity, no duplicate arguments, and argument types that match;
 - operands have the types their operator takes, and conditions are `bool`s;
+- a variant has its enum's type and exists, a `match` has arms, each pattern can match the
+  scrutinee's type, and a value `match`'s arms have its type;
 - `return` matches the return type and appears only in subs, and `done` only in states;
 - `@asm` names only its own function's locals, and writes only `var`s;
 - no local or expression is left `UNKNOWN`, and no `Literal` or `As` is left.
@@ -218,10 +233,10 @@ enum Rvalue {
 enum ArithMode { Checked, Saturate, Wrap }            // what + and - do when the result doesn't fit
 enum Guard { Checked, Saturate }                      // the same for a quotient or a narrowing; nothing wraps them
 enum Operand { Slot(SlotId), Const(Const) }
-enum Const { Bool(bool), Num(agc::arith::Fixed) }     // a number is exact, with its type and scale
+enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx) }  // a number is exact; a variant is its index
 enum Cond {
     Test(Operand),                                    // a bool: true is +1, false +0
-    Compare { op: CmpOp, l: Operand, r: Operand },    // two numbers of one type, or two bools for == and !=
+    Compare { op: CmpOp, l: Operand, r: Operand },    // two numbers of one type, or two bools or enums for == and !=
 }
 enum Terminator {
     Goto { target, span },
@@ -257,6 +272,12 @@ reports is about paths.
 - Operands of different number types are converted first: HIR marks each implicit conversion,
   and each becomes a `Convert` into a temp, so `+`, `-` and comparisons see one type. Widening a
   constant folds into a constant, since no bits are lost.
+- A `match` evaluates its scrutinee once, then tests the arms in order, each with a
+  `Compare { Eq }` against its pattern's constant, to its body or the next test; `_` needs no
+  test. The last arm isn't tested either: typeck proved the `match` exhaustive, so what reaches
+  it matches, and no reachable `Unreachable` is left for a value no arm takes. Every test runs
+  before any arm, so a value `match` can assign straight into its destination even when an arm
+  reads it. There's no `Terminator::Match` (architecture 5.5); see the table at the end.
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing
   reaches. That keeps the CFG well formed without a special case for dead code.
 - Falling off the end of a body is a block ending in `Unreachable` at the closing brace. If
@@ -279,7 +300,7 @@ from each caller to each callee.
 - types: an assignment's operands have the type of its slot and its operator takes them, a
   call's arguments have the types of the callee's parameters, and its result slot has the
   callee's return type; a `Test` is a `bool`, a `Compare`'s operands have one type and only
-  `==` and `!=` compare `bool`s; `+` and `-` take operands of their result's type;
+  `==` and `!=` compare `bool`s and enums, and an enum constant is one of its variants; `+` and `-` take operands of their result's type;
 - each `return` matches the body's return type;
 - only subs `return`, and only states are `Done`;
 - no reachable block ends in `Unreachable`.
@@ -305,7 +326,7 @@ sum.
 
 **How it grows.** This is the layer most of the later phases extend, as architecture.md 5.5
 sketches. The shape stays the same: new statements, rvalues and terminators, not new layers.
-- **Phase 1:** records and options, and `Match`. `Facts` (5.6) arrive with range analysis.
+- **Phase 1:** records and options. `Facts` (5.6) arrive with range analysis.
 - **Phase 2:** `Callee` replaces `BodyId` in calls, for runtime routines.
 - **Phase 3:** `GotoState`, `Yield(Plain)`, and `Value` slots. `Done` keeps its meaning.
 - **Phase 4:** `Start`, `Schedule`, `Output`, `Yield(At)`, and `Shared` slots.
@@ -548,7 +569,8 @@ are fixed there.
 | `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It gives `x`'s type and no range, since there are no ranged types yet. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | Phase 1, step 5: ranged types |
 | `as` between units of one dimension multiplies by the factor (semantics 2.4) | Only a factor of exactly 1 converts (`m*rad` to `m`), with no code. Any other is E0140, with the factor in a note. Literals convert exactly at compile time | When a program needs one at run time: a multiply by the factor's nearest constant, and a range check |
 | Alarm codes are named constants, `alarm(ALM_NEG_ALT)` (semantics 10.1) | A literal, written in octal: `alarm(0o4001)`. The compiler's checks' block (030xx) and the runtime's (011xx and 012xx) are refused, so a program's alarm can't be taken for theirs (`compiler::alarm::AlarmCode`) | Named constants, which no phase lists yet |
-| `Match` and the phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | `match` (phase 1), then phases 3 to 7 |
+| `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays | When a `match` long enough to need a table shows up, or an option's payload needs a terminator that binds it |
+| The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | Phases 3 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |

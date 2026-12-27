@@ -17,6 +17,7 @@ pub mod literal;
 pub mod lower;
 pub mod mir;
 pub mod mir_build;
+pub mod pattern;
 pub mod resolve;
 pub mod symbol;
 pub mod typeck;

@@ -5,16 +5,20 @@
 //! type of its own. The arithmetic on numbers is `agc::arith::fixed`'s, and so is a number's
 //! representation, `agc::arith::Ty`; the unit is only the type checker's. `Ty::Unit` is the type
 //! of a call to a sub that returns nothing, and `Error` the type of an expression that didn't
-//! resolve. Ranges, records and options will be more fields and variants.
+//! resolve. An `enum` is one word holding its variant's index; its names are in the table's
+//! `EnumDef`. Ranges, records and options will be more fields and variants.
 
 use std::{collections::HashMap, fmt};
 
 use agc::arith::{self, Precision, Scale};
 use syntax::{define_id, index::IndexVec};
 
+use crate::symbol::Symbol;
 use crate::units::Unit;
 
 define_id!(pub struct TyId, "ty");
+define_id!(pub struct EnumId, "enum");
+define_id!(pub struct VariantIdx, "v");
 
 impl TyId {
     /// The types every table has, at fixed ids, so passes can name them without the table.
@@ -41,6 +45,8 @@ pub enum Ty {
     Bool,
     /// `sp<Bk>` or `dp<Bk>`, with a unit or without.
     Num(Num),
+    /// One of an `enum`'s variants: one word, its index.
+    Enum(EnumId),
 }
 
 /// A number type: how it's stored, and what it measures.
@@ -89,7 +95,7 @@ impl Ty {
     pub fn words(self) -> u32 {
         match self {
             Ty::Unit | Ty::Error | Ty::Unknown => 0,
-            Ty::Bool => 1,
+            Ty::Bool | Ty::Enum(_) => 1,
             Ty::Num(n) => match n.repr.precision {
                 Precision::Single => 1,
                 Precision::Double => 2,
@@ -121,6 +127,8 @@ impl fmt::Display for Ty {
             Ty::Error => f.write_str("{error}"),
             Ty::Bool => f.write_str("bool"),
             Ty::Num(n) => write!(f, "{n}"),
+            // Only the table knows its name: `Types::display` prints that.
+            Ty::Enum(e) => write!(f, "{e}"),
         }
     }
 }
@@ -132,10 +140,20 @@ pub fn scale_in_range(k: i64) -> Option<Scale> {
     (k.abs() <= MAX_SCALE).then_some(Scale::new(k))
 }
 
+/// An `enum` item: its name and its variants, in order. A variant is stored as its index.
+#[derive(Debug)]
+pub struct EnumDef {
+    pub name: Symbol,
+    /// How diagnostics and dumps write the type: its name, with its module's if it has one.
+    pub text: Box<str>,
+    pub variants: IndexVec<VariantIdx, Symbol>,
+}
+
 #[derive(Debug)]
 pub struct Types {
     tys: IndexVec<TyId, Ty>,
     ids: HashMap<Ty, TyId>,
+    enums: IndexVec<EnumId, EnumDef>,
 }
 
 impl Default for Types {
@@ -150,6 +168,7 @@ impl Types {
         let mut types = Types {
             tys: IndexVec::new(),
             ids: HashMap::new(),
+            enums: IndexVec::new(),
         };
         let fixed = [
             (TyId::UNIT, Ty::Unit),
@@ -186,10 +205,25 @@ impl Types {
         self.tys[id]
     }
 
+    /// A new `enum` type. Each `enum` item is a type of its own, even with the same variants.
+    #[must_use]
+    pub fn new_enum(&mut self, def: EnumDef) -> TyId {
+        let id = self.enums.push(def);
+        self.intern(Ty::Enum(id))
+    }
+
+    #[must_use]
+    pub fn enum_def(&self, id: EnumId) -> &EnumDef {
+        &self.enums[id]
+    }
+
     /// The type as the programmer writes it, for diagnostics and dumps.
     #[must_use]
     pub fn display(&self, id: TyId) -> impl fmt::Display + use<> {
-        self.get(id)
+        match self.get(id) {
+            Ty::Enum(e) => self.enums[e].text.to_string(),
+            ty => ty.to_string(),
+        }
     }
 }
 

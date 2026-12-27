@@ -18,7 +18,7 @@ use crate::{
     alarm::{AlarmCode, Check},
     hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, num_text},
     symbol::{Interner, Symbol},
-    types::{Num, Ty, TyId, Types},
+    types::{EnumId, Num, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
 };
 
@@ -213,6 +213,8 @@ pub enum Operand {
 pub enum Const {
     Bool(bool),
     Num(Fixed),
+    /// A variant of an enum, whose word is its index.
+    Enum(EnumId, VariantIdx),
 }
 
 impl Const {
@@ -222,6 +224,7 @@ impl Const {
         match self {
             Const::Bool(_) => Ty::Bool,
             Const::Num(n) => Ty::Num(Num::plain(n.ty())),
+            Const::Enum(e, _) => Ty::Enum(e),
         }
     }
 }
@@ -303,6 +306,7 @@ impl Mir {
     /// The stable text form behind `--dump=mir`.
     #[must_use]
     pub fn dump(&self, interner: &Interner, types: &Types) -> String {
+        let names = Names { interner, types };
         let mut out = String::new();
         for (id, body) in self.bodies.iter_enumerated() {
             let params: Vec<String> = body.params().map(|p| p.to_string()).collect();
@@ -325,25 +329,26 @@ impl Mir {
                     SlotKind::Local(name) => format!("local {}", interner.get(name)),
                     SlotKind::Temp => "temp".to_string(),
                 };
-                let _ = writeln!(out, "    {slot}: {}  // {what}", types.get(decl.ty));
+                let _ = writeln!(out, "    {slot}: {}  // {what}", types.display(decl.ty));
             }
             for (block, b) in body.blocks.iter_enumerated() {
                 let _ = writeln!(out, "  {block}:");
                 for stmt in &b.stmts {
-                    let _ = writeln!(out, "    {}", self.stmt_text(stmt, interner));
+                    let _ = writeln!(out, "    {}", self.stmt_text(stmt, names));
                 }
-                let _ = writeln!(out, "    {}", term_text(&b.term));
+                let _ = writeln!(out, "    {}", term_text(&b.term, names));
             }
         }
         out
     }
 
-    fn stmt_text(&self, stmt: &Stmt, interner: &Interner) -> String {
+    fn stmt_text(&self, stmt: &Stmt, names: Names<'_>) -> String {
+        let interner = names.interner;
         match stmt {
             Stmt::Assign { dst, rv, .. } => match rv {
-                Rvalue::Use(op) => format!("{dst} = {}", operand_text(op)),
-                Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op)),
-                Rvalue::Abs(op) => format!("{dst} = abs {}", operand_text(op)),
+                Rvalue::Use(op) => format!("{dst} = {}", operand_text(op, Some(names))),
+                Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op, Some(names))),
+                Rvalue::Abs(op) => format!("{dst} = abs {}", operand_text(op, Some(names))),
                 Rvalue::Binary { op, mode, l, r } => {
                     let op = match op {
                         ArithOp::Add => "add",
@@ -354,21 +359,33 @@ impl Mir {
                         ArithMode::Saturate => "saturate",
                         ArithMode::Wrap => "wrap",
                     };
-                    format!("{dst} = {op}.{mode} {}, {}", operand_text(l), operand_text(r))
+                    format!(
+                        "{dst} = {op}.{mode} {}, {}",
+                        operand_text(l, Some(names)),
+                        operand_text(r, Some(names))
+                    )
                 }
-                Rvalue::Mul { l, r } => format!("{dst} = mul {}, {}", operand_text(l), operand_text(r)),
+                Rvalue::Mul { l, r } => format!(
+                    "{dst} = mul {}, {}",
+                    operand_text(l, Some(names)),
+                    operand_text(r, Some(names))
+                ),
                 Rvalue::Div { l, r, guard } => {
                     let guard = guard_text(*guard);
-                    format!("{dst} = div.{guard} {}, {}", operand_text(l), operand_text(r))
+                    format!(
+                        "{dst} = div.{guard} {}, {}",
+                        operand_text(l, Some(names)),
+                        operand_text(r, Some(names))
+                    )
                 }
-                Rvalue::Convert { value, guard: None } => format!("{dst} = convert {}", operand_text(value)),
+                Rvalue::Convert { value, guard: None } => format!("{dst} = convert {}", operand_text(value, Some(names))),
                 Rvalue::Convert {
                     value,
                     guard: Some(guard),
-                } => format!("{dst} = convert.{} {}", guard_text(*guard), operand_text(value)),
+                } => format!("{dst} = convert.{} {}", guard_text(*guard), operand_text(value, Some(names))),
             },
             Stmt::Call { dst, callee, args, .. } => {
-                let args: Vec<String> = args.iter().map(operand_text).collect();
+                let args: Vec<String> = args.iter().map(|a| operand_text(a, Some(names))).collect();
                 let call = format!(
                     "call {callee} {}({})",
                     interner.get(self.bodies[*callee].name),
@@ -384,7 +401,7 @@ impl Mir {
                 AsmOperand::Runtime(symbol) => format!("asm {op} {symbol}"),
                 AsmOperand::Slot(slot) => format!("asm {op} ({slot})"),
             },
-            Stmt::SetRaw { slot, value, .. } => format!("set_raw {slot}, {}", operand_text(value)),
+            Stmt::SetRaw { slot, value, .. } => format!("set_raw {slot}, {}", operand_text(value, Some(names))),
             Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
             Stmt::Alarm { code, .. } => format!("alarm ({code})"),
         }
@@ -460,6 +477,9 @@ impl BodyVerifier<'_> {
     fn operand(&self, op: &Operand) -> Result<Ty, String> {
         match op {
             Operand::Slot(s) => self.slot(*s),
+            Operand::Const(Const::Enum(e, v)) if v.index() >= self.types.enum_def(*e).variants.len() => {
+                Err(format!("{e} has no variant {v}"))
+            }
             Operand::Const(c) => Ok(c.ty()),
         }
     }
@@ -468,7 +488,7 @@ impl BodyVerifier<'_> {
     fn num(&self, op: &Operand) -> Result<agc::arith::Ty, String> {
         self.operand(op)?
             .num()
-            .ok_or_else(|| format!("{} isn't a number", operand_text(op)))
+            .ok_or_else(|| format!("{} isn't a number", operand_text(op, None)))
     }
 
     fn written(&self, s: SlotId) -> Result<Ty, String> {
@@ -615,7 +635,7 @@ impl BodyVerifier<'_> {
                     }
                     let fits = match l {
                         Ty::Num(_) => true,
-                        Ty::Bool => !op.is_ordering(),
+                        Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
                         Ty::Unit | Ty::Error | Ty::Unknown => false,
                     };
                     if !fits {
@@ -636,29 +656,49 @@ fn guard_text(guard: Guard) -> &'static str {
     }
 }
 
-fn operand_text(op: &Operand) -> String {
+/// The names a dump writes enums' variants with.
+#[derive(Clone, Copy)]
+struct Names<'a> {
+    interner: &'a Interner,
+    types: &'a Types,
+}
+
+/// An operand as the dump writes it. Without `names`, a variant is written with ids.
+fn operand_text(op: &Operand, names: Option<Names<'_>>) -> String {
     match op {
         Operand::Slot(s) => s.to_string(),
         Operand::Const(Const::Bool(b)) => b.to_string(),
         Operand::Const(Const::Num(n)) => num_text(*n),
+        Operand::Const(Const::Enum(e, v)) => match names {
+            Some(n) => {
+                let def = n.types.enum_def(*e);
+                format!("{}::{}", def.text, n.interner.get(def.variants[*v]))
+            }
+            None => format!("{e}::{v}"),
+        },
     }
 }
 
-fn cond_text(cond: &Cond) -> String {
+fn cond_text(cond: &Cond, names: Names<'_>) -> String {
     match cond {
-        Cond::Test(op) => operand_text(op),
-        Cond::Compare { op, l, r } => format!("{} {} {}", operand_text(l), op.symbol(), operand_text(r)),
+        Cond::Test(op) => operand_text(op, Some(names)),
+        Cond::Compare { op, l, r } => format!(
+            "{} {} {}",
+            operand_text(l, Some(names)),
+            op.symbol(),
+            operand_text(r, Some(names))
+        ),
     }
 }
 
-fn term_text(term: &Terminator) -> String {
+fn term_text(term: &Terminator, names: Names<'_>) -> String {
     match term {
         Terminator::Goto { target, .. } => format!("goto {target}"),
         Terminator::Branch { cond, then, else_, .. } => {
-            format!("if {} goto {then} else {else_}", cond_text(cond))
+            format!("if {} goto {then} else {else_}", cond_text(cond, names))
         }
         Terminator::Return { value: None, .. } => "return".to_string(),
-        Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op)),
+        Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op, Some(names))),
         Terminator::Done { .. } => "done".to_string(),
         Terminator::Unreachable { .. } => "unreachable".to_string(),
     }

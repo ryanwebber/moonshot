@@ -29,7 +29,7 @@ use crate::{
     literal::{self, Literal},
     symbol::{Interner, Symbol},
     typeck::scale_out_of_range,
-    types::{Num, TyId, Types, scale_in_range},
+    types::{EnumDef, EnumId, Num, Ty, TyId, Types, VariantIdx, scale_in_range},
     units::{MAX_POWER, Unit, UnitError},
 };
 
@@ -324,15 +324,44 @@ impl<'ast> Resolver<'_, 'ast> {
                 TyId::ERROR
             }
             TypeState::Declared => {
-                let (module, def) = (decl.module, decl.def);
+                let (module, def, name) = (decl.module, decl.def, decl.name);
                 self.type_defs[id].state = TypeState::Resolving;
                 let ty = match def {
                     ast::TypeDef::Alias(ty) => self.resolve_type(module, ty),
+                    ast::TypeDef::Enum(variants) => self.new_enum(name, variants),
                 };
                 self.type_defs[id].state = TypeState::Resolved(ty);
                 ty
             }
         }
+    }
+
+    /// An `enum` item's type. A variant named twice is reported and dropped.
+    fn new_enum(&mut self, name: &ast::Ident, variants: &[ast::Ident]) -> TyId {
+        let mut first: HashMap<Symbol, Span> = HashMap::new();
+        let mut symbols = IndexVec::new();
+        for v in variants {
+            let symbol = self.interner.intern(&v.name);
+            if let Some(&at) = first.get(&symbol) {
+                self.error(
+                    Diagnostic::error(
+                        Code::DuplicateVariant,
+                        format!("`{}` has two variants named `{}`", name.name, v.name),
+                        v.span,
+                        "named again here",
+                    )
+                    .with_secondary(at, "first named here"),
+                );
+                continue;
+            }
+            first.insert(symbol, v.span);
+            symbols.push(symbol);
+        }
+        self.types.new_enum(EnumDef {
+            name: self.interner.intern(&name.name),
+            text: name.name.as_str().into(),
+            variants: symbols,
+        })
     }
 
     /// Resolves the types of a function's parameters and its return type.
@@ -569,6 +598,45 @@ impl<'ast> Resolver<'_, 'ast> {
                 let local = local.ok()?;
                 self.assignable(scope, local, target, "assigned here")?;
                 StmtKind::Assign { local, value }
+            }
+            ast::StmtKind::Expr(ast::Expr {
+                kind: ast::ExprKind::Match { scrutinee, arms },
+                span,
+            }) => {
+                let scrutinee = self.resolve_expr(scope, scrutinee);
+                let arms: Vec<_> = arms
+                    .iter()
+                    .map(|arm| {
+                        let pattern = self.resolve_pattern(scope.module, &arm.pattern);
+                        let body = match &arm.body {
+                            ast::ArmBody::Block(b) => self.resolve_block(scope, b),
+                            ast::ArmBody::Expr(e) => {
+                                let e = self.resolve_expr(scope, e);
+                                let span = e.span;
+                                hir::Block {
+                                    stmts: vec![Stmt {
+                                        kind: StmtKind::Expr(e),
+                                        span,
+                                    }],
+                                    end: Span::new(span.file, span.hi, span.hi),
+                                }
+                            }
+                        };
+                        Some(hir::Arm {
+                            pattern: pattern.ok()?,
+                            body,
+                            span: arm.span,
+                        })
+                    })
+                    .collect();
+                match arms.into_iter().collect::<Option<Vec<_>>>() {
+                    Some(arms) => StmtKind::Match { scrutinee, arms },
+                    None => StmtKind::Expr(Expr {
+                        kind: ExprKind::Error(self.reported()),
+                        ty: TyId::UNKNOWN,
+                        span: *span,
+                    }),
+                }
             }
             ast::StmtKind::Expr(e) => StmtKind::Expr(self.resolve_expr(scope, e)),
             ast::StmtKind::If { cond, then, else_ } => {
@@ -903,6 +971,39 @@ impl<'ast> Resolver<'_, 'ast> {
                         ast::BinOp::Ne => ExprKind::Compare { op: CmpOp::Ne, lhs, rhs },
                     }
                 }
+                ast::ExprKind::Match { scrutinee, arms } => {
+                    let scrutinee = self.resolve_expr(scope, scrutinee);
+                    let arms: Vec<_> = arms
+                        .iter()
+                        .map(|arm| {
+                            let pattern = self.resolve_pattern(scope.module, &arm.pattern);
+                            let body = match &arm.body {
+                                ast::ArmBody::Expr(e) => Ok(self.resolve_expr(scope, e)),
+                                ast::ArmBody::Block(b) => Err(self.error(
+                                    Diagnostic::error(
+                                        Code::Unsupported,
+                                        "a block can't give a value yet",
+                                        b.span,
+                                        "a block as a value",
+                                    )
+                                    .with_help("write the arm as one expression, or use the `match` as a statement"),
+                                )),
+                            };
+                            Some(hir::Arm {
+                                pattern: pattern.ok()?,
+                                body: body.ok()?,
+                                span: arm.span,
+                            })
+                        })
+                        .collect();
+                    match arms.into_iter().collect::<Option<Vec<_>>>() {
+                        Some(arms) => ExprKind::Match {
+                            scrutinee: Box::new(scrutinee),
+                            arms,
+                        },
+                        None => ExprKind::Error(self.reported()),
+                    }
+                }
                 ast::ExprKind::Cast { expr, ty } => {
                     let to = self.resolve_type(scope.module, ty);
                     let operand = self.resolve_expr(scope, expr);
@@ -925,8 +1026,14 @@ impl<'ast> Resolver<'_, 'ast> {
         }
     }
 
-    /// A name used as a value: a local in scope.
+    /// A name used as a value: a local in scope, or `Enum::Variant`.
     fn resolve_name(&mut self, scope: &Scope, path: &ast::Path) -> ExprKind {
+        if let Some(variant) = self.variant(scope.module, path) {
+            return match variant {
+                Ok((of, variant)) => ExprKind::Variant { of, variant },
+                Err(reported) => ExprKind::Error(reported),
+            };
+        }
         if let Some(module) = &path.module {
             return ExprKind::Error(self.error(Diagnostic::error(
                 Code::Unsupported,
@@ -939,6 +1046,72 @@ impl<'ast> Resolver<'_, 'ast> {
             Ok(l) => ExprKind::Local(l),
             Err(reported) => ExprKind::Error(reported),
         }
+    }
+
+    /// `path` as `Enum::Variant`, or `None` if its first part doesn't name a type, so it may name
+    /// a module.
+    fn variant(&mut self, module: ModuleId, path: &ast::Path) -> Option<Result<(EnumId, VariantIdx), ErrorReported>> {
+        let ty_name = path.module.as_ref()?;
+        let &Def::Type(id) = self.defs.get(&(module, self.interner.intern(&ty_name.name)))? else {
+            return None;
+        };
+        let ty = self.type_of(id, Some(ty_name.span));
+        let of = match self.types.get(ty) {
+            Ty::Enum(of) => of,
+            Ty::Error => return Some(Err(self.reported())),
+            _ => {
+                return Some(Err(self.error(Diagnostic::error(
+                    Code::UnknownVariant,
+                    format!("`{}` isn't an enum, so it has no variants", ty_name.name),
+                    path.span,
+                    format!("`{}` is `{}`", ty_name.name, self.types.display(ty)),
+                ))));
+            }
+        };
+        let symbol = self.interner.intern(&path.name.name);
+        let def = self.types.enum_def(of);
+        if let Some((variant, _)) = def.variants.iter_enumerated().find(|&(_, &v)| v == symbol) {
+            return Some(Ok((of, variant)));
+        }
+        let known: Vec<String> = def.variants.iter().map(|&v| format!("`{}`", self.interner.get(v))).collect();
+        let d = Diagnostic::error(
+            Code::UnknownVariant,
+            format!("`{}` has no variant `{}`", ty_name.name, path.name.name),
+            path.name.span,
+            "not a variant",
+        )
+        .with_help(format!("its variants are {}", known.join(", ")));
+        Some(Err(self.error(d)))
+    }
+
+    /// A pattern: `_`, `true`, `false` or `Enum::Variant`.
+    fn resolve_pattern(&mut self, module: ModuleId, p: &ast::Pattern) -> Result<hir::Pattern, ErrorReported> {
+        let kind = match &p.kind {
+            ast::PatternKind::Wild => hir::PatternKind::Wild,
+            ast::PatternKind::Bool(b) => hir::PatternKind::Bool(*b),
+            ast::PatternKind::Path(path) => match self.variant(module, path) {
+                Some(variant) => {
+                    let (of, variant) = variant?;
+                    hir::PatternKind::Variant(of, variant)
+                }
+                None if path.module.is_none() => {
+                    return Err(self.error(
+                        Diagnostic::error(Code::Unsupported, "a pattern can't bind a name yet", p.span, "a name")
+                            .with_help("name a variant with its enum, as in `Phase::Braking`, or match anything with `_`"),
+                    ));
+                }
+                None => {
+                    let name = &path.module.as_ref().expect("a path with a module").name;
+                    return Err(self.error(Diagnostic::error(
+                        Code::UnknownType,
+                        format!("unknown type `{name}`"),
+                        path.span,
+                        "not an enum",
+                    )));
+                }
+            },
+        };
+        Ok(hir::Pattern { kind, span: p.span })
     }
 
     fn resolve_call(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> ExprKind {

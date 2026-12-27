@@ -76,6 +76,10 @@ codes! {
     BuiltinTypeName = "E0120",
     /// A type defined in terms of itself.
     RecursiveType = "E0121",
+    /// `Enum::Name` where the enum has no such variant, or the type isn't an enum.
+    UnknownVariant = "E0122",
+    /// An `enum` with two variants of one name.
+    DuplicateVariant = "E0123",
     /// An `as` between units of one dimension whose factor isn't 1, such as `ft` to `m`: not
     /// supported yet.
     UnsupportedUnitConversion = "E0140",
@@ -121,6 +125,14 @@ codes! {
     BadAlarmCode = "E0602",
     /// `clamp(x, lo: a, hi: b)` with constant ends and `a` greater than `b`.
     EmptyClamp = "E0603",
+
+    // `match`.
+    /// A `match` with a value no arm matches.
+    NonExhaustiveMatch = "E0701",
+    /// A `match` arm no value reaches, because the arms above match all it would.
+    UnreachableArm = "E0702",
+    /// A pattern that can't match a value of the scrutinee's type.
+    BadPattern = "E0703",
 
     // Warnings.
     /// A literal its type rounds by more than 0.1%.

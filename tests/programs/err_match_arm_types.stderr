@@ -1,0 +1,19 @@
+error[E0112]: `sp<B3>` doesn't implicitly convert to `sp<B1>`
+ --> tests/programs/err_match_arm_types.moon:9:28
+  |
+9 |         Phase::Approach => large,
+  |                            ^^^^^ this is `sp<B3>`
+  |
+  = note: the first arm of this `match` is `sp<B1>`
+  = note: `sp<B1>` doesn't hold every value of `sp<B3>`
+  = help: convert it with `as sp<B1>`, which checks that the value fits
+
+error[E0110]: expected `bool`, found `int`
+  --> tests/programs/err_match_arm_types.moon:15:27
+   |
+15 |         Phase::Braking => 1,
+   |                           ^ this is `int`
+   |
+   = note: the first arm of this `match` that isn't a literal is `bool`
+
+error: could not compile: 2 errors

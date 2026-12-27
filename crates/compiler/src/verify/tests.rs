@@ -728,3 +728,135 @@ fn mir_a_narrowing_conversion_is_guarded() {
         };
     });
 }
+
+// Enums and `match`, on a program of their own. fn0/body0 is main.
+
+const ENUM_PROGRAM: &str = "
+enum Phase { Braking, Approach }
+
+state main () [] {
+    let p = Phase::Approach;
+    match p {
+        Phase::Braking => alarm(0o1),
+        _ => { }
+    }
+    $tests::exit_with(value: match p { Phase::Braking => 1, Phase::Approach => 2 });
+    done;
+}
+";
+
+fn enum_compiled() -> Compilation {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", ENUM_PROGRAM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    c
+}
+
+fn enum_hir_breaks(what: &str, f: impl FnOnce(&mut Hir)) {
+    let c = enum_compiled();
+    let mut hir = c.hir.unwrap();
+    f(&mut hir);
+    assert_reports(&hir.verify(&c.types), Where::Hir(Some(FnId::new(MAIN))), what);
+}
+
+/// The value `match` given to `exit_with`.
+fn value_match(hir: &mut Hir) -> &mut hir::Expr {
+    let StmtKind::Expr(call) = &mut fun(hir, MAIN).body.stmts[2].kind else {
+        unreachable!("main's third statement is the call")
+    };
+    &mut args(call)[0].value
+}
+
+#[test]
+fn enum_program_verifies() {
+    let c = enum_compiled();
+    assert_eq!(c.hir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.mir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.lir.as_ref().unwrap().verify(), []);
+}
+
+#[test]
+fn hir_a_variant_has_its_enums_type() {
+    enum_hir_breaks("bad variant", |h| {
+        let StmtKind::Let { init, local } = &mut fun(h, MAIN).body.stmts[0].kind else {
+            unreachable!()
+        };
+        init.ty = TyId::INT;
+        let local = *local;
+        fun(h, MAIN).locals[local].ty = TyId::INT;
+    });
+}
+
+#[test]
+fn hir_a_pattern_fits_its_scrutinee() {
+    enum_hir_breaks("a pattern can't match", |h| {
+        let StmtKind::Match { arms, .. } = &mut fun(h, MAIN).body.stmts[1].kind else {
+            unreachable!()
+        };
+        arms[0].pattern.kind = hir::PatternKind::Bool(true);
+    });
+}
+
+#[test]
+fn hir_match_arms_have_its_type() {
+    enum_hir_breaks("a match arm has the wrong type", |h| {
+        let ExprKind::Match { arms, .. } = &mut value_match(h).kind else {
+            unreachable!()
+        };
+        arms[1].body.ty = TyId::BOOL;
+    });
+}
+
+#[test]
+fn hir_a_match_has_arms() {
+    enum_hir_breaks("a match has no arms", |h| {
+        let ExprKind::Match { arms, .. } = &mut value_match(h).kind else {
+            unreachable!()
+        };
+        arms.clear();
+    });
+}
+
+/// The first comparison with an enum constant in main, which the statement `match` makes.
+fn enum_compare(mir: &mut Mir) -> (&mut CmpOp, &mut mir::Operand) {
+    body(mir, MAIN)
+        .blocks
+        .iter_mut()
+        .find_map(|b| match &mut b.term {
+            Terminator::Branch {
+                cond: Cond::Compare { op, r, .. },
+                ..
+            } if matches!(r, mir::Operand::Const(mir::Const::Enum(..))) => Some((op, r)),
+            _ => None,
+        })
+        .expect("the match compares with a variant")
+}
+
+#[test]
+fn mir_an_enum_constant_is_one_of_its_variants() {
+    let c = enum_compiled();
+    let mut mir = c.mir.unwrap();
+    let (_, r) = enum_compare(&mut mir);
+    let mir::Operand::Const(mir::Const::Enum(e, _)) = *r else {
+        unreachable!()
+    };
+    *r = mir::Operand::Const(mir::Const::Enum(e, crate::types::VariantIdx::new(9)));
+    assert_reports(
+        &mir.verify(&c.types),
+        Where::Mir(Some(BodyId::new(MAIN))),
+        "has no variant v9",
+    );
+}
+
+#[test]
+fn mir_enums_are_not_ordered() {
+    let c = enum_compiled();
+    let mut mir = c.mir.unwrap();
+    *enum_compare(&mut mir).0 = CmpOp::Lt;
+    assert_reports(
+        &mir.verify(&c.types),
+        Where::Mir(Some(BodyId::new(MAIN))),
+        "`<` can't compare",
+    );
+}

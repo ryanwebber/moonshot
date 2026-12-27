@@ -21,12 +21,14 @@ pub enum Tok<'input> {
     Bound,
     Done,
     Else,
+    Enum,
     False,
     For,
     Goto,
     If,
     In,
     Let,
+    Match,
     Not,
     Or,
     Return,
@@ -36,6 +38,8 @@ pub enum Tok<'input> {
     Type,
     Var,
     While,
+    /// `_`, the wildcard pattern. A name that only starts with `_` is a name.
+    Underscore,
     AtAsm,
 
     // Punctuation
@@ -59,6 +63,7 @@ pub enum Tok<'input> {
     Colon,
     ColonColon,
     Arrow,
+    FatArrow,
     Eq,
     LParen,
     RParen,
@@ -90,12 +95,14 @@ impl fmt::Display for Tok<'_> {
             Tok::Bound => "bound",
             Tok::Done => "done",
             Tok::Else => "else",
+            Tok::Enum => "enum",
             Tok::False => "false",
             Tok::For => "for",
             Tok::Goto => "goto",
             Tok::If => "if",
             Tok::In => "in",
             Tok::Let => "let",
+            Tok::Match => "match",
             Tok::Not => "not",
             Tok::Or => "or",
             Tok::Return => "return",
@@ -105,6 +112,7 @@ impl fmt::Display for Tok<'_> {
             Tok::Type => "type",
             Tok::Var => "var",
             Tok::While => "while",
+            Tok::Underscore => "_",
             Tok::AtAsm => "@asm",
             Tok::Plus => "+",
             Tok::Minus => "-",
@@ -122,6 +130,7 @@ impl fmt::Display for Tok<'_> {
             Tok::Colon => ":",
             Tok::ColonColon => "::",
             Tok::Arrow => "->",
+            Tok::FatArrow => "=>",
             Tok::Eq => "=",
             Tok::LParen => "(",
             Tok::RParen => ")",
@@ -146,12 +155,14 @@ const KEYWORDS: &[(&str, Tok<'static>)] = &[
     ("bound", Tok::Bound),
     ("done", Tok::Done),
     ("else", Tok::Else),
+    ("enum", Tok::Enum),
     ("false", Tok::False),
     ("for", Tok::For),
     ("goto", Tok::Goto),
     ("if", Tok::If),
     ("in", Tok::In),
     ("let", Tok::Let),
+    ("match", Tok::Match),
     ("not", Tok::Not),
     ("or", Tok::Or),
     ("return", Tok::Return),
@@ -161,6 +172,7 @@ const KEYWORDS: &[(&str, Tok<'static>)] = &[
     ("type", Tok::Type),
     ("var", Tok::Var),
     ("while", Tok::While),
+    ("_", Tok::Underscore),
 ];
 
 /// One token and the byte offsets it spans, as LALRPOP wants them.
@@ -366,6 +378,7 @@ impl<'input> Lexer<'input> {
             '<' if two('=') => (Some(Tok::Le), 2),
             '>' if two('=') => (Some(Tok::Ge), 2),
             '=' if two('=') => (Some(Tok::EqEq), 2),
+            '=' if two('>') => (Some(Tok::FatArrow), 2),
             '!' if two('=') => (Some(Tok::Ne), 2),
             '.' if two('.') => (Some(Tok::DotDot), 2),
             '<' if self.after_cast_type() => (Some(Tok::TypeLt), 1),
@@ -448,7 +461,7 @@ mod tests {
     #[test]
     fn operators_take_the_longest_match() {
         assert_eq!(
-            tokens("a<=b>=c==d!=e<f>g-h*i/j..k->"),
+            tokens("a<=b>=c==d!=e<f>g-h*i/j..k->=>_"),
             [
                 Tok::Ident("a"),
                 Tok::Le,
@@ -472,6 +485,8 @@ mod tests {
                 Tok::DotDot,
                 Tok::Ident("k"),
                 Tok::Arrow,
+                Tok::FatArrow,
+                Tok::Underscore,
             ]
         );
     }

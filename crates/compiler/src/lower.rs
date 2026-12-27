@@ -208,6 +208,9 @@ fn const_words(c: Const) -> Words {
     match c {
         Const::Bool(b) => Words::Single(Word::from_bits(u16::from(b))),
         Const::Num(n) => n.words(),
+        Const::Enum(_, v) => Words::Single(Word::from_bits(
+            u16::try_from(v.index()).expect("an enum has fewer than 2^15 variants"),
+        )),
     }
 }
 
@@ -624,7 +627,7 @@ impl Lowerer<'_> {
                 let magnitude = u16::try_from(d.units().unsigned_abs()).expect("an sp is a word");
                 (scratch, self.word_const(Word::from_bits(magnitude - 1)))
             }
-            mir::Operand::Const(Const::Bool(_)) => unreachable!("compiler bug: a bool divisor"),
+            mir::Operand::Const(Const::Bool(_) | Const::Enum(..)) => unreachable!("compiler bug: a divisor that isn't a number"),
             mir::Operand::Slot(s) => {
                 let divisor = self.slot(*s);
                 let (nonzero, zero) = (self.local(), self.local());

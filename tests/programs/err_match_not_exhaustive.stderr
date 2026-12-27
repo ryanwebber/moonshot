@@ -1,0 +1,17 @@
+error[E0701]: this `match` isn't exhaustive: `Phase::Approach` and `Phase::Terminal` aren't covered
+ --> tests/programs/err_match_not_exhaustive.moon:6:18
+  |
+6 |     return match p {
+  |                  ^ this `Phase` can be `Phase::Approach` or `Phase::Terminal`
+  |
+  = help: add an arm for each, or `_ => …` for the rest
+
+error[E0701]: this `match` isn't exhaustive: `false` isn't covered
+  --> tests/programs/err_match_not_exhaustive.moon:13:11
+   |
+13 |     match on {
+   |           ^^ this `bool` can be `false`
+   |
+   = help: add an arm for each, or `_ => …` for the rest
+
+error: could not compile: 2 errors

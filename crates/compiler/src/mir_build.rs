@@ -10,7 +10,9 @@ use syntax::{
 
 use crate::{
     alarm::Check,
-    hir::{self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Hir, LocalId, LogicOp, StmtKind, UnOp},
+    hir::{
+        self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Hir, LocalId, LogicOp, PatternKind, StmtKind, UnOp,
+    },
     mir::{self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
     types::{TyId, Types},
@@ -190,6 +192,10 @@ impl Builder<'_> {
             }
             StmtKind::Expr(e) => {
                 self.expr(e);
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                let s = self.value(scrutinee);
+                self.arms(s, arms, span, Self::block);
             }
             StmtKind::If { cond, then, else_ } => {
                 let then_bb = self.new_block(then.end);
@@ -373,6 +379,7 @@ impl Builder<'_> {
             (Operand::Const(l), Operand::Const(r)) => {
                 let order = match (l, r) {
                     (Const::Num(l), Const::Num(r)) => Fixed::compare(l, r),
+                    (Const::Enum(_, l), Const::Enum(_, r)) => l.index().cmp(&r.index()),
                     (l, r) => (l == Const::Bool(true)).cmp(&(r == Const::Bool(true))),
                 };
                 self.goto(if op.holds(order) { then } else { else_ }, span);
@@ -384,6 +391,37 @@ impl Builder<'_> {
                 span,
             }),
         }
+    }
+
+    /// A `match`: tests the arms in order and runs `run` on the first whose pattern matches `s`.
+    /// The last arm isn't tested, as typeck proved the `match` exhaustive: a value no other arm
+    /// matched matches it. A `_` is always last, since an arm after one is unreachable.
+    fn arms<B>(&mut self, s: Operand, arms: &[hir::Arm<B>], span: Span, mut run: impl FnMut(&mut Self, &B)) {
+        let join = self.new_block(span);
+        for (i, arm) in arms.iter().enumerate() {
+            let pattern = match arm.pattern.kind {
+                PatternKind::Wild => None,
+                PatternKind::Bool(b) => Some(Const::Bool(b)),
+                PatternKind::Variant(of, variant) => Some(Const::Enum(of, variant)),
+            };
+            match pattern.filter(|_| i + 1 < arms.len()) {
+                Some(c) => {
+                    let body = self.new_block(arm.span);
+                    let next = self.new_block(arm.span);
+                    self.compare(CmpOp::Eq, s, Operand::Const(c), body, next, arm.pattern.span);
+                    self.current = body;
+                    run(self, &arm.body);
+                    self.goto(join, arm.span);
+                    self.current = next;
+                }
+                None => {
+                    run(self, &arm.body);
+                    self.goto(join, arm.span);
+                    break;
+                }
+            }
+        }
+        self.current = join;
     }
 
     /// `dst = clamp(value, lo, hi)`: `value`, raised to `lo` if it's below it, then lowered to
@@ -443,6 +481,7 @@ impl Builder<'_> {
                 operand,
                 kind: Conversion::Widen,
             } if self.types.get(operand.ty).num() == self.types.get(e.ty).num() => Some(self.value(operand)),
+            ExprKind::Variant { of, variant } => Some(Operand::Const(Const::Enum(*of, *variant))),
             ExprKind::SetRaw { slot, value } => {
                 let value = self.value(value);
                 self.push(Stmt::SetRaw {
@@ -490,7 +529,7 @@ impl Builder<'_> {
     fn assign(&mut self, dst: SlotId, e: &hir::Expr) {
         let span = e.span;
         let rv = match &e.kind {
-            ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Local(_) => Rvalue::Use(self.value(e)),
+            ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Variant { .. } | ExprKind::Local(_) => Rvalue::Use(self.value(e)),
             ExprKind::Unary { op: UnOp::Neg, operand } => Rvalue::Neg(self.value(operand)),
             ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
             ExprKind::Mul { lhs, rhs } => {
@@ -529,6 +568,11 @@ impl Builder<'_> {
             }
             ExprKind::Call { .. } => return self.call(Some(dst), e),
             ExprKind::Clamp { value, lo, hi } => return self.clamp(dst, e.ty, value, lo, hi, span),
+            ExprKind::Match { scrutinee, arms } => {
+                // The arms are tested before any is run, so an arm may read `dst`.
+                let s = self.value(scrutinee);
+                return self.arms(s, arms, span, |b, body| b.assign(dst, body));
+            }
             ExprKind::Unary { op: UnOp::Not, .. } | ExprKind::Compare { .. } | ExprKind::Logic { .. } => {
                 // A `bool` value: branch, and write +1 or +0 on each side.
                 let yes = self.new_block(span);

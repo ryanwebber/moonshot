@@ -52,6 +52,8 @@ impl Item {
 pub enum TypeDef {
     /// `type Rate = sp<B9>;`: another name for a type.
     Alias(TypeRef),
+    /// `enum Phase { Braking, Approach }`: its variants, at least one, in order.
+    Enum(Vec<Ident>),
 }
 
 /// A type as written: `int`, `sp<B3>`, `dp<B-6>`, `sp<B9, m/s>`.
@@ -207,6 +209,11 @@ pub enum ExprKind {
         expr: Box<Expr>,
         ty: TypeRef,
     },
+    /// `match scrutinee { pattern => arm, … }`. As a statement, its arms' values are dropped.
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<Arm>,
+    },
 }
 
 /// An exact decimal number: `digits` × 10^−`frac_digits`. `frac_digits` is 0 only when the
@@ -346,6 +353,35 @@ pub struct Path {
     pub span: Span,
 }
 
+/// `pattern => body`.
+#[derive(Debug, Clone)]
+pub struct Arm {
+    pub pattern: Pattern,
+    pub body: ArmBody,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ArmBody {
+    Expr(Expr),
+    Block(Block),
+}
+
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum PatternKind {
+    /// `_`: anything.
+    Wild,
+    Bool(bool),
+    /// `Phase::Braking`.
+    Path(Path),
+}
+
 /// An argument: `value: a + 1`, or just `a + 1` where position says what it is.
 #[derive(Debug, Clone)]
 pub struct Arg {
@@ -399,4 +435,11 @@ impl std::fmt::Display for Number {
         }
         Ok(())
     }
+}
+
+/// `first` and then `rest`. For the grammar.
+pub(crate) fn prepend<T>(first: T, rest: Option<Vec<T>>) -> Vec<T> {
+    let mut v = rest.unwrap_or_default();
+    v.insert(0, first);
+    v
 }

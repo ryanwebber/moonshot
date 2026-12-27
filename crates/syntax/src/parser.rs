@@ -74,7 +74,7 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
 /// that can start a statement (or an expression) is expected, they're named as one.
 fn expected_text(expected: &[String]) -> String {
     const EXPRESSION: &[&str] = &["identifier", "number", "(", "-", "not", "true", "false"];
-    const STATEMENT: &[&str] = &["let", "var", "return", "done", "@asm", "if", "for", "while"];
+    const STATEMENT: &[&str] = &["let", "var", "return", "done", "@asm", "if", "for", "while", "match"];
     let tokens: Vec<&str> = expected.iter().map(|name| name.trim_matches('"')).collect();
     let has_all = |group: &[&str]| group.iter().all(|t| tokens.contains(t));
     let (group, members): (Option<&str>, Vec<&str>) = if has_all(EXPRESSION) && has_all(STATEMENT) {
@@ -224,6 +224,27 @@ mod tests {
                 format!("({op}{})", shape(operand))
             }
             ast::ExprKind::Binary { op, lhs, rhs } => format!("({} {} {})", shape(lhs), op.as_str(), shape(rhs)),
+            ast::ExprKind::Match { scrutinee, arms } => {
+                let arms: Vec<String> = arms
+                    .iter()
+                    .map(|a| {
+                        let pattern = match &a.pattern.kind {
+                            ast::PatternKind::Wild => "_".to_string(),
+                            ast::PatternKind::Bool(b) => b.to_string(),
+                            ast::PatternKind::Path(p) => match &p.module {
+                                Some(m) => format!("{}::{}", m.name, p.name.name),
+                                None => p.name.name.clone(),
+                            },
+                        };
+                        let body = match &a.body {
+                            ast::ArmBody::Expr(e) => shape(e),
+                            ast::ArmBody::Block(b) => format!("{{{}}}", b.stmts.len()),
+                        };
+                        format!("{pattern} => {body}")
+                    })
+                    .collect();
+                format!("match {} {{ {} }}", shape(scrutinee), arms.join(", "))
+            }
             ast::ExprKind::Cast { expr, ty } => {
                 let args: Vec<String> = ty
                     .args
@@ -266,6 +287,42 @@ mod tests {
         assert_eq!(expr_shape("(a as sp<B3>) < b"), "((a as sp<B3>) < b)");
         assert_eq!(expr_shape("a as sp<B3> > b"), "((a as sp<B3>) > b)");
         assert_eq!(expr_shape("f(1, x: 2 + 3)"), "f(1, (2 + 3))");
+    }
+
+    #[test]
+    fn match_arms_take_values_and_blocks() {
+        // A block arm needs no comma; an expression arm needs one unless it's last.
+        assert_eq!(
+            expr_shape("f(x: match p { E::A => { g(); } E::B => 1 + 2, _ => match q { true => a, false => b } })"),
+            "f(match p { E::A => {1}, E::B => (1 + 2), _ => match q { true => a, false => b } })"
+        );
+        assert!(matches!(
+            only_stmt("let x = match p { _ => 1, };"),
+            ast::StmtKind::Let {
+                init: ast::Expr {
+                    kind: ast::ExprKind::Match { .. },
+                    ..
+                },
+                ..
+            }
+        ));
+        // A `match` statement needs no `;`, and `_` alone is the wildcard, not a name.
+        let (module, errors) = parse_text("sub f() { match p { _a => { } } return match p { _ => 1 }; }");
+        assert!(errors.is_empty(), "{errors:?}");
+        let ast::ItemKind::Sub { body, .. } = &module.items[0].kind else {
+            panic!()
+        };
+        let ast::StmtKind::Expr(ast::Expr {
+            kind: ast::ExprKind::Match { arms, .. },
+            ..
+        }) = &body.stmts[0].kind
+        else {
+            panic!()
+        };
+        assert!(matches!(&arms[0].pattern.kind, ast::PatternKind::Path(p) if p.name.name == "_a"));
+        assert!(matches!(body.stmts[1].kind, ast::StmtKind::Return(Some(_))));
+        let (_, errors) = parse_text("sub f() { match p { _ => 1 _ => 2 } }");
+        assert_eq!(errors.len(), 1, "{errors:?}");
     }
 
     #[test]
@@ -368,7 +425,7 @@ mod tests {
         let (_, errors) = parse_text("prog { }\n");
         assert_eq!(
             errors,
-            vec!["test.moon:1:1: unexpected `prog` (expected one of `state`, `sub` or `type`)"]
+            vec!["test.moon:1:1: unexpected `prog` (expected one of `enum`, `state`, `sub` or `type`)"]
         );
     }
 }
