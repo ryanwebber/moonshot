@@ -598,6 +598,8 @@ This comes from reading yaAGC's source at the pinned commit (0cfe36b): `agc_engi
 | **Forced restart (GOJAM)** | A hardware alarm leads to the GOJAM sequence (Z=4000, interrupts cleared, channels 5–14 and 34–35 cleared, RESTART light). | The debugger can't trigger it. Setting the parity-fail flag only acts at the next 1/3200 s scaler tick, so it isn't exact to the instruction. |
 | **DSKY keys** | A TCP socket. yaAGC listens on `--port` (default 19697) and the nine ports after it. Packets are 4 bytes: a channel number and a 15-bit value. A packet on channel 015 sets the keycode and raises KEYRUPT1. PRO is a bit in channel 032. | (1) Every yaAGC binds the same ports, and a failed bind is silent. Parallel tests then share one server, so keys can reach the wrong test. (2) Input timing depends on wall-clock time and socket polling (new clients are accepted only every 8,192 MCTs), so it isn't reproducible. |
 | **DSKY display** | The display goes out as relay words on channel 010, with lights on 011 and 0163, and is sent to socket clients. | Channel 010 is multiplexed, so its value at the end of a run says nothing. The harness needs the stream of writes. |
+| **Throttle (THRUST)** | Nothing: erasable 055 is a spare to yaAGC, and THRUST DRIVE (channel 14 bit 4) does nothing. | The harness reads the commanded change from 055 when THRUST DRIVE is set (seen in the I/O log). No patch needed. |
+| **Landing radar** | Socket clients can send counter increments, but the only interrupts they can raise are KEYRUPT1 and UPRUPT. | No way to deliver a radar reading (RNRAD, counter 046) and its RADARUPT. |
 
 **Decision: keep a small patch series on the pinned yaAGC**, in `scripts/yaagc-patches/`.
 `install-agc-tools.sh` applies it after the checksum check, since we build from source anyway.
@@ -613,6 +615,8 @@ Each patch is a few lines, and each has a harness test that would fail without i
    second appends `cycle channel value` for every output write. `keys:` becomes a list of
    injections at breakpoints or at cycle counts, so it is reproducible and needs no ports. The
    DSKY display is decoded from channel 010 in the log.
+5. Later, by phase 9: `inject` also takes RNRAD, raising RADARUPT, so a test can play landing
+   radar readings at the rates Luminary sees (about 95 ms for altitude, 500 ms for velocity).
 
 Tests also pass a distinct `--port` to every yaAGC, so a stray yaDSKY or a parallel test can't
 connect to it.

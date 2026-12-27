@@ -111,13 +111,10 @@ source → tokens → AST → HIR → MIR → LIR → yaYUL text
 
 ### 0d. The Luminary facts
 
-Section 17.2 of the semantics doc lists facts about Luminary that the design depends on and
-nobody has checked. Resolve them from the Virtual AGC sources (pinned at 20221005), and where it
-matters by running Luminary in yaAGC. This runs in parallel with 0a to 0c, and it can change
-the design, so it comes first.
-
-Write the answers in `docs/luminary-notes.md`, each with a file and line in the Luminary source.
-Then fix the semantics doc where it was wrong, and drop the *(to confirm)* marks.
+**Done (26 Dec), from the source.** The answers are in `docs/luminary-notes.md`, each with a
+file and line in Luminary099, and the semantics doc is fixed to match. Nothing was run in
+yaAGC. Two items stay open, in semantics.md 17.2: the throttle approach (by phase 7) and a
+yaAGC patch for landing radar input (by phase 9).
 
 The facts are:
 - `PHASCHNG` encoding and interrupt handling;

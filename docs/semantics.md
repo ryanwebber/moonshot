@@ -10,8 +10,8 @@ routines under them. It runs on the real Block II AGC through yaYUL and yaAGC, a
 adapted from Luminary (Executive, Waitlist, restart, interpreter, pinball). Every construct below
 has a direct lowering to something the AGC and Luminary actually do. Section 14 maps them.
 
-Claims about Luminary's internals marked *(to confirm)* come from memory. They need checking
-against the Virtual AGC sources (pinned at tag 20221005) before anything is built on them.
+Facts about Luminary's internals were checked against the source in [luminary-notes.md](luminary-notes.md)
+(Virtual AGC 20221005, Luminary099), which gives the file and line for each.
 
 ## Contents
 
@@ -291,10 +291,10 @@ S and D below stand for single and double precision. "Basic" means ordinary AGC 
 | `a < b` and the other comparisons | `bool`. The operands must have the same unit. `−0` and `+0` compare equal. | basic |
 | element by element on `vec<sp>`: `a + b`, `a - b`, `v * s` | as for the scalar operation, per component | basic: three of each |
 | `vec<dp>` and `mat`: the same, and `m * v` | as for `*`, at B(a+b), plus 2 for `m * v` (three terms summed) | Interp |
-| `dot(a, b)` | B(a+b+2): three products summed | Interp |
+| `dot(a, b)` | B(a+b), as the interpreter's `DOT` gives it: three products summed with no shift. Checked: an overflow (the interpreter's OVFIND) raises the overflow alarm. | Interp |
 | `cross(a, b)` | B(a+b+1): two products differenced | Interp |
-| `abs(v)` (length), `unit(v)` | B(k+1); `unit` is B1 and dimensionless | Interp |
-| `sqrt(x)`, `sin(x)`, `cos(x)`, `asin(x)`, `acos(x)` | `sqrt` of B2k is Bk; the trigonometric functions take and give `rev` or B1 *(scaling to confirm against the interpreter)* | Interp |
+| `abs(v)` (length), `unit(v)` | `abs` is Bk, as `ABVAL` gives it, and checked; `unit` is B1 (a half-unit vector) and dimensionless, and a zero vector raises the overflow alarm | Interp |
+| `sqrt(x)`, `sin(x)`, `cos(x)`, `asin(x)`, `acos(x)` | `sqrt` of B2k is Bk, and a negative argument is a check failure (the interpreter's 1302). `sin` and `cos` take `rev` and give B1; `asin` and `acos` take B1 and give `rev`. | Interp |
 
 **The scale of a quotient** is the scale of what it's assigned or converted to: `let t: Seconds =
 h / v` divides straight into `Seconds`, and so does `(h / v) as Seconds`. That's how Luminary
@@ -357,7 +357,7 @@ operation in a `task` or an extended verb is a compile error; a verb that needs 
 Basic `sp` and `dp` arithmetic, including element-by-element `vec<sp>`, is allowed everywhere.
 
 The interpreter keeps intermediate results on the push-down list in the job's VAC area, which is
-small (Luminary's is 43 words *(to confirm)*). The compiler works out how deep each interpretive
+small: the VAC area is 43 words, but the interpreter keeps its index and result registers in the top 9, so 34 are usable, and Luminary never checks. The compiler works out how deep each interpretive
 expression goes. One that doesn't fit is a compile error that names it; splitting it with a `let`
 fixes it.
 
@@ -490,15 +490,18 @@ state countdown (from: int) [
    shared data are copied in, and the phase is the yield's.
 
    GOJAM ignores `INHINT`, so a restart can land in the middle of the copy. The restart path checks
-   each group's commit-pending word before anything else. If it's set, staging was complete,
+   each group's commit-pending word before anything else, including before Luminary's check that
+   each `PHASE`/`-PHASE` pair matches. A GOJAM between those two writes would otherwise be alarm
+   1107 and a fresh start, which loses every group. If the word is set, staging was complete,
    because it's filled before the word is set. The restart path redoes the copy and the
-   `PHASCHNG`, which are both idempotent, then restarts the group. A restart therefore sees either
-   the old state whole or the new state whole.
+   `PHASCHNG`, writing both words of the pair, which are all idempotent, then restarts the group.
+   A restart therefore sees either the old state whole or the new state whole.
 
    This is a write-ahead journal with a single entry. It costs one word per restart group plus a
-   staging area per job, which all the job's states share. If Luminary's `PHASCHNG` does its own
-   `INHINT`/`RELINT` *(to confirm)*, the journal still covers the gap. The adapted runtime gets a
-   variant that leaves interrupts alone.
+   staging area per job, which all the job's states share. Luminary's `PHASCHNG` does its own
+   `INHINT` and always ends with `RELINT`, whatever the caller's state, so the adapted runtime gets
+   a variant that leaves interrupts alone. Like the original, it uses `ITEMP` and `RUPTREG`
+   temporaries, so no interrupt handler may call it.
 
 ### 6.2 Values are typed and initialised
 
@@ -601,7 +604,7 @@ into internal phases:
 |---|---|---|---|
 | `yield` | nothing extra | the commit, then a priority check (section 8.1) | continue after the yield |
 | `yield after d` | sugar for `yield at $clock::now() + d` | the same as `yield at` | the same as `yield at` |
-| `yield at t` | `t` | a Waitlist wake task, then `JOBSLEEP`; the task does `JOBWAKE`. Luminary's `DELAYJOB` may be the better fit *(to confirm)*. | re-arm for the remaining time, or wake at once if `t` has passed |
+| `yield at t` | `t` | a Waitlist wake task, then `JOBSLEEP`; the task does `JOBWAKE`. That's what Luminary's `DELAYJOB` does, but `DELAYJOB` has only 3 slots and takes a relative delay, so the runtime does it directly. Each pending `yield at` uses one Waitlist slot (section 12.4). | re-arm for the remaining time, or wake at once if `t` has passed |
 | `yield $dsky::flash(…)` | the request | pinball's flash-and-wait | flash the same request again |
 
 The bare `yield;` is for the middle of a long computation. It records a restart point, so a
@@ -646,9 +649,15 @@ job rod_guidance {
   running job carries on, and the starter isn't affected. Overload shows on the PROG light rather
   than as a silent duplicate.
 - A higher-priority job pre-empts at the next priority check. In Luminary that's `CCS NEWJOB` then
-  `TC CHANG1` *(to confirm)*, or at `ENDOFJOB` and `JOBSLEEP`. The compiler inserts priority checks
-  at suspension points and at the back-edges of long loops, including loops inside subs, according
-  to the timing analysis (section 12).
+  `TC CHANG1` (the interpreter makes the same test between instructions), or at `ENDOFJOB` and
+  `JOBSLEEP`. The compiler inserts priority checks at suspension points and at the back-edges of
+  long loops, including loops inside subs, according to the timing analysis (section 12).
+- **The hardware limits this.** The Night Watchman forces a GOJAM if `NEWJOB` isn't read for
+  0.64 s. The TC Trap does the same after 5 ms of nothing but `TC`/`TCF`, and Rupt Lock after
+  140 ms inside one interrupt or 140 ms with none. So the longest stretch between priority checks
+  isn't only a latency question: the timing analysis checks it against 0.64 s, and checks every
+  interrupt handler against 140 ms. Scratch words Luminary calls Exec temporaries don't survive a
+  priority check, so the compiler never keeps a value in them across one.
 - A state may belong to only one job. A state reachable by `goto` from two jobs' `start:` states
   is a compile error, because its values and phases belong to one restart group.
 - **Test programs.** A file with no `program` is a test program: every job in it is started at a
@@ -802,7 +811,7 @@ program P66 "rate of descent" {
 
 - A program is selected with `V37 E 66 E`, or from code with `$program::change(to: P66)`, which is
   how Luminary moves from P63 to P64 automatically. In Luminary a click of the ROD switch in P64
-  enters P66 *(to confirm)*; here that's P64's guidance job seeing `$lm::rod_clicks()` change.
+  enters P66 only with the mode switch in ATT HOLD, at the next guidance pass; clicks in AUTO are thrown away. Here that's P64's guidance job seeing `$lm::rod_clicks()` change, with whatever rule the program sets.
 - **Entering** a program starts its jobs and its `@period` tasks. **Leaving** it stops the old
   program's jobs and tasks that the new one doesn't list; the runtime enforces this. A job or
   task listed in both keeps running undisturbed. Overlapping the job values of different programs
@@ -850,7 +859,7 @@ noun N89 {
   metres. It checks that the format can show the variable's whole range, after conversion, or the
   noun is an error.
 - The compiler generates the noun tables in the format Luminary's pinball reads: the address,
-  scale and format code for each register *(to confirm the table format)*. Pinball itself is
+  scale and format code for each register (`NNADTAB`, `NNTYPTAB`, and for nouns from 40 up `IDADDTAB` and `RUTMXTAB`). Pinball itself is
   copied from Luminary, with two changes: it reads multi-word values with interrupts inhibited
   where section 8.3 says they must be, and it blanks a register for `None`.
 
@@ -1034,11 +1043,11 @@ compile time.
 ### 12.4 Capacity
 
 The runtime has fixed tables. The compiler checks the worst case against each:
-- **restart groups**, one per job (Luminary has 6 *(to confirm)*);
-- **core sets and VAC areas**, the jobs that can exist at once (Luminary's counts *(to confirm)*),
+- **restart groups**, one per job (Luminary has 6);
+- **core sets and VAC areas**, the jobs that can exist at once (Luminary has 8 core sets and 5 VAC areas; alarms 1202 and 1201),
   including jobs a program change has ended but that haven't yet reached `ENDOFJOB` (section 9.1);
 - **Waitlist slots**: periodic tasks, scheduled tasks and `yield` timers that can be pending at
-  once (Luminary has 8 or 9 *(to confirm)*).
+  once (Luminary has 9; alarm 1203), and `DELAYJOB` slots if the runtime uses it (3; alarm 1104).
 
 Running out of any of these at runtime is the 1201/1202 class of alarm. Here it's a compile error.
 
@@ -1061,8 +1070,8 @@ part of a program is always visible and stays small.
   They wrap counters such as `THRUST`, `CDUX` and `PIPAX`, and the I/O channels. They return
   scaled, typed values, for example `$lr::velocity_z() -> Option<Rate>`, and declare their effect
   class and cost.
-- **Radar readings arrive asynchronously.** The landing radar is sampled over RADARUPT across tens
-  of milliseconds *(to confirm)*. `$lr::…` functions return the runtime's last sample, or `None`
+- **Radar readings arrive asynchronously.** The landing radar is sampled over RADARUPT: about 95 ms
+  for an altitude, and about 500 ms for a velocity (5 samples). `$lr::…` functions return the runtime's last sample, or `None`
   when it's stale. They're repeatable.
 - **One writer per output.** Each output has exactly one writer context in each program, as shared
   data does (section 8.3). An output is the throttle, an RCS jet channel, or a discrete. The
@@ -1074,14 +1083,22 @@ part of a program is always visible and stays small.
   as Luminary's did. The `safe:` sub is the one exception (section 10.2).
 - **Outputs and restarts.** Programs command outputs as absolute values, so the commands are
   repeatable, even where the hardware is incremental:
-  - The descent engine's throttle is driven through the `THRUST` counter, which takes a change,
-    not a level *(to confirm)*. So `$dps::set_thrust` journals the commanded total in erasable
-    that is never overlaid, and outputs the difference from what was last sent. Repeating it sends
-    nothing more.
-  - GOJAM resets some output channels *(to confirm which)*, possibly including engine discretes.
-    The runtime latches the last commanded value of each such absolute discrete (engine on,
-    engine arm) in erasable that is never overlaid, and the restart path re-issues it at
-    once, instead of waiting up to a cycle for the job to issue it again.
+  - The descent engine's throttle is driven through the `THRUST` counter, which takes a change in
+    pulses, sent at about 3,200 a second while channel 14 bit 4 (THRUST DRIVE) is set. The
+    hardware counts the counter down as it sends, and a new `TS THRUST` replaces whatever hadn't
+    been sent yet. So `$dps::set_thrust` journals the commanded total in erasable that is never
+    overlaid, and writes the counter as what's still unsent plus the difference from the old total,
+    then sets THRUST DRIVE. Repeating it sends nothing more. This differs from Luminary, which
+    works out the change from thrust *measured* by the accelerometers (`PIF = FC - FP`), and so
+    also corrects for the engine's response (section 17.2).
+  - GOJAM zeroes channels 5, 6 and 10 to 14: the RCS jets, the engine on/off discretes, and
+    THRUST DRIVE. It doesn't clear the `THRUST` counter. The runtime latches the last commanded
+    value of each absolute discrete (engine on, engine arm) in erasable that is never overlaid,
+    and the restart path re-issues it at once, with THRUST DRIVE, instead of waiting up to a cycle
+    for the job to issue it again. Luminary does the same for the engine (`ENGONFLG`, re-issued in
+    `SETINFL`). Luminary's software restart after a 1201/1202 skips that step; this runtime does
+    it on every restart. The jets aren't latched: they're off until the DAP's next cycle writes
+    them, as in Luminary.
 - **`@asm`** needs a declaration:
 
   ```moonshot
@@ -1346,7 +1363,7 @@ shared nav: NavState = NavState {             // written by servicer
     at:       0cs,
 };
 
-const PIPA_SCALE: sp<B-4, m/s> = 0.01m/s;    // velocity per LM PIPA pulse (to confirm)
+const PIPA_SCALE: sp<B-4, m/s> = 0.01m/s;    // velocity per LM PIPA pulse
 
 job servicer {
     priority: 20,
@@ -1557,7 +1574,7 @@ The harness gets the addresses of the named points from the compiler's listing.
                 CA      G4.WC.DISPVAL          # shared data's working copy -> display_value
                 TS      DISPLAY_VALUE
                 TC      PHASCHNG               # (a variant that leaves interrupts inhibited)
-                OCT     04024                  # group 4, phase 2 = countdown entry (encoding to confirm)
+                OCT     00034                  # type A: group 4, phase 3 (odd: one restart entry)
                 CAF     ZERO
                 TS      G4.PENDING             # commit done
                 RELINT
@@ -1567,10 +1584,13 @@ The harness gets the addresses of the named points from the compiler's listing.
 ```
 
 The old state's own working copies aren't copied anywhere: the new state's values replace them
-(rule 4). The restart table entry for (group 4, phase 2) points at `CDWN.BODY`, not at the staging
+(rule 4). The restart table entry for (group 4, phase 3) points at `CDWN.BODY`, not at the staging
 code, so a restart never re-runs the initialisers (rule 2). On a restart, before anything else, the
 runtime checks `G4.PENDING`. If it's set, the runtime redoes the copy and the `PHASCHNG` that
 `CDWN.COMMIT` describes, then restarts group 4 at its new phase (rule 4).
+
+Phase numbers are 7 bits and written in octal (4.7 is followed by 4.10). An even phase is a double
+restart-table entry, with two restart points, so a state's single entry uses an odd phase.
 
 ## 17. Decisions and open questions
 
@@ -1644,12 +1664,17 @@ covers:
 
 ### 17.2 Still open
 
-1. **Luminary facts to confirm** before building on them: `PHASCHNG`'s interrupt handling and
-   parameter encoding; the restart group, core set, VAC area and Waitlist counts; restart phases
-   per group; `DELAYJOB`; `CCS NEWJOB` / `CHANG1`; which output channels GOJAM resets; whether the
-   `THRUST` counter takes changes; RADARUPT timing; the noun table format; `V36` fresh start; the
-   PIPA scale; how P64 hands over to P66 on a ROD click; the interpreter's scaling for `SQRT`,
-   `SIN` and `COS`.
+1. **The throttle command.** Section 13 keeps a journal of the commanded total and sends the
+   difference. Luminary instead sends commanded minus *measured* thrust each pass, which also
+   corrects for the engine's lag and is naturally repeatable after a restart, but makes
+   `$dps::set_thrust` depend on the accelerometer data. Keep the journal (simpler, independent of
+   the servicer) or follow Luminary? Decide by phase 7.
+2. **Driving the landing radar in tests.** yaAGC has no way for a test to raise RADARUPT or load
+   the radar counter, so `$lr` needs another yaAGC patch (architecture.md 11.4). It's needed by
+   phase 9.
+
+The Luminary facts the design relied on were checked against the source; the answers, with file
+and line, are in [luminary-notes.md](luminary-notes.md).
 
 ## 18. Appendix: runtime modules used in this document
 
