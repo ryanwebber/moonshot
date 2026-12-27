@@ -49,62 +49,132 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     let mut pool = Pool::default();
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
+    // Each state's restart phase is the next after `SYSMAIN`'s, in body order.
+    let states: Vec<BodyId> = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State).collect();
+    let committed: IndexVec<BodyId, Vec<SlotId>> = mir.bodies.iter().map(committed_values).collect();
+    // The states something commits into: a `goto`'s target, and main when the start commits it.
+    let mut entered: HashSet<BodyId> = mir.bodies[mir.main].init.map(|_| mir.main).into_iter().collect();
+    for body in mir.bodies.iter() {
+        for block in body.blocks.iter() {
+            if let Terminator::GotoState { state, .. } = block.term {
+                entered.insert(state);
+            }
+        }
+    }
+    let program = Program {
+        instance_of: &instance_of,
+        committed: &committed,
+        entered,
+        phase: mir
+            .bodies
+            .ids()
+            .map(|b| states.iter().position(|&s| s == b).map(|i| Lir::phase_word(i + 1)))
+            .collect(),
+    };
     let instances = mir
         .bodies
         .iter_enumerated()
         .map(|(id, body)| {
-            let (items, scratch) = lower_body(mir, types, facts, verify, &instance_of, id, &mut pool);
+            let (items, scratch) = lower_body(mir, types, facts, verify, &program, id, &mut pool);
             LirBody {
                 body: id,
                 kind: body.kind,
                 name: body.name,
-                frame: frame(body, types, scratch),
+                frame: frame(body, types, scratch, committed[id].clone()),
                 items,
                 span: body.span,
             }
         })
         .collect();
 
-    // The job starts by running main's initialisers, then moves what they staged into main's
-    // values and enters main.
+    // The job starts by entering main, as a `goto` would, but without a commit when there's
+    // nothing to commit: until a commit changes the phase, a restart starts the job again at
+    // `SYSMAIN`, which enters main afresh just the same.
+    let main = mir.main;
     let mut start = vec![Item::Label(Label::Start(StartLabel::Main))];
-    if let Some(init) = mir.bodies[mir.main].init {
+    if let Some(init) = mir.bodies[main].init {
         start.push(insn(Op::Tc, Operand::Label(Label::Entry(instance_of[init])), None));
-        let staged = mir.bodies[init].values();
-        for (from, to) in staged.zip(mir.bodies[mir.main].values()) {
-            let ty = mir.bodies[init].slots[from].ty;
-            for word in 0..u8::try_from(types.words(ty)).expect("a type is a few words") {
-                let slot = |instance, slot| {
-                    Operand::Slot(SlotRef {
-                        instance,
-                        slot: FrameSlot::Mir(slot),
-                        word,
-                    })
-                };
-                start.push(insn(Op::Ca, slot(instance_of[init], from), None));
-                start.push(insn(Op::Ts, slot(instance_of[mir.main], to), None));
-            }
-        }
+        start.extend(commit(Label::Commit(instance_of[main]), None));
     }
+    start.push(insn(Op::Tcf, Operand::Label(Label::Entry(instance_of[main])), None));
+    // `done` commits phase 0, which ends the job's group: a restart then doesn't start it again.
+    start.push(Item::Label(Label::Start(StartLabel::Done)));
+    start.extend(commit(Label::Start(StartLabel::DoneCommit), None));
     start.extend([
-        insn(Op::Tc, Operand::Label(Label::Entry(instance_of[mir.main])), None),
         Item::Label(Label::Start(StartLabel::Exit)),
         insn(Op::Tc, Operand::Runtime(Symbol::Exit), None),
+        Item::Label(Label::Start(StartLabel::DoneCommit)),
+        insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), None),
+        Item::Data(Word::from_bits(0o00001)),
+        insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), None),
     ]);
+    let restarts = std::iter::once(Label::Start(StartLabel::Main))
+        .chain(states.iter().map(|&b| Label::Entry(instance_of[b])))
+        .collect();
     Lir {
-        main: instance_of[mir.main],
+        main: instance_of[main],
         instances,
         start,
+        restarts,
         consts: pool.consts,
     }
+}
+
+/// The job's restart group.
+const GROUP: u16 = 1;
+
+/// A journaled commit through `COMMIT` (docs/runtime.md section 4), once staging is done: the
+/// runtime marks the commit pending, runs `routine`, and clears it, and a restart in the
+/// middle runs the routine again.
+fn commit(routine: Label, span: Option<Span>) -> [Item; 5] {
+    [
+        insn(Op::Inhint, Operand::None, span),
+        insn(Op::Caf, Operand::Cadr(routine), span),
+        insn(Op::Tc, Operand::Runtime(Symbol::Commit), span),
+        Item::Data(Word::from_bits(GROUP)),
+        insn(Op::Relint, Operand::None, span),
+    ]
+}
+
+/// Copies `words` words from `from` to `to`, a word at a time.
+fn copy_words(from: SlotRef, to: SlotRef, words: u8, span: Option<Span>) -> Vec<Item> {
+    (0..words)
+        .flat_map(|word| {
+            [
+                insn(Op::Ca, Operand::Slot(SlotRef { word, ..from }), span),
+                insn(Op::Ts, Operand::Slot(SlotRef { word, ..to }), span),
+            ]
+        })
+        .collect()
 }
 
 fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
     Item::Insn { op, operand, span }
 }
 
+/// What lowering a body needs to know of the others.
+struct Program<'a> {
+    instance_of: &'a IndexVec<BodyId, InstanceId>,
+    /// Each state's values that have a committed copy.
+    committed: &'a IndexVec<BodyId, Vec<SlotId>>,
+    /// Each state's phase word, which its commit routine changes to.
+    phase: IndexVec<BodyId, Option<Word>>,
+    /// The states with a commit routine: those something commits into.
+    entered: HashSet<BodyId>,
+}
+
+/// The values a state's body assigns, which need a committed copy beside the working one
+/// (semantics 6.1): a restart goes back to the values the last commit made.
+fn committed_values(body: &Body) -> Vec<SlotId> {
+    if body.kind != BodyKind::State {
+        return Vec::new();
+    }
+    let written = body.written();
+    body.values().filter(|v| written.contains(v)).collect()
+}
+
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
-fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
+fn frame(body: &Body, types: &Types, scratch: u8, committed: Vec<SlotId>) -> Frame {
     let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a type is a few words");
     let header = matches!(body.kind, BodyKind::Sub | BodyKind::Init).then(|| CallHeader {
         ret_words: words(body.ret),
@@ -122,7 +192,12 @@ fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
             },
         })
         .collect();
-    Frame { header, slots, scratch }
+    Frame {
+        header,
+        slots,
+        scratch,
+        committed,
+    }
 }
 
 /// The constant pool: each distinct word or pair of words once.
@@ -157,6 +232,7 @@ struct Lowerer<'a> {
     traps: Vec<(Label, BlockId, Span)>,
     id: BodyId,
     body: &'a Body,
+    program: &'a Program<'a>,
     instance_of: &'a IndexVec<BodyId, InstanceId>,
     instance: InstanceId,
     items: Vec<Item>,
@@ -192,10 +268,11 @@ fn lower_body(
     types: &Types,
     facts: &Facts,
     verify: bool,
-    instance_of: &IndexVec<BodyId, InstanceId>,
+    program: &Program<'_>,
     id: BodyId,
     pool: &mut Pool,
 ) -> (Vec<Item>, u8) {
+    let instance_of = program.instance_of;
     let body = &mir.bodies[id];
     let instance = instance_of[id];
     let mut l = Lowerer {
@@ -208,6 +285,7 @@ fn lower_body(
         traps: Vec::new(),
         id,
         body,
+        program,
         instance_of,
         instance,
         items: vec![Item::Label(Label::Entry(instance))],
@@ -219,6 +297,19 @@ fn lower_body(
     // none.
     if matches!(body.kind, BodyKind::Sub | BodyKind::Init) {
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
+    }
+    // A state's entry, from a `goto` or a restart, starts its working copies at the committed
+    // values.
+    for &value in &program.committed[id] {
+        let words = l.words(&mir::Operand::Slot(value));
+        let at = |slot| SlotRef { instance, slot, word: 0 };
+        let words = u8::try_from(words).expect("a value is a few words");
+        l.items.extend(copy_words(
+            at(FrameSlot::Committed(value)),
+            at(FrameSlot::Mir(value)),
+            words,
+            Some(body.span),
+        ));
     }
 
     let order: Vec<BlockId> = body.blocks.ids().filter(|&b| facts.live(id, b)).collect();
@@ -251,6 +342,10 @@ fn lower_body(
             Label::Start(StartLabel::Exit)
         };
         l.emit(Op::Tcf, Operand::Label(to), span);
+    }
+
+    if program.entered.contains(&id) {
+        l.commit_routine();
     }
 
     // Keep only the block labels something jumps to.
@@ -1125,10 +1220,67 @@ impl Lowerer<'_> {
                 self.emit(Op::Return, Operand::None, *span);
             }
             Terminator::Done { span } => {
-                self.emit(Op::Tcf, Operand::Label(Label::Start(StartLabel::Exit)), *span);
+                self.emit(Op::Tcf, Operand::Label(Label::Start(StartLabel::Done)), *span);
+            }
+            Terminator::GotoState { state, args, span } => {
+                // The arguments, evaluated in this state, go to the initialisers' parameters;
+                // the initialisers stage the new values; the commit makes them the state's.
+                let target = &self.mir.bodies[*state];
+                if let Some(init) = target.init {
+                    let instance = self.instance_of[init];
+                    for (arg, param) in args.iter().zip(self.mir.bodies[init].params()) {
+                        let to = Operand::Slot(SlotRef {
+                            instance,
+                            slot: FrameSlot::Mir(param),
+                            word: 0,
+                        });
+                        self.copy(arg, to, *span);
+                    }
+                    self.emit(Op::Tc, Operand::Label(Label::Entry(instance)), *span);
+                }
+                let entry = self.instance_of[*state];
+                self.items.extend(commit(Label::Commit(entry), Some(*span)));
+                self.emit(Op::Tcf, Operand::Label(Label::Entry(entry)), *span);
             }
             Terminator::Unreachable { .. } => unreachable!("only reachable blocks are lowered"),
         }
+    }
+
+    /// The state's commit routine, after its code: what its initialisers staged becomes its
+    /// values (the committed copy of one the body assigns), and the phase becomes the one whose
+    /// restart enters the state. It runs under `INHINT`, and again if a restart interrupts it,
+    /// so it only copies.
+    fn commit_routine(&mut self) {
+        let span = Some(self.body.span);
+        self.place(Label::Commit(self.instance));
+        if let Some(init) = self.body.init {
+            let staged = self.mir.bodies[init].values();
+            for (from, to) in staged.zip(self.body.values()) {
+                let words = u8::try_from(self.types.words(self.body.slots[to].ty)).expect("a value is a few words");
+                let dst = if self.program.committed[self.id].contains(&to) {
+                    FrameSlot::Committed(to)
+                } else {
+                    FrameSlot::Mir(to)
+                };
+                let from = SlotRef {
+                    instance: self.instance_of[init],
+                    slot: FrameSlot::Mir(from),
+                    word: 0,
+                };
+                let to = SlotRef {
+                    instance: self.instance,
+                    slot: dst,
+                    word: 0,
+                };
+                self.items.extend(copy_words(from, to, words, span));
+            }
+        }
+        let phase = self.program.phase[self.id].expect("a state has a phase");
+        self.items.extend([
+            insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), span),
+            Item::Data(phase),
+            insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), span),
+        ]);
     }
 
     /// Branches on `l op r`, two numbers of one type or two `bool`s, going to `then` by the jump

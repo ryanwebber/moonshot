@@ -100,7 +100,7 @@ fn lir() {
                 CAE i0.s1
                 XCH i2.s0
                 TC i2
-                TCF SYSEXIT
+                TCF SYSDONE
             i1: sub twice  // body1, frame: 4 words, every instruction once: 22 MCT
               i1:
                 EXTEND QXCH i1.ra
@@ -127,9 +127,22 @@ fn lir() {
                 RETURN
             start:
               SYSMAIN:
-                TC i0
+                TCF i0
+              SYSDONE:
+                INHINT
+                CAF CADR(SYSCMT0)
+                TC COMMIT
+                OCT 00001
+                RELINT
               SYSEXIT:
                 TC EXIT
+              SYSCMT0:
+                TC PHSCHNGX
+                OCT 00001
+                TCF SWRETURN
+            restarts:
+              OCT 00031 -> SYSMAIN
+              OCT 00051 -> i0
             consts:
               k0 = 1
               k1 = 2
@@ -191,7 +204,7 @@ fn assembly() {
             		XCH	W0000002 + 1
             		TC	F0000002
             		# done;
-            		TCF	SYSEXIT
+            		TCF	SYSDONE
 
             # SUB twice (main.moon:7:5)
             		# sub twice(n: int) -> int {
@@ -227,12 +240,23 @@ fn assembly() {
             		QXCH	W0000002 + 0
             		RETURN
 
-            SYSMAIN		TC	S0000000
+            SYSMAIN		TCF	S0000000
+            SYSDONE		INHINT
+            		CAF	CADRS + 0
+            		TC	COMMIT
+            		OCT	00001
+            		RELINT
             SYSEXIT		TC	EXIT
+            SYSCMT0		TC	PHSCHNGX
+            		OCT	00001
+            		TCF	SWRETURN
 
             # CONSTANT POOL
             CONSTS		OCT	00001		# 1
             		OCT	00002		# 2
+
+            # THE COMMIT ROUTINES, FOR COMMIT
+            CADRS		CADR	SYSCMT0
         "}
     );
 }

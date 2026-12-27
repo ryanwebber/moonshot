@@ -542,7 +542,10 @@ impl<'a> Analysis<'a> {
                     (*else_, self.refine(env, *cond, false)),
                 ]
             }
-            Terminator::Return { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => Vec::new(),
+            Terminator::Return { .. }
+            | Terminator::Done { .. }
+            | Terminator::GotoState { .. }
+            | Terminator::Unreachable { .. } => Vec::new(),
         }
     }
 

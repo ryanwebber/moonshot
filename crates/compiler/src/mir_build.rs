@@ -396,6 +396,11 @@ impl Builder<'_> {
                 self.end_path(Terminator::Return { value, span });
             }
             StmtKind::Done => self.end_path(Terminator::Done { span }),
+            StmtKind::Goto { state, args } => {
+                let args = self.args(*state, args);
+                let state = self.body_of[*state];
+                self.end_path(Terminator::GotoState { state, args, span });
+            }
             StmtKind::Asm { op, operand, effect } => {
                 let operand = match operand {
                     hir::AsmOperand::None => mir::AsmOperand::None,
@@ -1038,20 +1043,25 @@ impl Builder<'_> {
         }
     }
 
+    /// The arguments to `callee`'s parameters, in their order. Every argument is evaluated, in
+    /// the order written, before any parameter is written: an argument may call the same sub
+    /// and overwrite its parameters.
+    fn args(&mut self, callee: FnId, args: &[hir::Arg]) -> Vec<Operand> {
+        let mut values: Vec<Option<Operand>> = vec![None; self.hir.fns[callee].params().len()];
+        for arg in args {
+            values[arg.param.index()] = Some(self.value(&arg.value));
+        }
+        values
+            .into_iter()
+            .map(|v| v.expect("HIR checked every parameter is given"))
+            .collect()
+    }
+
     fn call(&mut self, dst: Option<SlotId>, e: &hir::Expr) {
         let ExprKind::Call { callee, args } = &e.kind else {
             unreachable!("only called for calls");
         };
-        // Every argument is evaluated, in the order written, before any parameter is
-        // written: an argument may call the same sub and overwrite its parameters.
-        let mut values: Vec<Option<Operand>> = vec![None; self.hir.fns[*callee].params().len()];
-        for arg in args {
-            values[arg.param.index()] = Some(self.value(&arg.value));
-        }
-        let args = values
-            .into_iter()
-            .map(|v| v.expect("HIR checked every parameter is given"))
-            .collect();
+        let args = self.args(*callee, args);
         self.push(Stmt::Call {
             dst,
             callee: self.body_of[*callee],

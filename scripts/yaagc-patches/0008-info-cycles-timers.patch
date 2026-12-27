@@ -1,0 +1,68 @@
+yaAGC: `info cycles` also reports the MCTs the timers took.
+
+CycleCounter includes the MCT each timer increment steals (TIME1 and
+TIME3 every 10 ms, TIME5 and TIME4 out of phase with them, TIME6 when
+enabled). A test timing straight-line code between two breakpoints
+counted one more MCT whenever a tick fell between them, so a change to
+the start code that moved the program by a few MCTs broke cost tests
+that had nothing to do with it. `info cycles` now prints
+`cycles = N timers = M`, M being the MCTs of N the timers took, and the
+harness can subtract them.
+
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -519,6 +519,10 @@
+ // where it was, doesn't report the same breakpoint again.
+ int InstructionStarted = 1;
+ 
++// moonshot: the MCTs taken by incrementing the timers (TIME1 to TIME6), which CycleCounter
++// includes. `info cycles` reports both, so a test can time code without the timers' ticks.
++uint64_t TimerCycles = 0;
++
+ //-----------------------------------------------------------------------------
+ // DSKY handling constants and variables.
+ #define DSKY_OVERFLOW 81920
+@@ -2185,6 +2189,9 @@
+               State->InputChannel[077] |= CH77_TC_TRAP;
+             }
+ 
++          // moonshot: count the MCTs the timers below take, for TimerCycles.
++          int TimerDelayBefore = State->ExtraDelay;
++
+           // Now that that's taken care of...
+           // Update the 10 ms. timers TIME1 and TIME3.
+           // Recall that the registers are in AGC integer format,
+@@ -2232,6 +2239,8 @@
+                   CpuWriteIO(State, 013, State->InputChannel[013] & 037777);
+                 }
+             }
++
++          TimerCycles += State->ExtraDelay - TimerDelayBefore;
+ 
+           // Check for HANDRUPT conditions (the actually timing is very slightly off
+           // from this, but not enough to matter). The traps are reset upon triggering.
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -546,6 +546,7 @@
+ void agc_gojam (agc_t * State);   /* moonshot */
+ extern FILE *IoLog;               /* moonshot: --io-log */
+ extern int InstructionStarted;     /* moonshot: an instruction began since the last breakpoint */
++extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments took */
+ int agc_engine_init (agc_t * State, const char *RomImage,
+ 		     const char *CoreDump, int AllOrErasable);
+ int agc_load_binfile(agc_t *Stage, const char *RomImage);
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -1204,8 +1204,10 @@
+ static GdbmiResult
+ GdbmiHandleInfoCycles (int i)
+ {
+-  /* moonshot: the MCTs executed since the AGC started. */
+-  printf ("cycles = " FORMAT_64U "\n", (unsigned long long) State->CycleCounter);
++  /* moonshot: the MCTs executed since the AGC started, and how many of them the timers'
++     increments took. */
++  printf ("cycles = " FORMAT_64U " timers = " FORMAT_64U "\n",
++	  (unsigned long long) State->CycleCounter, (unsigned long long) TimerCycles);
+   return (GdbmiCmdDone);
+ }
+ 

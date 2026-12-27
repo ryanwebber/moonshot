@@ -8,7 +8,7 @@ use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
     OnError,
-    layout::{CONSTS, Layout},
+    layout::{CADRS, CONSTS, Layout},
     lir::{FrameSlot, Item, Label, Lir, Operand, SlotUse, words_text},
     mir::BodyKind,
     symbol::Interner,
@@ -50,6 +50,17 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         if body.frame.scratch > 0 {
             parts.push((FrameSlot::Scratch, body.frame.scratch, "SCRATCH".to_string()));
         }
+        for &slot in &body.frame.committed {
+            let SlotUse::Value(crate::mir::ValueOrigin::Declared(name)) = body.frame.slots[slot].what else {
+                unreachable!("only a value has a committed copy")
+            };
+            let words = body.frame.slots[slot].words;
+            parts.push((
+                FrameSlot::Committed(slot),
+                words,
+                format!("COMMITTED VALUE '{}'", interner.get(name)),
+            ));
+        }
         for (i, (slot, words, what)) in parts.iter().enumerate() {
             let label = (i == 0).then_some(ws.label.as_str());
             // `ERASE +N` reserves N + 1 words.
@@ -89,6 +100,29 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         }
     }
 
+    let cadrs = lir.cadrs();
+    if !cadrs.is_empty() {
+        code.push_str("\n# THE COMMIT ROUTINES, FOR COMMIT\n");
+        for (i, label) in cadrs.iter().enumerate() {
+            line(&mut code, (i == 0).then_some(CADRS), &format!("CADR\t{}", e.label(label)));
+        }
+    }
+
+    // Group 1's restart table: each restart starts the job again, as a NOVAC job (a negative
+    // priority) at priority 20, where its phase says.
+    let mut restarts = String::new();
+    for (i, label) in lir.restarts.iter().enumerate() {
+        let phase = Lir::phase_word(i).bits() >> 3;
+        let spot = (i == 0).then_some("1.3SPOT");
+        line(
+            &mut restarts,
+            spot,
+            &format!("OCT\t57777\t\t# 1.{phase:o}: -PRIO20, {}.", e.label(label)),
+        );
+        line(&mut restarts, None, &format!("2CADR\t{}", e.label(label)));
+        restarts.push('\n');
+    }
+
     // The policy reaches the template only as `CHKPOL`'s value.
     let chkpol_comment = match on_error {
         OnError::Abort => "A FAILED CHECK ABORTS THE PROGRAM AT EXIT.",
@@ -99,7 +133,8 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         chkpol = on_error.chkpol(),
         chkpol_comment = chkpol_comment,
         data = data,
-        code = code
+        code = code,
+        restarts = restarts
     )
 }
 
@@ -166,7 +201,7 @@ impl Emitter<'_> {
     fn label(&self, label: &Label) -> String {
         match label {
             Label::Entry(f) => self.layout.entries[*f].clone(),
-            Label::Block(..) | Label::Local(..) => self.layout.labels[label].clone(),
+            Label::Block(..) | Label::Local(..) | Label::Commit(..) => self.layout.labels[label].clone(),
             Label::Start(start) => start.name().to_string(),
         }
     }
@@ -183,6 +218,7 @@ impl Emitter<'_> {
             Operand::L => "L".to_string(),
             Operand::TestWord(n) => format!("TESTW{n}"),
             Operand::Runtime(symbol) => symbol.name().to_string(),
+            Operand::Cadr(label) => address(CADRS, self.layout.cadrs[label] as usize),
         }
     }
 }
@@ -271,7 +307,7 @@ mod tests {
             .filter_map(|l| l.split_whitespace().next())
             .collect();
         for symbol in Symbol::ALL {
-            let start_code = matches!(symbol, Symbol::Sysmain | Symbol::Sysexit);
+            let start_code = matches!(symbol, Symbol::Sysmain | Symbol::Sysdone | Symbol::Sysexit);
             let defined = template.contains(&symbol.name());
             assert_eq!(defined, symbol.is_the_programs() && !start_code, "{symbol} in the template");
             if defined {

@@ -1,0 +1,12 @@
+error[E0805]: `helper` is a sub, not a state
+ --> tests/programs/err_goto_not_a_state.moon:3:10
+  |
+3 |     goto helper();
+  |          ^^^^^^ `goto` enters a state
+...
+6 | sub helper() {
+  |     ------ the sub is defined here
+  |
+  = help: call it: `helper(…);`
+
+error: could not compile: 1 error

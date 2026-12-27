@@ -139,6 +139,8 @@ pub struct Observation {
 pub struct Hit {
     pub label: String,
     pub cycle: u64,
+    /// The MCTs of `cycle` the timers' increments took (TIME1 to TIME6).
+    pub timers: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +170,16 @@ impl Observation {
         let start = self.hits.iter().position(|hit| hit.label == from)?;
         let end = self.hits[start + 1..].iter().find(|hit| hit.label == to)?;
         Some(end.cycle - self.hits[start].cycle)
+    }
+
+    /// As [`Self::cycles_between`], less the MCTs the timers' increments took between them: what
+    /// the code itself cost, wherever the 10 ms ticks fell.
+    #[must_use]
+    pub fn code_cycles_between(&self, from: &str, to: &str) -> Option<u64> {
+        let start = self.hits.iter().position(|hit| hit.label == from)?;
+        let end = self.hits[start + 1..].iter().find(|hit| hit.label == to)?;
+        let start = &self.hits[start];
+        Some((end.cycle - start.cycle) - (end.timers - start.timers))
     }
 
     /// The writes to one channel.
@@ -263,7 +275,7 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
 
     let mut answer = debugger.command("run")?;
     loop {
-        let cycle = read_cycles(debugger)?;
+        let (cycle, timers) = read_cycles(debugger)?;
         observation.cycles = cycle;
 
         // A breakpoint and the stop cycle can fall on the same instruction: yaAGC reports both.
@@ -280,6 +292,7 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
                 observation.hits.push(Hit {
                     label: label.to_string(),
                     cycle,
+                    timers,
                 });
             }
             if Some(label) == stop {
@@ -332,13 +345,20 @@ fn act(debugger: &mut Debugger, action: Action) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_cycles(debugger: &mut Debugger) -> anyhow::Result<u64> {
+/// The cycle count, and how much of it the timers took: `cycles = N timers = M`.
+fn read_cycles(debugger: &mut Debugger) -> anyhow::Result<(u64, u64)> {
     let answer = debugger.command("info cycles")?;
-    answer
-        .trim()
-        .strip_prefix("cycles = ")
-        .and_then(|n| n.parse().ok())
-        .with_context(|| format!("`info cycles` answered {:?}", answer.trim()))
+    parse_cycles(answer.trim()).with_context(|| {
+        format!(
+            "`info cycles` answered {:?} (is .agc-tools stale? rerun scripts/install-agc-tools.sh)",
+            answer.trim()
+        )
+    })
+}
+
+fn parse_cycles(answer: &str) -> Option<(u64, u64)> {
+    let (cycles, timers) = answer.strip_prefix("cycles = ")?.split_once(" timers = ")?;
+    Some((cycles.parse().ok()?, timers.parse().ok()?))
 }
 
 /// The label in `Breakpoint 2, EXIT () at add.agc:141`.
@@ -392,19 +412,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_info_cycles() {
+        assert_eq!(parse_cycles("cycles = 774 timers = 3"), Some((774, 3)));
+        assert_eq!(parse_cycles("cycles = 774"), None);
+    }
+
+    #[test]
     fn measures_between_points() {
         let observation = Observation {
             hits: ["A", "B", "A", "B"]
                 .iter()
-                .zip([10, 16, 30, 40])
-                .map(|(label, cycle)| Hit {
+                .zip([(10, 0), (16, 1), (30, 2), (40, 4)])
+                .map(|(label, (cycle, timers))| Hit {
                     label: label.to_string(),
                     cycle,
+                    timers,
                 })
                 .collect(),
             ..Default::default()
         };
         assert_eq!(observation.cycles_between("A", "B"), Some(6));
+        assert_eq!(observation.code_cycles_between("A", "B"), Some(5));
         assert_eq!(observation.cycles_between("B", "C"), None);
     }
 

@@ -1,0 +1,10 @@
+error[E0804]: `helper` is a sub, and only a state can `goto`
+ --> tests/programs/err_goto_in_sub.moon:8:5
+  |
+8 |     goto main();
+  |     ^^^^^^^^^^^ goto here
+  |
+  = note: a sub runs to completion, and returns to its caller
+  = help: return to the state, and `goto` from there
+
+error: could not compile: 1 error

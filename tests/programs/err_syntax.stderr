@@ -1,7 +1,7 @@
-error[E0002]: unexpected `goto`
+error[E0002]: unexpected `else`
  --> tests/programs/err_syntax.moon:5:5
   |
-5 |     goto other();
+5 |     else;
   |     ^^^^ expected a statement or `}`
 
 error: could not compile: 1 error

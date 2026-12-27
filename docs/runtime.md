@@ -76,8 +76,11 @@ and then defines:
 | `EXIT` | Where a test program ends. The harness stops there. |
 
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
-`RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`), a `PROGSTRT` that starts `SYSMAIN` as a `NOVAC` job at priority 20, a
-`PROGSAFE` that does nothing, and restart tables with every group at `NOSPOT`. It also has what
+`RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`), a `PROGSTRT` that sets group 1 to phase 3 with `PHSCHNGX` and starts `SYSMAIN` as a `NOVAC` job at priority 20, a
+`PROGSAFE` that does nothing, and restart tables with group 1's 3SPOT entries (phase 3 restarts
+`SYSMAIN`, phase 5 and up each a state's entry, all as `NOVAC` jobs at priority 20) and every
+other group at `NOSPOT`. Each state's commit routine, and `SYSCMT0` for `done` (phase 0), is the
+only other place the program changes phase (docs/ir.md, "Commits"). It also has what
 compiled code uses beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of
 the `dp` in A and L agree in sign, `LIMIT`, which replaces it with the largest value of its sign
 (the saturated value of a failed or `saturate`d operation), and the test words `ASSRTVAL` and `TESTW0` to `TESTW15`. Its code and

@@ -219,7 +219,8 @@ fn hazard_after(body: &Body, run: &Run) -> Option<Hazard> {
             return Some(Hazard::Stmt(Point { block: at.block, stmt }));
         }
         match &block.term {
-            Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
+            // `done` and `goto` are checkpoints.
+            Terminator::Done { .. } | Terminator::GotoState { .. } | Terminator::Unreachable { .. } => {}
             // A state has no `return`, and a sub's is where its caller takes over.
             Terminator::Return { .. } => {}
             term @ (Terminator::Goto { .. } | Terminator::Branch { .. }) => {

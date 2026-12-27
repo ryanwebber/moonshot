@@ -3,7 +3,10 @@
 //! before it, and every `if`, loop, `and` and `or` is blocks joined by terminators. `build` makes
 //! it from HIR.
 
-use std::fmt::{self, Write};
+use std::{
+    collections::HashSet,
+    fmt::{self, Write},
+};
 
 use agc::{
     Op,
@@ -59,6 +62,36 @@ impl Body {
     /// The parameters' slots, in declaration order.
     pub fn params(&self) -> impl ExactSizeIterator<Item = SlotId> + use<> {
         (0..self.param_count as usize).map(SlotId::new)
+    }
+
+    /// The slots some statement writes.
+    pub fn written(&self) -> HashSet<SlotId> {
+        let mut written = HashSet::new();
+        for block in self.blocks.iter() {
+            for stmt in &block.stmts {
+                match stmt {
+                    Stmt::Assign { dst, .. } => {
+                        written.insert(dst.slot());
+                    }
+                    Stmt::Call { dst: Some(dst), .. } => {
+                        written.insert(*dst);
+                    }
+                    Stmt::Asm {
+                        op,
+                        operand: AsmOperand::Slot(s),
+                        ..
+                    } if op.writes_operand() => {
+                        written.insert(*s);
+                    }
+                    Stmt::Call { dst: None, .. }
+                    | Stmt::Asm { .. }
+                    | Stmt::SetRaw { .. }
+                    | Stmt::Fail { .. }
+                    | Stmt::Alarm { .. } => {}
+                }
+            }
+        }
+        written
     }
 
     /// The `Value` slots: a state's values, or the staged values its initialisers write. They
@@ -394,9 +427,18 @@ pub enum Terminator {
         value: Option<Operand>,
         span: Span,
     },
-    /// A state is done: its job ends. With one job and no states to go to yet, that ends the
-    /// program.
+    /// A state is done: its job ends, with a commit to phase 0 so a restart doesn't start it
+    /// again. With one job, that ends the program.
     Done {
+        span: Span,
+    },
+    /// `goto state(args)`: a checkpoint. `args` are in the parameters' order of `state`'s
+    /// initialisers, evaluated in the old state; then the initialisers stage the new values, a
+    /// journaled commit makes them and the new restart phase current, and `state`'s body starts
+    /// afresh (semantics 6.1, rule 4). A restart before the commit resumes the old state.
+    GotoState {
+        state: BodyId,
+        args: Vec<Operand>,
         span: Span,
     },
     /// No path reaches here. `span` is where the code would fall through: the end of the
@@ -413,7 +455,10 @@ impl Terminator {
         match self {
             Terminator::Goto { target, .. } => vec![*target],
             Terminator::Branch { then, else_, .. } => vec![*then, *else_],
-            Terminator::Return { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => Vec::new(),
+            Terminator::Return { .. }
+            | Terminator::Done { .. }
+            | Terminator::GotoState { .. }
+            | Terminator::Unreachable { .. } => Vec::new(),
         }
     }
 
@@ -424,6 +469,7 @@ impl Terminator {
             | Terminator::Branch { span, .. }
             | Terminator::Return { span, .. }
             | Terminator::Done { span }
+            | Terminator::GotoState { span, .. }
             | Terminator::Unreachable { span } => *span,
         }
     }
@@ -796,6 +842,8 @@ impl BodyVerifier<'_> {
             (Terminator::Return { .. }, BodyKind::State) => return Err("a state returns".to_string()),
             (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
             (Terminator::Done { .. }, BodyKind::Init) => return Err("initialisers are done".to_string()),
+            (Terminator::GotoState { .. }, BodyKind::Sub) => return Err("a sub has a goto".to_string()),
+            (Terminator::GotoState { .. }, BodyKind::Init) => return Err("initialisers have a goto".to_string()),
             _ => {}
         }
         for target in term.successors() {
@@ -837,6 +885,29 @@ impl BodyVerifier<'_> {
                     }
                 }
             },
+            Terminator::GotoState { state, args, .. } => {
+                let Some(target) = self.mir.bodies.get(*state) else {
+                    return Err(format!("goto to unknown {state}"));
+                };
+                if target.kind != BodyKind::State {
+                    return Err(format!("goto to {state}, which isn't a state"));
+                }
+                let params: Vec<TyId> = match target.init {
+                    Some(init) => {
+                        let init = &self.mir.bodies[init];
+                        init.params().map(|p| init.slots[p].ty).collect()
+                    }
+                    None => Vec::new(),
+                };
+                if args.len() != params.len() {
+                    return Err(format!("goto to {state} has the wrong number of arguments"));
+                }
+                for (arg, ty) in args.iter().zip(params) {
+                    if self.operand(arg)? != erased(self.types.get(ty)) {
+                        return Err(format!("goto to {state}: an argument has the wrong type"));
+                    }
+                }
+            }
             Terminator::Goto { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
         }
         Ok(())
@@ -896,6 +967,10 @@ fn term_text(term: &Terminator, names: Names<'_>) -> String {
         Terminator::Return { value: None, .. } => "return".to_string(),
         Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op, Some(names))),
         Terminator::Done { .. } => "done".to_string(),
+        Terminator::GotoState { state, args, .. } => {
+            let args: Vec<String> = args.iter().map(|a| operand_text(a, Some(names))).collect();
+            format!("goto state {state}({})", args.join(", "))
+        }
         Terminator::Unreachable { .. } => "unreachable".to_string(),
     }
 }

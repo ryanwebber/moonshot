@@ -175,6 +175,10 @@ codes! {
     ValueWithoutParameter = "E0802",
     /// A state declares a value twice.
     DuplicateValue = "E0803",
+    /// `goto` in a sub.
+    GotoInSub = "E0804",
+    /// `goto` to something that isn't a state.
+    GotoNotAState = "E0805",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

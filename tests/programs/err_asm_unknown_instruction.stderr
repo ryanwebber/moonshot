@@ -4,6 +4,6 @@ error[E0301]: unknown instruction `WAND`
 3 |     @asm WAND ASSRTVAL;
   |          ^^^^ not an instruction @asm knows
   |
-  = help: @asm knows AD, ADS, BZF, BZMF, CA, CAE, CAF, CCS, CS, DAS, DCA, DCS, DV, DXCH, LXCH, MASK, MP, QXCH, SU, TC, TCF, TS, XCH, NOOP, RETURN
+  = help: @asm knows AD, ADS, BZF, BZMF, CA, CAE, CAF, CCS, CS, DAS, DCA, DCS, DV, DXCH, LXCH, MASK, MP, QXCH, SU, TC, TCF, TS, XCH, NOOP, INHINT, RELINT, RETURN
 
 error: could not compile: 1 error

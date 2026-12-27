@@ -74,7 +74,7 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
 /// that can start a statement (or an expression) is expected, they're named as one.
 fn expected_text(expected: &[String]) -> String {
     const EXPRESSION: &[&str] = &["identifier", "number", "(", "[", "-", "~", "not", "true", "false"];
-    const STATEMENT: &[&str] = &["let", "var", "return", "done", "@asm", "if", "for", "while", "match"];
+    const STATEMENT: &[&str] = &["let", "var", "return", "done", "goto", "@asm", "if", "for", "while", "match"];
     let tokens: Vec<&str> = expected.iter().map(|name| name.trim_matches('"')).collect();
     let has_all = |group: &[&str]| group.iter().all(|t| tokens.contains(t));
     let (group, members): (Option<&str>, Vec<&str>) = if has_all(EXPRESSION) && has_all(STATEMENT) {
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(
             errors,
             vec![
-                "test.moon:2:5: unexpected `goto` (expected a statement or `}`)",
+                "test.moon:2:11: unexpected `;` (expected `::` or `(`)",
                 "test.moon:3:9: unexpected `=` (expected a name)",
             ]
         );
@@ -416,6 +416,8 @@ mod tests {
                 for k in 1..n + 1 { i = i + k; }
                 while i > 0 bound 10 { i = i - 1; } else { done; }
                 while true bound 2 { }
+                goto main();
+                goto count(from: n - 1);
                 done;
             }
         "});
@@ -442,6 +444,8 @@ mod tests {
                 ast::StmtKind::For { .. },
                 ast::StmtKind::While { else_: Some(_), .. },
                 ast::StmtKind::While { else_: None, .. },
+                ast::StmtKind::Goto { .. },
+                ast::StmtKind::Goto { .. },
                 ast::StmtKind::Done,
             ]
         ));

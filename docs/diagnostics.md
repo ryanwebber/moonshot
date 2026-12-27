@@ -76,9 +76,9 @@ the analyses.
 | E0403 | A `once` call in a sub is the last thing it does before it returns, so the rule at the sub's call site covers it (semantics 6.4) | `err_once_not_last` |
 | E0404 | A state's initialisers call only `repeatable` functions, since a restart while staging runs them again (semantics 6.4) | `err_once_in_initialiser` |
 | **Control flow** | | |
-| E0501 | A state ends with `done` (or, later, `goto`), never `return` | `err_return_in_state` |
+| E0501 | A state ends with `done` or `goto`, never `return` | `err_return_in_state` |
 | E0502 | Only a state can be `done` | `err_done_in_sub` |
-| E0503 | Every path through a state ends in `done` | `err_missing_done` |
+| E0503 | Every path through a state ends in `done` or `goto` | `err_missing_done` |
 | E0504 | A `for` range and a `while` bound are constants, and so are a type range's ends | `err_not_constant`, `err_ranged_types` |
 | E0505 | A `for` range isn't empty: `lo..hi` needs `lo <= hi`, and so does a type range | `err_empty_range`, `err_ranged_types` |
 | E0506 | A `while` bound is at least 1 | `err_bad_bound` |
@@ -94,6 +94,8 @@ the analyses.
 | E0801 | A state's body reads its values, not its parameters: only the `[values]` initialisers read parameters (semantics 6.1, rule 1). `[x]` keeps the parameter `x` as a value | `err_param_in_body` |
 | E0802 | The shorthand value `[x]` keeps a parameter `x` of the same name, so the state has one | `err_value_without_parameter` |
 | E0803 | A state declares each value once | `err_duplicate_value` |
+| E0804 | Only a state can `goto`: a sub runs to completion (semantics 4) | `err_goto_in_sub` |
+| E0805 | `goto` names a state, of the program's | `err_goto_not_a_state` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

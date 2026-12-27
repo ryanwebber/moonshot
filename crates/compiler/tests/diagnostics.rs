@@ -80,11 +80,11 @@ fn recursion_points_at_every_call_in_the_cycle() {
 fn a_syntax_error_stops_before_resolution() {
     let text = indoc! {"
         state main () [] {
-            goto other;
+            let x = ;
             $tests::exit_with(value: missing);
         }
     "};
     let rendered = render(text);
-    assert!(rendered.starts_with("error[E0002]: unexpected `goto`"), "{rendered}");
+    assert!(rendered.starts_with("error[E0002]: unexpected `;`"), "{rendered}");
     assert!(!rendered.contains("E0104"), "{rendered}");
 }

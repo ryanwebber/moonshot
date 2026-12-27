@@ -261,6 +261,10 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Return(value) => StmtKind::Return(self.return_value(value, span)),
+            StmtKind::Goto { state, args } => match self.args(state, args) {
+                Ok(args) => StmtKind::Goto { state, args },
+                Err(reported) => StmtKind::Expr(error_expr(reported, span)),
+            },
             kind @ (StmtKind::Done | StmtKind::Asm { .. }) => kind,
         };
         Stmt { kind, span }
@@ -1480,6 +1484,15 @@ impl Checker<'_> {
     /// A call: `resolve` has matched its arguments to parameters, each of which they must convert
     /// to.
     fn call(&mut self, callee: FnId, args: Vec<Arg>, span: Span) -> Expr {
+        match self.args(callee, args) {
+            Ok(args) => self.typed(ExprKind::Call { callee, args }, self.fns[callee].ret, span),
+            Err(reported) => error_expr(reported, span),
+        }
+    }
+
+    /// The arguments of a call to `callee` or a `goto` to it, each converted to its
+    /// parameter's type.
+    fn args(&mut self, callee: FnId, args: Vec<Arg>) -> Result<Vec<Arg>, ErrorReported> {
         let mut reported = None;
         let args = args
             .into_iter()
@@ -1493,10 +1506,10 @@ impl Checker<'_> {
                 Arg { param: arg.param, value }
             })
             .collect();
-        if let Some(reported) = reported {
-            return error_expr(reported, span);
+        match reported {
+            Some(reported) => Err(reported),
+            None => Ok(args),
         }
-        self.typed(ExprKind::Call { callee, args }, self.fns[callee].ret, span)
     }
 
     /// `clamp(x, lo: a, hi: b)`: `x`'s type less its range, which `a` and `b` convert to, and in

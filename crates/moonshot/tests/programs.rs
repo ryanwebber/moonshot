@@ -164,10 +164,10 @@ fn exit_idles_without_restarting() {
     let seconds = 0.2;
     let observation = toolchain
         .assemble(assembly, &dir, name)
-        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &Script::for_seconds(seconds).point(agc::runtime::SYSEXIT)))
+        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &Script::for_seconds(seconds).point(agc::runtime::SYSDONE)))
         .unwrap_or_else(|e| panic!("{e:#}"));
     assert!(
-        observation.hits.iter().any(|hit| hit.label == agc::runtime::SYSEXIT),
+        observation.hits.iter().any(|hit| hit.label == agc::runtime::SYSDONE),
         "never reached SYSEXIT:\n{}",
         observation.transcript
     );
@@ -177,7 +177,7 @@ fn exit_idles_without_restarting() {
 
 /// For code with no branches or calls (so `wrap`, which has no check), the LIR's static cost
 /// (each instruction once, as the `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
-/// against yaAGC: from `SYSMAIN` to `SYSEXIT` is the start code's `TC` into `main`, then `main`.
+/// against yaAGC: from `SYSMAIN` to `SYSDONE` is the start code's `TC` into `main`, then `main`.
 #[test]
 fn straight_line_cost_matches_yaagc() {
     straight_line_cost(
@@ -238,27 +238,27 @@ fn straight_line_cost(name: &str, source: &str) {
     let lir = compilation
         .lir()
         .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
-    let expected = u64::from(agc::Op::Tc.cost() + compiler::lir::cost(&lir.instances[lir.main].items));
+    let expected = u64::from(agc::Op::Tcf.cost() + compiler::lir::cost(&lir.instances[lir.main].items));
 
     let assembly = compilation.assembly().expect("it compiles");
     let dir = WorkDir::new(name).unwrap();
     let script = Script::for_seconds(0.1)
         .point(agc::runtime::SYSMAIN)
-        .point(agc::runtime::SYSEXIT);
+        .point(agc::runtime::SYSDONE);
     let observation = toolchain
         .assemble(assembly, &dir, name)
         .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &script))
         .unwrap_or_else(|e| panic!("{e:#}"));
     let measured = observation
-        .cycles_between(agc::runtime::SYSMAIN, agc::runtime::SYSEXIT)
-        .unwrap_or_else(|| panic!("didn't go from SYSMAIN to SYSEXIT:\n{}", observation.transcript));
-    eprintln!("{name}: {measured} MCT from SYSMAIN to SYSEXIT");
+        .code_cycles_between(agc::runtime::SYSMAIN, agc::runtime::SYSDONE)
+        .unwrap_or_else(|| panic!("didn't go from SYSMAIN to SYSDONE:\n{}", observation.transcript));
+    eprintln!("{name}: {measured} MCT from SYSMAIN to SYSDONE");
     assert_eq!(measured, expected, "{}", compilation.dump(compiler::Stage::Lir).unwrap());
 }
 
 /// What each way of handling a failure costs, on the path that fits and the one that doesn't:
 /// the table in docs/ir.md ("What checks cost"), measured on yaAGC. Each case is one statement, and
-/// its cost is the run from `SYSMAIN` to `SYSEXIT` less the same program without it. A failing
+/// its cost is the run from `SYSMAIN` to `SYSDONE` less the same program without it. A failing
 /// case runs under `continue`, so it includes `CHKFAIL` recording its first code.
 ///
 /// The second table is checks range analysis proved can't fail, on ranged variables: each lowers
@@ -319,14 +319,14 @@ fn check_costs_match_yaagc() {
         let dir = WorkDir::new(name).unwrap();
         let script = Script::for_seconds(0.1)
             .point(agc::runtime::SYSMAIN)
-            .point(agc::runtime::SYSEXIT);
+            .point(agc::runtime::SYSDONE);
         let observation = toolchain
             .assemble(assembly, &dir, name)
             .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &script))
             .unwrap_or_else(|e| panic!("{e:#}"));
         observation
-            .cycles_between(agc::runtime::SYSMAIN, agc::runtime::SYSEXIT)
-            .unwrap_or_else(|| panic!("{name} didn't go from SYSMAIN to SYSEXIT:\n{}", observation.transcript))
+            .code_cycles_between(agc::runtime::SYSMAIN, agc::runtime::SYSDONE)
+            .unwrap_or_else(|| panic!("{name} didn't go from SYSMAIN to SYSDONE:\n{}", observation.transcript))
     };
     let mut wrong = Vec::new();
     for (table, prelude, setup, cases) in [("check_cost", "", SETUP, CASES), ("proven_cost", TYPES, RANGED, PROVEN)] {

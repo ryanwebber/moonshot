@@ -7,6 +7,6 @@ error[E0108]: `main` is a state, not a sub
 7 |     main();
   |     ^^^^ a state can't be called
   |
-  = note: a state is entered with `goto`, which arrives in phase 3
+  = help: enter it with `goto main(…);`
 
 error: could not compile: 1 error

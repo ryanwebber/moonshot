@@ -1178,6 +1178,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 }
                 StmtKind::Done
             }
+            ast::StmtKind::Goto { state, args } => self.resolve_goto(scope, state, args, stmt.span)?,
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm)?,
             ast::StmtKind::Error => return None,
         })
@@ -1744,7 +1745,7 @@ impl<'ast> Resolver<'_, 'ast> {
                     "a state can't be called",
                 )
                 .with_secondary(defined, "the state is defined here")
-                .with_note("a state is entered with `goto`, which arrives in phase 3"),
+                .with_help(format!("enter it with `goto {callee_name}(…);`")),
             );
             self.resolve_args_for_errors(scope, args);
             return ExprKind::Error(reported);
@@ -1766,6 +1767,77 @@ impl<'ast> Resolver<'_, 'ast> {
             Some(reported) => ExprKind::Error(reported),
             None => ExprKind::Call { callee, args },
         }
+    }
+
+    /// `goto S(args)`: from a state, to a state of the entry module, with its parameters given as
+    /// in a call. `None` once an error is reported.
+    fn resolve_goto(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> Option<StmtKind> {
+        if self.fns[scope.f].kind == FnKind::Sub {
+            let name = self.fn_name(scope.f);
+            self.error(
+                Diagnostic::error(
+                    Code::GotoInSub,
+                    format!("`{name}` is a sub, and only a state can `goto`"),
+                    span,
+                    "goto here",
+                )
+                .with_note("a sub runs to completion, and returns to its caller")
+                .with_help("return to the state, and `goto` from there"),
+            );
+            self.resolve_args_for_errors(scope, args);
+            return None;
+        }
+        let symbol = self.interner.intern(&path.name.name);
+        let state = match (&path.module, self.defs.get(&(scope.module, symbol))) {
+            (None, Some(&Def::Fn(f))) if self.fns[f].kind == FnKind::State => f,
+            (None, Some(&Def::Fn(f))) => {
+                let defined = self.fns[f].span;
+                self.error(
+                    Diagnostic::error(
+                        Code::GotoNotAState,
+                        format!("`{}` is a sub, not a state", path.name.name),
+                        path.name.span,
+                        "`goto` enters a state",
+                    )
+                    .with_secondary(defined, "the sub is defined here")
+                    .with_help(format!("call it: `{}(…);`", path.name.name)),
+                );
+                self.resolve_args_for_errors(scope, args);
+                return None;
+            }
+            _ => {
+                let what = match &path.module {
+                    Some(m) => format!("{}::{}", m.name, path.name.name),
+                    None => path.name.name.clone(),
+                };
+                self.error(
+                    Diagnostic::error(
+                        Code::GotoNotAState,
+                        format!("unknown state `{what}`"),
+                        path.span,
+                        "no state of the program by this name",
+                    )
+                    .with_note("`goto` enters one of the program's own states"),
+                );
+                self.resolve_args_for_errors(scope, args);
+                return None;
+            }
+        };
+        let name = self.fn_name(state);
+        let defined = self.fns[state].span;
+        let names: Vec<Symbol> = {
+            let f = &self.fns[state];
+            f.params().map(|p| f.locals[p].name).collect()
+        };
+        let (matched, reported) = self.match_args(scope, &name, Some(defined), &names, args, span);
+        let args = matched
+            .into_iter()
+            .map(|(param, arg)| Arg {
+                param: ParamIdx::new(param),
+                value: self.resolve_expr(scope, &arg.value),
+            })
+            .collect();
+        reported.is_none().then_some(StmtKind::Goto { state, args })
     }
 
     /// The arguments of a call that failed before them, resolved only for the errors in them.

@@ -300,6 +300,7 @@ enum Terminator {
     Goto { target, span },
     Branch { cond: Cond, then: BlockId, else_: BlockId, span },
     Return { value: Option<Operand>, span },          // subs only
+    GotoState { state: BodyId, args: Vec<Operand>, span },  // states only: enter `state`, args to its initialisers' parameters
     Done { span },                                    // states only: the job ends, and today the program
     Unreachable { span },                             // no path gets here; span is where it would fall through
 }
@@ -380,10 +381,15 @@ reports is about paths.
   *staging area*, each assigned from its initialiser in order, and a `Return`. It is the state's
   only code that reads the parameters. `Body::init` points at it, and its `origin` is the state's
   function, though `body_of` maps that to the state. Nothing calls it with `Stmt::Call`: entering
-  the state runs it, which today is only the job's start (lowering: `SYSMAIN` calls `main.init`,
-  copies each staged value into main's, and enters main). `goto` and the commit that moves staging
-  into the values come next in phase 3, with checkpoints as terminators (`GotoState`, `Yield`).
+  the state runs it: the job's start, and `goto`.
   Range analysis knows a value, like a `var`, only by its type's range.
+- **`goto S(a: x)`** is `Terminator::GotoState { state, args }`, with the arguments in `S.init`'s
+  parameter order (or none, when `S` has no initialisers). The arguments are evaluated in the
+  old state, as for a call. `GotoState`, `Done` and (later in phase 3) `Yield` are the
+  *checkpoints*: each ends a path, and the effects analysis treats each as the end of a once
+  region (semantics 6.4). A state's *committed values* are the values its body assigns
+  (`Body::written`): only those need a working copy and a committed copy. A value the body only
+  reads is its committed copy.
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing
   reaches. That keeps the CFG well formed without a special case for dead code.
 - Falling off the end of a body is a block ending in `Unreachable` at the closing brace. If
@@ -473,7 +479,9 @@ sum.
 sketches. The shape stays the same: new statements, rvalues and terminators, not new layers.
 - **Phase 1:** records and options. `Facts` (5.6) arrived with range analysis, as a side table beside MIR.
 - **Phase 2:** `Callee` replaces `BodyId` in calls, for runtime routines.
-- **Phase 3:** `GotoState`, `Yield(Plain)`, and `Value` slots. `Done` keeps its meaning.
+- **Phase 3:** `GotoState`, `Yield(Plain)`, and `Value` slots. `Done` keeps its meaning. Also
+  `Yield(At)`, for `yield after`/`yield at`, with its deadline promoted to a value (the
+  coordinator moved it in from phase 4).
 - **Phase 4:** `Start`, `Schedule`, `Output`, `Yield(At)`, and `Shared` slots.
 - **Phase 6:** `Intrinsic`, which lowers to the interpreter.
 - **Phase 7:** `ProgramChange` and `Yield(Flash)`.
@@ -496,12 +504,14 @@ struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(na
 enum Item {
     Label(Label),
     Insn { op: agc::Op, operand: Operand, span: Option<Span> },   // Some in every body; None only in the start code
-    Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL` or `TC ALARM`
+    Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL` or `TC ALARM`,
+                                                                  // the group after `TC COMMIT`, the phase word after `TC PHSCHNGX`
 }
 enum Label {
     Entry(InstanceId), Block(InstanceId, BlockId),
     Local(InstanceId, u32),                                       // inside one statement's code: abs, a dp comparison
-    Start(StartLabel),                                            // StartLabel::Main = SYSMAIN, ::Exit = SYSEXIT
+    Start(StartLabel),                                            // SYSMAIN, SYSDONE, SYSEXIT, and SYSCMT0 (done's commit routine)
+    Commit(InstanceId),                                           // a state's commit routine
 }
 enum Operand {
     None,
@@ -511,8 +521,11 @@ enum Operand {
     L,                      // the L register, for moving a product's lower word
     TestWord(u8),           // TESTW0 to TESTW15, which $tests::set_raw writes
     Runtime(agc::runtime::Symbol),   // a runtime symbol named by @asm: ASSRTVAL, EXIT; each is code or erasable
+    Cadr(Label),            // CADR of a commit routine, a fixed word in the CADRS pool, for `CAF` before `TC COMMIT`
 }
-enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId), Scratch }   // the first two need a call header
+enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId), Scratch, Committed(SlotId) }   // the first two need a call header;
+                                                      // Committed(v): the committed copy of a value the state assigns
+struct Lir { ..., restarts: Vec<Label> }             // restarts[i] is where phase 3 + 2i of group 1 restarts
 ```
 
 **Bodies and instances.** A MIR body is the code of one function, or later of a task, verb or
@@ -532,8 +545,34 @@ layout, never MIR.
   `TC entry`. A result is copied out of the callee's return-value slot.
 - **A sub's prologue** saves the return address: `EXTEND; QXCH ra`.
 - **A return** puts its value in `rv`, restores Q with `EXTEND; QXCH ra`, and does `RETURN`.
-- **`Done`** is `TCF SYSEXIT`. The start code enters `main` with `TC` at `SYSMAIN`. Phase 3
-  replaces both with the Executive and the commit.
+- **Commits** (semantics 6.1, docs/runtime.md section 3). Entering a state is a journaled
+  commit: the staging (the arguments into `S.init`'s parameters, `TC S.init`, which fills its
+  staging area) and then
+
+  ```
+  INHINT
+  CAF CADR(S.commit)        # the commit routine's address, from the CADRS pool
+  TC COMMIT                 # the runtime's journal: runs the routine, keeps its address
+  OCT 00001                 # the group (Data)
+  RELINT
+  TCF S                     # the body
+  ```
+
+  `S.commit` copies each staged value into the state's values (into `Committed(v)` for a value
+  the body assigns, its working copy otherwise), then `TC PHSCHNGX; OCT phase; TCF SWRETURN`.
+  It is idempotent, so a restart during the commit runs it again from the top. A restart before
+  `TC COMMIT` resumes the old state, which never saw the staging. The verifier allows a phase
+  change only inside a commit routine (or `SYSCMT0`), and `CADR` only of one.
+- **Restart phases.** Today there's one job, in restart group 1. Its phases are odd, each one
+  entry in the group's `1.3SPOT` table: `SYSMAIN` is phase 3 (`PROGSTRT` sets it before it starts
+  the job), and the i-th state in body order is phase 3 + 2(i + 1). `Lir.restarts`
+  lists the labels; emit makes `1.3SPOT` from it, one `OCT 57777` (`-PRIO20`: negative, so the
+  restart uses `NOVAC`) and `2CADR label` each. A state's entry, on a restart, first copies
+  each `Committed(v)` into its working copy, so the body starts from the last checkpoint.
+- **`Done`** is `TCF SYSDONE`, which commits phase 0 (`SYSCMT0`, which only does
+  `TC PHSCHNGX; OCT 00001`) and then goes to `SYSEXIT`'s `TC EXIT`: a restart after it idles. The
+  start code enters `main` with `TCF` at `SYSMAIN`, after `main.init` and its commit if `main` has
+  values.
 
 **Control flow.** A body's items are one flat list, as in architecture.md 5.7, with a
 `Label::Block` where each MIR block starts. Lowering lays blocks out in MIR order and skips
@@ -630,7 +669,9 @@ with `CAF` from the pool, and erasable with `CAE`.
 - each body starts with its entry label, and can't run off its end: its last instruction is a
   `TCF` or a `RETURN`;
 - every instruction in a body has a span;
-- `Data` only follows `TC CHKFAIL`.
+- `Data` only follows `TC CHKFAIL`, `TC ALARM`, `TC COMMIT` or `TC PHSCHNGX`;
+- a phase change is only in a commit routine, `CADR` names only one, a restart goes to a state's
+  entry or `SYSMAIN`, and only a state has committed values.
 
 **Dump** of `main`. Each body's header gives its frame size in words, and the sum of its
 instructions' costs. `EXTEND` is shown with the instruction it prefixes, and counted in its
@@ -652,12 +693,13 @@ i0: state main  // body0, frame: 3 words, every instruction once: 27 MCT
     CAE i0.s1
     XCH i2.s0
     TC i2
-    TCF SYSEXIT
+    TCF SYSDONE
 ```
 "Every instruction once" counts each instruction once, whether it runs never or a thousand
 times, and not the callees. It's a sanity check, not a timing bound. For a body with no
 branches or calls it is the body's time, and `straight_line_cost_matches_yaagc` in
-`crates/moonshot/tests/programs.rs` checks that against yaAGC.
+`crates/moonshot/tests/programs.rs` checks that against yaAGC, from `SYSMAIN` to `SYSDONE` and
+less the MCTs the timers' ticks took (yaAGC patch 8).
 
 **How it grows.** Following architecture.md 5.7, in phase order:
 - **Phase 2:** operands for channels and registers from the runtime interface.
@@ -680,7 +722,8 @@ labels with no instruction between them (an empty block, or a block at a body's 
 one name. There's no overlay: every workspace has its own erasable words. Later phases add,
 following architecture.md 5.8:
 - simple bank placement in phase 2;
-- restart tables in phase 3;
+- restart tables in phase 3 (done: `CADRS`, the pool of commit routine addresses, and a name,
+  `C` and seven hex digits, for each commit routine);
 - noun tables in phase 7;
 - the interference graph, overlay and full bank placement in phase 8.
 
@@ -690,7 +733,8 @@ program must (docs/runtime.md section 3); emit fills in:
 - The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.
-- The start code (`SYSMAIN`, `SYSEXIT`).
+- The start code (`SYSMAIN`, `SYSDONE`, `SYSEXIT`, `SYSCMT0`), the commit routines' `CADRS`
+  pool, and the restart table entries (`1.3SPOT`) for `{restarts}`.
 - The constant pool (`CONSTS`), one `OCT` a word commented with its value, and `Data` words as
   `OCT`.
 
@@ -713,7 +757,7 @@ are fixed there.
 |---|---|---|
 | `ProgramModel` (5.4) | None. `Hir.main` stands in for the one program, its one job and its start state | Phase 3 |
 | `main` is found through the program model | `main` must be a state with no parameters (E0109), and it's the program | Phase 3 |
-| States end in `GotoState` or `Done`, and are entered by the Executive | `Done` is `TCF SYSEXIT`. `main` is entered with `TC` from `SYSMAIN` | Phase 3 |
+| States end in `GotoState` or `Done`, and are entered by the Executive | States end in `GotoState` or `Done` and are entered through a commit. `main` is entered with `TCF` from `SYSMAIN`, and there's one job: no `job`, `shared` or nouns (decided with the coordinator, 27 Dec) | Phase 4 |
 | `LabelId` | A `Label` enum: entries, MIR blocks (`Block(instance, block)`), and the start code (`Lir.start`), which has no body | — |
 | LIR items are one flat list (5.7) | The same, with a label at each block. The phase-0 draft of this doc proposed keeping MIR's blocks in LIR; that's left for checkpoint A to decide, since WCET and peephole can rebuild the CFG from labels and jumps | Checkpoint A |
 | `Branch { cond: Operand }` (5.6) | `cond: Cond`, either `Test(Operand)` on a `bool` or `Compare { op, l, r }`. A comparison that only decides a branch never becomes a `bool`, and lowering picks one subtraction and one `BZF`/`BZMF` for it | — (proposed as the design) |
@@ -731,7 +775,7 @@ are fixed there.
 | `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays An `Option` needs no terminator either: a `Some` pattern's test is a `Compare` on a niche or a `Test` of the tag, and its binding a copy of the payload part after the test | When a `match` long enough to need a table shows up |
 | A `const`'s value is computed at compile time (semantics 1, 2.1.1) | A literal, `true` or `false`, another `const`, or minus a `const` (E0125). No arithmetic, calls or record values | When a program needs a derived constant: fold `+`, `-`, `*` and `/` through the same checks as at run time, failing at compile time instead of raising an alarm |
 | `v[i]` with `i` in 0..2, and `abs(v)` on a `vec` (semantics 2.1, 2.5, 3.1) | A constant index only (E0133), and no `abs` or `==` on a vec | Ranged types (an `int in 0..2` index needs no check, an `INDEX` reads it), and the interpreter for `abs` and `vec<dp>` arithmetic |
-| The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | Phases 3 to 7 |
+| The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `GotoState`, `Done` and `Unreachable` | Phases 3 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |

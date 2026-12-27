@@ -184,3 +184,13 @@ fn a_timer_tick_does_not_repeat_a_breakpoint() {
     let expected: Vec<_> = chain.iter().map(String::as_str).chain(["EXIT"]).collect();
     assert_eq!(stops, expected);
 }
+
+/// Patch 8: `info cycles` reports the timers' MCTs, so code is timed without the tick that fell
+/// in it. The chain C1 to C16 is fifteen one-MCT `TCF`s, and TIME5 ticks part of the way down.
+#[test]
+fn timing_code_leaves_out_the_timers() {
+    let script = Script::to_exit().point("C1").point("C16");
+    let Some(observation) = run("ticks", &script) else { return };
+    assert_eq!(observation.cycles_between("C1", "C16"), Some(16), "{observation:#?}");
+    assert_eq!(observation.code_cycles_between("C1", "C16"), Some(15), "{observation:#?}");
+}

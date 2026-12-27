@@ -743,6 +743,12 @@ fixed and both tested:
   the debugger report the same breakpoint again, so a restart could count twice. A breakpoint is
   now reported only if an instruction has started since the last report.
 
+Phase 3 added one more, for timing:
+- `0008-info-cycles-timers.patch`: `info cycles` also prints the MCTs the timers' increments took
+  (`cycles = N timers = M`). A cost test timing code between two breakpoints counted one more MCT
+  whenever a 10 ms tick fell between them, so moving the start code by a few MCTs broke tests that
+  had nothing to do with it. `Observation::code_cycles_between` leaves the ticks out.
+
 With patch 2, the in-process simulator in section 14 is much less likely to be needed.
 
 ---

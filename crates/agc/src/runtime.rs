@@ -14,6 +14,8 @@ pub enum Symbol {
     Exit,
     /// The start code's entry, the job the fresh start begins: it calls `main`.
     Sysmain,
+    /// The start code's `done`: the commit to phase 0 that ends the job, then `SYSEXIT`.
+    Sysdone,
     /// The start code's exit, reached when `main` is done.
     Sysexit,
     /// An erasable word set aside for tests: programs store the value they check there. The
@@ -38,6 +40,8 @@ pub enum Symbol {
     /// The `$runtime::` calling sequences of lowering.
     Commit,
     Phschngx,
+    /// Where a commit routine ends, `TCF SWRETURN`.
+    Swreturn,
     Novac,
     Waitlist,
     Delayjob,
@@ -57,10 +61,11 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 23] = [
+    pub const ALL: [Symbol; 25] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Sysmain,
+        Symbol::Sysdone,
         Symbol::Sysexit,
         Symbol::Assrtval,
         Symbol::Agree,
@@ -72,6 +77,7 @@ impl Symbol {
         Symbol::Enginoff,
         Symbol::Commit,
         Symbol::Phschngx,
+        Symbol::Swreturn,
         Symbol::Novac,
         Symbol::Waitlist,
         Symbol::Delayjob,
@@ -90,6 +96,7 @@ impl Symbol {
             Symbol::Gojam => "GOJAM",
             Symbol::Exit => "EXIT",
             Symbol::Sysmain => "SYSMAIN",
+            Symbol::Sysdone => "SYSDONE",
             Symbol::Sysexit => "SYSEXIT",
             Symbol::Assrtval => "ASSRTVAL",
             Symbol::Agree => "AGREE",
@@ -101,6 +108,7 @@ impl Symbol {
             Symbol::Enginoff => "ENGINOFF",
             Symbol::Commit => "COMMIT",
             Symbol::Phschngx => "PHSCHNGX",
+            Symbol::Swreturn => "SWRETURN",
             Symbol::Novac => "NOVAC",
             Symbol::Waitlist => "WAITLIST",
             Symbol::Delayjob => "DELAYJOB",
@@ -131,7 +139,7 @@ impl Symbol {
     pub const fn is_the_programs(self) -> bool {
         matches!(
             self,
-            Symbol::Exit | Symbol::Sysmain | Symbol::Sysexit | Symbol::Assrtval | Symbol::Agree | Symbol::Limit
+            Symbol::Exit | Symbol::Sysmain | Symbol::Sysdone | Symbol::Sysexit | Symbol::Assrtval | Symbol::Agree | Symbol::Limit
         )
     }
 }
@@ -145,6 +153,7 @@ impl fmt::Display for Symbol {
 pub const GOJAM: &str = Symbol::Gojam.name();
 pub const EXIT: &str = Symbol::Exit.name();
 pub const SYSMAIN: &str = Symbol::Sysmain.name();
+pub const SYSDONE: &str = Symbol::Sysdone.name();
 pub const SYSEXIT: &str = Symbol::Sysexit.name();
 pub const ASSRTVAL: &str = Symbol::Assrtval.name();
 pub const FAILREG: &str = Symbol::Failreg.name();

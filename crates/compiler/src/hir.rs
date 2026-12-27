@@ -200,6 +200,12 @@ pub enum StmtKind {
     Return(Option<Expr>),
     /// Only in a state.
     Done,
+    /// `goto S(args)`: only in a state, and `state` is one. Every parameter is given once, as in
+    /// a call.
+    Goto {
+        state: FnId,
+        args: Vec<Arg>,
+    },
     /// One instruction. `effect` is what it declares, `once` unless it says `effect: repeatable`:
     /// the compiler can't tell from an instruction whether a write is absolute or incremental.
     Asm {
@@ -716,6 +722,10 @@ impl Dumper<'_> {
                 self.expr(e);
             }
             StmtKind::Done => self.out.push_str("done"),
+            StmtKind::Goto { state, args } => {
+                let _ = write!(self.out, "goto {state} {}", self.hir.qualified_name(*state, self.interner));
+                self.args(*state, args);
+            }
             StmtKind::Asm { op, operand, effect } => {
                 match effect {
                     Effect::Once => self.out.push_str("@asm"),
@@ -734,6 +744,21 @@ impl Dumper<'_> {
             }
         }
         self.out.push('\n');
+    }
+
+    /// `(name: value, …)`, the arguments of a call or a `goto` to `to`.
+    fn args(&mut self, to: FnId, args: &[Arg]) {
+        self.out.push('(');
+        let to = &self.hir.fns[to];
+        for (i, arg) in args.iter().enumerate() {
+            if i > 0 {
+                self.out.push_str(", ");
+            }
+            let param = &to.locals[to.param(arg.param)];
+            let _ = write!(self.out, "{}: ", self.interner.get(param.name));
+            self.expr(&arg.value);
+        }
+        self.out.push(')');
     }
 
     fn expr(&mut self, e: &Expr) {
@@ -815,17 +840,8 @@ impl Dumper<'_> {
                 self.out.push('}');
             }
             ExprKind::Call { callee, args } => {
-                let _ = write!(self.out, "{callee} {}(", self.hir.qualified_name(*callee, self.interner));
-                let callee = &self.hir.fns[*callee];
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push_str(", ");
-                    }
-                    let param = &callee.locals[callee.param(arg.param)];
-                    let _ = write!(self.out, "{}: ", self.interner.get(param.name));
-                    self.expr(&arg.value);
-                }
-                self.out.push(')');
+                let _ = write!(self.out, "{callee} {}", self.hir.qualified_name(*callee, self.interner));
+                self.args(*callee, args);
             }
             ExprKind::Unary { op: UnOp::Abs, operand } => {
                 self.out.push_str("abs(");
@@ -1130,6 +1146,11 @@ impl Verifier<'_> {
             },
             StmtKind::Done if f.kind == FnKind::Sub => Err("a sub is done".to_string()),
             StmtKind::Done => Ok(()),
+            StmtKind::Goto { .. } if f.kind == FnKind::Sub => Err("a sub has a goto".to_string()),
+            StmtKind::Goto { state, args } => match self.hir.fns.get(*state) {
+                Some(s) if s.kind == FnKind::State => self.args(f, "goto", *state, args),
+                _ => Err(format!("goto to {state}, which isn't a state")),
+            },
             StmtKind::Asm { op, operand, .. } => match operand {
                 AsmOperand::Local(l) if !f.locals.contains(*l) => Err(format!("@asm names unknown {l}")),
                 AsmOperand::Local(l)
@@ -1140,6 +1161,27 @@ impl Verifier<'_> {
                 _ => Ok(()),
             },
         }
+    }
+
+    /// The arguments of a call or a `goto` to `to`: each parameter once, with its type.
+    fn args(&self, f: &Function, what: &str, to: FnId, args: &[Arg]) -> Result<(), String> {
+        let to_fn = &self.hir.fns[to];
+        let mut given = vec![false; to_fn.params().len()];
+        for arg in args {
+            match given.get_mut(arg.param.index()) {
+                Some(seen @ false) => *seen = true,
+                _ => return Err(format!("{what} to {to}: bad parameter {}", arg.param)),
+            }
+            let param_ty = to_fn.locals[to_fn.param(arg.param)].ty;
+            if arg.value.ty != param_ty {
+                return Err(format!("{what} to {to}: argument {} has the wrong type", arg.param));
+            }
+            self.expr(f, &arg.value)?;
+        }
+        if given.contains(&false) {
+            return Err(format!("{what} to {to} is missing an argument"));
+        }
+        Ok(())
     }
 
     fn expr(&self, f: &Function, e: &Expr) -> Result<(), String> {
@@ -1230,22 +1272,7 @@ impl Verifier<'_> {
                 if e.ty != callee_fn.ret {
                     return Err(format!("call to {callee} has the wrong type"));
                 }
-                let mut given = vec![false; callee_fn.params().len()];
-                for arg in args {
-                    match given.get_mut(arg.param.index()) {
-                        Some(seen @ false) => *seen = true,
-                        _ => return Err(format!("call to {callee}: bad parameter {}", arg.param)),
-                    }
-                    let param_ty = callee_fn.locals[callee_fn.param(arg.param)].ty;
-                    if arg.value.ty != param_ty {
-                        return Err(format!("call to {callee}: argument {} has the wrong type", arg.param));
-                    }
-                    self.expr(f, &arg.value)?;
-                }
-                if given.contains(&false) {
-                    return Err(format!("call to {callee} is missing an argument"));
-                }
-                Ok(())
+                self.args(f, "call", *callee, args)
             }
             ExprKind::Unary { op, operand } => {
                 let fits = match op {

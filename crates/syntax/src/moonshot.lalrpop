@@ -187,6 +187,7 @@ SimpleStmt: StmtKind = {
     <target:Postfix> "=" <value:Value> => StmtKind::Assign { target, value },
     "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
+    "goto" <state:Path> "(" <args:Comma<Arg>> ")" => StmtKind::Goto { state, args },
     "@asm" <decls:("(" <Comma<AsmDecl>> ")")?> <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { decls: decls.unwrap_or_default(), op, operand }),
     <Expr> => StmtKind::Expr(<>),
 }

@@ -338,6 +338,56 @@ fn hir_has_no_error_expressions() {
     });
 }
 
+/// main's `done` made `goto f()`.
+fn goto_in_main(h: &mut Hir, f: usize) {
+    let stmt = fun(h, MAIN).body.stmts.last_mut().expect("main ends in done");
+    stmt.kind = StmtKind::Goto {
+        state: FnId::new(f),
+        args: Vec::new(),
+    };
+}
+
+#[test]
+fn hir_a_goto_goes_to_a_state() {
+    hir_breaks(MAIN, "goto to fn1, which isn't a state", |h| goto_in_main(h, TWICE));
+}
+
+#[test]
+fn hir_a_goto_gives_only_the_states_parameters() {
+    hir_breaks(MAIN, "goto to fn0: bad parameter p0", |h| {
+        let value = hir::Expr {
+            kind: ExprKind::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)),
+            ty: TyId::INT,
+            span: fun(h, MAIN).span,
+        };
+        let stmt = fun(h, MAIN).body.stmts.last_mut().expect("main ends in done");
+        stmt.kind = StmtKind::Goto {
+            state: FnId::new(MAIN),
+            args: vec![hir::Arg {
+                param: hir::ParamIdx::new(0),
+                value,
+            }],
+        };
+    });
+}
+
+#[test]
+fn hir_a_sub_has_no_goto() {
+    hir_breaks(TWICE, "a sub has a goto", |h| {
+        let span = fun(h, TWICE).body.stmts[0].span;
+        fun(h, TWICE).body.stmts.insert(
+            0,
+            hir::Stmt {
+                kind: StmtKind::Goto {
+                    state: FnId::new(MAIN),
+                    args: Vec::new(),
+                },
+                span,
+            },
+        );
+    });
+}
+
 #[test]
 fn hir_reports_every_broken_function() {
     let c = compiled();
@@ -545,6 +595,46 @@ fn mir_a_sub_is_never_done() {
     });
 }
 
+fn goto_state(m: &mut Mir, b: usize, to: usize, args: Vec<mir::Operand>) {
+    let span = term(m, b).span();
+    *term(m, b) = Terminator::GotoState {
+        state: BodyId::new(to),
+        args,
+        span,
+    };
+}
+
+#[test]
+fn mir_a_goto_goes_to_a_state() {
+    mir_breaks(Some(MAIN), "goto to body1, which isn't a state", |m| {
+        goto_state(m, MAIN, TWICE, Vec::new())
+    });
+}
+
+#[test]
+fn mir_a_sub_has_no_goto() {
+    mir_breaks(Some(EXIT_WITH), "a sub has a goto", |m| {
+        goto_state(m, EXIT_WITH, MAIN, Vec::new())
+    });
+}
+
+#[test]
+fn mir_a_goto_gives_the_initialisers_parameters() {
+    mir_breaks(Some(MAIN), "goto to body0 has the wrong number of arguments", |m| {
+        goto_state(m, MAIN, MAIN, vec![mir::Operand::Slot(SlotId::new(0))]);
+    });
+}
+
+#[test]
+fn mir_a_goto_argument_has_its_parameters_type() {
+    mir_breaks(Some(MAIN), "goto to body0: an argument has the wrong type", |m| {
+        // twice as main's initialisers, for its `int` parameter.
+        body(m, TWICE).kind = mir::BodyKind::Init;
+        body(m, MAIN).init = Some(BodyId::new(TWICE));
+        goto_state(m, MAIN, MAIN, vec![mir::Operand::Const(mir::Const::Bool(true))]);
+    });
+}
+
 #[test]
 fn mir_a_return_matches_the_return_type() {
     mir_breaks(Some(TWICE), "return doesn't match the return type", |m| {
@@ -734,7 +824,7 @@ fn lir_constants_exist() {
 
 #[test]
 fn lir_labels_exist() {
-    lir_breaks(Some(MAIN), "`TCF SYSEXIT` is malformed", |l| {
+    lir_breaks(Some(MAIN), "`TCF SYSDONE` is malformed", |l| {
         l.start.retain(|item| !matches!(item, Item::Label(Label::Start(_))));
     });
 }
@@ -749,7 +839,7 @@ fn lir_an_operand_is_the_kind_its_op_takes() {
 
 #[test]
 fn lir_checks_the_start_code() {
-    lir_breaks(None, "`TC i9` is malformed", |l| {
+    lir_breaks(None, "`TCF i9` is malformed", |l| {
         let op = insn(&mut l.start, |o| matches!(o, Operand::Label(Label::Entry(_))));
         *op = Operand::Label(Label::Entry(InstanceId::new(9)));
     });
@@ -771,8 +861,48 @@ fn lir_a_body_defines_only_its_own_labels() {
 
 #[test]
 fn lir_data_follows_a_check_failure() {
-    lir_breaks(Some(MAIN), "data that doesn't follow `TC CHKFAIL` or `TC ALARM`", |l| {
+    lir_breaks(Some(MAIN), "data that doesn't follow `TC CHKFAIL`, `TC ALARM`", |l| {
         items(l, MAIN).insert(1, Item::Data(agc::Word::from_bits(0o3001)));
+    });
+}
+
+#[test]
+fn lir_a_phase_changes_only_in_a_commit() {
+    lir_breaks(Some(MAIN), "a phase change outside a commit routine", |l| {
+        let span = l.instances[InstanceId::new(MAIN)].span;
+        items(l, MAIN).splice(
+            1..1,
+            [
+                Item::Insn {
+                    op: agc::Op::Tc,
+                    operand: Operand::Runtime(agc::runtime::Symbol::Phschngx),
+                    span: Some(span),
+                },
+                Item::Data(agc::Word::from_bits(0o31)),
+            ],
+        );
+    });
+}
+
+#[test]
+fn lir_commit_takes_a_commit_routine() {
+    lir_breaks(None, "the CADR of i1, which isn't a commit routine", |l| {
+        let op = insn(&mut l.start, |o| matches!(o, Operand::Cadr(_)));
+        *op = Operand::Cadr(Label::Entry(InstanceId::new(TWICE)));
+    });
+}
+
+#[test]
+fn lir_a_restart_enters_a_state() {
+    lir_breaks(None, "a restart goes to i1, which isn't a state or the start", |l| {
+        l.restarts[1] = Label::Entry(InstanceId::new(TWICE));
+    });
+}
+
+#[test]
+fn lir_only_a_state_has_committed_values() {
+    lir_breaks(Some(TWICE), "only a state has committed values", |l| {
+        l.instances[InstanceId::new(TWICE)].frame.committed.push(SlotId::new(0));
     });
 }
 

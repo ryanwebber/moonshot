@@ -59,6 +59,10 @@ pub enum Op {
     Xch,
     /// Do nothing.
     Noop,
+    /// Inhibit interrupts.
+    Inhint,
+    /// Allow interrupts again.
+    Relint,
     /// Return to the address in Q (`TC Q`).
     Return,
 }
@@ -79,7 +83,7 @@ pub enum OperandKind {
 }
 
 impl Op {
-    pub const ALL: [Op; 25] = [
+    pub const ALL: [Op; 27] = [
         Op::Ad,
         Op::Ads,
         Op::Bzf,
@@ -104,6 +108,8 @@ impl Op {
         Op::Ts,
         Op::Xch,
         Op::Noop,
+        Op::Inhint,
+        Op::Relint,
         Op::Return,
     ];
 
@@ -134,6 +140,8 @@ impl Op {
             Op::Ts => "TS",
             Op::Xch => "XCH",
             Op::Noop => "NOOP",
+            Op::Inhint => "INHINT",
+            Op::Relint => "RELINT",
             Op::Return => "RETURN",
         }
     }
@@ -152,7 +160,7 @@ impl Op {
             Op::Ad | Op::Ca | Op::Cs | Op::Dca | Op::Dcs | Op::Mask | Op::Mp => OperandKind::Memory,
             Op::Caf => OperandKind::Fixed,
             Op::Bzf | Op::Bzmf | Op::Tc | Op::Tcf => OperandKind::Code,
-            Op::Noop | Op::Return => OperandKind::None,
+            Op::Noop | Op::Inhint | Op::Relint | Op::Return => OperandKind::None,
         }
     }
 
@@ -190,7 +198,7 @@ impl Op {
     #[must_use]
     pub fn cost(self) -> u32 {
         let base = match self {
-            Op::Bzf | Op::Bzmf | Op::Noop | Op::Return | Op::Tc | Op::Tcf => 1,
+            Op::Bzf | Op::Bzmf | Op::Noop | Op::Inhint | Op::Relint | Op::Return | Op::Tc | Op::Tcf => 1,
             Op::Ad
             | Op::Ads
             | Op::Ca

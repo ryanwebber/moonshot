@@ -171,6 +171,11 @@ pub enum StmtKind {
     Return(Option<Expr>),
     /// `done`: the program has finished.
     Done,
+    /// `goto S(args)`: enter state `S` afresh, with its parameters named as in a call.
+    Goto {
+        state: Path,
+        args: Vec<Arg>,
+    },
     /// `if c { … } else { … }`. An `else if` is an `else` block holding one `if`.
     If {
         cond: Expr,

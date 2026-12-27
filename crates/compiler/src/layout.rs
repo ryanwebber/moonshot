@@ -18,6 +18,8 @@ use crate::{
 
 /// The label of the constant pool.
 pub const CONSTS: &str = "CONSTS";
+/// The label of the commit routines' CADRs.
+pub const CADRS: &str = "CADRS";
 
 pub struct Layout {
     pub entries: IndexVec<InstanceId, String>,
@@ -27,6 +29,8 @@ pub struct Layout {
     pub workspaces: IndexVec<InstanceId, Workspace>,
     /// Each constant's offset in the pool: a pair takes two words.
     pub consts: IndexVec<ConstId, u32>,
+    /// Each commit routine's CADR's offset from `CADRS`.
+    pub cadrs: HashMap<Label, u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +44,8 @@ pub struct Workspace {
     pub slots: IndexVec<SlotId, u32>,
     /// The scratch words' offset, if the frame has any.
     pub scratch: Option<u32>,
+    /// Each committed copy's offset.
+    pub committed: HashMap<SlotId, u32>,
     pub words: u32,
 }
 
@@ -63,12 +69,18 @@ impl Workspace {
         };
         let slots = frame.slots.iter().map(|s| place(u32::from(s.words))).collect();
         let scratch = (frame.scratch > 0).then(|| place(u32::from(frame.scratch)));
+        let committed = frame
+            .committed
+            .iter()
+            .map(|&s| (s, place(u32::from(frame.slots[s].words))))
+            .collect();
         Workspace {
             label,
             ret_address,
             ret_value,
             slots,
             scratch,
+            committed,
             words: next,
         }
     }
@@ -81,6 +93,7 @@ impl Workspace {
             FrameSlot::ReturnValue => self.ret_value,
             FrameSlot::Mir(s) => self.slots.get(s).copied(),
             FrameSlot::Scratch => self.scratch,
+            FrameSlot::Committed(s) => self.committed.get(&s).copied(),
         };
         offset.unwrap_or_else(|| panic!("compiler bug: {slot:?} isn't in {}", self.label))
     }
@@ -108,6 +121,12 @@ impl Layout {
             for item in &body.items {
                 match item {
                     Item::Label(Label::Entry(_)) => here = Some(entries[id].clone()),
+                    // Nothing jumps to a commit routine but `COMMIT`, which follows its CADR.
+                    Item::Label(label @ Label::Commit(_)) => {
+                        let name = format!("C{:07X}", id.index());
+                        labels.insert(*label, name.clone());
+                        here = Some(name);
+                    }
                     Item::Label(label @ (Label::Block(..) | Label::Local(..))) => {
                         let name = here.get_or_insert_with(|| {
                             named += 1;
@@ -133,11 +152,13 @@ impl Layout {
                 at
             })
             .collect();
+        let cadrs = lir.cadrs().into_iter().zip(0..).collect();
         Layout {
             entries,
             labels,
             workspaces,
             consts,
+            cadrs,
         }
     }
 
@@ -158,6 +179,7 @@ mod tests {
         Frame {
             header,
             scratch: 0,
+            committed: Vec::new(),
             slots: words
                 .iter()
                 .map(|&words| FrameSlotInfo {
