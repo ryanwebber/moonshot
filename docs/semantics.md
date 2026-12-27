@@ -1662,16 +1662,15 @@ covers:
 - `pure` and `idempotent` became `repeatable`.
 - The "accepts the risk" escape from the capacity check went.
 
-### 17.2 Still open
+### 17.2 Decided after checking Luminary (Ryan, 26 Dec)
 
-1. **The throttle command.** Section 13 keeps a journal of the commanded total and sends the
-   difference. Luminary instead sends commanded minus *measured* thrust each pass, which also
-   corrects for the engine's lag and is naturally repeatable after a restart, but makes
-   `$dps::set_thrust` depend on the accelerometer data. Keep the journal (simpler, independent of
-   the servicer) or follow Luminary? Decide by phase 7.
-2. **Driving the landing radar in tests.** yaAGC has no way for a test to raise RADARUPT or load
-   the radar counter, so `$lr` needs another yaAGC patch (architecture.md 11.4). It's needed by
-   phase 9.
+1. **The throttle command keeps the journal** (section 13): `$dps::set_thrust` sends the
+   difference from the last command, so it doesn't depend on the accelerometer data. Luminary
+   instead sends commanded minus *measured* thrust each pass, which also corrects for the
+   engine's lag. A program that wants that can compute it itself.
+2. **Landing radar in tests** gets a fifth yaAGC patch (architecture.md 11.4), by phase 9.
+
+Nothing is open now.
 
 The Luminary facts the design relied on were checked against the source; the answers, with file
 and line, are in [luminary-notes.md](luminary-notes.md).

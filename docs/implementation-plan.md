@@ -113,7 +113,7 @@ source → tokens → AST → HIR → MIR → LIR → yaYUL text
 
 **Done (26 Dec), from the source.** The answers are in `docs/luminary-notes.md`, each with a
 file and line in Luminary099, and the semantics doc is fixed to match. Nothing was run in
-yaAGC. Two items stay open, in semantics.md 17.2: the throttle approach (by phase 7) and a
+yaAGC. Both follow-ups are decided (semantics.md 17.2): keep the throttle journal, and add a
 yaAGC patch for landing radar input (by phase 9).
 
 The facts are:

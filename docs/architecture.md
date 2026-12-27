@@ -615,7 +615,7 @@ Each patch is a few lines, and each has a harness test that would fail without i
    second appends `cycle channel value` for every output write. `keys:` becomes a list of
    injections at breakpoints or at cycle counts, so it is reproducible and needs no ports. The
    DSKY display is decoded from channel 010 in the log.
-5. Later, by phase 9: `inject` also takes RNRAD, raising RADARUPT, so a test can play landing
+5. By phase 9 (decided, 26 Dec): `inject` also takes RNRAD, raising RADARUPT, so a test can play landing
    radar readings at the rates Luminary sees (about 95 ms for altitude, 500 ms for velocity).
 
 Tests also pass a distinct `--port` to every yaAGC, so a stray yaDSKY or a parallel test can't
