@@ -522,18 +522,25 @@ impl Generator<'_> {
     }
 
     /// A new variable `offset` units of its type from `e`'s value (truncated to the type), of a
-    /// type next to `e`'s.
+    /// type the same as or next to `e`'s.
     fn near(&mut self, e: &Expr, offset: i32) -> Expr {
         let value = self.value(e);
-        let precision = if self.rng.one_in(2) {
-            Precision::Single
+        // Half the time the value's own type, so the variable is the value exactly (when that's
+        // a type a variable can have); otherwise one next to it, which may drop bits.
+        let own = value.ty();
+        let ty = if SCALES.contains(&i64::from(own.scale.exponent())) && self.rng.one_in(2) {
+            own
         } else {
-            Precision::Double
-        };
-        let exponent = i64::from(value.ty().scale.exponent()) + self.rng.range(-2, 2);
-        let ty = Ty {
-            precision,
-            scale: Scale::new(exponent.clamp(*SCALES.start(), *SCALES.end()) as i16),
+            let precision = if self.rng.one_in(2) {
+                Precision::Single
+            } else {
+                Precision::Double
+            };
+            let exponent = i64::from(own.scale.exponent()) + self.rng.range(-2, 2);
+            Ty {
+                precision,
+                scale: Scale::new(exponent.clamp(*SCALES.start(), *SCALES.end()) as i16),
+            }
         };
         let units = value.saturating_convert(ty).units().saturating_add(offset);
         let value = Fixed::from_units(ty, units).unwrap_or(Fixed::limit(ty, units < 0));
@@ -850,7 +857,7 @@ mod tests {
         assert!(kinds.iter().all(|&n| n > 100), "kinds of expression: {kinds:?}");
         assert!(faults.iter().all(|&n| n > 10), "failures: {faults:?}");
         assert!(outcomes.iter().flatten().all(|&n| n > 5), "comparisons: {outcomes:?}");
-        assert!(equal > 5 && mixed > 100, "{equal} equal, {mixed} sp with dp");
+        assert!(equal > 100 && mixed > 100, "{equal} equal, {mixed} sp with dp");
         let share = passing as f64 / total as f64;
         assert!((0.5..0.9).contains(&share), "{passing} of {total} pass");
     }
