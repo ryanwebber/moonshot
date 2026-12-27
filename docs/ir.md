@@ -67,10 +67,11 @@ expression has its type. HIR keeps the shape of the source, with nested expressi
 statements, so an error about the program can point at what the programmer wrote.
 
 ```rust
-struct Hir { fns: IndexVec<FnId, Function>, main: FnId }
+struct Hir { modules: IndexVec<ModuleId, Module>, fns: IndexVec<FnId, Function>, main: FnId }
+struct Module { name: ModuleName, file: FileId }   // ModuleName: Entry (at ModuleId::ENTRY) | Named(`$tests`)
 struct Function {
     kind: FnKind,                         // State | Sub
-    module: Option<Symbol>,               // `$tests` for the stdlib, None for the program
+    module: ModuleId,                     // resolve looks names up by (ModuleId, Symbol)
     name: Symbol,
     param_count: u32,                     // they are the first locals; params() lists them
     ret: TyId,                            // Unit for a state, or a sub with no return type

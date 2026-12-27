@@ -9,7 +9,7 @@ use syntax::{
 use super::{VerifyError, Where};
 use crate::{
     Compilation, Options, compile,
-    hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, StmtKind},
+    hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, ModuleId, ModuleName, StmtKind},
     lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
     mir::{self, BodyId, Cond, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     types::TyId,
@@ -107,6 +107,27 @@ fn args(e: &mut hir::Expr) -> &mut Vec<hir::Arg> {
 #[test]
 fn hir_main_exists() {
     hir_breaks(PROGRAM_WIDE, "main fn9 doesn't exist", |h| h.main = FnId::new(9));
+}
+
+#[test]
+fn hir_main_is_in_the_entry_module() {
+    hir_breaks(PROGRAM_WIDE, "main fn0 isn't in the entry module", |h| {
+        fun(h, MAIN).module = ModuleId::new(1);
+    });
+}
+
+#[test]
+fn hir_the_entry_module_is_the_first() {
+    hir_breaks(PROGRAM_WIDE, "mod1 is the entry module but not the first", |h| {
+        h.modules[ModuleId::new(1)].name = ModuleName::Entry;
+    });
+}
+
+#[test]
+fn hir_a_function_is_in_a_module() {
+    hir_breaks(TWICE, "its module mod7 doesn't exist", |h| {
+        fun(h, TWICE).module = ModuleId::new(7)
+    });
 }
 
 #[test]

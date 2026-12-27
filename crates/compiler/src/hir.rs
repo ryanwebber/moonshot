@@ -10,7 +10,7 @@ use agc::{
     arith::{Fixed, Precision, Scale},
 };
 use syntax::{
-    ErrorReported, Span, define_id,
+    ErrorReported, FileId, Span, define_id,
     index::{Idx, IndexVec},
 };
 
@@ -23,14 +23,37 @@ use crate::{
     verify::{VerifyError, Where},
 };
 
+define_id!(pub struct ModuleId, "mod");
 define_id!(pub struct FnId, "fn");
 define_id!(pub struct LocalId, "l");
 define_id!(pub struct ParamIdx, "p");
 
+impl ModuleId {
+    /// The entry file's module, always the first.
+    pub const ENTRY: ModuleId = ModuleId(0);
+}
+
 /// The whole program: the entry file's functions, then the standard library's.
 pub struct Hir {
+    /// The entry file's module at `ModuleId::ENTRY`, then the standard library's.
+    pub modules: IndexVec<ModuleId, Module>,
     pub fns: IndexVec<FnId, Function>,
     pub main: FnId,
+}
+
+/// One file's worth of definitions.
+pub struct Module {
+    pub name: ModuleName,
+    pub file: FileId,
+}
+
+/// What other modules call a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleName {
+    /// The entry file, which nothing names: its functions are named alone.
+    Entry,
+    /// `$tests`: its functions are `$tests::name` outside it.
+    Named(Symbol),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,8 +74,7 @@ impl FnKind {
 
 pub struct Function {
     pub kind: FnKind,
-    /// The module it's in: `None` for the entry file, `$tests` for the standard library's.
-    pub module: Option<Symbol>,
+    pub module: ModuleId,
     pub name: Symbol,
     /// How many parameters it has. They are the first locals, in declaration order.
     pub param_count: u32,
@@ -438,9 +460,9 @@ impl Hir {
     #[must_use]
     pub fn qualified_name(&self, f: FnId, interner: &Interner) -> String {
         let f = &self.fns[f];
-        match f.module {
-            Some(module) => format!("{}::{}", interner.get(module), interner.get(f.name)),
-            None => interner.get(f.name).to_string(),
+        match self.modules[f.module].name {
+            ModuleName::Named(module) => format!("{}::{}", interner.get(module), interner.get(f.name)),
+            ModuleName::Entry => interner.get(f.name).to_string(),
         }
     }
 
@@ -684,15 +706,26 @@ impl Hir {
     #[must_use]
     pub fn verify(&self, types: &Types) -> Vec<VerifyError> {
         let mut errors = Vec::new();
+        let program_wide = |errors: &mut Vec<VerifyError>, what: String| errors.push(VerifyError::new(Where::Hir(None), what));
+        for (id, m) in self.modules.iter_enumerated() {
+            if (m.name == ModuleName::Entry) != (id == ModuleId::ENTRY) {
+                program_wide(
+                    &mut errors,
+                    format!("{id} is the entry module but not the first, or the reverse"),
+                );
+            }
+        }
         if !self.fns.contains(self.main) {
-            errors.push(VerifyError::new(
-                Where::Hir(None),
-                format!("main {} doesn't exist", self.main),
-            ));
+            program_wide(&mut errors, format!("main {} doesn't exist", self.main));
+        } else if self.fns[self.main].module != ModuleId::ENTRY {
+            program_wide(&mut errors, format!("main {} isn't in the entry module", self.main));
         }
         let v = Verifier { hir: self, types };
         for (id, f) in self.fns.iter_enumerated() {
             let mut fail = |what: String| errors.push(VerifyError::new(Where::Hir(Some(id)), what));
+            if !self.modules.contains(f.module) {
+                fail(format!("its module {} doesn't exist", f.module));
+            }
             let params = f.locals.iter().take_while(|l| l.kind == LocalKind::Param).count();
             if params != f.params().len() || f.locals.iter().skip(params).any(|l| l.kind == LocalKind::Param) {
                 fail("the parameters aren't the first locals".to_string());

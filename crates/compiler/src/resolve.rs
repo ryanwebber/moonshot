@@ -23,7 +23,7 @@ use crate::{
     alarm::{AlarmCode, BadAlarmCode},
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, Expr, ExprKind, FnId, FnKind, Function, Guard, Hir, LocalId, LocalKind,
-        LogicOp, ParamIdx, Stmt, StmtKind, UnOp,
+        LogicOp, Module, ModuleId, ModuleName, ParamIdx, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -31,16 +31,17 @@ use crate::{
     types::{TyId, Types, scale_in_range},
 };
 
-/// One parsed file and the module it defines: `None` for the entry file, `$tests` for the
-/// standard library's.
-pub struct ParsedModule<'a> {
-    pub module: Option<&'a str>,
+/// One parsed file.
+#[derive(Clone, Copy)]
+pub struct ParsedFile<'a> {
     pub file: FileId,
     pub ast: &'a ast::Module,
 }
 
+/// Resolves the entry file and the standard library's modules, each with its name (`$tests`).
 pub fn resolve(
-    modules: &[ParsedModule],
+    entry: ParsedFile,
+    stdlib: &[(&str, ParsedFile)],
     interner: &mut Interner,
     types: &mut Types,
     diagnostics: &mut Diagnostics,
@@ -49,18 +50,24 @@ pub fn resolve(
         interner,
         types,
         diagnostics,
+        modules: IndexVec::new(),
         fns: IndexVec::new(),
-        by_name: HashMap::new(),
-        modules: HashMap::new(),
+        defs: HashMap::new(),
+        named: HashMap::new(),
         reported: None,
     };
 
     let mut bodies = Vec::new();
-    for module in modules {
-        let symbol = module.module.map(|m| cx.interner.intern(m));
-        cx.modules.insert(symbol, module.file);
-        for item in &module.ast.items {
-            let id = cx.declare(symbol, item);
+    let entry_module = cx.add_module(ModuleName::Entry, entry);
+    debug_assert_eq!(entry_module, ModuleId::ENTRY);
+    let mut files = vec![(entry_module, entry)];
+    for &(name, file) in stdlib {
+        let name = ModuleName::Named(cx.interner.intern(name));
+        files.push((cx.add_module(name, file), file));
+    }
+    for (module, file) in files {
+        for item in &file.ast.items {
+            let id = cx.declare(module, item);
             bodies.push((id, item));
         }
     }
@@ -70,42 +77,61 @@ pub fn resolve(
     }
 
     let main_symbol = cx.interner.intern("main");
-    let main = cx.by_name.get(&(None, main_symbol)).copied();
+    let main = cx.defs.get(&(ModuleId::ENTRY, main_symbol)).map(|&Def::Fn(f)| f);
     if let Some(main) = main {
         cx.check_main(main);
     } else {
-        let entry = modules.first().map(|m| m.file).expect("there is an entry file");
         cx.diagnostics.emit(
-            Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry, 0, 0))
+            Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry.file, 0, 0))
                 .with_help("add `state main () [] { … }`, where the program starts"),
         );
     }
 
     Some(Hir {
+        modules: cx.modules,
         fns: cx.fns,
         main: main?,
     })
+}
+
+/// What a name in a module stands for. Types join functions here when records do (phase 1,
+/// step 6), so a type and a sub can't share a name.
+#[derive(Clone, Copy)]
+enum Def {
+    Fn(FnId),
 }
 
 struct Resolver<'a> {
     interner: &'a mut Interner,
     types: &'a mut Types,
     diagnostics: &'a mut Diagnostics,
+    modules: IndexVec<ModuleId, Module>,
     fns: IndexVec<FnId, Function>,
-    by_name: HashMap<(Option<Symbol>, Symbol), FnId>,
-    modules: HashMap<Option<Symbol>, FileId>,
+    /// Every module's definitions, by name.
+    defs: HashMap<(ModuleId, Symbol), Def>,
+    /// The modules a path can name: all but the entry file's.
+    named: HashMap<Symbol, ModuleId>,
     /// An error reported so far, if there is one: what stands behind a type that failed to resolve.
     reported: Option<ErrorReported>,
 }
 
 /// The locals in scope while resolving a body: later entries shadow earlier ones.
 struct Scope {
-    module: Option<Symbol>,
+    module: ModuleId,
     f: FnId,
     names: Vec<(Symbol, LocalId)>,
 }
 
 impl Resolver<'_> {
+    fn add_module(&mut self, name: ModuleName, file: ParsedFile) -> ModuleId {
+        let id = self.modules.push(Module { name, file: file.file });
+        if let ModuleName::Named(symbol) = name {
+            let earlier = self.named.insert(symbol, id);
+            debug_assert!(earlier.is_none(), "the standard library names each module once");
+        }
+        id
+    }
+
     fn error(&mut self, diagnostic: Diagnostic) -> ErrorReported {
         let reported = self.diagnostics.emit(diagnostic);
         self.reported = Some(reported);
@@ -133,7 +159,7 @@ impl Resolver<'_> {
         );
     }
 
-    fn declare(&mut self, module: Option<Symbol>, item: &ast::Item) -> FnId {
+    fn declare(&mut self, module: ModuleId, item: &ast::Item) -> FnId {
         let (kind, name, params, ret) = match &item.kind {
             ast::ItemKind::State {
                 name, params, values, ..
@@ -191,7 +217,7 @@ impl Resolver<'_> {
             },
             span: name.span,
         });
-        if let Some(&earlier) = self.by_name.get(&(module, symbol)) {
+        if let Some(&Def::Fn(earlier)) = self.defs.get(&(module, symbol)) {
             let earlier = self.fns[earlier].span;
             self.error(
                 Diagnostic::error(
@@ -203,7 +229,7 @@ impl Resolver<'_> {
                 .with_secondary(earlier, "first defined here"),
             );
         } else {
-            self.by_name.insert((module, symbol), id);
+            self.defs.insert((module, symbol), Def::Fn(id));
         }
         id
     }
@@ -708,7 +734,7 @@ impl Resolver<'_> {
             None => scope.module,
             Some(m) => {
                 let symbol = self.interner.intern(&m.name);
-                if !self.modules.contains_key(&Some(symbol)) {
+                let Some(&module) = self.named.get(&symbol) else {
                     let mut d = Diagnostic::error(
                         Code::UnknownModule,
                         format!("unknown module `{}`", m.name),
@@ -719,13 +745,13 @@ impl Resolver<'_> {
                         d = d.with_note("including other files isn't supported yet");
                     }
                     return ExprKind::Error(self.error(d));
-                }
-                Some(symbol)
+                };
+                module
             }
         };
 
         let symbol = self.interner.intern(&path.name.name);
-        let Some(&callee) = self.by_name.get(&(module, symbol)) else {
+        let Some(&Def::Fn(callee)) = self.defs.get(&(module, symbol)) else {
             let intrinsic = match (path.module.as_ref().map(|m| m.name.as_str()), path.name.name.as_str()) {
                 (None, "abs") => Some(Intrinsic::Abs),
                 (None, "saturate") => Some(Intrinsic::Saturate),
