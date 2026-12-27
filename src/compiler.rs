@@ -1,4 +1,8 @@
-use std::{borrow::Cow, collections::HashMap, rc::Rc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+};
 
 use anyhow::Ok;
 
@@ -8,14 +12,18 @@ use crate::{
     generator::{Archive, Generator, Label, Location, Output, Slot},
     loader::{ModuleIdentifier, Program, SourceReference},
     parser::moonshot::ProgramFragmentParser,
-    types::Numeric,
+    types::{Numeric, Real},
 };
 
-const STD_LIB_SOURCES: &[(&'static str, &'static str)] = &[
+const STD_LIB_SOURCES: &[(&str, &str)] = &[
     ("$tests", include_str!("stdlib/tests.moon")),
     // TODO: More standard library sources
 ];
 
+/// The largest magnitude a single-precision AGC word holds. Words are 15-bit ones' complement.
+const MAX_SINGLE_PRECISION: i32 = 0o37777;
+
+#[derive(Default)]
 pub struct Compiler {}
 
 impl Compiler {
@@ -31,6 +39,7 @@ impl Compiler {
 struct State {
     generator: Generator,
     constant_pool: ConstantPool,
+    call_graph: CallGraph,
 }
 
 impl State {
@@ -38,6 +47,7 @@ impl State {
         Self {
             generator: Generator::new(),
             constant_pool: ConstantPool::new(),
+            call_graph: CallGraph::default(),
         }
     }
 
@@ -69,7 +79,7 @@ impl State {
                         name, parameters, body, ..
                     } => {
                         let label: Label = label_generator.generate('S');
-                        let header = Header::create(label_generator.generate('W'), &parameters);
+                        let header = Header::create(label_generator.generate('W'), parameters);
                         functions.push(Function {
                             name: name.clone(),
                             source: unit.reference.clone(),
@@ -87,7 +97,7 @@ impl State {
                         body,
                     } => {
                         let label = label_generator.generate('F');
-                        let header = Header::create(label_generator.generate('W'), &parameters);
+                        let header = Header::create(label_generator.generate('W'), parameters);
                         functions.push(Function {
                             name: name.clone(),
                             source: unit.reference.clone(),
@@ -105,7 +115,8 @@ impl State {
                 }
             }
 
-            world.insert_module(identifier, Module::new(unit.aliases, functions));
+            let module = Module::new(unit.aliases, functions).map_err(|e| anyhow::anyhow!("{}: {e}", unit.reference))?;
+            world.insert_module(identifier, module);
         }
 
         // Second pass: compile all functions
@@ -143,19 +154,19 @@ impl State {
             .enqueue_comment("SYSMAIN ENTRY POINT")
             .enqueue_line_break();
 
+        // Static workspaces mean a function can't be re-entered while it's running.
+        self.call_graph.ensure_acyclic()?;
+
         // TODO: Instead of this, let's jump into some runtime code
-        let main_function = world.modules.iter().find_map(|(_, module)| module.find_function("main"));
-        self.generator.code_mut().append(if let Some(main) = main_function {
-            Instruction::TC(Address::Relative {
-                label: main.entry_point.clone(),
-                offset: 0,
-            })
-        } else {
-            Instruction::TC(Address::Relative {
-                label: Label::from_static("SYSMAIN"),
-                offset: 0,
-            })
-        });
+        let mut mains = world.modules.values().filter_map(|module| module.find_function("main"));
+        let main = mains
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("The program has no `main` state or subroutine"))?;
+        anyhow::ensure!(mains.next().is_none(), "The program has more than one `main`");
+        self.generator.code_mut().append(Instruction::TC(Address::Relative {
+            label: main.entry_point.clone(),
+            offset: 0,
+        }));
 
         // Emit an exit instruction just to avoid falling through into constants
         self.generator
@@ -175,7 +186,7 @@ impl State {
                 .enqueue_comment("CONSTANT POOL")
                 .enqueue_label(ConstantPool::LABEL);
 
-            for constant in self.constant_pool.into_slots() {
+            for constant in self.constant_pool.slots() {
                 self.generator.code_mut().append(Instruction::DEC(constant));
             }
         }
@@ -223,9 +234,9 @@ impl State {
                                 .into(),
                         };
 
-                        Instruction::from_str_with_address(source.instruction.as_str(), address)
+                        Instruction::with_address(source.instruction.as_str(), address)
                     } else {
-                        Instruction::from_str(source.instruction.as_str())
+                        Instruction::without_address(source.instruction.as_str())
                     };
 
                     let Some(instruction) = instruction else {
@@ -307,7 +318,7 @@ impl State {
             }
             Expression::FunctionCall { function, arguments } => {
                 let resolved_function = match function {
-                    ValueIdentifier::Implicit(function_name) => environment.current_module().find_function(&function_name),
+                    ValueIdentifier::Implicit(function_name) => environment.current_module().find_function(function_name),
                     ValueIdentifier::Namespaced(module_alias, function_name) => {
                         let module = environment
                             .find_included_module(module_alias)
@@ -317,44 +328,85 @@ impl State {
                     }
                 };
 
-                let Some(resolved_function) = resolved_function else {
+                let Some(callee) = resolved_function else {
                     anyhow::bail!("Function not found: {}", function);
                 };
 
-                for (i, argument) in arguments.iter().enumerate() {
-                    let lhs = resolved_function
+                self.call_graph.record(&workspace.function, callee);
+
+                // Evaluate every argument before writing any of the callee's parameters: an
+                // argument may itself call the callee, which would overwrite parameters that
+                // were already written.
+                let mut values = Vec::with_capacity(arguments.len());
+                for argument in arguments.iter() {
+                    let parameter = callee
                         .header
                         .resolve_parameter_slot(&argument.name)
+                        .ok_or_else(|| anyhow::anyhow!("Function '{}' has no parameter '{}'", callee.name, argument.name))?;
+
+                    anyhow::ensure!(
+                        !values.iter().any(|(name, _, _)| *name == argument.name),
+                        "Parameter '{}' of '{}' is given more than once",
+                        argument.name,
+                        callee.name
+                    );
+
+                    let value = self
+                        .compile_expression(environment, workspace, &argument.expression)?
                         .ok_or_else(|| {
                             anyhow::anyhow!(
-                                "Parameter not found: {} in function {}",
+                                "Argument '{}' does not produce a value: {}",
                                 argument.name,
-                                resolved_function.name
+                                argument.expression.brief()
                             )
                         })?;
 
-                    self.generator
-                        .code_mut()
-                        .enqueue_comment(format!("ARGUMENT '{}'", argument.name));
-                    let rhs = self
-                        .compile_expression(environment, workspace, &argument.expression)?
-                        .ok_or_else(|| anyhow::anyhow!("Argument {} does not produce a value", i))?;
+                    values.push((argument.name.as_str(), parameter, value));
+                }
 
-                    self.generator.copy_slot_to_reg_a(rhs);
-                    self.generator.copy_reg_a_to_slot(lhs);
+                if let Some(missing) = callee
+                    .header
+                    .parameters
+                    .iter()
+                    .find(|p| !values.iter().any(|(name, _, _)| name == *p))
+                {
+                    anyhow::bail!("Call to '{}' is missing parameter '{}'", callee.name, missing);
+                }
+
+                for (name, parameter, value) in values {
+                    self.generator.code_mut().enqueue_comment(format!("ARGUMENT '{name}'"));
+                    self.generator.copy_slot_to_reg_a(value);
+                    self.generator.copy_reg_a_to_slot(parameter);
                 }
 
                 self.generator
                     .code_mut()
                     .append(Instruction::TC(Address::Relative {
-                        label: resolved_function.entry_point.clone(),
+                        label: callee.entry_point.clone(),
                         offset: 0,
                     }))
-                    .with_comment(format!("CALL '{}'", resolved_function.name));
+                    .with_comment(format!("CALL '{}'", callee.name));
 
-                Ok(Some(resolved_function.header.ret_value_slot()))
+                if callee.return_type.is_none() {
+                    return Ok(None);
+                }
+
+                // The callee's return slot is overwritten by its next call, so take a copy.
+                let result = workspace.allocate_temporary();
+                self.generator.copy_slot_to_reg_a(callee.header.ret_value_slot());
+                self.generator.copy_reg_a_to_slot(result.clone());
+                Ok(Some(result))
             }
             Expression::NumberLiteral(value) => {
+                let Numeric::Real(Real { base, exponent: 0 }) = value else {
+                    anyhow::bail!("Only integer literals are supported, got {value}");
+                };
+
+                anyhow::ensure!(
+                    base.abs() <= MAX_SINGLE_PRECISION,
+                    "Integer literal {base} doesn't fit in a 15-bit word (-{MAX_SINGLE_PRECISION}..{MAX_SINGLE_PRECISION})"
+                );
+
                 let slot = self.constant_pool.get_or_insert(value.clone());
                 Ok(Some(slot))
             }
@@ -362,28 +414,95 @@ impl State {
                 ValueIdentifier::Implicit(name) => workspace
                     .resolve(name)
                     .ok_or_else(|| anyhow::anyhow!("Variable not found: {}", name))
-                    .map(|s| Some(s)),
-                ValueIdentifier::Namespaced(..) => unimplemented!("Support for namespaced identifiers"),
+                    .map(Some),
+                ValueIdentifier::Namespaced(..) => anyhow::bail!("Namespaced variables aren't supported yet: {identifier}"),
             },
         }
     }
 }
 
+/// Which functions call which. Every function has one static workspace, so a cycle (recursion,
+/// direct or not) would overwrite a frame that's still in use.
+#[derive(Default)]
+struct CallGraph {
+    edges: BTreeMap<Label, Vec<Label>>,
+    names: HashMap<Label, String>,
+}
+
+impl CallGraph {
+    fn record(&mut self, caller: &Function, callee: &Function) {
+        self.names.insert(caller.entry_point.clone(), caller.name.clone());
+        self.names.insert(callee.entry_point.clone(), callee.name.clone());
+        let callees = self.edges.entry(caller.entry_point.clone()).or_default();
+        if !callees.contains(&callee.entry_point) {
+            callees.push(callee.entry_point.clone());
+        }
+    }
+
+    fn ensure_acyclic(&self) -> anyhow::Result<()> {
+        let mut done = HashSet::new();
+        for start in self.edges.keys() {
+            let mut path = Vec::new();
+            if let Some(cycle) = self.find_cycle(start, &mut path, &mut done) {
+                let names: Vec<&str> = cycle.iter().map(|label| self.names[label].as_str()).collect();
+                anyhow::bail!(
+                    "Recursion isn't supported (each function has one static workspace): {}",
+                    names.join(" -> ")
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    fn find_cycle(&self, node: &Label, path: &mut Vec<Label>, done: &mut HashSet<Label>) -> Option<Vec<Label>> {
+        if let Some(position) = path.iter().position(|l| l == node) {
+            let mut cycle = path[position..].to_vec();
+            cycle.push(node.clone());
+            return Some(cycle);
+        }
+
+        if done.contains(node) {
+            return None;
+        }
+
+        path.push(node.clone());
+        for next in self.edges.get(node).into_iter().flatten() {
+            if let Some(cycle) = self.find_cycle(next, path, done) {
+                return Some(cycle);
+            }
+        }
+        path.pop();
+        done.insert(node.clone());
+        None
+    }
+}
+
 struct World {
     stdlib: Stdlib,
-    modules: HashMap<ModuleIdentifier, Module>,
+    modules: BTreeMap<ModuleIdentifier, Module>,
 }
 
 impl World {
     fn new() -> Self {
         Self {
             stdlib: Stdlib::new(),
-            modules: HashMap::new(),
+            modules: BTreeMap::new(),
         }
     }
 
     fn insert_module(&mut self, identifier: ModuleIdentifier, module: Module) {
         self.modules.insert(identifier, module);
+    }
+
+    fn module(&self, identifier: &ModuleIdentifier) -> Option<&Module> {
+        self.modules.get(identifier).or_else(|| {
+            self.stdlib
+                .modules
+                .iter()
+                .find(|(name, _)| ModuleIdentifier::from(name.as_str()) == *identifier)
+                .map(|(_, m)| m)
+        })
     }
 
     fn iter_modules<'a>(&'a self) -> impl Iterator<Item = (ModuleIdentifier, &'a Module)> + 'a {
@@ -392,38 +511,43 @@ impl World {
             .stdlib
             .modules
             .iter()
-            .map(|(name, module)| (ModuleIdentifier::from(name), module));
+            .map(|(name, module)| (ModuleIdentifier::from(name.as_str()), module));
 
         module_iter.chain(stdlib_iter)
     }
 }
 
+/// A module's functions, kept in source order so output is stable from build to build.
 struct Module {
     aliases: HashMap<String, ModuleIdentifier>,
-    functions: HashMap<String, Rc<Function>>,
+    functions: Vec<Rc<Function>>,
 }
 
 impl Module {
-    fn new(aliases: HashMap<String, ModuleIdentifier>, functions: impl IntoIterator<Item = Function>) -> Self {
-        Self {
+    fn new(aliases: HashMap<String, ModuleIdentifier>, functions: impl IntoIterator<Item = Function>) -> anyhow::Result<Self> {
+        let mut module = Self {
             aliases,
-            functions: {
-                let mut map = HashMap::new();
-                for function in functions.into_iter() {
-                    map.insert(function.name.clone(), Rc::new(function));
-                }
+            functions: Vec::new(),
+        };
 
-                map
-            },
+        for function in functions {
+            anyhow::ensure!(
+                module.find_function(&function.name).is_none(),
+                "'{}' is defined more than once",
+                function.name
+            );
+            module.functions.push(Rc::new(function));
         }
+
+        Ok(module)
     }
 
     fn find_function(&self, name: &str) -> Option<&Function> {
-        self.functions.get(name).map(|f| f.as_ref())
+        self.functions.iter().find(|f| f.name == name).map(|f| f.as_ref())
     }
 
-    fn iter_functions<'a>(&'a self) -> impl Iterator<Item = Rc<Function>> + 'a {
-        self.functions.values().cloned()
+    fn iter_functions(&self) -> impl Iterator<Item = Rc<Function>> + '_ {
+        self.functions.iter().cloned()
     }
 }
 
@@ -440,20 +564,14 @@ impl<'a> Environment<'a> {
 
 impl Environment<'_> {
     fn current_module(&self) -> &Module {
-        self.world.modules.get(&self.current_module).unwrap()
+        self.world
+            .module(&self.current_module)
+            .expect("the current module is always registered")
     }
 
     fn find_included_module(&self, name: &str) -> Option<&Module> {
         if name.starts_with('$') {
-            println!("Looking up stdlib module: {}", name);
-            let module = self.world.stdlib.get_module(name);
-            if let Some(m) = module {
-                for f in m.functions.keys() {
-                    println!("  - {}", f);
-                }
-            }
-
-            module
+            self.world.stdlib.get_module(name)
         } else {
             self.world.modules.get(self.current_module().aliases.get(name)?)
         }
@@ -653,7 +771,7 @@ impl ConstantPool {
         }
     }
 
-    pub fn into_slots(&self) -> Vec<Numeric> {
+    pub fn slots(&self) -> Vec<Numeric> {
         // Sort the constants by their offset to get them in order
         let mut constants: Vec<_> = self.constants.iter().collect();
         constants.sort_by_key(|(_, offset)| *offset);
@@ -662,7 +780,7 @@ impl ConstantPool {
 }
 
 struct Stdlib {
-    modules: HashMap<String, Module>,
+    modules: BTreeMap<String, Module>,
 }
 
 impl Stdlib {
@@ -670,40 +788,37 @@ impl Stdlib {
         // HACK: we're creating a label generator here which we shouldn't do
         // but we're going to use different prefixes so it should be fine
         let mut label_generator = LabelGenerator::new();
-        let mut modules = HashMap::new();
+        let mut modules = BTreeMap::new();
         let parser = ProgramFragmentParser::new();
         for (module_name, source) in STD_LIB_SOURCES.iter() {
             let fragment = parser
                 .parse(source)
-                .expect(&format!("Failed to parse standard library source '{}'", module_name));
+                .unwrap_or_else(|e| panic!("Failed to parse standard library source '{module_name}': {e}"));
 
             let mut functions = Vec::new();
             for directive in fragment.directives.into_iter() {
-                match directive {
-                    Directive::Subroutine {
-                        name,
-                        parameters,
-                        return_type,
-                        body,
-                    } => {
-                        let label = label_generator.generate('X');
-                        let header = Header::create(label_generator.generate('Z'), &parameters);
-                        functions.push(Function {
-                            name: name.clone(),
-                            source: SourceReference::Labelled(format!("{}::{}", module_name, name)),
-                            entry_point: label.clone(),
-                            body: body.clone(),
-                            kind: FunctionKind::Subroutine,
-                            return_type: return_type
-                                .map(|t| Type::try_from(t.as_str()).expect(&format!("Unknown type: '{}'", t))),
-                            header,
-                        });
-                    }
-                    _ => {}
+                if let Directive::Subroutine {
+                    name,
+                    parameters,
+                    return_type,
+                    body,
+                } = directive
+                {
+                    let label = label_generator.generate('X');
+                    let header = Header::create(label_generator.generate('Z'), &parameters);
+                    functions.push(Function {
+                        name: name.clone(),
+                        source: SourceReference::Labelled(format!("{}::{}", module_name, name)),
+                        entry_point: label.clone(),
+                        body: body.clone(),
+                        kind: FunctionKind::Subroutine,
+                        return_type: return_type.map(|t| Type::try_from(t.as_str()).unwrap_or_else(|e| panic!("{e}"))),
+                        header,
+                    });
                 }
             }
 
-            let module = Module::new(HashMap::new(), functions);
+            let module = Module::new(HashMap::new(), functions).expect("the standard library is well-formed");
             modules.insert(module_name.to_string(), module);
         }
 

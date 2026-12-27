@@ -10,6 +10,12 @@ pub struct Generator {
     output: Output,
 }
 
+impl Default for Generator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Generator {
     pub fn new() -> Self {
         Self { output: Output::new() }
@@ -70,6 +76,12 @@ pub struct Output {
     pub code: Archive,
 }
 
+impl Default for Output {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Output {
     pub fn new() -> Self {
         Self {
@@ -91,6 +103,12 @@ pub struct Archive {
     pub labels: HashMap<usize, Label>,
     pub comments: HashMap<usize, String>,
     pub line_breaks: HashSet<usize>,
+}
+
+impl Default for Archive {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Archive {
@@ -117,14 +135,14 @@ impl Archive {
         self.append(Instruction::ERASE).with_label(label)
     }
 
-    pub fn enqueue_line_break<'a>(&'a mut self) -> &'a mut Self {
+    pub fn enqueue_line_break(&mut self) -> &mut Self {
         self.line_breaks.insert(self.instructions.len());
         self
     }
 
-    pub fn enqueue_comment<'a>(&'a mut self, comment: impl Into<String>) -> &'a mut Self {
+    pub fn enqueue_comment(&mut self, comment: impl Into<String>) -> &mut Self {
         if let Some(existing_comment) = self.comments.get_mut(&self.instructions.len()) {
-            existing_comment.push_str("\n");
+            existing_comment.push('\n');
             existing_comment.push_str(&comment.into());
         } else {
             self.comments.insert(self.instructions.len(), comment.into());
@@ -133,7 +151,7 @@ impl Archive {
         self
     }
 
-    pub fn enqueue_label<'a>(&'a mut self, label: Label) -> &'a mut Self {
+    pub fn enqueue_label(&mut self, label: Label) -> &mut Self {
         self.labels.insert(self.instructions.len(), label);
         self
     }
@@ -147,7 +165,7 @@ pub struct InstructionDecorator<'a> {
 impl InstructionDecorator<'_> {
     pub fn with_comment(self, comment: impl Into<String>) -> Self {
         if let Some(existing_comment) = self.archive.comments.get_mut(&self.position) {
-            existing_comment.push_str("\n");
+            existing_comment.push('\n');
             existing_comment.push_str(&comment.into());
         } else {
             self.archive.comments.insert(self.position, comment.into());
@@ -221,11 +239,11 @@ pub struct Slot {
     pub location: Location,
 }
 
-impl Into<Address> for Slot {
-    fn into(self) -> Address {
+impl From<Slot> for Address {
+    fn from(val: Slot) -> Self {
         Address::Relative {
-            label: self.label,
-            offset: self.offset,
+            label: val.label,
+            offset: val.offset,
         }
     }
 }
@@ -236,7 +254,7 @@ pub enum Location {
     Fixed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Label {
     Static(Cow<'static, str>),
     Generated { prefix: char, identifier: usize },
@@ -248,9 +266,9 @@ impl Label {
     }
 }
 
-impl Into<Address> for Label {
-    fn into(self) -> Address {
-        Address::Relative { label: self, offset: 0 }
+impl From<Label> for Address {
+    fn from(val: Label) -> Self {
+        Address::Relative { label: val, offset: 0 }
     }
 }
 

@@ -18,13 +18,10 @@ pub enum Instruction {
 
 impl Instruction {
     pub fn is_extend(&self) -> bool {
-        match self {
-            Instruction::QXCH(..) => true,
-            _ => false,
-        }
+        matches!(self, Instruction::QXCH(..))
     }
 
-    pub fn from_str_with_address(instruction: &str, address: Address) -> Option<Self> {
+    pub fn with_address(instruction: &str, address: Address) -> Option<Self> {
         use Instruction::*;
         Some(match instruction {
             "ADS" => ADS(address),
@@ -37,7 +34,7 @@ impl Instruction {
         })
     }
 
-    pub fn from_str(instruction: &str) -> Option<Self> {
+    pub fn without_address(instruction: &str) -> Option<Self> {
         use Instruction::*;
         Some(match instruction {
             "ERASE" => ERASE,

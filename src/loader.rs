@@ -1,8 +1,11 @@
-use std::{collections::HashMap, marker::PhantomData, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+};
 
 use crate::ast::{Directive, ProgramFragment};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModuleIdentifier(String);
 
 impl ModuleIdentifier {
@@ -11,15 +14,16 @@ impl ModuleIdentifier {
     }
 }
 
+/// Every compilation unit in a program, keyed (and so iterated) in a stable order so that the
+/// compiler's output doesn't depend on hash order.
+#[derive(Default)]
 pub struct Program {
-    pub compilation_units: HashMap<ModuleIdentifier, CompilationUnit>,
+    pub compilation_units: BTreeMap<ModuleIdentifier, CompilationUnit>,
 }
 
 impl Program {
     pub fn new() -> Self {
-        Self {
-            compilation_units: HashMap::new(),
-        }
+        Self::default()
     }
 
     pub fn new_with_units(units: impl IntoIterator<Item = CompilationUnit>) -> Self {
@@ -29,19 +33,20 @@ impl Program {
     }
 
     pub fn new_with_source(source: SourceReference, fragment: ProgramFragment) -> Self {
-        let identifier = source.to_string();
-        let mut compilation_units = HashMap::new();
-        compilation_units.insert(
-            ModuleIdentifier(identifier.clone()),
-            CompilationUnit {
-                identifier: ModuleIdentifier(identifier),
-                reference: source,
-                aliases: HashMap::new(),
-                fragment,
-            },
-        );
+        let identifier = ModuleIdentifier(source.to_string());
+        Self::new_with_units([CompilationUnit {
+            identifier,
+            reference: source,
+            aliases: HashMap::new(),
+            fragment,
+        }])
+    }
 
-        Self { compilation_units }
+    /// Parses `source` as a single-file program. `label` names it in comments and errors.
+    pub fn from_source(label: &str, source: &str) -> anyhow::Result<Self> {
+        let fragment = crate::parser::parse(source).map_err(|e| anyhow::anyhow!("{label}:{e}"))?;
+        ensure_no_includes(&fragment)?;
+        Ok(Self::new_with_source(SourceReference::Labelled(label.to_string()), fragment))
     }
 }
 
@@ -68,41 +73,39 @@ impl std::fmt::Display for SourceReference {
     }
 }
 
-pub struct SourceLoader(PhantomData<()>);
+#[derive(Default)]
+pub struct SourceLoader;
 
 impl SourceLoader {
     pub fn new() -> Self {
-        Self(PhantomData)
+        Self
     }
 
-    pub fn parse_and_load<R: SourceReader>(&self, reader: R, entry_point: &PathBuf) -> anyhow::Result<Program> {
-        let source = reader.read(&entry_point)?;
-        let fragment = crate::parser::parse(&source)?;
+    pub fn parse_and_load<R: SourceReader>(&self, reader: R, entry_point: &Path) -> anyhow::Result<Program> {
+        let source = reader.read(entry_point)?;
+        let fragment = crate::parser::parse(&source).map_err(|e| anyhow::anyhow!("{}:{e}", entry_point.display()))?;
+        ensure_no_includes(&fragment)?;
 
-        // TODO: Multiple file support!
-        if fragment.directives.iter().any(|d| matches!(d, Directive::Include { .. })) {
-            unimplemented!("Multiple file support is not implemented yet");
-        }
-
-        let identifier = String::from("main");
-
-        let mut compilation_units = HashMap::new();
-        compilation_units.insert(
-            ModuleIdentifier(identifier.clone()),
-            CompilationUnit {
-                identifier: ModuleIdentifier(identifier),
-                reference: SourceReference::Path(entry_point.clone()),
-                aliases: HashMap::new(),
-                fragment,
-            },
-        );
-
-        Ok(Program { compilation_units })
+        Ok(Program::new_with_units([CompilationUnit {
+            identifier: ModuleIdentifier::from("main"),
+            reference: SourceReference::Path(entry_point.to_path_buf()),
+            aliases: HashMap::new(),
+            fragment,
+        }]))
     }
 }
 
+// TODO: Multiple file support!
+fn ensure_no_includes(fragment: &ProgramFragment) -> anyhow::Result<()> {
+    if let Some(Directive::Include { path, .. }) = fragment.directives.iter().find(|d| matches!(d, Directive::Include { .. })) {
+        anyhow::bail!("`inc \"{path}\"`: including other files isn't supported yet");
+    }
+
+    Ok(())
+}
+
 pub trait SourceReader {
-    fn read(&self, path: &PathBuf) -> anyhow::Result<String>;
+    fn read(&self, path: &Path) -> anyhow::Result<String>;
 }
 
 pub struct FileSystemSourceReader {
@@ -120,8 +123,8 @@ impl FileSystemSourceReader {
 }
 
 impl SourceReader for FileSystemSourceReader {
-    fn read(&self, path: &PathBuf) -> anyhow::Result<String> {
+    fn read(&self, path: &Path) -> anyhow::Result<String> {
         let full_path = self.root.join(path);
-        std::fs::read_to_string(full_path).map_err(|e| e.into())
+        std::fs::read_to_string(&full_path).map_err(|e| anyhow::anyhow!("reading {}: {e}", full_path.display()))
     }
 }

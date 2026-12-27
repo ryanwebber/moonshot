@@ -241,7 +241,6 @@ dependencies = [
  "indoc",
  "lalrpop",
  "lalrpop-util",
- "regex",
 ]
 
 [[package]]

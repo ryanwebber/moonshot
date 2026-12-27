@@ -5,13 +5,11 @@ prog {
 }
 
 state main () [] {
-    let c: i15 = 2;
-    let q: i15 = add(a: 1, b: c);
+    let c: WORD = 2;
+    let q: WORD = add(a: 1, b: c);
+    $tests::exit_with(value: q);
 }
 
-sub add(a: i15, b: i15) {
-    let x: i15 = 234;
-    let z: i15 = x;
-    return 15 + 17;
-    return;
+sub add(a: WORD, b: WORD) -> WORD {
+    return a + b;
 }
