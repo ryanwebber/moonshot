@@ -131,17 +131,17 @@ together. Every restart re-issues the latch.
 
 ```moonshot
 extern fn $clock::now() -> time {
-    label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any, interp: false,
+    label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any,
     interrupts: any, result: AL,
 }
 
 extern output $dps::engine_on() {
-    label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt], interp: false,
+    label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt],
     interrupts: inhibited, latch: "ENGONFLG",
 }
 
 extern fn $runtime::commit(routine: Cadr, group: int) {
-    label: "COMMIT", contexts: [job, interrupt, pinball], interp: false,
+    label: "COMMIT", contexts: [job, interrupt, pinball],
     interrupts: inhibited, pass: { routine: A, group: inline },
 }
 ```
@@ -162,7 +162,7 @@ The fields, in this order:
 | `effect` | `repeatable`, `once`, `committed` | except `$runtime::` | Semantics 6.4. |
 | `cost` | `Nmct` | no | The cost in memory cycles from the calling `TC` through the return to the instruction after the calling sequence. Given only where it's fixed; phase 5 bounds the rest. |
 | `contexts` | `any`, or a list of `job`, `interrupt`, `pinball`, `restart` | always | Semantics 8.4: where it may be called. |
-| `interp` | `true`, `false` | always | Whether it uses the interpreter, and so needs a VAC area. |
+| `interp` | `true` | no | It uses the interpreter, and so needs a VAC area. Written only when true; none does yet. |
 | `interrupts` | `any`, `inhibited`, `inhibits`, `releases` | if it returns | Section 4: `inhibited` means the caller must hold `INHINT` and gets it back; `inhibits`, that it returns inhibited however it was called; `releases`, that it returns with interrupts enabled. |
 | `pass` | `{ param: place, … }` | if it has parameters | Where each argument goes: `A`, `L`, `AL` (a double in A and L), `inline` (one word after the `TC`) or `inline2` (two, a `2CADR`). Inline words follow the `TC` in the order the parameters are written. |
 | `result` | `A`, `AL` | if it returns a value | Where the result comes back. |

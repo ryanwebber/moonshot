@@ -470,11 +470,11 @@ no backward jumps.
 
   ```moonshot
   extern fn $clock::now() -> time {
-      label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any, interp: false,
+      label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any,
       interrupts: any, result: AL,
   }
   extern output $dps::engine_on() {
-      label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt], interp: false,
+      label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt],
       interrupts: inhibited, latch: "ENGONFLG",
   }
   ```
@@ -755,7 +755,7 @@ phases add variants and fields, not new layers.
 | Keep LALRPOP, or write a parser by hand | Keep LALRPOP behind our own lexer. Revisit only if its error recovery gives poor messages, which phase 0's snapshots will show. | checkpoint A |
 | The IR shapes in section 5 | As sketched, written up in `docs/ir.md` and reviewed | checkpoint A |
 | How much of Luminary to extract | **Decided (Ryan, 26 Dec):** copy each piece into `runtime/` when a phase first needs it, since we will change it. Only what the design lowers onto. Never a rewrite. | phase 2 start |
-| The runtime interface format | **Proposed, for review at checkpoint C:** `interface.moon` with `extern fn` and `extern output` (section 8, docs/runtime.md section 5) | checkpoint C |
+| The runtime interface format | **Reviewed by the coordinator; Ryan reviews it at checkpoint C:** `interface.moon` with `extern fn` and `extern output` (section 8, docs/runtime.md section 5) | checkpoint C |
 | An in-process AGC simulator | **Decided (Ryan, 26 Dec): not yet.** yaAGC stays the oracle, patched to run unpaced (11.4). If sweeps or generated tests are too slow with yaAGC, write a small Rust simulator behind the `Oracle` trait, using `agc`'s ISA table, and cross-check it against yaAGC on every program in the suite. The trigger is a measured number, not a guess: say, a full sweep of the phase 3 tests taking over 10 minutes. | after phase 3, on measurements |
 | Our own assembler instead of yaYUL | **No.** yaYUL is the reference assembler for this code, and the runtime is written for it. | — |
 | Multi-file programs and modules | One module system with `use`, resolved in HIR, replacing `inc`; whole-program compilation always | phase 1 |

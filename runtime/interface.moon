@@ -10,24 +10,24 @@
 // Functions a program calls.
 
 extern fn $clock::now() -> time {
-    label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any, interp: false,
+    label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any,
     interrupts: any, result: AL,
 }
 
 extern fn alarm(code: int) {
-    label: "ALARM", effect: repeatable, contexts: any, interp: false,
+    label: "ALARM", effect: repeatable, contexts: any,
     interrupts: releases, pass: { code: inline },
 }
 
 // Outputs (semantics 13). Entries that name the same latch are one output, with one writer.
 
 extern output $dps::engine_on() {
-    label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt], interp: false,
+    label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt],
     interrupts: inhibited, latch: "ENGONFLG",
 }
 
 extern output $dps::engine_off() {
-    label: "ENGINOFF", effect: repeatable, cost: 19mct, contexts: [job, interrupt], interp: false,
+    label: "ENGINOFF", effect: repeatable, cost: 19mct, contexts: [job, interrupt],
     interrupts: inhibited, latch: "ENGONFLG",
 }
 
@@ -35,49 +35,49 @@ extern output $dps::engine_off() {
 // since the analyses see the yield, start or commit they lower, not the call.
 
 extern fn $runtime::commit(routine: Cadr, group: int) {
-    label: "COMMIT", contexts: [job, interrupt, pinball], interp: false,
+    label: "COMMIT", contexts: [job, interrupt, pinball],
     interrupts: inhibited, pass: { routine: A, group: inline },
 }
 
 extern fn $runtime::phase_change(phase: Phase) {
-    label: "PHSCHNGX", contexts: [job, interrupt, pinball, restart], interp: false,
+    label: "PHSCHNGX", contexts: [job, interrupt, pinball, restart],
     interrupts: inhibited, pass: { phase: inline },
 }
 
 extern fn $runtime::start(job: Job, priority: int) {
-    label: "NOVAC", contexts: any, interp: false,
+    label: "NOVAC", contexts: any,
     interrupts: inhibits, pass: { priority: A, job: inline2 },
 }
 
 extern fn $runtime::schedule(task: Task, after: int) {
-    label: "WAITLIST", contexts: any, interp: false,
+    label: "WAITLIST", contexts: any,
     interrupts: inhibits, pass: { after: A, task: inline2 },
 }
 
 extern fn $runtime::sleep(after: int) {
-    label: "DELAYJOB", contexts: [job], interp: false,
+    label: "DELAYJOB", contexts: [job],
     interrupts: releases, pass: { after: A },
 }
 
 extern fn $runtime::end_job() {
-    label: "ENDOFJOB", contexts: [job, pinball], interp: false, returns: false,
+    label: "ENDOFJOB", contexts: [job, pinball], returns: false,
 }
 
 extern fn $runtime::end_task() {
-    label: "TASKOVER", contexts: [interrupt], interp: false, returns: false,
+    label: "TASKOVER", contexts: [interrupt], returns: false,
 }
 
 extern fn $runtime::t5_start(task: Task, period: int) {
-    label: "T5START", cost: 27mct, contexts: any, interp: false,
+    label: "T5START", cost: 27mct, contexts: any,
     interrupts: inhibited, pass: { period: A, task: inline2 },
 }
 
 extern fn $runtime::t5_stop() {
-    label: "T5STOP", cost: 7mct, contexts: any, interp: false,
+    label: "T5STOP", cost: 7mct, contexts: any,
     interrupts: any,
 }
 
 extern fn $runtime::abort(code: int) {
-    label: "POODOO", contexts: any, interp: false,
+    label: "POODOO", contexts: any,
     returns: false, pass: { code: inline },
 }
