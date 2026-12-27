@@ -26,3 +26,4 @@ $runtime/luminary/DAPIDLER_PROGRAM.agc
 $runtime/constants.agc
 $runtime/stubs.agc
 $runtime/adapted/phschngx.agc
+$runtime/adapted/commit.agc

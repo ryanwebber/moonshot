@@ -480,10 +480,17 @@ state countdown (from: int) [
       area. This step may read the current state's values freely, so `goto
       countdown(from: remaining - 1)` works. It's interruptible. A restart here resumes the old
       state.
-   2. **Commit.** `INHINT`. Set the group's *commit-pending* word. Copy staging into S's values,
-      and the working copies of shared data into the shared data. The working copies of the old
-      state's values are dropped: S's values replace them. `PHASCHNG` to (the job's group, S's
-      entry phase). Clear commit-pending. `RELINT`.
+   2. **Commit.** The compiler emits the copy and the phase change as a *commit routine* of the
+      state's own: copy staging into S's values, and the working copies of shared data into the
+      shared data, then `PHSCHNGX` to (the job's group, S's entry phase). The working copies of
+      the old state's values are dropped: S's values replace them. The job then commits under one
+      `INHINT`, through the runtime's `COMMIT`, in three steps:
+      1. **set** the group's *commit-pending* word to the routine's CADR, in one `TS`, after
+         staging is complete;
+      2. **call** the routine;
+      3. **clear** the word.
+
+      Then `RELINT`.
    3. **Enter.** Jump to S's body.
 
    A `yield` commits the same way, minus staging: the working copies of the state's values and of
@@ -493,14 +500,14 @@ state countdown (from: int) [
    each group's commit-pending word before anything else, including before Luminary's check that
    each `PHASE`/`-PHASE` pair matches. A GOJAM between those two writes would otherwise be alarm
    1107 and a fresh start, which loses every group. If the word is set, staging was complete,
-   because it's filled before the word is set. The restart path redoes the copy and the
-   `PHASCHNG`, writing both words of the pair, which are all idempotent, then restarts the group.
+   because it's filled before the word is set. The restart path calls the routine again, so it
+   redoes the very copy and phase change that were interrupted, writing both words of the pair.
    A restart therefore sees either the old state whole or the new state whole.
 
    This is a write-ahead journal with a single entry. It costs one word per restart group plus a
    staging area per job, which all the job's states share. Luminary's `PHASCHNG` does its own
    `INHINT` and always ends with `RELINT`, whatever the caller's state, so the adapted runtime gets
-   a variant that leaves interrupts alone. Like the original, it uses `ITEMP` and `RUPTREG`
+   a variant, `PHSCHNGX`, that leaves interrupts alone. Like the original, it uses `ITEMP` and `RUPTREG`
    temporaries, so no interrupt handler may call it.
 
 ### 6.2 Values are typed and initialised

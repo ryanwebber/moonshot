@@ -121,3 +121,26 @@ fn phschngx_leaves_interrupts_inhibited() {
     let phase = observation.value("PHASE1").unwrap().bits();
     assert_eq!((phase, observation.value("-PHASE1").unwrap().bits()), (1, !phase & 0o77777));
 }
+
+/// Adaptation 2: a GOJAM between the PHASE and -PHASE writes of a commit's phase change redoes
+/// the commit, so the job restarts in its new state. Luminary sees the pair disagree, raises
+/// alarm 1107 and makes a fresh start.
+#[test]
+fn gojam_in_a_commit_redoes_it() {
+    let script = ["BOOTS", "OUT", "ENTERED", "COMMIT1"]
+        .iter()
+        .fold(Script::to_exit(), |script, symbol| script.read(*symbol))
+        .at(
+            // Hit 1 is JOB1's own PHASCHNG to 1.1; hit 2 is CMT1's PHSCHNGX.
+            When::Point {
+                label: "BELOW1".into(),
+                hit: 2,
+            },
+            Action::Gojam,
+        );
+    let Some(observation) = run("commit", &script) else { return };
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(value("BOOTS"), 1, "a fresh start");
+    assert_eq!((value("OUT"), value("ENTERED"), value("COMMIT1")), (5, 1, 0));
+}
