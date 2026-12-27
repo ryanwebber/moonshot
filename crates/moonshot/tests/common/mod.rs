@@ -1,0 +1,95 @@
+//! What the integration tests share: adapting a compilation for the harness, and finding the AGC
+//! tools.
+
+use std::{path::Path, sync::OnceLock};
+
+use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
+use moonshot::Compilation;
+
+pub const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
+pub const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// What the harness needs from a compilation. It only sees this, never the compiler.
+pub fn outcome(compilation: &Compilation) -> CompileOutcome {
+    if let (false, Some(assembly)) = (compilation.has_errors(), compilation.assembly()) {
+        return CompileOutcome::Compiled {
+            assembly: assembly.to_string(),
+        };
+    }
+    let diagnostics = compilation
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            let span = d.primary.span;
+            let (line, col) = compilation.sources().file(span.file).line_col(span.lo);
+            Diagnostic {
+                severity: match d.severity {
+                    syntax::Severity::Error => Severity::Error,
+                    syntax::Severity::Warning => Severity::Warning,
+                    syntax::Severity::Note => Severity::Note,
+                },
+                code: d.code.as_str().to_string(),
+                at: Some((syntax::index::to_u32(line), syntax::index::to_u32(col))),
+                message: d.message.clone(),
+            }
+        })
+        .collect();
+    CompileOutcome::Failed {
+        diagnostics,
+        rendered: compilation.render_diagnostics(),
+    }
+}
+
+/// yaYUL and yaAGC, or `None` when they're missing and `MOONSHOT_SKIP_AGC=1` says to skip what
+/// needs them.
+pub fn locate_toolchain() -> Option<Toolchain> {
+    match Toolchain::locate() {
+        Ok(toolchain) => Some(toolchain),
+        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => None,
+        Err(e) => panic!("{e:#}\n\nTo run only the compile-time tests, set {SKIP_AGC_ENV}=1."),
+    }
+}
+
+/// Compiles `source`, a program with a `harness::plan` header, and checks it against the header:
+/// its diagnostics, or what it leaves when it runs on yaAGC. Returns the run, if it ran. `relative`
+/// is its repo-relative path, which it's compiled under (so snapshots don't depend on the
+/// checkout's path) and which names its `.stderr` snapshot.
+///
+/// On a failed run the program's directory (assembly, listing, rope, I/O log) is kept, and the
+/// error says where.
+pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<Observation>, String> {
+    static ORACLE: OnceLock<Option<YaAgc>> = OnceLock::new();
+
+    let path = Path::new(REPO_ROOT).join(relative);
+    let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
+
+    let compilation = moonshot::compile_source(relative, source);
+    let again = moonshot::compile_source(relative, source);
+    if compilation.assembly() != again.assembly() {
+        return Err("compiled to different assembly on a second run".into());
+    }
+
+    let compiled = outcome(&compilation);
+    let Some(assembly) = plan.check_compile(&compiled)? else {
+        return Ok(None);
+    };
+
+    let Some(oracle) = ORACLE.get_or_init(|| locate_toolchain().map(YaAgc::new)) else {
+        eprintln!("{name}: skipped: {SKIP_AGC_ENV}=1 and this program runs on yaAGC");
+        return Ok(None);
+    };
+
+    let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
+    let script = plan.script().expect("a program that compiles has a script");
+    oracle
+        .toolchain
+        .assemble(assembly, &dir, name)
+        .and_then(|rope| oracle.run(&rope, &script))
+        .map_err(|e| format!("{e:#}"))
+        .and_then(|observation| {
+            plan.check_run(&observation)
+                .map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))?;
+            Ok(Some(observation))
+        })
+        .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
+}

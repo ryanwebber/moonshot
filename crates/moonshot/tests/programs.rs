@@ -8,52 +8,12 @@
 //! Every run records the cycle at which the program reached `EXIT` in
 //! `target/tmp/cycles/<name>.txt`, and prints it.
 
-use std::{path::Path, sync::OnceLock};
+mod common;
 
-use harness::{CompileOutcome, Diagnostic, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
-use moonshot::Compilation;
+use std::path::Path;
 
-const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
-const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-
-/// What the harness needs from a compilation. It only sees this, never the compiler.
-fn outcome(compilation: &Compilation) -> CompileOutcome {
-    if let (false, Some(assembly)) = (compilation.has_errors(), compilation.assembly()) {
-        return CompileOutcome::Compiled {
-            assembly: assembly.to_string(),
-        };
-    }
-    let diagnostics = compilation
-        .diagnostics()
-        .iter()
-        .map(|d| {
-            let span = d.primary.span;
-            let (line, col) = compilation.sources().file(span.file).line_col(span.lo);
-            Diagnostic {
-                severity: match d.severity {
-                    syntax::Severity::Error => Severity::Error,
-                    syntax::Severity::Warning => Severity::Warning,
-                    syntax::Severity::Note => Severity::Note,
-                },
-                code: d.code.as_str().to_string(),
-                at: Some((syntax::index::to_u32(line), syntax::index::to_u32(col))),
-                message: d.message.clone(),
-            }
-        })
-        .collect();
-    CompileOutcome::Failed {
-        diagnostics,
-        rendered: compilation.render_diagnostics(),
-    }
-}
-
-fn locate_toolchain() -> Option<Toolchain> {
-    match Toolchain::locate() {
-        Ok(toolchain) => Some(toolchain),
-        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => None,
-        Err(e) => panic!("{e:#}\n\nTo run only the compile-time tests, set {SKIP_AGC_ENV}=1."),
-    }
-}
+use common::{REPO_ROOT, locate_toolchain};
+use harness::{Oracle, Script, WorkDir, YaAgc};
 
 fn record_cycles(name: &str, cycles: Option<u64>) {
     let Some(cycles) = cycles else { return };
@@ -65,47 +25,12 @@ fn record_cycles(name: &str, cycles: Option<u64>) {
 
 /// Checks `tests/programs/<name>.moon`. build.rs generates one test per program that calls this.
 fn run_program(name: &str) {
-    static ORACLE: OnceLock<Option<YaAgc>> = OnceLock::new();
-
     let relative = format!("tests/programs/{name}.moon");
     let path = Path::new(REPO_ROOT).join(&relative);
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{relative}: {e}"));
-    let plan = TestPlan::parse(&path, &source).unwrap_or_else(|e| panic!("{relative}: {e}"));
-
-    // Compiled under its repo-relative name, so snapshots don't depend on the checkout's path.
-    let compilation = moonshot::compile_source(&relative, &source);
-    let again = moonshot::compile_source(&relative, &source);
-    assert!(
-        compilation.assembly() == again.assembly(),
-        "compiled to different assembly on a second run"
-    );
-
-    let compiled = outcome(&compilation);
-    let assembly = match plan.check_compile(&compiled) {
-        Ok(Some(assembly)) => assembly,
-        Ok(None) => return,
+    match common::check_program(name, &relative, &source) {
+        Ok(observation) => record_cycles(name, observation.and_then(|o| o.exit)),
         Err(e) => panic!("{e}"),
-    };
-
-    let Some(oracle) = ORACLE.get_or_init(|| locate_toolchain().map(YaAgc::new)) else {
-        eprintln!("skipped: {SKIP_AGC_ENV}=1 and this program runs on yaAGC");
-        return;
-    };
-
-    let mut dir = WorkDir::new(name).unwrap();
-    let script = plan.script().expect("a program that compiles has a script");
-    let result = oracle
-        .toolchain
-        .assemble(assembly, &dir, name)
-        .and_then(|rope| oracle.run(&rope, &script))
-        .map_err(|e| format!("{e:#}"))
-        .and_then(|observation| {
-            record_cycles(name, observation.exit);
-            plan.check_run(&observation)
-                .map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))
-        });
-    if let Err(e) = result {
-        panic!("{e}\n  (files kept in {})", dir.keep().display());
     }
 }
 
