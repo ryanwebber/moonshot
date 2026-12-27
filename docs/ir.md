@@ -91,7 +91,7 @@ enum StmtKind {
     While { cond, bound: u16, body: Block, else_: Option<Block> }, // else_ runs if the bound runs out
     Match { scrutinee: Expr, arms: Vec<Arm<Block>> },               // a `match` statement; an expression arm is a one-statement block
     Return(Option<Expr>), Done,                                    // Return only in subs, Done only in states
-    Asm { op: agc::Op, operand },
+    Asm { op: agc::Op, operand, effect: Effect },                 // effect: `@asm(effect: repeatable)`, else Once
 }
 struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value; UNKNOWN until typeck
 enum ExprKind {
@@ -269,7 +269,7 @@ struct Block { stmts: Vec<Stmt>, term: Terminator }  // no span of its own
 enum Stmt {
     Assign { dst: Place, rv: Rvalue, span },       // a Use copies every word of a value, a record too
     Call   { dst: Option<SlotId>, callee: BodyId, args: Vec<Operand>, span },   // args in parameter order
-    Asm    { op: agc::Op, operand: AsmOperand, span },                        // None | Runtime | Slot
+    Asm    { op: agc::Op, operand: AsmOperand, effect: Effect, span },        // None | Runtime | Slot
     SetRaw { slot: u8, value: Operand, span },        // $tests::set_raw: the value's words into TESTWn on
     Fail   { check: Check, span },                    // a check failed: record its alarm (compiler::alarm)
     Alarm  { code: AlarmCode, span },                 // alarm(code): record it and go on, whatever the policy
@@ -375,10 +375,24 @@ reports is about paths.
   `done` (E0503): `Body::reachable` decides, on the graph alone: a constant condition doesn't
   make either side dead. A sub that returns nothing returns there instead.
 
-**The analyses** read MIR and return diagnostics or facts, and never change it. There are two
+**The analyses** read MIR and return diagnostics or facts, and never change it. There are three
 today. `analysis::check_recursion` builds the call graph and reports a cycle for each back edge
 of a depth-first search (E0401). Each cycle has a label at every call in it, on the first call
 from each caller to each callee.
+
+`analysis::effects` is effect inference and the once rule (semantics 6.4). `Effects::infer` gives
+every body an `Effect`, `Repeatable` or `Once` (`compiler::effect`, ordered so `join` is the
+stronger): an `Asm` has the effect it declares, a sub the strongest of what it calls, found by
+iterating to a fixed point so a cycle needs no special case. Intrinsics are repeatable. Each `Once`
+body keeps why, so a diagnostic can follow the chain down to the `@asm`. `check_once` then walks
+each reachable `Once` statement forward: a run of consecutive `Asm`s is one statement (the block
+form of semantics 13), and the first thing after it that isn't free is an error, E0402 in a state
+and E0403 in a sub, labelled at both the call and what follows it, with the point a restart goes
+back to. Free means it changes nothing a restart can see and can't fail: an assignment whose
+arithmetic wraps, saturates or can't fail, and `SetRaw`. A call, an `Asm`, a `Fail` and an
+`Alarm` aren't. A path that comes back to the call is an error too; `Done` and `Return` end a path
+cleanly. Phase 3's `Yield` and `GotoState` will end one too, and a state's `Init` body counts as
+called from each `GotoState` into it, so the initialiser rule is "that body is `Repeatable`".
 
 `analysis::ranges::analyse` is range analysis (semantics 3.2): the interval each slot's value is
 in at each point, from the types' ranges, the operations, and the conditions of the branches
@@ -684,7 +698,7 @@ are fixed there.
 | LIR items are one flat list (5.7) | The same, with a label at each block. The phase-0 draft of this doc proposed keeping MIR's blocks in LIR; that's left for checkpoint A to decide, since WCET and peephole can rebuild the CFG from labels and jumps | Checkpoint A |
 | `Branch { cond: Operand }` (5.6) | `cond: Cond`, either `Test(Operand)` on a `bool` or `Compare { op, l, r }`. A comparison that only decides a branch never becomes a `bool`, and lowering picks one subtraction and one `BZF`/`BZMF` for it | — (proposed as the design) |
 | `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
-| `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement | Phase 2's multi-instruction `@asm` blocks, with their checks |
+| `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement, with its effect: `@asm(effect: repeatable) OP` declares it, and a run of consecutive `@asm`s counts as one block for the once rule. Effects are only `repeatable` and `once` (semantics 6.4); runtime.md's `committed` isn't modelled, since nothing declares it yet | Phase 2's multi-instruction `@asm` blocks, with their checks |
 | `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
 | `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds, `check`). Range analysis removes a check with a fact keyed on its operation, `(body, Point, Check)`, and lowering emits the unchecked code for it | — (proposed as the design) |
 | `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It does when both ends are constants. With an end computed as the program runs, the result has `x`'s type, and range analysis still knows its interval. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | — (semantics 2.5 says the same) |

@@ -37,9 +37,9 @@ fn hir() {
             fn1: sub twice(l0 n: int) -> int
                 return (l0 + l0)
             fn2: sub $tests::exit_with(l0 value: int)
-                @asm CAE (l0)
-                @asm XCH ASSRTVAL
-                @asm TC EXIT
+                @asm(effect: repeatable) CAE (l0)
+                @asm(effect: repeatable) XCH ASSRTVAL
+                @asm(effect: repeatable) TC EXIT
         "}
     );
 }
@@ -72,9 +72,9 @@ fn mir() {
             body2: sub $tests::exit_with(s0)
                 s0: int  // param value
               bb0:
-                asm CAE (s0)
-                asm XCH ASSRTVAL
-                asm TC EXIT
+                asm(repeatable) CAE (s0)
+                asm(repeatable) XCH ASSRTVAL
+                asm(repeatable) TC EXIT
                 return
         "}
     );
@@ -216,11 +216,11 @@ fn assembly() {
             		# sub exit_with (value: int) {
             F0000002	EXTEND
             		QXCH	W0000002 + 0
-            		# @asm CAE (value);
+            		# @asm(effect: repeatable) CAE (value);
             		CAE	W0000002 + 1
-            		# @asm XCH ASSRTVAL;
+            		# @asm(effect: repeatable) XCH ASSRTVAL;
             		XCH	ASSRTVAL
-            		# @asm TC EXIT;
+            		# @asm(effect: repeatable) TC EXIT;
             		TC	EXIT
             		# }
             		EXTEND

@@ -125,9 +125,15 @@ codes! {
     AsmOperand = "E0302",
     /// `@asm` names a symbol the runtime doesn't define.
     UnknownRuntimeSymbol = "E0303",
+    /// An `@asm` declaration that isn't `effect: repeatable` or `effect: once`, or one given twice.
+    AsmDeclaration = "E0304",
 
     // The analyses.
     Recursion = "E0401",
+    /// A `once` call in a state that isn't followed at once by a checkpoint (semantics 6.4).
+    OnceBeforeCheckpoint = "E0402",
+    /// A `once` call in a sub that isn't the last thing the sub does (semantics 6.4).
+    OnceNotLast = "E0403",
 
     // Control flow.
     /// `return` in a state.

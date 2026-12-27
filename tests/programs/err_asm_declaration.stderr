@@ -1,0 +1,24 @@
+error[E0304]: @asm declares nothing called `writes`
+ --> tests/programs/err_asm_declaration.moon:6:10
+  |
+6 |     @asm(writes: x) CA (x);
+  |          ^^^^^^ not a declaration @asm knows
+  |
+  = help: the only declaration is `effect: repeatable` or `effect: once`
+
+error[E0304]: `pure` isn't an effect
+ --> tests/programs/err_asm_declaration.moon:7:18
+  |
+7 |     @asm(effect: pure) CA (x);
+  |                  ^^^^ not an effect
+  |
+  = help: an effect is `repeatable` or `once`
+
+error[E0304]: the effect is declared twice
+ --> tests/programs/err_asm_declaration.moon:8:24
+  |
+8 |     @asm(effect: once, effect: repeatable) CA (x);
+  |                        ^^^^^^ declared again here
+  |          ------ first declared here
+
+error: could not compile: 3 errors

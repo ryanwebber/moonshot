@@ -583,7 +583,7 @@ impl<'a> Analysis<'a> {
             let mut env = entry.clone();
             for (i, stmt) in block.stmts.iter().enumerate() {
                 let point = Point { block: b, stmt: i };
-                let span = stmt_span(stmt);
+                let span = stmt.span();
                 self.stmt(&mut env, stmt, &mut |check, guard, outcome| {
                     if matches!(outcome, Outcome::Removed(_)) {
                         removed.insert((point, check));
@@ -743,17 +743,6 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
         Rvalue::Div { guard, .. } => vec![(Check::DivideByZero, guard), (Check::Quotient, guard)],
         Rvalue::Convert { guard, .. } => guard.map(|g| (Check::Narrowing, g)).into_iter().collect(),
         Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } => Vec::new(),
-    }
-}
-
-fn stmt_span(stmt: &Stmt) -> Span {
-    match stmt {
-        Stmt::Assign { span, .. }
-        | Stmt::Call { span, .. }
-        | Stmt::Asm { span, .. }
-        | Stmt::SetRaw { span, .. }
-        | Stmt::Fail { span, .. }
-        | Stmt::Alarm { span, .. } => *span,
     }
 }
 

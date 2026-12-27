@@ -9,6 +9,7 @@
 
 pub mod alarm;
 pub mod analysis;
+pub mod effect;
 pub mod emit;
 pub mod hir;
 pub mod layout;
@@ -207,6 +208,10 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     verified(|| mir.verify(&c.types));
     let calls = analysis::CallGraph::build(&mir);
     analysis::check_recursion(&mir, &calls, &c.interner, &mut c.diagnostics);
+    if !c.has_errors() {
+        let effects = analysis::effects::Effects::infer(&mir);
+        analysis::effects::check_once(&mir, &effects, &c.interner, &mut c.diagnostics);
+    }
     c.mir = Some(mir);
     if c.has_errors() {
         return;

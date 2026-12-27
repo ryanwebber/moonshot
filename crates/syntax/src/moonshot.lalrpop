@@ -185,7 +185,7 @@ SimpleStmt: StmtKind = {
     <target:Postfix> "=" <value:Value> => StmtKind::Assign { target, value },
     "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
-    "@asm" <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { op, operand }),
+    "@asm" <decls:("(" <Comma<AsmDecl>> ")")?> <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { decls: decls.unwrap_or_default(), op, operand }),
     <Expr> => StmtKind::Expr(<>),
 }
 
@@ -208,6 +208,10 @@ Else: Block = {
         let span = Span::new(file, lo, hi);
         Block { stmts: vec![Stmt { kind, span }], span }
     },
+}
+
+AsmDecl: AsmDecl = {
+    <name:Ident> ":" <value:Ident> => AsmDecl { name, value },
 }
 
 AsmOperand: AsmOperand = {

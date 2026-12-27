@@ -1189,6 +1189,8 @@ part of a program is always visible and stays small.
   when it has no backward jumps; a block with a loop needs a `@budget`, which is trusted too. The
   effect class can't be checked at all: only the author knows whether a write is absolute or
   incremental. Today's single-instruction form, `@asm INSTR (operand)`, becomes this block form.
+  Until then it takes the effect alone, `@asm(effect: repeatable) INSTR (operand)`, and a run of
+  consecutive `@asm` lines counts as one block for the rule in section 6.4.
 
 ## 14. Lowering summary
 

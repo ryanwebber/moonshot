@@ -497,7 +497,7 @@ impl Lowerer<'_> {
                     self.move_words(&rv, &self.slot(*dst), words, *span);
                 }
             }
-            Stmt::Asm { op, operand, span } => {
+            Stmt::Asm { op, operand, span, .. } => {
                 let operand = match operand {
                     AsmOperand::None => Operand::None,
                     AsmOperand::Runtime(symbol) => Operand::Runtime(*symbol),

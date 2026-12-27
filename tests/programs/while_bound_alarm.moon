@@ -6,8 +6,8 @@ state main () [] {
     var n: int = 0;
     while n < 10 bound 4 {
         n = n + 1;
-        @asm CAE (n);
-        @asm XCH ASSRTVAL;
+        @asm(effect: repeatable) CAE (n);
+        @asm(effect: repeatable) XCH ASSRTVAL;
     }
     $tests::exit_with(value: 1000);
     done;

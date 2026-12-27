@@ -16,6 +16,7 @@ use syntax::{
 
 use crate::{
     alarm::{AlarmCode, Check},
+    effect::Effect,
     hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, num_text},
     symbol::{Interner, Symbol},
     types::{EnumId, Num, OptionLayout, Ty, TyId, Types, VariantIdx},
@@ -139,9 +140,11 @@ pub enum Stmt {
         args: Vec<Operand>,
         span: Span,
     },
+    /// One instruction, with the effect it declares.
     Asm {
         op: Op,
         operand: AsmOperand,
+        effect: Effect,
         span: Span,
     },
     /// `$tests::set_raw`: stores the words of `value`, a number, in the test words from `slot` on.
@@ -161,6 +164,20 @@ pub enum Stmt {
         code: AlarmCode,
         span: Span,
     },
+}
+
+impl Stmt {
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Stmt::Assign { span, .. }
+            | Stmt::Call { span, .. }
+            | Stmt::Asm { span, .. }
+            | Stmt::SetRaw { span, .. }
+            | Stmt::Fail { span, .. }
+            | Stmt::Alarm { span, .. } => *span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -490,11 +507,17 @@ impl Mir {
                     None => call,
                 }
             }
-            Stmt::Asm { op, operand, .. } => match operand {
-                AsmOperand::None => format!("asm {op}"),
-                AsmOperand::Runtime(symbol) => format!("asm {op} {symbol}"),
-                AsmOperand::Slot(slot) => format!("asm {op} ({slot})"),
-            },
+            Stmt::Asm { op, operand, effect, .. } => {
+                let asm = match effect {
+                    Effect::Once => "asm",
+                    Effect::Repeatable => "asm(repeatable)",
+                };
+                match operand {
+                    AsmOperand::None => format!("{asm} {op}"),
+                    AsmOperand::Runtime(symbol) => format!("{asm} {op} {symbol}"),
+                    AsmOperand::Slot(slot) => format!("{asm} {op} ({slot})"),
+                }
+            }
             Stmt::SetRaw { slot, value, .. } => format!("set_raw {slot}, {}", operand_text(value, Some(names))),
             Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
             Stmt::Alarm { code, .. } => format!("alarm ({code})"),

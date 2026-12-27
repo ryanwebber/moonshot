@@ -17,6 +17,7 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     alarm::AlarmCode,
+    effect::Effect,
     literal::Literal,
     symbol::{Interner, Symbol},
     types::{Component, EnumId, FieldIdx, Num, RecordId, Ty, TyId, Types, VariantIdx},
@@ -187,9 +188,12 @@ pub enum StmtKind {
     Return(Option<Expr>),
     /// Only in a state.
     Done,
+    /// One instruction. `effect` is what it declares, `once` unless it says `effect: repeatable`:
+    /// the compiler can't tell from an instruction whether a write is absolute or incremental.
     Asm {
         op: Op,
         operand: AsmOperand,
+        effect: Effect,
     },
 }
 
@@ -695,8 +699,12 @@ impl Dumper<'_> {
                 self.expr(e);
             }
             StmtKind::Done => self.out.push_str("done"),
-            StmtKind::Asm { op, operand } => {
-                let _ = write!(self.out, "@asm {op}");
+            StmtKind::Asm { op, operand, effect } => {
+                match effect {
+                    Effect::Once => self.out.push_str("@asm"),
+                    Effect::Repeatable => self.out.push_str("@asm(effect: repeatable)"),
+                }
+                let _ = write!(self.out, " {op}");
                 match operand {
                     AsmOperand::None => {}
                     AsmOperand::Runtime(symbol) => {
@@ -1084,7 +1092,7 @@ impl Verifier<'_> {
             },
             StmtKind::Done if f.kind == FnKind::Sub => Err("a sub is done".to_string()),
             StmtKind::Done => Ok(()),
-            StmtKind::Asm { op, operand } => match operand {
+            StmtKind::Asm { op, operand, .. } => match operand {
                 AsmOperand::Local(l) if !f.locals.contains(*l) => Err(format!("@asm names unknown {l}")),
                 AsmOperand::Local(l) if op.writes_operand() && f.locals[*l].kind != LocalKind::Var => {
                     Err(format!("@asm writes {l}, which isn't a var"))

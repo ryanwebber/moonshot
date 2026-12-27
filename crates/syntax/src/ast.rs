@@ -195,11 +195,21 @@ pub enum StmtKind {
     Error,
 }
 
-/// `@asm OP`, `@asm OP LABEL` or `@asm OP (local)`.
+/// `@asm OP`, `@asm OP LABEL` or `@asm OP (local)`, optionally with declarations first:
+/// `@asm(effect: repeatable) TC EXIT`.
 #[derive(Debug, Clone)]
 pub struct Asm {
+    /// What the instruction declares about itself, as written: `resolve` checks the names.
+    pub decls: Vec<AsmDecl>,
     pub op: Ident,
     pub operand: Option<AsmOperand>,
+}
+
+/// `name: value` in an `@asm` declaration list, such as `effect: repeatable`.
+#[derive(Debug, Clone)]
+pub struct AsmDecl {
+    pub name: Ident,
+    pub value: Ident,
 }
 
 #[derive(Debug, Clone)]

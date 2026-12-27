@@ -3,8 +3,8 @@
 // expect: FAILREG = 63
 state main () [] {
     let p: int = 63;
-    @asm CAE (p);
-    @asm XCH FAILREG;
+    @asm(effect: repeatable) CAE (p);
+    @asm(effect: repeatable) XCH FAILREG;
     $tests::exit_with(value: 42);
     done;
 }

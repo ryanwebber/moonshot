@@ -1,3 +1,6 @@
+| E0402 | A `once` call in a state is followed at once by a checkpoint (`done`): nothing between but moves and arithmetic that can't fail (semantics 6.4) | `err_once_before_checkpoint` |
+| E0403 | A `once` call in a sub is the last thing it does before it returns, so the rule at the sub's call site covers it (semantics 6.4) | `err_once_not_last` |
+| E0304 | An `@asm` declaration is `effect: repeatable` or `effect: once`, given at most once | `err_asm_declaration` |
 # Diagnostic codes
 
 Every error and warning the compiler reports has a code (warnings are `W` codes, and don't stop the build). This table maps each code to its rule and to the

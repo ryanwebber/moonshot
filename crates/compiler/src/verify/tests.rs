@@ -542,6 +542,7 @@ fn mir_asm_never_writes_a_parameter() {
         *stmt(m, TWICE, 0) = Stmt::Asm {
             op: agc::isa::Op::Ts,
             operand: mir::AsmOperand::Slot(SlotId::new(0)),
+            effect: crate::effect::Effect::Once,
             span,
         };
     });

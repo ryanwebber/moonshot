@@ -22,6 +22,7 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     alarm::{AlarmCode, BadAlarmCode},
+    effect::Effect,
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
         Function, Guard, Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, Stmt, StmtKind, UnOp,
@@ -1230,7 +1231,58 @@ impl<'ast> Resolver<'_, 'ast> {
                 AsmOperand::Local(local)
             }
         };
-        Some(StmtKind::Asm { op, operand })
+        let effect = self.asm_effect(asm)?;
+        Some(StmtKind::Asm { op, operand, effect })
+    }
+
+    /// The effect an `@asm` declares: `once` unless it says `effect: repeatable` (semantics 13).
+    /// `effect` is the only declaration yet.
+    fn asm_effect(&mut self, asm: &ast::Asm) -> Option<Effect> {
+        let mut effect: Option<(Effect, Span)> = None;
+        let mut ok = true;
+        for decl in &asm.decls {
+            if decl.name.name != "effect" {
+                self.error(
+                    Diagnostic::error(
+                        Code::AsmDeclaration,
+                        format!("@asm declares nothing called `{}`", decl.name.name),
+                        decl.name.span,
+                        "not a declaration @asm knows",
+                    )
+                    .with_help("the only declaration is `effect: repeatable` or `effect: once`"),
+                );
+                ok = false;
+                continue;
+            }
+            let Some(e) = Effect::from_keyword(&decl.value.name) else {
+                self.error(
+                    Diagnostic::error(
+                        Code::AsmDeclaration,
+                        format!("`{}` isn't an effect", decl.value.name),
+                        decl.value.span,
+                        "not an effect",
+                    )
+                    .with_help("an effect is `repeatable` or `once`"),
+                );
+                ok = false;
+                continue;
+            };
+            if let Some((_, first)) = effect {
+                self.error(
+                    Diagnostic::error(
+                        Code::AsmDeclaration,
+                        "the effect is declared twice",
+                        decl.name.span,
+                        "declared again here",
+                    )
+                    .with_secondary(first, "first declared here"),
+                );
+                ok = false;
+                continue;
+            }
+            effect = Some((e, decl.name.span));
+        }
+        ok.then(|| effect.map_or(Effect::Once, |(e, _)| e))
     }
 
     /// Reports an error unless `local` is a `var`, which is all that can be written.

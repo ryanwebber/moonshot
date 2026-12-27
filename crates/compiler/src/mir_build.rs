@@ -335,13 +335,18 @@ impl Builder<'_> {
                 self.end_path(Terminator::Return { value, span });
             }
             StmtKind::Done => self.end_path(Terminator::Done { span }),
-            StmtKind::Asm { op, operand } => {
+            StmtKind::Asm { op, operand, effect } => {
                 let operand = match operand {
                     hir::AsmOperand::None => mir::AsmOperand::None,
                     hir::AsmOperand::Runtime(symbol) => mir::AsmOperand::Runtime(*symbol),
                     hir::AsmOperand::Local(l) => mir::AsmOperand::Slot(self.local(*l)),
                 };
-                self.push(Stmt::Asm { op: *op, operand, span });
+                self.push(Stmt::Asm {
+                    op: *op,
+                    operand,
+                    effect: *effect,
+                    span,
+                });
             }
         }
     }
