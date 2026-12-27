@@ -62,7 +62,7 @@ fn build(args: &[String]) -> anyhow::Result<()> {
     }
 
     let input = input.context("build needs a source file")?;
-    let compilation = moonshot::compile_path(&input)?;
+    let compilation = moonshot::compile_file(&input)?;
     let text = match dump {
         // A layer that was built is printed even if a later phase failed: that's when it helps.
         Some(stage) => match compilation.dump(stage) {
@@ -111,7 +111,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         symbols.push(agc::runtime::ASSRTVAL.to_string());
     }
 
-    let assembly = moonshot::compile_file(&input)?;
+    let assembly = moonshot::assembly(moonshot::compile_file(&input)?)?;
     let oracle = YaAgc::new(Toolchain::locate()?);
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("program");
     let mut dir = WorkDir::new(name)?;

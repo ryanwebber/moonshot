@@ -121,7 +121,9 @@ fn examples_compile() {
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "moon") {
-            moonshot::compile_file(&path).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+            moonshot::compile_file(&path)
+                .and_then(moonshot::assembly)
+                .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
             count += 1;
         }
     }

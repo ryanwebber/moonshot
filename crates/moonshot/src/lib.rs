@@ -15,22 +15,12 @@ pub fn compile_source(name: &str, text: &str) -> Compilation {
 
 /// Compiles the program whose entry point is `path`. Diagnostics name the file as `path` is
 /// written.
-pub fn compile_path(path: &Path) -> anyhow::Result<Compilation> {
+pub fn compile_file(path: &Path) -> anyhow::Result<Compilation> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     Ok(compile_source(&path.display().to_string(), &text))
 }
 
-/// Compiles a single-file program held in memory to yaYUL assembly.
-pub fn compile_str(name: &str, text: &str) -> anyhow::Result<String> {
-    assembly(compile_source(name, text))
-}
-
-/// Compiles the program whose entry point is `path` to yaYUL assembly.
-pub fn compile_file(path: &Path) -> anyhow::Result<String> {
-    assembly(compile_path(path)?)
-}
-
-/// The assembly, or the diagnostics as an error whose text is exactly what the CLI prints.
+/// The assembly of a compiled program, or its diagnostics as an error whose text is exactly what the CLI prints.
 pub fn assembly(compilation: Compilation) -> anyhow::Result<String> {
     match compilation.assembly() {
         Some(assembly) if !compilation.has_errors() => Ok(assembly.to_string()),
