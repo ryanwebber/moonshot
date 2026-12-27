@@ -1,0 +1,11 @@
+error[E0118]: can't compare `m/s` with `m`
+ --> tests/programs/err_unit_compare.moon:4:8
+  |
+4 |     if v < h {
+  |        ^^^^^ different units
+  |        - this is `sp<B9, m/s>`
+  |            - this is `dp<B24, m>`
+  |
+  = note: `m/s` is a speed, and `m` is a length
+
+error: could not compile: 1 error

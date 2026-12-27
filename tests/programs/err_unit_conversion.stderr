@@ -1,0 +1,18 @@
+error[E0118]: a `for` range must be a plain number, but `3s` is in `s`
+ --> tests/programs/err_unit_conversion.moon:7:17
+  |
+7 |     for i in 0..3s {
+  |                 ^^ a number with a unit
+  |
+  = help: write it without the unit: `3`
+
+error[E0120]: converting `m` to `ft` isn't supported yet
+ --> tests/programs/err_unit_conversion.moon:9:12
+  |
+9 |     return h as sp<B14, ft>;
+  |            ^^^^^^^^^^^^^^^^ not supported yet
+  |
+  = note: it would multiply by 1250/381, about 3.280840
+  = help: keep the value in one unit; a literal converts, as in `2s` for 200 cs
+
+error: could not compile: 2 errors

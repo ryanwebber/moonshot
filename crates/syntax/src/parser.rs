@@ -231,6 +231,7 @@ mod tests {
                     .map(|a| match a {
                         ast::TypeArg::Name(n) => n.name.clone(),
                         ast::TypeArg::Minus { name, number } => format!("{}-{}", name.name, number.value.digits),
+                        ast::TypeArg::Unit(unit) => unit.to_string(),
                     })
                     .collect();
                 if args.is_empty() {
@@ -343,7 +344,21 @@ mod tests {
             }
         );
         let unit = n.unit.unwrap();
-        assert_eq!((unit.name.as_str(), unit.span.lo, unit.span.hi), ("m/s", 14, 17));
+        assert_eq!((unit.to_string().as_str(), unit.span.lo, unit.span.hi), ("m/s", 14, 17));
+        let names: Vec<_> = unit
+            .terms
+            .iter()
+            .map(|t| (t.op, t.name.name.as_str(), t.name.span.lo))
+            .collect();
+        assert_eq!(names, [(ast::UnitOp::Mul, "m", 14), (ast::UnitOp::Div, "s", 16)]);
+    }
+
+    #[test]
+    fn types_take_a_unit_after_the_scale() {
+        assert_eq!(expr_shape("a as sp<B9, m/s2>"), "(a as sp<B9, m/s2>)");
+        assert_eq!(expr_shape("a as dp<B24, m>"), "(a as dp<B24, m>)");
+        assert_eq!(expr_shape("a as sp<B4, kg*m/s2>"), "(a as sp<B4, kg*m/s2>)");
+        assert_eq!(expr_shape("a as sp<B0, 1/s>"), "(a as sp<B0, 1/s>)");
     }
 
     #[test]

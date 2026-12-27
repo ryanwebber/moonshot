@@ -1,0 +1,12 @@
+error[E0118]: can't subtract `ft` from `m`
+ --> tests/programs/err_unit_add_same_dimension.moon:4:12
+  |
+4 |     return h - floor;
+  |            ^^^^^^^^^ different units
+  |            - this is `sp<B14, m>`
+  |                ----- this is `sp<B14, ft>`
+  |
+  = note: `m` and `ft` both measure length
+  = help: converting between them isn't supported yet: keep both in one unit
+
+error: could not compile: 1 error

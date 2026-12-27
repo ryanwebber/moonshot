@@ -1,0 +1,25 @@
+error[E0117]: unknown unit `mph`
+ --> tests/programs/err_unit_unknown.moon:6:19
+  |
+6 |     let v: sp<B9, mph> = 3.0;
+  |                   ^^^ not a unit
+  |
+  = note: the units are m, ft, nmi, cs, ms, s, mct, kg, N, Hz, rev, rad and deg, and programs can't define more
+
+error[E0117]: unknown unit `t`
+ --> tests/programs/err_unit_unknown.moon:7:31
+  |
+7 |     let w: sp<B9, m/s> = 2.0m/t;
+  |                               ^ not a unit
+  |
+  = note: the units are m, ft, nmi, cs, ms, s, mct, kg, N, Hz, rev, rad and deg, and programs can't define more
+
+error[E0117]: unknown unit `s^2`
+ --> tests/programs/err_unit_unknown.moon:8:32
+  |
+8 |     let a: sp<B4, m/s2> = 1.0m/s^2;
+  |                                ^^^ not a unit
+  |
+  = help: write a power straight after its unit, without `^`: `s2`
+
+error: could not compile: 3 errors

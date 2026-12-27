@@ -1,0 +1,9 @@
+error[E0119]: can't convert `m` to `m/s`: they measure different things
+ --> tests/programs/err_unit_cast_dimension.moon:4:26
+  |
+4 |     let y: sp<B9, m/s> = a as sp<B9, m/s>;
+  |                          ^^^^^^^^^^^^^^^^ different dimensions
+  |
+  = note: `m` is a length, and `m/s` is a speed
+
+error: could not compile: 1 error

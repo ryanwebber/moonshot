@@ -18,7 +18,7 @@ use crate::{
     alarm::{AlarmCode, Check},
     hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, num_text},
     symbol::{Interner, Symbol},
-    types::{Ty, TyId, Types},
+    types::{Num, Ty, TyId, Types},
     verify::{VerifyError, Where},
 };
 
@@ -221,7 +221,7 @@ impl Const {
     pub fn ty(self) -> Ty {
         match self {
             Const::Bool(_) => Ty::Bool,
-            Const::Num(n) => Ty::Num(n.ty()),
+            Const::Num(n) => Ty::Num(Num::plain(n.ty())),
         }
     }
 }
@@ -431,6 +431,15 @@ impl Mir {
     }
 }
 
+/// `ty` with no unit. Units were checked by `typeck` and generate no code (semantics 2.2), and a
+/// constant has none, so the MIR's types are compared without them.
+fn erased(ty: Ty) -> Ty {
+    match ty {
+        Ty::Num(n) => Ty::Num(Num::plain(n.repr)),
+        ty => ty,
+    }
+}
+
 /// Checks one body's statements and terminators against its slots' types.
 struct BodyVerifier<'a> {
     mir: &'a Mir,
@@ -439,11 +448,12 @@ struct BodyVerifier<'a> {
 }
 
 impl BodyVerifier<'_> {
+    /// A slot's type, without its unit: see [`erased`].
     fn slot(&self, s: SlotId) -> Result<Ty, String> {
         self.body
             .slots
             .get(s)
-            .map(|d| self.types.get(d.ty))
+            .map(|d| erased(self.types.get(d.ty)))
             .ok_or_else(|| format!("unknown slot {s}"))
     }
 
@@ -483,12 +493,12 @@ impl BodyVerifier<'_> {
                     return Err(format!("call to {callee}: result slot doesn't match its return type"));
                 }
                 if let Some(dst) = dst
-                    && self.written(*dst)? != self.types.get(callee_body.ret)
+                    && self.written(*dst)? != erased(self.types.get(callee_body.ret))
                 {
                     return Err(format!("call to {callee}: result slot has the wrong type"));
                 }
                 for (arg, param) in args.iter().zip(callee_body.params()) {
-                    if self.operand(arg)? != self.types.get(callee_body.slots[param].ty) {
+                    if self.operand(arg)? != erased(self.types.get(callee_body.slots[param].ty)) {
                         return Err(format!("call to {callee}: an argument has the wrong type"));
                     }
                 }
@@ -505,7 +515,7 @@ impl BodyVerifier<'_> {
                 Ok(())
             }
             Stmt::SetRaw { slot, value, .. } => {
-                let words = Ty::Num(self.num(value)?).words();
+                let words = Ty::Num(Num::plain(self.num(value)?)).words();
                 if u32::from(*slot) + words > u32::from(crate::TEST_WORDS) {
                     return Err(format!("set_raw at {slot} goes past the test words"));
                 }
@@ -525,7 +535,7 @@ impl BodyVerifier<'_> {
                 }
             }
             Rvalue::Neg(op) | Rvalue::Abs(op) | Rvalue::Binary { l: op, .. } => {
-                if Ty::Num(self.num(op)?) != want {
+                if Ty::Num(Num::plain(self.num(op)?)) != want {
                     return wrong();
                 }
                 if let Rvalue::Binary { r, .. } = rv
@@ -587,7 +597,7 @@ impl BodyVerifier<'_> {
                     return Err("return doesn't match the return type".to_string());
                 }
                 if let Some(v) = value
-                    && self.operand(v)? != self.types.get(body.ret)
+                    && self.operand(v)? != erased(self.types.get(body.ret))
                 {
                     return Err("return value has the wrong type".to_string());
                 }

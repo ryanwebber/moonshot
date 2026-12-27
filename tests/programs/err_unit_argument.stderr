@@ -1,0 +1,10 @@
+error[E0118]: `h` is in `m`, but parameter `rate` of `descend` is in `m/s`
+ --> tests/programs/err_unit_argument.moon:8:26
+  |
+8 |     return descend(rate: h);
+  |                          ^ this is `sp<B9, m>`
+  |
+  = note: parameter `rate` of `descend` is `sp<B9, m/s>`
+  = note: `m` is a length, and `m/s` is a speed
+
+error: could not compile: 1 error

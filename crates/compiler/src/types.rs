@@ -1,15 +1,18 @@
 //! Types, interned into a table so they compare by id.
 //!
 //! A value is a `bool` or a number: `sp<Bk>` or `dp<Bk>`, one word or two, with its scale in the
-//! type (semantics 2.1). `int` is `sp<B14>`, not a type of its own. The arithmetic on numbers is
-//! `agc::arith::fixed`'s, and so is the number type, `agc::arith::Ty`. `Unit` is the type of a
-//! call to a sub that returns nothing, and `Error` the type of an expression that didn't resolve.
-//! Units, ranges, records and options will be more variants of `Ty`.
+//! type (semantics 2.1) and its unit, if it has one (2.2). `int` is `sp<B14>` with no unit, not a
+//! type of its own. The arithmetic on numbers is `agc::arith::fixed`'s, and so is a number's
+//! representation, `agc::arith::Ty`; the unit is only the type checker's. `Ty::Unit` is the type
+//! of a call to a sub that returns nothing, and `Error` the type of an expression that didn't
+//! resolve. Ranges, records and options will be more fields and variants.
 
 use std::{collections::HashMap, fmt};
 
 use agc::arith::{self, Precision, Scale};
 use syntax::{define_id, index::IndexVec};
+
+use crate::units::Unit;
 
 define_id!(pub struct TyId, "ty");
 
@@ -36,8 +39,38 @@ pub enum Ty {
     /// One word: +0 is false and +1 is true. Code that tests one treats −0 as false and any other
     /// word as true, but only those two are ever stored.
     Bool,
-    /// `sp<Bk>` or `dp<Bk>`.
-    Num(arith::Ty),
+    /// `sp<Bk>` or `dp<Bk>`, with a unit or without.
+    Num(Num),
+}
+
+/// A number type: how it's stored, and what it measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Num {
+    pub repr: arith::Ty,
+    pub unit: Unit,
+}
+
+impl Num {
+    /// A plain number: one with no unit.
+    #[must_use]
+    pub fn plain(repr: arith::Ty) -> Num {
+        Num { repr, unit: Unit::NONE }
+    }
+}
+
+impl fmt::Display for Num {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self.repr.precision {
+            Precision::Single => "sp",
+            Precision::Double => "dp",
+        };
+        match (self.unit.is_none(), self.repr == arith::Ty::INT) {
+            // The programmer writes `int`, so errors say it.
+            (true, true) => f.write_str("int"),
+            (true, false) => write!(f, "{name}<{}>", self.repr.scale),
+            (false, _) => write!(f, "{name}<{}, {}>", self.repr.scale, self.unit),
+        }
+    }
 }
 
 /// The largest scale a type may have, either way: B−1000 to B1000. Real quantities are within
@@ -46,7 +79,10 @@ pub const MAX_SCALE: i16 = 1000;
 
 impl Ty {
     /// `sp<B14>`: whole numbers from −16383 to 16383.
-    pub const INT: Ty = Ty::Num(arith::Ty::INT);
+    pub const INT: Ty = Ty::Num(Num {
+        repr: arith::Ty::INT,
+        unit: Unit::NONE,
+    });
 
     /// How many words a value of this type takes.
     #[must_use]
@@ -54,16 +90,22 @@ impl Ty {
         match self {
             Ty::Unit | Ty::Error | Ty::Unknown => 0,
             Ty::Bool => 1,
-            Ty::Num(n) => match n.precision {
+            Ty::Num(n) => match n.repr.precision {
                 Precision::Single => 1,
                 Precision::Double => 2,
             },
         }
     }
 
-    /// The number type, if this is one.
+    /// How a number of this type is stored, if it is one: all that code generation needs.
     #[must_use]
     pub fn num(self) -> Option<arith::Ty> {
+        self.number().map(|n| n.repr)
+    }
+
+    /// The number type, with its unit, if this is one.
+    #[must_use]
+    pub fn number(self) -> Option<Num> {
         match self {
             Ty::Num(n) => Some(n),
             _ => None,
@@ -78,8 +120,6 @@ impl fmt::Display for Ty {
             Ty::Unknown => f.write_str("{unknown}"),
             Ty::Error => f.write_str("{error}"),
             Ty::Bool => f.write_str("bool"),
-            // The programmer writes `int`, so errors say it.
-            Ty::Num(n) if *n == arith::Ty::INT => f.write_str("int"),
             Ty::Num(n) => write!(f, "{n}"),
         }
     }
@@ -130,9 +170,15 @@ impl Types {
         *self.ids.entry(ty).or_insert_with(|| self.tys.push(ty))
     }
 
+    /// The plain number type stored as `ty`.
     #[must_use]
     pub fn num(&mut self, ty: arith::Ty) -> TyId {
-        self.intern(Ty::Num(ty))
+        self.intern(Ty::Num(Num::plain(ty)))
+    }
+
+    #[must_use]
+    pub fn number(&mut self, num: Num) -> TyId {
+        self.intern(Ty::Num(num))
     }
 
     #[must_use]
@@ -150,6 +196,7 @@ impl Types {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::units::Base;
 
     #[test]
     fn interning_gives_one_id_per_type() {
@@ -172,5 +219,23 @@ mod tests {
         assert_eq!(types.display(dp).to_string(), "dp<B28>");
         assert_eq!(types.get(dp).words(), 2);
         assert_eq!(types.get(TyId::INT).words(), 1);
+    }
+
+    #[test]
+    fn units_are_part_of_the_type() {
+        let mut types = Types::new();
+        let speed = Unit::base(Base::M) / Unit::base(Base::S);
+        let rate = types.number(Num {
+            repr: arith::Ty::sp(Scale::new(9)),
+            unit: speed.unwrap(),
+        });
+        let seconds = types.number(Num {
+            repr: arith::Ty::INT,
+            unit: Unit::base(Base::S),
+        });
+        assert_eq!(types.display(rate).to_string(), "sp<B9, m/s>");
+        assert_eq!(types.display(seconds).to_string(), "sp<B14, s>");
+        assert_ne!(rate, types.num(arith::Ty::sp(Scale::new(9))));
+        assert_ne!(seconds, TyId::INT);
     }
 }

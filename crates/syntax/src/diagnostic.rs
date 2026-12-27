@@ -33,8 +33,6 @@ codes! {
     InvalidCharacter = "E0001",
     /// A syntax error.
     Syntax = "E0002",
-    /// A number that isn't a plain whole number: a fraction or a unit.
-    UnsupportedLiteral = "E0003",
     /// A syntax form that parses but has no meaning yet.
     Unsupported = "E0004",
     /// A number literal with more digits than any value needs.
@@ -67,6 +65,16 @@ codes! {
     BadTypeArgument = "E0115",
     /// A scale beyond what any number needs, written or computed.
     ScaleOutOfRange = "E0116",
+    /// A unit that isn't made of the named units (semantics 2.2), or is written wrong.
+    UnknownUnit = "E0117",
+    /// Two units that must be the same and aren't: under `+`, `-` or a comparison, or a value and
+    /// its place.
+    UnitMismatch = "E0118",
+    /// An `as` between units of different dimensions, such as a length to a speed.
+    BadUnitConversion = "E0119",
+    /// An `as` between units of one dimension whose factor isn't 1, such as `ft` to `m`: not
+    /// supported yet.
+    UnsupportedUnitConversion = "E0120",
 
     // Calls and returns.
     UnknownArgument = "E0201",

@@ -3,12 +3,14 @@
 //! `resolve` leaves the types `UNKNOWN`, literals as written and `as` unchecked. This pass walks
 //! each body in order and, for each expression, checks it against the type its context expects.
 //! A literal takes its type from that context (semantics 2.3), a number widens implicitly to a
-//! type that holds its range (2.4), and an `as` becomes a `Convert`. Every error is reported, and
-//! an expression that fails becomes `ExprKind::Error`, so one mistake doesn't cause others.
+//! type that holds its range (2.4), and an `as` becomes a `Convert`. Units (2.2) are checked here
+//! and nowhere else: `+`, `-`, comparisons and implicit conversions need the same unit on both
+//! sides, and `*` and `/` combine them. Every error is reported, and an expression that fails
+//! becomes `ExprKind::Error`, so one mistake doesn't cause others.
 
 use std::{cmp::Ordering, mem};
 
-use agc::arith::{self, Fixed, Precision};
+use agc::arith::{self, Fixed, Precision, fixed::decimal};
 use syntax::{
     Code, Diagnostic, Diagnostics, ErrorReported, Span,
     index::{Idx, IndexVec},
@@ -22,7 +24,8 @@ use crate::{
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
-    types::{self, TyId, Types, scale_in_range},
+    types::{self, Num, TyId, Types, scale_in_range},
+    units::{MAX_POWER, Unit},
 };
 
 /// Checks every body in `hir`, filling in the types `resolve` left unknown.
@@ -67,13 +70,28 @@ struct Checker<'a> {
     locals: &'a mut IndexVec<LocalId, Local>,
 }
 
+/// Where a value goes, for the errors that say it doesn't fit there.
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    /// `let a: T = …`.
+    Let(Symbol),
+    /// `a = …`.
+    Assign(Symbol),
+    /// `return …` in a sub.
+    Return(FnId),
+    /// An argument.
+    Param { callee: FnId, name: Symbol },
+    /// One of `clamp`'s ends, `lo` or `hi`.
+    ClampEnd(&'static str),
+}
+
 /// What a literal takes its type from (semantics 2.3), and a quotient its scale (3.1).
 #[derive(Debug, Clone, Copy)]
 enum Hint {
     /// Nothing: a whole literal is an `int`, and a fraction is an error.
     None,
     /// The type of the place it goes, or of the other operand.
-    Num(arith::Ty),
+    Num(Num),
     /// An operand of `*` or `/`: a literal gets the smallest `sp` that holds it.
     Factor,
 }
@@ -112,22 +130,16 @@ impl Checker<'_> {
                     init
                 } else {
                     let init = self.value(init, self.hint(ty));
-                    let label = format!(
-                        "`{}` is declared `{}`",
-                        self.name(self.locals[local].name),
-                        self.types.display(ty)
-                    );
-                    self.coerce(init, ty, label)
+                    self.coerce(init, ty, Place::Let(self.locals[local].name))
                 };
                 StmtKind::Let { local, init }
             }
             StmtKind::Assign { local, value } => {
                 let ty = self.locals[local].ty;
                 let value = self.value(value, self.hint(ty));
-                let label = format!("`{}` is a `{}`", self.name(self.locals[local].name), self.types.display(ty));
                 StmtKind::Assign {
                     local,
-                    value: self.coerce(value, ty, label),
+                    value: self.coerce(value, ty, Place::Assign(self.locals[local].name)),
                 }
             }
             StmtKind::Expr(e) => StmtKind::Expr(self.expr(e, Hint::None)),
@@ -190,8 +202,7 @@ impl Checker<'_> {
             }
             (Some(v), false) => {
                 let v = self.value(v, self.hint(ret));
-                let label = format!("`{name}` returns `{}`", self.types.display(ret));
-                Some(self.coerce(v, ret, label))
+                Some(self.coerce(v, ret, Place::Return(self.f)))
             }
             (None, true) => None,
         }
@@ -206,19 +217,87 @@ impl Checker<'_> {
     /// What a literal or a quotient in an expression whose place has type `ty` takes its type
     /// from.
     fn hint(&self, ty: TyId) -> Hint {
-        self.types.get(ty).num().map_or(Hint::None, Hint::Num)
+        // A place whose type had an error takes any literal, which is then not reported again.
+        if ty == TyId::ERROR {
+            return Hint::Factor;
+        }
+        self.types.get(ty).number().map_or(Hint::None, Hint::Num)
+    }
+
+    /// What `place` is declared, for a note: "`a` is declared `sp<B9, m/s>`".
+    fn declared(&self, place: Place, ty: TyId) -> String {
+        let ty = self.types.display(ty);
+        match place {
+            Place::Let(name) => format!("`{}` is declared `{ty}`", self.name(name)),
+            Place::Assign(name) => format!("`{}` is a `{ty}`", self.name(name)),
+            Place::Return(f) => format!("`{}` returns `{ty}`", self.name(self.fns[f].name)),
+            Place::Param { callee, name } => {
+                format!(
+                    "parameter `{}` of `{}` is `{ty}`",
+                    self.name(name),
+                    self.name(self.fns[callee].name)
+                )
+            }
+            Place::ClampEnd(which) => format!("`clamp`'s `{which}` converts to its value's type, `{ty}`"),
+        }
+    }
+
+    /// What unit `place` has, for a message: "`a` is declared in `m/s`".
+    fn place_unit(&self, place: Place, unit: Unit) -> String {
+        let (is_in, has) = if unit.is_none() {
+            ("has no unit".to_string(), "with no unit".to_string())
+        } else {
+            (format!("is in `{unit}`"), format!("in `{unit}`"))
+        };
+        match place {
+            Place::Let(name) => format!("`{}` is declared {has}", self.name(name)),
+            Place::Assign(name) => format!("`{}` {is_in}", self.name(name)),
+            Place::Return(f) if unit.is_none() => format!("`{}` returns a plain number", self.name(self.fns[f].name)),
+            Place::Return(f) => format!("`{}` returns a value in `{unit}`", self.name(self.fns[f].name)),
+            Place::Param { callee, name } => {
+                format!(
+                    "parameter `{}` of `{}` {is_in}",
+                    self.name(name),
+                    self.name(self.fns[callee].name)
+                )
+            }
+            Place::ClampEnd(_) => format!("`clamp`'s value {is_in}"),
+        }
     }
 
     /// `e`, converted to `want` if that's implicit (semantics 2.4): a number widens to a type that
-    /// holds its range. Otherwise the error says how to convert it, or that it's the wrong type.
-    fn coerce(&mut self, e: Expr, want: TyId, label: String) -> Expr {
-        let (Some(from), Some(to)) = (self.types.get(e.ty).num(), self.types.get(want).num()) else {
+    /// holds its range, in the same unit. Otherwise the error says how to convert it, or that it's
+    /// the wrong type.
+    fn coerce(&mut self, e: Expr, want: TyId, place: Place) -> Expr {
+        let (Some(from), Some(to)) = (self.types.get(e.ty).number(), self.types.get(want).number()) else {
+            let label = self.declared(place, want);
             return self.expect(e, want, label);
         };
         if from == to {
             return e;
         }
-        if to.holds(from) {
+        if from.unit != to.unit {
+            let what = self
+                .describe(&e)
+                .map_or_else(|| "this value".to_string(), |text| format!("`{text}`"));
+            let has = if from.unit.is_none() {
+                "has no unit".to_string()
+            } else {
+                format!("is in `{}`", from.unit)
+            };
+            let got = self.types.display(e.ty);
+            let d = Diagnostic::error(
+                Code::UnitMismatch,
+                format!("{what} {has}, but {}", self.place_unit(place, to.unit)),
+                e.span,
+                format!("this is `{got}`"),
+            )
+            .with_note(self.declared(place, want));
+            let d = self.unit_advice(d, &e, from.unit, to.unit, want);
+            let reported = self.error(d);
+            return error_expr(reported, e.span);
+        }
+        if to.repr.holds(from.repr) {
             return widen(e, want);
         }
         let (want_name, got_name) = (self.types.display(want), self.types.display(e.ty));
@@ -229,7 +308,7 @@ impl Checker<'_> {
                 e.span,
                 format!("this is `{got_name}`"),
             )
-            .with_note(label)
+            .with_note(self.declared(place, want))
             .with_note(format!("`{want_name}` doesn't hold every value of `{got_name}`"))
             .with_help(format!("convert it with `as {want_name}`, which checks that the value fits")),
         );
@@ -346,11 +425,11 @@ impl Checker<'_> {
 
     /// The number type of an operand, or the error that it isn't one. `label` says what needs a
     /// number.
-    fn operand_num(&mut self, e: &Expr, label: impl FnOnce() -> String) -> Result<arith::Ty, ErrorReported> {
+    fn operand_num(&mut self, e: &Expr, label: impl FnOnce() -> String) -> Result<Num, ErrorReported> {
         if let ExprKind::Error(reported) = e.kind {
             return Err(reported);
         }
-        match self.types.get(e.ty).num() {
+        match self.types.get(e.ty).number() {
             Some(ty) => Ok(ty),
             None => {
                 let got = self.types.display(e.ty);
@@ -368,7 +447,7 @@ impl Checker<'_> {
     }
 
     /// Both operands of an arithmetic operator, as numbers.
-    fn operand_nums(&mut self, lhs: &Expr, rhs: &Expr, symbol: &str) -> Result<(arith::Ty, arith::Ty), ErrorReported> {
+    fn operand_nums(&mut self, lhs: &Expr, rhs: &Expr, symbol: &str) -> Result<(Num, Num), ErrorReported> {
         let label = || format!("`{symbol}` works on numbers");
         match (self.operand_num(lhs, label), self.operand_num(rhs, label)) {
             (Ok(a), Ok(b)) => Ok((a, b)),
@@ -393,7 +472,7 @@ impl Checker<'_> {
     /// The two operands of `+`, `-` or a comparison. A literal takes its type from the other
     /// operand (semantics 2.3), so that one is checked first.
     fn operands(&mut self, lhs: Expr, rhs: Expr, hint: Hint) -> (Expr, Expr) {
-        let from = |cx: &Self, e: &Expr| cx.types.get(e.ty).num().map_or(hint, Hint::Num);
+        let from = |cx: &Self, e: &Expr| cx.types.get(e.ty).number().map_or(hint, Hint::Num);
         let is_literal = |e: &Expr| matches!(e.kind, ExprKind::Literal(_));
         match (is_literal(&lhs), is_literal(&rhs)) {
             (false, true) => {
@@ -410,14 +489,27 @@ impl Checker<'_> {
         }
     }
 
-    /// `a + b` or `a - b`: at the larger scale, and `dp` if either is (semantics 3.1).
+    /// `a + b` or `a - b`: at the larger scale, and `dp` if either is (semantics 3.1), in the
+    /// unit both are in.
     fn sum(&mut self, op: ArithOp, mode: ArithMode, lhs: Expr, rhs: Expr, span: Span, hint: Hint) -> Expr {
         let (lhs, rhs) = self.operands(lhs, rhs, hint);
         let (a, b) = match self.operand_nums(&lhs, &rhs, op.symbol()) {
             Ok(tys) => tys,
             Err(reported) => return error_expr(reported, span),
         };
-        let ty = self.types.num(arith::Ty::common(a, b));
+        if a.unit != b.unit {
+            let (ua, ub) = (unit_name(a.unit), unit_name(b.unit));
+            let message = match op {
+                ArithOp::Add => format!("can't add {ua} and {ub}"),
+                ArithOp::Sub => format!("can't subtract {ub} from {ua}"),
+            };
+            let reported = self.unit_mismatch(message, &lhs, &rhs, span);
+            return error_expr(reported, span);
+        }
+        let ty = self.types.number(Num {
+            repr: arith::Ty::common(a.repr, b.repr),
+            unit: a.unit,
+        });
         let (lhs, rhs) = (Box::new(widen(lhs, ty)), Box::new(widen(rhs, ty)));
         Expr {
             kind: ExprKind::Binary { op, mode, lhs, rhs },
@@ -434,7 +526,7 @@ impl Checker<'_> {
             Ok(tys) => tys,
             Err(reported) => return error_expr(reported, span),
         };
-        if a.precision == Precision::Double && b.precision == Precision::Double {
+        if a.repr.precision == Precision::Double && b.repr.precision == Precision::Double {
             let reported = self.error(
                 Diagnostic::error(
                     Code::Unsupported,
@@ -447,7 +539,7 @@ impl Checker<'_> {
             );
             return error_expr(reported, span);
         }
-        let k = i64::from(a.scale.exponent()) + i64::from(b.scale.exponent());
+        let k = i64::from(a.repr.scale.exponent()) + i64::from(b.repr.scale.exponent());
         let Some(scale) = scale_in_range(k) else {
             let reported = self.error(scale_out_of_range(
                 format!("the product's scale, B{k}, is out of range"),
@@ -455,10 +547,17 @@ impl Checker<'_> {
             ));
             return error_expr(reported, span);
         };
+        let Some(unit) = a.unit * b.unit else {
+            let reported = self.error(unit_too_large(span, a.unit, "times", b.unit));
+            return error_expr(reported, span);
+        };
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
         Expr {
             kind: ExprKind::Mul { lhs, rhs },
-            ty: self.types.num(arith::Ty::dp(scale)),
+            ty: self.types.number(Num {
+                repr: arith::Ty::dp(scale),
+                unit,
+            }),
             span,
         }
     }
@@ -471,7 +570,7 @@ impl Checker<'_> {
             Ok(tys) => tys,
             Err(reported) => return error_expr(reported, span),
         };
-        if b.precision == Precision::Double {
+        if b.repr.precision == Precision::Double {
             let reported = self.error(
                 Diagnostic::error(
                     Code::Unsupported,
@@ -485,9 +584,9 @@ impl Checker<'_> {
             return error_expr(reported, span);
         }
         let scale = match hint {
-            Hint::Num(ty) => ty.scale,
+            Hint::Num(ty) => ty.repr.scale,
             Hint::None | Hint::Factor => {
-                let k = i64::from(a.scale.exponent()) - i64::from(b.scale.exponent());
+                let k = i64::from(a.repr.scale.exponent()) - i64::from(b.repr.scale.exponent());
                 let Some(scale) = scale_in_range(k) else {
                     let reported = self.error(scale_out_of_range(
                         format!("the quotient's scale, B{k}, is out of range"),
@@ -498,10 +597,17 @@ impl Checker<'_> {
                 scale
             }
         };
+        let Some(unit) = a.unit / b.unit else {
+            let reported = self.error(unit_too_large(span, a.unit, "divided by", b.unit));
+            return error_expr(reported, span);
+        };
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
         Expr {
             kind: ExprKind::Div { lhs, rhs, guard },
-            ty: self.types.num(arith::Ty::sp(scale)),
+            ty: self.types.number(Num {
+                repr: arith::Ty::sp(scale),
+                unit,
+            }),
             span,
         }
     }
@@ -535,13 +641,22 @@ impl Checker<'_> {
                 return error_expr(reported, span);
             }
         }
-        let (lhs, rhs) = match (self.types.get(lhs.ty).num(), self.types.get(rhs.ty).num()) {
+        let (lhs, rhs) = match (self.types.get(lhs.ty).number(), self.types.get(rhs.ty).number()) {
             (Some(a), Some(b)) => {
-                let Some(exact) = exact_common(a, b) else {
+                if a.unit != b.unit {
+                    let message = format!("can't compare {} with {}", unit_name(a.unit), unit_name(b.unit));
+                    let reported = self.unit_mismatch(message, &lhs, &rhs, span);
+                    return error_expr(reported, span);
+                }
+                let Some(exact) = exact_common(a.repr, b.repr) else {
                     let reported = self.error(
                         Diagnostic::error(
                             Code::Unsupported,
-                            format!("comparing an `{a}` with a `{b}` exactly needs more than two words"),
+                            format!(
+                                "comparing an `{}` with a `{}` exactly needs more than two words",
+                                self.types.display(lhs.ty),
+                                self.types.display(rhs.ty)
+                            ),
                             span,
                             "not supported",
                         )
@@ -549,7 +664,10 @@ impl Checker<'_> {
                     );
                     return error_expr(reported, span);
                 };
-                let ty = self.types.num(exact);
+                let ty = self.types.number(Num {
+                    repr: exact,
+                    unit: a.unit,
+                });
                 (widen(lhs, ty), widen(rhs, ty))
             }
             _ if op.is_ordering() => {
@@ -587,7 +705,7 @@ impl Checker<'_> {
         if let ExprKind::Error(reported) = value.kind {
             return error_expr(reported, span);
         }
-        let (Some(from_num), Some(to_num)) = (self.types.get(value.ty).num(), self.types.get(to).num()) else {
+        let (Some(from_num), Some(to_num)) = (self.types.get(value.ty).number(), self.types.get(to).number()) else {
             let (from, to) = (self.types.display(value.ty), self.types.display(to));
             let reported = self.error(
                 Diagnostic::error(
@@ -600,16 +718,30 @@ impl Checker<'_> {
             );
             return error_expr(reported, span);
         };
-        if from_num == to_num {
+        if let Err(reported) = self.cast_unit(from_num.unit, to_num.unit, span) {
+            return error_expr(reported, span);
+        }
+        if from_num.repr == to_num.repr {
             if guard == Guard::Saturate
                 && of_division
                 && let ExprKind::Div { guard: g, .. } = &mut value.kind
             {
                 *g = guard;
             }
-            return Expr { span, ..value };
+            if value.ty == to {
+                return Expr { span, ..value };
+            }
+            // Only the unit changes. The HIR says so with a widening, which takes no code.
+            return Expr {
+                kind: ExprKind::Convert {
+                    operand: Box::new(value),
+                    kind: Conversion::Widen,
+                },
+                ty: to,
+                span,
+            };
         }
-        let kind = if to_num.holds(from_num) {
+        let kind = if to_num.repr.holds(from_num.repr) {
             Conversion::Widen
         } else {
             Conversion::Narrow(guard)
@@ -627,19 +759,13 @@ impl Checker<'_> {
     /// A call: `resolve` has matched its arguments to parameters, each of which they must convert
     /// to.
     fn call(&mut self, callee: FnId, args: Vec<Arg>, span: Span) -> Expr {
-        let callee_name = self.name(self.fns[callee].name).to_string();
         let mut reported = None;
         let args = args
             .into_iter()
             .map(|arg| {
                 let (name, ty) = self.params[callee][arg.param.index()];
-                let label = format!(
-                    "parameter `{}` of `{callee_name}` is `{}`",
-                    self.name(name),
-                    self.types.display(ty)
-                );
                 let value = self.value(arg.value, self.hint(ty));
-                let value = self.coerce(value, ty, label);
+                let value = self.coerce(value, ty, Place::Param { callee, name });
                 if let ExprKind::Error(r) = value.kind {
                     reported = Some(r);
                 }
@@ -657,7 +783,7 @@ impl Checker<'_> {
     fn clamp(&mut self, value: Expr, lo: Expr, hi: Expr, span: Span, hint: Hint) -> Expr {
         let value = self.value(value, hint);
         let ty = match self.operand_num(&value, || "`clamp` works on numbers".to_string()) {
-            Ok(ty) => self.types.num(ty),
+            Ok(ty) => self.types.number(ty),
             Err(reported) => {
                 // The ends, for the errors in them.
                 self.value(lo, Hint::None);
@@ -665,10 +791,9 @@ impl Checker<'_> {
                 return error_expr(reported, span);
             }
         };
-        let end = |cx: &mut Self, e: Expr, which: &str| {
+        let end = |cx: &mut Self, e: Expr, which: &'static str| {
             let e = cx.value(e, cx.hint(ty));
-            let label = format!("`clamp`'s `{which}` converts to its value's type, `{}`", cx.types.display(ty));
-            cx.coerce(e, ty, label)
+            cx.coerce(e, ty, Place::ClampEnd(which))
         };
         let lo = end(self, lo, "lo");
         let hi = end(self, hi, "hi");
@@ -714,7 +839,7 @@ impl Checker<'_> {
         if u32::from(slot) + words > u32::from(TEST_WORDS) {
             let reported = self.error(Diagnostic::error(
                 Code::LiteralOutOfRange,
-                format!("a `{ty}` at slot {slot} doesn't fit in the {TEST_WORDS} test words"),
+                format!("a `{}` at slot {slot} doesn't fit in the {TEST_WORDS} test words", ty.repr),
                 value.span,
                 format!("{words} words, and the last slot is {}", TEST_WORDS - 1),
             ));
@@ -730,18 +855,29 @@ impl Checker<'_> {
         }
     }
 
-    /// A number literal, rounded to the type `hint` gives it (semantics 2.3).
+    /// A number literal, rounded to the type `hint` gives it (semantics 2.3). A literal in the
+    /// hint's unit, or in another of its dimension, takes the hint's type: `2s` where a `cs` is
+    /// wanted is 200 cs. One in a different unit keeps its own, at the smallest scale that holds
+    /// it, and whatever it goes into reports the mismatch.
     fn literal(&mut self, literal: Literal, span: Span, hint: Hint) -> Expr {
+        let converts = |num: Num| literal.unit.is_none() == num.unit.is_none() && literal.unit.factor_to(num.unit).is_some();
+        let smallest = |cx: &mut Self| match literal::smallest_sp(literal.value) {
+            Some(repr) => Ok(Num {
+                repr,
+                unit: literal.unit,
+            }),
+            None => Err(cx.error(scale_out_of_range(format!("`{literal}` is beyond every scale"), span))),
+        };
         let ty = match hint {
-            Hint::Num(ty) => ty,
-            Hint::Factor => match literal::smallest_sp(literal.value) {
-                Some(ty) => ty,
-                None => {
-                    let reported = self.error(scale_out_of_range(format!("`{literal}` is beyond every scale"), span));
-                    return error_expr(reported, span);
-                }
+            Hint::Num(num) if converts(num) => num,
+            Hint::Num(_) | Hint::Factor => match smallest(self) {
+                Ok(num) => num,
+                Err(reported) => return error_expr(reported, span),
             },
-            Hint::None if literal.value.is_whole() => arith::Ty::INT,
+            Hint::None if literal.value.is_whole() => Num {
+                repr: arith::Ty::INT,
+                unit: literal.unit,
+            },
             Hint::None => {
                 let reported = self.error(
                     Diagnostic::error(
@@ -758,11 +894,132 @@ impl Checker<'_> {
         match literal::typed(literal, ty, span, self.diagnostics) {
             Ok(value) => Expr {
                 kind: ExprKind::Num(value),
-                ty: self.types.num(ty),
+                ty: self.types.number(ty),
                 span,
             },
             Err(reported) => error_expr(reported, span),
         }
+    }
+
+    /// `lhs` and `rhs` have units that `+`, `-` or a comparison needs to be the same.
+    fn unit_mismatch(&mut self, message: String, lhs: &Expr, rhs: &Expr, span: Span) -> ErrorReported {
+        let (a, b) = (self.types.get(lhs.ty), self.types.get(rhs.ty));
+        let units = |t: types::Ty| t.number().map_or(Unit::NONE, |n| n.unit);
+        let d = Diagnostic::error(Code::UnitMismatch, message, span, "different units")
+            .with_secondary(lhs.span, format!("this is `{a}`"))
+            .with_secondary(rhs.span, format!("this is `{b}`"));
+        // The advice is about the side that's plain or a literal, if one is: that's the one to
+        // change.
+        let (from, to, other) = if units(b).is_none() || matches!(rhs.kind, ExprKind::Num(_)) {
+            (rhs, units(a), lhs.ty)
+        } else {
+            (lhs, units(b), rhs.ty)
+        };
+        let d = self.unit_advice(d, from, units(self.types.get(from.ty)), to, other);
+        self.error(d)
+    }
+
+    /// What would put `e`, in `from`, into `to`, the unit of `want`'s type.
+    fn unit_advice(&self, d: Diagnostic, e: &Expr, from: Unit, to: Unit, want: TyId) -> Diagnostic {
+        let want = self.types.display(want);
+        if let ExprKind::Num(n) = e.kind
+            && from.is_none()
+        {
+            let (units, exponent) = n.exact();
+            return d.with_help(format!("write the unit on the literal: `{}{to}`", decimal(units, exponent)));
+        }
+        if from.is_none() {
+            return d.with_help(format!("if it is in `{to}`, say so with `as {want}`"));
+        }
+        if to.is_none() {
+            return d.with_help(format!("drop the unit with `as {want}`"));
+        }
+        let (fd, td) = (from.dims(), to.dims());
+        if fd != td {
+            return d.with_note(format!("`{from}` is {}, and `{to}` is {}", fd.describe(), td.describe()));
+        }
+        if from.factor_to(to).is_some_and(|f| f.is_one()) {
+            return d.with_help(format!("they differ only by `rad`, which is 1: convert it with `as {want}`"));
+        }
+        d.with_note(format!("`{from}` and `{to}` both measure {}", strip_article(&fd.describe())))
+            .with_help("converting between them isn't supported yet: keep both in one unit")
+    }
+
+    /// Whether `as` may change `from` to `to` (semantics 2.4): it may give a plain number a unit
+    /// or take one away, and change between units whose factor is 1. Between units of one
+    /// dimension with another factor, it would multiply, which isn't supported yet.
+    fn cast_unit(&mut self, from: Unit, to: Unit, span: Span) -> Result<(), ErrorReported> {
+        if from == to || from.is_none() || to.is_none() {
+            return Ok(());
+        }
+        if from.dims() != to.dims() {
+            return Err(self.error(
+                Diagnostic::error(
+                    Code::BadUnitConversion,
+                    format!("can't convert `{from}` to `{to}`: they measure different things"),
+                    span,
+                    "different dimensions",
+                )
+                .with_note(format!(
+                    "`{from}` is {}, and `{to}` is {}",
+                    from.dims().describe(),
+                    to.dims().describe()
+                )),
+            ));
+        }
+        match from.factor_to(to) {
+            Some(factor) if factor.is_one() => Ok(()),
+            factor => {
+                let d = Diagnostic::error(
+                    Code::UnsupportedUnitConversion,
+                    format!("converting `{from}` to `{to}` isn't supported yet"),
+                    span,
+                    "not supported yet",
+                );
+                let d = match factor.and_then(|f| Some((f, f.ratio()?))) {
+                    Some((factor, (num, den))) => {
+                        d.with_note(format!("it would multiply by {factor}, about {:.6}", num as f64 / den as f64))
+                    }
+                    None => d,
+                };
+                Err(self.error(d.with_help("keep the value in one unit; a literal converts, as in `2s` for 200 cs")))
+            }
+        }
+    }
+
+    /// `e` as the programmer might have written it, for messages: `h / v`. `None` for anything
+    /// more than names, literals and arithmetic on them.
+    fn describe(&self, e: &Expr) -> Option<String> {
+        self.describe_at(e, 0)
+    }
+
+    fn describe_at(&self, e: &Expr, depth: u32) -> Option<String> {
+        if depth > 3 {
+            return None;
+        }
+        let side = |e: &Expr| {
+            let text = self.describe_at(e, depth + 1)?;
+            let compound = matches!(e.kind, ExprKind::Binary { .. } | ExprKind::Mul { .. } | ExprKind::Div { .. });
+            Some(if compound { format!("({text})") } else { text })
+        };
+        Some(match &e.kind {
+            ExprKind::Local(l) => self.name(self.locals[*l].name).to_string(),
+            ExprKind::Num(n) => {
+                let (units, exponent) = n.exact();
+                let unit = self.types.get(e.ty).number().map_or(Unit::NONE, |n| n.unit);
+                format!("{}{unit}", decimal(units, exponent))
+            }
+            ExprKind::Convert {
+                operand,
+                kind: Conversion::Widen,
+            } => self.describe_at(operand, depth)?,
+            ExprKind::Binary { op, lhs, rhs, .. } => format!("{} {} {}", side(lhs)?, op.symbol(), side(rhs)?),
+            ExprKind::Mul { lhs, rhs } => format!("{} * {}", side(lhs)?, side(rhs)?),
+            ExprKind::Div { lhs, rhs, .. } => format!("{} / {}", side(lhs)?, side(rhs)?),
+            ExprKind::Unary { op: UnOp::Neg, operand } => format!("-{}", side(operand)?),
+            ExprKind::Call { callee, .. } => format!("{}(…)", self.name(self.fns[*callee].name)),
+            _ => return None,
+        })
     }
 }
 
@@ -800,6 +1057,32 @@ fn exact_common(a: arith::Ty, b: arith::Ty) -> Option<arith::Ty> {
         .into_iter()
         .find(|p| bits <= p.fraction_bits() as i32)?;
     Some(arith::Ty { precision, scale })
+}
+
+/// A unit in a message: "`m/s`", or "a plain number".
+fn unit_name(unit: Unit) -> String {
+    if unit.is_none() {
+        "a plain number".to_string()
+    } else {
+        format!("`{unit}`")
+    }
+}
+
+/// "a length" without its article, for "both measure length".
+fn strip_article(text: &str) -> &str {
+    text.strip_prefix("an ").or_else(|| text.strip_prefix("a ")).unwrap_or(text)
+}
+
+fn unit_too_large(span: Span, a: Unit, op: &str, b: Unit) -> Diagnostic {
+    Diagnostic::error(
+        Code::UnknownUnit,
+        format!("`{a}` {op} `{b}` has a unit with too large a power"),
+        span,
+        "too large a power",
+    )
+    .with_note(format!(
+        "a unit has each named unit to a power of at most {MAX_POWER}, either way"
+    ))
 }
 
 pub(crate) fn scale_out_of_range(message: String, span: Span) -> Diagnostic {

@@ -1,0 +1,11 @@
+error[E0118]: can't add `m` and `m/s`
+ --> tests/programs/err_unit_add_dimensions.moon:4:12
+  |
+4 |     return h + v;
+  |            ^^^^^ different units
+  |            - this is `dp<B24, m>`
+  |                - this is `sp<B9, m/s>`
+  |
+  = note: `m` is a length, and `m/s` is a speed
+
+error: could not compile: 1 error
