@@ -70,15 +70,28 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
     }
 }
 
-/// "expected `;`", "expected `)` or `,`", "expected one of `a`, `b` or `c`".
+/// "expected `;`", "expected `)` or `,`", "expected one of `a`, `b` or `c`". When every token
+/// that can start a statement (or an expression) is expected, they're named as one.
 fn expected_text(expected: &[String]) -> String {
-    let names: Vec<String> = expected
-        .iter()
-        .map(|name| match name.trim_matches('"') {
+    const EXPRESSION: &[&str] = &["identifier", "number", "(", "-", "not", "true", "false"];
+    const STATEMENT: &[&str] = &["let", "var", "return", "done", "@asm", "if", "for", "while"];
+    let tokens: Vec<&str> = expected.iter().map(|name| name.trim_matches('"')).collect();
+    let has_all = |group: &[&str]| group.iter().all(|t| tokens.contains(t));
+    let (group, members): (Option<&str>, Vec<&str>) = if has_all(EXPRESSION) && has_all(STATEMENT) {
+        (Some("a statement"), [EXPRESSION, STATEMENT].concat())
+    } else if has_all(EXPRESSION) {
+        (Some("an expression"), EXPRESSION.to_vec())
+    } else {
+        (None, Vec::new())
+    };
+    let names: Vec<String> = group
+        .map(str::to_string)
+        .into_iter()
+        .chain(tokens.iter().filter(|t| !members.contains(t)).map(|name| match *name {
             "identifier" => "a name".to_string(),
             "number" => "a number".to_string(),
             other => format!("`{other}`"),
-        })
+        }))
         .collect();
     match names.as_slice() {
         [] => String::new(),
@@ -113,15 +126,15 @@ mod tests {
     #[test]
     fn parses_states_and_subs() {
         let (module, errors) = parse_text(indoc::indoc! {"
-            state main (x: WORD) [ y: WORD = 2; ] {
-                let z: WORD = x + y + f(a: 1, b: (2 + 3));
+            state main (x: int) [ y: int = 2; ] {
+                let z: int = x + y + f(a: 1, b: (2 + 3));
                 @asm CAE (z);
                 @asm TC EXIT;
                 $tests::exit_with(value: z);
                 return;
             }
 
-            sub f(a: WORD, b: WORD,) -> WORD {
+            sub f(a: int, b: int,) -> int {
                 return a + b;
             }
         "});
@@ -137,16 +150,16 @@ mod tests {
 
     #[test]
     fn every_node_has_a_span() {
-        let (module, _) = parse_text("sub f() -> WORD {\n    return a + 12;\n}\n");
+        let (module, _) = parse_text("sub f() -> int {\n    return a + 12;\n}\n");
         let ast::ItemKind::Sub { body, .. } = &module.items[0].kind else {
             panic!()
         };
         let ast::StmtKind::Return(Some(expr)) = &body.stmts[0].kind else {
             panic!()
         };
-        assert_eq!((expr.span.lo, expr.span.hi), (29, 35)); // `a + 12`
-        assert_eq!((body.stmts[0].span.lo, body.stmts[0].span.hi), (22, 35)); // `return a + 12`
-        assert_eq!((module.items[0].span.lo, module.items[0].span.hi), (0, 38));
+        assert_eq!((expr.span.lo, expr.span.hi), (28, 34)); // `a + 12`
+        assert_eq!((body.stmts[0].span.lo, body.stmts[0].span.hi), (21, 34)); // `return a + 12`
+        assert_eq!((module.items[0].span.lo, module.items[0].span.hi), (0, 37));
     }
 
     #[test]
@@ -162,7 +175,7 @@ mod tests {
             panic!()
         };
         assert!(matches!(lhs.kind, ast::ExprKind::Binary { .. }));
-        assert!(matches!(rhs.kind, ast::ExprKind::Number(ref n) if n == "3"));
+        assert!(matches!(rhs.kind, ast::ExprKind::Number(ref n) if n.value.digits == 3));
     }
 
     #[test]
@@ -171,7 +184,7 @@ mod tests {
         assert_eq!(
             errors,
             vec![
-                "test.moon:2:5: unexpected `goto` (expected one of `let`, `return`, `@asm`, `(`, `}`, a name or a number)",
+                "test.moon:2:5: unexpected `goto` (expected a statement or `}`)",
                 "test.moon:3:9: unexpected `=` (expected a name)",
             ]
         );
@@ -182,10 +195,155 @@ mod tests {
         let (_, errors) = parse_text("sub f() {");
         assert_eq!(
             errors,
-            vec![
-                "test.moon:1:10: unexpected end of file (expected one of `let`, `return`, `@asm`, `(`, `}`, a name or a number)"
-            ]
+            vec!["test.moon:1:10: unexpected end of file (expected a statement or `}`)"]
         );
+    }
+
+    fn only_stmt(text: &str) -> ast::StmtKind {
+        let (module, errors) = parse_text(&format!("sub f() {{ {text} }}"));
+        assert!(errors.is_empty(), "{errors:?}");
+        let ast::ItemKind::Sub { body, .. } = &module.items[0].kind else {
+            panic!()
+        };
+        assert_eq!(body.stmts.len(), 1, "{text}");
+        body.stmts[0].kind.clone()
+    }
+
+    /// The expression, fully parenthesised.
+    fn shape(expr: &ast::Expr) -> String {
+        match &expr.kind {
+            ast::ExprKind::Number(n) => n.value.digits.to_string(),
+            ast::ExprKind::Bool(b) => b.to_string(),
+            ast::ExprKind::Name(p) => p.name.name.clone(),
+            ast::ExprKind::Call { callee, args } => {
+                let args: Vec<String> = args.iter().map(|a| shape(&a.value)).collect();
+                format!("{}({})", callee.name.name, args.join(", "))
+            }
+            ast::ExprKind::Unary { op, operand } => {
+                let op = if *op == ast::UnOp::Neg { "-" } else { "not " };
+                format!("({op}{})", shape(operand))
+            }
+            ast::ExprKind::Binary { op, lhs, rhs } => format!("({} {} {})", shape(lhs), op.as_str(), shape(rhs)),
+            ast::ExprKind::Cast { expr, ty } => {
+                let args: Vec<String> = ty
+                    .args
+                    .iter()
+                    .map(|a| match a {
+                        ast::TypeArg::Name(n) => n.name.clone(),
+                        ast::TypeArg::Minus { name, number } => format!("{}-{}", name.name, number.value.digits),
+                    })
+                    .collect();
+                if args.is_empty() {
+                    format!("({} as {})", shape(expr), ty.name.name)
+                } else {
+                    format!("({} as {}<{}>)", shape(expr), ty.name.name, args.join(", "))
+                }
+            }
+        }
+    }
+
+    fn expr_shape(text: &str) -> String {
+        match only_stmt(&format!("{text};")) {
+            ast::StmtKind::Expr(e) => shape(&e),
+            other => panic!("not an expression: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn precedence_follows_rust_with_word_operators() {
+        assert_eq!(expr_shape("a + b * c - d / e"), "((a + (b * c)) - (d / e))");
+        assert_eq!(expr_shape("-a * b"), "((-a) * b)");
+        assert_eq!(expr_shape("- -a"), "(-(-a))");
+        assert_eq!(expr_shape("-a as int"), "((-a) as int)");
+        assert_eq!(expr_shape("a * b as sp<B3>"), "(a * (b as sp<B3>))");
+        assert_eq!(expr_shape("a as dp<B-6> as sp<B1>"), "((a as dp<B-6>) as sp<B1>)");
+        assert_eq!(expr_shape("a + 1 < b - 2"), "((a + 1) < (b - 2))");
+        assert_eq!(
+            expr_shape("not a < b and c or d == e and true"),
+            "(((not (a < b)) and c) or ((d == e) and true))"
+        );
+        assert_eq!(expr_shape("(a as sp<B3>) < b"), "((a as sp<B3>) < b)");
+        assert_eq!(expr_shape("a as sp<B3> > b"), "((a as sp<B3>) > b)");
+        assert_eq!(expr_shape("f(1, x: 2 + 3)"), "f(1, (2 + 3))");
+    }
+
+    #[test]
+    fn comparisons_do_not_chain() {
+        let (_, errors) = parse_text("sub f() { a < b < c; }");
+        assert_eq!(
+            errors,
+            vec!["test.moon:1:17: unexpected `<` (expected one of `and`, `or`, `+`, `-` or `;`)"]
+        );
+    }
+
+    #[test]
+    fn statements_with_blocks_need_no_semicolon() {
+        let (module, errors) = parse_text(indoc::indoc! {"
+            state main () [] {
+                var i: int = 0;
+                let n = 3;
+                i = i + 1;
+                if i < n { i = 0; } else if i == n { done; } else { i = 1; }
+                for k in 1..n + 1 { i = i + k; }
+                while i > 0 bound 10 { i = i - 1; } else { done; }
+                while true bound 2 { }
+                done;
+            }
+        "});
+        assert!(errors.is_empty(), "{errors:?}");
+        let ast::ItemKind::State { body, .. } = &module.items[0].kind else {
+            panic!()
+        };
+        let kinds: Vec<&ast::StmtKind> = body.stmts.iter().map(|s| &s.kind).collect();
+        assert!(matches!(
+            kinds.as_slice(),
+            [
+                ast::StmtKind::Let {
+                    binding: ast::Binding::Var,
+                    ty: Some(_),
+                    ..
+                },
+                ast::StmtKind::Let {
+                    binding: ast::Binding::Let,
+                    ty: None,
+                    ..
+                },
+                ast::StmtKind::Assign { .. },
+                ast::StmtKind::If { else_: Some(_), .. },
+                ast::StmtKind::For { .. },
+                ast::StmtKind::While { else_: Some(_), .. },
+                ast::StmtKind::While { else_: None, .. },
+                ast::StmtKind::Done,
+            ]
+        ));
+        // `else if` is an `else` block holding one `if`.
+        let ast::StmtKind::If { else_: Some(else_), .. } = kinds[3] else {
+            panic!()
+        };
+        assert!(matches!(
+            else_.stmts.as_slice(),
+            [ast::Stmt {
+                kind: ast::StmtKind::If { else_: Some(_), .. },
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn numbers_keep_their_unit() {
+        let ast::StmtKind::Expr(e) = only_stmt("2.50m/s;") else {
+            panic!()
+        };
+        let ast::ExprKind::Number(n) = e.kind else { panic!() };
+        assert_eq!(
+            n.value,
+            ast::Decimal {
+                digits: 250,
+                frac_digits: 2
+            }
+        );
+        let unit = n.unit.unwrap();
+        assert_eq!((unit.name.as_str(), unit.span.lo, unit.span.hi), ("m/s", 14, 17));
     }
 
     #[test]

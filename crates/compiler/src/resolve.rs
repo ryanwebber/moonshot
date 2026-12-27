@@ -227,7 +227,12 @@ impl Resolver<'_> {
 
     fn resolve_stmt(&mut self, scope: &mut Scope, stmt: &ast::Stmt) -> Option<StmtKind> {
         Some(match &stmt.kind {
-            ast::StmtKind::Let { name, ty, init } => {
+            ast::StmtKind::Let {
+                binding: ast::Binding::Let,
+                name,
+                ty: Some(ty),
+                init,
+            } => {
                 // The initialiser is resolved before the name is bound, so `let x = x + 1`
                 // reads the outer `x`.
                 let init = self.resolve_value(scope, init);
@@ -273,6 +278,20 @@ impl Resolver<'_> {
             }
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm)?,
             ast::StmtKind::Error => return None,
+            ast::StmtKind::Let { .. }
+            | ast::StmtKind::Assign { .. }
+            | ast::StmtKind::Done
+            | ast::StmtKind::If { .. }
+            | ast::StmtKind::For { .. }
+            | ast::StmtKind::While { .. } => {
+                self.error(Diagnostic::error(
+                    Code::Unsupported,
+                    "this statement isn't supported yet",
+                    stmt.span,
+                    "not supported yet",
+                ));
+                return None;
+            }
         })
     }
 
@@ -317,7 +336,7 @@ impl Resolver<'_> {
             (Some(ast::AsmOperand::Label(label)), _) => AsmOperand::Label(label.name.clone()),
             (Some(ast::AsmOperand::Local(name)), kind) => {
                 let local = self.lookup_local(scope, name).ok()?;
-                if kind != OperandKind::Erasable {
+                if !matches!(kind, OperandKind::Erasable | OperandKind::Memory) {
                     let what = if kind == OperandKind::Fixed {
                         "reads fixed memory"
                     } else {
@@ -376,7 +395,7 @@ impl Resolver<'_> {
     fn resolve_expr(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {
         let span = e.span;
         let (kind, ty) = match &e.kind {
-            ast::ExprKind::Number(text) => match self.literal(text, span) {
+            ast::ExprKind::Number(n) => match self.literal(n) {
                 Ok(n) => (ExprKind::Int(n), TyId::INT),
                 Err(reported) => (ExprKind::Error(reported), TyId::ERROR),
             },
@@ -402,6 +421,19 @@ impl Resolver<'_> {
                 let rhs = self.resolve_value(scope, rhs);
                 let op = match op {
                     ast::BinOp::Add => BinOp::Add,
+                    _ => {
+                        let reported = self.error(Diagnostic::error(
+                            Code::Unsupported,
+                            format!("`{}` isn't supported yet", op.as_str()),
+                            span,
+                            "not supported yet",
+                        ));
+                        return Expr {
+                            kind: ExprKind::Error(reported),
+                            ty: TyId::ERROR,
+                            span,
+                        };
+                    }
                 };
                 let ty = if lhs.ty == TyId::ERROR || rhs.ty == TyId::ERROR {
                     TyId::ERROR
@@ -416,6 +448,15 @@ impl Resolver<'_> {
                     },
                     ty,
                 )
+            }
+            ast::ExprKind::Bool(_) | ast::ExprKind::Unary { .. } | ast::ExprKind::Cast { .. } => {
+                let reported = self.error(Diagnostic::error(
+                    Code::Unsupported,
+                    "this expression isn't supported yet",
+                    span,
+                    "not supported yet",
+                ));
+                (ExprKind::Error(reported), TyId::ERROR)
             }
         };
         Expr { kind, ty, span }
@@ -487,15 +528,24 @@ impl Resolver<'_> {
         let mut reported = None;
         for arg in args {
             let value = self.resolve_value(scope, &arg.value);
-            let symbol = self.interner.intern(&arg.name.name);
+            let Some(arg_name) = &arg.name else {
+                reported = Some(self.error(Diagnostic::error(
+                    Code::Unsupported,
+                    "unnamed arguments aren't supported yet",
+                    arg.span,
+                    "not supported yet",
+                )));
+                continue;
+            };
+            let symbol = self.interner.intern(&arg_name.name);
             let f = &self.fns[callee];
             let Some(param) = f.params().position(|p| f.locals[p].name == symbol).map(ParamIdx::new) else {
                 reported = Some(
                     self.error(
                         Diagnostic::error(
                             Code::UnknownArgument,
-                            format!("`{callee_name}` has no parameter `{}`", arg.name.name),
-                            arg.name.span,
+                            format!("`{callee_name}` has no parameter `{}`", arg_name.name),
+                            arg_name.span,
                             "no such parameter",
                         )
                         .with_secondary(defined, format!("`{callee_name}` is defined here")),
@@ -508,7 +558,7 @@ impl Resolver<'_> {
                     self.error(
                         Diagnostic::error(
                             Code::DuplicateArgument,
-                            format!("parameter `{}` of `{callee_name}` is given more than once", arg.name.name),
+                            format!("parameter `{}` of `{callee_name}` is given more than once", arg_name.name),
                             arg.span,
                             "given again here",
                         )
@@ -560,27 +610,26 @@ impl Resolver<'_> {
         }
     }
 
-    /// A number token as a word. Only plain whole numbers mean anything so far.
-    fn literal(&mut self, text: &str, span: Span) -> Result<i16, ErrorReported> {
-        let digits: String = text.chars().filter(|&c| c != '_').collect();
-        if !digits.chars().all(|c| c.is_ascii_digit()) {
+    /// A number literal as a word. Only plain whole numbers mean anything so far.
+    fn literal(&mut self, n: &ast::Number) -> Result<i16, ErrorReported> {
+        if !n.value.is_whole() || n.unit.is_some() {
             return Err(self.error(
                 Diagnostic::error(
                     Code::UnsupportedLiteral,
-                    format!("`{text}`: only whole numbers are supported so far"),
-                    span,
+                    format!("`{n}`: only whole numbers are supported so far"),
+                    n.span,
                     "fractions and units aren't supported yet",
                 )
                 .with_note("fixed-point numbers with units arrive in phase 1"),
             ));
         }
-        match digits.parse::<i16>() {
-            Ok(n) if n <= agc::Word::MAX_MAGNITUDE => Ok(n),
+        match i16::try_from(n.value.digits) {
+            Ok(word) if word <= agc::Word::MAX_MAGNITUDE => Ok(word),
             _ => Err(self.error(
                 Diagnostic::error(
                     Code::LiteralOutOfRange,
-                    format!("integer literal {text} doesn't fit in a word"),
-                    span,
+                    format!("integer literal {n} doesn't fit in a word"),
+                    n.span,
                     "too large",
                 )
                 .with_note(format!(

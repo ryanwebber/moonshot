@@ -1,9 +1,13 @@
 // The Moonshot grammar. Tokens come from our own lexer (lexer.rs); the grammar stays LR(1).
+//
+// Precedence, loosest first: `or`, `and`, `not`, comparisons (which don't chain), `+ -`,
+// `* /`, `as`, unary `-`. As in Rust, `-x as T` is `(-x) as T`, and a `<` straight after
+// `as T` opens type arguments: the lexer tells that `<` apart (`Tok::TypeLt`).
 
 use lalrpop_util::ErrorRecovery;
 
 use crate::ast::*;
-use crate::lexer::Tok;
+use crate::lexer::{NumberTok, Tok};
 use crate::source::{FileId, Span};
 
 grammar<'input, 'err>(file: FileId, errors: &'err mut Vec<ErrorRecovery<u32, Tok<'input>, ()>>);
@@ -13,13 +17,38 @@ extern {
     type Error = ();
 
     enum Tok<'input> {
+        "and" => Tok::And,
+        "as" => Tok::As,
+        "bound" => Tok::Bound,
+        "done" => Tok::Done,
+        "else" => Tok::Else,
+        "false" => Tok::False,
+        "for" => Tok::For,
         "goto" => Tok::Goto,
+        "if" => Tok::If,
+        "in" => Tok::In,
         "let" => Tok::Let,
+        "not" => Tok::Not,
+        "or" => Tok::Or,
         "return" => Tok::Return,
         "state" => Tok::State,
         "sub" => Tok::Sub,
+        "true" => Tok::True,
+        "var" => Tok::Var,
+        "while" => Tok::While,
         "@asm" => Tok::AtAsm,
         "+" => Tok::Plus,
+        "-" => Tok::Minus,
+        "*" => Tok::Star,
+        "/" => Tok::Slash,
+        "<" => Tok::Lt,
+        "<=" => Tok::Le,
+        ">" => Tok::Gt,
+        ">=" => Tok::Ge,
+        "==" => Tok::EqEq,
+        "!=" => Tok::Ne,
+        "type <" => Tok::TypeLt,
+        ".." => Tok::DotDot,
         ";" => Tok::Semi,
         "," => Tok::Comma,
         ":" => Tok::Colon,
@@ -33,7 +62,7 @@ extern {
         "[" => Tok::LBracket,
         "]" => Tok::RBracket,
         "identifier" => Tok::Ident(<&'input str>),
-        "number" => Tok::Number(<&'input str>),
+        "number" => Tok::Number(<NumberTok<'input>>),
     }
 }
 
@@ -62,27 +91,67 @@ ValueDef: ValueDef = {
     },
 }
 
+// A type where no expression can follow it, so a plain `<` opens its arguments.
 TypeRef: TypeRef = {
-    <name:Ident> => TypeRef { name },
+    <lo:@L> <name:Ident> <args:("<" <Comma<TypeArg>> ">")?> <hi:@R> => TypeRef {
+        name, args: args.unwrap_or_default(), span: Span::new(file, lo, hi),
+    },
+}
+
+// The type after `as`.
+CastType: TypeRef = {
+    <lo:@L> <name:Ident> <args:("type <" <Comma<TypeArg>> ">")?> <hi:@R> => TypeRef {
+        name, args: args.unwrap_or_default(), span: Span::new(file, lo, hi),
+    },
+}
+
+TypeArg: TypeArg = {
+    <Ident> => TypeArg::Name(<>),
+    <name:Ident> "-" <number:Number> => TypeArg::Minus { name, number },
 }
 
 Block: Block = {
-    <lo:@L> "{" <stmts:(<Stmt> ";")*> "}" <hi:@R> => Block { stmts, span: Span::new(file, lo, hi) },
+    <lo:@L> "{" <stmts:Stmt*> "}" <hi:@R> => Block { stmts, span: Span::new(file, lo, hi) },
 }
 
 Stmt: Stmt = {
-    <lo:@L> <kind:StmtKind> <hi:@R> => Stmt { kind, span: Span::new(file, lo, hi) },
+    <lo:@L> <kind:SimpleStmt> <hi:@R> ";" => Stmt { kind, span: Span::new(file, lo, hi) },
+    <lo:@L> <kind:BlockStmt> <hi:@R> => Stmt { kind, span: Span::new(file, lo, hi) },
+    // Skip a statement that doesn't parse, up to its `;`, so the next one can be checked.
+    <lo:@L> <error:!> ";" <hi:@R> => {
+        errors.push(error);
+        Stmt { kind: StmtKind::Error, span: Span::new(file, lo, hi) }
+    },
 }
 
-StmtKind: StmtKind = {
-    "let" <name:Ident> ":" <ty:TypeRef> "=" <init:Expr> => StmtKind::Let { name, ty, init },
+// Statements that end in `;`.
+SimpleStmt: StmtKind = {
+    "let" <name:Ident> <ty:(":" <TypeRef>)?> "=" <init:Expr> => StmtKind::Let { binding: Binding::Let, name, ty, init },
+    "var" <name:Ident> <ty:(":" <TypeRef>)?> "=" <init:Expr> => StmtKind::Let { binding: Binding::Var, name, ty, init },
+    <target:Ident> "=" <value:Expr> => StmtKind::Assign { target, value },
     "return" <Expr?> => StmtKind::Return(<>),
+    "done" => StmtKind::Done,
     "@asm" <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { op, operand }),
     <Expr> => StmtKind::Expr(<>),
-    // Skip a statement that doesn't parse, up to its `;`, so the next one can be checked.
-    <error:!> => {
-        errors.push(error);
-        StmtKind::Error
+}
+
+// Statements that end in a block, with no `;`.
+BlockStmt: StmtKind = {
+    If,
+    "for" <var:Ident> "in" <lo:Sum> ".." <hi:Sum> <body:Block> => StmtKind::For { var, lo, hi, body },
+    "while" <cond:Expr> "bound" <bound:Expr> <body:Block> <else_:("else" <Block>)?> => StmtKind::While { cond, bound, body, else_ },
+}
+
+If: StmtKind = {
+    "if" <cond:Expr> <then:Block> <else_:("else" <Else>)?> => StmtKind::If { cond, then, else_ },
+}
+
+Else: Block = {
+    Block,
+    // `else if …` is an `else` block holding the one `if`.
+    <lo:@L> <kind:If> <hi:@R> => {
+        let span = Span::new(file, lo, hi);
+        Block { stmts: vec![Stmt { kind, span }], span }
     },
 }
 
@@ -92,15 +161,63 @@ AsmOperand: AsmOperand = {
 }
 
 Expr: Expr = {
-    <lo:@L> <lhs:Expr> "+" <rhs:Term> <hi:@R> => Expr {
-        kind: ExprKind::Binary { op: BinOp::Add, lhs: Box::new(lhs), rhs: Box::new(rhs) },
-        span: Span::new(file, lo, hi),
-    },
-    Term,
+    <lo:@L> <lhs:Expr> "or" <rhs:And> <hi:@R> => binary(file, lo, hi, BinOp::Or, lhs, rhs),
+    And,
 }
 
-Term: Expr = {
-    <lo:@L> <n:"number"> <hi:@R> => Expr { kind: ExprKind::Number(n.to_string()), span: Span::new(file, lo, hi) },
+And: Expr = {
+    <lo:@L> <lhs:And> "and" <rhs:Not> <hi:@R> => binary(file, lo, hi, BinOp::And, lhs, rhs),
+    Not,
+}
+
+Not: Expr = {
+    <lo:@L> "not" <operand:Not> <hi:@R> => unary(file, lo, hi, UnOp::Not, operand),
+    Compare,
+}
+
+Compare: Expr = {
+    <lo:@L> <lhs:Sum> <op:CompareOp> <rhs:Sum> <hi:@R> => binary(file, lo, hi, op, lhs, rhs),
+    Sum,
+}
+
+CompareOp: BinOp = {
+    "<" => BinOp::Lt,
+    "<=" => BinOp::Le,
+    ">" => BinOp::Gt,
+    ">=" => BinOp::Ge,
+    "==" => BinOp::Eq,
+    "!=" => BinOp::Ne,
+}
+
+Sum: Expr = {
+    <lo:@L> <lhs:Sum> "+" <rhs:Product> <hi:@R> => binary(file, lo, hi, BinOp::Add, lhs, rhs),
+    <lo:@L> <lhs:Sum> "-" <rhs:Product> <hi:@R> => binary(file, lo, hi, BinOp::Sub, lhs, rhs),
+    Product,
+}
+
+Product: Expr = {
+    <lo:@L> <lhs:Product> "*" <rhs:Cast> <hi:@R> => binary(file, lo, hi, BinOp::Mul, lhs, rhs),
+    <lo:@L> <lhs:Product> "/" <rhs:Cast> <hi:@R> => binary(file, lo, hi, BinOp::Div, lhs, rhs),
+    Cast,
+}
+
+Cast: Expr = {
+    <lo:@L> <expr:Cast> "as" <ty:CastType> <hi:@R> => Expr {
+        kind: ExprKind::Cast { expr: Box::new(expr), ty },
+        span: Span::new(file, lo, hi),
+    },
+    Prefix,
+}
+
+Prefix: Expr = {
+    <lo:@L> "-" <operand:Prefix> <hi:@R> => unary(file, lo, hi, UnOp::Neg, operand),
+    Atom,
+}
+
+Atom: Expr = {
+    <n:Number> => Expr { span: n.span, kind: ExprKind::Number(n) },
+    <lo:@L> "true" <hi:@R> => Expr { kind: ExprKind::Bool(true), span: Span::new(file, lo, hi) },
+    <lo:@L> "false" <hi:@R> => Expr { kind: ExprKind::Bool(false), span: Span::new(file, lo, hi) },
     <lo:@L> <p:Path> <hi:@R> => Expr { kind: ExprKind::Name(p), span: Span::new(file, lo, hi) },
     <lo:@L> <callee:Path> "(" <args:Comma<Arg>> ")" <hi:@R> => Expr {
         kind: ExprKind::Call { callee, args },
@@ -109,8 +226,19 @@ Term: Expr = {
     "(" <Expr> ")",
 }
 
+Number: Number = {
+    <lo:@L> <n:"number"> <hi:@R> => Number {
+        value: n.value,
+        unit: n.unit.map(|(offset, name)| Ident {
+            name: name.to_string(),
+            span: Span::new(file, lo + offset, hi),
+        }),
+        span: Span::new(file, lo, hi),
+    },
+}
+
 Arg: Arg = {
-    <lo:@L> <name:Ident> ":" <value:Expr> <hi:@R> => Arg { name, value, span: Span::new(file, lo, hi) },
+    <lo:@L> <name:(<Ident> ":")?> <value:Expr> <hi:@R> => Arg { name, value, span: Span::new(file, lo, hi) },
 }
 
 Path: Path = {

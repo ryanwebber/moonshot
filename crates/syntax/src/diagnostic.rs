@@ -37,6 +37,8 @@ codes! {
     UnsupportedLiteral = "E0003",
     /// A syntax form that parses but has no meaning yet.
     Unsupported = "E0004",
+    /// A number literal with more digits than any value needs.
+    NumberTooLong = "E0005",
 
     // Names and types.
     DuplicateDefinition = "E0101",

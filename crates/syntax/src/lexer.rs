@@ -1,12 +1,13 @@
 //! The hand-written lexer that feeds the LALRPOP grammar.
 //!
 //! It's ours rather than LALRPOP's so that a number and the unit glued to it (`15_000.0m/s`,
-//! `2s`) can be one token, and so that a bad character gets an error of its own and lexing
-//! carries on.
+//! `2s`) can be one token, so that a bad character gets an error of its own and lexing carries
+//! on, and so that the `<` after `as T` can open type arguments (below).
 
 use std::fmt;
 
 use crate::{
+    ast::Decimal,
     diagnostic::{Code, Diagnostic, Diagnostics},
     index::to_u32,
     source::{FileId, Span},
@@ -15,15 +16,43 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tok<'input> {
     // Keywords
+    And,
+    As,
+    Bound,
+    Done,
+    Else,
+    False,
+    For,
     Goto,
+    If,
+    In,
     Let,
+    Not,
+    Or,
     Return,
     State,
     Sub,
+    True,
+    Var,
+    While,
     AtAsm,
 
     // Punctuation
     Plus,
+    Minus,
+    Star,
+    Slash,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    EqEq,
+    Ne,
+    /// A `<` that opens the type arguments of the type after `as`: `x as sp<B3>`. In an
+    /// expression, `as int < y` would otherwise need more than one token of lookahead to tell
+    /// from `as sp<B3>`. As in Rust, a `<` there always opens type arguments.
+    TypeLt,
+    DotDot,
     Semi,
     Comma,
     Colon,
@@ -39,21 +68,53 @@ pub enum Tok<'input> {
 
     /// A name. May start with `$`, which marks the built-in modules (`$tests`).
     Ident(&'input str),
-    /// A number with anything glued to it: `1234`, `15_000.0m/s`, `2s`. The compiler decides
-    /// what it means.
-    Number(&'input str),
+    /// A number and the unit glued to it: `1234`, `15_000.0m/s`, `2s`.
+    Number(NumberTok<'input>),
+}
+
+/// A number token: its value as an exact decimal, and its unit as written, if it has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberTok<'input> {
+    pub text: &'input str,
+    pub value: Decimal,
+    /// The unit's offset in `text`, and the unit.
+    pub unit: Option<(u32, &'input str)>,
 }
 
 impl fmt::Display for Tok<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
+            Tok::And => "and",
+            Tok::As => "as",
+            Tok::Bound => "bound",
+            Tok::Done => "done",
+            Tok::Else => "else",
+            Tok::False => "false",
+            Tok::For => "for",
             Tok::Goto => "goto",
+            Tok::If => "if",
+            Tok::In => "in",
             Tok::Let => "let",
+            Tok::Not => "not",
+            Tok::Or => "or",
             Tok::Return => "return",
             Tok::State => "state",
             Tok::Sub => "sub",
+            Tok::True => "true",
+            Tok::Var => "var",
+            Tok::While => "while",
             Tok::AtAsm => "@asm",
             Tok::Plus => "+",
+            Tok::Minus => "-",
+            Tok::Star => "*",
+            Tok::Slash => "/",
+            Tok::Lt | Tok::TypeLt => "<",
+            Tok::Le => "<=",
+            Tok::Gt => ">",
+            Tok::Ge => ">=",
+            Tok::EqEq => "==",
+            Tok::Ne => "!=",
+            Tok::DotDot => "..",
             Tok::Semi => ";",
             Tok::Comma => ",",
             Tok::Colon => ":",
@@ -66,11 +127,35 @@ impl fmt::Display for Tok<'_> {
             Tok::RBrace => "}",
             Tok::LBracket => "[",
             Tok::RBracket => "]",
-            Tok::Ident(text) | Tok::Number(text) => text,
+            Tok::Ident(text) => text,
+            Tok::Number(n) => n.text,
         };
         f.write_str(text)
     }
 }
+
+/// The keywords, as written.
+const KEYWORDS: &[(&str, Tok<'static>)] = &[
+    ("and", Tok::And),
+    ("as", Tok::As),
+    ("bound", Tok::Bound),
+    ("done", Tok::Done),
+    ("else", Tok::Else),
+    ("false", Tok::False),
+    ("for", Tok::For),
+    ("goto", Tok::Goto),
+    ("if", Tok::If),
+    ("in", Tok::In),
+    ("let", Tok::Let),
+    ("not", Tok::Not),
+    ("or", Tok::Or),
+    ("return", Tok::Return),
+    ("state", Tok::State),
+    ("sub", Tok::Sub),
+    ("true", Tok::True),
+    ("var", Tok::Var),
+    ("while", Tok::While),
+];
 
 /// One token and the byte offsets it spans, as LALRPOP wants them.
 pub type Spanned<'input> = (u32, Tok<'input>, u32);
@@ -124,6 +209,15 @@ impl<'input> Lexer<'input> {
         self.tokens.push((to_u32(start), tok, to_u32(self.pos)));
     }
 
+    fn span(&self, start: usize) -> Span {
+        Span::new(self.file, to_u32(start), to_u32(self.pos))
+    }
+
+    /// Whether the last two tokens are `as` and a name, so a `<` now opens type arguments.
+    fn after_cast_type(&self) -> bool {
+        matches!(self.tokens.as_slice(), [.., (_, Tok::As, _), (_, Tok::Ident(_), _)])
+    }
+
     fn run(&mut self) {
         while let Some(c) = self.peek() {
             let start = self.pos;
@@ -137,14 +231,10 @@ impl<'input> Lexer<'input> {
                 self.pos += c.len_utf8();
                 self.eat_while(is_ident_continue);
                 let text = &self.text[start..self.pos];
-                let tok = match text {
-                    "goto" => Tok::Goto,
-                    "let" => Tok::Let,
-                    "return" => Tok::Return,
-                    "state" => Tok::State,
-                    "sub" => Tok::Sub,
-                    _ => Tok::Ident(text),
-                };
+                let tok = KEYWORDS
+                    .iter()
+                    .find(|(keyword, _)| *keyword == text)
+                    .map_or(Tok::Ident(text), |&(_, tok)| tok);
                 self.push(start, tok);
             } else if c == '@' {
                 self.pos += 1;
@@ -152,12 +242,11 @@ impl<'input> Lexer<'input> {
                 if &self.text[start..self.pos] == "@asm" {
                     self.push(start, Tok::AtAsm);
                 } else {
-                    let span = Span::new(self.file, to_u32(start), to_u32(self.pos));
                     self.diagnostics.emit(
                         Diagnostic::error(
                             Code::InvalidCharacter,
                             format!("unknown attribute `{}`", &self.text[start..self.pos]),
-                            span,
+                            self.span(start),
                             "not an attribute",
                         )
                         .with_help("the only attribute is `@asm`"),
@@ -170,17 +259,60 @@ impl<'input> Lexer<'input> {
     }
 
     /// Digits, `_` separators, an optional fraction, then a unit glued on: letters, digits, `_`,
-    /// `/` and `^`, starting with a letter.
+    /// `/` and `^`, starting with a letter. `0..2` is a range: a `.` is a fraction's only if a
+    /// digit follows it.
     fn number(&mut self, start: usize) {
-        self.eat_while(|c| c.is_ascii_digit() || c == '_');
+        let mut value = Some(Decimal {
+            digits: 0,
+            frac_digits: 0,
+        });
+        let digit = |value: &mut Option<Decimal>, c: char, frac: bool| {
+            if let (Some(d), Some(n)) = (value.as_mut(), c.to_digit(10)) {
+                *value = d
+                    .digits
+                    .checked_mul(10)
+                    .and_then(|v| v.checked_add(u128::from(n)))
+                    .map(|digits| Decimal {
+                        digits,
+                        frac_digits: d.frac_digits + u32::from(frac),
+                    });
+            }
+        };
+        while let Some(c) = self.peek().filter(|c| c.is_ascii_digit() || *c == '_') {
+            digit(&mut value, c, false);
+            self.pos += 1;
+        }
         if self.peek() == Some('.') && self.peek2().is_some_and(|c| c.is_ascii_digit()) {
             self.pos += 1;
-            self.eat_while(|c| c.is_ascii_digit() || c == '_');
+            while let Some(c) = self.peek().filter(|c| c.is_ascii_digit() || *c == '_') {
+                digit(&mut value, c, true);
+                self.pos += 1;
+            }
         }
-        if self.peek().is_some_and(char::is_alphabetic) {
+        let number_end = self.pos;
+        let unit = if self.peek().is_some_and(char::is_alphabetic) {
             self.eat_while(|c| c.is_alphanumeric() || matches!(c, '_' | '/' | '^'));
-        }
-        self.push(start, Tok::Number(&self.text[start..self.pos]));
+            Some((to_u32(number_end - start), &self.text[number_end..self.pos]))
+        } else {
+            None
+        };
+        let text = &self.text[start..self.pos];
+        let value = value.unwrap_or_else(|| {
+            self.diagnostics.emit(
+                Diagnostic::error(
+                    Code::NumberTooLong,
+                    format!("`{}` has too many digits", &self.text[start..number_end]),
+                    Span::new(self.file, to_u32(start), to_u32(number_end)),
+                    "too many digits",
+                )
+                .with_note("a number has at most 38 digits"),
+            );
+            Decimal {
+                digits: 0,
+                frac_digits: 0,
+            }
+        });
+        self.push(start, Tok::Number(NumberTok { text, value, unit }));
     }
 
     fn punctuation(&mut self, start: usize, c: char) {
@@ -188,7 +320,18 @@ impl<'input> Lexer<'input> {
         let (tok, len) = match c {
             ':' if two(':') => (Some(Tok::ColonColon), 2),
             '-' if two('>') => (Some(Tok::Arrow), 2),
+            '<' if two('=') => (Some(Tok::Le), 2),
+            '>' if two('=') => (Some(Tok::Ge), 2),
+            '=' if two('=') => (Some(Tok::EqEq), 2),
+            '!' if two('=') => (Some(Tok::Ne), 2),
+            '.' if two('.') => (Some(Tok::DotDot), 2),
+            '<' if self.after_cast_type() => (Some(Tok::TypeLt), 1),
+            '<' => (Some(Tok::Lt), 1),
+            '>' => (Some(Tok::Gt), 1),
             '+' => (Some(Tok::Plus), 1),
+            '-' => (Some(Tok::Minus), 1),
+            '*' => (Some(Tok::Star), 1),
+            '/' => (Some(Tok::Slash), 1),
             ';' => (Some(Tok::Semi), 1),
             ',' => (Some(Tok::Comma), 1),
             ':' => (Some(Tok::Colon), 1),
@@ -205,11 +348,10 @@ impl<'input> Lexer<'input> {
         match tok {
             Some(tok) => self.push(start, tok),
             None => {
-                let span = Span::new(self.file, to_u32(start), to_u32(self.pos));
                 self.diagnostics.emit(Diagnostic::error(
                     Code::InvalidCharacter,
                     format!("unexpected character `{c}`"),
-                    span,
+                    self.span(start),
                     "not part of any token",
                 ));
             }
@@ -228,51 +370,149 @@ mod tests {
         tokens.into_iter().map(|(_, tok, _)| tok).collect()
     }
 
+    fn number(text: &str) -> NumberTok<'_> {
+        match tokens(text).as_slice() {
+            [Tok::Number(n)] => *n,
+            other => panic!("not one number: {other:?}"),
+        }
+    }
+
     #[test]
     fn keywords_names_and_punctuation() {
+        let toks = tokens("sub f(a: int) -> int { return $tests::g(x: a + 1); }");
+        let text: Vec<String> = toks.iter().map(ToString::to_string).collect();
         assert_eq!(
-            tokens("sub f(a: WORD) -> WORD { return $tests::g(x: a + 1); }"),
-            vec![
-                Tok::Sub,
+            text,
+            [
+                "sub", "f", "(", "a", ":", "int", ")", "->", "int", "{", "return", "$tests", "::", "g", "(", "x", ":", "a", "+",
+                "1", ")", ";", "}"
+            ]
+        );
+        assert_eq!(toks[0], Tok::Sub);
+        assert_eq!(toks[1], Tok::Ident("f"));
+        assert_eq!(toks[10], Tok::Return);
+    }
+
+    #[test]
+    fn every_keyword_is_one() {
+        for &(text, tok) in KEYWORDS {
+            assert_eq!(tokens(text), [tok]);
+            assert_eq!(tok.to_string(), text);
+        }
+        assert_eq!(tokens("done_ ifx"), [Tok::Ident("done_"), Tok::Ident("ifx")]);
+    }
+
+    #[test]
+    fn operators_take_the_longest_match() {
+        assert_eq!(
+            tokens("a<=b>=c==d!=e<f>g-h*i/j..k->"),
+            [
+                Tok::Ident("a"),
+                Tok::Le,
+                Tok::Ident("b"),
+                Tok::Ge,
+                Tok::Ident("c"),
+                Tok::EqEq,
+                Tok::Ident("d"),
+                Tok::Ne,
+                Tok::Ident("e"),
+                Tok::Lt,
                 Tok::Ident("f"),
-                Tok::LParen,
-                Tok::Ident("a"),
-                Tok::Colon,
-                Tok::Ident("WORD"),
-                Tok::RParen,
-                Tok::Arrow,
-                Tok::Ident("WORD"),
-                Tok::LBrace,
-                Tok::Return,
-                Tok::Ident("$tests"),
-                Tok::ColonColon,
+                Tok::Gt,
                 Tok::Ident("g"),
-                Tok::LParen,
-                Tok::Ident("x"),
-                Tok::Colon,
-                Tok::Ident("a"),
-                Tok::Plus,
-                Tok::Number("1"),
-                Tok::RParen,
-                Tok::Semi,
-                Tok::RBrace,
+                Tok::Minus,
+                Tok::Ident("h"),
+                Tok::Star,
+                Tok::Ident("i"),
+                Tok::Slash,
+                Tok::Ident("j"),
+                Tok::DotDot,
+                Tok::Ident("k"),
+                Tok::Arrow,
             ]
         );
     }
 
     #[test]
-    fn units_are_glued_to_numbers() {
+    fn a_less_than_after_as_and_a_type_opens_its_arguments() {
         assert_eq!(
-            tokens("15_000.0m/s 2s 0.6667Hz 3 + 4"),
-            vec![
-                Tok::Number("15_000.0m/s"),
-                Tok::Number("2s"),
-                Tok::Number("0.6667Hz"),
-                Tok::Number("3"),
-                Tok::Plus,
-                Tok::Number("4"),
+            tokens("x as sp<B3> < y"),
+            [
+                Tok::Ident("x"),
+                Tok::As,
+                Tok::Ident("sp"),
+                Tok::TypeLt,
+                Tok::Ident("B3"),
+                Tok::Gt,
+                Tok::Lt,
+                Tok::Ident("y"),
             ]
         );
+        assert_eq!(tokens("a: sp<B3>")[3], Tok::Lt);
+    }
+
+    #[test]
+    fn numbers_are_exact_decimals_with_their_unit() {
+        let n = number("15_000.25m/s");
+        assert_eq!(
+            n.value,
+            Decimal {
+                digits: 1_500_025,
+                frac_digits: 2
+            }
+        );
+        assert_eq!(n.unit, Some((9, "m/s")));
+        assert_eq!(n.text, "15_000.25m/s");
+        assert_eq!(number("2s").unit, Some((1, "s")));
+        assert_eq!(
+            number("0.6667Hz").value,
+            Decimal {
+                digits: 6667,
+                frac_digits: 4
+            }
+        );
+        assert_eq!(
+            number("16383").value,
+            Decimal {
+                digits: 16383,
+                frac_digits: 0
+            }
+        );
+        assert_eq!(number("16383").unit, None);
+    }
+
+    #[test]
+    fn a_range_is_not_a_fraction() {
+        assert_eq!(
+            tokens("0..2"),
+            [
+                Tok::Number(NumberTok {
+                    text: "0",
+                    value: Decimal {
+                        digits: 0,
+                        frac_digits: 0
+                    },
+                    unit: None
+                }),
+                Tok::DotDot,
+                Tok::Number(NumberTok {
+                    text: "2",
+                    value: Decimal {
+                        digits: 2,
+                        frac_digits: 0
+                    },
+                    unit: None
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_number_with_too_many_digits_is_reported() {
+        let (tokens, diagnostics) = lex(FileId::new(0), "1234567890123456789012345678901234567890 1");
+        assert_eq!(tokens.len(), 2);
+        let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["`1234567890123456789012345678901234567890` has too many digits"]);
     }
 
     #[test]
@@ -299,7 +539,7 @@ mod tests {
 
     #[test]
     fn bad_characters_are_reported_and_skipped() {
-        let (tokens, diagnostics) = lex(FileId::new(0), "a # b - c @foo");
+        let (tokens, diagnostics) = lex(FileId::new(0), "a # b . c @foo !");
         let tokens: Vec<_> = tokens.into_iter().map(|(_, tok, _)| tok).collect();
         assert_eq!(tokens, vec![Tok::Ident("a"), Tok::Ident("b"), Tok::Ident("c")]);
         let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
@@ -307,8 +547,9 @@ mod tests {
             messages,
             vec![
                 "unexpected character `#`",
-                "unexpected character `-`",
-                "unknown attribute `@foo`"
+                "unexpected character `.`",
+                "unknown attribute `@foo`",
+                "unexpected character `!`"
             ]
         );
     }

@@ -17,6 +17,7 @@ the analyses.
 | E0002 | A syntax error. This includes the removed `prog` and `inc` | `err_syntax`, `err_include_removed` |
 | E0003 | A literal must be a whole number for now: no fractions and no units | `err_fractional_literal` |
 | E0004 | A form that parses but has no meaning yet (state `[values]`) | `err_state_values` |
+| E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | **Names and types** | | |
 | E0101 | A function is defined twice in one module | `err_duplicate_function` |
 | E0102 | A program has a `state main` | `err_no_main` |
