@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::ast::{Directive, ProgramFragment};
+use syntax::ast::{Directive, ProgramFragment};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModuleIdentifier(String);
@@ -44,7 +44,7 @@ impl Program {
 
     /// Parses `source` as a single-file program. `label` names it in comments and errors.
     pub fn from_source(label: &str, source: &str) -> anyhow::Result<Self> {
-        let fragment = crate::parser::parse(source).map_err(|e| anyhow::anyhow!("{label}:{e}"))?;
+        let fragment = syntax::parser::parse(source).map_err(|e| anyhow::anyhow!("{label}:{e}"))?;
         ensure_no_includes(&fragment)?;
         Ok(Self::new_with_source(SourceReference::Labelled(label.to_string()), fragment))
     }
@@ -83,7 +83,7 @@ impl SourceLoader {
 
     pub fn parse_and_load<R: SourceReader>(&self, reader: R, entry_point: &Path) -> anyhow::Result<Program> {
         let source = reader.read(entry_point)?;
-        let fragment = crate::parser::parse(&source).map_err(|e| anyhow::anyhow!("{}:{e}", entry_point.display()))?;
+        let fragment = syntax::parser::parse(&source).map_err(|e| anyhow::anyhow!("{}:{e}", entry_point.display()))?;
         ensure_no_includes(&fragment)?;
 
         Ok(Program::new_with_units([CompilationUnit {

@@ -7,10 +7,10 @@ cargo test
 
 ## What runs
 
-- **Unit tests** in `src/` (parser, label generation, debugger transcript parsing, ones'
+- **Unit tests** in each crate under `crates/` (parser, label generation, debugger transcript parsing, ones'
   complement decoding).
-- **`tests/programs.rs`** has one test per program in `tests/programs/`, named `program::<file>`
-  (build.rs generates them, so `cargo test nested_calls` runs one). Each program says in its leading
+- **`crates/moonshot/tests/programs.rs`** has one test per program in `tests/programs/`, named `program::<file>`
+  (`crates/moonshot/build.rs` generates them, so `cargo test nested_calls` runs one). Each program says in its leading
   `//` comments what should happen:
 
   | Header | Meaning |

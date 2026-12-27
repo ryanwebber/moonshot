@@ -6,13 +6,16 @@ use std::{
 
 use anyhow::Ok;
 
-use crate::{
-    agc::{Address, Instruction},
+use syntax::{
     ast::{AssemblyOperand, BinaryOperator, Block, Directive, Expression, Statement, ValueDeclaration, ValueIdentifier},
-    generator::{Archive, Generator, Label, Location, Output, Slot},
-    loader::{ModuleIdentifier, Program, SourceReference},
     parser::moonshot::ProgramFragmentParser,
     types::{Numeric, Real},
+};
+
+use crate::{
+    agc::{Address, Instruction},
+    generator::{Archive, Generator, Label, Location, Output, Slot},
+    loader::{ModuleIdentifier, Program, SourceReference},
 };
 
 const STD_LIB_SOURCES: &[(&str, &str)] = &[

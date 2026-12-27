@@ -1,0 +1,13 @@
+[package]
+name = "moonshot"
+description = "A language and compiler targeting the Apollo Guidance Computer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+compiler.workspace = true
+harness.workspace = true
+syntax.workspace = true
+anyhow.workspace = true

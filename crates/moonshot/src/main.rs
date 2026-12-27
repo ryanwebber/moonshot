@@ -1,7 +1,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, bail};
-use moonshot::toolchain::{Toolchain, WorkDir};
+use harness::{Toolchain, WorkDir};
 
 const USAGE: &str = "\
 Usage:

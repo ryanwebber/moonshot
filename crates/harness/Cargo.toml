@@ -1,0 +1,11 @@
+[package]
+name = "harness"
+description = "Drives yaYUL and yaAGC: assembles programs, runs them and reads their results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+agc.workspace = true
+anyhow.workspace = true

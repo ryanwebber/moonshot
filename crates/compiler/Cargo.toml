@@ -1,0 +1,12 @@
+[package]
+name = "compiler"
+description = "The Moonshot compiler: from the AST to yaYUL assembly"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+agc.workspace = true
+syntax.workspace = true
+anyhow.workspace = true

@@ -1,6 +1,8 @@
 use std::fmt::Display;
 
-use crate::{generator::Label, types::Numeric};
+use syntax::types::Numeric;
+
+use crate::generator::Label;
 
 #[derive(Debug, PartialEq, Clone, Eq, Hash)]
 pub enum Instruction {

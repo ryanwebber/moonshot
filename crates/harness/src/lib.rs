@@ -4,7 +4,6 @@
 //! one place that knows how the tools are found, how they are invoked and how their output is read.
 
 use std::{
-    fmt,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -15,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use agc::Word;
 use anyhow::{Context, bail};
 
 /// Environment variable naming the yaYUL binary.
@@ -152,7 +152,12 @@ fn locate_tool(name: &str, env: &str) -> anyhow::Result<PathBuf> {
     if let Some(dir) = std::env::var_os(TOOLS_DIR_ENV) {
         candidates.push(PathBuf::from(dir).join(name));
     }
-    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join(REPO_TOOLS_DIR).join(name));
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(REPO_TOOLS_DIR)
+            .join(name),
+    );
     if let Some(path) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(name)));
     }
@@ -175,7 +180,7 @@ pub struct Rope {
 /// What a run printed, with each requested symbol's value.
 #[derive(Debug, Clone)]
 pub struct RunResult {
-    pub values: Vec<(String, AgcWord)>,
+    pub values: Vec<(String, Word)>,
     pub transcript: String,
 }
 
@@ -204,7 +209,8 @@ impl RunResult {
             .iter()
             .zip(printed)
             .map(|(symbol, text)| {
-                AgcWord::parse_octal(text)
+                Word::parse_octal(text)
+                    .map_err(anyhow::Error::msg)
                     .map(|word| (symbol.to_string(), word))
                     .with_context(|| format!("reading {symbol} from yaAGC output {text:?}"))
             })
@@ -213,55 +219,8 @@ impl RunResult {
         Ok(Self { values, transcript })
     }
 
-    pub fn value(&self, symbol: &str) -> Option<AgcWord> {
+    pub fn value(&self, symbol: &str) -> Option<Word> {
         self.values.iter().find(|(name, _)| name == symbol).map(|(_, word)| *word)
-    }
-}
-
-/// One 15-bit AGC word. Signed values are ones' complement, so there are two zeros.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgcWord(u16);
-
-impl AgcWord {
-    pub const MASK: u16 = 0o77777;
-    const SIGN: u16 = 0o40000;
-
-    pub fn from_bits(bits: u16) -> Self {
-        Self(bits & Self::MASK)
-    }
-
-    pub fn bits(self) -> u16 {
-        self.0
-    }
-
-    pub fn parse_octal(text: &str) -> anyhow::Result<Self> {
-        let bits = u16::from_str_radix(text, 8).with_context(|| format!("{text:?} isn't an octal number"))?;
-        anyhow::ensure!(bits <= Self::MASK, "{text:?} doesn't fit in 15 bits");
-        Ok(Self(bits))
-    }
-
-    /// The word as a ones'-complement integer. Both zeros read as 0; use `is_negative_zero` to
-    /// tell them apart.
-    pub fn as_i16(self) -> i16 {
-        if self.0 & Self::SIGN == 0 {
-            self.0 as i16
-        } else {
-            -((!self.0 & Self::MASK) as i16)
-        }
-    }
-
-    pub fn is_negative_zero(self) -> bool {
-        self.0 == Self::MASK
-    }
-}
-
-impl fmt::Display for AgcWord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.is_negative_zero() {
-            write!(f, "-0 (octal {:05o})", self.0)
-        } else {
-            write!(f, "{} (octal {:05o})", self.as_i16(), self.0)
-        }
     }
 }
 
@@ -315,22 +274,6 @@ fn sanitize(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ones_complement_decoding() {
-        assert_eq!(AgcWord::parse_octal("02322").unwrap().as_i16(), 1234);
-        assert_eq!(AgcWord::parse_octal("0").unwrap().as_i16(), 0);
-        assert_eq!(AgcWord::parse_octal("077776").unwrap().as_i16(), -1);
-        assert_eq!(AgcWord::parse_octal("037777").unwrap().as_i16(), 16383);
-        assert_eq!(AgcWord::parse_octal("040000").unwrap().as_i16(), -16383);
-
-        let negative_zero = AgcWord::parse_octal("077777").unwrap();
-        assert_eq!(negative_zero.as_i16(), 0);
-        assert!(negative_zero.is_negative_zero());
-
-        assert!(AgcWord::parse_octal("0100000").is_err());
-        assert!(AgcWord::parse_octal("9").is_err());
-    }
 
     #[test]
     fn parses_debugger_transcript() {

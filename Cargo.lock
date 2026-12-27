@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "agc"
+version = "0.1.0"
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -52,6 +56,15 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "compiler"
+version = "0.1.0"
+dependencies = [
+ "agc",
+ "anyhow",
+ "syntax",
+]
 
 [[package]]
 name = "cpufeatures"
@@ -112,6 +125,14 @@ name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+
+[[package]]
+name = "harness"
+version = "0.1.0"
+dependencies = [
+ "agc",
+ "anyhow",
+]
 
 [[package]]
 name = "hashbrown"
@@ -238,9 +259,9 @@ name = "moonshot"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "indoc",
- "lalrpop",
- "lalrpop-util",
+ "compiler",
+ "harness",
+ "syntax",
 ]
 
 [[package]]
@@ -402,6 +423,15 @@ dependencies = [
  "parking_lot",
  "phf_shared",
  "precomputed-hash",
+]
+
+[[package]]
+name = "syntax"
+version = "0.1.0"
+dependencies = [
+ "indoc",
+ "lalrpop",
+ "lalrpop-util",
 ]
 
 [[package]]

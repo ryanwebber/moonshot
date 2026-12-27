@@ -1,0 +1,7 @@
+[package]
+name = "agc"
+description = "The Apollo Guidance Computer model: words, instructions and their costs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "syntax"
+description = "Moonshot's lexer, grammar, AST, spans and diagnostics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[build-dependencies]
+lalrpop.workspace = true
+
+[dependencies]
+lalrpop-util.workspace = true
+
+[dev-dependencies]
+indoc.workspace = true

@@ -1,18 +1,16 @@
 use std::{fmt::Write, path::Path};
 
 fn main() {
-    lalrpop::process_root().unwrap();
     generate_program_tests();
-
     // Emitting any rerun-if-changed replaces cargo's default of rerunning on every change.
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src");
 }
 
-/// Writes one `#[test]` per `tests/programs/*.moon` for `tests/programs.rs` to include, so each
-/// program shows up in `cargo test` on its own and can be run by name.
+/// Writes one `#[test]` per `tests/programs/*.moon` (at the repository root) for
+/// `tests/programs.rs` to include, so each program shows up in `cargo test` on its own and can be
+/// run by name.
 fn generate_program_tests() {
-    let dir = Path::new("tests/programs");
+    let dir = Path::new("../../tests/programs");
     println!("cargo:rerun-if-changed={}", dir.display());
 
     let mut names: Vec<String> = std::fs::read_dir(dir)

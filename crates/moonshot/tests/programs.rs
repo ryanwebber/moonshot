@@ -17,9 +17,10 @@ use std::{
     time::Duration,
 };
 
-use moonshot::toolchain::{Toolchain, WorkDir};
+use harness::{Toolchain, WorkDir};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
+const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
@@ -144,9 +145,7 @@ fn locate_toolchain() -> Option<Toolchain> {
 fn run_program(name: &str) {
     static TOOLCHAIN: OnceLock<Option<Toolchain>> = OnceLock::new();
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/programs")
-        .join(format!("{name}.moon"));
+    let path = Path::new(REPO_ROOT).join("tests/programs").join(format!("{name}.moon"));
     let program = TestProgram::load(path).unwrap_or_else(|e| panic!("tests/programs/{name}.moon: {e}"));
 
     // The same program must always compile to the same assembly.
@@ -181,7 +180,7 @@ mod program {
 /// Every example in the repo has to keep compiling.
 #[test]
 fn examples_compile() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let dir = Path::new(REPO_ROOT).join("examples");
     let mut count = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
