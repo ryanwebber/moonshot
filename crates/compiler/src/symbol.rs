@@ -22,6 +22,7 @@ impl Interner {
         id
     }
 
+    #[must_use]
     pub fn get(&self, symbol: Symbol) -> &str {
         &self.names[symbol]
     }

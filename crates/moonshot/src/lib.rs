@@ -6,6 +6,7 @@ use syntax::SourceMap;
 
 /// Compiles a single-file program held in memory. `name` names the source in diagnostics and
 /// in comments in the output.
+#[must_use]
 pub fn compile_source(name: &str, text: &str) -> Compilation {
     let mut sources = SourceMap::new();
     let entry = sources.add(name, text);

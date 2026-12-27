@@ -139,7 +139,7 @@ struct Mir {
 }
 struct Body {
     func: FnId,                                       // the HIR function it is the code of
-    kind: FnKind, name: String, ret: TyId,           // Unit when it returns nothing
+    kind: FnKind, name: Symbol, ret: TyId,           // name interned once, as `$module::name`; ret Unit when it returns nothing
     param_count: u32,                                 // they are the first slots
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Temp, span }
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry
@@ -219,7 +219,7 @@ becomes.
 
 ```rust
 struct Lir { instances: IndexVec<InstanceId, LirBody>, start: Vec<Item>, consts: IndexVec<ConstId, i16> }
-struct LirBody { body: BodyId, kind: FnKind, name: String, frame: Frame, items: Vec<Item>, span: Span }
+struct LirBody { body: BodyId, kind: FnKind, name: Symbol, frame: Frame, items: Vec<Item>, span: Span }
 struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo> }   // header in subs only
 struct CallHeader { ret_words: u8 }                         // 0 for a sub that returns nothing
 struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(name) | Local(name) | Temp

@@ -36,7 +36,7 @@ fn outcome(compilation: &Compilation) -> CompileOutcome {
                     syntax::Severity::Note => Severity::Note,
                 },
                 code: d.code.as_str().to_string(),
-                at: Some((line as u32, col as u32)),
+                at: Some((syntax::index::to_u32(line), syntax::index::to_u32(col))),
                 message: d.message.clone(),
             }
         })

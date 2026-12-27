@@ -38,6 +38,7 @@ pub enum Stage {
 }
 
 impl Stage {
+    #[must_use]
     pub fn from_name(name: &str) -> Option<Stage> {
         match name {
             "hir" => Some(Stage::Hir),
@@ -62,6 +63,7 @@ pub struct Compilation {
 }
 
 impl Compilation {
+    #[must_use]
     pub fn sources(&self) -> &SourceMap {
         &self.sources
     }
@@ -70,32 +72,37 @@ impl Compilation {
         &self.diagnostics
     }
 
+    #[must_use]
     pub fn has_errors(&self) -> bool {
         self.diagnostics.has_errors()
     }
 
     /// The diagnostics as the CLI prints them.
+    #[must_use]
     pub fn render_diagnostics(&self) -> String {
         render_all(&self.diagnostics, &self.sources)
     }
 
     /// The yaYUL assembly, if the program compiled.
+    #[must_use]
     pub fn assembly(&self) -> Option<&str> {
         self.assembly.as_deref()
     }
 
     /// The text form of a layer, if the compiler got as far as building it.
+    #[must_use]
     pub fn dump(&self, stage: Stage) -> Option<String> {
         match stage {
             Stage::Hir => self.hir.as_ref().map(|h| h.dump(&self.interner, &self.types)),
             Stage::Mir => self.mir.as_ref().map(|m| m.dump(&self.interner, &self.types)),
-            Stage::Lir => self.lir.as_ref().map(Lir::dump),
+            Stage::Lir => self.lir.as_ref().map(|l| l.dump(&self.interner)),
         }
     }
 }
 
 /// Compiles the program whose entry point is `entry`, one of `sources`' files. The standard
 /// library is added to the source map.
+#[must_use]
 pub fn compile(sources: SourceMap, entry: FileId) -> Compilation {
     let mut c = Compilation {
         sources,
@@ -144,11 +151,11 @@ fn run(c: &mut Compilation, entry: FileId) {
     verified(|| hir.verify());
 
     // MIR, and the analyses over it.
-    let mir = mir_build::build(&hir, &c.interner);
+    let mir = mir_build::build(&hir, &mut c.interner);
     c.hir = Some(hir);
     verified(|| mir.verify());
     let calls = analysis::CallGraph::build(&mir);
-    analysis::check_recursion(&mir, &calls, &mut c.diagnostics);
+    analysis::check_recursion(&mir, &calls, &c.interner, &mut c.diagnostics);
     c.mir = Some(mir);
     if c.has_errors() {
         return;
@@ -159,6 +166,6 @@ fn run(c: &mut Compilation, entry: FileId) {
     let lir = lower::lower(mir, &c.types, &c.interner);
     verified(|| lir.verify());
     let layout = Layout::new(&lir);
-    c.assembly = Some(emit::emit(&lir, &layout, &c.sources));
+    c.assembly = Some(emit::emit(&lir, &layout, &c.sources, &c.interner));
     c.lir = Some(lir);
 }

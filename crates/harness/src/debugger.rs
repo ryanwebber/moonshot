@@ -126,6 +126,7 @@ impl Debugger {
     }
 
     /// Everything sent and received so far.
+    #[must_use]
     pub fn transcript(&self) -> &str {
         &self.transcript
     }

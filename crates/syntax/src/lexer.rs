@@ -8,6 +8,7 @@ use std::fmt;
 
 use crate::{
     diagnostic::{Code, Diagnostic, Diagnostics},
+    index::to_u32,
     source::{FileId, Span},
 };
 
@@ -75,6 +76,7 @@ impl fmt::Display for Tok<'_> {
 pub type Spanned<'input> = (u32, Tok<'input>, u32);
 
 /// Splits `text` into tokens. Characters that can't start a token are reported and skipped.
+#[must_use]
 pub fn lex(file: FileId, text: &str) -> (Vec<Spanned<'_>>, Diagnostics) {
     let mut lexer = Lexer {
         file,
@@ -119,7 +121,7 @@ impl<'input> Lexer<'input> {
     }
 
     fn push(&mut self, start: usize, tok: Tok<'input>) {
-        self.tokens.push((start as u32, tok, self.pos as u32));
+        self.tokens.push((to_u32(start), tok, to_u32(self.pos)));
     }
 
     fn run(&mut self) {
@@ -150,7 +152,7 @@ impl<'input> Lexer<'input> {
                 if &self.text[start..self.pos] == "@asm" {
                     self.push(start, Tok::AtAsm);
                 } else {
-                    let span = Span::new(self.file, start as u32, self.pos as u32);
+                    let span = Span::new(self.file, to_u32(start), to_u32(self.pos));
                     self.diagnostics.emit(
                         Diagnostic::error(
                             Code::InvalidCharacter,
@@ -203,7 +205,7 @@ impl<'input> Lexer<'input> {
         match tok {
             Some(tok) => self.push(start, tok),
             None => {
-                let span = Span::new(self.file, start as u32, self.pos as u32);
+                let span = Span::new(self.file, to_u32(start), to_u32(self.pos));
                 self.diagnostics.emit(Diagnostic::error(
                     Code::InvalidCharacter,
                     format!("unexpected character `{c}`"),

@@ -41,6 +41,7 @@ pub enum OperandKind {
 impl Op {
     pub const ALL: [Op; 8] = [Op::Ads, Op::Cae, Op::Caf, Op::Qxch, Op::Tc, Op::Xch, Op::Noop, Op::Return];
 
+    #[must_use]
     pub fn mnemonic(self) -> &'static str {
         match self {
             Op::Ads => "ADS",
@@ -54,10 +55,12 @@ impl Op {
         }
     }
 
+    #[must_use]
     pub fn from_mnemonic(text: &str) -> Option<Op> {
         Op::ALL.into_iter().find(|op| op.mnemonic() == text)
     }
 
+    #[must_use]
     pub fn operand(self) -> OperandKind {
         match self {
             Op::Ads | Op::Cae | Op::Qxch | Op::Xch => OperandKind::Erasable,
@@ -68,12 +71,14 @@ impl Op {
     }
 
     /// Needs an `EXTEND` in front of it.
+    #[must_use]
     pub fn is_extended(self) -> bool {
         matches!(self, Op::Qxch)
     }
 
     /// Cost in MCT, including the `EXTEND` of an extended instruction. `NOOP` is the
     /// fixed-memory form (`TCF` to the next word), since code is always in fixed memory.
+    #[must_use]
     pub fn cost(self) -> u32 {
         let base = match self {
             Op::Tc | Op::Return | Op::Noop => 1,

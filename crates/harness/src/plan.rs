@@ -63,6 +63,7 @@ pub enum Severity {
 
 impl Diagnostic {
     /// The first line the renderer prints for it: `error[E0201]: message`.
+    #[must_use]
     pub fn headline(&self) -> String {
         let severity = match self.severity {
             Severity::Error => "error",
@@ -115,11 +116,13 @@ impl TestPlan {
     }
 
     /// Whether the program has to run, which needs yaYUL and yaAGC.
+    #[must_use]
     pub fn runs(&self) -> bool {
         !matches!(self.expectation, Expectation::Errors(_))
     }
 
     /// The script that runs it, or `None` if it shouldn't compile.
+    #[must_use]
     pub fn script(&self) -> Option<Script> {
         match &self.expectation {
             Expectation::Errors(_) => None,
@@ -198,6 +201,7 @@ impl TestPlan {
         }
     }
 
+    #[must_use]
     pub fn snapshot_path(&self) -> PathBuf {
         self.path.with_extension("stderr")
     }

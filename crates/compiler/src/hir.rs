@@ -33,6 +33,7 @@ pub enum FnKind {
 }
 
 impl FnKind {
+    #[must_use]
     pub fn keyword(self) -> &'static str {
         match self {
             FnKind::State => "state",
@@ -65,6 +66,7 @@ impl Function {
     }
 
     /// The local of parameter `i`.
+    #[must_use]
     pub fn param(&self, i: ParamIdx) -> LocalId {
         debug_assert!(i.index() < self.param_count as usize);
         LocalId::new(i.index())
@@ -140,6 +142,7 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    #[must_use]
     pub fn symbol(self) -> &'static str {
         match self {
             BinOp::Add => "+",
@@ -149,6 +152,7 @@ impl BinOp {
 
 impl Hir {
     /// `name` or `$module::name`.
+    #[must_use]
     pub fn qualified_name(&self, f: FnId, interner: &Interner) -> String {
         let f = &self.fns[f];
         match f.module {
@@ -158,6 +162,7 @@ impl Hir {
     }
 
     /// The stable text form behind `--dump=hir`.
+    #[must_use]
     pub fn dump(&self, interner: &Interner, types: &Types) -> String {
         let mut out = String::new();
         let ty = |t: TyId| types.get(t).to_string();
@@ -246,6 +251,7 @@ impl Hir {
     /// Checks the invariants later passes rely on, and returns every one that's broken. A
     /// failure is a compiler bug. Within a statement, checking stops at the first broken
     /// expression, since what is under it may not make sense.
+    #[must_use]
     pub fn verify(&self) -> Vec<VerifyError> {
         let mut errors = Vec::new();
         if !self.fns.contains(self.main) {

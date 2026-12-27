@@ -91,6 +91,7 @@ pub struct Label {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "a diagnostic does nothing until it is emitted"]
 pub struct Diagnostic {
     pub code: Code,
     pub severity: Severity,
@@ -143,6 +144,7 @@ impl Diagnostic {
         self
     }
 
+    #[must_use]
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
     }
@@ -158,6 +160,7 @@ impl Diagnostic {
     ///   |
     ///   = help: `sum` takes `a` and `b`
     /// ```
+    #[must_use]
     pub fn render(&self, sources: &SourceMap) -> String {
         let mut out = String::new();
         writeln!(out, "{}[{}]: {}", self.severity.as_str(), self.code.as_str(), self.message).unwrap();
@@ -213,6 +216,7 @@ pub struct Diagnostics {
 }
 
 impl Diagnostics {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -295,6 +299,7 @@ fn display_width(text: &str) -> usize {
 }
 
 /// Renders every diagnostic, separated by blank lines, then a one-line summary of the errors.
+#[must_use]
 pub fn render_all(diagnostics: &[Diagnostic], sources: &SourceMap) -> String {
     let mut out = String::new();
     for diagnostic in diagnostics {
@@ -315,8 +320,9 @@ mod tests {
 
     fn span_of(sources: &SourceMap, file: crate::source::FileId, needle: &str, nth: usize) -> Span {
         let text = &sources.file(file).text;
-        let lo = text.match_indices(needle).nth(nth).unwrap().0 as u32;
-        Span::new(file, lo, lo + needle.len() as u32)
+        let lo = text.match_indices(needle).nth(nth).unwrap().0;
+        let lo = crate::index::to_u32(lo);
+        Span::new(file, lo, lo + crate::index::to_u32(needle.len()))
     }
 
     #[test]

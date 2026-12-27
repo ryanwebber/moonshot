@@ -18,6 +18,7 @@ use crate::{Rope, Toolchain, debugger::Debugger};
 pub const CYCLES_PER_SECOND: f64 = 1_024_000.0 / 12.0;
 
 /// AGC time, in MCTs, for `seconds` of simulated time.
+#[must_use]
 pub fn cycles(seconds: f64) -> u64 {
     (seconds * CYCLES_PER_SECOND).round() as u64
 }
@@ -29,6 +30,7 @@ pub trait Oracle {
 
 /// What a run should do: where it ends, what it watches and what it does along the way.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct Script {
     /// The run ends when the program reaches this label. With `None`, it runs for `max_cycles`.
     pub stop: Option<String>,
@@ -150,12 +152,14 @@ pub struct IoWrite {
 }
 
 impl Observation {
+    #[must_use]
     pub fn value(&self, symbol: &str) -> Option<Word> {
         self.symbols.iter().find(|(name, _)| name == symbol).map(|(_, word)| *word)
     }
 
     /// MCTs from the first arrival at `from` to the first arrival at `to` after it. The run's
     /// end counts as an arrival at the script's `stop` label.
+    #[must_use]
     pub fn cycles_between(&self, from: &str, to: &str) -> Option<u64> {
         let start = self.hits.iter().position(|hit| hit.label == from)?;
         let end = self.hits[start + 1..].iter().find(|hit| hit.label == to)?;
@@ -177,6 +181,7 @@ pub struct YaAgc {
 }
 
 impl YaAgc {
+    #[must_use]
     pub fn new(toolchain: Toolchain) -> Self {
         Self {
             toolchain,

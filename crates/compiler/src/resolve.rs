@@ -574,8 +574,8 @@ impl Resolver<'_> {
                 .with_note("fixed-point numbers with units arrive in phase 1"),
             ));
         }
-        match digits.parse::<u32>() {
-            Ok(n) if n <= agc::Word::MAX_MAGNITUDE as u32 => Ok(n as i16),
+        match digits.parse::<i16>() {
+            Ok(n) if n <= agc::Word::MAX_MAGNITUDE => Ok(n),
             _ => Err(self.error(
                 Diagnostic::error(
                     Code::LiteralOutOfRange,

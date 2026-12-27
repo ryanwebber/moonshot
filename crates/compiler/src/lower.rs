@@ -23,6 +23,7 @@ use crate::{
     types::{TyId, Types},
 };
 
+#[must_use]
 pub fn lower(mir: &Mir, types: &Types, interner: &Interner) -> Lir {
     let mut consts = IndexVec::new();
     // One instance per body, until phase 4 gives subs one per context.
@@ -33,7 +34,7 @@ pub fn lower(mir: &Mir, types: &Types, interner: &Interner) -> Lir {
         .map(|(id, body)| LirBody {
             body: id,
             kind: body.kind,
-            name: body.name.clone(),
+            name: body.name,
             frame: frame(body, types, interner),
             items: lower_body(mir, &instance_of, id, body, &mut consts),
             span: body.span,

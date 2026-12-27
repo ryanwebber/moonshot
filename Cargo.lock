@@ -62,7 +62,6 @@ name = "compiler"
 version = "0.1.0"
 dependencies = [
  "agc",
- "anyhow",
  "indoc",
  "syntax",
 ]

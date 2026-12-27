@@ -39,7 +39,7 @@ pub struct Body {
     /// The HIR function the body is the code of.
     pub func: FnId,
     /// `name` or `$module::name`, for dumps and listings.
-    pub name: String,
+    pub name: Symbol,
     /// `Unit` when it returns nothing.
     pub ret: TyId,
     /// The parameters are the first slots, in order.
@@ -138,6 +138,7 @@ pub enum Terminator {
 }
 
 impl Block {
+    #[must_use]
     pub fn new() -> Self {
         Block {
             stmts: Vec::new(),
@@ -154,6 +155,7 @@ impl Default for Block {
 
 impl Mir {
     /// The stable text form behind `--dump=mir`.
+    #[must_use]
     pub fn dump(&self, interner: &Interner, types: &Types) -> String {
         let mut out = String::new();
         for (id, body) in self.bodies.iter_enumerated() {
@@ -168,7 +170,7 @@ impl Mir {
                 out,
                 "{id}: {} {}({}){ret}{main}",
                 body.kind.keyword(),
-                body.name,
+                interner.get(body.name),
                 params.join(", ")
             );
             for (slot, decl) in body.slots.iter_enumerated() {
@@ -182,7 +184,7 @@ impl Mir {
             for (block, b) in body.blocks.iter_enumerated() {
                 let _ = writeln!(out, "  {block}:");
                 for stmt in &b.stmts {
-                    let _ = writeln!(out, "    {}", self.stmt_text(stmt));
+                    let _ = writeln!(out, "    {}", self.stmt_text(stmt, interner));
                 }
                 let term = match &b.term {
                     Terminator::Return { value: None, .. } => "return".to_string(),
@@ -196,7 +198,7 @@ impl Mir {
         out
     }
 
-    fn stmt_text(&self, stmt: &Stmt) -> String {
+    fn stmt_text(&self, stmt: &Stmt, interner: &Interner) -> String {
         match stmt {
             Stmt::Assign { dst, rv, .. } => match rv {
                 Rvalue::Use(op) => format!("{dst} = {}", operand_text(op)),
@@ -212,7 +214,11 @@ impl Mir {
             },
             Stmt::Call { dst, callee, args, .. } => {
                 let args: Vec<String> = args.iter().map(operand_text).collect();
-                let call = format!("call {callee} {}({})", self.bodies[*callee].name, args.join(", "));
+                let call = format!(
+                    "call {callee} {}({})",
+                    interner.get(self.bodies[*callee].name),
+                    args.join(", ")
+                );
                 match dst {
                     Some(dst) => format!("{dst} = {call}"),
                     None => call,

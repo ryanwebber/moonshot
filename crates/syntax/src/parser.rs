@@ -6,12 +6,13 @@ use lalrpop_util::{ParseError, lalrpop_mod};
 use crate::{
     ast,
     diagnostic::{Code, Diagnostic, Diagnostics},
+    index::to_u32,
     lexer::{self, Tok},
     source::{FileId, SourceMap, Span},
 };
 
 lalrpop_mod!(
-    #[allow(clippy::all, unused)]
+    #[allow(clippy::all, clippy::pedantic, unused)]
     grammar,
     "/moonshot.rs"
 );
@@ -21,7 +22,7 @@ lalrpop_mod!(
 pub fn parse(sources: &SourceMap, file: FileId) -> (ast::Module, Diagnostics) {
     let text = &sources.file(file).text;
     let (tokens, mut diagnostics) = lexer::lex(file, text);
-    let end = text.len() as u32;
+    let end = to_u32(text.len());
 
     let mut recovered = Vec::new();
     let result = grammar::ModuleParser::new().parse(file, &mut recovered, tokens.into_iter().map(Ok::<_, ()>));

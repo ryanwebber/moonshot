@@ -9,9 +9,11 @@ use crate::{
     hir::FnKind,
     layout::{CONSTS, Layout},
     lir::{FrameSlot, Item, Label, Lir, Operand, SlotUse},
+    symbol::Interner,
 };
 
-pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap) -> String {
+#[must_use]
+pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner) -> String {
     let e = Emitter { layout, sources };
     let mut data = String::new();
     let mut code = String::new();
@@ -23,7 +25,7 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap) -> String {
         };
         let place = sources.location(body.span);
 
-        let _ = writeln!(data, "\n# WORKSPACE :: {what} {} ({place})", body.name);
+        let _ = writeln!(data, "\n# WORKSPACE :: {what} {} ({place})", interner.get(body.name));
         let ws = &layout.workspaces[id];
         // Each part of the frame, with how many words it takes.
         let mut parts = Vec::new();
@@ -51,7 +53,7 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap) -> String {
             line(&mut data, label, &format!("{erase}\t\t# {what} (+{})", ws.offset(*slot)));
         }
 
-        let _ = writeln!(code, "\n# {what} {} ({place})", body.name);
+        let _ = writeln!(code, "\n# {what} {} ({place})", interner.get(body.name));
         e.items(&mut code, &body.items);
     }
 

@@ -37,6 +37,7 @@ pub enum ItemKind {
 }
 
 impl Item {
+    #[must_use]
     pub fn name(&self) -> &Ident {
         match &self.kind {
             ItemKind::State { name, .. } | ItemKind::Sub { name, .. } => name,

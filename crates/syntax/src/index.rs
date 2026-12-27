@@ -3,11 +3,11 @@
 
 use std::{fmt, marker::PhantomData, ops};
 
-/// A count or index as a `u32`. The compiler's tables never get near 2^32 entries, so this
-/// panics rather than truncating if one does.
+/// A count, index or byte offset as a `u32`. Nothing the compiler handles gets near 2^32 (no table
+/// that long, no source file that big), so this panics rather than truncating if something does.
 #[must_use]
 pub fn to_u32(n: usize) -> u32 {
-    u32::try_from(n).expect("more than u32::MAX entries")
+    u32::try_from(n).expect("a count or offset past u32::MAX")
 }
 
 /// An id that indexes an `IndexVec`. Use `define_id!` to make one.
@@ -54,6 +54,7 @@ pub struct IndexVec<I: Idx, T> {
 }
 
 impl<I: Idx, T> IndexVec<I, T> {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             items: Vec::new(),
@@ -68,14 +69,17 @@ impl<I: Idx, T> IndexVec<I, T> {
     }
 
     /// The id the next `push` will return.
+    #[must_use]
     pub fn next_id(&self) -> I {
         I::new(self.items.len())
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -92,10 +96,12 @@ impl<I: Idx, T> IndexVec<I, T> {
         (0..self.items.len()).map(I::new)
     }
 
+    #[must_use]
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> + ExactSizeIterator {
         self.items.iter()
     }
 
+    #[must_use]
     pub fn iter_enumerated(&self) -> impl DoubleEndedIterator<Item = (I, &T)> + ExactSizeIterator {
         self.items.iter().enumerate().map(|(i, item)| (I::new(i), item))
     }

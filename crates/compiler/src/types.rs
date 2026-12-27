@@ -31,6 +31,7 @@ pub enum Ty {
 
 impl Ty {
     /// How many words a value of this type takes.
+    #[must_use]
     pub fn words(self) -> u32 {
         match self {
             Ty::Unit | Ty::Error => 0,
@@ -39,6 +40,7 @@ impl Ty {
     }
 
     /// The type's name as the programmer writes it.
+    #[must_use]
     pub fn from_source_name(name: &str) -> Option<Ty> {
         match name {
             "WORD" => Some(Ty::Int),
@@ -70,6 +72,7 @@ impl Default for Types {
 }
 
 impl Types {
+    #[must_use]
     pub fn new() -> Self {
         let mut types = Types {
             tys: IndexVec::new(),
@@ -93,6 +96,7 @@ impl Types {
     }
 
     /// The type as the programmer writes it, for diagnostics and dumps.
+    #[must_use]
     pub fn display(&self, id: TyId) -> impl fmt::Display + use<> {
         self.get(id)
     }

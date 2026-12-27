@@ -10,6 +10,7 @@ use syntax::{Span, define_id, index::IndexVec};
 use crate::{
     hir::FnKind,
     mir::{BodyId, SlotId},
+    symbol::{Interner, Symbol},
     verify::{VerifyError, Where},
 };
 
@@ -30,7 +31,7 @@ pub struct LirBody {
     /// The MIR body this is an instance of.
     pub body: BodyId,
     pub kind: FnKind,
-    pub name: String,
+    pub name: Symbol,
     pub frame: Frame,
     pub items: Vec<Item>,
     pub span: Span,
@@ -65,6 +66,7 @@ pub enum StartLabel {
 }
 
 impl StartLabel {
+    #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             StartLabel::Main => agc::runtime::SYSMAIN,
@@ -174,7 +176,8 @@ impl fmt::Display for Operand {
 
 impl Lir {
     /// The stable text form behind `--dump=lir`, with each body's cost in MCT.
-    pub fn dump(&self) -> String {
+    #[must_use]
+    pub fn dump(&self, interner: &Interner) -> String {
         let mut out = String::new();
         let items = |out: &mut String, items: &[Item]| {
             for item in items {
@@ -198,7 +201,7 @@ impl Lir {
                 out,
                 "{id}: {} {}  // {}, frame: {} words, straight through: {} MCT",
                 body.kind.keyword(),
-                body.name,
+                interner.get(body.name),
                 body.body,
                 body.frame.words(),
                 cost(&body.items)
@@ -216,6 +219,7 @@ impl Lir {
 
     /// Checks the invariants layout and emit rely on, and returns every one that's broken. A
     /// failure is a compiler bug.
+    #[must_use]
     pub fn verify(&self) -> Vec<VerifyError> {
         let mut errors = Vec::new();
         let defined = |label: &Label| match label {
@@ -260,6 +264,7 @@ impl Lir {
 }
 
 /// The cycles to run `items` straight through, in MCT.
+#[must_use]
 pub fn cost(items: &[Item]) -> u32 {
     items
         .iter()

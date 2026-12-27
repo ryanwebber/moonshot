@@ -12,7 +12,8 @@ use crate::{
     types::TyId,
 };
 
-pub fn build(hir: &Hir, interner: &Interner) -> Mir {
+#[must_use]
+pub fn build(hir: &Hir, interner: &mut Interner) -> Mir {
     // One body per function, in the same order.
     let body_of: IndexVec<FnId, BodyId> = hir.fns.ids().map(|f| BodyId::new(f.index())).collect();
     let bodies = hir.fns.ids().map(|id| build_body(hir, &body_of, id, interner)).collect();
@@ -31,7 +32,7 @@ struct Builder<'a> {
     current: BlockId,
 }
 
-fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &Interner) -> Body {
+fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &mut Interner) -> Body {
     let f = &hir.fns[id];
     let mut b = Builder {
         hir,
@@ -66,7 +67,7 @@ fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &
     Body {
         kind: f.kind,
         func: id,
-        name: hir.qualified_name(id, interner),
+        name: interner.intern(&hir.qualified_name(id, interner)),
         ret: f.ret,
         param_count: f.param_count,
         slots: b.slots,

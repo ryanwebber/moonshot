@@ -14,11 +14,13 @@ impl Word {
     /// The largest magnitude a single-precision word holds, 2^14 - 1.
     pub const MAX_MAGNITUDE: i16 = 0o37777;
 
+    #[must_use]
     pub fn from_bits(bits: u16) -> Self {
         Self(bits & Self::MASK)
     }
 
     /// The ones'-complement word for `value`, or `None` if its magnitude doesn't fit.
+    #[must_use]
     pub fn from_i16(value: i16) -> Option<Self> {
         if value.unsigned_abs() > Self::MAX_MAGNITUDE as u16 {
             None
@@ -29,6 +31,7 @@ impl Word {
         }
     }
 
+    #[must_use]
     pub fn bits(self) -> u16 {
         self.0
     }
@@ -43,6 +46,7 @@ impl Word {
 
     /// The word as a ones'-complement integer. Both zeros read as 0; use `is_negative_zero` to
     /// tell them apart.
+    #[must_use]
     pub fn as_i16(self) -> i16 {
         if self.0 & Self::SIGN == 0 {
             self.0 as i16
@@ -51,6 +55,7 @@ impl Word {
         }
     }
 
+    #[must_use]
     pub fn is_negative_zero(self) -> bool {
         self.0 == Self::MASK
     }
