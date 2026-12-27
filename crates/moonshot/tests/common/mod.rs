@@ -3,7 +3,7 @@
 
 use std::{path::Path, sync::OnceLock};
 
-use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
+use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
 use moonshot::Compilation;
 
 pub const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -16,6 +16,11 @@ pub fn outcome(compilation: &Compilation) -> CompileOutcome {
         return CompileOutcome::Compiled {
             assembly: assembly.to_string(),
             warnings,
+            points: compilation
+                .restart_points()
+                .iter()
+                .map(|point| (point.name.clone(), point.labels.clone()))
+                .collect(),
         };
     }
     let diagnostics = compilation
@@ -86,21 +91,32 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
     };
 
     let script = plan.script().expect("a program that compiles has a script");
-    let run = |name: &str, assembly: &str| {
+    let run_with = |name: &str, assembly: &str, script: &Script, check: &dyn Fn(&Observation) -> Result<(), String>| {
         let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
         oracle
             .toolchain
             .assemble(assembly, &dir, name)
-            .and_then(|rope| oracle.run(&rope, &script))
+            .and_then(|rope| oracle.run(&rope, script))
             .map_err(|e| format!("{e:#}"))
             .and_then(|observation| {
-                plan.check_run(&observation)
-                    .map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))?;
+                check(&observation).map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))?;
                 Ok(observation)
             })
             .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
     };
+    let run = |name: &str, assembly: &str| run_with(name, assembly, &script, &|o| plan.check_run(o));
     let observation = run(name, assembly)?;
+
+    // Restart tests (semantics 16.6): a run for each `restart-at:`, with its GOJAM.
+    let CompileOutcome::Compiled { points, .. } = &compiled else {
+        unreachable!("it compiled")
+    };
+    let restarts = plan.restart_scripts(points).map_err(|e| format!("{relative}: {e}"))?;
+    for (i, (restart, script)) in restarts.iter().enumerate() {
+        run_with(&format!("{name}-restart{i}"), assembly, script, &|o| {
+            plan.check_restart(restart, o)
+        })?;
+    }
 
     // Verification mode (architecture 10): the checks range analysis removed are compiled as
     // traps, and the program must still do what its header says. A trap raises its own alarm,

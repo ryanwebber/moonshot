@@ -25,7 +25,18 @@ fn record_cycles(name: &str, cycles: Option<u64>) {
 
 /// Checks `tests/programs/<name>.moon`. build.rs generates one test per program that calls this.
 fn run_program(name: &str) {
-    let relative = format!("tests/programs/{name}.moon");
+    check_program_in("tests/programs", name, name);
+}
+
+/// Checks `tests/programs/restart/<name>.moon`, a program about restarts: build.rs generates one
+/// test per program there that calls this.
+fn run_restart_program(name: &str) {
+    check_program_in("tests/programs/restart", name, &format!("restart_{name}"));
+}
+
+/// Checks `<dir>/<file>.moon`, as `name` in failure messages and the cycles it records.
+fn check_program_in(dir: &str, file: &str, name: &str) {
+    let relative = format!("{dir}/{file}.moon");
     let path = Path::new(REPO_ROOT).join(&relative);
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{relative}: {e}"));
     match common::check_program(name, &relative, &source) {
@@ -36,6 +47,10 @@ fn run_program(name: &str) {
 
 mod program {
     include!(concat!(env!("OUT_DIR"), "/program_tests.rs"));
+}
+
+mod restart {
+    include!(concat!(env!("OUT_DIR"), "/restart_tests.rs"));
 }
 
 /// Checks `examples/<name>.moon`, which build.rs generates one test per example to call. An

@@ -2,6 +2,7 @@ use std::{fmt::Write, path::Path};
 
 fn main() {
     generate_tests("tests/programs", "run_program", "program_tests.rs");
+    generate_tests("tests/programs/restart", "run_restart_program", "restart_tests.rs");
     generate_tests("examples", "run_example", "example_tests.rs");
     // Emitting any rerun-if-changed replaces cargo's default of rerunning on every change.
     println!("cargo:rerun-if-changed=build.rs");

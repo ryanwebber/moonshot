@@ -1641,7 +1641,13 @@ whatever the restarts did. Each restart point exercises a different rule:
   test reads 11.
 - In the middle of the commit: the journal rolls the commit forward (rule 4).
 
-The harness gets the addresses of the named points from the compiler's listing.
+Each `restart-at:` line is a run of its own, with one GOJAM; the program also runs once without.
+The points are `state.entry`, `state.body` (the start of each checkpoint in the body, before its
+staging and commit, counted together), `state.commit` (the commit that enters the state),
+`state.yield#k` (the `k`th yield, once it has committed) and `state.yield#k.commit`; a label of
+the runtime, such as `WAKER`, names a point there. `, after N cycles` puts the GOJAM that many
+MCTs after the hit: into the sleep, or the middle of a commit. The harness gets the labels of the
+named points from the compiler (docs/testing.md lists them).
 
 ### 16.7 What one `goto` becomes
 

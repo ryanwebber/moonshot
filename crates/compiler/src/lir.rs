@@ -131,6 +131,11 @@ pub enum Label {
     /// Where a state goes on after the `yield` that ends a block, and a restart after its
     /// commit resumes: the values are loaded from the committed copies, then the job waits.
     Resume(InstanceId, BlockId),
+    /// The start of the checkpoint (a `goto`, `yield` or `done`) that ends a block of a state,
+    /// before its staging and its commit: what the body did since the last checkpoint is all
+    /// done, and none of it committed. Nothing jumps here; restart tests stop here (the
+    /// `body` point of semantics 16.6).
+    Checkpoint(InstanceId, BlockId),
     /// A label of the start code.
     Start(StartLabel),
 }
@@ -272,6 +277,7 @@ impl fmt::Display for Label {
             Label::Commit(instance) => write!(f, "{instance}.commit"),
             Label::YieldCommit(instance, block) => write!(f, "{instance}.{block}.commit"),
             Label::Resume(instance, block) => write!(f, "{instance}.{block}.resume"),
+            Label::Checkpoint(instance, block) => write!(f, "{instance}.{block}.checkpoint"),
             Label::Start(start) => f.write_str(start.name()),
         }
     }
@@ -397,7 +403,8 @@ impl Lir {
                     | Label::Local(i, _)
                     | Label::Commit(i)
                     | Label::YieldCommit(i, _)
-                    | Label::Resume(i, _) => Some(i),
+                    | Label::Resume(i, _)
+                    | Label::Checkpoint(i, _) => Some(i),
                     Label::Start(_) => None,
                 };
                 if owner != whose {
@@ -408,6 +415,14 @@ impl Lir {
                 }
                 if !defined.insert(label) {
                     errors.push(VerifyError::new(Where::Lir(whose), format!("{label} is defined twice")));
+                }
+                if let Label::Checkpoint(i, _) = label
+                    && self.instances.get(i).is_some_and(|b| b.kind != BodyKind::State)
+                {
+                    errors.push(VerifyError::new(
+                        Where::Lir(whose),
+                        format!("marks checkpoint {label}, but only a state has checkpoints"),
+                    ));
                 }
             }
         }

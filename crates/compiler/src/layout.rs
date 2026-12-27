@@ -106,6 +106,7 @@ impl Layout {
         let mut workspaces = IndexVec::new();
         let mut labels = HashMap::new();
         let mut named = 0;
+        let mut checkpoints = 0;
         for (id, body) in lir.instances.iter_enumerated() {
             // yaYUL labels are at most 8 characters: a letter and seven hex digits.
             let prefix = match body.kind {
@@ -134,6 +135,15 @@ impl Layout {
                         });
                         labels.insert(*label, name.clone());
                     }
+                    // Only restart tests stop at a checkpoint: its names are numbered on their own,
+                    // so the other labels' names don't depend on them.
+                    Item::Label(label @ Label::Checkpoint(..)) => {
+                        let name = here.get_or_insert_with(|| {
+                            checkpoints += 1;
+                            format!("P{:07X}", checkpoints - 1)
+                        });
+                        labels.insert(*label, name.clone());
+                    }
                     Item::Label(Label::Start(_)) => {}
                     Item::Insn { .. } | Item::Data(_) => here = None,
                 }
@@ -159,6 +169,21 @@ impl Layout {
             workspaces,
             consts,
             cadrs,
+        }
+    }
+
+    /// A label's name in the assembly.
+    #[must_use]
+    pub fn name(&self, label: &Label) -> String {
+        match label {
+            Label::Entry(f) => self.entries[*f].clone(),
+            Label::Block(..)
+            | Label::Local(..)
+            | Label::Commit(..)
+            | Label::YieldCommit(..)
+            | Label::Resume(..)
+            | Label::Checkpoint(..) => self.labels[label].clone(),
+            Label::Start(start) => start.name().to_string(),
         }
     }
 

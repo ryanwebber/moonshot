@@ -204,13 +204,7 @@ impl Emitter<'_> {
     }
 
     fn label(&self, label: &Label) -> String {
-        match label {
-            Label::Entry(f) => self.layout.entries[*f].clone(),
-            Label::Block(..) | Label::Local(..) | Label::Commit(..) | Label::YieldCommit(..) | Label::Resume(..) => {
-                self.layout.labels[label].clone()
-            }
-            Label::Start(start) => start.name().to_string(),
-        }
+        self.layout.name(label)
     }
 
     fn operand(&self, operand: &Operand) -> String {
