@@ -351,6 +351,9 @@ mod tests {
         let (_, errors) = parse_text("inc \"x\" as y\n");
         assert_eq!(errors[0], "test.moon:1:5: unexpected character `\"` (not part of any token)");
         let (_, errors) = parse_text("prog { }\n");
-        assert_eq!(errors, vec!["test.moon:1:1: unexpected `prog` (expected one of `state`, `sub` or `type`)"]);
+        assert_eq!(
+            errors,
+            vec!["test.moon:1:1: unexpected `prog` (expected one of `state`, `sub` or `type`)"]
+        );
     }
 }
