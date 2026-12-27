@@ -80,7 +80,7 @@ pub Module: Module = {
 }
 
 Item: Item = {
-    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" "[" <values:ValueDef*> "]" <body:Block> <hi:@R> => Item {
+    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" "[" <values:Comma<ValueDef>> "]" <body:Block> <hi:@R> => Item {
         kind: ItemKind::State { name, params, values, body },
         span: Span::new(file, lo, hi),
     },
@@ -115,9 +115,11 @@ Param: Param = {
 }
 
 ValueDef: ValueDef = {
-    <lo:@L> <name:Ident> ":" <ty:TypeRef> "=" <init:Expr> ";" <hi:@R> => ValueDef {
-        name, ty, init, span: Span::new(file, lo, hi),
+    <lo:@L> <name:Ident> ":" <ty:TypeRef> "=" <init:Expr> <hi:@R> => ValueDef {
+        name, def: Some((ty, init)), span: Span::new(file, lo, hi),
     },
+    // `[remaining]`: a value that keeps the parameter of the same name.
+    <lo:@L> <name:Ident> <hi:@R> => ValueDef { name, def: None, span: Span::new(file, lo, hi) },
 }
 
 // A type where no expression can follow it, so a plain `<` opens its arguments.

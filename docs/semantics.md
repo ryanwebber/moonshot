@@ -1222,7 +1222,8 @@ Today the compiler has:
 - `sp`, `dp` and `int` with scales, checked arithmetic, `clamp`, and units (section 2.2), except
   conversions between units by a factor other than 1.
 
-`[values]` parse but are unimplemented. `prog` and `inc` were removed in phase 0b; modules with `use`
+`[values]` and their initialisers work for `main`; `goto`, commits and restarts are phase 3's next
+pieces. `prog` and `inc` were removed in phase 0b; modules with `use`
 replace them.
 
 The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).

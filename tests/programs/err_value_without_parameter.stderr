@@ -1,0 +1,9 @@
+error[E0802]: `limit` has no type or initialiser, and `count` has no parameter `limit` to keep
+ --> tests/programs/err_value_without_parameter.moon:6:32
+  |
+6 | state count (left: int) [left, limit] {
+  |                                ^^^^^ no parameter of this name
+  |
+  = help: give it a type and an initialiser: `limit: T = …`
+
+error: could not compile: 1 error

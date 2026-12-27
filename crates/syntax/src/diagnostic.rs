@@ -166,6 +166,14 @@ codes! {
     /// A pattern that can't match a value of the scrutinee's type.
     BadPattern = "E0703",
 
+    // States and restarts.
+    /// A state's body reads one of its parameters, which only the initialisers can read.
+    ParamInBody = "E0801",
+    /// The shorthand value `[x]` in a state with no parameter `x` to keep.
+    ValueWithoutParameter = "E0802",
+    /// A state declares a value twice.
+    DuplicateValue = "E0803",
+
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.
     CheckAlwaysFails = "W0002",

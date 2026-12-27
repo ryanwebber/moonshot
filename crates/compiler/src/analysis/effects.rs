@@ -147,7 +147,8 @@ enum Hazard {
 /// Checks where every `once` call is: in a state, just before a checkpoint; in a sub, just before
 /// it returns.
 pub fn check_once(mir: &Mir, effects: &Effects, interner: &Interner, diagnostics: &mut Diagnostics) {
-    for body in mir.bodies.iter() {
+    // Initialisers make no `once` call at all: that's their own rule, not this one.
+    for body in mir.bodies.iter().filter(|b| b.kind != BodyKind::Init) {
         let reachable = body.reachable();
         for (block, b) in body.blocks.iter_enumerated() {
             if !reachable[block] {
@@ -243,6 +244,7 @@ fn resume_point(body: &Body) -> Option<(Span, &'static str)> {
             "a restart after the call goes back to the state's entry, and makes it again",
         )),
         BodyKind::Sub => None,
+        BodyKind::Init => unreachable!("the once rule doesn't check initialisers"),
     }
 }
 
@@ -263,6 +265,7 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
             "a sub that makes a `once` call is `once` itself, and the rule at its call site covers the call only if nothing runs after it",
             "make the call the last thing before the sub returns",
         ),
+        BodyKind::Init => unreachable!("the once rule doesn't check initialisers"),
     };
     let mut d = Diagnostic::error(code, message, span, label);
     d = match hazard {
@@ -275,6 +278,7 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
             let end = match body.kind {
                 BodyKind::State => "before the next checkpoint",
                 BodyKind::Sub => "before the sub returns",
+                BodyKind::Init => unreachable!("the once rule doesn't check initialisers"),
             };
             d.with_secondary(s.span(), format!("{what}, {end}"))
         }

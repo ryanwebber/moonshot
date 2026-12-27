@@ -15,8 +15,8 @@ use crate::{
         PatternKind, StmtKind, UnOp,
     },
     mir::{
-        self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Part, Place, Rvalue, SlotDecl, SlotId, SlotKind, Stmt,
-        Terminator,
+        self, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Operand, Part, Place, Rvalue, SlotDecl, SlotId, SlotKind,
+        Stmt, Terminator, ValueOrigin,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types},
@@ -24,13 +24,19 @@ use crate::{
 
 #[must_use]
 pub fn build(hir: &Hir, types: &Types, interner: &mut Interner, diagnostics: &mut Diagnostics) -> Mir {
-    // One body per function, in the same order.
+    // One body per function, in the same order, then each state's initialisers.
     let body_of: IndexVec<FnId, BodyId> = hir.fns.ids().map(|f| BodyId::new(f.index())).collect();
-    let bodies = hir
+    let mut bodies: IndexVec<BodyId, Body> = hir
         .fns
         .ids()
         .map(|id| build_body(hir, types, &body_of, id, interner, diagnostics))
         .collect();
+    // A state with no parameters and no values has no initialisers: there is nothing to stage.
+    let has_init = |f: &hir::Function| f.kind == FnKind::State && (f.param_count > 0 || !f.values.is_empty());
+    for id in hir.fns.ids().filter(|&id| has_init(&hir.fns[id])) {
+        let init = build_init(hir, types, &body_of, id, interner);
+        bodies[body_of[id]].init = Some(bodies.push(init));
+    }
     let main = body_of[hir.main];
     Mir { bodies, body_of, main }
 }
@@ -68,15 +74,12 @@ fn build_body(
     };
     b.current = b.blocks.push(Block::new(f.body.end));
 
-    for p in f.params() {
-        let local = &f.locals[p];
-        let slot = b.slots.push(SlotDecl {
-            ty: local.ty,
-            kind: SlotKind::Param(local.name),
-            span: local.span,
-        });
-        b.locals[p.index()] = Some(slot);
+    // A sub's parameters are its first slots. A state's are its initialisers' (`build_init`), and
+    // its values are its first slots instead.
+    if f.kind == FnKind::Sub {
+        b.params();
     }
+    b.values();
 
     b.block(&f.body);
     // Falling off the end of a sub that returns nothing returns. Anywhere else, it's an error
@@ -92,7 +95,8 @@ fn build_body(
         origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
         ret: f.ret,
-        param_count: f.param_count,
+        param_count: if f.kind == FnKind::Sub { f.param_count } else { 0 },
+        init: None,
         slots: b.slots,
         blocks: b.blocks,
         span: f.span,
@@ -101,6 +105,42 @@ fn build_body(
         diagnostics.emit(falls_off(f, interner, end));
     }
     body
+}
+
+/// The initialisers of state `id`: its parameters, then its values, each computed in turn from
+/// the parameters, and `Return`.
+fn build_init(hir: &Hir, types: &Types, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &mut Interner) -> Body {
+    let f = &hir.fns[id];
+    let span = f.values.first().map_or(f.span, |v| v.init.span);
+    let mut b = Builder {
+        hir,
+        types,
+        body_of,
+        f,
+        slots: IndexVec::new(),
+        locals: vec![None; f.locals.len()],
+        blocks: IndexVec::new(),
+        current: BlockId::new(0),
+    };
+    b.current = b.blocks.push(Block::new(span));
+    b.params();
+    b.values();
+    for value in &f.values {
+        let slot = b.local(value.local);
+        b.assign(Place::Slot(slot), &value.init);
+    }
+    b.terminate(Terminator::Return { value: None, span });
+    Body {
+        kind: BodyKind::Init,
+        origin: Some(id),
+        name: interner.intern(&format!("{}.init", hir.qualified_name(id, interner))),
+        ret: TyId::UNIT,
+        param_count: f.param_count,
+        init: None,
+        slots: b.slots,
+        blocks: b.blocks,
+        span: f.span,
+    }
 }
 
 /// A path reaches the end of a sub that returns a value, or of a state.
@@ -163,6 +203,26 @@ impl Builder<'_> {
         self.locals[l.index()].expect("a local is used after its `let`")
     }
 
+    /// Gives each parameter its slot, in order.
+    fn params(&mut self) {
+        for p in self.f.params() {
+            let local = &self.f.locals[p];
+            let slot = self.slots.push(SlotDecl {
+                ty: local.ty,
+                kind: SlotKind::Param(local.name),
+                span: local.span,
+            });
+            self.locals[p.index()] = Some(slot);
+        }
+    }
+
+    /// Gives each of a state's values its slot, in order.
+    fn values(&mut self) {
+        for value in &self.f.values {
+            self.declare(value.local);
+        }
+    }
+
     /// Gives `l` its slot.
     fn declare(&mut self, l: LocalId) -> SlotId {
         let decl = &self.f.locals[l];
@@ -170,6 +230,7 @@ impl Builder<'_> {
             ty: decl.ty,
             kind: match decl.kind {
                 LocalKind::Var => SlotKind::Var(decl.name),
+                LocalKind::Value => SlotKind::Value(ValueOrigin::Declared(decl.name)),
                 LocalKind::Let | LocalKind::For | LocalKind::Param | LocalKind::Bound => SlotKind::Local(decl.name),
             },
             span: decl.span,
@@ -585,8 +646,8 @@ impl Builder<'_> {
     /// when `lo > hi` the result is `hi`. Each end is tested only if there is one, and moving the
     /// value to it is the failed check `fail`, if there is one. The result goes through a
     /// temporary when `hi` reads `dst`, which is written before `hi` is compared, and when `dst`
-    /// is a `var` or a part, which range analysis knows only by its type: every write is the
-    /// final value.
+    /// is a `var`, a value or a part, which range analysis knows only by its type: every write is
+    /// the final value.
     #[expect(clippy::too_many_arguments, reason = "each end is optional, so they don't group")]
     fn bound(
         &mut self,
@@ -599,7 +660,7 @@ impl Builder<'_> {
         span: Span,
     ) {
         let by_type = match dst {
-            Place::Slot(s) => matches!(self.slots[s].kind, SlotKind::Var(_)),
+            Place::Slot(s) => matches!(self.slots[s].kind, SlotKind::Var(_) | SlotKind::Value(_)),
             Place::Part(_) => true,
         };
         let result = if hi == Some(dst.operand()) || by_type {

@@ -23,6 +23,7 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
     for (id, body) in lir.instances.iter_enumerated() {
         let what = match body.kind {
             BodyKind::State => "STATE",
+            BodyKind::Init => "INIT",
             BodyKind::Sub => "SUB",
         };
         let place = sources.location(body.span);
@@ -42,6 +43,7 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
                 SlotUse::Param(name) => format!("PARAMETER '{}'", interner.get(name)),
                 SlotUse::Local(name) => format!("LOCAL '{}'", interner.get(name)),
                 SlotUse::Temp => "TEMPORARY".to_string(),
+                SlotUse::Value(crate::mir::ValueOrigin::Declared(name)) => format!("VALUE '{}'", interner.get(name)),
             };
             parts.push((FrameSlot::Mir(slot), info.words, what));
         }

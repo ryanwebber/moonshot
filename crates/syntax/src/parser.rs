@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn parses_states_and_subs() {
         let (module, errors) = parse_text(indoc::indoc! {"
-            state main (x: int) [ y: int = 2; ] {
+            state main (x: int) [ y: int = 2, x, ] {
                 let z: int = x + y + f(a: 1, b: (2 + 3));
                 @asm CAE (z);
                 @asm TC EXIT;
@@ -143,7 +143,8 @@ mod tests {
         let ast::ItemKind::State { body, values, .. } = &module.items[0].kind else {
             panic!("not a state")
         };
-        assert_eq!(values.len(), 1);
+        assert_eq!(values.len(), 2);
+        assert!(values[0].def.is_some() && values[1].def.is_none());
         assert_eq!(body.stmts.len(), 5);
         assert!(matches!(module.items[1].kind, ast::ItemKind::Sub { ret: Some(_), .. }));
     }

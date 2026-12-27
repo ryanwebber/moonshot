@@ -3,7 +3,7 @@
 //! source: nested expressions, statements in nested blocks. `resolve` builds it from the AST, with
 //! the types left `UNKNOWN`, and `typeck` fills them in.
 
-use std::{cmp::Ordering, fmt::Write};
+use std::{cell::Cell, cmp::Ordering, fmt::Write};
 
 use agc::{
     Op,
@@ -94,6 +94,9 @@ pub struct Function {
     /// `Unit` for a state, or a sub that returns nothing.
     pub ret: TyId,
     pub locals: IndexVec<LocalId, Local>,
+    /// A state's `[values]`, in declaration order; a sub has none. Each is a `Value` local, after
+    /// the parameters.
+    pub values: Vec<Value>,
     pub body: Block,
     /// The function's name where it's defined.
     pub span: Span,
@@ -123,6 +126,15 @@ pub enum LocalKind {
     For,
     /// What a pattern binds, such as `v` in `Some(v) => …`: the arm only reads it.
     Bound,
+    /// One of a state's `[values]`: its initialiser sets it on entry, and its body may assign
+    /// it. It keeps its value across a restart (semantics 6.1).
+    Value,
+}
+
+/// A state's value and its initialiser, which may read only the state's parameters.
+pub struct Value {
+    pub local: LocalId,
+    pub init: Expr,
 }
 
 pub struct Local {
@@ -603,6 +615,11 @@ impl Hir {
                 self.qualified_name(id, interner),
                 params.join(", ")
             );
+            for value in &f.values {
+                let _ = write!(d.out, "    value {} = ", d.local(f, value.local));
+                d.expr(&value.init);
+                d.out.push('\n');
+            }
             d.block(f, &f.body, 1);
         }
         d.out
@@ -940,7 +957,11 @@ impl Hir {
                 program_wide(&mut errors, format!("{id}'s value isn't one of its type"));
             }
         }
-        let v = Verifier { hir: self, types };
+        let v = Verifier {
+            hir: self,
+            types,
+            in_initialiser: Cell::new(false),
+        };
         for (id, f) in self.fns.iter_enumerated() {
             let mut fail = |what: String| errors.push(VerifyError::new(Where::Hir(Some(id)), what));
             if !self.modules.contains(f.module) {
@@ -953,6 +974,20 @@ impl Hir {
             if let Some((l, _)) = f.locals.iter_enumerated().find(|(_, l)| l.ty == TyId::UNKNOWN) {
                 fail(format!("{l} has no type"));
             }
+            if f.kind == FnKind::Sub && !f.values.is_empty() {
+                fail("a sub has values".to_string());
+            }
+            for value in &f.values {
+                match f.locals.get(value.local) {
+                    Some(l) if l.kind == LocalKind::Value && l.ty == value.init.ty => {}
+                    _ => fail(format!("bad value {}", value.local)),
+                }
+                v.in_initialiser.set(true);
+                if let Err(what) = v.expr(f, &value.init) {
+                    fail(what);
+                }
+                v.in_initialiser.set(false);
+            }
             v.block(f, &f.body, &mut fail);
         }
         errors
@@ -962,6 +997,9 @@ impl Hir {
 struct Verifier<'a> {
     hir: &'a Hir,
     types: &'a Types,
+    /// Whether the expression being checked is a value's initialiser, which reads only the
+    /// state's parameters, where a state's body never reads them.
+    in_initialiser: Cell<bool>,
 }
 
 impl Verifier<'_> {
@@ -1032,7 +1070,7 @@ impl Verifier<'_> {
                 let ExprKind::Local(l) = root.kind else {
                     return Err("an assignment's target isn't a local or a part of one".to_string());
                 };
-                local(l, &[LocalKind::Var])?;
+                local(l, &[LocalKind::Var, LocalKind::Value])?;
                 if target.ty != value.ty {
                     return Err(format!("assignment to {l} has the wrong type"));
                 }
@@ -1094,7 +1132,9 @@ impl Verifier<'_> {
             StmtKind::Done => Ok(()),
             StmtKind::Asm { op, operand, .. } => match operand {
                 AsmOperand::Local(l) if !f.locals.contains(*l) => Err(format!("@asm names unknown {l}")),
-                AsmOperand::Local(l) if op.writes_operand() && f.locals[*l].kind != LocalKind::Var => {
+                AsmOperand::Local(l)
+                    if op.writes_operand() && !matches!(f.locals[*l].kind, LocalKind::Var | LocalKind::Value) =>
+                {
                     Err(format!("@asm writes {l}, which isn't a var"))
                 }
                 _ => Ok(()),
@@ -1117,6 +1157,12 @@ impl Verifier<'_> {
             ExprKind::Bool(_) if e.ty == TyId::BOOL => Ok(()),
             ExprKind::Num(_) | ExprKind::Bool(_) => Err("a literal has the wrong type".to_string()),
             ExprKind::Local(l) => match f.locals.get(*l) {
+                Some(local) if self.in_initialiser.get() && local.kind != LocalKind::Param => {
+                    Err(format!("an initialiser reads {l}, which isn't a parameter"))
+                }
+                Some(local) if f.kind == FnKind::State && local.kind == LocalKind::Param && !self.in_initialiser.get() => {
+                    Err(format!("the state's body reads its parameter {l}"))
+                }
                 Some(local) if local.ty == e.ty => Ok(()),
                 _ => Err(format!("bad use of {l}")),
             },

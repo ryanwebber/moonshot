@@ -97,6 +97,7 @@ impl Layout {
             // yaYUL labels are at most 8 characters: a letter and seven hex digits.
             let prefix = match body.kind {
                 BodyKind::State => 'S',
+                BodyKind::Init => 'I',
                 BodyKind::Sub => 'F',
             };
             entries.push(format!("{prefix}{:07X}", id.index()));

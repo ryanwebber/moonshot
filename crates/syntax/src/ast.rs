@@ -123,12 +123,12 @@ pub struct Param {
     pub span: Span,
 }
 
-/// A state's value, `[x: int = 1;]`. Parsed, but not yet given a meaning.
+/// A state's value: `x: int = 1`, or `x` alone, a value that keeps the parameter `x`.
 #[derive(Debug, Clone)]
 pub struct ValueDef {
     pub name: Ident,
-    pub ty: TypeRef,
-    pub init: Expr,
+    /// The type and the initialiser; `None` for the shorthand.
+    pub def: Option<(TypeRef, Expr)>,
     pub span: Span,
 }
 

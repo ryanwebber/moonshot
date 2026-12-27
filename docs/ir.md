@@ -79,7 +79,8 @@ struct Function {
     name: Symbol,
     param_count: u32,                     // they are the first locals; params() lists them
     ret: TyId,                            // Unit for a state, or a sub with no return type
-    locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let | Var | For, span }
+    locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let | Var | For | Bound | Value, span }
+    values: Vec<Value>,                   // a state's `[values]`: Value { local, init: Expr }; none for a sub
     body: Block,                          // Block { stmts: Vec<Stmt>, end: Span }: end is the closing brace
     span: Span,                           // the function's name
 }
@@ -214,15 +215,17 @@ checks:
   its initialiser, an assignment names a `Var`, and a `for` names a `For`;
 - a field is one its base's record has, with that field's type, and a record literal gives each
   field of its record once, with its type; a component is of a vec of its type, and a vec
-  literal has the vec's component type; an assignment's target is a `Var` or a field or
-  component of one, with the value's type;
+  literal has the vec's component type; an assignment's target is a `Var` or `Value` or a field
+  or component of one, with the value's type;
 - calls have the callee's arity, no duplicate arguments, and argument types that match;
 - operands have the types their operator takes, component by component for a vec, and
   conditions are `bool`s;
 - a variant has its enum's type and exists, a `match` has arms, each pattern can match the
   scrutinee's type, and a value `match`'s arms have its type;
 - `return` matches the return type and appears only in subs, and `done` only in states;
-- `@asm` names only its own function's locals, and writes only `var`s;
+- `@asm` names only its own function's locals, and writes only `var`s and values;
+- only a state has values, each a `Value` local with its initialiser's type; an initialiser reads
+  no local but a parameter, and a state's body reads no parameter;
 - no local or expression is left `UNKNOWN`, and no `Literal` or `As` is left.
 
 Since `typeck` has already checked the program, these checks are a second opinion, not the
@@ -257,11 +260,12 @@ struct Mir {
     main: BodyId,
 }
 struct Body {
-    kind: BodyKind,                                   // State | Sub; tasks, verbs and initialisers later
+    kind: BodyKind,                                   // State | Sub | Init; tasks and verbs later
     origin: Option<FnId>,                             // the HIR function it is the code of; None for bodies the compiler makes
     name: Symbol, ret: TyId,                          // name interned once, as `$module::name`; ret Unit when it returns nothing
-    param_count: u32,                                 // they are the first slots
-    slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Temp, span }
+    param_count: u32,                                 // they are the first slots; a state has none
+    init: Option<BodyId>,                             // a state's initialisers, if it has parameters or values
+    slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Var(name) | Temp | Value(ValueOrigin), span }
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry
     span: Span,
 }
@@ -368,6 +372,18 @@ reports is about paths.
   each enum or niche word it reads is a valid one. Every test runs
   before any arm, so a value `match` can assign straight into its destination even when an arm
   reads it. There's no `Terminator::Match` (architecture 5.5); see the table at the end.
+- **States and their values** (semantics 6.1). A state's parameters are read only by its
+  initialisers, and its body reads its values (E0801), so the two are separate bodies. The
+  state's `Body` has no parameters; its first slots are its values (`SlotKind::Value`, in
+  declaration order). Its initialisers are a `BodyKind::Init` body, `S.init`, made when the state
+  has parameters or values: the state's parameters, then one `Value` slot per value, the
+  *staging area*, each assigned from its initialiser in order, and a `Return`. It is the state's
+  only code that reads the parameters. `Body::init` points at it, and its `origin` is the state's
+  function, though `body_of` maps that to the state. Nothing calls it with `Stmt::Call`: entering
+  the state runs it, which today is only the job's start (lowering: `SYSMAIN` calls `main.init`,
+  copies each staged value into main's, and enters main). `goto` and the commit that moves staging
+  into the values come next in phase 3, with checkpoints as terminators (`GotoState`, `Yield`).
+  Range analysis knows a value, like a `var`, only by its type's range.
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing
   reaches. That keeps the CFG well formed without a special case for dead code.
 - Falling off the end of a body is a block ending in `Unreachable` at the closing brace. If
@@ -427,7 +443,9 @@ loop over a plain `int` `var` proves nothing, and one over a ranged `var` can.
   its variants, and a `None` constant is of an `Option` with a niche; `+` and `-` take operands of their result's type;
   arithmetic is on numbers, never a whole vec;
 - each `return` matches the body's return type;
-- only subs `return`, and only states are `Done`;
+- only a state and its initialisers have `Value` slots; a state's `init` is an `Init` body of the
+  same function with values of the same types, and every `Init` body is some state's;
+- only subs and initialisers `return`, and only states are `Done`;
 - no reachable block ends in `Unreachable`.
 
 **Dump** of `main`, showing a call. bb1 is where `main` would fall off its end: nothing
