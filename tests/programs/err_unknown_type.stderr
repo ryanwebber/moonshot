@@ -1,0 +1,9 @@
+error[E0103]: unknown type `i15`
+ --> tests/programs/err_unknown_type.moon:4:12
+  |
+4 | sub f() -> i15 {
+  |            ^^^ not a type
+  |
+  = help: the only type so far is `WORD`
+
+error: could not compile: 1 error

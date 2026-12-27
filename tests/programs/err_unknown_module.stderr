@@ -1,0 +1,7 @@
+error[E0106]: unknown module `$maths`
+ --> tests/programs/err_unknown_module.moon:3:5
+  |
+3 |     $maths::sqrt(x: 4);
+  |     ^^^^^^ no module by this name
+
+error: could not compile: 1 error

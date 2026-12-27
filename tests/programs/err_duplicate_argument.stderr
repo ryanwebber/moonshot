@@ -1,0 +1,8 @@
+error[E0202]: parameter `a` of `sum` is given more than once
+ --> tests/programs/err_duplicate_argument.moon:3:40
+  |
+3 |     $tests::exit_with(value: sum(a: 1, a: 2, b: 3));
+  |                                        ^^^^ given again here
+  |                                  ---- first given here
+
+error: could not compile: 1 error

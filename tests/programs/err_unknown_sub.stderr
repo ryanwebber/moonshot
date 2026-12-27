@@ -1,0 +1,7 @@
+error[E0105]: unknown sub `nowhere`
+ --> tests/programs/err_unknown_sub.moon:3:5
+  |
+3 |     nowhere();
+  |     ^^^^^^^ nothing by this name to call
+
+error: could not compile: 1 error

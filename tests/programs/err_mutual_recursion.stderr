@@ -1,0 +1,12 @@
+error[E0401]: recursion isn't supported: even -> odd -> even
+  --> tests/programs/err_mutual_recursion.moon:11:12
+   |
+ 7 |     return odd(n: n);
+   |            --------- `even` calls `odd` here
+...
+11 |     return even(n: n);
+   |            ^^^^^^^^^^ `odd` calls `even` here
+   |
+   = note: each sub has one static workspace, so it can't be called again while it's running
+
+error: could not compile: 1 error

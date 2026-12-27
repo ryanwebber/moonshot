@@ -1,0 +1,13 @@
+error[E0001]: unexpected character `#`
+ --> tests/programs/err_invalid_character.moon:3:5
+  |
+3 |     # nothing
+  |     ^ not part of any token
+
+error[E0002]: unexpected `}`
+ --> tests/programs/err_invalid_character.moon:4:1
+  |
+4 | }
+  | ^ expected one of `+`, `;`, `::` or `(`
+
+error: could not compile: 2 errors

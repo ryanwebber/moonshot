@@ -1,0 +1,9 @@
+error[E0401]: recursion isn't supported: f -> f
+ --> tests/programs/err_recursion.moon:7:12
+  |
+7 |     return f(n: n);
+  |            ^^^^^^^ `f` calls `f` here
+  |
+  = note: each sub has one static workspace, so it can't be called again while it's running
+
+error: could not compile: 1 error

@@ -1,0 +1,394 @@
+//! The oracle: runs an assembled program and reports what happened, as plain data.
+//!
+//! [`YaAgc`] is the only [`Oracle`] today. It drives yaAGC's debugger with the patches in
+//! `scripts/yaagc-patches/`: `info cycles`, `until-cycle`, `--fast`, `gojam`, `inject` and
+//! `--io-log`.
+
+use std::{path::PathBuf, time::Duration};
+
+use agc::Word;
+use anyhow::{Context, bail};
+
+use crate::{EXIT_LABEL, Rope, Toolchain, debugger::Debugger};
+
+/// The AGC's memory cycle time (MCT) is 12 cycles of its 1.024 MHz clock.
+pub const CYCLES_PER_SECOND: f64 = 1_024_000.0 / 12.0;
+
+/// The label of the power-up and restart entry point at 04000 (see `embed.agc.in`). The harness
+/// counts every arrival there after power-up as a restart.
+pub const RESTART_LABEL: &str = "GOJAM";
+
+/// AGC time, in MCTs, for `seconds` of simulated time.
+pub fn cycles(seconds: f64) -> u64 {
+    (seconds * CYCLES_PER_SECOND).round() as u64
+}
+
+/// Runs a program and observes it.
+pub trait Oracle {
+    fn run(&self, rope: &Rope, script: &Script) -> anyhow::Result<Observation>;
+}
+
+/// What a run should do: where it ends, what it watches and what it does along the way.
+#[derive(Debug, Clone)]
+pub struct Script {
+    /// The run ends when the program reaches this label.
+    pub stop: String,
+    /// The run also ends, without reaching `stop`, after this many MCTs.
+    pub max_cycles: u64,
+    /// Labels whose every arrival is recorded with its cycle, in [`Observation::hits`].
+    pub points: Vec<String>,
+    /// Erasables read when the run ends.
+    pub symbols: Vec<String>,
+    /// Restarts and inputs, each at a point or a cycle.
+    pub events: Vec<Event>,
+}
+
+impl Script {
+    /// Runs to `EXIT`, for at most 10 s of AGC time.
+    pub fn to_exit() -> Self {
+        Self {
+            stop: EXIT_LABEL.to_string(),
+            max_cycles: cycles(10.0),
+            points: Vec::new(),
+            symbols: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    pub fn read(mut self, symbol: impl Into<String>) -> Self {
+        self.symbols.push(symbol.into());
+        self
+    }
+
+    pub fn point(mut self, label: impl Into<String>) -> Self {
+        self.points.push(label.into());
+        self
+    }
+
+    pub fn max_seconds(mut self, seconds: f64) -> Self {
+        self.max_cycles = cycles(seconds);
+        self
+    }
+
+    pub fn at(mut self, when: When, action: Action) -> Self {
+        if let When::Point { label, .. } = &when {
+            if !self.points.contains(label) {
+                self.points.push(label.clone());
+            }
+        }
+        self.events.push(Event { when, action });
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub when: When,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum When {
+    /// At the first instruction boundary at or after this cycle.
+    Cycle(u64),
+    /// The `hit`th time (counting from 1) the program reaches `label`.
+    Point { label: String, hit: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// A forced restart, exact to the instruction.
+    Gojam,
+    /// Write an input channel and raise its interrupt (KEYRUPT1 for 015).
+    Inject { channel: u16, value: u16 },
+}
+
+/// Everything a run showed, for the tests to compare with what they expect.
+#[derive(Debug, Clone, Default)]
+pub struct Observation {
+    /// The cycle at which the program reached the script's `stop` label, if it did.
+    pub exit: Option<u64>,
+    /// The cycle at which the run ended.
+    pub cycles: u64,
+    /// The script's `symbols`, as read at the end.
+    pub symbols: Vec<(String, Word)>,
+    /// Every arrival at one of the script's points, in order.
+    pub hits: Vec<Hit>,
+    /// Every restart after power-up, in order.
+    pub restarts: Vec<Restart>,
+    /// Every write to an output channel, in order.
+    pub io: Vec<IoWrite>,
+    /// The debugger conversation, for failure messages.
+    pub transcript: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub label: String,
+    pub cycle: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restart {
+    pub cycle: u64,
+    /// Channel 077's alarm bits, for a hardware alarm. `None` for a forced restart.
+    pub alarm: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoWrite {
+    pub cycle: u64,
+    pub channel: u16,
+    pub value: u16,
+}
+
+impl Observation {
+    pub fn value(&self, symbol: &str) -> Option<Word> {
+        self.symbols.iter().find(|(name, _)| name == symbol).map(|(_, word)| *word)
+    }
+
+    /// MCTs from the first arrival at `from` to the first arrival at `to` after it. The run's
+    /// end counts as an arrival at the script's `stop` label.
+    pub fn cycles_between(&self, from: &str, to: &str) -> Option<u64> {
+        let start = self.hits.iter().position(|hit| hit.label == from)?;
+        let end = self.hits[start + 1..].iter().find(|hit| hit.label == to)?;
+        Some(end.cycle - self.hits[start].cycle)
+    }
+
+    /// The writes to one channel.
+    pub fn writes_to(&self, channel: u16) -> impl Iterator<Item = &IoWrite> {
+        self.io.iter().filter(move |write| write.channel == channel)
+    }
+}
+
+/// yaAGC with our patches, driven through its debugger.
+#[derive(Debug, Clone)]
+pub struct YaAgc {
+    pub toolchain: Toolchain,
+    /// Guards against a hung yaAGC. Runs are limited in AGC time by `Script::max_cycles`.
+    pub wall_limit: Duration,
+}
+
+impl YaAgc {
+    pub fn new(toolchain: Toolchain) -> Self {
+        Self {
+            toolchain,
+            wall_limit: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Oracle for YaAgc {
+    fn run(&self, rope: &Rope, script: &Script) -> anyhow::Result<Observation> {
+        let io_log = io_log_path(rope);
+        let mut debugger = Debugger::start(&self.toolchain.yaagc, &rope.path, Some(&io_log), self.wall_limit)?;
+        let mut observation =
+            run_script(&mut debugger, script).map_err(|e| anyhow::anyhow!("{e:#}\nTranscript:\n{}", debugger.transcript()))?;
+        observation.transcript = debugger.quit()?;
+
+        let log = std::fs::read_to_string(&io_log).with_context(|| format!("reading {}", io_log.display()))?;
+        let io = parse_io_log(&log)?;
+        // A hardware alarm logs channel 077 at the cycle of its GOJAM, just before the restart.
+        for restart in &mut observation.restarts {
+            restart.alarm = io
+                .iter()
+                .rev()
+                .find(|write| write.channel == 0o77 && write.cycle <= restart.cycle)
+                .filter(|write| restart.cycle - write.cycle <= 4)
+                .map(|write| write.value);
+        }
+        observation.io = io;
+        Ok(observation)
+    }
+}
+
+fn io_log_path(rope: &Rope) -> PathBuf {
+    rope.path.with_extension("io.log")
+}
+
+fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observation> {
+    let mut observation = Observation::default();
+
+    let mut labels = vec![RESTART_LABEL, script.stop.as_str()];
+    for point in &script.points {
+        if !labels.contains(&point.as_str()) {
+            labels.push(point);
+        }
+    }
+    for label in &labels {
+        let answer = debugger.command(&format!("break {label}"))?;
+        if !answer.contains("Breakpoint ") {
+            bail!("can't set a breakpoint at {label}: {}", answer.trim());
+        }
+    }
+
+    let mut cycle_events: Vec<(u64, Action)> = script
+        .events
+        .iter()
+        .filter_map(|event| match event.when {
+            When::Cycle(cycle) => Some((cycle, event.action)),
+            When::Point { .. } => None,
+        })
+        .collect();
+    cycle_events.sort_by_key(|(cycle, _)| *cycle);
+    let mut cycle_events = cycle_events.into_iter().peekable();
+
+    // yaAGC keeps one stop cycle: the next timed event, or the end of the run.
+    let stop_at_next = |debugger: &mut Debugger, next_event: Option<u64>| {
+        let target = next_event.map_or(script.max_cycles, |cycle| cycle.min(script.max_cycles));
+        debugger.command(&format!("until-cycle {target}")).map(drop)
+    };
+    stop_at_next(debugger, cycle_events.peek().map(|(cycle, _)| *cycle))?;
+
+    let mut answer = debugger.command("run")?;
+    loop {
+        let cycle = read_cycles(debugger)?;
+        observation.cycles = cycle;
+
+        // A breakpoint and the stop cycle can fall on the same instruction: yaAGC reports both.
+        let label = breakpoint_label(&answer);
+        let stopped = answer.contains("Stopped at cycle");
+        if label.is_none() && !stopped {
+            bail!("yaAGC stopped for no reason the harness knows: {}", answer.trim());
+        }
+        if let Some(label) = label {
+            if label == RESTART_LABEL {
+                observation.restarts.push(Restart { cycle, alarm: None });
+            }
+            if script.points.iter().any(|point| point == label) || label == script.stop {
+                observation.hits.push(Hit {
+                    label: label.to_string(),
+                    cycle,
+                });
+            }
+            if label == script.stop {
+                observation.exit = Some(cycle);
+                break;
+            }
+            let hit = observation.hits.iter().filter(|h| h.label == label).count();
+            for event in &script.events {
+                if event.when
+                    == (When::Point {
+                        label: label.to_string(),
+                        hit,
+                    })
+                {
+                    act(debugger, event.action)?;
+                }
+            }
+        }
+        if stopped {
+            if cycle >= script.max_cycles {
+                break;
+            }
+            while let Some((_, action)) = cycle_events.next_if(|(at, _)| *at <= cycle) {
+                act(debugger, action)?;
+            }
+            stop_at_next(debugger, cycle_events.peek().map(|(cycle, _)| *cycle))?;
+        }
+        answer = debugger.command("cont")?;
+    }
+
+    for symbol in &script.symbols {
+        let answer = debugger.command(&format!("print {symbol}"))?;
+        let text = answer.trim().strip_prefix("$1 = ").unwrap_or("");
+        let word =
+            Word::parse_octal(text).map_err(|_| anyhow::anyhow!("can't read {symbol}: yaAGC answered {:?}", answer.trim()))?;
+        observation.symbols.push((symbol.clone(), word));
+    }
+    Ok(observation)
+}
+
+fn act(debugger: &mut Debugger, action: Action) -> anyhow::Result<()> {
+    let (command, expected) = match action {
+        Action::Gojam => ("gojam".to_string(), "GOJAM"),
+        Action::Inject { channel, value } => (format!("inject {channel:o} {value:o}"), "Injected"),
+    };
+    let answer = debugger.command(&command)?;
+    if !answer.contains(expected) {
+        bail!("`{command}` failed: {}", answer.trim());
+    }
+    Ok(())
+}
+
+fn read_cycles(debugger: &mut Debugger) -> anyhow::Result<u64> {
+    let answer = debugger.command("info cycles")?;
+    answer
+        .trim()
+        .strip_prefix("cycles = ")
+        .and_then(|n| n.parse().ok())
+        .with_context(|| format!("`info cycles` answered {:?}", answer.trim()))
+}
+
+/// The label in `Breakpoint 2, EXIT () at add.agc:141`.
+fn breakpoint_label(answer: &str) -> Option<&str> {
+    let line = answer.lines().find(|line| line.starts_with("Breakpoint "))?;
+    let (_, rest) = line.split_once(", ")?;
+    rest.split_whitespace().next()
+}
+
+/// Reads `--io-log` output: `cycle channel value`, the cycle in decimal and the others in octal.
+fn parse_io_log(log: &str) -> anyhow::Result<Vec<IoWrite>> {
+    log.lines()
+        .map(|line| {
+            let mut fields = line.split_whitespace();
+            let write = (|| {
+                Some(IoWrite {
+                    cycle: fields.next()?.parse().ok()?,
+                    channel: u16::from_str_radix(fields.next()?, 8).ok()?,
+                    value: u16::from_str_radix(fields.next()?, 8).ok()?,
+                })
+            })();
+            write.with_context(|| format!("bad --io-log line {line:?}"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_breakpoint_labels() {
+        let answer = "[New Thread 11]\n[Switching to Thread 11]\nBreakpoint 2, EXIT () at add.agc:141\n\
+                      141\tEXIT\t\tCS\tNEWJOB\n";
+        assert_eq!(breakpoint_label(answer), Some("EXIT"));
+        assert_eq!(breakpoint_label("Stopped at cycle 200.\n"), None);
+    }
+
+    #[test]
+    fn reads_io_log() {
+        let writes = parse_io_log("36 5 00000\n120 10 12345\n").unwrap();
+        assert_eq!(
+            writes[1],
+            IoWrite {
+                cycle: 120,
+                channel: 0o10,
+                value: 0o12345
+            }
+        );
+        assert!(parse_io_log("36 5\n").is_err());
+    }
+
+    #[test]
+    fn measures_between_points() {
+        let observation = Observation {
+            hits: ["A", "B", "A", "B"]
+                .iter()
+                .zip([10, 16, 30, 40])
+                .map(|(label, cycle)| Hit {
+                    label: label.to_string(),
+                    cycle,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(observation.cycles_between("A", "B"), Some(6));
+        assert_eq!(observation.cycles_between("B", "C"), None);
+    }
+
+    #[test]
+    fn converts_agc_seconds() {
+        assert_eq!(cycles(1.5), 128000);
+    }
+}

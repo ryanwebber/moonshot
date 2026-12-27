@@ -1,0 +1,25 @@
+error[E0002]: unexpected `inc`
+ --> tests/programs/err_include_removed.moon:3:1
+  |
+3 | inc "other.moon" as other
+  | ^^^ expected `state` or `sub`
+
+error[E0001]: unexpected character `"`
+ --> tests/programs/err_include_removed.moon:3:5
+  |
+3 | inc "other.moon" as other
+  |     ^ not part of any token
+
+error[E0001]: unexpected character `.`
+ --> tests/programs/err_include_removed.moon:3:11
+  |
+3 | inc "other.moon" as other
+  |           ^ not part of any token
+
+error[E0001]: unexpected character `"`
+ --> tests/programs/err_include_removed.moon:3:16
+  |
+3 | inc "other.moon" as other
+  |                ^ not part of any token
+
+error: could not compile: 4 errors

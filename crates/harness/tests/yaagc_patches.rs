@@ -1,0 +1,153 @@
+//! One test per yaAGC patch (`scripts/yaagc-patches/`), each of which fails without its patch.
+//! The programs are hand-written assembly in `tests/agc/`, so they don't depend on the compiler.
+
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use harness::{Action, Observation, Oracle, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles};
+
+const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
+
+/// Assembles `tests/agc/<name>.agc` and runs it, or returns `None` when the tools are missing and
+/// `MOONSHOT_SKIP_AGC=1` is set.
+fn run(name: &str, script: &Script) -> Option<Observation> {
+    let toolchain = match Toolchain::locate() {
+        Ok(toolchain) => toolchain,
+        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => return None,
+        Err(e) => panic!("{e:#}\n\nTo skip the tests that need yaAGC, set {SKIP_AGC_ENV}=1."),
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/agc")
+        .join(format!("{name}.agc"));
+    let source = std::fs::read_to_string(&path).unwrap();
+    let mut dir = WorkDir::new(name).unwrap();
+    let result = toolchain
+        .assemble(&source, &dir, name)
+        .and_then(|rope| YaAgc::new(toolchain).run(&rope, script));
+    match result {
+        Ok(observation) => Some(observation),
+        Err(e) => panic!("{e:#}\n(files kept in {})", dir.keep().display()),
+    }
+}
+
+/// Patch 1, `info cycles`: three 2-MCT instructions take exactly 6 MCTs.
+#[test]
+fn info_cycles_counts_mcts() {
+    let script = Script::to_exit().point("FROM").point("TO");
+    let Some(observation) = run("timing", &script) else { return };
+    assert_eq!(observation.cycles_between("FROM", "TO"), Some(6), "{observation:#?}");
+    assert_eq!(observation.exit, Some(observation.cycles));
+}
+
+/// Patch 1, `until-cycle`: a run that never reaches EXIT stops at the requested AGC time.
+#[test]
+fn until_cycle_stops_at_the_cycle() {
+    let script = Script::to_exit();
+    let script = Script {
+        max_cycles: 1000,
+        ..script
+    };
+    let Some(observation) = run("spin", &script) else { return };
+    assert_eq!(observation.exit, None);
+    assert!(
+        (1000..1003).contains(&observation.cycles),
+        "stopped at {}",
+        observation.cycles
+    );
+}
+
+/// Patch 2, `--fast`: 30 s of AGC time passes in well under 30 s, and the AGC's own clock
+/// (TIME1, counting 10 ms ticks) still says 30 s.
+#[test]
+fn fast_runs_ahead_of_real_time_without_changing_agc_time() {
+    let script = Script::to_exit().max_seconds(30.0).read("TIME1");
+    let start = Instant::now();
+    let Some(observation) = run("spin", &script) else { return };
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_secs(10), "30 AGC seconds took {elapsed:?}");
+    assert_eq!(observation.cycles, cycles(30.0));
+    let ticks = observation.value("TIME1").unwrap().bits();
+    assert!(ticks.abs_diff(3000) <= 2, "TIME1 = {ticks}, expected about 3000");
+}
+
+/// Patch 3, `gojam`: a forced restart at READY boots the program a second time.
+#[test]
+fn gojam_restarts_at_the_instruction() {
+    let script = Script::to_exit().read("BOOTS").at(
+        When::Point {
+            label: "READY".into(),
+            hit: 1,
+        },
+        Action::Gojam,
+    );
+    let Some(observation) = run("restart", &script) else { return };
+    assert_eq!(observation.value("BOOTS").unwrap().as_i16(), 2);
+    assert_eq!(observation.restarts.len(), 1, "{observation:#?}");
+    assert_eq!(observation.restarts[0].alarm, None);
+    let first_ready = observation.hits[0].cycle;
+    assert!(observation.restarts[0].cycle - first_ready <= 3);
+}
+
+/// Patch 3 (the GOJAM sequence as a function) and patch 4 (the alarm in the I/O log): a rupt
+/// lock alarm restarts the program, and the observation says why.
+#[test]
+fn hardware_alarm_restarts_with_its_cause() {
+    let script = Script::to_exit().read("BOOTS");
+    let Some(observation) = run("hang", &script) else { return };
+    assert_eq!(observation.value("BOOTS").unwrap().as_i16(), 2);
+    assert_eq!(observation.restarts.len(), 1, "{observation:#?}");
+    let alarm = observation.restarts[0].alarm.expect("the alarm's channel 077 bits");
+    assert_eq!(alarm, 0o10, "channel 077 = {alarm:o}, expected only RUPT LOCK");
+}
+
+/// Patch 4, `inject`: a key code on channel 015 raises KEYRUPT1, whose handler stores it.
+#[test]
+fn inject_raises_keyrupt() {
+    let script = Script::to_exit().read("KEYVAL").at(
+        When::Point {
+            label: "WAIT".into(),
+            hit: 1,
+        },
+        Action::Inject {
+            channel: 0o15,
+            value: 0o21,
+        },
+    );
+    let Some(observation) = run("keys", &script) else { return };
+    assert_eq!(observation.value("KEYVAL").unwrap().bits(), 0o21);
+}
+
+/// Inject at a cycle count rather than at a point.
+#[test]
+fn inject_at_a_cycle() {
+    let script = Script::to_exit().read("KEYVAL").at(
+        When::Cycle(5000),
+        Action::Inject {
+            channel: 0o15,
+            value: 0o7,
+        },
+    );
+    let Some(observation) = run("keys", &script) else { return };
+    assert_eq!(observation.value("KEYVAL").unwrap().bits(), 0o7, "{}", observation.transcript);
+    assert!(observation.exit.unwrap() > 5000);
+}
+
+/// Patch 4, `--io-log`: the program's write of 012345 to channel 010 is logged at its cycle.
+#[test]
+fn io_log_records_output_writes() {
+    let script = Script::to_exit()
+        .point("WROTE")
+        .at(When::Cycle(2000), Action::Inject { channel: 0o15, value: 1 });
+    let Some(observation) = run("keys", &script) else { return };
+    let writes: Vec<_> = observation.writes_to(0o10).collect();
+    assert_eq!(writes.len(), 1, "{:?}", observation.io);
+    assert_eq!(writes[0].value, 0o12345);
+    let wrote = observation.hits.iter().find(|hit| hit.label == "WROTE").unwrap().cycle;
+    assert!(
+        writes[0].cycle <= wrote && wrote - writes[0].cycle <= 2,
+        "write at {}, WROTE at {wrote}",
+        writes[0].cycle
+    );
+}

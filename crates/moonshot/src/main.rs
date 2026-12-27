@@ -1,7 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
 use anyhow::{Context, bail};
-use harness::{Toolchain, WorkDir};
+use harness::{Oracle, Script, Toolchain, WorkDir, YaAgc};
 use moonshot::{CompileFailed, Stage};
 
 const USAGE: &str = "\
@@ -15,7 +15,7 @@ Usage:
 
 Options for run:
   --print SYMBOL     Print an erasable symbol's value at EXIT (repeatable; default ASSRTVAL)
-  --timeout SECONDS  Give up if EXIT isn't reached in time (default 10)
+  --timeout SECONDS  Give up if EXIT isn't reached in this much AGC time (default 10)
   --keep             Keep the assembly, listing and rope, and print where they are
 
 run finds yaYUL and yaAGC through MOONSHOT_YAYUL/MOONSHOT_YAAGC, MOONSHOT_AGC_TOOLS, the
@@ -87,19 +87,18 @@ fn build(args: &[String]) -> anyhow::Result<()> {
 fn run(args: &[String]) -> anyhow::Result<()> {
     let mut input = None;
     let mut symbols = Vec::new();
-    let mut timeout = Duration::from_secs(10);
+    let mut seconds = 10.0;
     let mut keep = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--print" => symbols.push(args.next().context("--print needs a symbol")?.clone()),
             "--timeout" => {
-                let seconds: f64 = args
+                seconds = args
                     .next()
                     .context("--timeout needs a number")?
                     .parse()
                     .context("--timeout")?;
-                timeout = Duration::from_secs_f64(seconds);
             }
             "--keep" => keep = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
@@ -113,23 +112,29 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
 
     let assembly = moonshot::compile_file(&input)?;
-    let toolchain = Toolchain::locate()?;
+    let oracle = YaAgc::new(Toolchain::locate()?);
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("program");
     let mut dir = WorkDir::new(name)?;
+    let script = symbols
+        .iter()
+        .fold(Script::to_exit().max_seconds(seconds), |script, symbol| script.read(symbol));
 
-    let result = (|| {
-        let rope = toolchain.assemble(&assembly, &dir, name)?;
-        let symbols: Vec<&str> = symbols.iter().map(String::as_str).collect();
-        toolchain.run_to_exit(&rope, &symbols, timeout)
-    })();
+    let result = oracle
+        .toolchain
+        .assemble(&assembly, &dir, name)
+        .and_then(|rope| oracle.run(&rope, &script));
 
     if keep || result.is_err() {
         eprintln!("Files kept in {}", dir.keep().display());
     }
 
-    for (symbol, value) in result?.values {
+    let observation = result?;
+    let Some(exit) = observation.exit else {
+        bail!("did not reach EXIT within {seconds} s of AGC time");
+    };
+    for (symbol, value) in &observation.symbols {
         println!("{symbol} = {value}");
     }
-
+    eprintln!("EXIT at cycle {exit}");
     Ok(())
 }

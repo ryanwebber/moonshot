@@ -1,0 +1,10 @@
+error[E0203]: call to `sum` is missing parameter `b`
+ --> tests/programs/err_missing_argument.moon:3:30
+  |
+3 |     $tests::exit_with(value: sum(a: 1));
+  |                              ^^^^^^^^^ missing `b`
+...
+6 | sub sum(a: WORD, b: WORD) -> WORD {
+  |     --- `sum` is defined here
+
+error: could not compile: 1 error

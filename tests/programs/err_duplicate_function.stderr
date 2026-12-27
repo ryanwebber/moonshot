@@ -1,0 +1,9 @@
+error[E0101]: `f` is defined more than once
+ --> tests/programs/err_duplicate_function.moon:7:5
+  |
+6 | sub f() {}
+  |     - first defined here
+7 | sub f() {}
+  |     ^ defined again here
+
+error: could not compile: 1 error

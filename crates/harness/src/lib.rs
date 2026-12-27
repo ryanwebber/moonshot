@@ -1,20 +1,27 @@
-//! Locating and driving the Virtual AGC tools: the yaYUL assembler and the yaAGC emulator.
+//! The test harness: finds and drives the Virtual AGC tools (the yaYUL assembler and the yaAGC
+//! emulator), and checks programs against what their headers expect.
 //!
-//! Both the integration tests and the `moonshot run` command go through this module, so there is
-//! one place that knows how the tools are found, how they are invoked and how their output is read.
+//! - [`Toolchain`] finds the tools and assembles a program into a [`Rope`].
+//! - [`oracle`] runs a rope under a [`Script`] and returns an [`Observation`].
+//! - [`plan`] reads a test program's header into a [`TestPlan`] and checks the compile result
+//!   and the observation against it.
+//!
+//! The harness doesn't depend on the compiler: callers turn its output into a
+//! [`CompileOutcome`].
+
+pub mod debugger;
+pub mod oracle;
+pub mod plan;
+
+pub use oracle::{Action, Observation, Oracle, Script, When, YaAgc};
+pub use plan::{CompileOutcome, Diagnostic, Severity, TestPlan};
 
 use std::{
-    io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc::{self, RecvTimeoutError},
-    },
-    time::{Duration, Instant},
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
-use agc::Word;
 use anyhow::{Context, bail};
 
 /// Environment variable naming the yaYUL binary.
@@ -75,70 +82,6 @@ impl Toolchain {
         anyhow::ensure!(path.exists(), "yaYUL succeeded but wrote no rope at {}", path.display());
         Ok(Rope { path, listing })
     }
-
-    /// Runs `rope` under yaAGC's debugger until it reaches `EXIT`, then reads `symbols`.
-    ///
-    /// The `print` commands are only sent once the breakpoint has been hit: yaAGC reads stdin
-    /// while the program runs, and commands that arrive early get lost. Fails if the program
-    /// doesn't reach `EXIT` within `timeout` of wall-clock time.
-    pub fn run_to_exit(&self, rope: &Rope, symbols: &[&str], timeout: Duration) -> anyhow::Result<RunResult> {
-        let dir = rope.path.parent().expect("rope has a parent directory");
-        let mut child = Command::new(&self.yaagc)
-            .current_dir(dir)
-            .arg(&rope.path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("spawning yaAGC")?;
-
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        stdin.write_all(format!("break {EXIT_LABEL}\nrun\n").as_bytes())?;
-        let mut stdin = Some(stdin);
-
-        let mut stdout = child.stdout.take().expect("stdout is piped");
-        let (chunks, received) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buffer = [0; 4096];
-            while let Ok(n @ 1..) = stdout.read(&mut buffer) {
-                if chunks.send(buffer[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-
-        let breakpoint = format!("Breakpoint 1, {EXIT_LABEL} ");
-        let deadline = Instant::now() + timeout;
-        let mut output = Vec::new();
-        loop {
-            match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(chunk) => output.extend(chunk),
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    child.kill()?;
-                    child.wait()?;
-                    bail!(
-                        "yaAGC did not reach {EXIT_LABEL} within {:.1}s (rope: {})",
-                        timeout.as_secs_f32(),
-                        rope.path.display()
-                    );
-                }
-            }
-
-            if stdin.is_some() && String::from_utf8_lossy(&output).contains(&breakpoint) {
-                let mut stdin = stdin.take().expect("checked above");
-                let mut script = String::new();
-                for symbol in symbols {
-                    script.push_str(&format!("print {symbol}\n"));
-                }
-                script.push_str("quit\n");
-                stdin.write_all(script.as_bytes())?;
-            }
-        }
-        child.wait()?;
-
-        RunResult::parse(String::from_utf8_lossy(&output).into_owned(), symbols)
-    }
 }
 
 fn locate_tool(name: &str, env: &str) -> anyhow::Result<PathBuf> {
@@ -175,53 +118,6 @@ fn locate_tool(name: &str, env: &str) -> anyhow::Result<PathBuf> {
 pub struct Rope {
     pub path: PathBuf,
     pub listing: String,
-}
-
-/// What a run printed, with each requested symbol's value.
-#[derive(Debug, Clone)]
-pub struct RunResult {
-    pub values: Vec<(String, Word)>,
-    pub transcript: String,
-}
-
-impl RunResult {
-    fn parse(transcript: String, symbols: &[&str]) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            transcript.contains(&format!("Breakpoint 1, {EXIT_LABEL} ")),
-            "yaAGC exited without reaching {EXIT_LABEL}. Transcript:\n{transcript}"
-        );
-
-        // The debugger answers every `print` with `$1 = <octal>`.
-        let printed: Vec<&str> = transcript
-            .split("(agc) ")
-            .filter_map(|chunk| chunk.strip_prefix("$1 = "))
-            .map(|rest| rest.lines().next().unwrap_or("").trim())
-            .collect();
-
-        anyhow::ensure!(
-            printed.len() == symbols.len(),
-            "expected {} values from yaAGC, got {}. Transcript:\n{transcript}",
-            symbols.len(),
-            printed.len()
-        );
-
-        let values = symbols
-            .iter()
-            .zip(printed)
-            .map(|(symbol, text)| {
-                Word::parse_octal(text)
-                    .map_err(anyhow::Error::msg)
-                    .map(|word| (symbol.to_string(), word))
-                    .with_context(|| format!("reading {symbol} from yaAGC output {text:?}"))
-            })
-            .collect::<anyhow::Result<_>>()?;
-
-        Ok(Self { values, transcript })
-    }
-
-    pub fn value(&self, symbol: &str) -> Option<Word> {
-        self.values.iter().find(|(name, _)| name == symbol).map(|(_, word)| *word)
-    }
 }
 
 /// A fresh scratch directory for one assemble-and-run. Deleted on drop unless `keep` was called,
@@ -269,27 +165,4 @@ fn sanitize(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_debugger_transcript() {
-        let transcript = "(agc) Breakpoint 1 at 0x0836: file t.agc, line 122.\n\
-            Breakpoint 1, EXIT () at t.agc:122\n\
-            (agc) $1 = 02322\n(agc) $1 = 077776\n(agc) "
-            .to_string();
-
-        let result = RunResult::parse(transcript, &["ASSRTVAL", "OTHER"]).unwrap();
-        assert_eq!(result.value("ASSRTVAL").unwrap().as_i16(), 1234);
-        assert_eq!(result.value("OTHER").unwrap().as_i16(), -1);
-    }
-
-    #[test]
-    fn rejects_transcript_that_never_reached_exit() {
-        let transcript = "(agc) $1 = 02322\n".to_string();
-        assert!(RunResult::parse(transcript, &["ASSRTVAL"]).is_err());
-    }
 }

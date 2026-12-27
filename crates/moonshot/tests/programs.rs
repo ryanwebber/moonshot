@@ -1,135 +1,49 @@
-//! Runs every program in `tests/programs` and checks it against the expectations in its header.
-//!
-//! A program's leading `//` comments say what should happen:
-//!
-//! - `// expect: SYMBOL = N` — compile, assemble with yaYUL, run on yaAGC until `EXIT`, then
-//!   read the erasable `SYMBOL` and compare it, as a signed single-precision word, with `N`.
-//!   A program can have several of these.
-//! - `// expect-error: TEXT` — compiling must fail, with an error that contains `TEXT`.
-//! - `// expect-timeout: SECONDS` — the program must not reach `EXIT` within `SECONDS`.
+//! Runs every program in `tests/programs` through the harness and checks it against the
+//! expectations in its header. `harness::plan` documents the headers and the `.stderr`
+//! snapshots.
 //!
 //! Programs that run need yaYUL and yaAGC (see `scripts/install-agc-tools.sh`). Without them the
 //! test fails, unless `MOONSHOT_SKIP_AGC=1` is set, which skips only the programs that run.
+//!
+//! Every run records the cycle at which the program reached `EXIT` in
+//! `target/tmp/cycles/<name>.txt`, and prints it.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::OnceLock,
-    time::Duration,
-};
+use std::{path::Path, sync::OnceLock};
 
-use harness::{Toolchain, WorkDir};
+use harness::{CompileOutcome, Diagnostic, Oracle, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
+use moonshot::Compilation;
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug)]
-enum Expectation {
-    Values(Vec<(String, i16)>),
-    Error(String),
-    Timeout(Duration),
-}
-
-struct TestProgram {
-    path: PathBuf,
-    name: String,
-    source: String,
-    expectation: Expectation,
-}
-
-impl TestProgram {
-    fn load(path: PathBuf) -> Result<Self, String> {
-        let source = std::fs::read_to_string(&path).map_err(|e| format!("can't read it: {e}"))?;
-        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-
-        let mut values = Vec::new();
-        let mut error = None;
-        let mut timeout = None;
-        for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix("expect:") {
-                let (symbol, value) = rest.split_once('=').ok_or_else(|| format!("bad `expect:` line: {line}"))?;
-                let value = value.trim().parse().map_err(|e| format!("bad value in `{line}`: {e}"))?;
-                values.push((symbol.trim().to_string(), value));
-            } else if let Some(rest) = line.strip_prefix("expect-error:") {
-                error = Some(rest.trim().to_string());
-            } else if let Some(rest) = line.strip_prefix("expect-timeout:") {
-                let seconds = rest.trim().parse().map_err(|e| format!("bad timeout in `{line}`: {e}"))?;
-                timeout = Some(Duration::from_secs(seconds));
-            }
-        }
-
-        let expectation = match (values.is_empty(), error, timeout) {
-            (false, None, None) => Expectation::Values(values),
-            (true, Some(error), None) => Expectation::Error(error),
-            (true, None, Some(timeout)) => Expectation::Timeout(timeout),
-            _ => {
-                return Err(
-                    "needs exactly one kind of expectation: `expect:` lines, `expect-error:` or `expect-timeout:`".into(),
-                );
-            }
+/// What the harness needs from a compilation. It only sees this, never the compiler.
+fn outcome(compilation: &Compilation) -> CompileOutcome {
+    if let (false, Some(assembly)) = (compilation.has_errors(), compilation.assembly()) {
+        return CompileOutcome::Compiled {
+            assembly: assembly.to_string(),
         };
-
-        Ok(Self {
-            path,
-            name,
-            source,
-            expectation,
+    }
+    let diagnostics = compilation
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            let span = d.primary.span;
+            let (line, col) = compilation.sources().file(span.file).line_col(span.lo);
+            Diagnostic {
+                severity: match d.severity {
+                    syntax::Severity::Error => Severity::Error,
+                    syntax::Severity::Warning => Severity::Warning,
+                    syntax::Severity::Note => Severity::Note,
+                },
+                code: d.code.0.to_string(),
+                at: Some((line as u32, col as u32)),
+                message: d.message.clone(),
+            }
         })
-    }
-
-    fn needs_agc(&self) -> bool {
-        !matches!(self.expectation, Expectation::Error(_))
-    }
-
-    fn check(&self, toolchain: Option<&Toolchain>) -> Result<(), String> {
-        let compiled = moonshot::compile_file(&self.path);
-
-        let (expected, timeout) = match &self.expectation {
-            Expectation::Error(expected) => {
-                return match compiled {
-                    Ok(_) => Err(format!("compiled, but should have failed with: {expected}")),
-                    Err(e) if format!("{e:#}").contains(expected.as_str()) => Ok(()),
-                    Err(e) => Err(format!("failed with the wrong error.\n  expected: {expected}\n  got: {e:#}")),
-                };
-            }
-            Expectation::Values(expected) => (Some(expected), RUN_TIMEOUT),
-            Expectation::Timeout(timeout) => (None, *timeout),
-        };
-
-        let assembly = compiled.map_err(|e| format!("failed to compile: {e:#}"))?;
-        let toolchain = toolchain.expect("programs that run are skipped without a toolchain");
-
-        let mut dir = WorkDir::new(&self.name).map_err(|e| format!("{e:#}"))?;
-        let symbols: Vec<&str> = expected.map_or(Vec::new(), |values| {
-            values.iter().map(|(symbol, _)| symbol.as_str()).collect()
-        });
-        let outcome = toolchain
-            .assemble(&assembly, &dir, &self.name)
-            .and_then(|rope| toolchain.run_to_exit(&rope, &symbols, timeout));
-
-        let result = match (expected, outcome) {
-            (None, Ok(_)) => Err(format!("reached EXIT, but shouldn't have within {}s", timeout.as_secs())),
-            (None, Err(e)) if format!("{e:#}").contains("did not reach EXIT") => Ok(()),
-            (_, Err(e)) => Err(format!("{e:#}")),
-            (Some(expected), Ok(run)) => {
-                let mismatches: Vec<String> = expected
-                    .iter()
-                    .filter_map(|(symbol, want)| match run.value(symbol) {
-                        Some(got) if got.as_i16() == *want => None,
-                        Some(got) => Some(format!("{symbol} = {got}, expected {want}")),
-                        None => Some(format!("{symbol} wasn't printed")),
-                    })
-                    .collect();
-                if mismatches.is_empty() {
-                    Ok(())
-                } else {
-                    Err(mismatches.join("\n  "))
-                }
-            }
-        };
-
-        result.map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
+        .collect();
+    CompileOutcome::Failed {
+        diagnostics,
+        rendered: compilation.render_diagnostics(),
     }
 }
 
@@ -141,35 +55,57 @@ fn locate_toolchain() -> Option<Toolchain> {
     }
 }
 
+fn record_cycles(name: &str, cycles: Option<u64>) {
+    let Some(cycles) = cycles else { return };
+    eprintln!("{name}: EXIT at cycle {cycles}");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cycles");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.txt")), format!("{cycles}\n")).unwrap();
+}
+
 /// Checks `tests/programs/<name>.moon`. build.rs generates one test per program that calls this.
 fn run_program(name: &str) {
-    static TOOLCHAIN: OnceLock<Option<Toolchain>> = OnceLock::new();
+    static ORACLE: OnceLock<Option<YaAgc>> = OnceLock::new();
 
-    let path = Path::new(REPO_ROOT).join("tests/programs").join(format!("{name}.moon"));
-    let program = TestProgram::load(path).unwrap_or_else(|e| panic!("tests/programs/{name}.moon: {e}"));
+    let relative = format!("tests/programs/{name}.moon");
+    let path = Path::new(REPO_ROOT).join(&relative);
+    let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{relative}: {e}"));
+    let plan = TestPlan::parse(&path, &source).unwrap_or_else(|e| panic!("{relative}: {e}"));
 
-    // The same program must always compile to the same assembly.
-    if let (Ok(first), Ok(second)) = (
-        moonshot::compile_str(name, &program.source),
-        moonshot::compile_str(name, &program.source),
-    ) {
-        assert!(first == second, "compiled to different assembly on a second run");
-    }
+    // Compiled under its repo-relative name, so snapshots don't depend on the checkout's path.
+    let compilation = moonshot::compile_source(&relative, &source);
+    let again = moonshot::compile_source(&relative, &source);
+    assert!(
+        compilation.assembly() == again.assembly(),
+        "compiled to different assembly on a second run"
+    );
 
-    let toolchain = if program.needs_agc() {
-        match TOOLCHAIN.get_or_init(locate_toolchain) {
-            Some(toolchain) => Some(toolchain),
-            None => {
-                eprintln!("skipped: {SKIP_AGC_ENV}=1 and this program runs on yaAGC");
-                return;
-            }
-        }
-    } else {
-        None
+    let compiled = outcome(&compilation);
+    let assembly = match plan.check_compile(&compiled) {
+        Ok(Some(assembly)) => assembly,
+        Ok(None) => return,
+        Err(e) => panic!("{e}"),
     };
 
-    if let Err(e) = program.check(toolchain) {
-        panic!("{e}");
+    let Some(oracle) = ORACLE.get_or_init(|| locate_toolchain().map(YaAgc::new)) else {
+        eprintln!("skipped: {SKIP_AGC_ENV}=1 and this program runs on yaAGC");
+        return;
+    };
+
+    let mut dir = WorkDir::new(name).unwrap();
+    let script = plan.script().expect("a program that compiles has a script");
+    let result = oracle
+        .toolchain
+        .assemble(assembly, &dir, name)
+        .and_then(|rope| oracle.run(&rope, &script))
+        .map_err(|e| format!("{e:#}"))
+        .and_then(|observation| {
+            record_cycles(name, observation.exit);
+            plan.check_run(&observation)
+                .map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))
+        });
+    if let Err(e) = result {
+        panic!("{e}\n  (files kept in {})", dir.keep().display());
     }
 }
 

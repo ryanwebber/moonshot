@@ -1,0 +1,9 @@
+error[E0003]: `1.5`: only whole numbers are supported so far
+ --> tests/programs/err_fractional_literal.moon:3:30
+  |
+3 |     $tests::exit_with(value: 1.5);
+  |                              ^^^ fractions and units aren't supported yet
+  |
+  = note: fixed-point numbers with units arrive in phase 1
+
+error: could not compile: 1 error

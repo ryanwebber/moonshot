@@ -1,0 +1,15 @@
+error[E0207]: `f` never returns a value
+ --> tests/programs/err_missing_return_value.moon:4:5
+  |
+4 | sub f() -> WORD {
+  |     ^ declared to return WORD
+  |
+  = help: end it with `return <value>;`
+
+error[E0206]: `f` must return a value
+ --> tests/programs/err_missing_return_value.moon:5:5
+  |
+5 |     return;
+  |     ^^^^^^ returns nothing
+
+error: could not compile: 2 errors

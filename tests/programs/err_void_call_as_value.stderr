@@ -1,0 +1,10 @@
+error[E0204]: `nothing` doesn't return a value, but its result is used
+ --> tests/programs/err_void_call_as_value.moon:3:30
+  |
+3 |     $tests::exit_with(value: nothing());
+  |                              ^^^^^^^^^ used as a value here
+...
+6 | sub nothing() {}
+  |     ------- declared with no return type here
+
+error: could not compile: 1 error

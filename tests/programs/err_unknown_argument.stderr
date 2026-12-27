@@ -1,0 +1,10 @@
+error[E0201]: `sum` has no parameter `c`
+ --> tests/programs/err_unknown_argument.moon:3:46
+  |
+3 |     $tests::exit_with(value: sum(a: 1, b: 2, c: 3));
+  |                                              ^ no such parameter
+...
+6 | sub sum(a: WORD, b: WORD) -> WORD {
+  |     --- `sum` is defined here
+
+error: could not compile: 1 error

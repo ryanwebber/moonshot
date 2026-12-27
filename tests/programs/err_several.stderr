@@ -1,0 +1,20 @@
+error[E0104]: unknown name `missing`
+ --> tests/programs/err_several.moon:7:30
+  |
+7 |     $tests::exit_with(value: missing);
+  |                              ^^^^^^^ not a parameter or a `let` in scope
+
+error[E0105]: unknown sub `g`
+  --> tests/programs/err_several.moon:11:12
+   |
+11 |     return g();
+   |            ^ nothing by this name to call
+
+error[E0107]: parameter `a` is declared twice
+  --> tests/programs/err_several.moon:14:16
+   |
+14 | sub h(a: WORD, a: WORD) {}
+   |                ^ declared again here
+   |       - first declared here
+
+error: could not compile: 3 errors

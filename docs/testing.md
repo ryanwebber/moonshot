@@ -8,7 +8,7 @@ cargo test
 ## What runs
 
 - **Unit tests** in each crate under `crates/` (parser, label generation, debugger transcript parsing, ones'
-  complement decoding).
+  complement decoding, test headers).
 - **`crates/moonshot/tests/programs.rs`** has one test per program in `tests/programs/`, named `program::<file>`
   (`crates/moonshot/build.rs` generates them, so `cargo test nested_calls` runs one). Each program says in its leading
   `//` comments what should happen:
@@ -16,18 +16,41 @@ cargo test
   | Header | Meaning |
   | --- | --- |
   | `// expect: ASSRTVAL = 3` | Compile, assemble with yaYUL, run on yaAGC until `EXIT`, and read the erasable as a signed single-precision word. Repeat the line to check several symbols. |
-  | `// expect-error: TEXT` | Compiling must fail with an error containing `TEXT`. |
-  | `// expect-timeout: SECONDS` | The program must *not* reach `EXIT` in time. |
+  | `// expect-error: TEXT` | Compiling must fail, and the rendered diagnostics must contain `TEXT`. |
+  | `// expect-error: 5:5 error[E0002]: unexpected` | Compiling must fail with an error whose primary span starts at line 5, column 5, and whose first line (`error[CODE]: message`) contains the text. |
+  | `// expect-timeout: SECONDS` | The program must *not* reach `EXIT` within `SECONDS` of AGC time. |
 
-  Programs run in parallel, each in its own temporary directory with a 10 s limit, so a program
-  that never reaches `EXIT` fails instead of hanging. On failure the directory (assembly, listing,
-  rope) is kept and its path printed. Each program is also compiled twice, and the two outputs must
-  be identical.
+  Repeat `expect-error:` for a program with several errors: each line must match. A program
+  that must fail also has a snapshot of its rendered diagnostics beside it, `<name>.stderr`, and
+  the output must match it exactly. After changing a message, run
+  `MOONSHOT_BLESS=1 cargo test` to rewrite the snapshots, and review the diff.
+
+  The tests go through `crates/harness`: `TestPlan` reads the header, the test adapts the
+  compiler's `Compilation` into the harness's `CompileOutcome` (the harness doesn't depend on the
+  compiler), and the `YaAgc` oracle runs the rope and returns an `Observation`: the cycle it
+  reached `EXIT`, the symbols, restarts and their alarms, breakpoint hits, and every output-channel
+  write. Runs use the patched yaAGC's `--fast`, so time limits are AGC time and cost a fraction of
+  it in wall-clock time. Programs that run without `expect-timeout` get 10 s of AGC time.
+
+  Each run prints the cycle at which it reached `EXIT` and writes it to
+  `target/tmp/cycles/<name>.txt`. On failure the program's directory (assembly, listing, rope,
+  I/O log) is kept and its path printed, with the debugger transcript. Each program is also
+  compiled twice, and the two outputs must be identical.
+- **`crates/harness/tests/yaagc_patches.rs`**: one or more tests per yaAGC patch, on small
+  hand-written programs in `crates/harness/tests/agc/`. Each fails on an unpatched yaAGC.
 - **`examples_compile`**: everything in `examples/` must compile.
 
 To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. Programs
 report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to
 `EXIT`.
+
+## Writing AGC test code by hand
+
+Two things in yaAGC catch hand-written programs out:
+- **`CS` counts as a `TC` for the TC trap.** A loop of `CS X` / `TCF loop` trips it within about
+  10 ms and the AGC restarts. Use `CA`.
+- **Fill the whole interrupt vector table** (04000 to 04053). An interrupt you didn't expect, such
+  as DOWNRUPT, otherwise lands in whatever code follows the vectors.
 
 ## Without yaYUL and yaAGC
 

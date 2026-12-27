@@ -1,0 +1,7 @@
+error[E0002]: unexpected `goto`
+ --> tests/programs/err_syntax.moon:5:5
+  |
+5 |     goto other();
+  |     ^^^^ expected one of `let`, `return`, `@asm`, `(`, `}`, a name or a number
+
+error: could not compile: 1 error

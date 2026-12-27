@@ -1,0 +1,12 @@
+error[E0108]: `main` is a state, not a sub
+ --> tests/programs/err_call_to_state.moon:7:5
+  |
+2 | state main () [] {
+  |       ---- the state is defined here
+...
+7 |     main();
+  |     ^^^^ a state can't be called
+  |
+  = note: a state is entered with `goto`, which arrives in phase 3
+
+error: could not compile: 1 error

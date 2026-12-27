@@ -1,0 +1,7 @@
+error[E0104]: unknown name `b`
+ --> tests/programs/err_unknown_name.moon:4:30
+  |
+4 |     $tests::exit_with(value: b);
+  |                              ^ not a parameter or a `let` in scope
+
+error: could not compile: 1 error

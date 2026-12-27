@@ -1,0 +1,9 @@
+error[E0205]: `f` doesn't return a value
+ --> tests/programs/err_unexpected_return_value.moon:5:12
+  |
+5 |     return 1;
+  |            ^ this value has nowhere to go
+  |
+  = help: declare the return type: `sub f(…) -> WORD`
+
+error: could not compile: 1 error

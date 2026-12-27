@@ -1,0 +1,64 @@
+# Writes a known value to channel 010, then waits, with interrupts allowed, for KEYRUPT1 to store
+# channel 015 in KEYVAL.
+NEWJOB		=	67
+		SETLOC	68
+KEYVAL		ERASE
+
+		SETLOC	4000
+GOJAM		INHINT		# 4000, then one vector of four words per interrupt
+		TCF	START
+		NOOP
+		NOOP
+		RESUME		# T6RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# T5RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# T3RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# T4RUPT
+		NOOP
+		NOOP
+		NOOP
+		EXTEND		# KEYRUPT1
+		READ	15
+		TS	KEYVAL
+		RESUME
+		RESUME		# KEYRUPT2
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# UPRUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# DOWNRUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# RADARUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# RUPT10
+		NOOP
+		NOOP
+		NOOP
+
+START		CA	RELAYW
+		EXTEND
+		WRITE	10
+WROTE		RELINT
+WAIT		CA	NEWJOB
+		CA	KEYVAL
+		EXTEND
+		BZF	WAIT
+EXIT		CA	NEWJOB
+		TCF	EXIT
+
+RELAYW		OCT	12345

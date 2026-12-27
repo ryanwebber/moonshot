@@ -1,0 +1,7 @@
+error[E0302]: `CAF` reads fixed memory, but `a` is a variable in erasable memory
+ --> tests/programs/err_asm_operand.moon:5:15
+  |
+5 |     @asm CAF (a);
+  |               ^ a variable
+
+error: could not compile: 1 error
