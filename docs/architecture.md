@@ -573,11 +573,13 @@ as `saturating_`/`wrapping_` operations. Where semantics.md doesn't say, it deci
 - **`D * D` and `D / D` aren't modelled yet.** They're the interpreter's, and come with it.
 
 The generated test is `crates/moonshot/tests/differential.rs`. `harness::generate` builds random
-typed expressions over `var`s, with the model's answer for each, and each seed becomes one
-program that stores the results in the test words and expects the model's words, checked as a
-`tests/programs` program is. Until the compiler has `saturate`, `wrap` and the `continue` policy,
-it uses checked arithmetic only, and keeps only the expressions whose checks pass; after that,
-the failed checks are compared too, through `FAILREG`'s first, second and most recent codes.
+typed expressions over `var`s, with `saturate`, `wrap` and checked arithmetic, and comparisons of
+them, with the model's answer for each. Each seed becomes one program that runs under the
+`continue` policy, stores each expression's words (or, for a comparison, 1 or 0 from an `if`) in
+the test words, and expects the model's words and the failed checks' codes, through `FAILREG`'s
+first, second and most recent, checked as a `tests/programs` program is. Comparisons meet
+operands at other scales and precisions, equal values and ones a unit apart, and differences
+of equal values, which the AGC can give as −0.
 
 **What isn't proved, and is said so.** The runtime code, interface costs, and `@asm` blocks are
 trusted. They're listed in every report, and kept small.

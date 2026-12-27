@@ -45,10 +45,11 @@ cargo test
   `MOONSHOT_SEED=<n>` for another seed (loop over seeds for a longer sweep); `MOONSHOT_CASES` runs
   fewer cases.
 - **`crates/moonshot/tests/differential.rs`**: random typed arithmetic from `harness::generate`,
-  compiled and run, against `agc::arith::fixed`. Each seed is one program that stores its results
-  in the test words, with `expect:` headers from the model. Its operations may overflow, divide by
-  zero or narrow too far, checked, `saturate`d or `wrap`ped: it runs under `on-error: continue`,
-  and the model gives the saturated results and an `expect-alarm:` header. A program is cut to
+  and comparisons of it, compiled and run, against `agc::arith::fixed`. Each seed is one program
+  that stores its results (1 or 0 for a comparison) in the test words, with `expect:` headers from
+  the model. Its operations may overflow, divide by zero or narrow too far, checked, `saturate`d
+  or `wrap`ped: it runs under `on-error: continue`, and the model gives the saturated
+  results and an `expect-alarm:` header. A program is cut to
   fewer cases until its code fits in 900 words, so that it fits in bank 05 beside the template.
   `cargo test` runs seeds 0 to 47 in about two seconds; `MOONSHOT_SEED=<n>` starts elsewhere and
   `MOONSHOT_PROGRAMS=<n>` runs more (3000 take about 1.5 minutes). A program that fails, or makes the compiler panic, is saved as

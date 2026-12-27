@@ -1,18 +1,22 @@
 //! Random typed arithmetic, and what `agc::arith::fixed` says each expression gives: the
 //! generated half of the differential test (architecture section 10).
 //!
-//! A [`Program`] is a set of typed variables and a list of expressions over them. Each expression
-//! is built to type-check (semantics 3.1), with scales close enough that the arithmetic is
-//! interesting and far enough apart that alignment drops bits. The generator looks at the values
-//! it has so far when it picks the scale of a quotient or a conversion, so most of them fit and
-//! some don't. [`Expr::evaluate`] gives the model's answer, and [`Program::test_program`] a moonshot
-//! program that checks it, for `crates/moonshot/tests/differential.rs` to compile and run.
+//! A [`Program`] is a set of typed variables and a list of [`Test`]s over them: expressions, and
+//! comparisons of two, which store 1 or 0. Each expression is built to type-check (semantics 3.1),
+//! with scales close enough that the arithmetic is interesting and far enough apart that alignment
+//! drops bits. The generator looks at the values it has so far when it picks the scale of a
+//! quotient or a conversion, so most of them fit and some don't. [`Test::evaluate`] gives the
+//! model's answer, and [`Program::test_program`] a moonshot program that checks it, for
+//! `crates/moonshot/tests/differential.rs` to compile and run.
 //!
 //! The leaves are `var`s, because the compiler knows a `var` only by its type's range (semantics
 //! 3.2); with `let`s it would fold every expression with this same model, and the AGC would
 //! check nothing.
 
-use std::fmt::{self, Write as _};
+use std::{
+    cmp::Ordering,
+    fmt::{self, Write as _},
+};
 
 use agc::{
     Word,
@@ -228,8 +232,93 @@ pub struct Program {
 
 #[derive(Debug, Clone)]
 pub struct Case {
-    pub expr: Expr,
+    pub test: Test,
     pub expected: Evaluation,
+}
+
+/// What a case stores in the test words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Test {
+    /// The expression's words.
+    Value(Expr),
+    /// An `int`: 1 if `lhs op rhs` holds, else 0, chosen by an `if`.
+    Compare(CmpOp, Expr, Expr),
+}
+
+/// A comparison (semantics 3.1): exact, whatever the operands' types, with ±0 equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmpOp {
+    Lt,
+    Le,
+    Eq,
+    Ne,
+    Ge,
+    Gt,
+}
+
+impl CmpOp {
+    const ALL: [CmpOp; 6] = [CmpOp::Lt, CmpOp::Le, CmpOp::Eq, CmpOp::Ne, CmpOp::Ge, CmpOp::Gt];
+
+    fn symbol(self) -> &'static str {
+        match self {
+            CmpOp::Lt => "<",
+            CmpOp::Le => "<=",
+            CmpOp::Eq => "==",
+            CmpOp::Ne => "!=",
+            CmpOp::Ge => ">=",
+            CmpOp::Gt => ">",
+        }
+    }
+
+    fn holds(self, order: Ordering) -> bool {
+        match self {
+            CmpOp::Lt => order.is_lt(),
+            CmpOp::Le => order.is_le(),
+            CmpOp::Eq => order.is_eq(),
+            CmpOp::Ne => order.is_ne(),
+            CmpOp::Ge => order.is_ge(),
+            CmpOp::Gt => order.is_gt(),
+        }
+    }
+}
+
+impl Test {
+    /// The model's answer: for a comparison, the `int` it stores, with the failed checks of the
+    /// left operand and then the right one's.
+    pub fn evaluate(&self, vars: &[Fixed]) -> Evaluation {
+        match self {
+            Test::Value(expr) => expr.evaluate(vars),
+            Test::Compare(op, lhs, rhs) => {
+                let mut faults = Vec::new();
+                let (a, b) = (lhs.eval(vars, &mut faults), rhs.eval(vars, &mut faults));
+                let holds = op.holds(Fixed::compare(a, b));
+                let value = Fixed::from_units(Ty::INT, i32::from(holds)).expect("0 and 1 are ints");
+                Evaluation { value, faults }
+            }
+        }
+    }
+
+    /// The statement that stores the result at `slot`.
+    fn statement(&self, slot: usize) -> String {
+        match self {
+            Test::Value(expr) => format!("$tests::set_raw(slot: {slot}, value: {});", expr.source()),
+            Test::Compare(op, lhs, rhs) => format!(
+                "if {} {} {} {{ $tests::set_raw(slot: {slot}, value: 1); }} \
+                 else {{ $tests::set_raw(slot: {slot}, value: 0); }}",
+                lhs.source(),
+                op.symbol(),
+                rhs.source()
+            ),
+        }
+    }
+}
+
+/// Whether the compiler can compare an `a` with a `b`: the type that holds both exactly, at the
+/// larger scale with the finer resolution, takes at most two words (`typeck::exact_common`).
+fn comparable(a: Ty, b: Ty) -> bool {
+    let finest = |t: Ty| i32::from(t.scale.exponent()) - t.precision.fraction_bits() as i32;
+    let bits = i32::from(a.scale.max(b.scale).exponent()) - finest(a).min(finest(b));
+    bits <= Precision::Double.fraction_bits() as i32
 }
 
 /// The shape of what [`Program::generate`] builds.
@@ -267,13 +356,13 @@ impl Program {
             max_depth: shape.max_depth,
             saturate_and_wrap: shape.saturate_and_wrap,
         };
-        let exprs: Vec<Expr> = (0..shape.cases).map(|_| generator.expr(shape.max_depth, false)).collect();
+        let tests: Vec<Test> = (0..shape.cases).map(|_| generator.test()).collect();
         let vars = generator.vars;
-        let cases = exprs
+        let cases = tests
             .into_iter()
-            .map(|expr| {
-                let expected = expr.evaluate(&vars);
-                Case { expr, expected }
+            .map(|test| {
+                let expected = test.evaluate(&vars);
+                Case { test, expected }
             })
             .collect();
         Program { seed, vars, cases }
@@ -321,7 +410,7 @@ impl Program {
             if slot + words.len() > TEST_WORDS {
                 break;
             }
-            writeln!(stores, "    $tests::set_raw(slot: {slot}, value: {});", case.expr.source()).unwrap();
+            writeln!(stores, "    {}", case.test.statement(slot)).unwrap();
             for word in words {
                 writeln!(expects, "// expect: TESTW{slot} = {}", word.as_i16()).unwrap();
                 slot += 1;
@@ -367,6 +456,68 @@ struct Generator<'a> {
 }
 
 impl Generator<'_> {
+    /// A case: a comparison one time in three, otherwise an expression's value.
+    fn test(&mut self) -> Test {
+        if !self.rng.one_in(3) {
+            return Test::Value(self.expr(self.max_depth, false));
+        }
+        let mut lhs = self.expr(self.max_depth - 1, false);
+        // A difference of two equal values: zero, which the AGC may give as −0.
+        if self.rng.one_in(6) {
+            let same = self.near(&lhs, 0);
+            lhs = Expr::Sub(Box::new(lhs), Box::new(same), Overflow::Checked);
+        }
+        // The other side is a value at or next to this one a third of the time, so equality and
+        // the boundaries come up, a variable near its scale a third, and anything the rest.
+        let rhs = match self.rng.below(3) {
+            0 => {
+                let offset = *self.rng.pick(&[-1, 0, 0, 1]);
+                self.near(&lhs, offset)
+            }
+            1 => {
+                let near = i64::from(self.ty(&lhs).scale.exponent()) + self.rng.range(-3, 3);
+                let near = near.clamp(*SCALES.start(), *SCALES.end()) as i16;
+                let sp = self.rng.one_in(2);
+                self.var(sp, Some(Scale::new(near)))
+            }
+            _ => self.expr(self.max_depth - 1, false),
+        };
+        // An operand at a scale past the variables' (a quotient's, say) may still be too fine for
+        // a variable at the nearest scale they have: then the case is the value instead.
+        let rhs = if comparable(self.ty(&lhs), self.ty(&rhs)) {
+            rhs
+        } else {
+            let scale = i64::from(self.ty(&lhs).scale.exponent()).clamp(*SCALES.start(), *SCALES.end());
+            let var = self.var(false, Some(Scale::new(scale as i16)));
+            if !comparable(self.ty(&lhs), self.ty(&var)) {
+                return Test::Value(lhs);
+            }
+            var
+        };
+        let (lhs, rhs) = if self.rng.one_in(2) { (lhs, rhs) } else { (rhs, lhs) };
+        Test::Compare(*self.rng.pick(&CmpOp::ALL), lhs, rhs)
+    }
+
+    /// A new variable `offset` units of its type from `e`'s value (truncated to the type), of a
+    /// type next to `e`'s.
+    fn near(&mut self, e: &Expr, offset: i32) -> Expr {
+        let value = self.value(e);
+        let precision = if self.rng.one_in(2) {
+            Precision::Single
+        } else {
+            Precision::Double
+        };
+        let exponent = i64::from(value.ty().scale.exponent()) + self.rng.range(-2, 2);
+        let ty = Ty {
+            precision,
+            scale: Scale::new(exponent.clamp(*SCALES.start(), *SCALES.end()) as i16),
+        };
+        let units = value.saturating_convert(ty).units().saturating_add(offset);
+        let value = Fixed::from_units(ty, units).unwrap_or(Fixed::limit(ty, units < 0));
+        self.vars.push(value);
+        Expr::Var(VarId(self.vars.len() - 1))
+    }
+
     /// An expression at most `depth` deep; single precision if `sp`.
     fn expr(&mut self, depth: u32, sp: bool) -> Expr {
         // Leaves get likelier further down, and the top is never one.
@@ -514,7 +665,7 @@ mod tests {
         let a = Program::generate(7, Shape::default());
         let b = Program::generate(7, Shape::default());
         assert_eq!(a.declarations(), b.declarations());
-        let sources = |p: &Program| p.cases.iter().map(|c| c.expr.source()).collect::<Vec<_>>();
+        let sources = |p: &Program| p.cases.iter().map(|c| c.test.statement(0)).collect::<Vec<_>>();
         assert_eq!(sources(&a), sources(&b));
         assert_ne!(sources(&a), sources(&Program::generate(8, Shape::default())));
     }
@@ -559,16 +710,18 @@ mod tests {
             Fixed::from_units(sp0, 1).unwrap(),
             Fixed::from_units(Ty::sp(Scale::new(1)), -3).unwrap(),
         ];
-        let exprs = [
-            Expr::Mul(v(2), v(1)),
-            Expr::Add(v(0), v(1), Overflow::Checked),
-            Expr::Neg(v(2)),
+        let tests = [
+            Test::Value(Expr::Mul(v(2), v(1))),
+            Test::Value(Expr::Add(v(0), v(1), Overflow::Checked)),
+            // 2^-14 < −3 × 2^-13 is false: 0.
+            Test::Compare(CmpOp::Lt, *v(1), *v(2)),
+            Test::Value(Expr::Neg(v(2))),
         ];
-        let cases = exprs
+        let cases = tests
             .into_iter()
-            .map(|expr| Case {
-                expected: expr.evaluate(&vars),
-                expr,
+            .map(|test| Case {
+                expected: test.evaluate(&vars),
+                test,
             })
             .collect();
         let program = Program { seed: 5, vars, cases };
@@ -580,14 +733,16 @@ mod tests {
              // expect: TESTW0 = 0\n\
              // expect: TESTW1 = -3\n\
              // expect: TESTW2 = 16383\n\
-             // expect: TESTW3 = 3\n\
+             // expect: TESTW3 = 0\n\
+             // expect: TESTW4 = 3\n\
              state main () [] {\n\
              \x20   var v0: sp<B0> = 0.99993896484375;\n\
              \x20   var v1: sp<B0> = 0.00006103515625;\n\
              \x20   var v2: sp<B1> = -0.0003662109375;\n\
              \x20   $tests::set_raw(slot: 0, value: (v2 * v1));\n\
              \x20   $tests::set_raw(slot: 2, value: (v0 + v1));\n\
-             \x20   $tests::set_raw(slot: 3, value: -v2);\n\
+             \x20   if v1 < v2 { $tests::set_raw(slot: 3, value: 1); } else { $tests::set_raw(slot: 3, value: 0); }\n\
+             \x20   $tests::set_raw(slot: 4, value: -v2);\n\
              \x20   done;\n\
              }\n"
         );
@@ -615,18 +770,35 @@ mod tests {
     }
 
     /// Over many seeds, every kind of expression and every failure comes up, and most
-    /// expressions pass: a generator that only made failures would test only the checks.
+    /// expressions pass: a generator that only made failures would test only the checks. Each
+    /// comparison comes out both ways, and some compare equal values.
     #[test]
     fn programs_cover_the_arithmetic() {
         let mut kinds = [0usize; 8];
         let mut faults = [0usize; 4];
+        // For each comparison, how often it fails and holds; how many compare equal values, and
+        // how many an `sp` with a `dp`.
+        let mut outcomes = [[0usize; 2]; 6];
+        let (mut equal, mut mixed) = (0, 0);
         let mut passing = 0;
         let mut total = 0;
         for seed in 0..200 {
             let program = Program::generate(seed, Shape::default());
             for case in &program.cases {
                 total += 1;
-                count_kinds(&case.expr, &mut kinds);
+                match &case.test {
+                    Test::Value(expr) => count_kinds(expr, &mut kinds),
+                    Test::Compare(op, lhs, rhs) => {
+                        count_kinds(lhs, &mut kinds);
+                        count_kinds(rhs, &mut kinds);
+                        let (a, b) = (lhs.evaluate(program.vars()).value, rhs.evaluate(program.vars()).value);
+                        let index = CmpOp::ALL.iter().position(|o| o == op).unwrap();
+                        let holds = case.expected.value.units() == 1;
+                        outcomes[index][usize::from(holds)] += 1;
+                        equal += usize::from(Fixed::compare(a, b).is_eq());
+                        mixed += usize::from(a.ty().precision != b.ty().precision);
+                    }
+                }
                 match case.expected.checked() {
                     Ok(value) => {
                         passing += 1;
@@ -638,6 +810,8 @@ mod tests {
         }
         assert!(kinds.iter().all(|&n| n > 100), "kinds of expression: {kinds:?}");
         assert!(faults.iter().all(|&n| n > 10), "failures: {faults:?}");
+        assert!(outcomes.iter().flatten().all(|&n| n > 5), "comparisons: {outcomes:?}");
+        assert!(equal > 5 && mixed > 100, "{equal} equal, {mixed} sp with dp");
         let share = passing as f64 / total as f64;
         assert!((0.5..0.9).contains(&share), "{passing} of {total} pass");
     }
