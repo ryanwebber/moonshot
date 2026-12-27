@@ -386,7 +386,7 @@ impl World {
         self.modules.insert(identifier, module);
     }
 
-    fn iter_modules<'a>(&'a self) -> impl Iterator<Item = (ModuleIdentifier, &Module)> + 'a {
+    fn iter_modules<'a>(&'a self) -> impl Iterator<Item = (ModuleIdentifier, &'a Module)> + 'a {
         let module_iter = self.modules.iter().map(|(id, module)| (id.clone(), module));
         let stdlib_iter = self
             .stdlib

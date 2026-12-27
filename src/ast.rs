@@ -81,7 +81,7 @@ pub enum Expression {
 }
 
 impl Expression {
-    pub fn brief(&self) -> ExpressionBrief {
+    pub fn brief(&self) -> ExpressionBrief<'_> {
         ExpressionBrief { expression: self }
     }
 }
