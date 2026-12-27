@@ -4,15 +4,11 @@
 //! overwrite a frame that's still in use. Recursion, direct or not, is an error.
 
 use syntax::{
-    Diagnostic, Span,
+    Code, Diagnostic, Span,
     index::{Idx, IndexVec},
 };
 
-use crate::{
-    codes::E_RECURSION,
-    mir::BodyId,
-    mir::{Mir, Stmt},
-};
+use crate::mir::{BodyId, Mir, Stmt};
 
 /// Who calls whom: each body's callees in the order they're first called, with the span of
 /// that first call.
@@ -94,7 +90,7 @@ fn recursion_error(mir: &Mir, cycle: &[(BodyId, Span)]) -> Diagnostic {
     let last = cycle.len() - 1;
     let (caller, span) = cycle[last];
     let mut d = Diagnostic::error(
-        E_RECURSION,
+        Code::Recursion,
         format!("recursion isn't supported: {}", names.join(" -> ")),
         span,
         format!("`{}` calls `{}` here", name(caller), name(callee_of(last))),

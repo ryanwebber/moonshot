@@ -4,9 +4,67 @@ use std::fmt::Write;
 
 use crate::source::{SourceMap, Span};
 
-/// A stable error code, such as `E0201`. Each one is listed in `docs/diagnostics.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Code(pub &'static str);
+/// Defines `Code`, with each variant's stable text and `Code::ALL`.
+macro_rules! codes {
+    ($($(#[$doc:meta])* $name:ident = $text:literal,)*) => {
+        /// A stable error code, such as `E0201`. `docs/diagnostics.md` lists each one with its
+        /// rule and the test that covers it, and a test in the `moonshot` crate checks both.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Code {
+            $($(#[$doc])* $name,)*
+        }
+
+        impl Code {
+            /// Every code, in numeric order.
+            pub const ALL: &[Code] = &[$(Code::$name,)*];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Code::$name => $text,)*
+                }
+            }
+        }
+    };
+}
+
+codes! {
+    // The front end.
+    /// A character that isn't part of any token.
+    InvalidCharacter = "E0001",
+    /// A syntax error.
+    Syntax = "E0002",
+    /// A number that isn't a plain whole number: a fraction or a unit.
+    UnsupportedLiteral = "E0003",
+    /// A syntax form that parses but has no meaning yet.
+    Unsupported = "E0004",
+
+    // Names and types.
+    DuplicateDefinition = "E0101",
+    NoMain = "E0102",
+    UnknownType = "E0103",
+    UnknownName = "E0104",
+    UnknownSub = "E0105",
+    UnknownModule = "E0106",
+    DuplicateParameter = "E0107",
+    CallToState = "E0108",
+
+    // Calls and returns.
+    UnknownArgument = "E0201",
+    DuplicateArgument = "E0202",
+    MissingArgument = "E0203",
+    NoValue = "E0204",
+    UnexpectedReturnValue = "E0205",
+    MissingReturnValue = "E0206",
+    MissingReturn = "E0207",
+    LiteralOutOfRange = "E0208",
+
+    // `@asm`.
+    UnknownInstruction = "E0301",
+    AsmOperand = "E0302",
+
+    // The analyses.
+    Recursion = "E0401",
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -25,11 +83,11 @@ impl Severity {
     }
 }
 
-/// A span and what to say about it.
+/// A span, and what to say about it if anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
     pub span: Span,
-    pub text: String,
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,14 +107,18 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn error(code: Code, message: impl Into<String>, span: Span, label: impl Into<String>) -> Self {
+        let mut d = Self::unlabelled(code, message, span);
+        d.primary.text = Some(label.into());
+        d
+    }
+
+    /// An error whose primary span needs no words: the message says it all.
+    pub fn unlabelled(code: Code, message: impl Into<String>, span: Span) -> Self {
         Self {
             code,
             severity: Severity::Error,
             message: message.into(),
-            primary: Label {
-                span,
-                text: label.into(),
-            },
+            primary: Label { span, text: None },
             secondary: Vec::new(),
             notes: Vec::new(),
             help: None,
@@ -64,7 +126,10 @@ impl Diagnostic {
     }
 
     pub fn with_secondary(mut self, span: Span, text: impl Into<String>) -> Self {
-        self.secondary.push(Label { span, text: text.into() });
+        self.secondary.push(Label {
+            span,
+            text: Some(text.into()),
+        });
         self
     }
 
@@ -95,7 +160,7 @@ impl Diagnostic {
     /// ```
     pub fn render(&self, sources: &SourceMap) -> String {
         let mut out = String::new();
-        writeln!(out, "{}[{}]: {}", self.severity.as_str(), self.code.0, self.message).unwrap();
+        writeln!(out, "{}[{}]: {}", self.severity.as_str(), self.code.as_str(), self.message).unwrap();
 
         // Labels in the primary's file are shown together; others get a section of their own.
         let mut sections: Vec<Vec<(&Label, bool)>> = vec![vec![(&self.primary, true)]];
@@ -165,10 +230,9 @@ fn render_section(out: &mut String, sources: &SourceMap, labels: &[(&Label, bool
             let width = display_width(&text[lo..hi]).max(1);
             let mark = if *primary { "^" } else { "-" };
             let underline = format!("{}{}", " ".repeat(indent), mark.repeat(width));
-            if label.text.is_empty() {
-                writeln!(out, "{} | {underline}", " ".repeat(gutter)).unwrap();
-            } else {
-                writeln!(out, "{} | {underline} {}", " ".repeat(gutter), label.text).unwrap();
+            match &label.text {
+                None => writeln!(out, "{} | {underline}", " ".repeat(gutter)).unwrap(),
+                Some(text) => writeln!(out, "{} | {underline} {text}", " ".repeat(gutter)).unwrap(),
             }
         }
     }
@@ -203,8 +267,6 @@ pub fn render_all(diagnostics: &[Diagnostic], sources: &SourceMap) -> String {
 mod tests {
     use super::*;
 
-    const CODE: Code = Code("E9999");
-
     fn span_of(sources: &SourceMap, file: crate::source::FileId, needle: &str, nth: usize) -> Span {
         let text = &sources.file(file).text;
         let lo = text.match_indices(needle).nth(nth).unwrap().0 as u32;
@@ -215,9 +277,14 @@ mod tests {
     fn renders_primary_with_note_and_help() {
         let mut sources = SourceMap::new();
         let file = sources.add("prog.moon", "state main () [] {\n    let a: WORD = b;\n}\n");
-        let diagnostic = Diagnostic::error(CODE, "unknown variable `b`", span_of(&sources, file, "b;", 0), "not found")
-            .with_note("names must be declared before use")
-            .with_help("declare `b` with `let`");
+        let diagnostic = Diagnostic::error(
+            Code::Syntax,
+            "unknown variable `b`",
+            span_of(&sources, file, "b;", 0),
+            "not found",
+        )
+        .with_note("names must be declared before use")
+        .with_help("declare `b` with `let`");
         // The span is `b;`; trim it to `b`.
         let mut diagnostic = diagnostic;
         diagnostic.primary.span.hi -= 1;
@@ -225,7 +292,7 @@ mod tests {
         assert_eq!(
             diagnostic.render(&sources),
             "\
-error[E9999]: unknown variable `b`
+error[E0002]: unknown variable `b`
  --> prog.moon:2:19
   |
 2 |     let a: WORD = b;
@@ -242,13 +309,18 @@ error[E9999]: unknown variable `b`
         let mut sources = SourceMap::new();
         let text = "sub f() {}\n\n\n\n\n\n\n\n\nsub f() {}\n";
         let file = sources.add("dup.moon", text);
-        let diagnostic = Diagnostic::error(CODE, "`f` is defined twice", span_of(&sources, file, "f", 1), "defined again")
-            .with_secondary(span_of(&sources, file, "f", 0), "first defined here");
+        let diagnostic = Diagnostic::error(
+            Code::Syntax,
+            "`f` is defined twice",
+            span_of(&sources, file, "f", 1),
+            "defined again",
+        )
+        .with_secondary(span_of(&sources, file, "f", 0), "first defined here");
 
         assert_eq!(
             diagnostic.render(&sources),
             "\
-error[E9999]: `f` is defined twice
+error[E0002]: `f` is defined twice
   --> dup.moon:10:5
    |
  1 | sub f() {}
@@ -266,13 +338,13 @@ error[E9999]: `f` is defined twice
         let a = sources.add("a.moon", "\tx(");
         let b = sources.add("b.moon", "sub x() {}");
         let end = Span::new(a, 3, 3);
-        let diagnostic = Diagnostic::error(CODE, "unexpected end of file", end, "expected `)`")
+        let diagnostic = Diagnostic::error(Code::Syntax, "unexpected end of file", end, "expected `)`")
             .with_secondary(span_of(&sources, b, "x", 0), "`x` is here");
 
         assert_eq!(
             diagnostic.render(&sources),
             "\
-error[E9999]: unexpected end of file
+error[E0002]: unexpected end of file
  --> a.moon:1:4
   |
 1 |     x(
@@ -289,7 +361,7 @@ error[E9999]: unexpected end of file
     fn summarises_errors() {
         let mut sources = SourceMap::new();
         let file = sources.add("t", "ab");
-        let d = Diagnostic::error(CODE, "bad", Span::new(file, 0, 1), "");
+        let d = Diagnostic::unlabelled(Code::Syntax, "bad", Span::new(file, 0, 1));
         let rendered = render_all(&[d.clone(), d], &sources);
         assert!(rendered.ends_with("\nerror: could not compile: 2 errors\n"), "{rendered}");
         assert!(rendered.contains("1 | ab\n  | ^\n"), "{rendered}");

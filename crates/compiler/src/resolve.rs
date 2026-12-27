@@ -8,12 +8,11 @@ use std::collections::HashMap;
 
 use agc::{Op, OperandKind};
 use syntax::{
-    Diagnostic, FileId, Span, ast,
+    Code, Diagnostic, FileId, Span, ast,
     index::{Idx, IndexVec, to_u32},
 };
 
 use crate::{
-    codes::*,
     hir::{
         self, Arg, AsmOperand, BinOp, Expr, ExprKind, FnId, FnKind, Function, Hir, LocalId, LocalKind, ParamIdx, Stmt, StmtKind,
     },
@@ -63,7 +62,7 @@ pub fn resolve(
     if main.is_none() {
         let entry = modules.first().map(|m| m.file).expect("there is an entry file");
         cx.diagnostics.push(
-            Diagnostic::error(E_NO_MAIN, "the program has no `main`", Span::new(entry, 0, 0), "")
+            Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry, 0, 0))
                 .with_help("add `state main () [] { … }`, where the program starts"),
         );
     }
@@ -107,7 +106,7 @@ impl Resolver<'_> {
                 if let Some(first) = values.first() {
                     let span = first.span.to(values.last().unwrap().span);
                     self.error(Diagnostic::error(
-                        E_UNSUPPORTED,
+                        Code::Unsupported,
                         "state values aren't supported yet",
                         span,
                         "not supported yet",
@@ -125,7 +124,7 @@ impl Resolver<'_> {
                 let earlier = earlier.span;
                 self.error(
                     Diagnostic::error(
-                        E_DUPLICATE_PARAMETER,
+                        Code::DuplicateParameter,
                         format!("parameter `{}` is declared twice", param.name.name),
                         param.name.span,
                         "declared again here",
@@ -159,7 +158,7 @@ impl Resolver<'_> {
             let earlier = self.fns[earlier].span;
             self.error(
                 Diagnostic::error(
-                    E_DUPLICATE_DEFINITION,
+                    Code::DuplicateDefinition,
                     format!("`{}` is defined more than once", name.name),
                     name.span,
                     "defined again here",
@@ -180,7 +179,7 @@ impl Resolver<'_> {
         }
         self.error(
             Diagnostic::error(
-                E_UNKNOWN_TYPE,
+                Code::UnknownType,
                 format!("unknown type `{}`", ty.name.name),
                 ty.name.span,
                 "not a type",
@@ -215,7 +214,7 @@ impl Resolver<'_> {
             let span = f.span;
             self.error(
                 Diagnostic::error(
-                    E_MISSING_RETURN,
+                    Code::MissingReturn,
                     format!("`{name}` never returns a value"),
                     span,
                     format!("declared to return {}", self.types.display(ret)),
@@ -251,7 +250,7 @@ impl Resolver<'_> {
                 match (&value, ret == TyId::UNIT) {
                     (Some(v), true) => self.error(
                         Diagnostic::error(
-                            E_UNEXPECTED_RETURN_VALUE,
+                            Code::UnexpectedReturnValue,
                             format!("`{name}` doesn't return a value"),
                             v.span,
                             "this value has nowhere to go",
@@ -259,7 +258,7 @@ impl Resolver<'_> {
                         .with_help(format!("declare the return type: `sub {name}(…) -> {}`", Ty::Int)),
                     ),
                     (None, false) => self.error(Diagnostic::error(
-                        E_MISSING_RETURN_VALUE,
+                        Code::MissingReturnValue,
                         format!("`{name}` must return a value"),
                         stmt.span,
                         "returns nothing",
@@ -278,7 +277,7 @@ impl Resolver<'_> {
             let known: Vec<&str> = Op::ALL.iter().map(|op| op.mnemonic()).collect();
             self.error(
                 Diagnostic::error(
-                    E_UNKNOWN_INSTRUCTION,
+                    Code::UnknownInstruction,
                     format!("unknown instruction `{}`", asm.op.name),
                     asm.op.span,
                     "not an instruction @asm knows",
@@ -295,7 +294,7 @@ impl Resolver<'_> {
                     ast::AsmOperand::Label(i) | ast::AsmOperand::Local(i) => i.span,
                 };
                 self.error(Diagnostic::error(
-                    E_ASM_OPERAND,
+                    Code::AsmOperand,
                     format!("`{op}` takes no operand"),
                     span,
                     "remove this",
@@ -304,7 +303,7 @@ impl Resolver<'_> {
             }
             (None, _) => {
                 self.error(Diagnostic::error(
-                    E_ASM_OPERAND,
+                    Code::AsmOperand,
                     format!("`{op}` needs an operand"),
                     asm.op.span,
                     "no operand",
@@ -321,7 +320,7 @@ impl Resolver<'_> {
                         "jumps to code"
                     };
                     self.error(Diagnostic::error(
-                        E_ASM_OPERAND,
+                        Code::AsmOperand,
                         format!("`{op}` {what}, but `{}` is a variable in erasable memory", name.name),
                         name.span,
                         "a variable",
@@ -339,7 +338,7 @@ impl Resolver<'_> {
         let found = scope.names.iter().rev().find(|(n, _)| *n == symbol).map(|&(_, l)| l);
         if found.is_none() {
             self.error(Diagnostic::error(
-                E_UNKNOWN_NAME,
+                Code::UnknownName,
                 format!("unknown name `{}`", name.name),
                 name.span,
                 "not a parameter or a `let` in scope",
@@ -358,7 +357,7 @@ impl Resolver<'_> {
             let defined = callee.span;
             self.error(
                 Diagnostic::error(
-                    E_NO_VALUE,
+                    Code::NoValue,
                     format!("`{name}` doesn't return a value, but its result is used"),
                     value.span,
                     "used as a value here",
@@ -381,7 +380,7 @@ impl Resolver<'_> {
             ast::ExprKind::Name(path) => {
                 if let Some(module) = &path.module {
                     self.error(Diagnostic::error(
-                        E_UNSUPPORTED,
+                        Code::Unsupported,
                         "names from other modules aren't supported yet",
                         module.span.to(path.name.span),
                         "only calls can name a module",
@@ -432,7 +431,7 @@ impl Resolver<'_> {
                 let symbol = self.interner.intern(&m.name);
                 if !self.modules.contains_key(&Some(symbol)) {
                     let mut d = Diagnostic::error(
-                        E_UNKNOWN_MODULE,
+                        Code::UnknownModule,
                         format!("unknown module `{}`", m.name),
                         m.span,
                         "no module by this name",
@@ -450,7 +449,7 @@ impl Resolver<'_> {
         let symbol = self.interner.intern(&path.name.name);
         let Some(&callee) = self.by_name.get(&(module, symbol)) else {
             self.error(Diagnostic::error(
-                E_UNKNOWN_SUB,
+                Code::UnknownSub,
                 format!("unknown sub `{}`", path.name.name),
                 path.name.span,
                 "nothing by this name to call",
@@ -467,7 +466,7 @@ impl Resolver<'_> {
         if self.fns[callee].kind == FnKind::State {
             self.error(
                 Diagnostic::error(
-                    E_CALL_TO_STATE,
+                    Code::CallToState,
                     format!("`{callee_name}` is a state, not a sub"),
                     path.name.span,
                     "a state can't be called",
@@ -490,7 +489,7 @@ impl Resolver<'_> {
             let Some(param) = f.params().position(|p| f.locals[p].name == symbol).map(ParamIdx::new) else {
                 self.error(
                     Diagnostic::error(
-                        E_UNKNOWN_ARGUMENT,
+                        Code::UnknownArgument,
                         format!("`{callee_name}` has no parameter `{}`", arg.name.name),
                         arg.name.span,
                         "no such parameter",
@@ -503,7 +502,7 @@ impl Resolver<'_> {
             if let Some(first) = given[param.index()] {
                 self.error(
                     Diagnostic::error(
-                        E_DUPLICATE_ARGUMENT,
+                        Code::DuplicateArgument,
                         format!("parameter `{}` of `{callee_name}` is given more than once", arg.name.name),
                         arg.span,
                         "given again here",
@@ -533,7 +532,7 @@ impl Resolver<'_> {
             };
             self.error(
                 Diagnostic::error(
-                    E_MISSING_ARGUMENT,
+                    Code::MissingArgument,
                     format!("call to `{callee_name}` is missing parameter{s} {list}"),
                     span,
                     format!("missing {list}"),
@@ -559,7 +558,7 @@ impl Resolver<'_> {
         if !digits.chars().all(|c| c.is_ascii_digit()) {
             self.error(
                 Diagnostic::error(
-                    E_UNSUPPORTED_LITERAL,
+                    Code::UnsupportedLiteral,
                     format!("`{text}`: only whole numbers are supported so far"),
                     span,
                     "fractions and units aren't supported yet",
@@ -573,7 +572,7 @@ impl Resolver<'_> {
             _ => {
                 self.error(
                     Diagnostic::error(
-                        E_LITERAL_OUT_OF_RANGE,
+                        Code::LiteralOutOfRange,
                         format!("integer literal {text} doesn't fit in a word"),
                         span,
                         "too large",

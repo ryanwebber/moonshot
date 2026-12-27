@@ -16,8 +16,6 @@ lalrpop_mod!(
     "/moonshot.rs"
 );
 
-pub const E_SYNTAX: Code = Code("E0002");
-
 /// Parses one file. The module is usable even when there are errors: statements that didn't
 /// parse are `StmtKind::Error`.
 pub fn parse(sources: &SourceMap, file: FileId) -> (ast::Module, Vec<Diagnostic>) {
@@ -44,26 +42,26 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
             token: (lo, tok, hi),
             expected,
         } => Diagnostic::error(
-            E_SYNTAX,
+            Code::Syntax,
             format!("unexpected `{tok}`"),
             Span::new(file, lo, hi),
             expected_text(&expected),
         ),
         ParseError::UnrecognizedEof { location, expected } => Diagnostic::error(
-            E_SYNTAX,
+            Code::Syntax,
             "unexpected end of file",
             Span::new(file, location.min(end), location.min(end)),
             expected_text(&expected),
         ),
         ParseError::ExtraToken { token: (lo, tok, hi) } => Diagnostic::error(
-            E_SYNTAX,
+            Code::Syntax,
             format!("unexpected `{tok}`"),
             Span::new(file, lo, hi),
             "expected nothing more",
         ),
         // Our lexer reports its own errors and never hands the parser an invalid token.
         ParseError::InvalidToken { location } => {
-            Diagnostic::error(E_SYNTAX, "invalid token", Span::new(file, location, location), "")
+            Diagnostic::unlabelled(Code::Syntax, "invalid token", Span::new(file, location, location))
         }
         ParseError::User { error: () } => unreachable!("the grammar raises no errors of its own"),
     }
@@ -97,7 +95,14 @@ mod tests {
         let (module, diagnostics) = parse(&sources, file);
         let messages = diagnostics
             .iter()
-            .map(|d| format!("{}: {} ({})", sources.location(d.primary.span), d.message, d.primary.text))
+            .map(|d| {
+                format!(
+                    "{}: {} ({})",
+                    sources.location(d.primary.span),
+                    d.message,
+                    d.primary.text.as_deref().unwrap_or_default()
+                )
+            })
             .collect();
         (module, messages)
     }

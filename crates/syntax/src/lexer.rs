@@ -11,8 +11,6 @@ use crate::{
     source::{FileId, Span},
 };
 
-pub const E_INVALID_CHARACTER: Code = Code("E0001");
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tok<'input> {
     // Keywords
@@ -155,7 +153,7 @@ impl<'input> Lexer<'input> {
                     let span = Span::new(self.file, start as u32, self.pos as u32);
                     self.diagnostics.push(
                         Diagnostic::error(
-                            E_INVALID_CHARACTER,
+                            Code::InvalidCharacter,
                             format!("unknown attribute `{}`", &self.text[start..self.pos]),
                             span,
                             "not an attribute",
@@ -207,7 +205,7 @@ impl<'input> Lexer<'input> {
             None => {
                 let span = Span::new(self.file, start as u32, self.pos as u32);
                 self.diagnostics.push(Diagnostic::error(
-                    E_INVALID_CHARACTER,
+                    Code::InvalidCharacter,
                     format!("unexpected character `{c}`"),
                     span,
                     "not part of any token",

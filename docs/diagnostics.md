@@ -2,8 +2,9 @@
 
 Every error the compiler reports has a code. This table maps each code to its rule and to the
 test that covers it. A rule with no code isn't enforced, and a code with no test isn't tested
-(architecture.md section 9). The codes are defined in `crates/compiler/src/codes.rs`, except the
-first two, which `syntax` reports.
+(architecture.md section 9). The codes are the variants of `syntax::Code`
+(`crates/syntax/src/diagnostic.rs`), and `crates/moonshot/tests/codes.rs` checks that every one
+has a row here and that the tests it names report it.
 
 The hundreds group codes by the phase that reports them. Errors stop the build at the end of a
 phase: syntax errors stop it before names are resolved, and name and type errors stop it before

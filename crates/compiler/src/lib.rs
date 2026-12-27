@@ -8,7 +8,6 @@
 //! phase and stop the pipeline at the end of it.
 
 pub mod analysis;
-pub mod codes;
 pub mod emit;
 pub mod hir;
 pub mod layout;
