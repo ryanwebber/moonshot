@@ -1267,7 +1267,7 @@ sub classify(h: Altitude) -> Phase {
 sub settle_error(e0: Rate) -> Rate {
     var e = e0;
     while abs(e) > 0.1m/s bound 8 {
-        e = (e * 0.5) as Rate;                // S × S is dp<B9>: `as` checks it back into a Rate
+        e = (e * 0.5) as Rate;                // dp<B9>; range analysis proves it fits: the `as` is free
     } else {
         alarm(ALM_NO_CONVERGE);               // ran out: record it, return what there is
     }
@@ -1285,6 +1285,16 @@ state main () [] {                            // test program: wrapped in `job m
 
 // expect: ASSRTVAL = 60
 ```
+
+Its build report (`moonshot report`, architecture 5.9) keeps one check and removes two:
+
+- kept: the quotient in `saturate(h / -hdot)`, which saturates: `h / -hdot` can be far more than
+  a `Seconds` holds.
+- removed: the divide by zero in `h / -hdot`, since the `hdot >= 0.0m/s` early return means
+  `-hdot` is never 0; and the `as` in `(e * 0.5) as Rate`, since half a `Rate` is always a
+  `Rate`.
+
+The `0.1m/s` in `settle_error` also warns (W0001): it rounds to 0.09375 m/s as a `Rate`.
 
 Compile errors and checks these rules produce (illustrative diagnostics):
 

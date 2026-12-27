@@ -31,7 +31,7 @@ sub classify(h: Altitude) -> Phase {
 sub settle_error(e0: Rate) -> Rate {
     var e = e0;
     while abs(e) > 0.1m/s bound 8 {
-        e = (e * 0.5) as Rate;                // S × S is dp<B9>: `as` checks it back into a Rate
+        e = (e * 0.5) as Rate;                // dp<B9>; range analysis proves it fits: the `as` is free
     } else {
         alarm(ALM_NO_CONVERGE);               // ran out: record it, return what there is
     }
