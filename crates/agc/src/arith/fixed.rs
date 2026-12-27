@@ -370,11 +370,26 @@ impl Fixed {
         }
     }
 
-    /// Compares `a` and `b` as their difference does: both in the type of `a - b`, so
-    /// operands that differ only in bits that type can't hold compare equal. ±0 are equal.
+    /// Compares the exact values of `a` and `b`, whatever their types: bits below the coarser
+    /// scale count (semantics 3.1). ±0 are equal.
     pub fn compare(a: Fixed, b: Fixed) -> Ordering {
-        let (_, a, b) = Fixed::aligned(a, b);
-        a.cmp(&b)
+        let by_sign = a.units.signum().cmp(&b.units.signum());
+        if by_sign != Ordering::Equal || a.units == 0 {
+            return by_sign;
+        }
+        // The same sign: compare in units of the finer scale. A shift past 2^64 makes that
+        // operand's magnitude larger than any other's, which are below 2^31.
+        let by = a.ty.unit_exponent() - b.ty.unit_exponent();
+        if by.abs() > 64 {
+            let a_is_larger = by > 0;
+            return if a_is_larger == (a.units > 0) {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            };
+        }
+        let (a, b) = (i128::from(a.units), i128::from(b.units));
+        if by >= 0 { (a << by).cmp(&b) } else { a.cmp(&(b << -by)) }
     }
 
     /// The exact value as `numerator × 2^exponent`.
@@ -708,12 +723,38 @@ mod tests {
     }
 
     #[test]
-    fn comparisons_align_like_subtraction() {
+    fn comparisons_are_exact() {
         assert_eq!(Fixed::compare(sp(0, 0), Fixed::zero(Ty::dp(Scale::new(5)))), Ordering::Equal);
         assert_eq!(Fixed::compare(sp(2, 1), sp(0, 4)), Ordering::Equal);
-        assert_eq!(Fixed::compare(sp(2, 1), sp(0, 5)), Ordering::Equal);
+        assert_eq!(Fixed::compare(sp(2, 1), sp(0, 5)), Ordering::Less);
+        assert_eq!(Fixed::compare(dp(-6, 1), sp(-6, 0)), Ordering::Greater);
+        assert_eq!(Fixed::compare(sp(28, -1), dp(-14, -1)), Ordering::Less);
         assert_eq!(Fixed::compare(sp(2, 1), sp(0, 8)), Ordering::Less);
         assert_eq!(Fixed::compare(sp(0, -1), sp(0, 1)), Ordering::Less);
+        assert_eq!(Fixed::compare(sp(200, -1), sp(-200, -16383)), Ordering::Less);
+        assert_eq!(Fixed::compare(sp(-200, 1), dp(200, 1)), Ordering::Less);
+    }
+
+    /// Against f64, which holds every value here exactly (31 significant bits).
+    #[test]
+    fn comparisons_agree_with_the_exact_values() {
+        let value = |x: Fixed| {
+            let (numerator, exponent) = x.exact();
+            f64::from(numerator) * 2f64.powi(exponent)
+        };
+        let units = [0, 1, -1, 3, -5, 4096, -4097, 16383, -16383];
+        for sa in -20..=20 {
+            for sb in [-20, -3, 0, 1, 2, 14, 20] {
+                for &ua in &units {
+                    for &ub in &units {
+                        for (a, b) in [(sp(sa, ua), sp(sb, ub)), (dp(sa, ua << 14), sp(sb, ub))] {
+                            let expected = value(a).partial_cmp(&value(b)).unwrap();
+                            assert_eq!(Fixed::compare(a, b), expected, "{a} vs {b}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

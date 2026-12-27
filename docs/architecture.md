@@ -536,12 +536,12 @@ as `saturating_`/`wrapping_` operations. Where semantics.md doesn't say, it deci
   `D * S`, quotients, a narrowing `as`, and `dp` to `sp`. That's what the shifts and `DV` give.
 - **Overflow is of the exact value**: `a + b` fails if the exact sum doesn't fit its type. For a
   `dp` whose words disagree in sign, `DAS`'s upper-word overflow can differ, so the compiler makes
-  the signs agree first, or otherwise matches this.
+  the signs agree before `DAS`.
 - **`wrap` is `AD` then `TS`**: a sum past the limit comes back 2^14 units lower (2^28 for a `dp`).
-- **Comparisons align as subtraction does**, to the type of `a - b`, so ±0 compare equal, and so
-  do values that differ only below the coarser scale.
+- **Comparisons are exact**: `a < b` is decided on the true values, so bits below the coarser
+  scale count, and ±0 are equal. The compiler aligns to the finer scale, in `dp` if needed.
 - **Division** gives an `sp` at the target scale. Its guard fails when the truncated quotient's
-  magnitude exceeds 16383. `saturate` of `0 / 0` is +max; a quotient too large saturates with its
+  magnitude exceeds 16383. `saturate` of `0 / 0` is +max, the sign rule applied to +0 ÷ +0; a quotient too large saturates with its
   sign.
 - **`D * D` and `D / D` aren't modelled yet.** They're the interpreter's, and come with it.
 
