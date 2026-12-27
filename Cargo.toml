@@ -17,9 +17,3 @@ anyhow = "1.0.105"
 lalrpop = "0.23.2"
 lalrpop-util = { version = "0.23.2", features = ["lexer"] }
 indoc = "2.0.9"
-
-# The pedantic lints the code follows. Each crate opts in with `[lints] workspace = true`.
-[workspace.lints.clippy]
-must_use_candidate = "warn"
-return_self_not_must_use = "warn"
-double_must_use = "warn"

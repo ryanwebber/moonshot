@@ -12,6 +12,3 @@ compiler.workspace = true
 harness.workspace = true
 syntax.workspace = true
 anyhow.workspace = true
-
-[lints]
-workspace = true

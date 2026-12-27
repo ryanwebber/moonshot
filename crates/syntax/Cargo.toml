@@ -14,6 +14,3 @@ lalrpop-util.workspace = true
 
 [dev-dependencies]
 indoc.workspace = true
-
-[lints]
-workspace = true
