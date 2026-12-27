@@ -4,7 +4,7 @@
 
 use std::fmt::{self, Write};
 
-use agc::{Op, OperandKind};
+use agc::{Op, OperandKind, runtime::SymbolKind};
 use syntax::{Span, define_id, index::IndexVec};
 
 use crate::{
@@ -82,7 +82,7 @@ pub enum Operand {
     Label(Label),
     Const(ConstId),
     /// A name the runtime defines, written in `@asm`: `EXIT`, `ASSRTVAL`.
-    Extern(String),
+    Runtime(agc::runtime::Symbol),
 }
 
 /// What a body's static workspace holds, and how big each part is. Layout turns it into offsets.
@@ -169,7 +169,7 @@ impl fmt::Display for Operand {
             },
             Operand::Label(label) => write!(f, "{label}"),
             Operand::Const(k) => write!(f, "{k}"),
-            Operand::Extern(name) => write!(f, "{name}"),
+            Operand::Runtime(symbol) => write!(f, "{symbol}"),
         }
     }
 }
@@ -233,7 +233,8 @@ impl Lir {
                 };
                 let fits = match (op.operand(), operand) {
                     (OperandKind::None, Operand::None) => true,
-                    (_, Operand::Extern(_)) => op.operand() != OperandKind::None,
+                    (OperandKind::Code, Operand::Runtime(s)) => s.kind() == SymbolKind::Code,
+                    (OperandKind::Erasable | OperandKind::Memory, Operand::Runtime(s)) => s.kind() == SymbolKind::Erasable,
                     (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot })) => {
                         self.instances.get(*instance).is_some_and(|b| b.frame.has(*slot))
                     }

@@ -131,7 +131,7 @@ impl Builder<'_> {
             StmtKind::Asm { op, operand } => {
                 let operand = match operand {
                     hir::AsmOperand::None => mir::AsmOperand::None,
-                    hir::AsmOperand::Label(label) => mir::AsmOperand::Label(label.clone()),
+                    hir::AsmOperand::Runtime(symbol) => mir::AsmOperand::Runtime(*symbol),
                     hir::AsmOperand::Local(l) => mir::AsmOperand::Slot(self.local(*l)),
                 };
                 self.push(Stmt::Asm { op: *op, operand, span });

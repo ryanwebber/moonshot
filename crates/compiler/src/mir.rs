@@ -127,7 +127,7 @@ pub enum Stmt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AsmOperand {
     None,
-    Label(String),
+    Runtime(agc::runtime::Symbol),
     Slot(SlotId),
 }
 
@@ -254,7 +254,7 @@ impl Mir {
             }
             Stmt::Asm { op, operand, .. } => match operand {
                 AsmOperand::None => format!("asm {op}"),
-                AsmOperand::Label(label) => format!("asm {op} {label}"),
+                AsmOperand::Runtime(symbol) => format!("asm {op} {symbol}"),
                 AsmOperand::Slot(slot) => format!("asm {op} ({slot})"),
             },
         }

@@ -39,7 +39,8 @@ the analyses.
 | E0208 | A literal fits in a word (±16383) | `err_literal_out_of_range` |
 | **`@asm`** | | |
 | E0301 | The instruction is one the compiler knows (`agc::isa`) | `err_asm_unknown_instruction` |
-| E0302 | The operand is the kind the instruction takes | `err_asm_operand` |
+| E0302 | The operand is the kind the instruction takes: a variable or erasable symbol for erasable memory, a code symbol for a jump | `err_asm_operand`, `err_asm_symbol_kind` |
+| E0303 | `@asm` names only symbols the runtime defines (`agc::runtime::Symbol`) | `err_asm_unknown_symbol` |
 | **Analyses** | | |
 | E0401 | No recursion, direct or mutual: each sub has one static workspace | `err_recursion`, `err_mutual_recursion` |
 

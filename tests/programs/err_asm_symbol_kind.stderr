@@ -1,0 +1,7 @@
+error[E0302]: `TC` jumps to code, but `ASSRTVAL` is an erasable word
+ --> tests/programs/err_asm_symbol_kind.moon:4:13
+  |
+4 |     @asm TC ASSRTVAL;
+  |             ^^^^^^^^ an erasable word
+
+error: could not compile: 1 error

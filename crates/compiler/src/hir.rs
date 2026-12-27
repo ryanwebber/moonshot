@@ -100,8 +100,8 @@ pub enum StmtKind {
 
 pub enum AsmOperand {
     None,
-    /// A label the runtime defines, such as `EXIT`.
-    Label(String),
+    /// A symbol the runtime defines, such as `EXIT`.
+    Runtime(agc::runtime::Symbol),
     Local(LocalId),
 }
 
@@ -202,8 +202,8 @@ impl Hir {
                         let _ = write!(out, "@asm {op}");
                         match operand {
                             AsmOperand::None => {}
-                            AsmOperand::Label(label) => {
-                                let _ = write!(out, " {label}");
+                            AsmOperand::Runtime(symbol) => {
+                                let _ = write!(out, " {symbol}");
                             }
                             AsmOperand::Local(l) => {
                                 let _ = write!(out, " ({l})");

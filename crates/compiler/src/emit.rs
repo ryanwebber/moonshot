@@ -148,7 +148,44 @@ impl Emitter<'_> {
             }
             Operand::Label(label) => self.label(label),
             Operand::Const(k) => format!("{CONSTS} + {}", k.index()),
-            Operand::Extern(name) => name.clone(),
+            Operand::Runtime(symbol) => symbol.name().to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use agc::runtime::{Symbol, SymbolKind};
+
+    /// The labels a line of yaYUL defines: the first field, when the line doesn't start blank.
+    fn defined_labels(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter(|l| !l.starts_with([' ', '\t', '#']))
+            .filter_map(|l| l.split_whitespace().next())
+            .collect()
+    }
+
+    #[test]
+    fn every_runtime_symbol_is_defined() {
+        let template = defined_labels(include_str!("runtime/embed.agc.in"));
+        for symbol in Symbol::ALL {
+            // The start code defines these two; the LIR start items name them.
+            if matches!(symbol, Symbol::Sysmain | Symbol::Sysexit) {
+                continue;
+            }
+            assert!(template.contains(&symbol.name()), "the template doesn't define {symbol}");
+        }
+        let erasable = include_str!("runtime/embed.agc.in")
+            .lines()
+            .filter(|l| l.contains("ERASE"))
+            .filter_map(|l| l.split_whitespace().next())
+            .collect::<Vec<_>>();
+        for symbol in Symbol::ALL {
+            assert_eq!(
+                erasable.contains(&symbol.name()),
+                symbol.kind() == SymbolKind::Erasable,
+                "{symbol}'s kind doesn't match the template"
+            );
         }
     }
 }

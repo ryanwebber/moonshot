@@ -65,6 +65,8 @@ codes! {
     // `@asm`.
     UnknownInstruction = "E0301",
     AsmOperand = "E0302",
+    /// `@asm` names a symbol the runtime doesn't define.
+    UnknownRuntimeSymbol = "E0303",
 
     // The analyses.
     Recursion = "E0401",

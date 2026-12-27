@@ -6,7 +6,10 @@
 
 use std::collections::HashMap;
 
-use agc::{Op, OperandKind};
+use agc::{
+    Op, OperandKind,
+    runtime::{self, SymbolKind},
+};
 use syntax::{
     Code, Diagnostic, Diagnostics, ErrorReported, FileId, Span, ast,
     index::{Idx, IndexVec, to_u32},
@@ -351,7 +354,41 @@ impl Resolver<'_> {
                 ));
                 return None;
             }
-            (Some(ast::AsmOperand::Label(label)), _) => AsmOperand::Label(label.name.clone()),
+            (Some(ast::AsmOperand::Label(label)), kind) => {
+                let Some(symbol) = runtime::Symbol::from_name(&label.name) else {
+                    let known: Vec<&str> = runtime::Symbol::ALL.iter().map(|s| s.name()).collect();
+                    self.error(
+                        Diagnostic::error(
+                            Code::UnknownRuntimeSymbol,
+                            format!("the runtime defines no `{}`", label.name),
+                            label.span,
+                            "not a runtime symbol",
+                        )
+                        .with_help(format!("@asm can name {}", known.join(", "))),
+                    );
+                    return None;
+                };
+                let fits = match kind {
+                    OperandKind::Code => symbol.kind() == SymbolKind::Code,
+                    OperandKind::Erasable | OperandKind::Memory => symbol.kind() == SymbolKind::Erasable,
+                    OperandKind::Fixed | OperandKind::None => false,
+                };
+                if !fits {
+                    let (wants, is) = match kind {
+                        OperandKind::Code => ("jumps to code", "an erasable word"),
+                        OperandKind::Fixed => ("reads fixed memory", "not a constant"),
+                        _ => ("works on erasable memory", "code"),
+                    };
+                    self.error(Diagnostic::error(
+                        Code::AsmOperand,
+                        format!("`{op}` {wants}, but `{symbol}` is {is}"),
+                        label.span,
+                        is,
+                    ));
+                    return None;
+                }
+                AsmOperand::Runtime(symbol)
+            }
             (Some(ast::AsmOperand::Local(name)), kind) => {
                 let local = self.lookup_local(scope, name).ok()?;
                 if !matches!(kind, OperandKind::Erasable | OperandKind::Memory) {

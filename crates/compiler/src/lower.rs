@@ -44,7 +44,7 @@ pub fn lower(mir: &Mir, types: &Types) -> Lir {
         Item::Label(Label::Start(StartLabel::Main)),
         insn(Op::Tc, Operand::Label(Label::Entry(instance_of[mir.main])), None),
         Item::Label(Label::Start(StartLabel::Exit)),
-        insn(Op::Tc, Operand::Extern(agc::runtime::EXIT.to_string()), None),
+        insn(Op::Tc, Operand::Runtime(agc::runtime::Symbol::Exit), None),
     ];
     Lir {
         instances,
@@ -213,7 +213,7 @@ impl Lowerer<'_> {
             Stmt::Asm { op, operand, span } => {
                 let operand = match operand {
                     AsmOperand::None => Operand::None,
-                    AsmOperand::Label(label) => Operand::Extern(label.clone()),
+                    AsmOperand::Runtime(symbol) => Operand::Runtime(*symbol),
                     AsmOperand::Slot(s) => self.slot(*s),
                 };
                 self.emit(*op, operand, *span);

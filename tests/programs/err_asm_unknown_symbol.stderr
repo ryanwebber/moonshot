@@ -1,0 +1,9 @@
+error[E0303]: the runtime defines no `NOWHERE`
+ --> tests/programs/err_asm_unknown_symbol.moon:3:13
+  |
+3 |     @asm TC NOWHERE;
+  |             ^^^^^^^ not a runtime symbol
+  |
+  = help: @asm can name GOJAM, EXIT, SYSMAIN, SYSEXIT, ASSRTVAL, KEY, CLOCK
+
+error: could not compile: 1 error
