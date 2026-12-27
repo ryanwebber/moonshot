@@ -212,3 +212,32 @@ fn a_label_the_runtime_has_fails_to_assemble() {
         "{error:#}"
     );
 }
+
+/// What an output channel holds at the end of a run: its last write, or 0 if a GOJAM (which zeroes
+/// the output channels) came after it.
+fn channel_at_end(observation: &Observation, channel: u16) -> u16 {
+    let last = observation.writes_to(channel).last();
+    let gojam = observation.restarts.last().map(|restart| restart.cycle);
+    match (last, gojam) {
+        (Some(write), Some(gojam)) if gojam > write.cycle => 0,
+        (Some(write), _) => write.value,
+        (None, _) => 0,
+    }
+}
+
+/// Adaptation 5: a software restart (a 1202 through BAILOUT) re-issues the engine-on discrete and
+/// THRUST DRIVE. Luminary's software restart skips SETINFL and clears THRUST DRIVE.
+#[test]
+fn a_software_restart_keeps_the_engine_latched() {
+    let script = Script::to_exit().read("BOOTS").read("BAILS");
+    let Some(observation) = run("latch", &script) else { return };
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert_eq!(observation.value("BOOTS").unwrap().bits(), 1);
+    assert_eq!(observation.value("BAILS").unwrap().bits(), 1);
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    let engine = channel_at_end(&observation, 0o11);
+    let drive = channel_at_end(&observation, 0o14);
+    assert_eq!(engine & 0o30000, 0o10000, "channel 11 is {engine:05o}");
+    let writes: Vec<_> = observation.writes_to(0o14).collect();
+    assert_eq!(drive & 0o10, 0o10, "channel 14 is {drive:05o}, after {writes:?}");
+}

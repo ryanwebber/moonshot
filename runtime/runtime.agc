@@ -29,3 +29,4 @@ $runtime/adapted/phschngx.agc
 $runtime/adapted/commit.agc
 $runtime/adapted/escalate.agc
 $runtime/adapted/t5disp.agc
+$runtime/adapted/latch.agc

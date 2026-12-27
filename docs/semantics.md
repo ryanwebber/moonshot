@@ -1104,12 +1104,13 @@ part of a program is always visible and stays small.
     also corrects for the engine's response (section 17.2).
   - GOJAM zeroes channels 5, 6 and 10 to 14: the RCS jets, the engine on/off discretes, and
     THRUST DRIVE. It doesn't clear the `THRUST` counter. The runtime latches the last commanded
-    value of each absolute discrete (engine on, engine arm) in erasable that is never overlaid,
-    and the restart path re-issues it at once, with THRUST DRIVE, instead of waiting up to a cycle
-    for the job to issue it again. Luminary does the same for the engine (`ENGONFLG`, re-issued in
-    `SETINFL`). Luminary's software restart after a 1201/1202 skips that step; this runtime does
-    it on every restart. The jets aren't latched: they're off until the DAP's next cycle writes
-    them, as in Luminary.
+    engine on/off in erasable that is never overlaid (`ENGONFLG`, set by `ENGINEON` and
+    `ENGINOFF`), and the restart path re-issues it at once, with THRUST DRIVE, instead of waiting
+    up to a cycle for the job to issue it again. Luminary does the same in `SETINFL`, but its
+    software restart after a 1201/1202 skips that step and clears THRUST DRIVE; this runtime
+    re-issues them on every restart. Another absolute discrete gets a latch of its own when the
+    runtime interface adds it. The jets aren't latched: they're off until the DAP's next cycle
+    writes them, as in Luminary.
 - **`@asm`** needs a declaration:
 
   ```moonshot
