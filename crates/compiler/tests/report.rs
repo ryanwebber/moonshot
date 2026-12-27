@@ -157,3 +157,22 @@ fn json() {
         "#}
     );
 }
+
+/// Example 16.1 of docs/semantics.md, as its program test has it. The division by zero is
+/// removed (`hdot` is negative past the `if`) and so is `(e * 0.5) as Rate` (half a Rate is
+/// always a Rate); the saturated quotient is all that stays.
+#[test]
+fn example_16_1() {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("ex16_1.moon", include_str!("../../../tests/programs/ex16_1.moon"));
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    assert_eq!(
+        c.report().expect("the analyses ran").text(),
+        indoc! {"
+        Checks remaining: 1 (2 removed)
+          ex16_1.moon:21:12 in time_to_ground: quotient in `saturate(h / -hdot)` (saturates)
+            it can be -536870910..536870910, and `int` holds -16383..16383
+        "}
+    );
+}
