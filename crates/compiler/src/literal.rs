@@ -1,10 +1,64 @@
 //! Number literals: an exact decimal, rounded to the nearest value of a fixed-point type
 //! (semantics 2.3).
 
-use agc::arith::{Fixed, Precision, Scale, Ty};
-use syntax::ast::Decimal;
+use std::fmt;
 
-use crate::types::MAX_SCALE;
+use agc::arith::{Fixed, Precision, Scale, Ty, fixed::decimal};
+use syntax::{Code, Diagnostic, Diagnostics, ErrorReported, Span, ast::Decimal};
+
+use crate::types::{self, MAX_SCALE};
+
+/// A number literal as it's written, with the minus in front of it if there is one: `3`, `-0.25`.
+/// It has no type until `typeck` gives it one from where it's used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Literal {
+    pub value: Decimal,
+    pub negative: bool,
+}
+
+impl fmt::Display for Literal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sign = if self.negative { "-" } else { "" };
+        write!(f, "{sign}{}", self.value)
+    }
+}
+
+/// `literal` as a value of `ty`, or the error that it doesn't fit. Warns when rounding moves it
+/// by more than 0.1%. `span` covers the minus.
+pub fn typed(literal: Literal, ty: Ty, span: Span, diagnostics: &mut Diagnostics) -> Result<Fixed, ErrorReported> {
+    let shown = types::Ty::Num(ty);
+    let Some(value) = round(literal.value, literal.negative, ty) else {
+        let range = if ty == Ty::INT {
+            format!("`int` holds {} to {}", -agc::Word::MAX_MAGNITUDE, agc::Word::MAX_MAGNITUDE)
+        } else {
+            let limit = decimal(1, i32::from(ty.scale.exponent()));
+            format!("`{shown}` holds values strictly between -{limit} and {limit}")
+        };
+        return Err(diagnostics.emit(
+            Diagnostic::error(
+                Code::LiteralOutOfRange,
+                format!("`{literal}` doesn't fit in `{shown}`"),
+                span,
+                if literal.negative { "too negative" } else { "too large" },
+            )
+            .with_note(range),
+        ));
+    };
+    let error = relative_error(literal.value, value);
+    if error > 0.001 {
+        let (units, exponent) = value.exact();
+        diagnostics.warn(
+            Diagnostic::warning(
+                Code::LiteralRounded,
+                format!("`{literal}` is {} as an `{shown}`", decimal(units, exponent)),
+                span,
+                format!("rounded by {:.1}%", error * 100.0),
+            )
+            .with_help("a smaller scale has finer steps"),
+        );
+    }
+    Ok(value)
+}
 
 /// `value`, negated if `negative`, rounded to the nearest value of `ty`, halves away from zero.
 /// `None` if it doesn't fit.

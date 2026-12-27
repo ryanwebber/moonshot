@@ -19,6 +19,9 @@ impl TyId {
     pub const ERROR: TyId = TyId(1);
     pub const INT: TyId = TyId(2);
     pub const BOOL: TyId = TyId(3);
+    /// What `resolve` gives every expression, and a `let` without a type. `typeck` replaces each
+    /// one, and the HIR verifier rejects any left.
+    pub const UNKNOWN: TyId = TyId(4);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,6 +31,8 @@ pub enum Ty {
     /// The type of something that failed to resolve, whose error has been reported. Checks accept
     /// it wherever a type is expected, so one error doesn't cause others.
     Error,
+    /// Not checked yet: see [`TyId::UNKNOWN`].
+    Unknown,
     /// One word: +0 is false and +1 is true. Code that tests one treats −0 as false and any other
     /// word as true, but only those two are ever stored.
     Bool,
@@ -47,7 +52,7 @@ impl Ty {
     #[must_use]
     pub fn words(self) -> u32 {
         match self {
-            Ty::Unit | Ty::Error => 0,
+            Ty::Unit | Ty::Error | Ty::Unknown => 0,
             Ty::Bool => 1,
             Ty::Num(n) => match n.precision {
                 Precision::Single => 1,
@@ -70,6 +75,7 @@ impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Ty::Unit => f.write_str("()"),
+            Ty::Unknown => f.write_str("{unknown}"),
             Ty::Error => f.write_str("{error}"),
             Ty::Bool => f.write_str("bool"),
             // The programmer writes `int`, so errors say it.
@@ -110,6 +116,7 @@ impl Types {
             (TyId::ERROR, Ty::Error),
             (TyId::INT, Ty::INT),
             (TyId::BOOL, Ty::Bool),
+            (TyId::UNKNOWN, Ty::Unknown),
         ];
         for (id, ty) in fixed {
             let interned = types.intern(ty);

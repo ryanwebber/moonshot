@@ -7,17 +7,17 @@ are the target. The last section lists where the code differs from it. Those are
 simplifications to accept, or not, at checkpoint A.
 
 ```
-source ─► tokens ─► AST ─► HIR ─► MIR ─► LIR ─► Layout ─► yaYUL text
-          lexer    parser  resolve  mir_build  lower   layout   emit
-                                     analysis (recursion)
+source ─► tokens ─► AST ─► HIR ─► HIR ─► MIR ─► LIR ─► Layout ─► yaYUL text
+          lexer    parser  resolve typeck mir_build  lower   layout   emit
+                                            analysis (recursion)
 ```
 
 `compiler::compile()` in `crates/compiler/src/lib.rs` runs the whole pipeline, top to bottom,
 in one function. Every pass is a plain function. It takes the layer before it by reference,
-returns a new value, and reports diagnostics into the `Diagnostics` sink as it goes. No pass changes an earlier layer.
+returns a new value, and reports diagnostics into the `Diagnostics` sink as it goes. No pass changes an earlier layer, but `typeck`, which fills in the HIR `resolve` made.
 
 - **Errors stop at phase boundaries.** Every file is parsed, and the build stops if any of them
-  had errors. Then everything is resolved, and the build stops if that found errors. Then the
+  had errors. Then everything is resolved and type-checked, and the build stops if that found errors. Then the
   analyses run over MIR, and the backend runs only if they found nothing. Diagnostics are sorted
   by file and position before they're printed.
 - **Each layer is verified as it's built**, in debug builds and so in every test; release builds
@@ -26,16 +26,17 @@ returns a new value, and reports diagnostics into the `Diagnostics` sink as it g
   `compiler bug:` and the list. `compiler::verify::tests` breaks each invariant on purpose.
 - **Every layer can be dumped:** `moonshot build file.moon --dump=hir|mir|lir`. If an analysis
   fails, MIR still exists, so `--dump=mir` prints it before the errors; that's how to debug an
-  analysis. HIR isn't kept when resolution reports errors. The dumps include the stdlib's subs
+  analysis. HIR isn't kept when resolution or type checking reports errors. The dumps include the stdlib's subs
   (`$tests::exit_with`). They are the snapshot tests in `crates/compiler/tests/dump.rs`.
 
 The conventions are the ones in architecture.md section 5.1:
 - Arenas with typed `u32` ids (`IndexVec<FnId, Function>`, `define_id!` in `syntax::index`),
   never `Rc` graphs.
-- Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Int` and `Ty::Bool`,
-  written `int` and `bool`, plus `Unit` (a call that returns nothing) and `Error` (an expression
-  that failed to resolve, whose error is already reported). These four have fixed ids:
-  `TyId::UNIT`, `TyId::ERROR`, `TyId::INT` and `TyId::BOOL`.
+- Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Bool` and
+  `Ty::Num` (`sp<Bk>` and `dp<Bk>`; `int` is `sp<B14>`), plus `Unit` (a call that returns
+  nothing), `Error` (an expression that failed to resolve, whose error is already reported) and
+  `Unknown` (not type-checked yet). Five have fixed ids: `TyId::UNIT`, `TyId::ERROR`,
+  `TyId::INT`, `TyId::BOOL` and `TyId::UNKNOWN`.
 - Every HIR node, MIR statement and terminator has a `Span { file, lo, hi }`. A MIR block has
   none of its own: its statements and terminator carry them. An LIR instruction in a body has
   one; only the start code's have none.
@@ -85,35 +86,51 @@ enum StmtKind {
     Return(Option<Expr>), Done,                                    // Return only in subs, Done only in states
     Asm { op: agc::Op, operand },
 }
-struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value
+struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value; UNKNOWN until typeck
 enum ExprKind {
-    Int(i16), Bool(bool), Local(LocalId),
+    Num(Fixed), Bool(bool), Local(LocalId),         // Num: a literal rounded to its type
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
-    Unary { op: UnOp, operand },                    // `-` on int, `not` on bool
-    Binary { op: ArithOp, lhs, rhs },               // + - * /: both sides and the result one type
+    Unary { op: UnOp, operand },                    // `-` and abs on numbers, `not` on bool
+    Binary { op: ArithOp, lhs, rhs },               // + -: both sides and the result one number type
+    Mul { lhs, rhs },                               // a dp at the sum of the scales; one side an sp
+    Div { lhs, rhs },                               // an sp divisor; the quotient's scale from its place
+    Convert { operand, kind: Widen | Narrow },      // implicit widenings, and `as`
     Compare { op: CmpOp, lhs, rhs },                // both sides one type, the result bool
     Logic { op: LogicOp, lhs, rhs },                // and, or: the right side only when it decides
+    SetRaw { slot: u8, value },                     // $tests::set_raw: a number's words to TESTWn..
+    Literal(Literal), As { operand, to: TyId },     // only between resolve and typeck
     Error(ErrorReported),                            // stands in for a reported error; never verified
 }
 ```
 
-**Built by** `resolve`, in two passes:
+**Built by** `resolve`, in two passes, then filled in by `typeck`:
 - The first declares every function in every module, including the stdlib, which is parsed as
   the module `$tests`.
 - The second resolves the bodies. A `let` resolves its initialiser before it binds its name, so
   `let a: int = a + 1;` shadows an outer `a`. Named arguments are matched to parameters here,
-  so later layers never see argument names.
+  so later layers never see argument names. Written types become `TyId`s, but every
+  expression's type, and a `let`'s without one, is left `TyId::UNKNOWN`. A literal stays as
+  written (`ExprKind::Literal`), and an `as` unchecked (`ExprKind::As`).
+- `typeck` then walks each body in order, the one pass that changes an earlier layer. It checks
+  each expression against the type its context expects, so an error points at the operand
+  that's wrong (E0110). A literal takes its type from that context and becomes a `Num`, an
+  implicit widening becomes a `Convert`, and so does an `as`.
 
-Everything wrong with a program's names and types is reported in this pass, as many errors as
-there are in one run. Type checking is here too, rather than in a pass of its own: each
-expression is checked against the type its context expects as it's resolved, so an error
-points at the operand that's wrong (E0110). That covers:
+Everything wrong with a program's names and types is reported by these two, as many errors as
+there are in one run: `typeck` runs on HIR whose names failed too, passing over the `Error`
+nodes. `resolve` reports:
 - unknown names, subs, modules and types;
 - missing, duplicate and unknown arguments, and calls to states;
-- type mismatches, and assigning (or writing with `@asm`) anything but a `var` (E0111);
-- `return` in a state and `done` in a sub, literal ranges, constant `for` ranges with
-  `lo <= hi`, and `while` bounds;
+- assigning (or writing with `@asm`) anything but a `var` (E0111);
+- `return` in a state and `done` in a sub, literal `for` ranges with `lo <= hi`, and `while`
+  bounds;
 - `@asm` operand kinds.
+
+and `typeck`:
+- type mismatches, and implicit conversions that would lose range;
+- literals that don't fit their type, or that need one;
+- scales out of range, and the operations not supported yet (`dp * dp`, dividing by a `dp`);
+- a `return` that doesn't match the return type, and values used from subs that return none.
 
 Whether a body can reach its end without `return` or `done` (E0207, E0503) is a question about
 paths, so MIR answers it.
@@ -129,9 +146,10 @@ checks:
 - calls have the callee's arity, no duplicate arguments, and argument types that match;
 - operands have the types their operator takes, and conditions are `bool`s;
 - `return` matches the return type and appears only in subs, and `done` only in states;
-- `@asm` names only its own function's locals, and writes only `var`s.
+- `@asm` names only its own function's locals, and writes only `var`s;
+- no local or expression is left `UNKNOWN`, and no `Literal` or `As` is left.
 
-Since resolve has already type-checked the program, these checks are a second opinion, not the
+Since `typeck` has already checked the program, these checks are a second opinion, not the
 only one.
 
 **Dump:**
@@ -479,7 +497,7 @@ are fixed there.
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
-| Type checking in a pass of its own | In resolve, as each expression is resolved (E0110) | — |
+| `typecheck` turns HIR into MIR (section 4) | `typeck` fills in HIR in place, between `resolve` and `mir_build`: `resolve` leaves the types `UNKNOWN`, the literals as written and `as` unchecked. One HIR type, not an untyped and a typed one | — |
 | `moonshot dump --hir/--mir/--lir/--layout` | `moonshot build --dump=hir\|mir\|lir`, as implementation-plan.md 0b says. No layout dump | The memory report (phase 8) |
 | `Insn { span: Span }` | `Option<Span>`, since the start code has no source. The verifier requires `Some` in every body | — |
 | Emit runs yaYUL and reads the listing (section 7) | Emit stops at text, and the runtime comes from a template | Phase 2 |

@@ -1,0 +1,7 @@
+error[E0208]: a `dp<B3>` at slot 15 doesn't fit in the 16 test words
+ --> tests/programs/err_set_raw_past_the_end.moon:5:38
+  |
+5 |     $tests::set_raw(slot: 15, value: d);
+  |                                      ^ 2 words, and the last slot is 15
+
+error: could not compile: 1 error

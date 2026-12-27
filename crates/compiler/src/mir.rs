@@ -589,7 +589,7 @@ impl BodyVerifier<'_> {
                     let fits = match l {
                         Ty::Num(_) => true,
                         Ty::Bool => !op.is_ordering(),
-                        Ty::Unit | Ty::Error => false,
+                        Ty::Unit | Ty::Error | Ty::Unknown => false,
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));

@@ -1,7 +1,7 @@
 //! The Moonshot compiler. `compile` runs the whole pipeline, top to bottom:
 //!
 //! ```text
-//! source ─lex/parse─► AST ─resolve─► HIR ─build─► MIR ─analysis─► ─lower─► LIR ─layout/emit─► yaYUL
+//! source ─lex/parse─► AST ─resolve─► HIR ─typeck─► HIR ─build─► MIR ─analysis─► ─lower─► LIR ─layout/emit─► yaYUL
 //! ```
 //!
 //! Each layer is verified as it's built (in debug builds and tests). Errors are collected within a
@@ -19,6 +19,7 @@ pub mod mir;
 pub mod mir_build;
 pub mod resolve;
 pub mod symbol;
+pub mod typeck;
 pub mod types;
 pub mod verify;
 
@@ -149,17 +150,21 @@ fn run(c: &mut Compilation, entry: FileId) {
         return;
     }
 
-    // Resolve names and check types.
+    // Resolve names, then check types. Types are checked even where names failed to resolve, so
+    // one run reports both.
     let modules: Vec<ParsedModule> = files
         .iter()
         .zip(&asts)
         .map(|(&(module, file), ast)| ParsedModule { module, file, ast })
         .collect();
-    let hir = resolve::resolve(&modules, &mut c.interner, &mut c.types, &mut c.diagnostics);
+    let Some(mut hir) = resolve::resolve(&modules, &mut c.interner, &mut c.types, &mut c.diagnostics) else {
+        return;
+    };
+    typeck::check(&mut hir, &c.interner, &mut c.types, &mut c.diagnostics);
     if c.has_errors() {
         return;
     }
-    let hir = hir.expect("resolve makes HIR when there are no errors");
+    verified(|| hir.verify(&c.types));
     verified(|| hir.verify(&c.types));
 
     // MIR, and the analyses over it.

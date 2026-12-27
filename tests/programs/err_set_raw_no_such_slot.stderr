@@ -1,0 +1,7 @@
+error[E0208]: there is no test word 16
+ --> tests/programs/err_set_raw_no_such_slot.moon:4:27
+  |
+4 |     $tests::set_raw(slot: 16, value: 1);
+  |                           ^^ the test words are 0 to 15
+
+error: could not compile: 1 error

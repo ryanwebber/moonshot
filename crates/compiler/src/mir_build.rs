@@ -466,6 +466,7 @@ impl Builder<'_> {
                 return;
             }
             ExprKind::SetRaw { .. } => unreachable!("`set_raw` has no value"),
+            ExprKind::Literal(_) | ExprKind::As { .. } => unreachable!("typeck replaces these"),
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
         self.push(Stmt::Assign { dst, rv, span });

@@ -1,6 +1,7 @@
 //! HIR: the source with meaning attached. Names are resolved to ids, every expression has a type,
 //! literals are values and arguments are matched to parameters. It is still shaped like the
-//! source: nested expressions, statements in nested blocks. `resolve` builds it from the AST.
+//! source: nested expressions, statements in nested blocks. `resolve` builds it from the AST, with
+//! the types left `UNKNOWN`, and `typeck` fills them in.
 
 use std::{cmp::Ordering, fmt::Write};
 
@@ -15,6 +16,7 @@ use syntax::{
 
 use crate::{
     TEST_WORDS,
+    literal::Literal,
     symbol::{Interner, Symbol},
     types::{TyId, Types},
     verify::{VerifyError, Where},
@@ -87,6 +89,7 @@ pub enum LocalKind {
 
 pub struct Local {
     pub name: Symbol,
+    /// `Unknown` for a `let` with no type, until `typeck` gives it its initialiser's.
     pub ty: TyId,
     pub kind: LocalKind,
     pub span: Span,
@@ -155,7 +158,8 @@ pub enum AsmOperand {
 
 pub struct Expr {
     pub kind: ExprKind,
-    /// `Unit` for a call to a sub that returns nothing, `Error` for `ExprKind::Error`.
+    /// `Unit` for a call to a sub that returns nothing, `Error` for `ExprKind::Error`, `Unknown`
+    /// until `typeck`.
     pub ty: TyId,
     pub span: Span,
 }
@@ -213,6 +217,15 @@ pub enum ExprKind {
     SetRaw {
         slot: u8,
         value: Box<Expr>,
+    },
+    /// A number literal as written. Only `resolve` makes one: `typeck` gives it a type from
+    /// where it's used and makes it a `Num`.
+    Literal(Literal),
+    /// `operand as to`. Only `resolve` makes one: `typeck` makes it a `Convert`, or drops it
+    /// when the operand already has type `to`.
+    As {
+        operand: Box<Expr>,
+        to: TyId,
     },
     /// An expression that didn't resolve. Its error has been reported, and HIR with errors
     /// never goes on to MIR.
@@ -534,6 +547,15 @@ impl Dumper<'_> {
                 self.expr(value);
                 self.out.push(')');
             }
+            ExprKind::Literal(literal) => {
+                let _ = write!(self.out, "{literal}");
+            }
+            ExprKind::As { operand, to } => {
+                self.out.push_str("as<");
+                let _ = write!(self.out, "{}>(", self.types.display(*to));
+                self.expr(operand);
+                self.out.push(')');
+            }
             ExprKind::Error(_) => self.out.push_str("<error>"),
         }
     }
@@ -575,6 +597,9 @@ impl Hir {
             let params = f.locals.iter().take_while(|l| l.kind == LocalKind::Param).count();
             if params != f.params().len() || f.locals.iter().skip(params).any(|l| l.kind == LocalKind::Param) {
                 fail("the parameters aren't the first locals".to_string());
+            }
+            if let Some((l, _)) = f.locals.iter_enumerated().find(|(_, l)| l.ty == TyId::UNKNOWN) {
+                fail(format!("{l} has no type"));
             }
             v.block(f, &f.body, &mut fail);
         }
@@ -778,6 +803,7 @@ impl Verifier<'_> {
                 }
                 self.expr(f, value)
             }
+            ExprKind::Literal(_) | ExprKind::As { .. } => Err("an expression typeck didn't check".to_string()),
             ExprKind::Error(_) => Err("error expression".to_string()),
         }
     }

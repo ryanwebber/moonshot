@@ -284,6 +284,13 @@ impl Diagnostics {
         self.list.extend(other.list);
     }
 
+    /// Proof that an error has been reported, if one has: for a pass that meets a type that
+    /// failed to resolve in an earlier one.
+    #[must_use]
+    pub fn error_reported(&self) -> Option<ErrorReported> {
+        self.has_errors().then_some(ErrorReported(()))
+    }
+
     pub fn has_errors(&self) -> bool {
         self.list.iter().any(Diagnostic::is_error)
     }
