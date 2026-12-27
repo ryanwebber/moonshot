@@ -7,11 +7,14 @@
 //!
 //! After a restart, everything between the last checkpoint and the restart runs again, so a
 //! `once` call in that stretch is made again. The rule narrows the stretch to the call itself:
-//! from a `once` call, every path must reach a checkpoint (`done` or `goto`, and later `yield`)
+//! from a `once` call, every path must reach a checkpoint (`done`, `goto` or `yield`)
 //! through nothing but [`free`] statements. In a sub, which has no checkpoints, every
 //! path must reach the `return`, so the rule at the sub's call site covers the call.
 
-use syntax::{Code, Diagnostic, Diagnostics, Span, index::IndexVec};
+use syntax::{
+    Code, Diagnostic, Diagnostics, Span,
+    index::{Idx, IndexVec},
+};
 
 use crate::{
     effect::Effect,
@@ -239,17 +242,50 @@ fn hazard_after(body: &Body, run: &Run) -> Option<Hazard> {
     None
 }
 
-/// Where a restart after `call` goes back to: the state's entry, or the checkpoint before the
-/// call. `None` in a sub, whose caller decides.
-fn resume_point(body: &Body) -> Option<(Span, &'static str)> {
-    match body.kind {
-        BodyKind::State => Some((
+/// Where a restart after `call` goes back to: the checkpoints a path to the call last passed,
+/// each a `yield` or the state's entry. Empty in a sub, whose caller decides.
+fn resume_points(body: &Body, call: Point) -> Vec<(Span, &'static str)> {
+    if body.kind == BodyKind::Sub {
+        return Vec::new();
+    }
+    let mut entry = false;
+    let mut yields: Vec<Span> = Vec::new();
+    let mut seen: IndexVec<BlockId, bool> = body.blocks.iter().map(|_| false).collect();
+    seen[call.block] = true;
+    let mut stack = vec![call.block];
+    while let Some(block) = stack.pop() {
+        entry |= block == BlockId::new(0);
+        for (from, b) in body.blocks.iter_enumerated() {
+            match &b.term {
+                // A restart after this `yield` comes back to its `next`.
+                Terminator::Yield { next, span, .. } if *next == block => {
+                    if !yields.contains(span) {
+                        yields.push(*span);
+                    }
+                }
+                term if term.successors().contains(&block) && !seen[from] => {
+                    seen[from] = true;
+                    stack.push(from);
+                }
+                _ => {}
+            }
+        }
+    }
+    yields.sort_by_key(|s| s.lo);
+    let mut points = Vec::new();
+    if entry {
+        points.push((
             body.span,
             "a restart after the call goes back to the state's entry, and makes it again",
-        )),
-        BodyKind::Sub => None,
-        BodyKind::Init => unreachable!("the once rule doesn't check initialisers"),
+        ));
     }
+    for span in yields {
+        points.push((
+            span,
+            "a restart after the call comes back to this `yield`, and makes it again",
+        ));
+    }
+    points
 }
 
 fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, call: Point, hazard: &Hazard) -> Diagnostic {
@@ -261,7 +297,7 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
             Code::OnceBeforeCheckpoint,
             "a `once` call must be followed at once by a checkpoint",
             "a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice",
-            "make the call the last thing before `done` or a `goto`, and work out the `goto`'s arguments before the call",
+            "make the call the last thing before `done`, a `goto` or a `yield`, and work out what the checkpoint needs (a `goto`'s arguments, a `yield at`'s time) before the call",
         ),
         BodyKind::Sub => (
             Code::OnceNotLast,
@@ -288,7 +324,7 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
         }
         Hazard::Loop(span) => d.with_secondary(*span, "the loop comes back to the call, with no checkpoint between"),
     };
-    if let Some((span, text)) = resume_point(body) {
+    for (span, text) in resume_points(body, call) {
         d = d.with_secondary(span, text);
     }
     for (span, text) in why {

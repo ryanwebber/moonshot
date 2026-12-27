@@ -13,6 +13,6 @@ error[E0402]: a `once` call must be followed at once by a checkpoint
    |     ----------- `pulse` is `once` because of this: an `@asm` is `once` unless it declares `effect: repeatable`
    |
    = note: a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice
-   = help: make the call the last thing before `done` or a `goto`, and work out the `goto`'s arguments before the call
+   = help: make the call the last thing before `done`, a `goto` or a `yield`, and work out what the checkpoint needs (a `goto`'s arguments, a `yield at`'s time) before the call
 
 error: could not compile: 1 error
