@@ -116,8 +116,35 @@ The other types:
 | `time` | 2 words | an alias for `dp<B28, cs>`: mission time, as in TIME2/TIME1 |
 | `Option<T>` | T plus 1 word | a value that may be missing, such as a stale radar reading. `match` must handle `None`. |
 
-There are no user-defined generic types, records, arrays (beyond `vec` and `mat`), strings or
-pointers. `vec`, `mat` and `Option` are built in.
+There are no user-defined generic types, arrays (beyond `vec` and `mat`), strings or pointers.
+`vec`, `mat` and `Option` are built in.
+
+### 2.1.1 Records
+
+A record groups values that belong together, such as a navigation state. It's declared with
+`type`, so it needs no keyword of its own:
+
+```moonshot
+type NavState = {
+    position: vec<dp<B24, m>>,
+    velocity: vec<dp<B13, m/s>>,
+    at:       time,
+};
+
+let s = NavState { position: p, velocity: v, at: t };   // every field, named, any order
+let h = s.position[2];
+```
+
+- Fields can be of any type, and a `bool` field takes a whole word rather than a flagword bit. Records can
+  contain records. The size is fixed, and the fields are laid out in order, so a `vec<dp>` field is
+  the six contiguous words the interpreter loads.
+- A record is built with every field named, like a call's arguments. A field is read with `.`.
+- A record is written whole, or one field at a time. Either way the usual rules apply: one writer
+  for shared data, working copies in a job.
+- **Reads of a shared record are untorn as a whole** (section 8.3). That's what records are for:
+  values that must agree, such as a position, a velocity and the time they're valid at, can't be
+  seen half-updated.
+- There are no methods, no generic records, no equality, and no recursive records.
 
 Declarations at module level (types, constants, subs, states, jobs, tasks) are order-independent.
 
@@ -442,9 +469,13 @@ answers, so three classes:
 - `once`: repeating it does more, because it's incremental or irreversible, such as gyro torquing
   pulses, CDU drive pulses or firing a pyro.
 
-**Only runtime functions declare an effect** (section 18 lists them). A `sub`'s effect is inferred
-as the strongest effect it calls, and `@asm` counts as `once`. So the programmer never writes an
-effect, and meets them only in an error message.
+**Programs never write an effect; there's no syntax for it.** A `sub`'s effect is inferred as the
+strongest effect it calls, and `@asm` counts as `once`. The only place effects are written is the
+runtime's interface (section 18), once per runtime function, by whoever writes the binding. That's
+because the runtime is assembly copied from Luminary, and the compiler can't tell from assembly
+whether a write to an output is absolute (the throttle) or incremental (gyro torquing pulses). A
+programmer meets effects only in an error message: "`$imu::torque` is `once`; it must be followed
+by a `yield`."
 
 Along with the effect, each runtime function declares what the analyses need and the compiler
 can't see inside it: its worst-case cost, whether it uses the interpreter, and which contexts may
@@ -579,11 +610,13 @@ task's few instructions is the one window the language doesn't close. So tasks a
 half-updated earlier store. Then a re-run after a restart is harmless. Section 16.4 shows the
 pattern with the accelerometer counters.
 
-**The digital autopilot isn't a task.** Luminary's DAP runs from T5RUPT on its own fixed cycle,
-not from the Waitlist. For now it's part of the runtime, copied from Luminary. Programs talk to it
-through runtime functions and shared data, and its load is part of `@background` (section 12). If
-it's ever written in Moonshot, it will be a `task` with an annotation naming its interrupt, under
-the same rules, rather than a new kind of code.
+**The digital autopilot isn't a task.** The DAP is the LM's attitude control: about ten times a
+second it compares the LM's attitude with the commanded one, fires RCS jets, and trims the descent
+engine's gimbal. Luminary runs it from its own timer interrupt (T5RUPT), not from the Waitlist.
+It's part of the runtime, copied from Luminary. Programs command it through runtime functions
+(such as a desired attitude) and shared data, and its load is part of `@background` (section 12).
+If it's ever written in Moonshot, it will be a `task` with an annotation naming its interrupt,
+under the same rules, rather than a new kind of code.
 
 ### 8.3 Shared data
 
@@ -610,7 +643,7 @@ shared velocity: vec<dp<B13, m/s>> = [0.0, 0.0, 0.0] m/s;  // written by a job
   interrupts inhibited.
 - **Values that must agree go in one variable.** Each read is consistent with itself, but two
   reads of two variables can straddle a write. So a reading and its validity are one
-  `Option<Rate>`, not a `Rate` and a `bool`.
+  `Option<Rate>`, not a `Rate` and a `bool`, and a navigation state is one record (section 2.1.1).
 - **Stored `bool`s** are packed into flagwords, but only `bool`s with the same writer share a word.
   Setting a bit is a read-modify-write of the whole word, so a flagword written from two contexts
   could lose a bit.
@@ -1075,7 +1108,7 @@ Written instead as `state settle () [ samples: int = 0 ]` with `goto settle()`, 
 0 on every entry and the job would never finish, because a `goto` always enters afresh (6.3). A
 count that carries over is a parameter, as here, or the counter of a loop inside the state.
 
-### 16.4 Jobs, tasks and shared data
+### 16.4 Jobs, tasks, shared data and a record
 
 ```moonshot
 // A task samples the accelerometers every 2 s and starts a job to integrate them.
@@ -1084,9 +1117,19 @@ count that carries over is a parameter, as here, or the counter of a loop inside
 // the change since the last sample is current − last. If a restart repeats the task before `last`
 // is stored, the next run computes the same change again: nothing is lost or counted twice.
 
+type NavState = {
+    position: vec<dp<B24, m>>,                // ±16,777 km
+    velocity: vec<dp<B13, m/s>>,              // ±8192 m/s
+    at:       time,
+};
+
 shared pipa_last: vec<int> = [0, 0, 0];                       // written by the task
 shared delta_v:   vec<dp<B10, m/s>> = [0.0, 0.0, 0.0] m/s;    // written by the task
-shared velocity:  vec<dp<B13, m/s>> = [0.0, 0.0, 0.0] m/s;    // ±8192 m/s; written by servicer
+shared nav: NavState = NavState {                             // written by servicer
+    position: [0.0, 0.0, 0.0] m,
+    velocity: [0.0, 0.0, 0.0] m/s,
+    at:       0cs,
+};
 
 const PIPA_SCALE: sp<B-4, m/s> = 0.01 m/s;     // velocity per LM PIPA pulse (to confirm)
 
@@ -1105,8 +1148,13 @@ job servicer { priority: 20, group: 2, start: integrate(), on_error: restart }
 @deadline(1500ms)
 state integrate () [] {
     let dv = delta_v;                                    // 6 words from interrupt level: read untorn
-    let g  = $nav::gravity(at: $nav::position());        // interpretive → servicer uses FINDVAC
-    velocity = velocity + dv + g * 2s;                   // m/s + m/s + (m/s² × s); transactional
+    let g  = $nav::gravity(at: nav.position);            // interpretive → servicer uses FINDVAC
+    let v  = nav.velocity + dv + g * 2s;                 // m/s + m/s + (m/s² × s)
+    nav = NavState {                                     // one write: transactional, and readers
+        position: nav.position + (nav.velocity + v) * 1s,   // see all three fields agree
+        velocity: v,                                     // (average velocity × 2 s)
+        at:       nav.at + 2s,
+    };
     yield;                                               // committed: a restart won't add dv twice
     $dsky::refresh();                                    // idempotent
     done;
@@ -1118,7 +1166,7 @@ The compiler reports for this example:
 - `delta_v` is 6 words written at interrupt level, and `read_accs` can interrupt `servicer` in the
   middle of reading it. So the compiler reads it with interrupts inhibited, and the timing report
   shows the cost.
-- A second writer to `velocity`, or a write to `pipa_last` from a job, would be an error.
+- A second writer to `nav`, or a write to `pipa_last` from a job, would be an error.
 - Load: (`read_accs` 200 MCT + `servicer` WCET) / 2 s is added to the program's total.
 
 ### 16.5 A small P66: rate of descent, crew input, throttle
@@ -1328,6 +1376,8 @@ These answer the open questions of the first two drafts. Each is reflected in th
 8. **Ranged types** (2.5). `T in lo..hi`, inclusive. They let a check be paid once, where a value
    enters the range.
 9. **Vector intrinsics** (5.2). Element by element.
+10. **Records** (2.1.1). Declared with `type`, built with every field named, read untorn as a
+    whole. For values that must agree.
 
 The same pass also removed what the compiler can work out, or what another feature already
 covers:
@@ -1342,10 +1392,7 @@ covers:
 
 ### 17.2 Still open
 
-1. **Records.** There are no record types, so related values that must agree have to share one
-   variable (`Option<Rate>` in 16.5). A navigation state (position, velocity and time together)
-   may need a small fixed record type. Decide when porting the servicer.
-2. **Luminary facts to confirm** before building on them: `PHASCHNG`'s interrupt handling and
+1. **Luminary facts to confirm** before building on them: `PHASCHNG`'s interrupt handling and
    parameter encoding; the restart group, core set, VAC area and Waitlist counts; `DELAYJOB`;
    `CCS NEWJOB` / `CHANG1`; which output channels GOJAM resets; RADARUPT timing; the noun table
    format; `V36` fresh start; the PIPA scale.
@@ -1364,7 +1411,7 @@ These signatures are illustrative. The real set comes from the runtime work.
 | `$lr::velocity_z() -> Option<Rate>` | pure | the last landing radar sample, or `None` if stale |
 | `$lm::rod_click() -> int` | pure | +1 or −1 for the click that scheduled the task |
 | `$dps::set_thrust(value: Thrust)` | idempotent | the throttle command, latched for restarts |
-| `$nav::position() -> vec<dp<B24, m>>` | pure | the navigation state |
+| `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
 | `$nav::gravity(at: vec<dp<B24, m>>) -> vec<dp<B2, m/s2>>` | pure | interpretive |
 | `$nav::lunar_g() -> Accel` | pure | local vertical gravity |
 | `$nav::mass() -> sp<B15, kg>` | pure | the current LM mass estimate |
