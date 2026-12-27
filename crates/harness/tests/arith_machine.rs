@@ -1,0 +1,364 @@
+//! `agc::arith::machine` against yaAGC: each arithmetic instruction on random operands, with
+//! every register and word it leaves compared bit for bit.
+//!
+//! The model is the compiler's constant folder and the differential tests' oracle, so a bug in
+//! it could hide in both. This test is what guards against that (architecture section 10).
+//! `MOONSHOT_SEED` picks another seed and `MOONSHOT_CASES` how many cases each instruction gets
+//! (at most 80, which is what fits one program).
+
+use std::fmt::Write as _;
+
+use agc::{
+    Word,
+    arith::machine::{self, DoubleWord, Pair, Register},
+};
+use harness::{Oracle, Script, Toolchain, WorkDir, YaAgc, rng::Rng};
+
+const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
+const SEED_ENV: &str = "MOONSHOT_SEED";
+const CASES_ENV: &str = "MOONSHOT_CASES";
+/// What fits: the longest case (DAS, 11 words of code) in one bank.
+const MAX_CASES: usize = 80;
+/// A fixed bank's 1024 words, less the last two, which yaYUL fills with the bank's checksum.
+const BANK_WORDS: usize = 1022;
+/// The code around the cases: the GOJAM and interrupt vectors (44 words), START and EXIT.
+const FRAME_WORDS: usize = 47;
+
+/// The instructions under test.
+#[derive(Debug, Clone, Copy)]
+enum Instruction {
+    Ad,
+    Su,
+    Cs,
+    Mp,
+    Dv,
+    Das,
+    Dca,
+    Dcs,
+}
+
+#[test]
+fn ad() {
+    check(Instruction::Ad);
+}
+
+#[test]
+fn su() {
+    check(Instruction::Su);
+}
+
+#[test]
+fn cs() {
+    check(Instruction::Cs);
+}
+
+#[test]
+fn mp() {
+    check(Instruction::Mp);
+}
+
+#[test]
+fn dv() {
+    check(Instruction::Dv);
+}
+
+#[test]
+fn das() {
+    check(Instruction::Das);
+}
+
+#[test]
+fn dca() {
+    check(Instruction::Dca);
+}
+
+#[test]
+fn dcs() {
+    check(Instruction::Dcs);
+}
+
+/// A program under construction: code in fixed bank 02, constants in bank 03, erasables for the
+/// results, and what the model says each erasable holds at the end.
+#[derive(Default)]
+struct Program {
+    code: String,
+    code_words: usize,
+    constants: String,
+    constant_words: usize,
+    erasable: String,
+    expected: Vec<Expected>,
+    labels: usize,
+}
+
+struct Expected {
+    label: String,
+    word: Word,
+    case: String,
+}
+
+impl Program {
+    fn label(&mut self, prefix: char) -> String {
+        self.labels += 1;
+        format!("{prefix}{:05}", self.labels)
+    }
+
+    fn op(&mut self, op: &str, operand: &str) {
+        self.code_words += 1;
+        writeln!(self.code, "\t\t{op}\t{operand}").unwrap();
+    }
+
+    fn extended(&mut self, op: &str, operand: &str) {
+        self.op("EXTEND", "");
+        self.op(op, operand);
+    }
+
+    fn constant(&mut self, word: Word) -> String {
+        self.constant_words += 1;
+        let label = self.label('K');
+        writeln!(self.constants, "{label}\t\tOCT\t{:05o}", word.bits()).unwrap();
+        label
+    }
+
+    fn double_constant(&mut self, words: DoubleWord) -> String {
+        let label = self.constant(words.hi);
+        self.constant(words.lo);
+        label
+    }
+
+    fn erasable(&mut self) -> String {
+        let label = self.label('E');
+        writeln!(self.erasable, "{label}\t\tERASE").unwrap();
+        label
+    }
+
+    /// A copy of `word` in erasable, for the instructions whose operand must be there.
+    fn erasable_copy(&mut self, word: Word) -> String {
+        let constant = self.constant(word);
+        let copy = self.erasable();
+        self.op("CA", &constant);
+        self.op("TS", &copy);
+        copy
+    }
+
+    fn expect(&mut self, label: String, word: Word, case: &str) {
+        self.expected.push(Expected {
+            label,
+            word,
+            case: case.to_string(),
+        });
+    }
+
+    /// Saves A. `TS` stores it overflow-corrected and, on overflow, skips and leaves ±1, which
+    /// the second store records. Together they pin all 16 bits.
+    fn capture_a(&mut self, a: Register, case: &str) {
+        let stored = self.erasable();
+        let overflow = self.erasable();
+        self.op("TS", &stored);
+        self.op("CA", "ZERO");
+        self.op("TS", &overflow);
+        let ts = machine::ts(a);
+        self.expect(stored, ts.stored, case);
+        let indicator = if ts.skips { ts.a.corrected() } else { Word::PLUS_ZERO };
+        self.expect(overflow, indicator, case);
+    }
+
+    /// Saves L (`LXCH` stores it overflow-corrected), then A.
+    fn capture_pair(&mut self, pair: Pair, case: &str) {
+        let l = self.erasable();
+        self.op("LXCH", &l);
+        self.expect(l, pair.l.corrected(), case);
+        self.capture_a(pair.a, case);
+    }
+
+    fn source(&self) -> String {
+        assert!(
+            self.code_words + FRAME_WORDS <= BANK_WORDS && self.constant_words < BANK_WORDS,
+            "the program doesn't fit its banks: {} words of code, {} of constants",
+            self.code_words,
+            self.constant_words
+        );
+        let mut text = String::from("NEWJOB\t\t=\t67\n\t\tSETLOC\t100\n");
+        text.push_str(&self.erasable);
+        text.push_str("\n\t\tSETLOC\t4000\nGOJAM\t\tINHINT\n\t\tTCF\tSTART\n\t\tNOOP\n\t\tNOOP\n");
+        // Every interrupt vector, so nothing unexpected runs into the code.
+        for _ in 0..10 {
+            text.push_str("\t\tRESUME\n\t\tNOOP\n\t\tNOOP\n\t\tNOOP\n");
+        }
+        text.push_str("START\t\tCA\tNEWJOB\n");
+        text.push_str(&self.code);
+        text.push_str("EXIT\t\tCA\tNEWJOB\n\t\tTCF\tEXIT\n\n\t\tSETLOC\t6000\nZERO\t\tOCT\t0\n");
+        text.push_str(&self.constants);
+        text
+    }
+}
+
+/// An operand: often one of the words where ones' complement is interesting, otherwise any word.
+fn operand(rng: &mut Rng) -> Word {
+    const SPECIAL: [u16; 10] = [0, 0o77777, 1, 0o77776, 0o37777, 0o40000, 0o20000, 0o57777, 0o37776, 0o40001];
+    if rng.one_in(4) {
+        Word::from_bits(*rng.pick(&SPECIAL))
+    } else {
+        Word::from_bits(rng.below(1 << 15) as u16)
+    }
+}
+
+fn double(rng: &mut Rng) -> DoubleWord {
+    DoubleWord {
+        hi: operand(rng),
+        lo: operand(rng),
+    }
+}
+
+fn octal(words: DoubleWord) -> String {
+    format!("{:05o},{:05o}", words.hi.bits(), words.lo.bits())
+}
+
+fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
+    match instruction {
+        Instruction::Ad => {
+            let (x, y) = (operand(rng), operand(rng));
+            let case = format!("{:05o} AD {:05o}", x.bits(), y.bits());
+            let (kx, ky) = (program.constant(x), program.constant(y));
+            program.op("CA", &kx);
+            program.op("AD", &ky);
+            program.capture_a(machine::ad(Register::load(x), y), &case);
+        }
+        Instruction::Su => {
+            let (x, y) = (operand(rng), operand(rng));
+            let case = format!("{:05o} SU {:05o}", x.bits(), y.bits());
+            let ey = program.erasable_copy(y);
+            let kx = program.constant(x);
+            program.op("CA", &kx);
+            program.extended("SU", &ey);
+            program.capture_a(machine::su(Register::load(x), y), &case);
+        }
+        Instruction::Cs => {
+            let y = operand(rng);
+            let case = format!("CS {:05o}", y.bits());
+            let ky = program.constant(y);
+            program.op("CS", &ky);
+            program.capture_a(machine::cs(y), &case);
+        }
+        Instruction::Mp => {
+            let (x, y) = (operand(rng), operand(rng));
+            let case = format!("{:05o} MP {:05o}", x.bits(), y.bits());
+            let (kx, ky) = (program.constant(x), program.constant(y));
+            program.op("CA", &kx);
+            program.extended("MP", &ky);
+            program.capture_pair(machine::mp(Register::load(x), y), &case);
+        }
+        Instruction::Dv => {
+            let mut dividend = double(rng);
+            let divisor = operand(rng);
+            // Half the cases divide properly: |A| < |K|. The rest mostly make the AGC's nonsense.
+            if rng.one_in(2) && divisor.magnitude() > 0 {
+                let magnitude = rng.below(u64::from(divisor.magnitude())) as u16;
+                dividend.hi = Word::from_magnitude(magnitude, rng.one_in(2));
+            }
+            let case = format!("{} DV {:05o}", octal(dividend), divisor.bits());
+            let ed = program.erasable_copy(divisor);
+            let kp = program.double_constant(dividend);
+            program.extended("DCA", &kp);
+            program.extended("DV", &ed);
+            program.capture_pair(machine::dv(machine::dca(dividend), divisor), &case);
+        }
+        Instruction::Das => {
+            let (augend, addend) = (double(rng), double(rng));
+            let case = format!("{} DAS {}", octal(addend), octal(augend));
+            let (ka, kb) = (program.double_constant(augend), program.double_constant(addend));
+            let (hi, lo) = (program.erasable(), program.erasable());
+            program.op("CA", &ka);
+            program.op("TS", &hi);
+            program.op("CA", &format!("{ka} +1"));
+            program.op("TS", &lo);
+            program.extended("DCA", &kb);
+            program.op("DAS", &hi);
+            let das = machine::das(machine::dca(addend), augend);
+            program.expect(hi, das.stored.hi, &case);
+            program.expect(lo, das.stored.lo, &case);
+            program.capture_pair(
+                Pair {
+                    a: das.a,
+                    l: Register::ZERO,
+                },
+                &case,
+            );
+        }
+        Instruction::Dca | Instruction::Dcs => {
+            let words = double(rng);
+            let (mnemonic, pair) = match instruction {
+                Instruction::Dca => ("DCA", machine::dca(words)),
+                _ => ("DCS", machine::dcs(words)),
+            };
+            let case = format!("{mnemonic} {}", octal(words));
+            let k = program.double_constant(words);
+            program.extended(mnemonic, &k);
+            program.capture_pair(pair, &case);
+        }
+    }
+}
+
+fn env_number(name: &str) -> Option<u64> {
+    let text = std::env::var(name).ok()?;
+    Some(text.parse().unwrap_or_else(|_| panic!("{name}={text} isn't a number")))
+}
+
+fn check(instruction: Instruction) {
+    let toolchain = match Toolchain::locate() {
+        Ok(toolchain) => toolchain,
+        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => return,
+        Err(e) => panic!("{e:#}\n\nTo skip the tests that need yaAGC, set {SKIP_AGC_ENV}=1."),
+    };
+    let seed = env_number(SEED_ENV).unwrap_or(0x1A6C) ^ instruction as u64;
+    let cases = env_number(CASES_ENV).map_or(MAX_CASES, |n| (n as usize).min(MAX_CASES));
+
+    let mut rng = Rng::new(seed);
+    let mut program = Program::default();
+    for _ in 0..cases {
+        case(instruction, &mut program, &mut rng.fork());
+    }
+
+    let name = format!("arith_{instruction:?}").to_lowercase();
+    let mut dir = WorkDir::new(&name).unwrap();
+    let script = program
+        .expected
+        .iter()
+        .fold(Script::to_exit().max_seconds(1.0), |script, expected| {
+            script.read(&expected.label)
+        });
+    let observation = toolchain
+        .assemble(&program.source(), &dir, &name)
+        .and_then(|rope| YaAgc::new(toolchain).run(&rope, &script))
+        .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
+    assert!(
+        observation.exit.is_some(),
+        "the program didn't reach EXIT\n{}",
+        observation.transcript
+    );
+
+    let mismatches: Vec<String> = program
+        .expected
+        .iter()
+        .filter_map(|expected| {
+            let actual = observation.value(&expected.label).expect("every expected symbol is read");
+            (actual != expected.word).then(|| {
+                format!(
+                    "{}: {} is {:05o} on yaAGC, {:05o} in the model",
+                    expected.case,
+                    expected.label,
+                    actual.bits(),
+                    expected.word.bits()
+                )
+            })
+        })
+        .collect();
+    if !mismatches.is_empty() {
+        panic!(
+            "{} of {} words differ (seed {seed:#x}; program kept in {}):\n{}",
+            mismatches.len(),
+            program.expected.len(),
+            dir.keep().display(),
+            mismatches.join("\n")
+        );
+    }
+}

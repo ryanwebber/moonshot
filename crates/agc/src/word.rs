@@ -8,6 +8,9 @@ impl Word {
     pub const MASK: u16 = 0o77777;
     const SIGN: u16 = 0o40000;
 
+    pub const PLUS_ZERO: Word = Word(0);
+    pub const MINUS_ZERO: Word = Word(Self::MASK);
+
     /// The largest magnitude a single-precision word holds, 2^14 - 1.
     pub const MAX_MAGNITUDE: i16 = 0o37777;
 
@@ -50,6 +53,31 @@ impl Word {
 
     pub fn is_negative_zero(self) -> bool {
         self.0 == Self::MASK
+    }
+
+    /// Whether the sign bit is set, which it is for −0 too.
+    pub fn is_negative(self) -> bool {
+        self.0 & Self::SIGN != 0
+    }
+
+    /// The magnitude, 0 to 2^14 − 1, for either zero too.
+    pub fn magnitude(self) -> u16 {
+        if self.is_negative() { !self.0 & Self::MASK } else { self.0 }
+    }
+
+    /// The word with this magnitude and sign; `negative` with a zero magnitude gives −0.
+    ///
+    /// Panics if `magnitude` is more than 14 bits: callers compute it from words.
+    pub fn from_magnitude(magnitude: u16, negative: bool) -> Self {
+        assert!(
+            magnitude <= Self::MAX_MAGNITUDE as u16,
+            "magnitude {magnitude} doesn't fit a word"
+        );
+        if negative {
+            Self(!magnitude & Self::MASK)
+        } else {
+            Self(magnitude)
+        }
     }
 }
 

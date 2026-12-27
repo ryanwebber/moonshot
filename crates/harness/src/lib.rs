@@ -12,6 +12,7 @@
 pub mod debugger;
 pub mod oracle;
 pub mod plan;
+pub mod rng;
 
 pub use oracle::{Action, Observation, Oracle, Script, When, YaAgc};
 pub use plan::{CompileOutcome, Diagnostic, Severity, TestPlan};

@@ -526,6 +526,25 @@ ones'-complement `sp`/`dp` arithmetic, scaling, saturation, −0, and the interp
 The model is shared, so a bug in it could hide in both. The direct instruction-level comparison
 with yaAGC is what guards against that, and it runs in CI.
 
+`agc::arith` has two layers. `arith::machine` is the instructions themselves (`AD`, `SU`, `CS`,
+`TS`, `MP`, `DV`, `DAS`, `DCA`, `DCS`) on 16-bit registers and 15-bit words, bit for bit as yaAGC
+does them, overflow and quirks included. `crates/harness/tests/arith_machine.rs` compares it with
+yaAGC. `arith::fixed` is the language's arithmetic on typed values (`Fixed`, with a `Ty` of
+precision and `Scale`), exact, with the checks of semantics 3.2 as `Fault`s and `saturate`/`wrap`
+as `saturating_`/`wrapping_` operations. Where semantics.md doesn't say, it decides:
+- **Bits that are dropped are truncated toward zero**: aligning an operand to a larger scale,
+  `D * S`, quotients, a narrowing `as`, and `dp` to `sp`. That's what the shifts and `DV` give.
+- **Overflow is of the exact value**: `a + b` fails if the exact sum doesn't fit its type. For a
+  `dp` whose words disagree in sign, `DAS`'s upper-word overflow can differ, so the compiler makes
+  the signs agree first, or otherwise matches this.
+- **`wrap` is `AD` then `TS`**: a sum past the limit comes back 2^14 units lower (2^28 for a `dp`).
+- **Comparisons align as subtraction does**, to the type of `a - b`, so ±0 compare equal, and so
+  do values that differ only below the coarser scale.
+- **Division** gives an `sp` at the target scale. Its guard fails when the truncated quotient's
+  magnitude exceeds 16383. `saturate` of `0 / 0` is +max; a quotient too large saturates with its
+  sign.
+- **`D * D` and `D / D` aren't modelled yet.** They're the interpreter's, and come with it.
+
 **What isn't proved, and is said so.** The runtime code, interface costs, and `@asm` blocks are
 trusted. They're listed in every report, and kept small.
 

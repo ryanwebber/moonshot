@@ -38,6 +38,10 @@ cargo test
   compiled twice, and the two outputs must be identical.
 - **`crates/harness/tests/yaagc_patches.rs`**: one or more tests per yaAGC patch, on small
   hand-written programs in `crates/harness/tests/agc/`. Each fails on an unpatched yaAGC.
+- **`crates/harness/tests/arith_machine.rs`**: `agc::arith::machine` against yaAGC. One program
+  per instruction runs 80 random cases, and every word each one leaves is compared. Set
+  `MOONSHOT_SEED=<n>` for another seed (loop over seeds for a longer sweep); `MOONSHOT_CASES` runs
+  fewer cases.
 - **`examples_compile`**: everything in `examples/` must compile.
 
 To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. Programs
@@ -51,6 +55,13 @@ Two things in yaAGC catch hand-written programs out:
   10 ms and the AGC restarts. Use `CA`.
 - **Fill the whole interrupt vector table** (04000 to 04053). An interrupt you didn't expect, such
   as DOWNRUPT, otherwise lands in whatever code follows the vectors.
+
+And two in yaYUL:
+- **The last two words of every fixed bank are its checksum** (05776 and 05777 in bank 02).
+  yaYUL writes them over whatever was assembled there, without a warning. Keep code and constants
+  below them.
+- **`SU`, `DV`, `TS`, `LXCH`, `DAS` and the other erasable-only instructions take a 10-bit
+  address.** A constant in fixed memory is "Operand out of range": copy it to erasable first.
 
 ## Without yaYUL and yaAGC
 
