@@ -1,0 +1,33 @@
+error[E0404]: a state's initialisers may call only `repeatable` functions
+  --> tests/programs/err_once_in_initialiser.moon:6:14
+   |
+ 5 | state main () [
+   |       ---- a restart while entering `main` runs its initialisers again
+ 6 |     a: int = torque(n: 1),              // once: torque's @asm declares nothing
+   |              ^^^^^^^^^^^^ `torque` is `once`
+...
+16 |     @asm CA (x);
+   |     ----------- `torque` is `once` because of this: an `@asm` is `once` unless it declares `effect: repeatable`
+   |
+   = note: a `goto` stages the new state's values before it commits, and a restart before the commit stages them again
+   = help: make the call in the state's body, just before a checkpoint, and assign the value there
+
+error[E0404]: a state's initialisers may call only `repeatable` functions
+  --> tests/programs/err_once_in_initialiser.moon:7:14
+   |
+ 5 | state main () [
+   |       ---- a restart while entering `main` runs its initialisers again
+...
+ 7 |     b: int = torque_twice(n: 2),        // once through the chain
+   |              ^^^^^^^^^^^^^^^^^^ `torque_twice` is `once`
+...
+16 |     @asm CA (x);
+   |     ----------- `torque` is `once` because of this: an `@asm` is `once` unless it declares `effect: repeatable`
+...
+21 |     return torque(n: n);
+   |            ------------ `torque_twice` is `once` because it calls `torque`
+   |
+   = note: a `goto` stages the new state's values before it commits, and a restart before the commit stages them again
+   = help: make the call in the state's body, just before a checkpoint, and assign the value there
+
+error: could not compile: 2 errors
