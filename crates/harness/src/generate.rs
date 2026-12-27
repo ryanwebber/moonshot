@@ -1,0 +1,538 @@
+//! Random typed arithmetic, and what `agc::arith::fixed` says each expression gives: the
+//! generated half of the differential test (architecture section 10).
+//!
+//! A [`Program`] is a set of typed variables and a list of expressions over them. Each expression
+//! is built to type-check (semantics 3.1), with scales close enough that the arithmetic is
+//! interesting and far enough apart that alignment drops bits. The generator looks at the values
+//! it has so far when it picks the scale of a quotient or a conversion, so most of them fit and
+//! some don't. [`Expr::evaluate`] gives the model's answer, and [`Program::source`] the moonshot
+//! text the compiler gets.
+//!
+//! The leaves are `var`s, because the compiler knows a `var` only by its type's range (semantics
+//! 3.2); with `let`s it would fold every expression with this same model, and the AGC would
+//! check nothing.
+
+use std::fmt::{self, Write as _};
+
+use agc::arith::{Fault, Fixed, Precision, Scale, Ty};
+
+use crate::rng::Rng;
+
+/// How a `+` or `-` handles overflow (semantics 3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overflow {
+    /// A failed check.
+    Checked,
+    /// `saturate(a + b)`.
+    Saturate,
+    /// `wrap(a + b)`.
+    Wrap,
+}
+
+/// How a division or an `as` handles a result that doesn't fit: `wrap` doesn't apply to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    Checked,
+    Saturate,
+}
+
+/// A variable of a [`Program`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VarId(usize);
+
+impl fmt::Display for VarId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "v{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expr {
+    Var(VarId),
+    Neg(Box<Expr>),
+    Abs(Box<Expr>),
+    Add(Box<Expr>, Box<Expr>, Overflow),
+    Sub(Box<Expr>, Box<Expr>, Overflow),
+    /// `a * b`, with `b` single precision.
+    Mul(Box<Expr>, Box<Expr>),
+    /// `(a / b) as sp<Bk>`, with `b` single precision.
+    Div {
+        dividend: Box<Expr>,
+        divisor: Box<Expr>,
+        scale: Scale,
+        guard: Guard,
+    },
+    /// `e as T`.
+    Convert(Box<Expr>, Ty, Guard),
+}
+
+/// What an expression gives under the `continue` policy: its value, with each failed check's
+/// substitute in place of its result, and the failed checks in the order they ran.
+///
+/// The substitutes are what `saturate` would give (semantics 10.2). Under `restart` or `abort`
+/// the first failure ends the job instead: that's [`Evaluation::checked`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evaluation {
+    pub value: Fixed,
+    pub faults: Vec<Fault>,
+}
+
+impl Evaluation {
+    /// The value, or the first failed check.
+    pub fn checked(&self) -> Result<Fixed, Fault> {
+        match self.faults.first() {
+            Some(&fault) => Err(fault),
+            None => Ok(self.value),
+        }
+    }
+}
+
+impl Expr {
+    /// The model's answer, given the variables' values.
+    ///
+    /// Panics if the expression doesn't type-check (a double-precision divisor or multiplier),
+    /// which the generator never builds.
+    pub fn evaluate(&self, vars: &[Fixed]) -> Evaluation {
+        let mut faults = Vec::new();
+        let value = self.eval(vars, &mut faults);
+        Evaluation { value, faults }
+    }
+
+    fn eval(&self, vars: &[Fixed], faults: &mut Vec<Fault>) -> Fixed {
+        match self {
+            Expr::Var(id) => vars[id.0],
+            Expr::Neg(e) => -e.eval(vars, faults),
+            Expr::Abs(e) => e.eval(vars, faults).abs(),
+            Expr::Add(a, b, overflow) | Expr::Sub(a, b, overflow) => {
+                let (a, b) = (a.eval(vars, faults), b.eval(vars, faults));
+                let b = if matches!(self, Expr::Sub(..)) { -b } else { b };
+                match overflow {
+                    Overflow::Checked => {
+                        let substitute = Fixed::saturating_add(a, b);
+                        checked(faults, Fixed::checked_add(a, b), substitute)
+                    }
+                    Overflow::Saturate => Fixed::saturating_add(a, b),
+                    Overflow::Wrap => Fixed::wrapping_add(a, b),
+                }
+            }
+            Expr::Mul(a, b) => {
+                let (a, b) = (a.eval(vars, faults), b.eval(vars, faults));
+                a * b.as_sp().expect("a multiplier is single precision")
+            }
+            Expr::Div {
+                dividend,
+                divisor,
+                scale,
+                guard,
+            } => {
+                let a = dividend.eval(vars, faults);
+                let b = divisor.eval(vars, faults).as_sp().expect("a divisor is single precision");
+                let substitute = Fixed::saturating_div(a, b, *scale);
+                match guard {
+                    Guard::Checked => checked(faults, Fixed::checked_div(a, b, *scale), substitute),
+                    Guard::Saturate => substitute,
+                }
+            }
+            Expr::Convert(e, ty, guard) => {
+                let value = e.eval(vars, faults);
+                let substitute = value.saturating_convert(*ty);
+                match guard {
+                    Guard::Checked => checked(faults, value.convert(*ty), substitute),
+                    Guard::Saturate => substitute,
+                }
+            }
+        }
+    }
+
+    /// The moonshot source, fully parenthesised.
+    pub fn source(&self) -> String {
+        let mut text = String::new();
+        self.render(&mut text);
+        text
+    }
+
+    fn render(&self, out: &mut String) {
+        let binary = |out: &mut String, a: &Expr, op: &str, b: &Expr| {
+            out.push('(');
+            a.render(out);
+            write!(out, " {op} ").unwrap();
+            b.render(out);
+            out.push(')');
+        };
+        match self {
+            Expr::Var(id) => write!(out, "{id}").unwrap(),
+            Expr::Neg(e) => {
+                out.push('-');
+                e.render(out);
+            }
+            Expr::Abs(e) => {
+                out.push_str("abs(");
+                e.render(out);
+                out.push(')');
+            }
+            Expr::Add(a, b, overflow) | Expr::Sub(a, b, overflow) => {
+                let op = if matches!(self, Expr::Sub(..)) { "-" } else { "+" };
+                match overflow {
+                    Overflow::Checked => binary(out, a, op, b),
+                    Overflow::Saturate | Overflow::Wrap => {
+                        let name = if *overflow == Overflow::Wrap { "wrap" } else { "saturate" };
+                        write!(out, "{name}").unwrap();
+                        binary(out, a, op, b);
+                    }
+                }
+            }
+            Expr::Mul(a, b) => binary(out, a, "*", b),
+            Expr::Div {
+                dividend,
+                divisor,
+                scale,
+                guard,
+            } => {
+                if *guard == Guard::Saturate {
+                    out.push_str("saturate");
+                }
+                out.push('(');
+                binary(out, dividend, "/", divisor);
+                write!(out, " as {})", Ty::sp(*scale)).unwrap();
+            }
+            Expr::Convert(e, ty, guard) => {
+                if *guard == Guard::Saturate {
+                    out.push_str("saturate");
+                }
+                out.push('(');
+                e.render(out);
+                write!(out, " as {ty})").unwrap();
+            }
+        }
+    }
+}
+
+/// A checked operation's result: on failure, the failure is recorded and the substitute goes on.
+fn checked(faults: &mut Vec<Fault>, result: Result<Fixed, Fault>, substitute: Fixed) -> Fixed {
+    result.unwrap_or_else(|fault| {
+        faults.push(fault);
+        substitute
+    })
+}
+
+/// Typed variables and expressions over them, with the model's answer for each expression.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub seed: u64,
+    vars: Vec<Fixed>,
+    pub cases: Vec<Case>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub expr: Expr,
+    pub expected: Evaluation,
+}
+
+/// The shape of what [`Program::generate`] builds.
+#[derive(Debug, Clone, Copy)]
+pub struct Shape {
+    pub cases: usize,
+    /// The deepest an expression nests; a variable is depth 0.
+    pub max_depth: u32,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Shape { cases: 16, max_depth: 3 }
+    }
+}
+
+/// The scales variables are drawn from: the range Luminary's own quantities use, from B-6
+/// fractions up to B20 positions, which keeps the products and quotients of two of them within
+/// what a program would write.
+const SCALES: std::ops::RangeInclusive<i64> = -6..=20;
+
+impl Program {
+    /// A program from `seed`. The same seed always gives the same program.
+    pub fn generate(seed: u64, shape: Shape) -> Program {
+        let mut rng = Rng::new(seed);
+        let mut generator = Generator {
+            rng: &mut rng,
+            vars: Vec::new(),
+            max_depth: shape.max_depth,
+        };
+        let exprs: Vec<Expr> = (0..shape.cases).map(|_| generator.expr(shape.max_depth, false)).collect();
+        let vars = generator.vars;
+        let cases = exprs
+            .into_iter()
+            .map(|expr| {
+                let expected = expr.evaluate(&vars);
+                Case { expr, expected }
+            })
+            .collect();
+        Program { seed, vars, cases }
+    }
+
+    pub fn vars(&self) -> &[Fixed] {
+        &self.vars
+    }
+
+    /// The variables' declarations, one a line: `var v0: sp<B3> = 0.375;`.
+    pub fn declarations(&self) -> String {
+        let mut text = String::new();
+        for (index, value) in self.vars.iter().enumerate() {
+            let (numerator, exponent) = value.exact();
+            writeln!(
+                text,
+                "var {}: {} = {};",
+                VarId(index),
+                value.ty(),
+                agc::arith::fixed::decimal(numerator, exponent)
+            )
+            .unwrap();
+        }
+        text
+    }
+}
+
+struct Generator<'a> {
+    rng: &'a mut Rng,
+    vars: Vec<Fixed>,
+    max_depth: u32,
+}
+
+impl Generator<'_> {
+    /// An expression at most `depth` deep; single precision if `sp`.
+    fn expr(&mut self, depth: u32, sp: bool) -> Expr {
+        // Leaves get likelier further down, and the top is never one.
+        if depth == 0 || (depth < self.max_depth && self.rng.one_in(u64::from(depth) + 1)) {
+            return self.var(sp, None);
+        }
+        let below = depth - 1;
+        // Weights: + and - most (they're most of real code), then the rest evenly. `*` makes a
+        // `dp`, so it isn't a choice where an `sp` is needed.
+        let choice = self.rng.below(if sp { 9 } else { 11 });
+        match choice {
+            0..=2 => {
+                let (a, b) = self.operands(below, sp);
+                Expr::Add(Box::new(a), Box::new(b), self.overflow())
+            }
+            3..=4 => {
+                let (a, b) = self.operands(below, sp);
+                Expr::Sub(Box::new(a), Box::new(b), self.overflow())
+            }
+            5 => Expr::Neg(Box::new(self.expr(below, sp))),
+            6 => Expr::Abs(Box::new(self.expr(below, sp))),
+            7 => self.div(below),
+            8 => self.convert(below, sp),
+            _ => {
+                let a = self.expr(below, false);
+                let b = self.expr(below, true);
+                Expr::Mul(Box::new(a), Box::new(b))
+            }
+        }
+    }
+
+    /// Two operands for `+` or `-`: the second is a variable near the first's scale half the
+    /// time, so values meet both at the same scale and a few bits apart.
+    fn operands(&mut self, depth: u32, sp: bool) -> (Expr, Expr) {
+        let a = self.expr(depth, sp);
+        let b = if self.rng.one_in(2) {
+            let near = self.ty(&a).scale.exponent() + self.rng.range(-3, 3) as i16;
+            self.var(sp, Some(Scale::new(near)))
+        } else {
+            self.expr(depth, sp)
+        };
+        if self.rng.one_in(2) { (a, b) } else { (b, a) }
+    }
+
+    fn overflow(&mut self) -> Overflow {
+        match self.rng.below(6) {
+            0 => Overflow::Saturate,
+            1 => Overflow::Wrap,
+            _ => Overflow::Checked,
+        }
+    }
+
+    fn guard(&mut self) -> Guard {
+        if self.rng.one_in(4) { Guard::Saturate } else { Guard::Checked }
+    }
+
+    /// A division into a scale that, three times in four, holds the quotient.
+    fn div(&mut self, depth: u32) -> Expr {
+        let dividend = self.expr(depth, false);
+        let divisor = self.expr(depth, true);
+        let (a, b) = (self.value(&dividend), self.value(&divisor));
+        let scale = match (magnitude_exponent(a), magnitude_exponent(b)) {
+            // log2 |a / b| < ea − eb + 1.
+            (Some(ea), Some(eb)) if self.rng.below(4) != 0 => ea - eb + 1 + self.rng.range(0, 2) as i32,
+            (Some(ea), Some(eb)) => ea - eb + self.rng.range(-3, 0) as i32,
+            _ => i32::from(Scale::quotient(self.ty(&dividend).scale, self.ty(&divisor).scale).exponent()),
+        };
+        Expr::Div {
+            dividend: Box::new(dividend),
+            divisor: Box::new(divisor),
+            scale: Scale::new(scale.clamp(-14, 28) as i16),
+            guard: self.guard(),
+        }
+    }
+
+    /// An `as` to a type near the value: one that holds it three times in four.
+    fn convert(&mut self, depth: u32, sp: bool) -> Expr {
+        let e = self.expr(depth, false);
+        let value = self.value(&e);
+        let precision = if sp || self.rng.one_in(2) {
+            Precision::Single
+        } else {
+            Precision::Double
+        };
+        let exponent = match magnitude_exponent(value) {
+            Some(exponent) if self.rng.below(4) != 0 => exponent + self.rng.range(0, 3) as i32,
+            Some(exponent) => exponent - self.rng.range(1, 3) as i32,
+            None => i32::from(self.ty(&e).scale.exponent()) + self.rng.range(-3, 3) as i32,
+        };
+        let ty = Ty {
+            precision,
+            scale: Scale::new(exponent.clamp(-14, 28) as i16),
+        };
+        Expr::Convert(Box::new(e), ty, self.guard())
+    }
+
+    /// A new variable: `sp` three times in four (always if `sp`), at `scale` or a random one.
+    fn var(&mut self, sp: bool, scale: Option<Scale>) -> Expr {
+        let precision = if sp || self.rng.below(4) != 0 {
+            Precision::Single
+        } else {
+            Precision::Double
+        };
+        let scale = scale.unwrap_or_else(|| Scale::new(self.rng.range(*SCALES.start(), *SCALES.end()) as i16));
+        let ty = Ty { precision, scale };
+        let max = precision.max_units();
+        // A quarter of the values are the ones where arithmetic goes wrong if it's going to.
+        let units = if self.rng.one_in(4) {
+            *self.rng.pick(&[0, 1, -1, max, -max, max / 2, -(max / 2) - 1, max - 1])
+        } else {
+            self.rng.range(-i64::from(max), i64::from(max)) as i32
+        };
+        let value = Fixed::from_units(ty, units).expect("units are within the type's range");
+        self.vars.push(value);
+        Expr::Var(VarId(self.vars.len() - 1))
+    }
+
+    fn value(&self, e: &Expr) -> Fixed {
+        e.evaluate(&self.vars).value
+    }
+
+    fn ty(&self, e: &Expr) -> Ty {
+        self.value(e).ty()
+    }
+}
+
+/// `e` with |value| < 2^e and |value| ≥ 2^(e−1), or `None` for zero.
+fn magnitude_exponent(value: Fixed) -> Option<i32> {
+    let (numerator, exponent) = value.exact();
+    (numerator != 0).then(|| exponent + (32 - numerator.unsigned_abs().leading_zeros()) as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_seed_gives_the_same_program() {
+        let a = Program::generate(7, Shape::default());
+        let b = Program::generate(7, Shape::default());
+        assert_eq!(a.declarations(), b.declarations());
+        let sources = |p: &Program| p.cases.iter().map(|c| c.expr.source()).collect::<Vec<_>>();
+        assert_eq!(sources(&a), sources(&b));
+        assert_ne!(sources(&a), sources(&Program::generate(8, Shape::default())));
+    }
+
+    #[test]
+    fn rendering() {
+        let v = |i| Box::new(Expr::Var(VarId(i)));
+        let e = Expr::Div {
+            dividend: Box::new(Expr::Mul(v(0), Box::new(Expr::Neg(v(1))))),
+            divisor: Box::new(Expr::Add(v(2), v(3), Overflow::Wrap)),
+            scale: Scale::new(-2),
+            guard: Guard::Saturate,
+        };
+        assert_eq!(e.source(), "saturate(((v0 * -v1) / wrap(v2 + v3)) as sp<B-2>)");
+        let e = Expr::Convert(Box::new(Expr::Abs(v(0))), Ty::dp(Scale::new(9)), Guard::Checked);
+        assert_eq!(e.source(), "(abs(v0) as dp<B9>)");
+    }
+
+    #[test]
+    fn declarations_are_exact() {
+        let program = Program {
+            seed: 0,
+            vars: vec![
+                Fixed::from_units(Ty::sp(Scale::new(0)), 6144).unwrap(),
+                Fixed::from_units(Ty::dp(Scale::new(24)), -3).unwrap(),
+            ],
+            cases: Vec::new(),
+        };
+        assert_eq!(
+            program.declarations(),
+            "var v0: sp<B0> = 0.375;\nvar v1: dp<B24> = -0.1875;\n"
+        );
+    }
+
+    #[test]
+    fn continue_substitutes_and_records_each_failure() {
+        let max = Fixed::limit(Ty::sp(Scale::new(0)), false);
+        let one = Fixed::from_units(Ty::sp(Scale::new(0)), 1).unwrap();
+        let vars = [max, one];
+        let v = |i| Box::new(Expr::Var(VarId(i)));
+        // (max + 1) fails and gives max; max − (max + 1) is then 0, and fits.
+        let e = Expr::Sub(v(0), Box::new(Expr::Add(v(0), v(1), Overflow::Checked)), Overflow::Checked);
+        let evaluation = e.evaluate(&vars);
+        assert_eq!(evaluation.faults, vec![Fault::Overflow]);
+        assert!(evaluation.value.is_zero());
+        assert_eq!(evaluation.checked(), Err(Fault::Overflow));
+        // The same with saturate inside: no failure at all.
+        let e = Expr::Sub(v(0), Box::new(Expr::Add(v(0), v(1), Overflow::Saturate)), Overflow::Checked);
+        assert_eq!(e.evaluate(&vars).checked(), Ok(Fixed::zero(Ty::sp(Scale::new(0)))));
+    }
+
+    /// Over many seeds, every kind of expression and every failure comes up, and most
+    /// expressions pass: a generator that only made failures would test only the checks.
+    #[test]
+    fn programs_cover_the_arithmetic() {
+        let mut kinds = [0usize; 8];
+        let mut faults = [0usize; 4];
+        let mut passing = 0;
+        let mut total = 0;
+        for seed in 0..200 {
+            let program = Program::generate(seed, Shape::default());
+            for case in &program.cases {
+                total += 1;
+                count_kinds(&case.expr, &mut kinds);
+                match case.expected.checked() {
+                    Ok(value) => {
+                        passing += 1;
+                        assert!(Fixed::from_units(value.ty(), value.units()).is_some());
+                    }
+                    Err(fault) => faults[fault as usize] += 1,
+                }
+            }
+        }
+        assert!(kinds.iter().all(|&n| n > 100), "kinds of expression: {kinds:?}");
+        assert!(faults.iter().all(|&n| n > 10), "failures: {faults:?}");
+        let share = passing as f64 / total as f64;
+        assert!((0.5..0.9).contains(&share), "{passing} of {total} pass");
+    }
+
+    fn count_kinds(e: &Expr, kinds: &mut [usize; 8]) {
+        let (kind, children): (usize, Vec<&Expr>) = match e {
+            Expr::Var(_) => (0, vec![]),
+            Expr::Neg(a) => (1, vec![a]),
+            Expr::Abs(a) => (2, vec![a]),
+            Expr::Add(a, b, _) => (3, vec![a, b]),
+            Expr::Sub(a, b, _) => (4, vec![a, b]),
+            Expr::Mul(a, b) => (5, vec![a, b]),
+            Expr::Div { dividend, divisor, .. } => (6, vec![dividend, divisor]),
+            Expr::Convert(a, ..) => (7, vec![a]),
+        };
+        kinds[kind] += 1;
+        for child in children {
+            count_kinds(child, kinds);
+        }
+    }
+}

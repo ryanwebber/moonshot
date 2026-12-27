@@ -10,6 +10,7 @@
 //! [`CompileOutcome`].
 
 pub mod debugger;
+pub mod generate;
 pub mod oracle;
 pub mod plan;
 pub mod rng;
