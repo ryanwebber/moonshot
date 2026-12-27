@@ -4,4 +4,5 @@ state main () [] {
     let a: int = 1;
     let a: int = a + 2;
     $tests::exit_with(value: a);
+    done;
 }

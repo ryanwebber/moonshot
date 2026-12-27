@@ -46,7 +46,7 @@ fn errors_in_several_functions_are_all_reported() {
 fn recursion_points_at_every_call_in_the_cycle() {
     let text = indoc! {"
         state main () [] {
-            $tests::exit_with(value: even(n: 1));
+            $tests::exit_with(value: even(n: 1)); done;
         }
 
         sub even(n: int) -> int {

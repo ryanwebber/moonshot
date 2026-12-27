@@ -1,7 +1,7 @@
 //! Types, interned into a table so they compare by id.
 //!
-//! Phase 0 has one type of value, `int`: a single word at scale B14, no
-//! unit. `Unit` is the type of a call to a sub that returns nothing, and `Error` the type of an
+//! So far there are two types of value: `int`, a single word at scale B14 with no unit, and
+//! `bool`. `Unit` is the type of a call to a sub that returns nothing, and `Error` the type of an
 //! expression that didn't resolve. Phase 1 adds fixed point, units, ranges, records and options
 //! as more variants of `Ty`.
 
@@ -16,6 +16,7 @@ impl TyId {
     pub const UNIT: TyId = TyId(0);
     pub const ERROR: TyId = TyId(1);
     pub const INT: TyId = TyId(2);
+    pub const BOOL: TyId = TyId(3);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,6 +28,9 @@ pub enum Ty {
     Error,
     /// One word, scale B14, no unit: whole numbers from −16383 to 16383.
     Int,
+    /// One word: +0 is false and +1 is true. Code that tests one treats −0 as false and any other
+    /// word as true, but only those two are ever stored.
+    Bool,
 }
 
 impl Ty {
@@ -35,7 +39,7 @@ impl Ty {
     pub fn words(self) -> u32 {
         match self {
             Ty::Unit | Ty::Error => 0,
-            Ty::Int => 1,
+            Ty::Int | Ty::Bool => 1,
         }
     }
 
@@ -44,6 +48,7 @@ impl Ty {
     pub fn from_source_name(name: &str) -> Option<Ty> {
         match name {
             "int" => Some(Ty::Int),
+            "bool" => Some(Ty::Bool),
             _ => None,
         }
     }
@@ -55,6 +60,7 @@ impl fmt::Display for Ty {
             Ty::Unit => "()",
             Ty::Error => "{error}",
             Ty::Int => "int",
+            Ty::Bool => "bool",
         })
     }
 }
@@ -78,7 +84,13 @@ impl Types {
             tys: IndexVec::new(),
             ids: HashMap::new(),
         };
-        for (id, ty) in [(TyId::UNIT, Ty::Unit), (TyId::ERROR, Ty::Error), (TyId::INT, Ty::Int)] {
+        let fixed = [
+            (TyId::UNIT, Ty::Unit),
+            (TyId::ERROR, Ty::Error),
+            (TyId::INT, Ty::Int),
+            (TyId::BOOL, Ty::Bool),
+        ];
+        for (id, ty) in fixed {
             let interned = types.intern(ty);
             debug_assert_eq!(interned, id);
         }
@@ -110,8 +122,10 @@ mod tests {
     fn interning_gives_one_id_per_type() {
         let mut types = Types::new();
         assert_eq!(types.intern(Ty::Int), TyId::INT);
+        assert_eq!(types.intern(Ty::Bool), TyId::BOOL);
         assert_eq!(types.intern(Ty::Unit), TyId::UNIT);
         assert_eq!(types.get(TyId::ERROR), Ty::Error);
         assert_eq!(types.display(TyId::INT).to_string(), "int");
+        assert_eq!(types.display(TyId::BOOL).to_string(), "bool");
     }
 }

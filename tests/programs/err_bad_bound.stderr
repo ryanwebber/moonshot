@@ -1,0 +1,9 @@
+error[E0506]: a `while` bound must be at least 1, but this is 0
+ --> tests/programs/err_bad_bound.moon:4:23
+  |
+4 |     while a < 3 bound 0 {
+  |                       ^ the body could never run
+  |
+  = note: the bound is the most times the body runs
+
+error: could not compile: 1 error

@@ -12,11 +12,18 @@
 //!   a spurious extra error fails the test.
 //! - `// expect-timeout: SECONDS`: it runs, and doesn't reach `EXIT` within `SECONDS` of AGC
 //!   time.
+//! - `// expect-alarm: CODE...`: up to three octal alarm codes, what `FAILREG` holds when the run
+//!   reaches `EXIT`: the first failed check, the second, and the most recent. It may stand alone
+//!   or go with `expect:` lines. Without it, a run that reaches `EXIT` must leave `FAILREG`
+//!   clear, so a check that fails unexpectedly fails the test, except for a FAILREG word an
+//!   `expect:` line names.
 //!
 //! A program that fails to compile can also have a snapshot of its rendered diagnostics beside
 //! it, `<name>.stderr`. `MOONSHOT_BLESS=1` writes or rewrites the snapshots.
 
 use std::path::{Path, PathBuf};
+
+use agc::runtime::FAILREG_WORDS;
 
 use crate::oracle::{Observation, Script, cycles};
 
@@ -78,6 +85,8 @@ impl Diagnostic {
 pub struct TestPlan {
     pub path: PathBuf,
     pub expectation: Expectation,
+    /// What `FAILREG`'s words hold at `EXIT`: the alarm codes, then +0s.
+    pub alarms: [u16; 3],
 }
 
 impl TestPlan {
@@ -85,6 +94,7 @@ impl TestPlan {
         let mut values = Vec::new();
         let mut errors = Vec::new();
         let mut timeout = None;
+        let mut alarms = None;
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -96,22 +106,28 @@ impl TestPlan {
             } else if let Some(rest) = line.strip_prefix("expect-timeout:") {
                 let seconds: f64 = rest.trim().parse().map_err(|e| format!("bad timeout in `{line}`: {e}"))?;
                 timeout = Some(seconds);
+            } else if let Some(rest) = line.strip_prefix("expect-alarm:") {
+                alarms = Some(parse_alarms(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             }
         }
 
-        let expectation = match (values.is_empty(), errors.is_empty(), timeout) {
+        if alarms.is_some() && values.iter().any(|(s, _)| FAILREG_WORDS.contains(&s.as_str())) {
+            return Err("`expect-alarm:` and an `expect:` of a FAILREG word can't go together".into());
+        }
+        let expectation = match (values.is_empty() && alarms.is_none(), errors.is_empty(), timeout) {
             (false, true, None) => Expectation::Values(values),
             (true, false, None) => Expectation::Errors(errors),
             (true, true, Some(seconds)) => Expectation::Timeout { seconds },
             _ => {
                 return Err(
-                    "needs exactly one kind of expectation: `expect:` lines, `expect-error:` lines or `expect-timeout:`".into(),
+                    "needs exactly one kind of expectation: `expect:` and `expect-alarm:` lines, `expect-error:` lines or `expect-timeout:`".into(),
                 );
             }
         };
         Ok(Self {
             path: path.to_path_buf(),
             expectation,
+            alarms: alarms.unwrap_or_default(),
         })
     }
 
@@ -129,7 +145,9 @@ impl TestPlan {
             Expectation::Values(values) => Some(
                 values
                     .iter()
-                    .fold(Script::to_exit(), |script, (symbol, _)| script.read(symbol)),
+                    .map(|(symbol, _)| symbol.as_str())
+                    .chain(FAILREG_WORDS)
+                    .fold(Script::to_exit(), Script::read),
             ),
             Expectation::Timeout { seconds } => Some(Script::to_exit().max_seconds(*seconds)),
         }
@@ -191,6 +209,17 @@ impl TestPlan {
                         Some(got) => Some(format!("{symbol} = {got}, expected {want}")),
                         None => Some(format!("{symbol} wasn't read")),
                     })
+                    .chain(
+                        FAILREG_WORDS
+                            .iter()
+                            .zip(self.alarms)
+                            .filter(|(word, _)| !expected.iter().any(|(s, _)| s == *word))
+                            .filter_map(|(&symbol, want)| match observation.value(symbol) {
+                                Some(got) if got.bits() == want => None,
+                                Some(got) => Some(format!("{symbol} = {:05o}, expected {want:05o}", got.bits())),
+                                None => Some(format!("{symbol} wasn't read")),
+                            }),
+                    )
                     .collect();
                 if mismatches.is_empty() {
                     Ok(())
@@ -242,6 +271,19 @@ impl ExpectedError {
     }
 }
 
+/// Up to three octal alarm codes, separated by spaces.
+fn parse_alarms(text: &str) -> Result<[u16; 3], String> {
+    let mut alarms = [0; 3];
+    let codes: Vec<&str> = text.split_whitespace().collect();
+    if codes.is_empty() || codes.len() > alarms.len() {
+        return Err("needs one to three alarm codes".into());
+    }
+    for (slot, code) in alarms.iter_mut().zip(codes) {
+        *slot = u16::from_str_radix(code, 8).map_err(|e| format!("{code}: {e}"))?;
+    }
+    Ok(alarms)
+}
+
 /// `4:12 message`, or just `message`.
 fn parse_expected_error(text: &str) -> ExpectedError {
     let located = text.split_once(' ').and_then(|(at, rest)| {
@@ -262,6 +304,8 @@ fn parse_expected_error(text: &str) -> ExpectedError {
 
 #[cfg(test)]
 mod tests {
+    use agc::Word;
+
     use super::*;
 
     fn plan(source: &str) -> Result<TestPlan, String> {
@@ -304,6 +348,46 @@ mod tests {
         assert!(plan("fn main() {}\n").is_err());
     }
 
+    #[test]
+    fn parses_alarms() {
+        let p = plan("// expect-alarm: 3005 3001\n").unwrap();
+        assert_eq!(p.expectation, Expectation::Values(Vec::new()));
+        assert_eq!(p.alarms, [0o3005, 0o3001, 0]);
+        let p = plan("// expect: A = 1\n// expect-alarm: 03002\n").unwrap();
+        assert_eq!(p.expectation, Expectation::Values(vec![("A".into(), 1)]));
+        assert_eq!(p.alarms, [0o3002, 0, 0]);
+        assert_eq!(plan("// expect: A = 1\n").unwrap().alarms, [0; 3]);
+        assert!(plan("// expect-alarm:\n").is_err());
+        assert!(plan("// expect-alarm: 1 2 3 4\n").is_err());
+        assert!(plan("// expect-alarm: 9\n").is_err());
+        assert!(plan("// expect-alarm: 3001\n// expect-timeout: 2\n").is_err());
+    }
+
+    #[test]
+    fn a_run_leaves_failreg_as_expected() {
+        let observe = |words: [u16; 3]| Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .iter()
+                .zip(words)
+                .map(|(s, w)| (s.to_string(), Word::from_bits(w)))
+                .collect(),
+            ..Observation::default()
+        };
+        let quiet = plan("// expect-alarm: 3005\n").unwrap();
+        assert_eq!(quiet.check_run(&observe([0o3005, 0, 0])), Ok(()));
+        let err = quiet.check_run(&observe([0o3005, 0o3001, 0])).unwrap_err();
+        assert!(err.contains("FAILREG1 = 03001, expected 00000"), "{err}");
+        // With no `expect-alarm:`, an alarm fails the run.
+        let none = plan("// expect: A = 0\n").unwrap();
+        let mut o = observe([0o3001, 0, 0]);
+        o.symbols.push(("A".into(), Word::from_bits(0)));
+        assert!(none.check_run(&o).unwrap_err().contains("FAILREG = 03001"));
+        // An `expect:` of a FAILREG word checks that word instead.
+        let named = plan("// expect: FAILREG = 63\n").unwrap();
+        assert_eq!(named.check_run(&observe([0o77, 0, 0])), Ok(()));
+        assert!(plan("// expect: FAILREG = 63\n// expect-alarm: 77\n").is_err());
+    }
     #[test]
     fn a_located_error_must_be_at_its_line_and_column() {
         let p = plan("// expect-error: 4:12 error[E0002]: unexpected\n").unwrap();

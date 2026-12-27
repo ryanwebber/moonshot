@@ -7,6 +7,7 @@
 //! Each layer is verified as it's built (in debug builds and tests). Errors are collected within a
 //! phase and stop the pipeline at the end of it.
 
+pub mod alarm;
 pub mod analysis;
 pub mod emit;
 pub mod hir;
@@ -89,6 +90,12 @@ impl Compilation {
         self.assembly.as_deref()
     }
 
+    /// The LIR, if the compiler got as far as building it.
+    #[must_use]
+    pub fn lir(&self) -> Option<&Lir> {
+        self.lir.as_ref()
+    }
+
     /// The text form of a layer, if the compiler got as far as building it.
     #[must_use]
     pub fn dump(&self, stage: Stage) -> Option<String> {
@@ -151,8 +158,12 @@ fn run(c: &mut Compilation, entry: FileId) {
     verified(|| hir.verify());
 
     // MIR, and the analyses over it.
-    let mir = mir_build::build(&hir, &mut c.interner);
+    let mir = mir_build::build(&hir, &mut c.interner, &mut c.diagnostics);
     c.hir = Some(hir);
+    if c.has_errors() {
+        c.mir = Some(mir);
+        return;
+    }
     verified(|| mir.verify());
     let calls = analysis::CallGraph::build(&mir);
     analysis::check_recursion(&mir, &calls, &c.interner, &mut c.diagnostics);

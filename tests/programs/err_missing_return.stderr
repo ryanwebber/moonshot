@@ -1,9 +1,12 @@
-error[E0207]: `f` never returns a value
- --> tests/programs/err_missing_return.moon:4:5
+error[E0207]: `f` can reach its end without returning a value
+ --> tests/programs/err_missing_return.moon:6:1
   |
 4 | sub f() -> int {
-  |     ^ declared to return int
+  |     - declared to return a value
+...
+6 | }
+  | ^ a path gets here
   |
-  = help: end it with `return <value>;`
+  = help: end every path with `return <value>;`
 
 error: could not compile: 1 error

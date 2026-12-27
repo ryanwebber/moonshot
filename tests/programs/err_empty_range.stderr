@@ -1,0 +1,9 @@
+error[E0505]: the range 3..2 is empty
+ --> tests/programs/err_empty_range.moon:3:14
+  |
+3 |     for i in 3..2 {
+  |              ^^^^ the loop would never run
+  |
+  = note: a range includes both ends, and goes up: `0..2` is 0, 1 and 2
+
+error: could not compile: 1 error

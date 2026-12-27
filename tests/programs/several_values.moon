@@ -6,4 +6,5 @@ state main () [] {
     @asm CAE (p);
     @asm XCH FAILREG;
     $tests::exit_with(value: 42);
+    done;
 }

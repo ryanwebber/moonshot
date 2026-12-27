@@ -16,18 +16,20 @@ the analyses.
 | E0001 | A character that isn't part of any token | `err_invalid_character` |
 | E0002 | A syntax error. This includes the removed `prog` and `inc` | `err_syntax`, `err_include_removed` |
 | E0003 | A literal must be a whole number for now: no fractions and no units | `err_fractional_literal` |
-| E0004 | A form that parses but has no meaning yet (state `[values]`) | `err_state_values` |
+| E0004 | A form that parses but has no meaning yet (state `[values]`; `as`, `*` and `/` until the fixed-point types) | `err_state_values` |
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | **Names and types** | | |
 | E0101 | A function is defined twice in one module | `err_duplicate_function` |
 | E0102 | A program has a `state main` | `err_no_main` |
-| E0103 | A type name must be a known type (`int`) | `err_unknown_type` |
-| E0104 | A name must be a parameter or a `let` in scope | `err_unknown_name` |
+| E0103 | A type name must be a known type (`int`, `bool`) | `err_unknown_type` |
+| E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope | `err_unknown_name` |
 | E0105 | A called sub must exist | `err_unknown_sub` |
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
 | E0107 | A parameter is declared once | `err_duplicate_parameter` |
 | E0108 | A state can't be called; states are entered with `goto` (phase 3) | `err_call_to_state` |
 | E0109 | `main` must be a state with no parameters: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters` |
+| E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch` |
+| E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand | `err_assign_to_let`, `err_asm_writes_parameter` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument` |
 | E0202 | An argument is given once | `err_duplicate_argument` |
@@ -35,7 +37,7 @@ the analyses.
 | E0204 | A call used as a value must return one | `err_void_call_as_value` |
 | E0205 | A sub with no return type returns no value | `err_unexpected_return_value` |
 | E0206 | A sub with a return type returns a value | `err_missing_return_value` |
-| E0207 | A sub with a return type ends in `return` | `err_missing_return` |
+| E0207 | Every path through a sub with a return type ends in `return` (found on MIR, so a path after a `return` or a `done` is no path) | `err_missing_return` |
 | E0208 | A literal fits in a word (±16383) | `err_literal_out_of_range` |
 | **`@asm`** | | |
 | E0301 | The instruction is one the compiler knows (`agc::isa`) | `err_asm_unknown_instruction` |
@@ -43,6 +45,13 @@ the analyses.
 | E0303 | `@asm` names only symbols the runtime defines (`agc::runtime::Symbol`) | `err_asm_unknown_symbol` |
 | **Analyses** | | |
 | E0401 | No recursion, direct or mutual: each sub has one static workspace | `err_recursion`, `err_mutual_recursion` |
+| **Control flow** | | |
+| E0501 | A state ends with `done` (or, later, `goto`), never `return` | `err_return_in_state` |
+| E0502 | Only a state can be `done` | `err_done_in_sub` |
+| E0503 | Every path through a state ends in `done` | `err_missing_done` |
+| E0504 | A `for` range and a `while` bound are constants | `err_not_constant` |
+| E0505 | A `for` range isn't empty: `lo..hi` needs `lo <= hi` | `err_empty_range` |
+| E0506 | A `while` bound is at least 1 | `err_bad_bound` |
 
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.

@@ -1,0 +1,11 @@
+error[E0111]: `a` can't be assigned: it's a `let`
+ --> tests/programs/err_assign_to_let.moon:4:5
+  |
+3 |     let a: int = 1;
+  |         - declared here
+4 |     a = 2;
+  |     ^ assigned here
+  |
+  = help: declare it `var a` to change it
+
+error: could not compile: 1 error

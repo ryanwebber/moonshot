@@ -1,9 +1,9 @@
 # The compiler's IRs
 
 The compiler lowers a program through three IRs: HIR, MIR and LIR. Then layout and emit turn
-LIR into yaYUL text. This doc describes each IR as it is at the end of phase 0: what it holds,
-what checks it, and how it's meant to grow. [architecture.md](architecture.md) sections 4 and 5
-are the target. The last section lists where phase 0 differs from it. Those are the
+LIR into yaYUL text. This doc describes each IR as it is: what it holds,
+what checks it, and how it's meant to grow. It was written at the end of phase 0 and updated for phase 1's control flow (step 1a). [architecture.md](architecture.md) sections 4 and 5
+are the target. The last section lists where the code differs from it. Those are the
 simplifications to accept, or not, at checkpoint A.
 
 ```
@@ -32,11 +32,13 @@ returns a new value, and reports diagnostics into the `Diagnostics` sink as it g
 The conventions are the ones in architecture.md section 5.1:
 - Arenas with typed `u32` ids (`IndexVec<FnId, Function>`, `define_id!` in `syntax::index`),
   never `Rc` graphs.
-- Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Int`, written
-  `int`, plus `Unit` (a call that returns nothing) and `Error` (an expression that failed to
-  resolve, whose error is already reported). These three have fixed ids: `TyId::UNIT`,
-  `TyId::ERROR` and `TyId::INT`.
-- Every node has a `Span { file, lo, hi }`.
+- Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Int` and `Ty::Bool`,
+  written `int` and `bool`, plus `Unit` (a call that returns nothing) and `Error` (an expression
+  that failed to resolve, whose error is already reported). These four have fixed ids:
+  `TyId::UNIT`, `TyId::ERROR`, `TyId::INT` and `TyId::BOOL`.
+- Every HIR node, MIR statement and terminator has a `Span { file, lo, hi }`. A MIR block has
+  none of its own: its statements and terminator carry them. An LIR instruction in a body has
+  one; only the start code's have none.
 
 A `Compilation` owns the source map, the interner, the type table, the diagnostics and each
 layer once it's built.
@@ -47,6 +49,7 @@ The example in every section is this program:
 state main () [] {
     let a: int = 1;
     $tests::exit_with(value: twice(n: a + 2));
+    done;
 }
 
 sub twice(n: int) -> int {
@@ -70,16 +73,26 @@ struct Function {
     name: Symbol,
     param_count: u32,                     // they are the first locals; params() lists them
     ret: TyId,                            // Unit for a state, or a sub with no return type
-    locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let, span }
-    body: Vec<Stmt>,
-    span: Span, end: Span,                // the function's name, and its closing brace
+    locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let | Var | For, span }
+    body: Block,                          // Block { stmts: Vec<Stmt>, end: Span }: end is the closing brace
+    span: Span,                           // the function's name
 }
-enum StmtKind { Let { local, init }, Expr(Expr), Return(Option<Expr>), Asm { op: agc::Op, operand } }
+enum StmtKind {
+    Let { local, init }, Assign { local, value }, Expr(Expr),
+    If { cond, then: Block, else_: Option<Block> },
+    For { local, lo: i16, hi: i16, body: Block },                 // both ends included, lo <= hi
+    While { cond, bound: u16, body: Block, else_: Option<Block> }, // else_ runs if the bound runs out
+    Return(Option<Expr>), Done,                                    // Return only in subs, Done only in states
+    Asm { op: agc::Op, operand },
+}
 struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value
 enum ExprKind {
-    Int(i16), Local(LocalId),
+    Int(i16), Bool(bool), Local(LocalId),
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
-    Binary { op: BinOp, lhs, rhs },
+    Unary { op: UnOp, operand },                    // `-` on int, `not` on bool
+    Binary { op: ArithOp, lhs, rhs },               // + - * /: both sides and the result one type
+    Compare { op: CmpOp, lhs, rhs },                // both sides one type, the result bool
+    Logic { op: LogicOp, lhs, rhs },                // and, or: the right side only when it decides
     Error(ErrorReported),                            // stands in for a reported error; never verified
 }
 ```
@@ -92,35 +105,47 @@ enum ExprKind {
   so later layers never see argument names.
 
 Everything wrong with a program's names and types is reported in this pass, as many errors as
-there are in one run. That covers:
+there are in one run. Type checking is here too, rather than in a pass of its own: each
+expression is checked against the type its context expects as it's resolved, so an error
+points at the operand that's wrong (E0110). That covers:
 - unknown names, subs, modules and types;
 - missing, duplicate and unknown arguments, and calls to states;
-- missing returns, and literal ranges;
+- type mismatches, and assigning (or writing with `@asm`) anything but a `var` (E0111);
+- `return` in a state and `done` in a sub, literal ranges, constant `for` ranges with
+  `lo <= hi`, and `while` bounds;
 - `@asm` operand kinds.
+
+Whether a body can reach its end without `return` or `done` (E0207, E0503) is a question about
+paths, so MIR answers it.
 
 The codes are in [diagnostics.md](diagnostics.md).
 
 **The verifier** runs only on HIR with no errors, so it rejects any `Error` node left behind. It
 checks:
 - the main function exists;
-- parameter *i* is local *i*, of kind `Param`;
-- every use of a local has the local's type, and every `let` matches its initialiser;
+- parameter *i* is local *i*, of kind `Param`, and no other local is;
+- every use of a local has the local's type; a `let` names a `Let` or `Var` local and matches
+  its initialiser, an assignment names a `Var`, and a `for` names a `For`;
 - calls have the callee's arity, no duplicate arguments, and argument types that match;
-- binary operands have matching types;
-- `return` matches the return type, and a function with a return type has a `return`;
-- `@asm` names only its own function's locals.
+- operands have the types their operator takes, and conditions are `bool`s;
+- `return` matches the return type and appears only in subs, and `done` only in states;
+- `@asm` names only its own function's locals, and writes only `var`s.
+
+Since resolve has already type-checked the program, these checks are a second opinion, not the
+only one.
 
 **Dump:**
 ```
 fn0: state main()  // main
     let l0 a: int = 1
     fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
+    done
 fn1: sub twice(l0 n: int) -> int
     return (l0 + l0)
 ```
 
-**How it grows.** Phase 1 adds the types in architecture.md 5.3, `var`, `if`, `match`, `for`,
-`while`, conversions, and the module system with `use`, all resolved here. The program model
+**How it grows.** Phase 1 goes on with the types in architecture.md 5.3 (`sp`, `dp`, records,
+options), `match`, conversions, and the module system with `use`, all resolved here. The program model
 (5.4) is built beside HIR from phase 3, when states and jobs mean something.
 
 ---
@@ -146,30 +171,53 @@ struct Body {
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry
     span: Span,
 }
-struct Block { stmts: Vec<Stmt>, term: Terminator }
+struct Block { stmts: Vec<Stmt>, term: Terminator }  // no span of its own
 enum Stmt {
     Assign { dst: SlotId, rv: Rvalue, span },
     Call   { dst: Option<SlotId>, callee: BodyId, args: Vec<Operand>, span },   // args in parameter order
-    Asm    { op: agc::Op, operand: AsmOperand, span },                        // None | Label | Slot
+    Asm    { op: agc::Op, operand: AsmOperand, span },                        // None | Runtime | Slot
+    Fail   { check: Check, span },                    // a check failed: record its alarm (compiler::alarm)
 }
-enum Rvalue { Use(Operand), Binary { op: BinOp, mode: ArithMode, l: Operand, r: Operand } }
-enum ArithMode { Wrap }                     // Checked and Saturate come in phase 1
+enum Rvalue {
+    Use(Operand), Neg(Operand),
+    Binary { op: ArithOp, mode: ArithMode, l: Operand, r: Operand },
+}
+enum ArithMode { Wrap }                               // Checked and Saturate come with phase 1's checks
 enum Operand { Slot(SlotId), Const(i16) }
+enum Cond {
+    Test(Operand),                                    // a bool: true is +1, false +0
+    Compare { op: CmpOp, l: Operand, r: Operand },    // two ints, or two bools for == and !=
+}
 enum Terminator {
-    Return { value: Option<Operand>, span },  // subs only
-    Done { span },                            // states only: the job ends, and today the program
-    Unreachable,
+    Goto { target, span },
+    Branch { cond: Cond, then: BlockId, else_: BlockId, span },
+    Return { value: Option<Operand>, span },          // subs only
+    Done { span },                                    // states only: the job ends, and today the program
+    Unreachable { span },                             // no path gets here; span is where it would fall through
 }
 ```
 
-**Built by** `mir_build`, which can't fail. Everything it could reject was rejected in HIR.
-- Each `let` gets a slot, and each intermediate value gets a temp.
+**Built by** `mir_build`. Everything about names and types was rejected in HIR; what it
+reports is about paths.
+- Each `let`, `var` and `for` counter gets a slot, and each intermediate value gets a temp.
 - Arguments are evaluated in source order before the call, whatever order the parameters are
   declared in. A computed argument goes into a temp first. A local or a constant is passed
   as it is.
-- A `return` ends its block, and is `Done` in a state. The code after it goes into a new block
-  that nothing reaches. That keeps the CFG well formed without a special case for dead code.
-- Falling off the end of a body returns, or is `Done`, with the closing brace as its span.
+- A condition never becomes a value when it doesn't have to: `if`, `while` and the sides of
+  `and`/`or` branch on it straight away (`Cond::Compare`), and `and`/`or` only evaluate their
+  right side when it decides. A `bool` that is stored is materialised as +1 or +0 by a
+  branch.
+- `for i in lo..hi` (both ends included, `lo <= hi`) tests `i == hi` at the latch, before it
+  steps, so it never computes `hi + 1` and can run to 16383.
+- `while c bound N` keeps a temp counting down from N. When `c` still holds and the count is
+  zero, the `else` block runs; without one, a `Fail { LoopBound }` records alarm 03005 and the
+  loop is left (under the abort policy, the program has already ended there).
+- A `return` or `done` ends its block. The code after it goes into a new block that nothing
+  reaches. That keeps the CFG well formed without a special case for dead code.
+- Falling off the end of a body is a block ending in `Unreachable` at the closing brace. If
+  that block is reachable, the body can reach its end without a `return` value (E0207) or a
+  `done` (E0503): `Body::reachable` decides, on the graph alone: a constant condition doesn't
+  make either side dead. A sub that returns nothing returns there instead.
 
 **The analyses** read MIR and return diagnostics or facts, and never change it. There's one
 today. `analysis::check_recursion` builds the call graph and reports a cycle for each back edge
@@ -177,32 +225,41 @@ of a depth-first search (E0401). Each cycle has a label at every call in it, on 
 from each caller to each callee.
 
 **The verifier** checks:
-- every slot and block an operand names exists, parameters are the first slots, and they're
-  never assigned;
+- every slot and block an operand or terminator names exists;
+- parameters are the first slots, and nothing writes them: no assignment, call result or `@asm`
+  that writes its operand;
 - constants fit in a word;
-- types: an assignment's operands have the type of its slot, a call's arguments have the types
-  of the callee's parameters, and its result slot has the callee's return type;
+- types: an assignment's operands have the type of its slot and its operator takes them, a
+  call's arguments have the types of the callee's parameters, and its result slot has the
+  callee's return type; a `Test` is a `bool`, a `Compare`'s operands have one type and only
+  `==` and `!=` compare `bool`s;
 - each `return` matches the body's return type;
-- only subs `return`, and only states are `Done`.
+- only subs `return`, and only states are `Done`;
+- no reachable block ends in `Unreachable`.
 
-**Dump** of `main`, showing a call:
+**Dump** of `main`, showing a call. bb1 is where `main` would fall off its end: nothing
+reaches it.
 ```
 body0: state main()  // main
-    s0: int  // let a
+    s0: int  // local a
     s1: int  // temp
     s2: int  // temp
   bb0:
     s0 = 1
-    s1 = add.wrap s0, 2
-    s2 = call body1 twice(s1)
-    call body2 $tests::exit_with(s2)
+    s2 = add.wrap s0, 2
+    s1 = call body1 twice(s2)
+    call body2 $tests::exit_with(s1)
     done
+  bb1:
+    unreachable
 ```
+A call's result temp is made before its arguments' temps, so `s1` holds the call and `s2` the
+sum.
 
 **How it grows.** This is the layer most of the later phases extend, as architecture.md 5.5
 sketches. The shape stays the same: new statements, rvalues and terminators, not new layers.
-- **Phase 1:** `Check`, the other `ArithMode`s, `Unary`, `Convert`, records and options, and the
-  `Goto`, `Branch` and `Match` terminators. `Facts` (5.6) arrive with range analysis.
+- **Phase 1:** the other `ArithMode`s, `Check`, `Convert`, typed constants, records and
+  options, and `Match`. `Facts` (5.6) arrive with range analysis.
 - **Phase 2:** `Callee` replaces `BodyId` in calls, for runtime routines.
 - **Phase 3:** `GotoState`, `Yield(Plain)`, and `Value` slots. `Done` keeps its meaning.
 - **Phase 4:** `Start`, `Schedule`, `Output`, `Yield(At)`, and `Shared` slots.
@@ -219,19 +276,23 @@ Lowering (`compiler::lower`) is the only pass that knows which instructions the 
 becomes.
 
 ```rust
-struct Lir { instances: IndexVec<InstanceId, LirBody>, start: Vec<Item>, consts: IndexVec<ConstId, i16> }
-struct LirBody { body: BodyId, kind: FnKind, name: Symbol, frame: Frame, items: Vec<Item>, span: Span }
+struct Lir { instances: IndexVec<InstanceId, LirBody>, main: InstanceId, start: Vec<Item>, consts: IndexVec<ConstId, i16> }
+struct LirBody { body: BodyId, kind: BodyKind, name: Symbol, frame: Frame, items: Vec<Item>, span: Span }
 struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo> }   // header in subs only
 struct CallHeader { ret_words: u8 }                         // 0 for a sub that returns nothing
 struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(name) | Local(name) | Temp
-enum Item { Label(Label), Insn { op: agc::Op, operand: Operand, span: Option<Span> } }
-enum Label { Entry(InstanceId), Start(StartLabel) }       // StartLabel::Main = SYSMAIN, ::Exit = SYSEXIT
+enum Item {
+    Label(Label),
+    Insn { op: agc::Op, operand: Operand, span: Option<Span> },   // Some in every body; None only in the start code
+    Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL`
+}
+enum Label { Entry(InstanceId), Block(InstanceId, BlockId), Start(StartLabel) }   // StartLabel::Main = SYSMAIN, ::Exit = SYSEXIT
 enum Operand {
     None,
     Slot(SlotRef),          // SlotRef { instance: InstanceId, slot: FrameSlot }
     Label(Label),
     Const(ConstId),         // a word in the constant pool, in fixed memory
-    Extern(String),         // a runtime symbol named by @asm: ASSRTVAL, EXIT
+    Runtime(agc::runtime::Symbol),   // a runtime symbol named by @asm: ASSRTVAL, EXIT; each is code or erasable
 }
 enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId) }   // the first two need a call header
 ```
@@ -251,54 +312,75 @@ reads only LIR and the layout, never MIR.
   `TC entry`. A result is copied out of the callee's return-value slot.
 - **A sub's prologue** saves the return address: `EXTEND; QXCH ra`.
 - **A return** puts its value in `rv`, restores Q with `EXTEND; QXCH ra`, and does `RETURN`.
-- **`Done`** is `TC SYSEXIT`. The start code enters `main` with `TC` at `SYSMAIN`. Phase 3
+- **`Done`** is `TCF SYSEXIT`. The start code enters `main` with `TC` at `SYSMAIN`. Phase 3
   replaces both with the Executive and the commit.
 
+**Control flow.** A body's items are one flat list, as in architecture.md 5.7, with a
+`Label::Block` where each MIR block starts. Lowering lays blocks out in MIR order and skips
+those no path reaches. A jump to the block that comes next is left out, and so is a label
+nothing jumps to.
+- **A branch** puts a difference in A and lets `BZF` (taken on ±0) or `BZMF` (taken on ±0 or
+  negative) decide; `EXTEND` comes with both. Which side is subtracted from which, and whether
+  the jump goes to `then` or `else`, is chosen per operator, so each comparison is one
+  subtraction and one jump: `<=` is `l - r` and `BZMF` to `then`, `>` the same to `else`,
+  `>=` and `<` subtract the other way round, `==` and `!=` use `BZF`. A keeps the overflow
+  bit, so the sign is right even when the difference doesn't fit in a word (`16383 > -16383`),
+  and `x - x` is −0, which both take as zero. Subtracting a constant is `AD` of its negation,
+  and subtracting zero is nothing. A `Test` loads the `bool` and `BZF`s to `else` on false (+0).
+- **A goto** is `TCF`.
+- **A failed check** is `TC CHKFAIL` followed by its alarm code as a `Data` word. `CHKFAIL`
+  records the code in `FAILREG` and, under the abort policy, ends the program; under continue
+  it returns past the code word.
+
 There's no register allocation (architecture.md section 7). The accumulator holds one value
-between two instructions, and never across a statement. Constants are read with `CAF` from the
-pool, and erasable with `CAE`.
+between two instructions, and never across a statement or a block boundary. Constants are read
+with `CAF` from the pool, and erasable with `CAE`.
 
 **The verifier** checks:
-- each operand is the kind its op takes (`agc::isa` says which: none, erasable, fixed or code),
-  except `Extern`, which any op with an operand accepts, because the runtime's symbols have no
-  declared kinds yet;
+- each operand is the kind its op takes (`agc::isa` says which: none, erasable, fixed or code;
+  `agc::runtime::Symbol::kind` says which a runtime symbol is);
 - every slot exists in the frame of the body it names, only subs have a call header, and
   `rv` exists only when the sub returns a value;
-- every label and constant exists;
-- each body starts with its entry label.
+- every label and constant exists; a body defines only its own labels, each once;
+- each body starts with its entry label, and can't run off its end: its last instruction is a
+  `TCF` or a `RETURN`;
+- every instruction in a body has a span;
+- `Data` only follows `TC CHKFAIL`.
 
-**Dump** of `main`. Each body's header gives its frame size in words, and the sum of its instructions'
-costs. `EXTEND` is shown with the instruction it prefixes, and counted in its cost.
+**Dump** of `main`. Each body's header gives its frame size in words, and the sum of its
+instructions' costs. `EXTEND` is shown with the instruction it prefixes, and counted in its
+cost.
 ```
-i0: state main  // body0, frame: 3 words, straight through: 27 MCT
+i0: state main  // body0, frame: 3 words, every instruction once: 27 MCT
   i0:
     CAF k0
     XCH i0.s0
     CAF k1
-    XCH i0.s1
+    XCH i0.s2
     CAE i0.s0
-    ADS i0.s1
-    CAE i0.s1
+    ADS i0.s2
+    CAE i0.s2
     XCH i1.s0
     TC i1
     CAE i1.rv
-    XCH i0.s2
-    CAE i0.s2
+    XCH i0.s1
+    CAE i0.s1
     XCH i2.s0
     TC i2
-    TC SYSEXIT
+    TCF SYSEXIT
 ```
-"Straight through" counts every instruction once, dead ones too, and not the callees. It's a
-sanity check, not a timing bound.
+"Every instruction once" counts each instruction once, whether it runs never or a thousand
+times, and not the callees. It's a sanity check, not a timing bound. For a body with no
+branches or calls it is the body's time, and `straight_line_cost_matches_yaagc` in
+`crates/moonshot/tests/programs.rs` checks that against yaAGC.
 
 **How it grows.** Following architecture.md 5.7, in phase order:
-- **Phase 1:** branches. `LirBody` takes MIR's blocks, each with a label and its instructions,
-  rather than staying one flat list. WCET, peephole and the inhibit markers all need the CFG,
-  and keeping MIR's blocks is cheaper than rebuilding it from labels.
-- **Phase 2:** `Data`, and operands for channels and registers from the runtime interface.
+- **Phase 1:** typed constants, and a word offset in `SlotRef` for `dp`.
+- **Phase 2:** operands for channels and registers from the runtime interface.
 - **Phase 3:** `CheckpointMark`.
 - **Phase 4:** `InhibitBegin`/`InhibitEnd`. A body gets one instance per context it runs in.
-- **Phase 5:** WCET, as a pass over the blocks, built on the same per-instruction costs.
+- **Phase 5:** WCET, as a pass over the CFG, rebuilt from the labels and jumps (or kept per
+  block, if checkpoint A settles on that), built on the same per-instruction costs.
 - **Phase 6:** `Interp`, for interpretive regions.
 
 ---
@@ -307,7 +389,10 @@ sanity check, not a timing bound.
 
 **Layout** makes LIR concrete. Today it's a name for every body's entry (`S` or `F` and seven
 hex digits of the id, for states and subs), every workspace (`W…`), and the offset of every
-frame slot in its workspace, a running sum of the words before it. There's no overlay: every workspace has its own erasable words. Later phases add,
+frame slot in its workspace, a running sum of the words before it. Each block label that
+something jumps to gets a name too (`L` and seven hex digits). yaYUL takes one label a line, so
+labels with no instruction between them (an empty block, or a block at a body's entry) share
+one name. There's no overlay: every workspace has its own erasable words. Later phases add,
 following architecture.md 5.8:
 - simple bank placement in phase 2;
 - restart tables in phase 3;
@@ -321,7 +406,10 @@ program must (docs/runtime.md section 3); emit fills in:
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.
 - The start code (`SYSMAIN`, `SYSEXIT`).
-- The constant pool (`CONSTS`).
+- The constant pool (`CONSTS`), and `Data` words as `OCT`.
+
+An address past the start of a workspace or the pool is written `W0000001 + 3`, and `+ 10D` from
+8 on: yaYUL reads an offset's digits as octal when they can be, so a bare `+ 10` is 8.
 
 Emit is the only place that knows yaYUL's syntax. It doesn't run yaYUL: the CLI and the
 harness do, in a directory where `runtime/` links to the runtime. Reading the listing back, to
@@ -329,23 +417,30 @@ map addresses to spans, comes later.
 
 ---
 
-## Where phase 0 differs from architecture.md
+## Where the code differs from architecture.md
 
 Each of these is the smallest form that carries today's features. They're proposed deferrals,
 and checkpoint A is where to accept them or adopt the full form now. Section 13 says the shapes
 are fixed there.
 
-| architecture.md | Phase 0 | Becomes the sketch when |
+| architecture.md | Today | Becomes the sketch when |
 |---|---|---|
 | `ProgramModel` (5.4) | None. `Hir.main` stands in for the one program, its one job and its start state | Phase 3 |
-| States end in `GotoState` or `Done`, and are entered by the Executive | `Done` is `TC SYSEXIT`. `main` is entered with `TC` from `SYSMAIN` | Phase 3 |
-| `LabelId` | A `Label` enum: entries, and the start code (`Lir.start`), which has no body | Phase 1's branches need labels inside a body |
+| `main` is found through the program model | `main` must be a state with no parameters (E0109), and it's the program | Phase 3 |
+| States end in `GotoState` or `Done`, and are entered by the Executive | `Done` is `TCF SYSEXIT`. `main` is entered with `TC` from `SYSMAIN` | Phase 3 |
+| `LabelId` | A `Label` enum: entries, MIR blocks (`Block(instance, block)`), and the start code (`Lir.start`), which has no body | — |
+| LIR items are one flat list (5.7) | The same, with a label at each block. The phase-0 draft of this doc proposed keeping MIR's blocks in LIR; that's left for checkpoint A to decide, since WCET and peephole can rebuild the CFG from labels and jumps | Checkpoint A |
+| `Branch { cond: Operand }` (5.6) | `cond: Cond`, either `Test(Operand)` on a `bool` or `Compare { op, l, r }`. A comparison that only decides a branch never becomes a `bool`, and lowering picks one subtraction and one `BZF`/`BZMF` for it | — (proposed as the design) |
 | `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
 | `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement | Phase 2's multi-instruction `@asm` blocks, with their checks |
-| `Operand::Channel`, `Register` | `Operand::Extern(String)` for the runtime symbols `@asm` names, with no kind check | Phase 2, when the runtime interface declares them |
-| `ArithMode::{Checked, Saturate, Wrap}` | Only `Wrap`, which is today's behaviour | Phase 1's checks |
-| `Goto`, `Branch` and the other terminators | Only `Return`, `Done` and `Unreachable` | Phase 1's control flow, and phases 3 to 7 |
-| Constants as typed values | `i16`, in MIR's `Operand::Const` and LIR's pool. This can't hold -0, double words or a scale | Phase 1, before fixed-point types. They become typed values: words with their `TyId` |
+| `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
+| `ArithMode::{Checked, Saturate, Wrap}` | Only `Wrap`, which is today's behaviour | Phase 1's checks (step 3) |
+| `Match` and the phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | `match` (phase 1), then phases 3 to 7 |
+| Constants as typed values | `i16`, in MIR's `Operand::Const` and LIR's pool. This can't hold −0, double words or a scale | Phase 1 step 2, with `sp`/`dp`: words with their `TyId`, pooled once each |
+| Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` | Phase 2's bank placement |
+| `SlotRef` names a word of a slot | It names a slot. Every value is one word today, so every access is a whole slot | Phase 1 step 2: `dp` adds a word offset, and the verifier checks a one-word op touches a one-word slot |
+| Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
+| Type checking in a pass of its own | In resolve, as each expression is resolved (E0110) | — |
 | `moonshot dump --hir/--mir/--lir/--layout` | `moonshot build --dump=hir\|mir\|lir`, as implementation-plan.md 0b says. No layout dump | The memory report (phase 8) |
-| `Insn { span: Span }` | `Option<Span>`, since the start code has no source | — |
+| `Insn { span: Span }` | `Option<Span>`, since the start code has no source. The verifier requires `Some` in every body | — |
 | Emit runs yaYUL and reads the listing (section 7) | Emit stops at text, and the runtime comes from a template | Phase 2 |

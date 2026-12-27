@@ -9,6 +9,7 @@ const PROGRAM: &str = indoc! {"
     state main () [] {
         let a: int = 1;
         $tests::exit_with(value: twice(n: a + 2));
+        done;
     }
 
     sub twice(n: int) -> int {
@@ -32,6 +33,7 @@ fn hir() {
             fn0: state main()  // main
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
+                done
             fn1: sub twice(l0 n: int) -> int
                 return (l0 + l0)
             fn2: sub $tests::exit_with(l0 value: int)
@@ -48,15 +50,17 @@ fn mir() {
         dump(Stage::Mir),
         indoc! {"
             body0: state main()  // main
-                s0: int  // let a
+                s0: int  // local a
                 s1: int  // temp
                 s2: int  // temp
               bb0:
                 s0 = 1
-                s1 = add.wrap s0, 2
-                s2 = call body1 twice(s1)
-                call body2 $tests::exit_with(s2)
+                s2 = add.wrap s0, 2
+                s1 = call body1 twice(s2)
+                call body2 $tests::exit_with(s1)
                 done
+              bb1:
+                unreachable
             body1: sub twice(s0) -> int
                 s0: int  // param n
                 s1: int  // temp
@@ -81,24 +85,24 @@ fn lir() {
     assert_eq!(
         dump(Stage::Lir),
         indoc! {"
-            i0: state main  // body0, frame: 3 words, straight through: 27 MCT
+            i0: state main  // body0, frame: 3 words, every instruction once: 27 MCT
               i0:
                 CAF k0
                 XCH i0.s0
                 CAF k1
-                XCH i0.s1
+                XCH i0.s2
                 CAE i0.s0
-                ADS i0.s1
-                CAE i0.s1
+                ADS i0.s2
+                CAE i0.s2
                 XCH i1.s0
                 TC i1
                 CAE i1.rv
-                XCH i0.s2
-                CAE i0.s2
+                XCH i0.s1
+                CAE i0.s1
                 XCH i2.s0
                 TC i2
-                TC SYSEXIT
-            i1: sub twice  // body1, frame: 4 words, straight through: 19 MCT
+                TCF SYSEXIT
+            i1: sub twice  // body1, frame: 4 words, every instruction once: 19 MCT
               i1:
                 EXTEND QXCH i1.ra
                 CAE i1.s0
@@ -109,7 +113,7 @@ fn lir() {
                 XCH i1.rv
                 EXTEND QXCH i1.ra
                 RETURN
-            i2: sub $tests::exit_with  // body2, frame: 2 words, straight through: 12 MCT
+            i2: sub $tests::exit_with  // body2, frame: 2 words, every instruction once: 12 MCT
               i2:
                 EXTEND QXCH i2.ra
                 CAE i2.s0
@@ -154,7 +158,7 @@ fn assembly() {
             		ERASE		# TEMPORARY (+1)
             		ERASE		# TEMPORARY (+2)
 
-            # WORKSPACE :: SUB twice (main.moon:6:5)
+            # WORKSPACE :: SUB twice (main.moon:7:5)
             W0000001	ERASE		# RETURN ADDRESS (+0)
             		ERASE		# RETURN VALUE (+1)
             		ERASE		# PARAMETER 'n' (+2)
@@ -172,21 +176,21 @@ fn assembly() {
             		XCH	W0000000 + 0
             		# $tests::exit_with(value: twice(n: a + 2));
             		CAF	CONSTS + 1
-            		XCH	W0000000 + 1
+            		XCH	W0000000 + 2
             		CAE	W0000000 + 0
-            		ADS	W0000000 + 1
-            		CAE	W0000000 + 1
+            		ADS	W0000000 + 2
+            		CAE	W0000000 + 2
             		XCH	W0000001 + 2
             		TC	F0000001
             		CAE	W0000001 + 1
-            		XCH	W0000000 + 2
-            		CAE	W0000000 + 2
+            		XCH	W0000000 + 1
+            		CAE	W0000000 + 1
             		XCH	W0000002 + 1
             		TC	F0000002
-            		# }
-            		TC	SYSEXIT
+            		# done;
+            		TCF	SYSEXIT
 
-            # SUB twice (main.moon:6:5)
+            # SUB twice (main.moon:7:5)
             		# sub twice(n: int) -> int {
             F0000001	EXTEND
             		QXCH	W0000001 + 0

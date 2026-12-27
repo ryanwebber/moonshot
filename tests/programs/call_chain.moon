@@ -2,6 +2,7 @@
 state main () [] {
     let x: int = first(n: 1);
     $tests::exit_with(value: x);
+    done;
 }
 
 sub first(n: int) -> int {

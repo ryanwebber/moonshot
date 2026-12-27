@@ -5,12 +5,13 @@
 //! in order, parameters first. A state's is just its MIR slots, since it's never called. Each part
 //! takes as many words as its type needs. There's no overlay yet: every workspace is its own.
 
+use std::collections::HashMap;
+
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
-    lir::{Frame, FrameSlot, InstanceId, Lir, SlotRef},
-    mir::BodyKind,
-    mir::SlotId,
+    lir::{Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef},
+    mir::{BlockId, BodyKind, SlotId},
 };
 
 /// The label of the constant pool.
@@ -18,6 +19,9 @@ pub const CONSTS: &str = "CONSTS";
 
 pub struct Layout {
     pub entries: IndexVec<InstanceId, String>,
+    /// The label of each block something jumps to, numbered through the program. Blocks at one
+    /// place share a label.
+    pub blocks: HashMap<(InstanceId, BlockId), String>,
     pub workspaces: IndexVec<InstanceId, Workspace>,
 }
 
@@ -78,6 +82,8 @@ impl Layout {
     pub fn new(lir: &Lir) -> Self {
         let mut entries = IndexVec::new();
         let mut workspaces = IndexVec::new();
+        let mut blocks = HashMap::new();
+        let mut named = 0;
         for (id, body) in lir.instances.iter_enumerated() {
             // yaYUL labels are at most 8 characters: a letter and seven hex digits.
             let prefix = match body.kind {
@@ -86,8 +92,29 @@ impl Layout {
             };
             entries.push(format!("{prefix}{:07X}", id.index()));
             workspaces.push(Workspace::new(format!("W{:07X}", id.index()), &body.frame));
+            // Labels with no instruction between them mark one place, so they share a name:
+            // yaYUL takes one label a line.
+            let mut here: Option<String> = None;
+            for item in &body.items {
+                match item {
+                    Item::Label(Label::Entry(_)) => here = Some(entries[id].clone()),
+                    Item::Label(Label::Block(instance, block)) => {
+                        let name = here.get_or_insert_with(|| {
+                            named += 1;
+                            format!("L{:07X}", named - 1)
+                        });
+                        blocks.insert((*instance, *block), name.clone());
+                    }
+                    Item::Label(Label::Start(_)) => {}
+                    Item::Insn { .. } | Item::Data(_) => here = None,
+                }
+            }
         }
-        Layout { entries, workspaces }
+        Layout {
+            entries,
+            blocks,
+            workspaces,
+        }
     }
 
     /// Where a slot is: its workspace's label and its offset there.

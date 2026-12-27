@@ -9,9 +9,9 @@ use syntax::{
 use super::{VerifyError, Where};
 use crate::{
     Compilation, compile,
-    hir::{self, AsmOperand, ExprKind, FnId, Hir, LocalId, LocalKind, StmtKind},
+    hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, StmtKind},
     lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
-    mir::{self, BodyId, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    mir::{self, BodyId, Cond, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     types::TyId,
 };
 
@@ -20,6 +20,7 @@ const PROGRAM: &str = "
 state main () [] {
     let a: int = 1;
     $tests::exit_with(value: twice(n: a + 2));
+    done;
 }
 
 sub twice(n: int) -> int {
@@ -77,7 +78,7 @@ fn fun(hir: &mut Hir, f: usize) -> &mut hir::Function {
 
 /// `exit_with(value: twice(…))` in main.
 fn exit_call(hir: &mut Hir) -> &mut hir::Expr {
-    match &mut fun(hir, MAIN).body[1].kind {
+    match &mut fun(hir, MAIN).body.stmts[1].kind {
         StmtKind::Expr(e) => e,
         _ => unreachable!("main's second statement is the call"),
     }
@@ -85,7 +86,7 @@ fn exit_call(hir: &mut Hir) -> &mut hir::Expr {
 
 /// `n + n` in twice.
 fn twice_sum(hir: &mut Hir) -> &mut hir::Expr {
-    match &mut fun(hir, TWICE).body[0].kind {
+    match &mut fun(hir, TWICE).body.stmts[0].kind {
         StmtKind::Return(Some(e)) => e,
         _ => unreachable!("twice's statement is the return"),
     }
@@ -111,9 +112,16 @@ fn hir_params_are_the_first_locals() {
 }
 
 #[test]
+fn hir_a_let_names_a_let_or_var() {
+    hir_breaks(MAIN, "l0 isn't a local of the right kind", |h| {
+        fun(h, MAIN).locals[LocalId::new(0)].kind = LocalKind::For
+    });
+}
+
+#[test]
 fn hir_let_matches_its_local() {
     hir_breaks(MAIN, "bad let of l0", |h| {
-        fun(h, MAIN).locals[LocalId::new(0)].kind = LocalKind::Param
+        fun(h, MAIN).locals[LocalId::new(0)].ty = TyId::BOOL
     });
 }
 
@@ -127,7 +135,7 @@ fn hir_return_matches_the_return_type() {
 #[test]
 fn hir_asm_names_a_local() {
     hir_breaks(EXIT_WITH, "@asm names unknown l9", |h| {
-        let StmtKind::Asm { operand, .. } = &mut fun(h, EXIT_WITH).body[0].kind else {
+        let StmtKind::Asm { operand, .. } = &mut fun(h, EXIT_WITH).body.stmts[0].kind else {
             unreachable!()
         };
         *operand = AsmOperand::Local(LocalId::new(9));
@@ -135,8 +143,13 @@ fn hir_asm_names_a_local() {
 }
 
 #[test]
-fn hir_a_value_needs_a_return() {
-    hir_breaks(TWICE, "returns a value but has no return", |h| fun(h, TWICE).body.clear());
+fn hir_asm_writes_only_a_var() {
+    hir_breaks(EXIT_WITH, "@asm writes l0, which isn't a var", |h| {
+        let StmtKind::Asm { op, .. } = &mut fun(h, EXIT_WITH).body.stmts[0].kind else {
+            unreachable!()
+        };
+        *op = agc::Op::Ts;
+    });
 }
 
 #[test]
@@ -205,7 +218,7 @@ fn hir_binary_operands_agree() {
 #[test]
 fn hir_has_no_error_expressions() {
     hir_breaks(MAIN, "error expression", |h| {
-        let StmtKind::Let { init, .. } = &mut fun(h, MAIN).body[0].kind else {
+        let StmtKind::Let { init, .. } = &mut fun(h, MAIN).body.stmts[0].kind else {
             unreachable!()
         };
         let reported = Diagnostics::new().emit(Diagnostic::unlabelled(Code::Syntax, "x", init.span));
@@ -216,10 +229,14 @@ fn hir_has_no_error_expressions() {
 #[test]
 fn hir_reports_every_broken_function() {
     let mut hir = compiled().hir.unwrap();
-    fun(&mut hir, TWICE).body.clear();
+    fun(&mut hir, TWICE).ret = TyId::UNIT;
     args(exit_call(&mut hir)).clear();
     let errors = hir.verify();
-    assert_reports(&errors, Where::Hir(Some(FnId::new(TWICE))), "has no return");
+    assert_reports(
+        &errors,
+        Where::Hir(Some(FnId::new(TWICE))),
+        "return doesn't match the return type",
+    );
     assert_reports(&errors, Where::Hir(Some(FnId::new(MAIN))), "missing an argument");
 }
 
@@ -248,7 +265,7 @@ fn slot(mir: &mut Mir, b: usize, s: usize) -> &mut mir::SlotDecl {
     &mut body(mir, b).slots[SlotId::new(s)]
 }
 
-// body0: s0 = 1; s1 = add s0, 2; s2 = call body1(s1); call body2(s2); done.
+// body0: s0 = 1; s2 = add s0, 2; s1 = call body1(s2); call body2(s1); done.
 // body1: s1 = add s0, s0; return s1. body2: three @asm; return.
 
 #[test]
@@ -289,7 +306,7 @@ fn mir_slots_exist() {
 
 #[test]
 fn mir_parameters_are_never_assigned() {
-    mir_breaks(Some(TWICE), "assigns to parameter s0", |m| {
+    mir_breaks(Some(TWICE), "writes parameter s0", |m| {
         let Stmt::Assign { dst, .. } = stmt(m, TWICE, 0) else {
             unreachable!()
         };
@@ -299,7 +316,7 @@ fn mir_parameters_are_never_assigned() {
 
 #[test]
 fn mir_an_assignment_has_its_slots_type() {
-    mir_breaks(Some(MAIN), "assignment to s1 has the wrong type", |m| {
+    mir_breaks(Some(MAIN), "assignment to s2 has the wrong type", |m| {
         slot(m, MAIN, 0).ty = TyId::UNIT
     });
 }
@@ -337,7 +354,7 @@ fn mir_a_result_slot_matches_the_return_type() {
 #[test]
 fn mir_a_result_slot_has_the_return_type() {
     mir_breaks(Some(MAIN), "call to body1: result slot has the wrong type", |m| {
-        slot(m, MAIN, 2).ty = TyId::ERROR;
+        slot(m, MAIN, 1).ty = TyId::ERROR;
     });
 }
 
@@ -417,6 +434,93 @@ fn mir_errors_name_their_block() {
     assert_eq!(errors[0].block, Some(mir::BlockId::new(0)));
 }
 
+#[test]
+fn mir_a_call_never_writes_a_parameter() {
+    mir_breaks(Some(TWICE), "writes parameter s0", |m| {
+        let span = term(m, TWICE).span();
+        *stmt(m, TWICE, 0) = Stmt::Call {
+            dst: Some(SlotId::new(0)),
+            callee: BodyId::new(TWICE),
+            args: vec![mir::Operand::Slot(SlotId::new(0))],
+            span,
+        };
+    });
+}
+
+#[test]
+fn mir_asm_never_writes_a_parameter() {
+    mir_breaks(Some(TWICE), "writes parameter s0", |m| {
+        let span = term(m, TWICE).span();
+        *stmt(m, TWICE, 0) = Stmt::Asm {
+            op: agc::isa::Op::Ts,
+            operand: mir::AsmOperand::Slot(SlotId::new(0)),
+            span,
+        };
+    });
+}
+
+#[test]
+fn mir_no_reachable_block_ends_in_unreachable() {
+    mir_breaks(Some(MAIN), "a reachable block ends in unreachable", |m| {
+        let span = term(m, MAIN).span();
+        *term(m, MAIN) = Terminator::Unreachable { span };
+    });
+}
+
+#[test]
+fn mir_a_target_exists() {
+    mir_breaks(Some(MAIN), "goes to unknown bb9", |m| {
+        let span = term(m, MAIN).span();
+        *term(m, MAIN) = Terminator::Goto {
+            target: mir::BlockId::new(9),
+            span,
+        };
+    });
+}
+
+fn branch_on(m: &mut Mir, b: usize, cond: Cond) {
+    let span = term(m, b).span();
+    let entry = mir::BlockId::new(0);
+    *term(m, b) = Terminator::Branch {
+        cond,
+        then: entry,
+        else_: entry,
+        span,
+    };
+}
+
+#[test]
+fn mir_a_branch_tests_a_bool() {
+    mir_breaks(Some(MAIN), "a branch tests something that isn't a bool", |m| {
+        branch_on(m, MAIN, Cond::Test(mir::Operand::Slot(SlotId::new(0))));
+    });
+}
+
+#[test]
+fn mir_compared_operands_agree() {
+    mir_breaks(Some(MAIN), "a comparison's operands have different types", |m| {
+        slot(m, MAIN, 1).ty = TyId::BOOL;
+        let (l, r) = (mir::Operand::Slot(SlotId::new(0)), mir::Operand::Slot(SlotId::new(1)));
+        branch_on(m, MAIN, Cond::Compare { op: CmpOp::Eq, l, r });
+    });
+}
+
+#[test]
+fn mir_bools_have_no_order() {
+    mir_breaks(Some(MAIN), "`<` can't compare its operands' type", |m| {
+        slot(m, MAIN, 0).ty = TyId::BOOL;
+        let l = mir::Operand::Slot(SlotId::new(0));
+        branch_on(
+            m,
+            MAIN,
+            Cond::Compare {
+                op: CmpOp::Lt,
+                l,
+                r: mir::Operand::Const(1),
+            },
+        );
+    });
+}
 // LIR
 
 fn lir_breaks(instance: Option<usize>, what: &str, f: impl FnOnce(&mut Lir)) {
@@ -438,6 +542,11 @@ fn insn(items: &mut [Item], pick: impl Fn(&Operand) -> bool) -> &mut Operand {
 
 fn items(lir: &mut Lir, i: usize) -> &mut Vec<Item> {
     &mut lir.instances[InstanceId::new(i)].items
+}
+
+#[test]
+fn lir_main_is_a_state() {
+    lir_breaks(None, "main i1 isn't a state", |l| l.main = InstanceId::new(TWICE));
 }
 
 #[test]
@@ -472,7 +581,7 @@ fn lir_constants_exist() {
 
 #[test]
 fn lir_labels_exist() {
-    lir_breaks(Some(MAIN), "`TC SYSEXIT` is malformed", |l| {
+    lir_breaks(Some(MAIN), "`TCF SYSEXIT` is malformed", |l| {
         l.start.retain(|item| !matches!(item, Item::Label(Label::Start(_))));
     });
 }
@@ -490,5 +599,43 @@ fn lir_checks_the_start_code() {
     lir_breaks(None, "`TC i9` is malformed", |l| {
         let op = insn(&mut l.start, |o| matches!(o, Operand::Label(Label::Entry(_))));
         *op = Operand::Label(Label::Entry(InstanceId::new(9)));
+    });
+}
+
+#[test]
+fn lir_a_label_is_defined_once() {
+    lir_breaks(Some(MAIN), "i0 is defined twice", |l| {
+        items(l, MAIN).push(Item::Label(Label::Entry(InstanceId::new(MAIN))));
+    });
+}
+
+#[test]
+fn lir_a_body_defines_only_its_own_labels() {
+    lir_breaks(Some(MAIN), "defines i1.bb7, which isn't its own", |l| {
+        items(l, MAIN).insert(1, Item::Label(Label::Block(InstanceId::new(TWICE), mir::BlockId::new(7))));
+    });
+}
+
+#[test]
+fn lir_data_follows_a_check_failure() {
+    lir_breaks(Some(MAIN), "data that doesn't follow `TC CHKFAIL`", |l| {
+        items(l, MAIN).insert(1, Item::Data(agc::Word::from_bits(0o3001)));
+    });
+}
+
+#[test]
+fn lir_a_body_instruction_has_a_span() {
+    lir_breaks(Some(TWICE), "has no source span", |l| {
+        let Some(Item::Insn { span, .. }) = items(l, TWICE).get_mut(1) else {
+            unreachable!("twice's first instruction follows its label")
+        };
+        *span = None;
+    });
+}
+
+#[test]
+fn lir_a_body_never_runs_off_its_end() {
+    lir_breaks(Some(TWICE), "can run off its end", |l| {
+        items(l, TWICE).pop();
     });
 }

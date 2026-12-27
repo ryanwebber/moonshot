@@ -2,14 +2,17 @@
 //! constants, not addresses. Layout makes them concrete, and emit prints them. `lower` builds it
 //! from MIR.
 
-use std::fmt::{self, Write};
+use std::{
+    collections::HashSet,
+    fmt::{self, Write},
+};
 
 use agc::{Op, OperandKind, runtime::SymbolKind};
 use syntax::{Span, define_id, index::IndexVec};
 
 use crate::{
     mir::BodyKind,
-    mir::{BodyId, SlotId},
+    mir::{BlockId, BodyId, SlotId},
     symbol::{Interner, Symbol},
     verify::{VerifyError, Where},
 };
@@ -21,6 +24,8 @@ define_id!(pub struct InstanceId, "i");
 
 pub struct Lir {
     pub instances: IndexVec<InstanceId, LirBody>,
+    /// The instance the start code enters.
+    pub main: InstanceId,
     /// The code the runtime starts: `SYSMAIN` calls `main`, then `SYSEXIT` goes to `EXIT`.
     pub start: Vec<Item>,
     /// Constants, in fixed memory: each distinct value once.
@@ -46,18 +51,22 @@ pub enum Item {
         operand: Operand,
         span: Option<Span>,
     },
+    /// A word of data in the code: the alarm code after `TC CHKFAIL`.
+    Data(agc::Word),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Label {
     /// A body's first instruction.
     Entry(InstanceId),
+    /// The start of a MIR block, in a body.
+    Block(InstanceId, BlockId),
     /// A label of the start code.
     Start(StartLabel),
 }
 
 /// The labels of the start code, which calls `main` and then goes to the runtime's `EXIT`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartLabel {
     /// The program's entry point.
     Main,
@@ -153,6 +162,7 @@ impl fmt::Display for Label {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Label::Entry(body) => write!(f, "{body}"),
+            Label::Block(instance, block) => write!(f, "{instance}.{block}"),
             Label::Start(start) => f.write_str(start.name()),
         }
     }
@@ -193,13 +203,16 @@ impl Lir {
                         }
                         .ok();
                     }
+                    Item::Data(word) => {
+                        let _ = writeln!(out, "    OCT {:05o}", word.bits());
+                    }
                 }
             }
         };
         for (id, body) in self.instances.iter_enumerated() {
             let _ = writeln!(
                 out,
-                "{id}: {} {}  // {}, frame: {} words, straight through: {} MCT",
+                "{id}: {} {}  // {}, frame: {} words, every instruction once: {} MCT",
                 body.kind.keyword(),
                 interner.get(body.name),
                 body.body,
@@ -222,56 +235,120 @@ impl Lir {
     #[must_use]
     pub fn verify(&self) -> Vec<VerifyError> {
         let mut errors = Vec::new();
-        let defined = |label: &Label| match label {
-            Label::Entry(f) => self.instances.contains(*f),
-            Label::Start(_) => self.start.contains(&Item::Label(*label)),
-        };
-        let mut check = |items: &[Item], whose: Option<InstanceId>| {
+        if self.instances.get(self.main).is_none_or(|main| main.kind != BodyKind::State) {
+            errors.push(VerifyError::new(
+                Where::Lir(None),
+                format!("main {} isn't a state", self.main),
+            ));
+        }
+        // Each label is defined once, in the start code or the body it belongs to.
+        let mut defined = HashSet::new();
+        let all: Vec<(Option<InstanceId>, &[Item])> = self
+            .instances
+            .iter_enumerated()
+            .map(|(id, b)| (Some(id), &b.items[..]))
+            .chain([(None, &self.start[..])])
+            .collect();
+        for &(whose, items) in &all {
             for item in items {
-                let Item::Insn { op, operand, .. } = item else {
-                    continue;
+                let &Item::Label(label) = item else { continue };
+                let owner = match label {
+                    Label::Entry(i) | Label::Block(i, _) => Some(i),
+                    Label::Start(_) => None,
                 };
-                let fits = match (op.operand(), operand) {
-                    (OperandKind::None, Operand::None) => true,
-                    (OperandKind::Code, Operand::Runtime(s)) => s.kind() == SymbolKind::Code,
-                    (OperandKind::Erasable | OperandKind::Memory, Operand::Runtime(s)) => s.kind() == SymbolKind::Erasable,
-                    (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot })) => {
-                        self.instances.get(*instance).is_some_and(|b| b.frame.has(*slot))
-                    }
-                    (OperandKind::Fixed | OperandKind::Memory, Operand::Const(k)) => self.consts.contains(*k),
-                    (OperandKind::Code, Operand::Label(label)) => defined(label),
-                    _ => false,
-                };
-                if !fits {
-                    errors.push(VerifyError::new(Where::Lir(whose), format!("`{op} {operand}` is malformed")));
+                if owner != whose {
+                    errors.push(VerifyError::new(
+                        Where::Lir(whose),
+                        format!("defines {label}, which isn't its own"),
+                    ));
+                }
+                if !defined.insert(label) {
+                    errors.push(VerifyError::new(Where::Lir(whose), format!("{label} is defined twice")));
                 }
             }
-        };
-        let mut shape = Vec::new();
+        }
+        for &(whose, items) in &all {
+            for (i, item) in items.iter().enumerate() {
+                let fail = |what: String| VerifyError::new(Where::Lir(whose), what);
+                match item {
+                    Item::Label(_) => {}
+                    Item::Data(_) => {
+                        // Data is only the word after a call that reads it and returns past it.
+                        let after_call = i.checked_sub(1).and_then(|p| items.get(p)).is_some_and(|prev| {
+                            matches!(
+                                prev,
+                                Item::Insn {
+                                    op: Op::Tc,
+                                    operand: Operand::Runtime(agc::runtime::Symbol::Chkfail),
+                                    ..
+                                }
+                            )
+                        });
+                        if !after_call {
+                            errors.push(fail("data that doesn't follow `TC CHKFAIL`".to_string()));
+                        }
+                    }
+                    Item::Insn { op, operand, span } => {
+                        if !self.fits(*op, operand, &defined) {
+                            errors.push(fail(format!("`{op} {operand}` is malformed")));
+                        }
+                        if whose.is_some() && span.is_none() {
+                            errors.push(fail(format!("`{op} {operand}` has no source span")));
+                        }
+                    }
+                }
+            }
+        }
         for (id, body) in self.instances.iter_enumerated() {
+            let fail = |what: &str| VerifyError::new(Where::Lir(Some(id)), what);
             // Only a sub has a return address and value: a state is never called.
             if body.frame.header.is_some() != (body.kind == BodyKind::Sub) {
-                shape.push(VerifyError::new(Where::Lir(Some(id)), "only a sub's frame has a call header"));
+                errors.push(fail("only a sub's frame has a call header"));
             }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
-                shape.push(VerifyError::new(Where::Lir(Some(id)), "doesn't start with its entry label"));
+                errors.push(fail("doesn't start with its entry label"));
             }
-            check(&body.items, Some(id));
+            // The next body follows in memory, so running off the end would run into it.
+            let last = body.items.iter().rev().find(|item| !matches!(item, Item::Label(_)));
+            let ends = matches!(
+                last,
+                Some(Item::Insn {
+                    op: Op::Tcf | Op::Return,
+                    ..
+                })
+            );
+            if !ends {
+                errors.push(fail("can run off its end"));
+            }
         }
-        check(&self.start, None);
-        errors.extend(shape);
         errors
+    }
+
+    /// Whether `operand` is the kind `op` takes, and names something that exists.
+    fn fits(&self, op: Op, operand: &Operand, defined: &HashSet<Label>) -> bool {
+        match (op.operand(), operand) {
+            (OperandKind::None, Operand::None) => true,
+            (OperandKind::Code, Operand::Runtime(s)) => s.kind() == SymbolKind::Code,
+            (OperandKind::Erasable | OperandKind::Memory, Operand::Runtime(s)) => s.kind() == SymbolKind::Erasable,
+            (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot })) => {
+                self.instances.get(*instance).is_some_and(|b| b.frame.has(*slot))
+            }
+            (OperandKind::Fixed | OperandKind::Memory, Operand::Const(k)) => self.consts.contains(*k),
+            (OperandKind::Code, Operand::Label(label)) => defined.contains(label),
+            _ => false,
+        }
     }
 }
 
-/// The cycles to run `items` straight through, in MCT.
+/// The cycles to run each instruction of `items` once, in MCT. For straight-line code that's
+/// what running it costs.
 #[must_use]
 pub fn cost(items: &[Item]) -> u32 {
     items
         .iter()
         .map(|item| match item {
             Item::Insn { op, .. } => op.cost(),
-            Item::Label(_) => 0,
+            Item::Label(_) | Item::Data(_) => 0,
         })
         .sum()
 }

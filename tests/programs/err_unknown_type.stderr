@@ -4,6 +4,6 @@ error[E0103]: unknown type `i15`
 4 | sub f() -> i15 {
   |            ^^^ not a type
   |
-  = help: the only type so far is `int`
+  = help: the types so far are `int` and `bool`
 
 error: could not compile: 1 error

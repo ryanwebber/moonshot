@@ -165,6 +165,13 @@ impl Op {
         )
     }
 
+    /// Whether the instruction writes the memory its operand names. `@asm` uses it: only a
+    /// `var` may be written.
+    #[must_use]
+    pub fn writes_operand(self) -> bool {
+        matches!(self, Op::Ads | Op::Das | Op::Dxch | Op::Lxch | Op::Qxch | Op::Ts | Op::Xch)
+    }
+
     /// Whether the instruction may go somewhere other than the next one: a jump, a branch, or
     /// a skip.
     #[must_use]

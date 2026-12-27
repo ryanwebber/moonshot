@@ -109,6 +109,9 @@ impl Emitter<'_> {
                     }
                     line(out, label.take().as_deref(), &text);
                 }
+                Item::Data(word) => {
+                    line(out, label.take().as_deref(), &format!("OCT\t{:05o}", word.bits()));
+                }
             }
         }
         if let Some(label) = label {
@@ -131,6 +134,7 @@ impl Emitter<'_> {
     fn label(&self, label: &Label) -> String {
         match label {
             Label::Entry(f) => self.layout.entries[*f].clone(),
+            Label::Block(instance, block) => self.layout.blocks[&(*instance, *block)].clone(),
             Label::Start(start) => start.name().to_string(),
         }
     }
@@ -140,12 +144,22 @@ impl Emitter<'_> {
             Operand::None => String::new(),
             Operand::Slot(slot) => {
                 let (label, offset) = self.layout.place(*slot);
-                format!("{label} + {offset}")
+                address(label, offset as usize)
             }
             Operand::Label(label) => self.label(label),
-            Operand::Const(k) => format!("{CONSTS} + {}", k.index()),
+            Operand::Const(k) => address(CONSTS, k.index()),
             Operand::Runtime(symbol) => symbol.name().to_string(),
         }
+    }
+}
+
+/// `base + offset`. yaYUL reads a bare number in an address as octal when its digits allow, so
+/// `+ 10` would be eight: past 7, the offset says it's decimal.
+fn address(base: &str, offset: usize) -> String {
+    if offset < 8 {
+        format!("{base} + {offset}")
+    } else {
+        format!("{base} + {offset}D")
     }
 }
 
@@ -161,6 +175,21 @@ mod tests {
             .filter(|l| !l.starts_with([' ', '\t', '#', '$']))
             .filter_map(|l| l.split_whitespace().next())
             .collect()
+    }
+
+    #[test]
+    fn an_offset_past_seven_is_decimal() {
+        assert_eq!(super::address("CONSTS", 7), "CONSTS + 7");
+        assert_eq!(super::address("CONSTS", 10), "CONSTS + 10D");
+    }
+
+    /// The harness reads FAILREG a word at a time, by name.
+    #[test]
+    fn failreg_has_a_label_a_word() {
+        let template = defined_labels(TEMPLATE);
+        for word in &agc::runtime::FAILREG_WORDS[1..] {
+            assert!(template.contains(word), "the template doesn't define {word}");
+        }
     }
 
     /// The template defines the program's symbols, except the start code's; the runtime defines the

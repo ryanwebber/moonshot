@@ -2,6 +2,7 @@
 // expect: ASSRTVAL = 7
 state main () [] {
     $tests::exit_with(value: f());
+    done;
 }
 
 sub f() -> int {

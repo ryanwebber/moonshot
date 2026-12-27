@@ -51,6 +51,10 @@ codes! {
     CallToState = "E0108",
     /// `main` isn't a state with no parameters.
     BadMain = "E0109",
+    /// An expression whose type isn't the one its place needs.
+    TypeMismatch = "E0110",
+    /// An assignment to something that isn't a `var`.
+    AssignToImmutable = "E0111",
 
     // Calls and returns.
     UnknownArgument = "E0201",
@@ -70,6 +74,20 @@ codes! {
 
     // The analyses.
     Recursion = "E0401",
+
+    // Control flow.
+    /// `return` in a state.
+    ReturnInState = "E0501",
+    /// `done` in a sub.
+    DoneInSub = "E0502",
+    /// A state with a path that reaches its end without `done`.
+    MissingDone = "E0503",
+    /// A loop bound or range end that isn't a constant.
+    NotConstant = "E0504",
+    /// A `for` range whose start is past its end.
+    EmptyRange = "E0505",
+    /// A `while` bound below 1.
+    BadBound = "E0506",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

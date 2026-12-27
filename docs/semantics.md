@@ -918,6 +918,21 @@ check(h > 0.0m, alarm: ALM_NEG_ALT);   // a failed safety check if the condition
 Alarm codes are octal constants, as on the DSKY. V05 N09 shows the first alarm, the second, and the
 most recent. The runtime raises the Executive overflow alarms 1201 and 1202 itself.
 
+A safety check that fails (section 10.2) raises its own code. These are provisional: they keep
+clear of Luminary's codes, and can move when the real alarm list is drawn up.
+
+| Code | Failed check |
+|---|---|
+| 03001 | overflow |
+| 03002 | a division guard: the quotient doesn't fit |
+| 03003 | division by zero |
+| 03004 | a narrowing `as` |
+| 03005 | a `while` bound ran out, with no `else` |
+
+The compiler has the one copy of this table (`compiler::alarm`). The runtime records the code in
+`FAILREG`, three words as Luminary keeps them: the first code, the second, and the most recent.
+A program test names the codes it expects with `// expect-alarm:` (docs/testing.md).
+
 ### 10.2 Policy
 
 A failed safety check is handled according to a policy. The failed checks are: overflow, a

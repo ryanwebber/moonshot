@@ -1,0 +1,9 @@
+error[E0110]: expected `int`, found `bool`
+ --> tests/programs/err_type_mismatch.moon:3:18
+  |
+3 |     let a: int = true;
+  |                  ^^^^ this is `bool`
+  |
+  = note: `a` is declared `int`
+
+error: could not compile: 1 error

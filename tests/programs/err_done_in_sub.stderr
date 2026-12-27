@@ -1,0 +1,9 @@
+error[E0502]: `f` is a sub, and only a state can be `done`
+ --> tests/programs/err_done_in_sub.moon:8:5
+  |
+8 |     done;
+  |     ^^^^ done here
+  |
+  = help: a sub ends with `return`
+
+error: could not compile: 1 error

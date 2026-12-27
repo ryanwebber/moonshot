@@ -1,0 +1,9 @@
+error[E0504]: a `for` range must be a constant
+ --> tests/programs/err_not_constant.moon:4:17
+  |
+4 |     for i in 0..n {
+  |                 ^ not a constant
+  |
+  = note: every loop's count is known when the program is compiled
+
+error: could not compile: 1 error

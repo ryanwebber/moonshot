@@ -135,6 +135,10 @@ pub const SYSEXIT: &str = Symbol::Sysexit.name();
 pub const ASSRTVAL: &str = Symbol::Assrtval.name();
 pub const FAILREG: &str = Symbol::Failreg.name();
 
+/// `FAILREG`'s three words: the first code, the second, the most recent. yaAGC's debugger prints a
+/// word by a label, not as `FAILREG +1`, so the program's template names the other two.
+pub const FAILREG_WORDS: [&str; 3] = [FAILREG, "FAILREG1", "FAILREG2"];
+
 #[cfg(test)]
 mod tests {
     use super::*;

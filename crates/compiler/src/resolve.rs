@@ -17,7 +17,8 @@ use syntax::{
 
 use crate::{
     hir::{
-        self, Arg, AsmOperand, BinOp, Expr, ExprKind, FnId, FnKind, Function, Hir, LocalId, LocalKind, ParamIdx, Stmt, StmtKind,
+        self, Arg, ArithOp, AsmOperand, CmpOp, Expr, ExprKind, FnId, FnKind, Function, Hir, LocalId, LocalKind, LogicOp,
+        ParamIdx, Stmt, StmtKind, UnOp,
     },
     symbol::{Interner, Symbol},
     types::{Ty, TyId, Types},
@@ -116,10 +117,6 @@ impl Resolver<'_> {
     }
 
     fn declare(&mut self, module: Option<Symbol>, item: &ast::Item) -> FnId {
-        let body = match &item.kind {
-            ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
-        };
-        let end = Span::new(body.span.file, body.span.hi.saturating_sub(1), body.span.hi);
         let (kind, name, params, ret) = match &item.kind {
             ast::ItemKind::State {
                 name, params, values, ..
@@ -171,9 +168,11 @@ impl Resolver<'_> {
             param_count: to_u32(locals.len()),
             ret,
             locals,
-            body: Vec::new(),
+            body: hir::Block {
+                stmts: Vec::new(),
+                end: name.span,
+            },
             span: name.span,
-            end,
         });
         if let Some(&earlier) = self.by_name.get(&(module, symbol)) {
             let earlier = self.fns[earlier].span;
@@ -205,7 +204,7 @@ impl Resolver<'_> {
                 ty.name.span,
                 "not a type",
             )
-            .with_help(format!("the only type so far is `{}`", Ty::Int)),
+            .with_help(format!("the types so far are `{}` and `{}`", Ty::Int, Ty::Bool)),
         );
         TyId::ERROR
     }
@@ -220,100 +219,252 @@ impl Resolver<'_> {
             f: id,
             names: f.params().map(|p| (f.locals[p].name, p)).collect(),
         };
+        self.fns[id].body = self.resolve_block(&mut scope, body);
+    }
 
-        let mut stmts = Vec::new();
-        for stmt in &body.stmts {
-            if let Some(kind) = self.resolve_stmt(&mut scope, stmt) {
-                stmts.push(Stmt { kind, span: stmt.span });
-            }
-        }
+    /// The names a block declares go out of scope at its end.
+    fn resolve_block(&mut self, scope: &mut Scope, block: &ast::Block) -> hir::Block {
+        let outer = scope.names.len();
+        let stmts = block
+            .stmts
+            .iter()
+            .filter_map(|stmt| {
+                let kind = self.resolve_stmt(scope, stmt)?;
+                Some(Stmt { kind, span: stmt.span })
+            })
+            .collect();
+        scope.names.truncate(outer);
+        let end = Span::new(block.span.file, block.span.hi.saturating_sub(1), block.span.hi);
+        hir::Block { stmts, end }
+    }
 
-        let f = &self.fns[id];
-        let ret = f.ret;
-        if ret != TyId::UNIT && !stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(_))) {
-            let name = self.interner.get(f.name).to_string();
-            let span = f.span;
-            self.error(
-                Diagnostic::error(
-                    Code::MissingReturn,
-                    format!("`{name}` never returns a value"),
-                    span,
-                    format!("declared to return {}", self.types.display(ret)),
-                )
-                .with_help("end it with `return <value>;`"),
-            );
-        }
-        self.fns[id].body = stmts;
+    fn new_local(&mut self, scope: &mut Scope, name: &ast::Ident, ty: TyId, kind: LocalKind) -> LocalId {
+        let symbol = self.interner.intern(&name.name);
+        let local = self.fns[scope.f].locals.push(hir::Local {
+            name: symbol,
+            ty,
+            kind,
+            span: name.span,
+        });
+        scope.names.push((symbol, local));
+        local
+    }
+
+    fn fn_name(&self, f: FnId) -> String {
+        self.interner.get(self.fns[f].name).to_string()
     }
 
     fn resolve_stmt(&mut self, scope: &mut Scope, stmt: &ast::Stmt) -> Option<StmtKind> {
         Some(match &stmt.kind {
-            ast::StmtKind::Let {
-                binding: ast::Binding::Let,
-                name,
-                ty: Some(ty),
-                init,
-            } => {
+            ast::StmtKind::Let { binding, name, ty, init } => {
                 // The initialiser is resolved before the name is bound, so `let x = x + 1`
                 // reads the outer `x`.
                 let init = self.resolve_value(scope, init);
-                let ty = self.resolve_type(ty);
-                let symbol = self.interner.intern(&name.name);
-                let local = self.fns[scope.f].locals.push(hir::Local {
-                    name: symbol,
-                    ty,
-                    kind: LocalKind::Let,
-                    span: name.span,
-                });
-                scope.names.push((symbol, local));
+                let (ty, init) = match ty {
+                    Some(ty) => {
+                        let ty = self.resolve_type(ty);
+                        let label = format!("`{}` is declared `{}`", name.name, self.types.display(ty));
+                        (ty, self.expect(init, ty, label))
+                    }
+                    None => (init.ty, init),
+                };
+                let kind = match binding {
+                    ast::Binding::Let => LocalKind::Let,
+                    ast::Binding::Var => LocalKind::Var,
+                };
+                let local = self.new_local(scope, name, ty, kind);
                 StmtKind::Let { local, init }
             }
+            ast::StmtKind::Assign { target, value } => {
+                let value = self.resolve_value(scope, value);
+                let local = self.lookup_local(scope, target).ok()?;
+                self.assignable(scope, local, target, "assigned here")?;
+                let ty = self.fns[scope.f].locals[local].ty;
+                let label = format!("`{}` is a `{}`", target.name, self.types.display(ty));
+                let value = self.expect(value, ty, label);
+                StmtKind::Assign { local, value }
+            }
             ast::StmtKind::Expr(e) => StmtKind::Expr(self.resolve_expr(scope, e)),
+            ast::StmtKind::If { cond, then, else_ } => {
+                let cond = self.condition(scope, cond);
+                let then = self.resolve_block(scope, then);
+                let else_ = else_.as_ref().map(|b| self.resolve_block(scope, b));
+                StmtKind::If { cond, then, else_ }
+            }
+            ast::StmtKind::For { var, lo, hi, body } => {
+                let ends = (self.constant(lo, "a `for` range"), self.constant(hi, "a `for` range"));
+                let outer = scope.names.len();
+                let local = self.new_local(scope, var, TyId::INT, LocalKind::For);
+                let body = self.resolve_block(scope, body);
+                scope.names.truncate(outer);
+                let (Ok(lo_value), Ok(hi_value)) = ends else { return None };
+                if lo_value > hi_value {
+                    self.error(
+                        Diagnostic::error(
+                            Code::EmptyRange,
+                            format!("the range {lo_value}..{hi_value} is empty"),
+                            lo.span.to(hi.span),
+                            "the loop would never run",
+                        )
+                        .with_note("a range includes both ends, and goes up: `0..2` is 0, 1 and 2"),
+                    );
+                    return None;
+                }
+                StmtKind::For {
+                    local,
+                    lo: lo_value,
+                    hi: hi_value,
+                    body,
+                }
+            }
+            ast::StmtKind::While {
+                cond,
+                bound,
+                body,
+                else_,
+            } => {
+                let cond = self.condition(scope, cond);
+                let bound_value = self.constant(bound, "a `while` bound");
+                let body = self.resolve_block(scope, body);
+                let else_ = else_.as_ref().map(|b| self.resolve_block(scope, b));
+                let bound_value = match bound_value.ok()? {
+                    n @ 1.. => n.unsigned_abs(),
+                    n => {
+                        self.error(
+                            Diagnostic::error(
+                                Code::BadBound,
+                                format!("a `while` bound must be at least 1, but this is {n}"),
+                                bound.span,
+                                "the body could never run",
+                            )
+                            .with_note("the bound is the most times the body runs"),
+                        );
+                        return None;
+                    }
+                };
+                StmtKind::While {
+                    cond,
+                    bound: bound_value,
+                    body,
+                    else_,
+                }
+            }
             ast::StmtKind::Return(value) => {
-                let f = &self.fns[scope.f];
-                let (name, ret) = (self.interner.get(f.name).to_string(), f.ret);
+                let f = scope.f;
+                let (name, kind, ret) = (self.fn_name(f), self.fns[f].kind, self.fns[f].ret);
                 let value = value.as_ref().map(|v| self.resolve_value(scope, v));
-                match (&value, ret == TyId::UNIT) {
+                if kind == FnKind::State {
+                    self.error(
+                        Diagnostic::error(
+                            Code::ReturnInState,
+                            format!("`{name}` is a state, and a state can't `return`"),
+                            stmt.span,
+                            "returns here",
+                        )
+                        .with_help("a state ends with `done;`"),
+                    );
+                    return None;
+                }
+                let value = match (value, ret == TyId::UNIT) {
                     (Some(v), true) => {
-                        _ = self.error(
+                        let ty = self.types.display(v.ty);
+                        self.error(
                             Diagnostic::error(
                                 Code::UnexpectedReturnValue,
                                 format!("`{name}` doesn't return a value"),
                                 v.span,
                                 "this value has nowhere to go",
                             )
-                            .with_help(format!("declare the return type: `sub {name}(…) -> {}`", Ty::Int)),
-                        )
+                            .with_help(format!("declare the return type: `sub {name}(…) -> {ty}`")),
+                        );
+                        return None;
                     }
                     (None, false) => {
-                        _ = self.error(Diagnostic::error(
+                        self.error(Diagnostic::error(
                             Code::MissingReturnValue,
                             format!("`{name}` must return a value"),
                             stmt.span,
                             "returns nothing",
-                        ))
+                        ));
+                        return None;
                     }
-                    _ => {}
-                }
+                    (Some(v), false) => {
+                        let label = format!("`{name}` returns `{}`", self.types.display(ret));
+                        Some(self.expect(v, ret, label))
+                    }
+                    (None, true) => None,
+                };
                 StmtKind::Return(value)
+            }
+            ast::StmtKind::Done => {
+                if self.fns[scope.f].kind == FnKind::Sub {
+                    let name = self.fn_name(scope.f);
+                    self.error(
+                        Diagnostic::error(
+                            Code::DoneInSub,
+                            format!("`{name}` is a sub, and only a state can be `done`"),
+                            stmt.span,
+                            "done here",
+                        )
+                        .with_help("a sub ends with `return`"),
+                    );
+                    return None;
+                }
+                StmtKind::Done
             }
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm)?,
             ast::StmtKind::Error => return None,
-            ast::StmtKind::Let { .. }
-            | ast::StmtKind::Assign { .. }
-            | ast::StmtKind::Done
-            | ast::StmtKind::If { .. }
-            | ast::StmtKind::For { .. }
-            | ast::StmtKind::While { .. } => {
-                self.error(Diagnostic::error(
-                    Code::Unsupported,
-                    "this statement isn't supported yet",
-                    stmt.span,
-                    "not supported yet",
-                ));
-                return None;
-            }
         })
+    }
+
+    /// A condition, which must be a `bool`.
+    fn condition(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {
+        let cond = self.resolve_value(scope, e);
+        self.expect(cond, TyId::BOOL, "a condition must be a `bool`".to_string())
+    }
+
+    /// A constant `int`: a literal, or a negated one. `what` says what needs it, for the error.
+    fn constant(&mut self, e: &ast::Expr, what: &str) -> Result<i16, ErrorReported> {
+        match &e.kind {
+            ast::ExprKind::Number(n) => self.literal(n),
+            ast::ExprKind::Unary {
+                op: ast::UnOp::Neg,
+                operand,
+            } if matches!(operand.kind, ast::ExprKind::Number(_)) => self.constant(operand, what).map(|n| -n),
+            _ => Err(self.error(
+                Diagnostic::error(
+                    Code::NotConstant,
+                    format!("{what} must be a constant"),
+                    e.span,
+                    "not a constant",
+                )
+                .with_note("every loop's count is known when the program is compiled"),
+            )),
+        }
+    }
+
+    /// `e`, if it has type `want`. Otherwise reports the mismatch, with `label` saying why `want`
+    /// was expected, and gives an error expression. An expression that already failed is passed
+    /// through, so one mistake isn't reported twice.
+    fn expect(&mut self, e: Expr, want: TyId, label: String) -> Expr {
+        if e.ty == want || e.ty == TyId::ERROR || want == TyId::ERROR {
+            return e;
+        }
+        let (want_name, got_name) = (self.types.display(want), self.types.display(e.ty));
+        let reported = self.error(
+            Diagnostic::error(
+                Code::TypeMismatch,
+                format!("expected `{want_name}`, found `{got_name}`"),
+                e.span,
+                format!("this is `{got_name}`"),
+            )
+            .with_note(label),
+        );
+        Expr {
+            kind: ExprKind::Error(reported),
+            ty: TyId::ERROR,
+            span: e.span,
+        }
     }
 
     fn resolve_asm(&mut self, scope: &Scope, asm: &ast::Asm) -> Option<StmtKind> {
@@ -405,10 +556,37 @@ impl Resolver<'_> {
                     ));
                     return None;
                 }
+                if op.writes_operand() {
+                    self.assignable(scope, local, name, "written here")?;
+                }
                 AsmOperand::Local(local)
             }
         };
         Some(StmtKind::Asm { op, operand })
+    }
+
+    /// Reports an error unless `local` is a `var`, which is all that can be written.
+    fn assignable(&mut self, scope: &Scope, local: LocalId, name: &ast::Ident, label: &str) -> Option<()> {
+        let l = &self.fns[scope.f].locals[local];
+        let (kind, declared) = (l.kind, l.span);
+        let what = match kind {
+            LocalKind::Var => return Some(()),
+            LocalKind::Let => "a `let`",
+            LocalKind::Param => "a parameter",
+            LocalKind::For => "a `for` counter",
+        };
+        let mut d = Diagnostic::error(
+            Code::AssignToImmutable,
+            format!("`{}` can't be assigned: it's {what}", name.name),
+            name.span,
+            label,
+        )
+        .with_secondary(declared, "declared here");
+        if kind == LocalKind::Let {
+            d = d.with_help(format!("declare it `var {}` to change it", name.name));
+        }
+        self.error(d);
+        None
     }
 
     fn lookup_local(&mut self, scope: &Scope, name: &ast::Ident) -> Result<LocalId, ErrorReported> {
@@ -424,6 +602,8 @@ impl Resolver<'_> {
         }
     }
 
+    /// Resolves an expression whose value is used: a call to a sub that returns nothing is an
+    /// error here.
     /// Resolves an expression whose value is used: a call to a sub that returns nothing is an
     /// error here.
     fn resolve_value(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {
@@ -449,11 +629,17 @@ impl Resolver<'_> {
 
     fn resolve_expr(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {
         let span = e.span;
+        let error = |reported| Expr {
+            kind: ExprKind::Error(reported),
+            ty: TyId::ERROR,
+            span,
+        };
         let (kind, ty) = match &e.kind {
             ast::ExprKind::Number(n) => match self.literal(n) {
                 Ok(n) => (ExprKind::Int(n), TyId::INT),
-                Err(reported) => (ExprKind::Error(reported), TyId::ERROR),
+                Err(reported) => return error(reported),
             },
+            ast::ExprKind::Bool(b) => (ExprKind::Bool(*b), TyId::BOOL),
             ast::ExprKind::Name(path) => {
                 if let Some(module) = &path.module {
                     let reported = self.error(Diagnostic::error(
@@ -462,59 +648,124 @@ impl Resolver<'_> {
                         module.span.to(path.name.span),
                         "only calls can name a module",
                     ));
-                    (ExprKind::Error(reported), TyId::ERROR)
-                } else {
-                    match self.lookup_local(scope, &path.name) {
-                        Ok(l) => (ExprKind::Local(l), self.fns[scope.f].locals[l].ty),
-                        Err(reported) => (ExprKind::Error(reported), TyId::ERROR),
-                    }
+                    return error(reported);
+                }
+                match self.lookup_local(scope, &path.name) {
+                    Ok(l) => (ExprKind::Local(l), self.fns[scope.f].locals[l].ty),
+                    Err(reported) => return error(reported),
                 }
             }
             ast::ExprKind::Call { callee, args } => return self.resolve_call(scope, callee, args, span),
+            ast::ExprKind::Unary { op, operand } => {
+                let operand = self.resolve_value(scope, operand);
+                let (op, ty) = match op {
+                    ast::UnOp::Neg => (UnOp::Neg, TyId::INT),
+                    ast::UnOp::Not => (UnOp::Not, TyId::BOOL),
+                };
+                let label = format!("`{}` works on `{}`", op.symbol().trim(), self.types.display(ty));
+                let operand = self.expect(operand, ty, label);
+                if operand.ty == TyId::ERROR {
+                    return Expr {
+                        ty: TyId::ERROR,
+                        ..operand
+                    };
+                }
+                match (op, &operand.kind) {
+                    // A negative literal is a constant, not an operation.
+                    (UnOp::Neg, ExprKind::Int(n)) => (ExprKind::Int(-n), ty),
+                    _ => (
+                        ExprKind::Unary {
+                            op,
+                            operand: Box::new(operand),
+                        },
+                        ty,
+                    ),
+                }
+            }
             ast::ExprKind::Binary { op, lhs, rhs } => {
                 let lhs = self.resolve_value(scope, lhs);
                 let rhs = self.resolve_value(scope, rhs);
-                let op = match op {
-                    ast::BinOp::Add => BinOp::Add,
-                    _ => {
-                        let reported = self.error(Diagnostic::error(
-                            Code::Unsupported,
-                            format!("`{}` isn't supported yet", op.as_str()),
-                            span,
-                            "not supported yet",
-                        ));
-                        return Expr {
-                            kind: ExprKind::Error(reported),
-                            ty: TyId::ERROR,
-                            span,
-                        };
-                    }
-                };
-                let ty = if lhs.ty == TyId::ERROR || rhs.ty == TyId::ERROR {
-                    TyId::ERROR
-                } else {
-                    TyId::INT
-                };
-                (
-                    ExprKind::Binary {
-                        op,
-                        lhs: Box::new(lhs),
-                        rhs: Box::new(rhs),
-                    },
-                    ty,
-                )
+                return self.binary(*op, lhs, rhs, span);
             }
-            ast::ExprKind::Bool(_) | ast::ExprKind::Unary { .. } | ast::ExprKind::Cast { .. } => {
-                let reported = self.error(Diagnostic::error(
-                    Code::Unsupported,
-                    "this expression isn't supported yet",
-                    span,
-                    "not supported yet",
-                ));
-                (ExprKind::Error(reported), TyId::ERROR)
+            ast::ExprKind::Cast { .. } => {
+                return error(
+                    self.error(
+                        Diagnostic::error(Code::Unsupported, "`as` isn't supported yet", span, "not supported yet")
+                            .with_note("conversions arrive with fixed point"),
+                    ),
+                );
             }
         };
         Expr { kind, ty, span }
+    }
+
+    fn binary(&mut self, op: ast::BinOp, lhs: Expr, rhs: Expr, span: Span) -> Expr {
+        let symbol = op.as_str();
+        let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
+        let (kind, ty) = match op {
+            ast::BinOp::Add | ast::BinOp::Sub => {
+                let label = || format!("`{symbol}` works on `{}`", Ty::Int);
+                let lhs = Box::new(self.expect(*lhs, TyId::INT, label()));
+                let rhs = Box::new(self.expect(*rhs, TyId::INT, label()));
+                let op = if op == ast::BinOp::Add { ArithOp::Add } else { ArithOp::Sub };
+                (ExprKind::Binary { op, lhs, rhs }, TyId::INT)
+            }
+            ast::BinOp::And | ast::BinOp::Or => {
+                let label = || format!("`{symbol}` works on `{}`", Ty::Bool);
+                let lhs = Box::new(self.expect(*lhs, TyId::BOOL, label()));
+                let rhs = Box::new(self.expect(*rhs, TyId::BOOL, label()));
+                let op = if op == ast::BinOp::And { LogicOp::And } else { LogicOp::Or };
+                (ExprKind::Logic { op, lhs, rhs }, TyId::BOOL)
+            }
+            ast::BinOp::Lt | ast::BinOp::Le | ast::BinOp::Gt | ast::BinOp::Ge | ast::BinOp::Eq | ast::BinOp::Ne => {
+                let op = match op {
+                    ast::BinOp::Lt => CmpOp::Lt,
+                    ast::BinOp::Le => CmpOp::Le,
+                    ast::BinOp::Gt => CmpOp::Gt,
+                    ast::BinOp::Ge => CmpOp::Ge,
+                    ast::BinOp::Eq => CmpOp::Eq,
+                    _ => CmpOp::Ne,
+                };
+                // Order is for numbers; `==` and `!=` compare any two values of one type. The
+                // left side says what the right must be.
+                let lhs = if op.is_ordering() {
+                    let label = format!("`{symbol}` compares numbers");
+                    Box::new(self.expect(*lhs, TyId::INT, label))
+                } else {
+                    lhs
+                };
+                let label = format!("`{symbol}` compares two values of one type");
+                let rhs = Box::new(self.expect(*rhs, lhs.ty, label));
+                (ExprKind::Compare { op, lhs, rhs }, TyId::BOOL)
+            }
+            ast::BinOp::Mul | ast::BinOp::Div => {
+                let reported = self.error(
+                    Diagnostic::error(
+                        Code::Unsupported,
+                        format!("`{symbol}` isn't supported yet"),
+                        span,
+                        "not supported yet",
+                    )
+                    .with_note("multiplication and division arrive with fixed point"),
+                );
+                return Expr {
+                    kind: ExprKind::Error(reported),
+                    ty: TyId::ERROR,
+                    span,
+                };
+            }
+        };
+        let failed = match &kind {
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::Logic { lhs, rhs, .. } | ExprKind::Compare { lhs, rhs, .. } => {
+                lhs.ty == TyId::ERROR || rhs.ty == TyId::ERROR
+            }
+            _ => false,
+        };
+        Expr {
+            kind,
+            ty: if failed { TyId::ERROR } else { ty },
+            span,
+        }
     }
 
     fn resolve_call(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> Expr {
@@ -623,6 +874,13 @@ impl Resolver<'_> {
                 continue;
             }
             given[param.index()] = Some(arg.span);
+            let param_ty = f.locals[f.param(param)].ty;
+            let label = format!(
+                "parameter `{}` of `{callee_name}` is `{}`",
+                arg_name.name,
+                self.types.display(param_ty)
+            );
+            let value = self.expect(value, param_ty, label);
             if let ExprKind::Error(r) = value.kind {
                 reported = Some(r);
             }

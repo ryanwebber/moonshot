@@ -1,0 +1,9 @@
+error[E0111]: `n` can't be assigned: it's a parameter
+ --> tests/programs/err_asm_writes_parameter.moon:8:14
+  |
+7 | sub f(n: int) {
+  |       - declared here
+8 |     @asm TS (n);
+  |              ^ written here
+
+error: could not compile: 1 error

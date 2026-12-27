@@ -1,0 +1,9 @@
+error[E0503]: state `main` can reach its end without being `done`
+ --> tests/programs/err_missing_done.moon:7:1
+  |
+7 | }
+  | ^ a path gets here
+  |
+  = help: end every path with `done;`
+
+error: could not compile: 1 error

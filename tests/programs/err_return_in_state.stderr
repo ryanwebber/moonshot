@@ -1,0 +1,9 @@
+error[E0501]: `main` is a state, and a state can't `return`
+ --> tests/programs/err_return_in_state.moon:3:5
+  |
+3 |     return;
+  |     ^^^^^^ returns here
+  |
+  = help: a state ends with `done;`
+
+error: could not compile: 1 error

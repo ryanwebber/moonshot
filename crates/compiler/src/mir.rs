@@ -1,10 +1,7 @@
 //! MIR: one control-flow graph per function, over typed slots. Evaluation order is explicit:
 //! every intermediate value has a slot, every call's arguments are operands that were computed
-//! before it. `build` makes it from HIR.
-//!
-//! Phase 0's bodies are straight-line, so each has one block, plus a dead block after each
-//! `return` for the statements that follow it. Branches, checks and checkpoints come with the
-//! language features that need them.
+//! before it, and every `if`, loop, `and` and `or` is blocks joined by terminators. `build` makes
+//! it from HIR.
 
 use std::fmt::Write;
 
@@ -15,7 +12,8 @@ use syntax::{
 };
 
 use crate::{
-    hir::{BinOp, FnId, FnKind},
+    alarm::Check,
+    hir::{ArithOp, CmpOp, FnId, FnKind},
     symbol::{Interner, Symbol},
     types::{TyId, Types},
     verify::{VerifyError, Where},
@@ -54,6 +52,21 @@ impl Body {
     /// The parameters' slots, in declaration order.
     pub fn params(&self) -> impl ExactSizeIterator<Item = SlotId> + use<> {
         (0..self.param_count as usize).map(SlotId::new)
+    }
+
+    /// Which blocks a path from `bb0` reaches.
+    #[must_use]
+    pub fn reachable(&self) -> IndexVec<BlockId, bool> {
+        let mut seen: IndexVec<BlockId, bool> = self.blocks.iter().map(|_| false).collect();
+        let mut stack = vec![BlockId::new(0)];
+        while let Some(b) = stack.pop() {
+            if !self.blocks.contains(b) || seen[b] {
+                continue;
+            }
+            seen[b] = true;
+            stack.extend(self.blocks[b].term.successors());
+        }
+        seen
     }
 }
 
@@ -94,11 +107,14 @@ pub struct SlotDecl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
     Param(Symbol),
+    /// A `let`, a `var` or a `for` counter.
     Local(Symbol),
-    /// An intermediate value: the result of an operator or a call.
+    /// An intermediate value: the result of an operator or a call, or a loop's bound.
     Temp,
 }
 
+/// Statements, then the terminator that says where control goes next. A block has no span of
+/// its own: its statements and terminator each have one.
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub term: Terminator,
@@ -122,6 +138,12 @@ pub enum Stmt {
         operand: AsmOperand,
         span: Span,
     },
+    /// A check failed: records its alarm. Under the abort policy the program ends here; under
+    /// continue, it goes on with the next statement.
+    Fail {
+        check: Check,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,8 +155,10 @@ pub enum AsmOperand {
 
 pub enum Rvalue {
     Use(Operand),
+    /// `-x`, on an `int`. It always fits: ones' complement is symmetric.
+    Neg(Operand),
     Binary {
-        op: BinOp,
+        op: ArithOp,
         mode: ArithMode,
         l: Operand,
         r: Operand,
@@ -151,33 +175,80 @@ pub enum ArithMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operand {
     Slot(SlotId),
-    /// A whole number in one word.
+    /// A whole number in one word: an `int`, or a `bool` as +0 or +1.
     Const(i16),
 }
 
-pub enum Terminator {
-    /// A sub returns to its caller.
-    Return { value: Option<Operand>, span: Span },
-    /// A state is done: its job ends. With one job and no states to go to yet, that ends the
-    /// program.
-    Done { span: Span },
-    /// No path reaches here.
-    Unreachable,
+/// The condition of a branch. Architecture 5.6 sketches a branch on an operand; a comparison
+/// is its own kind so that lowering can branch on the difference directly, without making a
+/// `bool` first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cond {
+    /// A `bool`: true when it's +1.
+    Test(Operand),
+    /// Two `int`s, or two `bool`s for `==` and `!=`.
+    Compare { op: CmpOp, l: Operand, r: Operand },
 }
 
-impl Block {
+pub enum Terminator {
+    Goto {
+        target: BlockId,
+        span: Span,
+    },
+    Branch {
+        cond: Cond,
+        then: BlockId,
+        else_: BlockId,
+        span: Span,
+    },
+    /// A sub returns to its caller.
+    Return {
+        value: Option<Operand>,
+        span: Span,
+    },
+    /// A state is done: its job ends. With one job and no states to go to yet, that ends the
+    /// program.
+    Done {
+        span: Span,
+    },
+    /// No path reaches here. `span` is where the code would fall through: the end of the
+    /// body, for a block after the last `return`.
+    Unreachable {
+        span: Span,
+    },
+}
+
+impl Terminator {
+    /// The blocks control can go to next.
     #[must_use]
-    pub fn new() -> Self {
-        Block {
-            stmts: Vec::new(),
-            term: Terminator::Unreachable,
+    pub fn successors(&self) -> Vec<BlockId> {
+        match self {
+            Terminator::Goto { target, .. } => vec![*target],
+            Terminator::Branch { then, else_, .. } => vec![*then, *else_],
+            Terminator::Return { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Terminator::Goto { span, .. }
+            | Terminator::Branch { span, .. }
+            | Terminator::Return { span, .. }
+            | Terminator::Done { span }
+            | Terminator::Unreachable { span } => *span,
         }
     }
 }
 
-impl Default for Block {
-    fn default() -> Self {
-        Self::new()
+impl Block {
+    /// An empty block whose terminator isn't known yet.
+    #[must_use]
+    pub fn new(span: Span) -> Self {
+        Block {
+            stmts: Vec::new(),
+            term: Terminator::Unreachable { span },
+        }
     }
 }
 
@@ -204,7 +275,7 @@ impl Mir {
             for (slot, decl) in body.slots.iter_enumerated() {
                 let what = match decl.kind {
                     SlotKind::Param(name) => format!("param {}", interner.get(name)),
-                    SlotKind::Local(name) => format!("let {}", interner.get(name)),
+                    SlotKind::Local(name) => format!("local {}", interner.get(name)),
                     SlotKind::Temp => "temp".to_string(),
                 };
                 let _ = writeln!(out, "    {slot}: {}  // {what}", types.get(decl.ty));
@@ -214,13 +285,7 @@ impl Mir {
                 for stmt in &b.stmts {
                     let _ = writeln!(out, "    {}", self.stmt_text(stmt, interner));
                 }
-                let term = match &b.term {
-                    Terminator::Return { value: None, .. } => "return".to_string(),
-                    Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op)),
-                    Terminator::Done { .. } => "done".to_string(),
-                    Terminator::Unreachable => "unreachable".to_string(),
-                };
-                let _ = writeln!(out, "    {term}");
+                let _ = writeln!(out, "    {}", term_text(&b.term));
             }
         }
         out
@@ -230,9 +295,11 @@ impl Mir {
         match stmt {
             Stmt::Assign { dst, rv, .. } => match rv {
                 Rvalue::Use(op) => format!("{dst} = {}", operand_text(op)),
+                Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op)),
                 Rvalue::Binary { op, mode, l, r } => {
                     let op = match op {
-                        BinOp::Add => "add",
+                        ArithOp::Add => "add",
+                        ArithOp::Sub => "sub",
                     };
                     let mode = match mode {
                         ArithMode::Wrap => "wrap",
@@ -257,6 +324,7 @@ impl Mir {
                 AsmOperand::Runtime(symbol) => format!("asm {op} {symbol}"),
                 AsmOperand::Slot(slot) => format!("asm {op} ({slot})"),
             },
+            Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
         }
     }
 
@@ -285,6 +353,7 @@ impl Mir {
             if body.blocks.is_empty() {
                 errors.push(fail("no entry block".to_string()));
             }
+            let reachable = body.reachable();
             for (block, b) in body.blocks.iter_enumerated() {
                 let checks = b
                     .stmts
@@ -294,6 +363,9 @@ impl Mir {
                 for what in checks.filter_map(Result::err) {
                     errors.push(fail(what).in_block(block));
                 }
+                if reachable[block] && matches!(b.term, Terminator::Unreachable { .. }) {
+                    errors.push(fail("a reachable block ends in unreachable".to_string()).in_block(block));
+                }
             }
         }
         errors
@@ -302,16 +374,30 @@ impl Mir {
     fn verify_stmt(&self, body: &Body, stmt: &Stmt) -> Result<(), String> {
         let slot = |s: SlotId| slot_ty(body, s);
         let operand = |op: &Operand| operand_ty(body, op);
+        let written = |s: SlotId| -> Result<TyId, String> {
+            let ty = slot(s)?;
+            if matches!(body.slots[s].kind, SlotKind::Param(_)) {
+                return Err(format!("writes parameter {s}"));
+            }
+            Ok(ty)
+        };
         match stmt {
             Stmt::Assign { dst, rv, .. } => {
-                slot(*dst)?;
-                if matches!(body.slots[*dst].kind, SlotKind::Param(_)) {
-                    return Err(format!("assigns to parameter {dst}"));
-                }
-                let want = body.slots[*dst].ty;
+                let want = written(*dst)?;
                 let tys = match rv {
                     Rvalue::Use(op) => vec![operand(op)?],
-                    Rvalue::Binary { l, r, .. } => vec![operand(l)?, operand(r)?],
+                    Rvalue::Neg(op) => {
+                        if want != TyId::INT {
+                            return Err(format!("negation into {dst} isn't an int"));
+                        }
+                        vec![operand(op)?]
+                    }
+                    Rvalue::Binary { l, r, .. } => {
+                        if want != TyId::INT {
+                            return Err(format!("arithmetic into {dst} isn't an int"));
+                        }
+                        vec![operand(l)?, operand(r)?]
+                    }
                 };
                 if tys.iter().flatten().any(|&t| t != want) {
                     return Err(format!("assignment to {dst} has the wrong type"));
@@ -328,7 +414,7 @@ impl Mir {
                     return Err(format!("call to {callee}: result slot doesn't match its return type"));
                 }
                 if let Some(dst) = dst
-                    && slot(*dst)? != callee_body.ret
+                    && written(*dst)? != callee_body.ret
                 {
                     return Err(format!("call to {callee}: result slot has the wrong type"));
                 }
@@ -338,11 +424,16 @@ impl Mir {
                     }
                 }
             }
-            Stmt::Asm { operand, .. } => {
+            Stmt::Asm { op, operand, .. } => {
                 if let AsmOperand::Slot(s) = operand {
-                    slot(*s)?;
+                    if op.writes_operand() {
+                        written(*s)?;
+                    } else {
+                        slot(*s)?;
+                    }
                 }
             }
+            Stmt::Fail { .. } => {}
         }
         Ok(())
     }
@@ -354,15 +445,47 @@ fn verify_term(body: &Body, term: &Terminator) -> Result<(), String> {
         (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
         _ => {}
     }
-    if let Terminator::Return { value, .. } = term {
-        if value.is_some() != (body.ret != TyId::UNIT) {
-            return Err("return doesn't match the return type".to_string());
+    for target in term.successors() {
+        if !body.blocks.contains(target) {
+            return Err(format!("goes to unknown {target}"));
         }
-        if let Some(v) = value
-            && operand_ty(body, v)?.is_some_and(|t| t != body.ret)
-        {
-            return Err("return value has the wrong type".to_string());
+    }
+    match term {
+        Terminator::Return { value, .. } => {
+            if value.is_some() != (body.ret != TyId::UNIT) {
+                return Err("return doesn't match the return type".to_string());
+            }
+            if let Some(v) = value
+                && operand_ty(body, v)?.is_some_and(|t| t != body.ret)
+            {
+                return Err("return value has the wrong type".to_string());
+            }
         }
+        Terminator::Branch { cond, .. } => match cond {
+            Cond::Test(op) => {
+                if operand_ty(body, op)?.is_some_and(|t| t != TyId::BOOL) {
+                    return Err("a branch tests something that isn't a bool".to_string());
+                }
+            }
+            Cond::Compare { op, l, r } => {
+                let (l, r) = (operand_ty(body, l)?, operand_ty(body, r)?);
+                if let (Some(l), Some(r)) = (l, r)
+                    && l != r
+                {
+                    return Err("a comparison's operands have different types".to_string());
+                }
+                let ty = l.or(r);
+                let fits = match ty {
+                    Some(TyId::INT) | None => true,
+                    Some(TyId::BOOL) => !op.is_ordering(),
+                    Some(_) => false,
+                };
+                if !fits {
+                    return Err(format!("`{}` can't compare its operands' type", op.symbol()));
+                }
+            }
+        },
+        Terminator::Goto { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
     }
     Ok(())
 }
@@ -386,5 +509,25 @@ fn operand_text(op: &Operand) -> String {
     match op {
         Operand::Slot(s) => s.to_string(),
         Operand::Const(n) => n.to_string(),
+    }
+}
+
+fn cond_text(cond: &Cond) -> String {
+    match cond {
+        Cond::Test(op) => operand_text(op),
+        Cond::Compare { op, l, r } => format!("{} {} {}", operand_text(l), op.symbol(), operand_text(r)),
+    }
+}
+
+fn term_text(term: &Terminator) -> String {
+    match term {
+        Terminator::Goto { target, .. } => format!("goto {target}"),
+        Terminator::Branch { cond, then, else_, .. } => {
+            format!("if {} goto {then} else {else_}", cond_text(cond))
+        }
+        Terminator::Return { value: None, .. } => "return".to_string(),
+        Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op)),
+        Terminator::Done { .. } => "done".to_string(),
+        Terminator::Unreachable { .. } => "unreachable".to_string(),
     }
 }

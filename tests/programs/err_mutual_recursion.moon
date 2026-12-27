@@ -1,6 +1,6 @@
 // expect-error: error[E0401]: recursion isn't supported: even -> odd -> even
 state main () [] {
-    $tests::exit_with(value: even(n: 1));
+    $tests::exit_with(value: even(n: 1)); done;
 }
 
 sub even(n: int) -> int {

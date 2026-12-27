@@ -1,24 +1,29 @@
-//! MIR → LIR: picks the instructions for each statement.
+//! MIR → LIR: picks the instructions for each statement and terminator.
 //!
 //! The calling convention, for now: each body has a static frame (its workspace). The caller
 //! writes the arguments into the callee's parameter slots and does `TC`, which leaves the return
 //! address in Q. The callee saves Q in its frame, and to return, puts the result in its return
 //! value slot, restores Q and does `RETURN`. The caller copies the result out before anything
 //! else can call the callee again.
+//!
+//! Blocks are laid out in MIR order, skipping those no path reaches. A jump to the block that
+//! comes next is left out, and so is a label nothing jumps to.
 
-use agc::Op;
+use std::collections::HashSet;
+
+use agc::{Op, Word};
 use syntax::{
     Span,
     index::{Idx, IndexVec},
 };
 
 use crate::{
-    hir::BinOp,
+    hir::{ArithOp, CmpOp},
     lir::{
         CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
         StartLabel,
     },
-    mir::{self, AsmOperand, Body, BodyId, BodyKind, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    mir::{self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     types::{TyId, Types},
 };
 
@@ -47,6 +52,7 @@ pub fn lower(mir: &Mir, types: &Types) -> Lir {
         insn(Op::Tc, Operand::Runtime(agc::runtime::Symbol::Exit), None),
     ];
     Lir {
+        main: instance_of[mir.main],
         instances,
         start,
         consts,
@@ -106,27 +112,32 @@ fn lower_body(
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
     }
 
-    for block in body.blocks.iter() {
-        for stmt in &block.stmts {
+    let reachable = body.reachable();
+    let order: Vec<BlockId> = body.blocks.ids().filter(|&b| reachable[b]).collect();
+    for (i, &block) in order.iter().enumerate() {
+        let next = order.get(i + 1).copied();
+        l.items.push(Item::Label(l.block_label(block)));
+        let b = &body.blocks[block];
+        for stmt in &b.stmts {
             l.stmt(stmt);
         }
-        match &block.term {
-            Terminator::Return { value, span } => {
-                if let Some(value) = value {
-                    l.load(value, *span);
-                    l.emit(Op::Xch, l.frame(FrameSlot::ReturnValue), *span);
-                }
-                l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), *span);
-                l.emit(Op::Return, Operand::None, *span);
-            }
-            Terminator::Done { span } => {
-                l.emit(Op::Tc, Operand::Label(Label::Start(StartLabel::Exit)), *span);
-            }
-            // Nothing reaches it, so there's nothing to emit.
-            Terminator::Unreachable => {}
-        }
+        l.term(&b.term, next);
     }
 
+    // Keep only the block labels something jumps to.
+    let used: HashSet<Label> = l
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Insn {
+                operand: Operand::Label(label),
+                ..
+            } => Some(*label),
+            _ => None,
+        })
+        .collect();
+    l.items
+        .retain(|item| !matches!(item, Item::Label(label @ Label::Block(..)) if !used.contains(label)));
     l.items
 }
 
@@ -146,18 +157,47 @@ impl Lowerer<'_> {
         self.frame(FrameSlot::Mir(slot))
     }
 
+    fn block_label(&self, block: BlockId) -> Label {
+        Label::Block(self.instance, block)
+    }
+
+    fn constant(&mut self, value: i16) -> Operand {
+        let found = self.consts.iter_enumerated().find(|(_, v)| **v == value).map(|(k, _)| k);
+        Operand::Const(found.unwrap_or_else(|| self.consts.push(value)))
+    }
+
     /// Loads an operand into A: `CAF` from the constant pool, or `CAE` from erasable.
     fn load(&mut self, op: &mir::Operand, span: Span) {
         match op {
             mir::Operand::Const(value) => {
-                let found = self.consts.iter_enumerated().find(|(_, v)| *v == value).map(|(k, _)| k);
-                let k = match found {
-                    Some(k) => k,
-                    None => self.consts.push(*value),
-                };
-                self.emit(Op::Caf, Operand::Const(k), span);
+                let k = self.constant(*value);
+                self.emit(Op::Caf, k, span);
             }
             mir::Operand::Slot(s) => self.emit(Op::Cae, self.slot(*s), span),
+        }
+    }
+
+    /// Loads minus an operand into A: the negated constant, or `CS`.
+    fn load_negated(&mut self, op: &mir::Operand, span: Span) {
+        match op {
+            mir::Operand::Const(value) => {
+                let k = self.constant(-*value);
+                self.emit(Op::Caf, k, span);
+            }
+            mir::Operand::Slot(s) => self.emit(Op::Cs, self.slot(*s), span),
+        }
+    }
+
+    /// Subtracts an operand from A: `AD` of the negated constant, or `SU`. Subtracting zero
+    /// leaves A as it is.
+    fn subtract(&mut self, op: &mir::Operand, span: Span) {
+        match op {
+            mir::Operand::Const(0) => {}
+            mir::Operand::Const(value) => {
+                let k = self.constant(-*value);
+                self.emit(Op::Ad, k, span);
+            }
+            mir::Operand::Slot(s) => self.emit(Op::Su, self.slot(*s), span),
         }
     }
 
@@ -168,26 +208,16 @@ impl Lowerer<'_> {
                     self.load(value, *span);
                     self.emit(Op::Xch, self.slot(*dst), *span);
                 }
+                Rvalue::Neg(value) => {
+                    self.load_negated(value, *span);
+                    self.emit(Op::Xch, self.slot(*dst), *span);
+                }
                 Rvalue::Binary {
-                    op: BinOp::Add,
+                    op,
                     mode: mir::ArithMode::Wrap,
                     l,
                     r,
-                } => {
-                    // ADS adds A into memory, so get one operand into `dst` and add the other.
-                    let dst_op = mir::Operand::Slot(*dst);
-                    let other = if *l == dst_op {
-                        r
-                    } else if *r == dst_op {
-                        l
-                    } else {
-                        self.load(r, *span);
-                        self.emit(Op::Xch, self.slot(*dst), *span);
-                        l
-                    };
-                    self.load(other, *span);
-                    self.emit(Op::Ads, self.slot(*dst), *span);
-                }
+                } => self.add(*dst, *op, l, r, *span),
             },
             Stmt::Call { dst, callee, args, span } => {
                 let target = self.instance_of[*callee];
@@ -218,7 +248,97 @@ impl Lowerer<'_> {
                 };
                 self.emit(*op, operand, *span);
             }
+            Stmt::Fail { check, span } => {
+                self.emit(Op::Tc, Operand::Runtime(agc::runtime::Symbol::Chkfail), *span);
+                self.items.push(Item::Data(Word::from_bits(check.code())));
+            }
         }
+    }
+
+    /// `dst = l + r` or `dst = l - r`, wrapping. `ADS` adds A into memory, so one operand goes
+    /// into `dst` and the other, negated for `-`, is added to it.
+    fn add(&mut self, dst: SlotId, op: ArithOp, l: &mir::Operand, r: &mir::Operand, span: Span) {
+        let dst_op = mir::Operand::Slot(dst);
+        match op {
+            ArithOp::Add if *l == dst_op => self.load(r, span),
+            ArithOp::Add if *r == dst_op => self.load(l, span),
+            ArithOp::Sub if *l == dst_op => self.load_negated(r, span),
+            ArithOp::Add => {
+                self.load(r, span);
+                self.emit(Op::Xch, self.slot(dst), span);
+                self.load(l, span);
+            }
+            ArithOp::Sub => {
+                // `dst` may be `r`: put minus `r` in it first, then add `l`.
+                self.load_negated(r, span);
+                self.emit(Op::Xch, self.slot(dst), span);
+                self.load(l, span);
+            }
+        }
+        self.emit(Op::Ads, self.slot(dst), span);
+    }
+
+    fn jump(&mut self, target: BlockId, next: Option<BlockId>, span: Span) {
+        if Some(target) != next {
+            self.emit(Op::Tcf, Operand::Label(self.block_label(target)), span);
+        }
+    }
+
+    fn term(&mut self, term: &Terminator, next: Option<BlockId>) {
+        match term {
+            Terminator::Goto { target, span } => self.jump(*target, next, *span),
+            Terminator::Branch { cond, then, else_, span } => match cond {
+                Cond::Test(op) => {
+                    // false is +0: BZF goes to `else_` on it.
+                    self.load(op, *span);
+                    self.emit(Op::Bzf, Operand::Label(self.block_label(*else_)), *span);
+                    self.jump(*then, next, *span);
+                }
+                Cond::Compare { op, l, r } => self.compare(*op, (l, r), *then, *else_, next, *span),
+            },
+            Terminator::Return { value, span } => {
+                if let Some(value) = value {
+                    self.load(value, *span);
+                    self.emit(Op::Xch, self.frame(FrameSlot::ReturnValue), *span);
+                }
+                self.emit(Op::Qxch, self.frame(FrameSlot::ReturnAddress), *span);
+                self.emit(Op::Return, Operand::None, *span);
+            }
+            Terminator::Done { span } => {
+                self.emit(Op::Tcf, Operand::Label(Label::Start(StartLabel::Exit)), *span);
+            }
+            Terminator::Unreachable { .. } => unreachable!("only reachable blocks are lowered"),
+        }
+    }
+
+    /// Branches on `l op r`, both one-word integers or `bool`s, going to `then` by the jump and
+    /// to `else_` by falling through (or a `TCF`). The difference goes in A, and `BZF` (taken
+    /// on ±0) or `BZMF` (taken on ±0 or negative) decides. A keeps the overflow bit, so the
+    /// sign is right even when the difference doesn't fit in a word, and `x - x` is −0, which
+    /// both take as zero.
+    fn compare(
+        &mut self,
+        op: CmpOp,
+        (l, r): (&mir::Operand, &mir::Operand),
+        then: BlockId,
+        else_: BlockId,
+        next: Option<BlockId>,
+        span: Span,
+    ) {
+        // (minuend, subtrahend, instruction, whether its jump goes to `then`)
+        let (a, b, branch, to_then) = match op {
+            CmpOp::Le => (l, r, Op::Bzmf, true),
+            CmpOp::Gt => (l, r, Op::Bzmf, false),
+            CmpOp::Ge => (r, l, Op::Bzmf, true),
+            CmpOp::Lt => (r, l, Op::Bzmf, false),
+            CmpOp::Eq => (l, r, Op::Bzf, true),
+            CmpOp::Ne => (l, r, Op::Bzf, false),
+        };
+        self.load(a, span);
+        self.subtract(b, span);
+        let (taken, fall) = if to_then { (then, else_) } else { (else_, then) };
+        self.emit(branch, Operand::Label(self.block_label(taken)), span);
+        self.jump(fall, next, span);
     }
 }
 
@@ -260,7 +380,7 @@ mod tests {
 
     #[test]
     fn a_state_has_no_call_header() {
-        let c = compiled("state main () [] { let a: int = 1; }\n");
+        let c = compiled("state main () [] { let a: int = 1; done; }\n");
         let (header, slots) = frame_of(&c, "main");
         assert_eq!(header, None);
         assert_eq!(slots, [(1, "local", "a".to_string())]);
@@ -269,7 +389,7 @@ mod tests {
     #[test]
     fn a_sub_returns_as_many_words_as_its_type() {
         let c = compiled(
-            "state main () [] { nothing(); let b: int = one(); }\n\
+            "state main () [] { nothing(); let b: int = one(); done; }\n\
              sub nothing() {}\n\
              sub one() -> int { return 1; }\n",
         );
@@ -280,7 +400,7 @@ mod tests {
     #[test]
     fn parameters_come_first_in_order() {
         let c = compiled(
-            "state main () [] { f(x: 1, y: 2); }\n\
+            "state main () [] { f(x: 1, y: 2); done; }\n\
              sub f(x: int, y: int) { let z: int = x + y; }\n",
         );
         let (_, slots) = frame_of(&c, "f");

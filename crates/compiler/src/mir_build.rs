@@ -1,22 +1,29 @@
-//! HIR → MIR: flattens expressions into slots and statements, in evaluation order.
+//! HIR → MIR: flattens expressions into slots and statements, in evaluation order, and control
+//! flow into blocks. It also reports the paths that run off the end of a body without a
+//! `return` value or a `done` (E0207, E0503).
 
 use syntax::{
-    Span,
+    Code, Diagnostic, Diagnostics, Span,
     index::{Idx, IndexVec},
 };
 
 use crate::{
-    hir::{self, ExprKind, FnId, FnKind, Hir, LocalId, StmtKind},
-    mir::{self, Block, BlockId, Body, BodyId, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
+    alarm::Check,
+    hir::{self, ArithOp, CmpOp, ExprKind, FnId, FnKind, Hir, LocalId, LogicOp, StmtKind, UnOp},
+    mir::{self, Block, BlockId, Body, BodyId, Cond, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
     types::TyId,
 };
 
 #[must_use]
-pub fn build(hir: &Hir, interner: &mut Interner) -> Mir {
+pub fn build(hir: &Hir, interner: &mut Interner, diagnostics: &mut Diagnostics) -> Mir {
     // One body per function, in the same order.
     let body_of: IndexVec<FnId, BodyId> = hir.fns.ids().map(|f| BodyId::new(f.index())).collect();
-    let bodies = hir.fns.ids().map(|id| build_body(hir, &body_of, id, interner)).collect();
+    let bodies = hir
+        .fns
+        .ids()
+        .map(|id| build_body(hir, &body_of, id, interner, diagnostics))
+        .collect();
     let main = body_of[hir.main];
     Mir { bodies, body_of, main }
 }
@@ -32,7 +39,13 @@ struct Builder<'a> {
     current: BlockId,
 }
 
-fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &mut Interner) -> Body {
+fn build_body(
+    hir: &Hir,
+    body_of: &IndexVec<FnId, BodyId>,
+    id: FnId,
+    interner: &mut Interner,
+    diagnostics: &mut Diagnostics,
+) -> Body {
     let f = &hir.fns[id];
     let mut b = Builder {
         hir,
@@ -43,7 +56,7 @@ fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &
         blocks: IndexVec::new(),
         current: BlockId::new(0),
     };
-    b.current = b.blocks.push(Block::new());
+    b.current = b.blocks.push(Block::new(f.body.end));
 
     for p in f.params() {
         let local = &f.locals[p];
@@ -55,16 +68,16 @@ fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &
         b.locals[p.index()] = Some(slot);
     }
 
-    for stmt in &f.body {
-        b.stmt(stmt);
+    b.block(&f.body);
+    // Falling off the end of a sub that returns nothing returns. Anywhere else, it's an error
+    // if a path gets there; the block is left `Unreachable` for the check below.
+    let end = f.body.end;
+    if f.kind == FnKind::Sub && f.ret == TyId::UNIT {
+        b.terminate(Terminator::Return { value: None, span: end });
     }
-    // Falling off the end returns. A body that returns a value always has a `return`, so its
-    // last block is the dead one after it.
-    if f.ret == TyId::UNIT {
-        b.blocks[b.current].term = b.end(None, f.end);
-    }
+    let fall_off = b.current;
 
-    Body {
+    let body = Body {
         kind: f.kind.into(),
         origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
@@ -73,27 +86,66 @@ fn build_body(hir: &Hir, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &
         slots: b.slots,
         blocks: b.blocks,
         span: f.span,
+    };
+    if matches!(body.blocks[fall_off].term, Terminator::Unreachable { .. }) && body.reachable()[fall_off] {
+        diagnostics.emit(falls_off(f, interner, end));
+    }
+    body
+}
+
+/// A path reaches the end of a sub that returns a value, or of a state.
+fn falls_off(f: &hir::Function, interner: &Interner, end: Span) -> Diagnostic {
+    let name = interner.get(f.name);
+    match f.kind {
+        FnKind::Sub => Diagnostic::error(
+            Code::MissingReturn,
+            format!("`{name}` can reach its end without returning a value"),
+            end,
+            "a path gets here",
+        )
+        .with_secondary(f.span, "declared to return a value")
+        .with_help("end every path with `return <value>;`"),
+        FnKind::State => Diagnostic::error(
+            Code::MissingDone,
+            format!("state `{name}` can reach its end without being `done`"),
+            end,
+            "a path gets here",
+        )
+        .with_help("end every path with `done;`"),
     }
 }
 
 impl Builder<'_> {
-    /// How the body ends: a sub returns, and a state is done. Its job ends.
-    fn end(&self, value: Option<Operand>, span: Span) -> Terminator {
-        match self.f.kind {
-            FnKind::Sub => Terminator::Return { value, span },
-            FnKind::State => Terminator::Done { span },
-        }
-    }
-
     fn push(&mut self, stmt: Stmt) {
         self.blocks[self.current].stmts.push(stmt);
     }
 
-    fn temp(&mut self, e: &hir::Expr) -> SlotId {
+    fn new_block(&mut self, span: Span) -> BlockId {
+        self.blocks.push(Block::new(span))
+    }
+
+    /// Ends the current block with `term`.
+    fn terminate(&mut self, term: Terminator) {
+        self.blocks[self.current].term = term;
+    }
+
+    fn goto(&mut self, target: BlockId, span: Span) {
+        self.terminate(Terminator::Goto { target, span });
+    }
+
+    /// Ends the current block with `term`, after which nothing is reachable. Whatever follows
+    /// is dead, but still compiled and checked, in a new block.
+    fn end_path(&mut self, term: Terminator) {
+        let span = term.span();
+        self.terminate(term);
+        self.current = self.new_block(span);
+    }
+
+    fn temp(&mut self, ty: TyId, span: Span) -> SlotId {
         self.slots.push(SlotDecl {
-            ty: e.ty,
+            ty,
             kind: SlotKind::Temp,
-            span: e.span,
+            span,
         })
     }
 
@@ -101,33 +153,171 @@ impl Builder<'_> {
         self.locals[l.index()].expect("a local is used after its `let`")
     }
 
+    /// Gives `l` its slot.
+    fn declare(&mut self, l: LocalId) -> SlotId {
+        let decl = &self.f.locals[l];
+        let slot = self.slots.push(SlotDecl {
+            ty: decl.ty,
+            kind: SlotKind::Local(decl.name),
+            span: decl.span,
+        });
+        self.locals[l.index()] = Some(slot);
+        slot
+    }
+
+    fn block(&mut self, block: &hir::Block) {
+        for stmt in &block.stmts {
+            self.stmt(stmt);
+        }
+    }
+
     fn stmt(&mut self, stmt: &hir::Stmt) {
         let span = stmt.span;
         match &stmt.kind {
             StmtKind::Let { local, init } => {
-                let value = self.value(init);
-                let decl = &self.f.locals[*local];
-                let slot = self.slots.push(SlotDecl {
-                    ty: decl.ty,
-                    kind: SlotKind::Local(decl.name),
-                    span: decl.span,
-                });
-                self.locals[local.index()] = Some(slot);
-                self.push(Stmt::Assign {
-                    dst: slot,
-                    rv: Rvalue::Use(value),
-                    span,
-                });
+                // The initialiser is evaluated before the local exists: `let x = x` can't
+                // resolve, so it never reads its own slot.
+                let slot = self.declare(*local);
+                self.assign(slot, init);
+            }
+            StmtKind::Assign { local, value } => {
+                let slot = self.local(*local);
+                self.assign(slot, value);
             }
             StmtKind::Expr(e) => {
                 self.expr(e);
             }
+            StmtKind::If { cond, then, else_ } => {
+                let then_bb = self.new_block(then.end);
+                let join = self.new_block(span);
+                let else_bb = match else_ {
+                    Some(e) => self.new_block(e.end),
+                    None => join,
+                };
+                self.cond(cond, then_bb, else_bb);
+                self.current = then_bb;
+                self.block(then);
+                self.goto(join, then.end);
+                if let Some(e) = else_ {
+                    self.current = else_bb;
+                    self.block(e);
+                    self.goto(join, e.end);
+                }
+                self.current = join;
+            }
+            StmtKind::For { local, lo, hi, body } => {
+                // i = lo; loop: body; if i == hi exit, else i += 1 and loop again. Both ends
+                // are included and lo <= hi, so the body runs at least once and `i + 1` is
+                // never past `hi`.
+                let i = self.declare(*local);
+                self.push(Stmt::Assign {
+                    dst: i,
+                    rv: Rvalue::Use(Operand::Const(*lo)),
+                    span,
+                });
+                let body_bb = self.new_block(body.end);
+                let latch = self.new_block(body.end);
+                let step = self.new_block(body.end);
+                let exit = self.new_block(span);
+                self.goto(body_bb, span);
+                self.current = body_bb;
+                self.block(body);
+                self.goto(latch, body.end);
+                self.current = latch;
+                self.terminate(Terminator::Branch {
+                    cond: Cond::Compare {
+                        op: CmpOp::Eq,
+                        l: Operand::Slot(i),
+                        r: Operand::Const(*hi),
+                    },
+                    then: exit,
+                    else_: step,
+                    span: body.end,
+                });
+                self.current = step;
+                self.push(Stmt::Assign {
+                    dst: i,
+                    rv: Rvalue::Binary {
+                        op: ArithOp::Add,
+                        mode: mir::ArithMode::Wrap,
+                        l: Operand::Slot(i),
+                        r: Operand::Const(1),
+                    },
+                    span: body.end,
+                });
+                self.goto(body_bb, body.end);
+                self.current = exit;
+            }
+            StmtKind::While {
+                cond,
+                bound,
+                body,
+                else_,
+            } => {
+                // left = bound; header: if !cond exit; if left == 0 ran out; left -= 1; body;
+                // back to header. The body runs at most `bound` times.
+                let left = self.temp(TyId::INT, span);
+                let bound = i16::try_from(*bound).expect("a bound fits in a word");
+                self.push(Stmt::Assign {
+                    dst: left,
+                    rv: Rvalue::Use(Operand::Const(bound)),
+                    span,
+                });
+                let header = self.new_block(span);
+                let check = self.new_block(span);
+                let step = self.new_block(body.end);
+                let ran_out = self.new_block(span);
+                let exit = self.new_block(span);
+                self.goto(header, span);
+                self.current = header;
+                self.cond(cond, check, exit);
+                self.current = check;
+                self.terminate(Terminator::Branch {
+                    cond: Cond::Compare {
+                        op: CmpOp::Eq,
+                        l: Operand::Slot(left),
+                        r: Operand::Const(0),
+                    },
+                    then: ran_out,
+                    else_: step,
+                    span,
+                });
+                self.current = step;
+                self.push(Stmt::Assign {
+                    dst: left,
+                    rv: Rvalue::Binary {
+                        op: ArithOp::Sub,
+                        mode: mir::ArithMode::Wrap,
+                        l: Operand::Slot(left),
+                        r: Operand::Const(1),
+                    },
+                    span,
+                });
+                self.block(body);
+                self.goto(header, body.end);
+                // Running out without an `else` is a failed check. Under the continue policy
+                // the loop is left, as with an `else`.
+                self.current = ran_out;
+                match else_ {
+                    Some(e) => {
+                        self.block(e);
+                        self.goto(exit, e.end);
+                    }
+                    None => {
+                        self.push(Stmt::Fail {
+                            check: Check::LoopBound,
+                            span,
+                        });
+                        self.goto(exit, span);
+                    }
+                }
+                self.current = exit;
+            }
             StmtKind::Return(value) => {
                 let value = value.as_ref().map(|v| self.value(v));
-                self.blocks[self.current].term = self.end(value, span);
-                // Whatever follows a `return` is dead, but still compiled and checked.
-                self.current = self.blocks.push(Block::new());
+                self.end_path(Terminator::Return { value, span });
             }
+            StmtKind::Done => self.end_path(Terminator::Done { span }),
             StmtKind::Asm { op, operand } => {
                 let operand = match operand {
                     hir::AsmOperand::None => mir::AsmOperand::None,
@@ -139,52 +329,130 @@ impl Builder<'_> {
         }
     }
 
+    /// Branches to `then` if `e`, a `bool`, holds, and to `else_` if not. `and` and `or` only
+    /// evaluate their right side when it decides.
+    fn cond(&mut self, e: &hir::Expr, then: BlockId, else_: BlockId) {
+        let span = e.span;
+        match &e.kind {
+            ExprKind::Bool(b) => self.goto(if *b { then } else { else_ }, span),
+            ExprKind::Unary { op: UnOp::Not, operand } => self.cond(operand, else_, then),
+            ExprKind::Logic { op, lhs, rhs } => {
+                let rhs_bb = self.new_block(rhs.span);
+                match op {
+                    LogicOp::And => self.cond(lhs, rhs_bb, else_),
+                    LogicOp::Or => self.cond(lhs, then, rhs_bb),
+                }
+                self.current = rhs_bb;
+                self.cond(rhs, then, else_);
+            }
+            ExprKind::Compare { op, lhs, rhs } => {
+                let l = self.value(lhs);
+                let r = self.value(rhs);
+                match (l, r) {
+                    (Operand::Const(l), Operand::Const(r)) => {
+                        self.goto(if op.holds(l, r) { then } else { else_ }, span);
+                    }
+                    _ => self.terminate(Terminator::Branch {
+                        cond: Cond::Compare { op: *op, l, r },
+                        then,
+                        else_,
+                        span,
+                    }),
+                }
+            }
+            _ => {
+                let v = self.value(e);
+                self.terminate(Terminator::Branch {
+                    cond: Cond::Test(v),
+                    then,
+                    else_,
+                    span,
+                });
+            }
+        }
+    }
+
     fn value(&mut self, e: &hir::Expr) -> Operand {
         self.expr(e).expect("HIR checked that this expression has a value")
     }
 
     /// Lowers `e`, returning where its value is, or `None` for a call that returns nothing.
     fn expr(&mut self, e: &hir::Expr) -> Option<Operand> {
-        Some(match &e.kind {
-            ExprKind::Int(n) => Operand::Const(*n),
-            ExprKind::Local(l) => Operand::Slot(self.local(*l)),
+        match &e.kind {
+            ExprKind::Int(n) => Some(Operand::Const(*n)),
+            ExprKind::Bool(b) => Some(Operand::Const(i16::from(*b))),
+            ExprKind::Local(l) => Some(Operand::Slot(self.local(*l))),
+            ExprKind::Call { .. } if e.ty == TyId::UNIT => {
+                self.call(None, e);
+                None
+            }
+            _ => {
+                let dst = self.temp(e.ty, e.span);
+                self.assign(dst, e);
+                Some(Operand::Slot(dst))
+            }
+        }
+    }
+
+    /// Evaluates `e` into `dst`. `dst` is written last, so `e` may read it.
+    fn assign(&mut self, dst: SlotId, e: &hir::Expr) {
+        let span = e.span;
+        let rv = match &e.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Local(_) => Rvalue::Use(self.value(e)),
+            ExprKind::Unary { op: UnOp::Neg, operand } => Rvalue::Neg(self.value(operand)),
             ExprKind::Binary { op, lhs, rhs } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);
-                let dst = self.temp(e);
-                self.push(Stmt::Assign {
-                    dst,
-                    rv: Rvalue::Binary {
-                        op: *op,
-                        mode: mir::ArithMode::Wrap,
-                        l,
-                        r,
-                    },
-                    span: e.span,
-                });
-                Operand::Slot(dst)
-            }
-            ExprKind::Call { callee, args } => {
-                // Every argument is evaluated, in the order written, before any parameter is
-                // written: an argument may call the same sub and overwrite its parameters.
-                let mut values: Vec<Option<Operand>> = vec![None; self.hir.fns[*callee].params().len()];
-                for arg in args {
-                    values[arg.param.index()] = Some(self.value(&arg.value));
+                Rvalue::Binary {
+                    op: *op,
+                    mode: mir::ArithMode::Wrap,
+                    l,
+                    r,
                 }
-                let args = values
-                    .into_iter()
-                    .map(|v| v.expect("HIR checked every parameter is given"))
-                    .collect();
-                let dst = (e.ty != TyId::UNIT).then(|| self.temp(e));
-                self.push(Stmt::Call {
-                    dst,
-                    callee: self.body_of[*callee],
-                    args,
-                    span: e.span,
-                });
-                return dst.map(Operand::Slot);
+            }
+            ExprKind::Call { .. } => return self.call(Some(dst), e),
+            ExprKind::Unary { op: UnOp::Not, .. } | ExprKind::Compare { .. } | ExprKind::Logic { .. } => {
+                // A `bool` value: branch, and write +1 or +0 on each side.
+                let yes = self.new_block(span);
+                let no = self.new_block(span);
+                let join = self.new_block(span);
+                self.cond(e, yes, no);
+                for (block, value) in [(yes, 1), (no, 0)] {
+                    self.current = block;
+                    self.push(Stmt::Assign {
+                        dst,
+                        rv: Rvalue::Use(Operand::Const(value)),
+                        span,
+                    });
+                    self.goto(join, span);
+                }
+                self.current = join;
+                return;
             }
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
-        })
+        };
+        self.push(Stmt::Assign { dst, rv, span });
+    }
+
+    fn call(&mut self, dst: Option<SlotId>, e: &hir::Expr) {
+        let ExprKind::Call { callee, args } = &e.kind else {
+            unreachable!("only called for calls");
+        };
+        // Every argument is evaluated, in the order written, before any parameter is
+        // written: an argument may call the same sub and overwrite its parameters.
+        let mut values: Vec<Option<Operand>> = vec![None; self.hir.fns[*callee].params().len()];
+        for arg in args {
+            values[arg.param.index()] = Some(self.value(&arg.value));
+        }
+        let args = values
+            .into_iter()
+            .map(|v| v.expect("HIR checked every parameter is given"))
+            .collect();
+        self.push(Stmt::Call {
+            dst,
+            callee: self.body_of[*callee],
+            args,
+            span: e.span,
+        });
     }
 }
