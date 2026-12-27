@@ -44,6 +44,14 @@ cargo test
   per instruction runs 80 random cases, and every word each one leaves is compared. Set
   `MOONSHOT_SEED=<n>` for another seed (loop over seeds for a longer sweep); `MOONSHOT_CASES` runs
   fewer cases.
+- **`crates/moonshot/tests/differential.rs`**: random typed arithmetic from `harness::generate`,
+  compiled and run, against `agc::arith::fixed`. Each seed is one program that stores its results
+  in the test words, with `expect:` headers from the model. `cargo test` runs seeds 0 to 47 in
+  about two seconds; `MOONSHOT_SEED=<n>` starts elsewhere and `MOONSHOT_PROGRAMS=<n>` runs more
+  (3000 take about 1.5 minutes). A program that fails, or makes the compiler panic, is saved as
+  `tests/generated/seed_<n>.moon`, and `saved_programs` runs everything saved there on every
+  `cargo test`. Once the bug is fixed, keep the program as a regression or move it into
+  `tests/programs/`. If the model was wrong, fix it and regenerate the program.
 - **`crates/harness/tests/runtime.rs`**: the runtime in `runtime/`, on hand-written programs in
   `tests/runtime/` ([runtime.md](runtime.md) section 7). Its GOJAM sweep forces a restart at one
   cycle a run. By default it runs a smoke test: every 64th cycle, and 4 cycles either side of each

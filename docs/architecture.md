@@ -564,6 +564,13 @@ as `saturating_`/`wrapping_` operations. Where semantics.md doesn't say, it deci
   sign.
 - **`D * D` and `D / D` aren't modelled yet.** They're the interpreter's, and come with it.
 
+The generated test is `crates/moonshot/tests/differential.rs`. `harness::generate` builds random
+typed expressions over `var`s, with the model's answer for each, and each seed becomes one
+program that stores the results in the test words and expects the model's words, checked as a
+`tests/programs` program is. Until the compiler has `saturate`, `wrap` and the `continue` policy,
+it uses checked arithmetic only, and keeps only the expressions whose checks pass; after that,
+the failed checks are compared too, through `FAILREG`'s first, second and most recent codes.
+
 **What isn't proved, and is said so.** The runtime code, interface costs, and `@asm` blocks are
 trusted. They're listed in every report, and kept small.
 
