@@ -1,5 +1,5 @@
-//! Runs every program in `tests/programs` through the harness and checks it against the
-//! expectations in its header. `harness::plan` documents the headers and the `.stderr`
+//! Runs every program in `tests/programs`, and every example in `examples/`, through the harness
+//! and checks it against the expectations in its header. `harness::plan` documents the headers and the `.stderr`
 //! snapshots.
 //!
 //! Programs that run need yaYUL and yaAGC (see `scripts/install-agc-tools.sh`). Without them the
@@ -10,10 +10,10 @@
 
 mod common;
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use common::{REPO_ROOT, locate_toolchain};
-use harness::{Oracle, Script, WorkDir, YaAgc};
+use harness::{Oracle, Script, TestPlan, WorkDir, YaAgc, plan::Expectation};
 
 fn record_cycles(name: &str, cycles: Option<u64>) {
     let Some(cycles) = cycles else { return };
@@ -38,23 +38,115 @@ mod program {
     include!(concat!(env!("OUT_DIR"), "/program_tests.rs"));
 }
 
-/// Every example in the repo has to keep compiling.
-#[test]
-fn examples_compile() {
-    let dir = Path::new(REPO_ROOT).join("examples");
-    let mut count = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "moon") {
-            moonshot::compile_file(&path, moonshot::Options::default())
-                .and_then(moonshot::assembly)
-                .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
-            count += 1;
-        }
+/// Checks `examples/<name>.moon`, which build.rs generates one test per example to call. An
+/// example is a program test with more asked of it: it must run to the result its header
+/// expects, compile with no warnings, and if it quotes its build report (an indented comment
+/// block that starts `//     Checks remaining:`), the quote must be what the compiler reports.
+fn run_example(name: &str) {
+    let relative = format!("examples/{name}.moon");
+    let path = Path::new(REPO_ROOT).join(&relative);
+    let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{relative}: {e}"));
+    let plan = TestPlan::parse(&path, &source).unwrap_or_else(|e| panic!("{relative}: {e}"));
+    assert!(
+        matches!(plan.expectation, Expectation::Values(_)),
+        "{relative}: an example must run to a result its header gives with `// expect:` lines"
+    );
+    let options = moonshot::Options {
+        on_error: plan.on_error,
+        ..Default::default()
+    };
+    let compilation = moonshot::compile_source(&relative, &source, options);
+    assert!(
+        compilation.diagnostics().is_empty(),
+        "{relative}: an example must compile with no errors or warnings:\n{}",
+        compilation.render_diagnostics()
+    );
+    if let Some(quoted) = quoted_report(&source) {
+        let report = compilation.report().expect("it compiled").text();
+        assert_eq!(quoted, report, "{relative}: the build report it quotes is out of date");
     }
-    assert!(count > 0, "no examples in {}", dir.display());
+    match common::check_program(name, &relative, &source) {
+        Ok(observation) => record_cycles(&format!("example_{name}"), observation.and_then(|o| o.exit)),
+        Err(e) => panic!("{e}"),
+    }
 }
 
+/// The build report an example quotes: the comment lines indented by four more spaces, from the
+/// one that starts `Checks remaining:` on, with the comment marks taken off.
+fn quoted_report(source: &str) -> Option<String> {
+    const INDENT: &str = "//     ";
+    let mut lines = source
+        .lines()
+        .skip_while(|line| !line.starts_with("//     Checks remaining:"))
+        .peekable();
+    lines.peek()?;
+    Some(
+        lines
+            .map_while(|line| line.strip_prefix(INDENT))
+            .map(|line| format!("{line}\n"))
+            .collect(),
+    )
+}
+
+mod example {
+    include!(concat!(env!("OUT_DIR"), "/example_tests.rs"));
+}
+
+/// examples/README.md links every example, and only those that exist, so the list can't drift
+/// from the directory.
+#[test]
+fn examples_are_in_the_readme() {
+    let dir = Path::new(REPO_ROOT).join("examples");
+    let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
+    let listed: BTreeSet<&str> = readme
+        .split("](")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')').map(|(target, _)| target))
+        .filter(|target| target.ends_with(".moon"))
+        .collect();
+    let files: BTreeSet<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".moon"))
+        .collect();
+    let missing: Vec<&String> = files.iter().filter(|f| !listed.contains(f.as_str())).collect();
+    let stale: Vec<&&str> = listed.iter().filter(|l| !files.contains(**l)).collect();
+    assert!(
+        missing.is_empty(),
+        "examples/README.md doesn't link these examples: {missing:?}"
+    );
+    assert!(
+        stale.is_empty(),
+        "examples/README.md links examples that don't exist: {stale:?}"
+    );
+}
+
+/// examples/time_to_ground.moon is example 16.1 of docs/semantics.md, so the example the
+/// design shows is one that runs. Its code block ends with the `// expect:` line, which the
+/// file has in its header instead.
+#[test]
+fn time_to_ground_is_semantics_16_1() {
+    let doc = std::fs::read_to_string(Path::new(REPO_ROOT).join("docs/semantics.md")).unwrap();
+    let block = doc
+        .split_once("\n### 16.1 ")
+        .and_then(|(_, section)| section.split_once("```moonshot\n"))
+        .and_then(|(_, rest)| rest.split_once("\n```"))
+        .map(|(block, _)| block)
+        .expect("semantics.md has a section 16.1 with a moonshot code block");
+    let block = block
+        .trim_end()
+        .strip_suffix("// expect: ASSRTVAL = 60")
+        .expect("16.1 ends with its expect line");
+    let example = std::fs::read_to_string(Path::new(REPO_ROOT).join("examples/time_to_ground.moon")).unwrap();
+    let (_header, body) = example
+        .split_once("\n\n")
+        .expect("the example has a header, then a blank line");
+    assert_eq!(
+        body.trim_end(),
+        block.trim_end(),
+        "examples/time_to_ground.moon and semantics.md 16.1 differ"
+    );
+}
 /// After `EXIT` the AGC idles: it keeps tickling the night watchman, and nothing restarts it. The
 /// run watches `SYSEXIT`, which goes to `EXIT` once; a breakpoint on `EXIT` would stop every time
 /// round its loop.

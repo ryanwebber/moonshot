@@ -19,7 +19,7 @@ project started to learn more about the AGC architecture and software.
 This is an early sketch of where the language is headed. `inc` and `prog` have since been removed
 (modules with `use` will replace them; see [docs/architecture.md](docs/architecture.md)), and `goto`,
 `yield` and the `dsky`, `mem` and `timer` libraries aren't implemented yet.
-[examples/dsky.moon](examples/dsky.moon) is a program that compiles and runs today.
+[examples/](examples/README.md) has programs that compile and run today, one per feature.
 [docs/semantics.md](docs/semantics.md) is the draft design for the language's semantics.
 
 ```
@@ -82,8 +82,8 @@ pinned commit (needs curl, make and a C compiler):
 scripts/install-agc-tools.sh       # builds yaYUL and yaAGC into .agc-tools/bin
 cargo build
 
-cargo run -- run examples/dsky.moon               # compile, assemble, run: ASSRTVAL = 3
-cargo run -- build examples/dsky.moon -o dsky.agc  # just the assembly
+cargo run -- run examples/units.moon                # compile, assemble, run: ASSRTVAL = 105
+cargo run -- build examples/units.moon -o units.agc  # just the assembly
 ```
 
 ## Testing

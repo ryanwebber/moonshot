@@ -1,0 +1,30 @@
+# Examples
+
+Small programs that show the moonshot language as it is built today, one topic each. They are
+meant to be read in about this order. Each is tested: `cargo test` compiles every example (with no
+warnings allowed), runs it on yaAGC and checks the result its `// expect:` header gives. To run
+one yourself:
+
+```bash
+cargo run -- run examples/units.moon             # prints ASSRTVAL, the result
+cargo run -- report examples/ranged_types.moon   # the checks that remain, and why
+```
+
+[docs/semantics.md](../docs/semantics.md) is the language's design; section 15 says what's built.
+
+- [fixed_point.moon](fixed_point.moon): `sp` and `dp`, scales in the type ("SCALED AT B9"), and
+  what products and quotients become.
+- [units.moon](units.moon): units on types and literals, how they combine, and `as` to drop or
+  attach one.
+- [literals.moon](literals.moon): exact literals, `~` to accept rounding, octal alarm codes.
+- [control_flow.moon](control_flow.moon): `if`, `for`, and `while` with its `bound` and `else`.
+- [subs_and_consts.moon](subs_and_consts.moon): subs with named arguments, and `const`s.
+- [records.moon](records.moon): records, nested, copied and written a field at a time.
+- [enums_and_option.moon](enums_and_option.moon): `enum`, `Option` and `match`.
+- [vectors.moon](vectors.moon): `vec` arithmetic, components and literals.
+- [checks_and_alarms.moon](checks_and_alarms.moon): checked arithmetic, `saturate`, `wrap`,
+  `check`, `alarm`, and the `continue` error policy.
+- [ranged_types.moon](ranged_types.moon): ranged types, `clamp`, and the checks range analysis
+  removes, with the build report.
+- [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
+  together: time to the ground, the descent phase, and a bounded loop.

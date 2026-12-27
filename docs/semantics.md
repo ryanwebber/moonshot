@@ -1248,6 +1248,9 @@ All in the proposed syntax. The runtime functions they use are listed in section
 
 ### 16.1 Types, checked arithmetic and control flow
 
+This one runs today: it's [examples/time_to_ground.moon](../examples/time_to_ground.moon), and a
+test keeps the two the same.
+
 ```moonshot
 // A calculation: scales and units are checked; overflow is impossible, saturated or a
 // failed check.

@@ -1,0 +1,51 @@
+// expect: ASSRTVAL = 1250
+//
+// Vectors: `vec<T>`, three numbers of one type.
+//
+// A `vec<sp<Bk>>` is three words, a `vec<dp<Bk>>` six: the layout Luminary's interpreter uses
+// for positions and velocities. `+`, `-` and unary `-` work component by component, and so do
+// `*` and `/` by a number, `as`, `saturate` and `wrap`. `v[i]` is a component, and the index
+// must be 0, 1 or 2. A vector literal
+// puts the unit on each component.
+//
+// Today vectors of sp are compiled to basic instructions. Dot and cross products, lengths and
+// vectors of dp through the interpreter come with a later phase.
+
+type Position = vec<sp<B14, m>>;        // each component SCALED AT B14: +-16 km in whole metres
+type Velocity = vec<sp<B9, m/s>>;       // each SCALED AT B9
+
+// Where the LM will be after `dt` at a steady velocity. Velocity * Step is a vec<dp<B11, m>>;
+// `as` brings each component back to one word at B14, and adding shifts them to match.
+sub coast(r: Position, v: Velocity, dt: sp<B2, s>) -> Position {
+    return r + (v * dt) as Position;
+}
+
+// The sum of the components' sizes. An index is a constant today; one that varies, such as
+// a `for` counter over 0..2, is a later phase's.
+sub manhattan(r: Position) -> int {
+    return (abs(r[0]) + abs(r[1]) + abs(r[2])) as int;
+}
+
+state main () [] {
+    // Down-range, cross-range and up, relative to the landing site.
+    var r: Position = [1_000.0m, -50.0m, 300.0m];
+    let v: Velocity = [-30.0m/s, 2.5m/s, -10.0m/s];
+
+    r = coast(r: r, v: v, dt: 2.0s);        // [940, -45, 280]
+    if r[0] != 940.0m or r[1] != -45.0m or r[2] != 280.0m {
+        alarm(0o1);
+    }
+
+    // A component written alone, and a whole vector negated.
+    r[1] = 0.0m;
+    let mirrored = -r;
+    if mirrored[2] != -280.0m {
+        alarm(0o2);
+    }
+
+    // A vector divided by a number, component by component.
+    // 940 + 0 + 280 from the position, and 15 m/s twice from the halved velocity.
+    let half: Velocity = v / 2;             // [-15, 1.25, -5] m/s
+    $tests::exit_with(value: manhattan(r: r) + (abs(half[0]) * 2) as int);
+    done;
+}

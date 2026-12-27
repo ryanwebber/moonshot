@@ -1,5 +1,5 @@
 // expect: ASSRTVAL = 60
-// Example 16.1 of docs/semantics.md, as written there (keep the two the same).
+// Example 16.1 of docs/semantics.md, as written there: a test checks the two are the same.
 
 // A calculation: scales and units are checked; overflow is impossible, saturated or a
 // failed check.

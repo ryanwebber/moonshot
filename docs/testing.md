@@ -64,7 +64,11 @@ cargo test
   hit of a restart-path label (`ENDRSTRT`, `COMMIT`, `PHSCHNGX`, `TASKOVER`, `ENDOFJOB`) in an
   undisturbed run. Set `MOONSHOT_SWEEP=full` to run every cycle; CI does. The harness's
   `sweep::cycles` picks the cycles, for any other sweep.
-- **`examples_compile`**: everything in `examples/` must compile.
+- **`example::<name>`**: each program in `examples/` is a program test that must also compile
+  with no warnings and run to an `expect:` result; an example that quotes its build report
+  (`//     Checks remaining:` …) must quote what the compiler reports. `examples_are_in_the_readme`
+  fails if `examples/README.md` doesn't link every example, and `time_to_ground_is_semantics_16_1`
+  if that example and semantics.md 16.1 differ.
 
 To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. Programs
 report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to
@@ -104,7 +108,7 @@ The tools are found, in order, through `MOONSHOT_YAYUL` / `MOONSHOT_YAAGC`,
 ## Trying a program by hand
 
 ```bash
-cargo run -- run examples/dsky.moon                 # ASSRTVAL = 3 (octal 00003)
+cargo run -- run examples/units.moon                # ASSRTVAL = 105 (octal 00151)
 cargo run -- run prog.moon --print ASSRTVAL --print FAILREG --keep
 cargo run -- build prog.moon -o prog.agc
 ```

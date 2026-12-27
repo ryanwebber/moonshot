@@ -386,6 +386,9 @@ After that comes NASSP (the target in `notes/nassp.md`). It's a separate effort.
   the interesting points, and a sweep for anything with a commit in it;
 - **a cycle check**, automatic once phase 5 lands.
 
+Each phase also adds or updates the programs in `examples/` for the features it ships: readable,
+commented, one topic a file and listed in `examples/README.md`, each run by `cargo test`.
+
 **The kinds of test, and when to use each:**
 
 | Kind | What it catches | Where |
