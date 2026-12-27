@@ -82,7 +82,8 @@ struct Function {
     span: Span,                           // the function's name
 }
 enum StmtKind {
-    Let { local, init }, Assign { local, value }, Expr(Expr),
+    Let { local, init }, Expr(Expr),
+    Assign { target: Expr, value },                                // target a `var`, or a field of one, however deep
     If { cond, then: Block, else_: Option<Block> },
     For { local, lo: i16, hi: i16, body: Block },                 // both ends included, lo <= hi
     While { cond, bound: u16, body: Block, else_: Option<Block> }, // else_ runs if the bound runs out
@@ -94,6 +95,8 @@ struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with n
 enum ExprKind {
     Num(Fixed), Bool(bool), Local(LocalId),         // Num: a literal rounded to its type
     Variant { of: EnumId, variant: VariantIdx },     // `Phase::Braking`
+    Field { base, field: FieldIdx },              // `a.f`: base a record
+    Record { of: RecordId, fields: Vec<FieldValue> }, // `R { f: e, … }`: FieldValue { field, value }, each field once, in source order
     Match { scrutinee, arms: Vec<Arm<Expr>> },       // a `match` with a value; every arm has its type
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
     Unary { op: UnOp, operand },                    // `-` and abs on numbers, `not` on bool
@@ -106,6 +109,7 @@ enum ExprKind {
     SetRaw { slot: u8, value },                     // $tests::set_raw: a number's words to TESTWn..
     Literal(Literal), As { operand, to: TyId, guard }, // only between resolve and typeck
     Const(ConstDefId),                              // a `const`'s value: typeck copies it in, so also only before typeck
+    FieldName { base, name: Symbol, span },      // `a.f` before typeck knows base's record
     Error(ErrorReported),                            // stands in for a reported error; never verified
 }
 ```
@@ -137,6 +141,14 @@ enum ExprKind {
   implicit widening becomes a `Convert`, and so does an `as`. An `as` that doesn't change the
   number type is dropped; under `saturate`, its guard goes to a division directly inside it, so
   `saturate((a / d) as sp<B3>)` saturates the quotient.
+- A record type item, `type R = { f: T, … }`, is a new type (`Ty::Record(RecordId)`), unlike an
+  alias: two records with the same fields are different types. Its `RecordDef` lists the fields
+  with their types and word offsets, in order. A field named twice is E0126, and a record that
+  holds itself, directly or through another, is E0121, as for an alias. A literal names every
+  field once (E0127 to E0130 for a field it doesn't have, one missing, one given twice, a type that
+  isn't a record), and is `ExprKind::Record`. `a.f` resolves only `a`, as `FieldName`; `typeck`,
+  knowing `a`'s type, makes it a `Field` or reports E0127 or E0130. An assignment's target is a
+  `var` or a field of one, however nested (E0131 otherwise, E0111 for a `let`).
 - `match` arms are `Arm { pattern, body, span }`, and a `Pattern` is `Wild`, `Bool(b)` or
   `Variant(EnumId, VariantIdx)`. `resolve` turns `Enum::Variant` into a variant wherever a value
   or a pattern names it (E0122); a bare name as a pattern would bind it, which waits for `Option`.
@@ -176,6 +188,9 @@ checks:
 - parameter *i* is local *i*, of kind `Param`, and no other local is;
 - every use of a local has the local's type; a `let` names a `Let` or `Var` local and matches
   its initialiser, an assignment names a `Var`, and a `for` names a `For`;
+- a field is one its base's record has, with that field's type, and a record literal gives each
+  field of its record once, with its type; an assignment's target is a `Var` or a field of one,
+  with the value's type;
 - calls have the callee's arity, no duplicate arguments, and argument types that match;
 - operands have the types their operator takes, and conditions are `bool`s;
 - a variant has its enum's type and exists, a `match` has arms, each pattern can match the
@@ -226,7 +241,7 @@ struct Body {
 }
 struct Block { stmts: Vec<Stmt>, term: Terminator }  // no span of its own
 enum Stmt {
-    Assign { dst: SlotId, rv: Rvalue, span },
+    Assign { dst: Place, rv: Rvalue, span },       // a Use copies every word of a value, a record too
     Call   { dst: Option<SlotId>, callee: BodyId, args: Vec<Operand>, span },   // args in parameter order
     Asm    { op: agc::Op, operand: AsmOperand, span },                        // None | Runtime | Slot
     SetRaw { slot: u8, value: Operand, span },        // $tests::set_raw: the value's words into TESTWn on
@@ -242,7 +257,9 @@ enum Rvalue {
 }
 enum ArithMode { Checked, Saturate, Wrap }            // what + and - do when the result doesn't fit
 enum Guard { Checked, Saturate }                      // the same for a quotient or a narrowing; nothing wraps them
-enum Operand { Slot(SlotId), Const(Const) }
+enum Operand { Slot(SlotId), Part(Part), Const(Const) }
+enum Place { Slot(SlotId), Part(Part) }              // what an assignment writes
+struct Part { slot: SlotId, word: u8, ty: TyId }      // a field, or a field of one, `word` words into its slot
 enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx) }  // a number is exact; a variant is its index
 enum Cond {
     Test(Operand),                                    // a bool: true is +1, false +0
@@ -282,6 +299,14 @@ reports is about paths.
 - Operands of different number types are converted first: HIR marks each implicit conversion,
   and each becomes a `Convert` into a temp, so `+`, `-` and comparisons see one type. Widening a
   constant folds into a constant, since no bits are lost.
+- A record is a slot of all its fields' words, laid out in order (`Types::new_record` gives
+  each field its offset). A field is a `Part` of the slot it's in: reading `a.b.c` is the operand
+  `Part { slot: a, word: offset of b + offset of c, ty }`, with no code, and `a.b = e` assigns
+  to that place. A record literal is one `Use` into each field's part, nested literals flattened
+  into the same record; its values are all evaluated, in the order written, before any is
+  written, and it's built in a temp when a value reads the destination's slot (`v = V { x: v.y,
+  y: v.x }`). A whole record is a `Use`, which lowering copies word by word (two at a time with
+  `DCA`/`DXCH`), and that is also how one is passed to a sub and returned from it.
 - A `match` evaluates its scrutinee once, then tests the arms in order, each with a
   `Compare { Eq }` against its pattern's constant, to its body or the next test; `_` needs no
   test. The last arm isn't tested either: typeck proved the `match` exhaustive, so what reaches
@@ -307,6 +332,8 @@ from each caller to each callee.
 - a `Mul` has at most one `dp` and makes a `dp` at the sum of the scales, a `Div` has an `sp`
   divisor and result, a `Convert` is from a number to a number and has a guard when the
   destination doesn't hold every value of the source, and `SetRaw` stays within the test words;
+- a `Part` is one of its slot's: a value of its type starts that many words into the slot's
+  type (`Types::has_part`), so it's a field, or a field of one, and not just any words;
 - types: an assignment's operands have the type of its slot and its operator takes them, a
   call's arguments have the types of the callee's parameters, and its result slot has the
   callee's return type; a `Test` is a `bool`, a `Compare`'s operands have one type and only
@@ -579,6 +606,7 @@ are fixed there.
 | `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It gives `x`'s type and no range, since there are no ranged types yet. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | Phase 1, step 5: ranged types |
 | `as` between units of one dimension multiplies by the factor (semantics 2.4) | Only a factor of exactly 1 converts (`m*rad` to `m`), with no code. Any other is E0140, with the factor in a note. Literals convert exactly at compile time | When a program needs one at run time: a multiply by the factor's nearest constant, and a range check |
 | Alarm codes are named constants, `alarm(ALM_NEG_ALT)` (semantics 10.1) | A literal, written in octal, `alarm(0o4001)`, or an `int` `const` whose value is one. The compiler's checks' block (030xx) and the runtime's (011xx and 012xx) are refused, so a program's alarm can't be taken for theirs (`compiler::alarm::AlarmCode`) | — |
+| `Rvalue::Field { x, field }` and `Rvalue::Record { fields }` (5.5) | Operands and destinations name words of a slot: `Operand::Part` and `Place::Part`, a `Part { slot, word, ty }`. A field read is an operand, not a statement and a temp, so `a.b.c + 1` is one `AD`; a nested field is one `Part` whatever its depth; and a record literal is one assignment per field, straight into the destination. Option will use the same parts for its tag and payload. Records have no constants: a literal's constant fields are each a `Use` of a `Const` | — (proposed as the design) |
 | `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays | When a `match` long enough to need a table shows up, or an option's payload needs a terminator that binds it |
 | A `const`'s value is computed at compile time (semantics 1, 2.1.1) | A literal, `true` or `false`, another `const`, or minus a `const` (E0125). No arithmetic, calls or record values | When a program needs a derived constant: fold `+`, `-`, `*` and `/` through the same checks as at run time, failing at compile time instead of raising an alarm |
 | The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | Phases 3 to 7 |

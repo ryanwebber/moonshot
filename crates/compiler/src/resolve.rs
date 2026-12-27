@@ -23,13 +23,13 @@ use crate::{
     TEST_WORDS,
     alarm::{AlarmCode, BadAlarmCode},
     hir::{
-        self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FnId, FnKind, Function, Guard,
-        Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, Stmt, StmtKind, UnOp,
+        self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
+        Function, Guard, Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
     typeck::scale_out_of_range,
-    types::{EnumDef, EnumId, Num, Ty, TyId, Types, VariantIdx, scale_in_range},
+    types::{EnumDef, EnumId, FieldIdx, Num, Ty, TyId, Types, VariantIdx, scale_in_range},
     units::{MAX_POWER, Unit, UnitError},
 };
 
@@ -500,6 +500,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 let ty = match def {
                     ast::TypeDef::Alias(ty) => self.resolve_type(module, ty),
                     ast::TypeDef::Enum(variants) => self.new_enum(name, variants),
+                    ast::TypeDef::Record(fields) => self.new_record(module, name, fields),
                 };
                 self.type_defs[id].state = TypeState::Resolved(ty);
                 ty
@@ -533,6 +534,33 @@ impl<'ast> Resolver<'_, 'ast> {
             text: name.name.as_str().into(),
             variants: symbols,
         })
+    }
+
+    /// A record type item's type. A field named twice is reported and dropped. A field whose type
+    /// names the record, directly or not, is a cycle (E0121): records don't contain themselves.
+    fn new_record(&mut self, module: ModuleId, name: &ast::Ident, fields: &[ast::FieldDef]) -> TyId {
+        let mut first: HashMap<Symbol, Span> = HashMap::new();
+        let mut resolved = Vec::with_capacity(fields.len());
+        for field in fields {
+            let symbol = self.interner.intern(&field.name.name);
+            let ty = self.resolve_type(module, &field.ty);
+            if let Some(&at) = first.get(&symbol) {
+                self.error(
+                    Diagnostic::error(
+                        Code::DuplicateField,
+                        format!("`{}` has two fields named `{}`", name.name, field.name.name),
+                        field.name.span,
+                        "named again here",
+                    )
+                    .with_secondary(at, "first named here"),
+                );
+                continue;
+            }
+            first.insert(symbol, field.name.span);
+            resolved.push((symbol, ty));
+        }
+        let symbol = self.interner.intern(&name.name);
+        self.types.new_record(symbol, name.name.as_str().into(), resolved)
     }
 
     /// Resolves the types of a function's parameters and its return type.
@@ -765,11 +793,30 @@ impl<'ast> Resolver<'_, 'ast> {
                 StmtKind::Let { local, init }
             }
             ast::StmtKind::Assign { target, value } => {
-                let local = self.lookup_local(scope, target);
+                // The variable the target is, or is a field of.
+                let mut root = target;
+                while let ast::ExprKind::Field { base, .. } = &root.kind {
+                    root = base;
+                }
+                let local = match &root.kind {
+                    ast::ExprKind::Name(ast::Path { module: None, name, .. }) => {
+                        self.lookup_local(scope, name).map(|local| (local, name))
+                    }
+                    _ => Err(self.error(
+                        Diagnostic::error(
+                            Code::BadAssignTarget,
+                            "only a variable or a field of one can be assigned",
+                            target.span,
+                            "not a variable",
+                        )
+                        .with_help("declare a `var` to hold the value, and assign that"),
+                    )),
+                };
                 let value = self.resolve_expr(scope, value);
-                let local = local.ok()?;
-                self.assignable(scope, local, target, "assigned here")?;
-                StmtKind::Assign { local, value }
+                let (local, name) = local.ok()?;
+                self.assignable(scope, local, name, "assigned here")?;
+                let target = self.resolve_expr(scope, target);
+                StmtKind::Assign { target, value }
             }
             ast::StmtKind::Expr(ast::Expr {
                 kind: ast::ExprKind::Match { scrutinee, arms },
@@ -1093,6 +1140,12 @@ impl<'ast> Resolver<'_, 'ast> {
                 ast::ExprKind::Bool(b) => ExprKind::Bool(*b),
                 ast::ExprKind::Name(path) => self.resolve_name(scope, path),
                 ast::ExprKind::Call { callee, args } => self.resolve_call(scope, callee, args, span),
+                ast::ExprKind::Field { base, field } => ExprKind::FieldName {
+                    base: Box::new(self.resolve_expr(scope, base)),
+                    name: self.interner.intern(&field.name),
+                    span: field.span,
+                },
+                ast::ExprKind::Record { ty, fields } => self.resolve_record(scope, ty, fields),
                 ast::ExprKind::Unary { op, operand } => {
                     let op = match op {
                         ast::UnOp::Neg => UnOp::Neg,
@@ -1377,6 +1430,96 @@ impl<'ast> Resolver<'_, 'ast> {
     fn resolve_args_for_errors(&mut self, scope: &Scope, args: &[ast::Arg]) {
         for arg in args {
             self.resolve_expr(scope, &arg.value);
+        }
+    }
+
+    /// `R { f: e, … }`: every field of the record type `R`, each once, in any order. The values
+    /// are resolved whatever is wrong with the fields, for the errors in them.
+    fn resolve_record(&mut self, scope: &Scope, name: &ast::Ident, inits: &[ast::FieldInit]) -> ExprKind {
+        let ty = self.resolve_type(
+            scope.module,
+            &ast::TypeRef {
+                name: name.clone(),
+                args: Vec::new(),
+                span: name.span,
+            },
+        );
+        let of = match self.types.get(ty) {
+            Ty::Record(of) => Ok(of),
+            Ty::Error => Err(self.reported()),
+            _ => Err(self.error(Diagnostic::error(
+                Code::NotARecord,
+                format!("`{}` isn't a record type", name.name),
+                name.span,
+                format!("`{}` is `{}`", name.name, self.types.display(ty)),
+            ))),
+        };
+        let Ok(of) = of else {
+            for init in inits {
+                self.resolve_expr(scope, &init.value);
+            }
+            return ExprKind::Error(self.reported());
+        };
+        let field_count = self.types.record_def(of).fields.len();
+        let mut given: IndexVec<FieldIdx, Option<Span>> = (0..field_count).map(|_| None).collect();
+        let mut fields = Vec::with_capacity(inits.len());
+        let mut reported = None;
+        for init in inits {
+            let value = self.resolve_expr(scope, &init.value);
+            let symbol = self.interner.intern(&init.name.name);
+            let Some(field) = self.types.record_def(of).field(symbol) else {
+                reported = Some(self.error(Diagnostic::error(
+                    Code::UnknownField,
+                    format!("`{}` has no field `{}`", name.name, init.name.name),
+                    init.name.span,
+                    "no such field",
+                )));
+                continue;
+            };
+            if let Some(first) = given[field] {
+                reported = Some(
+                    self.error(
+                        Diagnostic::error(
+                            Code::FieldGivenTwice,
+                            format!("field `{}` of `{}` is given more than once", init.name.name, name.name),
+                            init.span,
+                            "given again here",
+                        )
+                        .with_secondary(first, "first given here"),
+                    ),
+                );
+                continue;
+            }
+            given[field] = Some(init.span);
+            fields.push(FieldValue { field, value });
+        }
+        let def = self.types.record_def(of);
+        let missing: Vec<String> = given
+            .iter_enumerated()
+            .filter(|(_, given)| given.is_none())
+            .map(|(f, _)| format!("`{}`", self.interner.get(def.fields[f].name)))
+            .collect();
+        if !missing.is_empty() {
+            let (s, list) = if missing.len() == 1 {
+                ("", missing[0].clone())
+            } else {
+                ("s", missing.join(", "))
+            };
+            reported = Some(
+                self.error(
+                    Diagnostic::error(
+                        Code::MissingField,
+                        format!("this `{}` is missing field{s} {list}", name.name),
+                        name.span,
+                        format!("missing {list}"),
+                    )
+                    .with_note("a record is built with every field"),
+                ),
+            );
+        }
+        match reported {
+            Some(reported) => ExprKind::Error(reported),
+            None => ExprKind::Record { of, fields },
         }
     }
 

@@ -59,6 +59,16 @@ pub enum TypeDef {
     Alias(TypeRef),
     /// `enum Phase { Braking, Approach }`: its variants, at least one, in order.
     Enum(Vec<Ident>),
+    /// `type NavState = { at: time, … };`: its fields, at least one, in order.
+    Record(Vec<FieldDef>),
+}
+
+/// A record's field: `at: time`.
+#[derive(Debug, Clone)]
+pub struct FieldDef {
+    pub name: Ident,
+    pub ty: TypeRef,
+    pub span: Span,
 }
 
 /// A type as written: `int`, `sp<B3>`, `dp<B-6>`, `sp<B9, m/s>`.
@@ -136,9 +146,10 @@ pub enum StmtKind {
         ty: Option<TypeRef>,
         init: Expr,
     },
-    /// `x = e`.
+    /// `x = e` or `x.f = e`. The parser takes any operand as the target, so a statement needs
+    /// one token of lookahead; `resolve` rejects one that isn't a variable or its field.
     Assign {
-        target: Ident,
+        target: Expr,
         value: Expr,
     },
     Expr(Expr),
@@ -213,6 +224,16 @@ pub enum ExprKind {
     Cast {
         expr: Box<Expr>,
         ty: TypeRef,
+    },
+    /// `e.f`: a record's field.
+    Field {
+        base: Box<Expr>,
+        field: Ident,
+    },
+    /// `NavState { at: t, … }`: a record, with its fields in any order.
+    Record {
+        ty: Ident,
+        fields: Vec<FieldInit>,
     },
     /// `match scrutinee { pattern => arm, … }`. As a statement, its arms' values are dropped.
     Match {
@@ -391,6 +412,14 @@ pub enum PatternKind {
 #[derive(Debug, Clone)]
 pub struct Arg {
     pub name: Option<Ident>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// A field of a record literal: `at: t`.
+#[derive(Debug, Clone)]
+pub struct FieldInit {
+    pub name: Ident,
     pub value: Expr,
     pub span: Span,
 }

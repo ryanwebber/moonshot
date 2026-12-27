@@ -245,6 +245,14 @@ mod tests {
                     .collect();
                 format!("match {} {{ {} }}", shape(scrutinee), arms.join(", "))
             }
+            ast::ExprKind::Field { base, field } => format!("{}.{}", shape(base), field.name),
+            ast::ExprKind::Record { ty, fields } => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{}: {}", f.name.name, shape(&f.value)))
+                    .collect();
+                format!("{} {{ {} }}", ty.name, fields.join(", "))
+            }
             ast::ExprKind::Cast { expr, ty } => {
                 let args: Vec<String> = ty
                     .args
@@ -346,6 +354,27 @@ mod tests {
         ));
         let (_, errors) = parse_text("const A = 1;");
         assert_eq!(errors, vec!["test.moon:1:9: unexpected `=` (expected `:`)"]);
+    }
+
+    #[test]
+    fn records_have_fields_read_with_a_dot() {
+        let (module, errors) = parse_text("type V = { x: int, y: sp<B3>, };");
+        assert!(errors.is_empty(), "{errors:?}");
+        let ast::ItemKind::Type {
+            def: ast::TypeDef::Record(fields),
+            ..
+        } = &module.items[0].kind
+        else {
+            panic!()
+        };
+        let names: Vec<&str> = fields.iter().map(|f| f.name.name.as_str()).collect();
+        assert_eq!(names, ["x", "y"]);
+        assert_eq!(expr_shape("a.b.c + V { x: 1, y: a.y }.x"), "(a.b.c + V { x: 1, y: a.y }.x)");
+        assert_eq!(expr_shape("-a.b"), "(-a.b)");
+        let ast::StmtKind::Assign { target, value } = only_stmt("a.b = c;") else {
+            panic!()
+        };
+        assert_eq!((shape(&target), shape(&value)), ("a.b".to_string(), "c".to_string()));
     }
 
     #[test]

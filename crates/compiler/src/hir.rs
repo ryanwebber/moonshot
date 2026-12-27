@@ -19,7 +19,7 @@ use crate::{
     alarm::AlarmCode,
     literal::Literal,
     symbol::{Interner, Symbol},
-    types::{EnumId, Ty, TyId, Types, VariantIdx},
+    types::{EnumId, FieldIdx, RecordId, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
 };
 
@@ -148,9 +148,10 @@ pub enum StmtKind {
         local: LocalId,
         init: Expr,
     },
-    /// Assigns a `var`.
+    /// Assigns a `var`, or a field of one: `target` is a `Local` or a `Field` of a target, and has
+    /// `value`'s type.
     Assign {
-        local: LocalId,
+        target: Expr,
         value: Expr,
     },
     Expr(Expr),
@@ -216,6 +217,17 @@ pub enum ExprKind {
     Variant {
         of: EnumId,
         variant: VariantIdx,
+    },
+    /// `base.f`: a field of the record `base`.
+    Field {
+        base: Box<Expr>,
+        field: FieldIdx,
+    },
+    /// `R { f: e, … }`: every field of the record `of`, each once, in the order they're written,
+    /// which is the order they're evaluated in.
+    Record {
+        of: RecordId,
+        fields: Vec<FieldValue>,
     },
     /// `match` as a value: the value of the arm whose pattern first matches. Every arm has the
     /// expression's type.
@@ -302,6 +314,13 @@ pub enum ExprKind {
         /// the `as` gives its type.
         guard: Guard,
     },
+    /// `base.name`. Only `resolve` makes one: `typeck` finds the field in `base`'s type and makes
+    /// it a `Field`.
+    FieldName {
+        base: Box<Expr>,
+        name: Symbol,
+        span: Span,
+    },
     /// An expression that didn't resolve. Its error has been reported, and HIR with errors
     /// never goes on to MIR.
     Error(ErrorReported),
@@ -344,6 +363,12 @@ pub enum PatternKind {
 pub struct Arg {
     /// Which of the callee's parameters it's for.
     pub param: ParamIdx,
+    pub value: Expr,
+}
+
+/// One field of a record literal.
+pub struct FieldValue {
+    pub field: FieldIdx,
     pub value: Expr,
 }
 
@@ -595,8 +620,9 @@ impl Dumper<'_> {
                 let _ = write!(self.out, "{keyword} {} = ", self.local(f, *local));
                 self.expr(init);
             }
-            StmtKind::Assign { local, value } => {
-                let _ = write!(self.out, "{local} = ");
+            StmtKind::Assign { target, value } => {
+                self.expr(target);
+                self.out.push_str(" = ");
                 self.expr(value);
             }
             StmtKind::Expr(e) => self.expr(e),
@@ -677,6 +703,30 @@ impl Dumper<'_> {
             }
             ExprKind::Variant { of, variant } => {
                 let _ = write!(self.out, "{}", self.variant(*of, *variant));
+            }
+            ExprKind::Field { base, field } => {
+                self.expr(base);
+                let name = match self.types.get(base.ty) {
+                    Ty::Record(r) => self.interner.get(self.types.record_def(r).fields[*field].name).to_string(),
+                    _ => field.to_string(),
+                };
+                let _ = write!(self.out, ".{name}");
+            }
+            ExprKind::FieldName { base, name, .. } => {
+                self.expr(base);
+                let _ = write!(self.out, ".{}?", self.interner.get(*name));
+            }
+            ExprKind::Record { of, fields } => {
+                let def = self.types.record_def(*of);
+                let _ = write!(self.out, "{} {{ ", def.text);
+                for (i, fv) in fields.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    let _ = write!(self.out, "{}: ", self.interner.get(def.fields[fv.field].name));
+                    self.expr(&fv.value);
+                }
+                self.out.push_str(" }");
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.out.push_str("match ");
@@ -901,10 +951,19 @@ impl Verifier<'_> {
                 }
                 self.expr(f, init)
             }
-            StmtKind::Assign { local: l, value } => {
-                if local(*l, &[LocalKind::Var])? != value.ty {
+            StmtKind::Assign { target, value } => {
+                let mut root = target;
+                while let ExprKind::Field { base, .. } = &root.kind {
+                    root = base;
+                }
+                let ExprKind::Local(l) = root.kind else {
+                    return Err("an assignment's target isn't a local or its field".to_string());
+                };
+                local(l, &[LocalKind::Var])?;
+                if target.ty != value.ty {
                     return Err(format!("assignment to {l} has the wrong type"));
                 }
+                self.expr(f, target)?;
                 self.expr(f, value)
             }
             StmtKind::Expr(e) => self.expr(f, e),
@@ -982,6 +1041,33 @@ impl Verifier<'_> {
             ExprKind::Variant { of, variant } => {
                 if self.types.get(e.ty) != Ty::Enum(*of) || variant.index() >= self.types.enum_def(*of).variants.len() {
                     return Err(format!("bad variant {variant} of {of}"));
+                }
+                Ok(())
+            }
+            ExprKind::Field { base, field } => {
+                let Ty::Record(r) = self.types.get(base.ty) else {
+                    return Err("a field of something that isn't a record".to_string());
+                };
+                match self.types.record_def(r).fields.get(*field) {
+                    Some(def) if def.ty == e.ty => self.expr(f, base),
+                    _ => Err(format!("bad field {field} of {r}")),
+                }
+            }
+            ExprKind::Record { of, fields } => {
+                let def = self.types.record_def(*of);
+                if self.types.get(e.ty) != Ty::Record(*of) {
+                    return Err(format!("a record literal of {of} has the wrong type"));
+                }
+                let mut given = vec![false; def.fields.len()];
+                for fv in fields {
+                    match (given.get_mut(fv.field.index()), def.fields.get(fv.field)) {
+                        (Some(seen @ false), Some(d)) if d.ty == fv.value.ty => *seen = true,
+                        _ => return Err(format!("a record literal of {of}: bad field {}", fv.field)),
+                    }
+                    self.expr(f, &fv.value)?;
+                }
+                if given.contains(&false) {
+                    return Err(format!("a record literal of {of} is missing a field"));
                 }
                 Ok(())
             }
@@ -1063,7 +1149,7 @@ impl Verifier<'_> {
                 let comparable = match self.types.get(lhs.ty) {
                     Ty::Num(_) => true,
                     Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                    Ty::Unit | Ty::Error | Ty::Unknown => false,
+                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));
@@ -1077,7 +1163,7 @@ impl Verifier<'_> {
                 both(lhs, rhs)
             }
             ExprKind::SetRaw { slot, value } => {
-                let words = self.types.get(value.ty).words();
+                let words = self.types.words(value.ty);
                 if num(value).is_err() || e.ty != TyId::UNIT || u32::from(*slot) + words > u32::from(TEST_WORDS) {
                     return Err(format!("set_raw of slot {slot} is malformed"));
                 }
@@ -1103,7 +1189,7 @@ impl Verifier<'_> {
                 self.expr(f, value)?;
                 both(lo, hi)
             }
-            ExprKind::Literal(_) | ExprKind::Const(_) | ExprKind::As { .. } => {
+            ExprKind::Literal(_) | ExprKind::Const(_) | ExprKind::As { .. } | ExprKind::FieldName { .. } => {
                 Err("an expression typeck didn't check".to_string())
             }
             ExprKind::Error(_) => Err("error expression".to_string()),

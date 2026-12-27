@@ -28,7 +28,7 @@ the analyses.
 | E0107 | A parameter is declared once | `err_duplicate_parameter` |
 | E0108 | A state can't be called; states are entered with `goto` (phase 3) | `err_call_to_state` |
 | E0109 | `main` must be a state with no parameters: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters` |
-| E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch`, `err_match_arm_types` |
+| E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch`, `err_match_arm_types`, `err_record_type` |
 | E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand | `err_assign_to_let`, `err_asm_writes_parameter` |
 | E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). Anything else needs an `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp`, `err_match_arm_types`, `err_const_type` |
 | E0113 | A literal with a fraction has a numeric type around it to give its scale: a declared type, the other operand, or an `as` | `err_scale_untyped_fraction` |
@@ -39,11 +39,17 @@ the analyses.
 | E0118 | Units agree: `+`, `-` and comparisons take one unit on both sides, a value has its place's unit (a `let`, a parameter, a return), a literal with no unit is plain, and a `for` range or `while` bound is plain (semantics 2.2, 3.1) | `err_unit_add_dimensions`, `err_unit_add_same_dimension`, `err_unit_argument`, `err_unit_compare`, `err_unit_literal_missing`, `err_unit_literal_wrong`, `err_unit_quotient_mismatch`, `err_unit_conversion` |
 | E0119 | `as` never converts between dimensions: `m` to `m/s` | `err_unit_cast_dimension` |
 | E0120 | A `type` item can't take a built-in type's name (`int`, `bool`, `sp`, `dp`) | `err_type_items` |
-| E0121 | A type isn't defined in terms of itself | `err_type_items` |
+| E0121 | A type isn't defined in terms of itself | `err_type_items`, `err_record_items` |
 | E0122 | `Enum::Name` names a variant the enum has | `err_enum_items` |
 | E0123 | An `enum`'s variants have different names | `err_enum_items` |
 | E0124 | A `const` isn't defined in terms of itself, directly or through other `const`s | `err_const_cycle` |
 | E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals) | `err_const_value` |
+| E0126 | A record's fields have different names | `err_record_items` |
+| E0127 | `r.f` and `R { f: … }` name a field the record has | `err_record_fields` |
+| E0128 | A record literal gives every field | `err_record_fields` |
+| E0129 | A record literal gives each field once | `err_record_fields` |
+| E0130 | Only a record has fields, and a record literal names a record type | `err_record_fields` |
+| E0131 | An assignment's target is a `var` or a field of one | `err_record_assign` |
 | E0140 | `as` between two units of one dimension whose factor isn't 1 (`m` to `ft`) isn't supported yet (ir.md, deferrals). Attaching a unit, dropping one, and a factor of 1 (`m*rad` to `m`) are | `err_unit_conversion` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument`, `err_clamp_and_check_arguments` |

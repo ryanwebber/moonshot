@@ -19,13 +19,13 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, Expr, ExprKind, FnId, Function, Guard, Hir,
-        Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, Expr, ExprKind, FieldValue, FnId, Function,
+        Guard, Hir, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
     symbol::{Interner, Symbol},
-    types::{self, Num, Ty, TyId, Types, scale_in_range},
+    types::{self, FieldIdx, Num, RecordId, Ty, TyId, Types, scale_in_range},
     units::{MAX_POWER, Unit},
 };
 
@@ -117,6 +117,8 @@ enum Place {
     /// An arm of a `match` that gives a value. `first` is the index of the arm whose type the
     /// others take: the first that isn't a literal.
     MatchArm { first: usize },
+    /// A field of a record literal, or `a.f = …`.
+    Field { record: RecordId, field: FieldIdx },
 }
 
 /// What a literal takes its type from (semantics 2.3), and a quotient its scale (3.1).
@@ -168,13 +170,23 @@ impl Checker<'_> {
                 };
                 StmtKind::Let { local, init }
             }
-            StmtKind::Assign { local, value } => {
-                let ty = self.locals[local].ty;
-                let value = self.value(value, self.hint(ty));
-                StmtKind::Assign {
-                    local,
-                    value: self.coerce(value, ty, Place::Assign(self.locals[local].name)),
-                }
+            StmtKind::Assign { target, value } => {
+                let target = self.value(target, Hint::None);
+                let place = match &target.kind {
+                    ExprKind::Local(l) => Some(Place::Assign(self.locals[*l].name)),
+                    ExprKind::Field { base, field } => match self.types.get(base.ty) {
+                        Ty::Record(record) => Some(Place::Field { record, field: *field }),
+                        _ => unreachable!("a field is of a record"),
+                    },
+                    // An error, already reported.
+                    _ => None,
+                };
+                let value = self.value(value, self.hint(target.ty));
+                let value = match place {
+                    Some(place) => self.coerce(value, target.ty, place),
+                    None => value,
+                };
+                StmtKind::Assign { target, value }
             }
             StmtKind::Expr(e) => StmtKind::Expr(self.expr(e, Hint::None)),
             StmtKind::If { cond, then, else_ } => StmtKind::If {
@@ -275,6 +287,12 @@ impl Checker<'_> {
 
     /// What `place` is declared, for a note: "`a` is declared `sp<B9, m/s>`".
     /// The arm of a `match` whose type the others take, for a message.
+    /// "field `f` of `R`", for a message.
+    fn field_name(&self, record: RecordId, field: FieldIdx) -> String {
+        let def = self.types.record_def(record);
+        format!("field `{}` of `{}`", self.name(def.fields[field].name), self.name(def.name))
+    }
+
     fn first_arm(first: usize) -> &'static str {
         if first == 0 {
             "the first arm of this `match`"
@@ -298,6 +316,7 @@ impl Checker<'_> {
             }
             Place::ClampEnd(which) => format!("`clamp`'s `{which}` converts to its value's type, `{ty}`"),
             Place::MatchArm { first } => format!("{} is `{ty}`", Self::first_arm(first)),
+            Place::Field { record, field } => format!("{} is `{ty}`", self.field_name(record, field)),
         }
     }
 
@@ -322,6 +341,7 @@ impl Checker<'_> {
             }
             Place::ClampEnd(_) => format!("`clamp`'s value {is_in}"),
             Place::MatchArm { first } => format!("{} {is_in}", Self::first_arm(first)),
+            Place::Field { record, field } => format!("{} {is_in}", self.field_name(record, field)),
         }
     }
 
@@ -488,9 +508,68 @@ impl Checker<'_> {
                 self.typed(ExprKind::Variant { of, variant }, ty, span)
             }
             ExprKind::Match { scrutinee, arms } => self.match_value(*scrutinee, arms, span, hint),
+            ExprKind::FieldName {
+                base,
+                name,
+                span: name_span,
+            } => self.field(*base, name, name_span, span),
+            ExprKind::Record { of, fields } => self.record(of, fields, span),
+            ExprKind::Field { .. } => unreachable!("only typeck finds fields"),
             ExprKind::Error(reported) => error_expr(reported, span),
             ExprKind::Num(_) | ExprKind::Convert { .. } => unreachable!("only typeck makes numbers and conversions"),
         }
+    }
+
+    /// `base.name`: the field `name` of the record `base` is.
+    fn field(&mut self, base: Expr, name: Symbol, name_span: Span, span: Span) -> Expr {
+        let base = self.value(base, Hint::None);
+        if let ExprKind::Error(reported) = base.kind {
+            return error_expr(reported, span);
+        }
+        let Ty::Record(record) = self.types.get(base.ty) else {
+            let d = Diagnostic::error(
+                Code::NotARecord,
+                format!("`{}` has no fields", self.types.display(base.ty)),
+                name_span,
+                "no such field",
+            )
+            .with_secondary(base.span, format!("this is `{}`", self.types.display(base.ty)));
+            return error_expr(self.error(d), span);
+        };
+        let def = self.types.record_def(record);
+        let Some(field) = def.field(name) else {
+            let d = Diagnostic::error(
+                Code::UnknownField,
+                format!("`{}` has no field `{}`", self.name(def.name), self.name(name)),
+                name_span,
+                "no such field",
+            );
+            return error_expr(self.error(d), span);
+        };
+        let ty = def.fields[field].ty;
+        let base = Box::new(base);
+        self.typed(ExprKind::Field { base, field }, ty, span)
+    }
+
+    /// `R { f: e, … }`: each value converts to its field's type.
+    fn record(&mut self, of: RecordId, fields: Vec<FieldValue>, span: Span) -> Expr {
+        let fields: Vec<FieldValue> = fields
+            .into_iter()
+            .map(|FieldValue { field, value }| {
+                let ty = self.types.record_def(of).fields[field].ty;
+                let value = self.value(value, self.hint(ty));
+                let value = self.coerce(value, ty, Place::Field { record: of, field });
+                FieldValue { field, value }
+            })
+            .collect();
+        if let Some(reported) = fields.iter().find_map(|f| match f.value.kind {
+            ExprKind::Error(reported) => Some(reported),
+            _ => None,
+        }) {
+            return error_expr(reported, span);
+        }
+        let ty = self.types.intern(Ty::Record(of));
+        self.typed(ExprKind::Record { of, fields }, ty, span)
     }
 
     /// A `const`'s value, checked as a `let`'s would be and folded to a number or a `bool`.
@@ -903,6 +982,19 @@ impl Checker<'_> {
                 }
                 unreachable!("one side isn't a number")
             }
+            _ if matches!(self.types.get(lhs.ty), Ty::Record(_)) => {
+                let ty = self.types.display(lhs.ty);
+                let reported = self.error(
+                    Diagnostic::error(
+                        Code::TypeMismatch,
+                        format!("`{symbol}` can't compare records"),
+                        lhs.span,
+                        format!("this is `{ty}`"),
+                    )
+                    .with_help("compare their fields"),
+                );
+                return error_expr(reported, span);
+            }
             _ => {
                 let rhs = self.expect(rhs, lhs.ty, format!("`{symbol}` compares two values of one type"));
                 if let ExprKind::Error(reported) = rhs.kind {
@@ -1059,7 +1151,7 @@ impl Checker<'_> {
             Ok(ty) => ty,
             Err(reported) => return error_expr(reported, span),
         };
-        let words = types::Ty::Num(ty).words();
+        let words = ty.words();
         if u32::from(slot) + words > u32::from(TEST_WORDS) {
             let reported = self.error(Diagnostic::error(
                 Code::LiteralOutOfRange,

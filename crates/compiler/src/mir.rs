@@ -3,7 +3,7 @@
 //! before it, and every `if`, loop, `and` and `or` is blocks joined by terminators. `build` makes
 //! it from HIR.
 
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
 use agc::{
     Op,
@@ -125,7 +125,7 @@ pub struct Block {
 
 pub enum Stmt {
     Assign {
-        dst: SlotId,
+        dst: Place,
         rv: Rvalue,
         span: Span,
     },
@@ -202,9 +202,61 @@ pub enum Rvalue {
     },
 }
 
+/// Words of a slot that hold a value of their own: a field of a record, or of a record in one.
+/// `word` is how far into the slot it starts, and `ty` is its type, which says how many words
+/// it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub slot: SlotId,
+    pub word: u8,
+    pub ty: TyId,
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}[{}]", self.slot, self.word)
+    }
+}
+
+/// Where an assignment writes: a whole slot, or a part of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Slot(SlotId),
+    Part(Part),
+}
+
+impl Place {
+    /// The slot it's in.
+    #[must_use]
+    pub fn slot(self) -> SlotId {
+        match self {
+            Place::Slot(s) | Place::Part(Part { slot: s, .. }) => s,
+        }
+    }
+
+    /// Reading it.
+    #[must_use]
+    pub fn operand(self) -> Operand {
+        match self {
+            Place::Slot(s) => Operand::Slot(s),
+            Place::Part(p) => Operand::Part(p),
+        }
+    }
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Place::Slot(s) => s.fmt(f),
+            Place::Part(p) => p.fmt(f),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operand {
     Slot(SlotId),
+    Part(Part),
     Const(Const),
 }
 
@@ -215,6 +267,17 @@ pub enum Const {
     Num(Fixed),
     /// A variant of an enum, whose word is its index.
     Enum(EnumId, VariantIdx),
+}
+
+impl Operand {
+    /// The slot it reads, if it reads one.
+    #[must_use]
+    pub fn slot(self) -> Option<SlotId> {
+        match self {
+            Operand::Slot(s) | Operand::Part(Part { slot: s, .. }) => Some(s),
+            Operand::Const(_) => None,
+        }
+    }
 }
 
 impl Const {
@@ -477,6 +540,7 @@ impl BodyVerifier<'_> {
     fn operand(&self, op: &Operand) -> Result<Ty, String> {
         match op {
             Operand::Slot(s) => self.slot(*s),
+            Operand::Part(p) => self.part(*p),
             Operand::Const(Const::Enum(e, v)) if v.index() >= self.types.enum_def(*e).variants.len() => {
                 Err(format!("{e} has no variant {v}"))
             }
@@ -491,8 +555,18 @@ impl BodyVerifier<'_> {
             .ok_or_else(|| format!("{} isn't a number", operand_text(op, None)))
     }
 
-    fn written(&self, s: SlotId) -> Result<Ty, String> {
-        let ty = self.slot(s)?;
+    /// A part's type, without its unit, if it's a part of its slot.
+    fn part(&self, p: Part) -> Result<Ty, String> {
+        self.slot(p.slot)?;
+        if !self.types.has_part(self.body.slots[p.slot].ty, u32::from(p.word), p.ty) {
+            return Err(format!("{p} isn't a part of {}", p.slot));
+        }
+        Ok(erased(self.types.get(p.ty)))
+    }
+
+    fn written(&self, dst: Place) -> Result<Ty, String> {
+        let s = dst.slot();
+        let ty = self.operand(&dst.operand())?;
         if matches!(self.body.slots[s].kind, SlotKind::Param(_)) {
             return Err(format!("writes parameter {s}"));
         }
@@ -513,7 +587,7 @@ impl BodyVerifier<'_> {
                     return Err(format!("call to {callee}: result slot doesn't match its return type"));
                 }
                 if let Some(dst) = dst
-                    && self.written(*dst)? != erased(self.types.get(callee_body.ret))
+                    && self.written(Place::Slot(*dst))? != erased(self.types.get(callee_body.ret))
                 {
                     return Err(format!("call to {callee}: result slot has the wrong type"));
                 }
@@ -527,7 +601,7 @@ impl BodyVerifier<'_> {
             Stmt::Asm { op, operand, .. } => {
                 if let AsmOperand::Slot(s) = operand {
                     if op.writes_operand() {
-                        self.written(*s)?;
+                        self.written(Place::Slot(*s))?;
                     } else {
                         self.slot(*s)?;
                     }
@@ -535,7 +609,7 @@ impl BodyVerifier<'_> {
                 Ok(())
             }
             Stmt::SetRaw { slot, value, .. } => {
-                let words = Ty::Num(Num::plain(self.num(value)?)).words();
+                let words = Num::plain(self.num(value)?).words();
                 if u32::from(*slot) + words > u32::from(crate::TEST_WORDS) {
                     return Err(format!("set_raw at {slot} goes past the test words"));
                 }
@@ -545,7 +619,7 @@ impl BodyVerifier<'_> {
         }
     }
 
-    fn assign(&self, dst: SlotId, rv: &Rvalue) -> Result<(), String> {
+    fn assign(&self, dst: Place, rv: &Rvalue) -> Result<(), String> {
         let want = self.written(dst)?;
         let wrong = || Err(format!("assignment to {dst} has the wrong type"));
         match rv {
@@ -636,7 +710,7 @@ impl BodyVerifier<'_> {
                     let fits = match l {
                         Ty::Num(_) => true,
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                        Ty::Unit | Ty::Error | Ty::Unknown => false,
+                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) => false,
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));
@@ -667,6 +741,7 @@ struct Names<'a> {
 fn operand_text(op: &Operand, names: Option<Names<'_>>) -> String {
     match op {
         Operand::Slot(s) => s.to_string(),
+        Operand::Part(p) => p.to_string(),
         Operand::Const(Const::Bool(b)) => b.to_string(),
         Operand::Const(Const::Num(n)) => num_text(*n),
         Operand::Const(Const::Enum(e, v)) => match names {

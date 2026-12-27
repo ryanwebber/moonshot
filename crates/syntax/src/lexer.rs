@@ -59,6 +59,8 @@ pub enum Tok<'input> {
     /// from `as sp<B3>`. As in Rust, a `<` there always opens type arguments.
     TypeLt,
     DotDot,
+    /// `.`, before a field.
+    Dot,
     Semi,
     Comma,
     Colon,
@@ -69,6 +71,10 @@ pub enum Tok<'input> {
     LParen,
     RParen,
     LBrace,
+    /// A `{` that opens a record's fields: `NavState { at: t }`. After a name, a `{` would need
+    /// two more tokens of lookahead to tell from a block's, as in `if ready {`: the lexer marks
+    /// it when a name and a `:` follow, which no block starts with.
+    RecordLBrace,
     RBrace,
     LBracket,
     RBracket,
@@ -127,6 +133,7 @@ impl fmt::Display for Tok<'_> {
             Tok::EqEq => "==",
             Tok::Ne => "!=",
             Tok::DotDot => "..",
+            Tok::Dot => ".",
             Tok::Semi => ";",
             Tok::Comma => ",",
             Tok::Colon => ":",
@@ -136,7 +143,7 @@ impl fmt::Display for Tok<'_> {
             Tok::Eq => "=",
             Tok::LParen => "(",
             Tok::RParen => ")",
-            Tok::LBrace => "{",
+            Tok::LBrace | Tok::RecordLBrace => "{",
             Tok::RBrace => "}",
             Tok::LBracket => "[",
             Tok::RBracket => "]",
@@ -192,7 +199,21 @@ pub fn lex(file: FileId, text: &str) -> (Vec<Spanned<'_>>, Diagnostics) {
         diagnostics: Diagnostics::new(),
     };
     lexer.run();
+    mark_record_braces(&mut lexer.tokens);
     (lexer.tokens, lexer.diagnostics)
+}
+
+/// Marks each `{` that opens a record literal's fields as a [`Tok::RecordLBrace`]: one after a
+/// name and before a name and a `:`.
+fn mark_record_braces(tokens: &mut [Spanned<'_>]) {
+    for i in 1..tokens.len().saturating_sub(2) {
+        if matches!(
+            (&tokens[i - 1].1, &tokens[i].1, &tokens[i + 1].1, &tokens[i + 2].1),
+            (Tok::Ident(_), Tok::LBrace, Tok::Ident(_), Tok::Colon)
+        ) {
+            tokens[i].1 = Tok::RecordLBrace;
+        }
+    }
 }
 
 struct Lexer<'input> {
@@ -384,6 +405,7 @@ impl<'input> Lexer<'input> {
             '=' if two('>') => (Some(Tok::FatArrow), 2),
             '!' if two('=') => (Some(Tok::Ne), 2),
             '.' if two('.') => (Some(Tok::DotDot), 2),
+            '.' => (Some(Tok::Dot), 1),
             '<' if self.after_cast_type() => (Some(Tok::TypeLt), 1),
             '<' => (Some(Tok::Lt), 1),
             '>' => (Some(Tok::Gt), 1),
@@ -513,6 +535,16 @@ mod tests {
     }
 
     #[test]
+    fn a_brace_before_a_field_opens_a_record() {
+        let toks = tokens("if ready { x = S { a: 1 }.a; }");
+        assert_eq!(toks[2], Tok::LBrace);
+        assert_eq!(toks[6], Tok::RecordLBrace);
+        assert_eq!(toks[11], Tok::Dot);
+        assert_eq!(tokens("type S = { a: int };")[3], Tok::LBrace);
+        assert_eq!(tokens("x.y..z")[1..4], [Tok::Dot, Tok::Ident("y"), Tok::DotDot]);
+    }
+
+    #[test]
     fn numbers_are_exact_decimals_with_their_unit() {
         let n = number("15_000.25m/s");
         assert_eq!(
@@ -611,7 +643,7 @@ mod tests {
 
     #[test]
     fn bad_characters_are_reported_and_skipped() {
-        let (tokens, diagnostics) = lex(FileId::new(0), "a # b . c @foo !");
+        let (tokens, diagnostics) = lex(FileId::new(0), "a # b ~ c @foo !");
         let tokens: Vec<_> = tokens.into_iter().map(|(_, tok, _)| tok).collect();
         assert_eq!(tokens, vec![Tok::Ident("a"), Tok::Ident("b"), Tok::Ident("c")]);
         let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
@@ -619,7 +651,7 @@ mod tests {
             messages,
             vec![
                 "unexpected character `#`",
-                "unexpected character `.`",
+                "unexpected character `~`",
                 "unknown attribute `@foo`",
                 "unexpected character `!`"
             ]

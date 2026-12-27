@@ -11,8 +11,8 @@ use crate::{
     Compilation, Options, compile,
     hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, ModuleId, ModuleName, StmtKind},
     lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
-    mir::{self, BodyId, Cond, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
-    types::TyId,
+    mir::{self, BodyId, Cond, Mir, Part, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    types::{FieldIdx, TyId},
 };
 
 // fn0/body0/i0 is main, fn1/body1/i1 is twice, fn2/body2/i2 is $tests::exit_with.
@@ -373,7 +373,21 @@ fn mir_slots_exist() {
         let Stmt::Assign { dst, .. } = stmt(m, MAIN, 0) else {
             unreachable!()
         };
-        *dst = SlotId::new(9);
+        *dst = Place::Slot(SlotId::new(9));
+    });
+}
+
+#[test]
+fn mir_a_part_is_inside_its_slot() {
+    mir_breaks(Some(MAIN), "s0[1] isn't a part of s0", |m| {
+        let Stmt::Assign { dst, .. } = stmt(m, MAIN, 0) else {
+            unreachable!()
+        };
+        *dst = Place::Part(Part {
+            slot: SlotId::new(0),
+            word: 1,
+            ty: TyId::INT,
+        });
     });
 }
 
@@ -383,7 +397,7 @@ fn mir_parameters_are_never_assigned() {
         let Stmt::Assign { dst, .. } = stmt(m, TWICE, 0) else {
             unreachable!()
         };
-        *dst = SlotId::new(0);
+        *dst = Place::Slot(SlotId::new(0));
     });
 }
 
@@ -874,4 +888,80 @@ fn hir_a_const_is_a_value_of_its_type() {
     assert!(hir.verify(&c.types).is_empty());
     hir.consts[hir::ConstDefId::new(0)].ty = TyId::BOOL;
     assert_reports(&hir.verify(&c.types), Where::Hir(None), "isn't one of its type");
+}
+
+const RECORD_PROGRAM: &str = "
+type V = { x: int, y: int };
+
+state main () [] {
+    var v = V { x: 1, y: 2 };
+    v.y = v.x;
+    done;
+}
+";
+
+fn record_compiled() -> Compilation {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", RECORD_PROGRAM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    c
+}
+
+fn record_hir_breaks(what: &str, f: impl FnOnce(&mut Hir)) {
+    let c = record_compiled();
+    let mut hir = c.hir.unwrap();
+    f(&mut hir);
+    assert_reports(&hir.verify(&c.types), Where::Hir(Some(FnId::new(MAIN))), what);
+}
+
+#[test]
+fn record_program_verifies() {
+    let c = record_compiled();
+    assert_eq!(c.hir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.mir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.lir.as_ref().unwrap().verify(), []);
+}
+
+#[test]
+fn hir_a_record_literal_gives_each_field_once() {
+    record_hir_breaks("a record literal of record0: bad field f0", |h| {
+        let StmtKind::Let { init, .. } = &mut fun(h, MAIN).body.stmts[0].kind else {
+            unreachable!()
+        };
+        let ExprKind::Record { fields, .. } = &mut init.kind else {
+            unreachable!()
+        };
+        fields[1].field = FieldIdx::new(0);
+    });
+}
+
+#[test]
+fn hir_a_field_is_one_its_record_has() {
+    record_hir_breaks("bad field f5 of record0", |h| {
+        let StmtKind::Assign { value, .. } = &mut fun(h, MAIN).body.stmts[1].kind else {
+            unreachable!()
+        };
+        let ExprKind::Field { field, .. } = &mut value.kind else {
+            unreachable!()
+        };
+        *field = FieldIdx::new(5);
+    });
+}
+
+#[test]
+fn hir_only_a_var_or_its_field_is_assigned() {
+    record_hir_breaks("isn't a local or its field", |h| {
+        let StmtKind::Assign { target, .. } = &mut fun(h, MAIN).body.stmts[1].kind else {
+            unreachable!()
+        };
+        let ExprKind::Field { base, .. } = &mut target.kind else {
+            unreachable!()
+        };
+        **base = hir::Expr {
+            kind: ExprKind::Bool(true),
+            ty: TyId::BOOL,
+            span: base.span,
+        };
+    });
 }

@@ -88,20 +88,46 @@ fn exit_idles_without_restarting() {
 /// against yaAGC: from `SYSMAIN` to `SYSEXIT` is the start code's `TC` into `main`, then `main`.
 #[test]
 fn straight_line_cost_matches_yaagc() {
+    straight_line_cost(
+        "straight_line_cost",
+        "state main () [] {\n\
+         \x20   var a: int = 5;\n\
+         \x20   var b: int = wrap(a + 7);\n\
+         \x20   b = wrap(b - a);\n\
+         \x20   a = -b;\n\
+         \x20   let c: int = wrap(a - 3);\n\
+         \x20   a = wrap(c + b);\n\
+         \x20   b = wrap(0 - a);\n\
+         \x20   done;\n\
+         }\n",
+    );
+}
+
+/// The same for records: a literal, nested, written field by field; a whole record of an odd
+/// number of words copied; and fields read and written in place.
+#[test]
+fn straight_line_record_cost_matches_yaagc() {
+    straight_line_cost(
+        "straight_line_record_cost",
+        "type V = { x: int, y: dp<B14> };\n\
+         type W = { v: V, n: int, u: V };\n\
+         state main () [] {\n\
+         \x20   var w = W { v: V { x: 1, y: 2 }, n: 3, u: V { x: 4, y: 5 } };\n\
+         \x20   var c = w;\n\
+         \x20   c.u.y = w.v.y;\n\
+         \x20   c.v = w.u;\n\
+         \x20   w.n = wrap(c.n + c.u.x);\n\
+         \x20   done;\n\
+         }\n",
+    );
+}
+
+fn straight_line_cost(name: &str, source: &str) {
     let Some(toolchain) = locate_toolchain() else { return };
-    let name = "straight_line_cost";
-    let source = "state main () [] {\n\
-                  \x20   var a: int = 5;\n\
-                  \x20   var b: int = wrap(a + 7);\n\
-                  \x20   b = wrap(b - a);\n\
-                  \x20   a = -b;\n\
-                  \x20   let c: int = wrap(a - 3);\n\
-                  \x20   a = wrap(c + b);\n\
-                  \x20   b = wrap(0 - a);\n\
-                  \x20   done;\n\
-                  }\n";
-    let compilation = moonshot::compile_source("straight_line_cost.moon", source, moonshot::Options::default());
-    let lir = compilation.lir().expect("it compiles");
+    let compilation = moonshot::compile_source(&format!("{name}.moon"), source, moonshot::Options::default());
+    let lir = compilation
+        .lir()
+        .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
     let expected = u64::from(agc::Op::Tc.cost() + compiler::lir::cost(&lir.instances[lir.main].items));
 
     let assembly = compilation.assembly().expect("it compiles");

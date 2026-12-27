@@ -13,9 +13,12 @@ use crate::{
     hir::{
         self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Hir, LocalId, LogicOp, PatternKind, StmtKind, UnOp,
     },
-    mir::{self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
+    mir::{
+        self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Part, Place, Rvalue, SlotDecl, SlotId, SlotKind, Stmt,
+        Terminator,
+    },
     symbol::Interner,
-    types::{TyId, Types},
+    types::{FieldIdx, Ty, TyId, Types},
 };
 
 #[must_use]
@@ -184,11 +187,11 @@ impl Builder<'_> {
                 // The initialiser is evaluated before the local exists: `let x = x` can't
                 // resolve, so it never reads its own slot.
                 let slot = self.declare(*local);
-                self.assign(slot, init);
+                self.assign(Place::Slot(slot), init);
             }
-            StmtKind::Assign { local, value } => {
-                let slot = self.local(*local);
-                self.assign(slot, value);
+            StmtKind::Assign { target, value } => {
+                let place = self.place(target);
+                self.assign(place, value);
             }
             StmtKind::Expr(e) => {
                 self.expr(e);
@@ -221,7 +224,7 @@ impl Builder<'_> {
                 // never past `hi`.
                 let i = self.declare(*local);
                 self.push(Stmt::Assign {
-                    dst: i,
+                    dst: Place::Slot(i),
                     rv: Rvalue::Use(int(*lo)),
                     span,
                 });
@@ -246,7 +249,7 @@ impl Builder<'_> {
                 });
                 self.current = step;
                 self.push(Stmt::Assign {
-                    dst: i,
+                    dst: Place::Slot(i),
                     rv: Rvalue::Binary {
                         op: ArithOp::Add,
                         mode: ArithMode::Wrap,
@@ -269,7 +272,7 @@ impl Builder<'_> {
                 let left = self.temp(TyId::INT, span);
                 let bound = i16::try_from(*bound).expect("a bound fits in a word");
                 self.push(Stmt::Assign {
-                    dst: left,
+                    dst: Place::Slot(left),
                     rv: Rvalue::Use(int(bound)),
                     span,
                 });
@@ -294,7 +297,7 @@ impl Builder<'_> {
                 });
                 self.current = step;
                 self.push(Stmt::Assign {
-                    dst: left,
+                    dst: Place::Slot(left),
                     rv: Rvalue::Binary {
                         op: ArithOp::Sub,
                         mode: ArithMode::Wrap,
@@ -428,11 +431,15 @@ impl Builder<'_> {
     /// `hi` if it's above it, so when `lo > hi` the result is `hi`. The ends are evaluated
     /// before anything is written, and the result goes through a temporary when an end reads
     /// `dst`, which is written before `hi` is compared.
-    fn clamp(&mut self, dst: SlotId, ty: TyId, value: &hir::Expr, lo: &hir::Expr, hi: &hir::Expr, span: Span) {
+    fn clamp(&mut self, dst: Place, ty: TyId, value: &hir::Expr, lo: &hir::Expr, hi: &hir::Expr, span: Span) {
         let value = self.value(value);
         let lo = self.value(lo);
         let hi = self.value(hi);
-        let result = if hi == Operand::Slot(dst) { self.temp(ty, span) } else { dst };
+        let result = if hi == dst.operand() {
+            Place::Slot(self.temp(ty, span))
+        } else {
+            dst
+        };
         let raise = self.new_block(span);
         let keep = self.new_block(span);
         let upper = self.new_block(span);
@@ -449,7 +456,7 @@ impl Builder<'_> {
             self.goto(upper, span);
         }
         self.current = upper;
-        self.compare(CmpOp::Gt, Operand::Slot(result), hi, lower, join, span);
+        self.compare(CmpOp::Gt, result.operand(), hi, lower, join, span);
         self.current = lower;
         self.push(Stmt::Assign {
             dst: result,
@@ -461,7 +468,7 @@ impl Builder<'_> {
         if result != dst {
             self.push(Stmt::Assign {
                 dst,
-                rv: Rvalue::Use(Operand::Slot(result)),
+                rv: Rvalue::Use(result.operand()),
                 span,
             });
         }
@@ -513,23 +520,29 @@ impl Builder<'_> {
                 None
             }
             ExprKind::Local(l) => Some(Operand::Slot(self.local(*l))),
+            ExprKind::Field { base, field } => {
+                let base = self.value(base);
+                Some(Operand::Part(self.field(base, *field)))
+            }
             ExprKind::Call { .. } if e.ty == TyId::UNIT => {
                 self.call(None, e);
                 None
             }
             _ => {
                 let dst = self.temp(e.ty, e.span);
-                self.assign(dst, e);
+                self.assign(Place::Slot(dst), e);
                 Some(Operand::Slot(dst))
             }
         }
     }
 
     /// Evaluates `e` into `dst`. `dst` is written last, so `e` may read it.
-    fn assign(&mut self, dst: SlotId, e: &hir::Expr) {
+    fn assign(&mut self, dst: Place, e: &hir::Expr) {
         let span = e.span;
         let rv = match &e.kind {
-            ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Variant { .. } | ExprKind::Local(_) => Rvalue::Use(self.value(e)),
+            ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Variant { .. } | ExprKind::Local(_) | ExprKind::Field { .. } => {
+                Rvalue::Use(self.value(e))
+            }
             ExprKind::Unary { op: UnOp::Neg, operand } => Rvalue::Neg(self.value(operand)),
             ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
             ExprKind::Mul { lhs, rhs } => {
@@ -566,7 +579,12 @@ impl Builder<'_> {
                     r,
                 }
             }
-            ExprKind::Call { .. } => return self.call(Some(dst), e),
+            ExprKind::Call { .. } => match dst {
+                Place::Slot(dst) => return self.call(Some(dst), e),
+                // A call's result goes in a slot: one for a part is copied there.
+                Place::Part(_) => Rvalue::Use(self.value(e)),
+            },
+            ExprKind::Record { fields, .. } => return self.record(dst, e.ty, fields, span),
             ExprKind::Clamp { value, lo, hi } => return self.clamp(dst, e.ty, value, lo, hi, span),
             ExprKind::Match { scrutinee, arms } => {
                 // The arms are tested before any is run, so an arm may read `dst`.
@@ -592,10 +610,95 @@ impl Builder<'_> {
                 return;
             }
             ExprKind::SetRaw { .. } | ExprKind::Alarm(_) | ExprKind::Check { .. } => unreachable!("this has no value"),
-            ExprKind::Literal(_) | ExprKind::Const(_) | ExprKind::As { .. } => unreachable!("typeck replaces these"),
+            ExprKind::Literal(_) | ExprKind::Const(_) | ExprKind::As { .. } | ExprKind::FieldName { .. } => {
+                unreachable!("typeck replaces these")
+            }
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
         self.push(Stmt::Assign { dst, rv, span });
+    }
+
+    /// The place `target`, a local or a field of one, is.
+    fn place(&self, target: &hir::Expr) -> Place {
+        match &target.kind {
+            ExprKind::Local(l) => Place::Slot(self.local(*l)),
+            ExprKind::Field { base, field } => Place::Part(self.field(self.place(base).operand(), *field)),
+            _ => unreachable!("HIR checked that an assignment's target is a place"),
+        }
+    }
+
+    /// Field `field` of the record `base` is: a part of the same slot, further in.
+    fn field(&self, base: Operand, field: FieldIdx) -> Part {
+        let (slot, word, ty) = match base {
+            Operand::Slot(s) => (s, 0, self.slots[s].ty),
+            Operand::Part(p) => (p.slot, p.word, p.ty),
+            Operand::Const(_) => unreachable!("no constant is a record"),
+        };
+        let Ty::Record(r) = self.types.get(ty) else {
+            unreachable!("HIR checked that a field is of a record")
+        };
+        let f = &self.types.record_def(r).fields[field];
+        let offset = u8::try_from(f.offset).expect("a record is a few words");
+        Part {
+            slot,
+            word: word + offset,
+            ty: f.ty,
+        }
+    }
+
+    /// `dst = R { f: e, … }`: each field written in turn, and a field that is a record literal
+    /// itself written field by field too. Every value is evaluated, in the order written, before
+    /// any field is written, and the record is built in a temporary when a value reads `dst`'s
+    /// slot.
+    fn record(&mut self, dst: Place, ty: TyId, fields: &[hir::FieldValue], span: Span) {
+        let mut values = Vec::new();
+        self.record_values(ty, 0, fields, &mut values);
+        let into = if values.iter().any(|(_, _, v)| v.slot() == Some(dst.slot())) {
+            Place::Slot(self.temp(ty, span))
+        } else {
+            dst
+        };
+        let (slot, base) = match into {
+            Place::Slot(s) => (s, 0),
+            Place::Part(p) => (p.slot, p.word),
+        };
+        for (word, ty, value) in values {
+            self.push(Stmt::Assign {
+                dst: Place::Part(Part {
+                    slot,
+                    word: base + word,
+                    ty,
+                }),
+                rv: Rvalue::Use(value),
+                span,
+            });
+        }
+        if into != dst {
+            self.push(Stmt::Assign {
+                dst,
+                rv: Rvalue::Use(into.operand()),
+                span,
+            });
+        }
+    }
+
+    /// Evaluates the values of a literal of the record type `ty`, `word` words into the record
+    /// being built, and adds where each goes, its type and where it is to `out`.
+    fn record_values(&mut self, ty: TyId, word: u8, fields: &[hir::FieldValue], out: &mut Vec<(u8, TyId, Operand)>) {
+        let Ty::Record(r) = self.types.get(ty) else {
+            unreachable!("HIR checked that a record literal is of a record")
+        };
+        for f in fields {
+            let field = &self.types.record_def(r).fields[f.field];
+            let at = word + u8::try_from(field.offset).expect("a record is a few words");
+            match &f.value.kind {
+                ExprKind::Record { fields, .. } => self.record_values(field.ty, at, fields, out),
+                _ => {
+                    let value = self.value(&f.value);
+                    out.push((at, field.ty, value));
+                }
+            }
+        }
     }
 
     fn call(&mut self, dst: Option<SlotId>, e: &hir::Expr) {

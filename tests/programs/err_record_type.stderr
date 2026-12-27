@@ -1,0 +1,25 @@
+error[E0110]: expected `Pair`, found `Vec2`
+  --> tests/programs/err_record_type.moon:11:19
+   |
+11 |     let p: Pair = v;
+   |                   ^ this is `Vec2`
+   |
+   = note: `p` is declared `Pair`
+
+error[E0110]: expected `Vec2`, found `Pair`
+  --> tests/programs/err_record_type.moon:12:13
+   |
+12 |     take(v: Pair { x: 1, y: 2 });
+   |             ^^^^^^^^^^^^^^^^^^^ this is `Pair`
+   |
+   = note: parameter `v` of `take` is `Vec2`
+
+error[E0110]: `==` can't compare records
+  --> tests/programs/err_record_type.moon:13:8
+   |
+13 |     if v == v {
+   |        ^ this is `Vec2`
+   |
+   = help: compare their fields
+
+error: could not compile: 3 errors

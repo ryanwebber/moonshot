@@ -6,7 +6,8 @@
 //! representation, `agc::arith::Ty`; the unit is only the type checker's. `Ty::Unit` is the type
 //! of a call to a sub that returns nothing, and `Error` the type of an expression that didn't
 //! resolve. An `enum` is one word holding its variant's index; its names are in the table's
-//! `EnumDef`. Ranges, records and options will be more fields and variants.
+//! `EnumDef`. A record is its fields, in order, and its `RecordDef` says where each is. Ranges
+//! and options will be more fields and variants.
 
 use std::{collections::HashMap, fmt};
 
@@ -19,6 +20,8 @@ use crate::units::Unit;
 define_id!(pub struct TyId, "ty");
 define_id!(pub struct EnumId, "enum");
 define_id!(pub struct VariantIdx, "v");
+define_id!(pub struct RecordId, "record");
+define_id!(pub struct FieldIdx, "f");
 
 impl TyId {
     /// The types every table has, at fixed ids, so passes can name them without the table.
@@ -47,6 +50,8 @@ pub enum Ty {
     Num(Num),
     /// One of an `enum`'s variants: one word, its index.
     Enum(EnumId),
+    /// A record: its fields' words, one after another.
+    Record(RecordId),
 }
 
 /// A number type: how it's stored, and what it measures.
@@ -61,6 +66,15 @@ impl Num {
     #[must_use]
     pub fn plain(repr: arith::Ty) -> Num {
         Num { repr, unit: Unit::NONE }
+    }
+
+    /// How many words it takes: one for an `sp`, two for a `dp`.
+    #[must_use]
+    pub fn words(self) -> u32 {
+        match self.repr.precision {
+            Precision::Single => 1,
+            Precision::Double => 2,
+        }
     }
 }
 
@@ -90,19 +104,6 @@ impl Ty {
         unit: Unit::NONE,
     });
 
-    /// How many words a value of this type takes.
-    #[must_use]
-    pub fn words(self) -> u32 {
-        match self {
-            Ty::Unit | Ty::Error | Ty::Unknown => 0,
-            Ty::Bool | Ty::Enum(_) => 1,
-            Ty::Num(n) => match n.repr.precision {
-                Precision::Single => 1,
-                Precision::Double => 2,
-            },
-        }
-    }
-
     /// How a number of this type is stored, if it is one: all that code generation needs.
     #[must_use]
     pub fn num(self) -> Option<arith::Ty> {
@@ -129,6 +130,7 @@ impl fmt::Display for Ty {
             Ty::Num(n) => write!(f, "{n}"),
             // Only the table knows its name: `Types::display` prints that.
             Ty::Enum(e) => write!(f, "{e}"),
+            Ty::Record(r) => write!(f, "{r}"),
         }
     }
 }
@@ -149,11 +151,38 @@ pub struct EnumDef {
     pub variants: IndexVec<VariantIdx, Symbol>,
 }
 
+/// A record type: its name and its fields, in order. Field `i` is at word `fields[i].offset`.
+#[derive(Debug)]
+pub struct RecordDef {
+    pub name: Symbol,
+    /// How diagnostics and dumps write the type.
+    pub text: Box<str>,
+    pub fields: IndexVec<FieldIdx, Field>,
+    pub words: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Field {
+    pub name: Symbol,
+    pub ty: TyId,
+    /// Its first word's offset from the record's.
+    pub offset: u32,
+}
+
+impl RecordDef {
+    /// The field called `name`, if there is one.
+    #[must_use]
+    pub fn field(&self, name: Symbol) -> Option<FieldIdx> {
+        self.fields.iter_enumerated().find(|(_, f)| f.name == name).map(|(i, _)| i)
+    }
+}
+
 #[derive(Debug)]
 pub struct Types {
     tys: IndexVec<TyId, Ty>,
     ids: HashMap<Ty, TyId>,
     enums: IndexVec<EnumId, EnumDef>,
+    records: IndexVec<RecordId, RecordDef>,
 }
 
 impl Default for Types {
@@ -169,6 +198,7 @@ impl Types {
             tys: IndexVec::new(),
             ids: HashMap::new(),
             enums: IndexVec::new(),
+            records: IndexVec::new(),
         };
         let fixed = [
             (TyId::UNIT, Ty::Unit),
@@ -217,11 +247,66 @@ impl Types {
         &self.enums[id]
     }
 
+    /// A new record type, with its fields laid out in order. Each `type` item that defines a
+    /// record is a type of its own, even with the same fields.
+    #[must_use]
+    pub fn new_record(&mut self, name: Symbol, text: Box<str>, fields: impl IntoIterator<Item = (Symbol, TyId)>) -> TyId {
+        let mut words = 0;
+        let fields = fields
+            .into_iter()
+            .map(|(name, ty)| {
+                let offset = words;
+                words += self.words(ty);
+                Field { name, ty, offset }
+            })
+            .collect();
+        let id = self.records.push(RecordDef {
+            name,
+            text,
+            fields,
+            words,
+        });
+        self.intern(Ty::Record(id))
+    }
+
+    #[must_use]
+    pub fn record_def(&self, id: RecordId) -> &RecordDef {
+        &self.records[id]
+    }
+
+    /// How many words a value of type `id` takes.
+    #[must_use]
+    pub fn words(&self, id: TyId) -> u32 {
+        match self.get(id) {
+            Ty::Unit | Ty::Error | Ty::Unknown => 0,
+            Ty::Bool | Ty::Enum(_) => 1,
+            Ty::Num(n) => n.words(),
+            Ty::Record(r) => self.records[r].words,
+        }
+    }
+
+    /// Whether a value of type `ty` starts `word` words into one of type `whole`: `whole` itself,
+    /// at 0, or a field of it, or a field of one of its fields.
+    #[must_use]
+    pub fn has_part(&self, whole: TyId, word: u32, ty: TyId) -> bool {
+        if word == 0 && whole == ty {
+            return true;
+        }
+        let Ty::Record(r) = self.get(whole) else {
+            return false;
+        };
+        self.records[r]
+            .fields
+            .iter()
+            .any(|f| (f.offset..f.offset + self.words(f.ty)).contains(&word) && self.has_part(f.ty, word - f.offset, ty))
+    }
+
     /// The type as the programmer writes it, for diagnostics and dumps.
     #[must_use]
     pub fn display(&self, id: TyId) -> impl fmt::Display + use<> {
         match self.get(id) {
             Ty::Enum(e) => self.enums[e].text.to_string(),
+            Ty::Record(r) => self.records[r].text.to_string(),
             ty => ty.to_string(),
         }
     }
@@ -251,8 +336,8 @@ mod tests {
         let dp = types.num(arith::Ty::dp(Scale::new(28)));
         assert_eq!(types.display(sp).to_string(), "sp<B-3>");
         assert_eq!(types.display(dp).to_string(), "dp<B28>");
-        assert_eq!(types.get(dp).words(), 2);
-        assert_eq!(types.get(TyId::INT).words(), 1);
+        assert_eq!(types.words(dp), 2);
+        assert_eq!(types.words(TyId::INT), 1);
     }
 
     #[test]

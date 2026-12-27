@@ -84,6 +84,18 @@ codes! {
     RecursiveConst = "E0124",
     /// A `const` whose value isn't a literal, another `const`, or minus either.
     BadConstValue = "E0125",
+    /// A record type with two fields of one name.
+    DuplicateField = "E0126",
+    /// `r.f` or `R { f: … }` where the record has no field `f`.
+    UnknownField = "E0127",
+    /// A record literal that leaves a field out.
+    MissingField = "E0128",
+    /// A record literal that gives a field twice.
+    FieldGivenTwice = "E0129",
+    /// A field of something that isn't a record, or a record literal of a type that isn't one.
+    NotARecord = "E0130",
+    /// An assignment to something that isn't a variable or a field of one.
+    BadAssignTarget = "E0131",
     /// An `as` between units of one dimension whose factor isn't 1, such as `ft` to `m`: not
     /// supported yet.
     UnsupportedUnitConversion = "E0140",

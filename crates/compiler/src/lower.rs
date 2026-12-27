@@ -34,7 +34,9 @@ use crate::{
         CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
         StartLabel,
     },
-    mir::{self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    mir::{
+        self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
+    },
     types::{Ty, TyId, Types},
 };
 
@@ -79,7 +81,7 @@ fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
 fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
-    let words = |ty: TyId| u8::try_from(types.get(ty).words()).expect("a type is a few words");
+    let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a type is a few words");
     let header = (body.kind == BodyKind::Sub).then(|| CallHeader {
         ret_words: words(body.ret),
     });
@@ -258,6 +260,7 @@ impl Lowerer<'_> {
     fn ty(&self, op: &mir::Operand) -> Ty {
         match op {
             mir::Operand::Slot(s) => self.types.get(self.body.slots[*s].ty),
+            mir::Operand::Part(p) => self.types.get(p.ty),
             mir::Operand::Const(c) => c.ty(),
         }
     }
@@ -267,8 +270,29 @@ impl Lowerer<'_> {
         self.ty(op).num().expect("compiler bug: not a number")
     }
 
+    /// How many words `op` has.
+    fn words(&self, op: &mir::Operand) -> u32 {
+        match op {
+            mir::Operand::Slot(s) => self.types.words(self.body.slots[*s].ty),
+            mir::Operand::Part(p) => self.types.words(p.ty),
+            mir::Operand::Const(c) => match c.ty() {
+                Ty::Num(n) => n.words(),
+                _ => 1,
+            },
+        }
+    }
+
     fn is_double(&self, op: &mir::Operand) -> bool {
-        self.ty(op).words() == 2
+        self.words(op) == 2
+    }
+
+    /// The first word of `op`, which is in memory: a slot or a part of one.
+    fn memory(&self, op: &mir::Operand) -> Operand {
+        match op {
+            mir::Operand::Slot(s) => self.slot(*s),
+            mir::Operand::Part(p) => at(&self.slot(p.slot), p.word),
+            mir::Operand::Const(c) => unreachable!("compiler bug: {c:?} isn't in memory"),
+        }
     }
 
     fn word_const(&mut self, word: Word) -> Operand {
@@ -288,7 +312,7 @@ impl Lowerer<'_> {
     /// Word `word` of `op`, for a single-word instruction: a word of its slot, or a constant.
     fn word(&mut self, op: &mir::Operand, word: u8) -> Operand {
         match op {
-            mir::Operand::Slot(s) => at(&self.slot(*s), word),
+            mir::Operand::Slot(_) | mir::Operand::Part(_) => at(&self.memory(op), word),
             mir::Operand::Const(c) => match (const_words(*c), word) {
                 (Words::Single(w), 0) => self.word_const(w),
                 (Words::Double(d), 0) => self.word_const(d.hi),
@@ -301,7 +325,7 @@ impl Lowerer<'_> {
     /// The two words of a `dp`, for a double-word instruction.
     fn pair(&mut self, op: &mir::Operand) -> Operand {
         match op {
-            mir::Operand::Slot(s) => self.slot(*s),
+            mir::Operand::Slot(_) | mir::Operand::Part(_) => self.memory(op),
             mir::Operand::Const(c) => self.pool.get(const_words(*c)),
         }
     }
@@ -328,7 +352,7 @@ impl Lowerer<'_> {
                 let k = self.word_const(negate(w));
                 self.emit(Op::Caf, k, span);
             }
-            mir::Operand::Slot(s) => self.emit(Op::Cs, self.slot(*s), span),
+            mir::Operand::Slot(_) | mir::Operand::Part(_) => self.emit(Op::Cs, self.memory(op), span),
         }
     }
 
@@ -349,15 +373,37 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Copies `src`, of one word or two, to `dst`.
+    /// Copies `src` to `dst`: a constant of one word or two, or any number of words in memory.
     fn copy(&mut self, src: &mir::Operand, dst: Operand, span: Span) {
-        if self.is_double(src) {
-            let pair = self.pair(src);
-            self.emit(Op::Dca, pair, span);
-            self.emit(Op::Dxch, dst, span);
-        } else {
-            self.load(src, span);
-            self.emit(Op::Xch, dst, span);
+        match src {
+            mir::Operand::Const(_) if self.is_double(src) => {
+                let pair = self.pair(src);
+                self.emit(Op::Dca, pair, span);
+                self.emit(Op::Dxch, dst, span);
+            }
+            mir::Operand::Const(_) => {
+                self.load(src, span);
+                self.emit(Op::Xch, dst, span);
+            }
+            mir::Operand::Slot(_) | mir::Operand::Part(_) => {
+                let from = self.memory(src);
+                self.move_words(&from, &dst, self.words(src), span);
+            }
+        }
+    }
+
+    /// Copies `words` words from `src` to `dst`, both in memory: two at a time with `DCA` and
+    /// `DXCH`, and an odd last one with `CAE` and `XCH`.
+    fn move_words(&mut self, src: &Operand, dst: &Operand, words: u32, span: Span) {
+        let words = u8::try_from(words).expect("a value is a few words");
+        for word in (0..words).step_by(2) {
+            if word + 1 < words {
+                self.emit(Op::Dca, at(src, word), span);
+                self.emit(Op::Dxch, at(dst, word), span);
+            } else {
+                self.emit(Op::Cae, at(src, word), span);
+                self.emit(Op::Xch, at(dst, word), span);
+            }
         }
     }
 
@@ -387,13 +433,8 @@ impl Lowerer<'_> {
                 if let Some(dst) = dst {
                     // The callee's return value slot is overwritten by its next call.
                     let rv = place(FrameSlot::ReturnValue);
-                    if self.is_double(&mir::Operand::Slot(*dst)) {
-                        self.emit(Op::Dca, rv, *span);
-                        self.emit(Op::Dxch, self.slot(*dst), *span);
-                    } else {
-                        self.emit(Op::Cae, rv, *span);
-                        self.emit(Op::Xch, self.slot(*dst), *span);
-                    }
+                    let words = self.words(&mir::Operand::Slot(*dst));
+                    self.move_words(&rv, &self.slot(*dst), words, *span);
                 }
             }
             Stmt::Asm { op, operand, span } => {
@@ -414,8 +455,8 @@ impl Lowerer<'_> {
         }
     }
 
-    fn assign(&mut self, dst: SlotId, rv: &Rvalue, span: Span) {
-        let to = self.slot(dst);
+    fn assign(&mut self, dst: Place, rv: &Rvalue, span: Span) {
+        let to = self.memory(&dst.operand());
         match rv {
             Rvalue::Use(value) => self.copy(value, to, span),
             Rvalue::Neg(value) if self.is_double(value) => {
@@ -438,11 +479,11 @@ impl Lowerer<'_> {
             },
             Rvalue::Mul { l, r } => self.mul(l, r, &to, span),
             Rvalue::Div { l, r, guard } => {
-                let quotient = self.ty(&mir::Operand::Slot(dst)).num().expect("a quotient is a number");
+                let quotient = self.ty(&dst.operand()).num().expect("a quotient is a number");
                 self.div(l, r, quotient, *guard, &to, span);
             }
             Rvalue::Convert { value, guard } => {
-                let into = self.ty(&mir::Operand::Slot(dst)).num().expect("a conversion makes a number");
+                let into = self.ty(&dst.operand()).num().expect("a conversion makes a number");
                 self.convert_guarded(value, into, *guard, &to, span);
             }
         }
@@ -484,32 +525,32 @@ impl Lowerer<'_> {
 
     /// `dst = l + r` or `dst = l - r`, one word each, wrapping. `ADS` adds A into memory, so one
     /// operand goes into `dst` and the other, negated for `-`, is added to it.
-    fn add(&mut self, dst: SlotId, op: ArithOp, l: &mir::Operand, r: &mir::Operand, span: Span) {
-        let dst_op = mir::Operand::Slot(dst);
+    fn add(&mut self, dst: Place, op: ArithOp, l: &mir::Operand, r: &mir::Operand, span: Span) {
+        let dst_op = dst.operand();
         match op {
             ArithOp::Add if *l == dst_op => self.load(r, span),
             ArithOp::Add if *r == dst_op => self.load(l, span),
             ArithOp::Sub if *l == dst_op => self.load_negated(r, span),
             ArithOp::Add => {
                 self.load(r, span);
-                self.emit(Op::Xch, self.slot(dst), span);
+                self.emit(Op::Xch, self.memory(&dst_op), span);
                 self.load(l, span);
             }
             ArithOp::Sub => {
                 // `dst` may be `r`: put minus `r` in it first, then add `l`.
                 self.load_negated(r, span);
-                self.emit(Op::Xch, self.slot(dst), span);
+                self.emit(Op::Xch, self.memory(&dst_op), span);
                 self.load(l, span);
             }
         }
-        self.emit(Op::Ads, self.slot(dst), span);
+        self.emit(Op::Ads, self.memory(&dst_op), span);
     }
 
     /// `dst = l + r` or `dst = l - r` on `dp`s: the same as `add`, with `DAS`. It leaves ±1 in A
     /// on overflow, with the sum's sign, and +0 otherwise; with a guard, an overflow saturates.
-    fn add_double(&mut self, dst: SlotId, op: ArithOp, l: &mir::Operand, r: &mir::Operand, guard: Option<Guard>, span: Span) {
-        let dst_op = mir::Operand::Slot(dst);
-        let to = self.slot(dst);
+    fn add_double(&mut self, dst: Place, op: ArithOp, l: &mir::Operand, r: &mir::Operand, guard: Option<Guard>, span: Span) {
+        let dst_op = dst.operand();
+        let to = self.memory(&dst_op);
         let load = match op {
             ArithOp::Add => Op::Dca,
             ArithOp::Sub => Op::Dcs,
@@ -628,8 +669,8 @@ impl Lowerer<'_> {
                 (scratch, self.word_const(Word::from_bits(magnitude - 1)))
             }
             mir::Operand::Const(Const::Bool(_) | Const::Enum(..)) => unreachable!("compiler bug: a divisor that isn't a number"),
-            mir::Operand::Slot(s) => {
-                let divisor = self.slot(*s);
+            mir::Operand::Slot(_) | mir::Operand::Part(_) => {
+                let divisor = self.memory(r);
                 let (nonzero, zero) = (self.local(), self.local());
                 self.emit(Op::Ccs, divisor.clone(), span);
                 self.emit(Op::Tcf, Operand::Label(nonzero), span);

@@ -1,0 +1,49 @@
+error[E0128]: this `Vec2` is missing field `y`
+  --> tests/programs/err_record_fields.moon:14:13
+   |
+14 |     let a = Vec2 { x: 1, z: 2 };
+   |             ^^^^ missing `y`
+   |
+   = note: a record is built with every field
+
+error[E0127]: `Vec2` has no field `z`
+  --> tests/programs/err_record_fields.moon:14:26
+   |
+14 |     let a = Vec2 { x: 1, z: 2 };
+   |                          ^ no such field
+
+error[E0129]: field `x` of `Vec2` is given more than once
+  --> tests/programs/err_record_fields.moon:15:26
+   |
+15 |     let b = Vec2 { x: 1, x: 2, y: 3 };
+   |                          ^^^^ given again here
+   |                    ---- first given here
+
+error[E0130]: `Rate` isn't a record type
+  --> tests/programs/err_record_fields.moon:16:13
+   |
+16 |     let c = Rate { x: 1 };
+   |             ^^^^ `Rate` is `sp<B3>`
+
+error[E0127]: `Vec2` has no field `z`
+  --> tests/programs/err_record_fields.moon:18:15
+   |
+18 |     let e = d.z;
+   |               ^ no such field
+
+error[E0130]: `int` has no fields
+  --> tests/programs/err_record_fields.moon:19:17
+   |
+19 |     let f = d.x.y;
+   |                 ^ no such field
+   |             --- this is `int`
+
+error[E0110]: expected `int`, found `bool`
+  --> tests/programs/err_record_fields.moon:20:23
+   |
+20 |     let g = Vec2 { x: true, y: 2 };
+   |                       ^^^^ this is `bool`
+   |
+   = note: field `x` of `Vec2` is `int`
+
+error: could not compile: 7 errors

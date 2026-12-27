@@ -54,6 +54,7 @@ extern {
         "!=" => Tok::Ne,
         "type <" => Tok::TypeLt,
         ".." => Tok::DotDot,
+        "." => Tok::Dot,
         ";" => Tok::Semi,
         "," => Tok::Comma,
         ":" => Tok::Colon,
@@ -64,6 +65,7 @@ extern {
         "(" => Tok::LParen,
         ")" => Tok::RParen,
         "{" => Tok::LBrace,
+        "record {" => Tok::RecordLBrace,
         "}" => Tok::RBrace,
         "[" => Tok::LBracket,
         "]" => Tok::RBracket,
@@ -89,6 +91,10 @@ Item: Item = {
         kind: ItemKind::Type { name, def: TypeDef::Alias(ty) },
         span: Span::new(file, lo, hi),
     },
+    <lo:@L> "type" <name:Ident> "=" "{" <fields:Comma1<FieldDef>> "}" ";" <hi:@R> => Item {
+        kind: ItemKind::Type { name, def: TypeDef::Record(fields) },
+        span: Span::new(file, lo, hi),
+    },
     <lo:@L> "const" <name:Ident> ":" <ty:TypeRef> "=" <value:Expr> ";" <hi:@R> => Item {
         kind: ItemKind::Const { name, ty, value },
         span: Span::new(file, lo, hi),
@@ -97,6 +103,10 @@ Item: Item = {
         kind: ItemKind::Type { name, def: TypeDef::Enum({ variants.insert(0, first); variants }) },
         span: Span::new(file, lo, hi),
     },
+}
+
+FieldDef: FieldDef = {
+    <lo:@L> <name:Ident> ":" <ty:TypeRef> <hi:@R> => FieldDef { name, ty, span: Span::new(file, lo, hi) },
 }
 
 Param: Param = {
@@ -163,7 +173,7 @@ Stmt: Stmt = {
 SimpleStmt: StmtKind = {
     "let" <name:Ident> <ty:(":" <TypeRef>)?> "=" <init:Value> => StmtKind::Let { binding: Binding::Let, name, ty, init },
     "var" <name:Ident> <ty:(":" <TypeRef>)?> "=" <init:Value> => StmtKind::Let { binding: Binding::Var, name, ty, init },
-    <target:Ident> "=" <value:Value> => StmtKind::Assign { target, value },
+    <target:Postfix> "=" <value:Value> => StmtKind::Assign { target, value },
     "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
     "@asm" <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { op, operand }),
@@ -247,6 +257,14 @@ Cast: Expr = {
 
 Prefix: Expr = {
     <lo:@L> "-" <operand:Prefix> <hi:@R> => unary(file, lo, hi, UnOp::Neg, operand),
+    Postfix,
+}
+
+Postfix: Expr = {
+    <lo:@L> <base:Postfix> "." <field:Ident> <hi:@R> => Expr {
+        kind: ExprKind::Field { base: Box::new(base), field },
+        span: Span::new(file, lo, hi),
+    },
     Atom,
 }
 
@@ -259,7 +277,15 @@ Atom: Expr = {
         kind: ExprKind::Call { callee, args },
         span: Span::new(file, lo, hi),
     },
+    <lo:@L> <ty:Ident> "record {" <fields:Comma1<FieldInit>> "}" <hi:@R> => Expr {
+        kind: ExprKind::Record { ty, fields },
+        span: Span::new(file, lo, hi),
+    },
     "(" <Value> ")",
+}
+
+FieldInit: FieldInit = {
+    <lo:@L> <name:Ident> ":" <value:Value> <hi:@R> => FieldInit { name, value, span: Span::new(file, lo, hi) },
 }
 
 Number: Number = {
@@ -282,6 +308,14 @@ Path: Path = {
 Ident: Ident = {
     <lo:@L> <name:"identifier"> <hi:@R> => Ident { name: name.to_string(), span: Span::new(file, lo, hi) },
 }
+
+// At least one, with an optional comma after the last.
+Comma1<T>: Vec<T> = {
+    <mut v:(<T> ",")*> <e:T> ","? => {
+        v.push(e);
+        v
+    },
+};
 
 Comma<T>: Vec<T> = {
     <mut v:(<T> ",")*> <e:T?> => match e {

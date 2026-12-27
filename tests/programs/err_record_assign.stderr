@@ -1,0 +1,27 @@
+error[E0111]: `w` can't be assigned: it's a `let`
+  --> tests/programs/err_record_assign.moon:10:5
+   |
+ 9 |     let w = v;
+   |         - declared here
+10 |     w.x = 3;
+   |     ^ assigned here
+   |
+   = help: declare it `var w` to change it
+
+error[E0131]: only a variable or a field of one can be assigned
+  --> tests/programs/err_record_assign.moon:11:5
+   |
+11 |     make().x = 4;
+   |     ^^^^^^^^ not a variable
+   |
+   = help: declare a `var` to hold the value, and assign that
+
+error[E0110]: expected `int`, found `bool`
+  --> tests/programs/err_record_assign.moon:12:11
+   |
+12 |     v.x = true;
+   |           ^^^^ this is `bool`
+   |
+   = note: field `x` of `Vec2` is `int`
+
+error: could not compile: 3 errors

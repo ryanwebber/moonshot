@@ -1,0 +1,23 @@
+error[E0126]: `Vec2` has two fields named `x`
+ --> tests/programs/err_record_items.moon:5:31
+  |
+5 | type Vec2 = { x: int, y: int, x: int };
+  |                               ^ named again here
+  |               - first named here
+
+error[E0121]: type `Node` is defined in terms of itself
+ --> tests/programs/err_record_items.moon:6:33
+  |
+6 | type Node = { value: int, next: Node };
+  |                                 ^^^^ `Node` again
+  |      ---- `Node` is defined here
+
+error[E0121]: type `A` is defined in terms of itself
+ --> tests/programs/err_record_items.moon:8:15
+  |
+7 | type A = { b: B };
+  |      - `A` is defined here
+8 | type B = { a: A };
+  |               ^ `A` again
+
+error: could not compile: 3 errors
