@@ -59,6 +59,12 @@ against the Virtual AGC sources (pinned at tag 20221005) before anything is buil
    or by making their errors easier to reason about. When the compiler can work something out
    (which reads need interrupts inhibited, which jobs need a VAC area, where priority checks go),
    the programmer doesn't write it.
+7. **A small runtime, and the flight software is the program.** The runtime is only what every
+   AGC program needs and no program should have to write in assembly: the Executive, the
+   Waitlist, the restart path, alarms, the interpreter, pinball's keyboard and display handling
+   with the standard verbs, and typed access to the hardware. All of it is adapted from Luminary.
+   Everything that flies is the program's: guidance, navigation, the autopilot, the major modes
+   and the extended verbs the crew calls from the DSKY.
 
 ### 1.1 Keywords
 
@@ -171,6 +177,7 @@ units are fixed, and limited to what AGC programs need:
 | time | `cs`, `ms`, `s`, `mct` | the AGC clock counts centiseconds; budgets count memory cycles (1 mct = 11.72 µs) |
 | mass | `kg` | |
 | length × mass / time² | `N` (= `kg·m/s2`) | thrust |
+| 1 / time | `Hz` | rates and gains (`1/s` in a type) |
 | none | `rev`, `rad`, `deg` | angles |
 
 Angles are dimensionless, as in physics, so `rad/s` is a rate and `m * rad` is a length. But they
@@ -178,6 +185,19 @@ keep their name, so an angle in `deg` can't be added to one in `rev` without an 
 multiplies by the factor. CDU and IMU angles are fractions of a revolution; displays use degrees.
 
 Programs can't define new units.
+
+**How units are written.** `m/s` mustn't be read as `m` divided by `s`, and that needs no
+special syntax, just two rules the grammar can tell apart without knowing which names are units:
+- **In a type**, a unit goes in the type's second parameter, `sp<B9, m/s>`, and in a noun's
+  `unit:` field. Both slots take only a unit, so `/` there can't be division.
+- **On a literal**, the unit is written straight after the number, with no space: `15_000.0m`,
+  `-1.0m/s`, `2s`, `0.6667Hz`. The lexer reads the number and its unit as one token, the way
+  `10px` does in CSS. `2.0 / s` with spaces divides by a variable `s`, and `2.0m/t` is an error
+  because `t` isn't a unit. A unit starts with a letter, so `1/s` on a literal is written `Hz`.
+  A vector literal puts the unit on each component: `[0.0m, 0.0m, 0.0m]`.
+
+So the grammar stays context-free (and LALRPOP's LR(1) is enough), and unit names stay free for
+variables: `m` can still be a mass.
 
 Type aliases keep signatures readable:
 
@@ -192,7 +212,7 @@ type Accel     = sp<B4, m/s2>;     // ±16 m/s², about 0.001 m/s² resolution
 A numeric literal is an exact decimal until it gets a type. It gets its type from context: the
 declared type of what it's assigned to, or the other operand of `+`, `-` or a comparison, or the
 parameter it's passed to. Against a ranged type (section 2.5), a literal takes the base type, so
-`commanded + 1.0 m/s` type-checks and range analysis decides whether it fits. In `*` and `/`, a
+`commanded + 1.0m/s` type-checks and range analysis decides whether it fits. In `*` and `/`, a
 literal with no type from context is given the smallest single-precision scale that holds it. A
 `let` with no type and only a literal, such as `let a = 3`, is an `int` if the literal is a whole
 number, and an error otherwise.
@@ -201,10 +221,10 @@ The compiler rounds a literal to the nearest representable value. It rejects one
 fit, and warns when rounding changes the value by more than 0.1%.
 
 ```moonshot
-let h: Altitude = 15_000.0 m;     // stored as 15000 / 2^24
-let r: Rate     = -1.0 m/s;
-let bad: Rate   = 600.0 m/s;      // error: 600 m/s does not fit sp<B9, m/s> (max 511.97)
-let c: Rate     = 0.3048 m/s;     // warning: rounds to 0.3125 m/s (2.5% error); use a finer scale
+let h: Altitude = 15_000.0m;     // stored as 15000 / 2^24
+let r: Rate     = -1.0m/s;
+let bad: Rate   = 600.0m/s;      // error: 600 m/s does not fit sp<B9, m/s> (max 511.97)
+let c: Rate     = 0.3048m/s;     // warning: rounds to 0.3125 m/s (2.5% error); use a finer scale
 ```
 
 Durations are written with `cs`, `ms`, `s` or `mct`. They're literals like any other: in a `cs`
@@ -232,8 +252,8 @@ A numeric type can declare a narrower range than its scale allows, with `in lo..
 inclusive, here and in `for`.
 
 ```moonshot
-type Cmd    = sp<B9, m/s> in -10.0 m/s .. 1.0 m/s;   // the P66 commanded descent rate
-type Thrust = sp<B16, N>  in 4_500.0 N .. 27_000.0 N;  // the DPS throttling range
+type Cmd    = sp<B9, m/s> in -10.0m/s .. 1.0m/s;   // the P66 commanded descent rate
+type Thrust = sp<B16, N>  in 4_500.0N .. 27_000.0N;  // the DPS throttling range
 type Slot   = int in 0..7;
 ```
 
@@ -346,7 +366,7 @@ let a = 3;                         // immutable local; the type is inferred or w
 var n: int = 0;                    // mutable local
 n = n + 1;
 
-if h < 150.0 m { … } else if h < 1_000.0 m { … } else { … }
+if h < 150.0m { … } else if h < 1_000.0m { … } else { … }
 
 match mode {
     Mode::Auto     => …,
@@ -361,7 +381,7 @@ while not converged bound 8 {      // at most 8 iterations
     …
 }
 
-let limit = if heavy { 2.0 m/s } else { 3.0 m/s };   // `if` and `match` are expressions
+let limit = if heavy { 2.0m/s } else { 3.0m/s };   // `if` and `match` are expressions
 ```
 
 - Every `while` declares `bound N`, a constant. A loop that should run forever (a guidance cycle)
@@ -386,7 +406,7 @@ sub clamp_rate(r: Rate, limit: Rate) -> Rate {
 }
 ```
 
-- Arguments are named at the call site: `clamp_rate(r: x, limit: 3.0 m/s)`. Order doesn't matter.
+- Arguments are named at the call site: `clamp_rate(r: x, limit: 3.0m/s)`. Order doesn't matter.
   Every argument is required. All arguments are evaluated left to right, as written, before the
   call. That's already true today.
 - A `sub` runs to completion. It can't `yield`, `goto` or `start`.
@@ -596,7 +616,7 @@ group. The compiler assigns the groups and their phases.
 ```moonshot
 job rod_guidance {
     priority: 22,
-    start:    rod_hold(rate: -1.0 m/s, seen: $lm::rod_clicks()),
+    start:    rod_hold(rate: -1.0m/s, seen: $lm::rod_clicks()),
     on_error: restart,                     // section 10
 }
 ```
@@ -636,7 +656,7 @@ must be short.
 
 ```moonshot
 @period(100ms)
-@budget(150 mct)
+@budget(150mct)
 task read_radar() {
     altitude_rate = $lr::velocity_z();
 }
@@ -674,13 +694,28 @@ task's few instructions is the one window the language doesn't close. So tasks a
 half-updated earlier store. Then a re-run after a restart is harmless. Section 16.5's
 `read_radar` is the simplest case: it reads one sample and stores it.
 
-**The digital autopilot isn't a task.** The DAP is the LM's attitude control: about ten times a
+**The digital autopilot is a task too.** The DAP is the LM's attitude control: about ten times a
 second it compares the LM's attitude with the commanded one, fires RCS jets, and trims the descent
-engine's gimbal. Luminary runs it from its own timer interrupt (T5RUPT), not from the Waitlist.
-It's part of the runtime, copied from Luminary. Programs command it through runtime functions
-(such as a desired attitude) and shared data, and its load is part of `@background` (section 12).
-If it's ever written in Moonshot, it will be a `task` with an annotation naming its interrupt,
-under the same rules, rather than a new kind of code.
+engine's gimbal. Like the rest of the flight software, the program writes it. Luminary runs it
+from its own timer interrupt (T5RUPT) rather than the Waitlist, so its timing doesn't depend on
+what else is queued. In Moonshot it's an ordinary task with `@interrupt(T5RUPT)` (section 12.2):
+
+```moonshot
+@interrupt(T5RUPT)
+@period(100ms)
+@budget(250mct)
+task dap() {
+    let error = wrap(attitude_target - $imu::attitude());   // CDU angles wrap; illustrative law
+    let jets  = select_jets(error: error);                  // a program sub
+    $rcs::fire(jets: jets);                                 // repeatable: sets the jet channels
+}
+```
+
+It follows every task rule: no `yield`, no interpretive math, no `once` calls, within its
+budget, and its writes take effect at once. The runtime only owns the T5RUPT dispatch, which
+calls the program's `@interrupt(T5RUPT)` task each period and re-establishes it after a restart.
+At most one task may claim T5RUPT. Guidance commands the DAP through shared data, such as
+`attitude_target`, which a job writes and the DAP reads untorn.
 
 ### 8.3 Shared data
 
@@ -688,7 +723,7 @@ Data shared between jobs and tasks is declared at module level. There's one kind
 
 ```moonshot
 shared altitude_rate: Option<Rate> = None;           // written by a task
-shared velocity: vec<dp<B13, m/s>> = [0.0, 0.0, 0.0] m/s;  // written by a job
+shared velocity: vec<dp<B13, m/s>> = [0.0m/s, 0.0m/s, 0.0m/s];  // written by a job
 ```
 
 - **One writer.** Every shared variable has exactly one writer context (section 8.4): one job,
@@ -828,7 +863,7 @@ match yield $dsky::flash(verb: 99, noun: N62) {     // "please enable engine"
 
 ```moonshot
 alarm(ALM_RADAR_DATA_BAD);              // record it, light PROG, continue
-check(h > 0.0 m, alarm: ALM_NEG_ALT);   // a failed safety check if the condition is false
+check(h > 0.0m, alarm: ALM_NEG_ALT);   // a failed safety check if the condition is false
 ```
 
 Alarm codes are octal constants, as on the DSKY. V05 N09 shows the first alarm, the second, and the
@@ -912,7 +947,8 @@ Static analysis answers "is there time?", with annotations for what the compiler
 | `@period(t)` | task, job | on a task, makes it periodic (section 8.2). On a job, declares how often it's activated, when the compiler can't work that out. |
 | `@deadline(t)` | job, state | each segment must finish within `t` of the job waking, including pre-emption by higher priorities |
 | `@load_limit(p)` | program | the total CPU load must be ≤ p |
-| `@background(p)` | program | load the program can't see, such as cycle stealing by PIPA and CDU counter increments, a DAP owned by the runtime, and downlink |
+| `@interrupt(T5RUPT)` | task | run the task from the T5RUPT timer every `@period`, instead of from the Waitlist (section 8.2) |
+| `@background(p)` | program | load the program can't see, such as cycle stealing by PIPA and CDU counter increments, and downlink |
 
 ### 12.3 The load check
 
@@ -951,7 +987,7 @@ analysis is never trusted alone.
 ## 13. Hardware access and `@asm`
 
 - Hardware is reached only through typed runtime modules (section 18): `$imu`, `$pipa`, `$lr`
-  (landing radar), `$dps` (descent engine), `$dsky`, `$clock`, `$lm` (switches) and `$program`.
+  (landing radar), `$dps` (descent engine), `$rcs` (jets), `$dsky`, `$clock`, `$lm` (switches) and `$program`.
   They wrap counters such as `THRUST`, `CDUX` and `PIPAX`, and the I/O channels. They return
   scaled, typed values, for example `$lr::velocity_z() -> Option<Rate>`, and declare their effect
   class and cost.
@@ -1046,23 +1082,23 @@ enum Phase { Braking, Approach, Terminal }
 
 // Time to reach the ground at the current rate, saturated at 16383 s.
 sub time_to_ground(h: Altitude, hdot: Rate) -> Seconds {
-    if hdot >= 0.0 m/s {
-        return 16_383.0 s;                    // climbing or level: "never"
+    if hdot >= 0.0m/s {
+        return 16_383.0s;                    // climbing or level: "never"
     }
     // m / (m/s) = s. The quotient is scaled straight into Seconds (3.1); too big saturates.
     return saturate(h / -hdot);
 }
 
 sub classify(h: Altitude) -> Phase {
-    if h > 2_000.0 m    { return Phase::Braking; }
-    else if h > 150.0 m { return Phase::Approach; }
+    if h > 2_000.0m    { return Phase::Braking; }
+    else if h > 150.0m { return Phase::Approach; }
     else                { return Phase::Terminal; }
 }
 
 // Halve an error until it's small: at most 8 times, and say so if that wasn't enough.
 sub settle_error(e0: Rate) -> Rate {
     var e = e0;
-    while abs(e) > 0.1 m/s bound 8 {
+    while abs(e) > 0.1m/s bound 8 {
         e = e * 0.5;                          // S × S: dp<B9>, converts back to Rate implicitly
     } else {
         alarm(ALM_NO_CONVERGE);               // ran out: record it, return what there is
@@ -1071,8 +1107,8 @@ sub settle_error(e0: Rate) -> Rate {
 }
 
 state main () [] {                            // test program: wrapped in `job main` (8.1)
-    let t = time_to_ground(h: 1_200.0 m, hdot: -20.0 m/s);   // 60 s
-    match classify(h: 1_200.0 m) {
+    let t = time_to_ground(h: 1_200.0m, hdot: -20.0m/s);   // 60 s
+    match classify(h: 1_200.0m) {
         Phase::Approach => $tests::exit_with(value: t as int),
         _               => $tests::exit_with(value: -1),
     }
@@ -1096,7 +1132,7 @@ sub demo(a: Altitude, r: Rate) {
     //            ^^^^^ ok: r's range is the whole Rate type, so an overflow check
     //                  (a TS skip) is inserted. saturate(r + r) would saturate instead.
 
-    let k: Rate = 0.3048 m/s;
+    let k: Rate = 0.3048m/s;
     //            ^^^^^^^^^^ warning: rounds to 0.3125 m/s (2.5% error)
 }
 
@@ -1220,12 +1256,12 @@ type NavState = {
 };
 
 shared nav: NavState = NavState {             // written by servicer
-    position: [0.0, 0.0, 0.0] m,
-    velocity: [0.0, 0.0, 0.0] m/s,
+    position: [0.0m, 0.0m, 0.0m],
+    velocity: [0.0m/s, 0.0m/s, 0.0m/s],
     at:       0cs,
 };
 
-const PIPA_SCALE: sp<B-4, m/s> = 0.01 m/s;    // velocity per LM PIPA pulse (to confirm)
+const PIPA_SCALE: sp<B-4, m/s> = 0.01m/s;    // velocity per LM PIPA pulse (to confirm)
 
 job servicer {
     priority: 20,
@@ -1242,7 +1278,7 @@ state integrate (last: vec<int>, at: time) [
     let now    = $pipa::counts();                        // repeatable: the counters as they are
     let pulses = wrap(now - pipa_last);                  // element by element; the counters wrap
     let dv     = pulses * PIPA_SCALE;                    // basic: three S×S products, B14+B-4 = B10
-    let g      = $nav::gravity(at: nav.position);        // interpretive → servicer uses FINDVAC
+    let g      = gravity(at: nav.position);              // a program sub (3.4): interpretive → FINDVAC
     let v      = nav.velocity + dv + g * 2s;             // m/s + m/s + (m/s² × s)
     nav = NavState {                                     // one write: readers see the fields agree
         position: nav.position + (nav.velocity + v) * 1s,   // average velocity × 2 s
@@ -1272,14 +1308,16 @@ The compiler reports for this example:
 // The guidance law is illustrative: the real P66 law has more terms.
 
 type Rate   = sp<B9, m/s>;
-type Cmd    = Rate in -10.0 m/s .. 1.0 m/s;           // the limits on the commanded rate
+type Cmd    = Rate in -10.0m/s .. 1.0m/s;           // the limits on the commanded rate
 type Accel  = sp<B4, m/s2>;
-type Thrust = sp<B16, N> in 4_500.0 N .. 27_000.0 N;  // about 10% to 60% of the DPS's ~45,000 N
+type Thrust = sp<B16, N> in 4_500.0N .. 27_000.0N;  // about 10% to 60% of the DPS's ~45,000 N
 
-const CLICK:   sp<B0, m/s> = 0.3048 m/s;      // 1 ft/s; B0 resolves it to about 0.003%
-const INV_TAU: sp<B0, 1/s> = 0.6667 1/s;      // 1 / 1.5 s response time: multiply, don't divide
+const CLICK:   sp<B0, m/s> = 0.3048m/s;      // 1 ft/s; B0 resolves it to about 0.003%
+const INV_TAU: sp<B0, Hz>  = 0.6667Hz;       // 1 / 1.5 s response time: multiply, don't divide
+const LUNAR_G: Accel       = 1.62m/s2;       // illustrative: the real law uses local gravity
 
 shared altitude_rate: Option<Rate> = None;    // written by the read_radar task
+shared lm_mass: sp<B15, kg> = 15_000.0kg;     // written by a mass-estimation job (not shown)
 
 noun N60 {
     r2: display(altitude_rate, fmt: "xxxx.x", unit: ft/s),   // blank when None
@@ -1288,7 +1326,7 @@ noun N60 {
 // ── Interrupt level ─────────────────────────────────────────────────────────
 
 @period(100ms)
-@budget(150 mct)
+@budget(150mct)
 task read_radar() {
     altitude_rate = $lr::velocity_z();        // repeatable: the last RADARUPT sample, None if stale
 }
@@ -1297,7 +1335,7 @@ task read_radar() {
 
 job rod_guidance {
     priority: 22,
-    start:    rod_hold(rate: -1.0 m/s, seen: $lm::rod_clicks()),   // evaluated when it's started
+    start:    rod_hold(rate: -1.0m/s, seen: $lm::rod_clicks()),   // evaluated when it's started
     on_error: restart,
 }
 
@@ -1321,8 +1359,8 @@ state rod_hold (rate: Cmd, seen: int) [
 
     // a = (cmd − measured) / τ + g;  thrust = mass × a
     let err = saturate(cmd - measured);                         // Rate
-    let a   = saturate((err * INV_TAU) as Accel) + $nav::lunar_g();   // B9 → B4: saturate
-    let thr = saturate(($nav::mass() * a) as Thrust);           // into the throttling range
+    let a   = saturate((err * INV_TAU) as Accel) + LUNAR_G;    // B9 → B4: saturate
+    let thr = saturate((lm_mass * a) as Thrust);               // into the throttling range
     $dps::set_thrust(value: thr);             // repeatable: an absolute command (13)
 
     yield after 200ms;
@@ -1330,7 +1368,7 @@ state rod_hold (rate: Cmd, seen: int) [
 }
 
 @load_limit(85%)
-@background(15%)                              // counter increments, DAP, downlink
+@background(15%)                              // counter increments and downlink
 program P66 "rate of descent" {
     jobs:     [rod_guidance],
     tasks:    [read_radar],
@@ -1343,7 +1381,7 @@ What the compiler checks in this program:
 - **Ranges.** `cmd` is a `Cmd`, so `commanded` is known to lie in [−10, 1] m/s on every entry,
   with no check at the `goto`. `thr` is a `Thrust`, so the throttle command is always inside the
   throttling range. One runtime check remains, and the build report lists it: adding
-  `$nav::lunar_g()` to the saturated acceleration.
+  `LUNAR_G` to the saturated acceleration.
 - **One writer per shared variable.** `altitude_rate` is written only in the interrupt context.
   It's two words (the `Option` and the rate), so the job reads it with interrupts inhibited. The
   rate and its validity are one variable, so they can't disagree.
@@ -1454,8 +1492,10 @@ These answer the open questions of the first three drafts. Each is reflected in 
    repeat once" class was considered and dropped: restarts can come in bursts, so it would mean
    nothing. A separate `pure` class was dropped too: the optimiser doesn't move reads, so nothing
    needed it.
-3. **The DAP** (8.2). Part of the runtime for now, copied from Luminary. If it's ever written in
-   Moonshot, it's a `task` with an interrupt annotation, not a new kind of code.
+3. **The DAP** (8.2). Written by the program, like all flight software: an ordinary task with
+   `@interrupt(T5RUPT)`. The runtime owns only the T5RUPT dispatch. Principle 7 draws the line:
+   the runtime is the Executive, Waitlist, restarts, alarms, interpreter, pinball and hardware
+   access; everything that flies is the program's.
 4. **Pinball** (9). Pinball's code is Luminary's, with two small changes. The language declares
    nouns, for display and load, and the compiler writes the tables, because it has to write them
    anyway and declaring them lets it check them. Extended verbs and loads run in pinball's job,
@@ -1518,9 +1558,8 @@ These signatures are illustrative. The real set comes from the runtime work.
 | `$lm::rod_clicks() -> int` | repeatable | the running total of ROD switch clicks, +1 or −1 each; wraps |
 | `$dps::set_thrust(value: Thrust)` | repeatable | the throttle command, absolute. The runtime journals it and sends the change (section 13). |
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
-| `$nav::gravity(at: vec<dp<B24, m>>) -> vec<dp<B2, m/s2>>` | repeatable | interpretive |
-| `$nav::lunar_g() -> Accel` | repeatable | local vertical gravity |
-| `$nav::mass() -> sp<B15, kg>` | repeatable | the current LM mass estimate |
+| `$imu::attitude() -> vec<sp<B0, rev>>` | repeatable | the CDU angles |
+| `$rcs::fire(jets: Jets)` | repeatable | set the RCS jet channels: an absolute command |
 | `$waitlist::schedule(task: Task, after: time)` | committed | section 6.4 |
 | `$program::change(to: P)` | (ends the state) | section 9.1 |
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |
