@@ -24,6 +24,7 @@ the analyses.
 | E0105 | A called sub must exist | `err_unknown_sub` |
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
 | E0107 | A parameter is declared once | `err_duplicate_parameter` |
+| E0108 | A state can't be called; states are entered with `goto` (phase 3) | `err_call_to_state` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument` |
 | E0202 | An argument is given once | `err_duplicate_argument` |

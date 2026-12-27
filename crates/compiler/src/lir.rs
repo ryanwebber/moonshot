@@ -161,7 +161,11 @@ impl Lir {
                     (OperandKind::None, Operand::None) => true,
                     (_, Operand::Extern(_)) => op.operand() != OperandKind::None,
                     (OperandKind::Erasable, Operand::Slot(SlotRef { body, slot })) => match self.bodies.get(*body) {
-                        Some(b) => !matches!(slot, FrameSlot::Mir(s) if s.index() >= b.slots),
+                        Some(b) => match slot {
+                            FrameSlot::Mir(s) => s.index() < b.slots,
+                            // Only a sub has a return address and value: a state is never called.
+                            FrameSlot::ReturnAddress | FrameSlot::ReturnValue => b.kind == FnKind::Sub,
+                        },
                         None => false,
                     },
                     (OperandKind::Fixed, Operand::Const(k)) => self.consts.contains(*k),

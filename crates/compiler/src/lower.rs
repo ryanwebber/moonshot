@@ -10,7 +10,7 @@ use agc::Op;
 use syntax::{Span, index::IndexVec};
 
 use crate::{
-    hir::{BinOp, FnId},
+    hir::{BinOp, FnId, FnKind},
     lir::{ConstId, FrameSlot, Item, Label, Lir, LirBody, Operand, SlotRef},
     mir::{self, AsmOperand, Body, Mir, Rvalue, SlotId, Stmt, Terminator},
 };
@@ -50,8 +50,10 @@ fn lower_body(mir: &Mir, id: FnId, body: &Body, consts: &mut IndexVec<ConstId, i
         items: vec![Item::Label(Label::Entry(id))],
         consts,
     };
-    // Prologue: keep the return address.
-    l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
+    // A sub's prologue keeps its return address. A state is never called, so has none.
+    if body.kind == FnKind::Sub {
+        l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
+    }
 
     for block in body.blocks.iter() {
         for stmt in &block.stmts {
@@ -65,6 +67,9 @@ fn lower_body(mir: &Mir, id: FnId, body: &Body, consts: &mut IndexVec<ConstId, i
                 }
                 l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), *span);
                 l.emit(Op::Return, Operand::None, *span);
+            }
+            Terminator::Done { span } => {
+                l.emit(Op::Tc, Operand::Label(Label::Start("SYSEXIT")), *span);
             }
             // Nothing reaches it, so there's nothing to emit.
             Terminator::Unreachable => {}

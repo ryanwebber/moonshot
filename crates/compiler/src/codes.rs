@@ -18,6 +18,7 @@ pub const E_UNKNOWN_NAME: Code = Code("E0104");
 pub const E_UNKNOWN_SUB: Code = Code("E0105");
 pub const E_UNKNOWN_MODULE: Code = Code("E0106");
 pub const E_DUPLICATE_PARAMETER: Code = Code("E0107");
+pub const E_CALL_TO_STATE: Code = Code("E0108");
 
 pub const E_UNKNOWN_ARGUMENT: Code = Code("E0201");
 pub const E_DUPLICATE_ARGUMENT: Code = Code("E0202");

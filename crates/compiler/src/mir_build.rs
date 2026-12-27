@@ -1,9 +1,12 @@
 //! HIR → MIR: flattens expressions into slots and statements, in evaluation order.
 
-use syntax::index::{Idx, IndexVec};
+use syntax::{
+    Span,
+    index::{Idx, IndexVec},
+};
 
 use crate::{
-    hir::{self, ExprKind, FnId, Hir, LocalId, StmtKind},
+    hir::{self, ExprKind, FnId, FnKind, Hir, LocalId, StmtKind},
     mir::{self, Block, BlockId, Body, Mir, Operand, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
 };
@@ -56,10 +59,7 @@ fn build_body(hir: &Hir, id: FnId, interner: &Interner) -> Body {
     // Falling off the end returns. A body that returns a value always has a `return`, so its
     // last block is the dead one after it.
     if f.ret.is_none() {
-        b.blocks[b.current].term = Terminator::Return {
-            value: None,
-            span: f.end,
-        };
+        b.blocks[b.current].term = b.end(None, f.end);
     }
 
     Body {
@@ -74,6 +74,14 @@ fn build_body(hir: &Hir, id: FnId, interner: &Interner) -> Body {
 }
 
 impl Builder<'_> {
+    /// How the body ends: a sub returns, and a state is done. Its job ends.
+    fn end(&self, value: Option<Operand>, span: Span) -> Terminator {
+        match self.f.kind {
+            FnKind::Sub => Terminator::Return { value, span },
+            FnKind::State => Terminator::Done { span },
+        }
+    }
+
     fn push(&mut self, stmt: Stmt) {
         self.blocks[self.current].stmts.push(stmt);
     }
@@ -113,7 +121,7 @@ impl Builder<'_> {
             }
             StmtKind::Return(value) => {
                 let value = value.as_ref().map(|v| self.value(v));
-                self.blocks[self.current].term = Terminator::Return { value, span };
+                self.blocks[self.current].term = self.end(value, span);
                 // Whatever follows a `return` is dead, but still compiled and checked.
                 self.current = self.blocks.push(Block::new());
             }

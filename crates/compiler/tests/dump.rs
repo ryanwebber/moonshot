@@ -56,7 +56,7 @@ fn mir() {
                 s1 = add.wrap s0, 2
                 s2 = call fn1 twice(s1)
                 call fn2 $tests::exit_with(s2)
-                return
+                done
             fn1: sub twice(s0) -> WORD
                 s0: WORD  // param n
                 s1: WORD  // temp
@@ -81,9 +81,8 @@ fn lir() {
     assert_eq!(
         dump(Stage::Lir),
         indoc! {"
-            fn0: state main  // slots: 3, straight through: 33 MCT
+            fn0: state main  // slots: 3, straight through: 27 MCT
               fn0:
-                EXTEND QXCH fn0.ra
                 CAF k0
                 XCH fn0.s0
                 CAF k1
@@ -98,8 +97,7 @@ fn lir() {
                 CAE fn0.s2
                 XCH fn2.s0
                 TC fn2
-                EXTEND QXCH fn0.ra
-                RETURN
+                TC SYSEXIT
             fn1: sub twice  // slots: 2, straight through: 19 MCT
               fn1:
                 EXTEND QXCH fn1.ra

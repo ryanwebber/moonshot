@@ -27,8 +27,11 @@ pub fn emit(lir: &Lir, mir: &Mir, layout: &Layout, sources: &SourceMap, interner
 
         let _ = writeln!(data, "\n# WORKSPACE :: {what} {} ({place})", body.name);
         let ws = &layout.workspaces[id];
-        let mut words = vec![(FrameSlot::ReturnAddress, "RETURN ADDRESS".to_string())];
-        words.push((FrameSlot::ReturnValue, "RETURN VALUE".to_string()));
+        let mut words = Vec::new();
+        if body.kind == FnKind::Sub {
+            words.push((FrameSlot::ReturnAddress, "RETURN ADDRESS".to_string()));
+            words.push((FrameSlot::ReturnValue, "RETURN VALUE".to_string()));
+        }
         for (slot, decl) in mir.bodies[id].slots.iter_enumerated() {
             let what = match decl.kind {
                 SlotKind::Param(name) => format!("PARAMETER '{}'", interner.get(name)),
@@ -39,7 +42,11 @@ pub fn emit(lir: &Lir, mir: &Mir, layout: &Layout, sources: &SourceMap, interner
         }
         for (i, (slot, what)) in words.iter().enumerate() {
             let label = (i == 0).then_some(ws.label.as_str());
-            line(&mut data, label, &format!("ERASE\t\t# {what} (+{})", Layout::offset(*slot)));
+            line(
+                &mut data,
+                label,
+                &format!("ERASE\t\t# {what} (+{})", Layout::offset(body.kind, *slot)),
+            );
         }
 
         let _ = writeln!(code, "\n# {what} {} ({place})", body.name);
@@ -131,7 +138,10 @@ impl Emitter<'_> {
     fn operand(&self, operand: &Operand) -> String {
         match operand {
             Operand::None => String::new(),
-            Operand::Slot(slot) => format!("{} + {}", self.layout.workspaces[slot.body].label, Layout::offset(slot.slot)),
+            Operand::Slot(slot) => {
+                let ws = &self.layout.workspaces[slot.body];
+                format!("{} + {}", ws.label, Layout::offset(ws.kind, slot.slot))
+            }
             Operand::Label(label) => self.label(label),
             Operand::Const(k) => format!("{CONSTS} + {}", k.index()),
             Operand::Extern(name) => name.clone(),

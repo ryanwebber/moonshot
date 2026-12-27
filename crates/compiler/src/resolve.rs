@@ -465,6 +465,22 @@ impl Resolver<'_> {
 
         let callee_name = self.interner.get(self.fns[callee].name).to_string();
         let defined = self.fns[callee].span;
+        if self.fns[callee].kind == FnKind::State {
+            self.error(
+                Diagnostic::error(
+                    E_CALL_TO_STATE,
+                    format!("`{callee_name}` is a state, not a sub"),
+                    path.name.span,
+                    "a state can't be called",
+                )
+                .with_secondary(defined, "the state is defined here")
+                .with_note("a state is entered with `goto`, which arrives in phase 3"),
+            );
+            for arg in args {
+                self.resolve_expr(scope, &arg.value);
+            }
+            return error(int);
+        }
         let mut resolved: Vec<Arg> = Vec::new();
         let mut given: Vec<Option<Span>> = vec![None; self.fns[callee].params.len()];
         let mut ok = true;

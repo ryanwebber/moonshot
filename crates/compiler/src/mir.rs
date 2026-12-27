@@ -113,8 +113,11 @@ pub enum Operand {
 }
 
 pub enum Terminator {
-    /// Subs and states alike, for now: a state's `return` goes back to whoever started it.
+    /// A sub returns to its caller.
     Return { value: Option<Operand>, span: Span },
+    /// A state is done: its job ends. With one job and no states to go to yet, that ends the
+    /// program.
+    Done { span: Span },
     /// No path reaches here.
     Unreachable,
 }
@@ -165,6 +168,7 @@ impl Mir {
                 let term = match &b.term {
                     Terminator::Return { value: None, .. } => "return".to_string(),
                     Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op)),
+                    Terminator::Done { .. } => "done".to_string(),
                     Terminator::Unreachable => "unreachable".to_string(),
                 };
                 let _ = writeln!(out, "    {term}");
@@ -217,11 +221,12 @@ impl Mir {
     fn verify_body(&self, body: &Body) -> Result<(), String> {
         let slot =
             |s: SlotId| -> Result<TyId, String> { body.slots.get(s).map(|d| d.ty).ok_or_else(|| format!("unknown slot {s}")) };
-        let operand = |op: &Operand| -> Result<(), String> {
+        // An operand's type. A constant is a word, which fits a slot of any type there is today.
+        let operand = |op: &Operand| -> Result<Option<TyId>, String> {
             match op {
-                Operand::Slot(s) => slot(*s).map(|_| ()),
+                Operand::Slot(s) => slot(*s).map(Some),
                 Operand::Const(n) => match agc::Word::from_i16(*n) {
-                    Some(_) => Ok(()),
+                    Some(_) => Ok(None),
                     None => Err(format!("constant {n} doesn't fit in a word")),
                 },
             }
@@ -244,12 +249,13 @@ impl Mir {
                         if matches!(body.slots[*dst].kind, SlotKind::Param(_)) {
                             return Err(format!("{block}: assigns to parameter {dst}"));
                         }
-                        match rv {
-                            Rvalue::Use(op) => operand(op)?,
-                            Rvalue::Binary { l, r, .. } => {
-                                operand(l)?;
-                                operand(r)?;
-                            }
+                        let want = body.slots[*dst].ty;
+                        let tys = match rv {
+                            Rvalue::Use(op) => vec![operand(op)?],
+                            Rvalue::Binary { l, r, .. } => vec![operand(l)?, operand(r)?],
+                        };
+                        if tys.iter().flatten().any(|&t| t != want) {
+                            return Err(format!("{block}: assignment to {dst} has the wrong type"));
                         }
                     }
                     Stmt::Call { dst, callee, args, .. } => {
@@ -265,9 +271,15 @@ impl Mir {
                             ));
                         }
                         if let Some(dst) = dst {
-                            slot(*dst)?;
+                            if Some(slot(*dst)?) != callee_body.ret {
+                                return Err(format!("{block}: call to {callee}: result slot has the wrong type"));
+                            }
                         }
-                        args.iter().try_for_each(operand)?;
+                        for (arg, &param) in args.iter().zip(&callee_body.params) {
+                            if operand(arg)?.is_some_and(|t| t != callee_body.slots[param].ty) {
+                                return Err(format!("{block}: call to {callee}: an argument has the wrong type"));
+                            }
+                        }
                     }
                     Stmt::Asm { operand, .. } => {
                         if let AsmOperand::Slot(s) = operand {
@@ -276,12 +288,19 @@ impl Mir {
                     }
                 }
             }
+            match (&b.term, body.kind) {
+                (Terminator::Return { .. }, FnKind::State) => return Err(format!("{block}: a state returns")),
+                (Terminator::Done { .. }, FnKind::Sub) => return Err(format!("{block}: a sub is done")),
+                _ => {}
+            }
             if let Terminator::Return { value, .. } = &b.term {
                 if value.is_some() != body.ret.is_some() {
                     return Err(format!("{block}: return doesn't match the return type"));
                 }
                 if let Some(v) = value {
-                    operand(v)?;
+                    if operand(v)?.is_some_and(|t| Some(t) != body.ret) {
+                        return Err(format!("{block}: return value has the wrong type"));
+                    }
                 }
             }
         }
