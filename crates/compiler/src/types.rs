@@ -9,7 +9,7 @@
 //! `enum` is one word holding its variant's index; its names are in the table's `EnumDef`. A
 //! record is its fields, in order, and its `RecordDef` says where each is. An `Option<T>` is `T`
 //! with a tag word after it, or `T` alone when `T` has a word to spare for `None`
-//! (`OptionLayout`).
+//! (`OptionLayout`). A `vec<T>` is three `T`s.
 
 use std::{collections::HashMap, fmt};
 
@@ -56,6 +56,35 @@ pub enum Ty {
     Record(RecordId),
     /// `Option<T>`, of the payload type `T`: see [`OptionLayout`] for how it's stored.
     Option(TyId),
+    /// `vec<T>`: three numbers of type `T`, one after another.
+    Vec(TyId),
+}
+
+/// One of a `vec`'s three components: `v[0]`, `v[1]` or `v[2]`. Constant for now; a ranged
+/// index (semantics 2.5) will be checked against the same three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Component(u8);
+
+impl Component {
+    /// All three, in order.
+    pub const ALL: [Component; 3] = [Component(0), Component(1), Component(2)];
+
+    /// Component `i`, if a `vec` has one.
+    #[must_use]
+    pub fn new(i: i64) -> Option<Component> {
+        u8::try_from(i).ok().filter(|&i| i < 3).map(Component)
+    }
+
+    #[must_use]
+    pub fn index(self) -> u32 {
+        u32::from(self.0)
+    }
+}
+
+impl fmt::Display for Component {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 /// How an `Option<T>` is stored (docs/ir.md, "Options").
@@ -225,6 +254,7 @@ impl fmt::Display for Ty {
             Ty::Enum(e) => write!(f, "{e}"),
             Ty::Record(r) => write!(f, "{r}"),
             Ty::Option(t) => write!(f, "Option<{t}>"),
+            Ty::Vec(t) => write!(f, "vec<{t}>"),
         }
     }
 }
@@ -330,6 +360,14 @@ impl Types {
         self.intern(Ty::Num(Num::plain(ty)))
     }
 
+    /// The number type of `ty`, or of its components if it's a `vec`.
+    pub fn lane_num(&self, ty: TyId) -> Option<arith::Ty> {
+        match self.get(ty) {
+            Ty::Vec(c) => self.get(c).num(),
+            t => t.num(),
+        }
+    }
+
     #[must_use]
     pub fn number(&mut self, num: Num) -> TyId {
         self.intern(Ty::Num(num))
@@ -387,6 +425,7 @@ impl Types {
             Ty::Bool | Ty::Enum(_) => 1,
             Ty::Num(n) => n.words(),
             Ty::Record(r) => self.records[r].words,
+            Ty::Vec(t) => 3 * self.words(t),
             Ty::Option(t) => match self.option_layout(t) {
                 OptionLayout::Niche { .. } => 1,
                 OptionLayout::Tagged { tag } => tag + 1,
@@ -412,7 +451,7 @@ impl Types {
     }
 
     /// Whether a value of type `ty` starts `word` words into one of type `whole`: `whole` itself,
-    /// at 0, or a field of it, or a field of one of its fields, or an `Option`'s payload or tag.
+    /// at 0, or a field of it, or a field of one of its fields, an `Option`'s payload or tag, or a `vec`'s component.
     #[must_use]
     pub fn has_part(&self, whole: TyId, word: u32, ty: TyId) -> bool {
         if word == 0 && whole == ty {
@@ -425,6 +464,10 @@ impl Types {
                     OptionLayout::Tagged { tag } if word == tag => ty == TyId::BOOL,
                     _ => word < self.words(payload) && self.has_part(payload, word, ty),
                 };
+            }
+            Ty::Vec(c) => {
+                let n = self.words(c);
+                return word < 3 * n && self.has_part(c, word % n, ty);
             }
             _ => return false,
         };
@@ -441,6 +484,7 @@ impl Types {
             Ty::Enum(e) => self.enums[e].text.to_string(),
             Ty::Record(r) => self.records[r].text.to_string(),
             Ty::Option(t) => format!("Option<{}>", self.display(t)),
+            Ty::Vec(t) => format!("vec<{}>", self.display(t)),
             ty => ty.to_string(),
         }
     }
@@ -497,6 +541,18 @@ mod tests {
         assert!(types.has_part(stage, 0, phase) && !types.has_part(stage, 1, TyId::BOOL));
         assert!(types.has_part(nested, 0, phase) && types.has_part(nested, 1, TyId::BOOL));
         assert_eq!(types.display(time).to_string(), "Option<dp<B28>>");
+    }
+
+    #[test]
+    fn a_vec_is_three_components() {
+        let mut types = Types::new();
+        let dp = types.num(arith::Ty::dp(Scale::new(13)));
+        let v = types.intern(Ty::Vec(dp));
+        assert_eq!(types.words(v), 6);
+        assert!(types.has_part(v, 4, dp) && !types.has_part(v, 3, dp) && !types.has_part(v, 6, dp));
+        assert_eq!(types.display(v).to_string(), "vec<dp<B13>>");
+        assert_eq!(Component::new(2).map(Component::index), Some(2));
+        assert_eq!((Component::new(3), Component::new(-1)), (None, None));
     }
 
     #[test]

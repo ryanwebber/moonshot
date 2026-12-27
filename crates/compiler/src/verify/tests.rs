@@ -951,7 +951,7 @@ fn hir_a_field_is_one_its_record_has() {
 
 #[test]
 fn hir_only_a_var_or_its_field_is_assigned() {
-    record_hir_breaks("isn't a local or its field", |h| {
+    record_hir_breaks("isn't a local or a part of one", |h| {
         let StmtKind::Assign { target, .. } = &mut fun(h, MAIN).body.stmts[1].kind else {
             unreachable!()
         };
@@ -1044,4 +1044,105 @@ fn mir_none_is_a_constant_only_with_a_niche() {
         Where::Mir(Some(BodyId::new(MAIN))),
         "has no None constant",
     );
+}
+
+const VEC_PROGRAM: &str = "\
+state main () [] {
+    var v: vec<sp<B3>> = [1.0, 2.0, 3.0];
+    let k: sp<B2> = 1.5;
+    v[1] = v[0];
+    let p = v * k;
+    done;
+}
+";
+
+fn vec_compiled() -> Compilation {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", VEC_PROGRAM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    c
+}
+
+fn vec_hir_breaks(what: &str, f: impl FnOnce(&mut Hir)) {
+    let c = vec_compiled();
+    let mut hir = c.hir.unwrap();
+    f(&mut hir);
+    assert_reports(&hir.verify(&c.types), Where::Hir(Some(FnId::new(MAIN))), what);
+}
+
+#[test]
+fn vec_program_verifies() {
+    let c = vec_compiled();
+    assert_eq!(c.hir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.mir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.lir.as_ref().unwrap().verify(), []);
+}
+
+#[test]
+fn hir_a_vec_literal_has_its_components_type() {
+    vec_hir_breaks("a vec literal has the wrong type", |h| {
+        let StmtKind::Let { init, .. } = &mut fun(h, MAIN).body.stmts[0].kind else {
+            unreachable!()
+        };
+        let ExprKind::Vector(components) = &mut init.kind else {
+            unreachable!()
+        };
+        components[2].ty = TyId::INT;
+    });
+}
+
+#[test]
+fn hir_a_component_is_of_a_vec() {
+    vec_hir_breaks("a component of something that isn't a vec", |h| {
+        let StmtKind::Assign { value, .. } = &mut fun(h, MAIN).body.stmts[2].kind else {
+            unreachable!()
+        };
+        let ExprKind::Component { base, .. } = &mut value.kind else {
+            unreachable!()
+        };
+        base.ty = TyId::INT;
+    });
+}
+
+#[test]
+fn hir_an_index_is_checked_by_typeck() {
+    vec_hir_breaks("an expression typeck didn't check", |h| {
+        let StmtKind::Assign { value, .. } = &mut fun(h, MAIN).body.stmts[2].kind else {
+            unreachable!()
+        };
+        let ExprKind::Component { base, .. } = std::mem::replace(&mut value.kind, ExprKind::Bool(true)) else {
+            unreachable!()
+        };
+        let index = Box::new(hir::Expr {
+            kind: ExprKind::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)),
+            ty: TyId::INT,
+            span: base.span,
+        });
+        value.kind = ExprKind::Index { base, index };
+    });
+}
+
+#[test]
+fn mir_arithmetic_is_on_a_vecs_components() {
+    let c = vec_compiled();
+    let mut mir = c.mir.unwrap();
+    let l = body(&mut mir, MAIN)
+        .blocks
+        .iter_mut()
+        .flat_map(|b| &mut b.stmts)
+        .find_map(|s| match s {
+            Stmt::Assign {
+                rv: Rvalue::Mul {
+                    l: l @ mir::Operand::Part(_),
+                    ..
+                },
+                ..
+            } => Some(l),
+            _ => None,
+        })
+        .expect("`v * k` multiplies each component");
+    let mir::Operand::Part(part) = *l else { unreachable!() };
+    *l = mir::Operand::Slot(part.slot);
+    assert_reports(&mir.verify(&c.types), Where::Mir(Some(BodyId::new(MAIN))), "isn't a number");
 }

@@ -122,6 +122,24 @@ fn straight_line_record_cost_matches_yaagc() {
     );
 }
 
+/// The same for `vec`s: a literal, arithmetic component by component, a `vec` times a number,
+/// and components read and written in place.
+#[test]
+fn straight_line_vec_cost_matches_yaagc() {
+    straight_line_cost(
+        "straight_line_vec_cost",
+        "state main () [] {\n\
+         \x20   var v: vec<int> = [1, 2, 3];\n\
+         \x20   let k: sp<B2> = 1.5;\n\
+         \x20   var w = wrap(v - [4, 5, 6]);\n\
+         \x20   w = -w;\n\
+         \x20   w[1] = v[2];\n\
+         \x20   let p: vec<dp<B16>> = w * k;\n\
+         \x20   done;\n\
+         }\n",
+    );
+}
+
 fn straight_line_cost(name: &str, source: &str) {
     let Some(toolchain) = locate_toolchain() else { return };
     let compilation = moonshot::compile_source(&format!("{name}.moon"), source, moonshot::Options::default());

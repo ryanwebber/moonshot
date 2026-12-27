@@ -1,6 +1,6 @@
 // expect-error: error[E0004]: a pattern inside `Some` can only be a name or `_` for now
 // expect-error: error[E0703]: only `Some` takes a pattern in parentheses
-// expect-error: error[E0115]: `Option` takes the name of a type, as in `Option<Rate>`
+// expect-error: error[E0115]: `Option` takes one type, as in `Option<Rate>` or `Option<sp<B9, m/s>>`
 enum Phase { Braking, Approach }
 
 state main () [] {

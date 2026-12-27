@@ -12,12 +12,10 @@ error[E0703]: only `Some` takes a pattern in parentheses
 10 |         Phase(x) => alarm(0o2),
    |         ^^^^^ not `Some`
 
-error[E0115]: `Option` takes the name of a type, as in `Option<Rate>`
+error[E0115]: `Option` takes one type, as in `Option<Rate>` or `Option<sp<B9, m/s>>`
   --> tests/programs/err_option_patterns.moon:13:19
    |
 13 |     let b: Option<14> = None;
-   |                   ^^ expected one type's name
-   |
-   = help: name the type with a `type` item, as in `type Rate = sp<B9, m/s>;`, and write `Option<Rate>`
+   |                   ^^ expected one type
 
 error: could not compile: 3 errors

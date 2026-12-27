@@ -1,0 +1,39 @@
+error[E0115]: a `vec` holds numbers, not `bool`
+ --> tests/programs/err_vec_literal.moon:6:18
+  |
+6 | type Flags = vec<bool>;
+  |                  ^^^^ not `int`, `sp` or `dp`
+
+error[E0135]: a vector literal has three components, not 2
+ --> tests/programs/err_vec_literal.moon:9:26
+  |
+9 |     let a: vec<sp<B3>> = [1.0, 2.0];
+  |                          ^^^^^^^^^^ not three
+
+error[E0118]: a `vec`'s components are in one unit, not `m` and `s`
+  --> tests/programs/err_vec_literal.moon:11:13
+   |
+11 |     let b = [m, 2.0m, 3.0s];
+   |             ^^^^^^^^^^^^^^^ different units
+   |              - this is `sp<B3, m>`
+   |                       ---- this is `sp<B2, s>`
+   |
+   = note: `s` is a time, and `m` is a length
+
+error[E0110]: expected a number, found `bool`
+  --> tests/programs/err_vec_literal.moon:12:37
+   |
+12 |     let c: vec<sp<B3>> = [1.0, 2.0, true];
+   |                                     ^^^^ this is `bool`
+   |
+   = note: a `vec`'s components are numbers
+
+error[E0113]: `0.5` needs a type
+  --> tests/programs/err_vec_literal.moon:13:20
+   |
+13 |     let d = [1, 2, 0.5];
+   |                    ^^^ a fraction could have any scale
+   |
+   = help: give it one, as in `let a: sp<B0> = 0.5;`, or with `as`
+
+error: could not compile: 5 errors

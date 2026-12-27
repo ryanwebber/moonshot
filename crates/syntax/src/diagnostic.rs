@@ -98,6 +98,12 @@ codes! {
     BadAssignTarget = "E0131",
     /// A `None` whose place doesn't say what it's an `Option` of.
     UntypedNone = "E0132",
+    /// A `vec` index that isn't a constant 0, 1 or 2.
+    BadVecIndex = "E0133",
+    /// An index on something that isn't a `vec`.
+    NotAVec = "E0134",
+    /// A vector literal without exactly three components.
+    VecLength = "E0135",
     /// An `as` between units of one dimension whose factor isn't 1, such as `ft` to `m`: not
     /// supported yet.
     UnsupportedUnitConversion = "E0140",

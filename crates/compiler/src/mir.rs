@@ -170,6 +170,7 @@ pub enum AsmOperand {
     Slot(SlotId),
 }
 
+#[derive(Clone)]
 pub enum Rvalue {
     Use(Operand),
     /// `-x`, on a number. It always fits: ones' complement is symmetric.
@@ -203,6 +204,27 @@ pub enum Rvalue {
         value: Operand,
         guard: Option<Guard>,
     },
+}
+
+impl Rvalue {
+    /// The same operation on the operands `f` gives for each of these.
+    #[must_use]
+    pub fn map_operands(self, mut f: impl FnMut(Operand) -> Operand) -> Rvalue {
+        match self {
+            Rvalue::Use(x) => Rvalue::Use(f(x)),
+            Rvalue::Neg(x) => Rvalue::Neg(f(x)),
+            Rvalue::Abs(x) => Rvalue::Abs(f(x)),
+            Rvalue::Binary { op, mode, l, r } => Rvalue::Binary {
+                op,
+                mode,
+                l: f(l),
+                r: f(r),
+            },
+            Rvalue::Mul { l, r } => Rvalue::Mul { l: f(l), r: f(r) },
+            Rvalue::Div { l, r, guard } => Rvalue::Div { l: f(l), r: f(r), guard },
+            Rvalue::Convert { value, guard } => Rvalue::Convert { value: f(value), guard },
+        }
+    }
 }
 
 /// Words of a slot that hold a value of their own: a field of a record, or of a record in one,
@@ -731,7 +753,7 @@ impl BodyVerifier<'_> {
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
                         // Only against `None`, which is a word no payload has.
                         Ty::Option(payload) => !op.is_ordering() && self.has_niche(payload),
-                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) => false,
+                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) => false,
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));

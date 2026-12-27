@@ -1,0 +1,26 @@
+error[E0133]: a `vec`'s index is a constant 0, 1 or 2
+ --> tests/programs/err_vec_index.moon:6:15
+  |
+6 |     let a = v[3];
+  |               ^ not 0, 1 or 2
+  |
+  = note: an index that varies needs a type that keeps it in 0..2, which isn't supported yet
+
+error[E0133]: a `vec`'s index is a constant 0, 1 or 2
+ --> tests/programs/err_vec_index.moon:8:15
+  |
+8 |     let b = v[i];
+  |               ^ not a constant
+  |
+  = note: an index that varies needs a type that keeps it in 0..2, which isn't supported yet
+
+error[E0134]: `int` has no components to index
+  --> tests/programs/err_vec_index.moon:10:15
+   |
+10 |     let c = n[0];
+   |               ^ indexed here
+   |             - this is `int`
+   |
+   = note: only a `vec` is indexed
+
+error: could not compile: 3 errors

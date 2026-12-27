@@ -49,8 +49,11 @@ the analyses.
 | E0128 | A record literal gives every field | `err_record_fields` |
 | E0129 | A record literal gives each field once | `err_record_fields` |
 | E0130 | Only a record has fields, and a record literal names a record type | `err_record_fields` |
-| E0131 | An assignment's target is a `var` or a field of one | `err_record_assign` |
+| E0131 | An assignment's target is a `var`, or a field or component of one | `err_record_assign` |
 | E0132 | `None` takes its type from its place, which must be an `Option` | `err_option_none` |
+| E0133 | A `vec`'s index is a constant 0, 1 or 2 (a variable index waits for ranged types) | `err_vec_index` |
+| E0134 | Only a `vec` is indexed | `err_vec_index` |
+| E0135 | A vector literal has three components | `err_vec_literal` |
 | E0140 | `as` between two units of one dimension whose factor isn't 1 (`m` to `ft`) isn't supported yet (ir.md, deferrals). Attaching a unit, dropping one, and a factor of 1 (`m*rad` to `m`) are | `err_unit_conversion` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument`, `err_clamp_and_check_arguments` |

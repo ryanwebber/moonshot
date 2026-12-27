@@ -99,6 +99,9 @@ pub enum TypeArg {
     /// A unit of more than one name, or one starting `1/`: `m/s`, `kg*m/s2`, `1/s`. A unit of
     /// one name, `m`, is a [`TypeArg::Name`].
     Unit(UnitRef),
+    /// A type, as in `vec<sp<B9, m/s>>`: one with arguments of its own. A type with none is a
+    /// [`TypeArg::Name`].
+    Type(Box<TypeRef>),
 }
 
 impl TypeArg {
@@ -108,6 +111,7 @@ impl TypeArg {
             TypeArg::Name(name) => name.span,
             TypeArg::Minus { name, number } => name.span.to(number.span),
             TypeArg::Unit(unit) => unit.span,
+            TypeArg::Type(ty) => ty.span,
         }
     }
 }
@@ -240,6 +244,13 @@ pub enum ExprKind {
         base: Box<Expr>,
         field: Ident,
     },
+    /// `v[i]`: a component of a `vec`.
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// `[a, b, c]`: a `vec`'s components, as written: the compiler checks there are three.
+    Vector(Vec<Expr>),
     /// `NavState { at: t, … }`: a record, with its fields in any order.
     Record {
         ty: Ident,

@@ -19,7 +19,7 @@ use crate::{
         Terminator,
     },
     symbol::Interner,
-    types::{FieldIdx, OptionLayout, Ty, TyId, Types},
+    types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types},
 };
 
 #[must_use]
@@ -669,7 +669,7 @@ impl Builder<'_> {
             ExprKind::Convert {
                 operand,
                 kind: Conversion::Widen,
-            } if self.types.get(operand.ty).num() == self.types.get(e.ty).num() => Some(self.value(operand)),
+            } if self.types.lane_num(operand.ty) == self.types.lane_num(e.ty) => Some(self.value(operand)),
             ExprKind::Variant { of, variant } => Some(Operand::Const(Const::Enum(*of, *variant))),
             ExprKind::None => match self.types.get(e.ty) {
                 Ty::Option(payload) if matches!(self.types.option_layout(payload), OptionLayout::Niche { .. }) => {
@@ -716,6 +716,10 @@ impl Builder<'_> {
                 let base = self.value(base);
                 Some(Operand::Part(self.field(base, *field)))
             }
+            ExprKind::Component { base, component } => {
+                let base = self.value(base);
+                Some(Operand::Part(self.component(base, *component)))
+            }
             ExprKind::Call { .. } if e.ty == TyId::UNIT => {
                 self.call(None, e);
                 None
@@ -732,9 +736,12 @@ impl Builder<'_> {
     fn assign(&mut self, dst: Place, e: &hir::Expr) {
         let span = e.span;
         let rv = match &e.kind {
-            ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::Variant { .. } | ExprKind::Local(_) | ExprKind::Field { .. } => {
-                Rvalue::Use(self.value(e))
-            }
+            ExprKind::Num(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Variant { .. }
+            | ExprKind::Local(_)
+            | ExprKind::Field { .. }
+            | ExprKind::Component { .. } => Rvalue::Use(self.value(e)),
             ExprKind::Unary { op: UnOp::Neg, operand } => Rvalue::Neg(self.value(operand)),
             ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
             ExprKind::Mul { lhs, rhs } => {
@@ -748,11 +755,16 @@ impl Builder<'_> {
                 Rvalue::Div { l, r, guard: *guard }
             }
             // Into a range of the same representation: a compare and pick, which the range
-            // analysis sees through, not a conversion.
+            // analysis sees through, not a conversion. (A `vec` has no range, and no `num`.)
             ExprKind::Convert {
                 operand,
                 kind: Conversion::Narrow(guard),
-            } if self.types.get(operand.ty).num() == self.types.get(e.ty).num() => {
+            } if self
+                .types
+                .get(e.ty)
+                .num()
+                .is_some_and(|to| self.types.get(operand.ty).num() == Some(to)) =>
+            {
                 return self.range_check(dst, e.ty, operand, *guard, span);
             }
             ExprKind::Convert { operand, kind } => match self.value(operand) {
@@ -785,6 +797,7 @@ impl Builder<'_> {
                 Place::Part(_) => Rvalue::Use(self.value(e)),
             },
             ExprKind::Record { fields, .. } => return self.record(dst, e.ty, fields, span),
+            ExprKind::Vector(components) => return self.vector(dst, e.ty, components, span),
             ExprKind::Some(value) => return self.some(dst, e.ty, value, span),
             ExprKind::None => return self.none(dst, e.ty, span),
             ExprKind::Clamp { value, lo, hi } => return self.clamp(dst, e.ty, value, lo, hi, span),
@@ -812,19 +825,77 @@ impl Builder<'_> {
                 return;
             }
             ExprKind::SetRaw { .. } | ExprKind::Alarm(_) | ExprKind::Check { .. } => unreachable!("this has no value"),
-            ExprKind::Literal(_) | ExprKind::Const(_) | ExprKind::As { .. } | ExprKind::FieldName { .. } => {
+            ExprKind::Literal(_)
+            | ExprKind::Const(_)
+            | ExprKind::As { .. }
+            | ExprKind::FieldName { .. }
+            | ExprKind::Index { .. } => {
                 unreachable!("typeck replaces these")
             }
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
-        self.push(Stmt::Assign { dst, rv, span });
+        // Arithmetic on a `vec` is on each component: a copy is of the whole.
+        match self.types.get(e.ty) {
+            Ty::Vec(c) if !matches!(rv, Rvalue::Use(_)) => self.per_component(dst, c, &rv, span),
+            _ => self.push(Stmt::Assign { dst, rv, span }),
+        }
     }
 
-    /// The place `target`, a local or a field of one, is.
+    /// `dst = rv` for a `vec` `dst`, one component at a time, as the MIR's arithmetic is on
+    /// numbers: a `vec` operand gives its component, and a number, such as `v * s`'s `s`, is used
+    /// for each. Component `k` of `dst` is written after component `k` of each operand is read,
+    /// and two `vec`s in one slot are the same words or none of the same, so `dst` may be an
+    /// operand.
+    fn per_component(&mut self, dst: Place, component: TyId, rv: &Rvalue, span: Span) {
+        let words = self.types.words(component);
+        for k in Component::ALL {
+            let rv = rv.clone().map_operands(|op| match op {
+                Operand::Const(_) => op,
+                _ => match self.types.get(self.operand_ty(op)) {
+                    Ty::Vec(c) => Operand::Part(self.part(op, k.index() * self.types.words(c), c)),
+                    _ => op,
+                },
+            });
+            let dst = Place::Part(self.part(dst.operand(), k.index() * words, component));
+            self.push(Stmt::Assign { dst, rv, span });
+        }
+    }
+
+    /// `dst = [x, y, z]`: as for a record literal, every component is evaluated before any is
+    /// written, and the `vec` is built in a temporary when one reads `dst`'s slot.
+    fn vector(&mut self, dst: Place, ty: TyId, components: &[hir::Expr; 3], span: Span) {
+        let Ty::Vec(component) = self.types.get(ty) else {
+            unreachable!("HIR checked that a vector literal is a `vec`")
+        };
+        let values = components.each_ref().map(|c| self.value(c));
+        let into = if values.iter().any(|v| v.slot() == Some(dst.slot())) {
+            Place::Slot(self.temp(ty, span))
+        } else {
+            dst
+        };
+        let words = self.types.words(component);
+        for (k, value) in Component::ALL.into_iter().zip(values) {
+            self.push(Stmt::Assign {
+                dst: Place::Part(self.part(into.operand(), k.index() * words, component)),
+                rv: Rvalue::Use(value),
+                span,
+            });
+        }
+        if into != dst {
+            self.push(Stmt::Assign {
+                dst,
+                rv: Rvalue::Use(into.operand()),
+                span,
+            });
+        }
+    }
+
+    /// The place `target`, a local or a part of one, is.
     fn place(&self, target: &hir::Expr) -> Place {
         match &target.kind {
             ExprKind::Local(l) => Place::Slot(self.local(*l)),
             ExprKind::Field { base, field } => Place::Part(self.field(self.place(base).operand(), *field)),
+            ExprKind::Component { base, component } => Place::Part(self.component(self.place(base).operand(), *component)),
             _ => unreachable!("HIR checked that an assignment's target is a place"),
         }
     }
@@ -836,6 +907,14 @@ impl Builder<'_> {
         };
         let f = &self.types.record_def(r).fields[field];
         self.part(base, f.offset, f.ty)
+    }
+
+    /// Component `k` of the `vec` `base` is: a part of the same slot, further in.
+    fn component(&self, base: Operand, k: Component) -> Part {
+        let Ty::Vec(c) = self.types.get(self.operand_ty(base)) else {
+            unreachable!("HIR checked that a component is of a `vec`")
+        };
+        self.part(base, k.index() * self.types.words(c), c)
     }
 
     /// `dst = R { f: e, … }`: each field written in turn, and a field that is a record literal

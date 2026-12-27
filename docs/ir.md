@@ -35,7 +35,8 @@ The conventions are the ones in architecture.md section 5.1:
 - Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Bool` and
   `Ty::Num` (`sp<Bk>` and `dp<Bk>`; `int` is `sp<B14>`) and `Ty::Enum(EnumId)`, whose
   `EnumDef` (its name and variants, `IndexVec<VariantIdx, Symbol>`) is in `Types`, plus `Ty::Record(RecordId)`,
-  `Ty::Option(TyId)` of its payload (see "Options" under MIR), `Unit` (a call that returns
+  `Ty::Option(TyId)` of its payload (see "Options" under MIR), `Ty::Vec(TyId)` of three
+  numbers of its component type (`Component` is 0, 1 or 2), `Unit` (a call that returns
   nothing), `Error` (an expression that failed to resolve, whose error is already reported) and
   `Unknown` (not type-checked yet). Five have fixed ids: `TyId::UNIT`, `TyId::ERROR`,
   `TyId::INT`, `TyId::BOOL` and `TyId::UNKNOWN`.
@@ -99,6 +100,8 @@ enum ExprKind {
     Field { base, field: FieldIdx },              // `a.f`: base a record
     Record { of: RecordId, fields: Vec<FieldValue> }, // `R { f: e, … }`: FieldValue { field, value }, each field once, in source order
     Some(value), None,                              // an `Option`: Some's value has the payload type, None is typed by typeck
+    Component { base, component: Component },       // `v[1]`: base a vec, the index a constant
+    Vector(Box<[Expr; 3]>),                         // `[a, b, c]`: each of the vec's component type
     Match { scrutinee, arms: Vec<Arm<Expr>> },       // a `match` with a value; every arm has its type
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
     Unary { op: UnOp, operand },                    // `-` and abs on numbers, `not` on bool
@@ -112,6 +115,7 @@ enum ExprKind {
     Literal(Literal), As { operand, to: TyId, guard }, // only between resolve and typeck
     Const(ConstDefId),                              // a `const`'s value: typeck copies it in, so also only before typeck
     FieldName { base, name: Symbol, span },      // `a.f` before typeck knows base's record
+    Index { base, index },                          // `v[i]` before typeck folds i to a Component
     Error(ErrorReported),                            // stands in for a reported error; never verified
 }
 ```
@@ -169,6 +173,15 @@ enum ExprKind {
   implicitly (semantics 2.5); a literal arm takes the first non-literal arm's type instead, as
   it would from the other side of a `+`, or the place's when every arm is a literal. A block arm in a value
   `match` is E0004 until blocks have tail values.
+- `vec<T>` is three `T`s, where `T` is a number type (E0115 otherwise); `[a, b, c]` is a
+  `Vector` (E0135 for any other count) and `v[i]` an `Index`, which `typeck` makes a `Component`
+  once `i` folds to a constant 0, 1 or 2 (E0133; E0134 when `v` isn't a vec). A component can be
+  assigned, as a field can. A literal's components share one unit and take their common type,
+  each widened to it. On a `vec<sp>`, `+`, `-`, unary `-`, multiplying by a number (giving a
+  `vec<dp>`), dividing by an `sp` and `as` work component by component, with the same rules as
+  on one number; both sides of `+` and `-` are vecs or neither is (E0110). Not yet: `abs`, `==`,
+  a vec times a vec, dividing by a vec, arithmetic on a `vec<dp>` (E0004 or E0110), and an
+  index that isn't a constant, which waits for ranged types.
 
 Everything wrong with a program's names and types is reported by these two, as many errors as
 there are in one run: `typeck` runs on HIR whose names failed too, passing over the `Error`
@@ -200,10 +213,12 @@ checks:
 - every use of a local has the local's type; a `let` names a `Let` or `Var` local and matches
   its initialiser, an assignment names a `Var`, and a `for` names a `For`;
 - a field is one its base's record has, with that field's type, and a record literal gives each
-  field of its record once, with its type; an assignment's target is a `Var` or a field of one,
-  with the value's type;
+  field of its record once, with its type; a component is of a vec of its type, and a vec
+  literal has the vec's component type; an assignment's target is a `Var` or a field or
+  component of one, with the value's type;
 - calls have the callee's arity, no duplicate arguments, and argument types that match;
-- operands have the types their operator takes, and conditions are `bool`s;
+- operands have the types their operator takes, component by component for a vec, and
+  conditions are `bool`s;
 - a variant has its enum's type and exists, a `match` has arms, each pattern can match the
   scrutinee's type, and a value `match`'s arms have its type;
 - `return` matches the return type and appears only in subs, and `done` only in states;
@@ -334,6 +349,13 @@ reports is about paths.
   `Option<Phase>` 1, and `Option<Option<Phase>>` 2. `Some(x)` in a pattern copies the payload
   part into `x`'s slot, after its test, before the arm runs; a constant scrutinee goes in a temp
   first so its parts can be read.
+- **Vecs.** A `vec<T>` is a slot of three `T`s, and `v[k]` the `Part` `k` × `T`'s words into
+  it, like a field. MIR has no vec arithmetic: an assignment whose value is a vec, other than a
+  `Use`, becomes one assignment per component (`Rvalue::map_operands` swaps each vec operand for
+  its component's part), so `w = u + v` is three `+`s and `v * k` three `Mul`s. That is sound
+  because two vec parts of one slot are the same words or none in common: a component's write
+  never changes what a later component reads. A vec literal is a `Use` into each component's
+  part, built in a temp when a component reads the destination, as for a record.
 - A `match` evaluates its scrutinee once, then tests the arms in order, each with a
   `Compare { Eq }` against its pattern's constant, to its body or the next test; `_` needs no
   test. The last arm isn't tested either: typeck proved the `match` exhaustive, so what reaches
@@ -377,12 +399,13 @@ loop over a plain `int` `var` proves nothing, and one over a ranged `var` can.
   divisor and result, a `Convert` is from a number to a number and has a guard when the
   destination doesn't hold every value of the source, and `SetRaw` stays within the test words;
 - a `Part` is one of its slot's: a value of its type starts that many words into the slot's
-  type (`Types::has_part`), so it's a field, or a field of one, and not just any words;
+  type (`Types::has_part`), so it's a field, a component, or one of those of one, and not just any words;
 - types: an assignment's operands have the type of its slot and its operator takes them, a
   call's arguments have the types of the callee's parameters, and its result slot has the
   callee's return type; a `Test` is a `bool`, a `Compare`'s operands have one type and only
   `==` and `!=` compare `bool`s, enums and `Option`s with a niche; an enum constant is one of
   its variants, and a `None` constant is of an `Option` with a niche; `+` and `-` take operands of their result's type;
+  arithmetic is on numbers, never a whole vec;
 - each `return` matches the body's return type;
 - only subs `return`, and only states are `Done`;
 - no reachable block ends in `Unreachable`.
@@ -664,6 +687,7 @@ are fixed there.
 | `Rvalue::Field { x, field }` and `Rvalue::Record { fields }` (5.5) | Operands and destinations name words of a slot: `Operand::Part` and `Place::Part`, a `Part { slot, word, ty }`. A field read is an operand, not a statement and a temp, so `a.b.c + 1` is one `AD`; a nested field is one `Part` whatever its depth; and a record literal is one assignment per field, straight into the destination. An `Option`'s payload and tag are parts the same way. Records have no constants: a literal's constant fields are each a `Use` of a `Const` | — (proposed as the design) |
 | `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays An `Option` needs no terminator either: a `Some` pattern's test is a `Compare` on a niche or a `Test` of the tag, and its binding a copy of the payload part after the test | When a `match` long enough to need a table shows up |
 | A `const`'s value is computed at compile time (semantics 1, 2.1.1) | A literal, `true` or `false`, another `const`, or minus a `const` (E0125). No arithmetic, calls or record values | When a program needs a derived constant: fold `+`, `-`, `*` and `/` through the same checks as at run time, failing at compile time instead of raising an alarm |
+| `v[i]` with `i` in 0..2, and `abs(v)` on a `vec` (semantics 2.1, 2.5, 3.1) | A constant index only (E0133), and no `abs` or `==` on a vec | Ranged types (an `int in 0..2` index needs no check, an `INDEX` reads it), and the interpreter for `abs` and `vec<dp>` arithmetic |
 | The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | Phases 3 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |

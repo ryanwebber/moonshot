@@ -25,7 +25,7 @@ use crate::{
     literal::{self, Literal},
     pattern,
     symbol::{Interner, Symbol},
-    types::{self, FieldIdx, Num, RecordId, Ty, TyId, Types, exact, scale_in_range},
+    types::{self, Component, FieldIdx, Num, RecordId, Ty, TyId, Types, exact, scale_in_range},
     units::{MAX_POWER, Unit},
 };
 
@@ -121,6 +121,8 @@ enum Place {
     Field { record: RecordId, field: FieldIdx },
     /// The value of a `Some` that goes in a place of this `Option` type.
     Payload(TyId),
+    /// A component of a `vec` of this type: `v[0] = …`.
+    Component(TyId),
 }
 
 /// What a literal takes its type from (semantics 2.3), a quotient its scale (3.1), and `None`
@@ -197,6 +199,7 @@ impl Checker<'_> {
                         Ty::Record(record) => Some(Place::Field { record, field: *field }),
                         _ => unreachable!("a field is of a record"),
                     },
+                    ExprKind::Component { base, .. } => Some(Place::Component(base.ty)),
                     // An error, already reported.
                     _ => None,
                 };
@@ -305,18 +308,19 @@ impl Checker<'_> {
         match self.types.get(ty) {
             Ty::Num(n) => Hint::Num(n),
             Ty::Option(_) => Hint::Option(ty),
+            // A literal component takes the type of the components.
+            Ty::Vec(c) => self.hint(c),
             _ => Hint::None,
         }
     }
 
-    /// What `place` is declared, for a note: "`a` is declared `sp<B9, m/s>`".
-    /// The arm of a `match` whose type the others take, for a message.
     /// "field `f` of `R`", for a message.
     fn field_name(&self, record: RecordId, field: FieldIdx) -> String {
         let def = self.types.record_def(record);
         format!("field `{}` of `{}`", self.name(def.fields[field].name), self.name(def.name))
     }
 
+    /// The arm of a `match` whose type the others take, for a message.
     fn first_arm(first: usize) -> &'static str {
         if first == 0 {
             "the first arm of this `match`"
@@ -325,6 +329,7 @@ impl Checker<'_> {
         }
     }
 
+    /// What `place` is declared, for a note: "`a` is declared `sp<B9, m/s>`".
     fn declared(&self, place: Place, ty: TyId) -> String {
         let ty = self.types.display(ty);
         match place {
@@ -342,6 +347,7 @@ impl Checker<'_> {
             Place::MatchArm { first } => format!("{} is `{ty}`", Self::first_arm(first)),
             Place::Field { record, field } => format!("{} is `{ty}`", self.field_name(record, field)),
             Place::Payload(option) => format!("`{}` holds `{ty}`", self.types.display(option)),
+            Place::Component(vec) => format!("a component of `{}` is `{ty}`", self.types.display(vec)),
         }
     }
 
@@ -368,6 +374,7 @@ impl Checker<'_> {
             Place::MatchArm { first } => format!("{} {is_in}", Self::first_arm(first)),
             Place::Field { record, field } => format!("{} {is_in}", self.field_name(record, field)),
             Place::Payload(option) => format!("the value of `{}` {is_in}", self.types.display(option)),
+            Place::Component(vec) => format!("the components of `{}` are {has}", self.types.display(vec)),
         }
     }
 
@@ -375,10 +382,15 @@ impl Checker<'_> {
     /// holds its range, in the same unit. Otherwise the error says how to convert it, or that it's
     /// the wrong type.
     fn coerce(&mut self, e: Expr, want: TyId, place: Place) -> Expr {
-        let (Some(from), Some(to)) = (self.types.get(e.ty).number(), self.types.get(want).number()) else {
+        // A `vec` widens as its components do.
+        let (Some((from, from_vec)), Some((to, to_vec))) = (self.lanes(e.ty), self.lanes(want)) else {
             let label = self.declared(place, want);
             return self.expect(e, want, label);
         };
+        if from_vec != to_vec {
+            let label = self.declared(place, want);
+            return self.expect(e, want, label);
+        }
         if from == to {
             return e;
         }
@@ -557,7 +569,10 @@ impl Checker<'_> {
             ExprKind::Record { of, fields } => self.record(of, fields, span),
             ExprKind::Some(value) => self.some(*value, span, hint),
             ExprKind::None => self.none(span, hint),
+            ExprKind::Index { base, index } => self.index(*base, *index, span),
+            ExprKind::Vector(components) => self.vector(*components, span, hint),
             ExprKind::Field { .. } => unreachable!("only typeck finds fields"),
+            ExprKind::Component { .. } => unreachable!("only typeck finds components"),
             ExprKind::Error(reported) => error_expr(reported, span),
             ExprKind::Num(_) | ExprKind::Convert { .. } => unreachable!("only typeck makes numbers and conversions"),
         }
@@ -657,6 +672,119 @@ impl Checker<'_> {
         }
         let ty = self.types.intern(Ty::Record(of));
         self.typed(ExprKind::Record { of, fields }, ty, span)
+    }
+
+    /// `v[k]`: component `k` of the `vec` `v`. `k` is a constant for now: an index in a variable
+    /// needs a type that says it's in 0..2, which ranged types bring.
+    fn index(&mut self, base: Expr, index: Expr, span: Span) -> Expr {
+        let base = self.value(base, Hint::None);
+        let int = Num::plain(arith::Ty::INT);
+        let index = self.value(index, Hint::Num(int));
+        let index = self.fold(index);
+        for side in [&base, &index] {
+            if let ExprKind::Error(reported) = side.kind {
+                return error_expr(reported, span);
+            }
+        }
+        let Ty::Vec(component_ty) = self.types.get(base.ty) else {
+            let ty = self.types.display(base.ty);
+            let d = Diagnostic::error(
+                Code::NotAVec,
+                format!("`{ty}` has no components to index"),
+                index.span,
+                "indexed here",
+            )
+            .with_secondary(base.span, format!("this is `{ty}`"))
+            .with_note("only a `vec` is indexed");
+            return error_expr(self.error(d), span);
+        };
+        let component = match index.kind {
+            ExprKind::Num(k) if index.ty == TyId::INT => Component::new(i64::from(k.units())),
+            _ => None,
+        };
+        let Some(component) = component else {
+            let label = if matches!(index.kind, ExprKind::Num(_)) {
+                "not 0, 1 or 2"
+            } else {
+                "not a constant"
+            };
+            let d = Diagnostic::error(
+                Code::BadVecIndex,
+                "a `vec`'s index is a constant 0, 1 or 2",
+                index.span,
+                label,
+            )
+            .with_note("an index that varies needs a type that keeps it in 0..2, which isn't supported yet");
+            return error_expr(self.error(d), span);
+        };
+        Expr {
+            kind: ExprKind::Component {
+                base: Box::new(base),
+                component,
+            },
+            ty: component_ty,
+            span,
+        }
+    }
+
+    /// `[x, y, z]`: a `vec` of the components' common type, in their one unit. A literal component
+    /// takes its type from the place, or else from the first component that isn't a literal.
+    fn vector(&mut self, components: [Expr; 3], span: Span, hint: Hint) -> Expr {
+        let mut hint = match hint {
+            Hint::Num(_) | Hint::Factor | Hint::Error => hint,
+            Hint::None | Hint::Option(_) => Hint::None,
+        };
+        let (literals, others): (Vec<_>, Vec<_>) = components
+            .into_iter()
+            .enumerate()
+            .partition(|(_, c)| matches!(c.kind, ExprKind::Literal(_)));
+        let mut checked = Vec::with_capacity(3);
+        for (i, c) in others {
+            let c = self.value(c, hint);
+            if let (Hint::None, Some(num)) = (hint, self.types.get(c.ty).number()) {
+                hint = Hint::Num(num.base());
+            }
+            checked.push((i, c));
+        }
+        for (i, c) in literals {
+            checked.push((i, self.value(c, hint)));
+        }
+        checked.sort_by_key(|&(i, _)| i);
+        let components: Vec<Expr> = checked.into_iter().map(|(_, c)| c).collect();
+        let mut nums = Vec::with_capacity(3);
+        for c in &components {
+            match self.operand_num(c, || "a `vec`'s components are numbers".to_string()) {
+                Ok(num) => nums.push(num),
+                Err(reported) => return error_expr(reported, span),
+            }
+        }
+        if let Some(i) = (1..3).find(|&i| nums[i].unit != nums[0].unit) {
+            let message = format!(
+                "a `vec`'s components are in one unit, not {} and {}",
+                unit_name(nums[0].unit),
+                unit_name(nums[i].unit)
+            );
+            let reported = self.unit_mismatch(message, &components[0], &components[i], span);
+            return error_expr(reported, span);
+        }
+        let repr = nums
+            .iter()
+            .map(|n| n.repr)
+            .reduce(arith::Ty::common)
+            .expect("three components");
+        let component_ty = self.types.number(Num::new(repr, nums[0].unit));
+        let components: Box<[Expr; 3]> = components
+            .into_iter()
+            .map(|c| widen(c, component_ty))
+            .collect::<Box<[Expr]>>()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("three components"));
+        let ty = self.types.intern(Ty::Vec(component_ty));
+        Expr {
+            kind: ExprKind::Vector(components),
+            ty,
+            span,
+        }
     }
 
     /// A `const`'s value, checked as a `let`'s would be and folded to a number or a `bool`.
@@ -853,21 +981,88 @@ impl Checker<'_> {
         }
     }
 
-    /// Both operands of an arithmetic operator, as numbers.
-    fn operand_nums(&mut self, lhs: &Expr, rhs: &Expr, symbol: &str) -> Result<(Num, Num), ErrorReported> {
-        let label = || format!("`{symbol}` works on numbers");
-        match (self.operand_num(lhs, label), self.operand_num(rhs, label)) {
-            (Ok(a), Ok(b)) => Ok((a, b)),
+    /// The number type of `ty`, or of its components if it's a `vec`, and whether it is one:
+    /// what arithmetic works on, component by component on a `vec`.
+    fn lanes(&self, ty: TyId) -> Option<(Num, bool)> {
+        match self.types.get(ty) {
+            Ty::Num(n) => Some((n, false)),
+            Ty::Vec(c) => self.types.get(c).number().map(|n| (n, true)),
+            _ => None,
+        }
+    }
+
+    /// The number type `num`, or a `vec` of it.
+    fn lanes_ty(&mut self, num: Num, vector: bool) -> TyId {
+        let ty = self.types.number(num);
+        if vector { self.types.intern(Ty::Vec(ty)) } else { ty }
+    }
+
+    /// The type of an operand of arithmetic, a number or a `vec`, or the error that it's neither.
+    fn operand_lanes(&mut self, e: &Expr, symbol: &str) -> Result<(Num, bool), ErrorReported> {
+        if let ExprKind::Error(reported) = e.kind {
+            return Err(reported);
+        }
+        match self.lanes(e.ty) {
+            Some(lanes) => Ok(lanes),
+            None => {
+                let got = self.types.display(e.ty);
+                Err(self.error(
+                    Diagnostic::error(
+                        Code::TypeMismatch,
+                        format!("expected a number, found `{got}`"),
+                        e.span,
+                        format!("this is `{got}`"),
+                    )
+                    .with_note(format!("`{symbol}` works on numbers")),
+                ))
+            }
+        }
+    }
+
+    /// Both operands of an arithmetic operator, as numbers or `vec`s.
+    fn operand_nums(&mut self, lhs: &Expr, rhs: &Expr, symbol: &str) -> Result<[(Num, bool); 2], ErrorReported> {
+        match (self.operand_lanes(lhs, symbol), self.operand_lanes(rhs, symbol)) {
+            (Ok(a), Ok(b)) => Ok([a, b]),
             (Err(reported), _) | (_, Err(reported)) => Err(reported),
         }
     }
 
-    /// `-x` or `abs(x)`: a number of the same type, less its range (semantics 2.5).
+    /// Arithmetic on a `vec<dp>`, which is the interpreter's (semantics 3.4): not supported yet.
+    fn vec_dp(&mut self, symbol: &str, span: Span) -> ErrorReported {
+        self.error(
+            Diagnostic::error(
+                Code::Unsupported,
+                format!("`{symbol}` on a `vec<dp>` isn't supported yet"),
+                span,
+                "not supported yet",
+            )
+            .with_note("`vec<dp>` arithmetic is the interpreter's (semantics 3.4)")
+            .with_help("convert it to a `vec<sp>` with `as`"),
+        )
+    }
+
+    /// `-x` or `abs(x)`: a number of the same type, less its range (semantics 2.5). `-v` negates each component of a `vec<sp>`.
     fn number_op(&mut self, op: UnOp, operand: Expr, span: Span) -> Expr {
-        let ty = match self.operand_num(&operand, || format!("`{}` works on numbers", op.symbol())) {
-            Ok(num) => self.types.number(num.base()),
+        let (num, vector) = match self.operand_lanes(&operand, op.symbol().trim()) {
+            Ok(lanes) => lanes,
             Err(reported) => return error_expr(reported, span),
         };
+        if vector && op == UnOp::Abs {
+            let reported = self.error(
+                Diagnostic::error(
+                    Code::Unsupported,
+                    "`abs` of a `vec` is its length, which isn't supported yet",
+                    span,
+                    "not supported yet",
+                )
+                .with_note("it's the interpreter's `ABVAL` (semantics 3.4)"),
+            );
+            return error_expr(reported, span);
+        }
+        if vector && num.repr.precision == Precision::Double {
+            return error_expr(self.vec_dp(op.symbol().trim(), span), span);
+        }
+        let ty = self.lanes_ty(num.base(), vector);
         let operand = Box::new(operand);
         Expr {
             kind: ExprKind::Unary { op, operand },
@@ -879,7 +1074,7 @@ impl Checker<'_> {
     /// The two operands of `+`, `-` or a comparison. A literal takes its type from the other
     /// operand (semantics 2.3), so that one is checked first.
     fn operands(&mut self, lhs: Expr, rhs: Expr, hint: Hint) -> (Expr, Expr) {
-        let from = |cx: &Self, e: &Expr| cx.types.get(e.ty).number().map_or(hint, |n| Hint::Num(n.base()));
+        let from = |cx: &Self, e: &Expr| cx.lanes(e.ty).map_or(hint, |(n, _)| Hint::Num(n.base()));
         let is_literal = |e: &Expr| matches!(e.kind, ExprKind::Literal(_));
         match (is_literal(&lhs), is_literal(&rhs)) {
             (false, true) => {
@@ -897,13 +1092,18 @@ impl Checker<'_> {
     }
 
     /// `a + b` or `a - b`: at the larger scale, and `dp` if either is (semantics 3.1), in the
-    /// unit both are in.
+    /// unit both are in. On two `vec<sp>`s, component by component.
     fn sum(&mut self, op: ArithOp, mode: ArithMode, lhs: Expr, rhs: Expr, span: Span, hint: Hint) -> Expr {
         let (lhs, rhs) = self.operands(lhs, rhs, hint);
-        let (a, b) = match self.operand_nums(&lhs, &rhs, op.symbol()) {
+        let [(a, va), (b, vb)] = match self.operand_nums(&lhs, &rhs, op.symbol()) {
             Ok(tys) => tys,
             Err(reported) => return error_expr(reported, span),
         };
+        if va != vb {
+            let d = self.mixed_vec(op.symbol(), &lhs, &rhs, span);
+            let reported = self.error(d);
+            return error_expr(reported, span);
+        }
         if a.unit != b.unit {
             let (ua, ub) = (unit_name(a.unit), unit_name(b.unit));
             let message = match op {
@@ -913,7 +1113,11 @@ impl Checker<'_> {
             let reported = self.unit_mismatch(message, &lhs, &rhs, span);
             return error_expr(reported, span);
         }
-        let ty = self.types.number(Num::new(arith::Ty::common(a.repr, b.repr), a.unit));
+        let repr = arith::Ty::common(a.repr, b.repr);
+        if va && repr.precision == Precision::Double {
+            return error_expr(self.vec_dp(op.symbol(), span), span);
+        }
+        let ty = self.lanes_ty(Num::new(repr, a.unit), va);
         let (lhs, rhs) = (Box::new(widen(lhs, ty)), Box::new(widen(rhs, ty)));
         Expr {
             kind: ExprKind::Binary { op, mode, lhs, rhs },
@@ -922,14 +1126,40 @@ impl Checker<'_> {
         }
     }
 
-    /// `a * b`: a `dp` at the sum of the scales.
+    /// `+` or `-` on a `vec` and a number: they work on two of a kind.
+    fn mixed_vec(&self, symbol: &str, lhs: &Expr, rhs: &Expr, span: Span) -> Diagnostic {
+        Diagnostic::error(
+            Code::TypeMismatch,
+            format!("`{symbol}` can't combine a `vec` and a number"),
+            span,
+            "a `vec` and a number",
+        )
+        .with_secondary(lhs.span, format!("this is `{}`", self.types.display(lhs.ty)))
+        .with_secondary(rhs.span, format!("this is `{}`", self.types.display(rhs.ty)))
+        .with_help(format!(
+            "`{symbol}` works on two numbers, or on two `vec`s component by component"
+        ))
+    }
+
+    /// `a * b`: a `dp` at the sum of the scales. A `vec<sp>` times a number is a `vec<dp>`.
     fn product(&mut self, lhs: Expr, rhs: Expr, span: Span) -> Expr {
         let lhs = self.value(lhs, Hint::Factor);
         let rhs = self.value(rhs, Hint::Factor);
-        let (a, b) = match self.operand_nums(&lhs, &rhs, "*") {
+        let [(a, va), (b, vb)] = match self.operand_nums(&lhs, &rhs, "*") {
             Ok(tys) => tys,
             Err(reported) => return error_expr(reported, span),
         };
+        if va && vb {
+            let reported = self.error(
+                Diagnostic::error(Code::TypeMismatch, "`*` can't multiply two `vec`s", span, "two `vec`s")
+                    .with_note("`*` multiplies a `vec` by a number, component by component")
+                    .with_help("multiply their components; `dot` and `cross` aren't supported yet"),
+            );
+            return error_expr(reported, span);
+        }
+        if (va && a.repr.precision == Precision::Double) || (vb && b.repr.precision == Precision::Double) {
+            return error_expr(self.vec_dp("*", span), span);
+        }
         if a.repr.precision == Precision::Double && b.repr.precision == Precision::Double {
             let reported = self.error(
                 Diagnostic::error(
@@ -958,19 +1188,32 @@ impl Checker<'_> {
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
         Expr {
             kind: ExprKind::Mul { lhs, rhs },
-            ty: self.types.number(Num::new(arith::Ty::dp(scale), unit)),
+            ty: self.lanes_ty(Num::new(arith::Ty::dp(scale), unit), va || vb),
             span,
         }
     }
 
     /// `a / b`: an `sp` at the scale of what the quotient goes into, or B(a−b) (semantics 3.1).
+    /// A `vec<sp>` divided by a number divides each component.
     fn quotient(&mut self, lhs: Expr, rhs: Expr, guard: Guard, span: Span, hint: Hint) -> Expr {
         let lhs = self.value(lhs, Hint::Factor);
         let rhs = self.value(rhs, Hint::Factor);
-        let (a, b) = match self.operand_nums(&lhs, &rhs, "/") {
+        let [(a, va), (b, vb)] = match self.operand_nums(&lhs, &rhs, "/") {
             Ok(tys) => tys,
             Err(reported) => return error_expr(reported, span),
         };
+        if vb {
+            let reported = self.error(Diagnostic::error(
+                Code::TypeMismatch,
+                "`/` divides by a number, not a `vec`",
+                rhs.span,
+                "a `vec`",
+            ));
+            return error_expr(reported, span);
+        }
+        if va && a.repr.precision == Precision::Double {
+            return error_expr(self.vec_dp("/", span), span);
+        }
         if b.repr.precision == Precision::Double {
             let reported = self.error(
                 Diagnostic::error(
@@ -1005,7 +1248,7 @@ impl Checker<'_> {
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
         Expr {
             kind: ExprKind::Div { lhs, rhs, guard },
-            ty: self.types.number(Num::new(arith::Ty::sp(scale), unit)),
+            ty: self.lanes_ty(Num::new(arith::Ty::sp(scale), unit), va),
             span,
         }
     }
@@ -1091,6 +1334,18 @@ impl Checker<'_> {
             _ if matches!(self.types.get(lhs.ty), Ty::Option(_)) => {
                 return error_expr(self.no_option_compare(op, lhs.span), span);
             }
+            _ if [&lhs, &rhs].iter().any(|side| matches!(self.types.get(side.ty), Ty::Vec(_))) => {
+                let reported = self.error(
+                    Diagnostic::error(
+                        Code::TypeMismatch,
+                        format!("`{symbol}` can't compare `vec`s"),
+                        span,
+                        "a `vec`",
+                    )
+                    .with_help("compare their components, as in `a[0] == b[0]`"),
+                );
+                return error_expr(reported, span);
+            }
             _ if matches!(self.types.get(lhs.ty), Ty::Record(_)) => {
                 let ty = self.types.display(lhs.ty);
                 let reported = self.error(
@@ -1120,6 +1375,21 @@ impl Checker<'_> {
         }
     }
 
+    /// `as` between types it doesn't convert.
+    fn bad_cast(&mut self, from: TyId, to: TyId, span: Span) -> ErrorReported {
+        let vectors = [from, to].map(|ty| matches!(self.types.get(ty), Ty::Vec(_)));
+        let (from, to) = (self.types.display(from), self.types.display(to));
+        let message = format!("`as` can't convert `{from}` to `{to}`");
+        self.error(match vectors {
+            [false, false] => Diagnostic::error(Code::BadCast, message, span, "`as` converts a number to a number")
+                .with_help("use an `if` to choose a number for each value"),
+            [true, false] => Diagnostic::error(Code::BadCast, message, span, "`as` converts a `vec` to a `vec`")
+                .with_help("convert one component, as in `v[0] as T`"),
+            _ => Diagnostic::error(Code::BadCast, message, span, "`as` converts a `vec` to a `vec`")
+                .with_help("build a `vec` from numbers, as in `[x, y, z]`"),
+        })
+    }
+
     /// `value as to`: a conversion between numbers, checked when it can lose range (semantics
     /// 2.4). `resolve` has reported a `to` that failed to resolve.
     fn cast(&mut self, value: Expr, to: TyId, guard: Guard, span: Span) -> Expr {
@@ -1130,19 +1400,13 @@ impl Checker<'_> {
         if let ExprKind::Error(reported) = value.kind {
             return error_expr(reported, span);
         }
-        let (Some(from_num), Some(to_num)) = (self.types.get(value.ty).number(), self.types.get(to).number()) else {
-            let (from, to) = (self.types.display(value.ty), self.types.display(to));
-            let reported = self.error(
-                Diagnostic::error(
-                    Code::BadCast,
-                    format!("`as` can't convert `{from}` to `{to}`"),
-                    span,
-                    "`as` converts a number to a number",
-                )
-                .with_help("use an `if` to choose a number for each value"),
-            );
-            return error_expr(reported, span);
+        // A `vec` converts to a `vec`, component by component.
+        let (Some((from_num, from_vec)), Some((to_num, to_vec))) = (self.lanes(value.ty), self.lanes(to)) else {
+            return error_expr(self.bad_cast(value.ty, to, span), span);
         };
+        if from_vec != to_vec {
+            return error_expr(self.bad_cast(value.ty, to, span), span);
+        }
         if let Err(reported) = self.cast_unit(from_num.unit, to_num.unit, span) {
             return error_expr(reported, span);
         }
@@ -1345,18 +1609,18 @@ impl Checker<'_> {
     /// `lhs` and `rhs` have units that `+`, `-` or a comparison needs to be the same.
     fn unit_mismatch(&mut self, message: String, lhs: &Expr, rhs: &Expr, span: Span) -> ErrorReported {
         let (a, b) = (self.types.get(lhs.ty), self.types.get(rhs.ty));
-        let units = |t: types::Ty| t.number().map_or(Unit::NONE, |n| n.unit);
+        let units = |ty: TyId| self.lanes(ty).map_or(Unit::NONE, |(n, _)| n.unit);
         let d = Diagnostic::error(Code::UnitMismatch, message, span, "different units")
             .with_secondary(lhs.span, format!("this is `{a}`"))
             .with_secondary(rhs.span, format!("this is `{b}`"));
         // The advice is about the side that's plain or a literal, if one is: that's the one to
         // change.
-        let (from, to, other) = if units(b).is_none() || matches!(rhs.kind, ExprKind::Num(_)) {
-            (rhs, units(a), lhs.ty)
+        let (from, to, other) = if units(rhs.ty).is_none() || matches!(rhs.kind, ExprKind::Num(_)) {
+            (rhs, units(lhs.ty), lhs.ty)
         } else {
-            (lhs, units(b), rhs.ty)
+            (lhs, units(rhs.ty), rhs.ty)
         };
-        let d = self.unit_advice(d, from, units(self.types.get(from.ty)), to, other);
+        let d = self.unit_advice(d, from, units(from.ty), to, other);
         self.error(d)
     }
 

@@ -73,7 +73,7 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
 /// "expected `;`", "expected `)` or `,`", "expected one of `a`, `b` or `c`". When every token
 /// that can start a statement (or an expression) is expected, they're named as one.
 fn expected_text(expected: &[String]) -> String {
-    const EXPRESSION: &[&str] = &["identifier", "number", "(", "-", "not", "true", "false"];
+    const EXPRESSION: &[&str] = &["identifier", "number", "(", "[", "-", "not", "true", "false"];
     const STATEMENT: &[&str] = &["let", "var", "return", "done", "@asm", "if", "for", "while", "match"];
     let tokens: Vec<&str> = expected.iter().map(|name| name.trim_matches('"')).collect();
     let has_all = |group: &[&str]| group.iter().all(|t| tokens.contains(t));
@@ -259,22 +259,30 @@ mod tests {
                     .collect();
                 format!("{} {{ {} }}", ty.name, fields.join(", "))
             }
-            ast::ExprKind::Cast { expr, ty } => {
-                let args: Vec<String> = ty
-                    .args
-                    .iter()
-                    .map(|a| match a {
-                        ast::TypeArg::Name(n) => n.name.clone(),
-                        ast::TypeArg::Minus { name, number } => format!("{}-{}", name.name, number.value.digits),
-                        ast::TypeArg::Unit(unit) => unit.to_string(),
-                    })
-                    .collect();
-                if args.is_empty() {
-                    format!("({} as {})", shape(expr), ty.name.name)
-                } else {
-                    format!("({} as {}<{}>)", shape(expr), ty.name.name, args.join(", "))
-                }
+            ast::ExprKind::Cast { expr, ty } => format!("({} as {})", shape(expr), type_shape(ty)),
+            ast::ExprKind::Index { base, index } => format!("{}[{}]", shape(base), shape(index)),
+            ast::ExprKind::Vector(components) => {
+                let components: Vec<String> = components.iter().map(shape).collect();
+                format!("[{}]", components.join(", "))
             }
+        }
+    }
+
+    fn type_shape(ty: &ast::TypeRef) -> String {
+        let args: Vec<String> = ty
+            .args
+            .iter()
+            .map(|a| match a {
+                ast::TypeArg::Name(n) => n.name.clone(),
+                ast::TypeArg::Minus { name, number } => format!("{}-{}", name.name, number.value.digits),
+                ast::TypeArg::Unit(unit) => unit.to_string(),
+                ast::TypeArg::Type(ty) => type_shape(ty),
+            })
+            .collect();
+        if args.is_empty() {
+            ty.name.name.clone()
+        } else {
+            format!("{}<{}>", ty.name.name, args.join(", "))
         }
     }
 
@@ -478,6 +486,18 @@ mod tests {
         assert_eq!(expr_shape("a as dp<B24, m>"), "(a as dp<B24, m>)");
         assert_eq!(expr_shape("a as sp<B4, kg*m/s2>"), "(a as sp<B4, kg*m/s2>)");
         assert_eq!(expr_shape("a as sp<B0, 1/s>"), "(a as sp<B0, 1/s>)");
+    }
+
+    #[test]
+    fn vecs_have_literals_and_components() {
+        assert_eq!(expr_shape("[a, -1, b.c[2]] [0]"), "[a, (-1), b.c[2]][0]");
+        assert_eq!(expr_shape("-v[i + 1] * 2"), "((-v[(i + 1)]) * 2)");
+        assert_eq!(expr_shape("a as vec<sp<B9, m/s>>"), "(a as vec<sp<B9, m/s>>)");
+        assert_eq!(expr_shape("a as Option<vec<dp<B-3>>>"), "(a as Option<vec<dp<B-3>>>)");
+        let ast::StmtKind::Assign { target, .. } = only_stmt("v[1] = c;") else {
+            panic!()
+        };
+        assert_eq!(shape(&target), "v[1]");
     }
 
     #[test]

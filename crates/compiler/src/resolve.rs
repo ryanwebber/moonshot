@@ -611,6 +611,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 return if name == "int" { TyId::INT } else { TyId::BOOL };
             }
             "Option" => return self.option_type(module, ty),
+            "vec" => return self.vec_type(module, ty),
             _ => return self.named_type(module, ty),
         };
         let bad_argument = |span| {
@@ -648,7 +649,7 @@ impl<'ast> Resolver<'_, 'ast> {
             let is_unit = match arg {
                 ast::TypeArg::Name(ident) => Unit::term(&ident.name).is_ok(),
                 ast::TypeArg::Unit(_) => true,
-                ast::TypeArg::Minus { .. } => false,
+                ast::TypeArg::Minus { .. } | ast::TypeArg::Type(_) => false,
             };
             self.error(if is_unit {
                 Diagnostic::error(
@@ -695,7 +696,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 Ok(unit) => unit,
                 Err(_) => return TyId::ERROR,
             },
-            Some(arg @ ast::TypeArg::Minus { .. }) => {
+            Some(arg @ (ast::TypeArg::Minus { .. } | ast::TypeArg::Type(_))) => {
                 self.error(
                     Diagnostic::error(
                         Code::BadTypeArgument,
@@ -784,37 +785,58 @@ impl<'ast> Resolver<'_, 'ast> {
         literal::typed(literal, num, e.span, self.diagnostics)
     }
 
-    /// A type named by a `type` item in `module`.
-    /// `Option<T>`, where `T` is a name: a type as phase 1 parses a type's argument.
+    /// `Option<T>`: `T` is any type.
     fn option_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
-        let payload = match ty.args.as_slice() {
+        let Some(payload) = self.type_argument(module, ty, "`Option<Rate>` or `Option<sp<B9, m/s>>`") else {
+            return TyId::ERROR;
+        };
+        self.types.intern(Ty::Option(payload))
+    }
+
+    /// `vec<T>`: `T` is a number, `int`, `sp` or `dp`.
+    fn vec_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
+        let Some(component) = self.type_argument(module, ty, "`vec<sp<B9, m/s>>`") else {
+            return TyId::ERROR;
+        };
+        if !matches!(self.types.get(component), Ty::Num(_)) {
+            let shown = self.types.display(component).to_string();
+            self.error(Diagnostic::error(
+                Code::BadTypeArgument,
+                format!("a `vec` holds numbers, not `{shown}`"),
+                ty.args[0].span(),
+                "not `int`, `sp` or `dp`",
+            ));
+            return TyId::ERROR;
+        }
+        self.types.intern(Ty::Vec(component))
+    }
+
+    /// The one type that `Option` or `vec` takes, resolved, or `None` once its error is reported.
+    fn type_argument(&mut self, module: ModuleId, ty: &ast::TypeRef, example: &str) -> Option<TyId> {
+        let arg = match ty.args.as_slice() {
             [ast::TypeArg::Name(name)] => ast::TypeRef {
                 name: name.clone(),
                 args: Vec::new(),
                 range: None,
                 span: name.span,
             },
+            [ast::TypeArg::Type(arg)] => (**arg).clone(),
             args => {
                 let span = args.first().map_or(ty.name.span, ast::TypeArg::span);
-                self.error(
-                    Diagnostic::error(
-                        Code::BadTypeArgument,
-                        "`Option` takes the name of a type, as in `Option<Rate>`",
-                        span,
-                        "expected one type's name",
-                    )
-                    .with_help("name the type with a `type` item, as in `type Rate = sp<B9, m/s>;`, and write `Option<Rate>`"),
-                );
-                return TyId::ERROR;
+                self.error(Diagnostic::error(
+                    Code::BadTypeArgument,
+                    format!("`{}` takes one type, as in {example}", ty.name.name),
+                    span,
+                    "expected one type",
+                ));
+                return None;
             }
         };
-        let payload = self.resolve_type(module, &payload);
-        if payload == TyId::ERROR {
-            return TyId::ERROR;
-        }
-        self.types.intern(Ty::Option(payload))
+        let arg = self.resolve_type(module, &arg);
+        (arg != TyId::ERROR).then_some(arg)
     }
 
+    /// A type named by a `type` item in `module`.
     fn named_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
         let name = &ty.name.name;
         let symbol = self.interner.intern(name);
@@ -906,7 +928,7 @@ impl<'ast> Resolver<'_, 'ast> {
             ast::StmtKind::Assign { target, value } => {
                 // The variable the target is, or is a field of.
                 let mut root = target;
-                while let ast::ExprKind::Field { base, .. } = &root.kind {
+                while let ast::ExprKind::Field { base, .. } | ast::ExprKind::Index { base, .. } = &root.kind {
                     root = base;
                 }
                 let local = match &root.kind {
@@ -916,7 +938,7 @@ impl<'ast> Resolver<'_, 'ast> {
                     _ => Err(self.error(
                         Diagnostic::error(
                             Code::BadAssignTarget,
-                            "only a variable or a field of one can be assigned",
+                            "only a variable, or a field or component of one, can be assigned",
                             target.span,
                             "not a variable",
                         )
@@ -1270,6 +1292,11 @@ impl<'ast> Resolver<'_, 'ast> {
                     span: field.span,
                 },
                 ast::ExprKind::Record { ty, fields } => self.resolve_record(scope, ty, fields),
+                ast::ExprKind::Index { base, index } => ExprKind::Index {
+                    base: Box::new(self.resolve_expr(scope, base)),
+                    index: Box::new(self.resolve_expr(scope, index)),
+                },
+                ast::ExprKind::Vector(components) => self.resolve_vector(scope, components, span),
                 ast::ExprKind::Unary { op, operand } => {
                     let op = match op {
                         ast::UnOp::Neg => UnOp::Neg,
@@ -1597,6 +1624,20 @@ impl<'ast> Resolver<'_, 'ast> {
 
     /// `R { f: e, … }`: every field of the record type `R`, each once, in any order. The values
     /// are resolved whatever is wrong with the fields, for the errors in them.
+    /// `[x, y, z]`: a `vec` has exactly three components.
+    fn resolve_vector(&mut self, scope: &Scope, components: &[ast::Expr], span: Span) -> ExprKind {
+        let resolved: Vec<Expr> = components.iter().map(|c| self.resolve_expr(scope, c)).collect();
+        match <Box<[Expr; 3]>>::try_from(resolved.into_boxed_slice()) {
+            Ok(components) => ExprKind::Vector(components),
+            Err(_) => ExprKind::Error(self.error(Diagnostic::error(
+                Code::VecLength,
+                format!("a vector literal has three components, not {}", components.len()),
+                span,
+                "not three",
+            ))),
+        }
+    }
+
     fn resolve_record(&mut self, scope: &Scope, name: &ast::Ident, inits: &[ast::FieldInit]) -> ExprKind {
         let ty = self.resolve_type(
             scope.module,
@@ -2096,7 +2137,7 @@ fn scale_of(arg: &ast::TypeArg) -> Option<i64> {
         ast::TypeArg::Minus { name, number } if name.name == "B" && number.unit.is_none() && number.value.is_whole() => {
             Some(i64::try_from(number.value.digits).map_or(i64::MIN, |k| -k))
         }
-        ast::TypeArg::Minus { .. } | ast::TypeArg::Unit(_) => None,
+        ast::TypeArg::Minus { .. } | ast::TypeArg::Unit(_) | ast::TypeArg::Type(_) => None,
     }
 }
 

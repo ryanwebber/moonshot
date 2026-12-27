@@ -19,7 +19,7 @@ use crate::{
     alarm::AlarmCode,
     literal::Literal,
     symbol::{Interner, Symbol},
-    types::{EnumId, FieldIdx, Num, RecordId, Ty, TyId, Types, VariantIdx},
+    types::{Component, EnumId, FieldIdx, Num, RecordId, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
 };
 
@@ -225,6 +225,13 @@ pub enum ExprKind {
         base: Box<Expr>,
         field: FieldIdx,
     },
+    /// `base[i]`: a component of the `vec` `base`.
+    Component {
+        base: Box<Expr>,
+        component: Component,
+    },
+    /// `[a, b, c]`: a `vec`, its components evaluated in order.
+    Vector(Box<[Expr; 3]>),
     /// `Some(e)`: an `Option` holding `e`.
     Some(Box<Expr>),
     /// `None`: an `Option` with no value, of the type its place has.
@@ -326,6 +333,12 @@ pub enum ExprKind {
         base: Box<Expr>,
         name: Symbol,
         span: Span,
+    },
+    /// `base[index]`. Only `resolve` makes one: `typeck` checks that `index` is a constant
+    /// component and makes it a `Component`.
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
     },
     /// An expression that didn't resolve. Its error has been reported, and HIR with errors
     /// never goes on to MIR.
@@ -727,6 +740,26 @@ impl Dumper<'_> {
                 self.expr(base);
                 let _ = write!(self.out, ".{}?", self.interner.get(*name));
             }
+            ExprKind::Component { base, component } => {
+                self.expr(base);
+                let _ = write!(self.out, "[{component}]");
+            }
+            ExprKind::Index { base, index } => {
+                self.expr(base);
+                self.out.push('[');
+                self.expr(index);
+                self.out.push_str("]?");
+            }
+            ExprKind::Vector(components) => {
+                self.out.push('[');
+                for (i, c) in components.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.expr(c);
+                }
+                self.out.push(']');
+            }
             ExprKind::Some(value) => {
                 self.out.push_str("Some(");
                 self.expr(value);
@@ -928,6 +961,14 @@ impl Verifier<'_> {
         self.types.get(ty).num()
     }
 
+    /// The number type of `ty`, or of its components, and whether it's a `vec`.
+    fn lanes(&self, ty: TyId) -> Option<(agc::arith::Ty, bool)> {
+        match self.types.get(ty) {
+            Ty::Vec(c) => self.num(c).map(|n| (n, true)),
+            t => t.num().map(|n| (n, false)),
+        }
+    }
+
     /// Checks that each pattern can match a value of type `ty`, and that there is at least one.
     fn arms<'p>(&self, f: &Function, patterns: impl ExactSizeIterator<Item = &'p Pattern>, ty: TyId) -> Result<(), String> {
         if patterns.len() == 0 {
@@ -977,11 +1018,11 @@ impl Verifier<'_> {
             }
             StmtKind::Assign { target, value } => {
                 let mut root = target;
-                while let ExprKind::Field { base, .. } = &root.kind {
+                while let ExprKind::Field { base, .. } | ExprKind::Component { base, .. } = &root.kind {
                     root = base;
                 }
                 let ExprKind::Local(l) = root.kind else {
-                    return Err("an assignment's target isn't a local or its field".to_string());
+                    return Err("an assignment's target isn't a local or a part of one".to_string());
                 };
                 local(l, &[LocalKind::Var])?;
                 if target.ty != value.ty {
@@ -1059,6 +1100,10 @@ impl Verifier<'_> {
             self.expr(f, rhs)
         };
         let num = |e: &Expr| self.num(e.ty).ok_or_else(|| "an operand isn't a number".to_string());
+        let lanes = |e: &Expr| {
+            self.lanes(e.ty)
+                .ok_or_else(|| "an operand isn't a number or a vec".to_string())
+        };
         match &e.kind {
             ExprKind::Num(n) if self.num(e.ty) == Some(n.ty()) => Ok(()),
             ExprKind::Bool(_) if e.ty == TyId::BOOL => Ok(()),
@@ -1081,6 +1126,16 @@ impl Verifier<'_> {
                     Some(def) if def.ty == e.ty => self.expr(f, base),
                     _ => Err(format!("bad field {field} of {r}")),
                 }
+            }
+            ExprKind::Component { base, .. } => match self.types.get(base.ty) {
+                Ty::Vec(c) if c == e.ty => self.expr(f, base),
+                _ => Err("a component of something that isn't a vec of its type".to_string()),
+            },
+            ExprKind::Vector(components) => {
+                if components.iter().any(|c| self.types.get(e.ty) != Ty::Vec(c.ty)) {
+                    return Err("a vec literal has the wrong type".to_string());
+                }
+                components.iter().try_for_each(|c| self.expr(f, c))
             }
             ExprKind::Some(value) => match self.types.get(e.ty) {
                 Ty::Option(payload) if payload == value.ty => self.expr(f, value),
@@ -1140,7 +1195,8 @@ impl Verifier<'_> {
             }
             ExprKind::Unary { op, operand } => {
                 let fits = match op {
-                    UnOp::Neg | UnOp::Abs => self.num(operand.ty).is_some(),
+                    UnOp::Neg => self.lanes(operand.ty).is_some(),
+                    UnOp::Abs => self.num(operand.ty).is_some(),
                     UnOp::Not => operand.ty == TyId::BOOL,
                 };
                 if !fits || operand.ty != e.ty {
@@ -1148,33 +1204,38 @@ impl Verifier<'_> {
                 }
                 self.expr(f, operand)
             }
+            // On a `vec`, arithmetic is component by component: `+` and `-` on two, and `*` and
+            // `/` by a number.
             ExprKind::Binary { lhs, rhs, .. } => {
-                num(lhs)?;
+                lanes(lhs)?;
                 if lhs.ty != rhs.ty || e.ty != lhs.ty {
                     return Err("`+` or `-` has mismatched types".to_string());
                 }
                 both(lhs, rhs)
             }
             ExprKind::Mul { lhs, rhs } => {
-                let (a, b) = (num(lhs)?, num(rhs)?);
+                let ((a, va), (b, vb)) = (lanes(lhs)?, lanes(rhs)?);
                 let single = |t: agc::arith::Ty| t.precision == Precision::Single;
                 let want = agc::arith::Ty::dp(Scale::product(a.scale, b.scale));
-                if !(single(a) || single(b)) || self.num(e.ty) != Some(want) {
+                if !(single(a) || single(b)) || (va && vb) || self.lanes(e.ty) != Some((want, va || vb)) {
                     return Err("`*` has the wrong types".to_string());
                 }
                 both(lhs, rhs)
             }
             ExprKind::Div { lhs, rhs, .. } => {
-                num(lhs)?;
+                let (_, vector) = lanes(lhs)?;
                 let divisor = num(rhs)?;
-                let quotient = num(e)?;
-                if divisor.precision != Precision::Single || quotient.precision != Precision::Single {
+                let (quotient, vq) = lanes(e)?;
+                if divisor.precision != Precision::Single || quotient.precision != Precision::Single || vq != vector {
                     return Err("`/` has the wrong types".to_string());
                 }
                 both(lhs, rhs)
             }
             ExprKind::Convert { operand, kind } => {
-                let (from, to) = (num(operand)?, num(e)?);
+                let ((from, vf), (to, vt)) = (lanes(operand)?, lanes(e)?);
+                if vf != vt {
+                    return Err("a conversion between a number and a vec".to_string());
+                }
                 if *kind == Conversion::Widen && !to.holds(from) {
                     return Err(format!("a widening from {from} to {to} narrows"));
                 }
@@ -1184,7 +1245,7 @@ impl Verifier<'_> {
                 let comparable = match self.types.get(lhs.ty) {
                     Ty::Num(_) => true,
                     Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) => false,
+                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));
@@ -1228,9 +1289,11 @@ impl Verifier<'_> {
                 self.expr(f, value)?;
                 both(lo, hi)
             }
-            ExprKind::Literal(_) | ExprKind::Const(_) | ExprKind::As { .. } | ExprKind::FieldName { .. } => {
-                Err("an expression typeck didn't check".to_string())
-            }
+            ExprKind::Literal(_)
+            | ExprKind::Const(_)
+            | ExprKind::As { .. }
+            | ExprKind::FieldName { .. }
+            | ExprKind::Index { .. } => Err("an expression typeck didn't check".to_string()),
             ExprKind::Error(_) => Err("error expression".to_string()),
         }
     }
