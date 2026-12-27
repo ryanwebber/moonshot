@@ -404,8 +404,13 @@ pub enum PatternKind {
     /// `_`: anything.
     Wild,
     Bool(bool),
-    /// `Phase::Braking`.
+    /// `Phase::Braking`, or a name: `None`.
     Path(Path),
+    /// `Some(x)`: a path applied to a pattern.
+    Apply {
+        path: Path,
+        inner: Box<Pattern>,
+    },
 }
 
 /// An argument: `value: a + 1`, or just `a + 1` where position says what it is.

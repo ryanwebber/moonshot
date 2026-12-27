@@ -194,6 +194,7 @@ struct Resolver<'a, 'ast> {
 }
 
 /// The locals in scope while resolving a body: later entries shadow earlier ones.
+#[derive(Clone)]
 struct Scope {
     module: ModuleId,
     f: FnId,
@@ -600,6 +601,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 }
                 return if name == "int" { TyId::INT } else { TyId::BOOL };
             }
+            "Option" => return self.option_type(module, ty),
             _ => return self.named_type(module, ty),
         };
         let bad_argument = |span| {
@@ -704,6 +706,35 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// A type named by a `type` item in `module`.
+    /// `Option<T>`, where `T` is a name: a type as phase 1 parses a type's argument.
+    fn option_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
+        let payload = match ty.args.as_slice() {
+            [ast::TypeArg::Name(name)] => ast::TypeRef {
+                name: name.clone(),
+                args: Vec::new(),
+                span: name.span,
+            },
+            args => {
+                let span = args.first().map_or(ty.name.span, ast::TypeArg::span);
+                self.error(
+                    Diagnostic::error(
+                        Code::BadTypeArgument,
+                        "`Option` takes the name of a type, as in `Option<Rate>`",
+                        span,
+                        "expected one type's name",
+                    )
+                    .with_help("name the type with a `type` item, as in `type Rate = sp<B9, m/s>;`, and write `Option<Rate>`"),
+                );
+                return TyId::ERROR;
+            }
+        };
+        let payload = self.resolve_type(module, &payload);
+        if payload == TyId::ERROR {
+            return TyId::ERROR;
+        }
+        self.types.intern(Ty::Option(payload))
+    }
+
     fn named_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
         let name = &ty.name.name;
         let symbol = self.interner.intern(name);
@@ -826,7 +857,9 @@ impl<'ast> Resolver<'_, 'ast> {
                 let arms: Vec<_> = arms
                     .iter()
                     .map(|arm| {
-                        let pattern = self.resolve_pattern(scope.module, &arm.pattern);
+                        // What the pattern binds is in scope in its arm only.
+                        let outer = scope.names.len();
+                        let pattern = self.resolve_pattern(scope, &arm.pattern);
                         let body = match &arm.body {
                             ast::ArmBody::Block(b) => self.resolve_block(scope, b),
                             ast::ArmBody::Expr(e) => {
@@ -841,6 +874,7 @@ impl<'ast> Resolver<'_, 'ast> {
                                 }
                             }
                         };
+                        scope.names.truncate(outer);
                         Some(hir::Arm {
                             pattern: pattern.ok()?,
                             body,
@@ -1102,6 +1136,7 @@ impl<'ast> Resolver<'_, 'ast> {
             LocalKind::Let => "a `let`",
             LocalKind::Param => "a parameter",
             LocalKind::For => "a `for` counter",
+            LocalKind::Bound => "bound by a pattern",
         };
         let mut d = Diagnostic::error(
             Code::AssignToImmutable,
@@ -1115,6 +1150,11 @@ impl<'ast> Resolver<'_, 'ast> {
         }
         self.error(d);
         None
+    }
+
+    fn is_local(&mut self, scope: &Scope, name: &ast::Ident) -> bool {
+        let symbol = self.interner.intern(&name.name);
+        scope.names.iter().any(|&(n, _)| n == symbol)
     }
 
     fn lookup_local(&mut self, scope: &Scope, name: &ast::Ident) -> Result<LocalId, ErrorReported> {
@@ -1201,9 +1241,11 @@ impl<'ast> Resolver<'_, 'ast> {
                     let arms: Vec<_> = arms
                         .iter()
                         .map(|arm| {
-                            let pattern = self.resolve_pattern(scope.module, &arm.pattern);
+                            // What the pattern binds is in scope in its arm only.
+                            let mut scope = scope.clone();
+                            let pattern = self.resolve_pattern(&mut scope, &arm.pattern);
                             let body = match &arm.body {
-                                ast::ArmBody::Expr(e) => Ok(self.resolve_expr(scope, e)),
+                                ast::ArmBody::Expr(e) => Ok(self.resolve_expr(&scope, e)),
                                 ast::ArmBody::Block(b) => Err(self.error(
                                     Diagnostic::error(
                                         Code::Unsupported,
@@ -1265,6 +1307,10 @@ impl<'ast> Resolver<'_, 'ast> {
                 Err(reported) => ExprKind::Error(reported),
             };
         }
+        // `None` is a name like any other, so a local can shadow it.
+        if path.module.is_none() && path.name.name == "None" && !self.is_local(scope, &path.name) {
+            return ExprKind::None;
+        }
         if let Some(module) = &path.module {
             return ExprKind::Error(self.error(Diagnostic::error(
                 Code::Unsupported,
@@ -1315,11 +1361,42 @@ impl<'ast> Resolver<'_, 'ast> {
         Some(Err(self.error(d)))
     }
 
-    /// A pattern: `_`, `true`, `false` or `Enum::Variant`.
-    fn resolve_pattern(&mut self, module: ModuleId, p: &ast::Pattern) -> Result<hir::Pattern, ErrorReported> {
+    /// A pattern: `_`, `true`, `false`, `Enum::Variant`, `None`, or `Some` of a name or `_`. A
+    /// name `Some` binds is added to `scope`, as a local of unknown type that typeck gives the
+    /// payload's.
+    fn resolve_pattern(&mut self, scope: &mut Scope, p: &ast::Pattern) -> Result<hir::Pattern, ErrorReported> {
+        let module = scope.module;
         let kind = match &p.kind {
             ast::PatternKind::Wild => hir::PatternKind::Wild,
             ast::PatternKind::Bool(b) => hir::PatternKind::Bool(*b),
+            ast::PatternKind::Path(ast::Path { module: None, name, .. }) if name.name == "None" => hir::PatternKind::None,
+            ast::PatternKind::Apply { path, inner } => {
+                if path.module.is_some() || path.name.name != "Some" {
+                    return Err(self.error(Diagnostic::error(
+                        Code::BadPattern,
+                        "only `Some` takes a pattern in parentheses",
+                        path.span,
+                        "not `Some`",
+                    )));
+                }
+                match &inner.kind {
+                    ast::PatternKind::Wild => hir::PatternKind::Some(None),
+                    ast::PatternKind::Path(ast::Path { module: None, name, .. }) if name.name != "None" => {
+                        hir::PatternKind::Some(Some(self.new_local(scope, name, TyId::UNKNOWN, LocalKind::Bound)))
+                    }
+                    _ => {
+                        return Err(self.error(
+                            Diagnostic::error(
+                                Code::Unsupported,
+                                "a pattern inside `Some` can only be a name or `_` for now",
+                                inner.span,
+                                "a pattern inside a pattern",
+                            )
+                            .with_help("bind the value with `Some(v)`, then `match` on `v`"),
+                        ));
+                    }
+                }
+            }
             ast::PatternKind::Path(path) => match self.variant(module, path) {
                 Some(variant) => {
                     let (of, variant) = variant?;
@@ -1375,6 +1452,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 (None, "alarm") => Some(Intrinsic::Alarm),
                 (None, "check") => Some(Intrinsic::Check),
                 (None, "clamp") => Some(Intrinsic::Clamp),
+                (None, "Some") => Some(Intrinsic::Some),
                 (Some("$tests"), "set_raw") => Some(Intrinsic::SetRaw),
                 _ => None,
             };
@@ -1621,6 +1699,10 @@ impl<'ast> Resolver<'_, 'ast> {
             },
             Intrinsic::Saturate => match self.only_arg(scope, "saturate", "e", args, span) {
                 Ok(e) => self.handle_overflow(e, ArithMode::Saturate),
+                Err(reported) => ExprKind::Error(reported),
+            },
+            Intrinsic::Some => match self.only_arg(scope, "Some", "e", args, span) {
+                Ok(e) => ExprKind::Some(Box::new(e)),
                 Err(reported) => ExprKind::Error(reported),
             },
             Intrinsic::Wrap => match self.only_arg(scope, "wrap", "e", args, span) {
@@ -2001,6 +2083,8 @@ enum Intrinsic {
     Check,
     /// `clamp(x, lo: a, hi: b)`.
     Clamp,
+    /// `Some(e)`.
+    Some,
     /// `$tests::set_raw(slot: n, value: e)`.
     SetRaw,
 }

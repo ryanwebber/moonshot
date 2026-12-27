@@ -50,6 +50,7 @@ the analyses.
 | E0129 | A record literal gives each field once | `err_record_fields` |
 | E0130 | Only a record has fields, and a record literal names a record type | `err_record_fields` |
 | E0131 | An assignment's target is a `var` or a field of one | `err_record_assign` |
+| E0132 | `None` takes its type from its place, which must be an `Option` | `err_option_none` |
 | E0140 | `as` between two units of one dimension whose factor isn't 1 (`m` to `ft`) isn't supported yet (ir.md, deferrals). Attaching a unit, dropping one, and a factor of 1 (`m*rad` to `m`) are | `err_unit_conversion` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument`, `err_clamp_and_check_arguments` |

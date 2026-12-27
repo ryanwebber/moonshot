@@ -18,7 +18,7 @@ use crate::{
     alarm::{AlarmCode, Check},
     hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, num_text},
     symbol::{Interner, Symbol},
-    types::{EnumId, Num, Ty, TyId, Types, VariantIdx},
+    types::{EnumId, Num, OptionLayout, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
 };
 
@@ -202,7 +202,8 @@ pub enum Rvalue {
     },
 }
 
-/// Words of a slot that hold a value of their own: a field of a record, or of a record in one.
+/// Words of a slot that hold a value of their own: a field of a record, or of a record in one,
+/// or an `Option`'s payload or tag.
 /// `word` is how far into the slot it starts, and `ty` is its type, which says how many words
 /// it has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +268,9 @@ pub enum Const {
     Num(Fixed),
     /// A variant of an enum, whose word is its index.
     Enum(EnumId, VariantIdx),
+    /// `None` of an `Option` of this payload type, one that has a word to spare for it
+    /// (`OptionLayout::Niche`). An `Option` with a tag has no constant: its `None` is its tag.
+    None(TyId),
 }
 
 impl Operand {
@@ -288,6 +292,7 @@ impl Const {
             Const::Bool(_) => Ty::Bool,
             Const::Num(n) => Ty::Num(Num::plain(n.ty())),
             Const::Enum(e, _) => Ty::Enum(e),
+            Const::None(payload) => Ty::Option(payload),
         }
     }
 }
@@ -544,6 +549,9 @@ impl BodyVerifier<'_> {
             Operand::Const(Const::Enum(e, v)) if v.index() >= self.types.enum_def(*e).variants.len() => {
                 Err(format!("{e} has no variant {v}"))
             }
+            Operand::Const(Const::None(payload)) if !self.has_niche(*payload) => {
+                Err(format!("an Option of {payload} has no None constant"))
+            }
             Operand::Const(c) => Ok(c.ty()),
         }
     }
@@ -553,6 +561,11 @@ impl BodyVerifier<'_> {
         self.operand(op)?
             .num()
             .ok_or_else(|| format!("{} isn't a number", operand_text(op, None)))
+    }
+
+    /// Whether an `Option` of `payload` keeps `None` in a word its payload doesn't use.
+    fn has_niche(&self, payload: TyId) -> bool {
+        matches!(self.types.option_layout(payload), OptionLayout::Niche { .. })
     }
 
     /// A part's type, without its unit, if it's a part of its slot.
@@ -710,6 +723,8 @@ impl BodyVerifier<'_> {
                     let fits = match l {
                         Ty::Num(_) => true,
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
+                        // Only against `None`, which is a word no payload has.
+                        Ty::Option(payload) => !op.is_ordering() && self.has_niche(payload),
                         Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) => false,
                     };
                     if !fits {
@@ -744,6 +759,7 @@ fn operand_text(op: &Operand, names: Option<Names<'_>>) -> String {
         Operand::Part(p) => p.to_string(),
         Operand::Const(Const::Bool(b)) => b.to_string(),
         Operand::Const(Const::Num(n)) => num_text(*n),
+        Operand::Const(Const::None(_)) => "None".to_string(),
         Operand::Const(Const::Enum(e, v)) => match names {
             Some(n) => {
                 let def = n.types.enum_def(*e);

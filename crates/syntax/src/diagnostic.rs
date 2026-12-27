@@ -96,6 +96,8 @@ codes! {
     NotARecord = "E0130",
     /// An assignment to something that isn't a variable or a field of one.
     BadAssignTarget = "E0131",
+    /// A `None` whose place doesn't say what it's an `Option` of.
+    UntypedNone = "E0132",
     /// An `as` between units of one dimension whose factor isn't 1, such as `ft` to `m`: not
     /// supported yet.
     UnsupportedUnitConversion = "E0140",

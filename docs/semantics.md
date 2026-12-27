@@ -125,7 +125,7 @@ The other types:
 | `bool` | 1 bit when stored | `true` or `false`. Stored `bool`s (values and shared data) are packed into flagwords (section 8.3); locals and parameters take a word. |
 | `enum E { … }` | 1 word | a closed set of named values |
 | `time` | 2 words | an alias for `dp<B28, cs>`: mission time, as in TIME2/TIME1 |
-| `Option<T>` | T plus 1 word | a value that may be missing, such as a stale radar reading. `match` must handle `None`. |
+| `Option<T>` | T plus 1 word, or T alone when T is an enum or `bool`, whose spare value is `None` | a value that may be missing, such as a stale radar reading. `match` must handle `None`. |
 
 There are no user-defined generic types, arrays (beyond `vec` and `mat`), strings or pointers.
 `vec`, `mat` and `Option` are built in. So are three types that name declarations: `Task` (a

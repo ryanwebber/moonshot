@@ -210,6 +210,19 @@ mod tests {
     }
 
     /// The expression, fully parenthesised.
+    fn pattern_shape(p: &ast::Pattern) -> String {
+        let path = |p: &ast::Path| match &p.module {
+            Some(m) => format!("{}::{}", m.name, p.name.name),
+            None => p.name.name.clone(),
+        };
+        match &p.kind {
+            ast::PatternKind::Wild => "_".to_string(),
+            ast::PatternKind::Bool(b) => b.to_string(),
+            ast::PatternKind::Path(p) => path(p),
+            ast::PatternKind::Apply { path: p, inner } => format!("{}({})", path(p), pattern_shape(inner)),
+        }
+    }
+
     fn shape(expr: &ast::Expr) -> String {
         match &expr.kind {
             ast::ExprKind::Number(n) => n.value.digits.to_string(),
@@ -228,14 +241,7 @@ mod tests {
                 let arms: Vec<String> = arms
                     .iter()
                     .map(|a| {
-                        let pattern = match &a.pattern.kind {
-                            ast::PatternKind::Wild => "_".to_string(),
-                            ast::PatternKind::Bool(b) => b.to_string(),
-                            ast::PatternKind::Path(p) => match &p.module {
-                                Some(m) => format!("{}::{}", m.name, p.name.name),
-                                None => p.name.name.clone(),
-                            },
-                        };
+                        let pattern = pattern_shape(&a.pattern);
                         let body = match &a.body {
                             ast::ArmBody::Expr(e) => shape(e),
                             ast::ArmBody::Block(b) => format!("{{{}}}", b.stmts.len()),
@@ -303,6 +309,10 @@ mod tests {
         assert_eq!(
             expr_shape("f(x: match p { E::A => { g(); } E::B => 1 + 2, _ => match q { true => a, false => b } })"),
             "f(match p { E::A => {1}, E::B => (1 + 2), _ => match q { true => a, false => b } })"
+        );
+        assert_eq!(
+            expr_shape("f(x: match r { Some(Phase::A) => 1, Some(v) => v, None => 0 })"),
+            "f(match r { Some(Phase::A) => 1, Some(v) => v, None => 0 })"
         );
         assert!(matches!(
             only_stmt("let x = match p { _ => 1, };"),

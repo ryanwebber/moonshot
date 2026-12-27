@@ -1,0 +1,23 @@
+error[E0004]: a pattern inside `Some` can only be a name or `_` for now
+ --> tests/programs/err_option_patterns.moon:9:14
+  |
+9 |         Some(Phase::Approach) => alarm(0o1),
+  |              ^^^^^^^^^^^^^^^ a pattern inside a pattern
+  |
+  = help: bind the value with `Some(v)`, then `match` on `v`
+
+error[E0703]: only `Some` takes a pattern in parentheses
+  --> tests/programs/err_option_patterns.moon:10:9
+   |
+10 |         Phase(x) => alarm(0o2),
+   |         ^^^^^ not `Some`
+
+error[E0115]: `Option` takes the name of a type, as in `Option<Rate>`
+  --> tests/programs/err_option_patterns.moon:13:19
+   |
+13 |     let b: Option<14> = None;
+   |                   ^^ expected one type's name
+   |
+   = help: name the type with a `type` item, as in `type Rate = sp<B9, m/s>;`, and write `Option<Rate>`
+
+error: could not compile: 3 errors

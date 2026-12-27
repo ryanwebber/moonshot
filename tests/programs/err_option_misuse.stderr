@@ -1,0 +1,56 @@
+error[E0110]: `==` can't compare `Option`s
+  --> tests/programs/err_option_misuse.moon:12:13
+   |
+12 |     if a == None or a != a {
+   |             ^^^^ an `Option`
+   |
+   = help: test it with `match`: `match a { Some(v) => …, None => … }`
+
+error[E0110]: `!=` can't compare `Option`s
+  --> tests/programs/err_option_misuse.moon:12:21
+   |
+12 |     if a == None or a != a {
+   |                     ^ an `Option`
+   |
+   = help: test it with `match`: `match a { Some(v) => …, None => … }`
+
+error[E0701]: this `match` isn't exhaustive: `None` isn't covered
+  --> tests/programs/err_option_misuse.moon:15:11
+   |
+15 |     match a {
+   |           ^ this `Option<int>` can be `None`
+   |
+   = help: add an arm for each, or `_ => …` for the rest
+
+error[E0111]: `n` can't be assigned: it's bound by a pattern
+  --> tests/programs/err_option_misuse.moon:16:22
+   |
+16 |         Some(n) => { n = 2; }
+   |                      ^ assigned here
+   |              - declared here
+
+error[E0703]: this pattern can't match a `Phase`
+  --> tests/programs/err_option_misuse.moon:20:9
+   |
+19 |     match p {
+   |           - this is a `Phase`
+20 |         Some(_) => alarm(0o2),
+   |         ^^^^^^^ this matches an `Option`
+
+error[E0702]: this arm can't be reached
+  --> tests/programs/err_option_misuse.moon:25:9
+   |
+25 |         Some(n) => alarm(0o5),
+   |         ^^^^^^^ the arms above match everything this would
+   |
+   = help: remove the arm
+
+error[E0110]: expected `bool`, found `int`
+  --> tests/programs/err_option_misuse.moon:28:32
+   |
+28 |     let b: Option<bool> = Some(3);
+   |                                ^ this is `int`
+   |
+   = note: `Option<bool>` holds `bool`
+
+error: could not compile: 7 errors

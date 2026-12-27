@@ -18,7 +18,7 @@ use crate::{
         Terminator,
     },
     symbol::Interner,
-    types::{FieldIdx, Ty, TyId, Types},
+    types::{FieldIdx, OptionLayout, Ty, TyId, Types},
 };
 
 #[must_use]
@@ -197,7 +197,7 @@ impl Builder<'_> {
                 self.expr(e);
             }
             StmtKind::Match { scrutinee, arms } => {
-                let s = self.value(scrutinee);
+                let s = self.scrutinee(scrutinee);
                 self.arms(s, arms, span, Self::block);
             }
             StmtKind::If { cond, then, else_ } => {
@@ -396,35 +396,158 @@ impl Builder<'_> {
         }
     }
 
-    /// A `match`: tests the arms in order and runs `run` on the first whose pattern matches `s`.
-    /// The last arm isn't tested, as typeck proved the `match` exhaustive: a value no other arm
-    /// matched matches it. A `_` is always last, since an arm after one is unreachable.
+    /// The value a `match` tests. A constant `None` goes in a temporary, so the arms can ask its
+    /// type and read its parts.
+    fn scrutinee(&mut self, e: &hir::Expr) -> Operand {
+        match self.value(e) {
+            none @ Operand::Const(Const::None(_)) => {
+                let s = self.temp(e.ty, e.span);
+                self.push(Stmt::Assign {
+                    dst: Place::Slot(s),
+                    rv: Rvalue::Use(none),
+                    span: e.span,
+                });
+                Operand::Slot(s)
+            }
+            s => s,
+        }
+    }
+
+    /// A `match`: tests the arms in order and runs `run` on the first whose pattern matches `s`,
+    /// after copying what the pattern binds into its local. The last arm isn't tested, as typeck
+    /// proved the `match` exhaustive: a value no other arm matched matches it. A `_` is always
+    /// last, since an arm after one is unreachable.
     fn arms<B>(&mut self, s: Operand, arms: &[hir::Arm<B>], span: Span, mut run: impl FnMut(&mut Self, &B)) {
         let join = self.new_block(span);
         for (i, arm) in arms.iter().enumerate() {
-            let pattern = match arm.pattern.kind {
-                PatternKind::Wild => None,
-                PatternKind::Bool(b) => Some(Const::Bool(b)),
-                PatternKind::Variant(of, variant) => Some(Const::Enum(of, variant)),
+            let (pattern, at) = (arm.pattern.kind, arm.pattern.span);
+            let next = if i + 1 < arms.len() && pattern != PatternKind::Wild {
+                let body = self.new_block(arm.span);
+                let next = self.new_block(arm.span);
+                match pattern {
+                    PatternKind::Bool(b) => self.compare(CmpOp::Eq, s, Operand::Const(Const::Bool(b)), body, next, at),
+                    PatternKind::Variant(of, v) => {
+                        self.compare(CmpOp::Eq, s, Operand::Const(Const::Enum(of, v)), body, next, at);
+                    }
+                    PatternKind::Some(_) => self.is_none(s, next, body, at),
+                    PatternKind::None => self.is_none(s, body, next, at),
+                    PatternKind::Wild => unreachable!("tested above"),
+                }
+                self.current = body;
+                Some(next)
+            } else {
+                None
             };
-            match pattern.filter(|_| i + 1 < arms.len()) {
-                Some(c) => {
-                    let body = self.new_block(arm.span);
-                    let next = self.new_block(arm.span);
-                    self.compare(CmpOp::Eq, s, Operand::Const(c), body, next, arm.pattern.span);
-                    self.current = body;
-                    run(self, &arm.body);
-                    self.goto(join, arm.span);
-                    self.current = next;
-                }
-                None => {
-                    run(self, &arm.body);
-                    self.goto(join, arm.span);
-                    break;
-                }
+            if let PatternKind::Some(Some(l)) = pattern {
+                let local = self.declare(l);
+                let payload = self.payload(s);
+                self.push(Stmt::Assign {
+                    dst: Place::Slot(local),
+                    rv: Rvalue::Use(Operand::Part(payload)),
+                    span: at,
+                });
+            }
+            run(self, &arm.body);
+            self.goto(join, arm.span);
+            match next {
+                Some(next) => self.current = next,
+                None => break,
             }
         }
         self.current = join;
+    }
+
+    /// Branches to `then` if the `Option` `s` is `None`, and to `else_` if it has a value: on
+    /// its tag, or on whether its word is the one its payload doesn't use.
+    fn is_none(&mut self, s: Operand, then: BlockId, else_: BlockId, span: Span) {
+        let ty = self.operand_ty(s);
+        let Ty::Option(payload) = self.types.get(ty) else {
+            unreachable!("HIR checked that `None` matches an `Option`")
+        };
+        match self.types.option_layout(payload) {
+            OptionLayout::Niche { .. } => {
+                self.compare(CmpOp::Eq, s, Operand::Const(Const::None(payload)), then, else_, span);
+            }
+            OptionLayout::Tagged { tag } => {
+                let tag = self.part(s, tag, TyId::BOOL);
+                self.terminate(Terminator::Branch {
+                    cond: Cond::Test(Operand::Part(tag)),
+                    then: else_,
+                    else_: then,
+                    span,
+                });
+            }
+        }
+    }
+
+    /// The payload of the `Option` `s`: its first words.
+    fn payload(&self, s: Operand) -> Part {
+        let Ty::Option(payload) = self.types.get(self.operand_ty(s)) else {
+            unreachable!("HIR checked that `Some` matches an `Option`")
+        };
+        self.part(s, 0, payload)
+    }
+
+    /// `dst = Some(value)`: the payload, then the tag if it has one. The value is evaluated
+    /// first, so it may read `dst`.
+    fn some(&mut self, dst: Place, ty: TyId, value: &hir::Expr, span: Span) {
+        let Ty::Option(payload) = self.types.get(ty) else {
+            unreachable!("HIR checked that `Some` is an `Option`")
+        };
+        let value = self.value(value);
+        let whole = dst.operand();
+        self.push(Stmt::Assign {
+            dst: Place::Part(self.part(whole, 0, payload)),
+            rv: Rvalue::Use(value),
+            span,
+        });
+        if let OptionLayout::Tagged { tag } = self.types.option_layout(payload) {
+            self.push(Stmt::Assign {
+                dst: Place::Part(self.part(whole, tag, TyId::BOOL)),
+                rv: Rvalue::Use(Operand::Const(Const::Bool(true))),
+                span,
+            });
+        }
+    }
+
+    /// `dst = None`: the word no payload has, or a false tag. The payload of a tagged `None` is
+    /// left as it was: nothing reads it.
+    fn none(&mut self, dst: Place, ty: TyId, span: Span) {
+        let Ty::Option(payload) = self.types.get(ty) else {
+            unreachable!("HIR checked that `None` is an `Option`")
+        };
+        let (dst, value) = match self.types.option_layout(payload) {
+            OptionLayout::Niche { .. } => (dst, Const::None(payload)),
+            OptionLayout::Tagged { tag } => (Place::Part(self.part(dst.operand(), tag, TyId::BOOL)), Const::Bool(false)),
+        };
+        self.push(Stmt::Assign {
+            dst,
+            rv: Rvalue::Use(Operand::Const(value)),
+            span,
+        });
+    }
+
+    /// The type of the value `op`, which is in a slot.
+    fn operand_ty(&self, op: Operand) -> TyId {
+        match op {
+            Operand::Slot(s) => self.slots[s].ty,
+            Operand::Part(p) => p.ty,
+            Operand::Const(_) => unreachable!("only a slot or a part of one is asked its type"),
+        }
+    }
+
+    /// The value of type `ty` `word` words into `base`, which is in a slot.
+    fn part(&self, base: Operand, word: u32, ty: TyId) -> Part {
+        let (slot, at) = match base {
+            Operand::Slot(s) => (s, 0),
+            Operand::Part(p) => (p.slot, p.word),
+            Operand::Const(_) => unreachable!("a constant has no parts"),
+        };
+        Part {
+            slot,
+            word: at + u8::try_from(word).expect("a value is a few words"),
+            ty,
+        }
     }
 
     /// `dst = clamp(value, lo, hi)`: `value`, raised to `lo` if it's below it, then lowered to
@@ -489,6 +612,16 @@ impl Builder<'_> {
                 kind: Conversion::Widen,
             } if self.types.get(operand.ty).num() == self.types.get(e.ty).num() => Some(self.value(operand)),
             ExprKind::Variant { of, variant } => Some(Operand::Const(Const::Enum(*of, *variant))),
+            ExprKind::None => match self.types.get(e.ty) {
+                Ty::Option(payload) if matches!(self.types.option_layout(payload), OptionLayout::Niche { .. }) => {
+                    Some(Operand::Const(Const::None(payload)))
+                }
+                _ => {
+                    let dst = self.temp(e.ty, e.span);
+                    self.none(Place::Slot(dst), e.ty, e.span);
+                    Some(Operand::Slot(dst))
+                }
+            },
             ExprKind::SetRaw { slot, value } => {
                 let value = self.value(value);
                 self.push(Stmt::SetRaw {
@@ -585,10 +718,12 @@ impl Builder<'_> {
                 Place::Part(_) => Rvalue::Use(self.value(e)),
             },
             ExprKind::Record { fields, .. } => return self.record(dst, e.ty, fields, span),
+            ExprKind::Some(value) => return self.some(dst, e.ty, value, span),
+            ExprKind::None => return self.none(dst, e.ty, span),
             ExprKind::Clamp { value, lo, hi } => return self.clamp(dst, e.ty, value, lo, hi, span),
             ExprKind::Match { scrutinee, arms } => {
                 // The arms are tested before any is run, so an arm may read `dst`.
-                let s = self.value(scrutinee);
+                let s = self.scrutinee(scrutinee);
                 return self.arms(s, arms, span, |b, body| b.assign(dst, body));
             }
             ExprKind::Unary { op: UnOp::Not, .. } | ExprKind::Compare { .. } | ExprKind::Logic { .. } => {
@@ -629,21 +764,11 @@ impl Builder<'_> {
 
     /// Field `field` of the record `base` is: a part of the same slot, further in.
     fn field(&self, base: Operand, field: FieldIdx) -> Part {
-        let (slot, word, ty) = match base {
-            Operand::Slot(s) => (s, 0, self.slots[s].ty),
-            Operand::Part(p) => (p.slot, p.word, p.ty),
-            Operand::Const(_) => unreachable!("no constant is a record"),
-        };
-        let Ty::Record(r) = self.types.get(ty) else {
+        let Ty::Record(r) = self.types.get(self.operand_ty(base)) else {
             unreachable!("HIR checked that a field is of a record")
         };
         let f = &self.types.record_def(r).fields[field];
-        let offset = u8::try_from(f.offset).expect("a record is a few words");
-        Part {
-            slot,
-            word: word + offset,
-            ty: f.ty,
-        }
+        self.part(base, f.offset, f.ty)
     }
 
     /// `dst = R { f: e, … }`: each field written in turn, and a field that is a record literal

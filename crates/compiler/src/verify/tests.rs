@@ -965,3 +965,83 @@ fn hir_only_a_var_or_its_field_is_assigned() {
         };
     });
 }
+
+const OPTION_PROGRAM: &str = "
+state main () [] {
+    var o: Option<int> = Some(1);
+    match o {
+        Some(n) => { o = None; }
+        None => { o = Some(2); }
+    }
+    let p: Option<bool> = None;
+    done;
+}
+";
+
+fn option_compiled() -> Compilation {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", OPTION_PROGRAM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    c
+}
+
+fn option_hir_breaks(what: &str, f: impl FnOnce(&mut Hir)) {
+    let c = option_compiled();
+    let mut hir = c.hir.unwrap();
+    f(&mut hir);
+    assert_reports(&hir.verify(&c.types), Where::Hir(Some(FnId::new(MAIN))), what);
+}
+
+#[test]
+fn option_program_verifies() {
+    let c = option_compiled();
+    assert_eq!(c.hir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.mir.as_ref().unwrap().verify(&c.types), []);
+    assert_eq!(c.lir.as_ref().unwrap().verify(), []);
+}
+
+#[test]
+fn hir_some_binds_a_pattern_local_of_the_payload() {
+    // l0 is `o`, l1 the `n` that `Some(n)` binds.
+    option_hir_breaks("a pattern can't match a `Option<int>`", |h| {
+        fun(h, MAIN).locals[LocalId::new(1)].kind = LocalKind::Var;
+    });
+}
+
+#[test]
+fn hir_some_holds_its_payload() {
+    option_hir_breaks("a `Some` has the wrong type", |h| {
+        let StmtKind::Let { init, .. } = &mut fun(h, MAIN).body.stmts[0].kind else {
+            unreachable!()
+        };
+        let ExprKind::Some(value) = &mut init.kind else {
+            unreachable!()
+        };
+        value.ty = TyId::BOOL;
+    });
+}
+
+#[test]
+fn mir_none_is_a_constant_only_with_a_niche() {
+    let c = option_compiled();
+    let mut mir = c.mir.unwrap();
+    let none = body(&mut mir, MAIN)
+        .blocks
+        .iter_mut()
+        .flat_map(|b| &mut b.stmts)
+        .find_map(|s| match s {
+            Stmt::Assign {
+                rv: Rvalue::Use(mir::Operand::Const(c @ mir::Const::None(_))),
+                ..
+            } => Some(c),
+            _ => None,
+        })
+        .expect("`p = None` is a constant");
+    *none = mir::Const::None(TyId::INT);
+    assert_reports(
+        &mir.verify(&c.types),
+        Where::Mir(Some(BodyId::new(MAIN))),
+        "has no None constant",
+    );
+}

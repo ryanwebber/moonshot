@@ -119,9 +119,12 @@ enum Place {
     MatchArm { first: usize },
     /// A field of a record literal, or `a.f = …`.
     Field { record: RecordId, field: FieldIdx },
+    /// The value of a `Some` that goes in a place of this `Option` type.
+    Payload(TyId),
 }
 
-/// What a literal takes its type from (semantics 2.3), and a quotient its scale (3.1).
+/// What a literal takes its type from (semantics 2.3), a quotient its scale (3.1), and `None`
+/// its type.
 #[derive(Debug, Clone, Copy)]
 enum Hint {
     /// Nothing: a whole literal is an `int`, and a fraction is an error.
@@ -130,6 +133,11 @@ enum Hint {
     Num(Num),
     /// An operand of `*` or `/`: a literal gets the smallest `sp` that holds it.
     Factor,
+    /// A place whose type had an error: a literal takes the smallest `sp` that holds it, as for
+    /// [`Hint::Factor`], and a `None` is not reported again.
+    Error,
+    /// The `Option` type of the place it goes: what `None` is, and `Some`'s value converts to.
+    Option(TyId),
 }
 
 impl Checker<'_> {
@@ -213,6 +221,8 @@ impl Checker<'_> {
             },
             StmtKind::Match { scrutinee, arms } => {
                 let scrutinee = self.value(scrutinee, Hint::None);
+                let patterns: Vec<_> = arms.iter().map(|a| a.pattern).collect();
+                let covered = self.patterns(&scrutinee, &patterns);
                 let arms: Vec<_> = arms
                     .into_iter()
                     .map(|arm| Arm {
@@ -220,8 +230,7 @@ impl Checker<'_> {
                         ..arm
                     })
                     .collect();
-                let patterns: Vec<_> = arms.iter().map(|a| a.pattern).collect();
-                match self.patterns(&scrutinee, &patterns) {
+                match covered {
                     Ok(()) => StmtKind::Match { scrutinee, arms },
                     Err(reported) => StmtKind::Expr(error_expr(reported, span)),
                 }
@@ -280,9 +289,13 @@ impl Checker<'_> {
     fn hint(&self, ty: TyId) -> Hint {
         // A place whose type had an error takes any literal, which is then not reported again.
         if ty == TyId::ERROR {
-            return Hint::Factor;
+            return Hint::Error;
         }
-        self.types.get(ty).number().map_or(Hint::None, Hint::Num)
+        match self.types.get(ty) {
+            Ty::Num(n) => Hint::Num(n),
+            Ty::Option(_) => Hint::Option(ty),
+            _ => Hint::None,
+        }
     }
 
     /// What `place` is declared, for a note: "`a` is declared `sp<B9, m/s>`".
@@ -317,6 +330,7 @@ impl Checker<'_> {
             Place::ClampEnd(which) => format!("`clamp`'s `{which}` converts to its value's type, `{ty}`"),
             Place::MatchArm { first } => format!("{} is `{ty}`", Self::first_arm(first)),
             Place::Field { record, field } => format!("{} is `{ty}`", self.field_name(record, field)),
+            Place::Payload(option) => format!("`{}` holds `{ty}`", self.types.display(option)),
         }
     }
 
@@ -342,6 +356,7 @@ impl Checker<'_> {
             Place::ClampEnd(_) => format!("`clamp`'s value {is_in}"),
             Place::MatchArm { first } => format!("{} {is_in}", Self::first_arm(first)),
             Place::Field { record, field } => format!("{} {is_in}", self.field_name(record, field)),
+            Place::Payload(option) => format!("the value of `{}` {is_in}", self.types.display(option)),
         }
     }
 
@@ -487,6 +502,9 @@ impl Checker<'_> {
             ExprKind::Mul { lhs, rhs } => self.product(*lhs, *rhs, span),
             ExprKind::Div { lhs, rhs, guard } => self.quotient(*lhs, *rhs, guard, span, hint),
             ExprKind::Compare { op, lhs, rhs } => {
+                if let Some(none) = [&lhs, &rhs].into_iter().find(|side| matches!(side.kind, ExprKind::None)) {
+                    return error_expr(self.no_option_compare(op, none.span), span);
+                }
                 let (lhs, rhs) = self.operands(*lhs, *rhs, Hint::None);
                 self.compare(op, lhs, rhs, span)
             }
@@ -514,6 +532,8 @@ impl Checker<'_> {
                 span: name_span,
             } => self.field(*base, name, name_span, span),
             ExprKind::Record { of, fields } => self.record(of, fields, span),
+            ExprKind::Some(value) => self.some(*value, span, hint),
+            ExprKind::None => self.none(span, hint),
             ExprKind::Field { .. } => unreachable!("only typeck finds fields"),
             ExprKind::Error(reported) => error_expr(reported, span),
             ExprKind::Num(_) | ExprKind::Convert { .. } => unreachable!("only typeck makes numbers and conversions"),
@@ -552,6 +572,50 @@ impl Checker<'_> {
     }
 
     /// `R { f: e, … }`: each value converts to its field's type.
+    /// `Some(e)`: an `Option` of the place's type, if it has one, which `e` converts to, or else
+    /// of `e`'s.
+    fn some(&mut self, value: Expr, span: Span, hint: Hint) -> Expr {
+        let (value, ty) = if let Hint::Option(option) = hint {
+            let Ty::Option(payload) = self.types.get(option) else {
+                unreachable!("an `Option` hint is an `Option`")
+            };
+            let value = self.value(value, self.hint(payload));
+            (self.coerce(value, payload, Place::Payload(option)), option)
+        } else {
+            let value = self.value(value, Hint::None);
+            let ty = if value.ty == TyId::ERROR {
+                TyId::ERROR
+            } else {
+                self.types.intern(Ty::Option(value.ty))
+            };
+            (value, ty)
+        };
+        if let ExprKind::Error(reported) = value.kind {
+            return error_expr(reported, span);
+        }
+        self.typed(ExprKind::Some(Box::new(value)), ty, span)
+    }
+
+    /// `None`, which takes its type from its place: nothing else says what it's an `Option` of.
+    fn none(&mut self, span: Span, hint: Hint) -> Expr {
+        if let Hint::Option(option) = hint {
+            return self.typed(ExprKind::None, option, span);
+        }
+        if matches!(hint, Hint::Error) {
+            return error_expr(self.reported(), span);
+        }
+        let reported = self.error(
+            Diagnostic::error(
+                Code::UntypedNone,
+                "`None` needs a type from its place",
+                span,
+                "nothing says what this is an `Option` of",
+            )
+            .with_help("put it where an `Option` goes, as in `let a: Option<Rate> = None;`"),
+        );
+        error_expr(reported, span)
+    }
+
     fn record(&mut self, of: RecordId, fields: Vec<FieldValue>, span: Span) -> Expr {
         let fields: Vec<FieldValue> = fields
             .into_iter()
@@ -604,7 +668,10 @@ impl Checker<'_> {
     /// operand of `+`. When every arm is a literal, they take their type from the place.
     fn match_value(&mut self, scrutinee: Expr, arms: Vec<Arm<Expr>>, span: Span, hint: Hint) -> Expr {
         let scrutinee = self.value(scrutinee, Hint::None);
-        let is_literal = |e: &Expr| matches!(e.kind, ExprKind::Literal(_));
+        let patterns: Vec<_> = arms.iter().map(|a| a.pattern).collect();
+        let covered = self.patterns(&scrutinee, &patterns);
+        // `None` takes its type from the other arms, as a literal does.
+        let is_literal = |e: &Expr| matches!(e.kind, ExprKind::Literal(_) | ExprKind::None);
         let (literals, others): (Vec<_>, Vec<_>) = arms.into_iter().enumerate().partition(|(_, a)| is_literal(&a.body));
         let mut checked: Vec<(usize, Arm<Expr>)> = others
             .into_iter()
@@ -628,8 +695,7 @@ impl Checker<'_> {
                 ..a
             })
             .collect();
-        let patterns: Vec<_> = arms.iter().map(|a| a.pattern).collect();
-        if let Err(reported) = self.patterns(&scrutinee, &patterns) {
+        if let Err(reported) = covered {
             return error_expr(reported, span);
         }
         if let Some(reported) = arms.iter().find_map(|a| match a.body.kind {
@@ -647,8 +713,19 @@ impl Checker<'_> {
     }
 
     /// Checks a `match`'s patterns against its scrutinee (semantics 4): that each can match its
-    /// type, that each arm can be reached, and that together they match every value.
+    /// type, that each arm can be reached, and that together they match every value. It gives the
+    /// names the patterns bind their types first: the scrutinee's payload, or `Error` if it has
+    /// none, which is reported here.
     fn patterns(&mut self, scrutinee: &Expr, patterns: &[Pattern]) -> Result<(), ErrorReported> {
+        let payload = match self.types.get(scrutinee.ty) {
+            Ty::Option(payload) => payload,
+            _ => TyId::ERROR,
+        };
+        for p in patterns {
+            if let PatternKind::Some(Some(l)) = p.kind {
+                self.locals[l].ty = payload;
+            }
+        }
         if let ExprKind::Error(reported) = scrutinee.kind {
             return Err(reported);
         }
@@ -660,15 +737,19 @@ impl Checker<'_> {
         for p in patterns {
             let matches = match p.kind {
                 PatternKind::Wild => None,
-                PatternKind::Bool(_) => Some(TyId::BOOL),
-                PatternKind::Variant(of, _) => Some(self.types.intern(Ty::Enum(of))),
+                PatternKind::Bool(_) => (ty != TyId::BOOL).then(|| "a `bool`".to_string()),
+                PatternKind::Variant(of, _) => {
+                    let other = self.types.intern(Ty::Enum(of));
+                    (other != ty).then(|| format!("a `{}`", self.types.display(other)))
+                }
+                PatternKind::Some(_) | PatternKind::None => (payload == TyId::ERROR).then(|| "an `Option`".to_string()),
             };
-            if let Some(other) = matches.filter(|&other| other != ty) {
+            if let Some(other) = matches {
                 let mut d = Diagnostic::error(
                     Code::BadPattern,
                     format!("this pattern can't match a `{ty_name}`"),
                     p.span,
-                    format!("this matches a `{}`", self.types.display(other)),
+                    format!("this matches {other}"),
                 )
                 .with_secondary(scrutinee.span, format!("this is a `{ty_name}`"));
                 if self.types.get(ty).num().is_some() {
@@ -888,7 +969,7 @@ impl Checker<'_> {
         }
         let scale = match hint {
             Hint::Num(ty) => ty.repr.scale,
-            Hint::None | Hint::Factor => {
+            Hint::None | Hint::Factor | Hint::Error | Hint::Option(_) => {
                 let k = i64::from(a.repr.scale.exponent()) - i64::from(b.repr.scale.exponent());
                 let Some(scale) = scale_in_range(k) else {
                     let reported = self.error(scale_out_of_range(
@@ -933,6 +1014,20 @@ impl Checker<'_> {
             ty: TyId::BOOL,
             span,
         }
+    }
+
+    /// `==` on an `Option`, which a `match` tests instead, so that the value is only read when
+    /// it's there.
+    fn no_option_compare(&mut self, op: CmpOp, span: Span) -> ErrorReported {
+        self.error(
+            Diagnostic::error(
+                Code::TypeMismatch,
+                format!("`{}` can't compare `Option`s", op.symbol()),
+                span,
+                "an `Option`",
+            )
+            .with_help("test it with `match`: `match a { Some(v) => …, None => … }`"),
+        )
     }
 
     /// A comparison. Numbers of different types are compared exactly, both converted to a type
@@ -981,6 +1076,9 @@ impl Checker<'_> {
                     }
                 }
                 unreachable!("one side isn't a number")
+            }
+            _ if matches!(self.types.get(lhs.ty), Ty::Option(_)) => {
+                return error_expr(self.no_option_compare(op, lhs.span), span);
             }
             _ if matches!(self.types.get(lhs.ty), Ty::Record(_)) => {
                 let ty = self.types.display(lhs.ty);
@@ -1186,15 +1284,15 @@ impl Checker<'_> {
         };
         let ty = match hint {
             Hint::Num(num) if converts(num) => num,
-            Hint::Num(_) | Hint::Factor => match smallest(self) {
+            Hint::Num(_) | Hint::Factor | Hint::Error => match smallest(self) {
                 Ok(num) => num,
                 Err(reported) => return error_expr(reported, span),
             },
-            Hint::None if literal.value.is_whole() => Num {
+            Hint::None | Hint::Option(_) if literal.value.is_whole() => Num {
                 repr: arith::Ty::INT,
                 unit: literal.unit,
             },
-            Hint::None => {
+            Hint::None | Hint::Option(_) => {
                 let reported = self.error(
                     Diagnostic::error(
                         Code::UntypedLiteral,

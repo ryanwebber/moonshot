@@ -37,7 +37,7 @@ use crate::{
     mir::{
         self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
     },
-    types::{Ty, TyId, Types},
+    types::{OptionLayout, Ty, TyId, Types},
 };
 
 #[must_use]
@@ -205,14 +205,19 @@ fn at(operand: &Operand, word: u8) -> Operand {
     }
 }
 
-/// A constant's words: `false` is +0 and `true` is +1.
-fn const_words(c: Const) -> Words {
+/// A constant's words: `false` is +0 and `true` is +1, and `None` the word its payload doesn't
+/// use.
+fn const_words(c: Const, types: &Types) -> Words {
     match c {
         Const::Bool(b) => Words::Single(Word::from_bits(u16::from(b))),
         Const::Num(n) => n.words(),
         Const::Enum(_, v) => Words::Single(Word::from_bits(
             u16::try_from(v.index()).expect("an enum has fewer than 2^15 variants"),
         )),
+        Const::None(payload) => match types.option_layout(payload) {
+            OptionLayout::Niche { none } => Words::Single(Word::from_bits(none)),
+            OptionLayout::Tagged { .. } => unreachable!("compiler bug: a tagged `None` constant"),
+        },
     }
 }
 
@@ -313,7 +318,7 @@ impl Lowerer<'_> {
     fn word(&mut self, op: &mir::Operand, word: u8) -> Operand {
         match op {
             mir::Operand::Slot(_) | mir::Operand::Part(_) => at(&self.memory(op), word),
-            mir::Operand::Const(c) => match (const_words(*c), word) {
+            mir::Operand::Const(c) => match (const_words(*c, self.types), word) {
                 (Words::Single(w), 0) => self.word_const(w),
                 (Words::Double(d), 0) => self.word_const(d.hi),
                 (Words::Double(d), 1) => self.word_const(d.lo),
@@ -326,7 +331,7 @@ impl Lowerer<'_> {
     fn pair(&mut self, op: &mir::Operand) -> Operand {
         match op {
             mir::Operand::Slot(_) | mir::Operand::Part(_) => self.memory(op),
-            mir::Operand::Const(c) => self.pool.get(const_words(*c)),
+            mir::Operand::Const(c) => self.pool.get(const_words(*c, self.types)),
         }
     }
 
@@ -346,7 +351,7 @@ impl Lowerer<'_> {
     fn load_negated(&mut self, op: &mir::Operand, span: Span) {
         match op {
             mir::Operand::Const(c) => {
-                let Words::Single(w) = const_words(*c) else {
+                let Words::Single(w) = const_words(*c, self.types) else {
                     unreachable!("compiler bug: {c:?} isn't one word")
                 };
                 let k = self.word_const(negate(w));
@@ -668,7 +673,9 @@ impl Lowerer<'_> {
                 let magnitude = u16::try_from(d.units().unsigned_abs()).expect("an sp is a word");
                 (scratch, self.word_const(Word::from_bits(magnitude - 1)))
             }
-            mir::Operand::Const(Const::Bool(_) | Const::Enum(..)) => unreachable!("compiler bug: a divisor that isn't a number"),
+            mir::Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_)) => {
+                unreachable!("compiler bug: a divisor that isn't a number")
+            }
             mir::Operand::Slot(_) | mir::Operand::Part(_) => {
                 let divisor = self.memory(r);
                 let (nonzero, zero) = (self.local(), self.local());

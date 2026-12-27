@@ -360,4 +360,5 @@ Pattern: Pattern = {
     <lo:@L> "true" <hi:@R> => Pattern { kind: PatternKind::Bool(true), span: Span::new(file, lo, hi) },
     <lo:@L> "false" <hi:@R> => Pattern { kind: PatternKind::Bool(false), span: Span::new(file, lo, hi) },
     <lo:@L> <path:Path> <hi:@R> => Pattern { kind: PatternKind::Path(path), span: Span::new(file, lo, hi) },
+    <lo:@L> <path:Path> "(" <inner:Pattern> ")" <hi:@R> => Pattern { kind: PatternKind::Apply { path, inner: Box::new(inner) }, span: Span::new(file, lo, hi) },
 }

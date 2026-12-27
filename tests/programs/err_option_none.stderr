@@ -1,0 +1,25 @@
+error[E0132]: `None` needs a type from its place
+ --> tests/programs/err_option_none.moon:5:13
+  |
+5 |     let a = None;
+  |             ^^^^ nothing says what this is an `Option` of
+  |
+  = help: put it where an `Option` goes, as in `let a: Option<Rate> = None;`
+
+error[E0132]: `None` needs a type from its place
+ --> tests/programs/err_option_none.moon:8:20
+  |
+8 |         Some(_) => None,
+  |                    ^^^^ nothing says what this is an `Option` of
+  |
+  = help: put it where an `Option` goes, as in `let a: Option<Rate> = None;`
+
+error[E0132]: `None` needs a type from its place
+ --> tests/programs/err_option_none.moon:9:17
+  |
+9 |         None => None,
+  |                 ^^^^ nothing says what this is an `Option` of
+  |
+  = help: put it where an `Option` goes, as in `let a: Option<Rate> = None;`
+
+error: could not compile: 3 errors

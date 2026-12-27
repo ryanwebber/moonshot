@@ -34,7 +34,8 @@ The conventions are the ones in architecture.md section 5.1:
   never `Rc` graphs.
 - Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Bool` and
   `Ty::Num` (`sp<Bk>` and `dp<Bk>`; `int` is `sp<B14>`) and `Ty::Enum(EnumId)`, whose
-  `EnumDef` (its name and variants, `IndexVec<VariantIdx, Symbol>`) is in `Types`, plus `Unit` (a call that returns
+  `EnumDef` (its name and variants, `IndexVec<VariantIdx, Symbol>`) is in `Types`, plus `Ty::Record(RecordId)`,
+  `Ty::Option(TyId)` of its payload (see "Options" under MIR), `Unit` (a call that returns
   nothing), `Error` (an expression that failed to resolve, whose error is already reported) and
   `Unknown` (not type-checked yet). Five have fixed ids: `TyId::UNIT`, `TyId::ERROR`,
   `TyId::INT`, `TyId::BOOL` and `TyId::UNKNOWN`.
@@ -97,6 +98,7 @@ enum ExprKind {
     Variant { of: EnumId, variant: VariantIdx },     // `Phase::Braking`
     Field { base, field: FieldIdx },              // `a.f`: base a record
     Record { of: RecordId, fields: Vec<FieldValue> }, // `R { f: e, … }`: FieldValue { field, value }, each field once, in source order
+    Some(value), None,                              // an `Option`: Some's value has the payload type, None is typed by typeck
     Match { scrutinee, arms: Vec<Arm<Expr>> },       // a `match` with a value; every arm has its type
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
     Unary { op: UnOp, operand },                    // `-` and abs on numbers, `not` on bool
@@ -149,9 +151,18 @@ enum ExprKind {
   isn't a record), and is `ExprKind::Record`. `a.f` resolves only `a`, as `FieldName`; `typeck`,
   knowing `a`'s type, makes it a `Field` or reports E0127 or E0130. An assignment's target is a
   `var` or a field of one, however nested (E0131 otherwise, E0111 for a `let`).
-- `match` arms are `Arm { pattern, body, span }`, and a `Pattern` is `Wild`, `Bool(b)` or
-  `Variant(EnumId, VariantIdx)`. `resolve` turns `Enum::Variant` into a variant wherever a value
-  or a pattern names it (E0122); a bare name as a pattern would bind it, which waits for `Option`.
+- `match` arms are `Arm { pattern, body, span }`, and a `Pattern` is `Wild`, `Bool(b)`,
+  `Variant(EnumId, VariantIdx)`, `None` or `Some(Option<LocalId>)`. `resolve` turns `Enum::Variant`
+  into a variant wherever a value or a pattern names it (E0122). `Some(x)` binds a new local of
+  kind `Bound`, scoped to its arm, which can't be assigned (E0111); `Some(_)` binds nothing. A
+  pattern inside `Some` other than a name or `_` is E0004 for now, and only `Some` takes one in
+  parentheses (E0703). `None` and `Some(e)` are values too: `Some` is a builtin call with one
+  unnamed argument, and `None`, when no local is named that, is `ExprKind::None`.
+  `typeck` types `None` from its place, as a literal is (`Hint::Option`), and E0132 where nothing
+  says what it's an `Option` of; `Some(e)` converts `e` to the payload when the place is an
+  `Option`, and otherwise is an `Option` of `e`'s type. In a value `match`, a `None` arm takes the
+  other arms' type, as a literal one does. An `Option` has no `==` (E0110): it's tested with
+  `match`. Patterns are checked before the arm bodies, so a binding has its type in its body.
   `typeck` checks the patterns in `compiler::pattern`: each can match the scrutinee's type
   (E0703), each arm can be reached (E0702), and together they match every value (E0701, which
   lists what's missing). A value `match` has its first arm's type, and each arm converts to it
@@ -259,11 +270,12 @@ enum ArithMode { Checked, Saturate, Wrap }            // what + and - do when th
 enum Guard { Checked, Saturate }                      // the same for a quotient or a narrowing; nothing wraps them
 enum Operand { Slot(SlotId), Part(Part), Const(Const) }
 enum Place { Slot(SlotId), Part(Part) }              // what an assignment writes
-struct Part { slot: SlotId, word: u8, ty: TyId }      // a field, or a field of one, `word` words into its slot
-enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx) }  // a number is exact; a variant is its index
+struct Part { slot: SlotId, word: u8, ty: TyId }      // a field, an Option's payload or tag, or one of those of one, `word` words into its slot
+enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx), None(TyId) }  // a number is exact; a variant is its index;
+                                                      // None(payload) only for an Option with a niche
 enum Cond {
     Test(Operand),                                    // a bool: true is +1, false +0
-    Compare { op: CmpOp, l: Operand, r: Operand },    // two numbers of one type, or two bools or enums for == and !=
+    Compare { op: CmpOp, l: Operand, r: Operand },    // two numbers of one type, or two bools, enums or niche Options for == and !=
 }
 enum Terminator {
     Goto { target, span },
@@ -307,6 +319,21 @@ reports is about paths.
   written, and it's built in a temp when a value reads the destination's slot (`v = V { x: v.y,
   y: v.x }`). A whole record is a `Use`, which lowering copies word by word (two at a time with
   `DCA`/`DXCH`), and that is also how one is passed to a sub and returned from it.
+- **Options.** An `Option<T>` (`Types::option_layout`) is one of two layouts:
+  - **A niche,** when `T` is an enum or a `bool`: the `Option` is `T`'s one word, a `Some` is the
+    payload itself, and `None` is a word no `T` is: one past the last variant's index, or 2 for a
+    `bool`. It costs no extra word, `None` is the constant `Const::None(T)`, and testing it is one
+    `Compare { Eq }`, as for a variant.
+  - **Tagged,** for any other `T`: `T`'s words, then a `bool` tag word that is true for `Some`.
+    `Some(e)` writes the payload part and then the tag; `None` writes only the tag, leaving the
+    payload as it was, since nothing reads it; a `match` tests the tag with `Cond::Test`.
+  A number has no niche because every bit pattern of its words is a value: an `sp` uses all 15
+  bits, and −0 is a value too (semantics 3.3), the same number as +0 but not a spare word.
+  A record or a nested `Option` has none either, for now: it could borrow a field's, but that
+  would make a field write change whether the whole is `None`. So `Option<int>` is 2 words,
+  `Option<Phase>` 1, and `Option<Option<Phase>>` 2. `Some(x)` in a pattern copies the payload
+  part into `x`'s slot, after its test, before the arm runs; a constant scrutinee goes in a temp
+  first so its parts can be read.
 - A `match` evaluates its scrutinee once, then tests the arms in order, each with a
   `Compare { Eq }` against its pattern's constant, to its body or the next test; `_` needs no
   test. The last arm isn't tested either: typeck proved the `match` exhaustive, so what reaches
@@ -337,7 +364,8 @@ from each caller to each callee.
 - types: an assignment's operands have the type of its slot and its operator takes them, a
   call's arguments have the types of the callee's parameters, and its result slot has the
   callee's return type; a `Test` is a `bool`, a `Compare`'s operands have one type and only
-  `==` and `!=` compare `bool`s and enums, and an enum constant is one of its variants; `+` and `-` take operands of their result's type;
+  `==` and `!=` compare `bool`s, enums and `Option`s with a niche; an enum constant is one of
+  its variants, and a `None` constant is of an `Option` with a niche; `+` and `-` take operands of their result's type;
 - each `return` matches the body's return type;
 - only subs `return`, and only states are `Done`;
 - no reachable block ends in `Unreachable`.
@@ -606,8 +634,8 @@ are fixed there.
 | `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It gives `x`'s type and no range, since there are no ranged types yet. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | Phase 1, step 5: ranged types |
 | `as` between units of one dimension multiplies by the factor (semantics 2.4) | Only a factor of exactly 1 converts (`m*rad` to `m`), with no code. Any other is E0140, with the factor in a note. Literals convert exactly at compile time | When a program needs one at run time: a multiply by the factor's nearest constant, and a range check |
 | Alarm codes are named constants, `alarm(ALM_NEG_ALT)` (semantics 10.1) | A literal, written in octal, `alarm(0o4001)`, or an `int` `const` whose value is one. The compiler's checks' block (030xx) and the runtime's (011xx and 012xx) are refused, so a program's alarm can't be taken for theirs (`compiler::alarm::AlarmCode`) | — |
-| `Rvalue::Field { x, field }` and `Rvalue::Record { fields }` (5.5) | Operands and destinations name words of a slot: `Operand::Part` and `Place::Part`, a `Part { slot, word, ty }`. A field read is an operand, not a statement and a temp, so `a.b.c + 1` is one `AD`; a nested field is one `Part` whatever its depth; and a record literal is one assignment per field, straight into the destination. Option will use the same parts for its tag and payload. Records have no constants: a literal's constant fields are each a `Use` of a `Const` | — (proposed as the design) |
-| `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays | When a `match` long enough to need a table shows up, or an option's payload needs a terminator that binds it |
+| `Rvalue::Field { x, field }` and `Rvalue::Record { fields }` (5.5) | Operands and destinations name words of a slot: `Operand::Part` and `Place::Part`, a `Part { slot, word, ty }`. A field read is an operand, not a statement and a temp, so `a.b.c + 1` is one `AD`; a nested field is one `Part` whatever its depth; and a record literal is one assignment per field, straight into the destination. An `Option`'s payload and tag are parts the same way. Records have no constants: a literal's constant fields are each a `Use` of a `Const` | — (proposed as the design) |
+| `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays An `Option` needs no terminator either: a `Some` pattern's test is a `Compare` on a niche or a `Test` of the tag, and its binding a copy of the payload part after the test | When a `match` long enough to need a table shows up |
 | A `const`'s value is computed at compile time (semantics 1, 2.1.1) | A literal, `true` or `false`, another `const`, or minus a `const` (E0125). No arithmetic, calls or record values | When a program needs a derived constant: fold `+`, `-`, `*` and `/` through the same checks as at run time, failing at compile time instead of raising an alarm |
 | The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | Phases 3 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |

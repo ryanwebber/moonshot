@@ -6,8 +6,9 @@
 //! representation, `agc::arith::Ty`; the unit is only the type checker's. `Ty::Unit` is the type
 //! of a call to a sub that returns nothing, and `Error` the type of an expression that didn't
 //! resolve. An `enum` is one word holding its variant's index; its names are in the table's
-//! `EnumDef`. A record is its fields, in order, and its `RecordDef` says where each is. Ranges
-//! and options will be more fields and variants.
+//! `EnumDef`. A record is its fields, in order, and its `RecordDef` says where each is. An
+//! `Option<T>` is `T` with a tag word after it, or `T` alone when `T` has a word to spare for
+//! `None` (`OptionLayout`). Ranges will be more fields.
 
 use std::{collections::HashMap, fmt};
 
@@ -52,6 +53,19 @@ pub enum Ty {
     Enum(EnumId),
     /// A record: its fields' words, one after another.
     Record(RecordId),
+    /// `Option<T>`, of the payload type `T`: see [`OptionLayout`] for how it's stored.
+    Option(TyId),
+}
+
+/// How an `Option<T>` is stored (docs/ir.md, "Options").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionLayout {
+    /// In `T`'s one word, with `None` a word no `T` is: one past the last variant of an enum, or
+    /// 2 for a `bool`.
+    Niche { none: u16 },
+    /// `T`'s words, then a `bool` word, at `tag`, that is true for `Some`. Every bit pattern of a
+    /// number is a value, so a number has no word to spare.
+    Tagged { tag: u32 },
 }
 
 /// A number type: how it's stored, and what it measures.
@@ -131,6 +145,7 @@ impl fmt::Display for Ty {
             // Only the table knows its name: `Types::display` prints that.
             Ty::Enum(e) => write!(f, "{e}"),
             Ty::Record(r) => write!(f, "{r}"),
+            Ty::Option(t) => write!(f, "Option<{t}>"),
         }
     }
 }
@@ -282,18 +297,46 @@ impl Types {
             Ty::Bool | Ty::Enum(_) => 1,
             Ty::Num(n) => n.words(),
             Ty::Record(r) => self.records[r].words,
+            Ty::Option(t) => match self.option_layout(t) {
+                OptionLayout::Niche { .. } => 1,
+                OptionLayout::Tagged { tag } => tag + 1,
+            },
+        }
+    }
+
+    /// How an `Option` of `payload` is stored.
+    #[must_use]
+    pub fn option_layout(&self, payload: TyId) -> OptionLayout {
+        let none = match self.get(payload) {
+            Ty::Bool => 2,
+            Ty::Enum(e) => self.enums[e].variants.len(),
+            _ => {
+                return OptionLayout::Tagged {
+                    tag: self.words(payload),
+                };
+            }
+        };
+        OptionLayout::Niche {
+            none: u16::try_from(none).expect("an enum has fewer than 2^15 variants"),
         }
     }
 
     /// Whether a value of type `ty` starts `word` words into one of type `whole`: `whole` itself,
-    /// at 0, or a field of it, or a field of one of its fields.
+    /// at 0, or a field of it, or a field of one of its fields, or an `Option`'s payload or tag.
     #[must_use]
     pub fn has_part(&self, whole: TyId, word: u32, ty: TyId) -> bool {
         if word == 0 && whole == ty {
             return true;
         }
-        let Ty::Record(r) = self.get(whole) else {
-            return false;
+        let r = match self.get(whole) {
+            Ty::Record(r) => r,
+            Ty::Option(payload) => {
+                return match self.option_layout(payload) {
+                    OptionLayout::Tagged { tag } if word == tag => ty == TyId::BOOL,
+                    _ => word < self.words(payload) && self.has_part(payload, word, ty),
+                };
+            }
+            _ => return false,
         };
         self.records[r]
             .fields
@@ -307,6 +350,7 @@ impl Types {
         match self.get(id) {
             Ty::Enum(e) => self.enums[e].text.to_string(),
             Ty::Record(r) => self.records[r].text.to_string(),
+            Ty::Option(t) => format!("Option<{}>", self.display(t)),
             ty => ty.to_string(),
         }
     }
@@ -338,6 +382,31 @@ mod tests {
         assert_eq!(types.display(dp).to_string(), "dp<B28>");
         assert_eq!(types.words(dp), 2);
         assert_eq!(types.words(TyId::INT), 1);
+    }
+
+    #[test]
+    fn an_option_uses_a_spare_word_when_its_payload_has_one() {
+        let (mut types, mut interner) = (Types::new(), crate::symbol::Interner::default());
+        let phase = types.new_enum(EnumDef {
+            name: interner.intern("Phase"),
+            text: "Phase".into(),
+            variants: ["A", "B", "C"].map(|v| interner.intern(v)).into_iter().collect(),
+        });
+        let dp = types.num(arith::Ty::dp(Scale::new(28)));
+        let flag = types.intern(Ty::Option(TyId::BOOL));
+        let stage = types.intern(Ty::Option(phase));
+        let time = types.intern(Ty::Option(dp));
+        assert_eq!(types.option_layout(TyId::BOOL), OptionLayout::Niche { none: 2 });
+        assert_eq!(types.option_layout(phase), OptionLayout::Niche { none: 3 });
+        assert_eq!(types.option_layout(dp), OptionLayout::Tagged { tag: 2 });
+        assert_eq!((types.words(flag), types.words(stage), types.words(time)), (1, 1, 3));
+        // An option of an option has no spare word: the inner one's `None` took it.
+        let nested = types.intern(Ty::Option(stage));
+        assert_eq!(types.words(nested), 2);
+        assert!(types.has_part(time, 0, dp) && types.has_part(time, 2, TyId::BOOL));
+        assert!(types.has_part(stage, 0, phase) && !types.has_part(stage, 1, TyId::BOOL));
+        assert!(types.has_part(nested, 0, phase) && types.has_part(nested, 1, TyId::BOOL));
+        assert_eq!(types.display(time).to_string(), "Option<dp<B28>>");
     }
 
     #[test]

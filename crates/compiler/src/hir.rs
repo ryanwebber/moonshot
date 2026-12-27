@@ -120,6 +120,8 @@ pub enum LocalKind {
     Var,
     /// A `for` loop's counter: the loop sets it, the body only reads it.
     For,
+    /// What a pattern binds, such as `v` in `Some(v) => …`: the arm only reads it.
+    Bound,
 }
 
 pub struct Local {
@@ -223,6 +225,10 @@ pub enum ExprKind {
         base: Box<Expr>,
         field: FieldIdx,
     },
+    /// `Some(e)`: an `Option` holding `e`.
+    Some(Box<Expr>),
+    /// `None`: an `Option` with no value, of the type its place has.
+    None,
     /// `R { f: e, … }`: every field of the record `of`, each once, in the order they're written,
     /// which is the order they're evaluated in.
     Record {
@@ -358,6 +364,11 @@ pub enum PatternKind {
     Bool(bool),
     /// `Phase::Braking`, matching that variant of an `enum`.
     Variant(EnumId, VariantIdx),
+    /// `Some(x)`, matching an `Option` that has a value, and binding it to `x`, or to nothing for
+    /// `Some(_)`.
+    Some(Option<LocalId>),
+    /// `None`, matching an `Option` that has no value.
+    None,
 }
 
 pub struct Arg {
@@ -716,6 +727,12 @@ impl Dumper<'_> {
                 self.expr(base);
                 let _ = write!(self.out, ".{}?", self.interner.get(*name));
             }
+            ExprKind::Some(value) => {
+                self.out.push_str("Some(");
+                self.expr(value);
+                self.out.push(')');
+            }
+            ExprKind::None => self.out.push_str("None"),
             ExprKind::Record { of, fields } => {
                 let def = self.types.record_def(*of);
                 let _ = write!(self.out, "{} {{ ", def.text);
@@ -830,6 +847,9 @@ impl Dumper<'_> {
             PatternKind::Wild => "_".to_string(),
             PatternKind::Bool(b) => b.to_string(),
             PatternKind::Variant(of, variant) => self.variant(of, variant),
+            PatternKind::Some(Some(l)) => format!("Some({l})"),
+            PatternKind::Some(None) => "Some(_)".to_string(),
+            PatternKind::None => "None".to_string(),
         }
     }
 
@@ -909,7 +929,7 @@ impl Verifier<'_> {
     }
 
     /// Checks that each pattern can match a value of type `ty`, and that there is at least one.
-    fn arms<'p>(&self, patterns: impl ExactSizeIterator<Item = &'p Pattern>, ty: TyId) -> Result<(), String> {
+    fn arms<'p>(&self, f: &Function, patterns: impl ExactSizeIterator<Item = &'p Pattern>, ty: TyId) -> Result<(), String> {
         if patterns.len() == 0 {
             return Err("a match has no arms".to_string());
         }
@@ -917,6 +937,10 @@ impl Verifier<'_> {
             let fits = match (p.kind, self.types.get(ty)) {
                 (PatternKind::Wild, _) | (PatternKind::Bool(_), Ty::Bool) => true,
                 (PatternKind::Variant(of, v), Ty::Enum(e)) => of == e && v.index() < self.types.enum_def(e).variants.len(),
+                (PatternKind::None | PatternKind::Some(None), Ty::Option(_)) => true,
+                (PatternKind::Some(Some(l)), Ty::Option(payload)) => {
+                    f.locals.get(l).is_some_and(|l| l.kind == LocalKind::Bound && l.ty == payload)
+                }
                 _ => false,
             };
             if !fits {
@@ -1003,7 +1027,7 @@ impl Verifier<'_> {
                 for arm in arms {
                     self.block(f, &arm.body, fail);
                 }
-                self.arms(arms.iter().map(|a| &a.pattern), scrutinee.ty)?;
+                self.arms(f, arms.iter().map(|a| &a.pattern), scrutinee.ty)?;
                 self.expr(f, scrutinee)
             }
             StmtKind::Return(value) => match value {
@@ -1053,6 +1077,12 @@ impl Verifier<'_> {
                     _ => Err(format!("bad field {field} of {r}")),
                 }
             }
+            ExprKind::Some(value) => match self.types.get(e.ty) {
+                Ty::Option(payload) if payload == value.ty => self.expr(f, value),
+                _ => Err("a `Some` has the wrong type".to_string()),
+            },
+            ExprKind::None if matches!(self.types.get(e.ty), Ty::Option(_)) => Ok(()),
+            ExprKind::None => Err("a `None` that isn't an `Option`".to_string()),
             ExprKind::Record { of, fields } => {
                 let def = self.types.record_def(*of);
                 if self.types.get(e.ty) != Ty::Record(*of) {
@@ -1072,7 +1102,7 @@ impl Verifier<'_> {
                 Ok(())
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.arms(arms.iter().map(|a| &a.pattern), scrutinee.ty)?;
+                self.arms(f, arms.iter().map(|a| &a.pattern), scrutinee.ty)?;
                 if arms.iter().any(|a| a.body.ty != e.ty) {
                     return Err("a match arm has the wrong type".to_string());
                 }
@@ -1149,7 +1179,7 @@ impl Verifier<'_> {
                 let comparable = match self.types.get(lhs.ty) {
                     Ty::Num(_) => true,
                     Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) => false,
+                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));
