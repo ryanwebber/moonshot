@@ -70,8 +70,10 @@ sub calculate_next (current: i15) -> i15 {
 
 ## Getting Started
 
-The compiler is written in Rust (1.85 or newer). It compiles a program to AGC assembly, which the
-[yaYUL](https://www.ibiblio.org/apollo/yaYUL.html) assembler turns into a 'rope' that
+The compiler is written in Rust. It builds with 1.85 or newer, but `rust-toolchain.toml` pins the
+release CI uses (rustup installs it), so clippy says the same here and there.
+
+The compiler compiles a program to AGC assembly, which the [yaYUL](https://www.ibiblio.org/apollo/yaYUL.html) assembler turns into a 'rope' that
 [yaAGC](https://www.ibiblio.org/apollo/yaAGC.html) runs. Both come from the
 [Virtual AGC](https://github.com/virtualagc/virtualagc) project; a script builds them from a
 pinned commit (needs curl, make and a C compiler):
