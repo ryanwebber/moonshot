@@ -51,8 +51,26 @@ pub enum Item {
 pub enum Label {
     /// A body's first instruction.
     Entry(InstanceId),
-    /// A label of the start code: `SYSMAIN` or `SYSEXIT`.
-    Start(&'static str),
+    /// A label of the start code.
+    Start(StartLabel),
+}
+
+/// The labels of the start code, which calls `main` and then goes to the runtime's `EXIT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartLabel {
+    /// The program's entry point.
+    Main,
+    /// Where the program goes when it is done.
+    Exit,
+}
+
+impl StartLabel {
+    pub fn name(self) -> &'static str {
+        match self {
+            StartLabel::Main => agc::runtime::SYSMAIN,
+            StartLabel::Exit => agc::runtime::SYSEXIT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +151,7 @@ impl fmt::Display for Label {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Label::Entry(body) => write!(f, "{body}"),
-            Label::Start(name) => f.write_str(name),
+            Label::Start(start) => f.write_str(start.name()),
         }
     }
 }

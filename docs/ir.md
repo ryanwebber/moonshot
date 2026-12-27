@@ -224,7 +224,7 @@ struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo
 struct CallHeader { ret_words: u8 }                         // 0 for a sub that returns nothing
 struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(name) | Local(name) | Temp
 enum Item { Label(Label), Insn { op: agc::Op, operand: Operand, span: Option<Span> } }
-enum Label { Entry(InstanceId), Start(&'static str) }      // SYSMAIN, SYSEXIT
+enum Label { Entry(InstanceId), Start(StartLabel) }       // StartLabel::Main = SYSMAIN, ::Exit = SYSEXIT
 enum Operand {
     None,
     Slot(SlotRef),          // SlotRef { instance: InstanceId, slot: FrameSlot }

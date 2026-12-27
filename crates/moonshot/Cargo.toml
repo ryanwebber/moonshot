@@ -7,6 +7,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+agc.workspace = true
 compiler.workspace = true
 harness.workspace = true
 syntax.workspace = true

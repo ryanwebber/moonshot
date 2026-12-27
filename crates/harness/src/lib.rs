@@ -36,9 +36,6 @@ pub const TOOLS_DIR_ENV: &str = "MOONSHOT_AGC_TOOLS";
 /// Where `scripts/install-agc-tools.sh` puts the binaries, relative to the repository root.
 const REPO_TOOLS_DIR: &str = ".agc-tools/bin";
 
-/// The label the program jumps to when it is finished (see `embed.agc.in`).
-pub const EXIT_LABEL: &str = "EXIT";
-
 #[derive(Debug, Clone)]
 pub struct Toolchain {
     pub yayul: PathBuf,

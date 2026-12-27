@@ -69,7 +69,7 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap) -> String {
         include_str!("runtime/embed.agc.in"),
         data = data,
         code = code,
-        entrypoint = "SYSMAIN"
+        entrypoint = agc::runtime::SYSMAIN
     )
 }
 
@@ -133,7 +133,7 @@ impl Emitter<'_> {
     fn label(&self, label: &Label) -> String {
         match label {
             Label::Entry(f) => self.layout.entries[*f].clone(),
-            Label::Start(name) => name.to_string(),
+            Label::Start(start) => start.name().to_string(),
         }
     }
 

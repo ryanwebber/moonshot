@@ -16,6 +16,7 @@ use crate::{
     hir::{BinOp, FnKind},
     lir::{
         CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
+        StartLabel,
     },
     mir::{self, AsmOperand, Body, BodyId, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     symbol::Interner,
@@ -40,10 +41,10 @@ pub fn lower(mir: &Mir, types: &Types, interner: &Interner) -> Lir {
         .collect();
 
     let start = vec![
-        Item::Label(Label::Start("SYSMAIN")),
+        Item::Label(Label::Start(StartLabel::Main)),
         insn(Op::Tc, Operand::Label(Label::Entry(instance_of[mir.main])), None),
-        Item::Label(Label::Start("SYSEXIT")),
-        insn(Op::Tc, Operand::Extern("EXIT".to_string()), None),
+        Item::Label(Label::Start(StartLabel::Exit)),
+        insn(Op::Tc, Operand::Extern(agc::runtime::EXIT.to_string()), None),
     ];
     Lir {
         instances,
@@ -119,7 +120,7 @@ fn lower_body(
                 l.emit(Op::Return, Operand::None, *span);
             }
             Terminator::Done { span } => {
-                l.emit(Op::Tc, Operand::Label(Label::Start("SYSEXIT")), *span);
+                l.emit(Op::Tc, Operand::Label(Label::Start(StartLabel::Exit)), *span);
             }
             // Nothing reaches it, so there's nothing to emit.
             Terminator::Unreachable => {}

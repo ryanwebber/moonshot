@@ -108,7 +108,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
 
     let input = input.context("run needs a source file")?;
     if symbols.is_empty() {
-        symbols.push("ASSRTVAL".to_string());
+        symbols.push(agc::runtime::ASSRTVAL.to_string());
     }
 
     let assembly = moonshot::compile_file(&input)?;

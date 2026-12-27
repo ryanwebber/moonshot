@@ -141,10 +141,10 @@ fn exit_idles_without_restarting() {
     let seconds = 0.2;
     let observation = toolchain
         .assemble(assembly, &dir, name)
-        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &Script::for_seconds(seconds).point("SYSEXIT")))
+        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &Script::for_seconds(seconds).point(agc::runtime::SYSEXIT)))
         .unwrap_or_else(|e| panic!("{e:#}"));
     assert!(
-        observation.hits.iter().any(|hit| hit.label == "SYSEXIT"),
+        observation.hits.iter().any(|hit| hit.label == agc::runtime::SYSEXIT),
         "never reached SYSEXIT:\n{}",
         observation.transcript
     );

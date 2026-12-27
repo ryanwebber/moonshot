@@ -3,6 +3,7 @@
 
 pub mod arith;
 pub mod isa;
+pub mod runtime;
 mod word;
 
 pub use isa::{Op, OperandKind};

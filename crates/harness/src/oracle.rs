@@ -6,17 +6,16 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use agc::Word;
+use agc::{
+    Word,
+    runtime::{EXIT, GOJAM},
+};
 use anyhow::{Context, bail};
 
-use crate::{EXIT_LABEL, Rope, Toolchain, debugger::Debugger};
+use crate::{Rope, Toolchain, debugger::Debugger};
 
 /// The AGC's memory cycle time (MCT) is 12 cycles of its 1.024 MHz clock.
 pub const CYCLES_PER_SECOND: f64 = 1_024_000.0 / 12.0;
-
-/// The label of the power-up and restart entry point at 04000 (see `embed.agc.in`). The harness
-/// counts every arrival there after power-up as a restart.
-pub const RESTART_LABEL: &str = "GOJAM";
 
 /// AGC time, in MCTs, for `seconds` of simulated time.
 pub fn cycles(seconds: f64) -> u64 {
@@ -47,7 +46,7 @@ impl Script {
     /// Runs to `EXIT`, for at most 10 s of AGC time.
     pub fn to_exit() -> Self {
         Self {
-            stop: Some(EXIT_LABEL.to_string()),
+            stop: Some(EXIT.to_string()),
             ..Self::for_seconds(10.0)
         }
     }
@@ -218,7 +217,7 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
     let mut observation = Observation::default();
 
     let stop = script.stop.as_deref();
-    let mut labels: Vec<&str> = std::iter::once(RESTART_LABEL).chain(stop).collect();
+    let mut labels: Vec<&str> = std::iter::once(GOJAM).chain(stop).collect();
     for point in &script.points {
         if !labels.contains(&point.as_str()) {
             labels.push(point);
@@ -261,7 +260,7 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
             bail!("yaAGC stopped for no reason the harness knows: {}", answer.trim());
         }
         if let Some(label) = label {
-            if label == RESTART_LABEL {
+            if label == GOJAM {
                 observation.restarts.push(Restart { cycle, alarm: None });
             }
             if script.points.iter().any(|point| point == label) || Some(label) == stop {
@@ -361,7 +360,7 @@ mod tests {
     fn reads_breakpoint_labels() {
         let answer = "[New Thread 11]\n[Switching to Thread 11]\nBreakpoint 2, EXIT () at add.agc:141\n\
                       141\tEXIT\t\tCS\tNEWJOB\n";
-        assert_eq!(breakpoint_label(answer), Some("EXIT"));
+        assert_eq!(breakpoint_label(answer), Some(EXIT));
         assert_eq!(breakpoint_label("Stopped at cycle 200.\n"), None);
     }
 
