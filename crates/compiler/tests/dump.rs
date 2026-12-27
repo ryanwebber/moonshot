@@ -7,11 +7,11 @@ use syntax::SourceMap;
 
 const PROGRAM: &str = indoc! {"
     state main () [] {
-        let a: WORD = 1;
+        let a: int = 1;
         $tests::exit_with(value: twice(n: a + 2));
     }
 
-    sub twice(n: WORD) -> WORD {
+    sub twice(n: int) -> int {
         return n + n;
     }
 "};
@@ -30,11 +30,11 @@ fn hir() {
         dump(Stage::Hir),
         indoc! {"
             fn0: state main()  // main
-                let l0 a: WORD = 1
+                let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
-            fn1: sub twice(l0 n: WORD) -> WORD
+            fn1: sub twice(l0 n: int) -> int
                 return (l0 + l0)
-            fn2: sub $tests::exit_with(l0 value: WORD)
+            fn2: sub $tests::exit_with(l0 value: int)
                 @asm CAE (l0)
                 @asm XCH ASSRTVAL
                 @asm TC EXIT
@@ -48,25 +48,25 @@ fn mir() {
         dump(Stage::Mir),
         indoc! {"
             body0: state main()  // main
-                s0: WORD  // let a
-                s1: WORD  // temp
-                s2: WORD  // temp
+                s0: int  // let a
+                s1: int  // temp
+                s2: int  // temp
               bb0:
                 s0 = 1
                 s1 = add.wrap s0, 2
                 s2 = call body1 twice(s1)
                 call body2 $tests::exit_with(s2)
                 done
-            body1: sub twice(s0) -> WORD
-                s0: WORD  // param n
-                s1: WORD  // temp
+            body1: sub twice(s0) -> int
+                s0: int  // param n
+                s1: int  // temp
               bb0:
                 s1 = add.wrap s0, s0
                 return s1
               bb1:
                 unreachable
             body2: sub $tests::exit_with(s0)
-                s0: WORD  // param value
+                s0: int  // param value
               bb0:
                 asm CAE (s0)
                 asm XCH ASSRTVAL
@@ -167,7 +167,7 @@ fn assembly() {
             # ...
 
             # STATE main (main.moon:1:7)
-            		# let a: WORD = 1;
+            		# let a: int = 1;
             S0000000	CAF	CONSTS + 0
             		XCH	W0000000 + 0
             		# $tests::exit_with(value: twice(n: a + 2));
@@ -187,7 +187,7 @@ fn assembly() {
             		TC	SYSEXIT
 
             # SUB twice (main.moon:6:5)
-            		# sub twice(n: WORD) -> WORD {
+            		# sub twice(n: int) -> int {
             F0000001	EXTEND
             		QXCH	W0000001 + 0
             		# return n + n;
@@ -202,7 +202,7 @@ fn assembly() {
             		RETURN
 
             # SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
-            		# sub exit_with (value: WORD) {
+            		# sub exit_with (value: int) {
             F0000002	EXTEND
             		QXCH	W0000002 + 0
             		# @asm CAE (value);

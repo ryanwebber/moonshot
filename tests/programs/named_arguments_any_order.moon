@@ -3,6 +3,6 @@ state main () [] {
     $tests::exit_with(value: pick(b: 20, a: 1));
 }
 
-sub pick(a: WORD, b: WORD) -> WORD {
+sub pick(a: int, b: int) -> int {
     return a + b;
 }

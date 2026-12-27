@@ -1,8 +1,8 @@
 error[E0107]: parameter `a` is declared twice
- --> tests/programs/err_duplicate_parameter.moon:4:16
+ --> tests/programs/err_duplicate_parameter.moon:4:15
   |
-4 | sub f(a: WORD, a: WORD) {}
-  |                ^ declared again here
+4 | sub f(a: int, a: int) {}
+  |               ^ declared again here
   |       - first declared here
 
 error: could not compile: 1 error

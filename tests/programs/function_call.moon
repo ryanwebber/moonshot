@@ -3,6 +3,6 @@ state main () [] {
     $tests::exit_with(value: test());
 }
 
-sub test() -> WORD {
+sub test() -> int {
     return 5678;
 }

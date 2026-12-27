@@ -18,7 +18,7 @@ fn errors_in_several_functions_are_all_reported() {
             $tests::exit_with(value: missing);
         }
 
-        sub f() -> WORD {
+        sub f() -> int {
             return g();
         }
     "};
@@ -49,11 +49,11 @@ fn recursion_points_at_every_call_in_the_cycle() {
             $tests::exit_with(value: even(n: 1));
         }
 
-        sub even(n: WORD) -> WORD {
+        sub even(n: int) -> int {
             return odd(n: n);
         }
 
-        sub odd(n: WORD) -> WORD {
+        sub odd(n: int) -> int {
             return even(n: n);
         }
     "};

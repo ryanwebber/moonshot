@@ -3,6 +3,6 @@ state main () [] {
     $tests::exit_with(value: sum(a: 1));
 }
 
-sub sum(a: WORD, b: WORD) -> WORD {
+sub sum(a: int, b: int) -> int {
     return a + b;
 }

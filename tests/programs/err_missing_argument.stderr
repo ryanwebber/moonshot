@@ -4,7 +4,7 @@ error[E0203]: call to `sum` is missing parameter `b`
 3 |     $tests::exit_with(value: sum(a: 1));
   |                              ^^^^^^^^^ missing `b`
 ...
-6 | sub sum(a: WORD, b: WORD) -> WORD {
+6 | sub sum(a: int, b: int) -> int {
   |     --- `sum` is defined here
 
 error: could not compile: 1 error

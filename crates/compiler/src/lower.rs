@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_state_has_no_call_header() {
-        let c = compiled("state main () [] { let a: WORD = 1; }\n");
+        let c = compiled("state main () [] { let a: int = 1; }\n");
         let (header, slots) = frame_of(&c, "main");
         assert_eq!(header, None);
         assert_eq!(slots, [(1, "local", "a".to_string())]);
@@ -269,9 +269,9 @@ mod tests {
     #[test]
     fn a_sub_returns_as_many_words_as_its_type() {
         let c = compiled(
-            "state main () [] { nothing(); let b: WORD = one(); }\n\
+            "state main () [] { nothing(); let b: int = one(); }\n\
              sub nothing() {}\n\
-             sub one() -> WORD { return 1; }\n",
+             sub one() -> int { return 1; }\n",
         );
         assert_eq!(frame_of(&c, "nothing").0, Some(CallHeader { ret_words: 0 }));
         assert_eq!(frame_of(&c, "one").0, Some(CallHeader { ret_words: 1 }));
@@ -281,7 +281,7 @@ mod tests {
     fn parameters_come_first_in_order() {
         let c = compiled(
             "state main () [] { f(x: 1, y: 2); }\n\
-             sub f(x: WORD, y: WORD) { let z: WORD = x + y; }\n",
+             sub f(x: int, y: int) { let z: int = x + y; }\n",
         );
         let (_, slots) = frame_of(&c, "f");
         let kinds: Vec<(&str, &str)> = slots.iter().map(|(_, what, name)| (*what, name.as_str())).collect();
@@ -290,7 +290,7 @@ mod tests {
         assert!(kinds[2..].iter().all(|(what, _)| *what != "param"), "{kinds:?}");
         assert!(
             slots.iter().all(|(words, ..)| *words == 1),
-            "every WORD is one word: {slots:?}"
+            "every int is one word: {slots:?}"
         );
     }
 }

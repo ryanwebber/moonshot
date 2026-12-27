@@ -1,8 +1,8 @@
 error[E0207]: `f` never returns a value
  --> tests/programs/err_missing_return.moon:4:5
   |
-4 | sub f() -> WORD {
-  |     ^ declared to return WORD
+4 | sub f() -> int {
+  |     ^ declared to return int
   |
   = help: end it with `return <value>;`
 

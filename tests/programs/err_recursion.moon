@@ -3,6 +3,6 @@ state main () [] {
     $tests::exit_with(value: f(n: 1));
 }
 
-sub f(n: WORD) -> WORD {
+sub f(n: int) -> int {
     return f(n: n);
 }

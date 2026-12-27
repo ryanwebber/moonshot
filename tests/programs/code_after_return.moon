@@ -4,7 +4,7 @@ state main () [] {
     $tests::exit_with(value: f());
 }
 
-sub f() -> WORD {
+sub f() -> int {
     return 7;
     return 8;
 }

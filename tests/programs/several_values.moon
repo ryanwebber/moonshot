@@ -2,7 +2,7 @@
 // expect: ASSRTVAL = 42
 // expect: KEY = 63
 state main () [] {
-    let p: WORD = 63;
+    let p: int = 63;
     @asm CAE (p);
     @asm XCH KEY;
     $tests::exit_with(value: 42);

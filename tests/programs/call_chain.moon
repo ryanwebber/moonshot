@@ -1,18 +1,18 @@
 // expect: ASSRTVAL = 6
 state main () [] {
-    let x: WORD = first(n: 1);
+    let x: int = first(n: 1);
     $tests::exit_with(value: x);
 }
 
-sub first(n: WORD) -> WORD {
-    let m: WORD = second(n: n + 1);
+sub first(n: int) -> int {
+    let m: int = second(n: n + 1);
     return m + 1;
 }
 
-sub second(n: WORD) -> WORD {
+sub second(n: int) -> int {
     return third(n: n) + n;
 }
 
-sub third(n: WORD) -> WORD {
+sub third(n: int) -> int {
     return n + 1;
 }

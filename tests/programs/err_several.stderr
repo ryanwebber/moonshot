@@ -11,10 +11,10 @@ error[E0105]: unknown sub `g`
    |            ^ nothing by this name to call
 
 error[E0107]: parameter `a` is declared twice
-  --> tests/programs/err_several.moon:14:16
+  --> tests/programs/err_several.moon:14:15
    |
-14 | sub h(a: WORD, a: WORD) {}
-   |                ^ declared again here
+14 | sub h(a: int, a: int) {}
+   |               ^ declared again here
    |       - first declared here
 
 error: could not compile: 3 errors

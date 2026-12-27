@@ -3,10 +3,10 @@ state main () [] {
     $tests::exit_with(value: even(n: 1));
 }
 
-sub even(n: WORD) -> WORD {
+sub even(n: int) -> int {
     return odd(n: n);
 }
 
-sub odd(n: WORD) -> WORD {
+sub odd(n: int) -> int {
     return even(n: n);
 }

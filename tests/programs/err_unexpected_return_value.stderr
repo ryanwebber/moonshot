@@ -4,6 +4,6 @@ error[E0205]: `f` doesn't return a value
 5 |     return 1;
   |            ^ this value has nowhere to go
   |
-  = help: declare the return type: `sub f(…) -> WORD`
+  = help: declare the return type: `sub f(…) -> int`
 
 error: could not compile: 1 error

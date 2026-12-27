@@ -1,6 +1,6 @@
 //! Types, interned into a table so they compare by id.
 //!
-//! Phase 0 has one type of value, `int` (written `WORD` today): a single word at scale B14, no
+//! Phase 0 has one type of value, `int`: a single word at scale B14, no
 //! unit. `Unit` is the type of a call to a sub that returns nothing, and `Error` the type of an
 //! expression that didn't resolve. Phase 1 adds fixed point, units, ranges, records and options
 //! as more variants of `Ty`.
@@ -43,7 +43,7 @@ impl Ty {
     #[must_use]
     pub fn from_source_name(name: &str) -> Option<Ty> {
         match name {
-            "WORD" => Some(Ty::Int),
+            "int" => Some(Ty::Int),
             _ => None,
         }
     }
@@ -54,7 +54,7 @@ impl fmt::Display for Ty {
         f.write_str(match self {
             Ty::Unit => "()",
             Ty::Error => "{error}",
-            Ty::Int => "WORD",
+            Ty::Int => "int",
         })
     }
 }
@@ -112,6 +112,6 @@ mod tests {
         assert_eq!(types.intern(Ty::Int), TyId::INT);
         assert_eq!(types.intern(Ty::Unit), TyId::UNIT);
         assert_eq!(types.get(TyId::ERROR), Ty::Error);
-        assert_eq!(types.display(TyId::INT).to_string(), "WORD");
+        assert_eq!(types.display(TyId::INT).to_string(), "int");
     }
 }

@@ -1,9 +1,9 @@
 state main () [] {
-    let c: WORD = 2;
-    let q: WORD = add(a: 1, b: c);
+    let c: int = 2;
+    let q: int = add(a: 1, b: c);
     $tests::exit_with(value: q);
 }
 
-sub add(a: WORD, b: WORD) -> WORD {
+sub add(a: int, b: int) -> int {
     return a + b;
 }

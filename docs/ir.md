@@ -33,7 +33,7 @@ The conventions are the ones in architecture.md section 5.1:
 - Arenas with typed `u32` ids (`IndexVec<FnId, Function>`, `define_id!` in `syntax::index`),
   never `Rc` graphs.
 - Names are interned as `Symbol`, and types as `TyId`. `compiler::types` has `Ty::Int`, written
-  `WORD`, plus `Unit` (a call that returns nothing) and `Error` (an expression that failed to
+  `int`, plus `Unit` (a call that returns nothing) and `Error` (an expression that failed to
   resolve, whose error is already reported). These three have fixed ids: `TyId::UNIT`,
   `TyId::ERROR` and `TyId::INT`.
 - Every node has a `Span { file, lo, hi }`.
@@ -45,11 +45,11 @@ The example in every section is this program:
 
 ```
 state main () [] {
-    let a: WORD = 1;
+    let a: int = 1;
     $tests::exit_with(value: twice(n: a + 2));
 }
 
-sub twice(n: WORD) -> WORD {
+sub twice(n: int) -> int {
     return n + n;
 }
 ```
@@ -88,7 +88,7 @@ enum ExprKind {
 - The first declares every function in every module, including the stdlib, which is parsed as
   the module `$tests`.
 - The second resolves the bodies. A `let` resolves its initialiser before it binds its name, so
-  `let a: WORD = a + 1;` shadows an outer `a`. Named arguments are matched to parameters here,
+  `let a: int = a + 1;` shadows an outer `a`. Named arguments are matched to parameters here,
   so later layers never see argument names.
 
 Everything wrong with a program's names and types is reported in this pass, as many errors as
@@ -113,9 +113,9 @@ checks:
 **Dump:**
 ```
 fn0: state main()  // main
-    let l0 a: WORD = 1
+    let l0 a: int = 1
     fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
-fn1: sub twice(l0 n: WORD) -> WORD
+fn1: sub twice(l0 n: int) -> int
     return (l0 + l0)
 ```
 
@@ -188,9 +188,9 @@ from each caller to each callee.
 **Dump** of `main`, showing a call:
 ```
 body0: state main()  // main
-    s0: WORD  // let a
-    s1: WORD  // temp
-    s2: WORD  // temp
+    s0: int  // let a
+    s1: int  // temp
+    s2: int  // temp
   bb0:
     s0 = 1
     s1 = add.wrap s0, 2

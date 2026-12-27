@@ -1,7 +1,7 @@
 error[E0004]: state values aren't supported yet
  --> tests/programs/err_state_values.moon:2:16
   |
-2 | state main () [x: WORD = 1;] {}
-  |                ^^^^^^^^^^^^ not supported yet
+2 | state main () [x: int = 1;] {}
+  |                ^^^^^^^^^^^ not supported yet
 
 error: could not compile: 1 error

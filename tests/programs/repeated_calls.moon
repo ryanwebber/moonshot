@@ -4,6 +4,6 @@ state main () [] {
     $tests::exit_with(value: id(x: 1) + id(x: 2));
 }
 
-sub id(x: WORD) -> WORD {
+sub id(x: int) -> int {
     return x;
 }

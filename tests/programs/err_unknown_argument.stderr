@@ -4,7 +4,7 @@ error[E0201]: `sum` has no parameter `c`
 3 |     $tests::exit_with(value: sum(a: 1, b: 2, c: 3));
   |                                              ^ no such parameter
 ...
-6 | sub sum(a: WORD, b: WORD) -> WORD {
+6 | sub sum(a: int, b: int) -> int {
   |     --- `sum` is defined here
 
 error: could not compile: 1 error

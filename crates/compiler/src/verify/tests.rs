@@ -18,11 +18,11 @@ use crate::{
 // fn0/body0/i0 is main, fn1/body1/i1 is twice, fn2/body2/i2 is $tests::exit_with.
 const PROGRAM: &str = "
 state main () [] {
-    let a: WORD = 1;
+    let a: int = 1;
     $tests::exit_with(value: twice(n: a + 2));
 }
 
-sub twice(n: WORD) -> WORD {
+sub twice(n: int) -> int {
     return n + n;
 }
 ";
