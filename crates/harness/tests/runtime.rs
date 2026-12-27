@@ -171,6 +171,19 @@ fn gojam_in_a_commit_redoes_it() {
     assert_eq!((value("OUT"), value("ENTERED"), value("COMMIT1")), (5, 1, 0));
 }
 
+/// A task's commit doesn't disturb a job it interrupts in the middle of a BANKCALL: COMMIT keeps
+/// the job's BUF2 across the SWCALL to the commit routine. Without that the job returns into
+/// COMMIT and the run goes astray.
+#[test]
+fn a_task_commit_keeps_the_jobs_bankcall() {
+    let script = Script::to_exit().max_seconds(1.0).read("TICKS").read("CALLS");
+    let Some(observation) = run("taskcmt", &script) else { return };
+    assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    assert_eq!(observation.value("TICKS").unwrap().bits(), 10);
+    assert!(observation.value("CALLS").unwrap().bits() > 10);
+}
+
 /// Adaptation 3: a group that keeps restarting with no commit in between escalates to an abort
 /// on the restart after RSTLIMIT (3): the program's PROGSAFE, then POODOO with alarm 1110.
 /// Luminary restarts it for ever.

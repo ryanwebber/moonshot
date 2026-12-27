@@ -21,6 +21,12 @@
 #		back. It must lie in banks 0-37, which a CADR reaches
 #		without a superbank, and can't start at 37,3777, whose CADR is -0.
 #
+#		A task commits the same way, in its interrupt. It may have
+#		interrupted a job in the middle of a BANKCALL, whose return is in
+#		BUF2, which SWCALL uses too, so COMMIT keeps BUF2 across the routine
+#		(CMTBUF). A Luminary task calls through IBNKCALL, which uses
+#		RUPTREG3-4 instead, but a commit routine ends at SWRETURN.
+#
 #		CALLING SEQUENCE
 #			INHINT			(STAGING IS COMPLETE)
 #			CAF	CADR		(OF THE COMMIT ROUTINE)
@@ -45,7 +51,14 @@ COMMIT		XCH	Q		# CADR TO Q, RETURN ADDRESS TO A.
 		CA	Q
 		INDEX	CMTGRP
 		TS	COMMIT1 -1	# THE COMMIT IS PENDING, IN ONE TS.
-		TC	SWCALL		# RUN IT. A STILL HOLDS THE CADR.
+		EXTEND			# A TASK'S COMMIT CAN INTERRUPT A JOB IN THE
+		DCA	BUF2		# MIDDLE OF A BANKCALL, WHOSE RETURN IS IN BUF2,
+		DXCH	CMTBUF		# WHICH SWCALL USES: KEEP IT.
+		CA	Q
+		TC	SWCALL		# RUN IT.
+		EXTEND
+		DCA	CMTBUF
+		DXCH	BUF2
 		CA	CMTEB
 		TS	EBANK
 		CAF	ZERO
