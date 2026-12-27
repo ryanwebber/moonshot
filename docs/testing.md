@@ -9,7 +9,8 @@ cargo test
 
 - **Unit tests** in `src/` (parser, label generation, debugger transcript parsing, ones'
   complement decoding).
-- **`tests/programs.rs`** runs every program in `tests/programs/`. Each one says in its leading
+- **`tests/programs.rs`** has one test per program in `tests/programs/`, named `program::<file>`
+  (build.rs generates them, so `cargo test nested_calls` runs one). Each program says in its leading
   `//` comments what should happen:
 
   | Header | Meaning |
@@ -20,9 +21,9 @@ cargo test
 
   Programs run in parallel, each in its own temporary directory with a 10 s limit, so a program
   that never reaches `EXIT` fails instead of hanging. On failure the directory (assembly, listing,
-  rope) is kept and its path printed.
+  rope) is kept and its path printed. Each program is also compiled twice, and the two outputs must
+  be identical.
 - **`examples_compile`**: everything in `examples/` must compile.
-- **`compilation_is_deterministic`**: compiling the same program again gives identical assembly.
 
 To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. Programs
 report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to

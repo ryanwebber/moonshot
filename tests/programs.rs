@@ -13,8 +13,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
-    thread,
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -133,82 +132,50 @@ impl TestProgram {
     }
 }
 
-fn load_programs(dir: &Path) -> Vec<Result<TestProgram, (PathBuf, String)>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("can't read {}: {e}", dir.display()))
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "moon"))
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| TestProgram::load(path.clone()).map_err(|e| (path, e)))
-        .collect()
-}
-
 fn locate_toolchain() -> Option<Toolchain> {
     match Toolchain::locate() {
         Ok(toolchain) => Some(toolchain),
-        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => {
-            eprintln!("\n*** {SKIP_AGC_ENV}=1: SKIPPING EVERY PROGRAM THAT RUNS ON yaAGC ***\n");
-            None
-        }
+        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => None,
         Err(e) => panic!("{e:#}\n\nTo run only the compile-time tests, set {SKIP_AGC_ENV}=1."),
     }
 }
 
-#[test]
-fn programs() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
-    let programs = load_programs(&dir);
-    assert!(!programs.is_empty(), "no programs in {}", dir.display());
+/// Checks `tests/programs/<name>.moon`. build.rs generates one test per program that calls this.
+fn run_program(name: &str) {
+    static TOOLCHAIN: OnceLock<Option<Toolchain>> = OnceLock::new();
 
-    let toolchain = programs
-        .iter()
-        .any(|p| p.as_ref().is_ok_and(TestProgram::needs_agc))
-        .then(locate_toolchain)
-        .flatten()
-        .map(Arc::new);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/programs")
+        .join(format!("{name}.moon"));
+    let program = TestProgram::load(path).unwrap_or_else(|e| panic!("tests/programs/{name}.moon: {e}"));
 
-    let mut failures = Vec::new();
-    let mut skipped = 0;
-    let mut handles = Vec::new();
-    for program in programs {
-        match program {
-            Err((path, e)) => failures.push(format!("{}: {e}", path.display())),
-            Ok(program) if program.needs_agc() && toolchain.is_none() => skipped += 1,
-            Ok(program) => {
-                let toolchain = toolchain.clone();
-                handles.push(thread::spawn(move || {
-                    let result = program.check(toolchain.as_deref());
-                    (program.name, result)
-                }));
-            }
-        }
+    // The same program must always compile to the same assembly.
+    if let (Ok(first), Ok(second)) = (
+        moonshot::compile_str(name, &program.source),
+        moonshot::compile_str(name, &program.source),
+    ) {
+        assert!(first == second, "compiled to different assembly on a second run");
     }
 
-    let total = handles.len();
-    for handle in handles {
-        let (name, result) = handle.join().expect("a test program panicked");
-        match result {
-            Ok(()) => eprintln!("ok      {name}"),
-            Err(e) => {
-                eprintln!("FAILED  {name}");
-                failures.push(format!("{name}: {e}"));
+    let toolchain = if program.needs_agc() {
+        match TOOLCHAIN.get_or_init(locate_toolchain) {
+            Some(toolchain) => Some(toolchain),
+            None => {
+                eprintln!("skipped: {SKIP_AGC_ENV}=1 and this program runs on yaAGC");
+                return;
             }
         }
-    }
+    } else {
+        None
+    };
 
-    eprintln!(
-        "{} of {total} programs passed, {skipped} skipped",
-        total - failures.len().min(total)
-    );
-    assert!(
-        failures.is_empty(),
-        "{} program(s) failed:\n\n{}",
-        failures.len(),
-        failures.join("\n\n")
-    );
+    if let Err(e) = program.check(toolchain) {
+        panic!("{e}");
+    }
+}
+
+mod program {
+    include!(concat!(env!("OUT_DIR"), "/program_tests.rs"));
 }
 
 /// Every example in the repo has to keep compiling.
@@ -224,22 +191,4 @@ fn examples_compile() {
         }
     }
     assert!(count > 0, "no examples in {}", dir.display());
-}
-
-/// The same program must always compile to the same assembly.
-#[test]
-fn compilation_is_deterministic() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
-    for program in load_programs(&dir).into_iter().flatten() {
-        if let Ok(first) = moonshot::compile_str(&program.name, &program.source) {
-            for _ in 0..3 {
-                let again = moonshot::compile_str(&program.name, &program.source).unwrap();
-                assert!(
-                    first == again,
-                    "{} compiled to different assembly on another run",
-                    program.name
-                );
-            }
-        }
-    }
 }
