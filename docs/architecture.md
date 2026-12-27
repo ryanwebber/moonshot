@@ -265,10 +265,11 @@ compares types without them, and `mir_build` turns a conversion that only change
 its operand, so they generate no code (`crates/moonshot/tests/units.rs` checks the words).
 
 Scales and ranges use exact arithmetic (`Fixed128`, an `i128` with a binary point), never
-floats. A `0.6667Hz` literal is converted once, with its rounding error reported if it's too
-large for its scale. *Today* a `Num` has `range: Option<Range>`, and a `Range` is its two ends
-as whole numbers of the representation's unit (an `i32`, 2^-k for `sp<Bk>`): every value a type
-can hold is one of those, so they are exact without `Fixed128`. A range the representation
+floats. A `0.6667Hz` literal is converted once, and is an error unless its type holds it
+exactly or it's written `~0.6667Hz` (semantics 2.3). *Today* a `Num` has `range:
+Option<Range>`, and a `Range` is its two ends as whole numbers of the representation's unit (an
+`i32`, 2^-k for `sp<Bk>`): every value a type can hold is one of those, so they are exact
+without `Fixed128`. A range the representation
 already has is `None`, so `int in -16383..16383` is `int`. MIR slots keep their ranges for range
 analysis, but its verifier compares types without them, as without units.
 

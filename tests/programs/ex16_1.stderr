@@ -1,8 +1,0 @@
-warning[W0001]: `0.1m/s` is 0.09375m/s as an `sp<B9, m/s>`
-  --> tests/programs/ex16_1.moon:33:20
-   |
-33 |     while abs(e) > 0.1m/s bound 8 {
-   |                    ^^^^^^ rounded by 6.3%
-   |
-   = help: a smaller scale has finer steps
-

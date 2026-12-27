@@ -1,0 +1,34 @@
+error[E0209]: `0.3` isn't exact as an `sp<B9>`: the nearest values are 0.28125 and 0.3125
+  --> tests/programs/err_inexact_literal.moon:10:21
+   |
+10 |     let a: sp<B9> = 0.3;
+   |                     ^^^ not exact
+   |
+   = help: write `~0.3` to accept 0.3125, or use a type with a finer scale
+
+error[E0209]: `-0.3` isn't exact as an `sp<B9>`: the nearest values are -0.3125 and -0.28125
+  --> tests/programs/err_inexact_literal.moon:11:21
+   |
+11 |     let b: sp<B9> = -0.3;
+   |                     ^^^^ not exact
+   |
+   = help: write `-~0.3` to accept -0.3125, or use a type with a finer scale
+
+error[E0209]: `15ms` isn't exact as an `sp<B14, cs>`: the nearest values are 1cs and 2cs
+  --> tests/programs/err_inexact_literal.moon:12:26
+   |
+12 |     let t: sp<B14, cs> = 15ms;
+   |                          ^^^^ not exact
+   |
+   = note: `15ms` is 1.5cs
+   = help: write `~15ms` to accept 2cs, or use a type with a finer scale
+
+error[E0209]: `0.1` isn't exact as an `sp<B-3>`: the nearest values are 0.09999847412109375 and 0.100006103515625
+  --> tests/programs/err_inexact_literal.moon:14:30
+   |
+14 |     let tenth: sp<B9> = ok * 0.1;
+   |                              ^^^ not exact
+   |
+   = help: write `~0.1` to accept 0.09999847412109375, or use a type with a finer scale
+
+error: could not compile: 4 errors

@@ -73,7 +73,7 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
 /// "expected `;`", "expected `)` or `,`", "expected one of `a`, `b` or `c`". When every token
 /// that can start a statement (or an expression) is expected, they're named as one.
 fn expected_text(expected: &[String]) -> String {
-    const EXPRESSION: &[&str] = &["identifier", "number", "(", "[", "-", "not", "true", "false"];
+    const EXPRESSION: &[&str] = &["identifier", "number", "(", "[", "-", "~", "not", "true", "false"];
     const STATEMENT: &[&str] = &["let", "var", "return", "done", "@asm", "if", "for", "while", "match"];
     let tokens: Vec<&str> = expected.iter().map(|name| name.trim_matches('"')).collect();
     let has_all = |group: &[&str]| group.iter().all(|t| tokens.contains(t));
@@ -225,7 +225,7 @@ mod tests {
 
     fn shape(expr: &ast::Expr) -> String {
         match &expr.kind {
-            ast::ExprKind::Number(n) => n.value.digits.to_string(),
+            ast::ExprKind::Number(n) => format!("{}{}", if n.approx { "~" } else { "" }, n.value.digits),
             ast::ExprKind::Bool(b) => b.to_string(),
             ast::ExprKind::Name(p) => p.name.name.clone(),
             ast::ExprKind::Call { callee, args } => {
@@ -478,6 +478,22 @@ mod tests {
             .map(|t| (t.op, t.name.name.as_str(), t.name.span.lo))
             .collect();
         assert_eq!(names, [(ast::UnitOp::Mul, "m", 14), (ast::UnitOp::Div, "s", 16)]);
+    }
+
+    #[test]
+    fn a_tilde_marks_a_number_approximate() {
+        // `sub f() { ` is 10 bytes: the `~` is at 10, the unit at 14.
+        let ast::StmtKind::Expr(e) = only_stmt("~0.1m/s;") else {
+            panic!()
+        };
+        let ast::ExprKind::Number(n) = e.kind else { panic!() };
+        assert!(n.approx);
+        assert_eq!((n.span.lo, n.span.hi), (10, 17));
+        assert_eq!(n.unit.unwrap().span.lo, 14);
+        assert_eq!(expr_shape("~0.1 * a"), "(~1 * a)");
+        // Before or after the minus.
+        assert_eq!(expr_shape("~-0.1"), "(-~1)");
+        assert_eq!(expr_shape("-~0.1"), "(-~1)");
     }
 
     #[test]

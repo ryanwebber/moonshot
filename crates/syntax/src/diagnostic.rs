@@ -117,6 +117,8 @@ codes! {
     MissingReturnValue = "E0206",
     MissingReturn = "E0207",
     LiteralOutOfRange = "E0208",
+    /// A literal its type can't hold exactly, written without a `~` to accept the rounding.
+    InexactLiteral = "E0209",
 
     // `@asm`.
     UnknownInstruction = "E0301",
@@ -159,10 +161,10 @@ codes! {
     BadPattern = "E0703",
 
     // Warnings.
-    /// A literal its type rounds by more than 0.1%.
-    LiteralRounded = "W0001",
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.
     CheckAlwaysFails = "W0002",
+    /// A `~` on a literal its type holds exactly.
+    UnneededTilde = "W0003",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

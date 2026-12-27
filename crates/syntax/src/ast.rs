@@ -284,6 +284,8 @@ impl Decimal {
 pub struct Number {
     pub value: Decimal,
     pub unit: Option<UnitRef>,
+    /// Written with a `~` in front: its rounding to its type is accepted.
+    pub approx: bool,
     pub span: Span,
 }
 
@@ -489,6 +491,9 @@ impl std::fmt::Display for Decimal {
 
 impl std::fmt::Display for Number {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.approx {
+            f.write_str("~")?;
+        }
         write!(f, "{}", self.value)?;
         if let Some(unit) = &self.unit {
             write!(f, "{unit}")?;

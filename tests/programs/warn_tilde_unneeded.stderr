@@ -1,0 +1,8 @@
+warning[W0003]: `~0.25` is exact as an `sp<B0>`
+ --> tests/programs/warn_tilde_unneeded.moon:4:27
+  |
+4 |     let quarter: sp<B0> = ~0.25;
+  |                           ^^^^^ `~` not needed
+  |
+  = help: write `0.25`
+

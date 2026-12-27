@@ -69,6 +69,7 @@ extern {
         "}" => Tok::RBrace,
         "[" => Tok::LBracket,
         "]" => Tok::RBracket,
+        "~" => Tok::Tilde,
         "identifier" => Tok::Ident(<&'input str>),
         "number" => Tok::Number(<NumberTok<'input>>),
     }
@@ -282,6 +283,13 @@ Postfix: Expr = {
 
 Atom: Expr = {
     <n:Number> => Expr { span: n.span, kind: ExprKind::Number(n) },
+    // `~0.1m/s`, and `~-0.1m/s`, which is `-~0.1m/s`.
+    <lo:@L> "~" <n:ApproxNumber> <hi:@R> => Expr { span: Span::new(file, lo, hi), kind: ExprKind::Number(Number { span: Span::new(file, lo, hi), ..n }) },
+    <lo:@L> "~" "-" <n:ApproxNumber> <hi:@R> => {
+        let span = Span::new(file, lo, hi);
+        let operand = Expr { span, kind: ExprKind::Number(Number { span, ..n }) };
+        unary(file, lo, hi, UnOp::Neg, operand)
+    },
     <lo:@L> "true" <hi:@R> => Expr { kind: ExprKind::Bool(true), span: Span::new(file, lo, hi) },
     <lo:@L> "false" <hi:@R> => Expr { kind: ExprKind::Bool(false), span: Span::new(file, lo, hi) },
     <lo:@L> <p:Path> <hi:@R> => Expr { kind: ExprKind::Name(p), span: Span::new(file, lo, hi) },
@@ -304,10 +312,15 @@ FieldInit: FieldInit = {
     <lo:@L> <name:Ident> ":" <value:Value> <hi:@R> => FieldInit { name, value, span: Span::new(file, lo, hi) },
 }
 
+ApproxNumber: Number = {
+    <n:Number> => Number { approx: true, ..n },
+}
+
 Number: Number = {
     <lo:@L> <n:"number"> <hi:@R> => Number {
         value: n.value,
         unit: n.unit.map(|(offset, text)| UnitRef::glued(text, file, lo + offset)),
+        approx: false,
         span: Span::new(file, lo, hi),
     },
 }

@@ -78,6 +78,8 @@ pub enum Tok<'input> {
     RBrace,
     LBracket,
     RBracket,
+    /// `~`, before a number literal whose rounding is accepted: `~0.1m/s`.
+    Tilde,
 
     /// A name. May start with `$`, which marks the built-in modules (`$tests`).
     Ident(&'input str),
@@ -147,6 +149,7 @@ impl fmt::Display for Tok<'_> {
             Tok::RBrace => "}",
             Tok::LBracket => "[",
             Tok::RBracket => "]",
+            Tok::Tilde => "~",
             Tok::Ident(text) => text,
             Tok::Number(n) => n.text,
         };
@@ -410,6 +413,7 @@ impl<'input> Lexer<'input> {
             '<' => (Some(Tok::Lt), 1),
             '>' => (Some(Tok::Gt), 1),
             '+' => (Some(Tok::Plus), 1),
+            '~' => (Some(Tok::Tilde), 1),
             '-' => (Some(Tok::Minus), 1),
             '*' => (Some(Tok::Star), 1),
             '/' => (Some(Tok::Slash), 1),
@@ -643,7 +647,7 @@ mod tests {
 
     #[test]
     fn bad_characters_are_reported_and_skipped() {
-        let (tokens, diagnostics) = lex(FileId::new(0), "a # b ~ c @foo !");
+        let (tokens, diagnostics) = lex(FileId::new(0), "a # b ^ c @foo !");
         let tokens: Vec<_> = tokens.into_iter().map(|(_, tok, _)| tok).collect();
         assert_eq!(tokens, vec![Tok::Ident("a"), Tok::Ident("b"), Tok::Ident("c")]);
         let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
@@ -651,7 +655,7 @@ mod tests {
             messages,
             vec![
                 "unexpected character `#`",
-                "unexpected character `~`",
+                "unexpected character `^`",
                 "unknown attribute `@foo`",
                 "unexpected character `!`"
             ]

@@ -225,18 +225,28 @@ number, and an error otherwise.
 A whole number can be written in octal, as the AGC's documents write words and alarm codes: `0o`
 and the digits 0 to 7, such as `0o1202` (642). It has no fraction and no unit.
 
-The compiler rounds a literal to the nearest representable value. It rejects one that doesn't
-fit, and warns when rounding changes the value by more than 0.1%.
+A literal must be exactly a value of its type. One that doesn't fit is an error, and so is one
+that falls between two values: the message names both. Writing `~` in front of the literal
+accepts the nearer of the two (halves round away from zero), so the rounding is always visible
+where it happens. `~` goes on a literal only, and before or after its minus: `~-0.1m/s` and
+`-~0.1m/s` are the same. A `~` on a literal its type holds exactly does nothing, and warns
+(W0003). It doesn't turn a literal that doesn't fit into one that does.
+`0.1` is a value of no scale, since it isn't a sum of halves, quarters and so on: it always
+needs a `~`, in `x * ~0.1` too.
 
 ```moonshot
 let h: Altitude = 15_000.0m;     // stored as 15000 / 2^24
 let r: Rate     = -1.0m/s;
 let bad: Rate   = 600.0m/s;      // error: 600 m/s does not fit sp<B9, m/s> (max 511.97)
-let c: Rate     = 0.3048m/s;     // warning: rounds to 0.3125 m/s (2.5% error); use a finer scale
+let c: Rate     = 0.3048m/s;     // error: between 0.28125 and 0.3125 m/s; use a finer scale, or
+let d: Rate     = ~0.3048m/s;    //   accept 0.3125 m/s with a ~
+let e: Rate     = ~0.5m/s;       // warning: 0.5 m/s is exact, so the ~ isn't needed
 ```
 
 Durations are written with `cs`, `ms`, `s` or `mct`. They're literals like any other: in a `cs`
-context, `2s` is exactly 200 cs, and `15ms` rounds to 2 cs with the usual warning.
+context, `2s` is exactly 200 cs. `15ms` is 1.5 cs, which a `cs` type with whole steps can't hold:
+it's an error, and `~15ms` is 2 cs. A literal converted from another unit of its dimension follows
+the same rule, whatever the conversion: `1ft` as an `sp<B0, m>` is 0.3048 m, so it needs a `~`.
 
 ### 2.4 Conversions
 
@@ -1266,7 +1276,7 @@ sub classify(h: Altitude) -> Phase {
 // Halve an error until it's small: at most 8 times, and say so if that wasn't enough.
 sub settle_error(e0: Rate) -> Rate {
     var e = e0;
-    while abs(e) > 0.1m/s bound 8 {
+    while abs(e) > ~0.1m/s bound 8 {
         e = (e * 0.5) as Rate;                // dp<B9>; range analysis proves it fits: the `as` is free
     } else {
         alarm(ALM_NO_CONVERGE);               // ran out: record it, return what there is
@@ -1294,7 +1304,8 @@ Its build report (`moonshot report`, architecture 5.9) keeps one check and remov
   `-hdot` is never 0; and the `as` in `(e * 0.5) as Rate`, since half a `Rate` is always a
   `Rate`.
 
-The `0.1m/s` in `settle_error` also warns (W0001): it rounds to 0.09375 m/s as a `Rate`.
+The `~` on `~0.1m/s` in `settle_error` is needed: a `Rate` has steps of 1/32 m/s, so 0.1 m/s is
+between 0.09375 and 0.125 m/s, and the `~` accepts 0.09375. Without it, it's an error (E0209).
 
 Compile errors and checks these rules produce (illustrative diagnostics):
 
@@ -1311,7 +1322,9 @@ sub demo(a: Altitude, r: Rate) {
     //                  (a TS skip) is inserted. saturate(r + r) would saturate instead.
 
     let k: Rate = 0.3048m/s;
-    //            ^^^^^^^^^^ warning: rounds to 0.3125 m/s (2.5% error)
+    //            ^^^^^^^^^ error: `0.3048m/s` isn't exact as an `sp<B9, m/s>`: the nearest
+    //                      values are 0.28125m/s and 0.3125m/s. Write `~0.3048m/s` to accept
+    //                      0.3125m/s, or use a type with a finer scale.
 }
 
 state spin () [] {
@@ -1439,7 +1452,7 @@ shared nav: NavState = NavState {             // written by servicer
     at:       0cs,
 };
 
-const PIPA_SCALE: sp<B-4, m/s> = 0.01m/s;    // velocity per LM PIPA pulse
+const PIPA_SCALE: sp<B-4, m/s> = ~0.01m/s;   // velocity per LM PIPA pulse
 
 job servicer {
     priority: 20,
@@ -1490,9 +1503,9 @@ type Cmd    = Rate in -10.0m/s .. 1.0m/s;           // the limits on the command
 type Accel  = sp<B4, m/s2>;
 type Thrust = sp<B16, N> in 4_500.0N .. 27_000.0N;  // about 10% to 60% of the DPS's ~45,000 N
 
-const CLICK:   sp<B0, m/s> = 0.3048m/s;      // 1 ft/s; B0 resolves it to about 0.003%
-const INV_TAU: sp<B0, Hz>  = 0.6667Hz;       // 1 / 1.5 s response time: multiply, don't divide
-const LUNAR_G: Accel       = 1.62m/s2;       // illustrative: the real law uses local gravity
+const CLICK:   sp<B0, m/s> = ~0.3048m/s;     // 1 ft/s; B0 resolves it to about 0.003%
+const INV_TAU: sp<B0, Hz>  = ~0.6667Hz;      // 1 / 1.5 s response time: multiply, don't divide
+const LUNAR_G: Accel       = ~1.62m/s2;      // illustrative: the real law uses local gravity
 
 shared altitude_rate: Option<Rate> = None;    // written by the read_radar task
 shared lm_mass: sp<B15, kg> = 15_000.0kg;     // written by a mass-estimation job (not shown)

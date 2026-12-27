@@ -14,8 +14,8 @@ sub speed(dist: sp<B14, m>, time: sp<B9, s>) -> Rate {
 }
 state main () [] {
     let wait: sp<B14, cs> = 2s;
-    // 15ms is 1.5cs, which rounds to 2 (with a warning).
-    let tick: sp<B14, cs> = 15ms;
+    // 15ms is 1.5cs, which `~` accepts rounding to 2.
+    let tick: sp<B14, cs> = ~15ms;
     let turn: sp<B0, rev> = 90deg;
     let v: Rate = speed(dist: 1_200.0m, time: 120.0s);
     let n: int = 3;

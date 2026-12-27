@@ -2121,6 +2121,7 @@ impl<'ast> Resolver<'_, 'ast> {
             value: n.value,
             negative,
             unit,
+            approx: n.approx,
         }))
     }
 }

@@ -30,7 +30,7 @@ sub classify(h: Altitude) -> Phase {
 // Halve an error until it's small: at most 8 times, and say so if that wasn't enough.
 sub settle_error(e0: Rate) -> Rate {
     var e = e0;
-    while abs(e) > 0.1m/s bound 8 {
+    while abs(e) > ~0.1m/s bound 8 {
         e = (e * 0.5) as Rate;                // dp<B9>; range analysis proves it fits: the `as` is free
     } else {
         alarm(ALM_NO_CONVERGE);               // ran out: record it, return what there is

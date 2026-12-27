@@ -64,6 +64,7 @@ the analyses.
 | E0206 | A sub with a return type returns a value | `err_missing_return_value` |
 | E0207 | Every path through a sub with a return type ends in `return` (found on MIR, so a path after a `return` or a `done` is no path) | `err_missing_return` |
 | E0208 | A literal fits in its type: an `sp<B3>` holds values strictly between -8 and 8, an `int` -16383 to 16383, and a ranged type its range | `err_literal_out_of_range`, `err_scale_literal_too_large`, `err_ranged_types` |
+| E0209 | A literal is exact in its type, after any conversion to its place's unit: `0.1m/s` as an `sp<B9, m/s>` lies between 0.09375 and 0.125, and `15ms` as a `cs` is 1.5. The message names the two nearest values; a `~` in front, `~0.1m/s`, accepts the nearer | `err_inexact_literal` |
 | **`@asm`** | | |
 | E0301 | The instruction is one the compiler knows (`agc::isa`) | `err_asm_unknown_instruction` |
 | E0302 | The operand is the kind the instruction takes: a variable or erasable symbol for erasable memory, a code symbol for a jump | `err_asm_operand`, `err_asm_symbol_kind` |
@@ -86,8 +87,8 @@ the analyses.
 | E0702 | Every arm of a `match` can be reached: the arms above it don't already match all it would | `err_match_unreachable_arm` |
 | E0703 | A pattern can match the scrutinee's type: `true` and `false` a `bool`, `Enum::Variant` that enum; `_` matches anything | `err_match_bad_pattern` |
 | **Warnings** | | |
-| W0001 | A literal its type rounds by more than 0.1% (`0.3` as an `sp<B9>` is 0.3125). A warning doesn't stop the build | `err_scale_literal_too_large` |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
+| W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |
 
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.

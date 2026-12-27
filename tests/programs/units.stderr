@@ -1,8 +1,0 @@
-warning[W0001]: `15ms` is 2.0cs as an `sp<B14, cs>`
-  --> tests/programs/units.moon:18:29
-   |
-18 |     let tick: sp<B14, cs> = 15ms;
-   |                             ^^^^ rounded by 33.3%
-   |
-   = help: a smaller scale has finer steps
-

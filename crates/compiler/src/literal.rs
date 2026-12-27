@@ -1,6 +1,7 @@
-//! Number literals: an exact decimal, rounded to the nearest value of a fixed-point type
-//! (semantics 2.3). A literal with a unit converts exactly to another unit of its dimension
-//! first, so `2s` in a `cs` context is 200 cs.
+//! Number literals: an exact decimal, given the value of a fixed-point type (semantics 2.3). A
+//! literal with a unit converts exactly to another unit of its dimension first, so `2s` in a `cs`
+//! context is 200 cs. A literal the type can't hold exactly is an error unless it's written with
+//! a `~`, which rounds it to the nearest value.
 
 use std::fmt;
 
@@ -13,24 +14,29 @@ use crate::{
 };
 
 /// A number literal as it's written, with the minus in front of it if there is one, and its unit:
-/// `3`, `-0.25`, `1_200.0m`. It has no type until `typeck` gives it one from where it's used.
+/// `3`, `-0.25`, `1_200.0m`, `~0.1m/s`. It has no type until `typeck` gives it one from where
+/// it's used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Literal {
     pub value: Decimal,
     pub negative: bool,
     pub unit: Unit,
+    /// Written with a `~`: rounding it to its type is accepted.
+    pub approx: bool,
 }
 
 impl fmt::Display for Literal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sign = if self.negative { "-" } else { "" };
-        write!(f, "{sign}{}{}", self.value, self.unit)
+        let tilde = if self.approx { "~" } else { "" };
+        write!(f, "{sign}{tilde}{}{}", self.value, self.unit)
     }
 }
 
-/// `literal` as a value of `num`, or the error that it doesn't fit. `num`'s unit is the literal's
-/// or another of its dimension, which it's converted to exactly. Warns when rounding moves it by
-/// more than 0.1%. `span` covers the minus.
+/// `literal` as a value of `num`, or the error that it doesn't fit or isn't exact. `num`'s unit is
+/// the literal's or another of its dimension, which it's converted to exactly. A literal with a
+/// `~` is rounded to the nearest value instead, with a warning if it didn't need to be. `span`
+/// covers the minus and the `~`.
 pub fn typed(literal: Literal, num: Num, span: Span, diagnostics: &mut Diagnostics) -> Result<Fixed, ErrorReported> {
     let ty = num.repr;
     let factor = literal
@@ -81,18 +87,55 @@ pub fn typed(literal: Literal, num: Num, span: Span, diagnostics: &mut Diagnosti
             .with_note(format!("`{num}` holds {} to {}", exact(lo), exact(hi))),
         ));
     }
-    let error = relative_error(numerator, denominator, value);
-    if error > 0.001 {
-        let (units, exponent) = value.exact();
+    let exact_value = is_exact(numerator, denominator, ty);
+    let shown = |v: Fixed| format!("{}{}", exact(v), num.unit);
+    if exact_value && literal.approx {
         diagnostics.warn(
             Diagnostic::warning(
-                Code::LiteralRounded,
-                format!("`{literal}` is {}{} as an `{num}`", decimal(units, exponent), num.unit),
+                Code::UnneededTilde,
+                format!("`{literal}` is exact as an `{num}`"),
                 span,
-                format!("rounded by {:.1}%", error * 100.0),
+                "`~` not needed",
             )
-            .with_help("a smaller scale has finer steps"),
+            .with_help(format!(
+                "write `{}`",
+                Literal {
+                    approx: false,
+                    ..literal
+                }
+            )),
         );
+    } else if !exact_value && !literal.approx {
+        // The value on the literal's other side, if the type (and its range) holds it: one unit
+        // nearer zero if it rounded away from zero, one further otherwise.
+        let away = if literal.negative { -1 } else { 1 };
+        let step = if rounds_up(numerator, denominator, ty) { -away } else { away };
+        let other = Fixed::from_units(ty, value.units() + step).filter(|&v| num.contains(v));
+        let nearest = match other {
+            Some(other) => {
+                let (lo, hi) = if Fixed::compare(other, value).is_lt() {
+                    (other, value)
+                } else {
+                    (value, other)
+                };
+                format!("the nearest values are {} and {}", shown(lo), shown(hi))
+            }
+            None => format!("the nearest value is {}", shown(value)),
+        };
+        let mut d = Diagnostic::error(
+            Code::InexactLiteral,
+            format!("`{literal}` isn't exact as an `{num}`: {nearest}"),
+            span,
+            "not exact",
+        );
+        if let Some(converted) = converted {
+            d = d.with_note(converted);
+        }
+        let approx = Literal { approx: true, ..literal };
+        return Err(diagnostics.emit(d.with_help(format!(
+            "write `{approx}` to accept {}, or use a type with a finer scale",
+            shown(value)
+        ))));
     }
     Ok(value)
 }
@@ -124,21 +167,19 @@ pub fn round(value: Decimal, negative: bool, ty: Ty) -> Option<Fixed> {
 
 /// `numerator / denominator`, negated if `negative`, rounded as [`round`] does.
 fn round_ratio(numerator: u128, denominator: u128, negative: bool, ty: Ty) -> Option<Fixed> {
-    let units = units(numerator, denominator, shift_to_units(ty))?;
+    let units = units(numerator, denominator, shift_to_units(ty))?.rounded();
     let units = i32::try_from(units).ok()?;
     Fixed::from_units(ty, if negative { -units } else { units })
 }
 
-/// How far the rounded value is from the exact one, `numerator / denominator`, as a fraction of
-/// the exact one: 0 for an exact literal, 1 for one that rounds to zero.
-fn relative_error(numerator: u128, denominator: u128, rounded: Fixed) -> f64 {
-    let exact = numerator as f64 / denominator as f64;
-    if exact == 0.0 {
-        return 0.0;
-    }
-    let (units, exponent) = rounded.exact();
-    let rounded = f64::from(units.unsigned_abs()) * 2f64.powi(exponent);
-    (rounded - exact).abs() / exact
+/// Whether `numerator / denominator` is a value of `ty`'s units.
+fn is_exact(numerator: u128, denominator: u128, ty: Ty) -> bool {
+    units(numerator, denominator, shift_to_units(ty)).is_some_and(|u| u.exact)
+}
+
+/// Whether `numerator / denominator` rounds up, away from zero, to a value of `ty`.
+fn rounds_up(numerator: u128, denominator: u128, ty: Ty) -> bool {
+    units(numerator, denominator, shift_to_units(ty)).is_some_and(|u| u.up)
 }
 
 /// The `sp` with the smallest scale that `value` fits, which a literal gets in `*` and `/` when
@@ -177,9 +218,27 @@ fn shift_to_units(ty: Ty) -> i32 {
 /// Larger than any type's units, so rounding can stop once it gets here.
 const TOO_MANY_UNITS: u128 = 1 << 40;
 
-/// `numerator / denominator × 2^shift`, rounded to the nearest whole number, halves up. `None` if
-/// it is at least [`TOO_MANY_UNITS`]. `denominator` is below 2^127.
-fn units(numerator: u128, denominator: u128, shift: i32) -> Option<u128> {
+/// A non-negative value in units, as [`units`] works it out.
+#[derive(Debug, Clone, Copy)]
+struct Units {
+    /// The whole number of units below it.
+    floor: u128,
+    /// Whether it is `floor` exactly.
+    exact: bool,
+    /// Whether it rounds up to `floor + 1`: its fraction is at least a half.
+    up: bool,
+}
+
+impl Units {
+    /// The nearest whole number, halves up.
+    fn rounded(self) -> u128 {
+        self.floor + u128::from(self.up)
+    }
+}
+
+/// `numerator / denominator × 2^shift` in units. `None` if it rounds to at least
+/// [`TOO_MANY_UNITS`]. `denominator` is below 2^127.
+fn units(numerator: u128, denominator: u128, shift: i32) -> Option<Units> {
     let (whole, mut remainder) = (numerator / denominator, numerator % denominator);
     let units = if shift >= 0 {
         // Long division, a bit at a time: each step doubles the whole part and brings in the
@@ -195,16 +254,25 @@ fn units(numerator: u128, denominator: u128, shift: i32) -> Option<u128> {
                 remainder -= denominator;
             }
         }
-        units + u128::from(remainder * 2 >= denominator)
+        Units {
+            floor: units,
+            exact: remainder == 0,
+            up: remainder * 2 >= denominator,
+        }
     } else {
         // Dividing by 2^t: the whole part shifted, rounded up when the bit just below the
         // point is set. The fraction below that can't reach the next half.
         let t = shift.unsigned_abs();
         let shifted = whole.checked_shr(t).unwrap_or(0);
         let half = whole.checked_shr(t - 1).unwrap_or(0) & 1;
-        shifted + half
+        let below = if t >= 128 { whole } else { whole & ((1 << t) - 1) };
+        Units {
+            floor: shifted,
+            exact: remainder == 0 && below == 0,
+            up: half == 1,
+        }
     };
-    (units < TOO_MANY_UNITS).then_some(units)
+    (units.rounded() < TOO_MANY_UNITS).then_some(units)
 }
 
 #[cfg(test)]
@@ -273,51 +341,113 @@ mod tests {
         assert_eq!(smallest("0.99999"), Some(1));
     }
 
-    #[test]
-    fn the_error_is_relative() {
-        let rounded = round(decimal("0.3"), false, sp(9)).unwrap();
-        assert!((relative_error(3, 10, rounded) - 0.3125 / 0.3 + 1.0).abs() < 1e-12);
-        assert_eq!(relative_error(15, 10, round(decimal("1.5"), false, sp(2)).unwrap()), 0.0);
-    }
-
-    fn converted(text: &str, from: &str, to: &str, ty: Ty) -> Result<i32, String> {
+    /// `text` (with a `~` in front if it has one), in `from`, typed as a `ty` in `to`: its units,
+    /// or the code of what it reported.
+    fn converted(text: &str, from: &str, to: &str, ty: Ty) -> Result<i32, &'static str> {
         let unit = |name| crate::units::Unit::term(name).unwrap();
+        let (approx, text) = match text.strip_prefix('~') {
+            Some(text) => (true, text),
+            None => (false, text),
+        };
         let literal = Literal {
             value: decimal(text),
             negative: false,
             unit: unit(from),
+            approx,
         };
-        let num = Num::new(ty, unit(to));
+        typed_units(literal, Num::new(ty, unit(to)))
+    }
+
+    fn typed_units(literal: Literal, num: Num) -> Result<i32, &'static str> {
         let mut diagnostics = Diagnostics::new();
         let span = Span::new(<syntax::FileId as syntax::index::Idx>::new(0), 0, 0);
-        let value = typed(literal, num, span, &mut diagnostics).map_err(|_| "error".to_string())?;
-        if !diagnostics.is_empty() {
-            return Err("warned".to_string());
+        let value = typed(literal, num, span, &mut diagnostics);
+        match (&*diagnostics, value) {
+            ([], Ok(value)) => Ok(value.units()),
+            ([d], _) => Err(d.code.as_str()),
+            (list, value) => panic!("{list:?} and {value:?}"),
         }
-        Ok(value.units())
+    }
+
+    fn plain(text: &str, ty: Ty) -> Result<i32, &'static str> {
+        converted(text, "m", "m", ty)
     }
 
     #[test]
     fn literals_convert_exactly_to_their_place_s_unit() {
-        // 2 s is 200 cs, and 1.5 ft is 0.4572 m.
+        // 2 s is 200 cs, and 1.5 ft is 0.4572 m, which an sp<B0> can only round.
         assert_eq!(converted("2", "s", "cs", Ty::INT), Ok(200));
+        assert_eq!(converted("1.5", "ft", "m", sp(0)), Err("E0209"));
         assert_eq!(
-            converted("1.5", "ft", "m", sp(0)),
-            round(decimal("0.4572"), false, sp(0))
-                .map(Fixed::units)
-                .ok_or_else(String::new)
+            converted("~1.5", "ft", "m", sp(0)),
+            Ok(round(decimal("0.4572"), false, sp(0)).unwrap().units())
         );
-        // 15 ms is 1.5 cs, 2 at B14: rounding by a third warns.
-        assert_eq!(converted("15", "ms", "cs", Ty::INT), Err("warned".to_string()));
+        // 15 ms is 1.5 cs, which an int can't hold: `~` rounds it to 2.
+        assert_eq!(converted("15", "ms", "cs", Ty::INT), Err("E0209"));
+        assert_eq!(converted("~15", "ms", "cs", Ty::INT), Ok(2));
         // 90 deg is a quarter revolution exactly, and 1 rev is 2π rad.
         assert_eq!(converted("90", "deg", "rev", sp(0)), Ok(1 << 12));
+        assert_eq!(converted("~90", "deg", "rev", sp(0)), Err("W0003"));
         assert_eq!(
-            converted("1", "rev", "rad", sp(3)),
-            round(decimal("6.283185307179586"), false, sp(3))
-                .map(Fixed::units)
-                .ok_or_else(String::new)
+            converted("~1", "rev", "rad", sp(3)),
+            Ok(round(decimal("6.283185307179586"), false, sp(3)).unwrap().units())
         );
-        // 200 s is 20000 cs, beyond an int.
-        assert_eq!(converted("200", "s", "cs", Ty::INT), Err("error".to_string()));
+        // 200 s is 20000 cs, beyond an int, with or without a `~`.
+        assert_eq!(converted("200", "s", "cs", Ty::INT), Err("E0208"));
+        assert_eq!(converted("~200", "s", "cs", Ty::INT), Err("E0208"));
+    }
+
+    #[test]
+    fn only_exact_literals_need_no_tilde() {
+        assert_eq!(plain("0.5", sp(0)), Ok(1 << 13));
+        assert_eq!(plain("0.09375", sp(9)), Ok(3));
+        assert_eq!(plain("0.1", sp(9)), Err("E0209"));
+        assert_eq!(plain("~0.1", sp(9)), Ok(3));
+        assert_eq!(plain("~0.09375", sp(9)), Err("W0003"));
+        // A large scale's step is more than 1: 48 is 3 units at B18, 40 is 2.5.
+        assert_eq!(plain("48", sp(18)), Ok(3));
+        assert_eq!(plain("40", sp(18)), Err("E0209"));
+        assert_eq!(plain("~40", sp(18)), Ok(3));
+        // Below the smallest step.
+        assert_eq!(plain("7", sp(200)), Err("E0209"));
+        assert_eq!(plain("~7", sp(200)), Ok(0));
+        assert_eq!(plain("2.5", Ty::INT), Err("E0209"));
+        assert_eq!(plain("~0", Ty::INT), Err("W0003"));
+    }
+
+    /// The message of the one diagnostic typing `text` as `ty` reports.
+    fn message(text: &str, negative: bool, ty: Ty) -> String {
+        let literal = Literal {
+            value: decimal(text),
+            negative,
+            unit: Unit::NONE,
+            approx: false,
+        };
+        let mut diagnostics = Diagnostics::new();
+        let span = Span::new(<syntax::FileId as syntax::index::Idx>::new(0), 0, 0);
+        let _ = typed(literal, Num::plain(ty), span, &mut diagnostics);
+        let [d] = &*diagnostics else { panic!("{diagnostics:?}") };
+        format!("{} / {}", d.message, d.help.as_deref().unwrap_or(""))
+    }
+
+    #[test]
+    fn an_inexact_literal_names_the_values_either_side() {
+        assert_eq!(
+            message("0.1", false, sp(9)),
+            "`0.1` isn't exact as an `sp<B9>`: the nearest values are 0.09375 and 0.125 / \
+             write `~0.1` to accept 0.09375, or use a type with a finer scale"
+        );
+        // Negative, rounding away from zero.
+        assert_eq!(
+            message("0.12", true, sp(9)),
+            "`-0.12` isn't exact as an `sp<B9>`: the nearest values are -0.125 and -0.09375 / \
+             write `-~0.12` to accept -0.125, or use a type with a finer scale"
+        );
+        // 511.98 rounds down: 512 is beyond an sp<B9>.
+        assert_eq!(
+            message("511.98", false, sp(9)),
+            "`511.98` isn't exact as an `sp<B9>`: the nearest value is 511.96875 / \
+             write `~511.98` to accept 511.96875, or use a type with a finer scale"
+        );
     }
 }
