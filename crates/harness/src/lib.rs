@@ -77,6 +77,17 @@ impl Toolchain {
             );
         }
 
+        // yaYUL counts a duplicated symbol as neither a fatal error nor a warning, but then writes a
+        // symbol table with no line table, and yaAGC can no longer set breakpoints in it.
+        let duplicated: Vec<&str> = listing.lines().filter(|line| line.ends_with("is duplicated.")).collect();
+        if !duplicated.is_empty() {
+            bail!(
+                "yaYUL found duplicated symbols:\n{}\nfull listing: {}",
+                duplicated.join("\n"),
+                listing_path.display()
+            );
+        }
+
         let path = dir.path().join(format!("{source_name}.bin"));
         anyhow::ensure!(path.exists(), "yaYUL succeeded but wrote no rope at {}", path.display());
         Ok(Rope { path, listing })
@@ -151,6 +162,19 @@ impl WorkDir {
         self.keep = true;
         &self.path
     }
+
+    /// Makes `dir` visible in the work directory as `name`, so a program assembled here can
+    /// include `$name/…`. yaYUL resolves includes against its working directory.
+    pub fn link(&self, name: &str, dir: &Path) -> anyhow::Result<()> {
+        let link = self.path.join(name);
+        std::os::unix::fs::symlink(dir, &link).with_context(|| format!("linking {} to {}", link.display(), dir.display()))
+    }
+}
+
+/// The runtime's assembly sources (`runtime/` at the repository root), which a program includes
+/// as `$runtime/runtime.agc` once [`WorkDir::link`]ed under the name `runtime`.
+pub fn runtime_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime")
 }
 
 impl Drop for WorkDir {

@@ -1,0 +1,77 @@
+# A GOJAM in the middle of a commit restarts the job in its new state. JOB1 starts in phase 1.3,
+# which restarts it from the top, stages 5 for VALUE, and commits through COMMIT: CMT1 copies the
+# staged value and changes group 1 to phase 1.5, whose restart goes to STATE2. A test forces a
+# GOJAM inside that phase change, after PHASE1 is written and before -PHASE1 is. STATE2 copies VALUE
+# to OUT and counts its entries; BOOTS counts fresh starts.
+
+$runtime/runtime.agc
+
+RSTLIMIT	EQUALS	3
+
+		SETLOC	END-UE
+BOOTS		ERASE
+STAGED		ERASE
+VALUE		ERASE
+OUT		ERASE
+ENTERED		ERASE
+
+		BANK	05
+		COUNT*	$$/TEST
+
+PROGSTRT	INCR	BOOTS
+		CAF	PRIO20
+		TC	NOVAC
+		EBANK=	LST1
+		2CADR	JOB1
+		TCF	SWRETURN
+
+PROGSAFE	TC	Q
+
+JOB1		TC	PHASCHNG
+		OCT	00031
+		CAF	FIVE
+		TS	STAGED
+		INHINT
+		CAF	CMT1ADR
+		TC	COMMIT
+		DEC	1
+		RELINT
+STATE2		CA	VALUE
+		TS	OUT
+		INCR	ENTERED
+EXIT		CA	NEWJOB
+		TCF	EXIT
+
+CMT1		CA	STAGED
+		TS	VALUE
+		TC	PHSCHNGX
+		OCT	00051
+		TCF	SWRETURN
+
+CMT1ADR		CADR	CMT1
+
+		BANK	01
+		SETLOC	RESTART
+		BANK
+
+SIZETAB		TC	1.2SPOT -12006
+		TC	1.3SPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+		TC	NOSPOT -12006
+		TC	NOSPOT -12004
+
+1.3SPOT		OCT	20000		# 1.3: JOB1 FROM THE TOP.
+		2CADR	JOB1
+
+		OCT	20000		# 1.5: STATE2.
+		2CADR	STATE2
+
+1.2SPOT		EQUALS
+NOSPOT		EQUALS

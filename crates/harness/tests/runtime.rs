@@ -1,0 +1,243 @@
+//! Assembly tests of the runtime (`runtime/`), one program each in `tests/runtime/`. They don't
+//! depend on the compiler.
+
+use std::path::Path;
+
+use harness::{Action, Observation, Oracle, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir};
+
+const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
+
+/// Assembles `tests/runtime/<name>.agc` with the runtime and runs it, or returns `None` when the
+/// tools are missing and `MOONSHOT_SKIP_AGC=1` is set.
+fn run(name: &str, script: &Script) -> Option<Observation> {
+    let toolchain = match Toolchain::locate() {
+        Ok(toolchain) => toolchain,
+        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => return None,
+        Err(e) => panic!("{e:#}\n\nTo skip the tests that need yaAGC, set {SKIP_AGC_ENV}=1."),
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/runtime")
+        .join(format!("{name}.agc"));
+    let source = std::fs::read_to_string(&path).unwrap();
+    let mut dir = WorkDir::new(name).unwrap();
+    let result = dir
+        .link("runtime", &runtime_dir())
+        .and_then(|()| toolchain.assemble(&source, &dir, name))
+        .and_then(|rope| YaAgc::new(toolchain).run(&rope, script));
+    match result {
+        Ok(observation) => Some(observation),
+        Err(e) => panic!("{e:#}\n(files kept in {})", dir.keep().display()),
+    }
+}
+
+/// The fresh start runs the program's PROGSTRT, whose job runs once.
+#[test]
+fn boots_and_runs_the_first_job() {
+    let script = Script::to_exit().read("RUNS").read("REDOCTR");
+    let Some(observation) = run("boot", &script) else { return };
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert_eq!(observation.value("RUNS").unwrap().bits(), 1);
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+}
+
+/// MCTs in one Waitlist tick (10 ms), the resolution of a delay.
+fn tick() -> u64 {
+    cycles(0.01)
+}
+
+/// A task put on the Waitlist for 0.5 s runs 0.5 s later.
+#[test]
+fn waitlist_runs_a_task_after_its_delay() {
+    let script = Script::to_exit().point("SCHEDULD").point("TASK1");
+    let Some(observation) = run("waitlist", &script) else { return };
+    let delay = observation.cycles_between("SCHEDULD", "TASK1").expect("TASK1 never ran");
+    assert!(delay.abs_diff(cycles(0.5)) <= tick(), "delay {delay} MCTs");
+}
+
+/// DELAYJOB puts a job to sleep and the Waitlist wakes it 0.3 s later.
+#[test]
+fn delayjob_sleeps_and_wakes() {
+    let script = Script::to_exit().point("ASLEEP").point("AWAKE");
+    let Some(observation) = run("sleep", &script) else { return };
+    let delay = observation.cycles_between("ASLEEP", "AWAKE").expect("the job never woke");
+    assert!(delay.abs_diff(cycles(0.3)) <= tick(), "delay {delay} MCTs");
+}
+
+/// The Executive runs the highest priority first, and changes to a higher one at CCS NEWJOB.
+#[test]
+fn executive_runs_jobs_by_priority() {
+    let labels = ["HIJOB", "LOJOB", "MIDJOB", "LOJOB2"];
+    let script = labels.iter().fold(Script::to_exit(), |script, label| script.point(*label));
+    let Some(observation) = run("priorities", &script) else {
+        return;
+    };
+    let order: Vec<&str> = observation.hits.iter().map(|hit| hit.label.as_str()).collect();
+    assert_eq!(order, [&labels[..], &["EXIT"]].concat());
+}
+
+/// A GOJAM restarts every active group from its phase, by each of PHASCHNG's forms, without
+/// falling back to a fresh start.
+#[test]
+fn restart_resumes_every_group() {
+    let counters = ["BOOTS", "R1", "R2", "R3", "R4", "R4T", "R5", "R6"];
+    let script = counters
+        .iter()
+        .fold(Script::to_exit().max_seconds(1.0), |script, counter| script.read(*counter))
+        .at(
+            When::Point {
+                label: "READY".into(),
+                hit: 1,
+            },
+            Action::Gojam,
+        );
+    let Some(observation) = run("groups", &script) else { return };
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let values: Vec<(&str, u16)> = counters
+        .iter()
+        .map(|counter| (*counter, observation.value(counter).unwrap().bits()))
+        .collect();
+    // R6 counts SETUP's first pass too.
+    let expected = [
+        ("BOOTS", 1),
+        ("R1", 1),
+        ("R2", 1),
+        ("R3", 1),
+        ("R4", 1),
+        ("R4T", 1),
+        ("R5", 1),
+        ("R6", 2),
+    ];
+    assert_eq!(values, expected);
+}
+
+/// Adaptation 1: PHSCHNGX changes phase without releasing interrupts, so a commit can do its
+/// copy and its phase change under one INHINT. Luminary's PHASCHNG always ends with RELINT.
+#[test]
+fn phschngx_leaves_interrupts_inhibited() {
+    let script = Script::to_exit().read("SEEN").read("PHASE1").read("-PHASE1");
+    let Some(observation) = run("phschngx", &script) else { return };
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    assert_eq!(observation.value("SEEN").unwrap().bits(), 1, "the task ran inside the INHINT");
+    let phase = observation.value("PHASE1").unwrap().bits();
+    assert_eq!((phase, observation.value("-PHASE1").unwrap().bits()), (1, !phase & 0o77777));
+}
+
+/// Adaptation 2: a GOJAM between the PHASE and -PHASE writes of a commit's phase change redoes
+/// the commit, so the job restarts in its new state. Luminary sees the pair disagree, raises
+/// alarm 1107 and makes a fresh start.
+#[test]
+fn gojam_in_a_commit_redoes_it() {
+    let script = ["BOOTS", "OUT", "ENTERED", "COMMIT1"]
+        .iter()
+        .fold(Script::to_exit(), |script, symbol| script.read(*symbol))
+        .at(
+            // Hit 1 is JOB1's own PHASCHNG to 1.1; hit 2 is CMT1's PHSCHNGX.
+            When::Point {
+                label: "BELOW1".into(),
+                hit: 2,
+            },
+            Action::Gojam,
+        );
+    let Some(observation) = run("commit", &script) else { return };
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(value("BOOTS"), 1, "a fresh start");
+    assert_eq!((value("OUT"), value("ENTERED"), value("COMMIT1")), (5, 1, 0));
+}
+
+/// Adaptation 3: a group that keeps restarting with no commit in between escalates to an abort
+/// on the restart after RSTLIMIT (3): the program's PROGSAFE, then POODOO with alarm 1110.
+/// Luminary restarts it for ever.
+#[test]
+fn a_restart_loop_escalates_to_an_abort() {
+    let script = ["BOOTS", "RUNS", "SAFES", "FAILREG", "FAILREG1", "FAILREG2"]
+        .iter()
+        .fold(Script::to_exit().max_seconds(0.5), |script, symbol| script.read(*symbol));
+    let Some(observation) = run("escalate", &script) else { return };
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
+    assert_eq!((value("BOOTS"), value("RUNS"), value("SAFES")), (1, 4, 1));
+    let alarms = ["FAILREG", "FAILREG1", "FAILREG2"].map(value);
+    // 1107 is power-up: PHASE and -PHASE start at 0, which disagree, so it is a fresh start.
+    assert_eq!(alarms, [0o1107, 0o1110, 0]);
+}
+
+/// Restarts with a commit in between never escalate, however many there are: the 1202 case.
+#[test]
+fn restarts_with_progress_never_escalate() {
+    let script = ["BOOTS", "SAFES", "VALUE"]
+        .iter()
+        .fold(Script::to_exit(), |script, symbol| script.read(*symbol));
+    let Some(observation) = run("progress", &script) else { return };
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(observation.restarts.len(), 29, "{:?}", observation.restarts);
+    assert_eq!((value("BOOTS"), value("SAFES"), value("VALUE")), (1, 0, 30));
+}
+
+/// Adaptation 4: the program's T5RUPT task runs every period, and on after a restart. Luminary's
+/// restart hands T5RUPT back to DAPIDLER, which only idles.
+#[test]
+fn the_t5rupt_task_runs_on_after_a_restart() {
+    let gojam = cycles(0.2);
+    let script = Script::to_exit()
+        .max_seconds(0.5)
+        .point("T5TASK")
+        .at(When::Cycle(gojam), Action::Gojam);
+    let Some(observation) = run("t5", &script) else { return };
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let runs: Vec<u64> = observation
+        .hits
+        .iter()
+        .filter(|hit| hit.label == "T5TASK")
+        .map(|hit| hit.cycle)
+        .collect();
+    let (before, after) = runs.iter().partition::<Vec<u64>, _>(|cycle| **cycle < gojam);
+    // Every 20 ms: about 10 runs before the GOJAM, and about 15 in the 0.3 s after it.
+    assert!(before.len() >= 9, "{} runs before the GOJAM", before.len());
+    assert!(after.len() >= 13, "{} runs after the GOJAM", after.len());
+}
+
+/// yaYUL takes a program label that the runtime already has (here Luminary's LOW2) without a fatal
+/// error, but then writes no line table, so the harness refuses it at assembly.
+#[test]
+fn a_label_the_runtime_has_fails_to_assemble() {
+    let Ok(toolchain) = Toolchain::locate() else { return };
+    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/runtime/boot.agc")).unwrap()
+        + "\n\t\tBANK\t05\nLOW2\t\tOCT\t0\n";
+    let dir = WorkDir::new("duplicated").unwrap();
+    dir.link("runtime", &runtime_dir()).unwrap();
+    let error = toolchain.assemble(&source, &dir, "duplicated").unwrap_err();
+    assert!(
+        format!("{error:#}").contains(r#"Symbol "LOW2" (0) is duplicated."#),
+        "{error:#}"
+    );
+}
+
+/// What an output channel holds at the end of a run: its last write, or 0 if a GOJAM (which zeroes
+/// the output channels) came after it.
+fn channel_at_end(observation: &Observation, channel: u16) -> u16 {
+    let last = observation.writes_to(channel).last();
+    let gojam = observation.restarts.last().map(|restart| restart.cycle);
+    match (last, gojam) {
+        (Some(write), Some(gojam)) if gojam > write.cycle => 0,
+        (Some(write), _) => write.value,
+        (None, _) => 0,
+    }
+}
+
+/// Adaptation 5: a software restart (a 1202 through BAILOUT) re-issues the engine-on discrete and
+/// THRUST DRIVE. Luminary's software restart skips SETINFL and clears THRUST DRIVE.
+#[test]
+fn a_software_restart_keeps_the_engine_latched() {
+    let script = Script::to_exit().read("BOOTS").read("BAILS");
+    let Some(observation) = run("latch", &script) else { return };
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert_eq!(observation.value("BOOTS").unwrap().bits(), 1);
+    assert_eq!(observation.value("BAILS").unwrap().bits(), 1);
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    let engine = channel_at_end(&observation, 0o11);
+    let drive = channel_at_end(&observation, 0o14);
+    assert_eq!(engine & 0o30000, 0o10000, "channel 11 is {engine:05o}");
+    let writes: Vec<_> = observation.writes_to(0o14).collect();
+    assert_eq!(drive & 0o10, 0o10, "channel 14 is {drive:05o}, after {writes:?}");
+}
