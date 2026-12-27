@@ -57,6 +57,12 @@ pub fn locate_toolchain() -> Option<Toolchain> {
     }
 }
 
+/// The yaAGC the tests share, or `None` when [`locate_toolchain`] says to skip.
+pub fn oracle() -> Option<&'static YaAgc> {
+    static ORACLE: OnceLock<Option<YaAgc>> = OnceLock::new();
+    ORACLE.get_or_init(|| locate_toolchain().map(YaAgc::new)).as_ref()
+}
+
 /// Compiles `source`, a program with a `harness::plan` header, and checks it against the header:
 /// its diagnostics, or what it leaves when it runs on yaAGC. Returns the run, if it ran. `relative`
 /// is its repo-relative path, which it's compiled under (so snapshots don't depend on the
@@ -65,8 +71,6 @@ pub fn locate_toolchain() -> Option<Toolchain> {
 /// On a failed run the program's directory (assembly, listing, rope, I/O log) is kept, and the
 /// error says where.
 pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<Observation>, String> {
-    static ORACLE: OnceLock<Option<YaAgc>> = OnceLock::new();
-
     let path = Path::new(REPO_ROOT).join(relative);
     let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
 
@@ -85,7 +89,7 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
         return Ok(None);
     };
 
-    let Some(oracle) = ORACLE.get_or_init(|| locate_toolchain().map(YaAgc::new)) else {
+    let Some(oracle) = oracle() else {
         eprintln!("{name}: skipped: {SKIP_AGC_ENV}=1 and this program runs on yaAGC");
         return Ok(None);
     };

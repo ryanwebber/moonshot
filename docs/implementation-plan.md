@@ -244,11 +244,15 @@ to get exactly right.
 
 ### Checkpoint D
 
-- [ ] Examples 16.2, 16.6 and 16.7 pass, and the assembly 16.7 shows matches what's generated,
-      modulo labels.
-- [ ] The restart sweep is green for every program in `tests/programs/restart/`.
-- [ ] A deliberately broken commit, with the commit-pending check removed, fails the sweep. This
-      shows the test can catch the bug.
+- [x] Examples 16.2, 16.6 and 16.7 pass, and the assembly 16.7 shows matches what's generated,
+      modulo labels. 16.2 and 16.6 in their phase-3 form; full forms in phases 4 and 7.
+      (`tests/programs/restart/ex16_2.moon` and `ex16_6.moon`, whose headers list what was
+      dropped or substituted; 16.7 is checked by `semantics_16_7_is_what_the_goto_becomes`,
+      leaving out by name the two lines that copy 16.2's shared data.)
+- [x] The restart sweep is green for every program in `tests/programs/restart/`, every cycle with
+      `MOONSHOT_SWEEP=full`.
+- [x] A deliberately broken commit, with the commit-pending check removed, fails the sweep. This
+      shows the test can catch the bug (`the_sweep_fails_a_runtime_that_forgets_pending_commits`).
 
 ---
 

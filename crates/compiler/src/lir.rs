@@ -480,13 +480,13 @@ impl Lir {
         for label in &self.restarts {
             let enters = match label {
                 Label::Entry(i) | Label::Resume(i, _) => self.instances.get(*i).is_some_and(|b| b.kind == BodyKind::State),
-                Label::Start(StartLabel::Main) => true,
+                Label::Start(StartLabel::Main | StartLabel::Exit) => true,
                 _ => false,
             };
             if !enters || !defined.contains(label) {
                 errors.push(VerifyError::new(
                     Where::Lir(None),
-                    format!("a restart goes to {label}, which isn't a state or the start"),
+                    format!("a restart goes to {label}, which isn't a state, the start or the end"),
                 ));
             }
         }

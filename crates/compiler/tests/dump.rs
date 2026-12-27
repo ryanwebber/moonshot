@@ -139,11 +139,12 @@ fn lir() {
                 TC EXIT
               SYSCMT0:
                 TC PHSCHNGX
-                OCT 00001
+                OCT 00071
                 TCF SWRETURN
             restarts:
               OCT 00031 -> SYSMAIN
               OCT 00051 -> i0
+              OCT 00071 -> SYSEXIT
             consts:
               k0 = 1
               k1 = 2
@@ -249,7 +250,7 @@ fn assembly() {
             		RELINT
             SYSEXIT		TC	EXIT
             SYSCMT0		TC	PHSCHNGX
-            		OCT	00001
+            		OCT	00071
             		TCF	SWRETURN
 
             # CONSTANT POOL

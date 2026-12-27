@@ -952,7 +952,7 @@ fn lir_commit_takes_a_commit_routine() {
 
 #[test]
 fn lir_a_restart_enters_a_state() {
-    lir_breaks(None, "a restart goes to i1, which isn't a state or the start", |l| {
+    lir_breaks(None, "a restart goes to i1, which isn't a state, the start or the end", |l| {
         l.restarts[1] = Label::Entry(InstanceId::new(TWICE));
     });
 }
@@ -961,7 +961,7 @@ fn lir_a_restart_enters_a_state() {
 fn lir_a_restart_resumes_only_a_state() {
     lir_breaks(
         None,
-        "a restart goes to i1.bb0.resume, which isn't a state or the start",
+        "a restart goes to i1.bb0.resume, which isn't a state, the start or the end",
         |l| {
             l.restarts[1] = Label::Resume(InstanceId::new(TWICE), mir::BlockId::new(0));
         },

@@ -9,6 +9,7 @@
 //! `target/tmp/cycles/<name>.txt`, and prints it.
 
 mod common;
+mod sweep;
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -28,10 +29,18 @@ fn run_program(name: &str) {
     check_program_in("tests/programs", name, name);
 }
 
-/// Checks `tests/programs/restart/<name>.moon`, a program about restarts: build.rs generates one
-/// test per program there that calls this.
-fn run_restart_program(name: &str) {
-    check_program_in("tests/programs/restart", name, &format!("restart_{name}"));
+/// Checks `tests/programs/restart/<name>.moon`, a program about restarts, and sweeps it: it must
+/// survive a GOJAM at every cycle (see [`sweep::sweep_program`]). build.rs generates one test per
+/// program there that calls this.
+fn run_restart_program(file: &str) {
+    let name = format!("restart_{file}");
+    check_program_in("tests/programs/restart", file, &name);
+    let relative = format!("tests/programs/restart/{file}.moon");
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
+    let swept = sweep::sweep_program(&format!("{name}-sweep"), &relative, &source, None);
+    if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
+        swept.check().unwrap_or_else(|e| panic!("{relative}: {e}"));
+    }
 }
 
 /// Checks `<dir>/<file>.moon`, as `name` in failure messages and the cycles it records.
@@ -51,6 +60,68 @@ mod program {
 
 mod restart {
     include!(concat!(env!("OUT_DIR"), "/restart_tests.rs"));
+}
+
+/// Checkpoint D: the sweep catches a broken commit. A runtime whose restart path no longer redoes
+/// a commit that a GOJAM interrupted (its commit-pending check, `TC REDOCMTS`, made a `NOOP`) must
+/// fail the sweep of 16.6's countdown: a restart in the middle of a commit then goes back to the old phase
+/// with some values already new.
+#[test]
+fn the_sweep_fails_a_runtime_that_forgets_pending_commits() {
+    const CHECK: &str = "GOPROG3A\tTC\tREDOCMTS";
+    let runtime = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-without-redocmts");
+    copy_dir(&Path::new(REPO_ROOT).join("runtime"), &runtime);
+    let restart_path = runtime.join("luminary/FRESH_START_AND_RESTART.agc");
+    let text = std::fs::read_to_string(&restart_path).unwrap();
+    assert_eq!(
+        text.matches(CHECK).count(),
+        1,
+        "the commit-pending check moved: update this test"
+    );
+    std::fs::write(&restart_path, text.replace(CHECK, "GOPROG3A\tNOOP\t")).unwrap();
+
+    let relative = "tests/programs/restart/ex16_6.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let swept = sweep::sweep_program("broken-commit-sweep", relative, &source, Some(&runtime));
+    let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) else {
+        return;
+    };
+    assert!(
+        !swept.failures.is_empty(),
+        "every one of {} GOJAMs passed without the commit-pending check",
+        swept.runs
+    );
+    eprintln!("{} of {} GOJAMs failed, as they should", swept.failures.len(), swept.runs);
+    // The countdown's own `restart-at:` lines catch it too: the ones in the middle of a commit.
+    let failed: Vec<&str> = swept
+        .restart_at
+        .iter()
+        .filter(|(_, cycle)| swept.failures.iter().any(|(failed, _)| failed == cycle))
+        .map(|(line, _)| line.as_str())
+        .collect();
+    eprintln!("and so did {failed:?}");
+    assert!(
+        failed
+            .iter()
+            .any(|line| line.starts_with("restart-at: countdown.commit, hit 7")),
+        "no restart-at line of {relative} failed without the commit-pending check: {:?}",
+        swept.restart_at
+    );
+}
+
+/// Copies the directory `from` to `to`, replacing what was there.
+fn copy_dir(from: &Path, to: &Path) {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
 }
 
 /// Checks `examples/<name>.moon`, which build.rs generates one test per example to call. An
@@ -162,6 +233,125 @@ fn time_to_ground_is_semantics_16_1() {
         "examples/time_to_ground.moon and semantics.md 16.1 differ"
     );
 }
+/// semantics.md 16.7 shows what 16.2's `goto countdown(from: remaining - 1)` becomes, and it's what
+/// the compiler makes of tests/programs/restart/ex16_2.moon (16.2's phase-3 form): the same
+/// instructions with the same operands, but for the names of labels and addresses, which the doc
+/// makes readable. A name must stand for the same thing everywhere it's used, both ways round.
+#[test]
+fn semantics_16_7_is_what_the_goto_becomes() {
+    // 16.2's shared `display_value`, which ex16_2 doesn't have (phase 4 brings shared data): the
+    // commit routine copies its working copy with these two lines, and nothing else does.
+    const EXCLUDED: [&str; 2] = ["CA G1.WC.DISPVAL", "TS DISPLAY_VALUE"];
+
+    let doc = std::fs::read_to_string(Path::new(REPO_ROOT).join("docs/semantics.md")).unwrap();
+    let block = doc
+        .split_once("\n### 16.7 ")
+        .and_then(|(_, section)| section.split_once("```\n"))
+        .and_then(|(_, rest)| rest.split_once("\n```"))
+        .map(|(block, _)| block)
+        .expect("semantics.md has a section 16.7 with a code block");
+    let mut doc_lines = instructions(block);
+    let before = doc_lines.len();
+    doc_lines.retain(|(_, op, operand)| !EXCLUDED.contains(&format!("{op} {operand}").as_str()));
+    assert_eq!(
+        before - doc_lines.len(),
+        EXCLUDED.len(),
+        "16.7 no longer has the excluded lines"
+    );
+
+    let relative = "tests/programs/restart/ex16_2.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let compilation = moonshot::compile_source(relative, &source, moonshot::Options::default());
+    let assembly = compilation.assembly().expect("ex16_2 compiles");
+    // The goto, from its source comment to the next comment; then the commit routine it names.
+    let (_, goto) = assembly
+        .split_once("# goto countdown(from: remaining - 1);")
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .expect("ex16_2 has the goto");
+    let goto = &goto[..goto.find("\t# ").unwrap_or(goto.len())];
+    let mut generated = instructions(goto);
+    let cadr = generated
+        .iter()
+        .find(|(_, op, _)| op == "CAF")
+        .map(|(_, _, operand)| operand.clone())
+        .expect("the goto commits");
+    let routine = cadr_target(assembly, &cadr);
+    let start = assembly
+        .find(&format!("\n{routine}\t"))
+        .expect("the commit routine is in the assembly");
+    let body = &assembly[start + 1..];
+    let end = body.find("TCF\tSWRETURN").expect("the routine ends at SWRETURN") + "TCF\tSWRETURN".len();
+    generated.extend(instructions(&body[..end]));
+
+    let mut names: Vec<(String, String)> = Vec::new();
+    let mut same = |doc: &str, generated: &str| -> bool {
+        match names.iter().find(|(d, g)| d == doc || g == generated) {
+            Some((d, g)) => d == doc && g == generated,
+            None => {
+                names.push((doc.to_owned(), generated.to_owned()));
+                true
+            }
+        }
+    };
+    let shown = |lines: &[(Option<String>, String, String)]| -> String {
+        lines
+            .iter()
+            .map(|(label, op, operand)| format!("{:<16}{op:<8}{operand}", label.as_deref().unwrap_or("")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mismatch = format!(
+        "semantics.md 16.7 isn't what the compiler makes of {relative}'s goto.\n--- 16.7\n{}\n--- generated\n{}",
+        shown(&doc_lines),
+        shown(&generated)
+    );
+    assert_eq!(doc_lines.len(), generated.len(), "{mismatch}");
+    for ((doc_label, doc_op, doc_operand), (label, op, operand)) in doc_lines.iter().zip(&generated) {
+        let numeric = matches!(op.as_str(), "OCT" | "DEC");
+        let operands_match = if numeric {
+            doc_operand == operand
+        } else {
+            same(doc_operand, operand)
+        };
+        let labels_match = match (doc_label, label) {
+            (Some(d), Some(g)) => same(d, g),
+            (None, None) => true,
+            _ => false,
+        };
+        assert!(
+            doc_op == op && operands_match && labels_match,
+            "{doc_op} {doc_operand} against {op} {operand}\n{mismatch}"
+        );
+    }
+}
+
+/// The instructions in a listing: each line's label (if it has one), opcode and operand, with
+/// comments, blank lines and the spaces inside an operand left out.
+fn instructions(listing: &str) -> Vec<(Option<String>, String, String)> {
+    listing
+        .lines()
+        .map(|line| line.split_once('#').map_or(line, |(code, _)| code))
+        .filter(|code| !code.trim().is_empty())
+        .map(|code| {
+            let label = (!code.starts_with([' ', '\t'])).then(|| code.split_whitespace().next().unwrap().to_owned());
+            let mut words = code.split_whitespace().skip(usize::from(label.is_some()));
+            let op = words.next().unwrap_or_default().to_owned();
+            (label, op, words.collect())
+        })
+        .collect()
+}
+
+/// The label a `CADRS + n` constant names.
+fn cadr_target(assembly: &str, constant: &str) -> String {
+    let n: usize = constant
+        .strip_prefix("CADRS+")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("the commit's CADR is {constant}, not one of CADRS"));
+    let table = &assembly[assembly.find("\nCADRS\t").expect("the assembly has CADRS") + 1..];
+    let line = table.lines().nth(n).expect("CADRS has the entry");
+    line.split_whitespace().last().unwrap().to_owned()
+}
+
 /// After `EXIT` the AGC idles: it keeps tickling the night watchman, and nothing restarts it. The
 /// run watches `SYSEXIT`, which goes to `EXIT` once; a breakpoint on `EXIT` would stop every time
 /// round its loop.

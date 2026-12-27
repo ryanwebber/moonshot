@@ -591,11 +591,16 @@ layout, never MIR.
 - **Restart phases.** Today there's one job, in restart group 1. Its phases are odd, each one
   entry in the group's `1.3SPOT` table: `SYSMAIN` is phase 3 (`PROGSTRT` sets it before it starts
   the job), and each restart point after it the next odd phase: each state's entry, and its
-  yields' resume points, in body order (`Lir.phase_word`). `Lir.restarts` lists the labels; emit makes `1.3SPOT` from it, one `OCT 57777` (`-PRIO20`: negative, so the
+  yields' resume points, in body order, and last `SYSEXIT` (`done`'s, below; `Lir.phase_word`). `Lir.restarts` lists the labels; emit makes `1.3SPOT` from it, one `OCT 57777` (`-PRIO20`: negative, so the
   restart uses `NOVAC`) and `2CADR label` each. A state's entry, on a restart, first copies
   each `Committed(v)` into its working copy, so the body starts from the last checkpoint.
-- **`Done`** is `TCF SYSDONE`, which commits phase 0 (`SYSCMT0`, which only does
-  `TC PHSCHNGX; OCT 00001`) and then goes to `SYSEXIT`'s `TC EXIT`: a restart after it idles.
+- **`Done`** is `TCF SYSDONE`, which commits the last phase (`SYSCMT0`, which only does
+  `TC PHSCHNGX; OCT` that phase) and then goes to `SYSEXIT`'s `TC EXIT`. `SYSEXIT` is the last of
+  `Lir.restarts`, so a restart after `done` ends the program again. (It was phase 0, which
+  ends the group, until the restart sweep found the catch: a GOJAM between the commit and `EXIT`
+  then left the program idling, never at `EXIT`. Semantics 6.3 wants phase 0 and `ENDOFJOB`, and
+  phase 4 brings that back for a job that ends while others run; in phase 3 the one job's end is
+  the program's, and the test runtime's `EXIT` stands for it.)
 - **`Yield`** is a commit of everything the state keeps, then a restart point, then the wait:
 
   ```

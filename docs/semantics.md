@@ -557,7 +557,9 @@ one is always safe.
 - `done` commits, ends the job (`ENDOFJOB`), and deactivates its restart group. The deactivation
   is part of the commit (a `PHASCHNG` to phase 0 inside it), so a restart sees either the job
   still in its last state or the job gone, never a finished job that runs again. The memory of
-  its values can then be reused.
+  its values can then be reused. (Until phase 4 there's one job, and its end is the program's:
+  `done` commits instead a phase whose restart goes to the test runtime's `EXIT`, so a restart
+  after it ends the program again. docs/ir.md, `Done`.)
 - `$program::change(to: P)` also ends a state (section 9.1).
 - A path through a state body that reaches the end with no `goto`, `done` or program change is a
   compile error.
@@ -1341,6 +1343,10 @@ state spin () [] {
 
 ### 16.2 States: values, self-goto and done
 
+Checkpoint D runs this in its phase-3 form, `tests/programs/restart/ex16_2.moon`: one implicit
+job, no shared data and no DSKY, and a 2 cs tick; its header lists each change. The full form
+comes with phases 4 (jobs, shared data) and 7 (nouns, the DSKY).
+
 ```moonshot
 // Count down on the DSKY once a second, then finish.
 //   - `from` is a parameter: readable only in the initialisers.
@@ -1610,6 +1616,10 @@ sends only changes (section 13).
 
 ### 16.6 Testing restarts
 
+Checkpoint D runs this in its phase-3 form, `tests/programs/restart/ex16_6.moon`: one implicit
+job and no shared data, so the count is a value passed through the `goto`; its header lists each
+change. The full form comes with phases 4 (jobs, shared data) and 7 (`on_error: restart`).
+
 Test programs gain a header that forces a hardware restart (GOJAM) at a named point, through the
 yaAGC debugger, and then checks the final values:
 
@@ -1651,44 +1661,53 @@ named points from the compiler (docs/testing.md lists them).
 
 ### 16.7 What one `goto` becomes
 
-`goto countdown(from: remaining - 1)` from 16.2, in generated assembly. The compiler gave job
-`counter` restart group 4. The phase parameter word, the labels and the `tick_at` initialiser
-(left out) are illustrative.
+`goto countdown(from: remaining - 1)` from 16.2, in generated assembly: what the compiler makes of
+tests/programs/restart/ex16_2.moon, 16.2's phase-3 form, with readable labels in place of its
+generated ones (a test checks the two match, but for the labels). The job is in restart group 1,
+the only one until phase 4. The `CA`/`TS` pair that copies `display_value` is 16.2's shared data,
+which ex16_2 doesn't have; the test leaves those two lines out, by name.
 
 ```
-                # 1. stage (interruptible; may read the old values)
-                CA      CDWN.REMAINING
-                AD      NEGONE
-                TS      G4.STAGE+0             # TS skips the next instruction on overflow
-                TCF     +2                     # no overflow: continue
-                TC      ALM.OVERFLOW           # dropped here: range analysis proves remaining >= 1
-                ...                            # tick_at = now + 1s  ->  G4.STAGE+1, +2
+                # 1. stage (interruptible; may read the old values): the argument, then the
+                #    new state's initialisers, which build its values in their own frame
+                CAE     CDWN.REMAINING
+                AD      NEGONE                 # no overflow check: range analysis proves remaining >= 1
+                TS      CDWN.ARG
+CDWN.CHECK      CAE     CDWN.ARG               # the goto's checkpoint (16.6's countdown.body)
+                XCH     CDWN.INIT.FROM         # the initialisers' parameter
+                TC      CDWN.INIT              # remaining = from; tick_at = now + 1s
 
-                # 2. commit (journaled)
+                # 2. commit (journaled): COMMIT marks the group's commit pending, runs the
+                #    commit routine below, then clears the mark
                 INHINT
-                CAF     CDWN.COMMIT            # describes what to copy and the phase to set
-                TS      G4.PENDING             # from here on, a restart rolls the commit forward
-                CA      G4.STAGE+0             # staging -> the new state's values
-                TS      CDWN.REMAINING
-                DCA     G4.STAGE+1             # two-word load into A and L
-                DXCH    CDWN.TICKAT
-                CA      G4.WC.DISPVAL          # shared data's working copy -> display_value
-                TS      DISPLAY_VALUE
-                TC      PHASCHNG               # (a variant that leaves interrupts inhibited)
-                OCT     00034                  # type A: group 4, phase 3 (odd: one restart entry)
-                CAF     ZERO
-                TS      G4.PENDING             # commit done
+                CAF     CDWN.CMTCADR           # CADR CDWN.COMMIT
+                TC      COMMIT
+                OCT     00001                  # restart group 1
                 RELINT
 
                 # 3. enter the body
                 TCF     CDWN.BODY
+
+                # the commit routine: staging -> the new state's values, then the phase
+CDWN.COMMIT     CA      CDWN.INIT.REMAINING
+                TS      CDWN.REMAINING
+                CA      CDWN.INIT.TICKAT
+                TS      CDWN.TICKAT
+                CA      CDWN.INIT.TICKAT +1
+                TS      CDWN.TICKAT +1
+                CA      G1.WC.DISPVAL          # shared data's working copy -> display_value
+                TS      DISPLAY_VALUE
+                TC      PHSCHNGX               # PHASCHNG, leaving interrupts inhibited
+                OCT     00071                  # type A: group 1, phase 7 (odd: one restart entry)
+                TCF     SWRETURN
 ```
 
 The old state's own working copies aren't copied anywhere: the new state's values replace them
-(rule 4). The restart table entry for (group 4, phase 3) points at `CDWN.BODY`, not at the staging
+(rule 4). The restart table entry for (group 1, phase 7) points at `CDWN.BODY`, not at the staging
 code, so a restart never re-runs the initialisers (rule 2). On a restart, before anything else, the
-runtime checks `G4.PENDING`. If it's set, the runtime redoes the copy and the `PHASCHNG` that
-`CDWN.COMMIT` describes, then restarts group 4 at its new phase (rule 4).
+runtime checks the group's commit-pending word, which `COMMIT` set to `CDWN.COMMIT`'s `CADR`. If
+it's set, the runtime runs the routine again, the copy and the `PHSCHNGX`, then restarts group 1
+at its new phase (rule 4). The routine can run twice, and the second time does what the first did.
 
 Phase numbers are 7 bits and written in octal (4.7 is followed by 4.10). An even phase is a double
 restart-table entry, with two restart points, so a state's single entry uses an odd phase.

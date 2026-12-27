@@ -31,7 +31,17 @@ cargo test
   of it committed), `s.commit` (the commit routine that enters `s`, the commit pending),
   `s.yield#k` (just after the `k`th yield in source order commits, where the job then gives way
   or sleeps, and where a restart resumes) and `s.yield#k.commit` (that yield's commit routine).
-  Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`.
+  Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
+  also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run once for each cycle from power-up to `EXIT` with a
+  GOJAM at that cycle, it must still meet its `expect:` lines. By default the sweep is a smoke
+  test, every 64th cycle and 4 either side of each hit of the program's points and the
+  restart-path labels, plus the cycle of each `restart-at:` line's GOJAM, so the hand-picked
+  lines can't drift out of the sweep when codegen moves them; `MOONSHOT_SWEEP=full` runs every
+  cycle. A GOJAM before power-up's fresh start has set the phase tables may leave alarm 01107,
+  which the sweep doesn't count against the program. Keep restart programs short in cycles: a
+  full sweep is a run per cycle. `the_sweep_fails_a_runtime_that_forgets_pending_commits` sweeps
+  `ex16_6` against a runtime without the commit-pending check, and must see it fail, its own
+  mid-commit `restart-at:` line included (Checkpoint D).
 
   Repeat `expect-error:` for a program with several errors: each line must match. A program
   that must fail also has a snapshot of its rendered diagnostics beside it, `<name>.stderr`, and
@@ -79,7 +89,10 @@ cargo test
   with no warnings and run to an `expect:` result; an example that quotes its build report
   (`//     Checks remaining:` …) must quote what the compiler reports. `examples_are_in_the_readme`
   fails if `examples/README.md` doesn't link every example, and `time_to_ground_is_semantics_16_1`
-  if that example and semantics.md 16.1 differ.
+  if that example and semantics.md 16.1 differ. `semantics_16_7_is_what_the_goto_becomes` fails if
+  16.7's listing isn't what the compiler makes of `tests/programs/restart/ex16_2.moon`'s `goto`,
+  but for the names of labels and addresses (and the two lines that copy 16.2's shared data,
+  which it names).
 
 To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. Programs
 report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to

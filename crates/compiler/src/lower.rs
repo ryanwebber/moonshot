@@ -50,7 +50,8 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
     // The restart points, each with its phase, the next after the one before: `SYSMAIN`, then
-    // each state's entry and the points after its yields, in body and block order.
+    // each state's entry and the points after its yields, in body and block order, and last
+    // `SYSEXIT`, where a restart after `done` goes.
     let states: Vec<BodyId> = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State).collect();
     let restarts: Vec<Label> = std::iter::once(Label::Start(StartLabel::Main))
         .chain(states.iter().flat_map(|&b| {
@@ -58,7 +59,9 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
             let resumes = mir.bodies[b].yields().filter(move |&block| facts.live(b, block));
             std::iter::once(Label::Entry(instance)).chain(resumes.map(move |block| Label::Resume(instance, block)))
         }))
+        .chain(std::iter::once(Label::Start(StartLabel::Exit)))
         .collect();
+    let ended = Lir::phase_word(restarts.len() - 1);
     let committed: IndexVec<BodyId, Vec<SlotId>> = mir.bodies.iter().map(committed_values).collect();
     // The states something commits into: a `goto`'s target, and main when the start commits it.
     let mut entered: HashSet<BodyId> = mir.bodies[mir.main].init.map(|_| mir.main).into_iter().collect();
@@ -105,7 +108,9 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
         start.extend(commit(Label::Commit(instance_of[main]), None));
     }
     start.push(insn(Op::Tcf, Operand::Label(Label::Entry(instance_of[main])), None));
-    // `done` commits phase 0, which ends the job's group: a restart then doesn't start it again.
+    // `done` commits the phase whose restart point is `SYSEXIT`: the job is gone, and a restart
+    // ends the program again rather than running the job. (With more than one job, phase 4 will
+    // make it phase 0, which ends the group, and `ENDOFJOB`.)
     start.push(Item::Label(Label::Start(StartLabel::Done)));
     start.extend(commit(Label::Start(StartLabel::DoneCommit), None));
     start.extend([
@@ -113,7 +118,7 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
         insn(Op::Tc, Operand::Runtime(Symbol::Exit), None),
         Item::Label(Label::Start(StartLabel::DoneCommit)),
         insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), None),
-        Item::Data(Word::from_bits(0o00001)),
+        Item::Data(ended),
         insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), None),
     ]);
     Lir {
