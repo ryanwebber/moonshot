@@ -100,19 +100,22 @@ pub struct Values {
 }
 
 impl Values {
-    /// `lo..hi` as exact decimals, as the programmer writes them.
+    /// The least and greatest as exact decimals, as the programmer writes them: `3`, `-0.25`.
     #[must_use]
-    pub fn text(self) -> String {
+    pub fn ends(self) -> (String, String) {
         let exponent = self.ty.unit_exponent();
         let end = |units: i64| {
             let digits = decimal(units, exponent);
             digits.strip_suffix(".0").map(str::to_string).unwrap_or(digits)
         };
-        if self.interval.lo == self.interval.hi {
-            end(self.interval.lo)
-        } else {
-            format!("{}..{}", end(self.interval.lo), end(self.interval.hi))
-        }
+        (end(self.interval.lo), end(self.interval.hi))
+    }
+
+    /// `lo..hi`, or the one value.
+    #[must_use]
+    pub fn text(self) -> String {
+        let (lo, hi) = self.ends();
+        if lo == hi { lo } else { format!("{lo}..{hi}") }
     }
 }
 

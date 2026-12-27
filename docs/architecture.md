@@ -423,6 +423,17 @@ struct Report {
 The report is data first. Text and JSON are two renderings of the same struct, and tests read
 the JSON.
 
+*As built (phase 1):* `Report` has `checks` and `removed` (how many checks range analysis took
+out); memory, timing, capacity and trusted items arrive with the analyses that compute them, as
+fields beside these. A `CheckLine` is one check that stays: where it is (file, line, column), the
+body it is in, the operation's source text, its kind and guard (alarm or saturate), whether it
+fails every time, and why it stayed: the values it may see against the range that holds, a
+divisor that may be zero, or a user check or narrowing that is simply reached. A check lowered to
+several guards (both ends of a narrowing) is one line. `Compilation::report()` builds it when the
+program has no errors, and tests read the struct, with one snapshot per rendering
+(`crates/compiler/tests/report.rs`). `moonshot report [--json]` prints it; `moonshot build`'s
+one-screen summary is still to come.
+
 ---
 
 ## 6. The analyses

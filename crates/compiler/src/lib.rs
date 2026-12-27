@@ -18,6 +18,7 @@ pub mod lower;
 pub mod mir;
 pub mod mir_build;
 pub mod pattern;
+pub mod report;
 pub mod resolve;
 pub mod symbol;
 pub mod typeck;
@@ -115,6 +116,13 @@ impl Compilation {
     #[must_use]
     pub fn lir(&self) -> Option<&Lir> {
         self.lir.as_ref()
+    }
+
+    /// The build report, if the analyses ran: they do when the program has no errors.
+    #[must_use]
+    pub fn report(&self) -> Option<report::Report> {
+        let (mir, facts) = (self.mir.as_ref()?, self.facts.as_ref()?);
+        Some(report::Report::new(facts, mir, &self.interner, &self.sources))
     }
 
     /// The text form of a layer, if the compiler got as far as building it.

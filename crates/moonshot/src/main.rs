@@ -12,6 +12,9 @@ Usage:
                                         Compile to yaYUL assembly (stdout unless -o). It includes
                                         $runtime/runtime.agc: assemble it beside a runtime/ link
   moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT
+  moonshot report <file.moon> [--json] [--on-error=POLICY]
+                                        Compile, and print the build report: the checks that
+                                        remain, where they are and why. --json for the same as JSON
 
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
 --on-error=abort|continue says what a failed check does: end the program at EXIT (abort, the
@@ -44,6 +47,7 @@ fn try_main(args: Vec<String>) -> anyhow::Result<()> {
         }
         Some("build") => build(&args[1..]),
         Some("run") => run(&args[1..]),
+        Some("report") => report(&args[1..]),
         Some(file) if !file.starts_with('-') => build(&args),
         Some(_) => bail!("unrecognised arguments: {}\n\n{USAGE}", args.join(" ")),
     }
@@ -145,6 +149,25 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         println!("{symbol} = {value}");
     }
     eprintln!("EXIT at cycle {exit}");
+    Ok(())
+}
+
+fn report(args: &[String]) -> anyhow::Result<()> {
+    let mut input = None;
+    let mut json = false;
+    let mut options = Options::default();
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
+            other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
+            other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
+        }
+    }
+
+    let input = input.context("report needs a source file")?;
+    let report = moonshot::report(&moonshot::compile_file(&input, options)?)?;
+    print!("{}", if json { report.json() } else { report.text() });
     Ok(())
 }
 

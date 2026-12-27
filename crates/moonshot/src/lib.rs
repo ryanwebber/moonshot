@@ -1,7 +1,7 @@
 use std::{fmt, path::Path};
 
 use anyhow::Context;
-pub use compiler::{Compilation, OnError, Options, Stage};
+pub use compiler::{Compilation, OnError, Options, Stage, report::Report};
 use syntax::SourceMap;
 
 /// Compiles a single-file program held in memory. `name` names the source in diagnostics and
@@ -45,3 +45,17 @@ impl fmt::Display for CompileFailed {
 }
 
 impl std::error::Error for CompileFailed {}
+
+/// The build report of a compiled program, or its diagnostics as an error, as for `assembly`.
+/// Warnings are printed to stderr.
+pub fn report(compilation: &Compilation) -> anyhow::Result<Report> {
+    match compilation.report() {
+        Some(report) if !compilation.has_errors() => {
+            if !compilation.diagnostics().is_empty() {
+                eprint!("{}", compilation.render_diagnostics());
+            }
+            Ok(report)
+        }
+        _ => Err(CompileFailed(compilation.render_diagnostics()).into()),
+    }
+}

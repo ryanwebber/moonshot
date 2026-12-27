@@ -1,0 +1,147 @@
+//! The build report: what it lists for one program that has each kind of check, read from the
+//! struct, then one snapshot of each rendering. When the wording changes on purpose, update the
+//! expected text here.
+
+use compiler::{
+    Options,
+    alarm::Check,
+    analysis::ranges::Doubt,
+    compile,
+    hir::Guard,
+    report::{Fails, Location, Report},
+};
+use indoc::indoc;
+use syntax::SourceMap;
+
+/// Line 6's add can't overflow and line 7's division can't be by zero, so both are removed;
+/// every other check stays, for the reason in its comment.
+const PROGRAM: &str = indoc! {"
+    type Small = int in 0..100;
+
+    sub f(a: int, b: int, s: Small) -> int {
+        let big: int = 16000;
+        let x = a + b;                     // any two ints can overflow
+        let y = s + s;                     // removed: 0..200
+        let q = (a / (s + 1)) as int;      // removed: the divisor is 1..101
+        let r = (a / b) as int;            // b may be 0
+        let w = saturate(big + big);       // always past `int`, but it saturates
+        let n = a as Small;                // a may be outside 0..100
+        check(a > 0, alarm: 0o4001);       // a may be 0 or less
+        return x + y + q + r + w + n;      // any of these can overflow
+    }
+
+    state main () [] {
+        $tests::exit_with(value: f(a: 1, b: 2, s: 3));
+        done;
+    }
+"};
+
+fn report() -> Report {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", PROGRAM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    c.report().expect("the analyses ran")
+}
+
+#[test]
+fn lists_each_check_that_stays_and_why() {
+    let report = report();
+    assert_eq!(report.removed, 5);
+    let lines: Vec<(&str, Check, Guard, Fails)> = report
+        .checks
+        .iter()
+        .map(|c| (c.source.as_str(), c.check, c.guard, c.fails))
+        .collect();
+    let user = report.checks[4].check;
+    assert!(matches!(user, Check::User(_)));
+    assert_eq!(
+        lines,
+        [
+            ("a + b", Check::Overflow, Guard::Checked, Fails::Maybe),
+            ("(a / b) as int", Check::DivideByZero, Guard::Checked, Fails::Maybe),
+            ("saturate(big + big)", Check::Overflow, Guard::Saturate, Fails::Always),
+            // Both ends of the range, as one check.
+            ("a as Small", Check::Narrowing, Guard::Checked, Fails::Maybe),
+            ("check(a > 0, alarm: 0o4001)", user, Guard::Checked, Fails::Maybe),
+            ("x + y", Check::Overflow, Guard::Checked, Fails::Maybe),
+            ("x + y + q", Check::Overflow, Guard::Checked, Fails::Maybe),
+            ("x + y + q + r", Check::Overflow, Guard::Checked, Fails::Maybe),
+            ("x + y + q + r + w", Check::Overflow, Guard::Checked, Fails::Maybe),
+            ("x + y + q + r + w + n", Check::Overflow, Guard::Checked, Fails::Maybe),
+        ]
+    );
+    let first = &report.checks[0];
+    assert_eq!(
+        first.at,
+        Location {
+            file: "main.moon".to_string(),
+            line: 5,
+            column: 13,
+        }
+    );
+    assert_eq!(first.body, "f");
+    let Doubt::OutOfRange { values, holds } = first.why else {
+        panic!("an add is kept for its values, not {:?}", first.why)
+    };
+    assert_eq!(
+        (values.text(), holds.text()),
+        ("-32766..32766".to_string(), "-16383..16383".to_string())
+    );
+    assert!(matches!(report.checks[1].why, Doubt::ZeroDivisor(_)));
+    assert!(matches!(report.checks[3].why, Doubt::Reached));
+}
+
+#[test]
+fn text() {
+    assert_eq!(
+        report().text(),
+        indoc! {r#"
+        Checks remaining: 10 (5 removed)
+          main.moon:5:13 in f: overflow in `a + b` (alarm 03001)
+            it can be -32766..32766, and `int` holds -16383..16383
+          main.moon:8:13 in f: divide-by-zero in `(a / b) as int` (alarm 03003)
+            the divisor can be -16383..16383, which includes 0
+          main.moon:9:13 in f: overflow in `saturate(big + big)` (saturates), fails every time
+            it can be 32000, and `int` holds -16383..16383
+          main.moon:10:13 in f: narrowing in `a as Small` (alarm 03004)
+            range analysis can't prove the value is in the range
+          main.moon:11:5 in f: check in `check(a > 0, alarm: 0o4001)` (alarm 04001)
+            range analysis can't prove the condition holds
+          main.moon:12:12 in f: overflow in `x + y` (alarm 03001)
+            it can be -16383..16583, and `int` holds -16383..16383
+          main.moon:12:12 in f: overflow in `x + y + q` (alarm 03001)
+            it can be -32766..32766, and `int` holds -16383..16383
+          main.moon:12:12 in f: overflow in `x + y + q + r` (alarm 03001)
+            it can be -32766..32766, and `int` holds -16383..16383
+          main.moon:12:12 in f: overflow in `x + y + q + r + w` (alarm 03001)
+            it can be 0..32766, and `int` holds -16383..16383
+          main.moon:12:12 in f: overflow in `x + y + q + r + w + n` (alarm 03001)
+            it can be 0..16483, and `int` holds -16383..16383
+        "#}
+    );
+}
+
+#[test]
+fn json() {
+    assert_eq!(
+        report().json(),
+        indoc! {r#"
+        {
+          "checks": [
+            {"file": "main.moon", "line": 5, "column": 13, "body": "f", "source": "a + b", "check": "overflow", "alarm": "03001", "fails": "maybe", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": -32766, "hi": 32766}, "holds": {"lo": -16383, "hi": 16383}}},
+            {"file": "main.moon", "line": 8, "column": 13, "body": "f", "source": "(a / b) as int", "check": "divide-by-zero", "alarm": "03003", "fails": "maybe", "why": {"kind": "zero-divisor", "type": "int", "values": {"lo": -16383, "hi": 16383}}},
+            {"file": "main.moon", "line": 9, "column": 13, "body": "f", "source": "saturate(big + big)", "check": "overflow", "alarm": null, "fails": "always", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": 32000, "hi": 32000}, "holds": {"lo": -16383, "hi": 16383}}},
+            {"file": "main.moon", "line": 10, "column": 13, "body": "f", "source": "a as Small", "check": "narrowing", "alarm": "03004", "fails": "maybe", "why": {"kind": "reached"}},
+            {"file": "main.moon", "line": 11, "column": 5, "body": "f", "source": "check(a > 0, alarm: 0o4001)", "check": "check", "alarm": "04001", "fails": "maybe", "why": {"kind": "reached"}},
+            {"file": "main.moon", "line": 12, "column": 12, "body": "f", "source": "x + y", "check": "overflow", "alarm": "03001", "fails": "maybe", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": -16383, "hi": 16583}, "holds": {"lo": -16383, "hi": 16383}}},
+            {"file": "main.moon", "line": 12, "column": 12, "body": "f", "source": "x + y + q", "check": "overflow", "alarm": "03001", "fails": "maybe", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": -32766, "hi": 32766}, "holds": {"lo": -16383, "hi": 16383}}},
+            {"file": "main.moon", "line": 12, "column": 12, "body": "f", "source": "x + y + q + r", "check": "overflow", "alarm": "03001", "fails": "maybe", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": -32766, "hi": 32766}, "holds": {"lo": -16383, "hi": 16383}}},
+            {"file": "main.moon", "line": 12, "column": 12, "body": "f", "source": "x + y + q + r + w", "check": "overflow", "alarm": "03001", "fails": "maybe", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": 0, "hi": 32766}, "holds": {"lo": -16383, "hi": 16383}}},
+            {"file": "main.moon", "line": 12, "column": 12, "body": "f", "source": "x + y + q + r + w + n", "check": "overflow", "alarm": "03001", "fails": "maybe", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": 0, "hi": 16483}, "holds": {"lo": -16383, "hi": 16383}}}
+          ],
+          "removed": 5
+        }
+        "#}
+    );
+}
