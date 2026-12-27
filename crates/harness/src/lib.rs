@@ -80,6 +80,17 @@ impl Toolchain {
             );
         }
 
+        // yaYUL counts a duplicated symbol as neither a fatal error nor a warning, but then writes a
+        // symbol table with no line table, and yaAGC can no longer set breakpoints in it.
+        let duplicated: Vec<&str> = listing.lines().filter(|line| line.ends_with("is duplicated.")).collect();
+        if !duplicated.is_empty() {
+            bail!(
+                "yaYUL found duplicated symbols:\n{}\nfull listing: {}",
+                duplicated.join("\n"),
+                listing_path.display()
+            );
+        }
+
         let path = dir.path().join(format!("{source_name}.bin"));
         anyhow::ensure!(path.exists(), "yaYUL succeeded but wrote no rope at {}", path.display());
         Ok(Rope { path, listing })

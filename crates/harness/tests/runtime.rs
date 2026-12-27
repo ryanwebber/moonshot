@@ -196,3 +196,19 @@ fn the_t5rupt_task_runs_on_after_a_restart() {
     assert!(before.len() >= 9, "{} runs before the GOJAM", before.len());
     assert!(after.len() >= 13, "{} runs after the GOJAM", after.len());
 }
+
+/// yaYUL takes a program label that the runtime already has (here Luminary's LOW2) without a fatal
+/// error, but then writes no line table, so the harness refuses it at assembly.
+#[test]
+fn a_label_the_runtime_has_fails_to_assemble() {
+    let Ok(toolchain) = Toolchain::locate() else { return };
+    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/runtime/boot.agc")).unwrap()
+        + "\n\t\tBANK\t05\nLOW2\t\tOCT\t0\n";
+    let dir = WorkDir::new("duplicated").unwrap();
+    dir.link("runtime", &runtime_dir()).unwrap();
+    let error = toolchain.assemble(&source, &dir, "duplicated").unwrap_err();
+    assert!(
+        format!("{error:#}").contains(r#"Symbol "LOW2" (0) is duplicated."#),
+        "{error:#}"
+    );
+}
