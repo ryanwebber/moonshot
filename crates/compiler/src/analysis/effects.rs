@@ -119,7 +119,7 @@ impl Effects {
 fn free(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Assign { rv, .. } => match rv {
-            Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } => true,
+            Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } | Rvalue::Now => true,
             Rvalue::Binary { mode, .. } => *mode != ArithMode::Checked,
             Rvalue::Div { guard, .. } => *guard != Guard::Checked,
             Rvalue::Convert { guard, .. } => *guard != Some(Guard::Checked),
@@ -219,8 +219,11 @@ fn hazard_after(body: &Body, run: &Run) -> Option<Hazard> {
             return Some(Hazard::Stmt(Point { block: at.block, stmt }));
         }
         match &block.term {
-            // `done` and `goto` are checkpoints.
-            Terminator::Done { .. } | Terminator::GotoState { .. } | Terminator::Unreachable { .. } => {}
+            // `done`, `goto` and `yield` are checkpoints: a yield commits before it waits.
+            Terminator::Done { .. }
+            | Terminator::GotoState { .. }
+            | Terminator::Yield { .. }
+            | Terminator::Unreachable { .. } => {}
             // A state has no `return`, and a sub's is where its caller takes over.
             Terminator::Return { .. } => {}
             term @ (Terminator::Goto { .. } | Terminator::Branch { .. }) => {

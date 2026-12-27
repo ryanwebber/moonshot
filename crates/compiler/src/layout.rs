@@ -127,7 +127,7 @@ impl Layout {
                         labels.insert(*label, name.clone());
                         here = Some(name);
                     }
-                    Item::Label(label @ (Label::Block(..) | Label::Local(..))) => {
+                    Item::Label(label @ (Label::Block(..) | Label::Local(..) | Label::YieldCommit(..) | Label::Resume(..))) => {
                         let name = here.get_or_insert_with(|| {
                             named += 1;
                             format!("L{:07X}", named - 1)

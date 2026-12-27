@@ -19,6 +19,7 @@ pub mod lower;
 pub mod mir;
 pub mod mir_build;
 pub mod pattern;
+pub mod promote;
 pub mod report;
 pub mod resolve;
 pub mod symbol;

@@ -17,7 +17,7 @@ use agc::arith::{self, Fixed, Precision, Scale, fixed::decimal};
 use syntax::{define_id, index::IndexVec};
 
 use crate::symbol::Symbol;
-use crate::units::Unit;
+use crate::units::{Base, Unit};
 
 define_id!(pub struct TyId, "ty");
 define_id!(pub struct EnumId, "enum");
@@ -138,6 +138,16 @@ impl Num {
     #[must_use]
     pub fn new(repr: arith::Ty, unit: Unit) -> Num {
         Num { repr, unit, range: None }
+    }
+
+    /// `time`, `dp<B28, cs>`.
+    #[must_use]
+    pub fn time() -> Num {
+        let repr = arith::Ty {
+            precision: Precision::Double,
+            scale: Scale::new(28),
+        };
+        Num::new(repr, Unit::base(Base::Cs))
     }
 
     /// The type without its range: what arithmetic on it gives (semantics 2.5).
@@ -371,6 +381,18 @@ impl Types {
     #[must_use]
     pub fn number(&mut self, num: Num) -> TyId {
         self.intern(Ty::Num(num))
+    }
+
+    /// `time` (semantics 2.1): the mission clock's count of centiseconds, `dp<B28, cs>`.
+    #[must_use]
+    pub fn time(&mut self) -> TyId {
+        self.number(Num::time())
+    }
+
+    /// Whether `ty` is `time`, with no range.
+    #[must_use]
+    pub fn is_time(&self, ty: TyId) -> bool {
+        self.get(ty) == Ty::Num(Num::time())
     }
 
     #[must_use]

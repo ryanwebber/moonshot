@@ -1,6 +1,7 @@
 //! HIR → MIR: flattens expressions into slots and statements, in evaluation order, and control
 //! flow into blocks. It also reports the paths that run off the end of a body without a
-//! `return` value or a `done` (E0207, E0503).
+//! `return` value or a `done` (E0207, E0503). Last, `promote` makes what a state keeps across a
+//! `yield` one of its values.
 
 use agc::arith::{self, Fixed};
 use syntax::{
@@ -36,6 +37,9 @@ pub fn build(hir: &Hir, types: &Types, interner: &mut Interner, diagnostics: &mu
     for id in hir.fns.ids().filter(|&id| has_init(&hir.fns[id])) {
         let init = build_init(hir, types, &body_of, id, interner);
         bodies[body_of[id]].init = Some(bodies.push(init));
+    }
+    for id in bodies.ids() {
+        crate::promote::promote(&mut bodies[id]);
     }
     let main = body_of[hir.main];
     Mir { bodies, body_of, main }
@@ -396,6 +400,21 @@ impl Builder<'_> {
                 self.end_path(Terminator::Return { value, span });
             }
             StmtKind::Done => self.end_path(Terminator::Done { span }),
+            StmtKind::Yield(wait) => {
+                // The deadline is a value: a restart at the yield waits until it again.
+                let wait = wait.as_ref().map(|t| {
+                    let slot = self.slots.push(SlotDecl {
+                        ty: t.ty,
+                        kind: SlotKind::Value(ValueOrigin::Deadline),
+                        span: t.span,
+                    });
+                    self.assign(Place::Slot(slot), t);
+                    slot
+                });
+                let next = self.new_block(span);
+                self.terminate(Terminator::Yield { wait, next, span });
+                self.current = next;
+            }
             StmtKind::Goto { state, args } => {
                 let args = self.args(*state, args);
                 let state = self.body_of[*state];
@@ -815,6 +834,7 @@ impl Builder<'_> {
             | ExprKind::Component { .. } => Rvalue::Use(self.value(e)),
             ExprKind::Unary { op: UnOp::Neg, operand } => Rvalue::Neg(self.value(operand)),
             ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
+            ExprKind::Now => Rvalue::Now,
             ExprKind::Mul { lhs, rhs } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);

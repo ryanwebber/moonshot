@@ -45,6 +45,14 @@ pub enum Symbol {
     Novac,
     Waitlist,
     Delayjob,
+    /// The Executive's `CHANG1`: the job gives way to one of higher priority, after
+    /// `CCS NEWJOB`.
+    Chang1,
+    /// The erasable word the Executive sets when a job of higher priority is waiting.
+    Newjob,
+    /// Sleeps the job until the deadline in A and L, a `time`, against the mission clock (a
+    /// `yield at`). The program defines it.
+    Sleepunt,
     Endofjob,
     Taskover,
     T5start,
@@ -61,7 +69,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 25] = [
+    pub const ALL: [Symbol; 28] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Sysmain,
@@ -81,6 +89,9 @@ impl Symbol {
         Symbol::Novac,
         Symbol::Waitlist,
         Symbol::Delayjob,
+        Symbol::Chang1,
+        Symbol::Newjob,
+        Symbol::Sleepunt,
         Symbol::Endofjob,
         Symbol::Taskover,
         Symbol::T5start,
@@ -112,6 +123,9 @@ impl Symbol {
             Symbol::Novac => "NOVAC",
             Symbol::Waitlist => "WAITLIST",
             Symbol::Delayjob => "DELAYJOB",
+            Symbol::Chang1 => "CHANG1",
+            Symbol::Newjob => "NEWJOB",
+            Symbol::Sleepunt => "SLEEPUNT",
             Symbol::Endofjob => "ENDOFJOB",
             Symbol::Taskover => "TASKOVER",
             Symbol::T5start => "T5START",
@@ -129,7 +143,7 @@ impl Symbol {
     #[must_use]
     pub const fn kind(self) -> SymbolKind {
         match self {
-            Symbol::Assrtval | Symbol::Failreg => SymbolKind::Erasable,
+            Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob => SymbolKind::Erasable,
             _ => SymbolKind::Code,
         }
     }
@@ -139,7 +153,14 @@ impl Symbol {
     pub const fn is_the_programs(self) -> bool {
         matches!(
             self,
-            Symbol::Exit | Symbol::Sysmain | Symbol::Sysdone | Symbol::Sysexit | Symbol::Assrtval | Symbol::Agree | Symbol::Limit
+            Symbol::Exit
+                | Symbol::Sysmain
+                | Symbol::Sysdone
+                | Symbol::Sysexit
+                | Symbol::Assrtval
+                | Symbol::Agree
+                | Symbol::Limit
+                | Symbol::Sleepunt
         )
     }
 }

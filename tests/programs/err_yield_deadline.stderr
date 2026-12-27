@@ -1,0 +1,28 @@
+error[E0118]: `n` has no unit, but `yield` waits until a time in `cs`
+ --> tests/programs/err_yield_deadline.moon:8:14
+  |
+8 |     yield at n;
+  |              ^ this is `int`
+  |
+  = note: `yield` waits until a `time`, `dp<B28, cs>`
+  = help: if it is in `cs`, say so with `as dp<B28, cs>`
+
+error[E0115]: `time` takes no scale or unit
+ --> tests/programs/err_yield_deadline.moon:9:17
+  |
+9 |     let t: time<cs> = $clock::now();
+  |                 ^^ remove this
+  |
+  = note: `time` is `dp<B28, cs>`
+
+error[E0118]: can't add `cs` and `m`
+  --> tests/programs/err_yield_deadline.moon:10:11
+   |
+10 |     yield after 3m;
+   |           ^^^^^^^^ different units
+   |           ----- this is `dp<B28, cs>`
+   |                 -- this is `sp<B2, m>`
+   |
+   = note: `m` is a length, and `cs` is a time
+
+error: could not compile: 3 errors

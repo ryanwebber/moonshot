@@ -27,6 +27,7 @@ extern {
         "false" => Tok::False,
         "for" => Tok::For,
         "goto" => Tok::Goto,
+        "yield" => Tok::Yield,
         "if" => Tok::If,
         "in" => Tok::In,
         "let" => Tok::Let,
@@ -188,6 +189,8 @@ SimpleStmt: StmtKind = {
     "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
     "goto" <state:Path> "(" <args:Comma<Arg>> ")" => StmtKind::Goto { state, args },
+    // `after` and `at` are contextual, so resolution checks the word (E0807).
+    "yield" <wait:(<Ident> <Value>)?> => StmtKind::Yield { wait },
     "@asm" <decls:("(" <Comma<AsmDecl>> ")")?> <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { decls: decls.unwrap_or_default(), op, operand }),
     <Expr> => StmtKind::Expr(<>),
 }

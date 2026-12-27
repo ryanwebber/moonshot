@@ -401,11 +401,13 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// A `var` or value is known by its type's range once it's written. Nothing follows a part.
+    /// A `var` or declared value is known by its type's range once it's written (a promoted one
+    /// as the slot it was). Nothing follows a part.
     fn write(&self, env: &mut Env, dst: Place, value: Interval) {
         let Place::Slot(dst) = dst else { return };
         env[dst] = match self.body.slots[dst].kind {
-            SlotKind::Var(_) | SlotKind::Value(_) => self.declared(dst),
+            SlotKind::Var(_) => self.declared(dst),
+            SlotKind::Value(origin) if origin.by_type() => self.declared(dst),
             _ => value.clamped(self.full(dst)),
         };
     }
@@ -416,6 +418,11 @@ impl<'a> Analysis<'a> {
         let repr = || self.types.get(dst).num().expect("the MIR verifier checked this is a number");
         match *rv {
             Rvalue::Use(op) => self.operand(env, op),
+            // TIME2 and TIME1 count up from zero, 28 bits of centiseconds.
+            Rvalue::Now => Interval {
+                lo: 0,
+                hi: i64::from(Precision::Double.max_units()),
+            },
             Rvalue::Neg(op) => {
                 let v = self.operand(env, op);
                 Interval { lo: -v.hi, hi: -v.lo }
@@ -535,7 +542,10 @@ impl<'a> Analysis<'a> {
     /// goes there.
     fn edges(&self, term: &Terminator, env: &Env) -> Vec<(BlockId, Option<Env>)> {
         match term {
-            Terminator::Goto { target, .. } => vec![(*target, Some(env.clone()))],
+            // A yield's restart reloads the values it committed, which are these.
+            Terminator::Goto { target, .. } | Terminator::Yield { next: target, .. } => {
+                vec![(*target, Some(env.clone()))]
+            }
             Terminator::Branch { cond, then, else_, .. } => {
                 vec![
                     (*then, self.refine(env, *cond, true)),
@@ -746,7 +756,7 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
         Rvalue::Binary { mode, .. } => mode.guard().map(|g| (Check::Overflow, g)).into_iter().collect(),
         Rvalue::Div { guard, .. } => vec![(Check::DivideByZero, guard), (Check::Quotient, guard)],
         Rvalue::Convert { guard, .. } => guard.map(|g| (Check::Narrowing, g)).into_iter().collect(),
-        Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } => Vec::new(),
+        Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } | Rvalue::Now => Vec::new(),
     }
 }
 

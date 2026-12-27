@@ -39,27 +39,16 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
             }
         }
         for (slot, info) in body.frame.slots.iter_enumerated() {
-            let what = match info.what {
-                SlotUse::Param(name) => format!("PARAMETER '{}'", interner.get(name)),
-                SlotUse::Local(name) => format!("LOCAL '{}'", interner.get(name)),
-                SlotUse::Temp => "TEMPORARY".to_string(),
-                SlotUse::Value(crate::mir::ValueOrigin::Declared(name)) => format!("VALUE '{}'", interner.get(name)),
-            };
-            parts.push((FrameSlot::Mir(slot), info.words, what));
+            parts.push((FrameSlot::Mir(slot), info.words, slot_text(info.what, interner)));
         }
         if body.frame.scratch > 0 {
             parts.push((FrameSlot::Scratch, body.frame.scratch, "SCRATCH".to_string()));
         }
         for &slot in &body.frame.committed {
-            let SlotUse::Value(crate::mir::ValueOrigin::Declared(name)) = body.frame.slots[slot].what else {
-                unreachable!("only a value has a committed copy")
-            };
-            let words = body.frame.slots[slot].words;
-            parts.push((
-                FrameSlot::Committed(slot),
-                words,
-                format!("COMMITTED VALUE '{}'", interner.get(name)),
-            ));
+            let info = &body.frame.slots[slot];
+            assert!(matches!(info.what, SlotUse::Value(_)), "only a value has a committed copy");
+            let what = format!("COMMITTED {}", slot_text(info.what, interner));
+            parts.push((FrameSlot::Committed(slot), info.words, what));
         }
         for (i, (slot, words, what)) in parts.iter().enumerate() {
             let label = (i == 0).then_some(ws.label.as_str());
@@ -138,6 +127,22 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
     )
 }
 
+/// What a frame slot holds, for the comment beside it.
+fn slot_text(what: SlotUse, interner: &Interner) -> String {
+    use crate::mir::{Promoted, ValueOrigin};
+    match what {
+        SlotUse::Param(name) => format!("PARAMETER '{}'", interner.get(name)),
+        SlotUse::Local(name) => format!("LOCAL '{}'", interner.get(name)),
+        SlotUse::Temp => "TEMPORARY".to_string(),
+        SlotUse::Value(ValueOrigin::Declared(name)) => format!("VALUE '{}'", interner.get(name)),
+        SlotUse::Value(ValueOrigin::Promoted(Promoted::Local(name) | Promoted::Var(name))) => {
+            format!("VALUE: LOCAL '{}' ACROSS A YIELD", interner.get(name))
+        }
+        SlotUse::Value(ValueOrigin::Promoted(Promoted::Temp)) => "VALUE: TEMPORARY ACROSS A YIELD".to_string(),
+        SlotUse::Value(ValueOrigin::Deadline) => "VALUE: A YIELD'S DEADLINE".to_string(),
+    }
+}
+
 struct Emitter<'a> {
     layout: &'a Layout,
     sources: &'a SourceMap,
@@ -201,7 +206,9 @@ impl Emitter<'_> {
     fn label(&self, label: &Label) -> String {
         match label {
             Label::Entry(f) => self.layout.entries[*f].clone(),
-            Label::Block(..) | Label::Local(..) | Label::Commit(..) => self.layout.labels[label].clone(),
+            Label::Block(..) | Label::Local(..) | Label::Commit(..) | Label::YieldCommit(..) | Label::Resume(..) => {
+                self.layout.labels[label].clone()
+            }
             Label::Start(start) => start.name().to_string(),
         }
     }

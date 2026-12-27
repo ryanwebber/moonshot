@@ -206,6 +206,9 @@ pub enum StmtKind {
         state: FnId,
         args: Vec<Arg>,
     },
+    /// `yield;` (`None`), or `yield at t;` with `t` a `time`: only in a state. Resolution makes
+    /// `yield after d;` `yield at $clock::now() + d;`.
+    Yield(Option<Expr>),
     /// One instruction. `effect` is what it declares, `once` unless it says `effect: repeatable`:
     /// the compiler can't tell from an instruction whether a write is absolute or incremental.
     Asm {
@@ -324,6 +327,8 @@ pub enum ExprKind {
     /// `alarm(code)`: records the alarm `code` and goes on, whatever the error policy. A `Unit`
     /// expression.
     Alarm(AlarmCode),
+    /// `$clock::now()`: the mission clock, a `time`.
+    Now,
     /// `check(cond, alarm: code)`: when `cond`, a `bool`, is false, fails like a compiler check
     /// with the alarm `code` (semantics 10.1). A `Unit` expression.
     Check {
@@ -722,6 +727,11 @@ impl Dumper<'_> {
                 self.expr(e);
             }
             StmtKind::Done => self.out.push_str("done"),
+            StmtKind::Yield(None) => self.out.push_str("yield"),
+            StmtKind::Yield(Some(deadline)) => {
+                self.out.push_str("yield at ");
+                self.expr(deadline);
+            }
             StmtKind::Goto { state, args } => {
                 let _ = write!(self.out, "goto {state} {}", self.hir.qualified_name(*state, self.interner));
                 self.args(*state, args);
@@ -882,6 +892,7 @@ impl Dumper<'_> {
             ExprKind::Alarm(code) => {
                 let _ = write!(self.out, "alarm({code})");
             }
+            ExprKind::Now => self.out.push_str("$clock::now()"),
             ExprKind::Check { cond, code } => {
                 self.out.push_str("check(");
                 self.expr(cond);
@@ -1147,6 +1158,10 @@ impl Verifier<'_> {
             StmtKind::Done if f.kind == FnKind::Sub => Err("a sub is done".to_string()),
             StmtKind::Done => Ok(()),
             StmtKind::Goto { .. } if f.kind == FnKind::Sub => Err("a sub has a goto".to_string()),
+            StmtKind::Yield(_) if f.kind == FnKind::Sub => Err("a sub yields".to_string()),
+            StmtKind::Yield(None) => Ok(()),
+            StmtKind::Yield(Some(deadline)) if self.types.is_time(deadline.ty) => self.expr(f, deadline),
+            StmtKind::Yield(Some(_)) => Err("a yield waits until something that isn't a `time`".to_string()),
             StmtKind::Goto { state, args } => match self.hir.fns.get(*state) {
                 Some(s) if s.kind == FnKind::State => self.args(f, "goto", *state, args),
                 _ => Err(format!("goto to {state}, which isn't a state")),
@@ -1349,6 +1364,12 @@ impl Verifier<'_> {
             ExprKind::Alarm(_) => {
                 if e.ty != TyId::UNIT {
                     return Err("`alarm` has a value".to_string());
+                }
+                Ok(())
+            }
+            ExprKind::Now => {
+                if !self.types.is_time(e.ty) {
+                    return Err("`$clock::now()` isn't a `time`".to_string());
                 }
                 Ok(())
             }

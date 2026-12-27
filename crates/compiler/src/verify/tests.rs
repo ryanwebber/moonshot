@@ -388,6 +388,35 @@ fn hir_a_sub_has_no_goto() {
     });
 }
 
+/// A `yield` (`at` main's first local, an `int`, with `deadline`) put first in function `f`.
+fn yield_in(h: &mut Hir, f: usize, deadline: bool) {
+    let span = fun(h, f).body.stmts[0].span;
+    let wait = deadline.then(|| hir::Expr {
+        kind: ExprKind::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)),
+        ty: TyId::INT,
+        span,
+    });
+    fun(h, f).body.stmts.insert(
+        0,
+        hir::Stmt {
+            kind: StmtKind::Yield(wait),
+            span,
+        },
+    );
+}
+
+#[test]
+fn hir_a_sub_has_no_yield() {
+    hir_breaks(TWICE, "a sub yields", |h| yield_in(h, TWICE, false));
+}
+
+#[test]
+fn hir_a_yield_waits_until_a_time() {
+    hir_breaks(MAIN, "a yield waits until something that isn't a `time`", |h| {
+        yield_in(h, MAIN, true)
+    });
+}
+
 #[test]
 fn hir_reports_every_broken_function() {
     let c = compiled();
@@ -632,6 +661,35 @@ fn mir_a_goto_argument_has_its_parameters_type() {
         body(m, TWICE).kind = mir::BodyKind::Init;
         body(m, MAIN).init = Some(BodyId::new(TWICE));
         goto_state(m, MAIN, MAIN, vec![mir::Operand::Const(mir::Const::Bool(true))]);
+    });
+}
+
+fn yield_at(m: &mut Mir, b: usize, wait: Option<SlotId>) {
+    let span = term(m, b).span();
+    *term(m, b) = Terminator::Yield {
+        wait,
+        next: mir::BlockId::new(0),
+        span,
+    };
+}
+
+#[test]
+fn mir_only_a_state_yields() {
+    mir_breaks(Some(TWICE), "only a state yields", |m| yield_at(m, TWICE, None));
+}
+
+#[test]
+fn mir_a_yield_waits_until_a_deadline() {
+    mir_breaks(Some(MAIN), "yield waits until s0, which isn't a deadline", |m| {
+        yield_at(m, MAIN, Some(SlotId::new(0)));
+    });
+}
+
+#[test]
+fn mir_initialisers_have_only_declared_values() {
+    mir_breaks(Some(TWICE), "a value of initialisers isn't declared", |m| {
+        body(m, TWICE).kind = mir::BodyKind::Init;
+        slot(m, TWICE, 1).kind = SlotKind::Value(mir::ValueOrigin::Promoted(mir::Promoted::Temp));
     });
 }
 
@@ -897,6 +955,17 @@ fn lir_a_restart_enters_a_state() {
     lir_breaks(None, "a restart goes to i1, which isn't a state or the start", |l| {
         l.restarts[1] = Label::Entry(InstanceId::new(TWICE));
     });
+}
+
+#[test]
+fn lir_a_restart_resumes_only_a_state() {
+    lir_breaks(
+        None,
+        "a restart goes to i1.bb0.resume, which isn't a state or the start",
+        |l| {
+            l.restarts[1] = Label::Resume(InstanceId::new(TWICE), mir::BlockId::new(0));
+        },
+    );
 }
 
 #[test]

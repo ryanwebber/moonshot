@@ -94,12 +94,29 @@ impl Body {
         written
     }
 
-    /// The `Value` slots: a state's values, or the staged values its initialisers write. They
-    /// come in the same order in both.
+    /// The declared values: a state's `[values]`, or the staged values its initialisers write.
+    /// They come in the same order in both.
     pub fn values(&self) -> impl Iterator<Item = SlotId> + '_ {
         self.slots
             .iter_enumerated()
+            .filter(|(_, s)| matches!(s.kind, SlotKind::Value(ValueOrigin::Declared(_))))
+            .map(|(id, _)| id)
+    }
+
+    /// Every `Value` slot: the declared values, and those the compiler made one (`promote`, and
+    /// each `yield at`'s deadline).
+    pub fn all_values(&self) -> impl Iterator<Item = SlotId> + '_ {
+        self.slots
+            .iter_enumerated()
             .filter(|(_, s)| matches!(s.kind, SlotKind::Value(_)))
+            .map(|(id, _)| id)
+    }
+
+    /// The blocks that end in a `yield`, in order: the `k` of a yield's restart point.
+    pub fn yields(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.blocks
+            .iter_enumerated()
+            .filter(|(_, b)| matches!(b.term, Terminator::Yield { .. }))
             .map(|(id, _)| id)
     }
 
@@ -179,6 +196,29 @@ pub enum SlotKind {
 pub enum ValueOrigin {
     /// Declared in its `[values]`.
     Declared(Symbol),
+    /// A slot of this kind, live across a `yield`, which a restart there must find as it was
+    /// (semantics 16.3): `promote` makes it a value. Range analysis knows it as it would the slot.
+    Promoted(Promoted),
+    /// The time a `yield at` waits until, which a restart there waits until again.
+    Deadline,
+}
+
+/// What a promoted value was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Promoted {
+    Local(Symbol),
+    Var(Symbol),
+    Temp,
+}
+
+impl ValueOrigin {
+    /// Whether range analysis knows the value only by its type's range once it's written, as a
+    /// `var`'s: a declared value, which a commit may give any value of its type, or a promoted
+    /// `var`.
+    #[must_use]
+    pub fn by_type(self) -> bool {
+        matches!(self, ValueOrigin::Declared(_) | ValueOrigin::Promoted(Promoted::Var(_)))
+    }
 }
 
 /// Statements, then the terminator that says where control goes next. A block has no span of
@@ -282,6 +322,8 @@ pub enum Rvalue {
         value: Operand,
         guard: Option<Guard>,
     },
+    /// `$clock::now()`: the mission clock, a `time`.
+    Now,
 }
 
 impl Rvalue {
@@ -290,6 +332,7 @@ impl Rvalue {
     pub fn map_operands(self, mut f: impl FnMut(Operand) -> Operand) -> Rvalue {
         match self {
             Rvalue::Use(x) => Rvalue::Use(f(x)),
+            Rvalue::Now => Rvalue::Now,
             Rvalue::Neg(x) => Rvalue::Neg(f(x)),
             Rvalue::Abs(x) => Rvalue::Abs(f(x)),
             Rvalue::Binary { op, mode, l, r } => Rvalue::Binary {
@@ -441,6 +484,17 @@ pub enum Terminator {
         args: Vec<Operand>,
         span: Span,
     },
+    /// `yield;`, or `yield at t;` with `wait` the `Deadline` value holding `t`: a checkpoint, only
+    /// in a state. A journaled commit makes the state's working values its committed ones (those
+    /// `promote` made, and the deadline, too) and the yield's restart phase current; then the
+    /// job gives way to a job of higher priority, or sleeps until the deadline; then `next`. A
+    /// restart after the commit comes back here, with the committed values, and gives way or
+    /// sleeps again: against the committed deadline, not from the restart.
+    Yield {
+        wait: Option<SlotId>,
+        next: BlockId,
+        span: Span,
+    },
     /// No path reaches here. `span` is where the code would fall through: the end of the
     /// body, for a block after the last `return`.
     Unreachable {
@@ -453,7 +507,7 @@ impl Terminator {
     #[must_use]
     pub fn successors(&self) -> Vec<BlockId> {
         match self {
-            Terminator::Goto { target, .. } => vec![*target],
+            Terminator::Goto { target, .. } | Terminator::Yield { next: target, .. } => vec![*target],
             Terminator::Branch { then, else_, .. } => vec![*then, *else_],
             Terminator::Return { .. }
             | Terminator::Done { .. }
@@ -470,6 +524,7 @@ impl Terminator {
             | Terminator::Return { span, .. }
             | Terminator::Done { span }
             | Terminator::GotoState { span, .. }
+            | Terminator::Yield { span, .. }
             | Terminator::Unreachable { span } => *span,
         }
     }
@@ -514,6 +569,14 @@ impl Mir {
                     SlotKind::Var(name) => format!("var {}", interner.get(name)),
                     SlotKind::Temp => "temp".to_string(),
                     SlotKind::Value(ValueOrigin::Declared(name)) => format!("value {}", interner.get(name)),
+                    SlotKind::Value(ValueOrigin::Promoted(Promoted::Local(name))) => {
+                        format!("value, promoted local {}", interner.get(name))
+                    }
+                    SlotKind::Value(ValueOrigin::Promoted(Promoted::Var(name))) => {
+                        format!("value, promoted var {}", interner.get(name))
+                    }
+                    SlotKind::Value(ValueOrigin::Promoted(Promoted::Temp)) => "value, promoted temp".to_string(),
+                    SlotKind::Value(ValueOrigin::Deadline) => "value, deadline".to_string(),
                 };
                 let _ = writeln!(out, "    {slot}: {}  // {what}", types.display(decl.ty));
             }
@@ -535,6 +598,7 @@ impl Mir {
                 Rvalue::Use(op) => format!("{dst} = {}", operand_text(op, Some(names))),
                 Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op, Some(names))),
                 Rvalue::Abs(op) => format!("{dst} = abs {}", operand_text(op, Some(names))),
+                Rvalue::Now => format!("{dst} = $clock::now"),
                 Rvalue::Binary { op, mode, l, r } => {
                     let op = match op {
                         ArithOp::Add => "add",
@@ -637,8 +701,11 @@ impl Mir {
                     errors.push(fail(format!("{init} isn't initialisers for this state's values")));
                 }
             }
-            if body.kind != BodyKind::State && body.kind != BodyKind::Init && body.values().next().is_some() {
+            if body.kind != BodyKind::State && body.kind != BodyKind::Init && body.all_values().next().is_some() {
                 errors.push(fail("only a state and its initialisers have values".to_string()));
+            }
+            if body.kind != BodyKind::State && body.all_values().count() != body.values().count() {
+                errors.push(fail("a value of initialisers isn't declared".to_string()));
             }
             let is_param = |d: &SlotDecl| matches!(d.kind, SlotKind::Param(_));
             let params = body.slots.iter().take_while(|d| is_param(d)).count();
@@ -791,6 +858,11 @@ impl BodyVerifier<'_> {
                     return wrong();
                 }
             }
+            Rvalue::Now => {
+                if want.num() != Some(Num::time().repr) {
+                    return wrong();
+                }
+            }
             Rvalue::Neg(op) | Rvalue::Abs(op) | Rvalue::Binary { l: op, .. } => {
                 if Ty::Num(Num::plain(self.num(op)?)) != want {
                     return wrong();
@@ -844,6 +916,9 @@ impl BodyVerifier<'_> {
             (Terminator::Done { .. }, BodyKind::Init) => return Err("initialisers are done".to_string()),
             (Terminator::GotoState { .. }, BodyKind::Sub) => return Err("a sub has a goto".to_string()),
             (Terminator::GotoState { .. }, BodyKind::Init) => return Err("initialisers have a goto".to_string()),
+            (Terminator::Yield { .. }, BodyKind::Sub | BodyKind::Init) => {
+                return Err("only a state yields".to_string());
+            }
             _ => {}
         }
         for target in term.successors() {
@@ -908,7 +983,20 @@ impl BodyVerifier<'_> {
                     }
                 }
             }
-            Terminator::Goto { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
+            Terminator::Yield {
+                wait: Some(deadline), ..
+            } => {
+                let Some(decl) = body.slots.get(*deadline) else {
+                    return Err(format!("yield waits until unknown {deadline}"));
+                };
+                if decl.kind != SlotKind::Value(ValueOrigin::Deadline) || !self.types.is_time(decl.ty) {
+                    return Err(format!("yield waits until {deadline}, which isn't a deadline"));
+                }
+            }
+            Terminator::Goto { .. }
+            | Terminator::Done { .. }
+            | Terminator::Yield { wait: None, .. }
+            | Terminator::Unreachable { .. } => {}
         }
         Ok(())
     }
@@ -971,6 +1059,12 @@ fn term_text(term: &Terminator, names: Names<'_>) -> String {
             let args: Vec<String> = args.iter().map(|a| operand_text(a, Some(names))).collect();
             format!("goto state {state}({})", args.join(", "))
         }
+        Terminator::Yield { wait: None, next, .. } => format!("yield -> {next}"),
+        Terminator::Yield {
+            wait: Some(deadline),
+            next,
+            ..
+        } => format!("yield at {deadline} -> {next}"),
         Terminator::Unreachable { .. } => "unreachable".to_string(),
     }
 }

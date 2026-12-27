@@ -38,6 +38,7 @@ pub enum Tok<'input> {
     True,
     Type,
     Var,
+    Yield,
     While,
     /// `_`, the wildcard pattern. A name that only starts with `_` is a name.
     Underscore,
@@ -109,6 +110,7 @@ impl fmt::Display for Tok<'_> {
             Tok::False => "false",
             Tok::For => "for",
             Tok::Goto => "goto",
+            Tok::Yield => "yield",
             Tok::If => "if",
             Tok::In => "in",
             Tok::Let => "let",
@@ -185,6 +187,7 @@ const KEYWORDS: &[(&str, Tok<'static>)] = &[
     ("type", Tok::Type),
     ("var", Tok::Var),
     ("while", Tok::While),
+    ("yield", Tok::Yield),
     ("_", Tok::Underscore),
 ];
 

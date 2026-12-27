@@ -176,6 +176,11 @@ pub enum StmtKind {
         state: Path,
         args: Vec<Arg>,
     },
+    /// `yield;`, or with `wait`, `yield after d;` or `yield at t;`: the word is `after` or
+    /// `at`, which are contextual keywords, and resolution checks it.
+    Yield {
+        wait: Option<(Ident, Expr)>,
+    },
     /// `if c { … } else { … }`. An `else if` is an `else` block holding one `if`.
     If {
         cond: Expr,

@@ -125,6 +125,12 @@ pub enum Label {
     /// A state's commit routine (semantics 6.1): copies what its initialisers staged into its
     /// values, and changes to the phase whose restart enters it.
     Commit(InstanceId),
+    /// The commit routine of the `yield` that ends a block of a state: copies the working
+    /// values into the committed ones, and changes to the phase whose restart resumes there.
+    YieldCommit(InstanceId, BlockId),
+    /// Where a state goes on after the `yield` that ends a block, and a restart after its
+    /// commit resumes: the values are loaded from the committed copies, then the job waits.
+    Resume(InstanceId, BlockId),
     /// A label of the start code.
     Start(StartLabel),
 }
@@ -264,6 +270,8 @@ impl fmt::Display for Label {
             Label::Block(instance, block) => write!(f, "{instance}.{block}"),
             Label::Local(instance, n) => write!(f, "{instance}.l{n}"),
             Label::Commit(instance) => write!(f, "{instance}.commit"),
+            Label::YieldCommit(instance, block) => write!(f, "{instance}.{block}.commit"),
+            Label::Resume(instance, block) => write!(f, "{instance}.{block}.resume"),
             Label::Start(start) => f.write_str(start.name()),
         }
     }
@@ -384,7 +392,12 @@ impl Lir {
             for item in items {
                 let &Item::Label(label) = item else { continue };
                 let owner = match label {
-                    Label::Entry(i) | Label::Block(i, _) | Label::Local(i, _) | Label::Commit(i) => Some(i),
+                    Label::Entry(i)
+                    | Label::Block(i, _)
+                    | Label::Local(i, _)
+                    | Label::Commit(i)
+                    | Label::YieldCommit(i, _)
+                    | Label::Resume(i, _) => Some(i),
                     Label::Start(_) => None,
                 };
                 if owner != whose {
@@ -432,7 +445,7 @@ impl Lir {
                             errors.push(fail(format!("`{op} {operand}` has no source span")));
                         }
                         if let Operand::Cadr(label) = operand
-                            && !matches!(label, Label::Commit(_) | Label::Start(StartLabel::DoneCommit))
+                            && !is_commit(*label)
                         {
                             errors.push(fail(format!("the CADR of {label}, which isn't a commit routine")));
                         }
@@ -451,7 +464,7 @@ impl Lir {
         }
         for label in &self.restarts {
             let enters = match label {
-                Label::Entry(i) => self.instances.get(*i).is_some_and(|b| b.kind == BodyKind::State),
+                Label::Entry(i) | Label::Resume(i, _) => self.instances.get(*i).is_some_and(|b| b.kind == BodyKind::State),
                 Label::Start(StartLabel::Main) => true,
                 _ => false,
             };
@@ -517,12 +530,20 @@ impl Lir {
     }
 }
 
+/// Whether `label` starts a commit routine.
+fn is_commit(label: Label) -> bool {
+    matches!(
+        label,
+        Label::Commit(_) | Label::YieldCommit(..) | Label::Start(StartLabel::DoneCommit)
+    )
+}
+
 /// Whether the code before `items`'s end is a commit routine: its last label is one, and
 /// nothing has left it since.
 fn in_commit(items: &[Item]) -> bool {
     for item in items.iter().rev() {
         match item {
-            Item::Label(label) => return matches!(label, Label::Commit(_) | Label::Start(StartLabel::DoneCommit)),
+            Item::Label(label) => return is_commit(*label),
             Item::Insn {
                 op: Op::Tcf | Op::Return,
                 ..

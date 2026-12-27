@@ -126,6 +126,8 @@ enum Place {
     Payload(TyId),
     /// A component of a `vec` of this type: `v[0] = …`.
     Component(TyId),
+    /// The time `yield at …` waits until.
+    Deadline,
 }
 
 /// What a literal takes its type from (semantics 2.3), a quotient its scale (3.1), and `None`
@@ -265,6 +267,12 @@ impl Checker<'_> {
                 Ok(args) => StmtKind::Goto { state, args },
                 Err(reported) => StmtKind::Expr(error_expr(reported, span)),
             },
+            StmtKind::Yield(None) => StmtKind::Yield(None),
+            StmtKind::Yield(Some(deadline)) => {
+                let time = self.types.time();
+                let deadline = self.value(deadline, self.hint(time));
+                StmtKind::Yield(Some(self.coerce(deadline, time, Place::Deadline)))
+            }
             kind @ (StmtKind::Done | StmtKind::Asm { .. }) => kind,
         };
         Stmt { kind, span }
@@ -363,6 +371,7 @@ impl Checker<'_> {
             Place::Field { record, field } => format!("{} is `{ty}`", self.field_name(record, field)),
             Place::Payload(option) => format!("`{}` holds `{ty}`", self.types.display(option)),
             Place::Component(vec) => format!("a component of `{}` is `{ty}`", self.types.display(vec)),
+            Place::Deadline => format!("`yield` waits until a `time`, `{ty}`"),
         }
     }
 
@@ -390,6 +399,7 @@ impl Checker<'_> {
             Place::Field { record, field } => format!("{} {is_in}", self.field_name(record, field)),
             Place::Payload(option) => format!("the value of `{}` {is_in}", self.types.display(option)),
             Place::Component(vec) => format!("the components of `{}` are {has}", self.types.display(vec)),
+            Place::Deadline => format!("`yield` waits until a time {has}"),
         }
     }
 
@@ -570,6 +580,10 @@ impl Checker<'_> {
             ExprKind::As { operand, to, guard } => self.cast(*operand, to, guard, span),
             ExprKind::SetRaw { slot, value } => self.set_raw(slot, *value, span),
             ExprKind::Alarm(code) => self.typed(ExprKind::Alarm(code), TyId::UNIT, span),
+            ExprKind::Now => {
+                let time = self.types.time();
+                self.typed(ExprKind::Now, time, span)
+            }
             ExprKind::Check { cond, code } => {
                 let cond = self.condition(*cond);
                 if let ExprKind::Error(reported) = cond.kind {

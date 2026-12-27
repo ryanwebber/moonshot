@@ -1,0 +1,9 @@
+error[E0807]: `yield` waits `after` a time or `at` one, not `until`
+ --> tests/programs/err_yield_word.moon:3:11
+  |
+3 |     yield until 2s;
+  |           ^^^^^ expected `after` or `at`
+  |
+  = help: `yield after 2s;` or `yield at t;`, or `yield;` to give way and go on
+
+error: could not compile: 1 error

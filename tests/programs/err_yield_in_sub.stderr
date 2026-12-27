@@ -1,0 +1,10 @@
+error[E0806]: `helper` is a sub, and only a state can `yield`
+ --> tests/programs/err_yield_in_sub.moon:8:5
+  |
+8 |     yield;
+  |     ^^^^^ yield here
+  |
+  = note: a yield is a checkpoint of its state: a restart goes on from there
+  = help: return to the state, and `yield` from there
+
+error: could not compile: 1 error

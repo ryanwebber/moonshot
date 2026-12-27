@@ -49,8 +49,16 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     let mut pool = Pool::default();
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
-    // Each state's restart phase is the next after `SYSMAIN`'s, in body order.
+    // The restart points, each with its phase, the next after the one before: `SYSMAIN`, then
+    // each state's entry and the points after its yields, in body and block order.
     let states: Vec<BodyId> = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State).collect();
+    let restarts: Vec<Label> = std::iter::once(Label::Start(StartLabel::Main))
+        .chain(states.iter().flat_map(|&b| {
+            let instance = instance_of[b];
+            let resumes = mir.bodies[b].yields().filter(move |&block| facts.live(b, block));
+            std::iter::once(Label::Entry(instance)).chain(resumes.map(move |block| Label::Resume(instance, block)))
+        }))
+        .collect();
     let committed: IndexVec<BodyId, Vec<SlotId>> = mir.bodies.iter().map(committed_values).collect();
     // The states something commits into: a `goto`'s target, and main when the start commits it.
     let mut entered: HashSet<BodyId> = mir.bodies[mir.main].init.map(|_| mir.main).into_iter().collect();
@@ -65,10 +73,10 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
         instance_of: &instance_of,
         committed: &committed,
         entered,
-        phase: mir
-            .bodies
-            .ids()
-            .map(|b| states.iter().position(|&s| s == b).map(|i| Lir::phase_word(i + 1)))
+        phases: restarts
+            .iter()
+            .enumerate()
+            .map(|(i, &label)| (label, Lir::phase_word(i)))
             .collect(),
     };
     let instances = mir
@@ -108,9 +116,6 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
         Item::Data(Word::from_bits(0o00001)),
         insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), None),
     ]);
-    let restarts = std::iter::once(Label::Start(StartLabel::Main))
-        .chain(states.iter().map(|&b| Label::Entry(instance_of[b])))
-        .collect();
     Lir {
         main: instance_of[main],
         instances,
@@ -157,20 +162,21 @@ struct Program<'a> {
     instance_of: &'a IndexVec<BodyId, InstanceId>,
     /// Each state's values that have a committed copy.
     committed: &'a IndexVec<BodyId, Vec<SlotId>>,
-    /// Each state's phase word, which its commit routine changes to.
-    phase: IndexVec<BodyId, Option<Word>>,
+    /// Each restart point's phase word, which the commit routine before it changes to.
+    phases: HashMap<Label, Word>,
     /// The states with a commit routine: those something commits into.
     entered: HashSet<BodyId>,
 }
 
 /// The values a state's body assigns, which need a committed copy beside the working one
-/// (semantics 6.1): a restart goes back to the values the last commit made.
+/// (semantics 6.1): a restart goes back to the values the last commit made. Those `promote`
+/// made, and deadlines, are always assigned.
 fn committed_values(body: &Body) -> Vec<SlotId> {
     if body.kind != BodyKind::State {
         return Vec::new();
     }
     let written = body.written();
-    body.values().filter(|v| written.contains(v)).collect()
+    body.all_values().filter(|v| written.contains(v)).collect()
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
@@ -241,6 +247,10 @@ struct Lowerer<'a> {
     locals: u32,
     /// The most scratch words a statement uses.
     scratch: u8,
+    /// The block being lowered.
+    block: BlockId,
+    /// The blocks lowered so far that end in a `yield`, whose commit routines go after the code.
+    yields: Vec<BlockId>,
 }
 
 /// The scratch words a division uses: the dividend's two, then the divisor's, then
@@ -292,6 +302,8 @@ fn lower_body(
         pool,
         locals: 0,
         scratch: 0,
+        block: BlockId::new(0),
+        yields: Vec::new(),
     };
     // A sub's or initialiser's prologue keeps its return address. A state is never called, so has
     // none.
@@ -299,22 +311,19 @@ fn lower_body(
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
     }
     // A state's entry, from a `goto` or a restart, starts its working copies at the committed
-    // values.
-    for &value in &program.committed[id] {
-        let words = l.words(&mir::Operand::Slot(value));
-        let at = |slot| SlotRef { instance, slot, word: 0 };
-        let words = u8::try_from(words).expect("a value is a few words");
-        l.items.extend(copy_words(
-            at(FrameSlot::Committed(value)),
-            at(FrameSlot::Mir(value)),
-            words,
-            Some(body.span),
-        ));
-    }
+    // values. What a yield keeps is set before the yield, so isn't needed yet.
+    let declared: Vec<SlotId> = body.values().collect();
+    let entering: Vec<SlotId> = program.committed[id]
+        .iter()
+        .copied()
+        .filter(|v| declared.contains(v))
+        .collect();
+    l.copy_values(&entering, FrameSlot::Committed, FrameSlot::Mir, body.span);
 
     let order: Vec<BlockId> = body.blocks.ids().filter(|&b| facts.live(id, b)).collect();
     for (i, &block) in order.iter().enumerate() {
         let next = order.get(i + 1).copied();
+        l.block = block;
         l.items.push(Item::Label(l.block_label(block)));
         let b = &body.blocks[block];
         for (s, stmt) in b.stmts.iter().enumerate() {
@@ -346,6 +355,9 @@ fn lower_body(
 
     if program.entered.contains(&id) {
         l.commit_routine();
+    }
+    for block in std::mem::take(&mut l.yields) {
+        l.yield_commit_routine(block);
     }
 
     // Keep only the block labels something jumps to.
@@ -645,6 +657,10 @@ impl Lowerer<'_> {
         let proven = |check| !verify && removed(check);
         match rv {
             Rvalue::Use(value) => self.copy(value, to, span),
+            Rvalue::Now => {
+                self.emit(Op::Tc, Operand::Runtime(Symbol::Clocknow), span);
+                self.emit(Op::Dxch, to, span);
+            }
             Rvalue::Neg(value) if self.is_double(value) => {
                 let pair = self.pair(value);
                 self.emit(Op::Dcs, pair, span);
@@ -1242,8 +1258,65 @@ impl Lowerer<'_> {
                 self.items.extend(commit(Label::Commit(entry), Some(*span)));
                 self.emit(Op::Tcf, Operand::Label(Label::Entry(entry)), *span);
             }
+            Terminator::Yield { wait, next: to, span } => {
+                // A checkpoint: a commit of everything the state keeps, then the point a
+                // restart resumes at, which the normal path runs through too. Each goes on with
+                // the committed values (the same as the working ones, normally), then waits:
+                // gives way to a job of higher priority, if one is waiting, or sleeps until the
+                // deadline. After a restart, the deadline is the committed one: the wait is
+                // armed again against it, not from the restart.
+                let block = self.block;
+                self.yields.push(block);
+                self.items
+                    .extend(commit(Label::YieldCommit(self.instance, block), Some(*span)));
+                self.place(Label::Resume(self.instance, block));
+                let committed = self.program.committed[self.id].clone();
+                self.copy_values(&committed, FrameSlot::Committed, FrameSlot::Mir, *span);
+                match wait {
+                    // `CCS` of +0 (no job waiting) skips the `TC`; `NEWJOB` is never negative.
+                    None => {
+                        self.emit(Op::Ccs, Operand::Runtime(Symbol::Newjob), *span);
+                        self.emit(Op::Tc, Operand::Runtime(Symbol::Chang1), *span);
+                    }
+                    Some(deadline) => {
+                        self.emit(Op::Dca, self.slot(*deadline), *span);
+                        self.emit(Op::Tc, Operand::Runtime(Symbol::Sleepunt), *span);
+                    }
+                }
+                self.jump(*to, next, *span);
+            }
             Terminator::Unreachable { .. } => unreachable!("only reachable blocks are lowered"),
         }
+    }
+
+    /// Copies each of `values`, from its `from` part of the frame to its `to` part.
+    fn copy_values(&mut self, values: &[SlotId], from: fn(SlotId) -> FrameSlot, to: fn(SlotId) -> FrameSlot, span: Span) {
+        for &value in values {
+            let words = u8::try_from(self.types.words(self.body.slots[value].ty)).expect("a value is a few words");
+            let at = |slot| SlotRef {
+                instance: self.instance,
+                slot,
+                word: 0,
+            };
+            let copy = copy_words(at(from(value)), at(to(value)), words, Some(span));
+            self.items.extend(copy);
+        }
+    }
+
+    /// The commit routine of the `yield` ending `block`: the working values become the
+    /// committed ones, and the phase becomes the one whose restart resumes after the yield. Like
+    /// a state's, it only copies, so a restart can run it again.
+    fn yield_commit_routine(&mut self, block: BlockId) {
+        let span = self.body.blocks[block].term.span();
+        self.place(Label::YieldCommit(self.instance, block));
+        let committed = self.program.committed[self.id].clone();
+        self.copy_values(&committed, FrameSlot::Mir, FrameSlot::Committed, span);
+        let phase = self.program.phases[&Label::Resume(self.instance, block)];
+        self.items.extend([
+            insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), Some(span)),
+            Item::Data(phase),
+            insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), Some(span)),
+        ]);
     }
 
     /// The state's commit routine, after its code: what its initialisers staged becomes its
@@ -1275,7 +1348,7 @@ impl Lowerer<'_> {
                 self.items.extend(copy_words(from, to, words, span));
             }
         }
-        let phase = self.program.phase[self.id].expect("a state has a phase");
+        let phase = self.program.phases[&Label::Entry(self.instance)];
         self.items.extend([
             insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), span),
             Item::Data(phase),
@@ -1365,6 +1438,7 @@ mod tests {
                 SlotUse::Local(n) => (slot.words, "local", c.interner.get(n).to_string()),
                 SlotUse::Temp => (slot.words, "temp", String::new()),
                 SlotUse::Value(crate::mir::ValueOrigin::Declared(n)) => (slot.words, "value", c.interner.get(n).to_string()),
+                SlotUse::Value(_) => (slot.words, "value", String::new()),
             })
             .collect();
         (body.frame.header, slots)

@@ -179,6 +179,10 @@ codes! {
     GotoInSub = "E0804",
     /// `goto` to something that isn't a state.
     GotoNotAState = "E0805",
+    /// `yield` in a sub.
+    YieldInSub = "E0806",
+    /// `yield` followed by a word other than `after` or `at`.
+    YieldWord = "E0807",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

@@ -96,6 +96,8 @@ the analyses.
 | E0803 | A state declares each value once | `err_duplicate_value` |
 | E0804 | Only a state can `goto`: a sub runs to completion (semantics 4) | `err_goto_in_sub` |
 | E0805 | `goto` names a state, of the program's | `err_goto_not_a_state` |
+| E0806 | Only a state can `yield`: a yield is a checkpoint of its state, where a restart goes on (semantics 16.3) | `err_yield_in_sub` |
+| E0807 | `yield` waits `after` a time or `at` one: `yield after 2s;`, `yield at t;`, or a bare `yield;` | `err_yield_word` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

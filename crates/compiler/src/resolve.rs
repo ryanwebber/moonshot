@@ -174,7 +174,7 @@ enum TypeState {
 }
 
 /// The type names the compiler defines, which a `type` item can't take.
-const BUILTIN_TYPES: [&str; 4] = ["int", "bool", "sp", "dp"];
+const BUILTIN_TYPES: [&str; 5] = ["int", "bool", "sp", "dp", "time"];
 
 struct Resolver<'a, 'ast> {
     interner: &'a mut Interner,
@@ -664,6 +664,21 @@ impl<'ast> Resolver<'_, 'ast> {
                     return TyId::ERROR;
                 }
                 return if name == "int" { TyId::INT } else { TyId::BOOL };
+            }
+            "time" => {
+                if let Some(arg) = ty.args.first() {
+                    self.error(
+                        Diagnostic::error(
+                            Code::BadTypeArgument,
+                            "`time` takes no scale or unit".to_string(),
+                            arg.span(),
+                            "remove this",
+                        )
+                        .with_note("`time` is `dp<B28, cs>`"),
+                    );
+                    return TyId::ERROR;
+                }
+                return self.types.time();
             }
             "Option" => return self.option_type(module, ty),
             "vec" => return self.vec_type(module, ty),
@@ -1179,6 +1194,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 StmtKind::Done
             }
             ast::StmtKind::Goto { state, args } => self.resolve_goto(scope, state, args, stmt.span)?,
+            ast::StmtKind::Yield { wait } => self.resolve_yield(scope, wait.as_ref(), stmt.span)?,
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm)?,
             ast::StmtKind::Error => return None,
         })
@@ -1688,6 +1704,10 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     fn resolve_call(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> ExprKind {
+        // `$clock` is the runtime's, not a module of moonshot.
+        if path.module.as_ref().is_some_and(|m| m.name == "$clock") && path.name.name == "now" {
+            return self.intrinsic(scope, Intrinsic::Now, args, span);
+        }
         let module = match &path.module {
             None => scope.module,
             Some(m) => {
@@ -1838,6 +1858,62 @@ impl<'ast> Resolver<'_, 'ast> {
             })
             .collect();
         reported.is_none().then_some(StmtKind::Goto { state, args })
+    }
+
+    /// `yield;`, `yield after d;` or `yield at t;`: only in a state. `after d` is `at` now plus
+    /// `d` (semantics 9). `None` once an error is reported.
+    fn resolve_yield(&mut self, scope: &Scope, wait: Option<&(ast::Ident, ast::Expr)>, span: Span) -> Option<StmtKind> {
+        let value = wait.map(|(_, value)| self.resolve_expr(scope, value));
+        if self.fns[scope.f].kind == FnKind::Sub {
+            let name = self.fn_name(scope.f);
+            self.error(
+                Diagnostic::error(
+                    Code::YieldInSub,
+                    format!("`{name}` is a sub, and only a state can `yield`"),
+                    span,
+                    "yield here",
+                )
+                .with_note("a yield is a checkpoint of its state: a restart goes on from there")
+                .with_help("return to the state, and `yield` from there"),
+            );
+            return None;
+        }
+        let Some(((word, _), value)) = wait.zip(value) else {
+            return Some(StmtKind::Yield(None));
+        };
+        match word.name.as_str() {
+            "at" => Some(StmtKind::Yield(Some(value))),
+            "after" => {
+                let now = Expr {
+                    kind: ExprKind::Now,
+                    ty: TyId::UNKNOWN,
+                    span: word.span,
+                };
+                let span = word.span.to(value.span);
+                Some(StmtKind::Yield(Some(Expr {
+                    kind: ExprKind::Binary {
+                        op: ArithOp::Add,
+                        mode: ArithMode::Checked,
+                        lhs: Box::new(now),
+                        rhs: Box::new(value),
+                    },
+                    ty: TyId::UNKNOWN,
+                    span,
+                })))
+            }
+            other => {
+                self.error(
+                    Diagnostic::error(
+                        Code::YieldWord,
+                        format!("`yield` waits `after` a time or `at` one, not `{other}`"),
+                        word.span,
+                        "expected `after` or `at`",
+                    )
+                    .with_help("`yield after 2s;` or `yield at t;`, or `yield;` to give way and go on"),
+                );
+                None
+            }
+        }
     }
 
     /// The arguments of a call that failed before them, resolved only for the errors in them.
@@ -2111,6 +2187,18 @@ impl<'ast> Resolver<'_, 'ast> {
                     (Err(reported), ..) => ExprKind::Error(reported),
                     (Ok(_), ..) => unreachable!("a missing argument is reported"),
                 }
+            }
+            Intrinsic::Now => {
+                if let Some(arg) = args.first() {
+                    self.resolve_args_for_errors(scope, args);
+                    return ExprKind::Error(self.error(Diagnostic::error(
+                        Code::UnknownArgument,
+                        "`$clock::now` takes no arguments".to_string(),
+                        arg.value.span,
+                        "remove this",
+                    )));
+                }
+                ExprKind::Now
             }
             Intrinsic::SetRaw => {
                 let params = [self.interner.intern("slot"), self.interner.intern("value")];
@@ -2439,4 +2527,6 @@ enum Intrinsic {
     Some,
     /// `$tests::set_raw(slot: n, value: e)`.
     SetRaw,
+    /// `$clock::now()`.
+    Now,
 }
