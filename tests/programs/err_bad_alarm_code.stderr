@@ -1,0 +1,57 @@
+error[E0602]: an alarm code must be a number written out, such as `0o4001`
+  --> tests/programs/err_bad_alarm_code.moon:12:11
+   |
+12 |     alarm(n);
+   |           ^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: `-0o4001` isn't an alarm code: a code is above zero
+  --> tests/programs/err_bad_alarm_code.moon:13:11
+   |
+13 |     alarm(-0o4001);
+   |           ^^^^^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: 0 isn't an alarm code: an empty alarm word means no alarm
+  --> tests/programs/err_bad_alarm_code.moon:14:11
+   |
+14 |     alarm(0);
+   |           ^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: `0o40000` is too large for an alarm code, which is at most `0o37777`
+  --> tests/programs/err_bad_alarm_code.moon:15:11
+   |
+15 |     alarm(0o40000);
+   |           ^^^^^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: `0o3001` is an alarm code the compiler's checks use: theirs are `0o3000` to `0o3077`
+  --> tests/programs/err_bad_alarm_code.moon:16:11
+   |
+16 |     alarm(0o3001);
+   |           ^^^^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: `0o1202` is an alarm code the runtime uses: the runtime's are `0o1100` to `0o1277`
+  --> tests/programs/err_bad_alarm_code.moon:17:25
+   |
+17 |     check(n > 0, alarm: 0o1202);
+   |                         ^^^^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error[E0602]: `4.5` isn't an alarm code: a code is a whole number
+  --> tests/programs/err_bad_alarm_code.moon:18:11
+   |
+18 |     alarm(4.5);
+   |           ^^^ not an alarm code a program can raise
+   |
+   = note: alarm codes are octal, as the DSKY shows them: write them with `0o`
+
+error: could not compile: 7 errors

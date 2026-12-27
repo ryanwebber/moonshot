@@ -202,6 +202,7 @@ enum Stmt {
     Asm    { op: agc::Op, operand: AsmOperand, span },                        // None | Runtime | Slot
     SetRaw { slot: u8, value: Operand, span },        // $tests::set_raw: the value's words into TESTWn on
     Fail   { check: Check, span },                    // a check failed: record its alarm (compiler::alarm)
+    Alarm  { code: AlarmCode, span },                 // alarm(code): record it and go on, whatever the policy
 }
 enum Rvalue {
     Use(Operand), Neg(Operand), Abs(Operand),
@@ -242,6 +243,13 @@ reports is about paths.
 - `while c bound N` keeps a temp counting down from N. When `c` still holds and the count is
   zero, the `else` block runs; without one, a `Fail { LoopBound }` records alarm 03005 and the
   loop is left (under the abort policy, the program has already ended there).
+- `check(c, alarm: code)` branches on `c`, and the false side is a `Fail { User(code) }` that
+  rejoins: under continue, the program goes on after the check. `alarm(code)` is
+  `Stmt::Alarm`, which records the code whatever the policy.
+- `clamp(x, lo: a, hi: b)` evaluates all three, then compares and picks: the result is `a` if
+  `x < a`, else `x`, and then `b` if that is above `b`. So when `a > b` at run time (constant
+  ends out of order are E0603) the result is `b`. It goes through a temp when `b` reads the
+  destination, which is written before `b` is compared.
 - Operands of different number types are converted first: HIR marks each implicit conversion,
   and each becomes a `Convert` into a temp, so `+`, `-` and comparisons see one type. Widening a
   constant folds into a constant, since no bits are lost.
@@ -318,7 +326,7 @@ struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(na
 enum Item {
     Label(Label),
     Insn { op: agc::Op, operand: Operand, span: Option<Span> },   // Some in every body; None only in the start code
-    Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL`
+    Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL` or `TC ALARM`
 }
 enum Label {
     Entry(InstanceId), Block(InstanceId, BlockId),
@@ -373,6 +381,8 @@ nothing jumps to.
 - **A failed check** is `TC CHKFAIL` followed by its alarm code as a `Data` word. `CHKFAIL`
   records the code in `FAILREG` and, under the abort policy, ends the program; under continue
   it returns past the code word.
+- **An alarm** is `TC ALARM` and its code, the same way: `ALARM` records it and always returns
+  past the code word (it's also where `CHKFAIL` goes under continue).
 
 **Numbers.** An `int`, `bool` or `sp` is one word and a `dp` two, upper first, and a `SlotRef`
 names a word of its slot. Every `dp` lowering stores has words that agree in sign (an upper
@@ -418,6 +428,10 @@ under `continue`, and about 45 MCT of it is `CHKFAIL` recording the code.
 | `dp` `+` | 39 | 41 | 54 | 99 |
 | `/` | — | 43 | 20 (by zero) | 65 (by zero), 114 (quotient) |
 | narrowing `as` | — | 11 | 21 | 66 |
+
+The intrinsics, measured the same way: `clamp` on `int`s costs 18 MCT when the value is between
+its ends, 19 below and 22 above. A `check` that holds costs 8, one that fails 52 (with
+`CHKFAIL`), and an `alarm` 40.
 
 A checked `sp` sum is a cycle cheaper than a wrapping one: `TS` stores and tests at once, while
 `ADS` needs the other operand in the destination first.
@@ -526,10 +540,12 @@ are fixed there.
 | `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
 | `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement | Phase 2's multi-instruction `@asm` blocks, with their checks |
 | `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
-| `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds) | Phase 5's range analysis, which removes a check with a fact keyed on its operation |
+| `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds, `check`) | Phase 5's range analysis, which removes a check with a fact keyed on its operation |
+| `clamp(x, lo: a, hi: b)` narrows its result's range to [a, b] (semantics 2.5 and the intrinsics table) | It gives `x`'s type and no range, since there are no ranged types yet. Constant ends out of order are E0603; ends out of order at run time give `b`, the last comparison's | Phase 1, step 5: ranged types |
+| Alarm codes are named constants, `alarm(ALM_NEG_ALT)` (semantics 10.1) | A literal, written in octal: `alarm(0o4001)`. The compiler's checks' block (030xx) and the runtime's (011xx and 012xx) are refused, so a program's alarm can't be taken for theirs (`compiler::alarm::AlarmCode`) | Named constants, which no phase lists yet |
 | `Match` and the phase 3–7 terminators | `Goto`, `Branch`, `Return`, `Done` and `Unreachable` | `match` (phase 1), then phases 3 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
-| Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` | Phase 2's bank placement |
+| Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
 | `typecheck` turns HIR into MIR (section 4) | `typeck` fills in HIR in place, between `resolve` and `mir_build`: `resolve` leaves the types `UNKNOWN`, the literals as written and `as` unchecked. One HIR type, not an untyped and a typed one | — |
 | Each job and program has an `on_error` (semantics 10.2; architecture 5.4's `Program` and `Job`) | One policy for the whole program, `compiler::Options::on_error` (`--on-error=abort\|continue`, a test's `// on-error:` header), which only sets the template's `CHKPOL`: the code is the same under both. No `restart` (`BAILOUT`) | Phase 3's jobs and programs |

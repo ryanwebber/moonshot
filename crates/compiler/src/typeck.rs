@@ -6,9 +6,9 @@
 //! type that holds its range (2.4), and an `as` becomes a `Convert`. Every error is reported, and
 //! an expression that fails becomes `ExprKind::Error`, so one mistake doesn't cause others.
 
-use std::mem;
+use std::{cmp::Ordering, mem};
 
-use agc::arith::{self, Precision};
+use agc::arith::{self, Fixed, Precision};
 use syntax::{
     Code, Diagnostic, Diagnostics, ErrorReported, Span,
     index::{Idx, IndexVec},
@@ -320,6 +320,16 @@ impl Checker<'_> {
             ExprKind::Logic { op, lhs, rhs } => self.logic(op, *lhs, *rhs, span),
             ExprKind::As { operand, to, guard } => self.cast(*operand, to, guard, span),
             ExprKind::SetRaw { slot, value } => self.set_raw(slot, *value, span),
+            ExprKind::Alarm(code) => self.typed(ExprKind::Alarm(code), TyId::UNIT, span),
+            ExprKind::Check { cond, code } => {
+                let cond = self.condition(*cond);
+                if let ExprKind::Error(reported) = cond.kind {
+                    return error_expr(reported, span);
+                }
+                let cond = Box::new(cond);
+                self.typed(ExprKind::Check { cond, code }, TyId::UNIT, span)
+            }
+            ExprKind::Clamp { value, lo, hi } => self.clamp(*value, *lo, *hi, span, hint),
             ExprKind::Error(reported) => error_expr(reported, span),
             ExprKind::Num(_) | ExprKind::Convert { .. } => unreachable!("only typeck makes numbers and conversions"),
         }
@@ -640,6 +650,57 @@ impl Checker<'_> {
             return error_expr(reported, span);
         }
         self.typed(ExprKind::Call { callee, args }, self.fns[callee].ret, span)
+    }
+
+    /// `clamp(x, lo: a, hi: b)`: `x`'s type, which `a` and `b` convert to. Constant ends must be
+    /// in order; ends known only as the program runs give `b` when they aren't.
+    fn clamp(&mut self, value: Expr, lo: Expr, hi: Expr, span: Span, hint: Hint) -> Expr {
+        let value = self.value(value, hint);
+        let ty = match self.operand_num(&value, || "`clamp` works on numbers".to_string()) {
+            Ok(ty) => self.types.num(ty),
+            Err(reported) => {
+                // The ends, for the errors in them.
+                self.value(lo, Hint::None);
+                self.value(hi, Hint::None);
+                return error_expr(reported, span);
+            }
+        };
+        let end = |cx: &mut Self, e: Expr, which: &str| {
+            let e = cx.value(e, cx.hint(ty));
+            let label = format!("`clamp`'s `{which}` converts to its value's type, `{}`", cx.types.display(ty));
+            cx.coerce(e, ty, label)
+        };
+        let lo = end(self, lo, "lo");
+        let hi = end(self, hi, "hi");
+        for e in [&lo, &hi] {
+            if let ExprKind::Error(reported) = e.kind {
+                return error_expr(reported, span);
+            }
+        }
+        if let (ExprKind::Num(a), ExprKind::Num(b)) = (&lo.kind, &hi.kind)
+            && Fixed::compare(*a, *b) == Ordering::Greater
+        {
+            let reported = self.error(
+                Diagnostic::error(
+                    Code::EmptyClamp,
+                    "`clamp`'s `lo` is above its `hi`",
+                    span,
+                    "no value is between these",
+                )
+                .with_secondary(lo.span, "`lo`")
+                .with_secondary(hi.span, "`hi`"),
+            );
+            return error_expr(reported, span);
+        }
+        Expr {
+            kind: ExprKind::Clamp {
+                value: Box::new(value),
+                lo: Box::new(lo),
+                hi: Box::new(hi),
+            },
+            ty,
+            span,
+        }
     }
 
     /// `$tests::set_raw(slot: n, value: e)`: `e` must be a number whose words fit from `slot` on.

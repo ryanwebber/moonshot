@@ -15,7 +15,7 @@ use syntax::{
 };
 
 use crate::{
-    alarm::Check,
+    alarm::{AlarmCode, Check},
     hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, num_text},
     symbol::{Interner, Symbol},
     types::{Ty, TyId, Types},
@@ -151,6 +151,11 @@ pub enum Stmt {
     /// continue, it goes on with the next statement.
     Fail {
         check: Check,
+        span: Span,
+    },
+    /// `alarm(code)`: records the alarm and goes on, whatever the error policy.
+    Alarm {
+        code: AlarmCode,
         span: Span,
     },
 }
@@ -381,6 +386,7 @@ impl Mir {
             },
             Stmt::SetRaw { slot, value, .. } => format!("set_raw {slot}, {}", operand_text(value)),
             Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
+            Stmt::Alarm { code, .. } => format!("alarm ({code})"),
         }
     }
 
@@ -505,7 +511,7 @@ impl BodyVerifier<'_> {
                 }
                 Ok(())
             }
-            Stmt::Fail { .. } => Ok(()),
+            Stmt::Fail { .. } | Stmt::Alarm { .. } => Ok(()),
         }
     }
 

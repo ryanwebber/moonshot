@@ -1,0 +1,61 @@
+error[E0203]: `clamp` takes its first argument without a name
+  --> tests/programs/err_clamp_and_check_arguments.moon:14:24
+   |
+14 |     let a: int = clamp(lo: 0, hi: 10);
+   |                        ^^^^^ expected `clamp(x, lo: a, hi: b)`
+
+error[E0203]: call to `clamp` is missing parameter `hi`
+  --> tests/programs/err_clamp_and_check_arguments.moon:15:18
+   |
+15 |     let b: int = clamp(x, lo: 0);
+   |                  ^^^^^^^^^^^^^^^ missing `hi`
+
+error[E0201]: `clamp` has no parameter `mid`
+  --> tests/programs/err_clamp_and_check_arguments.moon:16:42
+   |
+16 |     let c: int = clamp(x, lo: 0, hi: 10, mid: 3);
+   |                                          ^^^ no such parameter
+
+error[E0110]: expected a number, found `bool`
+  --> tests/programs/err_clamp_and_check_arguments.moon:17:24
+   |
+17 |     let d: int = clamp(flag, lo: 0, hi: 1);
+   |                        ^^^^ this is `bool`
+   |
+   = note: `clamp` works on numbers
+
+error[E0110]: expected `int`, found `bool`
+  --> tests/programs/err_clamp_and_check_arguments.moon:18:31
+   |
+18 |     let e: int = clamp(x, lo: flag, hi: 1);
+   |                               ^^^^ this is `bool`
+   |
+   = note: `clamp`'s `lo` converts to its value's type, `int`
+
+error[E0110]: expected `bool`, found `int`
+  --> tests/programs/err_clamp_and_check_arguments.moon:19:11
+   |
+19 |     check(x, alarm: 0o4001);
+   |           ^ this is `int`
+   |
+   = note: a condition must be a `bool`
+
+error[E0203]: call to `check` is missing parameter `alarm`
+  --> tests/programs/err_clamp_and_check_arguments.moon:20:5
+   |
+20 |     check(x > 1);
+   |     ^^^^^^^^^^^^ missing `alarm`
+
+error[E0201]: `alarm` has no parameter `code`
+  --> tests/programs/err_clamp_and_check_arguments.moon:21:11
+   |
+21 |     alarm(code: 0o4001);
+   |           ^^^^ write `alarm(code)`, with no name
+
+error[E0203]: `alarm` takes one argument, but this gives it 0
+  --> tests/programs/err_clamp_and_check_arguments.moon:22:5
+   |
+22 |     alarm();
+   |     ^^^^^^^ expected `alarm(code)`
+
+error: could not compile: 9 errors

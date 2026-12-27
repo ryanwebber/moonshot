@@ -403,6 +403,11 @@ impl Lowerer<'_> {
             }
             Stmt::SetRaw { slot, value, span } => self.copy(value, Operand::TestWord(*slot), *span),
             Stmt::Fail { check, span } => self.fail(*check, *span),
+            Stmt::Alarm { code, span } => {
+                // `ALARM` records the code after the call and returns past it.
+                self.emit(Op::Tc, Operand::Runtime(Symbol::Alarm), *span);
+                self.items.push(Item::Data(Word::from_bits(code.get())));
+            }
         }
     }
 

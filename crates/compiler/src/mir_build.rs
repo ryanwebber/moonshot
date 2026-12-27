@@ -352,21 +352,7 @@ impl Builder<'_> {
             ExprKind::Compare { op, lhs, rhs } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);
-                match (l, r) {
-                    (Operand::Const(l), Operand::Const(r)) => {
-                        let order = match (l, r) {
-                            (Const::Num(l), Const::Num(r)) => Fixed::compare(l, r),
-                            (l, r) => (l == Const::Bool(true)).cmp(&(r == Const::Bool(true))),
-                        };
-                        self.goto(if op.holds(order) { then } else { else_ }, span);
-                    }
-                    _ => self.terminate(Terminator::Branch {
-                        cond: Cond::Compare { op: *op, l, r },
-                        then,
-                        else_,
-                        span,
-                    }),
-                }
+                self.compare(*op, l, r, then, else_, span);
             }
             _ => {
                 let v = self.value(e);
@@ -377,6 +363,69 @@ impl Builder<'_> {
                     span,
                 });
             }
+        }
+    }
+
+    /// Branches to `then` if `l op r` holds, and to `else_` if not; straight there when both are
+    /// constants.
+    fn compare(&mut self, op: CmpOp, l: Operand, r: Operand, then: BlockId, else_: BlockId, span: Span) {
+        match (l, r) {
+            (Operand::Const(l), Operand::Const(r)) => {
+                let order = match (l, r) {
+                    (Const::Num(l), Const::Num(r)) => Fixed::compare(l, r),
+                    (l, r) => (l == Const::Bool(true)).cmp(&(r == Const::Bool(true))),
+                };
+                self.goto(if op.holds(order) { then } else { else_ }, span);
+            }
+            (l, r) => self.terminate(Terminator::Branch {
+                cond: Cond::Compare { op, l, r },
+                then,
+                else_,
+                span,
+            }),
+        }
+    }
+
+    /// `dst = clamp(value, lo, hi)`: `value`, raised to `lo` if it's below it, then lowered to
+    /// `hi` if it's above it, so when `lo > hi` the result is `hi`. The ends are evaluated
+    /// before anything is written, and the result goes through a temporary when an end reads
+    /// `dst`, which is written before `hi` is compared.
+    fn clamp(&mut self, dst: SlotId, ty: TyId, value: &hir::Expr, lo: &hir::Expr, hi: &hir::Expr, span: Span) {
+        let value = self.value(value);
+        let lo = self.value(lo);
+        let hi = self.value(hi);
+        let result = if hi == Operand::Slot(dst) { self.temp(ty, span) } else { dst };
+        let raise = self.new_block(span);
+        let keep = self.new_block(span);
+        let upper = self.new_block(span);
+        let lower = self.new_block(span);
+        let join = self.new_block(span);
+        self.compare(CmpOp::Lt, value, lo, raise, keep, span);
+        for (block, from) in [(raise, lo), (keep, value)] {
+            self.current = block;
+            self.push(Stmt::Assign {
+                dst: result,
+                rv: Rvalue::Use(from),
+                span,
+            });
+            self.goto(upper, span);
+        }
+        self.current = upper;
+        self.compare(CmpOp::Gt, Operand::Slot(result), hi, lower, join, span);
+        self.current = lower;
+        self.push(Stmt::Assign {
+            dst: result,
+            rv: Rvalue::Use(hi),
+            span,
+        });
+        self.goto(join, span);
+        self.current = join;
+        if result != dst {
+            self.push(Stmt::Assign {
+                dst,
+                rv: Rvalue::Use(Operand::Slot(result)),
+                span,
+            });
         }
     }
 
@@ -396,6 +445,27 @@ impl Builder<'_> {
                     value,
                     span: e.span,
                 });
+                None
+            }
+            ExprKind::Alarm(code) => {
+                self.push(Stmt::Alarm {
+                    code: *code,
+                    span: e.span,
+                });
+                None
+            }
+            ExprKind::Check { cond, code } => {
+                // A failed check under the continue policy goes on after it, as one that held.
+                let fail = self.new_block(e.span);
+                let ok = self.new_block(e.span);
+                self.cond(cond, ok, fail);
+                self.current = fail;
+                self.push(Stmt::Fail {
+                    check: Check::User(*code),
+                    span: e.span,
+                });
+                self.goto(ok, e.span);
+                self.current = ok;
                 None
             }
             ExprKind::Local(l) => Some(Operand::Slot(self.local(*l))),
@@ -453,6 +523,7 @@ impl Builder<'_> {
                 }
             }
             ExprKind::Call { .. } => return self.call(Some(dst), e),
+            ExprKind::Clamp { value, lo, hi } => return self.clamp(dst, e.ty, value, lo, hi, span),
             ExprKind::Unary { op: UnOp::Not, .. } | ExprKind::Compare { .. } | ExprKind::Logic { .. } => {
                 // A `bool` value: branch, and write +1 or +0 on each side.
                 let yes = self.new_block(span);
@@ -471,7 +542,7 @@ impl Builder<'_> {
                 self.current = join;
                 return;
             }
-            ExprKind::SetRaw { .. } => unreachable!("`set_raw` has no value"),
+            ExprKind::SetRaw { .. } | ExprKind::Alarm(_) | ExprKind::Check { .. } => unreachable!("this has no value"),
             ExprKind::Literal(_) | ExprKind::As { .. } => unreachable!("typeck replaces these"),
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };

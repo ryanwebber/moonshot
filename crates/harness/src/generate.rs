@@ -67,6 +67,12 @@ pub enum Expr {
     },
     /// `e as T`.
     Convert(Box<Expr>, Ty, Guard),
+    /// `clamp(x, lo: a, hi: b)`, the ends variables of a type `x`'s holds, in either order.
+    Clamp {
+        value: Box<Expr>,
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+    },
 }
 
 /// What an expression gives under the `continue` policy: its value, with each failed check's
@@ -144,6 +150,14 @@ impl Expr {
                     Guard::Saturate => substitute,
                 }
             }
+            Expr::Clamp { value, lo, hi } => {
+                let value = value.eval(vars, faults);
+                let ty = value.ty();
+                let (lo, hi) = (lo.eval(vars, faults).widen(ty), hi.eval(vars, faults).widen(ty));
+                // Raised to `lo`, then lowered to `hi`: `hi` when the ends are out of order.
+                let raised = if Fixed::compare(value, lo).is_lt() { lo } else { value };
+                if Fixed::compare(raised, hi).is_gt() { hi } else { raised }
+            }
         }
     }
 
@@ -205,6 +219,15 @@ impl Expr {
                 out.push('(');
                 e.render(out);
                 write!(out, " as {ty})").unwrap();
+            }
+            Expr::Clamp { value, lo, hi } => {
+                out.push_str("clamp(");
+                value.render(out);
+                out.push_str(", lo: ");
+                lo.render(out);
+                out.push_str(", hi: ");
+                hi.render(out);
+                out.push(')');
             }
         }
     }
@@ -376,7 +399,7 @@ impl Generator<'_> {
         let below = depth - 1;
         // Weights: + and - most (they're most of real code), then the rest evenly. `*` makes a
         // `dp`, so it isn't a choice where an `sp` is needed.
-        let choice = self.rng.below(if sp { 9 } else { 11 });
+        let choice = self.rng.below(if sp { 10 } else { 12 });
         match choice {
             0..=2 => {
                 let (a, b) = self.operands(below, sp);
@@ -390,6 +413,7 @@ impl Generator<'_> {
             6 => Expr::Abs(Box::new(self.expr(below, sp))),
             7 => self.div(below),
             8 => self.convert(below, sp),
+            9 => self.clamp(below, sp),
             _ => {
                 let a = self.expr(below, false);
                 let b = self.expr(below, true);
@@ -445,6 +469,21 @@ impl Generator<'_> {
             divisor: Box::new(divisor),
             scale: Scale::new(scale.clamp(-14, 28) as i16),
             guard: self.guard(),
+        }
+    }
+
+    /// `clamp` with ends that are variables at the value's scale, so they convert to its type.
+    fn clamp(&mut self, depth: u32, sp: bool) -> Expr {
+        let value = self.expr(depth, sp);
+        let ty = self.ty(&value);
+        // A `dp` end only within [`SCALES`], where its literal isn't too long; an `sp` one widens.
+        let single = ty.precision == Precision::Single || !SCALES.contains(&i64::from(ty.scale.exponent()));
+        let lo = self.var(single, Some(ty.scale));
+        let hi = self.var(single, Some(ty.scale));
+        Expr::Clamp {
+            value: Box::new(value),
+            lo: Box::new(lo),
+            hi: Box::new(hi),
         }
     }
 
@@ -618,7 +657,7 @@ mod tests {
     /// expressions pass: a generator that only made failures would test only the checks.
     #[test]
     fn programs_cover_the_arithmetic() {
-        let mut kinds = [0usize; 8];
+        let mut kinds = [0usize; 9];
         let mut faults = [0usize; 4];
         let mut passing = 0;
         let mut total = 0;
@@ -642,7 +681,7 @@ mod tests {
         assert!((0.5..0.9).contains(&share), "{passing} of {total} pass");
     }
 
-    fn count_kinds(e: &Expr, kinds: &mut [usize; 8]) {
+    fn count_kinds(e: &Expr, kinds: &mut [usize; 9]) {
         let (kind, children): (usize, Vec<&Expr>) = match e {
             Expr::Var(_) => (0, vec![]),
             Expr::Neg(a) => (1, vec![a]),
@@ -652,6 +691,7 @@ mod tests {
             Expr::Mul(a, b) => (5, vec![a, b]),
             Expr::Div { dividend, divisor, .. } => (6, vec![dividend, divisor]),
             Expr::Convert(a, ..) => (7, vec![a]),
+            Expr::Clamp { value, lo, hi } => (8, vec![value, lo, hi]),
         };
         kinds[kind] += 1;
         for child in children {

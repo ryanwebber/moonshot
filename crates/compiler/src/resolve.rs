@@ -20,6 +20,7 @@ use syntax::{
 
 use crate::{
     TEST_WORDS,
+    alarm::{AlarmCode, BadAlarmCode},
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, Expr, ExprKind, FnId, FnKind, Function, Guard, Hir, LocalId, LocalKind,
         LogicOp, ParamIdx, Stmt, StmtKind, UnOp,
@@ -729,6 +730,9 @@ impl Resolver<'_> {
                 (None, "abs") => Some(Intrinsic::Abs),
                 (None, "saturate") => Some(Intrinsic::Saturate),
                 (None, "wrap") => Some(Intrinsic::Wrap),
+                (None, "alarm") => Some(Intrinsic::Alarm),
+                (None, "check") => Some(Intrinsic::Check),
+                (None, "clamp") => Some(Intrinsic::Clamp),
                 (Some("$tests"), "set_raw") => Some(Intrinsic::SetRaw),
                 _ => None,
             };
@@ -765,7 +769,7 @@ impl Resolver<'_> {
             let f = &self.fns[callee];
             f.params().map(|p| f.locals[p].name).collect()
         };
-        let (matched, reported) = self.match_args(scope, &callee_name, defined, &names, args, span);
+        let (matched, reported) = self.match_args(scope, &callee_name, Some(defined), &names, args, span);
         // In the order they're written, which is the order they're evaluated in.
         let args = matched
             .into_iter()
@@ -790,15 +794,21 @@ impl Resolver<'_> {
     /// Matches named arguments to the parameters `params` of `callee`: each argument that matches
     /// one, in the order they're written, with its parameter's index, and the last error found.
     /// An argument that matches nothing is resolved here, for the errors in it.
+    /// `defined` is where the callee is defined, for the errors to point at; an intrinsic has none.
     fn match_args<'e>(
         &mut self,
         scope: &Scope,
         callee: &str,
-        defined: Span,
+        defined: Option<Span>,
         params: &[Symbol],
         args: &'e [ast::Arg],
         span: Span,
     ) -> (Vec<(usize, &'e ast::Arg)>, Option<ErrorReported>) {
+        // An intrinsic has nowhere it's defined to point at.
+        let defined_here = |d: Diagnostic| match defined {
+            Some(at) => d.with_secondary(at, format!("`{callee}` is defined here")),
+            None => d,
+        };
         let mut given: Vec<Option<Span>> = vec![None; params.len()];
         let mut matched = Vec::new();
         let mut reported = None;
@@ -816,17 +826,13 @@ impl Resolver<'_> {
             let symbol = self.interner.intern(&arg_name.name);
             let Some(param) = params.iter().position(|&p| p == symbol) else {
                 self.resolve_expr(scope, &arg.value);
-                reported = Some(
-                    self.error(
-                        Diagnostic::error(
-                            Code::UnknownArgument,
-                            format!("`{callee}` has no parameter `{}`", arg_name.name),
-                            arg_name.span,
-                            "no such parameter",
-                        )
-                        .with_secondary(defined, format!("`{callee}` is defined here")),
-                    ),
+                let d = Diagnostic::error(
+                    Code::UnknownArgument,
+                    format!("`{callee}` has no parameter `{}`", arg_name.name),
+                    arg_name.span,
+                    "no such parameter",
                 );
+                reported = Some(self.error(defined_here(d)));
                 continue;
             };
             if let Some(first) = given[param] {
@@ -860,17 +866,13 @@ impl Resolver<'_> {
             } else {
                 ("s", missing.join(", "))
             };
-            reported = Some(
-                self.error(
-                    Diagnostic::error(
-                        Code::MissingArgument,
-                        format!("call to `{callee}` is missing parameter{s} {list}"),
-                        span,
-                        format!("missing {list}"),
-                    )
-                    .with_secondary(defined, format!("`{callee}` is defined here")),
-                ),
+            let d = Diagnostic::error(
+                Code::MissingArgument,
+                format!("call to `{callee}` is missing parameter{s} {list}"),
+                span,
+                format!("missing {list}"),
             );
+            reported = Some(self.error(defined_here(d)));
         }
         (matched, reported)
     }
@@ -893,9 +895,61 @@ impl Resolver<'_> {
                 Ok(e) => self.handle_overflow(e, ArithMode::Wrap),
                 Err(reported) => ExprKind::Error(reported),
             },
+            Intrinsic::Alarm => {
+                let [arg] = args else {
+                    self.resolve_args_for_errors(scope, args);
+                    return ExprKind::Error(self.error(Diagnostic::error(
+                        Code::MissingArgument,
+                        format!("`alarm` takes one argument, but this gives it {}", args.len()),
+                        span,
+                        "expected `alarm(code)`",
+                    )));
+                };
+                if let Some(param) = &arg.name {
+                    self.resolve_args_for_errors(scope, args);
+                    return ExprKind::Error(self.error(Diagnostic::error(
+                        Code::UnknownArgument,
+                        format!("`alarm` has no parameter `{}`", param.name),
+                        param.span,
+                        "write `alarm(code)`, with no name",
+                    )));
+                }
+                match self.alarm_code(&arg.value) {
+                    Ok(code) => ExprKind::Alarm(code),
+                    Err(reported) => ExprKind::Error(reported),
+                }
+            }
+            Intrinsic::Check => {
+                let params = [self.interner.intern("alarm")];
+                let (cond, named) = self.first_and_named(scope, "check", "check(cond, alarm: code)", &params, args, span);
+                let code = named[0].map(|a| self.alarm_code(&a.value));
+                match (cond, code) {
+                    (Ok(cond), Some(Ok(code))) => ExprKind::Check {
+                        cond: Box::new(cond),
+                        code,
+                    },
+                    (Err(reported), _) | (_, Some(Err(reported))) => ExprKind::Error(reported),
+                    (Ok(_), None) => unreachable!("a missing argument is reported"),
+                }
+            }
+            Intrinsic::Clamp => {
+                let params = [self.interner.intern("lo"), self.interner.intern("hi")];
+                let (value, named) = self.first_and_named(scope, "clamp", "clamp(x, lo: a, hi: b)", &params, args, span);
+                let lo = named[0].map(|a| self.resolve_expr(scope, &a.value));
+                let hi = named[1].map(|a| self.resolve_expr(scope, &a.value));
+                match (value, lo, hi) {
+                    (Ok(value), Some(lo), Some(hi)) => ExprKind::Clamp {
+                        value: Box::new(value),
+                        lo: Box::new(lo),
+                        hi: Box::new(hi),
+                    },
+                    (Err(reported), ..) => ExprKind::Error(reported),
+                    (Ok(_), ..) => unreachable!("a missing argument is reported"),
+                }
+            }
             Intrinsic::SetRaw => {
                 let params = [self.interner.intern("slot"), self.interner.intern("value")];
-                let (matched, reported) = self.match_args(scope, "set_raw", span, &params, args, span);
+                let (matched, reported) = self.match_args(scope, "set_raw", None, &params, args, span);
                 let arg = |i: usize| matched.iter().find(|(p, _)| *p == i).map(|&(_, a)| a);
                 let (slot_arg, value_arg) = (arg(0), arg(1));
                 let slot = slot_arg.map(|a| self.constant(&a.value, "a test word's slot"));
@@ -949,6 +1003,83 @@ impl Resolver<'_> {
             )));
         }
         Ok(self.resolve_expr(scope, &arg.value))
+    }
+
+    /// The arguments of an intrinsic written `name(x, p: a, q: b)`, as `usage` shows: `x`
+    /// unnamed and resolved, then named arguments for `params`, unresolved, each where its
+    /// parameter is. Any error in them makes the first an error.
+    fn first_and_named<'e>(
+        &mut self,
+        scope: &Scope,
+        name: &str,
+        usage: &str,
+        params: &[Symbol],
+        args: &'e [ast::Arg],
+        span: Span,
+    ) -> (Result<Expr, ErrorReported>, Vec<Option<&'e ast::Arg>>) {
+        let mut named = vec![None; params.len()];
+        let Some((first, rest)) = args.split_first().filter(|(first, _)| first.name.is_none()) else {
+            self.resolve_args_for_errors(scope, args);
+            let reported = self.error(Diagnostic::error(
+                Code::MissingArgument,
+                format!("`{name}` takes its first argument without a name"),
+                args.first().map_or(span, |a| a.span),
+                format!("expected `{usage}`"),
+            ));
+            return (Err(reported), named);
+        };
+        let first = self.resolve_expr(scope, &first.value);
+        let (matched, reported) = self.match_args(scope, name, None, params, rest, span);
+        for (param, arg) in matched {
+            named[param] = Some(arg);
+        }
+        match reported {
+            Some(reported) => {
+                // The named arguments aren't resolved by anyone else now.
+                for arg in named.iter().flatten() {
+                    self.resolve_expr(scope, &arg.value);
+                }
+                (Err(reported), named)
+            }
+            None => (Ok(first), named),
+        }
+    }
+
+    /// The alarm code `e` is: a whole number written out, such as `0o4001`, that a program may
+    /// raise (`AlarmCode::new`).
+    fn alarm_code(&mut self, e: &ast::Expr) -> Result<AlarmCode, ErrorReported> {
+        let literal = self.literal_of(e)?;
+        let why = match literal {
+            None => "an alarm code must be a number written out, such as `0o4001`".to_string(),
+            Some(l) if !l.value.is_whole() => format!("`{l}` isn't an alarm code: a code is a whole number"),
+            Some(l) if l.negative => format!("`-0o{:o}` isn't an alarm code: a code is above zero", l.value.digits),
+            Some(l) => match AlarmCode::new(l.value.digits) {
+                Ok(code) => return Ok(code),
+                Err(BadAlarmCode::Zero) => "0 isn't an alarm code: an empty alarm word means no alarm".to_string(),
+                Err(BadAlarmCode::TooLarge) => {
+                    format!(
+                        "`0o{:o}` is too large for an alarm code, which is at most `0o37777`",
+                        l.value.digits
+                    )
+                }
+                Err(BadAlarmCode::Check) => format!(
+                    "`0o{:o}` is an alarm code the compiler's checks use: theirs are `0o{:o}` to `0o{:o}`",
+                    l.value.digits,
+                    AlarmCode::CHECKS.start(),
+                    AlarmCode::CHECKS.end()
+                ),
+                Err(BadAlarmCode::Runtime) => format!(
+                    "`0o{:o}` is an alarm code the runtime uses: the runtime's are `0o{:o}` to `0o{:o}`",
+                    l.value.digits,
+                    AlarmCode::RUNTIME.start(),
+                    AlarmCode::RUNTIME.end()
+                ),
+            },
+        };
+        Err(self.error(
+            Diagnostic::error(Code::BadAlarmCode, why, e.span, "not an alarm code a program can raise")
+                .with_note("alarm codes are octal, as the DSKY shows them: write them with `0o`"),
+        ))
     }
 
     /// `saturate(e)` or `wrap(e)`: `e`'s outermost operation saturates or wraps instead of
@@ -1055,6 +1186,12 @@ enum Intrinsic {
     Saturate,
     /// `wrap(e)`: `e`'s outermost `+` or `-` wraps.
     Wrap,
+    /// `alarm(code)`.
+    Alarm,
+    /// `check(cond, alarm: code)`.
+    Check,
+    /// `clamp(x, lo: a, hi: b)`.
+    Clamp,
     /// `$tests::set_raw(slot: n, value: e)`.
     SetRaw,
 }
