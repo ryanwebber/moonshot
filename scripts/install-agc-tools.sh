@@ -1,10 +1,11 @@
 #!/bin/sh
 # Builds yaYUL (assembler) and yaAGC (emulator) from the pinned Virtual AGC source into
 # .agc-tools/bin, where the moonshot test harness and `moonshot run` look for them.
+# yaAGC gets the patches in scripts/yaagc-patches/ (see docs/architecture.md, 11.4).
 #
 # Usage: scripts/install-agc-tools.sh [--force] [DEST]
-#   DEST defaults to <repo>/.agc-tools. Needs curl, tar, make and a C compiler.
-#   Skips the build if DEST already holds tools built from the pinned commit.
+#   DEST defaults to <repo>/.agc-tools. Needs curl, tar, patch, make and a C compiler.
+#   Skips the build if DEST already holds tools built from the pinned commit and patches.
 
 set -eu
 
@@ -19,8 +20,20 @@ fi
 dest=${1:-"$repo/.agc-tools"}
 stamp="$dest/VIRTUALAGC_COMMIT"
 
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$@" | cut -d' ' -f1
+    else
+        shasum -a 256 "$@" | cut -d' ' -f1
+    fi
+}
+
+# The stamp names the commit and the patches, so changing either rebuilds.
+patches=$(ls "$repo"/scripts/yaagc-patches/*.patch)
+version="$VIRTUALAGC_COMMIT patches $(cat $patches | sha256)"
+
 if [ "$force" = no ] && [ -x "$dest/bin/yaYUL" ] && [ -x "$dest/bin/yaAGC" ] \
-    && [ "$(cat "$stamp" 2>/dev/null)" = "$VIRTUALAGC_COMMIT" ]; then
+    && [ "$(cat "$stamp" 2>/dev/null)" = "$version" ]; then
     echo "yaYUL and yaAGC are up to date in $dest/bin"
     exit 0
 fi
@@ -32,11 +45,7 @@ url="https://github.com/virtualagc/virtualagc/archive/$VIRTUALAGC_COMMIT.tar.gz"
 echo "Downloading Virtual AGC $VIRTUALAGC_COMMIT"
 curl -sSfL -o "$work/virtualagc.tar.gz" "$url"
 
-if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum "$work/virtualagc.tar.gz" | cut -d' ' -f1)
-else
-    actual=$(shasum -a 256 "$work/virtualagc.tar.gz" | cut -d' ' -f1)
-fi
+actual=$(sha256 "$work/virtualagc.tar.gz")
 if [ "$actual" != "$VIRTUALAGC_SHA256" ]; then
     echo "Checksum mismatch for $url" >&2
     echo "  expected $VIRTUALAGC_SHA256" >&2
@@ -47,6 +56,11 @@ fi
 tar -xzf "$work/virtualagc.tar.gz" -C "$work"
 src="$work/virtualagc-$VIRTUALAGC_COMMIT"
 
+for p in $patches; do
+    echo "Applying $(basename "$p")"
+    patch -s -p1 -d "$src" < "$p"
+done
+
 echo "Building yaYUL and yaAGC (log: $dest/build.log)"
 mkdir -p "$dest/bin"
 if ! make -C "$src" yaYUL yaAGC > "$dest/build.log" 2>&1; then
@@ -56,5 +70,5 @@ if ! make -C "$src" yaYUL yaAGC > "$dest/build.log" 2>&1; then
 fi
 
 cp "$src/yaYUL/yaYUL" "$src/yaAGC/yaAGC" "$dest/bin/"
-echo "$VIRTUALAGC_COMMIT" > "$stamp"
+echo "$version" > "$stamp"
 echo "Installed yaYUL and yaAGC into $dest/bin"

@@ -605,7 +605,9 @@ This comes from reading yaAGC's source at the pinned commit (0cfe36b): `agc_engi
 `install-agc-tools.sh` applies it after the checksum check, since we build from source anyway.
 Each patch is a few lines, and each has a harness test that would fail without it.
 
-1. `info cycles` in the debugger: prints `CycleCounter`.
+1. `info cycles` in the debugger: prints `CycleCounter`. `until-cycle N` stops at the first
+   instruction boundary at or after cycle N, so timeouts and timed actions count AGC time, not
+   wall-clock time.
 2. `--fast`: skips the real-time pacing in `SimExecute`. Simulated time doesn't change, only how
    fast it passes, because the AGC's timers are driven by `CycleCounter`, not the host clock.
 3. `gojam` in the debugger: the alarm path's GOJAM sequence, moved into a function and run
@@ -620,6 +622,18 @@ Each patch is a few lines, and each has a harness test that would fail without i
 
 Tests also pass a distinct `--port` to every yaAGC, so a stray yaDSKY or a parallel test can't
 connect to it.
+
+**Driving the debugger: one command per prompt.** yaAGC reads stdin on a background thread
+(`nbfgets`) and keeps only the latest line. If a second line arrives before the first is
+consumed, the first is lost. That was the cause of the occasional "lost debugger commands" in CI.
+The harness waits for the `(agc) ` prompt before it sends each command.
+
+The same reader had two more faults, each seen about once in a few hundred runs:
+- A line written in two pieces could arrive as two commands, the second an empty line. The
+  harness writes each command in one `write`.
+- Its condition-variable wait had no predicate. When both wakeups came before it started waiting,
+  the reader slept for good and the next command was never read. `0005-stdin-reader.patch` fixes
+  this. It is a bug fix, not one of the numbered features above, and no test can force the race.
 
 With patch 2, the in-process simulator in section 14 is much less likely to be needed.
 

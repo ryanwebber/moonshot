@@ -1,0 +1,174 @@
+yaAGC: add `inject CHANNEL VALUE` to the debugger, and `--io-log=FILE`.
+
+`inject` writes an input channel (both numbers octal) and raises the
+interrupt the socket interface raises for the same packet: KEYRUPT1 for
+channel 015, UPRUPT (with INLINK) for 0173. Tests press DSKY keys at exact
+breakpoints this way, with no socket and no dependence on wall-clock time.
+
+`--io-log=FILE` writes `cycle channel value` (cycle in decimal, the others
+in octal) for every write the CPU makes to an output channel, including
+GOJAM's clears. Channel 010 is multiplexed, so the stream of writes is the
+only way to decode the DSKY display after a run. A hardware alarm also
+logs channel 077, its cause, at the cycle the alarm caused a GOJAM.
+
+diff --git a/yaAGC/agc_cli.c b/yaAGC/agc_cli.c
+index e9b8648..d3c5569 100644
+--- a/yaAGC/agc_cli.c
++++ b/yaAGC/agc_cli.c
+@@ -92,6 +92,8 @@ static void CliShowUsage(void)
+ "                         send any.  That lets \"yaAGC --debug-deda --deda-quiet\"\n"
+ "                         to be used alongside yaAGS without conflict.\n"
+ "--fast                   Run as fast as possible instead of in real time.\n"
++"--io-log=FILE            Write \"cycle channel value\" to FILE for every output\n"
++"                         channel write (all numbers but the cycle in octal).\n"
+ "--inhibit-alarms         Prevents the simulated hardware alarms (Night Watchman\n"
+ "                         Rupt Lock, and TC Trap) from causing resets.\n"
+ "--cfg=file               The name of a configuration file.  Presently, the\n"
+@@ -194,6 +196,7 @@ static void CliInitializeOptions(void)
+ 	  Options.version = 0;
+ 	  Options.initializeSunburst37 = 0;
+ 	  Options.fast = 0;
++	  Options.io_log = (char*)0;
+ }
+ /**
+ This function takes a character string and checks the string for
+@@ -247,6 +250,7 @@ static int CliProcessArgument(char* token)
+ 	else if (1 == sscanf (token,"-interlace=%d", &j)) Options.interlace = j;
+ 	else if (!strcmp (token, "-initialize-sunburst-37")) Options.initializeSunburst37 = 1;
+ 	else if (!strcmp (token, "-fast")) Options.fast = 1;
++	else if (!strncmp (token, "-io-log=", 8)) Options.io_log = strdup(&token[8]);
+ 	else if (Options.core == (char*)0) Options.core = strdup(token);
+ 	else if (Options.resume == (char*)0) Options.resume = strdup(token);
+ 	else result = CLI_E_UNKOWNTOKEN;
+diff --git a/yaAGC/agc_cli.h b/yaAGC/agc_cli.h
+index 077eb7c..cc2e346 100644
+--- a/yaAGC/agc_cli.h
++++ b/yaAGC/agc_cli.h
+@@ -69,6 +69,7 @@ typedef struct
+   int	version;
+   int	initializeSunburst37;
+   int	fast;            /* moonshot: don't pace to real time */
++  char*	io_log;          /* moonshot: log every output-channel write here */
+ } Options_t;
+ 
+ extern Options_t* CliParseArguments(int argc, char *argv[]);
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+index 1b5f131..cf449a6 100644
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -513,6 +513,7 @@ unsigned IoWriteCounts[01000];
+ 
+ // For debugging the CDUX,Y,Z inputs.
+ FILE *CduLog = NULL;
++FILE *IoLog = NULL;	// moonshot: --io-log, one line per output-channel write
+ 
+ //-----------------------------------------------------------------------------
+ // DSKY handling constants and variables.
+@@ -635,6 +636,11 @@ CpuWriteIO (agc_t * State, int Address, int Value)
+   WriteIO (State, Address, Value);
+   ChannelOutput (State, Address, Value & 077777);
+ 
++  // moonshot: the cycle, channel and value of every output write.
++  if (IoLog != NULL)
++    fprintf (IoLog, FORMAT_64U " %o %05o\n", State->CycleCounter, Address,
++             Value & 077777);
++
+   // 2005-06-25 RSB.  DOWNRUPT stuff.  I assume that the 20 ms. between
+   // downlink transmissions is due to the time needed for transmitting,
+   // so I don't interrupt at a regular rate,  Instead, I make sure that
+@@ -2242,6 +2248,11 @@ agc_engine (agc_t * State)
+ 
+           // Push the CH77 updates to the outside world
+           ChannelOutput (State, 077, State->InputChannel[077]);
++
++          // moonshot: log the alarm's cause (channel 077) with the writes.
++          if (IoLog != NULL)
++            fprintf (IoLog, FORMAT_64U " 77 %05o\n", State->CycleCounter,
++                     State->InputChannel[077]);
+         }
+ 
+ 
+diff --git a/yaAGC/agc_engine.h b/yaAGC/agc_engine.h
+index ac6303c..0c29fcc 100644
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -544,6 +544,7 @@ char *nbfgets (char *Buffer, int Length);
+ void nbfgets_ready (const char *);
+ int agc_engine (agc_t * State);
+ void agc_gojam (agc_t * State);   /* moonshot */
++extern FILE *IoLog;               /* moonshot: --io-log */
+ int agc_engine_init (agc_t * State, const char *RomImage,
+ 		     const char *CoreDump, int AllOrErasable);
+ int agc_load_binfile(agc_t *Stage, const char *RomImage);
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 777e0be..c8dc01a 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2091,14 +2091,44 @@ GdbmiHandleGojam (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: inject CHANNEL VALUE (both octal). Writes an input channel and
++ * raises the interrupt the socket interface would for the same packet, so
++ * tests can press DSKY keys at exact points without a socket.
++ */
++static GdbmiResult
++GdbmiHandleInject (int i)
++{
++  int Channel, Value;
++
++  if (2 != sscanf (s + i, "%o %o", &Channel, &Value) || Channel < 0
++      || Channel > 0777)
++    {
++      printf ("Usage: inject CHANNEL VALUE (both octal).\n");
++      return (GdbmiCmdDone);
++    }
++  Value &= 077777;
++  WriteIO (State, Channel, Value);
++  if (Channel == 015)
++    State->InterruptRequests[5] = 1;	// KEYRUPT1
++  else if (Channel == 0173)
++    {
++      State->Erasable[0][RegINLINK] = Value;
++      State->InterruptRequests[7] = 1;	// UPRUPT
++    }
++  printf ("Injected %o = %05o\n", Channel, Value);
++  return (GdbmiCmdDone);
++}
++
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[35] =
++GdbmiCommands_t GdbmiConsoleRootCommands[36] =
+   {
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
+     { "GOJAM", GdbmiHandleGojam },
++    { "INJECT", GdbmiHandleInject },
+     { "SET ", GdbmiHandleSet },
+     { "START", GdbmiHandleStart },
+     { "SHOW", GdbmiHandleShow },
+diff --git a/yaAGC/agc_simulator.c b/yaAGC/agc_simulator.c
+index ec278c6..3c26199 100644
+--- a/yaAGC/agc_simulator.c
++++ b/yaAGC/agc_simulator.c
+@@ -158,6 +158,17 @@ int SimInitialize(Options_t* Options)
+ 	/* Initialize the AGC Engine */
+ 	result = SimInitializeEngine();
+ 
++	/* moonshot: --io-log */
++	if (Options->io_log)
++	{
++		IoLog = fopen (Options->io_log, "w");
++		if (IoLog == NULL)
++		{
++			printf ("Cannot create the I/O log \"%s\".\n", Options->io_log);
++			return (7);
++		}
++	}
++
+ 	/* Initialize the Debugger if running with debug mode */
+ 	if(Options->debug) DbgInitialize(Options,&(Simulator.State));
+ 

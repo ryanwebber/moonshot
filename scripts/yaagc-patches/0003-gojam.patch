@@ -1,0 +1,177 @@
+yaAGC: add `gojam` to the debugger.
+
+Moves the GOJAM sequence that a hardware alarm runs (Z = 4000, Q = old Z,
+interrupts cleared and enabled, channels 5-14 and 34-35 cleared, the RESTART
+light on) into agc_gojam(), and calls it from both the alarm path and a new
+`gojam` debugger command. A restart test sets a breakpoint, continues to it
+and runs `gojam`, so the restart happens before that exact instruction
+rather than at the next 1/3200 s scaler tick. Prints `GOJAM, Q = <octal>`.
+
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+index 9f6e77c..1b5f131 100644
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -1844,6 +1844,62 @@ static unsigned OldChannel14 = 0, GyroTimer = 0;
+ static uint64_t ImuCduCount = 0;
+ static unsigned ImuChannel14 = 0;
+ 
++//-----------------------------------------------------------------------------
++// moonshot: the GOJAM sequence, moved out of the alarm handling in
++// agc_engine() so the debugger's `gojam` command can run it too. Call it
++// between instructions; it takes effect before the next one.
++
++void
++agc_gojam (agc_t * State)
++{
++  int i;
++
++  // Two single-MCT instruction sequences, GOJAM and TC 4000, are about to happen
++  State->ExtraDelay += 2;
++
++  // The net result of those two is Z = 4000. Interrupt state is cleared, and
++  // interrupts are enabled. The TC 4000 has the beneficial side-effect of
++  // storing the current Z in Q, where it can helpfully be recovered.
++  c(RegQ) = c(RegZ);
++  c(RegZ) = 04000;
++  State->InIsr = 0;
++  State->AllowInterrupt = 1;
++  State->ParityFail = 0;
++
++  // HANDRUPT traps are all disabled.
++  State->Trap31A = 0;
++  State->Trap31B = 0;
++  State->Trap32 = 0;
++
++  // All interrupt requests are cleared.
++  for (i = 1; i <= NUM_INTERRUPT_TYPES; i++)
++    State->InterruptRequests[i] = 0;
++
++  // Clear channels 5, 6, 10, 11, 12, 13, and 14
++  CpuWriteIO(State, 005, 0);
++  CpuWriteIO(State, 006, 0);
++  CpuWriteIO(State, 010, 0);
++  CpuWriteIO(State, 011, 0);
++  CpuWriteIO(State, 012, 0);
++  CpuWriteIO(State, 013, 0);
++  CpuWriteIO(State, 014, 0);
++
++  // Clear the UPLINK TOO FAST bit (11) in channel 33
++  State->InputChannel[033] |= 002000;
++
++  // Clear channels 34 and 35, and don't let doing so generate a downrupt
++  CpuWriteIO(State, 034, 0);
++  CpuWriteIO(State, 035, 0);
++  State->DownruptTimeValid = 0;
++
++  // Light the RESTART light on the DSKY, if we're not going into standby
++  if (!State->Standby)
++    {
++      State->RestartLight = 1;
++      State->GeneratedWarning = 1;
++    }
++}
++
+ int
+ agc_engine (agc_t * State)
+ {
+@@ -2182,55 +2238,7 @@ agc_engine (agc_t * State)
+       if (TriggeredAlarm || State->ParityFail)
+         {
+           if (!InhibitAlarms) // ...but only if doing so isn't inhibited
+-            {
+-              int i;
+-
+-              // Two single-MCT instruction sequences, GOJAM and TC 4000, are about to happen
+-              State->ExtraDelay += 2;
+-
+-              // The net result of those two is Z = 4000. Interrupt state is cleared, and
+-              // interrupts are enabled. The TC 4000 has the beneficial side-effect of
+-              // storing the current Z in Q, where it can helpfully be recovered.
+-              c(RegQ) = c(RegZ);
+-              c(RegZ) = 04000;
+-              State->InIsr = 0;
+-              State->AllowInterrupt = 1;
+-              State->ParityFail = 0;
+-
+-              // HANDRUPT traps are all disabled.
+-              State->Trap31A = 0;
+-              State->Trap31B = 0;
+-              State->Trap32 = 0;
+-
+-              // All interrupt requests are cleared.
+-              for (i = 1; i <= NUM_INTERRUPT_TYPES; i++)
+-                State->InterruptRequests[i] = 0;
+-
+-              // Clear channels 5, 6, 10, 11, 12, 13, and 14
+-              CpuWriteIO(State, 005, 0);
+-              CpuWriteIO(State, 006, 0);
+-              CpuWriteIO(State, 010, 0);
+-              CpuWriteIO(State, 011, 0);
+-              CpuWriteIO(State, 012, 0);
+-              CpuWriteIO(State, 013, 0);
+-              CpuWriteIO(State, 014, 0);
+-
+-              // Clear the UPLINK TOO FAST bit (11) in channel 33
+-              State->InputChannel[033] |= 002000;
+-
+-              // Clear channels 34 and 35, and don't let doing so generate a downrupt
+-              CpuWriteIO(State, 034, 0);
+-              CpuWriteIO(State, 035, 0);
+-              State->DownruptTimeValid = 0;
+-
+-              // Light the RESTART light on the DSKY, if we're not going into standby
+-              if (!State->Standby)
+-                {
+-                  State->RestartLight = 1;
+-                  State->GeneratedWarning = 1;
+-                }
+-
+-            }
++            agc_gojam (State);
+ 
+           // Push the CH77 updates to the outside world
+           ChannelOutput (State, 077, State->InputChannel[077]);
+diff --git a/yaAGC/agc_engine.h b/yaAGC/agc_engine.h
+index 88d082e..ac6303c 100644
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -543,6 +543,7 @@ extern int Portnum;
+ char *nbfgets (char *Buffer, int Length);
+ void nbfgets_ready (const char *);
+ int agc_engine (agc_t * State);
++void agc_gojam (agc_t * State);   /* moonshot */
+ int agc_engine_init (agc_t * State, const char *RomImage,
+ 		     const char *CoreDump, int AllOrErasable);
+ int agc_load_binfile(agc_t *Stage, const char *RomImage);
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 1011bf2..777e0be 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2079,13 +2079,26 @@ GdbmiHandleUntilCycle (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: force a restart. Runs the GOJAM sequence a hardware alarm would,
++ * before the next instruction, so a test can restart at an exact point.
++ */
++static GdbmiResult
++GdbmiHandleGojam (int i)
++{
++  agc_gojam (State);
++  printf ("GOJAM, Q = %05o\n", State->Erasable[0][RegQ] & 077777);
++  return (GdbmiCmdDone);
++}
++
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[34] =
++GdbmiCommands_t GdbmiConsoleRootCommands[35] =
+   {
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
++    { "GOJAM", GdbmiHandleGojam },
+     { "SET ", GdbmiHandleSet },
+     { "START", GdbmiHandleStart },
+     { "SHOW", GdbmiHandleShow },

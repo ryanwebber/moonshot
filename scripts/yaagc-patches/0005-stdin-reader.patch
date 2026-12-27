@@ -1,0 +1,65 @@
+yaAGC: fix the debugger's stdin reader losing its wakeup.
+
+nbfgets reads stdin on a thread that, once it has a line, waits on a
+condition variable for the main thread to take it. The wait had no
+predicate, and the flag it hands over wasn't under the mutex. When the
+main thread took the line and answered before the reader had started
+waiting, both wakeups were lost: the reader slept for good, and the next
+command was never read. A test driving the debugger hung this way about
+once in a few hundred runs. Now the flag is the predicate and lives under
+the mutex.
+
+This is a fix, not one of the features in docs/architecture.md 11.4.
+
+diff --git a/yaAGC/nbfgets.c b/yaAGC/nbfgets.c
+index 8ad8ba5..822cde4 100644
+--- a/yaAGC/nbfgets.c
++++ b/yaAGC/nbfgets.c
+@@ -265,15 +265,17 @@ static void * nbfgetsThreadFunction (void *Arg)
+            continue;
+        }
+ 		
+-      nbfgetsReady = 1;
+-      
+-      // Go to sleep until the string has been processed.
++      // Go to sleep until the string has been processed. The flag is the condition: a
++      // wakeup that comes before the wait starts is otherwise lost, and the thread then
++      // sleeps for good with the next command unread.
+       pthread_mutex_lock(&nbfgetsMutex);
+-      if (pthread_cond_wait (&nbfgetsCond, &nbfgetsMutex) != 0)
+-      {
+-      	fputs("pthread error\n",stderr);
+-      }
+-      pthread_mutex_unlock(&nbfgetsMutex);     
++      nbfgetsReady = 1;
++      while (nbfgetsReady)
++        {
++          if (pthread_cond_wait (&nbfgetsCond, &nbfgetsMutex) != 0)
++            fputs("pthread error\n",stderr);
++        }
++      pthread_mutex_unlock(&nbfgetsMutex);
+     }
+   // This function doesn't actually return, but I've
+   // put in the following line to avoid a compiler
+@@ -314,8 +316,12 @@ char * nbfgets (char *Buffer, int Length)
+   }
+ 
+   // Has the other thread managed to fetch a string yet?
+-  if (!nbfgetsReady || Length < 1)
++  if (Length < 1)
++    return (NULL);
++  pthread_mutex_lock(&nbfgetsMutex);
++  if (!nbfgetsReady)
+     {
++      pthread_mutex_unlock(&nbfgetsMutex);
+       return (NULL);		// No string ready yet.
+     }
+   Length--;
+@@ -326,6 +332,7 @@ char * nbfgets (char *Buffer, int Length)
+   // Tell the other thread to wake up and get another string.
+   pthread_cond_broadcast (&nbfgetsCond);
+ #endif  
++  pthread_mutex_unlock(&nbfgetsMutex);
+   return (Buffer);
+ }
+ 

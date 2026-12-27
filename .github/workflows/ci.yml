@@ -29,7 +29,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .agc-tools
-          key: agc-tools-${{ runner.os }}-${{ hashFiles('scripts/virtualagc.env', 'scripts/install-agc-tools.sh') }}
+          key: agc-tools-${{ runner.os }}-${{ hashFiles('scripts/virtualagc.env', 'scripts/install-agc-tools.sh', 'scripts/yaagc-patches/*') }}
       - run: scripts/install-agc-tools.sh
 
       - uses: actions/cache@v6

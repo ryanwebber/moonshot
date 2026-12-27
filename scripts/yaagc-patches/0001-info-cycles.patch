@@ -1,0 +1,123 @@
+yaAGC: add `info cycles` and `until-cycle N` to the debugger.
+
+`info cycles` prints State->CycleCounter, the MCTs executed since the AGC
+started (including each instruction's extra MCTs and those stolen by counter
+increments), as `cycles = N`. The harness reads it at breakpoints to time the
+code between them.
+
+`until-cycle N` makes the next run stop at the first instruction at or after
+cycle N, printing `Stopped at cycle N.`, unless a breakpoint stops it first.
+With --fast, that gives timeouts in AGC time rather than wall-clock time, and
+lets a test act at a given cycle (inject a key, force a GOJAM).
+
+Breakpoints are no longer checked while an interrupt or GOJAM is still
+being entered (PendFlag or ExtraDelay set). Before, a breakpoint on the
+first instruction after one was reported twice, on consecutive cycles.
+
+diff --git a/yaAGC/agc_debugger.c b/yaAGC/agc_debugger.c
+index 2f29ba7..41e585f 100644
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -95,6 +95,7 @@ int NumFromFiles = 1;
+ 
+ static char s1[129], s2[129], s3[129], s4[129], s5[129];
+ static int BreakPending = 0;
++uint64_t DbgStopCycle = 0;	// moonshot: see `until-cycle`
+ 
+ /* Prompt String
+  * Allow the prompt to be changed in gdb/mi mode
+@@ -192,7 +193,9 @@ DbgHasBreakEvent ()
+ {
+   int BreakFlag = 0;
+ 
+-  if (Debugger.State->PendFlag)
++  // moonshot: also wait out the extra MCTs of a GOJAM or an interrupt entry, so a
++  // breakpoint at the next instruction is reported once, as it is about to run.
++  if (Debugger.State->PendFlag || Debugger.State->ExtraDelay)
+     BreakFlag = 0;
+   else
+     {
+@@ -219,6 +222,14 @@ DbgHasBreakEvent ()
+ 	      if (DebugMode)
+ 		BreakFlag = DbgMonitorBreakpoints ();
+ 	    }
++	  /* moonshot: `until-cycle N` stops at the first instruction at or after cycle N. */
++	  if (DbgStopCycle && Debugger.State->CycleCounter >= DbgStopCycle)
++	    {
++	      DbgStopCycle = 0;
++	      printf ("Stopped at cycle " FORMAT_64U ".\n",
++		      (unsigned long long) Debugger.State->CycleCounter);
++	      BreakFlag = 1;
++	    }
+ 	}
+     }
+   if (BreakPending)
+diff --git a/yaAGC/agc_debugger.h b/yaAGC/agc_debugger.h
+index 3983af5..8bab32c 100644
+--- a/yaAGC/agc_debugger.h
++++ b/yaAGC/agc_debugger.h
+@@ -72,6 +72,7 @@ extern FILE *LogFile;
+ extern int NumFromFiles;
+ extern char agcPrompt[16];
+ extern int LogCount;
++extern uint64_t DbgStopCycle;   /* moonshot */
+ 
+ extern unsigned short DbgGetWatch (agc_t* State, Breakpoint_t * bp);
+ extern int DbgGetFromZ (agc_t * State);
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 35a2085..1011bf2 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -1201,8 +1201,17 @@ GdbmiHandleInfoFrame (int i)
+   return (GdbmiCmdDone);
+ }
+ 
+-GdbmiCommands_t GdbmiConsoleInfoCommands[19] =
++static GdbmiResult
++GdbmiHandleInfoCycles (int i)
++{
++  /* moonshot: the MCTs executed since the AGC started. */
++  printf ("cycles = " FORMAT_64U "\n", (unsigned long long) State->CycleCounter);
++  return (GdbmiCmdDone);
++}
++
++GdbmiCommands_t GdbmiConsoleInfoCommands[20] =
+   {
++    { "CYCLES", GdbmiHandleInfoCycles },
+     { "ALL-REGISTERS", GdbmiHandleInfoAllRegisters },
+     { "REGISTERS", GdbmiHandleInfoRegisters },
+     { "BREAKPOINTS", GdbmiHandleInfoBreakpoints },
+@@ -2051,12 +2060,32 @@ GdbmiHandleQuit (int i)
+   return (GdbmiCmdQuit);
+ }
+ 
++/**
++ * moonshot: until-cycle N. The next run stops at the first instruction at or
++ * after cycle N (as `info cycles` counts), if no breakpoint stops it first.
++ */
++static GdbmiResult
++GdbmiHandleUntilCycle (int i)
++{
++  unsigned long long Cycle;
++
++  if (1 != sscanf (s + i, "%llu", &Cycle))
++    printf ("Usage: until-cycle N\n");
++  else
++    {
++      DbgStopCycle = Cycle;
++      printf ("Will stop at cycle %llu.\n", Cycle);
++    }
++  return (GdbmiCmdDone);
++}
++
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[33] =
++GdbmiCommands_t GdbmiConsoleRootCommands[34] =
+   {
+     { "INFO ", GdbmiHandleInfo },
++    { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
+     { "SET ", GdbmiHandleSet },
+     { "START", GdbmiHandleStart },
+     { "SHOW", GdbmiHandleShow },
