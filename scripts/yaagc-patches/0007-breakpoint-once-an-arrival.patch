@@ -1,0 +1,74 @@
+yaAGC: report a breakpoint once each time the program arrives at it.
+
+The debugger checks its breakpoints before every engine cycle. A cycle
+can be spent without running an instruction (a timer tick, a counter
+increment, a CDU or channel input), leaving Z where it was, and the
+check then reports the same breakpoint again. A test counting hits saw
+a point twice, and a GOJAM landing on such a cycle counted as two
+restarts. Patch 3 already waits out ExtraDelay, but a tick's ExtraDelay
+is used up in the same cycle. Now the engine notes when an instruction
+starts (or a GOJAM moves Z to 4000), and the debugger reports a
+breakpoint only when one has since its last report.
+
+This is a fix, not one of the features in docs/architecture.md 11.4.
+
+diff --git a/yaAGC/agc_debugger.c b/yaAGC/agc_debugger.c
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -219,8 +219,12 @@
+ 	    {
+ 	      if (SingleStepCounter > 0)
+ 		SingleStepCounter--;
+-	      if (DebugMode)
+-		BreakFlag = DbgMonitorBreakpoints ();
++	      if (DebugMode && InstructionStarted)
++		{
++		  BreakFlag = DbgMonitorBreakpoints ();
++		  if (BreakFlag)
++		    InstructionStarted = 0;
++		}
+ 	    }
+ 	  /* moonshot: `until-cycle N` stops at the first instruction at or after cycle N. */
+ 	  if (DbgStopCycle && Debugger.State->CycleCounter >= DbgStopCycle)
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -514,6 +514,10 @@
+ // For debugging the CDUX,Y,Z inputs.
+ FILE *CduLog = NULL;
+ FILE *IoLog = NULL;	// moonshot: --io-log, one line per output-channel write
++// moonshot: set when an instruction begins (or a GOJAM sends Z to 4000), cleared by the
++// debugger when it reports a breakpoint, so a cycle spent only on counters or I/O, with Z
++// where it was, doesn't report the same breakpoint again.
++int InstructionStarted = 1;
+ 
+ //-----------------------------------------------------------------------------
+ // DSKY handling constants and variables.
+@@ -1871,6 +1875,7 @@
+   State->InIsr = 0;
+   State->AllowInterrupt = 1;
+   State->ParityFail = 0;
++  InstructionStarted = 1;
+ 
+   // GOJAM also drops whatever the instruction sequencer was carrying into the
+   // next instruction: a pending EXTEND, an INDEX's addend or a RESUME's BRUPT
+@@ -2446,6 +2451,8 @@
+   Address12 = Instruction & MASK12;
+   Address10 = Instruction & MASK10;
+   Address9 = Instruction & MASK9;
++
++  InstructionStarted = 1;
+ 
+   // Handle interrupts.
+   if ((DebuggerInterruptMasks[0] && !State->InIsr && State->AllowInterrupt
+diff --git a/yaAGC/agc_engine.h b/yaAGC/agc_engine.h
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -545,6 +545,7 @@
+ int agc_engine (agc_t * State);
+ void agc_gojam (agc_t * State);   /* moonshot */
+ extern FILE *IoLog;               /* moonshot: --io-log */
++extern int InstructionStarted;     /* moonshot: an instruction began since the last breakpoint */
+ int agc_engine_init (agc_t * State, const char *RomImage,
+ 		     const char *CoreDump, int AllOrErasable);
+ int agc_load_binfile(agc_t *Stage, const char *RomImage);

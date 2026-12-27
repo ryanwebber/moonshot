@@ -662,10 +662,13 @@ The same reader had two more faults, each seen about once in a few hundred runs:
   the reader slept for good and the next command was never read. `0005-stdin-reader.patch` fixes
   this. It is a bug fix, not one of the numbered features above, and no test can force the race.
 
-The Checkpoint C sweep (a GOJAM at every cycle of a runtime program) found another fault, fixed
-and tested:
+The Checkpoint C sweep (a GOJAM at every cycle of a runtime program) found two more faults, both
+fixed and both tested:
 - `0006-gojam-clears-instruction-state.patch`: the forced GOJAM kept a pending EXTEND or INDEX,
   so the restart's first instruction ran modified. The real GOJAM starts from a clean sequencer.
+- `0007-breakpoint-once-an-arrival.patch`: a cycle spent on a timer tick, with Z unchanged, made
+  the debugger report the same breakpoint again, so a restart could count twice. A breakpoint is
+  now reported only if an instruction has started since the last report.
 
 With patch 2, the in-process simulator in section 14 is much less likely to be needed.
 

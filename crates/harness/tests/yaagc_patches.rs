@@ -170,3 +170,17 @@ fn gojam_drops_a_pending_index() {
     );
     assert_eq!(observation.value("BOOTS").unwrap().as_i16(), 2);
 }
+
+/// Patch 7: a breakpoint is reported once an arrival, even when a timer ticks just as its
+/// instruction is about to run.
+#[test]
+fn a_timer_tick_does_not_repeat_a_breakpoint() {
+    let chain: Vec<String> = (1..=16).map(|link| format!("C{link}")).collect();
+    let script = chain
+        .iter()
+        .fold(Script::to_exit(), |script, link| script.point(link.clone()));
+    let Some(observation) = run("ticks", &script) else { return };
+    let stops: Vec<_> = observation.hits.iter().map(|hit| &hit.label[..]).collect();
+    let expected: Vec<_> = chain.iter().map(String::as_str).chain(["EXIT"]).collect();
+    assert_eq!(stops, expected);
+}
