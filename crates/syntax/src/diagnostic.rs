@@ -201,6 +201,52 @@ impl Diagnostic {
     }
 }
 
+/// Proof that an error was reported. Only `Diagnostics::emit` makes one, so a node that stands
+/// in for a mistake, such as `ExprKind::Error`, can't exist without its error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ErrorReported(());
+
+/// Where a pass reports what it finds. It reads as a slice of the diagnostics so far.
+#[derive(Debug, Default)]
+pub struct Diagnostics {
+    list: Vec<Diagnostic>,
+}
+
+impl Diagnostics {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reports an error.
+    pub fn emit(&mut self, diagnostic: Diagnostic) -> ErrorReported {
+        assert!(diagnostic.is_error(), "only errors are reported so far");
+        self.list.push(diagnostic);
+        ErrorReported(())
+    }
+
+    /// Takes another pass's diagnostics, keeping their order.
+    pub fn append(&mut self, other: Diagnostics) {
+        self.list.extend(other.list);
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.list.iter().any(Diagnostic::is_error)
+    }
+
+    /// Sorts them into source order, whichever pass found them.
+    pub fn sort(&mut self) {
+        self.list.sort_by_key(|d| (d.primary.span.file, d.primary.span.lo));
+    }
+}
+
+impl std::ops::Deref for Diagnostics {
+    type Target = [Diagnostic];
+
+    fn deref(&self) -> &[Diagnostic] {
+        &self.list
+    }
+}
+
 /// Prints each source line that has a label, with its labels underneath. A label on several
 /// lines is underlined to the end of its first line.
 fn render_section(out: &mut String, sources: &SourceMap, labels: &[(&Label, bool)], gutter: usize) {

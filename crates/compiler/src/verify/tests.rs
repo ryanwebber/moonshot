@@ -2,7 +2,7 @@
 //! thing in one layer, and checks the verifier says so.
 
 use syntax::{
-    SourceMap,
+    Code, Diagnostic, Diagnostics, SourceMap,
     index::{Idx, IndexVec},
 };
 
@@ -208,7 +208,8 @@ fn hir_has_no_error_expressions() {
         let StmtKind::Let { init, .. } = &mut fun(h, MAIN).body[0].kind else {
             unreachable!()
         };
-        init.kind = ExprKind::Error;
+        let reported = Diagnostics::new().emit(Diagnostic::unlabelled(Code::Syntax, "x", init.span));
+        init.kind = ExprKind::Error(reported);
     });
 }
 

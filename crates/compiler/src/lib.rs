@@ -20,7 +20,7 @@ pub mod symbol;
 pub mod types;
 pub mod verify;
 
-use syntax::{Diagnostic, FileId, SourceMap, diagnostic::render_all};
+use syntax::{Diagnostic, Diagnostics, FileId, SourceMap, diagnostic::render_all};
 
 use crate::{
     hir::Hir, layout::Layout, lir::Lir, mir::Mir, resolve::ParsedModule, symbol::Interner, types::Types, verify::verified,
@@ -54,7 +54,7 @@ pub struct Compilation {
     sources: SourceMap,
     interner: Interner,
     types: Types,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Diagnostics,
     hir: Option<Hir>,
     mir: Option<Mir>,
     lir: Option<Lir>,
@@ -71,7 +71,7 @@ impl Compilation {
     }
 
     pub fn has_errors(&self) -> bool {
-        self.diagnostics.iter().any(Diagnostic::is_error)
+        self.diagnostics.has_errors()
     }
 
     /// The diagnostics as the CLI prints them.
@@ -101,15 +101,14 @@ pub fn compile(sources: SourceMap, entry: FileId) -> Compilation {
         sources,
         interner: Interner::default(),
         types: Types::default(),
-        diagnostics: Vec::new(),
+        diagnostics: Diagnostics::new(),
         hir: None,
         mir: None,
         lir: None,
         assembly: None,
     };
     run(&mut c, entry);
-    // In source order, whichever pass found them.
-    c.diagnostics.sort_by_key(|d| (d.primary.span.file, d.primary.span.lo));
+    c.diagnostics.sort();
     c
 }
 
@@ -123,7 +122,7 @@ fn run(c: &mut Compilation, entry: FileId) {
         .iter()
         .map(|&(_, file)| {
             let (ast, diagnostics) = syntax::parser::parse(&c.sources, file);
-            c.diagnostics.extend(diagnostics);
+            c.diagnostics.append(diagnostics);
             ast
         })
         .collect();

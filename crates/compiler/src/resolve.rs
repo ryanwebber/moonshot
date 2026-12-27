@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use agc::{Op, OperandKind};
 use syntax::{
-    Code, Diagnostic, FileId, Span, ast,
+    Code, Diagnostic, Diagnostics, ErrorReported, FileId, Span, ast,
     index::{Idx, IndexVec, to_u32},
 };
 
@@ -32,7 +32,7 @@ pub fn resolve(
     modules: &[ParsedModule],
     interner: &mut Interner,
     types: &mut Types,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut Diagnostics,
 ) -> Option<Hir> {
     let mut cx = Resolver {
         interner,
@@ -61,7 +61,7 @@ pub fn resolve(
     let main = cx.by_name.get(&(None, main_symbol)).copied();
     if main.is_none() {
         let entry = modules.first().map(|m| m.file).expect("there is an entry file");
-        cx.diagnostics.push(
+        cx.diagnostics.emit(
             Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry, 0, 0))
                 .with_help("add `state main () [] { … }`, where the program starts"),
         );
@@ -76,7 +76,7 @@ pub fn resolve(
 struct Resolver<'a> {
     interner: &'a mut Interner,
     types: &'a mut Types,
-    diagnostics: &'a mut Vec<Diagnostic>,
+    diagnostics: &'a mut Diagnostics,
     fns: IndexVec<FnId, Function>,
     by_name: HashMap<(Option<Symbol>, Symbol), FnId>,
     modules: HashMap<Option<Symbol>, FileId>,
@@ -90,8 +90,8 @@ struct Scope {
 }
 
 impl Resolver<'_> {
-    fn error(&mut self, diagnostic: Diagnostic) {
-        self.diagnostics.push(diagnostic);
+    fn error(&mut self, diagnostic: Diagnostic) -> ErrorReported {
+        self.diagnostics.emit(diagnostic)
     }
 
     fn declare(&mut self, module: Option<Symbol>, item: &ast::Item) -> FnId {
@@ -248,21 +248,25 @@ impl Resolver<'_> {
                 let (name, ret) = (self.interner.get(f.name).to_string(), f.ret);
                 let value = value.as_ref().map(|v| self.resolve_value(scope, v));
                 match (&value, ret == TyId::UNIT) {
-                    (Some(v), true) => self.error(
-                        Diagnostic::error(
-                            Code::UnexpectedReturnValue,
-                            format!("`{name}` doesn't return a value"),
-                            v.span,
-                            "this value has nowhere to go",
+                    (Some(v), true) => {
+                        _ = self.error(
+                            Diagnostic::error(
+                                Code::UnexpectedReturnValue,
+                                format!("`{name}` doesn't return a value"),
+                                v.span,
+                                "this value has nowhere to go",
+                            )
+                            .with_help(format!("declare the return type: `sub {name}(…) -> {}`", Ty::Int)),
                         )
-                        .with_help(format!("declare the return type: `sub {name}(…) -> {}`", Ty::Int)),
-                    ),
-                    (None, false) => self.error(Diagnostic::error(
-                        Code::MissingReturnValue,
-                        format!("`{name}` must return a value"),
-                        stmt.span,
-                        "returns nothing",
-                    )),
+                    }
+                    (None, false) => {
+                        _ = self.error(Diagnostic::error(
+                            Code::MissingReturnValue,
+                            format!("`{name}` must return a value"),
+                            stmt.span,
+                            "returns nothing",
+                        ))
+                    }
                     _ => {}
                 }
                 StmtKind::Return(value)
@@ -312,7 +316,7 @@ impl Resolver<'_> {
             }
             (Some(ast::AsmOperand::Label(label)), _) => AsmOperand::Label(label.name.clone()),
             (Some(ast::AsmOperand::Local(name)), kind) => {
-                let local = self.lookup_local(scope, name)?;
+                let local = self.lookup_local(scope, name).ok()?;
                 if kind != OperandKind::Erasable {
                     let what = if kind == OperandKind::Fixed {
                         "reads fixed memory"
@@ -333,18 +337,17 @@ impl Resolver<'_> {
         Some(StmtKind::Asm { op, operand })
     }
 
-    fn lookup_local(&mut self, scope: &Scope, name: &ast::Ident) -> Option<LocalId> {
+    fn lookup_local(&mut self, scope: &Scope, name: &ast::Ident) -> Result<LocalId, ErrorReported> {
         let symbol = self.interner.intern(&name.name);
-        let found = scope.names.iter().rev().find(|(n, _)| *n == symbol).map(|&(_, l)| l);
-        if found.is_none() {
-            self.error(Diagnostic::error(
+        match scope.names.iter().rev().find(|(n, _)| *n == symbol) {
+            Some(&(_, local)) => Ok(local),
+            None => Err(self.error(Diagnostic::error(
                 Code::UnknownName,
                 format!("unknown name `{}`", name.name),
                 name.span,
                 "not a parameter or a `let` in scope",
-            ));
+            ))),
         }
-        found
     }
 
     /// Resolves an expression whose value is used: a call to a sub that returns nothing is an
@@ -355,7 +358,7 @@ impl Resolver<'_> {
             let callee = &self.fns[*callee];
             let name = self.interner.get(callee.name).to_string();
             let defined = callee.span;
-            self.error(
+            let reported = self.error(
                 Diagnostic::error(
                     Code::NoValue,
                     format!("`{name}` doesn't return a value, but its result is used"),
@@ -364,7 +367,7 @@ impl Resolver<'_> {
                 )
                 .with_secondary(defined, "declared with no return type here"),
             );
-            value.kind = ExprKind::Error;
+            value.kind = ExprKind::Error(reported);
             value.ty = TyId::ERROR;
         }
         value
@@ -374,22 +377,22 @@ impl Resolver<'_> {
         let span = e.span;
         let (kind, ty) = match &e.kind {
             ast::ExprKind::Number(text) => match self.literal(text, span) {
-                Some(n) => (ExprKind::Int(n), TyId::INT),
-                None => (ExprKind::Error, TyId::ERROR),
+                Ok(n) => (ExprKind::Int(n), TyId::INT),
+                Err(reported) => (ExprKind::Error(reported), TyId::ERROR),
             },
             ast::ExprKind::Name(path) => {
                 if let Some(module) = &path.module {
-                    self.error(Diagnostic::error(
+                    let reported = self.error(Diagnostic::error(
                         Code::Unsupported,
                         "names from other modules aren't supported yet",
                         module.span.to(path.name.span),
                         "only calls can name a module",
                     ));
-                    (ExprKind::Error, TyId::ERROR)
+                    (ExprKind::Error(reported), TyId::ERROR)
                 } else {
                     match self.lookup_local(scope, &path.name) {
-                        Some(l) => (ExprKind::Local(l), self.fns[scope.f].locals[l].ty),
-                        None => (ExprKind::Error, TyId::ERROR),
+                        Ok(l) => (ExprKind::Local(l), self.fns[scope.f].locals[l].ty),
+                        Err(reported) => (ExprKind::Error(reported), TyId::ERROR),
                     }
                 }
             }
@@ -419,8 +422,8 @@ impl Resolver<'_> {
     }
 
     fn resolve_call(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> Expr {
-        let error = || Expr {
-            kind: ExprKind::Error,
+        let error = |reported| Expr {
+            kind: ExprKind::Error(reported),
             ty: TyId::ERROR,
             span,
         };
@@ -439,8 +442,7 @@ impl Resolver<'_> {
                     if !m.name.starts_with('$') {
                         d = d.with_note("including other files isn't supported yet");
                     }
-                    self.error(d);
-                    return error();
+                    return error(self.error(d));
                 }
                 Some(symbol)
             }
@@ -448,7 +450,7 @@ impl Resolver<'_> {
 
         let symbol = self.interner.intern(&path.name.name);
         let Some(&callee) = self.by_name.get(&(module, symbol)) else {
-            self.error(Diagnostic::error(
+            let reported = self.error(Diagnostic::error(
                 Code::UnknownSub,
                 format!("unknown sub `{}`", path.name.name),
                 path.name.span,
@@ -458,13 +460,13 @@ impl Resolver<'_> {
             for arg in args {
                 self.resolve_expr(scope, &arg.value);
             }
-            return error();
+            return error(reported);
         };
 
         let callee_name = self.interner.get(self.fns[callee].name).to_string();
         let defined = self.fns[callee].span;
         if self.fns[callee].kind == FnKind::State {
-            self.error(
+            let reported = self.error(
                 Diagnostic::error(
                     Code::CallToState,
                     format!("`{callee_name}` is a state, not a sub"),
@@ -477,43 +479,48 @@ impl Resolver<'_> {
             for arg in args {
                 self.resolve_expr(scope, &arg.value);
             }
-            return error();
+            return error(reported);
         }
         let mut resolved: Vec<Arg> = Vec::new();
         let mut given: Vec<Option<Span>> = vec![None; self.fns[callee].params().len()];
-        let mut ok = true;
+        // The last error in the call, if there was one.
+        let mut reported = None;
         for arg in args {
             let value = self.resolve_value(scope, &arg.value);
             let symbol = self.interner.intern(&arg.name.name);
             let f = &self.fns[callee];
             let Some(param) = f.params().position(|p| f.locals[p].name == symbol).map(ParamIdx::new) else {
-                self.error(
-                    Diagnostic::error(
-                        Code::UnknownArgument,
-                        format!("`{callee_name}` has no parameter `{}`", arg.name.name),
-                        arg.name.span,
-                        "no such parameter",
-                    )
-                    .with_secondary(defined, format!("`{callee_name}` is defined here")),
+                reported = Some(
+                    self.error(
+                        Diagnostic::error(
+                            Code::UnknownArgument,
+                            format!("`{callee_name}` has no parameter `{}`", arg.name.name),
+                            arg.name.span,
+                            "no such parameter",
+                        )
+                        .with_secondary(defined, format!("`{callee_name}` is defined here")),
+                    ),
                 );
-                ok = false;
                 continue;
             };
             if let Some(first) = given[param.index()] {
-                self.error(
-                    Diagnostic::error(
-                        Code::DuplicateArgument,
-                        format!("parameter `{}` of `{callee_name}` is given more than once", arg.name.name),
-                        arg.span,
-                        "given again here",
-                    )
-                    .with_secondary(first, "first given here"),
+                reported = Some(
+                    self.error(
+                        Diagnostic::error(
+                            Code::DuplicateArgument,
+                            format!("parameter `{}` of `{callee_name}` is given more than once", arg.name.name),
+                            arg.span,
+                            "given again here",
+                        )
+                        .with_secondary(first, "first given here"),
+                    ),
                 );
-                ok = false;
                 continue;
             }
             given[param.index()] = Some(arg.span);
-            ok &= !matches!(value.kind, ExprKind::Error);
+            if let ExprKind::Error(r) = value.kind {
+                reported = Some(r);
+            }
             resolved.push(Arg { param, value });
         }
 
@@ -530,20 +537,21 @@ impl Resolver<'_> {
             } else {
                 ("s", missing.join(", "))
             };
-            self.error(
-                Diagnostic::error(
-                    Code::MissingArgument,
-                    format!("call to `{callee_name}` is missing parameter{s} {list}"),
-                    span,
-                    format!("missing {list}"),
-                )
-                .with_secondary(defined, format!("`{callee_name}` is defined here")),
+            reported = Some(
+                self.error(
+                    Diagnostic::error(
+                        Code::MissingArgument,
+                        format!("call to `{callee_name}` is missing parameter{s} {list}"),
+                        span,
+                        format!("missing {list}"),
+                    )
+                    .with_secondary(defined, format!("`{callee_name}` is defined here")),
+                ),
             );
-            ok = false;
         }
 
-        if !ok {
-            return error();
+        if let Some(reported) = reported {
+            return error(reported);
         }
         Expr {
             kind: ExprKind::Call { callee, args: resolved },
@@ -553,10 +561,10 @@ impl Resolver<'_> {
     }
 
     /// A number token as a word. Only plain whole numbers mean anything so far.
-    fn literal(&mut self, text: &str, span: Span) -> Option<i16> {
+    fn literal(&mut self, text: &str, span: Span) -> Result<i16, ErrorReported> {
         let digits: String = text.chars().filter(|&c| c != '_').collect();
         if !digits.chars().all(|c| c.is_ascii_digit()) {
-            self.error(
+            return Err(self.error(
                 Diagnostic::error(
                     Code::UnsupportedLiteral,
                     format!("`{text}`: only whole numbers are supported so far"),
@@ -564,27 +572,23 @@ impl Resolver<'_> {
                     "fractions and units aren't supported yet",
                 )
                 .with_note("fixed-point numbers with units arrive in phase 1"),
-            );
-            return None;
+            ));
         }
         match digits.parse::<u32>() {
-            Ok(n) if n <= agc::Word::MAX_MAGNITUDE as u32 => Some(n as i16),
-            _ => {
-                self.error(
-                    Diagnostic::error(
-                        Code::LiteralOutOfRange,
-                        format!("integer literal {text} doesn't fit in a word"),
-                        span,
-                        "too large",
-                    )
-                    .with_note(format!(
-                        "a {} is 15-bit ones' complement: −{1} to {1}",
-                        Ty::Int,
-                        agc::Word::MAX_MAGNITUDE
-                    )),
-                );
-                None
-            }
+            Ok(n) if n <= agc::Word::MAX_MAGNITUDE as u32 => Ok(n as i16),
+            _ => Err(self.error(
+                Diagnostic::error(
+                    Code::LiteralOutOfRange,
+                    format!("integer literal {text} doesn't fit in a word"),
+                    span,
+                    "too large",
+                )
+                .with_note(format!(
+                    "a {} is 15-bit ones' complement: −{1} to {1}",
+                    Ty::Int,
+                    agc::Word::MAX_MAGNITUDE
+                )),
+            )),
         }
     }
 }

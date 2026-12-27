@@ -4,7 +4,7 @@
 //! overwrite a frame that's still in use. Recursion, direct or not, is an error.
 
 use syntax::{
-    Code, Diagnostic, Span,
+    Code, Diagnostic, Diagnostics, Span,
     index::{Idx, IndexVec},
 };
 
@@ -45,7 +45,7 @@ enum Mark {
 }
 
 /// Reports each call cycle the depth-first search finds, once.
-pub fn check_recursion(mir: &Mir, graph: &CallGraph, diagnostics: &mut Vec<Diagnostic>) {
+pub fn check_recursion(mir: &Mir, graph: &CallGraph, diagnostics: &mut Diagnostics) {
     let mut marks = vec![Mark::New; mir.bodies.len()];
     for root in mir.bodies.ids() {
         if marks[root.index()] == Mark::New {
@@ -61,7 +61,7 @@ fn visit(
     graph: &CallGraph,
     marks: &mut [Mark],
     path: &mut Vec<(BodyId, Span)>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut Diagnostics,
 ) {
     marks[f.index()] = Mark::OnPath;
     for &(callee, span) in &graph.calls[f] {
@@ -70,7 +70,7 @@ fn visit(
             Mark::New => visit(callee, mir, graph, marks, path, diagnostics),
             Mark::OnPath => {
                 let start = path.iter().position(|(caller, _)| *caller == callee).expect("on the path");
-                diagnostics.push(recursion_error(mir, &path[start..]));
+                diagnostics.emit(recursion_error(mir, &path[start..]));
             }
             Mark::Done => {}
         }

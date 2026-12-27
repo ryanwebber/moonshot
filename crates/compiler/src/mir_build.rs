@@ -183,7 +183,7 @@ impl Builder<'_> {
                 });
                 return dst.map(Operand::Slot);
             }
-            ExprKind::Error => unreachable!("HIR with errors doesn't reach MIR"),
+            ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         })
     }
 }

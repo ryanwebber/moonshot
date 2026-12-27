@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use agc::Op;
 use syntax::{
-    Span, define_id,
+    ErrorReported, Span, define_id,
     index::{Idx, IndexVec},
 };
 
@@ -125,7 +125,7 @@ pub enum ExprKind {
     },
     /// An expression that didn't resolve. Its error has been reported, and HIR with errors
     /// never goes on to MIR.
-    Error,
+    Error(ErrorReported),
 }
 
 pub struct Arg {
@@ -239,7 +239,7 @@ impl Hir {
                 self.dump_expr(out, rhs, interner);
                 out.push(')');
             }
-            ExprKind::Error => out.push_str("<error>"),
+            ExprKind::Error(_) => out.push_str("<error>"),
         }
     }
 
@@ -326,7 +326,7 @@ impl Hir {
                 self.verify_expr(f, lhs)?;
                 self.verify_expr(f, rhs)
             }
-            ExprKind::Error => Err("error expression".to_string()),
+            ExprKind::Error(_) => Err("error expression".to_string()),
         }
     }
 }

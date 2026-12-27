@@ -209,7 +209,7 @@ struct SourceMap { files: IndexVec<FileId, SourceFile> }      // text + line sta
 struct Span { file: FileId, lo: u32, hi: u32 }
 
 struct Diagnostic {
-    code: Code,                     // E0301 …; stable, documented, links to a semantics section
+    code: Code,                     // an enum; as_str() is E0301 …, stable, documented in diagnostics.md
     severity: Severity,             // Error | Warning | Note
     message: String,
     primary: Label,                 // the span and what's wrong there
@@ -217,8 +217,14 @@ struct Diagnostic {
     notes: Vec<String>,             // why the rule exists, in one line
     help: Option<String>,           // what to do
 }
-struct Label { span: Span, text: String }
+struct Label { span: Span, text: Option<String> }
+
+struct Diagnostics { … }            // the sink every pass reports into
+struct ErrorReported(());           // what Diagnostics::emit returns: proof an error was reported
 ```
+
+A node that stands in for a mistake, such as `ExprKind::Error(ErrorReported)`, holds the token, so
+it can't exist unless its error was reported.
 
 ### 5.3 Types (`compiler::types`)
 

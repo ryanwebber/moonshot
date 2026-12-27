@@ -14,7 +14,7 @@ source ─► tokens ─► AST ─► HIR ─► MIR ─► LIR ─► Layout �
 
 `compiler::compile()` in `crates/compiler/src/lib.rs` runs the whole pipeline, top to bottom,
 in one function. Every pass is a plain function. It takes the layer before it by reference,
-returns a new value, and pushes diagnostics as it goes. No pass changes an earlier layer.
+returns a new value, and reports diagnostics into the `Diagnostics` sink as it goes. No pass changes an earlier layer.
 
 - **Errors stop at phase boundaries.** Every file is parsed, and the build stops if any of them
   had errors. Then everything is resolved, and the build stops if that found errors. Then the
@@ -80,7 +80,7 @@ enum ExprKind {
     Int(i16), Local(LocalId),
     Call { callee: FnId, args: Vec<Arg> },          // Arg { param: ParamIdx, value: Expr }, in source order
     Binary { op: BinOp, lhs, rhs },
-    Error,                                           // stands in after a reported error; never verified
+    Error(ErrorReported),                            // stands in for a reported error; never verified
 }
 ```
 

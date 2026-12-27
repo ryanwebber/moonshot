@@ -5,7 +5,7 @@ use lalrpop_util::{ParseError, lalrpop_mod};
 
 use crate::{
     ast,
-    diagnostic::{Code, Diagnostic},
+    diagnostic::{Code, Diagnostic, Diagnostics},
     lexer::{self, Tok},
     source::{FileId, SourceMap, Span},
 };
@@ -18,18 +18,20 @@ lalrpop_mod!(
 
 /// Parses one file. The module is usable even when there are errors: statements that didn't
 /// parse are `StmtKind::Error`.
-pub fn parse(sources: &SourceMap, file: FileId) -> (ast::Module, Vec<Diagnostic>) {
+pub fn parse(sources: &SourceMap, file: FileId) -> (ast::Module, Diagnostics) {
     let text = &sources.file(file).text;
     let (tokens, mut diagnostics) = lexer::lex(file, text);
     let end = text.len() as u32;
 
     let mut recovered = Vec::new();
     let result = grammar::ModuleParser::new().parse(file, &mut recovered, tokens.into_iter().map(Ok::<_, ()>));
-    diagnostics.extend(recovered.into_iter().map(|r| syntax_error(file, end, r.error)));
+    for r in recovered {
+        diagnostics.emit(syntax_error(file, end, r.error));
+    }
     let module = match result {
         Ok(module) => module,
         Err(error) => {
-            diagnostics.push(syntax_error(file, end, error));
+            diagnostics.emit(syntax_error(file, end, error));
             ast::Module { items: Vec::new() }
         }
     };

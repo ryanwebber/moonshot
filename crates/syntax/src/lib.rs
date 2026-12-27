@@ -8,5 +8,5 @@ pub mod lexer;
 pub mod parser;
 pub mod source;
 
-pub use diagnostic::{Code, Diagnostic, Label, Severity};
+pub use diagnostic::{Code, Diagnostic, Diagnostics, ErrorReported, Label, Severity};
 pub use source::{FileId, SourceMap, Span};
