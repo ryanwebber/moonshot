@@ -153,6 +153,19 @@ impl WorkDir {
         self.keep = true;
         &self.path
     }
+
+    /// Makes `dir` visible in the work directory as `name`, so a program assembled here can
+    /// include `$name/…`. yaYUL resolves includes against its working directory.
+    pub fn link(&self, name: &str, dir: &Path) -> anyhow::Result<()> {
+        let link = self.path.join(name);
+        std::os::unix::fs::symlink(dir, &link).with_context(|| format!("linking {} to {}", link.display(), dir.display()))
+    }
+}
+
+/// The runtime's assembly sources (`runtime/` at the repository root), which a program includes
+/// as `$runtime/runtime.agc` once [`WorkDir::link`]ed under the name `runtime`.
+pub fn runtime_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime")
 }
 
 impl Drop for WorkDir {
