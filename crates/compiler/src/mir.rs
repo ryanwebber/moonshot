@@ -18,6 +18,7 @@ use crate::{
     hir::{BinOp, FnId, FnKind},
     symbol::{Interner, Symbol},
     types::{TyId, Types},
+    verify::{VerifyError, Where},
 };
 
 define_id!(pub struct SlotId, "s");
@@ -225,109 +226,123 @@ impl Mir {
         }
     }
 
-    /// Checks the invariants LIR lowering relies on. A failure is a compiler bug.
-    pub fn verify(&self) -> Result<(), String> {
+    /// Checks the invariants later passes rely on, and returns every one that's broken. A
+    /// failure is a compiler bug. Checking goes on after a broken statement or terminator.
+    pub fn verify(&self) -> Vec<VerifyError> {
+        let mut errors = Vec::new();
         if !self.bodies.contains(self.main) {
-            return Err(format!("MIR: main {} doesn't exist", self.main));
+            errors.push(VerifyError::new(
+                Where::Mir(None),
+                format!("main {} doesn't exist", self.main),
+            ));
         }
         for (id, body) in self.bodies.iter_enumerated() {
+            let fail = |what: String| VerifyError::new(Where::Mir(Some(id)), what);
             if self.body_of.get(body.func) != Some(&id) {
-                return Err(format!("MIR {id}: isn't the body of its function {}", body.func));
+                errors.push(fail(format!("isn't the body of its function {}", body.func)));
+            }
+            let is_param = |d: &SlotDecl| matches!(d.kind, SlotKind::Param(_));
+            let params = body.slots.iter().take_while(|d| is_param(d)).count();
+            if params != body.params().len() || body.slots.iter().skip(params).any(is_param) {
+                errors.push(fail("the parameters aren't the first slots".to_string()));
+            }
+            if body.blocks.is_empty() {
+                errors.push(fail("no entry block".to_string()));
+            }
+            for (block, b) in body.blocks.iter_enumerated() {
+                let checks = b
+                    .stmts
+                    .iter()
+                    .map(|s| self.verify_stmt(body, s))
+                    .chain([verify_term(body, &b.term)]);
+                for what in checks.filter_map(Result::err) {
+                    errors.push(fail(what).in_block(block));
+                }
             }
         }
-        for (id, body) in self.bodies.iter_enumerated() {
-            self.verify_body(body).map_err(|e| format!("MIR {id} {}: {e}", body.name))?;
+        errors
+    }
+
+    fn verify_stmt(&self, body: &Body, stmt: &Stmt) -> Result<(), String> {
+        let slot = |s: SlotId| slot_ty(body, s);
+        let operand = |op: &Operand| operand_ty(body, op);
+        match stmt {
+            Stmt::Assign { dst, rv, .. } => {
+                slot(*dst)?;
+                if matches!(body.slots[*dst].kind, SlotKind::Param(_)) {
+                    return Err(format!("assigns to parameter {dst}"));
+                }
+                let want = body.slots[*dst].ty;
+                let tys = match rv {
+                    Rvalue::Use(op) => vec![operand(op)?],
+                    Rvalue::Binary { l, r, .. } => vec![operand(l)?, operand(r)?],
+                };
+                if tys.iter().flatten().any(|&t| t != want) {
+                    return Err(format!("assignment to {dst} has the wrong type"));
+                }
+            }
+            Stmt::Call { dst, callee, args, .. } => {
+                let Some(callee_body) = self.bodies.get(*callee) else {
+                    return Err(format!("call to unknown {callee}"));
+                };
+                if args.len() != callee_body.params().len() {
+                    return Err(format!("call to {callee} has the wrong number of arguments"));
+                }
+                if dst.is_some() != (callee_body.ret != TyId::UNIT) {
+                    return Err(format!("call to {callee}: result slot doesn't match its return type"));
+                }
+                if let Some(dst) = dst
+                    && slot(*dst)? != callee_body.ret
+                {
+                    return Err(format!("call to {callee}: result slot has the wrong type"));
+                }
+                for (arg, param) in args.iter().zip(callee_body.params()) {
+                    if operand(arg)?.is_some_and(|t| t != callee_body.slots[param].ty) {
+                        return Err(format!("call to {callee}: an argument has the wrong type"));
+                    }
+                }
+            }
+            Stmt::Asm { operand, .. } => {
+                if let AsmOperand::Slot(s) = operand {
+                    slot(*s)?;
+                }
+            }
         }
         Ok(())
     }
+}
 
-    fn verify_body(&self, body: &Body) -> Result<(), String> {
-        let slot =
-            |s: SlotId| -> Result<TyId, String> { body.slots.get(s).map(|d| d.ty).ok_or_else(|| format!("unknown slot {s}")) };
-        // An operand's type. A constant is a word, which fits a slot of any type there is today.
-        let operand = |op: &Operand| -> Result<Option<TyId>, String> {
-            match op {
-                Operand::Slot(s) => slot(*s).map(Some),
-                Operand::Const(n) => match agc::Word::from_i16(*n) {
-                    Some(_) => Ok(None),
-                    None => Err(format!("constant {n} doesn't fit in a word")),
-                },
-            }
-        };
+fn verify_term(body: &Body, term: &Terminator) -> Result<(), String> {
+    match (term, body.kind) {
+        (Terminator::Return { .. }, FnKind::State) => return Err("a state returns".to_string()),
+        (Terminator::Done { .. }, FnKind::Sub) => return Err("a sub is done".to_string()),
+        _ => {}
+    }
+    if let Terminator::Return { value, .. } = term {
+        if value.is_some() != (body.ret != TyId::UNIT) {
+            return Err("return doesn't match the return type".to_string());
+        }
+        if let Some(v) = value
+            && operand_ty(body, v)?.is_some_and(|t| t != body.ret)
+        {
+            return Err("return value has the wrong type".to_string());
+        }
+    }
+    Ok(())
+}
 
-        let is_param = |d: &SlotDecl| matches!(d.kind, SlotKind::Param(_));
-        let params = body.slots.iter().take_while(|d| is_param(d)).count();
-        if params != body.params().len() || body.slots.iter().skip(params).any(is_param) {
-            return Err("the parameters aren't the first slots".to_string());
-        }
-        if body.blocks.is_empty() {
-            return Err("no entry block".into());
-        }
+fn slot_ty(body: &Body, s: SlotId) -> Result<TyId, String> {
+    body.slots.get(s).map(|d| d.ty).ok_or_else(|| format!("unknown slot {s}"))
+}
 
-        for (block, b) in body.blocks.iter_enumerated() {
-            for stmt in &b.stmts {
-                match stmt {
-                    Stmt::Assign { dst, rv, .. } => {
-                        slot(*dst)?;
-                        if matches!(body.slots[*dst].kind, SlotKind::Param(_)) {
-                            return Err(format!("{block}: assigns to parameter {dst}"));
-                        }
-                        let want = body.slots[*dst].ty;
-                        let tys = match rv {
-                            Rvalue::Use(op) => vec![operand(op)?],
-                            Rvalue::Binary { l, r, .. } => vec![operand(l)?, operand(r)?],
-                        };
-                        if tys.iter().flatten().any(|&t| t != want) {
-                            return Err(format!("{block}: assignment to {dst} has the wrong type"));
-                        }
-                    }
-                    Stmt::Call { dst, callee, args, .. } => {
-                        let Some(callee_body) = self.bodies.get(*callee) else {
-                            return Err(format!("{block}: call to unknown {callee}"));
-                        };
-                        if args.len() != callee_body.params().len() {
-                            return Err(format!("{block}: call to {callee} has the wrong number of arguments"));
-                        }
-                        if dst.is_some() != (callee_body.ret != TyId::UNIT) {
-                            return Err(format!(
-                                "{block}: call to {callee}: result slot doesn't match its return type"
-                            ));
-                        }
-                        if let Some(dst) = dst {
-                            if slot(*dst)? != callee_body.ret {
-                                return Err(format!("{block}: call to {callee}: result slot has the wrong type"));
-                            }
-                        }
-                        for (arg, param) in args.iter().zip(callee_body.params()) {
-                            if operand(arg)?.is_some_and(|t| t != callee_body.slots[param].ty) {
-                                return Err(format!("{block}: call to {callee}: an argument has the wrong type"));
-                            }
-                        }
-                    }
-                    Stmt::Asm { operand, .. } => {
-                        if let AsmOperand::Slot(s) = operand {
-                            slot(*s)?;
-                        }
-                    }
-                }
-            }
-            match (&b.term, body.kind) {
-                (Terminator::Return { .. }, FnKind::State) => return Err(format!("{block}: a state returns")),
-                (Terminator::Done { .. }, FnKind::Sub) => return Err(format!("{block}: a sub is done")),
-                _ => {}
-            }
-            if let Terminator::Return { value, .. } = &b.term {
-                if value.is_some() != (body.ret != TyId::UNIT) {
-                    return Err(format!("{block}: return doesn't match the return type"));
-                }
-                if let Some(v) = value {
-                    if operand(v)?.is_some_and(|t| t != body.ret) {
-                        return Err(format!("{block}: return value has the wrong type"));
-                    }
-                }
-            }
-        }
-        Ok(())
+/// An operand's type. A constant is a word, which fits a slot of any type there is today.
+fn operand_ty(body: &Body, op: &Operand) -> Result<Option<TyId>, String> {
+    match op {
+        Operand::Slot(s) => slot_ty(body, *s).map(Some),
+        Operand::Const(n) => match agc::Word::from_i16(*n) {
+            Some(_) => Ok(None),
+            None => Err(format!("constant {n} doesn't fit in a word")),
+        },
     }
 }
 

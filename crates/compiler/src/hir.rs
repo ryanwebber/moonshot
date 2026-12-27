@@ -13,6 +13,7 @@ use syntax::{
 use crate::{
     symbol::{Interner, Symbol},
     types::{TyId, Types},
+    verify::{VerifyError, Where},
 };
 
 define_id!(pub struct FnId, "fn");
@@ -242,16 +243,22 @@ impl Hir {
         }
     }
 
-    /// Checks the invariants later passes rely on. A failure is a compiler bug.
-    pub fn verify(&self) -> Result<(), String> {
-        let fail = |f: FnId, what: String| Err(format!("HIR {f}: {what}"));
+    /// Checks the invariants later passes rely on, and returns every one that's broken. A
+    /// failure is a compiler bug. Within a statement, checking stops at the first broken
+    /// expression, since what is under it may not make sense.
+    pub fn verify(&self) -> Vec<VerifyError> {
+        let mut errors = Vec::new();
         if !self.fns.contains(self.main) {
-            return Err(format!("HIR: main {} doesn't exist", self.main));
+            errors.push(VerifyError::new(
+                Where::Hir(None),
+                format!("main {} doesn't exist", self.main),
+            ));
         }
         for (id, f) in self.fns.iter_enumerated() {
+            let mut fail = |what: String| errors.push(VerifyError::new(Where::Hir(Some(id)), what));
             let params = f.locals.iter().take_while(|l| l.kind == LocalKind::Param).count();
             if params != f.params().len() || f.locals.iter().skip(params).any(|l| l.kind == LocalKind::Param) {
-                return fail(id, "the parameters aren't the first locals".to_string());
+                fail("the parameters aren't the first locals".to_string());
             }
             for stmt in &f.body {
                 let checked = match &stmt.kind {
@@ -271,14 +278,14 @@ impl Hir {
                     },
                 };
                 if let Err(what) = checked {
-                    return fail(id, what);
+                    fail(what);
                 }
             }
             if f.ret != TyId::UNIT && !f.body.iter().any(|s| matches!(s.kind, StmtKind::Return(Some(_)))) {
-                return fail(id, "returns a value but has no return".to_string());
+                fail("returns a value but has no return".to_string());
             }
         }
-        Ok(())
+        errors
     }
 
     fn verify_expr(&self, f: &Function, e: &Expr) -> Result<(), String> {

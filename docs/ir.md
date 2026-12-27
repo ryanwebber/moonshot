@@ -20,8 +20,10 @@ returns a new value, and pushes diagnostics as it goes. No pass changes an earli
   had errors. Then everything is resolved, and the build stops if that found errors. Then the
   analyses run over MIR, and the backend runs only if they found nothing. Diagnostics are sorted
   by file and position before they're printed.
-- **Each layer is verified as it's built**, in debug builds and so in every test. A failed
-  verifier is a compiler bug. It panics with `compiler bug: …` and the broken invariant.
+- **Each layer is verified as it's built**, in debug builds and so in every test; release builds
+  skip it. A verifier returns every broken invariant it finds, each a `VerifyError` naming the
+  layer, body and (in MIR) block, and any at all is a compiler bug: the pipeline panics with
+  `compiler bug:` and the list. `compiler::verify::tests` breaks each invariant on purpose.
 - **Every layer can be dumped:** `moonshot build file.moon --dump=hir|mir|lir`. If an analysis
   fails, MIR still exists, so `--dump=mir` prints it before the errors; that's how to debug an
   analysis. HIR isn't kept when resolution reports errors. The dumps include the stdlib's subs

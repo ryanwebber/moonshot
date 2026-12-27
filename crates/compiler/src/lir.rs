@@ -10,6 +10,7 @@ use syntax::{Span, define_id, index::IndexVec};
 use crate::{
     hir::FnKind,
     mir::{BodyId, SlotId},
+    verify::{VerifyError, Where},
 };
 
 define_id!(pub struct ConstId, "k");
@@ -195,14 +196,15 @@ impl Lir {
         out
     }
 
-    /// Checks that every operand fits its instruction and names something that exists. A
+    /// Checks the invariants layout and emit rely on, and returns every one that's broken. A
     /// failure is a compiler bug.
-    pub fn verify(&self) -> Result<(), String> {
+    pub fn verify(&self) -> Vec<VerifyError> {
+        let mut errors = Vec::new();
         let defined = |label: &Label| match label {
             Label::Entry(f) => self.instances.contains(*f),
             Label::Start(_) => self.start.contains(&Item::Label(*label)),
         };
-        let check = |items: &[Item], whose: &str| -> Result<(), String> {
+        let mut check = |items: &[Item], whose: Option<InstanceId>| {
             for item in items {
                 let Item::Insn { op, operand, .. } = item else {
                     continue;
@@ -218,22 +220,24 @@ impl Lir {
                     _ => false,
                 };
                 if !fits {
-                    return Err(format!("LIR {whose}: `{op} {operand}` is malformed"));
+                    errors.push(VerifyError::new(Where::Lir(whose), format!("`{op} {operand}` is malformed")));
                 }
             }
-            Ok(())
         };
+        let mut shape = Vec::new();
         for (id, body) in self.instances.iter_enumerated() {
             // Only a sub has a return address and value: a state is never called.
             if body.frame.header.is_some() != (body.kind == FnKind::Sub) {
-                return Err(format!("LIR {id}: only a sub's frame has a call header"));
+                shape.push(VerifyError::new(Where::Lir(Some(id)), "only a sub's frame has a call header"));
             }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
-                return Err(format!("LIR {id}: doesn't start with its entry label"));
+                shape.push(VerifyError::new(Where::Lir(Some(id)), "doesn't start with its entry label"));
             }
-            check(&body.items, &format!("{id} {}", body.name))?;
+            check(&body.items, Some(id));
         }
-        check(&self.start, "start")
+        check(&self.start, None);
+        errors.extend(shape);
+        errors
     }
 }
 

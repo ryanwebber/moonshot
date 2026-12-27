@@ -19,10 +19,13 @@ pub mod mir_build;
 pub mod resolve;
 pub mod symbol;
 pub mod types;
+pub mod verify;
 
 use syntax::{Diagnostic, FileId, SourceMap, diagnostic::render_all};
 
-use crate::{hir::Hir, layout::Layout, lir::Lir, mir::Mir, resolve::ParsedModule, symbol::Interner, types::Types};
+use crate::{
+    hir::Hir, layout::Layout, lir::Lir, mir::Mir, resolve::ParsedModule, symbol::Interner, types::Types, verify::verified,
+};
 
 /// The standard library: each module's name, file name and source.
 const STDLIB: &[(&str, &str, &str)] = &[("$tests", "<stdlib>/tests.moon", include_str!("stdlib/tests.moon"))];
@@ -111,15 +114,6 @@ pub fn compile(sources: SourceMap, entry: FileId) -> Compilation {
     c
 }
 
-/// A broken invariant is a compiler bug, caught at the pass that broke it.
-fn verified(what: Result<(), String>) {
-    if cfg!(debug_assertions)
-        && let Err(e) = what
-    {
-        panic!("compiler bug: {e}");
-    }
-}
-
 fn run(c: &mut Compilation, entry: FileId) {
     // Parse. Every file is parsed, whatever the errors in the others.
     let mut files = vec![(None, entry)];
@@ -149,12 +143,12 @@ fn run(c: &mut Compilation, entry: FileId) {
         return;
     }
     let hir = hir.expect("resolve makes HIR when there are no errors");
-    verified(hir.verify());
+    verified(|| hir.verify());
 
     // MIR, and the analyses over it.
     let mir = mir_build::build(&hir, &c.interner);
     c.hir = Some(hir);
-    verified(mir.verify());
+    verified(|| mir.verify());
     let calls = analysis::CallGraph::build(&mir);
     analysis::check_recursion(&mir, &calls, &mut c.diagnostics);
     c.mir = Some(mir);
@@ -165,7 +159,7 @@ fn run(c: &mut Compilation, entry: FileId) {
 
     // The backend.
     let lir = lower::lower(mir, &c.types, &c.interner);
-    verified(lir.verify());
+    verified(|| lir.verify());
     let layout = Layout::new(&lir);
     c.assembly = Some(emit::emit(&lir, &layout, &c.sources));
     c.lir = Some(lir);

@@ -1,0 +1,493 @@
+//! Each verifier invariant, broken on purpose. Every test compiles one small program, breaks one
+//! thing in one layer, and checks the verifier says so.
+
+use syntax::{
+    SourceMap,
+    index::{Idx, IndexVec},
+};
+
+use super::{VerifyError, Where};
+use crate::{
+    Compilation, compile,
+    hir::{self, AsmOperand, ExprKind, FnId, Hir, LocalId, LocalKind, StmtKind},
+    lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
+    mir::{self, BodyId, Mir, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    types::TyId,
+};
+
+// fn0/body0/i0 is main, fn1/body1/i1 is twice, fn2/body2/i2 is $tests::exit_with.
+const PROGRAM: &str = "
+state main () [] {
+    let a: WORD = 1;
+    $tests::exit_with(value: twice(n: a + 2));
+}
+
+sub twice(n: WORD) -> WORD {
+    return n + n;
+}
+";
+
+fn compiled() -> Compilation {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", PROGRAM);
+    let c = compile(sources, entry);
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    c
+}
+
+#[track_caller]
+fn assert_reports(errors: &[VerifyError], body: Where, what: &str) {
+    assert!(
+        errors.iter().any(|e| e.body == body && e.what.contains(what)),
+        "expected {body:?}: {what}, got {errors:#?}"
+    );
+}
+
+#[test]
+fn the_program_verifies() {
+    let c = compiled();
+    assert_eq!(c.hir.as_ref().unwrap().verify(), []);
+    assert_eq!(c.mir.as_ref().unwrap().verify(), []);
+    assert_eq!(c.lir.as_ref().unwrap().verify(), []);
+}
+
+#[test]
+fn display_names_the_layer_body_and_block() {
+    let e = VerifyError::new(Where::Mir(Some(BodyId::new(1))), "a sub is done").in_block(mir::BlockId::new(2));
+    assert_eq!(e.to_string(), "MIR body1 bb2: a sub is done");
+    assert_eq!(VerifyError::new(Where::Lir(None), "x").to_string(), "LIR: x");
+}
+
+// HIR
+
+fn hir_breaks(body: usize, what: &str, f: impl FnOnce(&mut Hir)) {
+    let mut hir = compiled().hir.unwrap();
+    f(&mut hir);
+    assert_reports(&hir.verify(), Where::Hir((body != usize::MAX).then(|| FnId::new(body))), what);
+}
+
+const PROGRAM_WIDE: usize = usize::MAX;
+const MAIN: usize = 0;
+const TWICE: usize = 1;
+const EXIT_WITH: usize = 2;
+
+fn fun(hir: &mut Hir, f: usize) -> &mut hir::Function {
+    &mut hir.fns[FnId::new(f)]
+}
+
+/// `exit_with(value: twice(…))` in main.
+fn exit_call(hir: &mut Hir) -> &mut hir::Expr {
+    match &mut fun(hir, MAIN).body[1].kind {
+        StmtKind::Expr(e) => e,
+        _ => unreachable!("main's second statement is the call"),
+    }
+}
+
+/// `n + n` in twice.
+fn twice_sum(hir: &mut Hir) -> &mut hir::Expr {
+    match &mut fun(hir, TWICE).body[0].kind {
+        StmtKind::Return(Some(e)) => e,
+        _ => unreachable!("twice's statement is the return"),
+    }
+}
+
+fn args(e: &mut hir::Expr) -> &mut Vec<hir::Arg> {
+    match &mut e.kind {
+        ExprKind::Call { args, .. } => args,
+        _ => unreachable!("a call"),
+    }
+}
+
+#[test]
+fn hir_main_exists() {
+    hir_breaks(PROGRAM_WIDE, "main fn9 doesn't exist", |h| h.main = FnId::new(9));
+}
+
+#[test]
+fn hir_params_are_the_first_locals() {
+    hir_breaks(TWICE, "parameters aren't the first locals", |h| {
+        fun(h, TWICE).locals[LocalId::new(0)].kind = LocalKind::Let;
+    });
+}
+
+#[test]
+fn hir_let_matches_its_local() {
+    hir_breaks(MAIN, "bad let of l0", |h| {
+        fun(h, MAIN).locals[LocalId::new(0)].kind = LocalKind::Param
+    });
+}
+
+#[test]
+fn hir_return_matches_the_return_type() {
+    hir_breaks(TWICE, "return doesn't match the return type", |h| {
+        fun(h, TWICE).ret = TyId::UNIT
+    });
+}
+
+#[test]
+fn hir_asm_names_a_local() {
+    hir_breaks(EXIT_WITH, "@asm names unknown l9", |h| {
+        let StmtKind::Asm { operand, .. } = &mut fun(h, EXIT_WITH).body[0].kind else {
+            unreachable!()
+        };
+        *operand = AsmOperand::Local(LocalId::new(9));
+    });
+}
+
+#[test]
+fn hir_a_value_needs_a_return() {
+    hir_breaks(TWICE, "returns a value but has no return", |h| fun(h, TWICE).body.clear());
+}
+
+#[test]
+fn hir_a_local_use_has_its_type() {
+    hir_breaks(TWICE, "bad use of l5", |h| {
+        let ExprKind::Binary { lhs, .. } = &mut twice_sum(h).kind else {
+            unreachable!()
+        };
+        lhs.kind = ExprKind::Local(LocalId::new(5));
+    });
+}
+
+#[test]
+fn hir_a_callee_exists() {
+    hir_breaks(MAIN, "call to unknown fn9", |h| {
+        let ExprKind::Call { callee, .. } = &mut exit_call(h).kind else {
+            unreachable!()
+        };
+        *callee = FnId::new(9);
+    });
+}
+
+#[test]
+fn hir_a_call_has_its_callees_type() {
+    hir_breaks(MAIN, "call to fn2 has the wrong type", |h| exit_call(h).ty = TyId::INT);
+}
+
+#[test]
+fn hir_each_parameter_is_given_once() {
+    hir_breaks(MAIN, "call to fn2: bad parameter p0", |h| {
+        let call = exit_call(h);
+        let value = hir::Expr {
+            kind: ExprKind::Int(0),
+            ty: TyId::INT,
+            span: call.span,
+        };
+        args(call).push(hir::Arg {
+            param: hir::ParamIdx::new(0),
+            value,
+        });
+    });
+}
+
+#[test]
+fn hir_an_argument_has_its_parameters_type() {
+    hir_breaks(MAIN, "call to fn2: argument p0 has the wrong type", |h| {
+        args(exit_call(h))[0].value.ty = TyId::UNIT;
+    });
+}
+
+#[test]
+fn hir_every_parameter_is_given() {
+    hir_breaks(MAIN, "call to fn2 is missing an argument", |h| args(exit_call(h)).clear());
+}
+
+#[test]
+fn hir_binary_operands_agree() {
+    hir_breaks(TWICE, "binary operands have mismatched types", |h| {
+        let ExprKind::Binary { rhs, .. } = &mut twice_sum(h).kind else {
+            unreachable!()
+        };
+        rhs.ty = TyId::UNIT;
+    });
+}
+
+#[test]
+fn hir_has_no_error_expressions() {
+    hir_breaks(MAIN, "error expression", |h| {
+        let StmtKind::Let { init, .. } = &mut fun(h, MAIN).body[0].kind else {
+            unreachable!()
+        };
+        init.kind = ExprKind::Error;
+    });
+}
+
+#[test]
+fn hir_reports_every_broken_function() {
+    let mut hir = compiled().hir.unwrap();
+    fun(&mut hir, TWICE).body.clear();
+    args(exit_call(&mut hir)).clear();
+    let errors = hir.verify();
+    assert_reports(&errors, Where::Hir(Some(FnId::new(TWICE))), "has no return");
+    assert_reports(&errors, Where::Hir(Some(FnId::new(MAIN))), "missing an argument");
+}
+
+// MIR
+
+fn mir_breaks(body: Option<usize>, what: &str, f: impl FnOnce(&mut Mir)) {
+    let mut mir = compiled().mir.unwrap();
+    f(&mut mir);
+    assert_reports(&mir.verify(), Where::Mir(body.map(BodyId::new)), what);
+}
+
+fn body(mir: &mut Mir, b: usize) -> &mut mir::Body {
+    &mut mir.bodies[BodyId::new(b)]
+}
+
+/// Statement `s` of `b`'s entry block.
+fn stmt(mir: &mut Mir, b: usize, s: usize) -> &mut Stmt {
+    &mut body(mir, b).blocks[mir::BlockId::new(0)].stmts[s]
+}
+
+fn term(mir: &mut Mir, b: usize) -> &mut Terminator {
+    &mut body(mir, b).blocks[mir::BlockId::new(0)].term
+}
+
+fn slot(mir: &mut Mir, b: usize, s: usize) -> &mut mir::SlotDecl {
+    &mut body(mir, b).slots[SlotId::new(s)]
+}
+
+// body0: s0 = 1; s1 = add s0, 2; s2 = call body1(s1); call body2(s2); done.
+// body1: s1 = add s0, s0; return s1. body2: three @asm; return.
+
+#[test]
+fn mir_main_exists() {
+    mir_breaks(None, "main body9 doesn't exist", |m| m.main = BodyId::new(9));
+}
+
+#[test]
+fn mir_a_body_is_its_functions() {
+    mir_breaks(Some(MAIN), "isn't the body of its function fn0", |m| {
+        m.body_of[FnId::new(0)] = BodyId::new(1);
+    });
+}
+
+#[test]
+fn mir_params_are_the_first_slots() {
+    mir_breaks(Some(TWICE), "parameters aren't the first slots", |m| {
+        slot(m, TWICE, 0).kind = SlotKind::Temp;
+    });
+}
+
+#[test]
+fn mir_a_body_has_an_entry_block() {
+    mir_breaks(Some(EXIT_WITH), "no entry block", |m| {
+        body(m, EXIT_WITH).blocks = IndexVec::new()
+    });
+}
+
+#[test]
+fn mir_slots_exist() {
+    mir_breaks(Some(MAIN), "unknown slot s9", |m| {
+        let Stmt::Assign { dst, .. } = stmt(m, MAIN, 0) else {
+            unreachable!()
+        };
+        *dst = SlotId::new(9);
+    });
+}
+
+#[test]
+fn mir_parameters_are_never_assigned() {
+    mir_breaks(Some(TWICE), "assigns to parameter s0", |m| {
+        let Stmt::Assign { dst, .. } = stmt(m, TWICE, 0) else {
+            unreachable!()
+        };
+        *dst = SlotId::new(0);
+    });
+}
+
+#[test]
+fn mir_an_assignment_has_its_slots_type() {
+    mir_breaks(Some(MAIN), "assignment to s1 has the wrong type", |m| {
+        slot(m, MAIN, 0).ty = TyId::UNIT
+    });
+}
+
+#[test]
+fn mir_a_callee_exists() {
+    mir_breaks(Some(MAIN), "call to unknown body9", |m| {
+        let Stmt::Call { callee, .. } = stmt(m, MAIN, 2) else {
+            unreachable!()
+        };
+        *callee = BodyId::new(9);
+    });
+}
+
+#[test]
+fn mir_a_call_gives_every_parameter() {
+    mir_breaks(Some(MAIN), "call to body1 has the wrong number of arguments", |m| {
+        let Stmt::Call { args, .. } = stmt(m, MAIN, 2) else {
+            unreachable!()
+        };
+        args.clear();
+    });
+}
+
+#[test]
+fn mir_a_result_slot_matches_the_return_type() {
+    mir_breaks(Some(MAIN), "call to body2: result slot doesn't match its return type", |m| {
+        let Stmt::Call { dst, .. } = stmt(m, MAIN, 3) else {
+            unreachable!()
+        };
+        *dst = Some(SlotId::new(2));
+    });
+}
+
+#[test]
+fn mir_a_result_slot_has_the_return_type() {
+    mir_breaks(Some(MAIN), "call to body1: result slot has the wrong type", |m| {
+        slot(m, MAIN, 2).ty = TyId::ERROR;
+    });
+}
+
+#[test]
+fn mir_an_argument_has_its_parameters_type() {
+    mir_breaks(Some(MAIN), "call to body2: an argument has the wrong type", |m| {
+        slot(m, EXIT_WITH, 0).ty = TyId::ERROR;
+    });
+}
+
+#[test]
+fn mir_asm_names_a_slot() {
+    mir_breaks(Some(EXIT_WITH), "unknown slot s9", |m| {
+        let Stmt::Asm { operand, .. } = stmt(m, EXIT_WITH, 0) else {
+            unreachable!()
+        };
+        *operand = mir::AsmOperand::Slot(SlotId::new(9));
+    });
+}
+
+#[test]
+fn mir_a_state_never_returns() {
+    mir_breaks(Some(MAIN), "a state returns", |m| {
+        let Terminator::Done { span } = *term(m, MAIN) else {
+            unreachable!()
+        };
+        *term(m, MAIN) = Terminator::Return { value: None, span };
+    });
+}
+
+#[test]
+fn mir_a_sub_is_never_done() {
+    mir_breaks(Some(EXIT_WITH), "a sub is done", |m| {
+        let Terminator::Return { span, .. } = *term(m, EXIT_WITH) else {
+            unreachable!()
+        };
+        *term(m, EXIT_WITH) = Terminator::Done { span };
+    });
+}
+
+#[test]
+fn mir_a_return_matches_the_return_type() {
+    mir_breaks(Some(TWICE), "return doesn't match the return type", |m| {
+        let Terminator::Return { value, .. } = term(m, TWICE) else {
+            unreachable!()
+        };
+        *value = None;
+    });
+}
+
+#[test]
+fn mir_a_return_value_has_the_return_type() {
+    mir_breaks(Some(TWICE), "return value has the wrong type", |m| {
+        slot(m, TWICE, 1).ty = TyId::ERROR
+    });
+}
+
+#[test]
+fn mir_constants_fit_in_a_word() {
+    mir_breaks(Some(MAIN), "constant -32768 doesn't fit in a word", |m| {
+        let Stmt::Assign { rv, .. } = stmt(m, MAIN, 0) else {
+            unreachable!()
+        };
+        *rv = Rvalue::Use(mir::Operand::Const(i16::MIN));
+    });
+}
+
+#[test]
+fn mir_errors_name_their_block() {
+    let mut mir = compiled().mir.unwrap();
+    let Terminator::Return { span, .. } = *term(&mut mir, EXIT_WITH) else {
+        unreachable!()
+    };
+    *term(&mut mir, EXIT_WITH) = Terminator::Done { span };
+    let errors = mir.verify();
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].block, Some(mir::BlockId::new(0)));
+}
+
+// LIR
+
+fn lir_breaks(instance: Option<usize>, what: &str, f: impl FnOnce(&mut Lir)) {
+    let mut lir = compiled().lir.unwrap();
+    f(&mut lir);
+    assert_reports(&lir.verify(), Where::Lir(instance.map(InstanceId::new)), what);
+}
+
+/// The first instruction in `items` that `pick` says yes to.
+fn insn(items: &mut [Item], pick: impl Fn(&Operand) -> bool) -> &mut Operand {
+    items
+        .iter_mut()
+        .find_map(|item| match item {
+            Item::Insn { operand, .. } if pick(operand) => Some(operand),
+            _ => None,
+        })
+        .expect("an instruction like that")
+}
+
+fn items(lir: &mut Lir, i: usize) -> &mut Vec<Item> {
+    &mut lir.instances[InstanceId::new(i)].items
+}
+
+#[test]
+fn lir_only_subs_have_a_call_header() {
+    lir_breaks(Some(MAIN), "only a sub's frame has a call header", |l| {
+        l.instances[InstanceId::new(MAIN)].frame.header = Some(CallHeader { ret_words: 0 });
+    });
+}
+
+#[test]
+fn lir_a_body_starts_with_its_entry_label() {
+    lir_breaks(Some(TWICE), "doesn't start with its entry label", |l| {
+        items(l, TWICE).remove(0);
+    });
+}
+
+#[test]
+fn lir_a_slot_is_in_its_frame() {
+    lir_breaks(Some(MAIN), "`XCH i0.ra` is malformed", |l| {
+        let op = insn(items(l, MAIN), |o| matches!(o, Operand::Slot(_)));
+        *op = Operand::Slot(SlotRef {
+            instance: InstanceId::new(MAIN),
+            slot: FrameSlot::ReturnAddress,
+        });
+    });
+}
+
+#[test]
+fn lir_constants_exist() {
+    lir_breaks(Some(MAIN), "`CAF k0` is malformed", |l| l.consts = IndexVec::new());
+}
+
+#[test]
+fn lir_labels_exist() {
+    lir_breaks(Some(MAIN), "`TC SYSEXIT` is malformed", |l| {
+        l.start.retain(|item| !matches!(item, Item::Label(Label::Start(_))));
+    });
+}
+
+#[test]
+fn lir_an_operand_is_the_kind_its_op_takes() {
+    lir_breaks(Some(MAIN), "`TC k0` is malformed", |l| {
+        let op = insn(items(l, MAIN), |o| matches!(o, Operand::Label(Label::Entry(_))));
+        *op = Operand::Const(ConstId::new(0));
+    });
+}
+
+#[test]
+fn lir_checks_the_start_code() {
+    lir_breaks(None, "`TC i9` is malformed", |l| {
+        let op = insn(&mut l.start, |o| matches!(o, Operand::Label(Label::Entry(_))));
+        *op = Operand::Label(Label::Entry(InstanceId::new(9)));
+    });
+}
