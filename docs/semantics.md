@@ -42,7 +42,8 @@ against the Virtual AGC sources (pinned at tag 20221005) before anything is buil
    computed at compile time. A construct that can't be lowered to fixed AGC code and erasable
    memory doesn't belong in the language.
 2. **Safe by default, unsafe by declaration.** Arithmetic is checked. Scales and units are
-   checked. Shared data has one writer and reads are never torn. Loops are bounded. Each relaxation is
+   checked. Shared data and hardware outputs have one writer, and reads are never torn. Loops are
+   bounded. Each relaxation is
    spelled out where it applies: `saturate` and `wrap` at the operation, `on_error: continue` on
    the job or program, and `@asm` blocks, which nothing checks.
 3. **Restarts are part of the language.** A program has to survive a hardware restart in the
@@ -354,6 +355,11 @@ The developer doesn't choose which code runs where; the compiler does, from the 
 Interpretive code runs only in a job that has a VAC area (section 8.1). Using an interpretive
 operation in a `task` or an extended verb is a compile error; a verb that needs one starts a job.
 Basic `sp` and `dp` arithmetic, including element-by-element `vec<sp>`, is allowed everywhere.
+
+The interpreter keeps intermediate results on the push-down list in the job's VAC area, which is
+small (Luminary's is 43 words *(to confirm)*). The compiler works out how deep each interpretive
+expression goes. One that doesn't fit is a compile error that names it; splitting it with a `let`
+fixes it.
 
 ```moonshot
 let g: vec<dp<B2, m/s2>> = unit(r) * (-GM_MOON / dot(r, r));
@@ -688,11 +694,19 @@ counted twice.
   restart after that doesn't run it again;
 - every job's pending `yield` timer.
 
-A task's own writes take effect at once; they aren't transactional. A GOJAM in the middle of a
-task's few instructions is the one window the language doesn't close. So tasks are written
-**read, compute, store**: the stored result depends only on things the task read, never on a
-half-updated earlier store. Then a re-run after a restart is harmless. Section 16.5's
-`read_radar` is the simplest case: it reads one sample and stores it.
+**A task's stores are all or nothing.** A task has no checkpoints, but GOJAM can still land in
+the middle of it, and a task that stores a two-word `Option`, a record, or two variables would
+leave half of them new. So the compiler gives each task's shared data two copies and a one-word
+selector. The task reads the current copy, writes the other one, and as its last instruction
+flips the selector with a single `TS`, which a restart can't split. A restart sees every store of
+the task's last run or none of them. A job reading the data goes through the selector, with
+interrupts inhibited (section 8.3). A task whose stores add up to one word gets no second copy,
+because a one-word store can't be split. The cost, double the erasable for task-written data,
+shows in the memory report.
+
+A task that isn't re-run after a restart doesn't repeat itself either: a periodic task resumes at
+its next nominal time, and a scheduled one's record is cleared when it starts. So a task can keep
+its own state from run to run, such as a filter's last output, and update it with `x = x + …`.
 
 **The digital autopilot is a task too.** The DAP is the LM's attitude control: about ten times a
 second it compares the LM's attitude with the commanded one, fires RCS jets, and trims the descent
@@ -712,7 +726,7 @@ task dap() {
 ```
 
 It follows every task rule: no `yield`, no interpretive math, no `once` calls, within its
-budget, and its writes take effect at once. The runtime only owns the T5RUPT dispatch, which
+budget, and its stores are all or nothing. The runtime only owns the T5RUPT dispatch, which
 calls the program's `@interrupt(T5RUPT)` task each period and re-establishes it after a restart.
 At most one task may claim T5RUPT. Guidance commands the DAP through shared data, such as
 `attitude_target`, which a job writes and the DAP reads untorn.
@@ -726,15 +740,25 @@ shared altitude_rate: Option<Rate> = None;           // written by a task
 shared velocity: vec<dp<B13, m/s>> = [0.0m/s, 0.0m/s, 0.0m/s];  // written by a job
 ```
 
-- **One writer.** Every shared variable has exactly one writer context (section 8.4): one job,
-  the interrupt context, or the pinball context. A write from anywhere else is a compile error.
+- **One writer.** Within each program, every shared variable has exactly one writer context
+  (section 8.4): one job, the interrupt context, or the pinball context. A write from anywhere
+  else is a compile error. Different programs may give a variable different writers, such as
+  P64's and P66's guidance jobs, because a program change stops the old writer before the new one
+  runs (section 9.1). The pinball context counts as part of every program, so a variable the crew
+  loads has no other writer anywhere.
 - **Initialised once.** Shared data is initialised at a fresh start (power-up, or `V36`). After
   that it keeps its value across restarts and program changes. A program that needs a fresh value
   sets it itself.
+- **Data doesn't outlive its writer.** When a program change stops a variable's writer, and the
+  new program doesn't give it one, a shared `Option` is set to `None` in the same commit. A reader
+  in the next program then sees "no data" rather than the last radar sample of a task that no
+  longer runs. Data that can go stale should therefore be an `Option`, so that its type makes
+  readers handle the absence. Data whose writer ended with `done` keeps its value: the job
+  finished it on purpose.
 - **Writes from a job are transactional.** They go into the job's working copy and are committed at
   its checkpoints (rule 3). Every reader sees only committed values. The pinball context works
   the same way: an extended verb's or a load's writes are committed when it finishes.
-- **Writes from the interrupt context take effect at once** (section 8.2).
+- **Writes from the interrupt context are all or nothing** per task run (section 8.2).
 - **Reads are never torn.** A multi-word value written at interrupt level can change halfway
   through a job's read, leaving a `dp` with the high word old and the low word new. This was a real
   AGC hazard. The compiler knows which reads are exposed, and reads those with interrupts
@@ -756,7 +780,7 @@ The contexts are:
 - the pinball context: pinball's own job, in which extended verbs and noun loads run (section
   9.3). It's a job like any other for pre-emption and torn reads, but it has no states and
   can't `yield`;
-- the restart path.
+- the restart path, which also runs a program's `safe:` sub on an abort (section 10.2).
 
 For every `sub`, the compiler works out which contexts can reach it and gives it one workspace copy
 for each (section 5.1). That's what makes static workspaces safe with concurrency. It holds even
@@ -772,6 +796,7 @@ program P66 "rate of descent" {
     jobs:     [rod_guidance],
     tasks:    [read_radar],
     on_error: restart,             // for its tasks, extended verbs and loads (section 10)
+    safe:     p66_safe,            // the outputs an abort leaves behind (section 10.2)
 }
 ```
 
@@ -784,9 +809,17 @@ program P66 "rate of descent" {
   (section 11) is worked out per job, from which programs list it.
 - `$program::change(to: P)` doesn't return. It's journaled: one commit records the new major mode,
   commits the caller's working copies, activates the groups of the new program's jobs and
-  deactivates the groups of the old jobs that end. A job that ends doesn't stop at once: the
-  generated priority checks and yields test whether its group is still active, and end it there.
-  A restart before the commit continues in the old program; a restart after it starts the new one.
+  deactivates the groups of the old jobs that end. A restart before the commit continues in the
+  old program; a restart after it starts the new one.
+- **An ending job never runs again.** Jobs switch only at priority checks and yields, so every
+  other job is paused at one of them when the change commits. The generated code there tests the
+  job's group first thing on resuming, before it touches any of its values, and an inactive group
+  goes straight to `ENDOFJOB`. Its uncommitted working copies are dropped, it commits nothing, and
+  it issues no output. That's what makes it safe for the new program's jobs to reuse its memory
+  (section 11) at once. A `yield` timer or scheduled task of an ending job wakes it only to end
+  it, and each task's generated prologue checks that its program is still selected. Until an
+  ending job reaches its `ENDOFJOB` it still holds its core set and VAC area, which the capacity
+  check counts (section 12.4).
 - A job listed in P can't call `$program::change(to: P)`; that's a compile error. It would end
   the state it's called from with nowhere to go.
 - The PROG display shows the current program.
@@ -884,7 +917,7 @@ and the choice is visible in the declaration.
 | `on_error` | Lowering | Effect |
 |---|---|---|
 | `restart` | `BAILOUT` | a software restart: every active group resumes from its last checkpoint. That's what happened at the 1202s on Apollo 11. |
-| `abort` | `POODOO` | end the program's jobs and go to P00, with the alarm on the PROG light |
+| `abort` | `POODOO` | put the outputs in the program's safe state (below), end the program's jobs and go to P00, with the alarm on the PROG light |
 | `continue` | `ALARM` | record the alarm and carry on with a defined substitute (below) |
 
 The substitutes under `continue` are what `saturate` would have given:
@@ -897,17 +930,37 @@ The substitutes under `continue` are what `saturate` would have given:
 To handle one particular failure differently from the job's policy, handle it where it happens:
 `saturate`, `clamp`, a `while … else`, or an `if` before the operation.
 
+**What an abort leaves behind.** Ending the jobs doesn't stop the hardware: the engine would stay
+at its last throttle setting and the jets at their last selection, and the restart path would
+keep re-issuing the latched discretes (section 13). So every program that commands an output
+names a `safe:` sub, and an abort runs it before `POODOO`. What's safe depends on the phase of
+flight, so the program author writes it:
+
+```moonshot
+sub p66_safe() {
+    $dps::set_thrust(value: 4_500.0N);   // illustrative: the author decides what's safe here
+}
+```
+
+The `safe:` sub may make only repeatable output calls, with no interpretive operations and a
+bounded worst case. It runs in the restart path's context, after the program's other writers have
+stopped, so it's the one exception to the one-writer rule for outputs. The values it commands are
+what the latches hold afterwards, so a restart in P00 re-issues the safe state, not the last
+flight command. A program that commands no outputs needs no `safe:`; one that does and has none
+is a compile error.
+
 ### 10.3 Restart loop protection
 
-If the same group restarts more than N times in a window, the runtime escalates to `abort`, so a
-deterministic bug can't loop forever. N is a runtime setting.
+If the same group restarts more than N times in a window, the runtime escalates to `abort`,
+including the program's `safe:` sub, so a deterministic bug can't loop forever. N is a runtime
+setting.
 
 ## 11. Memory model
 
 | Class | Lives in | Lifetime | Overlap |
 |---|---|---|---|
 | Code, constants, noun tables | fixed memory (36 banks) | forever | none |
-| `shared` | erasable, unswitched when possible | forever: initialised at a fresh start | none |
+| `shared` | erasable, unswitched when possible | forever: initialised at a fresh start | none. Data a task writes has two copies (section 8.2) |
 | Job values (all its states, plus yield-promoted locals) | erasable | while the job runs | **one union across the job's states**; across programs |
 | The job's staging area | erasable | during a `goto` or `start` | shared by all the job's states |
 | Working copies (values and `shared` data that a body assigns) | erasable | between two checkpoints | can share with the staging area when they're never needed at the same time |
@@ -936,7 +989,9 @@ Static analysis answers "is there time?", with annotations for what the compiler
 - Worst-case execution time (WCET) is computed per path:
   - for every task and extended verb;
   - for every job segment between two suspension points;
-  - for every interrupt handler in the runtime.
+  - for every interrupt handler in the runtime;
+  - for every stretch that runs with interrupts inhibited: tasks, commits, untorn reads, and the
+    runtime's own `INHINT` sections, including pinball's.
 - Loop bounds come from `for` ranges and `while … bound N`.
 
 ### 12.2 Annotations
@@ -964,6 +1019,14 @@ For each program, the compiler adds up:
 It compares the total with `@load_limit`. For deadlines it runs a standard response-time analysis
 over the priorities. The report shows the margin per program.
 
+**Time with interrupts off.** While interrupts are inhibited, nothing else runs: not T5RUPT and
+the DAP, not the Waitlist, not RADARUPT or the keyboard. So the longest inhibited stretch anywhere
+in the program or the runtime is added, as blocking time, to the response time of every interrupt
+and every job, and the report shows each interrupt's worst latency. Every periodic task must
+still finish within its period with that blocking included, or the build fails. The report lists
+the longest stretches. A job's commit is the one to watch, because its copy grows with the
+state's values: the fix is fewer values per state, or a `yield` that splits the work.
+
 On Apollo 11 the 1202s came from cycle stealing by the rendezvous radar's CDUs, which nobody had
 planned for. With the background declared honestly, that would show up here as "load 103%" at
 compile time.
@@ -972,7 +1035,8 @@ compile time.
 
 The runtime has fixed tables. The compiler checks the worst case against each:
 - **restart groups**, one per job (Luminary has 6 *(to confirm)*);
-- **core sets and VAC areas**, the jobs that can exist at once (Luminary's counts *(to confirm)*);
+- **core sets and VAC areas**, the jobs that can exist at once (Luminary's counts *(to confirm)*),
+  including jobs a program change has ended but that haven't yet reached `ENDOFJOB` (section 9.1);
 - **Waitlist slots**: periodic tasks, scheduled tasks and `yield` timers that can be pending at
   once (Luminary has 8 or 9 *(to confirm)*).
 
@@ -982,7 +1046,13 @@ Running out of any of these at runtime is the 1201/1202 class of alarm. Here it'
 
 WCET is conservative, and any analysis can be wrong. The test harness measures real cycle counts on
 yaAGC for each task and segment, and fails a test if a measurement exceeds the static bound. The
-analysis is never trusted alone.
+analysis is never trusted alone. A measurement covers only the paths the tests drive, so the
+harness reports which segments no test reached.
+
+**What's trusted.** Some facts the compiler can't check: the code copied from Luminary, each
+runtime function's declared effect and cost (section 6.4), and what an `@asm` block declares
+beyond what the compiler can see (section 13). Every build's report lists them, so the trusted
+part of a program is always visible and stays small.
 
 ## 13. Hardware access and `@asm`
 
@@ -994,6 +1064,14 @@ analysis is never trusted alone.
 - **Radar readings arrive asynchronously.** The landing radar is sampled over RADARUPT across tens
   of milliseconds *(to confirm)*. `$lr::…` functions return the runtime's last sample, or `None`
   when it's stale. They're repeatable.
+- **One writer per output.** Each output has exactly one writer context in each program, as shared
+  data does (section 8.3). An output is the throttle, an RCS jet channel, or a discrete. The
+  compiler finds every call to an output function, and two contexts commanding the same output is
+  a compile error. Otherwise a guidance job and the DAP could fight over the jets. It also keeps
+  each output's journal, the last thrust sent or the latched discrete, with a single writer, so
+  `set_thrust`'s read of what it last sent can't race another caller. The DSKY isn't one of these
+  outputs: `$dsky::show` is a request to pinball, which arbitrates between programs and the crew
+  as Luminary's did. The `safe:` sub is the one exception (section 10.2).
 - **Outputs and restarts.** Programs command outputs as absolute values, so the commands are
   repeatable, even where the hardware is incremental:
   - The descent engine's throttle is driven through the `THRUST` counter, which takes a change,
@@ -1001,8 +1079,8 @@ analysis is never trusted alone.
     that is never overlaid, and outputs the difference from what was last sent. Repeating it sends
     nothing more.
   - GOJAM resets some output channels *(to confirm which)*, possibly including engine discretes.
-    The runtime latches the last commanded value of each such absolute discrete (engine on, a
-    display selection) in erasable that is never overlaid, and the restart path re-issues it at
+    The runtime latches the last commanded value of each such absolute discrete (engine on,
+    engine arm) in erasable that is never overlaid, and the restart path re-issues it at
     once, instead of waiting up to a cycle for the job to issue it again.
 - **`@asm`** needs a declaration:
 
@@ -1013,10 +1091,16 @@ analysis is never trusted alone.
   }
   ```
 
-  Nothing inside `@asm` is checked; the block is the language's one unchecked construct. It must
-  declare what it writes and what it clobbers. Its effect is `once` unless it declares otherwise.
-  Writing anything undeclared is the author's problem. A block needs a `@budget` before it can be
-  used in a task. Today's single-instruction form, `@asm INSTR (operand)`, becomes this block form.
+  The block is the language's one unchecked construct: nothing checks that its code is right. It
+  must declare what it writes and what it clobbers, and its effect is `once` unless it declares
+  otherwise. The compiler assembles the block, so it checks what it can see: a write to a named
+  address or channel (`TS`, `XCH`, `DXCH`, `INCR`, `ADS`, `WRITE` and the like) that isn't in
+  `writes`, or a register the block changes that isn't in `clobbers`, is a compile error. A write
+  through `INDEX` can't be seen, so a block that has one must list everything it may reach, and
+  the report marks the block as trusted (section 12.5). The compiler also counts the block's cost
+  when it has no backward jumps; a block with a loop needs a `@budget`, which is trusted too. The
+  effect class can't be checked at all: only the author knows whether a write is absolute or
+  incremental. Today's single-instruction form, `@asm INSTR (operand)`, becomes this block form.
 
 ## 14. Lowering summary
 
@@ -1030,11 +1114,12 @@ analysis is never trusted alone.
 | `yield $dsky::flash` | pinball flash-and-wait |
 | `done` | commit with a `PHASCHNG` to phase 0 inside it, then `ENDOFJOB` |
 | `job` / `start` | a journaled group activation, then `NOVAC`/`FINDVAC`; restart table entries |
-| `task` / `schedule` | `WAITLIST` / `LONGCALL`, `TASKOVER` |
+| `task` / `schedule` | `WAITLIST` / `LONGCALL`, `TASKOVER`; a prologue that checks the task's program is selected |
+| a task's stores to shared data | two copies and a selector word, flipped with one `TS` at the end of the task |
 | a job's read of multi-word shared data written at interrupt level | `INHINT` … `RELINT`, inserted by the compiler |
-| `program` / `$program::change` | a major mode: `V37` dispatch, the PROG display, a journaled start and stop of its jobs |
+| `program` / `$program::change` | a major mode: `V37` dispatch, the PROG display, a journaled start and stop of its jobs; an ending job's group test on resume |
 | `noun`, `verb` | pinball noun tables and extended-verb dispatch |
-| `alarm` and the error policies | `ALARM`, `BAILOUT`, `POODOO` |
+| `alarm` and the error policies | `ALARM`, `BAILOUT`, `POODOO`; on `abort`, the program's `safe:` sub first |
 | A cross-bank call | `BANKCALL`/`POSTJUMP`, chosen by the placement pass |
 
 ## 15. Implementation status and order of work
@@ -1367,12 +1452,18 @@ state rod_hold (rate: Cmd, seen: int) [
     goto rod_hold(rate: cmd, seen: clicks);
 }
 
+// What an abort leaves the engine at (10.2): the author's choice.
+sub p66_safe() {
+    $dps::set_thrust(value: 4_500.0N);        // illustrative
+}
+
 @load_limit(85%)
 @background(15%)                              // counter increments and downlink
 program P66 "rate of descent" {
     jobs:     [rod_guidance],
     tasks:    [read_radar],
     on_error: restart,
+    safe:     p66_safe,
 }
 ```
 
@@ -1383,8 +1474,12 @@ What the compiler checks in this program:
   throttling range. One runtime check remains, and the build report lists it: adding
   `LUNAR_G` to the saturated acceleration.
 - **One writer per shared variable.** `altitude_rate` is written only in the interrupt context.
-  It's two words (the `Option` and the rate), so the job reads it with interrupts inhibited. The
-  rate and its validity are one variable, so they can't disagree.
+  It's two words (the `Option` and the rate), so the job reads it with interrupts inhibited, and
+  the task's store is double-buffered, so a restart can't leave it half written. The
+  rate and its validity are one variable, so they can't disagree. When P66 ends and nothing in
+  the next program writes it, it becomes `None`.
+- **One writer per output.** Only `rod_guidance` commands the throttle; `p66_safe` is the
+  exception an abort makes.
 - **Time.** `read_radar` must fit its budget, and `rod_hold`'s segment must meet its deadline.
   The program's load adds up to:
   - `read_radar`: 150 MCT every 100 ms;
@@ -1518,6 +1613,19 @@ These answer the open questions of the first three drafts. Each is reflected in 
 13. **Program changes** (9.1). Jobs listed in both programs keep running; the others end at their
     next priority check or yield.
 14. **Explicit `[values]`** (6.1). Kept, as Ryan asked, rather than making parameters the values.
+15. **The safety review's fixes.** A review for safety found gaps where two contexts meet, or
+    where something ends. Each is closed by a rule or a check, with no new syntax except `safe:`:
+    - one writer per hardware output, per program, like shared data (13), and one writer per
+      shared variable per program rather than for the whole build (8.3);
+    - an ending job tests its group first thing on resuming, so it never runs on memory the new
+      program reuses (9.1);
+    - a task's stores are all or nothing, through two copies and a selector (8.2);
+    - a shared `Option` whose writer a program change stops becomes `None` (8.3);
+    - an abort runs the program's `safe:` sub, which sets the outputs it leaves behind (10.2);
+    - time with interrupts inhibited counts as blocking in the timing analysis (12.3);
+    - the compiler checks what it can of an `@asm` block, and the report lists what it trusts
+      (13, 12.5);
+    - interpretive expressions must fit the push-down list (3.4).
 
 The same passes also removed what the compiler can work out, or what another feature already
 covers:
