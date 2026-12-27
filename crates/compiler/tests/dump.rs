@@ -131,7 +131,7 @@ fn lir() {
 
 /// The code the compiler generates: the two `CODE GENERATION` sections of the output, which hold
 /// the workspace (erasable) and the code, start code and constants (fixed). The runtime around
-/// them is `runtime/embed.agc.in`, copied as it is.
+/// them is `crates/compiler/src/program.agc.in`, copied as it is.
 #[test]
 fn assembly() {
     const BEGIN: &str = "# ***************** BEGIN CODE GENERATION *****************";

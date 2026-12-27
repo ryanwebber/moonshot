@@ -314,7 +314,9 @@ following architecture.md 5.8:
 - noun tables in phase 7;
 - the interference graph, overlay and full bank placement in phase 8.
 
-**Emit** prints yaYUL text into the runtime template (`runtime/embed.agc.in`) with `format!`:
+**Emit** prints yaYUL text into the program template (`crates/compiler/src/program.agc.in`) with
+`format!`. The template includes the Luminary runtime (`$runtime/runtime.agc`) and supplies what a
+program must (docs/runtime.md section 3); emit fills in:
 - The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.
@@ -322,8 +324,8 @@ following architecture.md 5.8:
 - The constant pool (`CONSTS`).
 
 Emit is the only place that knows yaYUL's syntax. It doesn't run yaYUL: the CLI and the
-harness do. Phase 2 replaces the template with the runtime's own files, pulled in with yaYUL's
-`$` includes. It also adds reading the listing back, to map addresses to spans.
+harness do, in a directory where `runtime/` links to the runtime. Reading the listing back, to
+map addresses to spans, comes later.
 
 ---
 

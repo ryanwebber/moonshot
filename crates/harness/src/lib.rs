@@ -52,8 +52,12 @@ impl Toolchain {
         Ok(Self { yayul, yaagc })
     }
 
-    /// Assembles `source` with yaYUL in `dir`, producing a rope.
+    /// Assembles `source` with yaYUL in `dir`, producing a rope. The runtime is linked into `dir`
+    /// first, so `source` may include `$runtime/runtime.agc`, as every compiled program does.
     pub fn assemble(&self, source: &str, dir: &WorkDir, name: &str) -> anyhow::Result<Rope> {
+        if !dir.path().join("runtime").exists() {
+            dir.link("runtime", &runtime_dir())?;
+        }
         let source_name = format!("{name}.agc");
         let source_path = dir.path().join(&source_name);
         std::fs::write(&source_path, source).with_context(|| format!("writing {}", source_path.display()))?;
@@ -173,7 +177,7 @@ impl WorkDir {
 }
 
 /// The runtime's assembly sources (`runtime/` at the repository root), which a program includes
-/// as `$runtime/runtime.agc` once [`WorkDir::link`]ed under the name `runtime`.
+/// as `$runtime/runtime.agc`. [`Toolchain::assemble`] links it into its work directory.
 pub fn runtime_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime")
 }

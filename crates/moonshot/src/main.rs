@@ -8,7 +8,8 @@ const USAGE: &str = "\
 Usage:
   moonshot <file.moon> [--dump=STAGE]   Compile to yaYUL assembly on stdout
   moonshot build <file.moon> [-o FILE] [--dump=STAGE]
-                                        Compile to yaYUL assembly (stdout unless -o)
+                                        Compile to yaYUL assembly (stdout unless -o). It includes
+                                        $runtime/runtime.agc: assemble it beside a runtime/ link
   moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT
 
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.

@@ -75,6 +75,13 @@ and then defines:
 | `SIZETAB` | The restart tables, in bank 01 after `SETLOC RESTART`, in Luminary's format: twelve entries, a 2SPOT and a 3SPOT for each of the six groups, then the spots. A group with no restarts points both entries at `NOSPOT`, an `EQUALS` the program defines. |
 | `EXIT` | Where a test program ends. The harness stops there. |
 
+A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
+`RSTLIMIT` 3, `CHKPOL` 0, a `PROGSTRT` that starts `SYSMAIN` as a `NOVAC` job at priority 20, a
+`PROGSAFE` that does nothing, and restart tables with every group at `NOSPOT`. Its code and
+constants go in bank 05, so for now a compiled program must fit in one bank; bank placement lifts
+that. `crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`),
+and the harness checks them against the runtime's listing and the interface.
+
 PROGSTRT may change phases directly with `PHSCHNGX`. Everywhere else a phase change goes inside a
 commit routine (section 4), because Luminary writes `PHASE` and `-PHASE` apart and a GOJAM between
 the two is alarm 1107 and a fresh start, which loses every group. PROGSTRT is safe without one:

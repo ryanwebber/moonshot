@@ -1,25 +1,45 @@
-//! The symbols the runtime (`compiler/src/runtime/embed.agc.in`) and the compiler's start code
-//! define that the compiler, the harness, the CLI or a program's `@asm` refer to.
+//! The symbols of a compiled program that the compiler, the harness, the CLI or a program's `@asm`
+//! refer to: the runtime's (`runtime/`, docs/runtime.md), which are the labels in
+//! `runtime/interface.moon` and a few more, and the few that the compiler's program template and
+//! start code define.
 
 use std::fmt;
 
-/// A symbol the runtime defines. `@asm` may name these and nothing else.
+/// A symbol a compiled program has. `@asm` may name these and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Symbol {
     /// The power-up and restart entry point at 04000.
     Gojam,
-    /// Where a finished program jumps: the runtime's idle loop.
+    /// Where a finished program goes: an idle loop the harness stops at. The program defines it.
     Exit,
-    /// Where the start code begins: it calls `main`.
+    /// The start code's entry, the job the fresh start begins: it calls `main`.
     Sysmain,
     /// The start code's exit, reached when `main` is done.
     Sysexit,
-    /// An erasable word set aside for tests: programs store the value they check there.
+    /// An erasable word set aside for tests: programs store the value they check there. The
+    /// program defines it.
     Assrtval,
-    /// The last key the DSKY sent, stored by the keyboard interrupt.
-    Key,
-    /// A count of TIME3 interrupts, every 40 ms.
-    Clock,
+    /// Three erasable words of alarm and failed-check codes: the first, the second, the latest.
+    Failreg,
+    /// `$clock::now`.
+    Clocknow,
+    /// `alarm`.
+    Alarm,
+    /// `$dps::engine_on` and `$dps::engine_off`.
+    Engineon,
+    Enginoff,
+    /// The `$runtime::` calling sequences of lowering.
+    Commit,
+    Phschngx,
+    Novac,
+    Waitlist,
+    Delayjob,
+    Endofjob,
+    Taskover,
+    T5start,
+    T5stop,
+    Poodoo,
+    Chkfail,
 }
 
 /// Whether a symbol names code (for `TC`) or an erasable word (for `XCH`, `CA`, …).
@@ -30,14 +50,28 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 7] = [
+    pub const ALL: [Symbol; 21] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Sysmain,
         Symbol::Sysexit,
         Symbol::Assrtval,
-        Symbol::Key,
-        Symbol::Clock,
+        Symbol::Failreg,
+        Symbol::Clocknow,
+        Symbol::Alarm,
+        Symbol::Engineon,
+        Symbol::Enginoff,
+        Symbol::Commit,
+        Symbol::Phschngx,
+        Symbol::Novac,
+        Symbol::Waitlist,
+        Symbol::Delayjob,
+        Symbol::Endofjob,
+        Symbol::Taskover,
+        Symbol::T5start,
+        Symbol::T5stop,
+        Symbol::Poodoo,
+        Symbol::Chkfail,
     ];
 
     /// The name in the assembly.
@@ -49,8 +83,22 @@ impl Symbol {
             Symbol::Sysmain => "SYSMAIN",
             Symbol::Sysexit => "SYSEXIT",
             Symbol::Assrtval => "ASSRTVAL",
-            Symbol::Key => "KEY",
-            Symbol::Clock => "CLOCK",
+            Symbol::Failreg => "FAILREG",
+            Symbol::Clocknow => "CLOCKNOW",
+            Symbol::Alarm => "ALARM",
+            Symbol::Engineon => "ENGINEON",
+            Symbol::Enginoff => "ENGINOFF",
+            Symbol::Commit => "COMMIT",
+            Symbol::Phschngx => "PHSCHNGX",
+            Symbol::Novac => "NOVAC",
+            Symbol::Waitlist => "WAITLIST",
+            Symbol::Delayjob => "DELAYJOB",
+            Symbol::Endofjob => "ENDOFJOB",
+            Symbol::Taskover => "TASKOVER",
+            Symbol::T5start => "T5START",
+            Symbol::T5stop => "T5STOP",
+            Symbol::Poodoo => "POODOO",
+            Symbol::Chkfail => "CHKFAIL",
         }
     }
 
@@ -62,9 +110,15 @@ impl Symbol {
     #[must_use]
     pub const fn kind(self) -> SymbolKind {
         match self {
-            Symbol::Gojam | Symbol::Exit | Symbol::Sysmain | Symbol::Sysexit => SymbolKind::Code,
-            Symbol::Assrtval | Symbol::Key | Symbol::Clock => SymbolKind::Erasable,
+            Symbol::Assrtval | Symbol::Failreg => SymbolKind::Erasable,
+            _ => SymbolKind::Code,
         }
+    }
+
+    /// Whether the compiled program defines it, rather than the runtime.
+    #[must_use]
+    pub const fn is_the_programs(self) -> bool {
+        matches!(self, Symbol::Exit | Symbol::Sysmain | Symbol::Sysexit | Symbol::Assrtval)
     }
 }
 
@@ -79,6 +133,7 @@ pub const EXIT: &str = Symbol::Exit.name();
 pub const SYSMAIN: &str = Symbol::Sysmain.name();
 pub const SYSEXIT: &str = Symbol::Sysexit.name();
 pub const ASSRTVAL: &str = Symbol::Assrtval.name();
+pub const FAILREG: &str = Symbol::Failreg.name();
 
 #[cfg(test)]
 mod tests {

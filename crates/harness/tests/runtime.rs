@@ -4,6 +4,7 @@
 use std::ops::RangeInclusive;
 use std::path::Path;
 
+use agc::runtime::{Symbol, SymbolKind};
 use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir, sweep};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -29,9 +30,7 @@ impl Program {
             .join(format!("{name}.agc"));
         let source = std::fs::read_to_string(&path).unwrap();
         let mut dir = WorkDir::new(name).unwrap();
-        let rope = dir
-            .link("runtime", &runtime_dir())
-            .and_then(|()| toolchain.assemble(&source, &dir, name));
+        let rope = toolchain.assemble(&source, &dir, name);
         match rope {
             Ok(rope) => Some(Self {
                 oracle: YaAgc::new(toolchain),
@@ -263,7 +262,6 @@ fn a_label_the_runtime_has_fails_to_assemble() {
     let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/runtime/boot.agc")).unwrap()
         + "\n\t\tBANK\t05\nLOW2\t\tOCT\t0\n";
     let dir = WorkDir::new("duplicated").unwrap();
-    dir.link("runtime", &runtime_dir()).unwrap();
     let error = toolchain.assemble(&source, &dir, "duplicated").unwrap_err();
     assert!(
         format!("{error:#}").contains(r#"Symbol "LOW2" (0) is duplicated."#),
@@ -427,14 +425,17 @@ fn interface() -> Vec<Extern> {
         .collect()
 }
 
-/// The names in a yaYUL listing's symbol table, whose entries read `12,F:   NAME   05,2000`.
-fn symbols(listing: &str) -> Vec<&str> {
+/// The names in a yaYUL listing's symbol table, whose entries read `12,F:   NAME   05,2000`, each
+/// with its kind: `E` erasable, `F` fixed, `C` a constant.
+fn symbols(listing: &str) -> Vec<(char, &str)> {
     let table = &listing[listing.find("\nSymbol Table\n").unwrap()..];
     let tokens: Vec<&str> = table.split_whitespace().collect();
     tokens
         .windows(2)
-        .filter(|pair| pair[0].ends_with(':') && pair[0].contains(','))
-        .map(|pair| pair[1])
+        .filter_map(|pair| {
+            let (_, kind) = pair[0].strip_suffix(':')?.split_once(',')?;
+            Some((kind.chars().next()?, pair[1]))
+        })
         .collect()
 }
 
@@ -458,12 +459,31 @@ fn the_interface_matches_the_runtime() {
     let missing: Vec<&str> = externs
         .iter()
         .map(|e| e.label.as_str())
-        .filter(|label| !symbols.contains(label))
+        .filter(|label| !symbols.iter().any(|(kind, name)| *kind == 'F' && name == label))
         .collect();
     assert!(
         missing.is_empty(),
-        "labels interface.moon names that the runtime doesn't have: {missing:?}"
+        "labels interface.moon names that the runtime doesn't have in fixed memory: {missing:?}"
     );
+
+    // The compiler's symbols: every label the interface names is one, as code, and every one the
+    // runtime (not the program) defines is in the listing with the kind the compiler gives it.
+    for e in &externs {
+        let symbol = Symbol::from_name(&e.label)
+            .unwrap_or_else(|| panic!("{} is in interface.moon but not agc::runtime::Symbol", e.label));
+        assert_eq!(symbol.kind(), SymbolKind::Code, "{}", e.label);
+    }
+    for symbol in Symbol::ALL.into_iter().filter(|s| !s.is_the_programs()) {
+        let kind = match symbol.kind() {
+            SymbolKind::Code => 'F',
+            SymbolKind::Erasable => 'E',
+        };
+        assert!(
+            symbols.contains(&(kind, symbol.name())),
+            "the runtime has no {kind} symbol {}",
+            symbol.name()
+        );
+    }
 
     let script = measured
         .iter()

@@ -85,7 +85,7 @@ The tools are found, in order, through `MOONSHOT_YAYUL` / `MOONSHOT_YAAGC`,
 
 ```bash
 cargo run -- run examples/dsky.moon                 # ASSRTVAL = 3 (octal 00003)
-cargo run -- run prog.moon --print ASSRTVAL --print KEY --keep
+cargo run -- run prog.moon --print ASSRTVAL --print FAILREG --keep
 cargo run -- build prog.moon -o prog.agc
 ```
 
