@@ -1,0 +1,10 @@
+error[E0118]: `5.0m` is in `m`, but `r` is declared in `m/s`
+ --> tests/programs/err_unit_literal_wrong.moon:4:26
+  |
+4 |     let r: sp<B9, m/s> = 5.0m;
+  |                          ^^^^ this is `sp<B3, m>`
+  |
+  = note: `r` is declared `sp<B9, m/s>`
+  = note: `m` is a length, and `m/s` is a speed
+
+error: could not compile: 1 error

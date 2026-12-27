@@ -1,0 +1,10 @@
+error[E0118]: `h / v` is in `s`, but `a` is declared in `m/s2`
+ --> tests/programs/err_unit_quotient_mismatch.moon:4:27
+  |
+4 |     let a: sp<B4, m/s2> = h / v;
+  |                           ^^^^^ this is `sp<B4, s>`
+  |
+  = note: `a` is declared `sp<B4, m/s2>`
+  = note: `s` is a time, and `m/s2` is an acceleration
+
+error: could not compile: 1 error

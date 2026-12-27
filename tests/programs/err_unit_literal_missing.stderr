@@ -1,0 +1,11 @@
+error[E0118]: can't compare `m` with a plain number
+ --> tests/programs/err_unit_literal_missing.moon:4:8
+  |
+4 |     if h > 100.0 {
+  |        ^^^^^^^^^ different units
+  |        - this is `dp<B24, m>`
+  |            ----- this is `sp<B7>`
+  |
+  = help: write the unit on the literal: `100.0m`
+
+error: could not compile: 1 error

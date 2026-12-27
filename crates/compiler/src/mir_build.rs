@@ -438,6 +438,11 @@ impl Builder<'_> {
         match &e.kind {
             ExprKind::Num(n) => Some(Operand::Const(Const::Num(*n))),
             ExprKind::Bool(b) => Some(Operand::Const(Const::Bool(*b))),
+            // A change of unit alone is the value itself: the MIR doesn't see units.
+            ExprKind::Convert {
+                operand,
+                kind: Conversion::Widen,
+            } if self.types.get(operand.ty).num() == self.types.get(e.ty).num() => Some(self.value(operand)),
             ExprKind::SetRaw { slot, value } => {
                 let value = self.value(value);
                 self.push(Stmt::SetRaw {

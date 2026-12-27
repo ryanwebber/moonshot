@@ -15,14 +15,13 @@ the analyses.
 | **Front end** | | |
 | E0001 | A character that isn't part of any token | `err_invalid_character` |
 | E0002 | A syntax error. This includes the removed `prog` and `inc` | `err_syntax`, `err_include_removed` |
-| E0003 | A literal has no unit for now (units come with phase 1b) | `err_unit_literal` |
 | E0004 | A form that parses but has no meaning yet (state `[values]`; `dp` times `dp` and dividing by a `dp`, which are the interpreter's) | `err_state_values`, `err_scale_dp_times_dp`, `err_scale_dp_divisor` |
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | E0006 | A `0o` number with a digit that isn't octal, or none | `err_bad_octal` |
 | **Names and types** | | |
 | E0101 | A name (a sub, a state or a `type`) is defined once in a module | `err_duplicate_function`, `err_type_items` |
 | E0102 | A program has a `state main` | `err_no_main` |
-| E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`, or a `type` item in the module) | `err_unknown_type`, `err_type_items` |
+| E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`, with a unit `sp<Bk, u>`, or a `type` item in the module) | `err_unknown_type`, `err_type_items` |
 | E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope | `err_unknown_name` |
 | E0105 | A called sub must exist | `err_unknown_sub` |
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
@@ -34,10 +33,14 @@ the analyses.
 | E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). Anything else needs an `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp` |
 | E0113 | A literal with a fraction has a numeric type around it to give its scale: a declared type, the other operand, or an `as` | `err_scale_untyped_fraction` |
 | E0114 | `as` converts a number to a number; `bool` isn't one | `err_scale_cast_bool` |
-| E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`); `int`, `bool` and a `type` alias take none | `err_scale_bad_type_argument`, `err_type_items` |
+| E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`), and then a unit if they have one (`sp<B9, m/s>`); `int`, `bool` and a `type` alias take none | `err_scale_bad_type_argument`, `err_unit_in_scale_slot`, `err_type_items` |
 | E0116 | A scale, written or computed (a product adds its operands' scales), is within ±1000 | `err_scale_out_of_range` |
+| E0117 | A unit is made of the named units (semantics 2.2), each with a power from 2 to 9 written after it (`m/s2`); programs can't define more | `err_unit_unknown` |
+| E0118 | Units agree: `+`, `-` and comparisons take one unit on both sides, a value has its place's unit (a `let`, a parameter, a return), a literal with no unit is plain, and a `for` range or `while` bound is plain (semantics 2.2, 3.1) | `err_unit_add_dimensions`, `err_unit_add_same_dimension`, `err_unit_argument`, `err_unit_compare`, `err_unit_literal_missing`, `err_unit_literal_wrong`, `err_unit_quotient_mismatch`, `err_unit_conversion` |
+| E0119 | `as` never converts between dimensions: `m` to `m/s` | `err_unit_cast_dimension` |
 | E0120 | A `type` item can't take a built-in type's name (`int`, `bool`, `sp`, `dp`) | `err_type_items` |
 | E0121 | A type isn't defined in terms of itself | `err_type_items` |
+| E0140 | `as` between two units of one dimension whose factor isn't 1 (`m` to `ft`) isn't supported yet (ir.md, deferrals). Attaching a unit, dropping one, and a factor of 1 (`m*rad` to `m`) are | `err_unit_conversion` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee | `err_unknown_argument`, `err_clamp_and_check_arguments` |
 | E0202 | An argument is given once | `err_duplicate_argument` |

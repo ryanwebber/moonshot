@@ -247,10 +247,22 @@ enum Ty {
 }
 enum Words { Single, Double }
 
-struct Unit { dims: [i8; 3], named: NamedUnit }   // exponents of length, time, mass,
-                                                   // plus angle units, which are dimensionless
+struct Unit([i8; 11])                              // a power of each named unit (below)
 struct Range { lo: Fixed128, hi: Fixed128 }        // exact rationals in the type's scale
 ```
+
+A unit is one `Copy` vector: the power of each named unit, `m ft nmi cs ms s mct kg rev rad deg`
+(semantics 2.2), `N` and `Hz` being written for `kg*m/s2` and `1/s`. `Mul` and `Div` add and
+subtract powers, and equality is the check `+`, `-` and comparisons make, so `m` and `ft` differ
+though both are lengths. `Unit::dims` gives the dimension (powers of length, time and mass, angles
+counting for none) and `Unit::factor_to` the exact factor between two units of one dimension,
+`num / den × π^k` with π kept symbolic. Printing follows the vector's order, so it's canonical:
+`m*kg/s2`. This departs from the sketch's `{ dims, named }`: a value in `ft/s` has two names, and
+one vector of named powers holds that with nothing to keep in step. *Today* the numeric types are
+`Ty::Num(Num { repr: arith::Ty, unit: Unit })` rather than `Fixed { words, scale, … }`, and `int`
+is a `Num` at scale B14. Units are checked in `typeck` and erased from MIR on: the MIR verifier
+compares types without them, and `mir_build` turns a conversion that only changes the unit into
+its operand, so they generate no code (`crates/moonshot/tests/units.rs` checks the words).
 
 Scales and ranges use exact arithmetic (`Fixed128`, an `i128` with a binary point), never
 floats. A `0.6667Hz` literal is converted once, with its rounding error reported if it's too

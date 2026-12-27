@@ -1,0 +1,17 @@
+error[E0115]: `sp` takes a scale, then a unit, as in `sp<B9, m/s>`
+ --> tests/programs/err_unit_in_scale_slot.moon:4:13
+  |
+4 | sub f(a: sp<m/s>) {}
+  |             ^^^ a unit where the scale goes
+  |
+  = note: `Bk` stores a value as value / 2^k: an `sp<B9>` holds values between -512 and 512
+
+error[E0115]: `sp` takes a scale, then a unit, as in `sp<B9, m/s>`
+ --> tests/programs/err_unit_in_scale_slot.moon:5:13
+  |
+5 | sub g(b: sp<m, B9>) {}
+  |             ^ a unit where the scale goes
+  |
+  = note: `Bk` stores a value as value / 2^k: an `sp<B9>` holds values between -512 and 512
+
+error: could not compile: 2 errors

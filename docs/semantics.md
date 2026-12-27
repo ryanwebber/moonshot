@@ -185,7 +185,11 @@ Angles are dimensionless, as in physics, so `rad/s` is a rate and `m * rad` is a
 keep their name, so an angle in `deg` can't be added to one in `rev` without an `as`, which
 multiplies by the factor. CDU and IMU angles are fractions of a revolution; displays use degrees.
 
-Programs can't define new units.
+Programs can't define new units. A power from 2 to 9 is written straight after its unit, with
+no `^`: `m/s2`, `m3/s2`. `*` and `/` read left to right, so `kg*m/s2` is a force.
+
+A literal with no unit is a plain number, even `0`: comparing a value in `m` with `100.0` is an
+error, whose help says to write `100.0m`.
 
 **How units are written.** `m/s` mustn't be read as `m` divided by `s`, and that needs no
 special syntax, just two rules the grammar can tell apart without knowing which names are units:
@@ -248,8 +252,12 @@ context, `2s` is exactly 200 cs, and `15ms` rounds to 2 cs with the usual warnin
 - `as` also converts between units of the same dimension, such as `x as dp<B24, ft>` or `t as
   sp<B14, s>` from `cs`. It inserts a multiply by the constant factor, and a range check if the
   result could overflow. It never converts between dimensions: `m` to `m/s` is a compile error.
-- `as` may drop a unit when the target has none, as in `t as int`. It's an ordinary `as`:
-  checked if the range could be lost, free if not.
+  *Today* only a factor of exactly 1 converts (`m*rad` to `m`); any other is E0140, not
+  supported yet (ir.md lists the deferral). A literal converts to its place's unit exactly, at
+  compile time, so `let t: sp<B14, cs> = 2s;` is 200 cs.
+- `as` may drop a unit when the target has none, as in `t as int`, and attach one to a value
+  that has none, as in `n as sp<B14, cs>`: a word read from hardware, or a constant computed
+  without units. Either is an ordinary `as`: checked if the range could be lost, free if not.
 
 ### 2.5 Ranged types
 
@@ -1189,7 +1197,9 @@ Today the compiler has:
 - `state` and `sub` bodies, `let`, `+`, named-argument calls and `return`;
 - `$tests::`, single-instruction `@asm`, and the type `WORD`;
 - checks for recursion, for unknown, duplicate and missing arguments, for a missing or duplicate
-  `main`, and for literal range.
+  `main`, and for literal range;
+- `sp`, `dp` and `int` with scales, checked arithmetic, `clamp`, and units (section 2.2), except
+  conversions between units by a factor other than 1.
 
 `[values]` parse but are unimplemented. `prog` and `inc` were removed in phase 0b; modules with `use`
 replace them.

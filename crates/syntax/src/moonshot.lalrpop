@@ -113,6 +113,23 @@ CastType: TypeRef = {
 TypeArg: TypeArg = {
     <Ident> => TypeArg::Name(<>),
     <name:Ident> "-" <number:Number> => TypeArg::Minus { name, number },
+    // A unit in a type: `m/s`, `kg*m/s2`, `1/s`. One name alone is a `Name`, which the compiler
+    // reads as a unit in the unit slot.
+    <lo:@L> <head:Ident> <rest:UnitTerm+> <hi:@R> => TypeArg::Unit(UnitRef {
+        terms: std::iter::once(UnitTerm { op: UnitOp::Mul, name: head }).chain(rest).collect(),
+        span: Span::new(file, lo, hi),
+    }),
+    <lo:@L> <one:Number> <rest:UnitTerm*> <hi:@R> => TypeArg::Unit(UnitRef {
+        terms: std::iter::once(UnitTerm { op: UnitOp::Mul, name: Ident { name: one.to_string(), span: one.span } })
+            .chain(rest)
+            .collect(),
+        span: Span::new(file, lo, hi),
+    }),
+}
+
+UnitTerm: UnitTerm = {
+    "*" <name:Ident> => UnitTerm { op: UnitOp::Mul, name },
+    "/" <name:Ident> => UnitTerm { op: UnitOp::Div, name },
 }
 
 Block: Block = {
@@ -234,10 +251,7 @@ Atom: Expr = {
 Number: Number = {
     <lo:@L> <n:"number"> <hi:@R> => Number {
         value: n.value,
-        unit: n.unit.map(|(offset, name)| Ident {
-            name: name.to_string(),
-            span: Span::new(file, lo + offset, hi),
-        }),
+        unit: n.unit.map(|(offset, text)| UnitRef::glued(text, file, lo + offset)),
         span: Span::new(file, lo, hi),
     },
 }

@@ -21,6 +21,7 @@ pub mod resolve;
 pub mod symbol;
 pub mod typeck;
 pub mod types;
+pub mod units;
 pub mod verify;
 
 use syntax::{Diagnostic, Diagnostics, FileId, SourceMap, diagnostic::render_all};

@@ -1,6 +1,6 @@
 //! The parse tree. Every node has a span; nothing here is resolved or checked.
 
-use crate::source::Span;
+use crate::source::{FileId, Span};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ident {
@@ -54,7 +54,7 @@ pub enum TypeDef {
     Alias(TypeRef),
 }
 
-/// A type as written: `int`, `sp<B3>`, `dp<B-6>`.
+/// A type as written: `int`, `sp<B3>`, `dp<B-6>`, `sp<B9, m/s>`.
 #[derive(Debug, Clone)]
 pub struct TypeRef {
     pub name: Ident,
@@ -69,6 +69,9 @@ pub enum TypeArg {
     Name(Ident),
     /// A name, a minus and a number, as in the scale `B-6`.
     Minus { name: Ident, number: Number },
+    /// A unit of more than one name, or one starting `1/`: `m/s`, `kg*m/s2`, `1/s`. A unit of
+    /// one name, `m`, is a [`TypeArg::Name`].
+    Unit(UnitRef),
 }
 
 impl TypeArg {
@@ -77,6 +80,7 @@ impl TypeArg {
         match self {
             TypeArg::Name(name) => name.span,
             TypeArg::Minus { name, number } => name.span.to(number.span),
+            TypeArg::Unit(unit) => unit.span,
         }
     }
 }
@@ -225,8 +229,71 @@ impl Decimal {
 #[derive(Debug, Clone)]
 pub struct Number {
     pub value: Decimal,
-    pub unit: Option<Ident>,
+    pub unit: Option<UnitRef>,
     pub span: Span,
+}
+
+/// A unit as written, in a type or glued to a literal: names, each with an optional power, joined
+/// by `*` and `/` and read left to right, so `kg*m/s2` is kg·m·s⁻². What the names mean is the
+/// compiler's business: here a unit is only its spelling.
+#[derive(Debug, Clone)]
+pub struct UnitRef {
+    pub terms: Vec<UnitTerm>,
+    pub span: Span,
+}
+
+/// One name of a unit and the operator before it; the first term's is `*`.
+#[derive(Debug, Clone)]
+pub struct UnitTerm {
+    pub op: UnitOp,
+    /// The name with its power, as written: `s2`, `m`, or `1` in `1/s`.
+    pub name: Ident,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitOp {
+    Mul,
+    Div,
+}
+
+impl UnitRef {
+    /// A unit glued to a literal, `m/s2` in `1.0m/s2`, split at its `/`s. `start` is where
+    /// `text` starts in `file`. A literal's unit has no `*` (the lexer stops at one).
+    #[must_use]
+    pub fn glued(text: &str, file: FileId, start: u32) -> UnitRef {
+        let mut terms = Vec::new();
+        let mut offset = start;
+        for (i, name) in text.split('/').enumerate() {
+            let len = u32::try_from(name.len()).expect("a unit is shorter than its file");
+            terms.push(UnitTerm {
+                op: if i == 0 { UnitOp::Mul } else { UnitOp::Div },
+                name: Ident {
+                    name: name.to_string(),
+                    span: Span::new(file, offset, offset + len),
+                },
+            });
+            offset += len + 1;
+        }
+        let end = start + u32::try_from(text.len()).expect("a unit is shorter than its file");
+        UnitRef {
+            terms,
+            span: Span::new(file, start, end),
+        }
+    }
+}
+
+impl std::fmt::Display for UnitRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, term) in self.terms.iter().enumerate() {
+            match (i, term.op) {
+                (0, _) => {}
+                (_, UnitOp::Mul) => f.write_str("*")?,
+                (_, UnitOp::Div) => f.write_str("/")?,
+            }
+            f.write_str(&term.name.name)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,7 +395,7 @@ impl std::fmt::Display for Number {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.value)?;
         if let Some(unit) = &self.unit {
-            f.write_str(&unit.name)?;
+            write!(f, "{unit}")?;
         }
         Ok(())
     }

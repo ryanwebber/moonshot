@@ -29,7 +29,8 @@ use crate::{
     literal::{self, Literal},
     symbol::{Interner, Symbol},
     typeck::scale_out_of_range,
-    types::{TyId, Types, scale_in_range},
+    types::{Num, TyId, Types, scale_in_range},
+    units::{MAX_POWER, Unit, UnitError},
 };
 
 /// One parsed file.
@@ -382,38 +383,96 @@ impl<'ast> Resolver<'_, 'ast> {
             )
             .with_note("`Bk` stores a value as value / 2^k: an `sp<B3>` holds values between -8 and 8")
         };
-        let arg = match ty.args.as_slice() {
-            [arg] => arg,
+        let (arg, unit) = match ty.args.as_slice() {
+            [arg] => (arg, None),
+            [arg, unit] => (arg, Some(unit)),
             [] => {
                 self.error(bad_argument(ty.name.span));
                 return TyId::ERROR;
             }
-            [_, extra, ..] => {
-                self.error(bad_argument(extra.span()));
+            [_, _, extra, ..] => {
+                self.error(
+                    Diagnostic::error(
+                        Code::BadTypeArgument,
+                        format!("`{name}` takes a scale and a unit, and nothing more"),
+                        extra.span(),
+                        "remove this",
+                    )
+                    .with_help(format!(
+                        "a unit of more than one name is written with `*` and `/`: `{name}<B9, m/s>`"
+                    )),
+                );
                 return TyId::ERROR;
             }
         };
-        // `B3` is one name; `B-6` is the name `B`, a minus and a number.
-        let k = match arg {
-            ast::TypeArg::Name(ident) => ident
-                .name
-                .strip_prefix('B')
-                .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-                .map(|digits| digits.parse::<i64>().unwrap_or(i64::MAX)),
-            ast::TypeArg::Minus { name, number } if name.name == "B" && number.unit.is_none() && number.value.is_whole() => {
-                Some(i64::try_from(number.value.digits).map_or(i64::MIN, |k| -k))
-            }
-            ast::TypeArg::Minus { .. } => None,
-        };
-        let Some(k) = k else {
-            self.error(bad_argument(arg.span()));
+        let Some(k) = scale_of(arg) else {
+            let is_unit = match arg {
+                ast::TypeArg::Name(ident) => Unit::term(&ident.name).is_ok(),
+                ast::TypeArg::Unit(_) => true,
+                ast::TypeArg::Minus { .. } => false,
+            };
+            self.error(if is_unit {
+                Diagnostic::error(
+                    Code::BadTypeArgument,
+                    format!("`{name}` takes a scale, then a unit, as in `{name}<B9, m/s>`"),
+                    arg.span(),
+                    "a unit where the scale goes",
+                )
+                .with_note("`Bk` stores a value as value / 2^k: an `sp<B9>` holds values between -512 and 512")
+            } else {
+                bad_argument(arg.span())
+            });
             return TyId::ERROR;
         };
         let Some(scale) = scale_in_range(k) else {
             self.error(scale_out_of_range(format!("scale {k} is out of range"), arg.span()));
             return TyId::ERROR;
         };
-        self.types.num(arith::Ty { precision, scale })
+        let unit = match unit {
+            None => Unit::NONE,
+            Some(second) if scale_of(second).is_some() => {
+                self.error(Diagnostic::error(
+                    Code::BadTypeArgument,
+                    format!("`{name}` takes one scale, and then a unit if it has one, as in `{name}<B9, m/s>`"),
+                    second.span(),
+                    "a second scale",
+                ));
+                return TyId::ERROR;
+            }
+            Some(ast::TypeArg::Name(ident)) => {
+                let one = ast::UnitRef {
+                    terms: vec![ast::UnitTerm {
+                        op: ast::UnitOp::Mul,
+                        name: ident.clone(),
+                    }],
+                    span: ident.span,
+                };
+                match unit_of(&one, self.diagnostics) {
+                    Ok(unit) => unit,
+                    Err(_) => return TyId::ERROR,
+                }
+            }
+            Some(ast::TypeArg::Unit(unit)) => match unit_of(unit, self.diagnostics) {
+                Ok(unit) => unit,
+                Err(_) => return TyId::ERROR,
+            },
+            Some(arg @ ast::TypeArg::Minus { .. }) => {
+                self.error(
+                    Diagnostic::error(
+                        Code::BadTypeArgument,
+                        format!("`{name}`'s second argument is a unit, such as `m/s`"),
+                        arg.span(),
+                        "not a unit",
+                    )
+                    .with_note(format!("`{name}` takes one scale, first")),
+                );
+                return TyId::ERROR;
+            }
+        };
+        self.types.number(Num {
+            repr: arith::Ty { precision, scale },
+            unit,
+        })
     }
 
     /// A type named by a `type` item in `module`.
@@ -628,7 +687,24 @@ impl<'ast> Resolver<'_, 'ast> {
                 .with_note("every loop's count is known when the program is compiled"),
             ));
         };
-        let value = literal::typed(literal, arith::Ty::INT, e.span, self.diagnostics)?;
+        if !literal.unit.is_none() {
+            return Err(self.error(
+                Diagnostic::error(
+                    Code::UnitMismatch,
+                    format!("{what} must be a plain number, but `{literal}` is in `{}`", literal.unit),
+                    e.span,
+                    "a number with a unit",
+                )
+                .with_help(format!(
+                    "write it without the unit: `{}`",
+                    Literal {
+                        unit: Unit::NONE,
+                        ..literal
+                    }
+                )),
+            ));
+        }
+        let value = literal::typed(literal, Num::plain(arith::Ty::INT), e.span, self.diagnostics)?;
         Ok(i16::try_from(value.units()).expect("an `int` is a word"))
     }
 
@@ -1307,8 +1383,8 @@ impl<'ast> Resolver<'_, 'ast> {
         )
     }
 
-    /// The literal `e` is, with the minus in front of it if there is one: `3` or `-3`. Units
-    /// aren't supported yet.
+    /// The literal `e` is, with the minus in front of it if there is one, and its unit: `3`, `-3`
+    /// or `2.5m/s`.
     fn literal_of(&mut self, e: &ast::Expr) -> Result<Option<Literal>, ErrorReported> {
         let (n, negative) = match &e.kind {
             ast::ExprKind::Number(n) => (n, false),
@@ -1321,23 +1397,86 @@ impl<'ast> Resolver<'_, 'ast> {
             },
             _ => return Ok(None),
         };
-        if n.unit.is_some() {
-            let text = if negative { format!("-{n}") } else { n.to_string() };
-            return Err(self.error(
-                Diagnostic::error(
-                    Code::UnsupportedLiteral,
-                    format!("`{text}`: units aren't supported yet"),
-                    e.span,
-                    "a unit",
-                )
-                .with_note("units arrive in phase 1b"),
-            ));
-        }
+        let unit = match &n.unit {
+            Some(unit) => unit_of(unit, self.diagnostics)?,
+            None => Unit::NONE,
+        };
         Ok(Some(Literal {
             value: n.value,
             negative,
+            unit,
         }))
     }
+}
+
+/// The `k` of a scale argument, `Bk`: `B3` is one name, and `B-6` is the name `B`, a minus and a
+/// number. A `k` too large for an `i64` saturates, for `scale_in_range` to refuse.
+fn scale_of(arg: &ast::TypeArg) -> Option<i64> {
+    match arg {
+        ast::TypeArg::Name(ident) => ident
+            .name
+            .strip_prefix('B')
+            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .map(|digits| digits.parse::<i64>().unwrap_or(i64::MAX)),
+        ast::TypeArg::Minus { name, number } if name.name == "B" && number.unit.is_none() && number.value.is_whole() => {
+            Some(i64::try_from(number.value.digits).map_or(i64::MIN, |k| -k))
+        }
+        ast::TypeArg::Minus { .. } | ast::TypeArg::Unit(_) => None,
+    }
+}
+
+/// The unit `written` names, or the error that it isn't one (semantics 2.2).
+fn unit_of(written: &ast::UnitRef, diagnostics: &mut Diagnostics) -> Result<Unit, ErrorReported> {
+    let mut unit = Unit::NONE;
+    for term in &written.terms {
+        let text = term.name.name.as_str();
+        let one = Unit::term(text).map_err(|error| {
+            let d = match error {
+                UnitError::Unknown => {
+                    let d = Diagnostic::error(
+                        Code::UnknownUnit,
+                        format!("unknown unit `{text}`"),
+                        term.name.span,
+                        "not a unit",
+                    );
+                    if text.contains('^') {
+                        d.with_help(format!(
+                            "write a power straight after its unit, without `^`: `{}`",
+                            text.replace('^', "")
+                        ))
+                    } else {
+                        d.with_note(
+                            "the units are m, ft, nmi, cs, ms, s, mct, kg, N, Hz, rev, rad and deg, and programs can't \
+                             define more",
+                        )
+                    }
+                }
+                UnitError::BadPower => Diagnostic::error(
+                    Code::UnknownUnit,
+                    format!("`{text}` isn't a unit and a power"),
+                    term.name.span,
+                    "not a power",
+                )
+                .with_help(format!(
+                    "a power is 2 to {MAX_POWER}, written straight after its unit: `m/s2`"
+                )),
+                UnitError::TooLarge => too_large(written.span),
+            };
+            diagnostics.emit(d)
+        })?;
+        let combined = match term.op {
+            ast::UnitOp::Mul => unit * one,
+            ast::UnitOp::Div => unit / one,
+        };
+        unit = combined.ok_or_else(|| diagnostics.emit(too_large(written.span)))?;
+    }
+    Ok(unit)
+}
+
+fn too_large(span: Span) -> Diagnostic {
+    Diagnostic::error(Code::UnknownUnit, "this unit's powers are too large", span, "too large").with_note(format!(
+        "a unit has each named unit to a power of at most {MAX_POWER}, either way"
+    ))
 }
 
 #[derive(Debug, Clone, Copy)]
