@@ -31,8 +31,8 @@ pub trait Oracle {
 /// What a run should do: where it ends, what it watches and what it does along the way.
 #[derive(Debug, Clone)]
 pub struct Script {
-    /// The run ends when the program reaches this label.
-    pub stop: String,
+    /// The run ends when the program reaches this label. With `None`, it runs for `max_cycles`.
+    pub stop: Option<String>,
     /// The run also ends, without reaching `stop`, after this many MCTs.
     pub max_cycles: u64,
     /// Labels whose every arrival is recorded with its cycle, in [`Observation::hits`].
@@ -47,8 +47,16 @@ impl Script {
     /// Runs to `EXIT`, for at most 10 s of AGC time.
     pub fn to_exit() -> Self {
         Self {
-            stop: EXIT_LABEL.to_string(),
-            max_cycles: cycles(10.0),
+            stop: Some(EXIT_LABEL.to_string()),
+            ..Self::for_seconds(10.0)
+        }
+    }
+
+    /// Runs for `seconds` of AGC time, without stopping at a label.
+    pub fn for_seconds(seconds: f64) -> Self {
+        Self {
+            stop: None,
+            max_cycles: cycles(seconds),
             points: Vec::new(),
             symbols: Vec::new(),
             events: Vec::new(),
@@ -209,7 +217,8 @@ fn io_log_path(rope: &Rope) -> PathBuf {
 fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observation> {
     let mut observation = Observation::default();
 
-    let mut labels = vec![RESTART_LABEL, script.stop.as_str()];
+    let stop = script.stop.as_deref();
+    let mut labels: Vec<&str> = std::iter::once(RESTART_LABEL).chain(stop).collect();
     for point in &script.points {
         if !labels.contains(&point.as_str()) {
             labels.push(point);
@@ -255,13 +264,13 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
             if label == RESTART_LABEL {
                 observation.restarts.push(Restart { cycle, alarm: None });
             }
-            if script.points.iter().any(|point| point == label) || label == script.stop {
+            if script.points.iter().any(|point| point == label) || Some(label) == stop {
                 observation.hits.push(Hit {
                     label: label.to_string(),
                     cycle,
                 });
             }
-            if label == script.stop {
+            if Some(label) == stop {
                 observation.exit = Some(cycle);
                 break;
             }

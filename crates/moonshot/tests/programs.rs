@@ -10,7 +10,7 @@
 
 use std::{path::Path, sync::OnceLock};
 
-use harness::{CompileOutcome, Diagnostic, Oracle, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
+use harness::{CompileOutcome, Diagnostic, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
 use moonshot::Compilation;
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -126,4 +126,28 @@ fn examples_compile() {
         }
     }
     assert!(count > 0, "no examples in {}", dir.display());
+}
+
+/// After `EXIT` the AGC idles: it keeps tickling the night watchman, and nothing restarts it. The
+/// run watches `SYSEXIT`, which goes to `EXIT` once; a breakpoint on `EXIT` would stop every time
+/// round its loop.
+#[test]
+fn exit_idles_without_restarting() {
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "exit_idles";
+    let compilation = moonshot::compile_source("exit_idles.moon", "state main () [] {}\n");
+    let assembly = compilation.assembly().expect("it compiles");
+    let dir = WorkDir::new(name).unwrap();
+    let seconds = 0.2;
+    let observation = toolchain
+        .assemble(assembly, &dir, name)
+        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &Script::for_seconds(seconds).point("SYSEXIT")))
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(
+        observation.hits.iter().any(|hit| hit.label == "SYSEXIT"),
+        "never reached SYSEXIT:\n{}",
+        observation.transcript
+    );
+    assert_eq!(observation.restarts, [], "restarted after EXIT:\n{}", observation.transcript);
+    assert!(observation.cycles >= harness::oracle::cycles(seconds));
 }

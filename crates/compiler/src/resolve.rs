@@ -210,7 +210,7 @@ impl Resolver<'_> {
 
         let f = &self.fns[id];
         if let Some(ret) = f.ret
-            && !stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(Some(_))))
+            && !stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(_)))
         {
             let name = self.interner.get(f.name).to_string();
             let span = f.span;

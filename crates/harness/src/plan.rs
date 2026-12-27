@@ -7,7 +7,9 @@
 //! - `// expect-error: TEXT`: compiling fails, and the rendered diagnostics contain `TEXT`.
 //!   `// expect-error: LINE:COL TEXT`: compiling fails with an error whose primary span starts at
 //!   `LINE:COL` and whose headline (`error[E0201]: message`) contains `TEXT`. Repeat the line for
-//!   several errors; each must match.
+//!   several errors; each must match. A line that names a diagnostic (it has a location, or
+//!   contains `error[`) stands for one: there must be as many errors as there are such lines, so
+//!   a spurious extra error fails the test.
 //! - `// expect-timeout: SECONDS`: it runs, and doesn't reach `EXIT` within `SECONDS` of AGC
 //!   time.
 //!
@@ -152,6 +154,13 @@ impl TestPlan {
                         missing.join("\n           ")
                     ));
                 }
+                let named = expected.iter().filter(|want| want.names_a_diagnostic()).count();
+                let errors = diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
+                if named > 0 && named != errors {
+                    return Err(format!(
+                        "expected {named} errors, but got {errors}. Add an `expect-error:` line for each.\n  got:\n{rendered}"
+                    ));
+                }
                 self.check_snapshot(rendered).map(|()| None)
             }
             (_, CompileOutcome::Failed { rendered, .. }) => Err(format!("failed to compile:\n{rendered}")),
@@ -214,6 +223,11 @@ impl TestPlan {
 }
 
 impl ExpectedError {
+    /// Whether this line stands for one diagnostic, rather than for text such as the summary.
+    fn names_a_diagnostic(&self) -> bool {
+        self.at.is_some() || self.text.contains("error[")
+    }
+
     fn matches(&self, diagnostics: &[Diagnostic], rendered: &str) -> bool {
         match self.at {
             None => rendered.contains(&self.text),
@@ -295,6 +309,23 @@ mod tests {
         };
         assert!(p.check_compile(&failed(Some((4, 13)))).unwrap_err().contains("missing: 4:12"));
         assert!(p.check_compile(&failed(None)).is_err());
+    }
+
+    #[test]
+    fn an_extra_error_fails() {
+        let p = plan("// expect-error: 1:1 error[E0002]: x\n// expect-error: could not compile\n").unwrap();
+        let failed = |diagnostics| CompileOutcome::Failed {
+            diagnostics,
+            rendered: "error[E0002]: x\nerror: could not compile\n".to_string(),
+        };
+        let one = vec![error(Some((1, 1)), "x")];
+        let two = vec![error(Some((1, 1)), "x"), error(Some((2, 1)), "y")];
+        assert!(p.check_compile(&failed(one)).unwrap_err().contains("no snapshot"));
+        assert!(
+            p.check_compile(&failed(two))
+                .unwrap_err()
+                .contains("expected 1 errors, but got 2")
+        );
     }
 
     #[test]
