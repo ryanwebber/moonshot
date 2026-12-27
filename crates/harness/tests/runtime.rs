@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use harness::{Observation, Oracle, Script, Toolchain, WorkDir, YaAgc, runtime_dir};
+use harness::{Action, Observation, Oracle, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
 
@@ -38,4 +38,74 @@ fn boots_and_runs_the_first_job() {
     assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
     assert_eq!(observation.value("RUNS").unwrap().bits(), 1);
     assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+}
+
+/// MCTs in one Waitlist tick (10 ms), the resolution of a delay.
+fn tick() -> u64 {
+    cycles(0.01)
+}
+
+/// A task put on the Waitlist for 0.5 s runs 0.5 s later.
+#[test]
+fn waitlist_runs_a_task_after_its_delay() {
+    let script = Script::to_exit().point("SCHEDULD").point("TASK1");
+    let Some(observation) = run("waitlist", &script) else { return };
+    let delay = observation.cycles_between("SCHEDULD", "TASK1").expect("TASK1 never ran");
+    assert!(delay.abs_diff(cycles(0.5)) <= tick(), "delay {delay} MCTs");
+}
+
+/// DELAYJOB puts a job to sleep and the Waitlist wakes it 0.3 s later.
+#[test]
+fn delayjob_sleeps_and_wakes() {
+    let script = Script::to_exit().point("ASLEEP").point("AWAKE");
+    let Some(observation) = run("sleep", &script) else { return };
+    let delay = observation.cycles_between("ASLEEP", "AWAKE").expect("the job never woke");
+    assert!(delay.abs_diff(cycles(0.3)) <= tick(), "delay {delay} MCTs");
+}
+
+/// The Executive runs the highest priority first, and changes to a higher one at CCS NEWJOB.
+#[test]
+fn executive_runs_jobs_by_priority() {
+    let labels = ["HIJOB", "LOJOB", "MIDJOB", "LOJOB2"];
+    let script = labels.iter().fold(Script::to_exit(), |script, label| script.point(*label));
+    let Some(observation) = run("priorities", &script) else {
+        return;
+    };
+    let order: Vec<&str> = observation.hits.iter().map(|hit| hit.label.as_str()).collect();
+    assert_eq!(order, [&labels[..], &["EXIT"]].concat());
+}
+
+/// A GOJAM restarts every active group from its phase, by each of PHASCHNG's forms, without
+/// falling back to a fresh start.
+#[test]
+fn restart_resumes_every_group() {
+    let counters = ["BOOTS", "R1", "R2", "R3", "R4", "R4T", "R5", "R6"];
+    let script = counters
+        .iter()
+        .fold(Script::to_exit().max_seconds(1.0), |script, counter| script.read(*counter))
+        .at(
+            When::Point {
+                label: "READY".into(),
+                hit: 1,
+            },
+            Action::Gojam,
+        );
+    let Some(observation) = run("groups", &script) else { return };
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let values: Vec<(&str, u16)> = counters
+        .iter()
+        .map(|counter| (*counter, observation.value(counter).unwrap().bits()))
+        .collect();
+    // R6 counts SETUP's first pass too.
+    let expected = [
+        ("BOOTS", 1),
+        ("R1", 1),
+        ("R2", 1),
+        ("R3", 1),
+        ("R4", 1),
+        ("R4T", 1),
+        ("R5", 1),
+        ("R6", 2),
+    ];
+    assert_eq!(values, expected);
 }
