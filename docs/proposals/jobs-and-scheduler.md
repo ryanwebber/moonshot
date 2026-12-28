@@ -35,7 +35,7 @@ handle: `$job::start(which: ROD)`, `goto $program::select(next: P66)`.
 
 From the declarations the compiler allocates memory per root, emits resume tables, and checks the
 contexts against each other. It doesn't know what starting, stopping, a program change, dispatch,
-timers or a restart do: those are `<stdlib>` and runtime/ code, on nine small `$core::` intrinsics
+timers or a restart do: those are `<stdlib>` and runtime/ code, on eight small `$core::` intrinsics
 that act inside a save (section 3). No annotations: `@context`, `@mode`, `@in_save`, annotated
 parameter types and effect-typed references are gone. The scheduler is our own and static
 (section 4): every job has a slot, a job is its resume word, timers are a sorted list of static
@@ -136,8 +136,9 @@ state main () {
 }
 ```
 
-`N60` and `FLIGHT` stay record constants, as `Verb`s do: they're data tables the key job reads, not
-roots. That's the line: a declaration makes the compiler build something; a constant is data.
+`N60` and `FLIGHT` stay record constants, as `Verb`s do: they're data tables the key job looks up
+(4.5), not roots. That's the line: a declaration makes the compiler build something; a constant
+is data.
 
 What the compiler finds:
 - **Roots**: `MAIN` (`<stdlib>`'s job for `main`), `SERVICER`, `BRAKING`, `ROD`, `RADAR`, and
@@ -329,7 +330,9 @@ phase 7 can wake it on the key instead (4.3), with the same signature.
 
 This is all of the scheduler's Moonshot code, apart from the DSKY's (4.5). Each `$core::` call acts
 in the caller's next save (section 3), and takes its operand positionally, as intrinsics do
-(semantics 5.2).
+(semantics 5.2). The two walks over the job and program tables, `$sched::start_listed` and
+`$sched::stop_all`, are runtime routines in AGC assembly (2.5, 3.2); they make requests as the
+intrinsics do.
 
 ```moonshot
 // <stdlib>/job.moon
@@ -392,19 +395,13 @@ job ABORT(priority: 31, on_error: OnError::Restart) {
     }
 }
 
-// Change program. `$core::select` ends what `next` doesn't list; this starts the rest. A job or
-// task in both goes on. The caller's own job ends, and starts again from its `start` if `next`
-// lists it.
+// Change program. `$core::select` ends what `next` doesn't list; `start_listed` starts the rest. A
+// job or task in both goes on. The caller's own job ends, and starts again from its `start` if
+// `next` lists it.
 state select (next: Program) {
     $core::select(next);
-    for j in next.jobs {
-        $core::start(j);
-    }
-    let now = $clock::now();
-    for t in next.tasks {
-        $core::arm(t, at: now);                    // an armed task stays on its grid
-    }
-    done;
+    $sched::start_listed(which: next);   // starts its jobs, arms its tasks at now; armed ones stay
+    done;                                // on their grid
 }
 
 state abort (alarm: int) {
@@ -415,10 +412,8 @@ state abort (alarm: int) {
 // Also what a task's failed check does under OnError::Abort, and the restart path's escalation.
 sub end_all(code: int) {
     $alarm::record(code: code);                    // FAILREG and PROG, in the save
-    for j in $core::jobs() {
-        $core::stop(j);
-    }
-    $core::start(ABORT);
+    $sched::stop_all();                            // every job; with the start below, ABORT
+    $core::start(ABORT);                           // starts again from its `start`
 }
 
 state fly (computer: Computer) {
@@ -427,9 +422,9 @@ state fly (computer: Computer) {
 }
 ```
 
-That's plain code: blocks, subs, states, loops over constant tables. A different library can write
-different code on the same intrinsics (2.5). `MAIN`'s `start` is one restart point more than
-`main` alone.
+That's plain code: blocks, subs, states, and two runtime calls for the walks. A different library
+can write different code on the same intrinsics, and its own walks (2.5). `MAIN`'s `start` is one
+restart point more than `main` alone.
 
 ## 2. The declarations and their built-in types
 
@@ -442,7 +437,9 @@ different code on the same intrinsics (2.5). `MAIN`'s `start` is one restart poi
   `Option` is, and have no record literals: a declaration is the only way to make one. A
   declaration's name is a value of its type, as a state's name is a reference to it.
 - **Constant records and tables.** `[T]` is a table: a constant list in fixed memory, its length
-  known at build. `for x in table { … }` walks one.
+  known at build. Moonshot code writes tables in constants and passes them on; it doesn't index or
+  walk them. The runtime routines that need to walk one do it in assembly (2.5), on the layout
+  docs/runtime.md gives: a length word, then one word per entry.
 - **References to subs and states.** A sub's or state's name as a value is a reference: one word,
   its CADR. Its type says only its signature, `sub() -> Readout` or `state()`: **no effects in
   types**. A record holding a reference or a table can only be a constant, and a value of such a
@@ -460,7 +457,7 @@ different code on the same intrinsics (2.5). `MAIN`'s `start` is one restart poi
 ### 2.2 The header arguments, and who reads each
 
 A header is an argument list: values for the built-in's fields. The block supplies the rest: a
-job's entry is its `start`, a task's code its `run`, a program's `jobs` and `tasks` its list.
+job's entry is its `start`, a task's code its `run`, a program's jobs and tasks its list.
 
 | Declaration | Argument | Type | Default | Read by | For |
 |---|---|---|---|---|---|
@@ -481,8 +478,9 @@ job's entry is its `start`, a task's code its `run`, a program's `jobs` and `tas
 | `Timer` | `T3`, `T5` | The timer list, or T5RUPT of its own (the DAP) |
 | `OnError` | `Restart`, `Abort`, `Continue` | Semantics 10.2 |
 
-- **Moonshot code reads only what's marked library**, and a `Program`'s `jobs` and `tasks`, which
-  `select` walks. The rest lives in the compiler's tables, laid out as it likes, which is how
+- **Moonshot code reads only what's marked library.** A `Program`'s jobs and tasks aren't fields
+  Moonshot can read: they're rows of the compiler's program table, which `$sched::start_listed` and
+  `$core::select` read. The rest lives in the compiler's tables, laid out as it likes, which is how
   `every` can be absent: a one-shot task has period 0 in the task table, and no code asks.
 - **A declaration is checked where it's written**:
   - A job's block holds states and has one called `start`, with no parameters. A job is a
@@ -553,6 +551,15 @@ with several instances) would need the compiler to change. What it can still cho
 That's why starting and selecting are library calls, not syntax: as `start ROD;`, what starting a
 running job does and what a program change starts would be the compiler's choice, a policy.
 
+**The policy is still the library's, partly in assembly.** Three things in the library walk a
+table: `select` starts what a program lists, `end_all` stops every job, and the key job looks a
+noun or verb up by number. In Moonshot each would need `for … in` over a table, a loop form
+nothing else needs. They're runtime routines in AGC assembly instead (`$sched::start_listed`,
+`$sched::stop_all`, `$dsky::noun`, `$dsky::verb`; 3.2, 4.5), beside pinball, a few dozen words in
+all. That's where the AGC bends "everything in Moonshot": a library is Moonshot code and the
+runtime routines it calls, and the language stays smaller. A different library writes its own
+walks, or calls the intrinsics one root at a time.
+
 What a library can't choose is what the compiler guarantees: static slots and frames, the save
 protocol and once rule, that a program's unlisted roots don't run while it's selected, yield
 placement, what interrupt code may do, and the checks. A library also can't pick a pool of core
@@ -583,6 +590,8 @@ program P66(number: 66) {         →       P66: Program {
 (`·` marks a name only the compiler writes, and the right side is the compiler's value, not
 syntax.) The header's arguments are the type's fields, with their defaults and checks, less the
 ones the block supplies. A job takes no parameters: it's a singleton with a parameterless entry.
+A program's `jobs` and `tasks` are its row of the program table, which the runtime reads; Moonshot
+code can't (2.2).
 
 The grammar reuses what's there:
 - **The header is `Comma<Arg>`**, the argument list of calls and gotos, so `job ROD(priority: 22)`
@@ -612,9 +621,9 @@ What the blocks add to the compiler:
    with a reserved keyword (`state`, `sub`, `type`, `const`, `enum`). `$job`, `$task` and
    `$program` stay single identifier tokens, which the lexer already reads. No name may be one of
    the three, so the library's parameters are `which:` and `next:` (`$job::start(which: ROD)`,
-   `select(next: P66)`), loops read `for j in next.jobs`, and intrinsics take the handle
-   positionally (`$core::start(j)`). A parameter named `job` couldn't be read in its own body, so
-   adding the three to `ArgName`, as `for` is, wouldn't help.
+   `select(next: P66)`), and intrinsics take the handle positionally (`$core::start(ROD)`). A
+   parameter named `job` couldn't be read in its own body, so adding the three to `ArgName`, as
+   `for` is, wouldn't help.
 
 ## 3. Starting and stopping inside the save
 
@@ -646,14 +655,42 @@ context can call, and `start` still settles semantics 17.3.
 | `$core::running(J)` | body | J's saved word isn't 0. One word, never torn |
 | `$core::selected()` | body | The saved selected program |
 | `$core::current()` | build | The job this copy of the code runs in |
-| `$core::jobs()` | build | A table of every job |
 
-- **Requests in the body, effects in the save.** Each root has request words in its staging area:
-  a start bit and a stop bit per job it may start or stop, an arm bit and a due time per task it
-  may arm, and the program it may select, all from the union the analysis finds. Each body that
-  can request clears them at its entry, so a restart that runs it again starts clean. A later
+- **Requests in the body, effects in the save.** Each root that may make a request has request
+  words in its staging area: a start word and a stop word, a bit per row of the job table (one
+  word per 15 jobs); an arm word, a bit per row of the task table, and a due time per task it may
+  arm; and the program it may select. Which jobs, tasks and programs it may name is the union the
+  analysis finds, which sizes the due times and the select word and feeds the checks. Each body
+  that can request clears them at its entry, so a restart that runs it again starts clean. A later
   request overrides an earlier one, except that a stop then a start is a restart from `start`, and
   a disarm then an arm moves the task's timer entry, which `restart` and `schedule_at` use.
+- **Runtime routines can make requests too**, by writing the caller's request words, which the
+  compiler passes them. That's how the scheduler's two walks work, in AGC assembly in
+  runtime/sched.agc (2.5):
+
+  ```moonshot
+  // runtime/interface.moon
+  extern fn $sched::start_listed(which: Program) {
+      label: "STRTLIST", contexts: any, interrupts: any,
+      pass: { which: A }, requests: { start: listed, arm: listed },
+  }
+
+  extern fn $sched::stop_all() {
+      label: "STOPALL", contexts: any, interrupts: any,
+      requests: { stop: all },
+  }
+  ```
+
+  `STRTLIST` ORs the program's job mask from its program-table row into the start word, and its
+  task mask into the arm word, with `CLOCKNOW`'s time as each due time; `STOPALL` writes every
+  job's bit into the stop word. The `requests` field is what the analysis sees in place of the
+  calls it can't read: `listed` is the jobs or tasks the operand's program lists if it's a
+  constant, otherwise every one some program lists; `all` is every job. So the union for
+  `select`'s copy in `BRAKING` is every listed job and task, and the save's fixed order, the
+  program test and the own-word test apply to these bits as to any. Like the intrinsics, the
+  routines write only staging, which the body clears at its entry, so they're repeatable: a
+  restart that runs the body again stages the same bits, and they may follow a `commit`. The
+  runtime tests check each against the program table's masks.
 - **The save applies them in a fixed order**: the staged arguments and working copies; the
   caller's own word; the select; the stops and disarms; then the starts and arms. So a job that
   starts itself in its own `done` begins again, which is what `select` relies on.
@@ -701,9 +738,9 @@ SAV31   CCS     JS.BRAKING      # select's copy in BRAKING: its own word first
         TC      SELECTP         # the selected word; 0 into BRAKING's word (P66 lists SERVICER)
                                 # P63's tasks P66 doesn't list disarmed;
                                 # Options with no writer in P66 set to None
-        CA      STG.BRAKING.RQS # start bits: SERVICER, ROD
+        CA      STG.BRAKING.RQS # start bits, staged by STRTLIST: SERVICER, ROD
         TC      STARTJS         # for each: 1 over a 0, if the selected program lists it; NEWJOB
-        CA      STG.BRAKING.ARM # arm bits and due times: RADAR at now
+        CA      STG.BRAKING.ARM # arm bits and due times, likewise: RADAR at now
         TC      ARMTS           # for each: armed, unless it is, if the selected program lists it
         TCF     SWRETURN
 ```
@@ -868,15 +905,15 @@ job KEYS(priority: 30, on_error: OnError::Continue) {
         let need = $pinball::key();                // takes one queued key, if any
         match need.kind {
             Need::Show => {
-                $pinball::display(readout: noun(number: need.number).show());
+                $pinball::display(readout: $dsky::noun(number: need.number).show());
             }
             Need::Load => {
-                if not noun(number: need.number).load(keyed: need.keyed) {
+                if not $dsky::noun(number: need.number).load(keyed: need.keyed) {
                     $pinball::operator_error();
                 }
             }
             Need::Verb => {
-                verb(number: need.number).run();
+                $dsky::verb(number: need.number).run();
             }
             _ => {}
         }
@@ -885,13 +922,19 @@ job KEYS(priority: 30, on_error: OnError::Continue) {
 }
 ```
 
-(`noun` and `verb` look the number up in the attached `Computer`; an unknown one is pinball's OPR
-ERR, not shown.) So a noun's subs and a verb's `run` are in `KEYS`'s context by the call graph,
-their writes are saved at its `goto`, and `KEYS` is their one writer. A failed check in them
-takes `KEYS`'s `Continue`: an alarm, not an abort of the landing for a mistyped key. `MONITOR`, at
-30 too, re-displays a V16 noun every second the same way. `$dsky::show(verb: 16, noun: N60)` from a
-program is a runtime call, repeatable, into pinball's own erasable, as Luminary's `NVSUB` is, so a
-restart that re-enters the state puts the display back.
+`$dsky::noun` and `$dsky::verb` are runtime routines in AGC assembly beside pinball (2.5), declared
+in runtime/interface.moon as `$dsky::show` is, repeatable and allowed in any context. Each walks
+the attached `Computer`'s table for the number and returns the entry, a one-word reference to one
+of its constants. An unknown number returns `$dsky::NO_NOUN` or `$dsky::NO_VERB`, `<stdlib>`
+constants whose `show` and `run` light OPR ERR and whose `load` is `no_load`, so OPR ERR lights as
+in Luminary. The subs a call through the result can reach are still those stored in that field of
+some constant, the union 2.1's calls through references take. So a noun's subs and a verb's `run`
+are in `KEYS`'s context by the call graph, their writes are saved at its `goto`, and `KEYS` is
+their one writer. A failed check in them takes `KEYS`'s `Continue`: an alarm, not an abort of the
+landing for a mistyped key. `MONITOR`, at 30 too, re-displays a V16 noun every second the same
+way. `$dsky::show(verb: 16, noun: N60)` from a program is a runtime call, repeatable, into
+pinball's own erasable, as Luminary's `NVSUB` is, so a restart that re-enters the state puts the
+display back.
 
 ## 5. What stays imported from Luminary
 
@@ -996,13 +1039,13 @@ is what makes the runtime proven (section 11).
 ## 8. What it changes, layer by layer
 
 **Language.** Added: the `job`, `task` and `program` declarations and their keywords (2.6);
-constant records and tables with `for … in`, references without effects in their types, calls
-through them, field defaults, module-level `var`; the three built-in types and four field types,
-and the nine `$core::` intrinsics. `noun`, `verb`, `start` and `shared` leave semantics 1.1.
-crates/syntax gains the three items (a `Comma<Arg>` header, an `Item*` or name-list body),
-`for … in` over a table, and the `[T]` and `sub(…)` type forms. `@interrupt(T5RUPT)`, `@period`
-and `@load_limit` go, into header arguments. New library files: `<stdlib>/job.moon`, `task.moon`,
-`program.moon`, `dsky.moon`.
+constant records and tables, references without effects in their types, calls through them, field
+defaults, module-level `var`; the three built-in types and four field types, and the eight
+`$core::` intrinsics. No loop over a table: the library's walks are runtime assembly (2.5). `noun`,
+`verb`, `start` and `shared` leave semantics 1.1. crates/syntax gains the three items (a
+`Comma<Arg>` header, an `Item*` or name-list body) and the `[T]` and `sub(…)` type forms.
+`@interrupt(T5RUPT)`, `@period` and `@load_limit` go, into header arguments. New library files:
+`<stdlib>/job.moon`, `task.moon`, `program.moon`, `dsky.moon`.
 
 **Semantics.** Section 8 is rewritten: the declarations and their checks (2.2-2.4, 2.6), the
 intrinsics (3.2), `<stdlib>`'s jobs, tasks and timers (4.2, 4.3); 9 and 10 follow 4.5 and 4.4;
@@ -1013,21 +1056,24 @@ sum.
 **Compiler.** Resolve lowers the declarations to `Job`, `Task` and `Program` values, with an owner
 on each block item and the block scope (2.6). Typeck knows the three types as it knows `Option`,
 and checks the headers (2.2). Roots are found from them, module-level code is copied per root, and
-the job, task and resume tables are emitted; `Lir::phase_word` and `Lir.restarts` become a
-per-root list, and the 7-bit phase and its silent spill go. The intrinsics lower to request words
-in staging and to the save's fixed order (3.2); `SELECTP`, `STARTJS` and `ARMTS` are emitted once.
-program.agc.in loses `PROGSTRT`, `SYSMAIN`, `SYSEXIT`, `SLEEPUNT` and the restart table;
-`Body.wakes_at` goes. New IR: the resume word and request words, as place kinds, and a call
-through a reference.
+the job, task, program and resume tables are emitted; `Lir::phase_word` and `Lir.restarts` become
+a per-root list, and the 7-bit phase and its silent spill go. The intrinsics, and the `requests`
+runtime functions declare, lower to request words in staging and to the save's fixed order (3.2);
+`SELECTP`, `STARTJS` and `ARMTS` are emitted once. program.agc.in loses `PROGSTRT`, `SYSMAIN`,
+`SYSEXIT`, `SLEEPUNT` and the restart table; `Body.wakes_at` goes. New IR: the resume word and
+request words, as place kinds, and a call through a reference.
 
 **Runtime.** Section 5.3; runtime/interface.moon loses `$runtime::phase_change`, `start`, `schedule`
-and `sleep`, and gains `SLEEPJOB`, the `$pinball::` calls and the tables' layout.
+and `sleep`, and gains `SLEEPJOB`, the `$pinball::` calls, the `requests` field, the four walks
+(`$sched::start_listed`, `$sched::stop_all`, `$dsky::noun`, `$dsky::verb`) and the tables' layout.
 
 **Tests.** The restart sweep stays the main tool and sweeps more: 1.3, 1.4, the two-job arm program
 (4.4), a program change mid-wait, a `stop` of a job paused at a yield point, one stopped by a task
 mid-body, a GOJAM inside `safe`. tests/runtime/ loses `groups` and `phschngx`, rewrites the
 Executive and Waitlist tests, and gains a GOJAM mid-insert in the timer list and a resume word out
-of range. A deliberately broken restart walk must fail the sweep, as the broken save does today.
+of range, and tests each table walk against the program table and the `Computer`, a GOJAM
+mid-walk among them. A deliberately broken restart walk must fail the sweep, as the broken save
+does today.
 Each step adds its example to examples/ (`jobs.moon`, `tasks.moon`, `programs.moon`, `dsky.moon`).
 
 ## 9. What it costs
@@ -1040,9 +1086,9 @@ Estimates; the build report gives real numbers.
   entry; a few request words a root that makes requests; 4 for the key queue. For 1.1, seven slots
   (`MAIN`, `SERVICER`, `BRAKING` and `ROD` shared, `KEYS`, `MONITOR`, `ABORT`) and the entries come
   to **about 190 words**. `MAIN` and `ABORT` are in no program, so they overlay nothing (2.4).
-- **Fixed.** About 950 words of Executive, Waitlist, phase tables and restart routine go; about 600
+- **Fixed.** About 950 words of Executive, Waitlist, phase tables and restart routine go; about 640
   come back (scheduler 200, timer list 150, restart walk 100, saves and the three request routines
-  100, the key job's Moonshot 50).
+  100, the four table walks 40, the key job's Moonshot 50).
 - **Work.** About what 6a00b67's would be, spent differently: no annotations to design, parse and
   check; instead three declarations and the types they make, header checks, the intrinsics'
   lowering, and the key job moved into Moonshot. The scheduler is small but flight-critical, so its
@@ -1062,9 +1108,11 @@ Nothing built uses jobs, tasks or programs, so no program changes.
    points, `examples/jobs.moon`.
 4. **Tasks**: `task`, `Task`, the task intrinsics, `schedule`, T5, the interrupt checks;
    Checkpoint E.
-5. **Programs and abort**: `program`, `Program`, `$core::select`, `select`, `abort`, `ABORT`, P00.
+5. **Programs and abort**: `program`, `Program`, the program table, `$core::select`, the `requests`
+   field with `$sched::start_listed` and `$sched::stop_all`, `select`, `abort`, `ABORT`, P00.
 6. **The interpreter's areas** (phase 6), then **pinball** (phase 7): the key queue, `KEYS`,
-   `MONITOR`, `Noun`, `Verb`, `Computer`, `confirm`, `examples/dsky.moon`.
+   `MONITOR`, `Noun`, `Verb`, `Computer`, `$dsky::noun` and `$dsky::verb`, `confirm`,
+   `examples/dsky.moon`.
 
 The phase-word spill past 63 points (kb restart-points-past-63-silently-corrupt) is a separate
 fix, needed before step 2 lands.
@@ -1091,7 +1139,7 @@ What Luminary's code gave us, and must now be tested instead:
 
 1. **Grammar**: `job`, `task` and `program` blocks, the only way to write each (7.1, 2.6).
 2. **Built-in types**: `Job`, `Task` and `Program`, whose fields the compiler reads; start, stop,
-   select, timers and restarts in `<stdlib>` on nine `$core::` intrinsics (2.2, 3.2).
+   select, timers and restarts in `<stdlib>` on eight `$core::` intrinsics (2.2, 3.2).
 3. **Scheduler**: our own and static, C (7.2).
 4. **Requests**: made in the body, applied by the save; a stop then a start restarts from `start`
    (3.2).
@@ -1107,6 +1155,11 @@ What Luminary's code gave us, and must now be tested instead:
     moves it (1.6); jobs are singletons with parameterless entries (2.2); a resume word without a
     complement, range-checked (7.3); V30 and V31 dropped (4.1); pinball's keys through a queue of
     4 (4.5); `confirm` polls every 200 ms until phase 7 wakes it on the key (1.5).
+12. **Table walks in assembly**: the library's walks over tables (`select`'s starts and arms,
+    `end_all`'s stops, the key job's noun and verb lookups) are runtime routines in AGC assembly,
+    not Moonshot, so the language has no `for … in` over a table and no `$core::jobs()`, and a
+    `Program`'s jobs and tasks aren't readable from Moonshot. Ryan: "not everything in the stdlib
+    has to be written in the moon language" (2.5, 3.2, 4.5).
 
 **`on_error`, deferred.** A state-level handler (state-exits, option F) would be a header clause,
 `} on_error { … } {`, after `requires` and `exits`, refining the job's `on_error`, which stays the
