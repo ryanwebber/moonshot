@@ -1,9 +1,16 @@
 # Proposal: states that exit, and arms that say where to go next
 
-Status: **draft, for Ryan's review.** Agreed so far in discussion on 27 Dec 2026
-(t:investigate-moonshot-repo-language-desig): named exits (option C below), kept separate from
-`requires … else`, with full code allowed in arms, but no `commit` in them and every path
-ending in `goto`, `done` or `abort`.
+Status: **draft, for Ryan's review.** Agreed in discussion on 27 Dec 2026
+(t:investigate-moonshot-repo-language-desig):
+
+- named exits (option C below), kept separate from `requires … else`;
+- full code in arms, with no `commit`, and every path ending in `goto`, `done`, `abort` or
+  `restart`;
+- `requires` and `exits` in either order;
+- waits become states: `after` and `at` go;
+- tests end in `$tests::pass` or `$tests::fail`;
+- `on_error` handlers (F) are to be discussed once this is built;
+- whether exits can come from an enum: section 3.1 recommends not.
 
 It builds on docs/proposals/restart-model.md (a state is its parameters; `once` and `commit`)
 and on restart model part 3 (`requires` on states, `goto … else`).
@@ -21,8 +28,8 @@ deadline parameter and an `if`. None of it can go in a library, because a state 
 states it names, and a library state can't know the caller's.
 
 This proposal lets a state declare its **exits**, the ways it can end. Each `goto` to it says
-what happens on each one. Library states become possible, and restart safety comes from the
-rules already in place.
+what happens on each one. Library states become possible, and waiting stops being syntax: it's
+a library state too.
 
 ## 2. The model in one paragraph
 
@@ -31,12 +38,13 @@ A state may declare named exits, each with typed values. It ends by taking one o
 on each exit. The compiler checks that every exit is handled. An arm is code that runs **after**
 the target exits, as a state of its own: it sees the exit's values and the caller values it
 mentions, which are taken when the `goto` ran and saved with the target. It can't `commit`, and
-every path through it ends in `goto`, `done` or `abort`. A restart in an arm runs the arm again.
+every path through it ends in `goto`, `done`, `abort` or `restart`. A restart in an arm runs the
+arm again.
 
 ## 3. Declaring exits
 
 ```moonshot
-state await_lock(timeout: duration, until: time) exits {
+state await_lock(until: time) exits {
     locked(alt: Altitude),
     timed_out,
 } {
@@ -46,12 +54,12 @@ state await_lock(timeout: duration, until: time) exits {
     if $clock::now() >= until {
         exit timed_out;
     }
-    goto await_lock(..) after 10cs;
+    goto wait(for: 10cs) then goto await_lock(..);
 }
 ```
 
-- `exits { … }` comes after the parameters and after `requires`, if there is one, and before
-  the body.
+- `exits { … }` and `requires` (part 3) both go between the parameters and the body, in either
+  order.
 - Each exit has a name and, optionally, typed values: `locked(alt: Altitude)`, `timed_out`.
 - **`exit name(values)` ends the state**, like `goto` and `done`. It's allowed only in a state
   that declares that exit, and its values are type-checked like a `goto`'s arguments.
@@ -60,10 +68,33 @@ state await_lock(timeout: duration, until: time) exits {
 - A state with exits can still `goto` itself or other states. The exits stay pending, and
   whoever finally takes one hands control back (section 6).
 
+### 3.1 Exits are the sum type: no `exits SomeEnum`
+
+A list of exits already is an enum: one case per exit, each carrying its own values, matched
+exhaustively by the arms. Two other forms were considered.
+
+- **One exit carrying an enum** works under the rules above, but the caller writes an arm and
+  then a `match` on its value, two levels for one choice:
+
+  ```moonshot
+  state confirm(verb: Verb, noun: Noun) exits { answered(a: Answer) } { … }   // don't
+  goto confirm(…) then { answered(a) => { match a { Answer::Proceed => …, … } } }
+  ```
+
+- **`exits Answer`**, which takes the exits from an enum's variants, would let several states
+  share one set of exits and let a caller hold an answer as a value. But it's a second way to
+  write the same thing, and no state planned so far needs it. A caller that wants the answer as
+  a value says so: `proceed => { goto log(answer: Answer::Proceed); }`.
+
+**Recommendation:** exits are declared only as a list, and the docs and examples use the
+list. One exit carrying an enum isn't an error, because an exit carrying a mode it hands on is
+legitimate, but the examples don't do it. Revisit `exits Answer` if real library states end up
+repeating the same lists.
+
 ## 4. Entering a state that has exits
 
 ```moonshot
-goto await_lock(timeout: 5s, until: $clock::now() + 5s) then {
+goto await_lock(until: $clock::now() + 5s) then {
     locked(alt) => {
         goto descent(alt: alt, rate: r, phase: Phase::Brake);
     }
@@ -75,8 +106,10 @@ goto await_lock(timeout: 5s, until: $clock::now() + 5s) then {
 ```
 
 - `then { … }` is required when the target declares exits, and an error when it doesn't.
-- Arms are exhaustive, like a `match`: each exit is handled exactly once. `_` binds a value
-  you don't need, and `name(..)` ignores all of them.
+- Arms are exhaustive, like a `match`: each exit is handled exactly once. `_` binds a value you
+  don't need, and `name(..)` ignores all of them.
+- **Short form.** When the target has a single exit that carries no values, `then goto X(…);`
+  stands for the one arm: `goto wait(for: 10cs) then goto tick(..);`.
 - Read in order: the arms come after the `goto`, and they run after it, once the target exits.
 
 ### 4.1 With `requires … else`
@@ -84,7 +117,7 @@ goto await_lock(timeout: 5s, until: $clock::now() + 5s) then {
 Both can be written. They run at different times:
 
 ```moonshot
-goto await_lock(timeout: t, until: $clock::now() + t) else {
+goto await_lock(until: $clock::now() + t) else {
     goto abort(alarm: ALM_BAD_TIMEOUT);       // refused: runs now, in this state
 } then {
     locked(alt) => { goto descent(alt: alt, rate: r, phase: Phase::Brake); }
@@ -101,28 +134,30 @@ Part 3's rules for `else` are unchanged.
 
 ## 5. Arms
 
-An arm is code that runs after the target exits. The compiler makes each arm a **state of its own,
-with no name**, written where it's used. Its rules follow from that:
+An arm is code that runs after the target exits. The compiler makes each arm a **state of its
+own, with no name**, written where it's used. Its rules follow from that:
 
 1. **What it sees.** It sees the exit's values (`alt`), and the caller's parameters, `let`s and
    `var`s that it mentions (`r`, `a`). Those caller values are **taken when the `goto` runs**
    and saved with the target. A `var` the caller would have changed later doesn't matter: the
    `goto` ended the caller.
-2. **How it ends.** Every path ends in `goto`, `done`, `abort(…)` or `restart(…)` (section 7).
+2. **`..` in an arm** means the caller's values: in a `goto tick(runs: runs + 1, ..)` written in
+   `tick`, the `..` fills the rest of `tick`'s parameters from the values taken at the goto.
+3. **How it ends.** Every path ends in `goto`, `done`, `abort(…)` or `restart(…)` (section 7).
    It can't fall through, because there's nothing after it to fall into.
-3. **No `commit`.** An arm may call repeatable subs, and its `let`s, `var`s and loops work as
+4. **No `commit`.** An arm may call repeatable subs, and its `let`s, `var`s and loops work as
    anywhere else. Something that must happen once belongs in a named state, where the
    reader sees it.
-4. **On restart.** A restart while an arm runs runs the arm again from its start, with the same
+5. **On restart.** A restart while an arm runs runs the arm again from its start, with the same
    exit values and saved caller values. With no `commit` in it, that's always safe.
-5. **Nesting.** An arm may itself `goto X(…) then { … }`. Section 6 says what that saves.
+6. **Nesting.** An arm may itself `goto X(…) then { … }`. Section 6 says what that saves.
 
 The build report lists, for each `goto … then`, the caller values it saves and their words of
 erasable memory. Mentioning a caller value in an arm costs memory, and the report is where
 that shows.
 
 **Diagnostics name arms by place:** `descent.then.locked` (the state, `then`, the exit), in
-errors, restart traces and the DSKY's restart display.
+errors, restart traces, `restart-at:` lines and the DSKY's restart display.
 
 ## 6. What's saved, and why it's bounded
 
@@ -130,16 +165,16 @@ errors, restart traces and the DSKY's restart display.
   it came from (one word) and the caller values that site's arms use.
 - **`exit locked(alt: h)` hands control back.** It saves the arm's state: the exit values plus the
   saved caller values, and makes the arm current, in one journaled save like any `goto`. The
-  return is used up. There's no stack, because an arm always ends in a `goto`, `done` or
-  `abort`, never back into the target.
-- **A state with exits can hand them on.** If `await_lock` does `goto X(…) then { … }` and one of
-  those arms does `exit locked(…)`, then `await_lock`'s own return is one of the values that
-  arm uses. It's saved with `X`, like any other.
+  return is used up. There's no stack, because an arm always ends in a `goto`, `done`, `abort`
+  or `restart`, never back into the target.
+- **A state with exits can hand them on.** If `await_lock` does `goto wait(…) then goto
+  await_lock(..)`, its own return is among the caller values that arm uses, so it's saved with
+  `wait` and comes back unchanged.
 - **Bounded memory.** The compiler sees the whole program, so it sizes each state's return area to
   the largest set any call site needs. **A cycle is an error:** a state that, through arms that
-  take exits, is called with `then` from inside itself would need unbounded memory (new code).
-  A plain self-`goto` (`goto await_lock(..) after 10cs`) doesn't save a new return. It keeps the
-  one there.
+  take exits, is called with `then` from inside itself would need unbounded memory (E0425).
+  A target re-entered from its own arms with `..`, like `await_lock` above, doesn't grow
+  anything: the same return goes round.
 
 How it's built:
 - **Lowering.** Each call site's arms are states the compiler generates, and `exit k(…)` is a
@@ -159,40 +194,97 @@ goto restart(alarm: 0o1202);         // a deliberate software restart (BAILOUT)
   with no new keywords.
 - **`abort` is always safe after a `commit`.** Nothing restarts, so nothing can fire twice.
   `restart` after a `commit` is E0412, since the restart would run the commit again.
-- **`alarm(code)` stays a call.** It records a code and the state carries on.
+- **`alarm(code)` stays a call.** It records a code and the state carries on. `check` stays too:
+  both are expressions inside a state, not ways out of one.
 - **A failed check under the `abort` policy** behaves as if it did `goto abort(alarm: code)`.
   This changes nothing at runtime, but it gives the docs one story.
 
-## 8. What a library can now offer
+## 8. Waits are states: `after` and `at` go
 
 ```moonshot
-// runtime library sketches; the real ones come with the phases that build their hardware
-state wait(time: duration) exits { elapsed } { … }
-state $dsky::confirm(verb: Verb, noun: Noun) exits { proceed, terminate } { … }       // V50/V06
-state $radar::await_lock(timeout: duration) exits { locked(alt: Altitude), timed_out } { … }
+state wait(for: duration) exits { elapsed }      // built in
+state wait_until(time: time) exits { reached }   // built in
+
+goto wait(for: 50ms) then goto settle(samples: samples + 1);
+goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tick_at: tick_at + 1s);
 ```
 
-That covers semantics 9.4's crew dialogue and the bounded waiting loops that
-restart-model.md section 8 left open. A library state is just a state with exits, so programs can
-write their own the same way.
+- **The two are built into the runtime library** and lower to what `after` and `at` lower to
+  today: a Waitlist wake task, then `JOBSLEEP` (semantics 7).
+- **`wait(for: d)` saves its deadline, not `d`.** The goto works out `now + d` (wrapping, so it
+  can't fail) and saves that, so a restart while waiting re-arms the wait for the time that's
+  left. It doesn't start the timer again. `wait_until` takes a `time` and is checked, as `at` is.
+- **The restart behaviour doesn't change.** A restart during the wait waits out the rest; a
+  restart after waking runs the arm without waiting again.
+- **What it fixes.** Today the wake time is saved with the target's arguments, which is how a
+  self-goto could read a parameter it was changing (wake_kept.moon, the copying fix in part 2).
+  Now the wake time is just `wait`'s argument.
+- **What it costs.** Nothing at runtime: the arm's saved caller values are the words the target's
+  arguments use today. In the source, `then goto` is longer than `after`.
+- **Steady cadence** uses `wait_until(time: due)` with `due + period` handed on, as now. A
+  `wait(for:)` loop drifts by the body's run time.
+
+## 9. Tests end in a state
+
+```moonshot
+goto $tests::pass;
+goto $tests::fail(code: 2);     // e.g. wake_kept.moon's "woke late", instead of a slot and an expect: line
+```
+
+- `$tests::pass` ends the program like `done`, and the harness reports it.
+- `$tests::fail(code:)` ends it as failed, with the code in the run output. A program test fails
+  on it whatever its `expect:` lines say.
+- `$tests::set_raw` and `expect:` lines stay, for values the test checks from outside.
+- The harness lines (`restart-at:`, `expect-error:`, `expect-alarm:`, `on-error:`) stay comments,
+  because they tell the harness what to do to the program, which states can't.
+- A program test that ends in `done` stays valid: that's a pass if its `expect:` lines hold.
+
+## 10. What a library can now offer
+
+```moonshot
+// sketches; the real ones come with the phases that build their hardware
+state wait(for: duration) exits { elapsed }
+state wait_until(time: time) exits { reached }
+state $dsky::confirm(verb: Verb, noun: Noun) exits { proceed, terminate }      // V50/V06, phase 7
+state $dsky::enter(noun: Noun) exits { entered(value: int), terminated }
+state $job::await(event: Event, until: time) exits { signalled, timed_out }    // phase 4
+state $radar::await_lock(until: time) exits { locked(alt: Altitude), timed_out }
+```
+
+- That covers semantics 9.4's crew dialogue, and phase 4 needs no waiting keyword.
+- A library state is just a state with exits, so programs write their own the same way.
 
 **Not covered:** a library state that takes the condition to wait for. There are no function
 values, so one `poll(until: f)` can't serve every condition. Each condition gets its own small
 state.
 
-## 9. Options considered
+## 11. What this trims
+
+- **`after` and `at`** (section 8), with the wake-time copying in the save.
+- **Waiting keywords for phase 4** are never added: `$job::await` is a state.
+- **Crew-dialogue builtins** planned in semantics 9.4 become `$dsky` states.
+- **Kept:**
+  - `done`, the one way to end with nothing next;
+  - `alarm` and `check`, which stay expressions inside a state;
+  - phases (semantics 6.3), which keep a long procedure's restart points inside one state.
+
+## 12. Options considered
 
 - **A. State values as arguments** (`then: state`): data can only flow in, and inside the
   library a `goto then` doesn't name its target.
 - **B. State values with holes** (`locked: descent(alt: _, …)`): data flows out, but long argument
   lists with holes read badly. C does the same with names.
-- **D. A state that returns (async/await)**: `let alt = await await_lock(…)`. Code after it
-  spans a restart, so its locals would be saved without the reader seeing it. That's what
-  removing `yield` fixed.
-- **E. Compile-time state parameters**: this is how C can be built (section 6), not syntax of its own.
-- **F. Error handlers on the state** (`on_error: hold(…)`): useful alongside C, and left open.
+- **D. A state that returns (async/await)**: `let alt = await await_lock(…)`. Code after it spans
+  a restart, so its locals would be saved without the reader seeing it. That's what removing
+  `yield` fixed.
+- **E. Compile-time state parameters**: this is how C can be built (section 6), not syntax of its
+  own.
+- **F. Error handlers on a state**, `state descent(…) on_error(code) => hold(alt: alt) { … }`:
+  where the program is decides how a failed check recovers, with the job's policy as the fallback.
+  It fits the arm machinery. **To be discussed once exits are built**, alongside phase 4's
+  `on_error`, so there's one way to do it.
 
-## 10. New diagnostics (codes provisional)
+## 13. New diagnostics (codes provisional)
 
 | Code | Rule |
 |---|---|
@@ -202,22 +294,26 @@ state.
 | E0423 | a path through an arm doesn't end in `goto`, `done`, `abort` or `restart` |
 | E0424 | `commit` in an arm |
 | E0425 | a cycle of `goto … then` through exits: unbounded saved returns |
+| E0426 | `then goto X(…);` where the target has more than one exit, or its exit has values |
 
-## 11. Open
+`after` and `at` get a removal error that points at `wait` and `wait_until`, like the retired
+`[values]`.
 
-- **Order of `requires` and `exits`** in a state's header. This draft puts `requires` first.
-- **Whether `exit` may carry a wait,** like `exit locked(alt: h) after 2cs`.
-- **Typed exits in records or enums,** for a state with many similar exits.
-- **F (error handlers on states).**
-
-## 12. Order of work
+## 14. Order of work
 
 After restart model part 3 (`requires`, `goto … else`) merges:
 1. **`abort` and `restart` as runtime states** (section 7). This is small, and part 3's `else`
    blocks want it.
-2. **Exits, `exit`, `goto … then` and arms** (sections 3–6, 10), with:
+2. **Exits, `exit`, `goto … then` and arms** (sections 3–6, 13), with:
    - an example in examples/ (a radar-lock wait with a timeout);
    - restart programs under tests/programs/restart/ with an exit, an arm and a nested `then`, so
      the sweep covers arms;
-   - the build report's saved-value table;
-   - semantics.md updates, including 9.4 rewritten on top of it, for phase 7's DSKY.
+   - the build report's saved-value table.
+3. **Waits as states** (section 8):
+   - `wait` and `wait_until`;
+   - every `after` and `at` in examples/, tests/ and the docs moved over;
+   - the wake time taken out of the save;
+   - the removal error.
+4. **`$tests::pass` and `$tests::fail`** (section 9), with the harness change and the tests
+   that write flag slots moved over.
+5. **semantics.md**: sections 6, 7, 9.4 and 10 rewritten on top of this.
