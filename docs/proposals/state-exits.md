@@ -59,7 +59,7 @@ state await_lock(until: time) exits {
 }
 ```
 
-- `exits { … }` and `requires` (part 3) both go between the parameters and the body, in either
+- `exits { … }` and `requires { … }` (part 3) both go between the parameters and the body, in either
   order.
 - Each exit has a name and, optionally, typed values: `locked(alt: Altitude)`, `timed_out`.
 - **`exit name(values)` ends the state**, like `goto` and `done`. It's allowed only in a state
@@ -103,9 +103,10 @@ state descent(
     alt: Altitude,
     rate: Rate,
     phase: Phase,
-) requires rate_is_negative(rate: rate)
-  requires alt > 0m
-  exits {
+) requires {
+    rate_is_negative(rate: rate),
+    alt > 0m,
+} exits {
     landed,
     aborted(code: AlarmCode),
 } {
@@ -113,9 +114,14 @@ state descent(
 }
 ```
 
-- Every list (parameters, exits, exit values, goto arguments, arms) takes a trailing comma.
-- A state may have several `requires` clauses, and all of them must hold (part 3). Each is
-  proven or checked on its own.
+- Every header clause is a keyword and a braced, comma-separated list: `requires { … }`,
+  `exits { … }`. Braces are always required, even for one item (`requires { x > 0 }`), so
+  there is one way to write it and the parser never has to guess where a condition ends and the
+  body begins. A state has at most one of each clause (approved by Ryan, 27 Dec, 21:42).
+- Every list (parameters, requires, exits, exit values, goto arguments, arms) takes a trailing
+  comma.
+- All the conditions in `requires { … }` must hold (part 3). Each is proven or checked on its
+  own.
 - Newlines carry no meaning anywhere in the header, so other layouts parse too; the examples and
   docs use this one once a header doesn't fit one line. The same goes for `} else {` and
   `} then {` after a `goto`.
