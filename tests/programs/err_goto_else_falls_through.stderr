@@ -1,0 +1,10 @@
+error[E0812]: this `else` can reach its end without leaving the state
+ --> tests/programs/err_goto_else_falls_through.moon:7:5
+  |
+7 |     }
+  |     ^ a path gets here
+  |
+  = note: the `else` runs instead of the `goto`, so nothing may follow it
+  = help: end every path with `goto` or `done;`: `alarm(…)` records an alarm and goes on
+
+error: could not compile: 1 error

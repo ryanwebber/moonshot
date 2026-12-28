@@ -1,0 +1,16 @@
+warning[W0007]: the `requires` of `step` always holds here, so this `else` never runs
+ --> tests/programs/warn_else_never_runs.moon:9:5
+  |
+9 |     goto step(n: 1) else {
+  |     ^^^^^^^^^^^^^^^^^^^^^^ its arguments always meet it
+  |
+  = help: leave out the `else`
+
+warning[W0007]: the `requires` of `last` always holds here, so this `else` never runs
+  --> tests/programs/warn_else_never_runs.moon:16:9
+   |
+16 |         goto last(n: n + 1) else {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^ the `if` around it tests it already
+   |
+   = help: leave out the `else`
+

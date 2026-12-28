@@ -27,7 +27,7 @@ the analyses.
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
 | E0107 | A parameter is declared once | `err_duplicate_parameter` |
 | E0108 | A state can't be called; states are entered with `goto` (phase 3) | `err_call_to_state` |
-| E0109 | `main` must be a state with no parameters: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters` |
+| E0109 | `main` must be a state with no parameters and no `requires`: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters`, `err_requires_on_main` |
 | E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch`, `err_match_arm_types`, `err_record_type` |
 | E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand. A state's parameters are read-only too: `goto` gives the next state new ones | `err_assign_to_let`, `err_asm_writes_parameter`, `err_assign_state_param` |
 | E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). A ranged type (semantics 2.5) also holds every value the other range has: a wider one needs `clamp` or `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp`, `err_match_arm_types`, `err_const_type`, `err_ranged_types` |
@@ -97,11 +97,18 @@ the analyses.
 | E0805 | `goto` names a state, of the program's | `err_goto_not_a_state` |
 | E0808 | `goto S(a: x, ..)` keeps the other parameters of the state it is in, so it goes only to that state (semantics 6.2) | `err_goto_rest_other_state` |
 | E0809 | `goto` waits `after` a time or `at` one: `goto S() after 2s;`, `goto S() at t;` (semantics 6.3) | `err_goto_wait_word` |
+| E0810 | A state's `requires` is repeatable: it reads only the state's parameters and calls only repeatable subs, with no `commit`, `once` call or plain `@asm` (semantics 6.5) | `err_requires_not_repeatable` |
+| E0811 | A plain `goto` into a state with a `requires` must be proven to meet it, by range analysis or by an `if` around it that tests the same thing; otherwise write `goto S(…) else { … }` (semantics 6.5) | `err_requires_unproven` |
+| E0812 | Every path through a `goto … else` block leaves the state, by `goto` or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
+| E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
+| E0814 | A state's `requires` is one braced list, `requires { a, b }`: not a bare `requires a`, and not given twice (semantics 6.5) | `err_requires_clause` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |
 | W0004 | A sub declared `once` commits nothing. The declaration may be deliberate, but it's probably stale | `warn_once_never_commits` |
 | W0005 | `commit` around a repeatable call, or a `commit { … }` block with nothing `once` in it, isn't needed | `warn_unneeded_commit` |
+| W0006 | A state's `requires` is always false, so no `goto` can enter it (semantics 6.5) | `warn_requires_never_holds` |
+| W0007 | The `else` of a `goto … else` never runs: range analysis or an `if` around it proves the arguments meet the `requires` (semantics 6.5) | `warn_else_never_runs` |
 
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.

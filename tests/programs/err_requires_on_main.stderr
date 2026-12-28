@@ -1,0 +1,9 @@
+error[E0109]: `main` has a `requires`, but the program starts in it with no `goto`
+ --> tests/programs/err_requires_on_main.moon:2:15
+  |
+2 | state main () requires { true } {
+  |               ^^^^^^^^^^^^^^^^^ nothing checks this
+  |
+  = help: leave out the `requires`
+
+error: could not compile: 1 error

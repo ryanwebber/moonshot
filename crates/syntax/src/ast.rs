@@ -25,6 +25,10 @@ pub enum ItemKind {
     State {
         name: Ident,
         params: Vec<Param>,
+        /// `state s(…) requires { a, b } { … }`: what the arguments of a `goto` into it must
+        /// meet, every one of them. One clause, but the parser takes several, and bare ones, for
+        /// resolve to report (E0814).
+        requires: Vec<RequiresClause>,
         body: Block,
     },
     Sub {
@@ -37,16 +41,9 @@ pub enum ItemKind {
         body: Block,
     },
     /// `type X = …;`.
-    Type {
-        name: Ident,
-        def: TypeDef,
-    },
+    Type { name: Ident, def: TypeDef },
     /// `const X: T = …;`: a named value, known at compile time.
-    Const {
-        name: Ident,
-        ty: TypeRef,
-        value: Expr,
-    },
+    Const { name: Ident, ty: TypeRef, value: Expr },
 }
 
 impl Item {
@@ -174,12 +171,14 @@ pub enum StmtKind {
     /// `goto S(args)`: save state `S` with these arguments, named as in a call, and run it.
     /// `rest` is the span of a `..` after them, which keeps every parameter not named. With
     /// `wait`, `goto S(…) after d` or `goto S(…) at t`: the word is `after` or `at`, which are
-    /// contextual keywords, and resolution checks it.
+    /// contextual keywords, and resolution checks it. With `else_`, `goto S(…) else { … }`: the
+    /// block runs instead when the arguments don't meet `S`'s `requires`.
     Goto {
         state: Path,
         args: Vec<Arg>,
         rest: Option<Span>,
         wait: Option<(Ident, Expr)>,
+        else_: Option<Block>,
     },
     /// `if c { … } else { … }`. An `else if` is an `else` block holding one `if`.
     If {
@@ -534,4 +533,12 @@ pub(crate) fn prepend<T>(first: T, rest: Option<Vec<T>>) -> Vec<T> {
     let mut v = rest.unwrap_or_default();
     v.insert(0, first);
     v
+}
+
+/// `requires { a, b }` in a state's header, or the bare `requires a`, which is an error.
+#[derive(Debug, Clone)]
+pub struct RequiresClause {
+    pub conds: Vec<Expr>,
+    pub braced: bool,
+    pub span: Span,
 }

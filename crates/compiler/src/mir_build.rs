@@ -2,6 +2,8 @@
 //! flow into blocks. It also reports the paths that run off the end of a body without a
 //! `return` value or a `done` (E0207, E0503).
 
+use std::{collections::HashSet, mem};
+
 use agc::arith::{self, Fixed};
 use syntax::{
     Code, Diagnostic, Diagnostics, Span,
@@ -10,13 +12,14 @@ use syntax::{
 
 use crate::{
     alarm::Check,
+    guard,
     hir::{
         self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Guard, Hir, LocalId, LocalKind, LogicOp,
         PatternKind, StmtKind, UnOp,
     },
     mir::{
-        self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Part, Place, Rvalue, SlotDecl, SlotId, SlotKind, Stmt,
-        Terminator,
+        self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Part, Place, RequiresCheck, Rvalue, SlotDecl, SlotId,
+        SlotKind, Stmt, Terminator,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types},
@@ -26,13 +29,19 @@ use crate::{
 pub fn build(hir: &Hir, types: &Types, interner: &mut Interner, diagnostics: &mut Diagnostics) -> Mir {
     // One body per function, in the same order.
     let body_of: IndexVec<FnId, BodyId> = hir.fns.ids().map(|f| BodyId::new(f.index())).collect();
+    let mut requires_checks = Vec::new();
     let bodies: IndexVec<BodyId, Body> = hir
         .fns
         .ids()
-        .map(|id| build_body(hir, types, &body_of, id, interner, diagnostics))
+        .map(|id| build_body(hir, types, &body_of, id, interner, diagnostics, &mut requires_checks))
         .collect();
     let main = body_of[hir.main];
-    Mir { bodies, body_of, main }
+    Mir {
+        bodies,
+        body_of,
+        main,
+        requires_checks,
+    }
 }
 
 struct Builder<'a> {
@@ -47,6 +56,14 @@ struct Builder<'a> {
     locals: Vec<Option<SlotId>>,
     blocks: IndexVec<BlockId, Block>,
     current: BlockId,
+    /// The `requires` clauses an enclosing `if` proves, by `goto` and index, which check nothing.
+    guarded: HashSet<(Span, usize)>,
+    /// Each `goto` that checks a `requires`.
+    checks: Vec<RequiresCheck>,
+    /// Where each `goto … else` block ends, which must be unreachable (E0812).
+    else_ends: Vec<(BlockId, Span)>,
+    /// The `goto … else`s whose `if` proves the check, so that their `else` never runs (W0007).
+    guarded_else: Vec<(FnId, Span)>,
 }
 
 fn build_body(
@@ -56,6 +73,7 @@ fn build_body(
     id: FnId,
     interner: &mut Interner,
     diagnostics: &mut Diagnostics,
+    requires_checks: &mut Vec<RequiresCheck>,
 ) -> Body {
     let f = &hir.fns[id];
     let mut b = Builder {
@@ -68,6 +86,10 @@ fn build_body(
         locals: vec![None; f.locals.len()],
         blocks: IndexVec::new(),
         current: BlockId::new(0),
+        guarded: guard::guarded(hir, id),
+        checks: Vec::new(),
+        else_ends: Vec::new(),
+        guarded_else: Vec::new(),
     };
     b.current = b.blocks.push(Block::new(f.body.end));
 
@@ -81,6 +103,7 @@ fn build_body(
         b.terminate(Terminator::Return { value: None, span: end });
     }
     let fall_off = b.current;
+    let (checks, else_ends, guarded_else) = (b.checks, b.else_ends, b.guarded_else);
 
     let body = Body {
         kind: f.kind.into(),
@@ -93,10 +116,41 @@ fn build_body(
         blocks: b.blocks,
         span: f.span,
     };
-    if matches!(body.blocks[fall_off].term, Terminator::Unreachable { .. }) && body.reachable()[fall_off] {
+    let reachable = body.reachable();
+    for (end, span) in else_ends {
+        if matches!(body.blocks[end].term, Terminator::Unreachable { .. }) && reachable[end] {
+            diagnostics.emit(
+                Diagnostic::error(
+                    Code::GotoElseFallsThrough,
+                    "this `else` can reach its end without leaving the state",
+                    span,
+                    "a path gets here",
+                )
+                .with_note("the `else` runs instead of the `goto`, so nothing may follow it")
+                .with_help("end every path with `goto` or `done;`: `alarm(…)` records an alarm and goes on"),
+            );
+        }
+    }
+    for (state, span) in guarded_else {
+        let name = hir.qualified_name(state, interner);
+        diagnostics.warn(else_never_runs(&name, span, "the `if` around it tests it already"));
+    }
+    if matches!(body.blocks[fall_off].term, Terminator::Unreachable { .. }) && reachable[fall_off] {
         diagnostics.emit(falls_off(f, interner, end));
     }
+    requires_checks.extend(checks);
     body
+}
+
+/// W0007: a `goto … else` whose check can't fail, for the reason `why`.
+pub fn else_never_runs(name: &str, span: Span, why: &str) -> Diagnostic {
+    Diagnostic::warning(
+        Code::ElseNeverRuns,
+        format!("the `requires` of `{name}` always holds here, so this `else` never runs"),
+        span,
+        why,
+    )
+    .with_help("leave out the `else`")
 }
 
 /// A path reaches the end of a sub that returns a value, or of a state.
@@ -344,7 +398,12 @@ impl Builder<'_> {
                 self.end_path(Terminator::Return { value, span });
             }
             StmtKind::Done => self.end_path(Terminator::Done { span }),
-            StmtKind::Goto { state, args, wake } => {
+            StmtKind::Goto {
+                state,
+                args,
+                wake,
+                else_,
+            } => {
                 let mut args = self.args(*state, args);
                 if *state == self.id {
                     // The save writes the parameters in turn, so it mustn't read one it may
@@ -383,7 +442,86 @@ impl Builder<'_> {
                     });
                     *t = Operand::Slot(temp);
                 }
-                let state = self.body_of[*state];
+                let target = *state;
+                let state = self.body_of[target];
+                let target_fn = &self.hir.fns[target];
+                let checked: Vec<(usize, &hir::Expr)> = target_fn
+                    .requires
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| !self.guarded.contains(&(span, i)))
+                    .collect();
+                if checked.is_empty() {
+                    if else_.is_some() && !target_fn.requires.is_empty() {
+                        self.guarded_else.push((target, span));
+                    }
+                    self.end_path(Terminator::GotoState { state, args, wake, span });
+                    return;
+                }
+                // The check runs on the arguments, before the save: each clause as if in the
+                // state, with each parameter the slot of its argument, and each failing to a
+                // block of its own, so that range analysis says which ones can fail.
+                let mut locals = vec![None; target_fn.locals.len()];
+                for (p, &arg) in target_fn.params().zip(&args) {
+                    let slot = match arg {
+                        Operand::Slot(s) => s,
+                        _ => {
+                            let temp = self.temp(target_fn.locals[p].ty, span);
+                            self.push(Stmt::Assign {
+                                dst: Place::Slot(temp),
+                                rv: Rvalue::Use(arg),
+                                span,
+                            });
+                            temp
+                        }
+                    };
+                    locals[p.index()] = Some(slot);
+                }
+                let outer = (mem::replace(&mut self.f, target_fn), mem::replace(&mut self.locals, locals));
+                let mut fails = Vec::new();
+                for (i, requires) in checked {
+                    let next = self.new_block(span);
+                    let fail = self.new_block(requires.span);
+                    self.cond(requires, next, fail);
+                    fails.push((i, fail));
+                    self.current = next;
+                }
+                (self.f, self.locals) = outer;
+                let pass = self.current;
+                self.checks.push(RequiresCheck {
+                    body: self.body_of[self.id],
+                    pass,
+                    fails: fails.clone(),
+                    span,
+                    state: target,
+                    has_else: else_.is_some(),
+                });
+                match else_ {
+                    Some(else_) => {
+                        let start = self.new_block(else_.end);
+                        for &(_, fail) in &fails {
+                            self.current = fail;
+                            self.goto(start, span);
+                        }
+                        self.current = start;
+                        self.block(else_);
+                        self.else_ends.push((self.current, else_.end));
+                    }
+                    // Without an `else`, each clause must be proven: its failing edge must be
+                    // dead (E0811), and goes to the same save so that the MIR is whole.
+                    None => {
+                        for &(_, fail) in &fails {
+                            self.current = fail;
+                            self.terminate(Terminator::GotoState {
+                                state,
+                                args: args.clone(),
+                                wake,
+                                span,
+                            });
+                        }
+                    }
+                }
+                self.current = pass;
                 self.end_path(Terminator::GotoState { state, args, wake, span });
             }
             StmtKind::Asm { op, operand, effect } => {

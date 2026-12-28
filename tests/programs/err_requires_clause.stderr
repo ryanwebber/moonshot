@@ -1,0 +1,18 @@
+error[E0814]: a `requires` takes its conditions in braces
+ --> tests/programs/err_requires_clause.moon:9:21
+  |
+9 | state bare (n: int) requires n > 0 {
+  |                     ^^^^^^^^^^^^^^ no braces
+  |
+  = help: write `requires { … }`, with a comma between conditions
+
+error[E0814]: `twice` has a second `requires`
+  --> tests/programs/err_requires_clause.moon:13:41
+   |
+13 | state twice (n: int) requires { n > 0 } requires { n < 10 } {
+   |                                         ^^^^^^^^^^^^^^^^^^^ a second clause
+   |                      ------------------ the first
+   |
+   = help: put every condition in the one `requires { … }`, with a comma between them
+
+error: could not compile: 2 errors

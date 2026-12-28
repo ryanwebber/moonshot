@@ -63,6 +63,7 @@ pub fn resolve<'ast>(
         reported: None,
         commit: None,
         first_action: None,
+        in_requires: None,
     };
 
     let entry_module = cx.add_module(ModuleName::Entry, entry);
@@ -94,6 +95,10 @@ pub fn resolve<'ast>(
     }
     for &(id, item) in &fns {
         cx.resolve_signature(id, item);
+    }
+    // Before any body, so that each `goto` knows whether its state has one.
+    for &(id, item) in &fns {
+        cx.resolve_requires(id, item);
     }
     for (id, item) in fns {
         cx.resolve_body(id, item);
@@ -199,6 +204,9 @@ struct Resolver<'a, 'ast> {
     commit: Option<bool>,
     /// The first `once` action of the body being resolved.
     first_action: Option<Span>,
+    /// Resolving the `requires` of this state: it runs at every `goto` into it, so it may not
+    /// commit or call a `once` sub (E0810).
+    in_requires: Option<FnId>,
 }
 
 /// The locals in scope while resolving a body: later entries shadow earlier ones.
@@ -291,6 +299,7 @@ impl<'ast> Resolver<'_, 'ast> {
             effect,
             param_count,
             ret,
+            requires: Vec::new(),
             locals,
             body: hir::Block {
                 stmts: Vec::new(),
@@ -881,6 +890,77 @@ impl<'ast> Resolver<'_, 'ast> {
         TyId::ERROR
     }
 
+    /// A state's `requires`, whose conditions see only the state's parameters. `main` can't have
+    /// one: nothing goes to it. A state has one clause, braced (E0814).
+    fn resolve_requires(&mut self, id: FnId, item: &ast::Item) {
+        let ast::ItemKind::State { name, requires, .. } = &item.kind else {
+            return;
+        };
+        let Some(first) = requires.first() else {
+            return;
+        };
+        for clause in requires.iter().filter(|c| !c.braced) {
+            self.error(
+                Diagnostic::error(
+                    Code::RequiresClause,
+                    "a `requires` takes its conditions in braces",
+                    clause.span,
+                    "no braces",
+                )
+                .with_help("write `requires { … }`, with a comma between conditions"),
+            );
+        }
+        for clause in &requires[1..] {
+            self.error(
+                Diagnostic::error(
+                    Code::RequiresClause,
+                    format!("`{}` has a second `requires`", name.name),
+                    clause.span,
+                    "a second clause",
+                )
+                .with_secondary(first.span, "the first")
+                .with_help("put every condition in the one `requires { … }`, with a comma between them"),
+            );
+        }
+        let f = &self.fns[id];
+        let scope = Scope {
+            module: f.module,
+            f: id,
+            names: f.params().map(|p| (f.locals[p].name, p)).collect(),
+        };
+        if f.module == ModuleId::ENTRY && name.name == "main" {
+            self.error(
+                Diagnostic::error(
+                    Code::BadMain,
+                    "`main` has a `requires`, but the program starts in it with no `goto`",
+                    first.span,
+                    "nothing checks this",
+                )
+                .with_help("leave out the `requires`"),
+            );
+        }
+        self.in_requires = Some(id);
+        let conds = requires.iter().flat_map(|c| &c.conds);
+        let exprs = conds.map(|r| self.resolve_expr(&scope, r)).collect();
+        self.in_requires = None;
+        self.fns[id].requires = exprs;
+    }
+
+    /// E0810: an action in a `requires`, which runs again at every `goto`.
+    fn action_in_requires(&mut self, state: FnId, span: Span, what: String) {
+        let name = self.fn_name(state);
+        self.error(
+            Diagnostic::error(
+                Code::RequiresNotRepeatable,
+                format!("the `requires` of `{name}` {what}"),
+                span,
+                "not repeatable",
+            )
+            .with_note("a `requires` is checked at every `goto` into the state, before anything is saved")
+            .with_help("check only the parameters, with repeatable subs"),
+        );
+    }
+
     fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
         let body = match &item.kind {
             ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
@@ -1129,9 +1209,13 @@ impl<'ast> Resolver<'_, 'ast> {
                 }
                 StmtKind::Done
             }
-            ast::StmtKind::Goto { state, args, rest, wait } => {
-                self.resolve_goto(scope, state, args, *rest, wait.as_ref(), stmt.span)?
-            }
+            ast::StmtKind::Goto {
+                state,
+                args,
+                rest,
+                wait,
+                else_,
+            } => self.resolve_goto(scope, state, args, *rest, wait.as_ref(), else_.as_ref(), stmt.span)?,
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm, stmt.span)?,
             ast::StmtKind::Commit(_) => unreachable!("`resolve_block` takes a `commit` block apart"),
             ast::StmtKind::Error => return None,
@@ -1409,6 +1493,14 @@ impl<'ast> Resolver<'_, 'ast> {
             *acted = true;
             return;
         }
+        if let Some(state) = self.in_requires {
+            let what = match callee {
+                Some(callee) => format!("calls `{}`, which is `once`", self.fn_name(callee)),
+                None => "runs a plain `@asm`".to_string(),
+            };
+            self.action_in_requires(state, span, what);
+            return;
+        }
         let d = match callee {
             Some(callee) => {
                 let name = self.fn_name(callee);
@@ -1455,6 +1547,10 @@ impl<'ast> Resolver<'_, 'ast> {
         let mut kind = None;
         let acted = self.in_commit(|cx| kind = Some(cx.resolve_call(scope, callee, args, span)));
         let kind = kind.expect("resolved above");
+        if let Some(state) = self.in_requires {
+            self.action_in_requires(state, span, "commits".to_string());
+            return ExprKind::Error(self.reported());
+        }
         if !acted && !matches!(kind, ExprKind::Error(_)) {
             self.unneeded_commit(span, "this call is repeatable");
         }
@@ -1859,6 +1955,7 @@ impl<'ast> Resolver<'_, 'ast> {
     /// in a call. `goto S(a: x, ..)` keeps the parameters it doesn't name, so only a state can
     /// write it of itself. `after d` waits until now plus `d`, `at t` until `t` (semantics 9).
     /// `None` once an error is reported.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one `goto`")]
     fn resolve_goto(
         &mut self,
         scope: &Scope,
@@ -1866,9 +1963,12 @@ impl<'ast> Resolver<'_, 'ast> {
         args: &[ast::Arg],
         rest: Option<Span>,
         wait: Option<&(ast::Ident, ast::Expr)>,
+        else_: Option<&ast::Block>,
         span: Span,
     ) -> Option<StmtKind> {
         let wake = wait.map(|(_, value)| self.resolve_expr(scope, value));
+        let else_span = else_.map(|block| block.span);
+        let else_ = else_.map(|block| self.resolve_block(&mut scope.clone(), block));
         if self.fns[scope.f].kind == FnKind::Sub {
             let name = self.fn_name(scope.f);
             self.error(
@@ -2008,7 +2108,26 @@ impl<'ast> Resolver<'_, 'ast> {
             },
             _ => None,
         };
-        reported.is_none().then_some(StmtKind::Goto { state, args, wake })
+        if let Some(else_span) = else_span.filter(|_| self.fns[state].requires.is_empty()) {
+            reported = Some(
+                self.error(
+                    Diagnostic::error(
+                        Code::GotoElseNoRequires,
+                        format!("`{name}` has no `requires`, so this `else` never runs"),
+                        else_span,
+                        "nothing to check",
+                    )
+                    .with_secondary(defined, "declared here, with no `requires`")
+                    .with_help("leave out the `else`"),
+                ),
+            );
+        }
+        reported.is_none().then_some(StmtKind::Goto {
+            state,
+            args,
+            wake,
+            else_,
+        })
     }
 
     /// The arguments of a call that failed before them, resolved only for the errors in them.

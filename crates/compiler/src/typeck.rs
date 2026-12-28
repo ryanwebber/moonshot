@@ -68,6 +68,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         let mut locals = mem::take(&mut f.locals);
         let end = f.body.end;
         let body = mem::replace(&mut f.body, Block { stmts: Vec::new(), end });
+        let requires = mem::take(&mut f.requires);
         let mut checker = Checker {
             fns: &hir.fns,
             params: &params,
@@ -78,10 +79,12 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             f: id,
             locals: &mut locals,
         };
+        let requires = requires.into_iter().map(|r| checker.requires(r)).collect();
         let body = checker.block(body);
         let f = &mut hir.fns[id];
         f.locals = locals;
         f.body = body;
+        f.requires = requires;
     }
 }
 
@@ -252,15 +255,26 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Return(value) => StmtKind::Return(self.return_value(value, span)),
-            StmtKind::Goto { state, args, wake } => {
+            StmtKind::Goto {
+                state,
+                args,
+                wake,
+                else_,
+            } => {
                 let args = self.args(state, args);
                 let wake = wake.map(|wake| {
                     let time = self.types.time();
                     let wake = self.value(wake, self.hint(time));
                     self.coerce(wake, time, Place::Deadline)
                 });
+                let else_ = else_.map(|b| self.block(b));
                 match args {
-                    Ok(args) => StmtKind::Goto { state, args, wake },
+                    Ok(args) => StmtKind::Goto {
+                        state,
+                        args,
+                        wake,
+                        else_,
+                    },
                     Err(reported) => StmtKind::Expr(error_expr(reported, span)),
                 }
             }
@@ -304,6 +318,25 @@ impl Checker<'_> {
             }
             (None, true) => None,
         }
+    }
+
+    /// A state's `requires`: a condition. One that is false whatever the arguments, as far as
+    /// folding its constants shows, is a warning (W0006): no `goto` can enter the state.
+    fn requires(&mut self, e: Expr) -> Expr {
+        let cond = self.condition(e);
+        if const_bool(&cond) == Some(false) {
+            let name = self.interner.get(self.fns[self.f].name).to_string();
+            self.diagnostics.warn(
+                Diagnostic::warning(
+                    Code::RequiresNeverHolds,
+                    format!("`{name}` can never be entered: its `requires` is always false"),
+                    cond.span,
+                    "never holds",
+                )
+                .with_note("every `goto` into the state takes its `else`, and a plain `goto` is an error"),
+            );
+        }
+        cond
     }
 
     /// A condition, which must be a `bool`.
@@ -1843,4 +1876,43 @@ pub(crate) fn scale_out_of_range(message: String, span: Span) -> Diagnostic {
         types::MAX_SCALE,
         types::MAX_SCALE
     ))
+}
+
+/// The value of a condition made only of constants: `true`, `false`, comparisons of literals or
+/// variants, and `not`, `and` and `or` of those. `None` if it reads anything else.
+fn const_bool(e: &Expr) -> Option<bool> {
+    match &e.kind {
+        ExprKind::Bool(b) => Some(*b),
+        ExprKind::Unary { op: UnOp::Not, operand } => const_bool(operand).map(|b| !b),
+        ExprKind::Logic { op, lhs, rhs } => match (op, const_bool(lhs), const_bool(rhs)) {
+            (LogicOp::And, Some(false), _) | (LogicOp::And, _, Some(false)) => Some(false),
+            (LogicOp::Or, Some(true), _) | (LogicOp::Or, _, Some(true)) => Some(true),
+            (_, Some(l), Some(r)) => Some(match op {
+                LogicOp::And => l && r,
+                LogicOp::Or => l || r,
+            }),
+            _ => None,
+        },
+        ExprKind::Compare { op, lhs, rhs } => {
+            let order = match (&lhs.kind, &rhs.kind) {
+                (ExprKind::Num(l), ExprKind::Num(r)) => Fixed::compare(*l, *r),
+                (ExprKind::Variant { of: lo, variant: l }, ExprKind::Variant { of: ro, variant: r }) if lo == ro => {
+                    l.index().cmp(&r.index())
+                }
+                _ => match (const_bool(lhs), const_bool(rhs)) {
+                    (Some(l), Some(r)) => l.cmp(&r),
+                    _ => return None,
+                },
+            };
+            Some(match op {
+                CmpOp::Lt => order == Ordering::Less,
+                CmpOp::Le => order != Ordering::Greater,
+                CmpOp::Gt => order == Ordering::Greater,
+                CmpOp::Ge => order != Ordering::Less,
+                CmpOp::Eq => order == Ordering::Equal,
+                CmpOp::Ne => order != Ordering::Equal,
+            })
+        }
+        _ => None,
+    }
 }

@@ -96,6 +96,11 @@ pub struct Function {
     pub effect: Effect,
     /// `Unit` for a state, or a sub that returns nothing.
     pub ret: TyId,
+    /// A state's preconditions on its parameters, one for each `requires e` in its header, which
+    /// must all hold: each a `bool` that reads only the parameters and calls only repeatable subs.
+    /// Each `goto` into the state checks them on its arguments, before the save; a restart
+    /// doesn't check them again.
+    pub requires: Vec<Expr>,
     pub locals: IndexVec<LocalId, Local>,
     pub body: Block,
     /// The function's name where it's defined.
@@ -198,6 +203,9 @@ pub enum StmtKind {
         state: FnId,
         args: Vec<Arg>,
         wake: Option<Expr>,
+        /// `goto S(…) else { … }`: what runs instead when the arguments don't meet `S`'s
+        /// `requires`. Only into a state with one.
+        else_: Option<Block>,
     },
     /// One instruction. `effect` is what it declares, `once` unless it says `effect: repeatable`:
     /// the compiler can't tell from an instruction whether a write is absolute or incremental.
@@ -610,13 +618,18 @@ impl Hir {
             };
             let effect = if f.effect == Effect::Once { " once" } else { "" };
             let main = if id == self.main { "  // main" } else { "" };
-            let _ = writeln!(
+            let _ = write!(
                 d.out,
-                "{id}: {} {}({}){effect}{ret}{main}",
+                "{id}: {} {}({}){effect}{ret}",
                 f.kind.keyword(),
                 self.qualified_name(id, interner),
                 params.join(", ")
             );
+            for requires in &f.requires {
+                d.out.push_str(" requires ");
+                d.expr(requires);
+            }
+            let _ = writeln!(d.out, "{main}");
             d.block(f, &f.body, 1);
         }
         d.out
@@ -713,12 +726,21 @@ impl Dumper<'_> {
                 self.expr(e);
             }
             StmtKind::Done => self.out.push_str("done"),
-            StmtKind::Goto { state, args, wake } => {
+            StmtKind::Goto {
+                state,
+                args,
+                wake,
+                else_,
+            } => {
                 let _ = write!(self.out, "goto {state} {}", self.hir.qualified_name(*state, self.interner));
                 self.args(*state, args);
                 if let Some(wake) = wake {
                     self.out.push_str(" at ");
                     self.expr(wake);
+                }
+                if let Some(else_) = else_ {
+                    self.out.push_str(" else");
+                    self.braced(f, else_, depth);
                 }
             }
             StmtKind::Asm { op, operand, effect } => {
@@ -982,6 +1004,16 @@ impl Hir {
             if let Some((l, _)) = f.locals.iter_enumerated().find(|(_, l)| l.ty == TyId::UNKNOWN) {
                 fail(format!("{l} has no type"));
             }
+            if !f.requires.is_empty() && f.kind != FnKind::State {
+                fail("a sub has a requires".to_string());
+            }
+            for r in &f.requires {
+                if r.ty != TyId::BOOL {
+                    fail("its requires isn't a bool".to_string());
+                } else if let Err(what) = v.expr(f, r) {
+                    fail(what);
+                }
+            }
             v.block(f, &f.body, &mut fail);
         }
         errors
@@ -1125,8 +1157,19 @@ impl Verifier<'_> {
             StmtKind::Goto { wake: Some(wake), .. } if !self.types.is_time(wake.ty) => {
                 Err("a goto waits until something that isn't a `time`".to_string())
             }
-            StmtKind::Goto { state, args, wake } => match self.hir.fns.get(*state) {
+            StmtKind::Goto {
+                state,
+                args,
+                wake,
+                else_,
+            } => match self.hir.fns.get(*state) {
                 Some(s) if s.kind == FnKind::State => {
+                    if let Some(else_) = else_ {
+                        self.block(f, else_, fail);
+                        if s.requires.is_empty() {
+                            return Err(format!("goto {state} has an else, but {state} has no requires"));
+                        }
+                    }
                     self.args(f, "goto", *state, args)?;
                     wake.as_ref().map_or(Ok(()), |wake| self.expr(f, wake))
                 }

@@ -16,7 +16,9 @@ use syntax::{
 };
 
 use crate::{
+    hir::Hir,
     mir::{BodyId, Mir, Stmt},
+    mir_build,
     symbol::Interner,
 };
 
@@ -115,4 +117,47 @@ fn recursion_error(mir: &Mir, interner: &Interner, cycle: &[(BodyId, Span)]) -> 
         d = d.with_secondary(span, format!("`{}` calls `{}` here", name(caller), name(callee_of(i))));
     }
     d.with_note("each sub has one static workspace, so it can't be called again while it's running")
+}
+
+/// After range analysis, each `goto` into a state with a `requires`: a plain one must be proven
+/// (E0811), and one whose `else` can't run is a warning (W0007). A clause is proven when its
+/// failing edge is dead, which covers constants too. A `goto` in dead code says nothing.
+pub fn check_requires(mir: &Mir, hir: &Hir, facts: &ranges::Facts, interner: &Interner, diagnostics: &mut Diagnostics) {
+    for check in &mir.requires_checks {
+        let pass = facts.live(check.body, check.pass);
+        let failing: Vec<usize> = check
+            .fails
+            .iter()
+            .filter(|&&(_, fail)| facts.live(check.body, fail))
+            .map(|&(i, _)| i)
+            .collect();
+        let state = &hir.fns[check.state];
+        let name = hir.qualified_name(check.state, interner);
+        if check.has_else {
+            if pass && failing.is_empty() {
+                diagnostics.warn(mir_build::else_never_runs(&name, check.span, "its arguments always meet it"));
+            }
+            continue;
+        }
+        if failing.is_empty() {
+            continue;
+        }
+        let why = if pass {
+            "the compiler can't prove the arguments meet it"
+        } else {
+            "the arguments never meet it"
+        };
+        let mut error = Diagnostic::error(
+            Code::RequiresUnproven,
+            format!("this `goto` may not meet the `requires` of `{name}`"),
+            check.span,
+            why,
+        );
+        for i in failing {
+            error = error.with_secondary(state.requires[i].span, "required here");
+        }
+        diagnostics.emit(
+            error.with_help("add `else { … }` for when it doesn't, or test the same condition in an `if` around the `goto`"),
+        );
+    }
 }

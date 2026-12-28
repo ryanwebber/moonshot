@@ -305,6 +305,7 @@ fn goto_in_main(h: &mut Hir, f: usize) {
         state: FnId::new(f),
         args: Vec::new(),
         wake: None,
+        else_: None,
     };
 }
 
@@ -329,6 +330,7 @@ fn hir_a_goto_gives_only_the_states_parameters() {
                 value,
             }],
             wake: None,
+            else_: None,
         };
     });
 }
@@ -344,6 +346,7 @@ fn hir_a_sub_has_no_goto() {
                     state: FnId::new(MAIN),
                     args: Vec::new(),
                     wake: None,
+                    else_: None,
                 },
                 span,
             },

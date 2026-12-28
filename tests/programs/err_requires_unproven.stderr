@@ -1,0 +1,34 @@
+error[E0811]: this `goto` may not meet the `requires` of `descent`
+  --> tests/programs/err_requires_unproven.moon:14:9
+   |
+14 |         goto descent(rate: r);
+   |         ^^^^^^^^^^^^^^^^^^^^^ the compiler can't prove the arguments meet it
+...
+19 | state descent (rate: int) requires { negative(rate: rate) } {
+   |                                      -------------------- required here
+   |
+   = help: add `else { … }` for when it doesn't, or test the same condition in an `if` around the `goto`
+
+error[E0811]: this `goto` may not meet the `requires` of `report`
+  --> tests/programs/err_requires_unproven.moon:16:5
+   |
+16 |     goto report(n: r);
+   |     ^^^^^^^^^^^^^^^^^ the compiler can't prove the arguments meet it
+...
+23 | state report (n: int) requires { n > 0 } {
+   |                                  ----- required here
+   |
+   = help: add `else { … }` for when it doesn't, or test the same condition in an `if` around the `goto`
+
+error[E0811]: this `goto` may not meet the `requires` of `window`
+  --> tests/programs/err_requires_unproven.moon:20:5
+   |
+20 |     goto window(alt: 30, rate: rate);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the compiler can't prove the arguments meet it
+...
+27 | state window (alt: int, rate: int) requires { alt > 0, negative(rate: rate) } {
+   |                                                        -------------------- required here
+   |
+   = help: add `else { … }` for when it doesn't, or test the same condition in an `if` around the `goto`
+
+error: could not compile: 3 errors

@@ -1,0 +1,8 @@
+warning[W0006]: `never` can never be entered: its `requires` is always false
+  --> tests/programs/warn_requires_never_holds.moon:10:33
+   |
+10 | state never (n: int) requires { n > 0 and false } {
+   |                                 ^^^^^^^^^^^^^^^ never holds
+   |
+   = note: every `goto` into the state takes its `else`, and a plain `goto` is an error
+

@@ -11,6 +11,7 @@ pub mod alarm;
 pub mod analysis;
 pub mod effect;
 pub mod emit;
+pub mod guard;
 pub mod hir;
 pub mod layout;
 pub mod lir;
@@ -225,6 +226,8 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     let mir = c.mir.as_ref().expect("just built");
     let facts = analysis::ranges::analyse(mir, &c.types);
     analysis::ranges::warn_always_failing(&facts, &mut c.diagnostics);
+    let hir = c.hir.as_ref().expect("built before MIR");
+    analysis::check_requires(mir, hir, &facts, &c.interner, &mut c.diagnostics);
     analysis::effects::check_once(mir, &facts, &c.interner, &mut c.diagnostics);
     if c.has_errors() {
         c.facts = Some(facts);

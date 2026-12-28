@@ -1,6 +1,6 @@
 # Proposal: a restart model you can read
 
-Status: **approved** by Ryan on 27 Dec 2026, and **fully built**, in two parts.
+Status: **approved** by Ryan on 27 Dec 2026, and **fully built**, in three parts.
 - **Part 1, built** (t:restart-model-1-states-as): sections 2, 3, 7 and 9 without `once` and
   `commit`. A state is its parameters, `goto … after/at` and `goto S(a: x, ..)`, one restart point
   per state, and "commit" renamed "save". semantics.md 6, 7 and 16 describe it, 9.4 is marked
@@ -9,6 +9,9 @@ Status: **approved** by Ryan on 27 Dec 2026, and **fully built**, in two parts.
   keyword (sections 4 and 5). E0410-E0413, W0004 and W0005 replace E0402-E0404; semantics 6.4
   describes it, runtime/interface.moon declares effects in signatures, and
   examples/restart_safety.moon (section 6.1) and phases.moon (3.2) show it.
+- **Part 3, built** (t:restart-model-3-requires-states), added after approval: a state's
+  `requires { … }` and `goto S(…) else { … }`. E0810-E0814, W0006 and W0007; semantics 6.5 describes
+  it, and examples/requires.moon shows it.
 
 What part 1 settled that this proposal left open:
 - **`after d` wraps.** `goto S(…) after d` is `at $clock::now() + d` with the sum wrapping, as the
@@ -27,6 +30,19 @@ What part 2 settled:
 - **An unknown, repeated or written-out `repeatable` effect is E0413.** E0412 names the nearest
   failure after the action (the first in the source among those as many branches away), once
   per failure.
+
+What part 3 settled:
+- **The `else` must leave the state by `goto` or `done` on every path (E0812).** The design said
+  "or an alarm", but `alarm(…)` records and goes on (semantics 10.1), so an `else` ending in one
+  would fall into the code after the `goto`.
+- **`requires { a, b }` is one braced list** (Ryan, 27 Dec), each condition proven or checked
+  on its own; a bare `requires a` or a second clause is E0814.
+- **`main` can't have a `requires` (E0109):** the program starts in it with no `goto` to check.
+- **An `else` into a state with no `requires` is E0813**, rather than a warning, since nothing
+  could ever run it.
+- **The check comes after range analysis**, like section 5's: a plain `goto` whose fail edge range
+  analysis can't remove is E0811, so a proven check costs nothing and E0412 never sees an
+  unchecked one.
 
 It replaces semantics 6 (states, values and restarts), 6.4 (effects), 7 (`yield`) and 9.4 (crew
 dialogue), and the examples in 16 that use them.

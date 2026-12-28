@@ -73,7 +73,7 @@ The whole list:
 
 | Kind | Keywords |
 |---|---|
-| Declarations | `type` `enum` `const` `shared` `sub` `state` `job` `task` `program` `noun` `verb` |
+| Declarations | `type` `enum` `const` `shared` `sub` `state` `requires` `job` `task` `program` `noun` `verb` |
 | Statements | `let` `var` `if` `else` `match` `for` `in` `while` `bound` `return` `goto` `done` `start` |
 | Expressions | `as` `not` `and` `or` `true` `false` |
 | Contextual (only after a `goto`'s arguments) | `after` `at` |
@@ -537,6 +537,7 @@ state countdown (remaining: int, tick_at: time) {
 | `goto S(a: x, ..)` | The same, with every argument not named unchanged. Only for a `goto` to the same state (E0808). |
 | `goto S(…) after d` | Save, then wait `d`, then run `S`. Sugar for `at $clock::now() + d`. |
 | `goto S(…) at t` | Save, then wait until the mission time `t`, then run `S`. |
+| `goto S(…) else { … }` | Check `S`'s `requires` on the arguments first, and run the block instead if they don't meet it (section 6.5). |
 | `done` | End the job. |
 
 - `goto` moves to another state of the same job, or to the same state. Every parameter gets an
@@ -731,6 +732,82 @@ save:
 
 The restart path re-establishes them (sections 7 and 8.2). That's how Luminary's restart tables
 re-create waitlist tasks and jobs.
+
+### 6.5 Preconditions: `requires`
+
+A state can say what its parameters must meet, after its parameter list, as a braced list of
+conditions:
+
+```moonshot
+sub descending(rate: Rate) -> bool {
+    return rate < 0 cm/s;
+}
+
+state descent (alt: Altitude, rate: Rate, phase: Phase) requires { descending(rate: rate) } {
+    …
+}
+```
+
+- **Each condition is a `bool` expression over the state's parameters.** It sees nothing else,
+  and it may call only repeatable subs: no `commit`, no `once` call (E0810). `main` can't have a
+  `requires`, since nothing goes to it (E0109). A condition that is false whatever the
+  arguments, such as `false`, is a warning (W0006): no `goto` can enter the state.
+- **The conditions must all hold**, as if joined by `and`. They go in one `requires { … }`,
+  separated by commas, with the braces even for one; a bare `requires a`, or a second
+  `requires`, is an error (E0814). A long header reads best with one parameter a line, one
+  condition a line, each list with a trailing comma, and each closing bracket on the line of
+  what follows it, as with `} else {`:
+
+  ```moonshot
+  state descent (
+      alt: Altitude,
+      rate: Rate,
+      phase: Phase,
+  ) requires {
+      alt > 0 m,
+      descending(rate: rate),
+  } {
+      …
+  }
+  ```
+
+  Each condition is proven on its own (below), and the check runs only the ones that aren't.
+- **It's checked at each `goto` into the state, on the arguments, before anything is saved.** The
+  arguments and the wake time are worked out, then the check runs, then the save. A failed check
+  has saved nothing: the state the `goto` is in is still the current one.
+- **`goto S(…) else { … }` says what happens when the check fails.** The `else` runs instead of the
+  `goto`, and like Swift's `guard`, every path through it must leave the state, by `goto` or
+  `done` (E0812). `alarm(…)` isn't enough: it records the alarm and goes on (section 10.1).
+
+  ```moonshot
+  goto descent(alt: a, rate: r, phase: Phase::Brake) else {
+      goto hold(alt: a);
+  }
+  ```
+
+- **A `goto` with no `else` must be proven to meet each condition (E0811).** The compiler accepts
+  two proofs, either one for each condition, and nothing that needs logical reasoning:
+  1. range analysis shows the condition can't fail: from the types of the arguments, constants,
+     or the branches around the `goto` (`if n > 1 { goto count(n: n - 1); }` into a state that
+     `requires { n > 0 }`). It reads the condition with the arguments in its parameters' places,
+     but doesn't look inside a sub it calls;
+  2. an `if` around the `goto` tests the condition itself, with each parameter replaced by the
+     `goto`'s argument for it, and nothing the test reads is assigned inside the `if`. The `else`
+     of `if not test` counts too. `if descending(rate: r) { goto descent(…, rate: r, …); }`
+     needs no `else`. Into a state that `requires { a, b }`, `if a { if b { goto … } }` proves
+     both, but `if a and b` proves neither.
+
+  An `else` the compiler proves can never run, either way, is a warning (W0007). An `else` on a
+  `goto` into a state with no `requires` is an error (E0813).
+- **Self-`goto`s follow the same rules.** `goto descent(rate: rate + 4, ..)` checks the new
+  arguments; entering the state already proved the old ones, but the compiler doesn't use that.
+- **A restart doesn't check again.** On a restart, the state runs again with its saved arguments,
+  which met the `requires` when they were saved.
+- **The check is code at the `goto`, and costs only there.** It's the conditions not proven,
+  inlined at the `goto` with the arguments in the parameters' places. A proven check compiles to
+  nothing. A check is a branch, not a failure (section 6.4): a `goto … else` after a committed
+  action is fine, since both ways leave the state. What the check runs can still fail, such as
+  an overflow in it that range analysis can't remove, and then E0412 applies as anywhere else.
 
 ## 7. Waiting: `goto … at` and `after`
 

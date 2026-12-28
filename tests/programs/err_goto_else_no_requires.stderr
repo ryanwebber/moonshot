@@ -1,0 +1,12 @@
+error[E0813]: `hold` has no `requires`, so this `else` never runs
+ --> tests/programs/err_goto_else_no_requires.moon:3:28
+  |
+3 |     goto hold(alt: 5) else {
+  |                            ^ nothing to check
+...
+8 | state hold (alt: int) {
+  |       ---- declared here, with no `requires`
+  |
+  = help: leave out the `else`
+
+error: could not compile: 1 error

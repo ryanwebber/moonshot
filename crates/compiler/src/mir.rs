@@ -37,6 +37,24 @@ pub struct Mir {
     /// The body of each HIR function.
     pub body_of: IndexVec<FnId, BodyId>,
     pub main: BodyId,
+    /// Each `goto` that checks its state's `requires`, for the check after range analysis that
+    /// a plain one can't fail (E0811) and that an `else` can run (W0007).
+    pub requires_checks: Vec<RequiresCheck>,
+}
+
+/// Where a `goto` checks its state's `requires`: the clauses it checks branch in turn to the
+/// next, or each to a failing block of its own, and the last one to `pass`, which saves. A
+/// failing block goes to the `else` block, or for a plain `goto` to the same save, and then
+/// must be dead.
+pub struct RequiresCheck {
+    pub body: BodyId,
+    pub pass: BlockId,
+    /// Each clause checked, by its index in the state's `requires`, and its failing block.
+    pub fails: Vec<(usize, BlockId)>,
+    /// The `goto` statement.
+    pub span: Span,
+    pub state: FnId,
+    pub has_else: bool,
 }
 
 pub struct Body {

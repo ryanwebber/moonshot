@@ -33,5 +33,8 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   can fail and make it happen twice.
 - [phases.moon](phases.moon): a procedure in phases, as one state with an `enum` parameter that
   `match` takes apart, the shape of Luminary's restart tables.
+- [requires.moon](requires.moon): a state's `requires`, `goto … else` for when the arguments don't
+  meet it, and the three ways a plain `goto` is proven: by types, by range analysis, and by an
+  `if` that tests the same thing.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
   together: time to the ground, the descent phase, and a bounded loop.

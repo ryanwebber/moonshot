@@ -181,6 +181,18 @@ codes! {
     GotoRestOtherState = "E0808",
     /// `goto S(…)` followed by a word other than `after` or `at`.
     GotoWaitWord = "E0809",
+    /// A state's `requires` that commits or calls a `once` sub: it runs at every `goto` into the
+    /// state, so it must be repeatable.
+    RequiresNotRepeatable = "E0810",
+    /// A `goto` with no `else` into a state whose `requires` the compiler can't prove holds.
+    RequiresUnproven = "E0811",
+    /// A `goto … else` whose `else` block can reach its end instead of leaving the state.
+    GotoElseFallsThrough = "E0812",
+    /// A `goto … else` into a state with no `requires`.
+    GotoElseNoRequires = "E0813",
+    /// A `requires` written without its braces, `requires a`, or a second `requires` clause: a
+    /// state has one, `requires { a, b }`.
+    RequiresClause = "E0814",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.
@@ -191,6 +203,10 @@ codes! {
     OnceNeverCommits = "W0004",
     /// `commit` around a call or block with no `once` action in it.
     UnneededCommit = "W0005",
+    /// A state's `requires` that never holds, so no `goto` can enter the state.
+    RequiresNeverHolds = "W0006",
+    /// A `goto … else` whose check the compiler proves holds, so its `else` never runs.
+    ElseNeverRuns = "W0007",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

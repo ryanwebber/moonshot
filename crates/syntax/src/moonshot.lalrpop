@@ -34,6 +34,7 @@ extern {
         "match" => Tok::Match,
         "not" => Tok::Not,
         "or" => Tok::Or,
+        "requires" => Tok::Requires,
         "return" => Tok::Return,
         "state" => Tok::State,
         "sub" => Tok::Sub,
@@ -81,8 +82,8 @@ pub Module: Module = {
 }
 
 Item: Item = {
-    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" <body:Block> <hi:@R> => Item {
-        kind: ItemKind::State { name, params, body },
+    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" <requires:StateClause*> <body:Block> <hi:@R> => Item {
+        kind: ItemKind::State { name, params, requires, body },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "sub" <name:Ident> "(" <params:Comma<Param>> ")" <effects:Ident*> <ret:("->" <TypeRef>)?> <body:Block> <hi:@R> => Item {
@@ -103,6 +104,22 @@ Item: Item = {
     },
     <lo:@L> "enum" <name:Ident> "{" <first:Ident> <mut variants:("," <Ident>)*> ","? "}" <hi:@R> => Item {
         kind: ItemKind::Type { name, def: TypeDef::Enum({ variants.insert(0, first); variants }) },
+        span: Span::new(file, lo, hi),
+    },
+}
+
+// The clauses of a state's header, between its parameters and its body. Today only `requires`,
+// whose conditions must all hold: `requires { a, b }`. A bare `requires a` parses, so that
+// resolve can say how to write it (E0814).
+StateClause: RequiresClause = {
+    <lo:@L> "requires" "{" <conds:Comma<Expr>> "}" <hi:@R> => RequiresClause {
+        conds,
+        braced: true,
+        span: Span::new(file, lo, hi),
+    },
+    <lo:@L> "requires" <cond:Expr> <hi:@R> => RequiresClause {
+        conds: vec![cond],
+        braced: false,
         span: Span::new(file, lo, hi),
     },
 }
@@ -180,8 +197,7 @@ SimpleStmt: StmtKind = {
     <target:Postfix> "=" <value:Value> => StmtKind::Assign { target, value },
     "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
-    // `after` and `at` are contextual, so resolution checks the word (E0809).
-    "goto" <state:Path> "(" <args:GotoArgs> ")" <wait:(<Ident> <Value>)?> => StmtKind::Goto { state, args: args.0, rest: args.1, wait },
+    <GotoHead> => { let (state, args, rest, wait) = <>; StmtKind::Goto { state, args, rest, wait, else_: None } },
     "@asm" <decls:("(" <Comma<AsmDecl>> ")")?> <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { decls: decls.unwrap_or_default(), op, operand }),
     <Expr> => StmtKind::Expr(<>),
 }
@@ -191,6 +207,8 @@ BlockStmt: StmtKind = {
     If,
     "for" <var:Ident> "in" <lo:Sum> ".." <hi:Sum> <body:Block> => StmtKind::For { var, lo, hi, body },
     "while" <cond:Expr> "bound" <bound:Expr> <body:Block> <else_:("else" <Block>)?> => StmtKind::While { cond, bound, body, else_ },
+    // `goto S(…) else { … }`: the `else` runs when `S`'s `requires` doesn't hold.
+    <head:GotoHead> "else" <else_:Block> => { let (state, args, rest, wait) = head; StmtKind::Goto { state, args, rest, wait, else_: Some(else_) } },
     "commit" <Block> => StmtKind::Commit(<>),
     Match => StmtKind::Expr(<>),
 }
@@ -329,6 +347,12 @@ Number: Number = {
         approx: false,
         span: Span::new(file, lo, hi),
     },
+}
+
+// `goto S(args)`, and `after d` or `at t` if it waits. `after` and `at` are contextual, so
+// resolution checks the word (E0809).
+GotoHead: (Path, Vec<Arg>, Option<Span>, Option<(Ident, Expr)>) = {
+    "goto" <state:Path> "(" <args:GotoArgs> ")" <wait:(<Ident> <Value>)?> => (state, args.0, args.1, wait),
 }
 
 // A `goto`'s arguments, and a `..` after them that keeps the parameters not named.

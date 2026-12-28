@@ -1,0 +1,19 @@
+error[E0810]: the `requires` of `descent` calls `arm`, which is `once`
+  --> tests/programs/err_requires_not_repeatable.moon:23:38
+   |
+23 | state descent (rate: int) requires { arm(rate: rate) } {
+   |                                      ^^^^^^^^^^^^^^^ not repeatable
+   |
+   = note: a `requires` is checked at every `goto` into the state, before anything is saved
+   = help: check only the parameters, with repeatable subs
+
+error[E0810]: the `requires` of `hold` commits
+  --> tests/programs/err_requires_not_repeatable.moon:27:35
+   |
+27 | state hold (rate: int) requires { commit negative(rate: rate) } {
+   |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ not repeatable
+   |
+   = note: a `requires` is checked at every `goto` into the state, before anything is saved
+   = help: check only the parameters, with repeatable subs
+
+error: could not compile: 2 errors
