@@ -121,10 +121,6 @@ state descent(
   `} then {` after a `goto`.
 - A program test parses this layout, so the grammar can't quietly lose it.
 - If headers still get unwieldy, a better syntax is future work, not part of this proposal.
-- **Open:** a state-level default for `else`, such as `requires fuel > 0.02 else
-  abort(alarm: ALM_LOW_FUEL)`, used by a `goto` that has no `else`. Self-gotos in loops need an
-  `else` almost every time, because `requires` reads values that change on each pass. Decide
-  after writing two or three real programs.
 
 ## 4. Entering a state that has exits
 
