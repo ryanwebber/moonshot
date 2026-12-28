@@ -57,7 +57,7 @@ impl Rule<'_> {
         match stmt {
             Stmt::Asm { effect, .. } => *effect == Effect::Once,
             Stmt::Call { callee, .. } => self.mir.bodies[*callee].effect == Effect::Once,
-            Stmt::Assign { .. } | Stmt::SetRaw { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => false,
+            Stmt::Assign { .. } | Stmt::SetRaw { .. } | Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => false,
         }
     }
 

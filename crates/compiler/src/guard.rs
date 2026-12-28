@@ -93,6 +93,7 @@ impl<'a> Guards<'a> {
             | StmtKind::Return(_)
             | StmtKind::Done
             | StmtKind::GotoRuntime { .. }
+            | StmtKind::GotoTest(_)
             | StmtKind::Exit { .. }
             | StmtKind::Asm { .. } => {}
         }
@@ -229,6 +230,7 @@ fn writes_any(block: &Block, locals: &[LocalId]) -> bool {
         | StmtKind::Return(_)
         | StmtKind::Done
         | StmtKind::GotoRuntime { .. }
+        | StmtKind::GotoTest(_)
         | StmtKind::Exit { .. } => false,
     })
 }

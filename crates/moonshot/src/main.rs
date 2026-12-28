@@ -12,7 +12,9 @@ Usage:
                                         Compile to yaYUL assembly (stdout unless -o). It includes
                                         $runtime/runtime.agc: assemble it beside a runtime/ link
                                         A summary of the checks that remain goes to stderr
-  moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT
+  moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT.
+                                        It says if the program ended in $tests::pass, and fails
+                                        if it ended in $tests::fail
   moonshot report <file.moon> [--json] [--on-error=POLICY]
                                         Compile, and print the build report: the checks that
                                         remain, where they are and why. --json for the same as JSON
@@ -143,7 +145,9 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let mut dir = WorkDir::new(name)?;
     let script = symbols
         .iter()
-        .fold(Script::to_exit().max_seconds(seconds), |script, symbol| script.read(symbol));
+        .map(String::as_str)
+        .chain(agc::runtime::TEST_END_WORDS)
+        .fold(Script::to_exit().max_seconds(seconds), Script::read);
 
     let result = oracle
         .toolchain
@@ -158,10 +162,15 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let Some(exit) = observation.exit else {
         bail!("did not reach EXIT within {seconds} s of AGC time");
     };
-    for (symbol, value) in &observation.symbols {
+    for (symbol, value) in observation.symbols.iter().take(symbols.len()) {
         println!("{symbol} = {value}");
     }
     eprintln!("EXIT at cycle {exit}");
+    match observation.test_end().map_err(anyhow::Error::msg)? {
+        Some(fail @ agc::runtime::TestEnd::Fail { .. }) => bail!("the program ended in `goto {fail}`"),
+        Some(pass) => eprintln!("ended in `goto {pass}`"),
+        None => {}
+    }
     Ok(())
 }
 

@@ -397,7 +397,12 @@ impl<'a> Analysis<'a> {
                 operand: AsmOperand::Slot(s),
                 ..
             } => env[*s] = self.full(*s),
-            Stmt::Call { dst: None, .. } | Stmt::Asm { .. } | Stmt::SetRaw { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => {}
+            Stmt::Call { dst: None, .. }
+            | Stmt::Asm { .. }
+            | Stmt::SetRaw { .. }
+            | Stmt::TestEnd { .. }
+            | Stmt::Fail { .. }
+            | Stmt::Alarm { .. } => {}
         }
     }
 

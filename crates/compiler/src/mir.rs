@@ -20,7 +20,7 @@ use syntax::{
 use crate::{
     alarm::{AlarmCode, Check},
     effect::Effect,
-    hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, RuntimeState, num_text},
+    hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, RuntimeState, TestEnd, num_text},
     symbol::{Interner, Symbol},
     types::{EnumId, Num, OptionLayout, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
@@ -107,6 +107,7 @@ impl Body {
                     Stmt::Call { dst: None, .. }
                     | Stmt::Asm { .. }
                     | Stmt::SetRaw { .. }
+                    | Stmt::TestEnd { .. }
                     | Stmt::Fail { .. }
                     | Stmt::Alarm { .. } => {}
                 }
@@ -210,6 +211,12 @@ pub enum Stmt {
         value: Operand,
         span: Span,
     },
+    /// `goto $tests::pass` or `goto $tests::fail(code: n)`: records how the test ended in
+    /// `TESTEND`. A `done` follows it.
+    TestEnd {
+        end: TestEnd,
+        span: Span,
+    },
     /// A check failed: records its alarm. Under the abort policy the program ends here; under
     /// continue, it goes on with the next statement.
     Fail {
@@ -231,6 +238,7 @@ impl Stmt {
             | Stmt::Call { span, .. }
             | Stmt::Asm { span, .. }
             | Stmt::SetRaw { span, .. }
+            | Stmt::TestEnd { span, .. }
             | Stmt::Fail { span, .. }
             | Stmt::Alarm { span, .. } => *span,
         }
@@ -609,6 +617,7 @@ impl Mir {
                 }
             }
             Stmt::SetRaw { slot, value, .. } => format!("set_raw {slot}, {}", operand_text(value, Some(names))),
+            Stmt::TestEnd { end, .. } => format!("test_end {end}"),
             Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
             Stmt::Alarm { code, .. } => format!("alarm ({code})"),
         }
@@ -654,6 +663,11 @@ impl Mir {
                 }
                 if reachable[block] && matches!(b.term, Terminator::Unreachable { .. }) {
                     errors.push(fail("a reachable block ends in unreachable".to_string()).in_block(block));
+                }
+                // The test words are written just before the end, so that nothing can fail after.
+                let ends = b.stmts.iter().position(|s| matches!(s, Stmt::TestEnd { .. }));
+                if ends.is_some_and(|i| i + 1 != b.stmts.len() || !matches!(b.term, Terminator::Done { .. })) {
+                    errors.push(fail("a test_end isn't right before a done".to_string()).in_block(block));
                 }
             }
         }
@@ -775,7 +789,11 @@ impl BodyVerifier<'_> {
                 }
                 Ok(())
             }
-            Stmt::Fail { .. } | Stmt::Alarm { .. } => Ok(()),
+            Stmt::TestEnd {
+                end: TestEnd::Fail { code },
+                ..
+            } if !(1..=TestEnd::MAX_CODE).contains(code) => Err(format!("a test fails with code {code}")),
+            Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => Ok(()),
         }
     }
 

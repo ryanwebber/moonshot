@@ -563,6 +563,10 @@ impl Builder<'_> {
             StmtKind::Done => self.end_path(Terminator::Done { span }),
             StmtKind::Exit { exit, args } => self.exit(*exit, args, span),
             &StmtKind::GotoRuntime { state, alarm } => self.end_path(Terminator::GotoRuntime { state, alarm, span }),
+            &StmtKind::GotoTest(end) => {
+                self.push(Stmt::TestEnd { end, span });
+                self.end_path(Terminator::Done { span });
+            }
             StmtKind::Goto {
                 state,
                 args,

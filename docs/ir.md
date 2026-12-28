@@ -94,6 +94,7 @@ enum StmtKind {
     Return(Option<Expr>), Done,                                    // Return only in subs, Done only in states
     Goto { state: FnId, args: Vec<Arg>, else_, then },             // states only; `..` and `wait(for: d)`'s `now + d` are resolved away
     GotoRuntime { state: RuntimeState, alarm: AlarmCode },         // states only: `goto abort(alarm: c)` or `goto restart(alarm: c)`
+    GotoTest(TestEnd),                                             // states only: `goto $tests::pass` or `goto $tests::fail(code: n)`
     Asm { op: agc::Op, operand, effect: Effect },                 // effect: `@asm(effect: repeatable)`, else Once
 }
 // `commit f(…)` and `commit { … }` leave no node: resolve checks them (E0410, E0411, W0005) and
@@ -282,6 +283,7 @@ enum Stmt {
     SetRaw { slot: u8, value: Operand, span },        // $tests::set_raw: the value's words into TESTWn on
     Fail   { check: Check, span },                    // a check failed: record its alarm (compiler::alarm)
     Alarm  { code: AlarmCode, span },                 // alarm(code): record it and go on, whatever the policy
+    TestEnd { end: TestEnd, span },                   // $tests::pass or fail: into TESTEND; a `done` follows
 }
 enum Rvalue {
     Use(Operand), Neg(Operand), Abs(Operand),
@@ -608,6 +610,9 @@ layout, never MIR.
   in `Lir.restarts` just before `SYSEXIT`, and only in a program with a `goto abort`, so other
   programs' phases don't move. Phase 4 makes it the `safe:` sub and P00 (docs/runtime.md, 6).
   **`GotoRuntime` restart** is `TC BAILOUT; OCT code`, which doesn't return.
+- **`Stmt::TestEnd`** (from `goto $tests::pass` or `$tests::fail`, which MIR builds as it and a
+  `done`) is `DCA` of a double constant, `DXCH TESTEND`: 1 for pass, or 2 and the fail's code in
+  `TESTFAIL`, both words at once so that a restart never finds one without the other.
 
 **Control flow.** A body's items are one flat list, as in architecture.md 5.7, with a
 `Label::Block` where each MIR block starts. Lowering lays blocks out in MIR order and skips

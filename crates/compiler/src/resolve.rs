@@ -7,7 +7,7 @@
 //! expression's type is left `UNKNOWN`. Every error is collected, and an expression that fails
 //! becomes `ExprKind::Error` so one mistake doesn't cause others.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agc::{
     Op, OperandKind,
@@ -26,7 +26,7 @@ use crate::{
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
         Function, Guard, Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, RuntimeState, Stmt, StmtKind,
-        UnOp, Wait,
+        TestEnd, UnOp, Wait,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -70,6 +70,7 @@ pub fn resolve<'ast>(
         in_requires: None,
         frames: Vec::new(),
         sites: HashMap::new(),
+        bare_gotos: HashSet::new(),
         arm_names: HashMap::new(),
         waits: waits.ast,
         wait_fns: HashMap::new(),
@@ -197,6 +198,9 @@ enum TypeState {
 /// The type names the compiler defines, which a `type` item can't take.
 const BUILTIN_TYPES: [&str; 5] = ["int", "bool", "sp", "dp", "time"];
 
+/// Why a loop's bounds must be constants.
+const LOOP_COUNT: &str = "every loop's count is known when the program is compiled";
+
 struct Resolver<'a, 'ast> {
     interner: &'a mut Interner,
     types: &'a mut Types,
@@ -226,6 +230,8 @@ struct Resolver<'a, 'ast> {
     frames: Vec<Frame>,
     /// How many `goto … then`s into each state there are so far: the next one's site number.
     sites: HashMap<FnId, u32>,
+    /// The `goto`s written bare, `goto S;`, so that a missing argument says so.
+    bare_gotos: HashSet<Span>,
     /// How many arms of each name each module has, so that a second `goto … then` in a state
     /// names its arms apart.
     arm_names: HashMap<(ModuleId, String), u32>,
@@ -1278,7 +1284,10 @@ impl<'ast> Resolver<'_, 'ast> {
                 StmtKind::If { cond, then, else_ }
             }
             ast::StmtKind::For { var, lo, hi, body } => {
-                let ends = (self.constant(lo, "a `for` range"), self.constant(hi, "a `for` range"));
+                let ends = (
+                    self.constant(lo, "a `for` range", LOOP_COUNT),
+                    self.constant(hi, "a `for` range", LOOP_COUNT),
+                );
                 let outer = scope.names.len();
                 let local = self.new_local(scope, var, TyId::INT, LocalKind::For);
                 let body = self.resolve_block(scope, body);
@@ -1314,7 +1323,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 else_,
             } => {
                 let cond = self.resolve_expr(scope, cond);
-                let bound_value = self.constant(bound, "a `while` bound");
+                let bound_value = self.constant(bound, "a `while` bound", LOOP_COUNT);
                 let body = self.resolve_block(scope, body);
                 let else_ = else_.as_ref().map(|b| self.resolve_block(scope, b));
                 let bound_value = match bound_value.ok()? {
@@ -1376,20 +1385,26 @@ impl<'ast> Resolver<'_, 'ast> {
             ast::StmtKind::Goto {
                 state,
                 args,
+                bare,
                 rest,
                 wait,
                 else_,
                 then,
-            } => self.resolve_goto(
-                scope,
-                state,
-                args,
-                *rest,
-                wait.as_ref(),
-                else_.as_ref(),
-                then.as_ref(),
-                stmt.span,
-            )?,
+            } => {
+                if *bare {
+                    self.bare_gotos.insert(stmt.span);
+                }
+                self.resolve_goto(
+                    scope,
+                    state,
+                    args,
+                    *rest,
+                    wait.as_ref(),
+                    else_.as_ref(),
+                    then.as_ref(),
+                    stmt.span,
+                )?
+            }
             ast::StmtKind::Exit { name, args } => self.resolve_exit(scope, name, args, stmt.span)?,
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm, stmt.span)?,
             ast::StmtKind::Commit(_) => unreachable!("`resolve_block` takes a `commit` block apart"),
@@ -1398,7 +1413,8 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// A constant `int`: a literal, or a negated one. `what` says what needs it, for the error.
-    fn constant(&mut self, e: &ast::Expr, what: &str) -> Result<i16, ErrorReported> {
+    /// `e`'s value, which must be a plain constant: `what` is what it is, and `why` why it must be.
+    fn constant(&mut self, e: &ast::Expr, what: &str, why: &str) -> Result<i16, ErrorReported> {
         let Some(literal) = self.literal_of(e)? else {
             return Err(self.error(
                 Diagnostic::error(
@@ -1407,7 +1423,7 @@ impl<'ast> Resolver<'_, 'ast> {
                     e.span,
                     "not a constant",
                 )
-                .with_note("every loop's count is known when the program is compiled"),
+                .with_note(why.to_string()),
             ));
         };
         if !literal.unit.is_none() {
@@ -2248,7 +2264,12 @@ impl<'ast> Resolver<'_, 'ast> {
         // The runtime's states are in scope everywhere: a program can't define its own by the names.
         let runtime = RuntimeState::from_name(&path.name.name);
         if let (None, Some(runtime)) = (&path.module, runtime) {
-            return self.resolve_runtime_goto(scope, runtime, args, rest, reported, else_span, span);
+            return self.resolve_runtime_goto(scope, runtime, args, rest, reported, else_span, then, span);
+        }
+        if path.module.as_ref().is_some_and(|m| m.name == "$tests")
+            && let Some(test) = TestState::from_name(&path.name.name)
+        {
+            return self.resolve_test_goto(scope, test, args, rest, reported, else_span, then, span);
         }
         let waits = Wait::from_name(&path.name.name).filter(|_| path.module.is_none());
         let state = match (waits, &path.module, def) {
@@ -2729,8 +2750,7 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// `goto abort(alarm: code)` or `goto restart(alarm: code)`, into a state the runtime
-    /// provides (semantics 6.6). Its one parameter is an alarm code, as `alarm`'s is. Neither
-    /// waits, and neither has a `requires` for an `else` to handle.
+    /// provides (semantics 6.6). Its one parameter is an alarm code, as `alarm`'s is.
     #[expect(clippy::too_many_arguments, reason = "the parts of one `goto`")]
     fn resolve_runtime_goto(
         &mut self,
@@ -2740,16 +2760,84 @@ impl<'ast> Resolver<'_, 'ast> {
         rest: Option<Span>,
         reported: Option<ErrorReported>,
         else_span: Option<Span>,
+        then: Option<&ast::Then>,
         span: Span,
     ) -> Option<StmtKind> {
         let name = state.name();
         let params = [self.interner.intern("alarm")];
         let (matched, unmatched) = self.match_args(scope, name, None, &params, args, Some(span));
-        let mut reported = reported.or(unmatched);
         let alarm = match matched.first() {
             Some((_, arg)) => self.alarm_code(scope, &arg.value).ok(),
             None => None,
         };
+        let extra = self.nothing_after_end(scope, name, &format!("goto {name}(alarm: code)"), rest, else_span, then);
+        match (alarm, reported.or(unmatched).or(extra)) {
+            (Some(alarm), None) => Some(StmtKind::GotoRuntime { state, alarm }),
+            _ => None,
+        }
+    }
+
+    /// `goto $tests::pass` or `goto $tests::fail(code: n)`, the states a test ends in (proposal
+    /// state-exits, 9). `n` is a constant from 1 up, so that the harness says which `fail` it was.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one `goto`")]
+    fn resolve_test_goto(
+        &mut self,
+        scope: &Scope,
+        test: TestState,
+        args: &[ast::Arg],
+        rest: Option<Span>,
+        reported: Option<ErrorReported>,
+        else_span: Option<Span>,
+        then: Option<&ast::Then>,
+        span: Span,
+    ) -> Option<StmtKind> {
+        let name = test.name();
+        let params: Vec<Symbol> = test.params().iter().map(|p| self.interner.intern(p)).collect();
+        let (matched, unmatched) = self.match_args(scope, name, None, &params, args, Some(span));
+        let end = match test {
+            TestState::Pass => Some(TestEnd::Pass),
+            TestState::Fail => matched.first().and_then(|(_, arg)| {
+                let code = self
+                    .constant(
+                        &arg.value,
+                        "a test's fail code",
+                        "the compiler checks each code is one a run can report",
+                    )
+                    .ok()?;
+                match u16::try_from(code).ok().filter(|c| (1..=TestEnd::MAX_CODE).contains(c)) {
+                    Some(code) => Some(TestEnd::Fail { code }),
+                    None => {
+                        self.error(Diagnostic::error(
+                            Code::LiteralOutOfRange,
+                            format!("`{code}` isn't a fail code"),
+                            arg.value.span,
+                            format!("a fail code is 1 to {}", TestEnd::MAX_CODE),
+                        ));
+                        None
+                    }
+                }
+            }),
+        };
+        let extra = self.nothing_after_end(scope, name, test.written(), rest, else_span, then);
+        match (end, reported.or(unmatched).or(extra)) {
+            (Some(end), None) => Some(StmtKind::GotoTest(end)),
+            _ => None,
+        }
+    }
+
+    /// The errors in what a `goto` into a state that ends things can't have: `..`, for it isn't
+    /// the state the goto is in; `else`, for it has no `requires`; and `then`, for it has no
+    /// exits. `written` is how the goto is written without them.
+    fn nothing_after_end(
+        &mut self,
+        scope: &Scope,
+        name: &str,
+        written: &str,
+        rest: Option<Span>,
+        else_span: Option<Span>,
+        then: Option<&ast::Then>,
+    ) -> Option<ErrorReported> {
+        let mut reported = None;
         if let Some(rest) = rest {
             let here = self.fn_name(scope.f);
             reported = Some(
@@ -2760,7 +2848,7 @@ impl<'ast> Resolver<'_, 'ast> {
                         rest,
                         "only in a `goto` to the same state",
                     )
-                    .with_help(format!("leave out the `..`: `goto {name}(alarm: code)`")),
+                    .with_help(format!("leave out the `..`: `{written}`")),
                 ),
             );
         }
@@ -2777,10 +2865,24 @@ impl<'ast> Resolver<'_, 'ast> {
                 ),
             );
         }
-        match (alarm, reported) {
-            (Some(alarm), None) => Some(StmtKind::GotoRuntime { state, alarm }),
-            _ => None,
+        if let Some(then) = then {
+            let at = match then {
+                ast::Then::Arms(_, at) => *at,
+                ast::Then::Goto(stmt) => stmt.span,
+            };
+            reported = Some(
+                self.error(
+                    Diagnostic::error(
+                        Code::ThenMissing,
+                        format!("`{name}` has no exits, so this `then` never runs"),
+                        at,
+                        "nothing to handle",
+                    )
+                    .with_help("leave out the `then`"),
+                ),
+            );
         }
+        reported
     }
 
     /// The arguments of a call that failed before them, resolved only for the errors in them.
@@ -2974,12 +3076,19 @@ impl<'ast> Resolver<'_, 'ast> {
             } else {
                 ("s", missing.join(", "))
             };
-            let d = Diagnostic::error(
+            let mut d = Diagnostic::error(
                 Code::MissingArgument,
                 format!("call to `{callee}` is missing parameter{s} {list}"),
                 span,
                 format!("missing {list}"),
             );
+            if self.bare_gotos.contains(&span) {
+                let written: Vec<String> = missing.iter().map(|p| format!("{}: …", p.trim_matches('`'))).collect();
+                d = d.with_help(format!(
+                    "`goto {callee}` with no parentheses gives no arguments: write them, `goto {callee}({})`",
+                    written.join(", ")
+                ));
+            }
             reported = Some(self.error(defined_here(d)));
         }
         (matched, reported)
@@ -3076,7 +3185,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 let (matched, reported) = self.match_args(scope, "set_raw", None, &params, args, Some(span));
                 let arg = |i: usize| matched.iter().find(|(p, _)| *p == i).map(|&(_, a)| a);
                 let (slot_arg, value_arg) = (arg(0), arg(1));
-                let slot = slot_arg.map(|a| self.constant(&a.value, "a test word's slot"));
+                let slot = slot_arg.map(|a| self.constant(&a.value, "a test word's slot", "the compiler picks the word"));
                 let value = value_arg.map(|a| self.resolve_expr(scope, &a.value));
                 if let Some(reported) = reported {
                     return ExprKind::Error(reported);
@@ -3378,6 +3487,47 @@ fn too_large(span: Span) -> Diagnostic {
     Diagnostic::error(Code::UnknownUnit, "this unit's powers are too large", span, "too large").with_note(format!(
         "a unit has each named unit to a power of at most {MAX_POWER}, either way"
     ))
+}
+
+/// The states a test program ends in, `$tests::pass` and `$tests::fail` (proposal state-exits,
+/// 9). They come from `$tests`, as its subs do, but aren't written in it: each records how the
+/// test ended, then ends the program as `done` does.
+#[derive(Debug, Clone, Copy)]
+enum TestState {
+    Pass,
+    Fail,
+}
+
+impl TestState {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "pass" => Some(TestState::Pass),
+            "fail" => Some(TestState::Fail),
+            _ => None,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            TestState::Pass => "$tests::pass",
+            TestState::Fail => "$tests::fail",
+        }
+    }
+
+    const fn params(self) -> &'static [&'static str] {
+        match self {
+            TestState::Pass => &[],
+            TestState::Fail => &["code"],
+        }
+    }
+
+    /// How a `goto` into it is written.
+    const fn written(self) -> &'static str {
+        match self {
+            TestState::Pass => "goto $tests::pass",
+            TestState::Fail => "goto $tests::fail(code: n)",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

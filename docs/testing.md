@@ -15,6 +15,7 @@ cargo test
 
   | Header | Meaning |
   | --- | --- |
+  | none | Compile, assemble, run on yaAGC until `EXIT`, which it must reach through `goto $tests::pass`. |
   | `// expect: ASSRTVAL = 3` | Compile, assemble with yaYUL, run on yaAGC until `EXIT`, and read the erasable as a signed single-precision word. Repeat the line to check several symbols. |
   | `// expect-error: TEXT` | Compiling must fail, and the rendered diagnostics must contain `TEXT`. |
   | `// expect-error: 5:5 error[E0002]: unexpected` | Compiling must fail with an error whose primary span starts at line 5, column 5, and whose first line (`error[CODE]: message`) contains the text. |
@@ -22,6 +23,11 @@ cargo test
   | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. `expect: PROGLITE = -16127` checks the PROG light is lit (`OCT 40400` in the lights word). |
   | `// restart-at: count.body, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a wait, or the middle of a save routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
   | `// on-error: continue` | Compile under this error policy, `abort` or `continue` (the compiler's `--on-error`). Any other value fails the test. Without it, `abort`. |
+
+  Whatever the header says, a run that ends in `goto $tests::fail(code: n)` fails the test, and
+  the failure says `ended in `goto $tests::fail(code: n)``. The `restart-at:` runs and the
+  sweep check it the same way, so a test with no `expect:` lines can have `restart-at:` lines:
+  each run must still end in `$tests::pass`.
 
   A `restart-at:` point is one the compiler names for each state `s`, or a runtime label in
   capitals (`WAKER`: a `goto … after`'s wait is over and the job not yet woken). The compiler's
@@ -35,7 +41,7 @@ cargo test
   lands inside the routine, which copies the arguments in order.
   Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
   also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run once for each cycle from power-up to `EXIT` with a
-  GOJAM at that cycle, it must still meet its `expect:` lines. By default the sweep is a smoke
+  GOJAM at that cycle, it must still meet its `expect:` lines (or end in `$tests::pass`). By default the sweep is a smoke
   test, every 64th cycle and 4 either side of each hit of the program's points and the
   restart-path labels, plus the cycle of each `restart-at:` line's GOJAM, so the hand-picked
   lines can't drift out of the sweep when codegen moves them; `MOONSHOT_SWEEP=full` runs every
@@ -89,7 +95,7 @@ cargo test
   undisturbed run. Set `MOONSHOT_SWEEP=full` to run every cycle; CI does. The harness's
   `sweep::cycles` picks the cycles, for any other sweep.
 - **`example::<name>`**: each program in `examples/` is a program test that must also compile
-  with no warnings and run to an `expect:` result; an example that quotes its build report
+  with no warnings and run to an `expect:` result or `$tests::pass`; an example that quotes its build report
   (`//     Checks remaining:` …) must quote what the compiler reports. `examples_are_in_the_readme`
   fails if `examples/README.md` doesn't link every example, and `time_to_ground_is_semantics_16_1`
   if that example and semantics.md 16.1 differ. `semantics_16_7_is_what_the_goto_becomes` fails if
@@ -97,8 +103,16 @@ cargo test
   but for the names of labels and addresses (and the two lines that copy 16.2's shared data,
   which it names).
 
-To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. Programs
-report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to
+To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. A program
+that checks things for itself ends in `goto $tests::pass;` when they hold, and in
+`goto $tests::fail(code: n);` at each one that doesn't, with its own `n` (a constant, 1 to
+16383), so the failure says which check it was. Both are states: a `goto` to one ends the
+program like `done` (only a state can `goto` them, and nothing can follow one: no `then`, `else`
+or `..`). They record how it ended in `TESTEND` and `TESTFAIL` (1 for pass; 2 and the code for
+fail; zeros if neither ran), written together with one `DXCH`, so a restart never finds one
+without the other, and `moonshot run` reads them: it says when a program ended in
+`$tests::pass`, and fails with the code when it ended in `$tests::fail`. Use them instead of a
+test word set only to signal a failure. Programs also report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to
 `EXIT`. For numbers that aren't `int`s, `$tests::set_raw(slot: n, value: e)` stores the words
 of `e` (one for an `sp`, two for a `dp`, upper first) in the test words `TESTW0` to `TESTW15`
 from `TESTWn` on, and `// expect: TESTWn = N` reads each word as a signed integer: a value's raw

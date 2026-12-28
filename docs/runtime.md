@@ -88,7 +88,8 @@ the `dp` in A and L agree in sign, `LIMIT`, which replaces it with the largest v
 (the saturated value of a failed or `saturate`d operation), `SLEEPUNT`, which sleeps the job
 until the time in A and L (the wait at the entry of a state a `goto … at` or `after` enters: `DELAYJOB` from the time left, in steps of at most
 160 s since `DELAYJOB` waits at most 162.5, so it never wakes early, and a time already past
-returns at once), and the test words `ASSRTVAL` and `TESTW0` to `TESTW15`. Its code and
+returns at once), and the test words `ASSRTVAL`, `TESTW0` to `TESTW15`, and `TESTEND` and `TESTFAIL`
+(how `$tests::pass` or `$tests::fail` ended the program). Its code and
 constants go in bank 05, so for now a compiled program must fit in one bank; bank placement lifts
 that. `crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`),
 and the harness checks them against the runtime's listing and the interface.

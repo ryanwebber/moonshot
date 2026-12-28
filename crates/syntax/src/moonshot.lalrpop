@@ -222,16 +222,16 @@ SimpleStmt: StmtKind = {
     <target:Postfix> "=" <value:Value> => StmtKind::Assign { target, value },
     "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
-    <GotoHead> => { let (state, args, rest, wait) = <>; StmtKind::Goto { state, args, rest, wait, else_: None, then: None } },
+    <GotoHead> => { let (state, args, bare, rest, wait) = <>; StmtKind::Goto { state, args, bare, rest, wait, else_: None, then: None } },
     // `goto S(…) then goto X(…);`: the short form of one arm.
     <head:GotoHead> <else_:("else" <Block>)?> "then" <lo:@L> <inner:GotoHead> <hi:@R> => {
-        let (state, args, rest, wait) = head;
-        let (s, a, r, w) = inner;
+        let (state, args, bare, rest, wait) = head;
+        let (s, a, b, r, w) = inner;
         let inner = Stmt {
-            kind: StmtKind::Goto { state: s, args: a, rest: r, wait: w, else_: None, then: None },
+            kind: StmtKind::Goto { state: s, args: a, bare: b, rest: r, wait: w, else_: None, then: None },
             span: Span::new(file, lo, hi),
         };
-        StmtKind::Goto { state, args, rest, wait, else_, then: Some(Then::Goto(Box::new(inner))) }
+        StmtKind::Goto { state, args, bare, rest, wait, else_, then: Some(Then::Goto(Box::new(inner))) }
     },
     "exit" <name:Ident> <args:("(" <Comma<Arg>> ")")?> => StmtKind::Exit { name, args: args.unwrap_or_default() },
     "@asm" <decls:("(" <Comma<AsmDecl>> ")")?> <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { decls: decls.unwrap_or_default(), op, operand }),
@@ -244,11 +244,11 @@ BlockStmt: StmtKind = {
     "for" <var:Ident> "in" <lo:Sum> ".." <hi:Sum> <body:Block> => StmtKind::For { var, lo, hi, body },
     "while" <cond:Expr> "bound" <bound:Expr> <body:Block> <else_:("else" <Block>)?> => StmtKind::While { cond, bound, body, else_ },
     // `goto S(…) else { … }`: the `else` runs when `S`'s `requires` doesn't hold.
-    <head:GotoHead> "else" <else_:Block> => { let (state, args, rest, wait) = head; StmtKind::Goto { state, args, rest, wait, else_: Some(else_), then: None } },
+    <head:GotoHead> "else" <else_:Block> => { let (state, args, bare, rest, wait) = head; StmtKind::Goto { state, args, bare, rest, wait, else_: Some(else_), then: None } },
     // `goto S(…) [else { … }] then { arms }`: the arms run after `S` takes an exit.
     <head:GotoHead> <else_:("else" <Block>)?> "then" <lo:@L> "{" <arms:ThenArm*> "}" <hi:@R> => {
-        let (state, args, rest, wait) = head;
-        StmtKind::Goto { state, args, rest, wait, else_, then: Some(Then::Arms(arms, Span::new(file, lo, hi))) }
+        let (state, args, bare, rest, wait) = head;
+        StmtKind::Goto { state, args, bare, rest, wait, else_, then: Some(Then::Arms(arms, Span::new(file, lo, hi))) }
     },
     "commit" <Block> => StmtKind::Commit(<>),
     Match => StmtKind::Expr(<>),
@@ -411,9 +411,15 @@ Number: Number = {
 }
 
 // `goto S(args)`, and a word and a value after them: `after d` and `at t` were how a `goto`
-// waited, and resolution reports them as gone (E0816), and any other word (E0809).
-GotoHead: (Path, Vec<Arg>, Option<Span>, Option<(Ident, Expr)>) = {
-    "goto" <state:Path> "(" <args:GotoArgs> ")" <wait:(<Ident> <Value>)?> => (state, args.0, args.1, wait),
+// waited, and resolution reports them as gone (E0816), and any other word (E0809). Whether it
+// was written bare comes second.
+//
+// `goto S` with no parentheses is `goto S()`, for any state: the program's own, the runtime's or
+// a test's. To a state with parameters it's the usual missing-argument error (E0203), which
+// says the parentheses are missing. It takes `else` and `then` as any `goto` does.
+GotoHead: (Path, Vec<Arg>, bool, Option<Span>, Option<(Ident, Expr)>) = {
+    "goto" <state:Path> "(" <args:GotoArgs> ")" <wait:(<Ident> <Value>)?> => (state, args.0, false, args.1, wait),
+    "goto" <state:Path> => (state, Vec::new(), true, None, None),
 }
 
 // A `goto`'s arguments, and a `..` after them that keeps the parameters not named.

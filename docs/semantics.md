@@ -538,7 +538,14 @@ state countdown (remaining: int, tick_at: time) {
 | `goto S(…) else { … }` | Check `S`'s `requires` on the arguments first, and run the block instead if they don't meet it (section 6.5). |
 | `goto abort(alarm: c)` | Record the alarm, light PROG, make the outputs safe and end the program (section 6.6). |
 | `goto restart(alarm: c)` | Record the alarm and restart the computer: the state runs again from its entry (section 6.6). |
+| `goto $tests::pass` | A test program has passed: record it and end, as `done` does (section 6.6). |
+| `goto $tests::fail(code: n)` | A test program has failed, with the constant code `n`: record it and end. |
 | `done` | End the job. |
+
+`goto S;`, with no parentheses, is `goto S()`, for any state: the program's own, the runtime's
+or a test's (`goto $tests::pass;`). It takes `else` and `then` as any `goto` does
+(`goto ask then { … }`, `… then goto check;`). To a state with parameters it gives none, so it's
+the usual missing-argument error (E0203), whose help says to write them in parentheses.
 
 - `goto` moves to another state of the same job, or to the same state. Every parameter gets an
   argument, by name, or kept by `..`. In a self-`goto` a kept argument is already in place, so
@@ -854,6 +861,16 @@ Until phase 4 brings `safe:` subs, P00 and the program's other jobs, the abort s
 `safe:` and ends the program at the test runtime's `EXIT`, as `done` does (docs/runtime.md).
 `alarm(code)` and `check` stay what they were: they record an alarm and the state goes on (or not,
 by the error policy), where `goto abort` and `goto restart` always leave the state.
+
+**Tests end in a state too.** `goto $tests::pass;` ends a test program as passed, and
+`goto $tests::fail(code: n);` as failed, where `n` is a constant from 1 to 16383 that says which
+check failed (E0208 outside that, E0504 if it isn't a constant). Each records how the program
+ended, in `TESTEND` and `TESTFAIL`, both words with one instruction, and then ends like `done`,
+so a restart after it finds the program done and the words written. Neither has parameters to
+keep or a `requires` or exits, so `..` (E0808), an `else` (E0813) or a `then` (E0420) after one
+is an error, and only a state can use them (E0804). The test harness fails a run that ends in
+`$tests::fail`, with its code, whatever the test's header expects, and `moonshot run` reports it
+([testing.md](testing.md)). The same `then` check applies to `goto abort` and `goto restart`.
 
 ### 6.7 Exits and `goto … then`
 
@@ -2165,3 +2182,4 @@ with `commit` (6.4).
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |
 | `$runtime::sleep_until(t: time)` | (internal) | the wait at the entry of `wait` and `wait_until` (section 7) |
 | `$tests::exit_with(value: int)`, `$tests::set(slot: int, value: int)` | repeatable | test harness: `set` stores into a numbered result slot |
+| `goto $tests::pass`, `goto $tests::fail(code: n)` | (ends the state) | test harness: the test passed, or failed with the code (section 6.6) |

@@ -68,6 +68,7 @@ pub enum Symbol {
     Abtcomit,
     /// The program's safe state, which an abort runs (semantics 10.2). The program defines it.
     Progsafe,
+    Testend,
 }
 
 /// Whether a symbol names code (for `TC`) or an erasable word (for `XCH`, `CA`, …).
@@ -78,7 +79,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 32] = [
+    pub const ALL: [Symbol; 33] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Sysmain,
@@ -111,6 +112,7 @@ impl Symbol {
         Symbol::Abtstage,
         Symbol::Abtcomit,
         Symbol::Progsafe,
+        Symbol::Testend,
     ];
 
     /// The name in the assembly.
@@ -149,6 +151,7 @@ impl Symbol {
             Symbol::Abtstage => "ABTSTAGE",
             Symbol::Abtcomit => "ABTCOMIT",
             Symbol::Progsafe => "PROGSAFE",
+            Symbol::Testend => "TESTEND",
         }
     }
 
@@ -160,7 +163,7 @@ impl Symbol {
     #[must_use]
     pub const fn kind(self) -> SymbolKind {
         match self {
-            Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob => SymbolKind::Erasable,
+            Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob | Symbol::Testend => SymbolKind::Erasable,
             _ => SymbolKind::Code,
         }
     }
@@ -179,6 +182,7 @@ impl Symbol {
                 | Symbol::Limit
                 | Symbol::Sleepunt
                 | Symbol::Progsafe
+                | Symbol::Testend
         )
     }
 }
@@ -200,6 +204,59 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// `FAILREG`'s three words: the first code, the second, the most recent. yaAGC's debugger prints a
 /// word by a label, not as `FAILREG +1`, so the program's template names the other two.
 pub const FAILREG_WORDS: [&str; 3] = [FAILREG, "FAILREG1", "FAILREG2"];
+
+/// `TESTEND`'s two words, which say how a test program ended (see [`TestEnd`]), each by a label
+/// for the debugger as `FAILREG`'s are.
+pub const TEST_END_WORDS: [&str; 2] = [Symbol::Testend.name(), "TESTFAIL"];
+
+/// How a program ended through one of the test states: `goto $tests::pass` or
+/// `goto $tests::fail(code: n)`. Each writes its two words, [`TestEnd::words`], in `TESTEND` and
+/// `TESTFAIL`, and ends the program as `done` does. A program that ends any other way leaves
+/// both +0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TestEnd {
+    Pass,
+    /// `code` is from 1 to [`TestEnd::MAX_CODE`], so that the test says which `fail` it took.
+    Fail {
+        code: u16,
+    },
+}
+
+impl TestEnd {
+    /// The largest code a `fail` can give: a positive single word.
+    pub const MAX_CODE: u16 = 0o37777;
+    const PASS: u16 = 1;
+    const FAIL: u16 = 2;
+
+    /// What `TESTEND` and `TESTFAIL` hold after it.
+    #[must_use]
+    pub const fn words(self) -> [u16; 2] {
+        match self {
+            TestEnd::Pass => [Self::PASS, 0],
+            TestEnd::Fail { code } => [Self::FAIL, code],
+        }
+    }
+
+    /// How a program ended, from `TESTEND` and `TESTFAIL`: `None` if neither test state wrote
+    /// them, and an error if they hold anything a test state doesn't write.
+    pub fn from_words(words: [u16; 2]) -> Result<Option<Self>, String> {
+        match words {
+            [0, 0] => Ok(None),
+            [Self::PASS, 0] => Ok(Some(TestEnd::Pass)),
+            [Self::FAIL, code @ 1..=Self::MAX_CODE] => Ok(Some(TestEnd::Fail { code })),
+            [end, code] => Err(format!("TESTEND holds {end:05o} {code:05o}, which no test state writes")),
+        }
+    }
+}
+
+impl fmt::Display for TestEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TestEnd::Pass => f.write_str("$tests::pass"),
+            TestEnd::Fail { code } => write!(f, "$tests::fail(code: {code})"),
+        }
+    }
+}
 
 /// What `CHKFAIL` does once it has recorded a failed check's code: the program's `CHKPOL`
 /// (docs/runtime.md section 3, semantics 10.2).
@@ -255,6 +312,20 @@ mod tests {
             assert_eq!(Symbol::from_name(s.name()), Some(s));
         }
         assert_eq!(Symbol::from_name("NOPE"), None);
+    }
+
+    #[test]
+    fn test_ends_round_trip() {
+        for end in [
+            TestEnd::Pass,
+            TestEnd::Fail { code: 1 },
+            TestEnd::Fail { code: TestEnd::MAX_CODE },
+        ] {
+            assert_eq!(TestEnd::from_words(end.words()), Ok(Some(end)));
+        }
+        assert_eq!(TestEnd::from_words([0, 0]), Ok(None));
+        assert!(TestEnd::from_words([2, 0]).is_err());
+        assert!(TestEnd::from_words([1, 5]).is_err());
     }
 
     #[test]

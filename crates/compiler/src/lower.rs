@@ -19,7 +19,10 @@ use std::collections::{HashMap, HashSet};
 
 use agc::{
     Op, Word,
-    arith::{self, Precision, Scale, Words, machine::negate},
+    arith::{
+        self, Precision, Scale, Words,
+        machine::{DoubleWord, negate},
+    },
     runtime::Symbol,
 };
 use syntax::{
@@ -599,6 +602,13 @@ impl Lowerer<'_> {
                 self.emit(*op, operand, *span);
             }
             Stmt::SetRaw { slot, value, span } => self.copy(value, Operand::TestWord(*slot), *span),
+            Stmt::TestEnd { end, span } => {
+                // Both words at once, so that a restart never finds one without the other.
+                let [hi, lo] = end.words().map(Word::from_bits);
+                let words = self.pool.get(Words::Double(DoubleWord { hi, lo }));
+                self.emit(Op::Dca, words, *span);
+                self.emit(Op::Dxch, Operand::Runtime(Symbol::Testend), *span);
+            }
             Stmt::Fail { check, span } => self.fail(*check, *span),
             Stmt::Alarm { code, span } => {
                 // `ALARM` records the code after the call and returns past it.

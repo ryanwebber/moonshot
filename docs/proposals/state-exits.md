@@ -32,6 +32,13 @@ and on restart model part 3 (`requires` on states, `goto … else`).
   examples/states.moon shows both, and `moonshot report` gives the erasable total. Also in part
   3: an `exit` in an arm is its home's exit (the state it's written in), so an arm can exit
   without going back first; E0422 stays for an exit that state doesn't declare.
+- **Part 4, built** (t:state-exits-4-test-pass): section 9, `goto $tests::pass` and
+  `goto $tests::fail(code: n)`. No new codes: a bad code is E0208 or E0504, and a `then` after
+  any state without exits (these, `abort`, `restart`) is now E0420 where it was dropped. A
+  program test with no header must end in `$tests::pass`; `moonshot run` reports the ending and
+  fails on `$tests::fail`. `goto S;` is `goto S()` for any state (semantics 6.2).
+  Semantics 6.6 and docs/testing.md describe it, examples/testing.moon shows it, and the tests
+  that set a test word only to flag a failure (goto_waits, wait_rearmed, wake_kept) use it.
 
 ## 1. Why
 
@@ -290,7 +297,7 @@ captures from the target's return area, with no copy at the exit, would win that
 also knows a captured value only by its type, so a check range analysis removed before the wait
 can come back in the arm (ex16_2's `remaining - 1`).
 
-## 9. Tests end in a state
+## 9. Tests end in a state (built)
 
 ```moonshot
 goto $tests::pass;

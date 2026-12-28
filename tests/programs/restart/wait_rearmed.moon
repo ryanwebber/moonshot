@@ -4,7 +4,6 @@
 // about 15 cs after. The same when the restart comes as the wait ends, with the wake due and the
 // job not yet run, and when it comes after: then the arm runs and doesn't wait again. The wait is
 // short so that the sweep, a run for every cycle, stays quick.
-// expect: TESTW0 = 1
 // restart-at: wait.entry, hit 1, after 4000 cycles    # asleep, about half way
 // restart-at: WAKER, hit 1    # the wake is due
 // restart-at: main.then.elapsed.entry, hit 1    # the wait over, its arm entered
@@ -17,8 +16,8 @@ state main () {
 
 state woke (start: time) {
     let now: time = $clock::now();
-    if now - start >= 10cs and now - start <= 11cs {
-        $tests::set_raw(slot: 0, value: 1);
+    if now - start < 10cs or now - start > 11cs {
+        goto $tests::fail(code: 1);
     }
-    done;
+    goto $tests::pass;
 }

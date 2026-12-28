@@ -1,0 +1,20 @@
+error[E0203]: call to `count` is missing parameter `n`
+  --> tests/programs/err_goto_bare_needs_args.moon:9:9
+   |
+ 9 |         goto count;
+   |         ^^^^^^^^^^ missing `n`
+...
+14 | state count (n: int) {
+   |       ----- `count` is defined here
+   |
+   = help: `goto count` with no parentheses gives no arguments: write them, `goto count(n: …)`
+
+error[E0203]: call to `abort` is missing parameter `alarm`
+  --> tests/programs/err_goto_bare_needs_args.moon:11:5
+   |
+11 |     goto abort;
+   |     ^^^^^^^^^^ missing `alarm`
+   |
+   = help: `goto abort` with no parentheses gives no arguments: write them, `goto abort(alarm: …)`
+
+error: could not compile: 2 errors

@@ -27,13 +27,16 @@
 //! - `// on-error: abort` or `// on-error: continue`: what a failed check does, the compiler's
 //!   `--on-error` option. Abort without it.
 //!
+//! A program with none of the `expect` lines must end in `goto $tests::pass`. Whatever its
+//! header says, a run that ends in `goto $tests::fail(code: n)` fails the test with the code.
+//!
 //! A program that fails to compile can also have a snapshot of its rendered diagnostics beside
 //! it, `<name>.stderr`, and one that compiles with warnings must: so a warning that comes or goes
 //! shows in the diff. `MOONSHOT_BLESS=1` writes or rewrites the snapshots.
 
 use std::path::{Path, PathBuf};
 
-use agc::runtime::{FAILREG_WORDS, OnError};
+use agc::runtime::{FAILREG_WORDS, OnError, TEST_END_WORDS, TestEnd};
 
 use crate::oracle::{Action, Observation, Script, When, cycles};
 
@@ -42,8 +45,12 @@ pub const BLESS_ENV: &str = "MOONSHOT_BLESS";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expectation {
     Values(Vec<(String, i16)>),
+    /// No `expect` lines: it must run to `EXIT` through `goto $tests::pass`.
+    Pass,
     Errors(Vec<ExpectedError>),
-    Timeout { seconds: f64 },
+    Timeout {
+        seconds: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,14 +207,15 @@ impl TestPlan {
             (false, true, None) => Expectation::Values(values),
             (true, false, None) => Expectation::Errors(errors),
             (true, true, Some(seconds)) => Expectation::Timeout { seconds },
+            (true, true, None) => Expectation::Pass,
             _ => {
                 return Err(
-                    "needs exactly one kind of expectation: `expect:` and `expect-alarm:` lines, `expect-error:` lines or `expect-timeout:`".into(),
+                    "needs one kind of expectation at most: `expect:` and `expect-alarm:` lines, `expect-error:` lines or `expect-timeout:`".into(),
                 );
             }
         };
-        if !restarts.is_empty() && !matches!(expectation, Expectation::Values(_)) {
-            return Err("`restart-at:` needs `expect:` lines, what the program must still do".into());
+        if !restarts.is_empty() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
+            return Err("`restart-at:` needs a program that runs to `EXIT`, which it must still do".into());
         }
         Ok(Self {
             path: path.to_path_buf(),
@@ -234,6 +242,13 @@ impl TestPlan {
                     .iter()
                     .map(|(symbol, _)| symbol.as_str())
                     .chain(FAILREG_WORDS)
+                    .chain(TEST_END_WORDS)
+                    .fold(Script::to_exit(), Script::read),
+            ),
+            Expectation::Pass => Some(
+                FAILREG_WORDS
+                    .into_iter()
+                    .chain(TEST_END_WORDS)
                     .fold(Script::to_exit(), Script::read),
             ),
             Expectation::Timeout { seconds } => Some(Script::to_exit().max_seconds(*seconds)),
@@ -333,35 +348,47 @@ impl TestPlan {
                 None if observation.cycles >= cycles(*seconds) => Ok(()),
                 None => Err(format!("stopped at cycle {} without reaching EXIT", observation.cycles)),
             },
-            Expectation::Values(expected) => {
-                if observation.exit.is_none() {
-                    return Err(format!("didn't reach EXIT in {} cycles", observation.cycles));
-                }
-                let mismatches: Vec<String> = expected
+            Expectation::Values(expected) => self.check_values(expected, observation),
+            Expectation::Pass => self.check_values(&[], observation),
+        }
+    }
+
+    /// Checks a run to `EXIT`: how it ended, the `expect:` lines, and `FAILREG` against
+    /// `expect-alarm:`.
+    fn check_values(&self, expected: &[(String, i16)], observation: &Observation) -> Result<(), String> {
+        if observation.exit.is_none() {
+            return Err(format!("didn't reach EXIT in {} cycles", observation.cycles));
+        }
+        let end = observation.test_end()?;
+        if let Some(fail @ TestEnd::Fail { .. }) = end {
+            return Err(format!("ended in `goto {fail}`"));
+        }
+        if self.expectation == Expectation::Pass && end != Some(TestEnd::Pass) {
+            return Err("ended without `goto $tests::pass`, and has no `expect:` lines".into());
+        }
+        let mismatches: Vec<String> = expected
+            .iter()
+            .filter_map(|(symbol, want)| match observation.value(symbol) {
+                Some(got) if got.as_i16() == *want => None,
+                Some(got) => Some(format!("{symbol} = {got}, expected {want}")),
+                None => Some(format!("{symbol} wasn't read")),
+            })
+            .chain(
+                FAILREG_WORDS
                     .iter()
-                    .filter_map(|(symbol, want)| match observation.value(symbol) {
-                        Some(got) if got.as_i16() == *want => None,
-                        Some(got) => Some(format!("{symbol} = {got}, expected {want}")),
+                    .zip(self.alarms)
+                    .filter(|(word, _)| !expected.iter().any(|(s, _)| s == *word))
+                    .filter_map(|(&symbol, want)| match observation.value(symbol) {
+                        Some(got) if got.bits() == want => None,
+                        Some(got) => Some(format!("{symbol} = {:05o}, expected {want:05o}", got.bits())),
                         None => Some(format!("{symbol} wasn't read")),
-                    })
-                    .chain(
-                        FAILREG_WORDS
-                            .iter()
-                            .zip(self.alarms)
-                            .filter(|(word, _)| !expected.iter().any(|(s, _)| s == *word))
-                            .filter_map(|(&symbol, want)| match observation.value(symbol) {
-                                Some(got) if got.bits() == want => None,
-                                Some(got) => Some(format!("{symbol} = {:05o}, expected {want:05o}", got.bits())),
-                                None => Some(format!("{symbol} wasn't read")),
-                            }),
-                    )
-                    .collect();
-                if mismatches.is_empty() {
-                    Ok(())
-                } else {
-                    Err(mismatches.join("\n  "))
-                }
-            }
+                    }),
+            )
+            .collect();
+        if mismatches.is_empty() {
+            Ok(())
+        } else {
+            Err(mismatches.join("\n  "))
         }
     }
 
@@ -480,7 +507,9 @@ mod tests {
         assert_eq!(p.expectation, Expectation::Timeout { seconds: 2.0 });
 
         assert!(plan("// expect: A = 1\n// expect-timeout: 2\n").is_err());
-        assert!(plan("fn main() {}\n").is_err());
+        // No header: it must end in `goto $tests::pass`.
+        assert_eq!(plan("fn main() {}\n").unwrap().expectation, Expectation::Pass);
+        assert!(plan("// restart-at: WAKER, hit 1\n").is_ok());
     }
 
     #[test]
@@ -545,6 +574,7 @@ mod tests {
             exit: Some(100),
             symbols: std::iter::once("A")
                 .chain(FAILREG_WORDS)
+                .chain(TEST_END_WORDS)
                 .map(|s| (s.to_string(), Word::from_bits(u16::from(s == "A"))))
                 .collect(),
             ..Observation::default()
@@ -577,6 +607,7 @@ mod tests {
             symbols: FAILREG_WORDS
                 .iter()
                 .zip(words)
+                .chain(TEST_END_WORDS.iter().zip([0, 0]))
                 .map(|(s, w)| (s.to_string(), Word::from_bits(w)))
                 .collect(),
             ..Observation::default()
@@ -594,6 +625,37 @@ mod tests {
         let named = plan("// expect: FAILREG = 63\n").unwrap();
         assert_eq!(named.check_run(&observe([0o77, 0, 0])), Ok(()));
         assert!(plan("// expect: FAILREG = 63\n// expect-alarm: 77\n").is_err());
+    }
+
+    #[test]
+    fn a_run_must_not_end_in_fail() {
+        let observe = |end: Option<TestEnd>| Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .iter()
+                .zip([0; 3])
+                .chain(TEST_END_WORDS.iter().zip(end.map_or([0, 0], TestEnd::words)))
+                .map(|(s, w)| (s.to_string(), Word::from_bits(w)))
+                .chain([("A".to_string(), Word::from_bits(1))])
+                .collect(),
+            ..Observation::default()
+        };
+        let fail = Some(TestEnd::Fail { code: 3 });
+        // With no header it must pass.
+        let pass = plan("state main() {}\n").unwrap();
+        assert_eq!(pass.check_run(&observe(Some(TestEnd::Pass))), Ok(()));
+        let err = pass.check_run(&observe(None)).unwrap_err();
+        assert!(err.contains("ended without `goto $tests::pass`"), "{err}");
+        let err = pass.check_run(&observe(fail)).unwrap_err();
+        assert_eq!(err, "ended in `goto $tests::fail(code: 3)`");
+        // With `expect:` lines it may end in done or pass, but fail fails it even when they hold.
+        let values = plan("// expect: A = 1\n").unwrap();
+        assert_eq!(values.check_run(&observe(None)), Ok(()));
+        assert_eq!(values.check_run(&observe(Some(TestEnd::Pass))), Ok(()));
+        assert!(values.check_run(&observe(fail)).unwrap_err().contains("code: 3"));
+        let mut o = observe(None);
+        o.symbols.retain(|(s, _)| s != "TESTFAIL");
+        assert!(values.check_run(&o).unwrap_err().contains("TESTFAIL wasn't read"));
     }
     #[test]
     fn a_located_error_must_be_at_its_line_and_column() {

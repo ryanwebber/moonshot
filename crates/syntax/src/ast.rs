@@ -179,6 +179,8 @@ pub enum StmtKind {
     Goto {
         state: Path,
         args: Vec<Arg>,
+        /// Written `goto S;`, with no parentheses, which gives no arguments.
+        bare: bool,
         rest: Option<Span>,
         wait: Option<(Ident, Expr)>,
         else_: Option<Block>,

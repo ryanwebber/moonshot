@@ -121,6 +121,30 @@ fn the_sweep_fails_a_runtime_that_forgets_pending_saves() {
     );
 }
 
+/// A run that ends in `$tests::fail` fails its test with the fail's code, though its `expect:`
+/// line holds, and a test with no header fails unless it ends in `$tests::pass`.
+#[test]
+fn a_test_fails_on_tests_fail() {
+    if common::oracle().is_none() {
+        return;
+    }
+    let source = "// expect: TESTW0 = 1\n\
+                  state main () {\n\
+                  \x20   $tests::set_raw(slot: 0, value: 1);\n\
+                  \x20   goto $tests::fail(code: 0o17);\n\
+                  }\n";
+    let Err(e) = common::check_program("fails_on_fail", "tests/fails_on_fail.moon", source) else {
+        panic!("a run that ended in $tests::fail passed");
+    };
+    assert!(e.starts_with("ended in `goto $tests::fail(code: 15)`"), "{e}");
+
+    let source = "state main () {\n    done;\n}\n";
+    let Err(e) = common::check_program("done_without_pass", "tests/done_without_pass.moon", source) else {
+        panic!("a test with no header passed without $tests::pass");
+    };
+    assert!(e.starts_with("ended without `goto $tests::pass`"), "{e}");
+}
+
 /// Copies the directory `from` to `to`, replacing what was there.
 fn copy_dir(from: &Path, to: &Path) {
     let _ = std::fs::remove_dir_all(to);
@@ -137,7 +161,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// Checks `examples/<name>.moon`, which build.rs generates one test per example to call. An
-/// example is a program test with more asked of it: it must run to the result its header
+/// example is a program test with more asked of it: it must run to `EXIT` as its header
 /// expects, compile with no warnings, and if it quotes its build report (an indented comment
 /// block that starts `//     Checks remaining:`), the quote must be what the compiler reports.
 fn run_example(name: &str) {
@@ -146,8 +170,8 @@ fn run_example(name: &str) {
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{relative}: {e}"));
     let plan = TestPlan::parse(&path, &source).unwrap_or_else(|e| panic!("{relative}: {e}"));
     assert!(
-        matches!(plan.expectation, Expectation::Values(_)),
-        "{relative}: an example must run to a result its header gives with `// expect:` lines"
+        matches!(plan.expectation, Expectation::Values(_) | Expectation::Pass),
+        "{relative}: an example must run to `EXIT`, to the result its `// expect:` lines give or to `goto $tests::pass`"
     );
     let options = moonshot::Options {
         on_error: plan.on_error,

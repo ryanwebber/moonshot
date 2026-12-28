@@ -289,7 +289,7 @@ impl Checker<'_> {
                 Ok(args) => StmtKind::Exit { exit, args },
                 Err(reported) => StmtKind::Expr(error_expr(reported, span)),
             },
-            kind @ (StmtKind::Done | StmtKind::GotoRuntime { .. } | StmtKind::Asm { .. }) => kind,
+            kind @ (StmtKind::Done | StmtKind::GotoRuntime { .. } | StmtKind::GotoTest(_) | StmtKind::Asm { .. }) => kind,
         };
         Stmt { kind, span }
     }

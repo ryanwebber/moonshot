@@ -208,11 +208,11 @@ mod tests {
 
     #[test]
     fn reports_several_errors() {
-        let (_, errors) = parse_text("state main () {\n    goto x;\n    let = 3;\n    f(a: 1);\n}\n");
+        let (_, errors) = parse_text("state main () {\n    goto 5;\n    let = 3;\n    f(a: 1);\n}\n");
         assert_eq!(
             errors,
             vec![
-                "test.moon:2:11: unexpected `;` (expected `::` or `(`)",
+                "test.moon:2:10: unexpected `5` (expected a name)",
                 "test.moon:3:9: unexpected `=` (expected a name)",
             ]
         );

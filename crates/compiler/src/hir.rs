@@ -5,6 +5,7 @@
 
 use std::{cmp::Ordering, fmt::Write};
 
+pub use agc::runtime::TestEnd;
 use agc::{
     Op,
     arith::{self, Fixed, Precision, Scale},
@@ -343,6 +344,9 @@ pub enum StmtKind {
         state: RuntimeState,
         alarm: AlarmCode,
     },
+    /// `goto $tests::pass` or `goto $tests::fail(code: n)`: only in a state. It records how the
+    /// test ended for the harness, then ends the program as `done` does.
+    GotoTest(TestEnd),
     /// One instruction. `effect` is what it declares, `once` unless it says `effect: repeatable`:
     /// the compiler can't tell from an instruction whether a write is absolute or incremental.
     Asm {
@@ -927,6 +931,9 @@ impl Dumper<'_> {
             StmtKind::GotoRuntime { state, alarm } => {
                 let _ = write!(self.out, "goto {}(alarm: {alarm})", state.name());
             }
+            StmtKind::GotoTest(end) => {
+                let _ = write!(self.out, "goto {end}");
+            }
             StmtKind::Asm { op, operand, effect } => {
                 match effect {
                     Effect::Once => self.out.push_str("@asm"),
@@ -1376,8 +1383,14 @@ impl Verifier<'_> {
             },
             StmtKind::Done if f.kind == FnKind::Sub => Err("a sub is done".to_string()),
             StmtKind::Done => Ok(()),
-            StmtKind::Goto { .. } | StmtKind::GotoRuntime { .. } if f.kind == FnKind::Sub => Err("a sub has a goto".to_string()),
+            StmtKind::Goto { .. } | StmtKind::GotoRuntime { .. } | StmtKind::GotoTest(_) if f.kind == FnKind::Sub => {
+                Err("a sub has a goto".to_string())
+            }
             StmtKind::GotoRuntime { .. } => Ok(()),
+            StmtKind::GotoTest(TestEnd::Fail { code }) if !(1..=TestEnd::MAX_CODE).contains(code) => {
+                Err(format!("a test fails with code {code}"))
+            }
+            StmtKind::GotoTest(_) => Ok(()),
             StmtKind::Goto {
                 state,
                 args,

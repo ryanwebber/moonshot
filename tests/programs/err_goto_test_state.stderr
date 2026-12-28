@@ -1,0 +1,68 @@
+error[E0208]: `0` isn't a fail code
+  --> tests/programs/err_goto_test_state.moon:15:33
+   |
+15 |         goto $tests::fail(code: 0);
+   |                                 ^ a fail code is 1 to 16383
+
+error[E0208]: `16384` doesn't fit in `int`
+  --> tests/programs/err_goto_test_state.moon:18:33
+   |
+18 |         goto $tests::fail(code: 16384);
+   |                                 ^^^^^ too large
+   |
+   = note: `int` holds -16383 to 16383
+
+error[E0504]: a test's fail code must be a constant
+  --> tests/programs/err_goto_test_state.moon:21:33
+   |
+21 |         goto $tests::fail(code: n);
+   |                                 ^ not a constant
+   |
+   = note: the compiler checks each code is one a run can report
+
+error[E0203]: call to `$tests::fail` is missing parameter `code`
+  --> tests/programs/err_goto_test_state.moon:24:9
+   |
+24 |         goto $tests::fail();
+   |         ^^^^^^^^^^^^^^^^^^^ missing `code`
+
+error[E0201]: `$tests::pass` has no parameter `code`
+  --> tests/programs/err_goto_test_state.moon:27:27
+   |
+27 |         goto $tests::pass(code: 1);
+   |                           ^^^^ no such parameter
+
+error[E0420]: `$tests::pass` has no exits, so this `then` never runs
+  --> tests/programs/err_goto_test_state.moon:30:32
+   |
+30 |         goto $tests::pass then goto main();
+   |                                ^^^^^^^^^^^ nothing to handle
+   |
+   = help: leave out the `then`
+
+error[E0813]: `$tests::fail` has no `requires`, so this `else` never runs
+  --> tests/programs/err_goto_test_state.moon:33:41
+   |
+33 |         goto $tests::fail(code: 1) else {
+   |                                         ^ nothing to check
+   |
+   = help: leave out the `else`
+
+error[E0808]: `..` keeps the parameters of `main`, and this goes to `$tests::pass`
+  --> tests/programs/err_goto_test_state.moon:37:23
+   |
+37 |     goto $tests::pass(..);
+   |                       ^^ only in a `goto` to the same state
+   |
+   = help: leave out the `..`: `goto $tests::pass`
+
+error[E0804]: `check` is a sub, and only a state can `goto`
+  --> tests/programs/err_goto_test_state.moon:41:5
+   |
+41 |     goto $tests::pass;
+   |     ^^^^^^^^^^^^^^^^^ goto here
+   |
+   = note: a sub runs to completion, and returns to its caller
+   = help: return to the state, and `goto` from there
+
+error: could not compile: 9 errors

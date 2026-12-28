@@ -12,7 +12,7 @@ use std::{
 
 use agc::{
     Word,
-    runtime::{EXIT, GOJAM},
+    runtime::{EXIT, GOJAM, TEST_END_WORDS, TestEnd},
 };
 use anyhow::{Context, bail};
 
@@ -170,6 +170,13 @@ impl Observation {
     #[must_use]
     pub fn value(&self, symbol: &str) -> Option<Word> {
         self.symbols.iter().find(|(name, _)| name == symbol).map(|(_, word)| *word)
+    }
+
+    /// How the program ended through a test state, from the [`TEST_END_WORDS`] the script read:
+    /// `None` if it didn't.
+    pub fn test_end(&self) -> Result<Option<TestEnd>, String> {
+        let [end, code] = TEST_END_WORDS.map(|symbol| self.value(symbol).ok_or(format!("{symbol} wasn't read")));
+        TestEnd::from_words([end?.bits(), code?.bits()])
     }
 
     /// MCTs from the first arrival at `from` to the first arrival at `to` after it. The run's
