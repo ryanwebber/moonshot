@@ -150,12 +150,12 @@ together. Every restart re-issues the latch.
 
 ```moonshot
 extern fn $clock::now() -> time {
-    label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any,
+    label: "CLOCKNOW", cost: 7mct, contexts: any,
     interrupts: any, result: AL,
 }
 
 extern output $dps::engine_on() {
-    label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt],
+    label: "ENGINEON", cost: 21mct, contexts: [job, interrupt],
     interrupts: inhibited, latch: "ENGONFLG",
 }
 
@@ -165,8 +165,12 @@ extern fn $runtime::save(routine: Cadr, group: int) {
 }
 ```
 
-- **`extern fn name(params) -> T { fields }`** declares a routine. The name is the one a program
-  writes, with its module (`$clock::now`), or bare for an intrinsic (`alarm`).
+- **`extern fn name(params) effects -> T { fields }`** declares a routine. The name is the one a
+  program writes, with its module (`$clock::now`), or bare for an intrinsic (`alarm`). Its effects
+  are written as a sub's are (semantics 6.4): `once` between `)` and `->` if repeating a call does
+  more, nothing if it's repeatable. None is `once` yet. A call deferred to the next save, such as
+  `$waitlist::schedule` from a job, is an open question (semantics 17.3). `$runtime::` entries
+  never say `once`: the analyses see the `goto`, `start` or `done` they lower, not the call.
 - **`extern output name(params) { fields }`** declares an output (semantics 13): like a function,
   but a program may command it from one context only, and the runtime re-issues it on restart.
   Declarations that name the same `latch` are one output.
@@ -178,7 +182,6 @@ The fields, in this order:
 | Field | Values | Required | Meaning |
 |---|---|---|---|
 | `label` | a string | always | The routine's label in the runtime. |
-| `effect` | `repeatable`, `once` | except `$runtime::` | Semantics 6.4. A call deferred to the next save, such as `$waitlist::schedule` from a job, is an open question (semantics 17.3). |
 | `cost` | `Nmct` | no | The cost in memory cycles from the calling `TC` through the return to the instruction after the calling sequence. Given only where it's fixed; phase 5 bounds the rest. |
 | `contexts` | `any`, or a list of `job`, `interrupt`, `pinball`, `restart` | always | Semantics 8.4: where it may be called. |
 | `interp` | `true` | no | It uses the interpreter, and so needs a VAC area. Written only when true; none does yet. |

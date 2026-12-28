@@ -218,10 +218,6 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     verified(|| mir.verify(&c.types));
     let calls = analysis::CallGraph::build(&mir);
     analysis::check_recursion(&mir, &calls, &c.interner, &mut c.diagnostics);
-    if !c.has_errors() {
-        let effects = analysis::effects::Effects::infer(&mir);
-        analysis::effects::check_once(&mir, &effects, &c.interner, &mut c.diagnostics);
-    }
     c.mir = Some(mir);
     if c.has_errors() {
         return;
@@ -229,6 +225,11 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     let mir = c.mir.as_ref().expect("just built");
     let facts = analysis::ranges::analyse(mir, &c.types);
     analysis::ranges::warn_always_failing(&facts, &mut c.diagnostics);
+    analysis::effects::check_once(mir, &facts, &c.interner, &mut c.diagnostics);
+    if c.has_errors() {
+        c.facts = Some(facts);
+        return;
+    }
 
     // The backend.
     let lir = lower::lower(mir, &c.types, &facts, options.verify_analyses);

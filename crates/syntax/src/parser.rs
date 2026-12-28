@@ -73,7 +73,7 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
 /// "expected `;`", "expected `)` or `,`", "expected one of `a`, `b` or `c`". When every token
 /// that can start a statement (or an expression) is expected, they're named as one.
 fn expected_text(expected: &[String]) -> String {
-    const EXPRESSION: &[&str] = &["identifier", "number", "(", "[", "-", "~", "not", "true", "false"];
+    const EXPRESSION: &[&str] = &["identifier", "number", "(", "[", "-", "~", "not", "true", "false", "commit"];
     const STATEMENT: &[&str] = &["let", "var", "return", "done", "goto", "@asm", "if", "for", "while", "match"];
     let tokens: Vec<&str> = expected.iter().map(|name| name.trim_matches('"')).collect();
     let has_all = |group: &[&str]| group.iter().all(|t| tokens.contains(t));
@@ -258,6 +258,10 @@ mod tests {
                 let args: Vec<String> = args.iter().map(|a| shape(&a.value)).collect();
                 format!("{}({})", callee.name.name, args.join(", "))
             }
+            ast::ExprKind::Commit { callee, args } => {
+                let args: Vec<String> = args.iter().map(|a| shape(&a.value)).collect();
+                format!("(commit {}({}))", callee.name.name, args.join(", "))
+            }
             ast::ExprKind::Unary { op, operand } => {
                 let op = if *op == ast::UnOp::Neg { "-" } else { "not " };
                 format!("({op}{})", shape(operand))
@@ -317,6 +321,27 @@ mod tests {
             ast::StmtKind::Expr(e) => shape(&e),
             other => panic!("not an expression: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_commit_and_effects() {
+        assert_eq!(expr_shape("commit f(a) + 1"), "((commit f(a)) + 1)");
+        assert_eq!(expr_shape("x + commit f()"), "(x + (commit f()))");
+        let ast::StmtKind::Commit(block) = only_stmt("commit { f(); g(); }") else {
+            panic!("not a commit block")
+        };
+        assert_eq!(block.stmts.len(), 2);
+        let (module, errors) = parse_text("sub f(x: int) once -> int { return x; }\nsub g() once {}\nsub h() {}");
+        assert!(errors.is_empty(), "{errors:?}");
+        let effects: Vec<Vec<String>> = module
+            .items
+            .iter()
+            .map(|item| match &item.kind {
+                ast::ItemKind::Sub { effects, .. } => effects.iter().map(|e| e.name.clone()).collect(),
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(effects, vec![vec!["once".to_string()], vec!["once".to_string()], vec![]]);
     }
 
     #[test]

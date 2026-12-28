@@ -1,5 +1,6 @@
-// A `goto` that waits is a checkpoint like any other: a `once` call may go just before it, and a
-// restart after the call runs the state again from the top only until the goto saves.
+// A `goto` that waits is a save like any other: a committed action may go just before it, and a
+// restart after the action runs the state again from the top only until the goto saves.
+// `after d` can't fail, and nor can a wake time worked out before the `commit`.
 // expect: TESTW0 = 3
 // expect: TESTW1 = 1
 state main () {
@@ -10,11 +11,11 @@ state fire (fired: int) {
     if fired == 3 {
         $tests::set_raw(slot: 0, value: fired);
         let wake = $clock::now() + 1s;
-        pulse();
+        commit pulse();
         goto last() at wake;
     }
     let next = fired + 1;
-    pulse();
+    commit pulse();
     goto fire(fired: next) after 2cs;
 }
 
@@ -23,7 +24,9 @@ state last () {
     done;
 }
 
-sub pulse() {
+sub pulse() once {
     var x: int = 1;
-    @asm CA (x);
+    commit {
+        @asm CA (x);
+    }
 }

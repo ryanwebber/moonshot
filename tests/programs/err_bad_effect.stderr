@@ -1,0 +1,24 @@
+error[E0413]: `fast` isn't an effect
+  --> tests/programs/err_bad_effect.moon:13:9
+   |
+13 | sub a() fast {}
+   |         ^^^^ not an effect
+   |
+   = help: the only effect is `once`, written between `)` and `->`
+
+error[E0413]: `once` is declared twice
+  --> tests/programs/err_bad_effect.moon:15:14
+   |
+15 | sub b() once once {
+   |              ^^^^ declared again here
+   |         ---- first declared here
+
+error[E0413]: `repeatable` isn't written in a signature
+  --> tests/programs/err_bad_effect.moon:22:9
+   |
+22 | sub c() repeatable {}
+   |         ^^^^^^^^^^ every sub is repeatable unless it says `once`
+   |
+   = help: leave it out
+
+error: could not compile: 3 errors

@@ -1,283 +1,204 @@
-//! Effects (semantics 6.4): each body's effect, inferred over the call graph, and the rule that
-//! places a `once` call.
+//! The once rule (semantics 6.4): a committed action can't happen twice because of a failure in
+//! the program.
 //!
-//! A body's effect is the strongest effect of anything it does: an `@asm` has the one it declares,
-//! a call the callee's, and everything else is repeatable. The inference is a fixed point, so it
-//! ends on a call cycle too, although [`super::check_recursion`] rejects those.
+//! An action is a call to a `once` sub, or a plain `@asm`; `resolve` has made sure each one is
+//! committed. A restart runs the state the job is in again from the top, so from an action to the
+//! state's `goto` or `done`, nothing may fail. In a `once` sub the stretch runs from its action to
+//! its `return`, and the rule at its caller covers the rest, where the call is the action.
 //!
-//! After a restart, everything between the last checkpoint and the restart runs again, so a
-//! `once` call in that stretch is made again. The rule narrows the stretch to the call itself:
-//! from a `once` call, every path must reach a checkpoint (`done` or `goto`)
-//! through nothing but [`free`] statements. In a sub, which has no checkpoints, every
-//! path must reach the `return`, so the rule at the sub's call site covers the call.
+//! The rule runs after range analysis, so a check that can't fail is no hazard, and a branch
+//! that always goes one way is followed that way only.
+
+use std::collections::{HashMap, HashSet};
 
 use syntax::{Code, Diagnostic, Diagnostics, Span, index::IndexVec};
 
 use crate::{
+    alarm::Check,
+    analysis::ranges::{Facts, Outcome, Point},
     effect::Effect,
-    hir::{ArithMode, Guard},
-    mir::{Block, BlockId, Body, BodyId, BodyKind, Mir, Rvalue, Stmt, Terminator},
+    hir::Guard,
+    mir::{BlockId, Body, BodyId, BodyKind, Mir, Stmt},
     symbol::Interner,
 };
 
-/// Each body's effect, and the first thing it does that gives it that effect.
-pub struct Effects {
-    pub of: IndexVec<BodyId, Effect>,
-    cause: IndexVec<BodyId, Option<Cause>>,
-}
-
-/// What makes a body `once`.
+/// What can fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cause {
-    /// An `@asm` that declares no effect.
-    Asm(Span),
-    /// A call to a `once` body.
-    Call(BodyId, Span),
+enum Failure {
+    /// A check range analysis didn't remove.
+    Check(Check),
+    /// A call to a sub that can fail.
+    Call(BodyId),
 }
 
-impl Effects {
-    #[must_use]
-    pub fn infer(mir: &Mir) -> Self {
-        let mut effects = Effects {
-            of: mir.bodies.iter().map(|_| Effect::Repeatable).collect(),
-            cause: mir.bodies.iter().map(|_| None).collect(),
-        };
-        // Effects only grow, and there are two of them, so this ends.
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for (id, body) in mir.bodies.iter_enumerated() {
-                if effects.of[id] == Effect::Once {
-                    continue;
-                }
-                let cause = body.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| effects.once_cause(s));
-                if let Some(cause) = cause {
-                    effects.of[id] = Effect::Once;
-                    effects.cause[id] = Some(cause);
-                    changed = true;
-                }
-            }
-        }
-        effects
-    }
+struct Rule<'a> {
+    mir: &'a Mir,
+    facts: &'a Facts,
+    /// The checks that may fail, at each point of each body.
+    checks: HashMap<(BodyId, Point), Check>,
+    /// Whether anything in each body can fail.
+    can_fail: IndexVec<BodyId, bool>,
+}
 
-    /// The effect of one statement.
-    #[must_use]
-    pub fn of_stmt(&self, stmt: &Stmt) -> Effect {
-        match stmt {
-            Stmt::Asm { effect, .. } => *effect,
-            Stmt::Call { callee, .. } => self.of[*callee],
-            Stmt::Assign { .. } | Stmt::SetRaw { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => Effect::Repeatable,
+impl Rule<'_> {
+    fn failure(&self, body: BodyId, point: Point, stmt: &Stmt) -> Option<Failure> {
+        if let Some(&check) = self.checks.get(&(body, point)) {
+            return Some(Failure::Check(check));
         }
-    }
-
-    fn once_cause(&self, stmt: &Stmt) -> Option<Cause> {
         match stmt {
-            Stmt::Asm {
-                effect: Effect::Once,
-                span,
-                ..
-            } => Some(Cause::Asm(*span)),
-            Stmt::Call { callee, span, .. } if self.of[*callee] == Effect::Once => Some(Cause::Call(*callee, *span)),
+            Stmt::Call { callee, .. } if self.can_fail[*callee] => Some(Failure::Call(*callee)),
             _ => None,
         }
     }
 
-    /// Labels that say why `stmt`, a `once` statement, is `once`: down the chain of calls to the
-    /// `@asm` at the bottom.
-    fn explain(&self, mir: &Mir, interner: &Interner, stmt: &Stmt) -> (String, Vec<(Span, String)>) {
-        let name = |b: BodyId| interner.get(mir.bodies[b].name).to_string();
-        let asm = "an `@asm` is `once` unless it declares `effect: repeatable`".to_string();
-        let mut labels = Vec::new();
-        let (primary, mut next) = match self.once_cause(stmt).expect("a once statement") {
-            Cause::Asm(_) => return (asm, labels),
-            Cause::Call(callee, _) => (format!("`{}` is `once`", name(callee)), callee),
-        };
-        // No cycles: a body is `once` because of a body that became `once` before it.
-        loop {
-            match self.cause[next].expect("a once body has a cause") {
-                Cause::Asm(span) => {
-                    labels.push((span, format!("`{}` is `once` because of this: {asm}", name(next))));
-                    break;
+    fn is_action(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Asm { effect, .. } => *effect == Effect::Once,
+            Stmt::Call { callee, .. } => self.mir.bodies[*callee].effect == Effect::Once,
+            Stmt::Assign { .. } | Stmt::SetRaw { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => false,
+        }
+    }
+
+    /// The blocks a branch at the end of `block` can go to.
+    fn successors(&self, id: BodyId, body: &Body, block: BlockId) -> Vec<BlockId> {
+        match self.facts.decided(id, block) {
+            Some(only) => vec![only],
+            None => body.blocks[block].term.successors(),
+        }
+    }
+
+    /// The nearest thing that can fail on some path from just after `from` to the end of the body
+    /// (a `goto`, `done` or `return`), with where it is. Of the failures the same number of
+    /// branches away, it's the first in the source.
+    fn failure_after(&self, id: BodyId, from: Point) -> Option<(Point, Failure)> {
+        let body = &self.mir.bodies[id];
+        let mut seen: IndexVec<BlockId, bool> = body.blocks.iter().map(|_| false).collect();
+        let mut level = vec![Point {
+            block: from.block,
+            stmt: from.stmt + 1,
+        }];
+        while !level.is_empty() {
+            let mut found = None;
+            let mut next_level = Vec::new();
+            for at in level {
+                let stmts = &body.blocks[at.block].stmts;
+                let first = stmts.iter().enumerate().skip(at.stmt).find_map(|(i, stmt)| {
+                    let point = Point {
+                        block: at.block,
+                        stmt: i,
+                    };
+                    self.failure(id, point, stmt).map(|failure| (point, failure, stmt.span().lo))
+                });
+                match (first, found) {
+                    (Some(f), Some((_, _, lo))) if f.2 >= lo => {}
+                    (Some(f), _) => found = Some(f),
+                    (None, _) => {}
                 }
-                Cause::Call(callee, span) => {
-                    labels.push((
-                        span,
-                        format!("`{}` is `once` because it calls `{}`", name(next), name(callee)),
-                    ));
-                    next = callee;
-                }
-            }
-        }
-        (primary, labels)
-    }
-}
-
-/// A statement that may come between a `once` call and the checkpoint after it: one that makes
-/// no call and can't fail. A failed check can end in a restart, and a call can take any time, and
-/// either would widen the stretch a restart repeats the call from.
-fn free(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Assign { rv, .. } => match rv {
-            Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } | Rvalue::Now => true,
-            Rvalue::Binary { mode, .. } => *mode != ArithMode::Checked,
-            Rvalue::Div { guard, .. } => *guard != Guard::Checked,
-            Rvalue::Convert { guard, .. } => *guard != Some(Guard::Checked),
-        },
-        Stmt::SetRaw { .. } => true,
-        Stmt::Call { .. } | Stmt::Asm { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => false,
-    }
-}
-
-/// A point in a body: a statement, or the terminator when `stmt` is the block's length.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Point {
-    block: BlockId,
-    stmt: usize,
-}
-
-/// What a path from a `once` call met before a checkpoint.
-enum Hazard {
-    /// A statement that isn't [`free`].
-    Stmt(Point),
-    /// A jump back to the call itself, with the jump's span.
-    Loop(Span),
-}
-
-/// Checks where every `once` call is: in a state, just before a checkpoint; in a sub, just before
-/// it returns.
-pub fn check_once(mir: &Mir, effects: &Effects, interner: &Interner, diagnostics: &mut Diagnostics) {
-    for body in mir.bodies.iter() {
-        let reachable = body.reachable();
-        for (block, b) in body.blocks.iter_enumerated() {
-            if !reachable[block] {
-                continue;
-            }
-            let mut i = 0;
-            while i < b.stmts.len() {
-                let run = Run::at(b, block, i);
-                i = run.last + 1;
-                let Some(call) = (run.first..=run.last).find(|&s| effects.of_stmt(&b.stmts[s]) == Effect::Once) else {
-                    continue;
-                };
-                if let Some(hazard) = hazard_after(body, &run) {
-                    let call = Point { block, stmt: call };
-                    diagnostics.emit(once_error(mir, body, effects, interner, call, &hazard));
-                }
-            }
-        }
-    }
-}
-
-/// Statements `first..=last` of `block`, taken as one: a single statement, or a run of `@asm`
-/// instructions one after another. Today's `@asm` is one instruction, and a run of them is the
-/// block the language will write in one `@asm` (semantics 13), so the rule places the run.
-struct Run {
-    block: BlockId,
-    first: usize,
-    last: usize,
-}
-
-impl Run {
-    fn at(b: &Block, block: BlockId, first: usize) -> Run {
-        let is_asm = |s: &Stmt| matches!(s, Stmt::Asm { .. });
-        let mut last = first;
-        if is_asm(&b.stmts[first]) {
-            while b.stmts.get(last + 1).is_some_and(is_asm) {
-                last += 1;
-            }
-        }
-        Run { block, first, last }
-    }
-
-    fn contains(&self, p: Point) -> bool {
-        p.block == self.block && (self.first..=self.last).contains(&p.stmt)
-    }
-}
-
-/// The first thing a path from `run` meets that isn't free, before it reaches the end the body's
-/// kind needs, if there is one.
-fn hazard_after(body: &Body, run: &Run) -> Option<Hazard> {
-    let mut seen: IndexVec<BlockId, bool> = body.blocks.iter().map(|_| false).collect();
-    // Each entry is a point to go on from, and the span of the jump that got there.
-    let mut stack: Vec<(Point, Option<Span>)> = vec![(
-        Point {
-            block: run.block,
-            stmt: run.last + 1,
-        },
-        None,
-    )];
-    while let Some((at, jump)) = stack.pop() {
-        let block = &body.blocks[at.block];
-        if let Some(offset) = block.stmts[at.stmt..].iter().position(|s| !free(s)) {
-            let stmt = at.stmt + offset;
-            // A loop back to the call is reported as the loop.
-            if run.contains(Point { block: at.block, stmt }) {
-                return Some(Hazard::Loop(jump.expect("the call is behind a jump")));
-            }
-            return Some(Hazard::Stmt(Point { block: at.block, stmt }));
-        }
-        match &block.term {
-            // `done` and `goto` are the checkpoints.
-            Terminator::Done { .. } | Terminator::GotoState { .. } | Terminator::Unreachable { .. } => {}
-            // A state has no `return`, and a sub's is where its caller takes over.
-            Terminator::Return { .. } => {}
-            term @ (Terminator::Goto { .. } | Terminator::Branch { .. }) => {
-                for next in term.successors() {
+                for next in self.successors(id, body, at.block) {
                     if !seen[next] {
                         seen[next] = true;
-                        stack.push((Point { block: next, stmt: 0 }, Some(term.span())));
+                        next_level.push(Point { block: next, stmt: 0 });
                     }
                 }
             }
+            if let Some((point, failure, _)) = found {
+                return Some((point, failure));
+            }
+            level = next_level;
         }
+        None
     }
-    None
 }
 
-fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, call: Point, hazard: &Hazard) -> Diagnostic {
-    let stmt = &body.blocks[call.block].stmts[call.stmt];
-    let (label, why) = effects.explain(mir, interner, stmt);
-    let span = stmt.span();
-    let (code, message, note, help) = match body.kind {
-        BodyKind::State => (
-            Code::OnceBeforeCheckpoint,
-            "a `once` call must be followed at once by a checkpoint",
-            "a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice",
-            "make the call the last thing before `done` or a `goto`, and work out what the `goto` needs (its arguments, the time it waits until) before the call",
-        ),
-        BodyKind::Sub => (
-            Code::OnceNotLast,
-            "a `once` call must be the last thing a sub does",
-            "a sub that makes a `once` call is `once` itself, and the rule at its call site covers the call only if nothing runs after it",
-            "make the call the last thing before the sub returns",
-        ),
+/// Reports each committed action that something after it, before the state saves, can make
+/// happen twice (E0412).
+pub fn check_once(mir: &Mir, facts: &Facts, interner: &Interner, diagnostics: &mut Diagnostics) {
+    let checks = facts
+        .checks()
+        .iter()
+        .filter(|c| c.guard == Guard::Checked && !matches!(c.outcome, Outcome::Removed(_)))
+        .map(|c| ((c.body, c.point), c.check))
+        .collect();
+    let mut rule = Rule {
+        mir,
+        facts,
+        checks,
+        can_fail: mir.bodies.iter().map(|_| false).collect(),
     };
-    let mut d = Diagnostic::error(code, message, span, label);
-    d = match hazard {
-        Hazard::Stmt(p) => {
-            let s = &body.blocks[p.block].stmts[p.stmt];
-            let what = match s {
-                Stmt::Call { .. } | Stmt::Asm { .. } | Stmt::Alarm { .. } => "this runs after it",
-                _ => "this can fail after it",
-            };
-            let end = match body.kind {
-                BodyKind::State => "before the next checkpoint",
-                BodyKind::Sub => "before the sub returns",
-            };
-            d.with_secondary(s.span(), format!("{what}, {end}"))
+    // A body can fail if something in it can. There's no recursion, so this ends.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (id, body) in mir.bodies.iter_enumerated() {
+            if rule.can_fail[id] {
+                continue;
+            }
+            let fails = body.blocks.iter_enumerated().any(|(block, b)| {
+                facts.live(id, block)
+                    && b.stmts
+                        .iter()
+                        .enumerate()
+                        .any(|(stmt, s)| rule.failure(id, Point { block, stmt }, s).is_some())
+            });
+            if fails {
+                rule.can_fail[id] = true;
+                changed = true;
+            }
         }
-        Hazard::Loop(span) => d.with_secondary(*span, "the loop comes back to the call, with no checkpoint between"),
+    }
+
+    for (id, body) in mir.bodies.iter_enumerated() {
+        // Each failure is reported once, at the first action it follows.
+        let mut reported = HashSet::new();
+        for (block, b) in body.blocks.iter_enumerated() {
+            if !facts.live(id, block) {
+                continue;
+            }
+            for (stmt, s) in b.stmts.iter().enumerate() {
+                if !rule.is_action(s) {
+                    continue;
+                }
+                let Some((at, failure)) = rule.failure_after(id, Point { block, stmt }) else {
+                    continue;
+                };
+                if reported.insert(at) {
+                    let failed = &body.blocks[at.block].stmts[at.stmt];
+                    diagnostics.emit(could_fire_twice(mir, body, interner, s, failed.span(), failure));
+                }
+            }
+        }
+    }
+}
+
+fn could_fire_twice(mir: &Mir, body: &Body, interner: &Interner, action: &Stmt, at: Span, failure: Failure) -> Diagnostic {
+    let name = |b: &Body| interner.get(b.name).to_string();
+    let what = match action {
+        Stmt::Call { callee, .. } => format!("`{}`", name(&mir.bodies[*callee])),
+        Stmt::Asm { op, .. } => format!("`@asm {}`", op.mnemonic()),
+        _ => unreachable!("an action is a call or an `@asm`"),
     };
-    if body.kind == BodyKind::State {
-        // The state's entry is its only restart point.
-        d = d.with_secondary(
-            body.span,
-            "a restart after the call goes back to the state's entry, and makes it again",
-        );
-    }
-    for (span, text) in why {
-        d = d.with_secondary(span, text);
-    }
-    d.with_note(note).with_help(help)
+    let fails = match failure {
+        Failure::Check(Check::Overflow) => "this can overflow".to_string(),
+        Failure::Check(Check::Quotient) => "this quotient can be too large".to_string(),
+        Failure::Check(Check::DivideByZero) => "this can divide by zero".to_string(),
+        Failure::Check(Check::Narrowing) => "this can be out of its type's range".to_string(),
+        Failure::Check(Check::LoopBound) => "this loop can run out of its bound".to_string(),
+        Failure::Check(Check::User(_)) => "this check can fail".to_string(),
+        Failure::Call(callee) => format!("`{}` can fail", name(&mir.bodies[callee])),
+    };
+    let again = match body.kind {
+        BodyKind::State => format!("a restart would run `{}` again from the top", name(body)),
+        BodyKind::Sub => format!(
+            "a restart would run the state that called `{}` again from the top",
+            name(body)
+        ),
+    };
+    Diagnostic::error(
+        Code::CouldFireTwice,
+        format!("{what} could fire twice"),
+        action.span(),
+        "committed here",
+    )
+    .with_secondary(at, format!("{fails}, and {again}"))
+    .with_help("work out what can fail before the `commit`")
 }

@@ -87,7 +87,7 @@ source → tokens → AST → HIR → MIR → LIR → yaYUL text
 |---|---|---|
 | **AST** | the parse tree, with spans | nothing but lowering |
 | **HIR** | names resolved, types attached, every node typed | type checking, units and scales, constant evaluation |
-| **MIR** | a control-flow graph per state body, sub, task and verb. Typed operations on virtual slots, explicit checks (`check_overflow`, `check_div`), explicit checkpoints (commit, yield, done) | range analysis, effects, contexts and writers, the once rule, liveness across yields |
+| **MIR** | a control-flow graph per state body, sub, task and verb. Typed operations on virtual slots, explicit checks (`check_overflow`, `check_div`), explicit checkpoints (goto, done) | range analysis, effects, contexts and writers, the once rule (E0412) |
 | **LIR** | AGC instructions with labels, banks and a known cost in MCT per instruction | WCET, interrupts-off stretches, peephole, placement, the listing |
 
 - **MIR is where the language's meaning lives.** Each later phase adds MIR operations. Lowering
@@ -288,7 +288,7 @@ are no `[values]`, initialisers, working copies of a state's values, `yield` or 
 
 - [ ] Example 16.4 runs, and so does 16.5 without its noun.
 - [ ] Each compile-time rule in sections 8.1 to 8.4 has a test that it rejects what it should:
-      two writers, a task with a `yield`, interpretive math in a task, and a `once` call in a
+      two writers, a task with a `yield`, interpretive math in a task, and a `commit` in a
       task.
 - [ ] A task's double-buffered store survives a sweep that GOJAMs inside the task.
 

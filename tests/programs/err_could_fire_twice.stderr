@@ -1,0 +1,61 @@
+error[E0412]: `pulse` could fire twice
+  --> tests/programs/err_could_fire_twice.moon:13:5
+   |
+13 |     commit pulse();
+   |     ^^^^^^^^^^^^^^ committed here
+14 |     goto next(n: n + 1);                // the sum is checked
+   |                  ----- this can overflow, and a restart would run `main` again from the top
+   |
+   = help: work out what can fail before the `commit`
+
+error[E0412]: `pulse` could fire twice
+  --> tests/programs/err_could_fire_twice.moon:19:9
+   |
+19 |         pulse();
+   |         ^^^^^^^ committed here
+20 |         check(n < 5, alarm: 0o4001);    // a later statement in the block
+   |         --------------------------- this check can fail, and a restart would run `next` again from the top
+   |
+   = help: work out what can fail before the `commit`
+
+error[E0412]: `pulse` could fire twice
+  --> tests/programs/err_could_fire_twice.moon:22:5
+   |
+22 |     commit pulse();
+   |     ^^^^^^^^^^^^^^ committed here
+23 |     let m = risky(n: n);                // a call to a sub that can fail
+   |             ----------- `risky` can fail, and a restart would run `next` again from the top
+   |
+   = help: work out what can fail before the `commit`
+
+error[E0412]: `pulse` could fire twice
+  --> tests/programs/err_could_fire_twice.moon:28:5
+   |
+28 |     commit pulse();
+   |     ^^^^^^^^^^^^^^ committed here
+29 |     goto loop(n: 3) at start + 1s;      // the wake time can overflow
+   |                        ---------- this can overflow, and a restart would run `timed` again from the top
+   |
+   = help: work out what can fail before the `commit`
+
+error[E0412]: `pulse` could fire twice
+  --> tests/programs/err_could_fire_twice.moon:34:5
+   |
+34 |     commit pulse();
+   |     ^^^^^^^^^^^^^^ committed here
+35 |     while i < n bound 2 {               // the bound can run out
+   |     ------------------------------------------------------------ this loop can run out of its bound, and a restart would run `loop` again from the top
+   |
+   = help: work out what can fail before the `commit`
+
+error[E0412]: `pulse` could fire twice
+  --> tests/programs/err_could_fire_twice.moon:60:5
+   |
+60 |     commit pulse();
+   |     ^^^^^^^^^^^^^^ committed here
+61 |     return n + 1;
+   |            ----- this can overflow, and a restart would run the state that called `counted` again from the top
+   |
+   = help: work out what can fail before the `commit`
+
+error: could not compile: 6 errors

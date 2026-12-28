@@ -598,10 +598,9 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
                 goto descent_burn(phase: Phase::Shutdown, ..);
             }
             let pulses = trim_pulses(left: left);
-            let next_left = left - 1;
             let next_impulse = impulse + 3;
-            fire_trim(pulses: pulses);                    // once: the last thing before the goto
-            goto descent_burn(phase: Phase::Thrust, left: next_left, impulse: next_impulse, ..)
+            commit fire_trim(pulses: pulses);
+            goto descent_burn(phase: Phase::Thrust, left: left - 1, impulse: next_impulse, ..)
                 after 50cs;
         }
         Phase::Shutdown => {
@@ -612,8 +611,8 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
 }
 ```
 
-`next_left` is worked out before the `once` call because the once rule (6.4) runs before range
-analysis, so it can't yet see that `left > 0` there.
+`left - 1` can come after the `commit`: `left` is at least 1 on that path, so range analysis proves
+it can't overflow (6.4).
 
 What a state needs on entry, the state that does the `goto` works out, or the body does on each
 run: there are no initialisers.
@@ -636,32 +635,93 @@ An earlier draft split `repeatable` into `pure` (reads) and `idempotent` (absolu
 in the language treated them differently once the optimiser stopped moving reads, so they're one
 class.
 
-**Programs never write an effect; there's no syntax for it** (yet: docs/proposals/restart-model.md
-part 2 puts `once` in signatures and `commit` at the call). A `sub`'s effect is inferred as the
-strongest effect it calls, and an `@asm` block is `once` unless it declares `effect: repeatable`
-(section 13). The only place effects are written is the runtime's interface (section 18), once per
-runtime function, by whoever writes the binding. That's because the runtime is assembly copied
-from Luminary, and the compiler can't tell from assembly whether a write to an output is absolute
-(the throttle) or incremental (gyro torquing pulses). A programmer meets effects only in an error
-message: "`$imu::torque` is `once`; it must be the last thing before a `goto`."
+**A sub declares its effect in its signature**, after the parameters and before the return type,
+as Swift writes `async throws`. Repeatable is the default and isn't written:
+
+```moonshot
+sub fire_jets(pulses: int) once { … }
+sub torque(axis: Axis, pulses: int) once -> int { … }
+sub pulses_for(cycles: int) -> int { … }      // repeatable
+```
+
+- The effects are a list between `)` and `->`. Today `once` is the only one. Later ones (say,
+  `interp` for a sub that uses the interpreter) go in the same list, space-separated, in a fixed
+  order. An unknown word, a repeated one, or `repeatable` written out is an error (E0413).
+- A runtime function declares its effect the same way in the runtime's interface (section 18,
+  docs/runtime.md section 5), by whoever writes the binding. The compiler can't tell from
+  Luminary's assembly whether a write to an output is absolute (the throttle) or incremental
+  (gyro torquing pulses), so someone has to say.
+- A plain `@asm` is `once`. `@asm(effect: repeatable)` says it isn't (section 13).
+- **A sub that commits must say `once`** (E0411), so that its callers commit too. A sub declared
+  `once` that never commits is a warning (W0004): the declaration may be deliberate, but it's
+  probably stale.
 
 Along with the effect, each runtime function declares what the analyses need and the compiler
 can't see inside it: its worst-case cost, whether it uses the interpreter, and which contexts may
 call it. For code written in Moonshot the compiler works all three out itself.
 
-After a restart, the state's body runs again from the top, so effects in it can repeat. **A
-`once` call must be the last thing before a `goto` or `done`**: nothing between but moves and
-arithmetic that can't fail, the `goto`'s arguments and wake time included (E0402). `after d`
-can't fail (it wraps, as the mission clock does); `at t + 1s` can. The rule applies where a state
-body makes the call. A sub that makes a `once` call is itself `once`, and the call must be the
-sub's last action, so the rule at the sub's call site covers it (E0403). The compiler enforces
-this. It narrows the window to a few instructions, but it can't close it: an effect on the outside
-world can't be part of a save to erasable memory. Each restart in the window can repeat the effect
-once, and a burst of restarts can repeat it several times. So `once` functions in the runtime are
-designed to tolerate repeats where they can, for example by journaling a pulse count before
-issuing it.
+**Calling a `once` function, or running a plain `@asm`, takes `commit`** (E0410). `commit` means
+*I am committing to this critical action*. It's the call-site half of the declaration, as
+`unsafe { }` is to `unsafe fn`:
 
-A task can't make `once` calls (section 8.2): it has no `goto` to put after them.
+```moonshot
+commit fire_jets(pulses: n);
+
+let sent = commit torque(axis: Axis::Y, pulses: n);   // the single form is an expression
+
+commit {
+    fire_jets(pulses: n);
+    torque(axis: Axis::Z, pulses: m);
+}
+```
+
+- `commit f(…)` is an expression: its value is the call's.
+- `commit { … }` is a statement with no value. To get a value out, assign a `var` declared before
+  it. It can hold any statements, including `if` and `match`: `commit` is permission, not
+  protection, and the rule below applies inside the block as much as after it. Names declared in
+  it are local to it.
+- `commit` is needed inside `once` subs too, like Rust 2024's `unsafe` blocks inside an
+  `unsafe fn`: every action has `commit` where it happens.
+
+  ```moonshot
+  sub fire_jets(pulses: int) once {
+      var n: int = pulses;
+      commit {
+          @asm CA (n);
+          @asm TS (n);
+      }
+  }
+  ```
+
+- `commit` on a repeatable call, or around a block with nothing `once` in it, is a warning (W0005,
+  "`commit` isn't needed"), like Rust's `unused_unsafe`. That keeps the keyword meaningful.
+- `commit` adds no code. It's a checked marker.
+
+**What the compiler proves: a committed action can't happen twice because of a failure in the
+program.** After a restart, the state's body runs again from the top. So from a committed action to
+the state's `goto` or `done`, nothing may fail (E0412, "`fire_jets` could fire twice"). That
+covers the code after the action, the `goto`'s arguments and wake time included, later statements
+in the same `commit` block, and, in a `once` sub, what follows its action up to its `return` (the
+rule at the sub's caller covers the rest, where the call is the action).
+
+- What can fail: a checked operation range analysis doesn't remove (overflow, divide by zero, a
+  narrowing `as`, a `while` bound running out with no `else`), `check`, and a call to a sub that can
+  fail.
+- What can't: moves, comparisons, branches, arithmetic that range analysis proves safe, `saturate`
+  and `wrap`, `alarm` (which never aborts), and calls to subs that can't fail. `after d` can't fail
+  (it wraps, as the mission clock does); `at t + 1s` can.
+- The rule runs after range analysis, so it sees what range analysis proved: a branch that always
+  goes one way is followed that way only.
+
+**What it can't promise.** A hardware restart (a power transient, a parity fail, the Night
+Watchman) can land between the action and the save, and repeat the action. No language can prevent
+that: an effect on the outside world can't be part of a save to erasable memory. The window is the
+few instructions between the action and the save, and a burst of restarts can repeat it several
+times. So `once` functions in the runtime are designed to tolerate repeats where they can, for
+example by journaling a pulse count before issuing it.
+
+A task can't `commit` (section 8.2): it has no saved state, so nothing could stop a restart from
+repeating its action. (Tasks aren't built yet, so nothing checks this.)
 
 The common runtime operations aren't `once`, because the runtime records them as part of the
 save:
@@ -765,7 +825,7 @@ task read_radar() {
 ```
 
 The compiler restricts tasks:
-- no `goto`, interpretive operations, or `once` calls;
+- no `goto`, interpretive operations, or `commit` (6.4);
 - the worst case fits the task's `@budget`, or 1 ms (about 85 MCT) if there isn't one;
 - a task may `start` a job, `$waitlist::schedule` a task, and write shared data it owns.
 
@@ -821,7 +881,7 @@ task dap() {
 }
 ```
 
-It follows every task rule: no `goto`, no interpretive math, no `once` calls, within its
+It follows every task rule: no `goto`, no interpretive math, no `commit`, within its
 budget, and its stores are all or nothing. The runtime only owns the T5RUPT dispatch, which
 calls the program's `@interrupt(T5RUPT)` task each period and re-establishes it after a restart.
 At most one task may claim T5RUPT. Guidance commands the DAP through shared data, such as
@@ -1227,7 +1287,7 @@ part of a program is always visible and stays small.
 
   The block is the language's one unchecked construct: nothing checks that its code is right. It
   must declare what it writes and what it clobbers, and its effect is `once` unless it declares
-  otherwise. The compiler assembles the block, so it checks what it can see: a write to a named
+  `effect: repeatable`, so a plain block takes `commit` (6.4). The compiler assembles the block, so it checks what it can see: a write to a named
   address or channel (`TS`, `XCH`, `DXCH`, `INCR`, `ADS`, `WRITE` and the like) that isn't in
   `writes`, or a register the block changes that isn't in `clobbers`, is a compile error. A write
   through `INDEX` can't be seen, so a block that has one must list everything it may reach, and
@@ -1753,8 +1813,9 @@ These answer the open questions of the first three drafts. Each is reflected in 
    (Before docs/proposals/restart-model.md, a `goto` entered afresh through initialisers, and a
    loop with a `yield` carried on.)
 2. **Effects** (6.4). Two classes, `repeatable` and `once`, which answer the one question
-   restarts ask: what if this happens twice? Only runtime functions and `@asm` blocks declare
-   them; for subs they're inferred. They feed restart safety. A "safe to
+   restarts ask: what if this happens twice? A sub declares `once` in its signature and its callers
+   write `commit` (docs/proposals/restart-model.md part 2); `@asm` blocks and runtime functions
+   declare it too. They feed restart safety. A "safe to
    repeat once" class was considered and dropped: restarts can come in bursts, so it would mean
    nothing. A separate `pure` class was dropped too: the optimiser doesn't move reads, so nothing
    needed it.
@@ -1834,14 +1895,15 @@ and line, are in [luminary-notes.md](luminary-notes.md).
 1. **Calls deferred to the next save** (6.4, 8.2). `$waitlist::schedule` from a job takes effect
    only when the job saves, so a restart before the save drops it and one after doesn't repeat
    it: it's safe anywhere a `repeatable` call is, without being one. An earlier runtime interface
-   draft gave it a third effect, `committed` (a word part 2 of docs/proposals/restart-model.md
-   gives another meaning). The compiler models only the two classes of 6.4, so
+   draft gave it a third effect, `committed` (`commit` is now the call-site keyword for `once`). The compiler models only the two classes of 6.4, so
    whether this is an effect or a property of the call is left to phase 4, which brings
    `$waitlist::schedule` in.
 
 ## 18. Appendix: runtime modules used in this document
 
-These signatures are illustrative. The real set comes from the runtime work.
+These signatures are illustrative. The real set comes from the runtime work. A `once` one is
+declared with `once` in its signature, `extern fn $imu::torque(pulses: vec<int>) once`, and called
+with `commit` (6.4).
 
 | Function | Effect | Notes |
 |---|---|---|

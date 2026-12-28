@@ -1,31 +1,32 @@
 // expect: ASSRTVAL = 11
 //
-// Restart safety: effects and the once rule.
+// Restart safety: effects and `commit`.
 //
 // A restart (a power transient, a parity fail, a TC trap) runs the state the job is in again,
 // from the top, with the arguments it was given. Most code can run again: it only computes. Some
 // can't, such as firing a jet or starting a radar read, because doing it twice isn't the same as
-// doing it once. Every function has an effect that says which:
-//   - `repeatable`: safe to run again. Arithmetic, intrinsics and subs built from them.
-//   - `once`: must not run twice. An `@asm` instruction is `once` unless it says
-//     `@asm(effect: repeatable)`, and a sub is `once` if anything it calls is.
-// The compiler works out each sub's effect from what it calls.
+// doing it once. A sub says which in its signature:
+//   - repeatable, the default: safe to run again. Arithmetic, intrinsics and subs built from them.
+//   - `once`, written between `)` and `->`: must not run twice. A plain `@asm` is `once` too,
+//     unless it says `@asm(effect: repeatable)`.
+// Calling a `once` sub, or running a plain `@asm`, takes `commit`: `commit f(…)` for one call, or
+// `commit { … }` around several (E0410). A sub that commits must be declared `once` (E0411).
 //
-// The once rule: after a `once` call, a state may only move values, do arithmetic that can't
-// fail, and branch, until it reaches a checkpoint (`done` or a `goto`). Anything else could fail
-// and restart the state, and the call would run again (E0402, which points at the call, at what
-// follows it and at the state's entry, where a restart goes back to). So work out what the
-// `goto` needs first, and make the `once` call the last thing before it. A `goto … after d` can
-// come after the call: its wake time can't fail.
+// What the compiler proves: a committed action can't happen twice because of a failure in the
+// program. From the action to the state's `goto` or `done`, nothing may fail: no check that can
+// trip, no call that can fail (E0412, "`fire_jets` could fire twice"). So work out what can fail
+// before the `commit`. Moves, comparisons, branches and arithmetic that range analysis proves
+// safe can come after it, and so can a `goto … after d`: its wake time can't fail.
 
-// The jets: a stand-in for `$imu::torque`, which isn't built yet. A plain `@asm` is `once`.
-sub fire_jets(pulses: int) {
+// The jets: a stand-in for `$imu::torque`, which isn't built yet.
+sub fire_jets(pulses: int) once {
     var n: int = pulses;
-    @asm CA (n);
-    @asm TS (n);
+    commit {
+        @asm CA (n);
+        @asm TS (n);
+    }
 }
 
-// Pure arithmetic, so `repeatable`.
 sub pulses_for(cycles: int) -> int {
     return cycles + 1;
 }
@@ -34,14 +35,12 @@ state main () {
     goto burn(left: 3, total: 0);
 }
 
-// Three cycles of 4, 3 and 2 pulses. Everything that can fail comes before the jets fire...
+// Three cycles of 4, 3 and 2 pulses. Everything that can fail comes before the jets fire.
 state burn (left: int, total: int) {
     let pulses = pulses_for(cycles: left);
     let next_total = total + pulses;
     let remaining = left - 1;
-    fire_jets(pulses: pulses);
-    // ...and after them, only a branch and the checkpoint. Writing `left - 1` in the `goto`
-    // instead would be E0402: a failed check there would fire the jets again.
+    commit fire_jets(pulses: pulses);
     if remaining > 0 {
         goto burn(left: remaining, total: next_total);
     }
@@ -56,6 +55,6 @@ state coast (impulse: int, trim: int) {
     }
     let next_impulse = impulse + 1;
     let next_trim = trim + 1;
-    fire_jets(pulses: 1);
+    commit fire_jets(pulses: 1);
     goto coast(impulse: next_impulse, trim: next_trim) after 2cs;
 }

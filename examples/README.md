@@ -28,8 +28,9 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   removes, with the build report.
 - [states.moon](states.moon): states and their parameters, `goto` and `done`, `goto … at` and
   `goto … after`, `goto S(a: x, ..)`, and `$clock::now()`.
-- [restart_safety.moon](restart_safety.moon): what a restart runs again, effects (`once` and
-  `repeatable`), and the once rule: a `once` call goes just before `goto` or `done`.
+- [restart_safety.moon](restart_safety.moon): what a restart runs again, `once` in a signature,
+  `commit`, and what the compiler proves: nothing after a committed action, before the `goto`,
+  can fail and make it happen twice.
 - [phases.moon](phases.moon): a procedure in phases, as one state with an `enum` parameter that
   `match` takes apart, the shape of Luminary's restart tables.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above

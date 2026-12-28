@@ -334,7 +334,7 @@ enum Terminator {
 
 **Checks are statements, not hidden in operators.** Range analysis removes them, the report counts
 them, and the verification mode (section 10) turns removed ones into traps. **Checkpoints are
-terminators.** That makes "a `once` call must be followed by a checkpoint" and "every path ends
+terminators.** That makes "nothing may fail between a committed action and a checkpoint" and "every path ends
 in `goto`, `done` or a program change" simple properties of the CFG.
 
 *As built (phase 1):* overflow, division and narrowing checks aren't separate `Check` statements.
@@ -449,7 +449,7 @@ produces.
 |---|---|---|---|---|
 | 1 | **Call graph** | MIR | edges, SCCs | no recursion (4) |
 | 2 | **Contexts** | call graph, model | `ContextSet` per sub; body instances | task/verb restrictions (8.2, 9.3), workspace copies (8.4) |
-| 3 | **Effects** | call graph, runtime interface | `Effect` per sub | once must precede a checkpoint; no once in tasks (6.4) |
+| 3 | **Effects** | MIR, ranges, declared effects | — | nothing fails between a committed action and its checkpoint (E0412); no `commit` in tasks (6.4) |
 | 4 | **Writers** | contexts, model | writer per program per shared/output | one writer (8.3, 13); pinball-owned loads |
 | 5 | **Ranges** | MIR, types | interval per slot per point | check elimination, always-failing warnings (3.2) |
 | 6 | *(gone: liveness across yields; a state has no restart point but its entry)* | | | |

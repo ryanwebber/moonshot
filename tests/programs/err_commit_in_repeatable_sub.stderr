@@ -1,0 +1,24 @@
+error[E0411]: `fire` commits an action, so it must be declared `once`
+  --> tests/programs/err_commit_in_repeatable_sub.moon:13:9
+   |
+10 | sub fire(n: int) {
+   |     ---- declared without `once`
+...
+13 |         @asm CA (x);
+   |         ^^^^^^^^^^^ committed here
+   |
+   = note: calling it does something a restart mustn't repeat, and the call has to say so with `commit`
+   = help: declare it `sub fire(…) once`
+
+error[E0411]: `relay` commits an action, so it must be declared `once`
+  --> tests/programs/err_commit_in_repeatable_sub.moon:25:5
+   |
+24 | sub relay(n: int) -> int {
+   |     ----- declared without `once`
+25 |     commit pulse();
+   |     ^^^^^^^^^^^^^^ committed here
+   |
+   = note: calling it does something a restart mustn't repeat, and the call has to say so with `commit`
+   = help: declare it `sub relay(…) once`
+
+error: could not compile: 2 errors

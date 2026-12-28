@@ -30,6 +30,9 @@ pub enum ItemKind {
     Sub {
         name: Ident,
         params: Vec<Param>,
+        /// The effects between `)` and `->`, as written: `sub f(x: int) once -> int`. The words
+        /// are contextual, so `resolve` checks them.
+        effects: Vec<Ident>,
         ret: Option<TypeRef>,
         body: Block,
     },
@@ -198,6 +201,8 @@ pub enum StmtKind {
         body: Block,
         else_: Option<Block>,
     },
+    /// `commit { … }`: permission for the `once` actions in the block. It has no value.
+    Commit(Block),
     /// A statement that didn't parse. Its error has been reported.
     Error,
 }
@@ -239,6 +244,11 @@ pub enum ExprKind {
     Bool(bool),
     Name(Path),
     Call {
+        callee: Path,
+        args: Vec<Arg>,
+    },
+    /// `commit f(…)`: a call with permission for its `once` action. Its value is the call's.
+    Commit {
         callee: Path,
         args: Vec<Arg>,
     },

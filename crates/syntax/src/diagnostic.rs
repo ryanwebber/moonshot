@@ -128,12 +128,17 @@ codes! {
     /// An `@asm` declaration that isn't `effect: repeatable` or `effect: once`, or one given twice.
     AsmDeclaration = "E0304",
 
-    // The analyses. E0404 was a `once` call in a value's initialiser, which states no longer have.
+    // The analyses, and `once` and `commit`. E0402-E0404 were the once rule, which E0410-E0412
+    // replaced (restart model, part 2).
     Recursion = "E0401",
-    /// A `once` call in a state that isn't followed at once by a checkpoint (semantics 6.4).
-    OnceBeforeCheckpoint = "E0402",
-    /// A `once` call in a sub that isn't the last thing the sub does (semantics 6.4).
-    OnceNotLast = "E0403",
+    /// A `once` call, or a plain `@asm`, without `commit` (semantics 6.4).
+    CommitMissing = "E0410",
+    /// A sub that commits an action but isn't declared `once`.
+    CommitInRepeatableSub = "E0411",
+    /// Something that can fail between a committed action and the state's `goto` or `done`.
+    CouldFireTwice = "E0412",
+    /// A word in a sub's effects list that isn't an effect, or one written twice.
+    BadEffect = "E0413",
 
     // Control flow.
     /// `return` in a state.
@@ -182,6 +187,10 @@ codes! {
     CheckAlwaysFails = "W0002",
     /// A `~` on a literal its type holds exactly.
     UnneededTilde = "W0003",
+    /// A sub declared `once` that commits nothing.
+    OnceNeverCommits = "W0004",
+    /// `commit` around a call or block with no `once` action in it.
+    UnneededCommit = "W0005",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +382,12 @@ impl Diagnostics {
 
     pub fn has_errors(&self) -> bool {
         self.list.iter().any(Diagnostic::is_error)
+    }
+
+    /// How many errors have been reported.
+    #[must_use]
+    pub fn error_count(&self) -> usize {
+        self.list.iter().filter(|d| d.is_error()).count()
     }
 
     /// Sorts them into source order, whichever pass found them.

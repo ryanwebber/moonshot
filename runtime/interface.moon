@@ -6,33 +6,36 @@
 // Costs count memory cycles from the calling TC through the return to the instruction after the
 // calling sequence (a return through `TC Q` is 2 of them). An entry with no cost has one that
 // depends on its arguments or on the state of the runtime; phase 5 bounds it.
+//
+// An entry declares its effect as a sub does, between `)` and `->`: `extern fn f(…) once -> T`.
+// None is `once` yet, so none writes it.
 
 // Functions a program calls.
 
 extern fn $clock::now() -> time {
-    label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any,
+    label: "CLOCKNOW", cost: 7mct, contexts: any,
     interrupts: any, result: AL,
 }
 
 extern fn alarm(code: int) {
-    label: "ALARM", effect: repeatable, contexts: any,
+    label: "ALARM", contexts: any,
     interrupts: releases, pass: { code: inline },
 }
 
 // Outputs (semantics 13). Entries that name the same latch are one output, with one writer.
 
 extern output $dps::engine_on() {
-    label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt],
+    label: "ENGINEON", cost: 21mct, contexts: [job, interrupt],
     interrupts: inhibited, latch: "ENGONFLG",
 }
 
 extern output $dps::engine_off() {
-    label: "ENGINOFF", effect: repeatable, cost: 19mct, contexts: [job, interrupt],
+    label: "ENGINOFF", cost: 19mct, contexts: [job, interrupt],
     interrupts: inhibited, latch: "ENGONFLG",
 }
 
-// The calling sequences lowering uses. A program can't name `$runtime::`; these have no effect,
-// since the analyses see the start, goto or done they lower, not the call.
+// The calling sequences lowering uses. A program can't name `$runtime::`, so none says `once`:
+// the analyses see the start, goto or done they lower, not the call.
 
 extern fn $runtime::save(routine: Cadr, group: int) {
     label: "SAVE", contexts: [job, interrupt, pinball],

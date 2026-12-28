@@ -61,6 +61,8 @@ pub fn resolve<'ast>(
         defs: HashMap::new(),
         named: HashMap::new(),
         reported: None,
+        commit: None,
+        first_action: None,
     };
 
     let entry_module = cx.add_module(ModuleName::Entry, entry);
@@ -192,6 +194,11 @@ struct Resolver<'a, 'ast> {
     named: HashMap<Symbol, ModuleId>,
     /// An error reported so far, if there is one: what stands behind a type that failed to resolve.
     reported: Option<ErrorReported>,
+    /// Inside a `commit`: whether a `once` action is in it yet. Without one, the `commit` isn't
+    /// needed (W0005).
+    commit: Option<bool>,
+    /// The first `once` action of the body being resolved.
+    first_action: Option<Span>,
 }
 
 /// The locals in scope while resolving a body: later entries shadow earlier ones.
@@ -270,6 +277,10 @@ impl<'ast> Resolver<'_, 'ast> {
             });
         }
         let param_count = to_u32(locals.len());
+        let effect = match &item.kind {
+            ast::ItemKind::Sub { effects, .. } => self.declared_effect(effects),
+            _ => Effect::Repeatable,
+        };
         let ret = if ret.is_some() { TyId::UNKNOWN } else { TyId::UNIT };
 
         let symbol = self.interner.intern(&name.name);
@@ -277,6 +288,7 @@ impl<'ast> Resolver<'_, 'ast> {
             kind,
             module,
             name: symbol,
+            effect,
             param_count,
             ret,
             locals,
@@ -880,23 +892,40 @@ impl<'ast> Resolver<'_, 'ast> {
             f: id,
             names: f.params().map(|p| (f.locals[p].name, p)).collect(),
         };
+        self.first_action = None;
         self.fns[id].body = self.resolve_block(&mut scope, body);
+        if let ast::ItemKind::Sub { effects, .. } = &item.kind {
+            self.check_declared_effect(id, effects);
+        }
     }
 
-    /// The names a block declares go out of scope at its end.
+    /// The names a block declares go out of scope at its end. A `commit` block's statements are
+    /// the block's own: `commit` permits, and adds no code.
     fn resolve_block(&mut self, scope: &mut Scope, block: &ast::Block) -> hir::Block {
         let outer = scope.names.len();
-        let stmts = block
-            .stmts
-            .iter()
-            .filter_map(|stmt| {
-                let kind = self.resolve_stmt(scope, stmt)?;
-                Some(Stmt { kind, span: stmt.span })
-            })
-            .collect();
+        let mut stmts = Vec::new();
+        self.resolve_stmts(scope, &block.stmts, &mut stmts);
         scope.names.truncate(outer);
         let end = Span::new(block.span.file, block.span.hi.saturating_sub(1), block.span.hi);
         hir::Block { stmts, end }
+    }
+
+    fn resolve_stmts(&mut self, scope: &mut Scope, stmts: &[ast::Stmt], out: &mut Vec<Stmt>) {
+        for stmt in stmts {
+            if let ast::StmtKind::Commit(block) = &stmt.kind {
+                let outer = scope.names.len();
+                let errors = self.diagnostics.error_count();
+                let acted = self.in_commit(|cx| cx.resolve_stmts(scope, &block.stmts, out));
+                scope.names.truncate(outer);
+                if !acted && self.diagnostics.error_count() == errors {
+                    self.unneeded_commit(stmt.span, "nothing in the block is `once`");
+                }
+                continue;
+            }
+            if let Some(kind) = self.resolve_stmt(scope, stmt) {
+                out.push(Stmt { kind, span: stmt.span });
+            }
+        }
     }
 
     fn new_local(&mut self, scope: &mut Scope, name: &ast::Ident, ty: TyId, kind: LocalKind) -> LocalId {
@@ -1103,7 +1132,8 @@ impl<'ast> Resolver<'_, 'ast> {
             ast::StmtKind::Goto { state, args, rest, wait } => {
                 self.resolve_goto(scope, state, args, *rest, wait.as_ref(), stmt.span)?
             }
-            ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm)?,
+            ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm, stmt.span)?,
+            ast::StmtKind::Commit(_) => unreachable!("`resolve_block` takes a `commit` block apart"),
             ast::StmtKind::Error => return None,
         })
     }
@@ -1142,7 +1172,7 @@ impl<'ast> Resolver<'_, 'ast> {
         Ok(i16::try_from(value.units()).expect("an `int` is a word"))
     }
 
-    fn resolve_asm(&mut self, scope: &Scope, asm: &ast::Asm) -> Option<StmtKind> {
+    fn resolve_asm(&mut self, scope: &Scope, asm: &ast::Asm, span: Span) -> Option<StmtKind> {
         let Some(op) = Op::from_mnemonic(&asm.op.name) else {
             let known: Vec<&str> = Op::ALL.iter().map(|op| op.mnemonic()).collect();
             self.error(
@@ -1238,6 +1268,9 @@ impl<'ast> Resolver<'_, 'ast> {
             }
         };
         let effect = self.asm_effect(asm)?;
+        if effect == Effect::Once {
+            self.action(span, None);
+        }
         Some(StmtKind::Asm { op, operand, effect })
     }
 
@@ -1289,6 +1322,143 @@ impl<'ast> Resolver<'_, 'ast> {
             effect = Some((e, decl.name.span));
         }
         ok.then(|| effect.map_or(Effect::Once, |(e, _)| e))
+    }
+
+    /// The effect a sub's signature declares: `once` if it says so (semantics 6.4). `once` is the
+    /// only effect yet; later ones join the list, space-separated, in a fixed order.
+    fn declared_effect(&mut self, effects: &[ast::Ident]) -> Effect {
+        let mut once: Option<Span> = None;
+        for word in effects {
+            match word.name.as_str() {
+                "once" => {
+                    if let Some(first) = once {
+                        self.error(
+                            Diagnostic::error(Code::BadEffect, "`once` is declared twice", word.span, "declared again here")
+                                .with_secondary(first, "first declared here"),
+                        );
+                    }
+                    once.get_or_insert(word.span);
+                }
+                "repeatable" => {
+                    self.error(
+                        Diagnostic::error(
+                            Code::BadEffect,
+                            "`repeatable` isn't written in a signature",
+                            word.span,
+                            "every sub is repeatable unless it says `once`",
+                        )
+                        .with_help("leave it out"),
+                    );
+                }
+                other => {
+                    self.error(
+                        Diagnostic::error(
+                            Code::BadEffect,
+                            format!("`{other}` isn't an effect"),
+                            word.span,
+                            "not an effect",
+                        )
+                        .with_help("the only effect is `once`, written between `)` and `->`"),
+                    );
+                }
+            }
+        }
+        if once.is_some() { Effect::Once } else { Effect::Repeatable }
+    }
+
+    /// A sub commits an action exactly when it's declared `once` (E0411, W0004).
+    fn check_declared_effect(&mut self, id: FnId, effects: &[ast::Ident]) {
+        let name = self.fn_name(id);
+        let f = &self.fns[id];
+        match (f.effect, self.first_action) {
+            (Effect::Repeatable, Some(action)) => {
+                let span = f.span;
+                self.error(
+                    Diagnostic::error(
+                        Code::CommitInRepeatableSub,
+                        format!("`{name}` commits an action, so it must be declared `once`"),
+                        action,
+                        "committed here",
+                    )
+                    .with_secondary(span, "declared without `once`")
+                    .with_note("calling it does something a restart mustn't repeat, and the call has to say so with `commit`")
+                    .with_help(format!("declare it `sub {name}(…) once`")),
+                );
+            }
+            (Effect::Once, None) => {
+                let span = effects.iter().find(|w| w.name == "once").map_or(f.span, |w| w.span);
+                self.diagnostics.warn(
+                    Diagnostic::warning(
+                        Code::OnceNeverCommits,
+                        format!("`{name}` is declared `once`, but commits nothing"),
+                        span,
+                        "declared `once` here",
+                    )
+                    .with_help("leave out `once` if calling it twice is harmless"),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// A `once` action: a call to `callee`, a `once` sub, or a plain `@asm` when it's `None`. It
+    /// needs a `commit` around it (E0410).
+    fn action(&mut self, span: Span, callee: Option<FnId>) {
+        self.first_action.get_or_insert(span);
+        if let Some(acted) = &mut self.commit {
+            *acted = true;
+            return;
+        }
+        let d = match callee {
+            Some(callee) => {
+                let name = self.fn_name(callee);
+                Diagnostic::error(
+                    Code::CommitMissing,
+                    format!("`{name}` is `once`, so calling it takes `commit`"),
+                    span,
+                    "called without `commit`",
+                )
+                .with_secondary(self.fns[callee].span, "declared `once` here")
+                .with_help(format!("write `commit {name}(…)`, or call it in a `commit {{ … }}` block"))
+            }
+            None => Diagnostic::error(
+                Code::CommitMissing,
+                "a plain `@asm` is `once`, so it takes `commit`",
+                span,
+                "run without `commit`",
+            )
+            .with_help("put it in a `commit { … }` block, or write `@asm(effect: repeatable)` if running it twice is harmless"),
+        };
+        self.error(d);
+    }
+
+    /// Runs `resolve` inside a `commit`: whether a `once` action was in it.
+    fn in_commit(&mut self, resolve: impl FnOnce(&mut Self)) -> bool {
+        let outer = self.commit.replace(false);
+        resolve(self);
+        let acted = std::mem::replace(&mut self.commit, outer).expect("set above");
+        if let Some(outer) = &mut self.commit {
+            *outer |= acted;
+        }
+        acted
+    }
+
+    fn unneeded_commit(&mut self, span: Span, why: &str) {
+        self.diagnostics.warn(
+            Diagnostic::warning(Code::UnneededCommit, "`commit` isn't needed", span, why)
+                .with_help("leave out `commit`: it's for `once` calls and plain `@asm`"),
+        );
+    }
+
+    /// `commit f(…)`: the call, with permission for its action.
+    fn resolve_commit_call(&mut self, scope: &Scope, callee: &ast::Path, args: &[ast::Arg], span: Span) -> ExprKind {
+        let mut kind = None;
+        let acted = self.in_commit(|cx| kind = Some(cx.resolve_call(scope, callee, args, span)));
+        let kind = kind.expect("resolved above");
+        if !acted && !matches!(kind, ExprKind::Error(_)) {
+            self.unneeded_commit(span, "this call is repeatable");
+        }
+        kind
     }
 
     /// Reports an error unless `local` is a `var`, which is all that can be written.
@@ -1346,6 +1516,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 ast::ExprKind::Bool(b) => ExprKind::Bool(*b),
                 ast::ExprKind::Name(path) => self.resolve_name(scope, path),
                 ast::ExprKind::Call { callee, args } => self.resolve_call(scope, callee, args, span),
+                ast::ExprKind::Commit { callee, args } => self.resolve_commit_call(scope, callee, args, span),
                 ast::ExprKind::Field { base, field } => ExprKind::FieldName {
                     base: Box::new(self.resolve_expr(scope, base)),
                     name: self.interner.intern(&field.name),
@@ -1675,7 +1846,12 @@ impl<'ast> Resolver<'_, 'ast> {
             .collect();
         match reported {
             Some(reported) => ExprKind::Error(reported),
-            None => ExprKind::Call { callee, args },
+            None => {
+                if self.fns[callee].effect == Effect::Once {
+                    self.action(span, Some(callee));
+                }
+                ExprKind::Call { callee, args }
+            }
         }
     }
 

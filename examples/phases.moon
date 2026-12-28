@@ -32,11 +32,13 @@ sub set_engine(on: bool) {
     @asm(effect: repeatable) CA (bit);
 }
 
-// A trim pulse is incremental, so `once`: a plain `@asm`.
-sub fire_trim(pulses: int) {
+// A trim pulse is incremental, so `once`, and its plain `@asm` takes `commit`.
+sub fire_trim(pulses: int) once {
     var n: int = pulses;
-    @asm CA (n);
-    @asm TS (n);
+    commit {
+        @asm CA (n);
+        @asm TS (n);
+    }
 }
 
 sub trim_pulses(left: int) -> int {
@@ -62,13 +64,12 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
             if left <= 0 {
                 goto descent_burn(phase: Phase::Shutdown, ..);
             }
-            // Everything that can fail comes before the trim fires (the once rule, in
-            // restart_safety.moon), and the wait after it can't fail.
+            // Everything that can fail comes before the trim fires (restart_safety.moon). `left - 1`
+            // can come after it: `left` is at least 1 here, so range analysis proves it can't overflow.
             let pulses = trim_pulses(left: left);
-            let next_left = left - 1;
             let next_impulse = impulse + 3;
-            fire_trim(pulses: pulses);
-            goto descent_burn(phase: Phase::Thrust, left: next_left, impulse: next_impulse, ..) after 2cs;
+            commit fire_trim(pulses: pulses);
+            goto descent_burn(phase: Phase::Thrust, left: left - 1, impulse: next_impulse, ..) after 2cs;
         }
         Phase::Shutdown => {
             set_engine(on: false);

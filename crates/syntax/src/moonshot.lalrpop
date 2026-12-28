@@ -20,6 +20,7 @@ extern {
         "and" => Tok::And,
         "as" => Tok::As,
         "bound" => Tok::Bound,
+        "commit" => Tok::Commit,
         "const" => Tok::Const,
         "done" => Tok::Done,
         "else" => Tok::Else,
@@ -84,8 +85,8 @@ Item: Item = {
         kind: ItemKind::State { name, params, body },
         span: Span::new(file, lo, hi),
     },
-    <lo:@L> "sub" <name:Ident> "(" <params:Comma<Param>> ")" <ret:("->" <TypeRef>)?> <body:Block> <hi:@R> => Item {
-        kind: ItemKind::Sub { name, params, ret, body },
+    <lo:@L> "sub" <name:Ident> "(" <params:Comma<Param>> ")" <effects:Ident*> <ret:("->" <TypeRef>)?> <body:Block> <hi:@R> => Item {
+        kind: ItemKind::Sub { name, params, effects, ret, body },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "type" <name:Ident> "=" <ty:TypeRef> ";" <hi:@R> => Item {
@@ -190,6 +191,7 @@ BlockStmt: StmtKind = {
     If,
     "for" <var:Ident> "in" <lo:Sum> ".." <hi:Sum> <body:Block> => StmtKind::For { var, lo, hi, body },
     "while" <cond:Expr> "bound" <bound:Expr> <body:Block> <else_:("else" <Block>)?> => StmtKind::While { cond, bound, body, else_ },
+    "commit" <Block> => StmtKind::Commit(<>),
     Match => StmtKind::Expr(<>),
 }
 
@@ -295,6 +297,10 @@ Atom: Expr = {
     <lo:@L> <p:Path> <hi:@R> => Expr { kind: ExprKind::Name(p), span: Span::new(file, lo, hi) },
     <lo:@L> <callee:Path> "(" <args:Comma<Arg>> ")" <hi:@R> => Expr {
         kind: ExprKind::Call { callee, args },
+        span: Span::new(file, lo, hi),
+    },
+    <lo:@L> "commit" <callee:Path> "(" <args:Comma<Arg>> ")" <hi:@R> => Expr {
+        kind: ExprKind::Commit { callee, args },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> <ty:Ident> "record {" <fields:Comma1<FieldInit>> "}" <hi:@R> => Expr {

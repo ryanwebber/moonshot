@@ -1,0 +1,39 @@
+error[E0410]: `pulse` is `once`, so calling it takes `commit`
+  --> tests/programs/err_commit_missing.moon:9:5
+   |
+ 9 |     pulse();                            // a `once` call
+   |     ^^^^^^^ called without `commit`
+...
+16 | sub pulse() once {
+   |     ----- declared `once` here
+   |
+   = help: write `commit pulse(…)`, or call it in a `commit { … }` block
+
+error[E0410]: `counted` is `once`, so calling it takes `commit`
+  --> tests/programs/err_commit_missing.moon:10:13
+   |
+10 |     let a = counted(n: n) + 1;          // in an expression
+   |             ^^^^^^^^^^^^^ called without `commit`
+...
+24 | sub counted(n: int) once -> int {
+   |     ------- declared `once` here
+   |
+   = help: write `commit counted(…)`, or call it in a `commit { … }` block
+
+error[E0410]: a plain `@asm` is `once`, so it takes `commit`
+  --> tests/programs/err_commit_missing.moon:11:5
+   |
+11 |     @asm CA (n);                        // a plain `@asm`
+   |     ^^^^^^^^^^^ run without `commit`
+   |
+   = help: put it in a `commit { … }` block, or write `@asm(effect: repeatable)` if running it twice is harmless
+
+error[E0410]: a plain `@asm` is `once`, so it takes `commit`
+  --> tests/programs/err_commit_missing.moon:18:5
+   |
+18 |     @asm CA (x);                        // `once` subs too
+   |     ^^^^^^^^^^^ run without `commit`
+   |
+   = help: put it in a `commit { … }` block, or write `@asm(effect: repeatable)` if running it twice is harmless
+
+error: could not compile: 4 errors

@@ -91,6 +91,9 @@ pub struct Function {
     pub name: Symbol,
     /// How many parameters it has. They are the first locals, in declaration order.
     pub param_count: u32,
+    /// What it declares: `once` for a sub written `sub f(…) once`, and repeatable otherwise. A
+    /// state is repeatable: nothing calls it.
+    pub effect: Effect,
     /// `Unit` for a state, or a sub that returns nothing.
     pub ret: TyId,
     pub locals: IndexVec<LocalId, Local>,
@@ -605,10 +608,11 @@ impl Hir {
             } else {
                 format!(" -> {}", types.display(f.ret))
             };
+            let effect = if f.effect == Effect::Once { " once" } else { "" };
             let main = if id == self.main { "  // main" } else { "" };
             let _ = writeln!(
                 d.out,
-                "{id}: {} {}({}){ret}{main}",
+                "{id}: {} {}({}){effect}{ret}{main}",
                 f.kind.keyword(),
                 self.qualified_name(id, interner),
                 params.join(", ")

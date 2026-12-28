@@ -45,6 +45,8 @@ pub struct Body {
     pub origin: Option<FnId>,
     /// `name` or `$module::name`, for dumps and listings.
     pub name: Symbol,
+    /// What it declares (semantics 6.4): `once` only for a sub written `sub f(…) once`.
+    pub effect: Effect,
     /// `Unit` when it returns nothing.
     pub ret: TyId,
     /// The parameters are the first slots, in order. A state's keep their values across a
@@ -481,10 +483,11 @@ impl Mir {
             } else {
                 format!(" -> {}", types.display(body.ret))
             };
+            let effect = if body.effect == Effect::Once { " once" } else { "" };
             let main = if id == self.main { "  // main" } else { "" };
             let _ = writeln!(
                 out,
-                "{id}: {} {}({}){ret}{main}",
+                "{id}: {} {}({}){effect}{ret}{main}",
                 body.kind.keyword(),
                 interner.get(body.name),
                 params.join(", ")

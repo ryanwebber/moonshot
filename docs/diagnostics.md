@@ -72,8 +72,11 @@ the analyses.
 | E0304 | An `@asm` declaration is `effect: repeatable` or `effect: once`, given at most once | `err_asm_declaration` |
 | **Analyses** | | |
 | E0401 | No recursion, direct or mutual: each sub has one static workspace | `err_recursion`, `err_mutual_recursion` |
-| E0402 | A `once` call in a state is followed at once by a checkpoint (`goto` or `done`): nothing between but moves and arithmetic that can't fail. A `goto … at` deadline counts: `at t + 1s` can overflow (semantics 6.4) | `err_once_before_checkpoint`, `err_once_before_goto`, `err_once_before_goto_after` |
-| E0403 | A `once` call in a sub is the last thing it does before it returns, so the rule at the sub's call site covers it (semantics 6.4) | `err_once_not_last` |
+| **Effects and `commit`** | | |
+| E0410 | Calling a `once` sub, or running a plain `@asm`, takes `commit` where it happens: `commit f(…)` or a `commit { … }` block, inside `once` subs too (semantics 6.4) | `err_commit_missing` |
+| E0411 | A sub that commits an action is declared `once`: `sub f(…) once -> T` | `err_commit_in_repeatable_sub` |
+| E0412 | Nothing can fail between a committed action and the state's `goto` or `done`: no check range analysis keeps, no call to a sub that can fail. That includes the `goto`'s arguments and `at` time, later statements in the same `commit` block, and, in a `once` sub, what follows its action up to its `return` (semantics 6.4) | `err_could_fire_twice` |
+| E0413 | The effects between a sub's `)` and `->` are known words (only `once` today), each written once; `repeatable` is the default and isn't written | `err_bad_effect` |
 | **Control flow** | | |
 | E0501 | A state ends with `done` or `goto`, never `return` | `err_return_in_state` |
 | E0502 | Only a state can be `done` | `err_done_in_sub` |
@@ -97,10 +100,13 @@ the analyses.
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |
+| W0004 | A sub declared `once` commits nothing. The declaration may be deliberate, but it's probably stale | `warn_once_never_commits` |
+| W0005 | `commit` around a repeatable call, or a `commit { … }` block with nothing `once` in it, isn't needed | `warn_unneeded_commit` |
 
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.
 
-Retired codes aren't reused. E0404 was a `once` call in a state's `[values]` initialisers, and
+Retired codes aren't reused. E0402-E0404 were the old once rule (a `once` call followed at once
+by a checkpoint, last in a sub, or in a state's `[values]` initialisers): E0410-E0412 replace it.
 E0801-E0803, E0806 and E0807 were values and `yield`: states have only their parameters now, and
 a state's one restart point is its entry (semantics 6).

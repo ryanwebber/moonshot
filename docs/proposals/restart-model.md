@@ -1,26 +1,32 @@
 # Proposal: a restart model you can read
 
-Status: **approved** by Ryan on 27 Dec 2026, and built in two parts.
+Status: **approved** by Ryan on 27 Dec 2026, and **fully built**, in two parts.
 - **Part 1, built** (t:restart-model-1-states-as): sections 2, 3, 7 and 9 without `once` and
   `commit`. A state is its parameters, `goto … after/at` and `goto S(a: x, ..)`, one restart point
   per state, and "commit" renamed "save". semantics.md 6, 7 and 16 describe it, 9.4 is marked
-  open, and examples/states.moon, restart_safety.moon and phases.moon show it. The once rule
-  (E0402, E0403) still guards `once` calls, its checkpoints now only `goto` and `done`.
-- **Part 2, not built yet:** `once` in signatures and the `commit` keyword (sections 4 and 5),
-  which replace E0402 and E0403.
+  open, and examples/states.moon shows it.
+- **Part 2, built** (t:restart-model-2-once-signatures): `once` in signatures and the `commit`
+  keyword (sections 4 and 5). E0410-E0413, W0004 and W0005 replace E0402-E0404; semantics 6.4
+  describes it, runtime/interface.moon declares effects in signatures, and
+  examples/restart_safety.moon (section 6.1) and phases.moon (3.2) show it.
 
 What part 1 settled that this proposal left open:
 - **`after d` wraps.** `goto S(…) after d` is `at $clock::now() + d` with the sum wrapping, as the
   mission clock does (every 2^28 cs, about 31 days), so it can't fail, even after a `once` call.
   `at t + d` written out is checked as usual.
-- **The once check runs before range analysis**, so it can't use what range analysis proves:
-  section 3.2's `left - 1` after the action is an error under E0402 and is worked out before it
-  (examples/phases.moon). Section 5's check, in part 2, may run after it.
 - **A save reads only what the old state staged.** In a `goto` of a state to itself, an argument
   that reads another parameter, or a wake time that reads a parameter the `goto` changes, is
   copied into a word of its own first, so a save the restart path runs again reads the same
   values (tests/programs/restart/wake_kept.moon caught the wake case).
 - **A `goto` with no wait into a state that has one** saves the wake as zero, a time long past.
+
+What part 2 settled:
+- **Section 5's check runs after range analysis**, so section 3.2's `left - 1` can come after the
+  `commit`. Range analysis keeps one interval per value, so it learns `left >= 1` from
+  `if left <= 0 { goto … }`, not from `left == 0`: section 3.2 tests `left <= 0`.
+- **An unknown, repeated or written-out `repeatable` effect is E0413.** E0412 names the nearest
+  failure after the action (the first in the source among those as many branches away), once
+  per failure.
 
 It replaces semantics 6 (states, values and restarts), 6.4 (effects), 7 (`yield`) and 9.4 (crew
 dialogue), and the examples in 16 that use them.
@@ -128,7 +134,7 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
             goto descent_burn(phase: Phase::Thrust, lit: $clock::now(), ..);
         }
         Phase::Thrust => {
-            if left == 0 {
+            if left <= 0 {
                 goto descent_burn(phase: Phase::Shutdown, ..);
             }
             let pulses = trim_pulses(left: left);
@@ -145,8 +151,8 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
 }
 ```
 
-`left - 1` can come after the `commit`: `left > 0` on that path, so range analysis proves it can't
-fail. Had it been able to fail, the compiler would say so (section 5).
+`left - 1` can come after the `commit`: `left >= 1` on that path, so range analysis proves it
+can't fail. Had it been able to fail, the compiler would say so (section 5).
 
 ## 4. Effects and `commit`
 

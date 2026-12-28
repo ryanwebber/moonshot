@@ -86,6 +86,7 @@ fn build_body(
         kind: f.kind.into(),
         origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
+        effect: f.effect,
         ret: f.ret,
         param_count: f.param_count,
         slots: b.slots,

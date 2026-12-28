@@ -78,6 +78,7 @@ struct Function {
     module: ModuleId,                     // resolve looks names up by (ModuleId, Symbol)
     name: Symbol,
     param_count: u32,                     // they are the first locals; params() lists them
+    effect: Effect,                       // Once if the signature says `once` (a state is Repeatable)
     ret: TyId,                            // Unit for a state, or a sub with no return type
     locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let | Var | For | Bound, span }
     body: Block,                          // Block { stmts: Vec<Stmt>, end: Span }: end is the closing brace
@@ -94,6 +95,9 @@ enum StmtKind {
     Goto { state: FnId, args: Vec<Arg>, wake: Option<Expr> },      // states only; `..` and `after d` are resolved away
     Asm { op: agc::Op, operand, effect: Effect },                 // effect: `@asm(effect: repeatable)`, else Once
 }
+// `commit f(…)` and `commit { … }` leave no node: resolve checks them (E0410, E0411, W0005) and
+// resolves a `commit` call as the call, and a `commit` block's statements into the block it's in,
+// with its names scoped to it. A `once` sub's dump header ends `once`: `fn1: sub fire(l0 n: int) once`.
 struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value; UNKNOWN until typeck
 enum ExprKind {
     Num(Fixed), Bool(bool), Local(LocalId),         // Num: a literal rounded to its type
@@ -263,6 +267,7 @@ struct Body {
     kind: BodyKind,                                   // State | Sub; tasks and verbs later
     origin: Option<FnId>,                             // the HIR function it is the code of; None for bodies the compiler makes
     name: Symbol, ret: TyId,                          // name interned once, as `$module::name`; ret Unit when it returns nothing
+    effect: Effect,                                   // what the signature declares: Once for `sub f(…) once`
     param_count: u32,                                 // they are the first slots; a state's are what a restart keeps
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Var(name) | Temp, span }
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry
@@ -381,8 +386,8 @@ reports is about paths.
 - **`goto S(a: x)`** is `Terminator::GotoState { state, args, wake }`, with the arguments in
   `S`'s parameter order, evaluated in the old state, as for a call. `goto S(a: x, ..)` reached
   MIR as a `goto` that gives each other parameter as itself (resolve did that, and keeps `..` to
-  the state it is in, E0808). `GotoState` and `Done` are the *checkpoints*: each ends a once
-  region (semantics 6.4).
+  the state it is in, E0808). `GotoState` and `Done` are the *checkpoints*: each ends the stretch after
+  a committed action in which nothing may fail (semantics 6.4).
 - **`goto … at t` and `after d`** (semantics 7): `wake` is `t`, a `time` (`dp<B28, cs>`, the
   mission clock's `TIME2`/`TIME1`); `after d` is `at $clock::now() + d`, the sum wrapping (the
   clock does, every 2^28 cs), so the time is fixed when the `goto` is reached. The wait isn't
@@ -405,22 +410,21 @@ today. `analysis::check_recursion` builds the call graph and reports a cycle for
 of a depth-first search (E0401). Each cycle has a label at every call in it, on the first call
 from each caller to each callee.
 
-`analysis::effects` is effect inference and the once rule (semantics 6.4). `Effects::infer` gives
-every body an `Effect`, `Repeatable` or `Once` (`compiler::effect`, ordered so `join` is the
-stronger): an `Asm` has the effect it declares, a sub the strongest of what it calls, found by
-iterating to a fixed point so a cycle needs no special case. Intrinsics are repeatable. Each `Once`
-body keeps why, so a diagnostic can follow the chain down to the `@asm`. `check_once` then walks
-each reachable `Once` statement forward: a run of consecutive `Asm`s is one statement (the block
-form of semantics 13), and the first thing after it that isn't free is an error, E0402 in a state
-and E0403 in a sub, labelled at both the call and what follows it, with the points a restart goes
-back to: the state's entry, its only restart point. Free means it changes nothing
-a restart can see and can't fail: an assignment whose arithmetic wraps, saturates or can't fail,
-`$clock::now`, and `SetRaw`. A call, an `Asm`, a `Fail` and an `Alarm` aren't. A path that comes
-back to the call is an error too; `Done`, `Return` and `GotoState` end a path cleanly, a
-`goto`'s arguments and wake time being worked out before it and checked like any statement.
-The once check runs before range analysis, so it doesn't know which checks that removes: a
-checked `left - 1` after a `once` call is an error even where it can't fail, and the fix is to
-work it out before the call. (Part 2 of docs/proposals/restart-model.md replaces this rule.)
+`analysis::effects` is the once rule (semantics 6.4). Effects aren't inferred: each `Body` carries
+the `Effect` its signature declares (`Body::effect`, from `hir::Function::effect`; states are
+repeatable), and an `Asm` the one it declares. `resolve` has already checked the call sites, on
+HIR (E0410 for a missing `commit`, E0411 for a sub that commits but isn't `once`, W0004 and W0005);
+`commit` itself leaves nothing in HIR or MIR. An *action* is an `Asm` that is `Once`, or a `Call`
+to a `Once` body. `check_once` runs after range analysis and walks forward from each action in a
+live block, over the live successors (a branch range analysis decided goes one way only), to the
+end of the body: `Done` and `GotoState` in a state, `Return` in a sub. The first thing on the way
+that can fail is E0412, at the action and at the failure. What can fail: a check range analysis
+kept (any `Checked` guard on an operation, or a `Fail`), and a `Call` to a body that can fail,
+which is a fixed point over the bodies (there's no recursion). A `goto`'s arguments and wake time
+are statements before the terminator, so they're covered. Of the failures the same number of
+branches away it names the first in the source, and each failure is reported once per body. In a
+`once` sub the walk ends at its `return`; at the sub's caller the call is the action, and what
+follows it is checked there.
 
 `analysis::ranges::analyse` is range analysis (semantics 3.2): the interval each slot's value is
 in at each point, from the types' ranges, the operations, and the conditions of the branches
@@ -786,7 +790,7 @@ are fixed there.
 | LIR items are one flat list (5.7) | The same, with a label at each block. The phase-0 draft of this doc proposed keeping MIR's blocks in LIR; that's left for checkpoint A to decide, since WCET and peephole can rebuild the CFG from labels and jumps | Checkpoint A |
 | `Branch { cond: Operand }` (5.6) | `cond: Cond`, either `Test(Operand)` on a `bool` or `Compare { op, l, r }`. A comparison that only decides a branch never becomes a `bool`, and lowering picks one subtraction and one `BZF`/`BZMF` for it | — (proposed as the design) |
 | `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
-| `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement, with its effect: `@asm(effect: repeatable) OP` declares it, and a run of consecutive `@asm`s counts as one block for the once rule. Effects are only `repeatable` and `once` (semantics 6.4); a call deferred to the next save is semantics 17.3 | Phase 2's multi-instruction `@asm` blocks, with their checks |
+| `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement, with its effect: `@asm(effect: repeatable) OP` declares it, and a plain one is `once` and takes `commit`. Effects are only `repeatable` and `once` (semantics 6.4); a call deferred to the next save is semantics 17.3 | Phase 2's multi-instruction `@asm` blocks, with their checks |
 | Declared effects are checked against inferred ones | Nothing to check: the only declarations are `@asm`'s, which can't be checked (semantics 13), and the runtime interface's, which the compiler doesn't read yet. Subs' effects are always inferred | When the compiler reads `runtime/interface.moon`: a binding written in Moonshot gets its inferred effect compared with the one it declares |
 | `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
 | `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds, `check`). Range analysis removes a check with a fact keyed on its operation, `(body, Point, Check)`, and lowering emits the unchecked code for it | — (proposed as the design) |

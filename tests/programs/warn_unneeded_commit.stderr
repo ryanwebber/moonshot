@@ -1,0 +1,16 @@
+warning[W0005]: `commit` isn't needed
+ --> tests/programs/warn_unneeded_commit.moon:4:13
+  |
+4 |     let n = commit add(a: 2, b: 3);
+  |             ^^^^^^^^^^^^^^^^^^^^^^ this call is repeatable
+  |
+  = help: leave out `commit`: it's for `once` calls and plain `@asm`
+
+warning[W0005]: `commit` isn't needed
+ --> tests/programs/warn_unneeded_commit.moon:5:5
+  |
+5 |     commit {
+  |     ^^^^^^^^ nothing in the block is `once`
+  |
+  = help: leave out `commit`: it's for `once` calls and plain `@asm`
+

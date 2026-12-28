@@ -1,0 +1,8 @@
+warning[W0004]: `stale` is declared `once`, but commits nothing
+  --> tests/programs/warn_once_never_commits.moon:10:19
+   |
+10 | sub stale(n: int) once -> int {
+   |                   ^^^^ declared `once` here
+   |
+   = help: leave out `once` if calling it twice is harmless
+
