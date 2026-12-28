@@ -1,7 +1,7 @@
 # Proposal: states that exit, and arms that say where to go next
 
-Status: **draft, for Ryan's review.** Agreed in discussion on 27 Dec 2026
-(t:investigate-moonshot-repo-language-desig):
+Status: **approved by Ryan on 27 Dec 2026, 21:28; not built yet.** Agreed in discussion on
+27 Dec 2026 (t:investigate-moonshot-repo-language-desig):
 
 - named exits (option C below), kept separate from `requires … else`;
 - full code in arms, with no `commit`, and every path ending in `goto`, `done`, `abort` or
@@ -10,7 +10,8 @@ Status: **draft, for Ryan's review.** Agreed in discussion on 27 Dec 2026
 - waits become states: `after` and `at` go;
 - tests end in `$tests::pass` or `$tests::fail`;
 - `on_error` handlers (F) are to be discussed once this is built;
-- whether exits can come from an enum: section 3.1 recommends not.
+- exits are declared only as a list, with no `exits SomeEnum` form (section 3.1);
+- headers stay easy to write across many lines (section 3.2).
 
 It builds on docs/proposals/restart-model.md (a state is its parameters; `once` and `commit`)
 and on restart model part 3 (`requires` on states, `goto … else`).
@@ -90,6 +91,34 @@ exhaustively by the arms. Two other forms were considered.
 list. One exit carrying an enum isn't an error, because an exit carrying a mode it hands on is
 legitimate, but the examples don't do it. Revisit `exits Answer` if real library states end up
 repeating the same lists.
+
+### 3.2 Long headers stay easy to write
+
+A state's header now has parameters, `requires` and `exits`, and may gain more later (F). It
+must read well across many lines:
+
+```moonshot
+state descent(
+    alt: Altitude,
+    rate: Rate,
+    phase: Phase,
+)
+requires rate_is_negative(rate: rate)
+exits {
+    landed,
+    aborted(code: AlarmCode),
+}
+{
+    …
+}
+```
+
+- Every list (parameters, exits, exit values, goto arguments, arms) takes a trailing comma.
+- Each clause may start its own line, and the body's `{` may go on its own line after them.
+  Newlines carry no meaning anywhere in the header.
+- The examples and docs use this layout once a header doesn't fit one line.
+- A program test parses this layout, so the grammar can't quietly lose it.
+- If headers still get unwieldy, a better syntax is future work, not part of this proposal.
 
 ## 4. Entering a state that has exits
 
