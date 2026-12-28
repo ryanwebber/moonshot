@@ -7,12 +7,17 @@ which assumed Luminary's Executive, Waitlist and restart groups would stay as th
 on docs/proposals/restart-model.md (a state is its parameters) and docs/proposals/state-exits.md
 (exits, arms, waits as states).
 
-**Headline:** replace Luminary's Executive, Waitlist and restart groups with a static scheduler the
-compiler lays out (option C, section 10.1): every job has a slot of its own, a job is the index of
-the state it's in, timers are a sorted static list, and a restart resumes each job at its saved
-state. Moonshot's guarantees stay as they are (section 9); the interpreter and most of pinball stay
-imported (section 8). For the descent sample (11.1) erasable for scheduling drops from 381 words to
-about 140 (section 13). The decisions for Ryan are in section 16.
+**Headline:** the compiler doesn't know what a job is. It provides a few general facilities for
+concurrency, chiefly **context roots** (constants of a library type marked as starting a concurrent
+context) and **code that runs inside a save**, and does only what it alone can: find what each
+root reaches, allocate memory per context, give each root a resume table, and check the contexts
+(section 2, option 2 of 10.1). The scheduler is library and runtime code on those facilities, as
+an async executor is in Rust. This proposal's scheduler replaces Luminary's Executive, Waitlist
+and restart groups with a static one (option C of 10.2): every job has a slot of its own, a job is
+the index of the restart point it's in, timers are a sorted static list, and a restart resumes each
+job where its word says. Moonshot's guarantees stay as they are (section 9); the interpreter and
+most of pinball stay imported (section 8). For the descent sample (11.1) erasable for scheduling
+drops from 381 words to about 140 (section 13). The decisions for Ryan are in section 16.
 
 ## 1. Why
 
@@ -70,20 +75,151 @@ points; the context analysis; one writer per shared datum and per output; untorn
 re-established after a restart; the abort state, with a repeatable `safe:` sub. Section 9 shows
 how this design keeps each.
 
-## 2. The model in one paragraph
+## 2. What the compiler provides, and what the library does
 
-The compiler sees every job, so **each job has a slot**: a fixed place in erasable for its state
-word, its save-pending word, its registers while it's paused, its wake time, and its interpreter
-area if it uses the interpreter. **A job's state word is the job**: 0 when it isn't running,
-otherwise which of its states it's in. A save writes the word with the state's parameters, so
-starting a job is writing its word in the starter's save, ending one is writing 0, and a restart
-walks the slots and resumes every job whose word isn't 0, at that state's entry. That extends
-"a state is its parameters" to the whole program: **a program is its jobs' state words, their
-states' parameters, its shared data, the selected program and the timers' due times**. Everything
-else the scheduler keeps (who is ready, who is running, the timer queue, `NEWJOB`) is rebuilt from
-those after a restart. Timers work the same way: each periodic task, scheduled task and job wake
-has its own entry, so none can run out. Jobs, tasks, programs, nouns and verbs are declared as
-**constants of library record types**, as the old proposal had them; that part holds, and is kept.
+**The compiler doesn't know what a job is.** It provides a few facilities for concurrency, and the
+scheduler, with its jobs, tasks, timers, programs and their rules, is library and runtime code built
+on them. It's how Rust supports async executors without shipping one: the language gives futures,
+`Waker` and `Send`; tokio decides how tasks are scheduled. On the AGC the facilities are lower
+level, because erasable is 2K words, allocated when the program is built, and the hardware is
+driven directly, but the split is the same. Section 2.1 lists the facilities and why each can only
+be the compiler's; sections 3 to 7 are one scheduler built on them, `<stdlib>`'s; section 2.4 shows
+what another could do differently on the same facilities.
+
+### 2.1 The facilities
+
+| Facility | What the compiler does | Why only the compiler can |
+|---|---|---|
+| **Context roots** | A library record type marked `@context(…)` starts a concurrent context: each constant of it the program reaches is a root. The mark gives the context's **kind** (`resumable`: it has states, saves and a place it resumes after a restart, and is pre-empted only at yield points; `interrupt`: it runs to completion at interrupt level, pre-empting anything) and which fields hold its **entry**, its **priority** or **period**, and the **shares** group of roots run back to back by one interrupt | Only the compiler sees which code each root reaches, through `goto`, calls and references (3.2) |
+| **Hand-off parameters** | A library parameter marked `@context(…)` or `@runs_in(R)` says the references in its argument run in another context: `$task::schedule(task: s)` makes `s` an interrupt root; `$dsky::attach(computer: c)` says `c`'s nouns and verbs run in pinball's key job | The same: reachability through values passed to the runtime |
+| **Allocation per context** | Frames, sub workspaces and staging areas for each root's code, at fixed addresses; **a copy per root** of a state or sub reached from several; overlay of what's never live at once, including across roots that never run together (modes, below). Plus the **per-root storage** the mark asks for: the scheduler's slot, and the interpreter's area if the root reaches interpretive code | Static allocation is the whole memory model (semantics 11); without knowing the contexts it can't give two concurrent roots separate frames |
+| **Resume points** | For each resumable root, a **resume word** and a **resume table** (a `2CADR` for each restart point: state entries, arms, `commit` phases), and a save-pending word. Every save writes the resume word last. The word is 0 when the root isn't running | Only the compiler knows the restart points; they're how it lowers `goto`, arms and `commit` (restart model) |
+| **Saves and in-save code** | `goto` lowers to a save routine, as now. A library sub marked `@in_save` runs **inside** the caller's save, under its save-pending word: that's how library writes to runtime tables become transactional. The compiler checks it's repeatable: it stores only its arguments and constants, and tests only what it stores | The save is the compiler's lowering; redo-safety is the once rule's (E0412) |
+| **Yield points** | The interface names the yield check (`CCS NEWJOB / TC CHANG1` today) and the compiler places it in resumable code where the timing analysis needs one | Placement needs the timing analysis |
+| **Modes** | A record type marked `@mode(roots: …)` lists roots that run only while a constant of it is selected. Roots in no common mode may share memory, and one writer per datum is checked per mode. `safe:` names a field that must hold a sub when the mode's roots command an output | It's an input to allocation and to the one-writer check |
+| **The checks** | Per context: what interrupt code may reach (no `goto`, `wait`, `done`, interpretive maths, `commit`; within its budget); one writer per datum and per output; untorn reads, from which kind pre-empts which; the load check, from priorities, periods and shares groups | They're analyses of the whole program's code |
+| **Tables** | For each root type, a table of its roots in fixed memory: the constant's address and the per-root storage, resume word and resume table the compiler allocated | The runtime can't find what the compiler placed any other way |
+
+That's all the compiler knows. It doesn't know what starting, stopping, priority order, a timer, a
+program change, a restart policy or a DSKY is. `Job`, `Periodic`, `Program`, `$job::start`,
+`$task::schedule`, `select` and `fly` are library code (section 3 on), and dispatch, the timer
+list and the restart walk are runtime code.
+
+**A mark is a promise**, as an interface cost is. `Program`'s mark promises that only the selected
+program's roots run, and `select` must keep it; `Job`'s promises the runtime resumes a job only at
+its resume table's entries. The compiler checks code, not promises: the runtime's tests and the
+restart sweep check these (section 12.5).
+
+```moonshot
+// <stdlib>/job.moon: the library's declarations, using the facilities
+@context(kind: resumable, entry: entry, priority: priority, storage: 16)
+type Job = {
+    entry: state(),
+    priority: Priority,
+    on_error: OnError,
+};
+
+@in_save
+sub start(job: Job) {
+    if $context::resume_word(root: job) == 0 {
+        $context::set_resume_word(root: job, to: 1);   // the entry, its first restart point
+    }
+}
+
+// <stdlib>/task.moon
+@context(kind: interrupt, entry: run, period: period, shares: timer)
+type Periodic = {
+    run: sub(),
+    period: Period,
+    timer: Timer,
+};
+
+// <stdlib>/program.moon
+@mode(roots: [jobs, tasks], safe: safe)
+type Program = {
+    number: ProgramNumber,
+    jobs: [Job],
+    tasks: [Periodic],
+    on_error: OnError,
+    safe: Option<sub() repeatable>,
+};
+```
+
+`$context::resume_word` reads a root's resume word, and `set_resume_word` writes it: they're the
+compiler's intrinsics, and the write is allowed only in `@in_save` code and the runtime. Everything
+else in that sample is an ordinary record, sub or annotation.
+
+### 2.2 What's lost if the compiler knows nothing
+
+The other end: the scheduler is entirely runtime, and the compiler sees calls that take an address,
+as Luminary's `NOVAC` does. Then:
+
+- **No static frames.** The compiler can't tell whether a state runs in two jobs at once, so it
+  can't give it fixed frames. Either every state's frame is allocated at run time (Luminary's core
+  sets and VAC areas, with 1201 and 1202 when they run out), or two jobs that share a state corrupt
+  each other.
+- **No interrupt checks.** Nothing stops a task from calling `goto` or the interpreter, or from
+  running past its budget.
+- **No one-writer or untorn-read checks**, since the compiler can't tell who runs concurrently with
+  whom. Semantics 8's guarantees become conventions.
+- **No resume tables.** The restart path needs to know where each job resumes; with no compiler
+  help that's Luminary's hand-assigned phases and restart groups.
+- **No load check or yield placement**, since priorities and periods are run-time arguments.
+
+That's Luminary's model, and it's what Moonshot exists not to be.
+
+### 2.3 Can it be smaller?
+
+The irreducible facts are two: **which code may run concurrently with which, and how it pre-empts**
+(the kinds), and **where each concurrent context resumes after a restart** (resume points). Context
+roots are the smallest carrier of both. What could go:
+
+- **Modes.** Without them every root is assumed concurrent with every other: no overlay across
+  programs, and one writer per datum over the whole program. That's correct, only stricter. It's
+  kept because P63 and P66 both write the throttle command (11.1), which is one writer per mode
+  and two over the program, and because overlay across programs is most of the saving in
+  section 13.
+- **Hand-off parameters**, if every root were a constant of a marked type. But a scheduled task is
+  a plain sub, and pinball's nouns are called from a runtime job; marking the parameter is simpler
+  than wrapping each in a record.
+- **In-save code**, if starting a job were a plain store of its resume word. It can't be: a store
+  staged by the caller would be written by its save whatever the job did in between, so a job
+  started meanwhile by another and gone on to its fifth state would be sent back to its entry. The
+  test has to run inside the save.
+- **The kind's field names** (`entry:`, `priority:`), if the compiler fixed a record layout. That
+  would make the compiler know the record, which is what the split avoids.
+
+### 2.4 What another scheduler could choose on the same facilities
+
+| Choice | `<stdlib>`'s (this proposal) | What a different library could do |
+|---|---|---|
+| Where a paused job's registers live | A slot per root (`storage: 16`) | A pool of core sets allocated at run time, as Luminary's: `storage: 0` |
+| Order | Priority, at yield points | Round robin; or a cyclic executive with no resumable roots but `main` and minor frames as interrupt roots |
+| Starting a running job | Does nothing (4.3) | An alarm, or restart from the entry: a different `@in_save` body |
+| Instances | One per `Job` constant | Several: a `Job` with `instances: 3` and a storage per instance (the compiler would need the count in the mark: a small extension) |
+| Timers | A sorted list of static entries on T3, one task on T5 | A scan of the entries; a timer per task |
+| After a restart | Every job resumes where its word says | Only jobs marked `Restart` resume; or any restart is a fresh start |
+| Program change | Ends the jobs the new program doesn't list | Keeps every job; or one program at a time with no change at all |
+| Keys | A queue and one key job | A job per key, with instances |
+
+What a library can't choose is what the facilities guarantee: the save protocol and the once rule,
+the yield points' placement, what interrupt code may do, and the checks.
+
+### 2.5 The `<stdlib>` scheduler in one paragraph
+
+**Each job is a root of kind `resumable`, and has a slot**, the per-root storage its mark asks for:
+its registers while it's paused, its wake time, its flags, and its interpreter area if it uses the
+interpreter. **A job's state word, the resume word the compiler gives each root, is the job**: 0
+when it isn't running, otherwise which of its restart points it's in. A save writes the word with
+the state's parameters, so starting a job is writing its word in the starter's save, ending one is
+writing 0, and a restart walks the job table and resumes every job whose word isn't 0, at that
+point's entry. That extends "a state is its parameters" to the whole program: **a program is its
+jobs' state words, their states' parameters, its shared data, the selected program and the timers'
+due times**. Everything else the scheduler keeps (who is ready, who is running, the timer list,
+`NEWJOB`) is rebuilt from those after a restart. Timers work the same way: each periodic task,
+scheduled task and job wake has its own entry, so none can run out. Jobs, tasks, programs, nouns
+and verbs are declared as **constants of library record types**, as the old proposal had them;
+that part holds, and is kept.
 
 ## 3. Declarations: records the library declares
 
@@ -97,7 +233,7 @@ go.
 |---|---|
 | `Job` | `entry: state()`, `priority: Priority`, `on_error: OnError` |
 | `Periodic` | `run: sub()`, `period: Period`, `timer: Timer` |
-| `Program` | `number: ProgramNumber`, `jobs: [Job]`, `tasks: [Periodic]`, `on_error: OnError`, `safe: Option<sub()>` |
+| `Program` | `number: ProgramNumber`, `jobs: [Job]`, `tasks: [Periodic]`, `on_error: OnError`, `safe: Option<sub() repeatable>` |
 | `Noun` | `number: NounNumber`, `show: sub() -> Readout`, `load: Option<sub(keyed: Keyed) -> bool>`, `octal: bool` |
 | `Verb` | `number: ExtendedVerb`, `run: sub()` |
 | `Computer` | `programs: [Program]`, `nouns: [Noun]`, `verbs: [Verb]`, `start: Program` |
@@ -107,7 +243,7 @@ go.
 |---|---|---|
 | `ProgramNumber`, `NounNumber`, `VerbNumber` | `int in 0 .. 99` | Two DSKY digits |
 | `ExtendedVerb` | `int in 40 .. 99` | Verbs below 40 are pinball's own |
-| `Priority` | `int in 1 .. 29` | Relative only; 30 and 31 are pinball's (section 8.2) |
+| `Priority` | `int in 1 .. 31` | Relative only. Pinball's jobs are 30 (section 8.2), so a program's job above 29 outranks the DSKY |
 | `Period` | `time in 1cs .. 1_296_000s` | T3's resolution; 15 days is half the clock's wrap, so due times still compare |
 | `Timer` | `T3`, `T5` | The shared timer list, or T5RUPT of its own (section 5.1) |
 | `Digits` | `dp<B28> in -99_999 .. 99_999` | Five digits and a sign |
@@ -140,7 +276,8 @@ sub n60() -> Readout { … }
 
 - A sub's name, written as a value, has its signature as its type: `sub() -> Readout`,
   `sub(keyed: Keyed) -> bool`. A state with no parameters has the type `state()`. One word, its
-  CADR.
+  CADR. The type includes the effect, between `)` and `->` as in a declaration: a `sub() repeatable`
+  takes only a repeatable sub.
 - `r.show()` calls through a reference, a `BANKCALL` with the CADR in A.
 - A reference to a state is only passed on, in a `Job`. There's no `goto` through one: a job's
   states stay the ones its code names.
@@ -153,12 +290,14 @@ dispatched on a mode.
 
 ### 3.3 What the compiler knows about these types
 
-The library records are ordinary records, but the analyses read constants of these types, as they
-read `Option` or `time`: a `Job` constant is a row of the job table (4.1), a `Periodic`'s `run` sub
-is an interrupt-level root, a `Noun`'s subs run in the pinball context. That's knowledge about
-types, not a state the program must go through. The compiler finds every job from the constants
-the program can reach: the `Job`s in the `Computer`'s programs, and the ones passed to
-`$job::start`.
+Only their marks (2.1). `Job` and `Periodic` are context-root types and `Program` is a mode type;
+`$task::schedule`'s `task:` and `$dsky::attach`'s `computer:` are hand-off parameters. The compiler
+finds every root from the constants the program can reach (the `Job`s and `Periodic`s in the
+`Computer`'s programs, the ones passed to `$job::start`, the subs passed to `$task::schedule`) and
+from the runtime's own roots in runtime/interface.moon (pinball's key and monitor jobs, 8.2). It
+doesn't know what a `Noun` or a `Computer` is: their subs are reached through references, and run
+in the key job because `attach` hands them off to it. `fly`, `select` and `confirm` are library code
+like any other.
 
 ## 4. Jobs
 
@@ -179,12 +318,14 @@ const SERVICER: Job = Job {
 - **The job's states** are those its entry reaches by `goto`, arms and library states included.
   A state reachable from two jobs, such as `wait`, gets **one copy per job**, as a sub gets one
   workspace copy per context. The report lists the copies.
-- `main` stays: a program with `state main` has the job
-  `Job { entry: main, priority: 20, on_error: <--on-error> }`, which a fresh start starts.
+- `main` stays the program's entry, the one name the compiler already knows. `<stdlib>` declares
+  `const MAIN: Job = Job { entry: main, priority: 20, on_error: <--on-error> }`, which makes it a
+  root, and the runtime's fresh start starts it.
 
-Each `Job` constant, laid out in fixed memory, **is its row of the job table**. The compiler adds
-the fields the program doesn't write: where its slot is, where its state table is, and whether it
-has an interpreter area. And each job gets a slot in erasable:
+The compiler emits the **job table**, its table of `Job` roots (2.1): for each, the constant's
+address, its resume word, save-pending word and resume table (here called its state word and state
+table), its 16 words of storage, and its interpreter area if it reaches interpretive code. Together
+they make the job's slot in erasable:
 
 | Slot word | Words | Kept across a restart | What it is |
 |---|---|---|---|
@@ -205,7 +346,7 @@ word, so there's no ceiling of 62. The state word 0 means "not running", so a re
 index starts at 1. A restart that finds a state word past its table's end treats the slot as
 corrupt and does a fresh start (alarm 1107, as Luminary's `-PHASE` check does). Luminary keeps a
 complement word beside each phase for that; with every write of the word inside a save, which the
-restart path redoes if it was torn, a range check is enough. (Open question 9.)
+restart path redoes if it was torn, a range check is enough. (Open question 11.)
 
 ### 4.2 Dispatch
 
@@ -254,18 +395,20 @@ let up = $job::running(job: CHECKER);
   caller's own unsaved body has staged.
 - **`done`** writes 0 into the job's own state word in its save, then `ENDOFJOB`.
 - **From a task**, these happen in the task's save, at its end (5.4); **from a verb or a load**, in
-  the pinball context's save when it returns.
+  the key job's save when it returns.
 
-**These aren't a third kind of call.** The old proposal made `$job::start` a "saved call", marked
-`at: save`, because under Luminary's Executive a start was a phase change plus a `NOVAC` that the
-restart path had to reconstruct. Here it's a write of the job table, which a save copies like any
-of the job's writes (semantics 8.3: a job's writes go into its working copy and are saved with its
-`goto`). The only difference from a write of shared data is the merge: a start writes 1 only over
-0, so two jobs that both start a third don't fight. The interface describes them as writes of the
-job table (`writes: jobs` in runtime/interface.moon), and the once rule (E0412) treats them as it
-treats a write of shared data: repeatable, allowed after a `commit`. That settles semantics 17.3.
+**They're `@in_save` subs (2.1), not runtime calls of a kind of their own.** The old proposal made
+`$job::start` a "saved call", marked `at: save`, because under Luminary's Executive a start was a
+phase change plus a `NOVAC` that the restart path had to reconstruct. Here each is a few lines of
+library code that run inside the caller's save, as section 2.1's `start` shows, and the compiler
+checks them as it checks any `@in_save` sub: repeatable, so the once rule (E0412) allows them after
+a `commit`, as it allows a write of shared data. The test runs in the save, not in the caller's
+body, because that's what makes a start merge: a start writes 1 only over 0, so two jobs that both
+start a third don't fight, and a job started meanwhile by another isn't sent back to its entry.
+That settles semantics 17.3, and in a general form: any library table that must change with a
+`goto` uses the same facility.
 
-**Starting a job that's running.** The language decides. The candidates:
+**Starting a job that's running.** The library decides, in `start`'s body. The candidates:
 
 | | `$job::start(job: J)` with J running | For | Against |
 |---|---|---|---|
@@ -318,7 +461,7 @@ entries into a new list.
 
 The alternative, no list and a scan of every entry at each T3RUPT, is simpler and has nothing to
 rebuild, but costs about 14 MCT an entry in the interrupt, 2.6 ms with 16 entries, all of it
-latency for the DAP. Section 10.2 compares them.
+latency for the DAP. Section 10.3 compares them.
 
 ### 5.3 Waits
 
@@ -379,19 +522,21 @@ $task::cancel(task: beep_off);
 
 What runs at interrupt level: T3RUPT and the tasks it runs; the program's `T5` task; T4RUPT's
 display output; KEYRUPT, which only queues the key (8.2); the counter interrupts. The context
-analysis treats every sub a `Periodic` or `$task::schedule` names as an interrupt root, and keeps
-semantics 8.2's rules for everything they reach:
+analysis knows the tasks as roots of kind `interrupt`: every `Periodic` (a marked type) and every
+sub passed to `$task::schedule` (a hand-off parameter). It keeps semantics 8.2's rules for
+everything they reach:
 
 - no `goto`, `wait`, `done`, interpretive maths or `commit` (a task has no saved state, so nothing
   could stop a restart from repeating a `once` action);
-- `$job::start`, `$job::stop`, `$task::schedule` and `$task::cancel` are allowed, in the task's save;
+- `@in_save` subs (`$job::start`, `$job::stop`, `$task::schedule`, `$task::cancel`) are allowed,
+  in the task's save;
 - the worst case fits `@budget`, or 1 ms;
 - stores of shared data the task owns, double-buffered when they're more than one word.
 
 **The timer list adds one rule.** Several tasks can come due in one T3RUPT, which runs them all
-before it returns. The load check (semantics 12.3) bounds T3RUPT as the sum of the budgets of the
-tasks that can be due together, which with no better knowledge is all of them in the selected
-program, and that sum counts as blocking time for every other interrupt, the DAP's T5RUPT among
+before it returns. They're one shares group (`Periodic`'s mark says `shares: timer`), so the load
+check (semantics 12.3) bounds T3RUPT as the sum of the budgets of the group's roots in the selected
+mode, and that sum counts as blocking time for every other interrupt, the DAP's T5RUPT among
 them. A program over the limit can give a task `timer: T5`, or shorten its tasks.
 
 ## 6. Restarts
@@ -540,9 +685,10 @@ A restart before the save stays in the old program; one after it is in the new o
 same from the keyboard. The ending jobs are dropped by the scheduler (4.2), so P's jobs can reuse
 their memory at once.
 
-`safe:` is required when the program's contexts command an output, and must be repeatable: the
-compiler checks that it makes only repeatable calls and no `commit`. An abort runs the selected
-program's `safe:`, then selects P00.
+`safe:` must be repeatable, which its type says (`sub() repeatable`), and a program whose roots
+command an output must have one. That second rule is a mode's, so `Program`'s mark names the
+field: `@mode(roots: [jobs, tasks], safe: safe)`. An abort runs the selected program's `safe:`,
+then selects P00.
 
 A test program with no `Computer` runs as today: `main`'s job; it may `select` a `Program` to get
 periodic tasks or a `safe:` sub.
@@ -566,10 +712,10 @@ sub n60() -> Readout {
 
 - `show` returns what R1 to R3 show; `None` blanks a register. The program converts to display
   units itself, and `as Digits` is the format check: range analysis proves it, or a check remains.
-- `show` runs in the pinball context, so its reads of interrupt-written data are untorn, as any
+- `show` runs in the key job, so its reads of interrupt-written data are untorn, as any
   job's are.
 - `load` converts, range-checks and stores the crew's entry, returning `false` to light OPR ERR.
-  Its writes are saved when it returns; the pinball context is then their one writer.
+  Its writes are saved when it returns; the key job is then their one writer.
 - `octal: true` shows the low 15 bits in octal (N09, the alarms).
 - `$dsky::show(verb: 16, noun: N60)` selects a monitor display. It's repeatable, so a restart that
   re-enters the state that called it puts the display back.
@@ -588,7 +734,7 @@ sub toggle_r2() {
 }
 ```
 
-An extended verb's `run` runs to completion in the pinball context and its writes are saved when
+An extended verb's `run` runs to completion in the key job and its writes are saved when
 it returns. A verb that needs more calls `$job::start`. Pinball's own verbs (V06, V16, V21-V25,
 V35, V36, V37) stay; V30 and V31 go (section 1).
 
@@ -617,8 +763,8 @@ state fly(computer: Computer) {
 ```
 
 The program, noun and verb numbers in a `Computer` must differ. V36 is a fresh start, which runs
-`main` again, so it attaches again. The compiler reads `FLIGHT` for its analyses; `fly` itself is
-library code it knows nothing special about.
+`main` again, so it attaches again. The compiler finds `FLIGHT`'s roots and modes through its
+fields; `fly`, `select` and `attach` are library code it knows nothing special about.
 
 ### 7.5 Crew dialogue
 
@@ -640,7 +786,7 @@ A restart re-runs it, which flashes again: the crew sees the request come back, 
 It polls every 200 ms, a short segment a poll. With a slot per job a wake on the key is cheap
 (5.3): pinball's key job wakes the job whose slot asked for it, and `confirm` keeps its signature.
 `$dsky::enter(noun: N) exits { entered, terminated, }` asks for a load the same way. (Open
-question 8.)
+question 10.)
 
 ## 8. What stays imported from Luminary
 
@@ -655,14 +801,16 @@ Imported nearly whole. It needs from the scheduler:
 - its job-change check (`CCS NEWJOB / TCF CHANG2` in `DANZIG`), which calls the scheduler's
   `CHANGJOB` unchanged.
 
-Only jobs run interpretive code: the context analysis forbids it in tasks, verbs and loads, so the
-pinball context needs no area unless pinball's own code uses the interpreter (its decimal
-conversions do, in Luminary: then the key job gets an area, which phase 7 measures).
+Tasks can't run interpretive code: the interrupt kind forbids it. A verb or a load runs in the key
+job, which gets an interpreter area if anything it reaches is interpretive, as any root does.
+Pinball's own decimal conversions are, in Luminary, so the key job likely has one; phase 7 measures.
 
 ### 8.2 Pinball (phase 7)
 
-Imported and adapted. In Luminary it runs as several jobs and Waitlist tasks; here as runtime jobs,
-rows the runtime adds to the job table, with no states and nothing kept across a restart:
+Imported and adapted. In Luminary it runs as several jobs and Waitlist tasks; here as the runtime's
+own roots, `Job` constants declared in runtime/interface.moon with assembly entries, with no states
+and nothing kept across a restart. The compiler gives them slots like any job's, and the nouns' and
+verbs' subs run in the key job because `$dsky::attach`'s parameter hands them off to it:
 
 | Luminary | Here |
 |---|---|
@@ -697,19 +845,33 @@ calls replace them.
 
 ## 9. The guarantees, and how this keeps each
 
-| Guarantee | How |
-|---|---|
-| **A journaled job start** | `$job::start` writes the job's state word in the starter's save, under its save-pending word: a restart before the save drops it, one inside redoes it, one after it finds the job's word set and resumes it (4.3) |
-| **Priority checks at suspension points** | `CCS NEWJOB / TC CHANG1` where the timing analysis puts them, the interpreter's `CHANG2`, and at every sleep and `ENDOFJOB`; `NEWJOB` stays at 067 for the Night Watchman (4.2) |
-| **The context analysis** | Unchanged: jobs, the interrupt context, the pinball context and the restart path; tasks are found from `Periodic` constants and `$task::schedule` calls (5.5) |
-| **One writer per shared datum and per output** | Unchanged, per program; job-table and timer-table writes merge by rule, so they aren't shared data with several writers (4.3) |
-| **Untorn reads** | Unchanged: jobs switch only at priority checks, saves run under `INHINT`, and the compiler inhibits around exposed multi-word reads of interrupt-written data. A state word is one word |
-| **Tasks re-established after a restart** | Nominal times and scheduled entries are kept; the restart path arms them (5.4, 6.2) |
-| **The abort state, with a repeatable `safe:`** | `abort`'s save writes `ABTREG` and every state word; the restart path runs `safe:`, again after any restart inside it, and selects P00 (6.4) |
+| Guarantee | Compiler facility | `<stdlib>` and runtime |
+|---|---|---|
+| **A journaled job start** | `@in_save`: `start` runs in the starter's save, under its save-pending word, which the restart path redoes | `start` writes the state word only over 0: a restart before the save drops the start, one inside redoes it, one after finds the word set and resumes the job (4.3) |
+| **Priority checks at suspension points** | Yield points placed by the timing analysis | `CCS NEWJOB / TC CHANG1`, the interpreter's `CHANG2`, and every sleep and `ENDOFJOB`; `NEWJOB` stays at 067 for the Night Watchman (4.2) |
+| **The context analysis** | Roots and their kinds, found from marked constants and hand-off parameters (2.1, 5.5) | Declares the kinds: `Job` resumable, `Periodic` and scheduled subs interrupt, pinball's jobs as roots of its own |
+| **One writer per shared datum and per output** | Checked per mode, `Program` being the mode type | `select` ends the jobs and tasks the new program doesn't list, which is what makes per-mode checking true (7.1) |
+| **Untorn reads** | From the kinds: resumable roots pre-empt each other only at yield points, interrupt roots anywhere; the compiler inhibits around exposed multi-word reads of interrupt-written data | Saves run under `INHINT`; a state word is one word |
+| **Tasks re-established after a restart** | — | Nominal times and scheduled entries are kept; the restart path arms them (5.4, 6.2) |
+| **The abort state, with a repeatable `safe:`** | `safe:`'s type is `sub() repeatable`: a reference's type carries its effect, so only a repeatable sub fits | `abort`'s save writes `ABTREG` and every state word; the restart path runs `safe:`, again after any restart inside it, and selects P00 (6.4) |
 
 ## 10. Options considered
 
-### 10.1 The headline: whose scheduler
+### 10.1 The headline: what the compiler knows
+
+| | Option | For | Against |
+|---|---|---|---|
+| 1 | **The compiler knows jobs**: `Job`, `Periodic` and `Program` are types it has rules for, as the old proposal had them | Direct: each rule says what it's about; the least machinery | The scheduler's design is fixed in the compiler: a different start rule, timer scheme or restart policy is a compiler change; the compiler has three kinds of runtime call (fn, output, saved) |
+| 2 | **Facilities only** (this proposal, section 2): context roots, hand-off parameters, per-context allocation, resume points, `@in_save`, yield points, modes, the checks | The scheduler is library and runtime code that can change without the compiler (2.4); `@in_save` and modes are general, and replace saved calls; the compiler stops knowing record layouts | A layer of marks to learn and to keep right; a mark is a promise the compiler can't check, as an interface cost is |
+| 3 | **The compiler knows nothing**: the scheduler takes addresses at run time, as Luminary's does | Smallest compiler | No static frames for concurrent code, no interrupt, one-writer or untorn-read checks, no resume tables, no load check (2.2): Moonshot's guarantees become conventions |
+
+**Recommendation: 2.** It's 1's checks with the scheduler's design moved out of the compiler, and
+3 gives up what Moonshot is for. With 1 or 2, the scheduler itself is the next choice.
+
+### 10.2 Whose scheduler
+
+On option 2's facilities each of these is a library and runtime, so this choice can be revisited
+later without changing the compiler. A and B on them would still have Luminary's ceilings.
 
 | | Option | For | Against |
 |---|---|---|---|
@@ -747,7 +909,7 @@ const HEALTH: Periodic = Periodic { run: health, period: 300s, timer: Timer::T3 
 next to the compiler work phase 4 does anyway. A's flight record is real, but what made it
 flight-proven is the restart sweep's job here, and the sweep runs on every build (section 15).
 
-### 10.2 Smaller choices within C
+### 10.3 Smaller choices within C
 
 - **Timer list or a scan.** A sorted list (5.2) keeps T3RUPT short: it runs what's due and stops.
   A scan of every entry at each interrupt has no list to rebuild after a restart, but costs about
@@ -758,7 +920,7 @@ flight-proven is the restart sweep's job here, and the sweep runs on every build
   index**, range-checked.
 - **A complement word beside each state word**, as Luminary keeps `-PHASE`. Every write is inside a
   save the restart path redoes, so a tear can't survive; the complement would only catch erasable
-  corruption, which the range check catches in part. **No complement** (open question 9).
+  corruption, which the range check catches in part. **No complement** (open question 11).
 - **Registers in the slot, or a swap** as Luminary's `CHANGJOB` does. The swap moves a job to
   another core set; with fixed slots, it must come home. **Copy out and in**, 24 words a change.
 - **Job entries with arguments** (`$job::start(job: ROD, args: …)`): the start would copy into
@@ -981,8 +1143,12 @@ is kept, so a restart neither loses a tick nor runs two together.
 
 ### 12.1 Language and syntax
 
-- **Added**: constant records and tables (`[T]`), references to subs and states, module-level `var`
-  for shared data. No keyword.
+- **Added**: constant records and tables (`[T]`), references to subs and states (with their effect
+  in the type), module-level `var` for shared data. No keyword.
+- **Added, for libraries**: the marks `@context(…)` on a record type or a parameter, `@runs_in(R)`
+  on a parameter, `@mode(…)` on a record type, `@in_save` on a sub, and the intrinsics
+  `$context::resume_word` and `set_resume_word`. A program can write them, but only a scheduler
+  needs to.
 - **Removed from semantics 1.1**: `job`, `task`, `program`, `noun`, `verb`, `start`, `shared`.
   None is in the grammar today, so nothing in crates/syntax goes; the doc's list shrinks.
 - **Library**: `<stdlib>/job.moon` (`Job`, `Priority`, `OnError`, `$job::start`, `stop`,
@@ -1004,7 +1170,7 @@ is kept, so a restart neither loses a tick nor runs two together.
 | 6.6 abort | The abort word and every job's state word in one save; `safe:`, P00 |
 | 6.7 Exits | The several-jobs argument (6.4 here), and that an arm reads shared data when it runs |
 | 7 Waiting | A wait arms its job's own entry, any distance away; `DELAYJOB`, `SLEEPUNT`'s loop and "one Waitlist slot per pending wait" go |
-| 8 Jobs, tasks, shared data | Rewritten on sections 3 to 5: job slots, state words, start/stop/running, timer entries, tasks' saves |
+| 8 Jobs, tasks, shared data | Rewritten in two parts: the concurrency facilities (section 2.1: roots, kinds, hand-offs, resume points, `@in_save`, yield points, modes, the checks), then `<stdlib>`'s scheduler on them (sections 3 to 5: job slots, state words, start/stop/running, timer entries, tasks' saves) |
 | 9 Programs, nouns, verbs | Rewritten on section 7 |
 | 10.2, 10.3 | Policies on `Job` and `Program`; escalation per job |
 | 11 Memory model | Rows for job slots and timer entries replace "the runtime's core sets, VAC areas, restart words" |
@@ -1013,26 +1179,30 @@ is kept, so a restart neither loses a tick nor runs two together.
 | 12.4 Capacity | The restart-group, core-set, VAC and Waitlist counts go; erasable is the limit |
 | 14 Lowering summary | `start` and `PHSCHNGX` rows replaced |
 | 16.4, 16.5 | Rewritten in this syntax; 16.6 and 16.7 change where they show `PHSCHNGX` |
-| 17.3 Open | The saved-calls question is settled (4.3) |
+| 17.3 Open | The saved-calls question is settled: `@in_save` (4.3) |
 | 18 Appendix | Runtime modules: `NOVAC`, `FINDVAC`, `PHASCHNG`, Waitlist go |
 
 ### 12.3 Compiler
 
-- **Front end**: tables and references (types, layout in fixed memory, calls through a CADR, the
-  constant-only rule); module-level `var`.
-- **Jobs**: find the jobs from constants; the states each reaches, copying a state reached from two
-  jobs; the job table rows, the state tables, the slots. `Lir::phase_word` and `Lir.restarts` become
-  a per-job list of restart points; group 1 and the 7-bit phase go, and so does the silent spill
-  past 63.
-- **Saves**: the last step writes the state word; `$job::` and `$task::` writes merge into the
-  save; `select` and `abort` get their save routines.
-- **Analyses**: the context analysis with tasks as roots and the union over references; one writer
-  per program; untorn reads; double-buffered task stores; priority checks placed by timing; the
-  load check with T3RUPT's sum.
+Everything here is the facilities of section 2.1; none of it names `Job`, `Periodic` or `Program`.
+
+- **Front end**: tables and references (types with effects, layout in fixed memory, calls through
+  a CADR, the constant-only rule); module-level `var`; the marks, checked for well-formedness (a
+  `@context` type's `entry:` field is a `state()` or `sub()`, and so on).
+- **Roots**: find them from marked constants and hand-off parameters; the code each reaches,
+  copying a state or sub reached from two; the root tables, resume tables, per-root storage and
+  interpreter areas. `Lir::phase_word` and `Lir.restarts` become a per-root list of restart
+  points; group 1 and the 7-bit phase go, and so does the silent spill past 63.
+- **Saves**: the last step writes the resume word; `@in_save` subs are inlined into the save, after
+  the staged copies and before the resume word, and checked repeatable.
+- **Analyses**: the context analysis from kinds and the union over references; one writer per
+  mode; untorn reads from the kinds; double-buffered interrupt stores; yield points placed by
+  timing; the load check with each shares group summed; overlay across modes.
 - **Template** (crates/compiler/src/program.agc.in): `PROGSTRT`, `SYSMAIN`, `SYSEXIT`, `SLEEPUNT`
-  and the restart-table block go; the job table and state tables are generated.
-- **MIR and LIR**: a `Body` gets its job; `Body.wakes_at` becomes an arm of the job's timer entry.
-  No new IR node beyond the table writes, which are stores of a new place kind.
+  and the restart-table block go; the root tables and resume tables are generated.
+- **MIR and LIR**: a `Body` gets its root; `Body.wakes_at` goes, since a wait is now library code
+  calling `SLEEPJOB`. No new IR node beyond the resume-word intrinsics, which are stores and loads
+  of a new place kind.
 
 ### 12.4 Runtime
 
@@ -1096,8 +1266,12 @@ Estimates; the build report gives real numbers.
 1. Constant records, tables and references: the same.
 2. **The scheduler**: new. Medium: the code is small, but it's flight-critical, so its tests are
    the work (12.5).
-3. **Jobs in the compiler**: smaller than the old proposal's. No groups to assign, no phase
-   encoding, no two-step start, no saved-call effect class; a state table per job instead.
+3. **The facilities in the compiler**: about the same size as the old proposal's jobs work, spent
+   differently. Gone: groups to assign, the phase encoding, the two-step start, the saved-call
+   effect class, rules for `Job`, `Periodic` and `Program` themselves. New: the marks, hand-off
+   parameters, `@in_save` inlining and its repeatable check, root and resume tables, modes. Each
+   is general, so its tests don't need a scheduler: a test library can declare a root type of its
+   own.
 4. **Programs and pinball**: the same, plus the key queue and runtime jobs, minus Luminary's noun
    tables.
 
@@ -1107,16 +1281,18 @@ Nothing built uses jobs, tasks, programs, nouns or verbs, so no program changes;
 runtime does under the existing programs.
 
 1. **Constant records, tables and references**, each with an example and tests, before phase 4.
-2. **The scheduler, under the one job programs have today** (phase 4, first). Slots, state words,
-   state tables, the restart walk, the timer list, `SLEEPJOB`; the compiler emits a job table with
-   `main`'s row and a state table instead of group 1 and its restart table. Every existing program
-   and the full sweep must stay green, which tests the new restart path against everything phase 3
-   built. tests/runtime/ moves over in the same step.
-3. **Several jobs** (phase 4): `Job`, `$job::start`/`stop`/`running`, per-job state copies, priority
-   checks, the two-job arm sweep, `examples/jobs.moon`.
-4. **Tasks** (phase 4): `Periodic`, `$task::schedule`/`cancel`, tasks' saves, T5, the context
-   analysis, one writer, untorn reads; Checkpoint E.
-5. **Programs and abort whole** (phase 4): `Program`, `select`, `safe:`, P00, without pinball.
+2. **The facilities, and the scheduler under the one job programs have today** (phase 4, first).
+   The compiler side: `@context` and `@mode` marks, root tables, resume tables, `@in_save`, the
+   resume-word intrinsics, with `<stdlib>`'s `MAIN` the only root. The runtime side: slots, state
+   words, the restart walk, the timer list, `SLEEPJOB`, in place of group 1 and its restart table.
+   Every existing program and the full sweep must stay green, which tests the new restart path
+   against everything phase 3 built. tests/runtime/ moves over in the same step.
+3. **Several jobs** (phase 4): `Job` constants as roots, `$job::start`/`stop`/`running`, per-root
+   copies, yield points, the two-job arm sweep, `examples/jobs.moon`.
+4. **Tasks** (phase 4): `Periodic`, hand-off parameters and `$task::schedule`/`cancel`, tasks'
+   saves, T5, the interrupt kind's checks, one writer, untorn reads; Checkpoint E.
+5. **Programs and abort whole** (phase 4): modes, `Program`, `select`, `safe:`, P00, without
+   pinball.
 6. **The interpreter's areas** (phase 6).
 7. **Pinball and the DSKY** (phase 7): runtime jobs, the key queue, `Noun`, `Verb`, `Computer`, `fly`,
    `confirm`, `examples/dsky.moon`.
@@ -1145,42 +1321,54 @@ What Luminary's code gave us, and what must now be tested instead:
   around it, is a sweep case for phase 6.
 - **Losing the 1202 class.** A job can't be started twice, so overload shows as lateness, not as an
   alarm and a restart that sheds work. The load check is the defence; whether the runtime should
-  also alarm on a late wait is open question 10.
+  also alarm on a late wait is open question 12.
+- **Marks the compiler trusts.** A wrong mark, such as a `Program` whose `select` lets an unlisted
+  job run on, makes the one-writer and overlay checks wrong without an error. The marks live in
+  `<stdlib>` and the interface only, a few lines each, and the restart sweep and the runtime's
+  tests run programs that would catch each promise broken: two programs that overlay, a program
+  change in the middle of a wait.
 - **Bugs that hide in both.** The 7-bit phase spill today is the reminder: a limit nobody checks is
   a miscompile waiting. Every table this design keeps has its size from the compiler, and its
   range checked at a restart.
 
 ## 16. Open questions for Ryan
 
-1. **A scheduler of our own (option C), rather than Luminary's (A) or Luminary's with compiler-sized
-   tables (B)?** Recommended: C. Each job gets a slot, a job is its state word, timers have an entry
-   each, and the limits of 6 jobs, 62 restart points, 8 core sets, 5 VAC areas, 9 timers and 16383 cs
-   go. The questions below assume C.
-2. **Starting a running job does nothing (it goes on), with `$job::running` to ask?** Recommended:
+1. **The compiler provides facilities (context roots, hand-off parameters, per-context allocation,
+   resume points, `@in_save`, yield points, modes, the checks) and knows nothing of jobs, tasks or
+   programs, which are library and runtime code?** Recommended: yes (option 2 of 10.1). It keeps
+   every check and moves the scheduler's design out of the compiler. The questions below assume it.
+2. **On those facilities, a scheduler of our own (option C of 10.2), rather than Luminary's (A) or
+   Luminary's with compiler-sized tables (B)?** Recommended: C. Each job gets a slot, a job is its
+   state word, timers have an entry each, and the limits of 6 jobs, 62 restart points, 8 core sets,
+   5 VAC areas, 9 timers and 16383 cs go. The questions below assume C.
+3. **Keep modes, rather than reduce the facilities further (2.3)?** Recommended: yes; one writer
+   per program and overlay across programs need them.
+4. **Starting a running job does nothing (it goes on), with `$job::running` to ask?** Recommended:
    yes. It's the one answer that stays right when a restart redoes the save, and it makes a start
    repeatable.
-3. **`$job::start`, `$job::stop`, `$task::schedule` and `$task::cancel` are writes of the runtime's
-   tables, saved with the caller's `goto`, with no "saved call" effect class?** Recommended: yes.
-   Settles semantics 17.3.
-4. **Add `$job::stop`?** Recommended: yes. A program change needs it anyway; it's the same write.
-5. **Scheduling a scheduled task moves it to the new time (last wins), rather than running it
+5. **`$job::start`, `$job::stop`, `$task::schedule` and `$task::cancel` are `@in_save` library subs,
+   with no "saved call" kind of runtime entry?** Recommended: yes. Settles semantics 17.3.
+6. **Add `$job::stop`?** Recommended: yes. A program change needs it anyway; it's the same write.
+7. **Scheduling a scheduled task moves it to the new time (last wins), rather than running it
    twice?** Recommended: yes; a task has one entry.
-6. **Job entries take no parameters, and jobs are singletons?** Recommended: yes, as before.
-7. **Program change as `goto $program::select(program: P)`, ending the caller's job unless P lists
+8. **Job entries take no parameters, and jobs are singletons?** Recommended: yes, as before.
+   Instances are a later extension of the mark (2.4).
+9. **Program change as `goto $program::select(program: P)`, ending the caller's job unless P lists
    it, which then starts again from its entry?** Recommended: yes.
-8. **`$dsky::confirm` polls every 200 ms first, and wakes on the key in phase 7?** Recommended: yes;
-   the slot makes the wake small, and the signature doesn't change.
-9. **A state word without Luminary's complement word, range-checked at a restart?** Recommended: yes.
-   Saves already make its writes whole.
-10. **No run-time alarm when a job runs late; the load check is the defence?** Recommended: yes for
+10. **`$dsky::confirm` polls every 200 ms first, and wakes on the key in phase 7?** Recommended: yes;
+    the slot makes the wake small, and the signature doesn't change.
+11. **A state word without Luminary's complement word, range-checked at a restart?** Recommended:
+    yes. Saves already make its writes whole.
+12. **No run-time alarm when a job runs late; the load check is the defence?** Recommended: yes for
     now; revisit with a real P66 in phase 9.
-11. **Drop V30 and V31 (start any address)?** Recommended: yes.
-12. **Pinball's keys through a queue of 4, dropping a fifth with OPR ERR?** Recommended: yes, sized
+13. **Drop V30 and V31 (start any address)?** Recommended: yes.
+14. **Pinball's keys through a queue of 4, dropping a fifth with OPR ERR?** Recommended: yes, sized
     again in phase 7.
-13. **Module-level `var` instead of `shared`; constant records, tables and references as the general
-    features; library types the analyses know?** Recommended: yes, as the old proposal had them.
+15. **Module-level `var` instead of `shared`; constant records, tables and references (with their
+    effect in the type) as the general features?** Recommended: yes, as the old proposal had them.
 
 **`on_error`, deferred.** A state-level handler (state-exits, option F) would be a header clause,
-`} on_error { … } {`, after `requires` and `exits`, refining the `Job`'s `on_error` field, which stays
-the fallback. In this design it's a second column of the job's state table: for each restart
-point, the handler's entry or 0. Nothing here gets in its way.
+`} on_error { … } {`, after `requires` and `exits`, refining the `Job`'s `on_error` field, which
+stays the fallback. In this design it's a second column of the resume table the compiler emits:
+for each restart point, the handler's entry or 0, which the library's restart walk reads. Nothing
+here gets in its way.
