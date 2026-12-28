@@ -37,6 +37,28 @@ memory. Starting a job is a call, `$job::start(job: SERVICER)`, saved with the c
 `abort`. A flight program's `main` is `goto $program::fly(computer: FLIGHT)`, an ordinary library
 state. No keyword is added, and six go.
 
+The library's records and their fields. The numbers are ranged types, so a program numbered 100,
+or an extended verb numbered 16, is a range error where the constant is written.
+
+| Record | Fields |
+|---|---|
+| `Job` | `entry: state()`, `priority: Priority`, `on_error: OnError` |
+| `Periodic` | `run: sub()`, `period: Period`, `timer: Timer` (`Waitlist` or `T5`) |
+| `Program` | `number: ProgramNumber`, `jobs: [Job]`, `tasks: [Periodic]`, `on_error: OnError`, `safe: Option<sub()>` |
+| `Noun` | `number: NounNumber`, `show: sub() -> Readout`, `load: Option<sub(keyed: Keyed) -> bool>`, `octal: bool` |
+| `Verb` | `number: ExtendedVerb`, `run: sub()` |
+| `Computer` | `programs: [Program]`, `nouns: [Noun]`, `verbs: [Verb]`, `start: Program` |
+| `Readout`, `Keyed` | `r1`, `r2`, `r3`: `Option<Digits>` |
+
+| Type | Definition | Why |
+|---|---|---|
+| `ProgramNumber`, `NounNumber`, `VerbNumber` | `int in 0 .. 99` | Two DSKY digits |
+| `ExtendedVerb` | `int in 40 .. 99` | Verbs below 40 are pinball's own |
+| `Priority` | `int in 1 .. 31` | Luminary's range |
+| `Period` | `time in 1cs .. 16383cs` | Waitlist's longest delay |
+| `Digits` | `dp<B28> in -99_999 .. 99_999` | Five digits and a sign |
+| `OnError` | `Restart`, `Abort`, `Continue` | Semantics 10.2 |
+
 ## 3. What can be built from today's features, and what can't
 
 Today's features are states, exits and arms, records, enums, `Option`, `vec`, ranged types,
@@ -138,9 +160,8 @@ state servicer_start() {                     // semantics 16.4's first_interval
 }
 ```
 
-- `Job` is a library record: `entry: state()`, `priority: Priority` (`int in 1 .. 31`, Luminary's
-  range), `on_error: OnError` (`Restart`, `Abort` or `Continue`, semantics 10.2). No field has a
-  default, so the policy is always written, as semantics 10.2 requires.
+- `Job`'s fields are in section 2. No field has a default, so the error policy is always
+  written, as semantics 10.2 requires.
 - **A job is its entry state.** Two `Job` values that name the same entry must agree in every
   field; otherwise it's an error, which shows both. So `$job::start(job: Job { … })` with the
   record written inline is fine too: that's Ryan's "call into `$job::` with its priority and error
@@ -224,8 +245,8 @@ const P66: Program = Program {
 };
 ```
 
-- `Program` is a library record: `number`, `jobs: [Job]`, `tasks: [Periodic]`, `on_error`, and
-  `safe: Option<sub()>`. Annotations go on the constant: `@load_limit(85%) const P66: Program = …`.
+- `Program`'s fields are in section 2. Annotations go on the constant:
+  `@load_limit(85%) const P66: Program = …`.
 - **Entering** a program starts its jobs from their entries and its periodic tasks. **Leaving**
   ends the old program's jobs that the new one doesn't list, including jobs they started, by
   the ending-job rule (semantics 9.1): an ending job tests its group when it resumes and ends.
@@ -259,8 +280,8 @@ sub n60() -> Readout {
 }
 ```
 
-- `Readout` is `{ r1: Option<Digits>, r2: Option<Digits>, r3: Option<Digits> }`, and `Digits` is
-  `dp<B28> in -99_999 .. 99_999`: what a DSKY register shows. `None` blanks the register.
+- `Readout` and `Digits` are in the table in section 2: what a DSKY register shows. `None`
+  blanks the register.
 - **The program converts to display units itself**, with the units and ranged types it already
   has (`tenths_fps` is a one-line sub). Semantics 9.2's check that "the format can show the
   variable's whole range" becomes the ordinary `as Digits`: range analysis proves it, or a check
@@ -331,7 +352,7 @@ Semantics 9.4 left open how a state waits for the crew. With exits it's a librar
 
 ```moonshot
 // <stdlib>/dsky.moon
-state confirm(verb: int, noun: Noun) exits {
+state confirm(verb: VerbNumber, noun: Noun) exits {
     proceed,
     terminate,
 } {
@@ -577,6 +598,13 @@ state check() {
 use `wait`, so each gets its copy (section 10). `CHECKER` belongs to `TEST` because a `TEST` job
 starts it: a job started by `main` before the `select` would end with `main`'s program.
 
+`CHECKER` starts once even with restarts. A restart before `count_start`'s save re-runs
+`count_start`, but the first start was unsaved and dropped with it. A restart inside the save
+redoes the `PHSCHNGX`, which sets the same phase again. A restart after the save resumes at
+`count` and doesn't come back to `count_start`. A second start of a `CHECKER` that's already
+running, for example from a test that selects `TEST` again, is dropped inside the save with
+`ALM_JOB_RUNNING` (5.2), and the running `CHECKER` goes on.
+
 ## 12. What it costs
 
 Estimates, for 11.1; the build report gives the real numbers.
@@ -643,6 +671,10 @@ Order of work:
 
 ## 15. Open questions for Ryan
 
+0. **Jobs, tasks, programs, nouns and verbs as constant values of library record types (option
+   C), rather than keywords (A), annotations (B), or a `fly` state the compiler treats specially
+   (D)?** Recommended: C. It adds no keyword, removes six, and what it needs (constant records and
+   tables, references to subs and states) is general. The questions below assume C.
 1. **Job entries take no parameters?** Recommended: yes. The entry reads the clock or shared data
    and goes on; the start stays a phase change with nothing copied.
 2. **Module-level `var` instead of `shared`?** Recommended: yes. A module-level variable is shared
