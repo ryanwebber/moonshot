@@ -224,22 +224,14 @@ the biggest unknown in the plan.
 This needs phases 1 and 2. It's where the language becomes about restarts, and it's the phase
 to get exactly right.
 
-- `[values]` and initialisers, parameters readable only there, staging areas, and working copies.
-- The journaled commit (rule 4), `goto`, `done` with phase 0 inside the commit, and each state's
+- States with parameters, read-only in their bodies, so a state has one restart point, its entry
+  (docs/proposals/restart-model.md).
+- The journaled save (rule 4), `goto`, `done` with phase 0 inside the save, and each state's
   restart phases and restart table entries.
-- **Effects:** inference over the call graph, the `once` rule, and initialisers calling only
-  repeatable functions.
-- The bare `yield;` as a checkpoint: phase splitting, and locals live across it promoted into
-  values.
+- **Effects:** inference over the call graph, and the `once` rule.
+- Waits as states: `goto wait(for: d) then goto S(…)` and `goto wait_until(time: t) then goto
+  S(…)` (docs/proposals/state-exits.md, 8).
 - The `restart-at:` header (semantics 16.6), driven through the yaAGC debugger.
-
-*Since then:* the restart model's part 1 (docs/proposals/restart-model.md, 27 Dec) replaced the
-first and fourth items: a state is its parameters, read-only in its body, and a wait is part of
-a `goto` (`goto S(…) after d` and `at t`), so a state has one restart point, its entry. There
-are no `[values]`, initialisers, working copies of a state's values, `yield` or promotion, and
-"commit" is "save" throughout (the runtime's `SAVE`, save-pending words). State exits' part 3
-(docs/proposals/state-exits.md, 8) then made a wait a state of its own: `goto wait(for: d) then
-goto S(…)` and `wait_until(time: t)`, with `after` and `at` a removal error (E0816).
 
 **Where to focus**
 - **The restart sweep.** For a small program, force a GOJAM at *every* instruction address the
@@ -371,7 +363,7 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 - `noun` tables generated in Luminary's format, with unit conversion and the check that the
   format fits the range.
 - `verb`: extended verbs in the pinball context, with transactional writes.
-- Crew dialogue, the old `yield $dsky::flash` (semantics 9.4, open).
+- Crew dialogue: flashing a verb and noun and waiting for the response (semantics 9.4, open).
 - `program`: `V37` and `$program::change`, with:
   - the ending-job rule, where an ending job tests its group on resume and ends;
   - stale `Option`s set to `None`;

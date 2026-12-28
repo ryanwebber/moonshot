@@ -647,9 +647,8 @@ answers, so two classes:
 - `once`: doing it again does more, because it's incremental or irreversible, such as gyro
   torquing pulses or CDU drive pulses.
 
-An earlier draft split `repeatable` into `pure` (reads) and `idempotent` (absolute writes). Nothing
-in the language treated them differently once the optimiser stopped moving reads, so they're one
-class.
+`repeatable` covers both reads and absolute writes: the optimiser doesn't move reads, so
+nothing in the language treats them differently.
 
 **A sub declares its effect in its signature**, after the parameters and before the return type,
 as Swift writes `async throws`. Repeatable is the default and isn't written:
@@ -989,15 +988,13 @@ state wait_until (time: time) exits { reached, } { … }
   wait of its own: a state waits only by going to `wait` or `wait_until`. Range analysis knows
   what an arm captured as the caller knew it at its `goto`s, since the arm reads it in place, so
   a check removed before the wait stays removed in the arm (16.7).
-- `wait` and `wait_until` are names a program can't use for its own states (E0101), and
-  `goto S(…) after d` and `goto S(…) at t`, the old way to wait, are errors that show the new one
-  (E0816).
+- `wait` and `wait_until` are names a program can't use for its own states (E0101).
 
 There's no "wait for a condition". A job that should react to something polls it on its own
 cycle, or a periodic task that sees it `start`s a job (section 8.2), which is how Luminary does
-it. Waiting for the crew (section 9.4) and the bare `yield;` that let higher-priority jobs run in
-the middle of a long computation are gone with `yield`; the timing analysis still inserts priority
-checks inside long bodies (section 8.1). A long computation is split into phases (6.3).
+it. Waiting for the crew is open (section 9.4). Higher-priority jobs run in the middle of a long
+computation at the priority checks the timing analysis inserts inside long bodies (section 8.1),
+and a long computation is split into phases (6.3).
 
 ## 8. Jobs, tasks and shared data
 
@@ -1281,8 +1278,7 @@ restart in the middle leaves no half-done verb. A verb that needs more starts a 
 ### 9.4 Crew dialogue
 
 **Open** (docs/proposals/restart-model.md, section 8). Flashing a verb and noun and waiting for a
-response was a `yield $dsky::flash(…)` in the middle of a body, and `yield` is gone: a state waits
-only between runs, in a `goto`. Crew dialogue needs a `goto` whose argument arrives later, for
+response can.t happen in the middle of a body: a state waits only between runs, in a `goto`. Crew dialogue needs a `goto` whose argument arrives later, for
 example `goto answered(key: wait $dsky::flash(verb: 99, noun: N62))`, with the request flashed
 again after a restart. Nothing is built for it before phase 7.
 
@@ -1384,7 +1380,7 @@ is a compile error.
 **The `safe:` sub must be repeatable.** A GOJAM can land anywhere in it, and the restart path
 runs the abort state, so the sub, again from the top: what it commands has to come out the same
 however many times it starts. So it may call only repeatable subs and make only repeatable
-output calls (section 6.4), with no `commit`. This is the rule now; the compiler enforces it from
+output calls (section 6.4), with no `commit`. The compiler enforces it from
 phase 4, which brings `safe:` (docs/implementation-plan.md, phase 4).
 
 ### 10.3 Restart loop protection
@@ -1587,8 +1583,7 @@ Today the compiler has:
   conversions between units by a factor other than 1.
 
 States with parameters, `goto`, waits, `done`, the journaled save and restarts
-are phase 3's. `prog` and `inc` were removed in phase 0b; modules with `use`
-replace them.
+are phase 3's.
 
 The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
 
@@ -2073,12 +2068,10 @@ restart-table entry, with two restart points, so a state's single entry uses an 
 
 ### 17.1 Decided
 
-These answer the open questions of the first three drafts. Each is reflected in the sections given.
+Each decision is reflected in the sections given.
 
 1. **Self-`goto`** (6.2). Repeating is a `goto` to the same state, which passes what carries
    over as its arguments; `goto S(a: x, ..)` keeps the rest. A loop inside a body can't wait.
-   (Before docs/proposals/restart-model.md, a `goto` entered afresh through initialisers, and a
-   loop with a `yield` carried on.)
 2. **Effects** (6.4). Two classes, `repeatable` and `once`, which answer the one question
    restarts ask: what if this happens twice? A sub declares `once` in its signature and its callers
    write `commit` (docs/proposals/restart-model.md part 2); `@asm` blocks and runtime functions
@@ -2111,10 +2104,8 @@ These answer the open questions of the first three drafts. Each is reflected in 
     is an alarm, and the start is dropped.
 13. **Program changes** (9.1). Jobs listed in both programs keep running; the others end at their
     next priority check or wait.
-14. **A state is its parameters** (6.1). The `[values]` header and `yield` went, in part 1 of
-    docs/proposals/restart-model.md (Ryan approved it on 27 Dec): a state has one restart point,
-    its entry, and waits only in a `goto`. That replaced the earlier decision to keep explicit
-    `[values]`.
+14. **A state is its parameters** (6.1; docs/proposals/restart-model.md, part 1): a state has one
+    restart point, its entry, and waits only in a `goto`.
 15. **The safety review's fixes.** A review for safety found gaps where two contexts meet, or
     where something ends. Each is closed by a rule or a check, with no new syntax except `safe:`:
     - one writer per hardware output, per program, like shared data (13), and one writer per
@@ -2128,21 +2119,6 @@ These answer the open questions of the first three drafts. Each is reflected in 
     - the compiler checks what it can of an `@asm` block, and the report lists what it trusts
       (13, 12.5);
     - interpretive expressions must fit the push-down list (3.4).
-
-The same passes also removed what the compiler can work out, or what another feature already
-covers:
-- `checkpoint` became the bare `yield;`, which went with `yield` (17.1, 14).
-- `atomic` went: the compiler makes exposed reads untorn by itself (8.3).
-- `shared protected` and plain `shared` became one `shared`.
-- `flag` became a stored `bool`.
-- Event flags, `signal` and waiting until a condition went: a job polls, or a task `start`s a job.
-- `start … with` went: `start:` arguments are evaluated at the `start`.
-- `@rate` and event-scheduled tasks went: the runtime counts events.
-- The six saturating and wrapping intrinsics became `saturate(e)` and `wrap(e)`.
-- The `group:` field went: the compiler assigns restart groups.
-- The `unsafe` keyword went: `@asm` is the one unchecked construct, and says so by being `@asm`.
-- `pure` and `idempotent` became `repeatable`.
-- The "accepts the risk" escape from the capacity check went.
 
 ### 17.2 Decided after checking Luminary (Ryan, 26 Dec)
 
@@ -2161,8 +2137,7 @@ and line, are in [luminary-notes.md](luminary-notes.md).
 
 1. **Calls deferred to the next save** (6.4, 8.2). `$waitlist::schedule` from a job takes effect
    only when the job saves, so a restart before the save drops it and one after doesn't repeat
-   it: it's safe anywhere a `repeatable` call is, without being one. An earlier runtime interface
-   draft gave it a third effect, `committed` (`commit` is now the call-site keyword for `once`). The compiler models only the two classes of 6.4, so
+   it: it's safe anywhere a `repeatable` call is, without being one. The compiler models only the two classes of 6.4, so
    whether this is an effect or a property of the call is left to phase 4, which brings
    `$waitlist::schedule` in.
 

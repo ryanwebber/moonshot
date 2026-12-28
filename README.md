@@ -16,58 +16,39 @@ project started to learn more about the AGC architecture and software.
 
 ## Example
 
-This is an early sketch of where the language is headed. `inc` and `prog` have since been removed
-(modules with `use` will replace them; see [docs/architecture.md](docs/architecture.md)), and so
-have a state's `[values]` header and `yield`: a state is its parameters, and a wait is part of a
-`goto` ([docs/proposals/restart-model.md](docs/proposals/restart-model.md)). The `dsky`, `mem` and
-`timer` libraries aren't implemented yet.
-[examples/](examples/README.md) has programs that compile and run today, one per feature.
-[docs/semantics.md](docs/semantics.md) is the draft design for the language's semantics.
+A small descent-engine burn, from [examples/states.moon](examples/states.moon): a program is
+states the job moves between, a state is its parameters (what a restart keeps), and a wait is a
+state of its own. [examples/](examples/README.md) has one tested program per feature.
+[docs/semantics.md](docs/semantics.md) is the design for the language's semantics.
 
 ```
-// main.mns
-inc "progs/write_mem.mns" as write_mem
-inc "progs/test_multistate.mns" as test_multistate
-
-prog {
-    .verb = 99;
-    .noun = 98;
-    .entry = write_mem::main;
-}
-
-prog {
-    .verb = 10;
-    .noun = 97;
-    .entry = test_multistate::main;
-}
-
-// progs/write_mem.mns
-state main () [
-    addr: i15 = 0;
-    value: i15 = 0;
-] {
-    addr = $dsky::read_value();
-    value = $dsky::read_value();
-    $mem::write(addr: addr, value: value);
-}
-
-// progs/test_multistate.mns
 state main () {
-    goto other_state(count: 0);
+    goto ullage(steps: 4);
 }
 
-state other_state (count: i15) [
-    count: i15 = count;
-] {
-    $dsky::write_value(register: 0, value: count);
-    yield $timer::wait(duration: 10);
-    goto other_state(count: calculate_next(current: count));
+// The ullage jets settle the propellant for a second before the engine lights.
+state ullage (steps: int) {
+    let lit = $clock::now() + 1s;
+    goto wait_until(time: lit) then goto burn(left: steps, lit: lit, delivered: 0);
 }
 
-sub calculate_next (current: i15) -> i15 {
-    return current + 1;
+// Each half-second step delivers 3 units of impulse.
+state burn (left: int, lit: time, delivered: int) {
+    if left == 0 {
+        // Four steps of half a second: two seconds after the engine lit, give or take a little.
+        let burned = $clock::now() - lit;
+        if burned < 2s or burned > 210cs {
+            alarm(0o1);
+        }
+        goto shutdown(impulse: delivered);
+    }
+    goto wait(for: 50cs) then goto burn(left: left - 1, delivered: delivered + 3, ..);
 }
 
+state shutdown (impulse: int) {
+    $tests::exit_with(value: impulse);
+    done;
+}
 ```
 
 ## Getting Started

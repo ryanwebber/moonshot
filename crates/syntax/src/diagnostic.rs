@@ -128,8 +128,8 @@ codes! {
     /// An `@asm` declaration that isn't `effect: repeatable` or `effect: once`, or one given twice.
     AsmDeclaration = "E0304",
 
-    // The analyses, and `once` and `commit`. E0402-E0404 were the once rule, which E0410-E0412
-    // replaced (restart model, part 2).
+    // The analyses, and `once` and `commit`.
+    // E0402-E0404 were an earlier once rule.
     Recursion = "E0401",
     /// A `once` call, or a plain `@asm`, without `commit` (semantics 6.4).
     CommitMissing = "E0410",
@@ -189,15 +189,14 @@ codes! {
     BadPattern = "E0703",
 
     // States and restarts.
-    // E0801-E0803, E0806 and E0807 were values and `yield`, which states no longer have.
+    // E0801-E0803, E0806 and E0807 were state values and `yield`.
     /// `goto` in a sub.
     GotoInSub = "E0804",
     /// `goto` to something that isn't a state.
     GotoNotAState = "E0805",
     /// `goto S(a: x, ..)` to a state other than the one it's in.
     GotoRestOtherState = "E0808",
-    /// `goto S(…)` followed by a word and a value, other than the removed `after` and `at`.
-    GotoWaitWord = "E0809",
+    // E0809 was a word and a value after `goto S(…)`.
     /// A state's `requires` that commits or calls a `once` sub: it runs at every `goto` into the
     /// state, so it must be repeatable.
     RequiresNotRepeatable = "E0810",
@@ -210,9 +209,7 @@ codes! {
     /// A `requires` written without its braces, `requires a`, or a second `requires` or `exits`
     /// clause: a state has one of each, `requires { a, b }`.
     RequiresClause = "E0814",
-    // E0815 was `goto abort` or `goto restart` with `after` or `at`, which are gone.
-    /// `goto S(…) after d` or `goto S(…) at t`: waits are states now, `wait` and `wait_until`.
-    GotoWaitRemoved = "E0816",
+    // E0815 and E0816 were `goto … after d` and `goto … at t`.
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

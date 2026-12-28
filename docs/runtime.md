@@ -215,8 +215,8 @@ Beyond the adaptations, the cuts change these behaviours. Each is marked `MOONSH
   up. `FSTRTPND` counts fresh starts begun until PROGSTRT returns; while it's set, the restart path
   does the fresh start again, up to `RSTLIMIT` times, then aborts with 1110 (adaptation 3).
 - **Aborts run PROGSAFE.** `GOPOODOO` calls the program's PROGSAFE before it ends the groups
-  (semantics 10.2). It no longer sets phase 4.35: the restart tables are the program's, so the
-  runtime has no spot of its own. A restart in the middle of an abort resumes the groups as they
+  (semantics 10.2). It doesn't set Luminary's phase 4.35: the restart tables are the
+  program's, so the runtime has no spot of its own. A restart in the middle of an abort resumes the groups as they
   were, and the program meets its abort again.
 - **`goto abort` is a save, not `POODOO`.** Luminary's `ABORT` records its code with `ALARM` and
   goes to P00 at once; a GOJAM between the two records it again, or not at all. The state calls

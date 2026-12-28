@@ -173,16 +173,14 @@ pub enum StmtKind {
     Done,
     /// `goto S(args)`: save state `S` with these arguments, named as in a call, and run it.
     /// `rest` is the span of a `..` after them, which keeps every parameter not named. With
-    /// `wait`, `goto S(…) after d` or `goto S(…) at t`: the word is `after` or `at`, which are
-    /// contextual keywords, and resolution checks it. With `else_`, `goto S(…) else { … }`: the
-    /// block runs instead when the arguments don't meet `S`'s `requires`.
+    /// `else_`, `goto S(…) else { … }`: the block runs instead when the arguments don't meet
+    /// `S`'s `requires`.
     Goto {
         state: Path,
         args: Vec<Arg>,
         /// Written `goto S;`, with no parentheses, which gives no arguments.
         bare: bool,
         rest: Option<Span>,
-        wait: Option<(Ident, Expr)>,
         else_: Option<Block>,
         /// `then { … }` or `then goto X(…);`: what runs after `S` takes one of its exits.
         then: Option<Then>,

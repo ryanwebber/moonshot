@@ -14,7 +14,7 @@ the analyses.
 |---|---|---|
 | **Front end** | | |
 | E0001 | A character that isn't part of any token | `err_invalid_character` |
-| E0002 | A syntax error. This includes the removed `prog` and `inc` | `err_syntax`, `err_include_removed` |
+| E0002 | A syntax error | `err_syntax` |
 | E0004 | A form that parses but has no meaning yet (`dp` times `dp` and dividing by a `dp`, which are the interpreter's) | `err_scale_dp_times_dp`, `err_scale_dp_divisor` |
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | E0006 | A `0o` number with a digit that isn't octal, or none | `err_bad_octal` |
@@ -103,13 +103,11 @@ the analyses.
 | E0804 | Only a state can `goto`: a sub runs to completion (semantics 4) | `err_goto_in_sub` |
 | E0805 | `goto` names a state, of the program's | `err_goto_not_a_state` |
 | E0808 | `goto S(a: x, ..)` keeps the other parameters of the state it is in, so it goes only to that state (semantics 6.2) | `err_goto_rest_other_state` |
-| E0809 | `goto S(…)` ends at its arguments: a wait is a state of its own, `goto wait(for: d) then goto S(…);` (semantics 7) | `err_goto_wait_word` |
 | E0810 | A state's `requires` is repeatable: it reads only the state's parameters and calls only repeatable subs, with no `commit`, `once` call or plain `@asm` (semantics 6.5) | `err_requires_not_repeatable` |
 | E0811 | A plain `goto` into a state with a `requires` must be proven to meet it, by range analysis or by an `if` around it that tests the same thing; otherwise write `goto S(…) else { … }` (semantics 6.5) | `err_requires_unproven` |
 | E0812 | Every path through a `goto … else` block leaves the state, by `goto` (perhaps to `abort` or `restart`) or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
 | E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
 | E0814 | A state's `requires` is one braced list, `requires { a, b }`: not a bare `requires a`, and not given twice (semantics 6.5). Its `exits` is one braced list too, given once | `err_requires_clause`, `err_exits_clause` |
-| E0816 | `goto S(…) after d` and `goto S(…) at t` are gone: write `goto wait(for: d) then goto S(…);` or `goto wait_until(time: t) then goto S(…);` (semantics 7) | `err_goto_wait_removed` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |
@@ -121,7 +119,4 @@ the analyses.
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.
 
-Retired codes aren't reused. E0402-E0404 were the old once rule (a `once` call followed at once
-by a checkpoint, last in a sub, or in a state's `[values]` initialisers): E0410-E0412 replace it.
-E0801-E0803, E0806 and E0807 were values and `yield`: states have only their parameters now, and
-a state's one restart point is its entry (semantics 6).
+Retired codes aren't reused: E0402-E0404, E0801-E0803, E0806, E0807, E0809, E0815 and E0816.

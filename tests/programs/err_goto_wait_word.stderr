@@ -1,9 +1,0 @@
-error[E0809]: `goto S(…)` ends at its arguments, not `until`
- --> tests/programs/err_goto_wait_word.moon:3:17
-  |
-3 |     goto main() until 2s;
-  |                 ^^^^^ unexpected word
-  |
-  = help: to wait first, `goto wait(for: d) then goto S(…);`
-
-error: could not compile: 1 error

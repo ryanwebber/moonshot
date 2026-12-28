@@ -345,10 +345,9 @@ Range analysis removes one with a fact keyed on the operation (section 5.6), and
 the operations still `Checked`. Checks that aren't one operation (`while` bounds, `check()`) stay statements.
 [ir.md](ir.md) has the details and the deferrals row.
 
-*As built (restart model, part 1):* there's no `Yield`. A state is its parameters, which a
-restart keeps, and a wait is a state of its own (`wait`, `wait_until`; docs/proposals/state-exits.md, 8), so a
-state's only restart point is its entry and nothing is live across a checkpoint: `Value` slots,
-initialiser bodies and yield promotion went with it (docs/proposals/restart-model.md).
+*As built:* a state is its parameters, which a restart keeps, and a wait is a state of its own
+(`wait`, `wait_until`; docs/proposals/state-exits.md, 8), so a state's only restart point is
+its entry and nothing is live across a checkpoint (docs/proposals/restart-model.md).
 
 ### 5.6 Facts (`compiler::analysis`)
 
@@ -452,7 +451,7 @@ produces.
 | 3 | **Effects** | MIR, ranges, declared effects | — | nothing fails between a committed action and its checkpoint (E0412); no `commit` in tasks (6.4) |
 | 4 | **Writers** | contexts, model | writer per program per shared/output | one writer (8.3, 13); pinball-owned loads |
 | 5 | **Ranges** | MIR, types | interval per slot per point | check elimination, always-failing warnings (3.2) |
-| 6 | *(gone: liveness across yields; a state has no restart point but its entry)* | | | |
+| 6 | *(none: a state has no restart point but its entry, so nothing is live across one)* | | | |
 | 7 | **Exposed reads** | writers, contexts | reads needing INHINT, double-buffered task data | untorn reads (8.3), task stores (8.2) |
 | 8 | **Path endings** | MIR | — | every path ends (6.2); once placement |
 | 9 | **WCET** (on LIR) | LIR, agc costs, runtime costs | WCET per instance and segment | budgets, deadlines (12) |
@@ -827,7 +826,7 @@ phases add variants and fields, not new layers.
 | The runtime interface format | **Reviewed by the coordinator; Ryan reviews it at checkpoint C:** `interface.moon` with `extern fn` and `extern output` (section 8, docs/runtime.md section 5) | checkpoint C |
 | An in-process AGC simulator | **Decided (Ryan, 26 Dec): not yet.** yaAGC stays the oracle, patched to run unpaced (11.4). If sweeps or generated tests are too slow with yaAGC, write a small Rust simulator behind the `Oracle` trait, using `agc`'s ISA table, and cross-check it against yaAGC on every program in the suite. The trigger is a measured number, not a guess: say, a full sweep of the phase 3 tests taking over 10 minutes. | after phase 3, on measurements |
 | Our own assembler instead of yaYUL | **No.** yaYUL is the reference assembler for this code, and the runtime is written for it. | — |
-| Multi-file programs and modules | One module system with `use`, resolved in HIR, replacing `inc`; whole-program compilation always | phase 1 |
+| Multi-file programs and modules | One module system with `use`, resolved in HIR; whole-program compilation always | phase 1 |
 | Report history across commits | A JSON file per bench run, kept in the repo or as a CI artifact | phase 9 |
 
 Also decided on 26 Dec:

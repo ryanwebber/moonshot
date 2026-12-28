@@ -155,8 +155,8 @@ mod tests {
         let (module, errors) = parse_text(indoc::indoc! {"
             state main () {
                 goto s(a: 1, b: 2);
-                goto s(a: 1, ..) after 2s;
-                goto s(..) at t;
+                goto s(a: 1, ..);
+                goto s(..);
             }
         "});
         assert!(errors.is_empty(), "{errors:?}");
@@ -167,13 +167,11 @@ mod tests {
             .stmts
             .iter()
             .map(|s| match &s.kind {
-                ast::StmtKind::Goto { args, rest, wait, .. } => {
-                    (args.len(), rest.is_some(), wait.as_ref().map(|(w, _)| w.name.as_str()))
-                }
+                ast::StmtKind::Goto { args, rest, .. } => (args.len(), rest.is_some()),
                 _ => panic!("not a goto"),
             })
             .collect();
-        assert_eq!(gotos, [(2, false, None), (1, true, Some("after")), (0, true, Some("at"))]);
+        assert_eq!(gotos, [(2, false), (1, true), (0, true)]);
     }
 
     #[test]
@@ -571,16 +569,5 @@ mod tests {
             panic!()
         };
         assert_eq!(shape(&target), "v[1]");
-    }
-
-    #[test]
-    fn prog_and_inc_are_gone() {
-        let (_, errors) = parse_text("inc \"x\" as y\n");
-        assert_eq!(errors[0], "test.moon:1:5: unexpected character `\"` (not part of any token)");
-        let (_, errors) = parse_text("prog { }\n");
-        assert_eq!(
-            errors,
-            vec!["test.moon:1:1: unexpected `prog` (expected one of `const`, `enum`, `state`, `sub` or `type`)"]
-        );
     }
 }

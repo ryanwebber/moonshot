@@ -501,10 +501,9 @@ sketches. The shape stays the same: new statements, rvalues and terminators, not
 - **Phase 1:** records and options. `Facts` (5.6) arrived with range analysis, as a side table beside MIR.
 - **Phase 2:** `Callee` replaces `BodyId` in calls, for runtime routines.
 - **Phase 3:** `GotoState` and `Rvalue::Now`, which reads the clock. `Done`
-  keeps its meaning. architecture 5.5's `Yield` terminators went with the restart model's part 1
-  (docs/proposals/restart-model.md): a state's parameters are what a restart keeps, and a wait
-  is part of a `goto`, so a body has no restart point but its entry, and `Value` slots, the
-  initialisers' `Init` bodies and promotion went too.
+  ends the job. A state's parameters are what a restart keeps, and a wait is a state of its own
+  (docs/proposals/restart-model.md, docs/proposals/state-exits.md), so a body has no restart
+  point but its entry.
 - **Phase 4:** `Start`, `Schedule`, `Output`, and `Shared` slots.
 - **Phase 6:** `Intrinsic`, which lowers to the interpreter.
 - **Phase 7:** `ProgramChange`, and the DSKY's flashing wait (semantics 9.4, open).
@@ -821,7 +820,7 @@ are fixed there.
 | A `const`'s value is computed at compile time (semantics 1, 2.1.1) | A literal, `true` or `false`, another `const`, or minus a `const` (E0125). No arithmetic, calls or record values | When a program needs a derived constant: fold `+`, `-`, `*` and `/` through the same checks as at run time, failing at compile time instead of raising an alarm |
 | `v[i]` with `i` in 0..2, and `abs(v)` on a `vec` (semantics 2.1, 2.5, 3.1) | A constant index only (E0133), and no `abs` or `==` on a vec | Ranged types (an `int in 0..2` index needs no check, an `INDEX` reads it), and the interpreter for `abs` and `vec<dp>` arithmetic |
 | A wait (`wait_until(time: t)`) arms its own Waitlist wake task and `JOBSLEEP`s, since `DELAYJOB` has only 3 slots and a relative delay (semantics 7) | The wait's entry calls the template's `SLEEPUNT`, which loops on `DELAYJOB` with the time left until `t`, in steps of at most 160 s. With one job, one slot is enough, and a restart re-arms it from the saved `t` the same way | Phase 4, when several jobs can sleep at once |
-| The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `GotoState`, `Done` and `Unreachable`. There's no `Yield`: a wait is a state, `wait` or `wait_until` (docs/proposals/state-exits.md, 8) | Phases 4 to 7 |
+| The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `GotoState`, `Done` and `Unreachable`. A wait is a state, `wait` or `wait_until` (docs/proposals/state-exits.md, 8) | Phases 4 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |

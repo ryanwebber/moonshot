@@ -1387,23 +1387,13 @@ impl<'ast> Resolver<'_, 'ast> {
                 args,
                 bare,
                 rest,
-                wait,
                 else_,
                 then,
             } => {
                 if *bare {
                     self.bare_gotos.insert(stmt.span);
                 }
-                self.resolve_goto(
-                    scope,
-                    state,
-                    args,
-                    *rest,
-                    wait.as_ref(),
-                    else_.as_ref(),
-                    then.as_ref(),
-                    stmt.span,
-                )?
+                self.resolve_goto(scope, state, args, *rest, else_.as_ref(), then.as_ref(), stmt.span)?
             }
             ast::StmtKind::Exit { name, args } => self.resolve_exit(scope, name, args, stmt.span)?,
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm, stmt.span)?,
@@ -2236,12 +2226,11 @@ impl<'ast> Resolver<'_, 'ast> {
         path: &ast::Path,
         args: &[ast::Arg],
         rest: Option<Span>,
-        wait: Option<&(ast::Ident, ast::Expr)>,
         else_: Option<&ast::Block>,
         then: Option<&ast::Then>,
         span: Span,
     ) -> Option<StmtKind> {
-        let mut reported = wait.map(|(word, value)| self.wait_word(scope, word, value));
+        let mut reported = None;
         let else_span = else_.map(|block| block.span);
         let else_ = else_.map(|block| self.resolve_block(&mut scope.clone(), block));
         if self.fns[scope.f].kind == FnKind::Sub {
@@ -2264,12 +2253,12 @@ impl<'ast> Resolver<'_, 'ast> {
         // The runtime's states are in scope everywhere: a program can't define its own by the names.
         let runtime = RuntimeState::from_name(&path.name.name);
         if let (None, Some(runtime)) = (&path.module, runtime) {
-            return self.resolve_runtime_goto(scope, runtime, args, rest, reported, else_span, then, span);
+            return self.resolve_runtime_goto(scope, runtime, args, rest, else_span, then, span);
         }
         if path.module.as_ref().is_some_and(|m| m.name == "$tests")
             && let Some(test) = TestState::from_name(&path.name.name)
         {
-            return self.resolve_test_goto(scope, test, args, rest, reported, else_span, then, span);
+            return self.resolve_test_goto(scope, test, args, rest, else_span, then, span);
         }
         let waits = Wait::from_name(&path.name.name).filter(|_| path.module.is_none());
         let state = match (waits, &path.module, def) {
@@ -2400,37 +2389,6 @@ impl<'ast> Resolver<'_, 'ast> {
             else_,
             then,
         })
-    }
-
-    /// The word and value after `goto S(…)`, which is always an error now: `after d` and `at t`
-    /// were how a `goto` waited, and a wait is a state of its own.
-    fn wait_word(&mut self, scope: &Scope, word: &ast::Ident, value: &ast::Expr) -> ErrorReported {
-        self.resolve_expr(scope, value);
-        let span = word.span.to(value.span);
-        let diagnostic = match word.name.as_str() {
-            "after" => Diagnostic::error(
-                Code::GotoWaitRemoved,
-                "`goto … after` is gone: a wait is a state now",
-                span,
-                "waits here",
-            )
-            .with_help("wait first, then go: `goto wait(for: d) then goto S(…);`"),
-            "at" => Diagnostic::error(
-                Code::GotoWaitRemoved,
-                "`goto … at` is gone: a wait is a state now",
-                span,
-                "waits here",
-            )
-            .with_help("wait first, then go: `goto wait_until(time: t) then goto S(…);`"),
-            other => Diagnostic::error(
-                Code::GotoWaitWord,
-                format!("`goto S(…)` ends at its arguments, not `{other}`"),
-                word.span,
-                "unexpected word",
-            )
-            .with_help("to wait first, `goto wait(for: d) then goto S(…);`"),
-        };
-        self.error(diagnostic)
     }
 
     /// What a `goto` into `state` says about its exits (proposal state-exits, 4). Its arms are
@@ -2758,7 +2716,6 @@ impl<'ast> Resolver<'_, 'ast> {
         state: RuntimeState,
         args: &[ast::Arg],
         rest: Option<Span>,
-        reported: Option<ErrorReported>,
         else_span: Option<Span>,
         then: Option<&ast::Then>,
         span: Span,
@@ -2771,7 +2728,7 @@ impl<'ast> Resolver<'_, 'ast> {
             None => None,
         };
         let extra = self.nothing_after_end(scope, name, &format!("goto {name}(alarm: code)"), rest, else_span, then);
-        match (alarm, reported.or(unmatched).or(extra)) {
+        match (alarm, unmatched.or(extra)) {
             (Some(alarm), None) => Some(StmtKind::GotoRuntime { state, alarm }),
             _ => None,
         }
@@ -2786,7 +2743,6 @@ impl<'ast> Resolver<'_, 'ast> {
         test: TestState,
         args: &[ast::Arg],
         rest: Option<Span>,
-        reported: Option<ErrorReported>,
         else_span: Option<Span>,
         then: Option<&ast::Then>,
         span: Span,
@@ -2819,7 +2775,7 @@ impl<'ast> Resolver<'_, 'ast> {
             }),
         };
         let extra = self.nothing_after_end(scope, name, test.written(), rest, else_span, then);
-        match (end, reported.or(unmatched).or(extra)) {
+        match (end, unmatched.or(extra)) {
             (Some(end), None) => Some(StmtKind::GotoTest(end)),
             _ => None,
         }
