@@ -264,7 +264,8 @@ are no `[values]`, initialisers, working copies of a state's values, `yield` or 
 
 ## Phase 4: jobs, tasks, shared data, yield
 
-- `job`, `start` (journaled), priority checks at suspension points and loop back-edges, and
+- `job` (its declaration syntax is provisional: see the design note under phase 7), `start`
+  (journaled), priority checks at suspension points and loop back-edges, and
   test programs with no `program`.
 - Waits (`goto … after` and `at`, built in phase 3 with the restart model's part 1) for several
   jobs at once: the Waitlist wake tasks.
@@ -335,6 +336,16 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 ---
 
 ## Phase 7: programs and the DSKY
+
+> **Design open (27 Dec 2026).** How a flight program declares its programs, nouns and verbs,
+> and how it hands the machine to pinball, has no settled design. Semantics section 9 is a
+> starting point, not a decision. Ryan would rather it be value-driven and declarative than
+> four new keywords (`program`, `noun`, `verb`, `job`), and a design where `main` hands
+> constant tables to a runtime state was sketched but not adopted, because it makes that state
+> special to the compiler. Any design will probably need some language or runtime support
+> beyond today's features (at least compile-time tables in fixed memory, and naming subs and
+> states as constants). Settle it in a proposal, reviewed by Ryan, before this phase starts,
+> and before phase 4 fixes the `job` declaration's syntax.
 
 - Import pinball, with the design's two changes: untorn reads, and blank registers for `None`.
 - `noun` tables generated in Luminary's format, with unit conversion and the check that the

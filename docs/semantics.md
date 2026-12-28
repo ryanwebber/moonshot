@@ -1021,6 +1021,10 @@ when a job switch happens in the middle of a call, because the other job has its
 
 ## 9. Programs, nouns and verbs (the DSKY)
 
+**Unsettled.** This section is a starting point with no settled design: how programs, nouns and
+verbs are declared (keywords, or values handed to the runtime) is open, and is to be settled in a
+proposal before phase 7 (implementation-plan.md, phase 7).
+
 ### 9.1 Programs (major modes)
 
 ```moonshot
