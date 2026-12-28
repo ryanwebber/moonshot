@@ -262,8 +262,16 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     }
 
     // The backend.
-    let lir = lower::lower(mir, &c.types, &facts, options.verify_analyses);
+    let lowered = lower::lower(
+        mir,
+        &c.types,
+        &facts,
+        options.verify_analyses,
+        &c.interner,
+        &mut c.diagnostics,
+    );
     c.facts = Some(facts);
+    let Ok(lir) = lowered else { return };
     verified(|| lir.verify());
     let layout = Layout::new(&lir);
     c.assembly = Some(emit::emit(&lir, &layout, options.on_error, &c.sources, &c.interner));

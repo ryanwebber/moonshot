@@ -26,7 +26,7 @@ use agc::{
     runtime::Symbol,
 };
 use syntax::{
-    Span,
+    Code, Diagnostic, Diagnostics, ErrorReported, Span,
     index::{Idx, IndexVec},
 };
 
@@ -35,20 +35,30 @@ use crate::{
     analysis::ranges::{Facts, Point},
     hir::{ArithOp, CmpOp, Guard, RuntimeState},
     lir::{
-        CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
-        StartLabel,
+        CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, GROUP, InstanceId, Item, Label, Lir, LirBody, Operand, Phase,
+        RestartTable, SlotRef, SlotUse, StartLabel,
     },
     mir::{
         self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
     },
+    symbol::Interner,
     types::{OptionLayout, Ty, TyId, Types},
 };
 
 /// With `verify`, what range analysis removed is compiled anyway, raising
 /// [`alarm::ANALYSIS_WRONG`](crate::alarm::ANALYSIS_WRONG) where the analysis was wrong (see
 /// `Lowerer::verify`).
-#[must_use]
-pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
+///
+/// A program with more restart points than its restart group has phases for is an error
+/// (E0817).
+pub fn lower(
+    mir: &Mir,
+    types: &Types,
+    facts: &Facts,
+    verify: bool,
+    interner: &Interner,
+    diagnostics: &mut Diagnostics,
+) -> Result<Lir, ErrorReported> {
     let mut pool = Pool::default();
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
@@ -66,20 +76,37 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
             )
         })
     });
-    let states = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State);
-    let restarts: Vec<Label> = std::iter::once(Label::Start(StartLabel::Main))
-        .chain(states.map(|b| Label::Entry(instance_of[b])))
+    let states: Vec<BodyId> = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State).collect();
+    let points = std::iter::once(Label::Start(StartLabel::Main))
+        .chain(states.iter().map(|&b| Label::Entry(instance_of[b])))
         .chain(aborts.then_some(Label::Start(StartLabel::Abort)))
         .chain(std::iter::once(Label::Start(StartLabel::Exit)))
         .collect();
-    let ended = Lir::phase_word(restarts.len() - 1);
+    let restarts = RestartTable::new(points).map_err(|too_many| {
+        // `SYSMAIN` comes before the states, and the abort state and `SYSEXIT` after them: the
+        // first state without a phase is where the program has too many.
+        let fit = RestartTable::MAX_POINTS - 2 - usize::from(aborts);
+        let state = &mir.bodies[states[fit]];
+        diagnostics.emit(
+            Diagnostic::error(
+                Code::TooManyRestartPoints,
+                format!(
+                    "the program has {} restart points, and its restart group has phases for {}",
+                    too_many.points,
+                    RestartTable::MAX_POINTS
+                ),
+                state.span,
+                format!("`{}` is the first state without one", interner.get(state.name)),
+            )
+            .with_note(
+                "a restart point is the start, each state's entry (arms and waits too), the abort state if a `goto abort` enters it, and the end",
+            ),
+        )
+    })?;
+    let (ended, _) = restarts.iter().last().expect("the end is a restart point");
     let program = Program {
         instance_of: &instance_of,
-        phases: restarts
-            .iter()
-            .enumerate()
-            .map(|(i, &label)| (label, Lir::phase_word(i)))
-            .collect(),
+        phases: restarts.iter().map(|(phase, label)| (label, phase)).collect(),
     };
     let instances = mir
         .bodies
@@ -120,20 +147,17 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
         insn(Op::Tc, Operand::Runtime(Symbol::Exit), None),
         Item::Label(Label::Start(StartLabel::DoneSave)),
         insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), None),
-        Item::Data(ended),
+        Item::Data(ended.word()),
         insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), None),
     ]);
-    Lir {
+    Ok(Lir {
         main: instance_of[main],
         instances,
         start,
         restarts,
         consts: pool.consts,
-    }
+    })
 }
-
-/// The job's restart group.
-const GROUP: u16 = 1;
 
 /// A journaled save through `SAVE` (docs/runtime.md section 4), at a checkpoint: the runtime
 /// marks the save pending, runs `routine`, and clears it, and a restart in the middle runs the
@@ -156,7 +180,7 @@ fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
 struct Program<'a> {
     instance_of: &'a IndexVec<BodyId, InstanceId>,
     /// Each restart point's phase word, which the save routine before it changes to.
-    phases: HashMap<Label, Word>,
+    phases: HashMap<Label, Phase>,
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
@@ -1302,10 +1326,10 @@ impl Lowerer<'_> {
     }
 
     /// The end of a save routine: the phase change to `phase`, and back to `SAVE`.
-    fn phase_change(&mut self, phase: Word, span: Span) {
+    fn phase_change(&mut self, phase: Phase, span: Span) {
         self.items.extend([
             insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), Some(span)),
-            Item::Data(phase),
+            Item::Data(phase.word()),
             insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), Some(span)),
         ]);
     }

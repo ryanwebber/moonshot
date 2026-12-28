@@ -1057,7 +1057,7 @@ fn lir_a_restart_enters_a_state() {
         None,
         "a restart goes to i1, which isn't a state, the start, the abort state or the end",
         |l| {
-            l.restarts[1] = Label::Entry(InstanceId::new(TWICE));
+            l.restarts.labels_mut()[1] = Label::Entry(InstanceId::new(TWICE));
         },
     );
 }
@@ -1068,7 +1068,7 @@ fn lir_a_restart_goes_only_to_an_entry() {
         None,
         "a restart goes to i0.bb0.checkpoint, which isn't a state, the start, the abort state or the end",
         |l| {
-            l.restarts[1] = Label::Checkpoint(InstanceId::new(MAIN), mir::BlockId::new(0));
+            l.restarts.labels_mut()[1] = Label::Checkpoint(InstanceId::new(MAIN), mir::BlockId::new(0));
         },
     );
 }

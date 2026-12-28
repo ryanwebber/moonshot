@@ -108,6 +108,7 @@ the analyses.
 | E0812 | Every path through a `goto … else` block leaves the state, by `goto` (perhaps to `abort` or `restart`) or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
 | E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
 | E0814 | A state's `requires` is one braced list, `requires { a, b }`: not a bare `requires a`, and not given twice (semantics 6.5). Its `exits` is one braced list too, given once | `err_requires_clause`, `err_exits_clause` |
+| E0817 | A program has at most 63 restart points: the start, each state's entry (arms and waits too), the abort state if a `goto abort` enters it, and the end. Each takes a phase of the job's restart group, and the phase is 7 bits (docs/semantics.md section 6.1) | `err_too_many_restart_points` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

@@ -30,10 +30,8 @@ pub struct Lir {
     /// The code the runtime starts: `SYSMAIN` enters `main`, `SYSDONE` is where a state's
     /// `done` goes, and `SYSEXIT` goes to `EXIT`.
     pub start: Vec<Item>,
-    /// Group 1's restart table: where a restart in phase 3, 5, 7, … starts the job again (as a
-    /// `NOVAC` job). Phase 3 is `SYSMAIN`, before `main` is entered; each state's entry has a
-    /// phase of its own, which each save routine of a `goto` to it changes to.
-    pub restarts: Vec<Label>,
+    /// Group 1's restart table.
+    pub restarts: RestartTable,
     /// Constants, in fixed memory: each distinct word or pair of words once. A `dp`'s pair is
     /// one constant, for the double-word instructions; a single word of it is another.
     pub consts: IndexVec<ConstId, Words>,
@@ -79,13 +77,74 @@ impl Lir {
         }
         seen
     }
+}
 
-    /// The phase word (as `PHSCHNGX`'s `OCT`) that makes a restart in group 1 go to
-    /// `restarts[i]`.
+/// A phase of the job's restart group that starts the job again at a restart point: phase
+/// 3, 5, 7, … 127, the odd ones of `PHSCHNGX`'s 7-bit phase past phase 1. Only
+/// [`RestartTable`] makes one, so its word never spills into `PHSCHNGX`'s option bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Phase(u8);
+
+impl Phase {
+    /// The phase of restart point `i`, if the group has one for it.
+    fn of_point(i: usize) -> Option<Phase> {
+        let i = u8::try_from(i).ok().filter(|&i| usize::from(i) < RestartTable::MAX_POINTS)?;
+        Some(Phase(3 + 2 * i))
+    }
+
+    /// The phase's number, `3 + 2i` for restart point `i`.
     #[must_use]
-    pub fn phase_word(i: usize) -> Word {
-        let phase = 3 + 2 * u16::try_from(i).expect("a few states");
-        Word::from_bits(phase * 8 + 1)
+    pub fn number(self) -> u8 {
+        self.0
+    }
+
+    /// The phase word, as `PHSCHNGX`'s `OCT`: the phase above the group.
+    #[must_use]
+    pub fn word(self) -> Word {
+        Word::from_bits(u16::from(self.0) << 3 | GROUP)
+    }
+}
+
+/// The job's restart group.
+pub const GROUP: u16 = 1;
+
+/// Group 1's restart table: where a restart in each phase starts the job again (as a `NOVAC`
+/// job), the `i`th point in phase `3 + 2i`. Point 0 is `SYSMAIN`, before `main` is entered;
+/// each state's entry has a phase of its own, which each save routine of a `goto` to it changes
+/// to; the last is `SYSEXIT`, where a restart after `done` goes.
+#[derive(Debug, Clone)]
+pub struct RestartTable(Vec<Label>);
+
+/// More restart points than group 1 has phases for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooManyRestarts {
+    pub points: usize,
+}
+
+impl RestartTable {
+    /// The most restart points the group's phases can hold: the odd phases 3 to 127.
+    pub const MAX_POINTS: usize = 63;
+
+    /// The table of `points`, in phase order, if the group has a phase for each.
+    pub fn new(points: Vec<Label>) -> Result<RestartTable, TooManyRestarts> {
+        if points.len() > Self::MAX_POINTS {
+            return Err(TooManyRestarts { points: points.len() });
+        }
+        Ok(RestartTable(points))
+    }
+
+    /// Each point with its phase, in phase order.
+    pub fn iter(&self) -> impl Iterator<Item = (Phase, Label)> + '_ {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(i, &label)| (Phase::of_point(i).expect("checked when made"), label))
+    }
+
+    /// The points, to break one in a verifier test. The table can't grow through it.
+    #[cfg(test)]
+    pub(crate) fn labels_mut(&mut self) -> &mut [Label] {
+        &mut self.0
     }
 }
 
@@ -343,8 +402,8 @@ impl Lir {
         out.push_str("start:\n");
         items(&mut out, &self.start);
         out.push_str("restarts:\n");
-        for (i, label) in self.restarts.iter().enumerate() {
-            let _ = writeln!(out, "  OCT {:05o} -> {label}", Lir::phase_word(i).bits());
+        for (phase, label) in self.restarts.iter() {
+            let _ = writeln!(out, "  OCT {:05o} -> {label}", phase.word().bits());
         }
         out.push_str("consts:\n");
         for (k, value) in self.consts.iter_enumerated() {
@@ -454,13 +513,13 @@ impl Lir {
                 }
             }
         }
-        for label in &self.restarts {
+        for (_, label) in self.restarts.iter() {
             let enters = match label {
-                Label::Entry(i) => self.instances.get(*i).is_some_and(|b| b.kind == BodyKind::State),
+                Label::Entry(i) => self.instances.get(i).is_some_and(|b| b.kind == BodyKind::State),
                 Label::Start(StartLabel::Main | StartLabel::Abort | StartLabel::Exit) => true,
                 _ => false,
             };
-            if !enters || !defined.contains(label) {
+            if !enters || !defined.contains(&label) {
                 errors.push(VerifyError::new(
                     Where::Lir(None),
                     format!("a restart goes to {label}, which isn't a state, the start, the abort state or the end"),
@@ -551,4 +610,30 @@ pub fn cost(items: &[Item]) -> u32 {
             Item::Label(_) | Item::Data(_) => 0,
         })
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn points(n: usize) -> Vec<Label> {
+        vec![Label::Start(StartLabel::Exit); n]
+    }
+
+    #[test]
+    fn the_last_point_takes_phase_127() {
+        let table = RestartTable::new(points(RestartTable::MAX_POINTS)).unwrap();
+        let phases: Vec<u8> = table.iter().map(|(phase, _)| phase.number()).collect();
+        assert_eq!(phases.first(), Some(&3));
+        assert_eq!(phases.last(), Some(&127));
+        assert!(phases.windows(2).all(|w| w[1] == w[0] + 2));
+        let (last, _) = table.iter().last().unwrap();
+        assert_eq!(last.word().bits(), 0o1771);
+    }
+
+    #[test]
+    fn a_point_past_phase_127_is_refused() {
+        let err = RestartTable::new(points(RestartTable::MAX_POINTS + 1)).unwrap_err();
+        assert_eq!(err, TooManyRestarts { points: 64 });
+    }
 }

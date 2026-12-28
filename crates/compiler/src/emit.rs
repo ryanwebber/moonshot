@@ -100,15 +100,15 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
     // Group 1's restart table: each restart starts the job again, as a NOVAC job (a negative
     // priority) at priority 20, where its phase says.
     let mut restarts = String::new();
-    for (i, label) in lir.restarts.iter().enumerate() {
-        let phase = Lir::phase_word(i).bits() >> 3;
+    for (i, (phase, label)) in lir.restarts.iter().enumerate() {
+        let phase = phase.number();
         let spot = (i == 0).then_some("1.3SPOT");
         line(
             &mut restarts,
             spot,
-            &format!("OCT\t57777\t\t# 1.{phase:o}: -PRIO20, {}.", e.label(label)),
+            &format!("OCT\t57777\t\t# 1.{phase:o}: -PRIO20, {}.", e.label(&label)),
         );
-        line(&mut restarts, None, &format!("2CADR\t{}", e.label(label)));
+        line(&mut restarts, None, &format!("2CADR\t{}", e.label(&label)));
         restarts.push('\n');
     }
 

@@ -494,6 +494,9 @@ state countdown (remaining: int, tick_at: time) {
    restart point, its entry. A restart throws away everything the body did since, so a half-run
    body leaves no trace in erasable memory. A job's writes to `shared` data (section 8.3) are
    kept the same way: the body works on working copies, and they're saved with its `goto`.
+   Each restart point takes a phase of the job's restart group, and the phase is 7 bits, so a
+   program has at most 63 (E0817): the start, each state's entry (arms and waits too), the abort
+   state if a `goto abort` enters it, and the end. (Phase 4's resume words lift the limit.)
 4. **Every save is journaled.** `goto S(args)` lowers to three steps:
    1. **Stage.** Evaluate the arguments into the job's staging area. This may read the current state's parameters freely, so `goto
       countdown(remaining: remaining - 1)` works. It's interruptible, and it can fail: a restart

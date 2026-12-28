@@ -210,6 +210,9 @@ codes! {
     /// clause: a state has one of each, `requires { a, b }`.
     RequiresClause = "E0814",
     // E0815 and E0816 were `goto … after d` and `goto … at t`.
+    /// A program with more restart points than its restart group has phases for: 63, the start,
+    /// each state's entry, the abort state and the end.
+    TooManyRestartPoints = "E0817",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

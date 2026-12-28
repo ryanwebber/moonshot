@@ -1,11 +1,11 @@
 # Proposal: jobs, tasks and programs as declarations, on a scheduler of our own
 
-Status: **decided (Ryan, 28 Dec); not built.** It settles semantics 8 (jobs, tasks, shared data)
+Status: **accepted (Ryan, 28 Dec); not built.** It settles semantics 8 (jobs, tasks, shared data)
 and 9's programs and abort, which are marked unsettled, before phase 4 starts. Nouns, verbs and
 crew dialogue are phase 7's (5.2). It replaces docs/proposals/programs-and-jobs.md, which assumed
 Luminary's Executive, Waitlist and restart groups would stay. It builds on restart-model.md (a
 state is its parameters) and state-exits.md (exits, arms, waits as states). Section 12 records the
-decisions, and the three questions still open.
+decisions.
 
 **Headline: `job`, `task` and `program` are declarations; what they do is library code.** A job
 holds its states, a task its subs, and a program lists its jobs and tasks:
@@ -419,7 +419,8 @@ and tasks its list.
   OCT 30000, which is priority 24, so once phase 7 imports pinball a job at 25 or more outranks
   the DSKY (5.2). A period's floor is
   T3's resolution, and 15 days is half the clock's wrap, so due times compare. A program number is
-  two DSKY digits. `OnError` is `Restart`, `Abort` or `Continue` (semantics 10.2).
+  two DSKY digits. `OnError` is `Restart`, `Abort` or `Continue` (semantics 10.2); a task's is
+  `Abort` or `Continue` (2.4).
 - **A job's `period` isn't `every`**: nothing re-runs a job on a grid; it says how often something
   else starts or wakes it, for the load check only.
 - **Moonshot code reads no field.** `Job`, `Task` and `Program` are opaque handles: code passes one
@@ -451,9 +452,10 @@ and tasks its list.
   judge. A per-program abort test in the sweep covers it (section 11).
 - **`on_error` defaults to `Abort`**, where semantics 10.2 required it on every job and program
   because no default was obvious: Abort is the safe one. `Program` has none: each job and task
-  carries its own, and `MAIN` takes the default like any job. Whether a task may take `Restart`
-  is open (12, open question 2), and so is how a test that needs `Continue` gets it (open
-  question 3). The other defaults (`abort: P00`,
+  carries its own, and `MAIN` takes the default like any job. A task takes `Abort` or `Continue`,
+  never `Restart` (2.4). A test that needs `Continue` declares a job with
+  `on_error: OnError::Continue` and starts it from `main`: the harness has no `--on-error` and no
+  `// on-error:` header. The other defaults (`abort: P00`,
   `load_limit: 100`, `background: 0`, and 1 ms for a `run` without `@budget`) are what a program
   that doesn't care should get.
 
@@ -482,6 +484,10 @@ These are semantics 8's checks, now applied per root:
   one task at a time to its end, so all tasks share one workspace copy and one save-pending word,
   and one task's data is never seen half-written by another. For one writer, each task is its
   own writer.
+- **A task's `on_error` is `Abort` or `Continue`**: `OnError::Restart` on a task is an error. A
+  task's `Restart` would be `BAILOUT`: a task that fails the same way every run would restart
+  inside whatever job it interrupted, and with no job running nothing would escalate it, since
+  the counts are per root and the running-root word names the task.
 - **One writer per datum and output, per program**: roots in no program count in every one. There
   are no exceptions: an abort selects a program, which stops whatever that program doesn't list,
   so the abort program's job is a writer like any other.
@@ -800,8 +806,9 @@ sends one whose word is `JSNEW` to `start`, saving nothing (3.2, 4.2).
   stretch there over the 0.64 s limit a compile error whose help says to move work before the
   `commit`. Interrupts stay enabled, so every interrupt (T3RUPT's tasks, T4, T5, the DSKY's and
   the downlink's) can still run in the window, which is as long as the code after the `commit`,
-  not a few instructions: phase 5's timing report gives each window's worst case (12, open
-  question 1).
+  not a few instructions: phase 5's timing report gives each window's worst case. There's no
+  compile-time bound on it: `INHINT` over the stretch wouldn't shut it against a GOJAM, which
+  ignores `INHINT`, and would trip Rupt Lock past 140 ms.
 - **Nothing after an action fails** (E0412), so no `on_error` policy, `Restart` included, and no
   escalation of this job's count runs the state again. An abort from elsewhere, another root's
   failed check or escalation, stops this job as above.
@@ -1157,9 +1164,8 @@ shared variable when it runs (3.4). Elsewhere in semantics:
 - 6.1 rule 4, 6.2, 6.4 (the window after a `commit`, 3.4), 6.5 (E0810 widened to subs a
   `requires` calls, and no requests, 2.4), and 6.6;
 - 8.4 (one interrupt context for all tasks, 2.4);
-- 10.2 (`on_error` defaults to `Abort`; `safe:` goes, 2.4; `--on-error` is open question 3),
-  and 10.3
-  (counts per root, 4.4);
+- 10.2 (`on_error` defaults to `Abort`, and a task's is `Abort` or `Continue`; `safe:` goes,
+  2.4; the harness's `--on-error` goes, 2.2), and 10.3 (counts per root, 4.4);
 - 7, 11, 12, 13 and 14 lose `DELAYJOB`, the capacity counts and the `PHSCHNGX` lowering, and gain
   slots, entries and T3RUPT's sum;
 - 16.4 and 16.5 are rewritten in the new syntax; 17.1 and 18 follow.
@@ -1240,15 +1246,15 @@ built-in it makes, and each header argument with its declaration.
    - **1b, the compiler and harness**: the declaration, `Job`, `MAIN` the only root, the resume
      table in place of `SIZETAB` and `PROGSTRT`, the call-site lowering (3.3), and the harness
      edits that follow: the sweep's near-save points, the `GOPROG3A` patch test, symbols, the
-     interface test.
+     interface test, and `--on-error` and `// on-error:` removed (2.2).
 
    Every program and the full sweep stay green, which tests the new restart path against all of
    phase 3.
 2. **Several jobs**: the job intrinsics, owners and copies per root, structural yield points
    (2.4), module-level `var` with one writer and `INHINT` reads, `OnError::Restart` and per-root
    `on_error` through the running-root word, `examples/jobs.moon`.
-3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks, and
-   staged task stores (4.3).
+3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks and the
+   error for a task's `Restart` (2.4), and staged task stores (4.3).
 4. **Programs and abort**: `program`, `Program`, the program table, `$core::select` with `SELECTP`,
    `STARTJS` and `ARMTS`, `select`, P00, the runtime's abort path with its save-pending word, the
    abort-program checks, bindings and the harness's interleaving runs; Checkpoint E.
@@ -1257,8 +1263,8 @@ built-in it makes, and each header argument with its declaration.
    runtime/adapted/t5disp.agc and `$runtime::t5_start` stay dormant. Timing (the 0.64 s yields,
    `@budget`, `deadline`, `load_limit`) is phase 5's; overlay is phase 8's.
 
-The phase-word spill past 63 points (kb restart-points-past-63-silently-corrupt) becomes a compile
-error now, before step 1; step 1's resume words remove the limit.
+More than 63 restart points is a compile error (E0817), since the phase word holds no more;
+step 1's resume words remove the limit.
 
 ## 11. Risks
 
@@ -1327,33 +1333,17 @@ What Luminary's code gave us, and must now be tested instead:
     `load_limit`), with their ranges stated on the argument instead of named types. A task's
     budget is `@budget` on its `run`, since it's a claim about code, as `@budget` on any sub or
     state is, and `@asm`. A task's `timer:` waits for phase 9 (2.2, 8).
+14. **Interrupts stay enabled between an action and its save**, with phase 5's timing report
+    giving each commit-to-save window's worst case. The end-to-end review's alternative, a
+    compile-time bound of about 1 ms on the window under `INHINT`, wasn't taken (3.4).
+15. **A task's `on_error` is `Abort` (the default) or `Continue`**: `OnError::Restart` on a task
+    is a compile error, so no interrupt-context restart count is needed (2.4).
+16. **The harness's `--on-error` and `// on-error:` go** when `MAIN` moves to `<stdlib>` (step
+    1b): a test that needs `Continue` declares a job with `on_error: OnError::Continue` and starts
+    it from `main` (2.2).
 
 **`on_error`, deferred.** A state-level handler (state-exits, option F) would be a header clause,
 `} on_error { … } {`, after `requires` and `exits`, refining the job's `on_error`, which stays the
 fallback. Here it would be a second column of the resume table the compiler emits: per restart
 point, the handler's entry or 0, which the library's restart walk reads. Nothing here gets in its
 way.
-
-**Open (for Ryan).** The end-to-end review of 28 Dec (t:jobs-proposal-end-end-multi) revised the
-first and added the other two.
-1. **Interrupts between an action and its save.** 3.4 keeps them enabled. The question as first
-   put rested on two premises that don't hold: `INHINT` doesn't shut the window against a GOJAM,
-   which ignores it, and the window isn't a few instructions but the code after the `commit`,
-   which may run to 0.64 s. Every interrupt runs in it (T3RUPT's tasks, T4, T5, the DSKY's and the
-   downlink's), and a GOJAM there repeats the action whether interrupts are on or not. `INHINT`
-   over the stretch would trip Rupt Lock past 140 ms, would be released by any `alarm` in it
-   anyway, and would add the stretch to every interrupt's latency; it would only keep tasks from
-   seeing the job's half-done stretch, which one writer already does. **Recommended: enabled**,
-   with phase 5's timing report giving each commit-to-save window's worst case. Optionally, a
-   tight compile-time bound on that stretch (one reviewer suggested about 1 ms, with `INHINT`
-   over it); that would make a long post-commit stretch an error rather than a reported risk.
-2. **`OnError::Restart` on a task.** A task's `Restart` is `BAILOUT`. A task that fails the same
-   way every run would restart deterministically, inside whatever job it interrupted, and with no
-   job running nothing escalates it: the counts are per root, and the running-root word names the
-   task, so this needs a count for the interrupt context. **Recommended: forbid it**, so a task
-   takes `Abort` (the default) or `Continue`. The other choice is an interrupt-context restart
-   count that escalates to 1110 like a job's.
-3. **`--on-error` and `// on-error:`.** With `MAIN` in `<stdlib>`, the test harness's option has
-   no `on_error` header to set. **Recommended: drop them**: a test that needs `Continue` declares
-   a job with `on_error: OnError::Continue` and starts it from `main`. The other choice keeps the
-   option as a build flag that sets `MAIN`'s `on_error` only.

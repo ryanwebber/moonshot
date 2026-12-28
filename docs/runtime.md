@@ -80,7 +80,8 @@ A compiled program gets these from the compiler's template, `crates/compiler/src
 `RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`), a `PROGSTRT` that sets group 1 to phase 3 with `PHSCHNGX` and starts `SYSMAIN` as a `NOVAC` job at priority 20, a
 `PROGSAFE` that does nothing, and restart tables with group 1's 3SPOT entries (phase 3 restarts
 `SYSMAIN`, phase 5 and up each a state's entry, then `SYSABORT` if the program has a `goto abort`, then `SYSEXIT`, all
-as `NOVAC` jobs at priority 20) and every other group at `NOSPOT`. Each `goto`'s save routine,
+as `NOVAC` jobs at priority 20; the phase is 7 bits, so phase 127 is the last and a program has
+at most 63 restart points, E0817) and every other group at `NOSPOT`. Each `goto`'s save routine,
 and `SYSSAVE0` for `done` (the last phase, whose restart goes to `SYSEXIT`), is the only other
 place the program changes phase (docs/ir.md, "A `goto`"). It also has what
 compiled code uses beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of
