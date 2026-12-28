@@ -1,0 +1,149 @@
+# Two jobs and a task survive a GOJAM anywhere, through the scheduler's restart walk. PROGINIT
+# starts JOBA and arms TASKC for 2 cs on.
+#	JOBA counts COUNTA to 5 and MAIN counts COUNTB to 5, one save a step: stage the next
+#	value, then SAVE a routine that copies it. A restart resumes each job at its start, which
+#	carries on from the last saved value. JOBA yields between steps; MAIN sleeps 1 cs.
+#	TASKC sets TDONE and disarms itself, in its end save.
+#	Each job ends when done, and with nothing left the run ends at EXIT.
+# Every step is idempotent or saved, so with one GOJAM anywhere the run ends with COUNTA 5,
+# COUNTB 5, TDONE 1 and one fresh start (BOOTS 1), or two if the GOJAM came during the first.
+
+$runtime/runtime-jobs.agc
+
+RSTLIMIT	EQUALS	3
+CHKPOL		EQUALS	0
+NJOBS		EQUALS	2
+NTASKS		EQUALS	1
+
+		SETLOC	END-UE
+JWORD		ERASE	+1
+JSAVE		ERASE	+2
+JCOUNT		ERASE	+1
+SLOT1		ERASE	+15D
+SLOT2		ERASE	+15D
+TCENT		ERASE	+3
+BOOTS		ERASE
+COUNTA		ERASE
+STAGEA		ERASE
+COUNTB		ERASE
+STAGEB		ERASE
+TDONE		ERASE
+DUE		ERASE	+1
+FAILREG1	EQUALS	FAILREG +1	# FOR A TEST TO READ.
+
+		BLOCK	03
+		SETLOC	FFTAG6
+		BANK
+		COUNT*	$$/TEST
+
+JOBTAB		DEC	10		# MAIN.
+		ADRES	SLOT1
+		DEC	1
+		GENADR	RT1
+		DEC	20		# JOBA.
+		ADRES	SLOT2
+		DEC	1
+		GENADR	RT2
+
+		EBANK=	LST1
+RT1		2CADR	MAIN
+RT2		2CADR	JOBA
+
+TASKTAB		2CADR	TASKC
+		ADRES	TCENT
+
+		BANK	05
+		COUNT*	$$/TEST
+
+# DUE = NOW + A CS, A 1 TO 2^14 - 1, UNDER INHINT.
+SETDUE		TS	L
+		CAF	ZERO
+		DXCH	DUE
+		EXTEND
+		DCA	TIME2
+		DAS	DUE
+		TC	Q
+
+PROGINIT	INCR	BOOTS
+		TC	JOBSTART
+		DEC	2
+		CAF	TWO
+		TC	SETDUE
+		EXTEND
+		DCA	DUE
+		TC	TASKARM
+		DEC	1
+		TCF	SWRETURN
+
+PROGSAFE	TC	Q
+
+JOBA		CS	COUNTA		# DONE AT 5.
+		AD	FIVE
+		EXTEND
+		BZF	ADONE
+		CA	COUNTA
+		AD	ONE
+		TS	STAGEA
+		INHINT
+		TC	OWNWORD
+		DEC	2
+		CAF	SAVAADR
+		TC	SAVE
+		DEC	2
+		TC	OWNWORD
+		DEC	2
+		RELINT
+		CCS	NEWJOB
+		TC	CHANG1
+		TCF	JOBA
+ADONE		TC	ENDOFJOB
+
+MAIN		CS	COUNTB
+		AD	FIVE
+		EXTEND
+		BZF	BDONE
+		CA	COUNTB
+		AD	ONE
+		TS	STAGEB
+		INHINT
+		TC	OWNWORD
+		DEC	1
+		CAF	SAVBADR
+		TC	SAVE
+		DEC	1
+		TC	OWNWORD
+		DEC	1
+		CAF	ONE
+		TC	SETDUE
+		EXTEND
+		DCA	DUE
+		TC	SLEEPJOB
+		RELINT
+		TCF	MAIN
+BDONE		TC	ENDOFJOB
+
+TASKC		CAF	ENDCADR
+		TC	SAVE
+		DEC	0
+		TCF	TASKOVER
+
+SAVA		CA	STAGEA
+		TS	COUNTA
+		TCF	SWRETURN
+
+SAVB		CA	STAGEB
+		TS	COUNTB
+		TCF	SWRETURN
+
+ENDC		CAF	ONE
+		TS	TDONE
+		TC	TASKDSRM
+		DEC	1
+		TCF	SWRETURN
+
+SAVAADR		CADR	SAVA
+SAVBADR		CADR	SAVB
+ENDCADR		CADR	ENDC
+
+EXIT		CA	NEWJOB
+		TCF	EXIT

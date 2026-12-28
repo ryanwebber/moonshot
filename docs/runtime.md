@@ -12,7 +12,8 @@ what a program must supply, how the compiler calls it, and where it departs from
 4. [Calling the runtime](#4-calling-the-runtime)
 5. [The interface file](#5-the-interface-file)
 6. [Departures from Luminary](#6-departures-from-luminary)
-7. [Tests](#7-tests)
+7. [The scheduler](#7-the-scheduler)
+8. [Tests](#8-tests)
 
 ---
 
@@ -29,6 +30,7 @@ what a program must supply, how the compiler calls it, and where it departs from
 | `check.agc` | `CHKFAIL`, where compiled code goes when a runtime check fails. |
 | `abort.agc` | `ABTSTAGE` and `ABTCOMIT`, for `goto abort`: stage what `FAILREG` will hold with the code, then, in the save, copy it in and light PROG (section 6). |
 | `interface.moon` | What the compiler knows about all of it (section 5). |
+| `runtime-jobs.agc`, `sched/` | The runtime under the scheduler, which replaces the Executive, the Waitlist and the restart path (section 7). |
 
 The source is virtualagc's `Luminary099`, at the commit `scripts/install-agc-tools.sh` pins.
 
@@ -53,9 +55,9 @@ switched code: Luminary spread it over banks 06, 10, 13, 14, 16 and 25. The prog
 banks 05 to 43.
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0720 today): the hardware registers, the interrupt
+- unswitched erasable from 0 up to `END-UE` (0752 today): the hardware registers, the interrupt
   temporaries, the core sets, the VAC areas, the phase tables, the save-pending words and
-  restart counts;
+  restart counts, and the scheduler's words (section 7);
 - the self-check words at 1357-1377, which Luminary puts there;
 - E3 from 1400 to 1451: the Waitlist lists, the restart save area and the `PHSNAME`/`PHSBB` pairs.
 
@@ -246,7 +248,133 @@ Beyond the adaptations, the cuts change these behaviours. Each is marked `MOONSH
   interpretive. The display jobs the restart path starts (`INITDSP`, `DSPMMJB`) just end.
 - **Save routines are limited to banks 00-37**, and their EBANK is the caller's (section 4).
 
-## 7. Tests
+## 7. The scheduler
+
+`runtime/runtime-jobs.agc` is the runtime under the jobs proposal
+([jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) sections 3 and 4): `runtime.agc` with
+`runtime/sched/` in place of Luminary's Executive, Waitlist, restart tables and restart path.
+Phase 4 step 1a built it and tests it with hand-written programs; the compiler still targets
+`runtime.agc` until step 1b lowers to this one. This section is that interface: what 1b emits,
+and the words it lays out.
+
+| File | What it is |
+|---|---|
+| `sched/sched.agc` | Dispatch: `CHANJOB`, the yield, sleeps, `OWNWORD`, the end of a job, the requests a save applies to jobs, the idle loop. |
+| `sched/timers.agc` | The timer list on T3: task requests, `SLEEPJOB`, `T3RUPT`, `TASKOVER`, and `RESUME`, the exit of every interrupt. |
+| `sched/save.agc` | `SAVE` and `REDOSAVS`, with a save-pending word per job. |
+| `sched/restart.agc` | The restart and fresh-start paths and 1a's abort path. |
+
+### What a program supplies
+
+Instead of section 3's `PROGSTRT` and `SIZETAB`, a program on the scheduler defines:
+
+| Symbol | What it is |
+|---|---|
+| `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
+| `RSTLIMIT`, `CHKPOL` | As in section 3. |
+| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, higher runs first), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
+| resume tables | In fixed-fixed: one per job, a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. |
+| `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
+| `JWORD` | `NJOBS` words of unswitched erasable: each job's resume word. |
+| `JSAVE` | `NJOBS +1` words: the save-pending words. `JSAVE` is the interrupt context's, shared by every task's end save; `JSAVE +N` is job row N's. |
+| `JCOUNT` | `NJOBS` words: each job's restarts since its last save. |
+| slots | 16 words of unswitched erasable per job, which `JOBTAB` names. |
+| task entries | 4 words of unswitched erasable per task, which `TASKTAB` names. |
+| `PROGINIT` | The fresh start's set-up, after the scheduler's words are zeroed: it may start jobs and arm tasks as a save routine does. Entered through `BANKCALL` under `INHINT`, it leaves interrupts inhibited and ends with `TCF SWRETURN`. `MAIN` starts after it. |
+| `PROGSAFE`, `EXIT` | As in section 3. |
+
+The tables must be in fixed-fixed because the dispatch and the restart path read them with
+`INDEX` from banks 02, 03 and 01.
+
+### The words
+
+| Word | Values |
+|---|---|
+| resume word (`JWORD +N-1`) | 0: ended or never started. 1 to the job's number of points: resume there after a restart. `JSNEW` (`BIT14`): started, not yet entered; `CHANJOB` enters it at point 1, writing 1 first. |
+| save-pending word | 0, or the CADR of the save routine under way. |
+| slot | +0 to +13: the core set (`LOC` at +10, `BANKSET` at +11). +12 to +15: the job's wake entry. |
+| timer entry | +0, +1: the due time, absolute, as `TIME2`, `TIME1`. +2, armed: 0 disarmed, N a job row's wake, -M task row M's. +3, link: 0 off the list, else the next entry, or -1 at the end. |
+
+A save routine sets a job's restart point by writing its resume word (`CAF TWO` / `TS JWORD +N-1`).
+A job's wake entry is armed only while the job sleeps; a task's entry is armed while the task is
+due, and stays armed, off the list, while it runs.
+
+### Calling sequences
+
+Each file's header has them in full. The yield, the sleeps and `ENDOFJOB` inhibit interrupts themselves and never return to an inhibited caller; everything else needs `INHINT` and returns with it.
+
+| From | Call | What it does |
+|---|---|---|
+| a job | `CCS NEWJOB` / `TC CHANG1` | Yield to a job that outranks it. Loses A, L and Q. |
+| a job | `TC OWNWORD` / `DEC N` | The test at a save's call site, before and after `SAVE`: a word of 0 ends the job, `JSNEW` sends it to its start, anything else returns, still inhibited. |
+| a job | `DCA` due / `TC SLEEPJOB` | Sleep until the due time, then go on at the return. Tests the word as `OWNWORD` does. |
+| a job | `TC JOBSLEEP` | Sleep until a `JOBWAKE`. |
+| a job | `TC ENDOFJOB` | Done: word 0. |
+| a job | `CAF` cadr / `TC SAVE` / `DEC N` | A save (below). |
+| a task | `CAF` cadr / `TC SAVE` / `DEC 0` | Its end save, then `TCF TASKOVER`. |
+| a save routine, `PROGINIT` | `TC JOBSTART` / `DEC N` | `JSNEW` over a 0, otherwise nothing. |
+| a save routine | `TC JOBSTOP` / `DEC N` | Word and count 0, wake disarmed. |
+| a save routine | `TC JOBWAKE` / `DEC N` | Wake N if it sleeps. |
+| a save routine, `PROGINIT` | `DCA` due / `TC TASKARM` / `DEC M` | Arm task M for the due time, unless it's armed. |
+| a save routine | `DCA` due / `TC TASKAT` / `DEC M` | Arm task M for the due time, armed or not: a periodic task's end save. |
+| a save routine | `TC TASKDSRM` / `DEC M` | Disarm task M. |
+
+A save routine is straight-line, entered through `SWCALL` under `INHINT`, ends at `SWRETURN`, and
+reads no word it writes, so `REDOSAVS` can run it again from the top after a GOJAM and get the
+same answer. Every request above keeps to that, so a save may make any number of them. A job's
+save is wrapped in `OWNWORD`, because another save, a task's, may have stopped or restarted the
+job in the meantime; and an interrupt that zeroes the running job's word, or sets it to `JSNEW`,
+returns the job to `OWNEND` instead of the interrupted instruction (`RESUME`). Code that runs with
+interrupts on holds none of the scheduler's words, so that is safe anywhere.
+
+### The timer list
+
+Armed entries are linked in order of due time, then of armed word, highest first: entries due
+together run job wakes first, then tasks in row order, whatever order they were armed in. The
+restart relinks every armed entry, so an order that depended on arming would change across a
+GOJAM; this one doesn't. T3 is set for the head, or 16000 cs on when that is further. Due times
+compare modulo 2^28, so any two may be up to half the clock's range apart.
+
+### Restarts
+
+A GOJAM enters `GOPROG`; `BAILOUT` and an abort's restart enter `ENEMA`. The restart:
+1. re-initialises the counters, T5 and the latched outputs, empties the timer list (every link 0)
+   and disarms every job's wake;
+2. goes on with a fresh start already under way (`FSTRTPND`), up to `RSTLIMIT` times, then
+   aborts with 1110;
+3. redoes the pending save, then the abort path's;
+4. after a GOJAM, counts one against the running job if it hasn't ended, and if it has had more
+   than `RSTLIMIT` since its last save, ends it through the abort path with 1110;
+5. walks the jobs: a word of 1 to the number of points puts that point's 2CADR in the slot; `JSNEW`
+   and 0 are left as they are;
+6. walks the tasks, relinking each armed entry;
+7. sets T3 and dispatches.
+
+A word out of range, an entry armed as another's, or more than one pending save is corruption:
+alarm 1107 and a fresh start. The first GOJAM after erasable was all zero is power-up, a fresh
+start with no alarm. A fresh start zeroes every word, slot and entry, calls `PROGINIT` and starts
+`MAIN`. A job that sleeps when a restart comes resumes at its restart point with its wake
+disarmed: the point's code sleeps again if it must.
+
+**The abort path.** 1a's, for escalation, stages the alarm, sets `ABTPND` to the row it ends,
+records the alarm, ends the row and clears `ABTPND`, so a GOJAM anywhere in it finishes it once.
+It doesn't run `PROGSAFE`: only the job ends. `POODOO` runs `PROGSAFE`, ends every job and
+disarms every task (`V37KLEAN`), as section 6 says.
+
+**What it costs.** The relinks are the restart's main cost, each a walk of the list: with seven
+tasks armed, a GOJAM to dispatch is about 1440 MCT, 17 ms, and a task due in that time runs that
+late.
+
+**Not yet.** Tasks have no restart count, so a task that crashes every time it runs loops.
+Escalation counts only GOJAMs, against job roots.
+
+### Memory
+
+The scheduler adds 23 words of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`, `TMRHEAD`,
+`ABTPND` and temporaries), so `END-UE` is 0752 for both runtimes. The words above are the
+program's, from `SETLOC END-UE` on.
+
+## 8. Tests
 
 `tests/runtime/` holds one assembly program per test, and `crates/harness/tests/runtime.rs` runs
 them on yaAGC: a job that sleeps and wakes, a Waitlist task, two priorities, a GOJAM in the middle
@@ -256,6 +384,14 @@ Checkpoint C's sweep. The sweep (`two_jobs_and_a_task_survive_a_gojam_at_every_c
 power-up to EXIT with a GOJAM at that cycle, and checks every run ends as an undisturbed one does.
 By default it runs a smoke test, every 64th cycle and the cycles either side of each restart-path
 label, in a few seconds; `MOONSHOT_SWEEP=full` runs every cycle, in about a minute, and CI sets it ([testing.md](testing.md)).
+
+The scheduler's programs are `tests/runtime/jobs-*.agc`, run by
+`crates/harness/tests/scheduler.rs`: booting and ending, priorities and yields, the timer list's
+order and times (and after a GOJAM in the middle of an insert), `OWNWORD` at each place a job
+meets its own word, a save redone after a GOJAM with its word already written, corruption,
+escalation and the abort path under GOJAM, restarts that make progress, a fresh start that never
+finishes, and a sweep of two jobs and a task (`jobs-sweep.agc`) with a GOJAM at every cycle under
+`MOONSHOT_SWEEP=full`. A test here assembles with `runtime-jobs.agc`, not `runtime.agc`.
 
 Writing one of these by hand: [testing.md](testing.md) lists the yaAGC and yaYUL traps that
 catch hand-written programs out.

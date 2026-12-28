@@ -1,0 +1,70 @@
+# Restarts with a save in between never escalate, however many there are. MAIN stages VALUE + 1
+# and saves it, ten times; the test GOJAMs after each save but the last. Each restart resumes
+# MAIN at its start, as its word stays 1, and the save it made zeroed its count.
+
+$runtime/runtime-jobs.agc
+
+RSTLIMIT	EQUALS	3
+CHKPOL		EQUALS	0
+NJOBS		EQUALS	1
+NTASKS		EQUALS	0
+
+		SETLOC	END-UE
+JWORD		ERASE
+JSAVE		ERASE	+1
+JCOUNT		ERASE
+SLOT1		ERASE	+15D
+BOOTS		ERASE
+VALUE		ERASE
+STAGE		ERASE
+
+		BLOCK	03
+		SETLOC	FFTAG6
+		BANK
+		COUNT*	$$/TEST
+
+JOBTAB		DEC	10
+		ADRES	SLOT1
+		DEC	1
+		GENADR	RT1
+TASKTAB		EQUALS
+
+		EBANK=	LST1
+RT1		2CADR	MAIN
+
+		BANK	05
+		COUNT*	$$/TEST
+
+D10		DEC	10
+
+PROGINIT	INCR	BOOTS
+		TCF	SWRETURN
+
+PROGSAFE	TC	Q
+
+MAIN		CS	VALUE
+		AD	D10
+		EXTEND
+		BZF	DONE
+		CA	VALUE
+		AD	ONE
+		TS	STAGE
+		INHINT
+		TC	OWNWORD
+		DEC	1
+		CAF	SAVADR
+		TC	SAVE
+		DEC	1
+		TC	OWNWORD
+		DEC	1
+SAVED		RELINT
+		TCF	MAIN
+DONE		TC	ENDOFJOB
+
+SAV		CA	STAGE
+		TS	VALUE
+		TCF	SWRETURN
+SAVADR		CADR	SAV
+
+EXIT		CA	NEWJOB
+		TCF	EXIT

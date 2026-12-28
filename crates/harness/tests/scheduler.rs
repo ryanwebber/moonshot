@@ -1,0 +1,376 @@
+//! Assembly tests of the scheduler (`runtime/sched/`, through `runtime/runtime-jobs.agc`), one
+//! program each in `tests/runtime/jobs-*.agc`. They don't depend on the compiler.
+
+mod common;
+
+use std::ops::RangeInclusive;
+
+use common::{Program, run, tick};
+use harness::{Action, Observation, Script, When, oracle::cycles, sweep};
+
+/// The fresh start runs PROGINIT and starts MAIN; MAIN's save starts JOB2, which sleeps while the
+/// task PROGINIT armed runs; with every job ended and nothing armed, the run ends at EXIT.
+#[test]
+fn boots_runs_jobs_and_a_task_then_exits() {
+    let counters = ["BOOTS", "MAINRUN", "J2RUN", "J2WOKE", "TSKRUN", "FAILREG"];
+    let script = counters
+        .iter()
+        .fold(
+            Script::to_exit()
+                .max_seconds(1.0)
+                .point("PROGINIT")
+                .point("TSK1")
+                .point("JOB2"),
+            |script, counter| script.read(*counter),
+        )
+        .point("J2WOKEN");
+    let Some(observation) = run("jobs-boot", &script) else {
+        return;
+    };
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    let values = counters.map(|counter| observation.value(counter).unwrap().bits());
+    assert_eq!(values, [1, 1, 1, 1, 1, 0], "{counters:?}");
+    let task = observation.cycles_between("PROGINIT", "TSK1").unwrap();
+    assert!(
+        task.abs_diff(cycles(0.1)) <= tick(),
+        "the task ran {task} MCTs after PROGINIT"
+    );
+}
+
+/// CHANJOB runs the ready job of highest priority, the earlier row on a tie; CCS NEWJOB / TC
+/// CHANG1 yields to one that outranks the running job; JOBSLEEP parks a job until a JOBWAKE.
+#[test]
+fn dispatches_by_priority_with_yields_and_wakes() {
+    let labels = ["MAINA", "HIJOB", "MIDJOB", "MAINB", "MIDJOB2", "MAINC", "LOJOB"];
+    let script = labels.iter().fold(Script::to_exit(), |script, label| script.point(*label));
+    let Some(observation) = run("jobs-prio", &script) else {
+        return;
+    };
+    let order: Vec<&str> = observation.hits.iter().map(|hit| hit.label.as_str()).collect();
+    assert_eq!(order, [&labels[..], &["EXIT"]].concat());
+}
+
+/// The cycles after the first hit of `from` at which each hit of `label` came.
+fn hits_after(observation: &Observation, from: &str, label: &str) -> Vec<u64> {
+    let start = observation.hits.iter().find(|hit| hit.label == from).expect(from).cycle;
+    observation
+        .hits
+        .iter()
+        .filter(|hit| hit.label == label)
+        .map(|hit| hit.cycle - start)
+        .collect()
+}
+
+/// Tasks run in order of due time, those due together in the order they were armed, each at its
+/// time; a periodic task's end save moves its entry on from its nominal time, so it doesn't
+/// drift; a task disarmed by one before it in the same T3RUPT doesn't run.
+#[test]
+fn the_timer_list_runs_tasks_in_order_at_their_times() {
+    check_timers(Script::to_exit(), 0);
+}
+
+/// A GOJAM in the middle of an insert into the timer list, the end saves' among them, leaves the
+/// list as if it had none: the restart empties it, redoes the pending save and links every armed
+/// entry again. PROGINIT makes the first 7 inserts, and TASK5's 3 end saves that
+/// move it on the 8th to the 10th.
+#[test]
+fn the_timer_list_survives_a_gojam_mid_insert() {
+    for hit in 8..=10 {
+        check_timers(
+            Script::to_exit().at(
+                When::Point {
+                    label: "TMRLINK3".into(),
+                    hit,
+                },
+                Action::Gojam,
+            ),
+            1,
+        );
+    }
+}
+
+/// Runs `jobs-timers` with `script`, and checks the order and times its tasks ran at.
+fn check_timers(script: Script, gojams: usize) {
+    let tasks = ["TASK1", "TASK2", "TASK3", "TASK4", "TASK5", "TASK6", "TASK7"];
+    let script = tasks
+        .iter()
+        .fold(script.max_seconds(1.0).point("PROGINIT"), |script, label| {
+            script.point(*label)
+        })
+        .point("GOPROG")
+        .point("RSTGO");
+    let Some(observation) = run("jobs-timers", &script) else {
+        return;
+    };
+    // A task due while the restart runs, with interrupts inhibited, runs when it ends.
+    let late = observation.cycles_between("GOPROG", "RSTGO").unwrap_or(0);
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert_eq!(observation.restarts.len(), gojams, "{:?}", observation.restarts);
+    let order: Vec<&str> = observation
+        .hits
+        .iter()
+        .map(|hit| hit.label.as_str())
+        .filter(|label| !["PROGINIT", "TMRLINK3", "GOPROG", "RSTGO"].contains(label))
+        .collect();
+    let expected = [
+        "TASK5", "TASK2", "TASK4", "TASK5", "TASK5", "TASK3", "TASK5", "TASK1", "TASK6", "EXIT",
+    ];
+    assert_eq!(order, expected);
+    let times = [("TASK1", 30), ("TASK2", 10), ("TASK3", 20), ("TASK4", 10), ("TASK6", 40)];
+    for (task, cs) in times {
+        let at = hits_after(&observation, "PROGINIT", task);
+        assert!(
+            at[0].abs_diff(cycles(f64::from(cs) / 100.0)) <= tick() + late,
+            "{task} at {at:?} MCTs"
+        );
+    }
+    let periodic = hits_after(&observation, "PROGINIT", "TASK5");
+    for (run, at) in periodic.iter().enumerate() {
+        let nominal = cycles(f64::from(5 + 7 * u32::try_from(run).unwrap()) / 100.0);
+        assert!(at.abs_diff(nominal) <= tick() + late, "TASK5 at {periodic:?} MCTs");
+    }
+}
+
+/// A job whose word is 0 ends, and one whose word is JSNEW goes back to its start, wherever it
+/// finds out: OWNWORD before or after its save, SLEEPJOB, or the exit of an interrupt whose save
+/// stopped or restarted it.
+#[test]
+fn a_job_meets_its_own_word_at_every_test() {
+    let labels = [
+        "J2", "J3", "J4", "J4AGAIN", "J5", "J6", "TASK1", "J7", "TASK2", "J7DONE", "MAIN", "BAD2", "BAD3", "BAD4", "BAD5",
+    ];
+    let script = labels
+        .iter()
+        .fold(Script::to_exit().max_seconds(1.0), |script, label| script.point(*label));
+    let Some(observation) = run("jobs-own", &script) else { return };
+    let order: Vec<&str> = observation.hits.iter().map(|hit| hit.label.as_str()).collect();
+    let expected = [
+        "J2", "J3", "J4", "J4", "J4AGAIN", "J5", "J6", "TASK1", "J7", "TASK2", "J7", "J7DONE", "MAIN", "EXIT",
+    ];
+    assert_eq!(order, expected);
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+}
+
+/// Runs `jobs-save` with a GOJAM at the first hit of `label`, and returns BOOTS, STATE1N, OUT
+/// and ENTERED, after checking it restarted once and reached EXIT.
+fn save_after_gojam_at(label: &str) -> Option<[u16; 4]> {
+    let counters = ["BOOTS", "STATE1N", "OUT", "ENTERED", "FAILREG"];
+    let script = counters
+        .iter()
+        .fold(Script::to_exit().max_seconds(0.5), |script, counter| script.read(*counter))
+        .at(
+            When::Point {
+                label: label.into(),
+                hit: 1,
+            },
+            Action::Gojam,
+        );
+    let observation = run("jobs-save", &script)?;
+    assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let values = counters.map(|counter| observation.value(counter).unwrap().bits());
+    assert_eq!(values[4], 0, "FAILREG");
+    Some([values[0], values[1], values[2], values[3]])
+}
+
+/// A GOJAM in a save after it wrote the job's word finds the save pending: REDOSAVS runs it again
+/// from the top, reading only what it read the first time, and the job resumes at its new point.
+#[test]
+fn a_save_is_redone_with_its_own_word_already_set() {
+    let Some(values) = save_after_gojam_at("SAVWROTE") else {
+        return;
+    };
+    assert_eq!(values, [1, 1, 5, 1], "BOOTS, STATE1N, OUT, ENTERED");
+}
+
+/// A GOJAM before a save resumes the job at the point it was at.
+#[test]
+fn a_gojam_before_a_save_resumes_the_job_where_it_was() {
+    let Some(values) = save_after_gojam_at("BEFORE") else { return };
+    assert_eq!(values, [1, 2, 5, 1], "BOOTS, STATE1N, OUT, ENTERED");
+}
+
+/// Reads `symbols` at the end of `observation`.
+fn values<const N: usize>(observation: &Observation, symbols: [&str; N]) -> [u16; N] {
+    symbols.map(|symbol| observation.value(symbol).unwrap_or_else(|| panic!("{symbol} unread")).bits())
+}
+
+const FAILREGS: [&str; 3] = ["FAILREG", "FAILREG1", "FAILREG2"];
+
+fn read_all(script: Script, symbols: &[&str]) -> Script {
+    symbols.iter().fold(script, |script, symbol| script.read(*symbol))
+}
+
+/// A resume word past its job's points, two saves pending at once and a task entry armed as
+/// another task are each alarm 1107 and a fresh start.
+#[test]
+fn corruption_is_alarm_1107_and_a_fresh_start() {
+    let script = read_all(Script::to_exit().max_seconds(1.0).read("BOOTS"), &FAILREGS);
+    let script = (1..=3).fold(script, |script, hit| {
+        script.at(
+            When::Point {
+                label: "CORRUPT".into(),
+                hit,
+            },
+            Action::Gojam,
+        )
+    });
+    let Some(observation) = run("jobs-corrupt", &script) else {
+        return;
+    };
+    assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
+    assert_eq!(observation.restarts.len(), 3, "{:?}", observation.restarts);
+    assert_eq!(values(&observation, ["BOOTS"]), [4]);
+    assert_eq!(values(&observation, FAILREGS), [0o1107; 3]);
+}
+
+const ESCALATE: [&str; 4] = ["BOOTS", "RUNS", "J2RUN", "SAFES"];
+
+/// Runs `jobs-escalate` with `script`'s GOJAMs too, and checks what every run of it ends with:
+/// MAIN ran 4 times and was ended with one 1110 (PROGSAFE is for aborts of the program, not of a
+/// job), and J2 ran after it.
+fn check_escalation(script: Script, gojams: usize) {
+    let Some(observation) = run(
+        "jobs-escalate",
+        &read_all(read_all(script.max_seconds(1.0), &ESCALATE), &FAILREGS),
+    ) else {
+        return;
+    };
+    assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
+    assert_eq!(observation.restarts.len(), 4 + gojams, "{:?}", observation.restarts);
+    assert_eq!(values(&observation, ESCALATE), [1, 4, 1, 0], "{ESCALATE:?}");
+    assert_eq!(values(&observation, FAILREGS), [0o1110, 0, 0]);
+}
+
+/// A job that keeps crashing with no save in between ends through the abort path on the restart
+/// after RSTLIMIT (3), with alarm 1110; the jobs it outranked go on.
+#[test]
+fn a_restart_loop_ends_the_job_with_alarm_1110() {
+    check_escalation(Script::to_exit(), 0);
+}
+
+/// A GOJAM in the abort path, before it records the alarm (ABTFIN) or after (the ENDROW it
+/// calls), finishes the abort on the restart, recording the alarm once.
+#[test]
+fn a_gojam_in_the_abort_path_finishes_it_once() {
+    for label in ["ABTFIN", "ENDROW"] {
+        check_escalation(
+            Script::to_exit().at(
+                When::Point {
+                    label: label.into(),
+                    hit: 1,
+                },
+                Action::Gojam,
+            ),
+            1,
+        );
+    }
+}
+
+/// Restarts with a save in between never escalate, however many there are: the 1202 case.
+#[test]
+fn restarts_with_progress_never_escalate() {
+    let script = (1..=9).fold(read_all(Script::to_exit(), &["BOOTS", "VALUE", "FAILREG"]), |script, hit| {
+        script.at(
+            When::Point {
+                label: "SAVED".into(),
+                hit,
+            },
+            Action::Gojam,
+        )
+    });
+    let Some(observation) = run("jobs-progress", &script) else {
+        return;
+    };
+    assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
+    assert_eq!(observation.restarts.len(), 9, "{:?}", observation.restarts);
+    assert_eq!(values(&observation, ["BOOTS", "VALUE", "FAILREG"]), [1, 10, 0]);
+}
+
+/// A restart in the middle of PROGINIT makes the fresh start again, and one that never finishes
+/// aborts after RSTLIMIT (3) more tries, with alarm 1110: PROGSAFE, then every job ended.
+#[test]
+fn a_fresh_start_that_never_finishes_aborts() {
+    let counters = ["BOOTS", "SAFES", "MAINRUN"];
+    let script = read_all(read_all(Script::to_exit().max_seconds(0.5), &counters), &FAILREGS);
+    let Some(observation) = run("jobs-fsloop", &script) else {
+        return;
+    };
+    assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
+    assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
+    assert_eq!(values(&observation, counters), [4, 1, 0], "{counters:?}");
+    assert_eq!(values(&observation, FAILREGS), [0o1110, 0, 0]);
+}
+
+const SWEEP_COUNTERS: [&str; 4] = ["BOOTS", "COUNTA", "COUNTB", "TDONE"];
+
+fn sweep_script() -> Script {
+    read_all(
+        Script::to_exit().max_seconds(1.0).point("RSTGO"),
+        &[&SWEEP_COUNTERS[..], &["FAILREG"]].concat(),
+    )
+}
+
+/// What `jobs-sweep` must end with, disturbed or not: both jobs' counts and the task's flag, no
+/// alarm, at EXIT after exactly the restarts forced, with `boots` runs of PROGINIT.
+fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u16>) -> Result<(), String> {
+    if observation.exit.is_none() {
+        return Err(format!("never reached EXIT; restarts {:?}", observation.restarts));
+    }
+    if observation.restarts.len() != gojams {
+        return Err(format!("restarts {:?}", observation.restarts));
+    }
+    let read = |symbol: &str| observation.value(symbol).map_or(u16::MAX, |word| word.bits());
+    let values = SWEEP_COUNTERS.map(read);
+    if !boots.contains(&values[0]) || values[1..] != [5, 5, 1] || read("FAILREG") != 0 {
+        return Err(format!("{SWEEP_COUNTERS:?} are {values:?}, FAILREG {:o}", read("FAILREG")));
+    }
+    Ok(())
+}
+
+/// Where restarts are decided: a sampled sweep takes the cycles either side of each hit of these.
+const SWEEP_NEAR: [&str; 9] = [
+    "RSTGO", "SAVE", "OWNWORD", "SLEEPJOB", "CHANJOB", "TMRLINK", "T3RUPT", "TASKOVER", "ENDOFJOB",
+];
+
+/// Two jobs and a task, restarted through the scheduler's restart walk, survive a GOJAM at every
+/// cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A GOJAM
+/// before the fresh start is done (the first RSTGO) may run PROGINIT a second time. Every cycle
+/// with `MOONSHOT_SWEEP=full`; otherwise a sample that takes the cycles either side of each label
+/// in [`SWEEP_NEAR`].
+#[test]
+fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
+    let Some(program) = Program::assemble("jobs-sweep") else {
+        return;
+    };
+    let clean = program
+        .run(&SWEEP_NEAR.iter().fold(sweep_script(), |script, label| script.point(*label)))
+        .unwrap();
+    check_sweep(&clean, 0, 1..=1).unwrap();
+    let fresh_start_done = clean.hits.iter().find(|hit| hit.label == "RSTGO").unwrap().cycle;
+    let end = clean.exit.unwrap();
+
+    let hits: Vec<u64> = clean.hits.iter().map(|hit| hit.cycle).collect();
+    let cycles = sweep::cycles(1..end, &hits);
+    eprintln!("sweeping {} of the {} cycles in 1..{end}", cycles.len(), end - 1);
+    let failures: Vec<String> = sweep::each(&cycles, |cycle| {
+        let script = sweep_script().at(When::Cycle(cycle), Action::Gojam);
+        let boots = if cycle < fresh_start_done { 1..=2 } else { 1..=1 };
+        program
+            .run(&script)
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|observation| check_sweep(&observation, 1, boots))
+    })
+    .into_iter()
+    .filter_map(|(cycle, result)| result.err().map(|e| format!("GOJAM at cycle {cycle}: {e}")))
+    .collect();
+    let shown: Vec<&str> = failures.iter().take(10).map(String::as_str).collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} GOJAMs in 1..{end} failed, first:\n{}",
+        failures.len(),
+        cycles.len(),
+        shown.join("\n")
+    );
+}
