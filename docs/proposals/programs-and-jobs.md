@@ -1,3 +1,6 @@
+> Superseded by [jobs-and-scheduler.md](jobs-and-scheduler.md), which redesigns jobs, tasks,
+> programs, nouns and verbs on a scheduler of Moonshot's own instead of Luminary's.
+
 # Proposal: jobs, tasks, programs, nouns and verbs as values
 
 Status: **proposal, for Ryan's review.** Nothing here is built. It settles semantics 8 (jobs, tasks,
