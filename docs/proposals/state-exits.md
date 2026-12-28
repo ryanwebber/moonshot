@@ -95,30 +95,36 @@ repeating the same lists.
 ### 3.2 Long headers stay easy to write
 
 A state's header now has parameters, `requires` and `exits`, and may gain more later (F). It
-must read well across many lines:
+must read well across many lines. The house style puts each closing bracket on the line of
+whatever follows it, as with `} else {`:
 
 ```moonshot
 state descent(
     alt: Altitude,
     rate: Rate,
     phase: Phase,
-)
-requires rate_is_negative(rate: rate)
-exits {
+) requires rate_is_negative(rate: rate)
+  requires alt > 0m
+  exits {
     landed,
     aborted(code: AlarmCode),
-}
-{
+} {
     …
 }
 ```
 
 - Every list (parameters, exits, exit values, goto arguments, arms) takes a trailing comma.
-- Each clause may start its own line, and the body's `{` may go on its own line after them.
-  Newlines carry no meaning anywhere in the header.
-- The examples and docs use this layout once a header doesn't fit one line.
+- A state may have several `requires` clauses, and all of them must hold (part 3). Each is
+  proven or checked on its own.
+- Newlines carry no meaning anywhere in the header, so other layouts parse too; the examples and
+  docs use this one once a header doesn't fit one line. The same goes for `} else {` and
+  `} then {` after a `goto`.
 - A program test parses this layout, so the grammar can't quietly lose it.
 - If headers still get unwieldy, a better syntax is future work, not part of this proposal.
+- **Open:** a state-level default for `else`, such as `requires fuel > 0.02 else
+  abort(alarm: ALM_LOW_FUEL)`, used by a `goto` that has no `else`. Self-gotos in loops need an
+  `else` almost every time, because `requires` reads values that change on each pass. Decide
+  after writing two or three real programs.
 
 ## 4. Entering a state that has exits
 
@@ -139,7 +145,7 @@ goto await_lock(until: $clock::now() + 5s) then {
   don't need, and `name(..)` ignores all of them.
 - **Short form.** When the target has a single exit that carries no values, `then goto X(…);`
   stands for the one arm: `goto wait(for: 10cs) then goto tick(..);`.
-- Read in order: the arms come after the `goto`, and they run after it, once the target exits.
+- Read in order: `else` (if any) comes first, then `then`; the arms come after the `goto` and run after it, once the target exits.
 
 ### 4.1 With `requires … else`
 
