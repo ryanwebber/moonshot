@@ -264,7 +264,16 @@ are no `[values]`, initialisers, working copies of a state's values, `yield` or 
 
 ## Phase 4: jobs, tasks, shared data, yield
 
-- `job` (its declaration syntax is provisional: see the design note under phase 7), `start`
+> **Design open (27 Dec 2026).** How a program declares and starts jobs and tasks has no settled
+> design. Semantics section 8 (`job { … }`, `start`, `task`) is a starting point, not a decision.
+> Ryan would rather a standard library call replace special syntax and keywords where it can
+> (for example starting a job as a call into `$job::`, with its priority and error policy as
+> arguments), as with the programs, nouns and verbs of phase 7. Settle both in one proposal,
+> reviewed by Ryan, before this phase starts. What the runtime must guarantee doesn't change
+> with the syntax: a journaled start, one restart group per job, priority checks, the context
+> analysis.
+
+- `job`, `start`
   (journaled), priority checks at suspension points and loop back-edges, and
   test programs with no `program`.
 - Waits (`goto … after` and `at`, built in phase 3 with the restart model's part 1) for several
@@ -345,7 +354,7 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 > special to the compiler. Any design will probably need some language or runtime support
 > beyond today's features (at least compile-time tables in fixed memory, and naming subs and
 > states as constants). Settle it in a proposal, reviewed by Ryan, before this phase starts,
-> and before phase 4 fixes the `job` declaration's syntax.
+> in the same proposal as phase 4's jobs and tasks.
 
 - Import pinball, with the design's two changes: untorn reads, and blank registers for `None`.
 - `noun` tables generated in Luminary's format, with unit conversion and the check that the

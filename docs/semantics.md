@@ -841,6 +841,10 @@ checks inside long bodies (section 8.1). A long computation is split into phases
 
 ## 8. Jobs, tasks and shared data
 
+**Unsettled.** How jobs and tasks are declared and started (`job { … }`, `start`, `task` here, or
+standard library calls) has no settled design, and is to be settled in a proposal before phase 4
+(implementation-plan.md, phase 4). What the runtime guarantees below holds whatever the syntax.
+
 ### 8.1 Jobs
 
 A job is a state machine run by the Executive. It's a Luminary job with a priority and a restart
