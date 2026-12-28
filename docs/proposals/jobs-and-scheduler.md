@@ -5,7 +5,7 @@ and 9's programs and abort, which are marked unsettled, before phase 4 starts. N
 crew dialogue are phase 7's (5.2). It replaces docs/proposals/programs-and-jobs.md, which assumed
 Luminary's Executive, Waitlist and restart groups would stay. It builds on restart-model.md (a
 state is its parameters) and state-exits.md (exits, arms, waits as states). Section 12 records the
-decisions, and the one question still open.
+decisions, and the three questions still open.
 
 **Headline: `job`, `task` and `program` are declarations; what they do is library code.** A job
 holds its states, a task its subs, and a program lists its jobs and tasks:
@@ -43,7 +43,8 @@ tasks and programs; annotations only make claims about code. An abort is a progr
 selects the selected program's `abort` program, whose job makes the outputs safe. The scheduler is
 our own and static (section 4): every job has a slot, a job is its resume word, timers are a sorted
 list of static entries, and a restart resumes each job where its word says. For the descent
-sample, erasable for scheduling falls from 381 words to about 70.
+sample, erasable for scheduling falls from 381 words to about 105, and to about 73 once phase 8
+overlays slots.
 
 ## 1. The surface, in samples
 
@@ -53,11 +54,12 @@ the `job`, `task` and `program` blocks, module-level `var`, `@budget` on a task'
 `<stdlib>`'s `$program::select` and `$task::schedule_at`. Everything else parses with today's
 parser and follows today's rules: with the blocks taken apart into module-level states and subs,
 each sample parses at 15a2546, except 5.2's sketch, which says what it lacks. 1.1's `BRAKING`
-and `ROD`, with stub subs for the bindings and the shared data, also compile: the once rule, the
-`requires` proofs and the exits hold as 1.1 says. Subs a sample uses but doesn't define, such as
-`braking_thrust`, are program code not shown. Of the runtime bindings only `$clock::now` is callable today;
-`$dps::engine_on` is declared in runtime/interface.moon as an output, which no program can call
-yet, and `$lm::`, `$lr::`, `$dps::set_thrust` and `$dps::trim_gimbal` are illustrative.
+and `ROD`, and 1.2's and 1.3's states and task code, with stub subs for the bindings and the shared
+data, also compile at 8ed8350: the once rule, the `requires` proofs and the exits hold as 1.1
+says. Subs a sample uses but doesn't define, such as `braking_thrust`, are program code not shown.
+Of the runtime bindings only `$clock::now` is callable today; `$dps::engine_on` is declared in
+runtime/interface.moon as an output, which no program can call yet, and `$lm::`, `$lr::`,
+`$dps::set_thrust` and `$dps::trim_gimbal` are illustrative.
 
 ### 1.1 Descent: P63 and P66, a task, four jobs
 
@@ -139,8 +141,9 @@ task RADAR(every: 100ms) {
     }
 }
 
-job SAFING(priority: 30, on_error: OnError::Restart) {
-    // Repeatable: a restart in it runs it again. No commit, so no `trim_gimbal` (2.4).
+job SAFING(priority: 30) {
+    // Repeatable: a GOJAM in it runs it again from `start`. No commit and no wait, so no
+    // `trim_gimbal` (2.4).
     state start () {
         $dps::set_thrust(value: 4_500.0N);
         goto $program::select(next: P00);
@@ -167,7 +170,8 @@ What the compiler finds:
   `SAFING`.
 - **Owners**: `cycle`, `guide`, `await_rate` and `hold` are private to their blocks; `wait_until`,
   `wait` and `select` are module-level, so each job that reaches them gets its own copy.
-- **Overlay**: `BRAKING`, `ROD` and `SAFING` share no program, so they share a slot and frames.
+- **Overlay** (phase 8): `BRAKING`, `ROD` and `SAFING` share no program, so they share a slot
+  and frames.
 - **One writer per program**: the throttle by `BRAKING` in P63, `ROD` in P66 and `SAFING` in
   ENGINE_SAFE; `altitude` by `SERVICER`, `altitude_rate` by `RADAR`.
 - **The once rule** (E0412): `guide`'s one action is `trim_gimbal`. What can fail comes before
@@ -185,8 +189,8 @@ What the compiler finds:
   and `select`: five. `ROD`'s `start`, its arm, `await_rate`, its arm, `hold`, its arm and its
   copy of `wait`: seven. `SAFING`'s `start` and its copy of `select`: two. A `commit` adds no
   point.
-- **Fields**: `RADAR`'s `run` fits 150 MCT and does only what interrupt code may (2.4); P66's CPU
-  load is within 85%.
+- **Fields**: `RADAR`'s `run` does only what interrupt code may (2.4). That it fits 150 MCT and
+  that P66's CPU load is within 85% are phase 5's timing checks (10).
 
 At `guide`'s `select`, one save ends `BRAKING`, starts `ROD`, leaves `SERVICER` alone and arms
 `RADAR` (3.3). A restart before it stays in P63; one after is in P66 with `ROD` at its `start`.
@@ -208,24 +212,28 @@ A `ROD` stopped while it waits in `await_rate` never takes the arm: its return i
 // A task with no `every` runs when it's scheduled, once. The restart sweep runs this with a GOJAM
 // at every cycle: STAMP must run exactly once, on time.
 
-var fired_at: Option<time> = None;     // written by STAMP (interrupt)
+type Runs = int in 0 .. 10;
+
+var runs: Runs = 0;                    // written by STAMP (interrupt)
+var fired_at: Option<time> = None;     // written by STAMP
 
 task STAMP {
     sub run() {
+        runs = saturate((runs + 1) as Runs);
         fired_at = Some($clock::now());
     }
 }
 
 state main () {
-    let due = $clock::now() + 50cs;
+    let due = $clock::now() + 5cs;
     $task::schedule_at(which: STAMP, time: due);   // in the save of the goto below
-    goto wait(for: 1s) then goto check(due: due);
+    goto wait(for: 10cs) then goto check(due: due);
 }
 
 state check (due: time) {
     match fired_at {
         Some(t) => {
-            if t >= due and t <= due + 2cs {
+            if runs == 1 and t >= due and t <= due + 2cs {
                 goto $tests::pass;
             }
             goto $tests::fail(code: 1);
@@ -238,7 +246,9 @@ state check (due: time) {
 ```
 
 A restart before `main`'s save runs it again, and the schedule with it; one after keeps STAMP's
-entry armed. A restart in `run` runs it again, since its entry is disarmed in its own end save.
+entry armed. A restart in `run` runs it again, since its entry is disarmed in its own end save, and
+`runs` stays 1: a task's stores are published by that save (4.3), so the rerun reads the old value.
+The times are short because a full sweep runs the program once per cycle.
 
 ### 1.3 A test: two jobs and a periodic task
 
@@ -248,12 +258,23 @@ entry armed. A restart in `run` runs it again, since its entry is disarmed in it
 // The restart sweep runs this with a GOJAM at every cycle: no tick may be lost or repeated, and
 // CHECKER must be started once, whatever the restart hits.
 
-var ticks: int in 0 .. 100 = 0;    // written by TICK (interrupt)
-var seen: int in 0 .. 100 = 0;     // written by COUNTER
+type Ticks = int in 0 .. 100;
 
-task TICK(every: 10cs) {
+var ticks: Ticks = 0;                  // written by TICK (interrupt)
+var first: Option<time> = None;        // written by TICK
+var last: time = 0cs;                  // written by TICK
+var seen: Ticks = 0;                   // written by COUNTER
+
+task TICK(every: 2cs) {
     sub run() {
-        ticks = saturate(ticks + 1);
+        ticks = saturate((ticks + 1) as Ticks);
+        last = $clock::now();
+        match first {
+            Some(_) => {}
+            None => {
+                first = Some(last);
+            }
+        }
     }
 }
 
@@ -265,18 +286,27 @@ job COUNTER(priority: 10) {
 
     state count () {
         seen = ticks;                  // a one-word read: never torn
-        goto wait(for: 5cs) then goto count;
+        goto wait(for: 1cs) then goto count;
     }
 }
 
 job CHECKER(priority: 5) {
     state start () {
-        goto wait(for: 2s) then {
+        goto wait(for: 20cs) then {
             elapsed => {
-                if ticks >= 19 and ticks <= 21 and seen <= ticks {
-                    goto $tests::pass;
+                let n = ticks;
+                match first {
+                    Some(t) => {
+                        // A lost or repeated tick breaks the count against the grid.
+                        if n >= 2 and (last - t) as time == ((n - 1) * 2cs) as time and seen <= n {
+                            goto $tests::pass;
+                        }
+                        goto $tests::fail(code: 1);
+                    }
+                    None => {
+                        goto $tests::fail(code: 2);
+                    }
                 }
-                goto $tests::fail(code: 1);
             },
         }
     }
@@ -292,7 +322,9 @@ state main () {
 `TEST`'s abort is P00, the default, which lists nothing: it commands no outputs, so nothing needs
 making safe. A restart inside `COUNTER`'s `start` save redoes it, and the start finds CHECKER's
 word already 1 and leaves it (3.3). `CHECKER` is in no program, so it's treated as concurrent with
-everything, and neither a select nor an abort stops it.
+everything, and neither a select nor an abort stops it. `$tests::pass` ends the run at `EXIT`,
+though `COUNTER` still runs and `TICK` is still armed (4.4). `CHECKER` reads `ticks` once into `n`:
+a task can change it between two reads, and each read is consistent only with itself (2.4).
 
 ### 1.4 The `<stdlib>` side
 
@@ -336,9 +368,15 @@ state select (next: Program) {
 That's plain code: two declarations, a sub and a state. A different library can write different
 code on the same intrinsics (2.5). Starting and stopping a job and disarming a task need no library
 sub: code calls `$core::start`, `$core::stop` and `$core::disarm` itself. `abort` stays the
-runtime's state, as today: `goto abort(alarm: code)` takes the runtime's abort path, as a failed
-check under `OnError::Abort` and escalation do (4.4). `MAIN`'s `start` is one restart point more
-than `main` alone.
+runtime's state: `goto abort(alarm: code)` takes the runtime's abort path, as a failed check under
+`OnError::Abort` and escalation do (4.4); today those are three paths, and 4.4 makes them one.
+`MAIN`'s `start` is one restart point more than `main` alone.
+
+**Names.** `<stdlib>`'s bare items (the waits, `P00`, `MAIN`) are in every module's scope, as the
+waits are today; a `$name::` item lives in `<stdlib>/name.moon`, as `$tests::pass` does. `MAIN`'s
+`goto main` names the entry module's `main`, as `SYSMAIN` does today. `$core::` is no file: it marks
+the intrinsics that act in the save (3.2), set apart from semantics 5.2's bare ones, which act where
+they're called.
 
 ## 2. The declarations and their built-in types
 
@@ -348,18 +386,21 @@ than `main` alone.
   job's and a task's body is `Item*`, a program's a list of names (2.6).
 - **Block scope**: a block's states and subs are private to it (2.6).
 - **Module-level `var`** for shared data, in place of `shared`.
-- **Three reserved keywords**, `job`, `task` and `program`; `noun`, `verb`, `start` and `shared`
-  leave semantics 1.1.
+- **Three reserved keywords put to use**, `job`, `task` and `program`, which semantics 1.1 already
+  lists; `noun`, `verb`, `start` and `shared` leave it.
 - **Four built-in types**: `Job`, `Task` and `Program`, the values the declarations make, and
   `OnError`. They're in scope everywhere, as `Option` is, and have no record literals: a
   declaration is the only way to make one. A declaration's name is a value of its type, one word,
-  as a state's name is a reference to it.
+  as a state's name is a reference to it. A handle may be a constant, a `let`, a parameter or an
+  argument; it may not be a `var`, a record field or an `Option`'s payload, and handles have no
+  `==`. So which roots a body can name is always a finite set the analysis finds (3.2).
 - **Five `$core::` intrinsics** (3.2).
 
 ### 2.2 The header arguments, and who reads each
 
-A header is an argument list: values for the built-in's fields. The block supplies the rest: a
-job's entry is its `start`, a task's code its `run`, a program's jobs and tasks its list.
+A header is an argument list: values for the built-in's fields, each a constant expression. The
+block supplies the rest: a job's entry is its `start`, a task's code its `run`, a program's jobs
+and tasks its list.
 
 | Declaration | Argument | Type | Default | Read by | For |
 |---|---|---|---|---|---|
@@ -374,8 +415,9 @@ job's entry is its `start`, a task's code its `run`, a program's jobs and tasks 
 | | `load_limit` | `int in 1 .. 100` | `100` | compiler | The load check's ceiling, in percent of the CPU |
 | | `background` | `int in 0 .. 99` | `0` | compiler | Load the program can't see (counter increments, downlink), in percent |
 
-- **The ranges.** Priorities are decimal and relative; pinball's `CHARIN` runs at `CHRPRIO`,
-  OCT 30000, which is priority 24, so a job at 25 or more outranks the DSKY. A period's floor is
+- **The ranges.** Priorities are decimal and relative; Luminary's `CHARIN` runs at `CHRPRIO`,
+  OCT 30000, which is priority 24, so once phase 7 imports pinball a job at 25 or more outranks
+  the DSKY (5.2). A period's floor is
   T3's resolution, and 15 days is half the clock's wrap, so due times compare. A program number is
   two DSKY digits. `OnError` is `Restart`, `Abort` or `Continue` (semantics 10.2).
 - **A job's `period` isn't `every`**: nothing re-runs a job on a grid; it says how often something
@@ -396,8 +438,11 @@ job's entry is its `start`, a task's code its `run`, a program's jobs and tasks 
     what it reaches obeys 2.4 and fits its `@budget`.
   - Anything else in a block is an error: a `type`, `const`, `enum` or `var`, or a nested `job`,
     `task` or `program`. Those are module-level.
-  - A program lists jobs and tasks, each once; its tasks all have `every`. Its `number` is unique
-    among the programs.
+  - A program lists jobs and tasks, each once, one-shot tasks included: a listed one-shot task
+    is armable only while a program listing it is selected, and is disarmed when it's left (3.2).
+    Its `number` is unique among the programs.
+  - A `$task::schedule_at` whose operand is a constant task with `every` is an error: the
+    scheduler re-arms a periodic task itself, and a second arming would move its grid.
   - A program's `abort` isn't the program itself, and lists none of its jobs and tasks. P00 is
     the exception: its `abort` is itself, and it lists nothing, so nothing in it can fail.
 - **No check that an abort program makes the outputs safe.** The nearest cheap rule, that a
@@ -406,7 +451,9 @@ job's entry is its `start`, a task's code its `run`, a program's jobs and tasks 
   judge. A per-program abort test in the sweep covers it (section 11).
 - **`on_error` defaults to `Abort`**, where semantics 10.2 required it on every job and program
   because no default was obvious: Abort is the safe one. `Program` has none: each job and task
-  carries its own, and `MAIN` takes the default like any job. The other defaults (`abort: P00`,
+  carries its own, and `MAIN` takes the default like any job. Whether a task may take `Restart`
+  is open (12, open question 2), and so is how a test that needs `Continue` gets it (open
+  question 3). The other defaults (`abort: P00`,
   `load_limit: 100`, `background: 0`, and 1 ms for a `run` without `@budget`) are what a program
   that doesn't care should get.
 
@@ -428,7 +475,13 @@ These are semantics 8's checks, now applied per root:
   maths, and fits its `run`'s `@budget`. It may call the `$core::` request intrinsics: a task's end
   is a save (4.3). So it uses none of semantics 6.4-6.7: with no `goto` it checks no `requires`,
   takes no `exit` and has no arms, and with no `commit` it calls no `once` sub. That's what lets a
-  restart mid-task run `run` again from the top (4.3): everything it does is repeatable.
+  restart mid-task run `run` again from the top (4.3): everything it does is repeatable. An `@asm`
+  block reached from interrupt code may not `RELINT`, since interrupts don't nest, and the
+  channels its `writes:` names count toward one writer.
+- **Tasks are roots for membership and arming, but share one interrupt context.** T3RUPT runs
+  one task at a time to its end, so all tasks share one workspace copy and one save-pending word,
+  and one task's data is never seen half-written by another. For one writer, each task is its
+  own writer.
 - **One writer per datum and output, per program**: roots in no program count in every one. There
   are no exceptions: an abort selects a program, which stops whatever that program doesn't list,
   so the abort program's job is a writer like any other.
@@ -436,26 +489,39 @@ These are semantics 8's checks, now applied per root:
   doesn't stop them (4.4).
 - **Abort programs**, the ones some program's `abort` names, have jobs that make outputs safe
   while everything else waits. Each such job outranks every job not in an abort program, those in
-  no program and the runtime's `CHARIN` included. It follows the rules semantics 10.2 sets for a
-  `safe:` sub: only repeatable output calls, no `commit`, a bounded worst case, and no check that
-  can fail. Breaking any of these is a compile error. With no `commit` it calls no `once` sub, so
-  it makes outputs safe with absolute writes, which a restart in it repeats harmlessly. A
-  `requires` and `goto … else` are allowed in it: the check is a branch, not a failure.
+  no program included. Its rules are stated here and nowhere else:
+  - only repeatable output calls: absolute writes, which a restart in it repeats harmlessly;
+  - no interpretive operations;
+  - a bounded worst case, run in one stretch: no `wait`, so it never sleeps while the outputs
+    are unsafe;
+  - no `commit`, so it calls no `once` sub;
+  - no check that can fail. This one is new with this proposal: an abort from inside the abort
+    path would have nowhere to go.
+
+  Breaking any of these is a compile error. A `requires` and `goto … else` are allowed in it: the
+  check is a branch, not a failure.
 - **A `requires` reads only its state's parameters**: no module-level `var`, directly or in a sub
-  it calls (E0810, widened). The check runs once, in the caller's body, and a restart trusts the
-  saved arguments (semantics 6.5). A shared variable can change under another writer between the
-  check and any run of the state, so a condition that read one would prove nothing there.
+  it calls (E0810, widened), and it makes no `$core::` request. The check runs once, in the
+  caller's body, and a restart trusts the saved arguments (semantics 6.5). A shared variable can
+  change under another writer between the check and any run of the state, so a condition that
+  read one would prove nothing there.
 - **Untorn reads**: interrupt-level data read from a job is read under `INHINT` when it's more than
   one word.
-- **Overlay**: two jobs with no program in common share a slot and frames, if each is in some
-  program; a root in none overlays nothing. A job's own three words are never overlaid (4.2). So
-  `MAIN`, in no program, has a 16-word slot that overlays nothing; a `<stdlib>` program of its own
-  could overlay it later.
-- **Yield points and the load check**: `priority`, `period`, `deadline`, `every`, `@budget`,
-  `load_limit` and `background` feed semantics 12's analysis, and the compiler places `CCS NEWJOB
-  / TC CHANG1` so no stretch exceeds 0.64 s, and none between a committed action and the save
-  after it (3.4). There's no run-time alarm for a job running late: the load check is the
-  defence, to revisit with a real P66 in phase 9.
+- **Range facts from another context's data**: a branch on a `var` another context writes refines
+  only the value that branch read, not later reads of the variable, which an interrupt or a
+  yield may change between. Code that needs the fact reads once into a `let` (1.3's `CHECKER`).
+- **Overlay**, in phase 8: two jobs with no program in common share a slot and frames, if each is
+  in some program; a root in none overlays nothing. A job's own three words are never overlaid
+  (4.2). So `MAIN`, in no program, has a 16-word slot that overlays nothing; a `<stdlib>` program
+  of its own could overlay it later.
+- **Yield points and the load check**: the compiler places `CCS NEWJOB / TC CHANG1` at every
+  loop back-edge and segment boundary, and **none from a state's first action to its save** (3.4).
+  That rule is structural: a sub reached in that stretch gets no yield in that root's copy, and
+  interpretive code there is an error, since the interpreter yields at `DANZIG`. Phase 4 does
+  this much. Phase 5's timing analysis adds the rest: `priority`, `period`, `deadline`, `every`,
+  `@budget`, `load_limit` and `background` feed semantics 12's analysis, yields move so no stretch
+  exceeds 0.64 s, and a post-commit stretch over it becomes an error. There's no run-time alarm
+  for a job running late: the load check is the defence, to revisit with a real P66 in phase 9.
 - **The once rule and range analysis** apply per root, unchanged; 3.4 says what they mean when a
   stop, a select or an abort comes between a body and its save.
 
@@ -469,16 +535,25 @@ runs, and the load check, yield placement and overlay need exactly those facts. 
 wanted a different shape (say, jobs with several instances) would need the compiler to change. What
 it can still choose:
 
-| Choice | `<stdlib>`'s | What another library could write on the same intrinsics |
+| Choice | `<stdlib>` and runtime | What another library could write on the same intrinsics |
 |---|---|---|
 | Starting a running job | It goes on (`$core::start` alone) | Restart it (`stop` then `start`) |
 | Order | Priority, at yield points | Round robin among equals; but the load check assumes priority |
 | Timers | A sorted list on T3 | A scan of the entries every T3RUPT |
 | After a restart | Every job resumes at its word | Only `Restart` jobs resume; or every restart is a fresh start |
-| Program change | All of the new program's roots start; the caller ends | Only some: the save applies stops after the select (3.2); keep the caller |
+| Program change | All of the new program's roots start; the caller ends | Only some: the save applies stops after the select (3.2); keep the caller, if `next` lists it or it's in no program |
+| What an abort selects | `SAFING` selects `P00` when it's done | Stay in the abort program, or select another |
 
 That's why starting and selecting are calls, not syntax: as `start ROD;`, what starting a
 running job does would be the compiler's choice, a policy.
+
+Two more things are the compiler's, and can't be changed by a library:
+- **The abort shape.** A program's `abort` field, abort jobs outranking every other job, and the
+  abort path in `SELECTP` (4.4) are fixed: an abort must work when the library's own code is
+  what failed.
+- **Select's `None`-ing.** A select writes `None` into every shared `Option` with no writer in
+  the new program (semantics 8.3), so no reader sees a value nothing will refresh. That needs the
+  writer analysis, which only the compiler has.
 
 **The program change is the compiler's, and still overridable.** `$core::select` does the whole
 change, stopping what the new program doesn't list and starting what it does, in `SELECTP` and
@@ -541,16 +616,17 @@ What the blocks add to the compiler:
 2. **Block scope.** A block is a namespace, and its items are **private**: `goto hold` works inside
    `ROD` and nowhere else, so another job can't reach `ROD`'s states, which item 1's check gets as
    a name error. A state reached by two jobs by mistake is an error, not a silent second copy.
-   Lookup is the block, then the module, then `<stdlib>`. A block item may not take a module-level
-   name (two `wait`s would read ambiguously). Resolve gains one scope level.
+   Lookup is the block, then the module, then `<stdlib>` (1.4). A block item may not take a
+   module-level name (two `wait`s would read ambiguously), except the entry names `start` and
+   `run`, which every block has. Resolve gains one scope level.
 3. **Fixed entry names.** A job's entry is its `state start ()`, a task's its `sub run()`, as a
    whole program's is `state main ()`, which `MAIN` enters; a block without one is an error.
    `start` matches `$core::start`: starting a job runs its `start`. `run` matches what a task
    does: it runs to completion. A task may have private helper subs beside `run`.
-4. **Reserved keywords.** `job`, `task` and `program` join semantics 1.1, since every item starts
-   with a reserved keyword (`state`, `sub`, `type`, `const`, `enum`). `$job`, `$task` and
-   `$program` stay single identifier tokens, which the lexer already reads. No name may be one of
-   the three, so the library's parameters are `which:` and `next:`
+4. **Reserved keywords.** `job`, `task` and `program` stay reserved, as semantics 1.1 already has
+   them, since every item starts with a reserved keyword (`state`, `sub`, `type`, `const`,
+   `enum`). `$job`, `$task` and `$program` stay single identifier tokens, which the lexer already
+   reads. No name may be one of the three, so the library's parameters are `which:` and `next:`
    (`schedule_at(which: STAMP, …)`, `select(next: P66)`), and intrinsics take the handle
    positionally (`$core::start(ROD)`). A
    parameter named `job` couldn't be read in its own body, so adding the three to `ArgName`, as
@@ -566,7 +642,10 @@ when it must begin again at `start`, otherwise the restart point it's at. A star
 a value staged there is written by the save whatever happened between, so a job started meanwhile
 by another and gone on to its fifth state would be sent back to its entry. The test and the write
 must both happen in the save, under `INHINT` and the save-pending word, where a redo after a GOJAM
-finds the same answer.
+finds the same answer. That holds for a test of another job's word, which nothing else writes
+while the save runs. It doesn't hold for the saving job's test of its own word, which the save
+itself overwrites: a redo would read what the first pass wrote. So that test runs at the call
+site, before the save, and the save routine never reads a word it writes (3.3).
 
 6a00b67 did this with `@in_save` on a library sub. That changed what a call means without anything
 at the call site showing it, and a sub can be called from any context. Instead **the request is a
@@ -581,10 +660,13 @@ semantics 17.3.
 |---|---|---|
 | `$core::start(J)` | save | J's word: 1 over a 0, nothing over a running job, `JSNEW` over one this save stopped; and `NEWJOB` set |
 | `$core::stop(J)` | save | J's word: 0, and its wake entry disarmed |
-| `$core::arm(T, at: t)` | save | T's entry armed for `t`, unless it's armed already |
+| `$core::arm(T, at: t)` | save | T's entry armed for `t`, unless it's armed already: the due time written before the armed flag |
 | `$core::disarm(T)` | save | T's entry disarmed |
-| `$core::select(P)` | save | The program change: the selected-program word; 0 into every job some program lists and P doesn't, with its wake entry disarmed, and those tasks disarmed; `None` into each shared `Option` with no writer in P (semantics 8.3); then P's jobs started and P's tasks armed at now, as `start` and `arm` do, so armed ones stay on their grid |
+| `$core::select(P)` | save | The program change: the selected-program word; 0 into every job some program lists and P doesn't, with its wake entry disarmed, and every task some program lists and P doesn't disarmed; `None` into each shared `Option` with no writer in P (semantics 8.3), counting roots in no program as writers in every program; then P's jobs started, and P's tasks that have `every` armed at now, as `start` and `arm` do, so armed ones stay on their grid. P's one-shot tasks wait for an `arm` |
 
+- **A bare stop leaves data as `done` does.** `$core::stop(J)` ends J and nothing else: a shared
+  `Option` J wrote keeps its value until its next writer, as after J's own `done`. Only a select
+  `None`s, since only a program change changes who the writers are.
 - **Requests in the body, effects in the save.** Each root that may make a request has request
   words in its staging area: a start word and a stop word, a bit per row of the job table (one
   word per 15 jobs); an arm word, a bit per row of the task table, and a due time per task it may
@@ -600,71 +682,99 @@ semantics 17.3.
 - **A start and a stop of the same job in one save** are a compile error where the analysis sees
   both, as with constant operands on paths to the same save. Where it can't, the order is the
   rule: the stop then the start writes `JSNEW`, and the job begins again at `start`, whether it
-  was running mid-body or paused at a yield. Its registers are discarded: its next save finds
-  `JSNEW` and saves nothing (3.3), and `CHANGJOB` enters it at `start`, not where it paused (4.2).
+  was running mid-body or paused at a yield. Its registers are discarded: `OWNWORD` finds `JSNEW`
+  before its next save, which saves nothing (3.3), and `CHANJOB` enters it at `start`, not where
+  it paused (4.2).
 - **`start` and `arm` respect the selected program.** A job or task that some program lists is
   started or armed only if the selected program (after this save's select) lists it too. That
   makes "a program's unlisted roots don't run" the intrinsics' guarantee, not a promise the
   library must keep, and it's what lets the compiler overlay them. A start or arm the analysis
   proves always refused is a compile error: one from a root whose programs all leave its operand
   out, with no select in the same save that names a program listing it.
-- **A stop can reach a job that's running**, from a task that interrupts it mid-body. So every
-  save begins by testing its own word: a job stopped while it ran ends there, saving nothing, and
-  one stopped and started begins again at `start`.
+- **A stop can reach a job that's running**, from a task that interrupts it mid-body. So the job
+  tests its own word in a runtime routine, `OWNWORD`, run under `INHINT`: 0 ends the job (to
+  `CHANJOB`, saving nothing and leaving its restart count alone), `JSNEW` writes 1 and enters
+  `start`, anything else carries on. It runs at four places:
+  - at each save's call site, before `TC SAVE`, so a job stopped while it ran ends there;
+  - again after `SAVE` returns, still inhibited, so a job whose own save stopped it (a select
+    that doesn't list it, or a stop of itself) ends there;
+  - in `CHANJOB`'s dispatch, which does the `JSNEW` → 1 write (4.2);
+  - at the exit of any interrupt whose requests zeroed or `JSNEW`'d the interrupted job's word:
+    the exit sends the return through `OWNWORD`, so the job doesn't run on to its next save.
+    If the interrupted address is in runtime code, the exit sets a flag instead, which the
+    runtime tests on its way back to job code.
 - The once rule allows requests after a `commit`, as it allows shared-data writes: they're saved,
   not actions. A request in an arm is allowed for the same reason.
 
 ### 3.3 The lowered save
 
 `COUNTER`'s `start` in 1.3 does `$core::start(CHECKER); goto count;`. The start is on every path
-to the `goto`, with a constant operand, so it needs no request bit and is inlined:
+to the `goto`, with a constant operand, so it needs no request bit and is inlined. The call site
+tests the job's own word, saves, and tests it again:
 
 ```
-SAV3    CA      JS.COUNTER      # its own word
-        EXTEND
-        BZF     SWDROP          # 0: a task stopped it while it ran; it ends, saving nothing
-        MASK    BIT14
+        INHINT
+        TC      OWNWORD         # its own word: 0 ends it, JSNEW enters `start`
+        DEC     3               # COUNTER's row in the job table
+        CAF     SAV3CADR        # (stage the arguments first, as today)
+        TC      SAVE
+        DEC     3               # its save-pending word
+        TC      OWNWORD         # again: did its own save stop it?
+        DEC     3
+        RELINT
+        TCF     COUNT           # count's entry
+```
+
+The routine is straight-line and reads no word it writes, so `REDOSAVS` can run it again from
+the top after a GOJAM, as it runs today's:
+
+```
+SAV3    CAF     TWO             # count's entry, COUNTER's restart point 2
+        TS      J0003           # COUNTER's word
+        CA      J0004           # $core::start(CHECKER): 1 over a 0
         EXTEND
         BZF     +2
-        TCF     SWANEW          # JSNEW: stopped and started; it begins again at `start`
-        CAF     TWO             # count's entry, COUNTER's restart point 2
-        TS      JS.COUNTER      # its own word
-        CA      JS.CHECK        # $core::start(CHECKER): 1 over a 0
-        EXTEND
-        BZF     +2
-        TCF     +4              # running: it goes on
+        TCF     SWRETURN        # running: it goes on
         CAF     ONE
-        TS      JS.CHECK
+        TS      J0004           # CHECKER's word
         TS      NEWJOB          # a job started: the next yield looks
         TCF     SWRETURN
 ```
+
+A redo that finds CHECKER's word 1 leaves it: the first pass wrote it, and CHECKER can't have
+run since, so the answer is the same. Labels are the compiler's, at most 8 characters
+(yaYUL's limit, layout.rs): `Jnnnn` is row nnnn's resume word, `GnnnnS` a root's staged select.
 
 `CHECKER` is in no program, so there's no program test. `select`'s save, in `BRAKING`'s copy,
 hands the staged program to `SELECTP`, which the compiler emits once from its program table:
 
 ```
-SAV31   CA      JS.BRAKING      # select's copy in BRAKING: its own word first, as in SAV3
-        EXTEND
-        BZF     SWDROP
-        MASK    BIT14
-        EXTEND
-        BZF     +2
-        TCF     SWANEW
-        CAF     ZERO            # done
-        TS      JS.BRAKING
-        CA      STG.BRAKING.SEL # $core::select(P66), staged by the body
+SAV31   CAF     ZERO            # done
+        TS      J0002           # BRAKING's word
+        CA      G0002S          # $core::select(P66), staged by the body
         TC      SELECTP         # the selected word; 0 into each listed job P66 doesn't list,
-                                # its wake disarmed, and its tasks disarmed; Options with no
-                                # writer in P66 to None; then STARTJS and ARMTS on P66's row:
-                                # ROD started, SERVICER goes on, RADAR armed at now
+                                # its wake disarmed, and each listed task it doesn't list
+                                # disarmed; Options with no writer in P66 to None; then
+                                # STARTJS and ARMTS on P66's row: ROD started, SERVICER goes
+                                # on, RADAR armed at now
         TCF     SWRETURN
 ```
 
+`SELECTP` writes only other roots' words, and the selected word, so it too gives the same answer
+when run again. `BRAKING`'s second `OWNWORD` finds 0 and ends it.
+
 `STARTJS` and `ARMTS` also apply a save's staged start and arm bits when their operands aren't
-constants. The save stays one routine under `INHINT` and the save-pending word, and the once rule
-(E0412) is unchanged. Each state, arm and copy of a wait is a restart point of its job, as each
-is a phase in group 1 today; a `commit` adds none. `requires` and `goto … else` check in the
-caller's body, before the save, and touch none of this.
+constants. `SELECTP`, `STARTJS` and `ARMTS` are emitted by the compiler; the restart walk and
+`CHANJOB` are runtime code that read the compiler's tables. The save stays one routine under
+`INHINT` and the save-pending word, `REDOSAVS` is unchanged, and the once rule (E0412) is
+unchanged. Each state, arm and copy of a wait is a restart point of its job, as each is a phase
+in group 1 today; a `commit` adds none. `requires` and `goto … else` check in the caller's body,
+before the save, and touch none of this.
+
+**The tables.** A job table row holds the address of the job's resume table, its priority and
+its slot; a task table row its `run`'s address, its period (0 for one-shot) and its entry in
+the timer list; a program table row its number, its `abort` and its lists as bit words, a bit per
+row of the job and task tables.
 
 ### 3.4 Stops, selects and aborts against `commit`, `requires` and exits
 
@@ -672,7 +782,8 @@ A job's `commit`, `requires` checks and pending returns are its own body's, kept
 (semantics 6.4-6.7). A stop, a select or an abort reaches a job from outside: while it's paused at
 a yield or asleep, while it runs (a task's request, or an abort from a task's failed check), or in
 the job's own save. What happens then follows from two rules already decided: a job whose word is
-0 never runs again, and a save that finds its own word 0 or `JSNEW` saves nothing (3.2, 4.2).
+0 never runs again, and `OWNWORD`, before and after each save, ends a job whose word is 0 and
+sends one whose word is `JSNEW` to `start`, saving nothing (3.2, 4.2).
 
 **`commit`.**
 - **A job stopped between an action and its save** has done the action, once. The save is
@@ -683,12 +794,14 @@ the job's own save. What happens then follows from two rules already decided: a 
   program's job, commands it from there. Running the save instead of dropping it would break one
   writer per program: its working copies would land after the new program's writer started.
 - **No yield point between an action and its save.** Semantics 6.4 accepts that a GOJAM between
-  the two repeats the action, because the window is a few instructions. A yield there would let
-  every higher-priority job run inside it, and a GOJAM while they run resumes this job at its
-  state's entry, repeating the action. So the compiler places none from a state's first action to
-  its save, and a stretch there over the 0.64 s limit is a compile error whose help says to move
-  work before the `commit`. Interrupts stay enabled, so a task can still run in the window: T3RUPT's
-  sum (4.3) bounds how much it grows (12, open question 1).
+  the two repeats the action. A yield there would let every higher-priority job run inside the
+  window, and a GOJAM while they run resumes this job at its state's entry, repeating the action.
+  So the compiler places none from a state's first action to its save (2.4), and phase 5 makes a
+  stretch there over the 0.64 s limit a compile error whose help says to move work before the
+  `commit`. Interrupts stay enabled, so every interrupt (T3RUPT's tasks, T4, T5, the DSKY's and
+  the downlink's) can still run in the window, which is as long as the code after the `commit`,
+  not a few instructions: phase 5's timing report gives each window's worst case (12, open
+  question 1).
 - **Nothing after an action fails** (E0412), so no `on_error` policy, `Restart` included, and no
   escalation of this job's count runs the state again. An abort from elsewhere, another root's
   failed check or escalation, stops this job as above.
@@ -696,7 +809,7 @@ the job's own save. What happens then follows from two rules already decided: a 
   first two are saves, which nothing runs again. Requests are saved, not actions (3.2), and are
   dropped with the save if a stop got there first.
 - **An abort program's job has no `commit`** (2.4), so the abort path has no `once` output: a GOJAM
-  in it under `OnError::Restart` runs it again from the top, which only absolute writes survive.
+  in it runs it again from `start`, which only absolute writes survive.
 
 **`requires`.**
 - **A check and the save it guards are in one job.** A `goto` reaches only its own job's states: a
@@ -726,16 +839,17 @@ the job's own save. What happens then follows from two rules already decided: a 
   job writes it: a block's state belongs to its job, and the per-job copies of `wait` give each job
   its own sites, `$site` dispatch and E0425 check; without them job B's `goto wait(…)` would
   overwrite the site word A's pending return reads. Tasks write only shared data. Pre-emption
-  mid-arm is harmless: frames and workspaces are per root. An arm that names a **shared** variable
-  reads it when the arm runs, not as captured, which semantics 6.7 should say.
+  mid-arm is harmless: frames and workspaces are per job, and one for all tasks. An arm that names
+  a **shared** variable reads it when the arm runs, not as captured, which semantics 6.7 should
+  say.
 - **A job stopped mid-arm** drops the arm's save, as any state's: an arm is a state, and a restart
-  point of its job. `exit` is a save too, and tests its own word first like the rest.
+  point of its job. `exit` is a save too, and goes through `OWNWORD` like the rest.
 
 Phase 4 updates exits.rs's module doc and sweeps a two-job program with both jobs waiting on a
 pending arm, a stop of a job waiting with one, and a GOJAM between an action and its save while
 another job is ready.
 
-## 4. The `<stdlib>` scheduler
+## 4. The scheduler
 
 ### 4.1 Why our own
 
@@ -750,12 +864,14 @@ needn't exist. Checked against runtime/ and the compiler at d9f2bdf:
 | **6 restart groups** | `NUMGRPS`, `PHASE1`-`PHASE6` | One group per job: at most six jobs, fewer if tasks need groups too |
 | **63 restart points a group** | the 7-bit phase in `PHSCHNGX`'s word | Every state, arm and `wait` copy is a phase. Past 63, `Lir::phase_word` silently spills into the option bits |
 | **8 core sets, 5 VAC areas** | `MPAC` … `PRIORITY +83D`, `VAC1`-`VAC5` | 316 words whatever the program; 1201/1202 when more jobs exist at once |
-| **9 Waitlist slots, 16383 cs** | `LST1 +7`, `LST2 +17D`, 14-bit deltas | 1203 at ten pending timers |
-| **3 `DELAYJOB` slots** | `DELAYLOC +2` | `SLEEPUNT` loops in 160 s steps |
+| **9 Waitlist slots, 16383 cs** | `LST1 +7`, `LST2 +17D`, 14-bit deltas | 1203 at ten pending timers; `SLEEPUNT` loops in 160 s steps |
+| **3 `DELAYJOB` slots** | `DELAYLOC +2` | 1104 at a fourth sleeper |
 | **A two-step job start** | `PHSCHNGX`, then `NOVAC` | The restart path rebuilds a job the save activated but `NOVAC` never made; `ALM_JOB_RUNNING` |
 
-Pinball has two leaks of its own: `KEYRUPT1` starts a job per keystroke (`NOVAC CHARIN`), which
-becomes one job with a slot (5.2), and V30 and V31 start any address the crew types, for phase 7.
+Pinball isn't imported yet: runtime/ has stubs for `KEYRUPT1` and the interrupts that would reach
+it. When phase 7 imports it, its two leaks need answers: `KEYRUPT1` starts a job per keystroke
+(`NOVAC CHARIN`), which becomes one job with a slot (5.2), and V30 and V31 start any address the
+crew types.
 
 **A program is its jobs' resume words, their states' parameters, its shared data, the selected
 program and the timers' due times.** Everything else (who is ready, the timer list, `NEWJOB`) is
@@ -768,7 +884,7 @@ own and a slot, which jobs that share no program share (2.4):
 
 | Word | Words | Per | Kept across a restart | What it is |
 |---|---|---|---|---|
-| resume word | 1 | job | **yes**, written only by saves | Range-checked at a restart: `JSNEW` resumes at `start`; past the table's end is a fresh start (1107) |
+| resume word | 1 | job | **yes**, written only by saves and by `CHANJOB`'s `JSNEW` → 1 | Range-checked at a restart (4.4) |
 | save-pending | 1 | job | **yes** | The save routine running, or 0 (adapted/save.agc, per job) |
 | restart count | 1 | job | **yes** | For escalation (semantics 10.3; 4.4) |
 | registers | 12 | slot | no: the job resumes at its state's entry | Luminary's core-set layout, `MPAC` … `PRIORITY` |
@@ -777,22 +893,26 @@ own and a slot, which jobs that share no program share (2.4):
 
 So a job costs 3 words that are never overlaid and a 16-word slot, 60 with the interpreter, plus
 its frames as now. A restart finds every job's word, however the slots are shared. There's no
-count to exceed: the build fails when erasable runs out, as any build does.
+count to exceed: the build fails when erasable runs out, as any build does. Beside the jobs, the
+runtime keeps one **running-root word**, the row of the job or task now running, which `CHANJOB`
+and T3RUPT's task entry write under `INHINT`, and the restart path and a failed check read (4.4).
 
-**Dispatch** keeps Luminary's protocol, so the interpreter, pinball and the Night Watchman keep
-working, and replaces how jobs are found:
+**Dispatch** keeps Luminary's protocol, so the interpreter and the Night Watchman keep working,
+and replaces how jobs are found:
 - The running job's registers stay at core set 0's addresses; a job change copies them out to its
   slot and the next job's in. (Luminary swaps sets; with fixed slots a job must come home.)
 - A job is **ready** when its word isn't 0 and it isn't asleep. `NEWJOB` at 067 is set when a ready
   job may outrank the running one; a job yields only at `CCS NEWJOB / TC CHANG1`, which the
   compiler places, and at the interpreter's `CHANG2`.
-- `CHANGJOB` picks the highest-priority ready job by walking the table (ties to the earlier row).
-  **It never resumes a job whose word is 0**: that job was ended while paused, and is dropped with
-  its unsaved working copies. That's semantics 9.1's ending-job rule, in one place; the save's
-  own-word test (3.3) is the same rule for a job stopped while running. **A job whose word is
-  `JSNEW` it enters at `start`**, discarding the registers it paused with, and `start`'s entry
-  writes 1 over `JSNEW`, so a later stop and start is told apart again. Each yield point checks
-  the same way, since a job resumed there passes through `CHANGJOB`.
+- `CHANJOB` picks the highest-priority ready job by walking the table (ties to the earlier row).
+  It dispatches through `OWNWORD` (3.2), under `INHINT`: **it never resumes a job whose word is
+  0**: that job was ended while paused, and is dropped with its unsaved working copies. That's
+  semantics 9.1's ending-job rule, in one place; `OWNWORD` at a save's call site is the same rule
+  for a job stopped while running. **A job whose word is `JSNEW` it enters at `start`**,
+  discarding the registers it paused with, and writes 1 over `JSNEW` before it lets interrupts in,
+  so a later stop and start is told apart again and no interrupt can land between the test and
+  the write. Each yield point checks the same way, since a job resumed there passes through
+  `CHANJOB`.
 - `JOBSLEEP` sleeps the running job; `JOBWAKE n` wakes job *n* by slot, not by searching for a
   return address. `PRIOCHNG` goes: priority is a field.
 
@@ -805,7 +925,7 @@ check says whether it can.
 
 ### 4.3 Timers and tasks
 
-`TIME3` carries **the timer list**: periodic and scheduled tasks, job wakes, pinball's timers.
+`TIME3` carries **the timer list**: periodic and scheduled tasks, and job wakes.
 `TIME4` stays Luminary's (DSKY output, flashing, relays). `TIME5` keeps runtime/adapted/t5disp.agc
 and `$runtime::t5_start`, dormant until phase 9's DAP gives a task a `timer:` argument (section
 10). `TIME6` stays unused.
@@ -817,19 +937,31 @@ and `$runtime::t5_start`, dormant until phase 9's DAP gives a task a `timer:` ar
   `DELAYJOB` and `SLEEPUNT`'s loop go. A job's entry is in its slot, so `stop` disarms it in the
   same save (3.2): left armed, a stopped job's wake would fire for the next job in the slot.
 - **Waits** stay states in `<stdlib>/waits.moon`, the deadline their parameter. The entry is
-  `DCA DEADLINE / TC SLEEPJOB`: arm the job's entry, sleep, return when due. A restart while
-  waiting re-enters the wait, which arms the same deadline. A job waits for one thing at a time, so
-  one entry a job is enough; a wait for an event is the same entry woken a second way, by slot.
+  `DCA DEADLINE / TC SLEEPJOB`: under `INHINT`, test the job's own word as `OWNWORD` does, arm the
+  job's entry, sleep, return when due. The test keeps a job stopped between the `DCA` and the arm
+  from arming an entry in a slot that's no longer its own. A restart while waiting re-enters the
+  wait, which arms the same deadline. A job waits for one thing at a time, so one entry a job is
+  enough; a wait for an event is the same entry woken a second way, by slot.
 - **A periodic task's entry keeps its nominal time**, never overlaid; each run advances it by
   `every`, so it doesn't drift. A one-shot task's entry is disarmed by its run.
 - **A task's end is a save.** Its double-buffer flip (semantics 8.2), the entry's advance or
   disarm, and any requests it made are one save routine under the interrupt context's one
   save-pending word (interrupts don't nest), which the restart path redoes. A restart mid-task
-  finds the entry still armed and due, so the task runs again: once, from the top.
-- After a restart, a periodic task whose nominal time has passed runs once at once and goes back on
-  its grid, so a restart neither loses a run nor bunches several.
+  finds the entry still armed and due, so the task runs again: once, from the top. For that to
+  be repeatable:
+  - **every store a task makes to module-level data is staged and published by its end save**,
+    one-word stores included, where semantics 8.2 exempts them; so 1.3's `ticks = … + 1` counts
+    once however often the task runs again;
+  - **the body computes the new due time and the buffer selector**, and the save stores them as
+    absolutes, so a redo stores the same values rather than adding `every` twice.
+- **Ending a task disarms its entry**, whether a stop, a select or an abort ended it, so a failed
+  task whose end save never ran doesn't fire again.
+- After a restart, a periodic task whose nominal time has passed runs once at once, then is due at
+  the first point of its grid after now. Runs missed beyond the first are lost, never bunched.
 - T3's tasks run back to back in one T3RUPT, so the load check bounds it by the sum of the
-  selected program's budgets, blocking time for every other interrupt.
+  selected program's budgets, blocking time for every other interrupt. T3RUPT re-reads the list's
+  head and the armed flag after each task's save, so a task that a select or an abort disarmed
+  mid-batch doesn't run.
 
 ### 4.4 Restarts and aborts
 
@@ -844,36 +976,52 @@ The selected-program word names a row of the program table; `MODREG` is only wha
 
 A **restart** (GOJAM, or `goto restart`, which is `BAILOUT`): (1) redo every pending save, the
 jobs' and the interrupt context's, then the abort path's, so no redone save can undo an abort;
-(2) escalation, per job (`RSTLIMIT`, 1110), which aborts; (3) make ready each job with a word in
-range, at that point's `2CADR` (`JSNEW` at its `start`'s), with its interpreter area set; (4)
-sort the armed task entries into the list; (5) re-issue the engine latch and the DSKY output; (6)
-dispatch. Steps 3 and 4 replace `RESTARTS`, its tables, phase types A/B/C, `TBASE` and `PHSPRDT`.
+(2) escalation, per root (`RSTLIMIT`, 1110), which aborts; (3) disarm every job's wake entry, then
+make ready each job with a word in range, at that point's `2CADR` (`JSNEW` at its `start`'s),
+with its interpreter area set; (4) sort the armed task entries into the list; (5) re-issue the
+engine latch and the DSKY output; (6) dispatch. Steps 3 and 4 replace `RESTARTS`, its tables,
+phase types A/B/C, `TBASE` and `PHSPRDT`. A word is **in range** when it's 1 to its job's number
+of restart points, or `JSNEW`; anything else, negative and −0 included, is corruption and gives a
+fresh start (1107), as does more than one pending save in one context. A job with `JSNEW` or
+more restart points is a compile error, so the two never meet.
 
-**Restart counts.** A GOJAM adds one to the count of the job that was running when it hit (in core
-set 0), and to no other; a GOJAM with no job running counts against none. A save the job makes
-zeroes its count. A save the restart path redoes doesn't: it isn't progress (semantics 10.3).
+**Restart counts.** A GOJAM adds one to the count of the root in the running-root word (4.2),
+and to no other; a GOJAM with no root running counts against none. A save the root makes zeroes
+its count, and so does ending it. A save the restart path redoes doesn't: it isn't progress
+(semantics 10.3).
 
 An **abort** is a program change, and one runtime path makes it: `goto abort(alarm: code)`, a
-failed check under `OnError::Abort` and escalation all take it. The path is a save of its own,
-under `INHINT` and a save-pending word of its own: it records the alarm in `FAILREG`, stages the
-selected program's `abort` row of the program table, sets the word, ends the failing root and
-calls `SELECTP`, then clears the word. A GOJAM inside finds the word set, and step 1 finishes the
-select: `SELECTP` on the staged row is repeatable, since stopping a stopped job and starting a
-started one change nothing. A failed task's double-buffered writes are dropped: its end save,
-which would flip them, never runs.
+failed check under `OnError::Abort` and escalation all take it. A failed check finds its policy
+from the running-root word, reading that root's `on_error` from the tables, so each job and task
+carries its own (today's `CHKPOL` goes). The path runs under `INHINT` as a save of its own, with a
+save-pending word of its own, in this order: stage the alarm and the selected program's `abort`
+row (`ABTREG`, as today), set the word, record the alarm in `FAILREG` (`ABTCOMIT`), end the
+failing root, call `SELECTP`, then clear the word. A GOJAM before the word is set loses the
+abort with the stage, and the restart runs as if it hadn't begun; one after finds the word set,
+and step 1 finishes it without recording the alarm twice: `SELECTP` on the staged row is
+repeatable, since stopping a stopped job and starting a started one change nothing. A failed
+task's staged writes are dropped: its end save, which would publish them, never runs, and ending
+it disarms its entry (4.3).
+
+**An abort while an abort program is selected** records the alarm and leaves the selection: the
+abort program's job is the one making the outputs safe, and selecting its `abort` would stop it
+before it's done. A GOJAM in it runs it again from `start` (2.4).
 
 The select stops every job and task the abort program doesn't list, so its job (`SAFING` in 1.1)
-is the one writer of the outputs it makes safe, and then selects P00. That job outranks every
-other (2.4), so it's dispatched next, and it follows the rules semantics 10.2 sets for a `safe:`
-sub: repeatable under `Restart`, so a GOJAM inside it runs it again, and with no check that can
-fail. Jobs in no program, `MAIN` among them, go on: they're in no program because they're
-concurrent with every one, and they command no outputs (2.4). A library that wants them stopped
-stops them from the abort program's job.
+is the one writer of the outputs it makes safe. That job outranks every other (2.4), so it's
+dispatched next, and it keeps 2.4's rules for an abort job: a GOJAM inside it runs it again from
+`start`, and it has no check that can fail. When it's done, `SAFING` selects P00, a choice of its
+own, not a rule. Jobs in no program, `MAIN` among them, go on: they're in no program because
+they're concurrent with every one, and they command no outputs (2.4). A library that wants them
+stopped stops them from the abort program's job.
 
-A **fresh start** (power-up, V36, an escalated loop, a corrupt word) clears every slot, entry and
-pending save, initialises shared data, selects P00 and writes 1 into `MAIN`'s word. `FSTRTPND`
-stays. `SYSMAIN` and `SYSEXIT` go: `main` is a job like any other, and a test ends at `EXIT` when no
-job runs and no entry is armed.
+A **fresh start** (power-up, V36, a corrupt word) zeroes every resume word, save-pending word,
+restart count, staging area, slot and entry, initialises shared data, selects P00 and writes 1
+into `MAIN`'s word. `FSTRTPND` stays: a fresh start that keeps failing aborts with 1110, as
+today. `SYSMAIN` and `SYSEXIT` go as start labels (lir.rs): `main` is a job like any other. A run
+ends at `EXIT`, which `$tests::pass` and `$tests::fail` reach directly after writing `TESTEND`,
+whatever else is running or armed; a program that calls neither ends when no job runs and no
+entry is armed.
 
 **With state exits.** A pending return lives in its job's frames, which a stop leaves dead and a
 select keeps: 3.4 says why that is sound, and what a stop, a select or a GOJAM does to an arm.
@@ -885,7 +1033,7 @@ select keeps: 3.4 says why that is sound, and what a stop, a select or a GOJAM d
 Imported nearly whole. It needs the running job's registers at core set 0's addresses (kept, 4.2);
 a work area per interpretive job, the slot's interpreter area, which the restart walk points
 `PUSHLOC` and `FIXLOC` at in place of `FINDVAC`'s search; and its `CCS NEWJOB / TCF CHANG2` check
-in `DANZIG`, which calls the new `CHANGJOB` unchanged. Tasks can't run interpretive code.
+in `DANZIG`, which calls the new `CHANJOB` unchanged. Tasks can't run interpretive code.
 
 ### 5.2 Pinball and the DSKY (phase 7)
 
@@ -906,44 +1054,37 @@ sub p66_noun(number: NounNumber) -> Option<Readout> {
 Each program has its own such sub. The sketch needs integer literal patterns (`60 =>`), which the
 grammar lacks today; phase 7 adds them or matches another way.
 
-Until then pinball is imported as phase 2 left it, with one change: `CHARIN` becomes a job with a
-slot, since `NOVAC` goes. A job the runtime needs is declared in runtime/interface.moon as a `job`
-block, so it gets a job-table row and slot as any job does, in no program:
-
-```moonshot
-job CHARIN(priority: 24) {                // CHRPRIO
-    state start () {
-        $runtime::charin();               // pinball's CHARIN, returning in place of ENDOFJOB
-        done;
-    }
-}
-```
-
-`KEYRUPT1` stores the key and starts `CHARIN` by its resume word, as `$core::start` does, in place
-of `NOVAC CHARIN`. A key pressed while `CHARIN` still runs is lost until phase 7's key queue. This
-proposal also needs of pinball that `ENDIDLE` and `NVSBUSY` wake by slot (4.2).
+Pinball isn't imported today: runtime/stubs.agc stubs `KEYRUPT1`, the interrupts that share it
+and `INTRSM`, there's no `CHARIN`, `ENDIDLE` or `NVSBUSY`, and the compiler doesn't read
+runtime/interface.moon. Phase 7 imports pinball, and with `NOVAC` gone, `CHARIN` becomes a job
+with a slot, declared as a `job` block in no program at `CHRPRIO` (priority 24), which `KEYRUPT1`
+starts by its resume word, as `$core::start` does. `ENDIDLE` and `NVSBUSY` then wake by slot
+(4.2). This proposal needs nothing of pinball before then.
 
 ### 5.3 What of runtime/luminary goes
 
-EXECUTIVE (340 words) is **rewritten** as runtime/sched.agc: `NEWJOB`, `CHANGJOB`, `CHANG1`,
-`JOBSLEEP`, `JOBWAKE`, `ENDOFJOB` and `DUMMYJOB` keep their names and protocol; `NOVAC`, `FINDVAC`,
-`SPVAC` and `PRIOCHNG` go. WAITLIST (240) is **rewritten** as runtime/timers.agc, keeping `T3RUPT`'s
-entry and exit. PHASE_TABLE_MAINTENANCE, adapted/phschngx, RESTARTS_ROUTINE and RESTART_TABLES (360)
-**go**. FRESH_START_AND_RESTART is **rewritten in part**: hardware set-up, `GOJAM`, `ENEMA` and V36
-stay; `STARTSUB`'s wiping and `GOPROG` are replaced by 4.4's walk. adapted/save and
-adapted/escalate are kept, per job; everything else stays.
+EXECUTIVE (340 words) is **rewritten** as runtime/sched.agc: `NEWJOB`, `CHANJOB`, `CHANG1`,
+`JOBSLEEP`, `JOBWAKE`, `ENDOFJOB` and `DUMMYJOB` keep their names and protocol, and `OWNWORD` and
+the running-root word join them; `NOVAC`, `FINDVAC`, `SPVAC` and `PRIOCHNG` go. WAITLIST (240) is
+**rewritten** as runtime/timers.agc, keeping `T3RUPT`'s entry and exit. PHASE_TABLE_MAINTENANCE,
+adapted/phschngx, RESTARTS_ROUTINE and RESTART_TABLES (360) **go**. FRESH_START_AND_RESTART is
+**rewritten in part**: hardware set-up, `GOJAM`, `ENEMA` and V36 stay; `STARTSUB`'s wiping and
+`GOPROG` are replaced by 4.4's walk. The three abort paths of today, runtime/abort.agc's
+`ABTSTAGE`/`ABTCOMIT`, runtime/check.agc's `CHKFAIL`/`CHKPOL`, and ALARM_AND_ABORT's `POODOO`,
+are **rewritten** as 4.4's one path. adapted/save and adapted/escalate are kept, per job;
+everything else stays.
 
 ## 6. The guarantees, and how this keeps each
 
 | Guarantee | Compiler | `<stdlib>` and runtime |
 |---|---|---|
 | **A journaled job start** | `$core::start` in the starter's save, under its save-pending word | Before the save, dropped; inside, redone; after, resumed (3.3) |
-| **Priority checks at suspension points** | Yield points placed by timing | `CHANG1`, `CHANG2`, every sleep and `ENDOFJOB`; `NEWJOB` at 067 |
+| **Priority checks at suspension points** | Yield points placed structurally (phase 4), then by timing (phase 5) | `CHANG1`, `CHANG2`, every sleep and `ENDOFJOB`; `NEWJOB` at 067 |
 | **The context analysis** | `Job` and `Task` roots; the call graph | `MAIN` is a root like any other |
 | **One writer per datum and output** | Per program, with no exceptions; `start`/`arm` refuse unlisted roots | `select` stops what the new program doesn't list (3.2) |
 | **Untorn reads** | From the kinds; `INHINT` around exposed multi-word reads | Saves under `INHINT`; a resume word is one word |
 | **Tasks re-established after a restart** | Entries kept with their due times | The walk sorts them (4.4) |
-| **An abort that makes the outputs safe** | `abort` names a program, P00 by default; its jobs outrank all others and follow semantics 10.2's `safe:` rules (2.4) | An abort selects it, under a save-pending word of its own; its job makes the outputs safe, repeatable under `Restart` (4.4) |
+| **An abort that makes the outputs safe** | `abort` names a program, P00 by default; its jobs outrank all others and keep 2.4's rules | An abort selects it, under a save-pending word of its own; its job makes the outputs safe, and a GOJAM in it runs it again from `start` (4.4) |
 
 ## 7. Options considered
 
@@ -996,39 +1137,70 @@ is what makes the runtime proven (section 11).
 ## 8. What it changes, layer by layer
 
 **Language.** Added: the `job`, `task` and `program` items, each a `Comma<Arg>` header and an
-`Item*` or name-list body (2.6), with block scope; module-level `var`; the keywords `job`, `task`
-and `program`; the built-in types `Job`, `Task`, `Program` and `OnError`; five `$core::`
-intrinsics. `noun`, `verb`, `start` and `shared` leave semantics 1.1. Header arguments take over
-the annotations that configure a job, task or program: a task's `every`, a job's `period` and
-`deadline`, a program's `load_limit` and `background`. Semantics 12.2 then lists only `@budget` on
-a sub or state, a task's `run` among them, a claim about code, as `@asm` is; `@deadline` on a
-state goes, since its job's `deadline` covers it. New library files: `<stdlib>/job.moon`,
-`task.moon`, `program.moon`.
+`Item*` or name-list body (2.6), with block scope; module-level `var`; the built-in types `Job`,
+`Task`, `Program` and `OnError`; five `$core::` intrinsics. The keywords `job`, `task` and
+`program`, which semantics 1.1 already reserves, get their items; `noun`, `verb`, `start` and
+`shared` leave it. Header arguments take over the annotations that configure a job, task or
+program: a task's `every`, a job's `period` and `deadline`, a program's `load_limit` and
+`background`. Semantics 12.2 then lists only `@budget` on a sub or state, a task's `run` among
+them, a claim about code, as `@asm` is; `@deadline` on a state goes, since its job's `deadline`
+covers it. New library files: `<stdlib>/job.moon`, `task.moon`, `program.moon`.
 
 **Semantics.** Section 8 is rewritten: the declarations and their checks (2.2-2.4, 2.6), the
-intrinsics (3.2), `<stdlib>`'s jobs, tasks and timers (4.2, 4.3); 9's programs and 10's abort
-follow 1.4 and 4.4, and 9's nouns, verbs and crew dialogue stay unsettled until phase 7; 17.3 is
-settled (3.1); 6.7 gains the several-jobs argument (4.4); 7, 11, 12 and 14 lose `DELAYJOB`, the
-capacity counts and the `PHSCHNGX` lowering, and gain slots, entries and T3RUPT's sum.
+intrinsics (3.2), the scheduler's jobs, tasks and timers (4.2, 4.3), with 8.2's one-word
+exemption from double-buffering gone (4.3) and `@interrupt(T5RUPT)` moved to phase 9; 9's
+programs and 10's abort follow 1.4 and 4.4, and 9's nouns, verbs and crew dialogue stay unsettled
+until phase 7; 17.3 is settled (3.1); 6.7 gains the several-jobs argument and that an arm reads a
+shared variable when it runs (3.4). Elsewhere in semantics:
+- §1's principles 2, 4 and 7, and 1.1's prose on `@period`, `$program::change` and `start`;
+- 5.1, and 5.2's intrinsic table, which gains a pointer to the `$core::` ones;
+- 6.1 rule 4, 6.2, 6.4 (the window after a `commit`, 3.4), 6.5 (E0810 widened to subs a
+  `requires` calls, and no requests, 2.4), and 6.6;
+- 8.4 (one interrupt context for all tasks, 2.4);
+- 10.2 (`on_error` defaults to `Abort`; `safe:` goes, 2.4; `--on-error` is open question 3),
+  and 10.3
+  (counts per root, 4.4);
+- 7, 11, 12, 13 and 14 lose `DELAYJOB`, the capacity counts and the `PHSCHNGX` lowering, and gain
+  slots, entries and T3RUPT's sum;
+- 16.4 and 16.5 are rewritten in the new syntax; 17.1 and 18 follow.
+
+**Other docs.** architecture.md's sections on the Executive and Waitlist, restart groups,
+`CapacityReport`, `safe:` and the phase lowering (around lines 143-154, 246, 288-303, 404,
+420-421, 450 and 807-810) follow sections 4 and 9. implementation-plan.md:
+- **Phase 4** (around lines 259-302): its banner links here; restart groups become resume words;
+  `job`/`start` become the declarations and intrinsics; `shared` becomes `var`;
+  `@interrupt(T5RUPT)` moves to phase 9; `safe:`, `POODOO` and P00 become abort programs. It
+  gains `OnError::Restart` and per-root `on_error`, bindings and harness timing, and takes from
+  phase 7 `program`, the ending-job rule, stale `Option`s, abort and Checkpoint H's second and
+  third items. Checkpoint E moves to step 4 (10).
+- **Phase 5** (around lines 312-319): header arguments and `@budget` feed the analysis; the
+  capacity check becomes "fits erasable", T3RUPT's sum and `SELECTP`'s blocking time; yields are
+  placed by timing (2.4).
+- **Phase 6**: `FINDVAC` becomes the slot's interpreter area (5.1).
+- **Phase 7**: V37 becomes `$program::select`; pinball is imported, with `CHARIN` a job (5.2).
+- **Phase 8**: overlay (2.4, 9).
 
 **Compiler.** Resolve lowers the declarations to `Job`, `Task` and `Program` values, with an owner
 on each block item and the block scope (2.6). Typeck knows the four types as it knows `Option`,
 and checks the headers and their ranges (2.2). Roots are found from them, module-level code is
-copied per root, and the job, task, program and resume tables are emitted; `Lir::phase_word` and
-`Lir.restarts` become a per-root list, and the 7-bit phase and its silent spill go. The intrinsics
-lower to request words in staging and to the save's fixed order (3.2); `SELECTP`, `STARTJS` and
-`ARMTS` are emitted once. program.agc.in loses `PROGSTRT`, `SYSMAIN`, `SYSEXIT`, `SLEEPUNT` and
-the restart table; `Body.wakes_at` goes. New IR: the resume word and request words, as place kinds.
+copied per root, and the job, task, program and resume tables are emitted (3.3); `Lir::phase_word`
+and `Lir.restarts` become a per-root list, and the 7-bit phase and its silent spill go. The
+intrinsics lower to request words in staging and to the save's fixed order (3.2), each save's
+call site to `OWNWORD`, `SAVE` and `OWNWORD` (3.3); `SELECTP`, `STARTJS` and `ARMTS` are emitted
+once. The start labels `SYSMAIN`, `SYSDONE`, `SYSABORT` and `SYSEXIT` (lir.rs) change with 4.4;
+program.agc.in loses `PROGSTRT`, `PROGSAFE`, `SLEEPUNT` and the restart table; `Body.wakes_at`
+goes. New IR: the resume word and request words, as place kinds.
 
 **Runtime.** Section 5.3; runtime/interface.moon loses `$runtime::phase_change`, `start`, `schedule`
-and `sleep`, and gains `SLEEPJOB`, the `CHARIN` job (5.2) and the tables' layout. The abort path in
-`CHKFAIL` and escalation reads the program table's `abort` row, under a save-pending word of its
-own (4.4).
+and `sleep`, gains `SLEEPJOB` and the tables' layout, and `$runtime::t5_start`'s `task:` parameter
+becomes `which:` (2.6). The abort path, which failed checks and escalation take, reads the program
+table's `abort` row and the running root's `on_error`, under a save-pending word of its own (4.4).
 
 **Tests.** The restart sweep stays the main tool and sweeps more: 1.2, 1.3, the two-job arm program
-(4.4), a program change mid-wait, a `stop` of a job paused at a yield point, one stopped by a task
-mid-body, an abort per program and a GOJAM inside its abort program's job. tests/runtime/ loses
-`groups` and `phschngx`, rewrites the Executive and Waitlist tests, and gains a GOJAM mid-insert in
+(3.4), a program change mid-wait, a `stop` of a job paused at a yield point, one stopped by a task
+mid-body, a GOJAM at each instruction of a `done` save that selects, an abort per program and a
+GOJAM inside its abort program's job. tests/runtime/ loses `groups` and `phschngx`, rewrites the
+Executive and Waitlist tests, and gains `OWNWORD` at each of its four places, a GOJAM mid-insert in
 the timer list, a resume word out of range, and `SELECTP` against the program table, a GOJAM
 mid-select among them. A deliberately broken restart walk must fail the sweep, as the broken save
 does today. Each step adds its example to examples/ (`jobs.moon`, `tasks.moon`, `programs.moon`).
@@ -1039,16 +1211,20 @@ Estimates; the build report gives real numbers.
 
 - **Erasable.** Luminary's tables (core sets 96, VAC 220, Waitlist 26, `DELAYLOC` 3, phase tables
   12, `TBASE`/`PHSPRDT` 12, save-pending 6, restart counts 6) take **381 words** whatever the
-  program. Here: 3 words a job, never overlaid; a 16-word slot, 44 more with the interpreter,
-  overlaid across programs; 4 a task's timer entry; two save-pending words, the interrupt
-  context's and the abort path's; and a few request words a root that makes requests. For 1.1:
-  five jobs' words (15), three slots (48: `MAIN`; `SERVICER`; `BRAKING`, `ROD` and `SAFING`
-  shared), RADAR's entry (4), the two save-pending words (2), and the staged programs of `MAIN`'s,
-  `BRAKING`'s and `SAFING`'s `select` and of the abort path (4) come to **73 words**, before
-  `CHARIN` (19) and phase 7's DSKY jobs.
+  program, or 161 without VAC, which a program with no interpretive code doesn't need. Here: 3
+  words a job, never overlaid; a 16-word slot, 44 more with the interpreter; 4 a task's timer
+  entry; two save-pending words, the interrupt context's and the abort path's; a few request
+  words a root that makes requests; and about 4-6 words of scheduler state (the selected word,
+  the timer list's head, the ready bits, the running-root word, the buffer selectors). For 1.1:
+  five jobs' words (15), five slots (80), RADAR's entry (4), the two save-pending words (2), the
+  staged programs of `MAIN`'s, `BRAKING`'s and `SAFING`'s `select` and of the abort path (4) and
+  the scheduler's words come to **about 105 words**. With phase 8's overlay, three slots (48:
+  `MAIN`; `SERVICER`; `BRAKING`, `ROD` and `SAFING` shared) bring it to about 73.
 - **Fixed.** About 940 words of Executive (340), Waitlist (240), phase tables and restart routine
   (360) go; about 560 come back (scheduler 200, timer list 150, restart walk 100, saves and
   `SELECTP`, `STARTJS` and `ARMTS` 110).
+- **Time.** A job change copies the registers out and in: about 70-100 MCT, near Luminary's
+  `DXCH` swap of core sets. `OWNWORD` adds a few MCT to each save.
 - **Work.** About what 6a00b67's would be, spent differently: no annotations to design, parse and
   check; instead three declarations and the types they make, header checks and the intrinsics'
   lowering. The scheduler is small but flight-critical, so its tests are the work.
@@ -1058,23 +1234,31 @@ Estimates; the build report gives real numbers.
 Nothing built uses jobs, tasks or programs, so no program changes. Each declaration lands with the
 built-in it makes, and each header argument with its declaration.
 
-1. **`job` and the scheduler under today's one job**: the three keywords, the declaration, `Job`,
-   slots, the walk, the timer list, `SLEEPJOB` in place of group 1, with `MAIN` the only root.
+1. **`job` and the scheduler under today's one job**, in two parts:
+   - **1a, the runtime**: slots, `CHANJOB` and `OWNWORD`, the walk, the timer list, `SLEEPJOB`
+     in place of group 1, with their tests in tests/runtime.
+   - **1b, the compiler and harness**: the declaration, `Job`, `MAIN` the only root, the resume
+     table in place of `SIZETAB` and `PROGSTRT`, the call-site lowering (3.3), and the harness
+     edits that follow: the sweep's near-save points, the `GOPROG3A` patch test, symbols, the
+     interface test.
+
    Every program and the full sweep stay green, which tests the new restart path against all of
    phase 3.
-2. **Several jobs**: the job intrinsics, owners and copies per root, yield points,
-   `examples/jobs.moon`.
-3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks;
-   Checkpoint E.
+2. **Several jobs**: the job intrinsics, owners and copies per root, structural yield points
+   (2.4), module-level `var` with one writer and `INHINT` reads, `OnError::Restart` and per-root
+   `on_error` through the running-root word, `examples/jobs.moon`.
+3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks, and
+   staged task stores (4.3).
 4. **Programs and abort**: `program`, `Program`, the program table, `$core::select` with `SELECTP`,
-   `STARTJS` and `ARMTS`, `select`, P00, the runtime's abort path with its save-pending word, and
-   the abort-program checks.
+   `STARTJS` and `ARMTS`, `select`, P00, the runtime's abort path with its save-pending word, the
+   abort-program checks, bindings and the harness's interleaving runs; Checkpoint E.
 5. **The interpreter's areas** (phase 6). Pinball and the DSKY are phase 7's proposal (5.2). A
    task's `timer:` argument waits for phase 9's DAP, the only T5 task; until then
-   runtime/adapted/t5disp.agc and `$runtime::t5_start` stay dormant.
+   runtime/adapted/t5disp.agc and `$runtime::t5_start` stay dormant. Timing (the 0.64 s yields,
+   `@budget`, `deadline`, `load_limit`) is phase 5's; overlay is phase 8's.
 
-The phase-word spill past 63 points (kb restart-points-past-63-silently-corrupt) is a separate
-fix, needed before step 1 lands.
+The phase-word spill past 63 points (kb restart-points-past-63-silently-corrupt) becomes a compile
+error now, before step 1; step 1's resume words remove the limit.
 
 ## 11. Risks
 
@@ -1084,9 +1268,9 @@ What Luminary's code gave us, and must now be tested instead:
 - **The timer list**: a GOJAM mid-insert leaves it half linked; it's rebuilt, and a test does that.
 - **The interpreter**: written for `NOVAC` and swapped core sets; each call is adapted by hand.
   `CHANG2` under a GOJAM is a phase 6 sweep case.
-- **A job stopped by a task mid-body** can still make an output call before its next save finds
-  its word 0 and drops the save. The window is its body's rest, at most one segment; a task that
-  stops jobs should be rare, and the sweep covers one.
+- **`OWNWORD` at an interrupt's exit**: it changes where an interrupt returns, which Luminary
+  never did. The runtime tests cover each place it runs (3.2), and the sweep covers a job stopped
+  by a task mid-body.
 - **An abort program that doesn't make an output safe**: nothing checks it (2.2), so each program's
   abort test must.
 - **Losing the 1202 class**: overload shows as lateness, not an alarm that sheds work; the load
@@ -1121,12 +1305,12 @@ What Luminary's code gave us, and must now be tested instead:
    outputs, and neither a select nor an abort stops them (4.4).
 9. **Abort is a program change**: `abort: Program` on a program, default P00. Aborting records the
    alarm and selects the selected program's `abort` program, whose job makes the outputs safe and
-   selects P00. That job outranks every other and follows the rules semantics 10.2 set for a
-   `safe:` sub, so the outputs are made safe at once and nothing in the abort can fail; and a
-   program's `abort` is neither itself nor one that lists its roots. `goto abort`, a failed check
-   under `OnError::Abort` and restart escalation take that one path, a save of its own. One writer per
-   program holds with no exemption. No `safe:` sub, `ABORT` job or stop-every-job walk; and no
-   check that an abort program commands the outputs (2.2, 2.4, 4.4).
+   then, as 1.1's `SAFING` does by choice, selects P00. That job outranks every other and keeps
+   2.4's rules for an abort job, so the outputs are made safe at once and nothing in the abort can
+   fail; and a program's `abort` is neither itself nor one that lists its roots. `goto abort`, a
+   failed check under `OnError::Abort` and restart escalation take that one path, a save of its
+   own. One writer per program holds with no exemption. No `safe:` sub, `ABORT` job or
+   stop-every-job walk; and no check that an abort program commands the outputs (2.2, 2.4, 4.4).
 10. **Lateness**: no run-time alarm; the load check is the defence (2.4).
 11. **Smaller defaults**: starting a running job does nothing (4.2); scheduling a scheduled task
     moves it (1.4); jobs are singletons with parameterless entries (2.2); a resume word without a
@@ -1150,10 +1334,26 @@ fallback. Here it would be a second column of the resume table the compiler emit
 point, the handler's entry or 0, which the library's restart walk reads. Nothing here gets in its
 way.
 
-**Open (for Ryan).**
-1. **Interrupts between an action and its save.** 3.4 keeps them enabled, so a task can run in the
-   few instructions between a `commit` and its save, and a GOJAM then repeats the action. The
-   alternative is `INHINT` from a state's first committed action to its save, which shuts that
-   window to the save's own length but delays every task by the stretch between them, which the
-   load check would then have to count against each task's lateness. Recommended: enabled, since
-   tasks are short and budgeted (4.3) and semantics 6.4 already accepts the window.
+**Open (for Ryan).** The end-to-end review of 28 Dec (t:jobs-proposal-end-end-multi) revised the
+first and added the other two.
+1. **Interrupts between an action and its save.** 3.4 keeps them enabled. The question as first
+   put rested on two premises that don't hold: `INHINT` doesn't shut the window against a GOJAM,
+   which ignores it, and the window isn't a few instructions but the code after the `commit`,
+   which may run to 0.64 s. Every interrupt runs in it (T3RUPT's tasks, T4, T5, the DSKY's and the
+   downlink's), and a GOJAM there repeats the action whether interrupts are on or not. `INHINT`
+   over the stretch would trip Rupt Lock past 140 ms, would be released by any `alarm` in it
+   anyway, and would add the stretch to every interrupt's latency; it would only keep tasks from
+   seeing the job's half-done stretch, which one writer already does. **Recommended: enabled**,
+   with phase 5's timing report giving each commit-to-save window's worst case. Optionally, a
+   tight compile-time bound on that stretch (one reviewer suggested about 1 ms, with `INHINT`
+   over it); that would make a long post-commit stretch an error rather than a reported risk.
+2. **`OnError::Restart` on a task.** A task's `Restart` is `BAILOUT`. A task that fails the same
+   way every run would restart deterministically, inside whatever job it interrupted, and with no
+   job running nothing escalates it: the counts are per root, and the running-root word names the
+   task, so this needs a count for the interrupt context. **Recommended: forbid it**, so a task
+   takes `Abort` (the default) or `Continue`. The other choice is an interrupt-context restart
+   count that escalates to 1110 like a job's.
+3. **`--on-error` and `// on-error:`.** With `MAIN` in `<stdlib>`, the test harness's option has
+   no `on_error` header to set. **Recommended: drop them**: a test that needs `Continue` declares
+   a job with `on_error: OnError::Continue` and starts it from `main`. The other choice keeps the
+   option as a build flag that sets `MAIN`'s `on_error` only.
