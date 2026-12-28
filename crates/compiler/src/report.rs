@@ -34,13 +34,11 @@ pub struct Report {
     pub erasable: u32,
 }
 
-/// What a state with exits keeps of its callers: the words its parameters have for a pending
-/// return, and what each `goto … then` to it puts there.
+/// A state with exits and its callers. A pending return to it is one word, the site's number,
+/// which `exit` dispatches on; the arms read everything else in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReturnArea {
     pub state: String,
-    /// The site word and the largest set any site saves.
-    pub words: u32,
     pub sites: Vec<ReturnSite>,
 }
 
@@ -50,29 +48,10 @@ pub struct ReturnSite {
     pub at: Location,
     /// The state or arm it's in.
     pub body: String,
-    /// What it saves, with the words of each: 0 for what its arms read in place.
-    pub saved: Vec<(Saved, u32)>,
-}
-
-/// One thing a `goto … then` saves.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Saved {
-    /// Which site it is, for `exit` to go back to.
-    Site,
-    /// A value of the caller's that an arm reads.
-    Value(String),
-    /// The pending return of the state named, which an arm hands on.
-    Return(String),
-}
-
-impl std::fmt::Display for Saved {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Saved::Site => f.write_str("the site"),
-            Saved::Value(name) => write!(f, "`{name}`"),
-            Saved::Return(state) => write!(f, "the return of `{state}`"),
-        }
-    }
+    /// The caller's values its arms read in place.
+    pub reads: Vec<String>,
+    /// The state whose pending return an arm hands on, read in place too.
+    pub hands_on: Option<String>,
 }
 
 /// Where `span` starts.
@@ -97,23 +76,20 @@ pub fn returns(hir: &Hir, returns: &Returns, interner: &Interner, sources: &Sour
                 .iter()
                 .map(|site| {
                     let caller = &hir.fns[site.caller];
-                    let mut saved = vec![(Saved::Site, 1)];
-                    for &local in &site.reads {
-                        saved.push((Saved::Value(interner.get(caller.locals[local].name).to_string()), 0));
-                    }
-                    if site.hands_on {
-                        saved.push((Saved::Return(hir.qualified_name(site.home, interner)), 0));
-                    }
                     ReturnSite {
                         at: location(sources, site.span),
                         body: hir.qualified_name(site.caller, interner),
-                        saved,
+                        reads: site
+                            .reads
+                            .iter()
+                            .map(|&local| interner.get(caller.locals[local].name).to_string())
+                            .collect(),
+                        hands_on: site.hands_on.then(|| hir.qualified_name(site.home, interner)),
                     }
                 })
                 .collect();
             ReturnArea {
                 state: hir.qualified_name(id, interner),
-                words: 1,
                 sites,
             }
         })
@@ -270,40 +246,29 @@ impl Report {
             let _ = writeln!(out, "    {}", why(c.check, c.fails, c.why));
         }
         if !self.returns.is_empty() {
-            let words: u32 = self.returns.iter().map(|r| r.words).sum();
             let _ = writeln!(
                 out,
-                "Returns: {} {} with exits, {words} {} for what `goto … then` saves",
+                "Returns: {} {} with exits; a `goto … then` saves only its site, 1 word",
                 self.returns.len(),
                 plural(self.returns.len(), "state", "states"),
-                plural(words as usize, "word", "words"),
             );
         }
         for r in &self.returns {
-            let _ = writeln!(
-                out,
-                "  {}: {} {}",
-                r.state,
-                r.words,
-                plural(r.words as usize, "word", "words")
-            );
+            let _ = writeln!(out, "  {}:", r.state);
             for site in &r.sites {
-                let saved: Vec<String> = site
-                    .saved
-                    .iter()
-                    .map(|(what, words)| match words {
-                        0 => format!("{what} in place"),
-                        n => format!("{what} {n}"),
-                    })
-                    .collect();
+                let mut read: Vec<String> = site.reads.iter().map(|name| format!("`{name}`")).collect();
+                if let Some(state) = &site.hands_on {
+                    read.push(format!("the return of `{state}`"));
+                }
+                let read = if read.is_empty() {
+                    String::new()
+                } else {
+                    format!(", reads {} in place", read.join(", "))
+                };
                 let _ = writeln!(
                     out,
-                    "    {}:{}:{} in {}: {}",
-                    site.at.file,
-                    site.at.line,
-                    site.at.column,
-                    site.body,
-                    saved.join(", ")
+                    "    {}:{}:{} in {}{read}",
+                    site.at.file, site.at.line, site.at.column, site.body,
                 );
             }
         }
@@ -352,34 +317,23 @@ impl Report {
                 .sites
                 .iter()
                 .map(|site| {
-                    let saved: Vec<String> = site
-                        .saved
-                        .iter()
-                        .map(|(what, words)| {
-                            let what = match what {
-                                Saved::Site => "\"kind\": \"site\"".to_string(),
-                                Saved::Value(name) => format!("\"kind\": \"value\", \"name\": {}", string(name)),
-                                Saved::Return(state) => format!("\"kind\": \"return\", \"state\": {}", string(state)),
-                            };
-                            format!("{{{what}, \"words\": {words}}}")
-                        })
-                        .collect();
+                    let reads: Vec<String> = site.reads.iter().map(|name| string(name)).collect();
                     format!(
-                        "{{\"file\": {}, \"line\": {}, \"column\": {}, \"body\": {}, \"saved\": [{}]}}",
+                        "{{\"file\": {}, \"line\": {}, \"column\": {}, \"body\": {}, \"reads\": [{}], \"hands_on\": {}}}",
                         string(&site.at.file),
                         site.at.line,
                         site.at.column,
                         string(&site.body),
-                        saved.join(", ")
+                        reads.join(", "),
+                        site.hands_on.as_deref().map_or_else(|| "null".to_string(), string),
                     )
                 })
                 .collect();
             let _ = write!(
                 out,
-                "{}\n    {{\"state\": {}, \"words\": {}, \"sites\": [{}]}}",
+                "{}\n    {{\"state\": {}, \"sites\": [{}]}}",
                 if i == 0 { "" } else { "," },
                 string(&r.state),
-                r.words,
                 sites.join(", ")
             );
         }

@@ -22,10 +22,10 @@
 // again with too short a timeout and reports the altitude it had. The radar is a stand-in: it
 // locks on the third poll.
 //
-// `moonshot report examples/exits.moon` ends with the returns: for each state with exits, the
-// words its parameters keep for one, and what each `goto … then` into it saves. That's only the
-// site: the arms read the caller's values, and the return `wait`'s site hands on, in place, from
-// the caller's workspace. Then the erasable words all the program's workspaces take:
+// `moonshot report examples/exits.moon` ends with the returns: for each state with exits, each
+// `goto … then` into it. That saves only its site: the arms read the caller's values, and the
+// return `wait`'s site hands on, in place, from the caller's workspace. Then the erasable words
+// all the program's workspaces take:
 //
 //     Checks remaining: 4 (0 removed)
 //       examples/exits.moon:57:12 in radar_altitude: overflow in `1200 - polls` (alarm 03001)
@@ -36,12 +36,12 @@
 //         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
 //       examples/exits.moon:104:36 in await_lock.then.elapsed: overflow in `polls + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
-//     Returns: 2 states with exits, 2 words for what `goto … then` saves
-//       await_lock: 1 word
-//         examples/exits.moon:61:5 in main: the site 1
-//         examples/exits.moon:77:5 in descent: the site 1, `alt` in place
-//       wait: 1 word
-//         examples/exits.moon:99:5 in await_lock: the site 1, `until` in place, `polls` in place, the return of `await_lock` in place
+//     Returns: 2 states with exits; a `goto … then` saves only its site, 1 word
+//       await_lock:
+//         examples/exits.moon:61:5 in main
+//         examples/exits.moon:77:5 in descent, reads `alt` in place
+//       wait:
+//         examples/exits.moon:99:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
 //     Erasable: 37 words in workspaces
 //
 // The examples test checks this report is still what the compiler says.
