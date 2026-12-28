@@ -1,0 +1,19 @@
+error[E0424]: an arm can't commit an action
+ --> tests/programs/err_commit_in_arm.moon:8:13
+  |
+8 |             commit fire();
+  |             ^^^^^^^^^^^^^ `commit` here
+  |
+  = note: a restart while an arm runs runs it again from its start
+  = help: `goto` a state of your own, and commit the action there
+
+error[E0424]: an arm can't commit an action
+  --> tests/programs/err_commit_in_arm.moon:17:13
+   |
+17 |             commit {
+   |             ^^^^^^^^ `commit` here
+   |
+   = note: a restart while an arm runs runs it again from its start
+   = help: `goto` a state of your own, and commit the action there
+
+error: could not compile: 2 errors

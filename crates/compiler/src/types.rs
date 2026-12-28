@@ -58,6 +58,9 @@ pub enum Ty {
     Option(TyId),
     /// `vec<T>`: three numbers of type `T`, one after another.
     Vec(TyId),
+    /// `n` words that no program names: a state's return area, which each `goto … then` to it
+    /// fills with different values (`exits::Returns`). Only `Part`s of it are read and written.
+    Words(u32),
 }
 
 /// One of a `vec`'s three components: `v[0]`, `v[1]` or `v[2]`. Constant for now; a ranged
@@ -265,6 +268,7 @@ impl fmt::Display for Ty {
             Ty::Record(r) => write!(f, "{r}"),
             Ty::Option(t) => write!(f, "Option<{t}>"),
             Ty::Vec(t) => write!(f, "vec<{t}>"),
+            Ty::Words(n) => write!(f, "words<{n}>"),
         }
     }
 }
@@ -448,6 +452,7 @@ impl Types {
             Ty::Num(n) => n.words(),
             Ty::Record(r) => self.records[r].words,
             Ty::Vec(t) => 3 * self.words(t),
+            Ty::Words(n) => n,
             Ty::Option(t) => match self.option_layout(t) {
                 OptionLayout::Niche { .. } => 1,
                 OptionLayout::Tagged { tag } => tag + 1,
@@ -491,6 +496,8 @@ impl Types {
                 let n = self.words(c);
                 return word < 3 * n && self.has_part(c, word % n, ty);
             }
+            // Any value fits anywhere in it: what's there is up to the `goto` that wrote it.
+            Ty::Words(n) => return word + self.words(ty) <= n,
             _ => return false,
         };
         self.records[r]

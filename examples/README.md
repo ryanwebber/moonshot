@@ -38,5 +38,8 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   `if` that tests the same thing.
 - [abort.moon](abort.moon): `goto abort` and `goto restart`, the runtime's states: ending the
   program with an alarm, from a `goto … else`, and restarting on purpose.
+- [exits.moon](exits.moon): a state's `exits`, `exit`, and `goto … then` with arms: a radar-lock
+  wait with a timeout, called from two places, that waits and comes back to itself with its exits
+  pending, and the build report's table of what each `goto … then` saves.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
   together: time to the ground, the descent phase, and a bounded loop.

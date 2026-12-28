@@ -1,0 +1,12 @@
+error[E0426]: `then goto …` stands for the one arm of a state with one exit, with no values, and `pick` has more
+ --> tests/programs/err_short_then.moon:4:26
+  |
+4 |     goto pick(n: 1) then goto main();
+  |                          ^^^^^^^^^^^ which exit is this for?
+...
+7 | state pick (n: int) exits { big(v: int), small, } {
+  |                             --- exits declared here
+  |
+  = help: write `then { exit => { … } }`, with an arm for each exit
+
+error: could not compile: 1 error

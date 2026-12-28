@@ -308,12 +308,13 @@ fn goto_in_main(h: &mut Hir, f: usize) {
         args: Vec::new(),
         wake: None,
         else_: None,
+        then: hir::Then::None,
     };
 }
 
 #[test]
 fn hir_a_goto_goes_to_a_state() {
-    hir_breaks(MAIN, "goto to fn1, which isn't a state", |h| goto_in_main(h, TWICE));
+    hir_breaks(MAIN, "goto to fn1, which isn't a named state", |h| goto_in_main(h, TWICE));
 }
 
 #[test]
@@ -333,6 +334,7 @@ fn hir_a_goto_gives_only_the_states_parameters() {
             }],
             wake: None,
             else_: None,
+            then: hir::Then::None,
         };
     });
 }
@@ -349,6 +351,7 @@ fn hir_a_sub_has_no_goto() {
                     args: Vec::new(),
                     wake: None,
                     else_: None,
+                    then: hir::Then::None,
                 },
                 span,
             },
@@ -401,6 +404,119 @@ fn hir_reports_every_broken_function() {
         "return doesn't match the return type",
     );
     assert_reports(&errors, Where::Hir(Some(FnId::new(MAIN))), "missing an argument");
+}
+
+// HIR: exits and arms. fn0 is main, fn1 is wait; the arm comes after the standard library.
+const EXITS: &str = "
+state main () {
+    let a: int = 1;
+    goto wait(n: a) then {
+        elapsed(k) => {
+            $tests::exit_with(value: k + a);
+            done;
+        },
+    }
+}
+
+state wait (n: int) exits { elapsed(k: int), } {
+    exit elapsed(k: n);
+}
+";
+const WAIT: usize = 1;
+
+fn exits_breaks(body: impl FnOnce(&Hir) -> usize, what: &str, f: impl FnOnce(&mut Hir)) {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", EXITS);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let mut hir = c.hir.unwrap();
+    assert_eq!(hir.verify(&c.types), []);
+    let at = body(&hir);
+    f(&mut hir);
+    assert_reports(&hir.verify(&c.types), Where::Hir(Some(FnId::new(at))), what);
+}
+
+fn the_arm(hir: &Hir) -> usize {
+    hir.fns.iter().position(|f| f.arm.is_some()).expect("main's goto has an arm")
+}
+
+/// main's `goto wait(…) then { … }`.
+fn then_of(hir: &mut Hir) -> &mut hir::Then {
+    match &mut fun(hir, MAIN).body.stmts[1].kind {
+        StmtKind::Goto { then, .. } => then,
+        _ => unreachable!("main's second statement is the goto"),
+    }
+}
+
+/// wait's `exit elapsed(k: n)`.
+fn exit_of(hir: &mut Hir) -> (&mut hir::ExitIdx, &mut Vec<hir::Arg>) {
+    match &mut fun(hir, WAIT).body.stmts[0].kind {
+        StmtKind::Exit { exit, args } => (exit, args),
+        _ => unreachable!("wait's statement is the exit"),
+    }
+}
+
+#[test]
+fn hir_a_goto_to_a_state_with_exits_has_a_then() {
+    exits_breaks(
+        |_| MAIN,
+        "goto fn1, which has exits, has no then",
+        |h| *then_of(h) = hir::Then::None,
+    );
+}
+
+#[test]
+fn hir_only_the_pending_return_is_passed() {
+    exits_breaks(
+        |_| MAIN,
+        "passes on exits that aren't pending here",
+        |h| *then_of(h) = hir::Then::Pass,
+    );
+}
+
+#[test]
+fn hir_an_arm_is_the_arm_of_its_goto() {
+    exits_breaks(
+        |_| MAIN,
+        "isn't the arm of fn1 site1 for exit0",
+        |h| {
+            let hir::Then::Arms { site, .. } = then_of(h) else {
+                unreachable!("main's goto has arms")
+            };
+            *site = hir::SiteIdx::new(1);
+        },
+    );
+}
+
+#[test]
+fn hir_an_exit_is_declared() {
+    exits_breaks(
+        |_| WAIT,
+        "exit exit3, which it doesn't declare",
+        |h| *exit_of(h).0 = hir::ExitIdx::new(3),
+    );
+}
+
+#[test]
+fn hir_an_exit_gives_each_value() {
+    exits_breaks(|_| WAIT, "exit exit0 is missing an argument", |h| exit_of(h).1.clear());
+}
+
+#[test]
+fn hir_only_a_named_state_has_exits() {
+    exits_breaks(the_arm, "only a named state has exits", |h| {
+        let exits = std::mem::take(&mut fun(h, WAIT).exits);
+        let arm = the_arm(h);
+        fun(h, arm).exits = exits;
+    });
+}
+
+#[test]
+fn hir_an_arms_captures_are_its_captured_locals() {
+    exits_breaks(the_arm, "its captured locals aren't its captures", |h| {
+        let arm = the_arm(h);
+        fun(h, arm).arm.as_mut().expect("an arm").captures.clear();
+    });
 }
 
 // MIR

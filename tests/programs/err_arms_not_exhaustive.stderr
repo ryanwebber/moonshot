@@ -1,0 +1,40 @@
+error[E0421]: this `then` doesn't handle exit `timed_out` of `await_lock`
+  --> tests/programs/err_arms_not_exhaustive.moon:8:32
+   |
+ 8 |     goto await_lock(n: 1) then {
+   |                                ^ an arm for each exit
+...
+36 | state await_lock (n: int) exits { locked(alt: int), timed_out, } {
+   |                                   ------ exits declared here
+   |
+   = note: an arm says what runs once the state takes that exit
+
+error[E0421]: exit `locked` is handled twice
+  --> tests/programs/err_arms_not_exhaustive.moon:16:9
+   |
+15 |         locked(alt) => { done; }
+   |         ------------------------ first handled here
+16 |         locked(..) => { done; }
+   |         ^^^^^^ handled again here
+
+error[E0421]: `await_lock` has no exit `lost`
+  --> tests/programs/err_arms_not_exhaustive.moon:25:9
+   |
+25 |         lost => { done; }
+   |         ^^^^ no such exit
+...
+36 | state await_lock (n: int) exits { locked(alt: int), timed_out, } {
+   |                                   ------ exits declared here
+
+error[E0421]: exit `locked` has 1 value, and this arm binds 2
+  --> tests/programs/err_arms_not_exhaustive.moon:31:9
+   |
+31 |         locked(alt, rate) => { done; }
+   |         ^^^^^^ a name or `_` for each value
+...
+36 | state await_lock (n: int) exits { locked(alt: int), timed_out, } {
+   |                                   ------ exits declared here
+   |
+   = help: write `locked(..)` to ignore all of them
+
+error: could not compile: 4 errors

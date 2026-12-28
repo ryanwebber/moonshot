@@ -93,6 +93,7 @@ impl<'a> Guards<'a> {
             | StmtKind::Return(_)
             | StmtKind::Done
             | StmtKind::GotoRuntime { .. }
+            | StmtKind::Exit { .. }
             | StmtKind::Asm { .. } => {}
         }
     }
@@ -223,6 +224,11 @@ fn writes_any(block: &Block, locals: &[LocalId]) -> bool {
         StmtKind::While { body, else_, .. } => writes_any(body, locals) || else_.as_ref().is_some_and(|e| writes_any(e, locals)),
         StmtKind::Match { arms, .. } => arms.iter().any(|arm| writes_any(&arm.body, locals)),
         StmtKind::Goto { else_, .. } => else_.as_ref().is_some_and(|e| writes_any(e, locals)),
-        StmtKind::Let { .. } | StmtKind::Expr(_) | StmtKind::Return(_) | StmtKind::Done | StmtKind::GotoRuntime { .. } => false,
+        StmtKind::Let { .. }
+        | StmtKind::Expr(_)
+        | StmtKind::Return(_)
+        | StmtKind::Done
+        | StmtKind::GotoRuntime { .. }
+        | StmtKind::Exit { .. } => false,
     })
 }

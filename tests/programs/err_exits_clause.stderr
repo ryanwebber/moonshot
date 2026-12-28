@@ -1,0 +1,10 @@
+error[E0814]: `wait` has a second `exits`
+  --> tests/programs/err_exits_clause.moon:10:34
+   |
+10 | state wait (n: int) exits { a, } exits { b, } {
+   |                                  ^^^^^^^^^^^^ a second clause
+   |                     ------------ the first
+   |
+   = help: put every exit in the one `exits { … }`, with a comma between them
+
+error: could not compile: 1 error

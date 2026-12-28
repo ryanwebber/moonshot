@@ -1,0 +1,23 @@
+error[E0420]: `wait` has exits, so this `goto` must say what happens on each
+ --> tests/programs/err_then_missing.moon:6:5
+  |
+6 |     goto wait(n: 1);
+  |     ^^^^^^^^^^^^^^^ no `then`
+...
+9 | state wait (n: int) exits { elapsed, } {
+  |                             ------- exits declared here
+  |
+  = help: add `then { … }` with an arm for each of `elapsed`
+
+error[E0420]: `idle` has no exits, so this `then` never runs
+  --> tests/programs/err_then_missing.moon:14:22
+   |
+14 |     goto idle() then goto main();
+   |                      ^^^^^^^^^^^ nothing to handle
+...
+17 | state idle () {
+   |       ---- declared here, with no `exits`
+   |
+   = help: leave out the `then`
+
+error: could not compile: 2 errors

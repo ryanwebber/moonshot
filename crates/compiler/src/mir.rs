@@ -874,7 +874,7 @@ impl BodyVerifier<'_> {
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
                         // Only against `None`, which is a word no payload has.
                         Ty::Option(payload) => !op.is_ordering() && self.has_niche(payload),
-                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) => false,
+                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) | Ty::Words(_) => false,
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));

@@ -152,7 +152,8 @@ fn json() {
             {"file": "main.moon", "line": 12, "column": 12, "body": "f", "source": "x + y + q + r + w", "check": "overflow", "alarm": "03001", "fails": "maybe", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": 0, "hi": 32766}, "holds": {"lo": -16383, "hi": 16383}}},
             {"file": "main.moon", "line": 12, "column": 12, "body": "f", "source": "x + y + q + r + w + n", "check": "overflow", "alarm": "03001", "fails": "maybe", "why": {"kind": "out-of-range", "type": "int", "values": {"lo": 0, "hi": 16483}, "holds": {"lo": -16383, "hi": 16383}}}
           ],
-          "removed": 5
+          "removed": 5,
+          "returns": []
         }
         "#}
     );

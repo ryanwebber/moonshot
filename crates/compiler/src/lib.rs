@@ -11,6 +11,7 @@ pub mod alarm;
 pub mod analysis;
 pub mod effect;
 pub mod emit;
+pub mod exits;
 pub mod guard;
 pub mod hir;
 pub mod layout;
@@ -86,6 +87,7 @@ pub struct Compilation {
     types: Types,
     diagnostics: Diagnostics,
     hir: Option<Hir>,
+    returns: Option<exits::Returns>,
     mir: Option<Mir>,
     facts: Option<analysis::ranges::Facts>,
     lir: Option<Lir>,
@@ -137,7 +139,14 @@ impl Compilation {
     #[must_use]
     pub fn report(&self) -> Option<report::Report> {
         let (mir, facts) = (self.mir.as_ref()?, self.facts.as_ref()?);
-        Some(report::Report::new(facts, mir, &self.interner, &self.sources))
+        let returns = report::returns(
+            self.hir.as_ref()?,
+            self.returns.as_ref()?,
+            &self.types,
+            &self.interner,
+            &self.sources,
+        );
+        Some(report::Report::new(facts, mir, returns, &self.interner, &self.sources))
     }
 
     /// The text form of a layer, if the compiler got as far as building it.
@@ -161,6 +170,7 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         types: Types::default(),
         diagnostics: Diagnostics::new(),
         hir: None,
+        returns: None,
         mir: None,
         facts: None,
         lir: None,
@@ -208,10 +218,15 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         return;
     }
     verified(|| hir.verify(&c.types));
+    let Some(returns) = exits::returns(&hir, &mut c.types, &c.interner, &mut c.diagnostics) else {
+        c.hir = Some(hir);
+        return;
+    };
 
     // MIR, and the analyses over it.
-    let mir = mir_build::build(&hir, &c.types, &mut c.interner, &mut c.diagnostics);
+    let mir = mir_build::build(&hir, &returns, &c.types, &mut c.interner, &mut c.diagnostics);
     c.hir = Some(hir);
+    c.returns = Some(returns);
     if c.has_errors() {
         c.mir = Some(mir);
         return;

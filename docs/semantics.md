@@ -849,6 +849,75 @@ Until phase 4 brings `safe:` subs, P00 and the program's other jobs, the abort s
 `alarm(code)` and `check` stay what they were: they record an alarm and the state goes on (or not,
 by the error policy), where `goto abort` and `goto restart` always leave the state.
 
+### 6.7 Exits and `goto … then`
+
+A state can end in one of several named ways, and whoever went to it says what comes next on
+each. docs/proposals/state-exits.md (sections 3–6) has the reasoning; examples/exits.moon shows
+it running.
+
+```moonshot
+state await_lock(
+    until: time,
+    polls: int,
+) exits {
+    locked(alt: int,),
+    timed_out,
+} {
+    if radar_locked(polls: polls) {
+        exit locked(alt: radar_altitude(polls: polls));
+    }
+    if $clock::now() >= until {
+        exit timed_out;
+    }
+    goto pause() after 10cs then goto await_lock(polls: polls + 1, ..);
+}
+
+state main() {
+    goto await_lock(until: $clock::now() + 1s, polls: 0) then {
+        locked(alt) => { goto descent(alt: alt); },
+        timed_out => { goto abort(alarm: ALM_NO_LOCK); },
+    }
+}
+```
+
+- **`exits { … }` declares the ways out,** each a name with optional typed values. It goes
+  between the parameters and the body, before or after `requires`, once (E0814), and every list
+  in the header takes a trailing comma. `main` has none (E0109), and a sub can't have them.
+- **`exit name(values);` ends the state,** like `goto` and `done`, and only in a state that
+  declares that exit (E0422). Its values are checked like a `goto`'s arguments. It is a save, so
+  E0412 applies to it as to a `goto`.
+- **A `goto` to a state with exits has `then { … }`,** with one arm per exit, each exactly once
+  (E0421); one to a state without exits has none (E0420). `name(a, _)` binds or skips each value
+  and `name(..)` skips them all. When the target has a single exit with no values,
+  `then goto X(…);` is the one arm (E0426 otherwise). `else { … }`, if any, comes before `then`:
+  it runs now, when the target refuses entry, and the arms run later, when it exits.
+- **An arm is a state of its own,** named by place: `main.then.locked`, and
+  `main.then.locked.then.settled` for one nested in it. A second `then` in the same state is
+  `main.then2.…`. Those names appear in diagnostics, the build report and `restart-at:` lines. An
+  arm sees the exit's values and the caller's parameters and locals it mentions, **taken when
+  the `goto` ran**. `..` in an arm's `goto` fills the rest of the caller's parameters from those
+  values. Every path ends in `goto`, `done`, `goto abort` or `goto restart` (E0423); it has no
+  `commit` (E0424), so a restart in it simply runs it again; and it has no exits of its own, so
+  `exit` in an arm is E0422 (go back to the state and exit there).
+- **A state with exits can go to itself, or wait,** without losing them. `goto S(…, ..)` from S
+  with no `then` hands the same pending return on, and so does an arm that goes back to its own
+  state (E0420 if either writes a `then`).
+- **What's saved.** A `goto … then` saves, with the target's arguments, the site it came from
+  (one word) and the caller values its arms use; if the caller has exits of its own pending, it
+  saves that return too. Each state with exits has one return area, sized to the largest site.
+  `exit` dispatches on the site word to that site's arm, in one journaled save, and the return is
+  used up. A cycle of `goto … then` through arms would need unbounded memory, so it's an error
+  (E0425). `moonshot report` lists each state's area and what each site saves.
+- **Restarts.** A restart in the target runs the target again with its return; one in the exit's
+  save runs the target again if the save hadn't finished and the arm if it had, with the same
+  values, like any journaled `goto`; one in the arm runs the arm again. The programs in
+  tests/programs/restart/exits_*.moon force a GOJAM at each.
+
+Lowering: arms are HIR states pushed after the declared ones; in MIR a state with exits (and an
+arm that keeps one) takes two hidden parameters after its own, `$site` and `$return` (a
+`words<n>` area read and written by part), and `exit` is a chain of `$site == i` branches, each a
+`goto` to that site's arm.
+
 ## 7. Waiting: `goto … at` and `after`
 
 A job waits only between two runs of a state, as part of the `goto`:

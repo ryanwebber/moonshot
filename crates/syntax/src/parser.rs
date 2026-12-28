@@ -74,7 +74,9 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
 /// that can start a statement (or an expression) is expected, they're named as one.
 fn expected_text(expected: &[String]) -> String {
     const EXPRESSION: &[&str] = &["identifier", "number", "(", "[", "-", "~", "not", "true", "false", "commit"];
-    const STATEMENT: &[&str] = &["let", "var", "return", "done", "goto", "@asm", "if", "for", "while", "match"];
+    const STATEMENT: &[&str] = &[
+        "let", "var", "return", "done", "goto", "exit", "@asm", "if", "for", "while", "match",
+    ];
     let tokens: Vec<&str> = expected.iter().map(|name| name.trim_matches('"')).collect();
     let has_all = |group: &[&str]| group.iter().all(|t| tokens.contains(t));
     let (group, members): (Option<&str>, Vec<&str>) = if has_all(EXPRESSION) && has_all(STATEMENT) {

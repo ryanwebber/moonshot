@@ -29,6 +29,8 @@ define_id!(pub struct FnId, "fn");
 define_id!(pub struct LocalId, "l");
 define_id!(pub struct ParamIdx, "p");
 define_id!(pub struct ConstDefId, "const");
+define_id!(pub struct ExitIdx, "exit");
+define_id!(pub struct SiteIdx, "site");
 
 impl ModuleId {
     /// The entry file's module, always the first.
@@ -101,10 +103,62 @@ pub struct Function {
     /// Each `goto` into the state checks them on its arguments, before the save; a restart
     /// doesn't check them again.
     pub requires: Vec<Expr>,
+    /// A state's exits, the ways it can end (`exit name(values)`): a `goto` into it says what
+    /// happens on each, in `then { … }`.
+    pub exits: IndexVec<ExitIdx, ExitDef>,
+    /// What an arm is: `resolve` makes each arm of a `goto … then` a state of its own.
+    pub arm: Option<ArmOf>,
     pub locals: IndexVec<LocalId, Local>,
     pub body: Block,
     /// The function's name where it's defined.
     pub span: Span,
+}
+
+/// One of a state's exits: `locked(alt: Altitude)`.
+pub struct ExitDef {
+    pub name: Symbol,
+    pub values: Vec<ExitValue>,
+    pub span: Span,
+}
+
+/// A value an exit carries.
+pub struct ExitValue {
+    pub name: Symbol,
+    pub ty: TyId,
+    pub span: Span,
+}
+
+/// An arm of a `goto … then`: a state, named `caller.then.exit`, that runs once `target` takes
+/// `exit`. Its parameters are the exit's values, in order; the caller's values it reads are its
+/// `Captured` locals, taken at the `goto` and saved with the target.
+pub struct ArmOf {
+    /// The function the `goto` is in: a state, or an arm.
+    pub caller: FnId,
+    /// The named state the arm is written in, whose parameters `..` stands for: the caller, or
+    /// the caller's home.
+    pub home: FnId,
+    pub target: FnId,
+    pub site: SiteIdx,
+    /// The `goto … then`.
+    pub goto: Span,
+    pub exit: ExitIdx,
+    /// Each `Captured` local, with the caller's local it's a copy of.
+    pub captures: Vec<(LocalId, LocalId)>,
+    /// Whether it hands `home`'s exits on: it, or an arm in it, does `goto home(…)` with no
+    /// `then`, so `home`'s pending return is among the values it takes.
+    pub keeps_return: bool,
+}
+
+/// What a `goto` says about its target's exits.
+pub enum Then {
+    /// The target has no exits.
+    None,
+    /// The target is the state whose exits are pending here: a `goto` of a state with exits to
+    /// itself, or to its home from an arm. Its return goes along unchanged.
+    Pass,
+    /// `then { … }`: the arm for each of the target's exits. The `goto` is the target's call
+    /// site `site`, numbered from 0 through the program.
+    Arms { site: SiteIdx, arms: IndexVec<ExitIdx, FnId> },
 }
 
 impl Function {
@@ -131,6 +185,8 @@ pub enum LocalKind {
     For,
     /// What a pattern binds, such as `v` in `Some(v) => …`: the arm only reads it.
     Bound,
+    /// A caller's value an arm of a `goto … then` reads: taken at the `goto`, read-only.
+    Captured,
 }
 
 pub struct Local {
@@ -237,6 +293,13 @@ pub enum StmtKind {
         /// `goto S(…) else { … }`: what runs instead when the arguments don't meet `S`'s
         /// `requires`. Only into a state with one.
         else_: Option<Block>,
+        then: Then,
+    },
+    /// `exit name(values)`: only in a state that declares the exit. Each value is given once;
+    /// an `Arg`'s `param` is the value's index.
+    Exit {
+        exit: ExitIdx,
+        args: Vec<Arg>,
     },
     /// `goto abort(alarm: code)` or `goto restart(alarm: code)`: only in a state.
     GotoRuntime {
@@ -665,6 +728,38 @@ impl Hir {
                 d.out.push_str(" requires ");
                 d.expr(requires);
             }
+            if !f.exits.is_empty() {
+                let exits: Vec<String> = f
+                    .exits
+                    .iter_enumerated()
+                    .map(|(i, e)| {
+                        let values: Vec<String> = e
+                            .values
+                            .iter()
+                            .map(|v| format!("{}: {}", interner.get(v.name), types.display(v.ty)))
+                            .collect();
+                        format!("{i} {}({})", interner.get(e.name), values.join(", "))
+                    })
+                    .collect();
+                let _ = write!(d.out, " exits {{ {} }}", exits.join(", "));
+            }
+            if let Some(arm) = &f.arm {
+                let captures: Vec<String> = arm
+                    .captures
+                    .iter()
+                    .map(|(a, c)| format!("{a} = {} {c}", arm.caller))
+                    .collect();
+                let keeps = if arm.keeps_return { ", keeps return" } else { "" };
+                let _ = write!(
+                    d.out,
+                    "  // arm {} of {} {}, home {}, captures [{}]{keeps}",
+                    arm.exit,
+                    arm.target,
+                    arm.site,
+                    arm.home,
+                    captures.join(", ")
+                );
+            }
             let _ = writeln!(d.out, "{main}");
             d.block(f, &f.body, 1);
         }
@@ -767,6 +862,7 @@ impl Dumper<'_> {
                 args,
                 wake,
                 else_,
+                then,
             } => {
                 let _ = write!(self.out, "goto {state} {}", self.hir.qualified_name(*state, self.interner));
                 self.args(*state, args);
@@ -778,6 +874,20 @@ impl Dumper<'_> {
                     self.out.push_str(" else");
                     self.braced(f, else_, depth);
                 }
+                match then {
+                    Then::None => {}
+                    Then::Pass => self.out.push_str(" then pass"),
+                    Then::Arms { site, arms } => {
+                        let arms: Vec<String> = arms.iter().map(ToString::to_string).collect();
+                        let _ = write!(self.out, " then {site} [{}]", arms.join(", "));
+                    }
+                }
+            }
+            StmtKind::Exit { exit, args } => {
+                let def = &f.exits[*exit];
+                let names: Vec<Symbol> = def.values.iter().map(|v| v.name).collect();
+                let _ = write!(self.out, "exit {exit} {}", self.interner.get(def.name));
+                self.named_args(&names, args);
             }
             StmtKind::GotoRuntime { state, alarm } => {
                 let _ = write!(self.out, "goto {}(alarm: {alarm})", state.name());
@@ -804,14 +914,19 @@ impl Dumper<'_> {
 
     /// `(name: value, …)`, the arguments of a call or a `goto` to `to`.
     fn args(&mut self, to: FnId, args: &[Arg]) {
-        self.out.push('(');
         let to = &self.hir.fns[to];
+        let names: Vec<Symbol> = to.params().map(|p| to.locals[p].name).collect();
+        self.named_args(&names, args);
+    }
+
+    /// `(name: value, …)`, each `Arg`'s `param` an index into `names`.
+    fn named_args(&mut self, names: &[Symbol], args: &[Arg]) {
+        self.out.push('(');
         for (i, arg) in args.iter().enumerate() {
             if i > 0 {
                 self.out.push_str(", ");
             }
-            let param = &to.locals[to.param(arg.param)];
-            let _ = write!(self.out, "{}: ", self.interner.get(param.name));
+            let _ = write!(self.out, "{}: ", self.interner.get(names[arg.param.index()]));
             self.expr(&arg.value);
         }
         self.out.push(')');
@@ -1046,6 +1161,28 @@ impl Hir {
             if !f.requires.is_empty() && f.kind != FnKind::State {
                 fail("a sub has a requires".to_string());
             }
+            if !f.exits.is_empty() && (f.kind != FnKind::State || f.arm.is_some()) {
+                fail("only a named state has exits".to_string());
+            }
+            let captured = || f.locals.iter_enumerated().filter(|(_, l)| l.kind == LocalKind::Captured);
+            match &f.arm {
+                None if captured().count() > 0 => fail("a function that isn't an arm captures".to_string()),
+                None => {}
+                Some(arm) => {
+                    let caller = &self.fns[arm.caller];
+                    if f.kind != FnKind::State || arm.caller >= id || arm.home > arm.caller {
+                        fail("an arm isn't a state after its caller".to_string());
+                    }
+                    let listed = captured().map(|(l, _)| l).eq(arm.captures.iter().map(|&(l, _)| l));
+                    let typed = arm
+                        .captures
+                        .iter()
+                        .all(|&(l, c)| caller.locals.get(c).is_some_and(|c| c.ty == f.locals[l].ty));
+                    if !listed || !typed {
+                        fail("its captured locals aren't its captures, of the caller's types".to_string());
+                    }
+                }
+            }
             for r in &f.requires {
                 if r.ty != TyId::BOOL {
                     fail("its requires isn't a bool".to_string());
@@ -1202,18 +1339,27 @@ impl Verifier<'_> {
                 args,
                 wake,
                 else_,
+                then,
             } => match self.hir.fns.get(*state) {
-                Some(s) if s.kind == FnKind::State => {
+                Some(s) if s.kind == FnKind::State && s.arm.is_none() => {
                     if let Some(else_) = else_ {
                         self.block(f, else_, fail);
                         if s.requires.is_empty() {
                             return Err(format!("goto {state} has an else, but {state} has no requires"));
                         }
                     }
+                    self.then(f, *state, then)?;
                     self.args(f, "goto", *state, args)?;
                     wake.as_ref().map_or(Ok(()), |wake| self.expr(f, wake))
                 }
-                _ => Err(format!("goto to {state}, which isn't a state")),
+                _ => Err(format!("goto to {state}, which isn't a named state")),
+            },
+            StmtKind::Exit { exit, args } => match f.exits.get(*exit) {
+                Some(def) => {
+                    let tys: Vec<TyId> = def.values.iter().map(|v| v.ty).collect();
+                    self.values(f, &format!("exit {exit}"), &tys, args)
+                }
+                None => Err(format!("exit {exit}, which it doesn't declare")),
             },
             StmtKind::Asm { op, operand, .. } => match operand {
                 AsmOperand::Local(l) if !f.locals.contains(*l) => Err(format!("@asm names unknown {l}")),
@@ -1228,22 +1374,61 @@ impl Verifier<'_> {
     /// The arguments of a call or a `goto` to `to`: each parameter once, with its type.
     fn args(&self, f: &Function, what: &str, to: FnId, args: &[Arg]) -> Result<(), String> {
         let to_fn = &self.hir.fns[to];
-        let mut given = vec![false; to_fn.params().len()];
+        let tys: Vec<TyId> = to_fn.params().map(|p| to_fn.locals[p].ty).collect();
+        self.values(f, &format!("{what} to {to}"), &tys, args)
+    }
+
+    /// Arguments for parameters of the types `tys`: each once, with its type.
+    fn values(&self, f: &Function, what: &str, tys: &[TyId], args: &[Arg]) -> Result<(), String> {
+        let mut given = vec![false; tys.len()];
         for arg in args {
             match given.get_mut(arg.param.index()) {
                 Some(seen @ false) => *seen = true,
-                _ => return Err(format!("{what} to {to}: bad parameter {}", arg.param)),
+                _ => return Err(format!("{what}: bad parameter {}", arg.param)),
             }
-            let param_ty = to_fn.locals[to_fn.param(arg.param)].ty;
-            if arg.value.ty != param_ty {
-                return Err(format!("{what} to {to}: argument {} has the wrong type", arg.param));
+            if arg.value.ty != tys[arg.param.index()] {
+                return Err(format!("{what}: argument {} has the wrong type", arg.param));
             }
             self.expr(f, &arg.value)?;
         }
         if given.contains(&false) {
-            return Err(format!("{what} to {to} is missing an argument"));
+            return Err(format!("{what} is missing an argument"));
         }
         Ok(())
+    }
+
+    /// A `goto`'s `then` matches its target's exits: an arm for each, made for this `goto`.
+    fn then(&self, f: &Function, state: FnId, then: &Then) -> Result<(), String> {
+        let target = &self.hir.fns[state];
+        let home = f.arm.as_ref().map(|arm| arm.home);
+        match then {
+            Then::None if target.exits.is_empty() => Ok(()),
+            Then::None => Err(format!("goto {state}, which has exits, has no then")),
+            Then::Pass if target.exits.is_empty() => Err(format!("goto {state} passes exits it doesn't have")),
+            Then::Pass if home == Some(state) && f.arm.as_ref().is_some_and(|arm| arm.keeps_return) => Ok(()),
+            Then::Pass if home.is_none() && std::ptr::eq(f, target) => Ok(()),
+            Then::Pass => Err(format!("goto {state} passes on exits that aren't pending here")),
+            Then::Arms { arms, .. } if arms.len() != target.exits.len() => {
+                Err(format!("goto {state} has an arm count that isn't its exit count"))
+            }
+            Then::Arms { site, arms } => {
+                for (exit, &a) in arms.iter_enumerated() {
+                    let Some(arm) = self.hir.fns.get(a).and_then(|a| a.arm.as_ref().map(|arm| (a, arm))) else {
+                        return Err(format!("goto {state}'s arm {a} isn't an arm"));
+                    };
+                    let (a_fn, arm) = arm;
+                    if arm.target != state || arm.exit != exit || arm.site != *site {
+                        return Err(format!("{a} isn't the arm of {state} {site} for {exit}"));
+                    }
+                    let values = &target.exits[exit].values;
+                    let params = a_fn.params().map(|p| a_fn.locals[p].ty);
+                    if params.len() != values.len() || !params.eq(values.iter().map(|v| v.ty)) {
+                        return Err(format!("{a}'s parameters aren't {exit}'s values"));
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     fn expr(&self, f: &Function, e: &Expr) -> Result<(), String> {
@@ -1382,7 +1567,7 @@ impl Verifier<'_> {
                 let comparable = match self.types.get(lhs.ty) {
                     Ty::Num(_) => true,
                     Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) => false,
+                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) | Ty::Words(_) => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));

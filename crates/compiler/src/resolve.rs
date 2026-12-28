@@ -65,6 +65,9 @@ pub fn resolve<'ast>(
         commit: None,
         first_action: None,
         in_requires: None,
+        frames: Vec::new(),
+        sites: HashMap::new(),
+        arm_names: HashMap::new(),
     };
 
     let entry_module = cx.add_module(ModuleName::Entry, entry);
@@ -208,6 +211,30 @@ struct Resolver<'a, 'ast> {
     /// Resolving the `requires` of this state: it runs at every `goto` into it, so it may not
     /// commit or call a `once` sub (E0810).
     in_requires: Option<FnId>,
+    /// The arms being resolved, innermost last: everything resolved while there is one is in
+    /// the innermost.
+    frames: Vec<Frame>,
+    /// How many `goto … then`s into each state there are so far: the next one's site number.
+    sites: HashMap<FnId, u32>,
+    /// How many arms of each name each module has, so that a second `goto … then` in a state
+    /// names its arms apart.
+    arm_names: HashMap<(ModuleId, String), u32>,
+}
+
+/// What an arm runs: its block, or the one `goto` of `then goto X(…);`.
+#[derive(Clone, Copy)]
+enum ArmBody<'ast> {
+    Block(&'ast ast::Block),
+    Stmt(&'ast ast::Stmt),
+}
+
+/// One arm as written: the names it binds the exit's values to, what it runs, and where it is.
+type WrittenArm<'ast> = (Vec<Option<&'ast ast::Ident>>, ArmBody<'ast>, Span);
+
+/// An arm being resolved, and the scope of the `goto` it's an arm of: the names it can capture.
+struct Frame {
+    arm: FnId,
+    caller: Scope,
 }
 
 /// The locals in scope while resolving a body: later entries shadow earlier ones.
@@ -244,6 +271,7 @@ impl<'ast> Resolver<'_, 'ast> {
     fn check_main(&mut self, main: FnId) {
         let f = &self.fns[main];
         let problem = match (f.kind, f.param_count) {
+            (FnKind::State, 0) if !f.exits.is_empty() => "`main` has exits, but nothing goes to it to say what happens on them",
             (FnKind::State, 0) => return,
             (FnKind::Sub, _) => "`main` is a sub, but the program starts in a state",
             (FnKind::State, _) => "`main` has parameters, but nothing gives them values",
@@ -301,6 +329,8 @@ impl<'ast> Resolver<'_, 'ast> {
             param_count,
             ret,
             requires: Vec::new(),
+            exits: IndexVec::new(),
+            arm: None,
             locals,
             body: hir::Block {
                 stmts: Vec::new(),
@@ -494,7 +524,7 @@ impl<'ast> Resolver<'_, 'ast> {
             return None;
         }
         let symbol = self.interner.intern(&path.name.name);
-        if scope.names.iter().any(|&(n, _)| n == symbol) {
+        if self.names_local(scope, symbol) {
             return None;
         }
         self.module_const(scope.module, &path.name)
@@ -603,6 +633,74 @@ impl<'ast> Resolver<'_, 'ast> {
         }
         if let Some(ret) = ret {
             self.fns[id].ret = self.resolve_type(module, ret);
+        }
+        if let ast::ItemKind::State { name, exits, .. } = &item.kind {
+            self.resolve_exits(id, name, exits);
+        }
+    }
+
+    /// A state's `exits { … }`: each exit once, each value of one once. A state has one clause
+    /// (E0814).
+    fn resolve_exits(&mut self, id: FnId, name: &ast::Ident, clauses: &[ast::ExitsClause]) {
+        let Some(first) = clauses.first() else {
+            return;
+        };
+        for clause in &clauses[1..] {
+            self.error(
+                Diagnostic::error(
+                    Code::RequiresClause,
+                    format!("`{}` has a second `exits`", name.name),
+                    clause.span,
+                    "a second clause",
+                )
+                .with_secondary(first.span, "the first")
+                .with_help("put every exit in the one `exits { … }`, with a comma between them"),
+            );
+        }
+        let module = self.fns[id].module;
+        for decl in clauses.iter().flat_map(|c| &c.exits) {
+            let symbol = self.interner.intern(&decl.name.name);
+            let earlier = self.fns[id].exits.iter().find(|e| e.name == symbol).map(|e| e.span);
+            if let Some(earlier) = earlier {
+                self.error(
+                    Diagnostic::error(
+                        Code::UndeclaredExit,
+                        format!("`{}` declares the exit `{}` twice", name.name, decl.name.name),
+                        decl.name.span,
+                        "declared again here",
+                    )
+                    .with_secondary(earlier, "first declared here"),
+                );
+                continue;
+            }
+            let mut values: Vec<hir::ExitValue> = Vec::new();
+            for value in &decl.values {
+                let symbol = self.interner.intern(&value.name.name);
+                if let Some(earlier) = values.iter().find(|v| v.name == symbol) {
+                    let earlier = earlier.span;
+                    self.error(
+                        Diagnostic::error(
+                            Code::DuplicateParameter,
+                            format!("value `{}` of exit `{}` is declared twice", value.name.name, decl.name.name),
+                            value.name.span,
+                            "declared again here",
+                        )
+                        .with_secondary(earlier, "first declared here"),
+                    );
+                    continue;
+                }
+                let ty = self.resolve_type(module, &value.ty);
+                values.push(hir::ExitValue {
+                    name: symbol,
+                    ty,
+                    span: value.name.span,
+                });
+            }
+            self.fns[id].exits.push(hir::ExitDef {
+                name: symbol,
+                values,
+                span: decl.name.span,
+            });
         }
     }
 
@@ -1008,6 +1106,9 @@ impl<'ast> Resolver<'_, 'ast> {
     fn resolve_stmts(&mut self, scope: &mut Scope, stmts: &[ast::Stmt], out: &mut Vec<Stmt>) {
         for stmt in stmts {
             if let ast::StmtKind::Commit(block) = &stmt.kind {
+                if self.in_arm(scope) {
+                    self.commit_in_arm(stmt.span, "`commit` here");
+                }
                 let outer = scope.names.len();
                 let errors = self.diagnostics.error_count();
                 let acted = self.in_commit(|cx| cx.resolve_stmts(scope, &block.stmts, out));
@@ -1230,7 +1331,18 @@ impl<'ast> Resolver<'_, 'ast> {
                 rest,
                 wait,
                 else_,
-            } => self.resolve_goto(scope, state, args, *rest, wait.as_ref(), else_.as_ref(), stmt.span)?,
+                then,
+            } => self.resolve_goto(
+                scope,
+                state,
+                args,
+                *rest,
+                wait.as_ref(),
+                else_.as_ref(),
+                then.as_ref(),
+                stmt.span,
+            )?,
+            ast::StmtKind::Exit { name, args } => self.resolve_exit(scope, name, args, stmt.span)?,
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm, stmt.span)?,
             ast::StmtKind::Commit(_) => unreachable!("`resolve_block` takes a `commit` block apart"),
             ast::StmtKind::Error => return None,
@@ -1508,6 +1620,15 @@ impl<'ast> Resolver<'_, 'ast> {
             *acted = true;
             return;
         }
+        // Everything resolved while there's a frame is in an arm.
+        if !self.frames.is_empty() {
+            let label = match callee {
+                Some(callee) => format!("`{}` is `once`", self.fn_name(callee)),
+                None => "a plain `@asm` is `once`".to_string(),
+            };
+            self.commit_in_arm(span, &label);
+            return;
+        }
         if let Some(state) = self.in_requires {
             let what = match callee {
                 Some(callee) => format!("calls `{}`, which is `once`", self.fn_name(callee)),
@@ -1550,6 +1671,15 @@ impl<'ast> Resolver<'_, 'ast> {
         acted
     }
 
+    /// E0424: an arm runs again from its start after a restart, so nothing in it may be `once`.
+    fn commit_in_arm(&mut self, span: Span, label: &str) {
+        self.error(
+            Diagnostic::error(Code::CommitInArm, "an arm can't commit an action", span, label)
+                .with_note("a restart while an arm runs runs it again from its start")
+                .with_help("`goto` a state of your own, and commit the action there"),
+        );
+    }
+
     fn unneeded_commit(&mut self, span: Span, why: &str) {
         self.diagnostics.warn(
             Diagnostic::warning(Code::UnneededCommit, "`commit` isn't needed", span, why)
@@ -1562,6 +1692,10 @@ impl<'ast> Resolver<'_, 'ast> {
         let mut kind = None;
         let acted = self.in_commit(|cx| kind = Some(cx.resolve_call(scope, callee, args, span)));
         let kind = kind.expect("resolved above");
+        if self.in_arm(scope) {
+            self.commit_in_arm(span, "`commit` here");
+            return ExprKind::Error(self.reported());
+        }
         if let Some(state) = self.in_requires {
             self.action_in_requires(state, span, "commits".to_string());
             return ExprKind::Error(self.reported());
@@ -1582,6 +1716,7 @@ impl<'ast> Resolver<'_, 'ast> {
             LocalKind::Param => "a parameter",
             LocalKind::For => "a `for` counter",
             LocalKind::Bound => "bound by a pattern",
+            LocalKind::Captured => "a caller's value, taken at its `goto`",
         };
         let mut d = Diagnostic::error(
             Code::AssignToImmutable,
@@ -1601,12 +1736,30 @@ impl<'ast> Resolver<'_, 'ast> {
 
     fn is_local(&mut self, scope: &Scope, name: &ast::Ident) -> bool {
         let symbol = self.interner.intern(&name.name);
-        scope.names.iter().any(|&(n, _)| n == symbol)
+        self.names_local(scope, symbol)
+    }
+
+    /// Whether `symbol` names a local where `scope` is: one of its own, or in an arm, one of a
+    /// caller's that it can capture.
+    fn names_local(&self, scope: &Scope, symbol: Symbol) -> bool {
+        let named = |s: &Scope| s.names.iter().any(|&(n, _)| n == symbol);
+        named(scope) || (self.in_arm(scope) && self.frames.iter().any(|frame| named(&frame.caller)))
+    }
+
+    /// Whether `scope` is an arm's: everything resolved while there's a frame is in the innermost
+    /// arm.
+    fn in_arm(&self, scope: &Scope) -> bool {
+        self.frames.last().is_some_and(|frame| frame.arm == scope.f)
     }
 
     fn lookup_local(&mut self, scope: &Scope, name: &ast::Ident) -> Result<LocalId, ErrorReported> {
         let symbol = self.interner.intern(&name.name);
         if let Some(&(_, local)) = scope.names.iter().rev().find(|(n, _)| *n == symbol) {
+            return Ok(local);
+        }
+        if self.in_arm(scope)
+            && let Some(local) = self.capture_name(self.frames.len() - 1, symbol)
+        {
             return Ok(local);
         }
         Err(self.error(Diagnostic::error(
@@ -1615,6 +1768,48 @@ impl<'ast> Resolver<'_, 'ast> {
             name.span,
             "not a parameter or a `let` in scope",
         )))
+    }
+
+    /// The caller's local named `symbol`, as a local of frame `k`'s arm: captured from the scope
+    /// of the arm's `goto`, or through it from the frame outside.
+    fn capture_name(&mut self, k: usize, symbol: Symbol) -> Option<LocalId> {
+        let found = self.frames[k].caller.names.iter().rev().find(|(n, _)| *n == symbol);
+        let local = match found {
+            Some(&(_, local)) => local,
+            None if k > 0 => self.capture_name(k - 1, symbol)?,
+            None => return None,
+        };
+        Some(self.capture(k, local))
+    }
+
+    /// Parameter `p` of the arms' home state, as a local of frame `k`'s arm.
+    fn capture_home(&mut self, k: usize, p: LocalId) -> LocalId {
+        let local = if k == 0 { p } else { self.capture_home(k - 1, p) };
+        self.capture(k, local)
+    }
+
+    /// `local`, of the caller of frame `k`'s arm, as a `Captured` local of the arm: made the first
+    /// time the arm names it.
+    fn capture(&mut self, k: usize, local: LocalId) -> LocalId {
+        let Frame { arm, ref caller } = self.frames[k];
+        let caller = caller.f;
+        let captures = &self.fns[arm].arm.as_ref().expect("a frame is an arm's").captures;
+        if let Some(&(l, _)) = captures.iter().find(|&&(_, c)| c == local) {
+            return l;
+        }
+        let c = &self.fns[caller].locals[local];
+        let captured = hir::Local {
+            kind: LocalKind::Captured,
+            ..*c
+        };
+        let l = self.fns[arm].locals.push(captured);
+        self.fns[arm]
+            .arm
+            .as_mut()
+            .expect("a frame is an arm's")
+            .captures
+            .push((l, local));
+        l
     }
 
     fn resolve_expr(&mut self, scope: &Scope, e: &ast::Expr) -> Expr {
@@ -1979,6 +2174,7 @@ impl<'ast> Resolver<'_, 'ast> {
         rest: Option<Span>,
         wait: Option<&(ast::Ident, ast::Expr)>,
         else_: Option<&ast::Block>,
+        then: Option<&ast::Then>,
         span: Span,
     ) -> Option<StmtKind> {
         let wake = wait.map(|(_, value)| self.resolve_expr(scope, value));
@@ -2055,24 +2251,31 @@ impl<'ast> Resolver<'_, 'ast> {
                 value: self.resolve_expr(scope, &arg.value),
             })
             .collect();
+        let home = self.fns[scope.f].arm.as_ref().map_or(scope.f, |arm| arm.home);
         if let Some(rest) = rest {
-            if state == scope.f {
-                // The parameters left out keep their values: each is given as itself.
-                let f = &self.fns[state];
-                let kept: Vec<Arg> = f
+            if state == home {
+                // The parameters left out keep their values: each is given as itself, or in an
+                // arm, as the value taken at the `goto` (proposal state-exits, 5.2).
+                let left_out: Vec<(usize, LocalId)> = self.fns[state]
                     .params()
                     .enumerate()
                     .filter(|&(i, _)| !args.iter().any(|a| a.param.index() == i))
-                    .map(|(i, p)| Arg {
+                    .collect();
+                for (i, p) in left_out {
+                    let local = match self.frames.len() {
+                        _ if state == scope.f => p,
+                        0 => unreachable!("only an arm has another home"),
+                        n => self.capture_home(n - 1, p),
+                    };
+                    args.push(Arg {
                         param: ParamIdx::new(i),
                         value: Expr {
-                            kind: ExprKind::Local(p),
-                            ty: f.locals[p].ty,
+                            kind: ExprKind::Local(local),
+                            ty: self.fns[scope.f].locals[local].ty,
                             span: rest,
                         },
-                    })
-                    .collect();
-                args.extend(kept);
+                    });
+                }
             } else {
                 let here = self.fn_name(scope.f);
                 reported = Some(
@@ -2143,12 +2346,331 @@ impl<'ast> Resolver<'_, 'ast> {
                 ),
             );
         }
-        reported.is_none().then_some(StmtKind::Goto {
+        let then = self.resolve_then(scope, state, then, span);
+        let then = match (then, reported) {
+            (Ok(then), None) => then,
+            _ => return None,
+        };
+        Some(StmtKind::Goto {
             state,
             args,
             wake,
             else_,
+            then,
         })
+    }
+
+    /// What a `goto` into `state` says about its exits (proposal state-exits, 4). Its arms are
+    /// made states and resolved here, each in a scope that can capture the caller's names.
+    fn resolve_then(
+        &mut self,
+        scope: &Scope,
+        state: FnId,
+        then: Option<&ast::Then>,
+        span: Span,
+    ) -> Result<hir::Then, ErrorReported> {
+        let name = self.fn_name(state);
+        let target = &self.fns[state];
+        let declared = target.exits.iter().next().map_or(target.span, |e| e.span);
+        let exits: Vec<(Symbol, usize)> = target.exits.iter().map(|e| (e.name, e.values.len())).collect();
+        let Some(then) = then else {
+            if exits.is_empty() {
+                return Ok(hir::Then::None);
+            }
+            // A state with exits that goes to itself keeps them pending, and so does an arm that
+            // goes back to its home: it hands the return it took on (proposal, 6).
+            if state == scope.f {
+                return Ok(hir::Then::Pass);
+            }
+            if self.in_arm(scope) && self.fns[scope.f].arm.as_ref().is_some_and(|arm| arm.home == state) {
+                for frame in &self.frames {
+                    self.fns[frame.arm].arm.as_mut().expect("a frame is an arm's").keeps_return = true;
+                }
+                return Ok(hir::Then::Pass);
+            }
+            let list: Vec<String> = exits.iter().map(|&(e, _)| format!("`{}`", self.interner.get(e))).collect();
+            return Err(self.error(
+                Diagnostic::error(
+                    Code::ThenMissing,
+                    format!("`{name}` has exits, so this `goto` must say what happens on each"),
+                    span,
+                    "no `then`",
+                )
+                .with_secondary(declared, "exits declared here")
+                .with_help(format!("add `then {{ … }}` with an arm for each of {}", list.join(", "))),
+            ));
+        };
+        if exits.is_empty() {
+            let at = match then {
+                ast::Then::Arms(_, at) => *at,
+                ast::Then::Goto(stmt) => stmt.span,
+            };
+            return Err(self.error(
+                Diagnostic::error(
+                    Code::ThenMissing,
+                    format!("`{name}` has no exits, so this `then` never runs"),
+                    at,
+                    "nothing to handle",
+                )
+                .with_secondary(declared, "declared here, with no `exits`")
+                .with_help("leave out the `then`"),
+            ));
+        }
+        let mut by_exit: Vec<Option<WrittenArm>> = (0..exits.len()).map(|_| None).collect();
+        let mut reported = None;
+        match then {
+            ast::Then::Goto(stmt) => {
+                if exits.len() != 1 || exits[0].1 != 0 {
+                    return Err(self.error(
+                        Diagnostic::error(
+                            Code::ShortThen,
+                            format!("`then goto …` stands for the one arm of a state with one exit, with no values, and `{name}` has more"),
+                            stmt.span,
+                            "which exit is this for?",
+                        )
+                        .with_secondary(declared, "exits declared here")
+                        .with_help("write `then { exit => { … } }`, with an arm for each exit"),
+                    ));
+                }
+                by_exit[0] = Some((Vec::new(), ArmBody::Stmt(stmt), stmt.span));
+            }
+            ast::Then::Arms(arms, at) => {
+                for arm in arms {
+                    let symbol = self.interner.intern(&arm.exit.name);
+                    let Some(i) = exits.iter().position(|&(e, _)| e == symbol) else {
+                        reported = Some(
+                            self.error(
+                                Diagnostic::error(
+                                    Code::ArmsNotExhaustive,
+                                    format!("`{name}` has no exit `{}`", arm.exit.name),
+                                    arm.exit.span,
+                                    "no such exit",
+                                )
+                                .with_secondary(declared, "exits declared here"),
+                            ),
+                        );
+                        continue;
+                    };
+                    if let Some((_, _, first)) = &by_exit[i] {
+                        let first = *first;
+                        reported = Some(
+                            self.error(
+                                Diagnostic::error(
+                                    Code::ArmsNotExhaustive,
+                                    format!("exit `{}` is handled twice", arm.exit.name),
+                                    arm.exit.span,
+                                    "handled again here",
+                                )
+                                .with_secondary(first, "first handled here"),
+                            ),
+                        );
+                        continue;
+                    }
+                    let values = exits[i].1;
+                    let binds = match &arm.binds {
+                        ast::ArmBinds::Ignore(_) => vec![None; values],
+                        ast::ArmBinds::Each(binds) if binds.len() == values => binds.iter().map(Option::as_ref).collect(),
+                        ast::ArmBinds::Each(binds) => {
+                            let s = if values == 1 { "" } else { "s" };
+                            reported = Some(
+                                self.error(
+                                    Diagnostic::error(
+                                        Code::ArmsNotExhaustive,
+                                        format!(
+                                            "exit `{}` has {values} value{s}, and this arm binds {}",
+                                            arm.exit.name,
+                                            binds.len()
+                                        ),
+                                        arm.exit.span,
+                                        "a name or `_` for each value",
+                                    )
+                                    .with_secondary(declared, "exits declared here")
+                                    .with_help(format!("write `{}(..)` to ignore all of them", arm.exit.name)),
+                                ),
+                            );
+                            continue;
+                        }
+                    };
+                    by_exit[i] = Some((binds, ArmBody::Block(&arm.body), arm.span));
+                }
+                let missing: Vec<String> = by_exit
+                    .iter()
+                    .zip(&exits)
+                    .filter(|(arm, _)| arm.is_none())
+                    .map(|(_, &(e, _))| format!("`{}`", self.interner.get(e)))
+                    .collect();
+                if reported.is_none() && !missing.is_empty() {
+                    let s = if missing.len() == 1 { "" } else { "s" };
+                    reported = Some(
+                        self.error(
+                            Diagnostic::error(
+                                Code::ArmsNotExhaustive,
+                                format!("this `then` doesn't handle exit{s} {} of `{name}`", missing.join(", ")),
+                                *at,
+                                "an arm for each exit",
+                            )
+                            .with_secondary(declared, "exits declared here")
+                            .with_note("an arm says what runs once the state takes that exit"),
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(reported) = reported {
+            return Err(reported);
+        }
+        let next = self.sites.entry(state).or_default();
+        let site = hir::SiteIdx::new(*next as usize);
+        *next += 1;
+        let arms = by_exit
+            .into_iter()
+            .enumerate()
+            .map(|(i, arm)| {
+                let (binds, body, at) = arm.expect("every exit has an arm");
+                self.resolve_arm(scope, (state, site, span), hir::ExitIdx::new(i), &binds, body, at)
+            })
+            .collect();
+        Ok(hir::Then::Arms { site, arms })
+    }
+
+    /// An arm, made a state of its own named `caller.then.exit` (proposal state-exits, 5): its
+    /// parameters are the exit's values, `binds` naming them, and it captures what else it reads
+    /// from `scope`.
+    fn resolve_arm(
+        &mut self,
+        scope: &Scope,
+        (target, site, goto): (FnId, hir::SiteIdx, Span),
+        exit: hir::ExitIdx,
+        binds: &[Option<&ast::Ident>],
+        body: ArmBody,
+        span: Span,
+    ) -> FnId {
+        let caller = scope.f;
+        let home = self.fns[caller].arm.as_ref().map_or(caller, |arm| arm.home);
+        let def = &self.fns[target].exits[exit];
+        let base = format!("{}.then.{}", self.fn_name(caller), self.interner.get(def.name));
+        let values: Vec<(TyId, Span)> = def.values.iter().map(|v| (v.ty, v.span)).collect();
+        // A second `goto … then` in one state, to the same exit name, has its arms named apart.
+        let count = self.arm_names.entry((scope.module, base.clone())).or_default();
+        *count += 1;
+        let name = match *count {
+            1 => base,
+            n => format!("{}.then{n}.{}", self.fn_name(caller), self.interner.get(def.name)),
+        };
+        let underscore = self.interner.intern("_");
+        let mut names = Vec::new();
+        let mut locals = IndexVec::new();
+        for (&(ty, value_span), bind) in values.iter().zip(binds.iter().copied().chain(std::iter::repeat(None))) {
+            let (symbol, at) = match bind {
+                Some(ident) => (self.interner.intern(&ident.name), ident.span),
+                None => (underscore, value_span),
+            };
+            let local = locals.push(hir::Local {
+                name: symbol,
+                ty,
+                kind: LocalKind::Param,
+                span: at,
+            });
+            if bind.is_some() {
+                names.push((symbol, local));
+            }
+        }
+        let end = match body {
+            ArmBody::Block(block) => Span::new(block.span.file, block.span.hi.saturating_sub(1), block.span.hi),
+            ArmBody::Stmt(stmt) => Span::new(stmt.span.file, stmt.span.hi, stmt.span.hi),
+        };
+        let id = self.fns.push(Function {
+            kind: FnKind::State,
+            module: scope.module,
+            name: self.interner.intern(&name),
+            param_count: to_u32(values.len()),
+            effect: Effect::Repeatable,
+            ret: TyId::UNIT,
+            requires: Vec::new(),
+            exits: IndexVec::new(),
+            arm: Some(hir::ArmOf {
+                caller,
+                home,
+                target,
+                site,
+                goto,
+                exit,
+                captures: Vec::new(),
+                keeps_return: false,
+            }),
+            locals,
+            body: hir::Block { stmts: Vec::new(), end },
+            span,
+        });
+        self.frames.push(Frame {
+            arm: id,
+            caller: scope.clone(),
+        });
+        // An arm commits nothing (E0424), whatever is around its `goto`.
+        let commit = self.commit.take();
+        let mut arm_scope = Scope {
+            module: scope.module,
+            f: id,
+            names,
+        };
+        let body = match body {
+            ArmBody::Block(block) => self.resolve_block(&mut arm_scope, block),
+            ArmBody::Stmt(stmt) => {
+                let mut stmts = Vec::new();
+                self.resolve_stmts(&mut arm_scope, std::slice::from_ref(stmt), &mut stmts);
+                hir::Block { stmts, end }
+            }
+        };
+        self.commit = commit;
+        self.frames.pop();
+        self.fns[id].body = body;
+        id
+    }
+
+    /// `exit name(values)`: only in a state that declares the exit, with each value given once,
+    /// as in a call.
+    fn resolve_exit(&mut self, scope: &Scope, name: &ast::Ident, args: &[ast::Arg], span: Span) -> Option<StmtKind> {
+        let symbol = self.interner.intern(&name.name);
+        let f = &self.fns[scope.f];
+        let exit = f.exits.iter().position(|e| e.name == symbol);
+        let Some(exit) = exit else {
+            let here = self.fn_name(scope.f);
+            let why = match (f.kind, &f.arm) {
+                (FnKind::Sub, _) => format!("`{here}` is a sub, and only a state has exits"),
+                (FnKind::State, Some(_)) => "an arm has no exits of its own".to_string(),
+                (FnKind::State, None) if f.exits.is_empty() => format!("`{here}` declares no exits"),
+                (FnKind::State, None) => format!("`{here}` has no exit `{}`", name.name),
+            };
+            let diagnostic = match &f.arm {
+                Some(arm) => {
+                    let home = self.fn_name(arm.home);
+                    Diagnostic::error(Code::UndeclaredExit, why, name.span, "an arm can't exit")
+                        .with_note("an arm runs after its target exits, as a state of its own")
+                        .with_help(format!(
+                            "to take an exit of `{home}`, go back to it with `goto {home}(..)` and `exit` there"
+                        ))
+                }
+                None => Diagnostic::error(Code::UndeclaredExit, why, name.span, "not an exit of this state")
+                    .with_secondary(f.span, "declared here")
+                    .with_help(format!("declare it in the state's header: `exits {{ {}, }}`", name.name)),
+            };
+            self.resolve_args_for_errors(scope, args);
+            self.error(diagnostic);
+            return None;
+        };
+        let exit = hir::ExitIdx::new(exit);
+        let def = &f.exits[exit];
+        let defined = def.span;
+        let names: Vec<Symbol> = def.values.iter().map(|v| v.name).collect();
+        let (matched, reported) = self.match_args(scope, &name.name, Some(defined), &names, args, Some(span));
+        let args = matched
+            .into_iter()
+            .map(|(value, arg)| Arg {
+                param: ParamIdx::new(value),
+                value: self.resolve_expr(scope, &arg.value),
+            })
+            .collect();
+        reported.is_none().then_some(StmtKind::Exit { exit, args })
     }
 
     /// `goto abort(alarm: code)` or `goto restart(alarm: code)`, into a state the runtime

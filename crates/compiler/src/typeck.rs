@@ -19,8 +19,8 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, Expr, ExprKind, FieldValue, FnId, Function,
-        Guard, Hir, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, ExitIdx, Expr, ExprKind, FieldValue, FnId,
+        Function, Guard, Hir, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
@@ -64,6 +64,18 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         hir.consts[id].value = value;
     }
     for id in hir.fns.ids() {
+        // An arm's captured locals have its caller's types, which the caller, checked first,
+        // has given its `let`s.
+        if let Some(arm) = &hir.fns[id].arm {
+            let tys: Vec<(LocalId, TyId)> = arm
+                .captures
+                .iter()
+                .map(|&(l, c)| (l, hir.fns[arm.caller].locals[c].ty))
+                .collect();
+            for (l, ty) in tys {
+                hir.fns[id].locals[l].ty = ty;
+            }
+        }
         let f = &mut hir.fns[id];
         let mut locals = mem::take(&mut f.locals);
         let end = f.body.end;
@@ -128,6 +140,8 @@ enum Place {
     Component(TyId),
     /// The time `goto S(…) at …` waits until.
     Deadline,
+    /// A value of an exit of the state being checked: `exit name(value: …)`.
+    ExitValue { exit: Symbol, name: Symbol },
 }
 
 /// What a literal takes its type from (semantics 2.3), a quotient its scale (3.1), and `None`
@@ -260,6 +274,7 @@ impl Checker<'_> {
                 args,
                 wake,
                 else_,
+                then,
             } => {
                 let args = self.args(state, args);
                 let wake = wake.map(|wake| {
@@ -274,10 +289,15 @@ impl Checker<'_> {
                         args,
                         wake,
                         else_,
+                        then,
                     },
                     Err(reported) => StmtKind::Expr(error_expr(reported, span)),
                 }
             }
+            StmtKind::Exit { exit, args } => match self.exit_values(exit, args) {
+                Ok(args) => StmtKind::Exit { exit, args },
+                Err(reported) => StmtKind::Expr(error_expr(reported, span)),
+            },
             kind @ (StmtKind::Done | StmtKind::GotoRuntime { .. } | StmtKind::Asm { .. }) => kind,
         };
         Stmt { kind, span }
@@ -396,6 +416,7 @@ impl Checker<'_> {
             Place::Payload(option) => format!("`{}` holds `{ty}`", self.types.display(option)),
             Place::Component(vec) => format!("a component of `{}` is `{ty}`", self.types.display(vec)),
             Place::Deadline => format!("`goto` waits until a `time`, `{ty}`"),
+            Place::ExitValue { exit, name } => format!("value `{}` of exit `{}` is `{ty}`", self.name(name), self.name(exit)),
         }
     }
 
@@ -424,6 +445,7 @@ impl Checker<'_> {
             Place::Payload(option) => format!("the value of `{}` {is_in}", self.types.display(option)),
             Place::Component(vec) => format!("the components of `{}` are {has}", self.types.display(vec)),
             Place::Deadline => format!("`goto` waits until a time {has}"),
+            Place::ExitValue { exit, name } => format!("value `{}` of exit `{}` {is_in}", self.name(name), self.name(exit)),
         }
     }
 
@@ -1538,6 +1560,29 @@ impl Checker<'_> {
                 let (name, ty) = self.params[callee][arg.param.index()];
                 let value = self.value(arg.value, self.hint(ty));
                 let value = self.coerce(value, ty, Place::Param { callee, name });
+                if let ExprKind::Error(r) = value.kind {
+                    reported = Some(r);
+                }
+                Arg { param: arg.param, value }
+            })
+            .collect();
+        match reported {
+            Some(reported) => Err(reported),
+            None => Ok(args),
+        }
+    }
+
+    /// The values of `exit exit(…)`, each converted to its declared type.
+    fn exit_values(&mut self, exit: ExitIdx, args: Vec<Arg>) -> Result<Vec<Arg>, ErrorReported> {
+        let mut reported = None;
+        let def = &self.fns[self.f].exits[exit];
+        let (exit_name, values): (Symbol, Vec<(Symbol, TyId)>) = (def.name, def.values.iter().map(|v| (v.name, v.ty)).collect());
+        let args = args
+            .into_iter()
+            .map(|arg| {
+                let (name, ty) = values[arg.param.index()];
+                let value = self.value(arg.value, self.hint(ty));
+                let value = self.coerce(value, ty, Place::ExitValue { exit: exit_name, name });
                 if let ExprKind::Error(r) = value.kind {
                     reported = Some(r);
                 }

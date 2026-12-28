@@ -25,6 +25,8 @@ extern {
         "done" => Tok::Done,
         "else" => Tok::Else,
         "enum" => Tok::Enum,
+        "exit" => Tok::Exit,
+        "exits" => Tok::Exits,
         "false" => Tok::False,
         "for" => Tok::For,
         "goto" => Tok::Goto,
@@ -38,6 +40,7 @@ extern {
         "return" => Tok::Return,
         "state" => Tok::State,
         "sub" => Tok::Sub,
+        "then" => Tok::Then,
         "true" => Tok::True,
         "type" => Tok::Type,
         "var" => Tok::Var,
@@ -82,8 +85,17 @@ pub Module: Module = {
 }
 
 Item: Item = {
-    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" <requires:StateClause*> <body:Block> <hi:@R> => Item {
-        kind: ItemKind::State { name, params, requires, body },
+    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" <clauses:StateClause*> <body:Block> <hi:@R> => Item {
+        kind: {
+            let (mut requires, mut exits) = (Vec::new(), Vec::new());
+            for clause in clauses {
+                match clause {
+                    StateClause::Requires(r) => requires.push(r),
+                    StateClause::Exits(e) => exits.push(e),
+                }
+            }
+            ItemKind::State { name, params, requires, exits, body }
+        },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "sub" <name:Ident> "(" <params:Comma<Param>> ")" <effects:Ident*> <ret:("->" <TypeRef>)?> <body:Block> <hi:@R> => Item {
@@ -108,18 +120,31 @@ Item: Item = {
     },
 }
 
-// The clauses of a state's header, between its parameters and its body. Today only `requires`,
-// whose conditions must all hold: `requires { a, b }`. A bare `requires a` parses, so that
-// resolve can say how to write it (E0814).
-StateClause: RequiresClause = {
-    <lo:@L> "requires" "{" <conds:Comma<Expr>> "}" <hi:@R> => RequiresClause {
+// The clauses of a state's header, between its parameters and its body, in any order:
+// `requires { a, b }`, whose conditions must all hold, and `exits { … }`. A bare `requires a`
+// parses, so that resolve can say how to write it (E0814).
+StateClause: StateClause = {
+    <lo:@L> "requires" "{" <conds:Comma<Expr>> "}" <hi:@R> => StateClause::Requires(RequiresClause {
         conds,
         braced: true,
         span: Span::new(file, lo, hi),
-    },
-    <lo:@L> "requires" <cond:Expr> <hi:@R> => RequiresClause {
+    }),
+    <lo:@L> "requires" <cond:Expr> <hi:@R> => StateClause::Requires(RequiresClause {
         conds: vec![cond],
         braced: false,
+        span: Span::new(file, lo, hi),
+    }),
+    <lo:@L> "exits" "{" <exits:Comma<ExitDecl>> "}" <hi:@R> => StateClause::Exits(ExitsClause {
+        exits,
+        span: Span::new(file, lo, hi),
+    }),
+}
+
+// `locked(alt: Altitude)`, or `timed_out` with no values.
+ExitDecl: ExitDecl = {
+    <lo:@L> <name:Ident> <values:("(" <Comma<Param>> ")")?> <hi:@R> => ExitDecl {
+        name,
+        values: values.unwrap_or_default(),
         span: Span::new(file, lo, hi),
     },
 }
@@ -197,7 +222,18 @@ SimpleStmt: StmtKind = {
     <target:Postfix> "=" <value:Value> => StmtKind::Assign { target, value },
     "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
-    <GotoHead> => { let (state, args, rest, wait) = <>; StmtKind::Goto { state, args, rest, wait, else_: None } },
+    <GotoHead> => { let (state, args, rest, wait) = <>; StmtKind::Goto { state, args, rest, wait, else_: None, then: None } },
+    // `goto S(…) then goto X(…);`: the short form of one arm.
+    <head:GotoHead> <else_:("else" <Block>)?> "then" <lo:@L> <inner:GotoHead> <hi:@R> => {
+        let (state, args, rest, wait) = head;
+        let (s, a, r, w) = inner;
+        let inner = Stmt {
+            kind: StmtKind::Goto { state: s, args: a, rest: r, wait: w, else_: None, then: None },
+            span: Span::new(file, lo, hi),
+        };
+        StmtKind::Goto { state, args, rest, wait, else_, then: Some(Then::Goto(Box::new(inner))) }
+    },
+    "exit" <name:Ident> <args:("(" <Comma<Arg>> ")")?> => StmtKind::Exit { name, args: args.unwrap_or_default() },
     "@asm" <decls:("(" <Comma<AsmDecl>> ")")?> <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { decls: decls.unwrap_or_default(), op, operand }),
     <Expr> => StmtKind::Expr(<>),
 }
@@ -208,9 +244,34 @@ BlockStmt: StmtKind = {
     "for" <var:Ident> "in" <lo:Sum> ".." <hi:Sum> <body:Block> => StmtKind::For { var, lo, hi, body },
     "while" <cond:Expr> "bound" <bound:Expr> <body:Block> <else_:("else" <Block>)?> => StmtKind::While { cond, bound, body, else_ },
     // `goto S(…) else { … }`: the `else` runs when `S`'s `requires` doesn't hold.
-    <head:GotoHead> "else" <else_:Block> => { let (state, args, rest, wait) = head; StmtKind::Goto { state, args, rest, wait, else_: Some(else_) } },
+    <head:GotoHead> "else" <else_:Block> => { let (state, args, rest, wait) = head; StmtKind::Goto { state, args, rest, wait, else_: Some(else_), then: None } },
+    // `goto S(…) [else { … }] then { arms }`: the arms run after `S` takes an exit.
+    <head:GotoHead> <else_:("else" <Block>)?> "then" <lo:@L> "{" <arms:ThenArm*> "}" <hi:@R> => {
+        let (state, args, rest, wait) = head;
+        StmtKind::Goto { state, args, rest, wait, else_, then: Some(Then::Arms(arms, Span::new(file, lo, hi))) }
+    },
     "commit" <Block> => StmtKind::Commit(<>),
     Match => StmtKind::Expr(<>),
+}
+
+// One arm of a `then`, with an optional comma after it.
+ThenArm: ThenArm = {
+    <lo:@L> <exit:Ident> <binds:("(" <ArmBinds> ")")?> "=>" <body:Block> <hi:@R> ","? => ThenArm {
+        exit,
+        binds: binds.unwrap_or(ArmBinds::Each(Vec::new())),
+        body,
+        span: Span::new(file, lo, hi),
+    },
+}
+
+ArmBinds: ArmBinds = {
+    <Comma<ArmBind>> => ArmBinds::Each(<>),
+    <lo:@L> ".." <hi:@R> => ArmBinds::Ignore(Span::new(file, lo, hi)),
+}
+
+ArmBind: Option<Ident> = {
+    <Ident> => Some(<>),
+    "_" => None,
 }
 
 If: StmtKind = {

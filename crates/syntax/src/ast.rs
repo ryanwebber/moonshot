@@ -29,6 +29,9 @@ pub enum ItemKind {
         /// meet, every one of them. One clause, but the parser takes several, and bare ones, for
         /// resolve to report (E0814).
         requires: Vec<RequiresClause>,
+        /// `exits { locked(alt: Altitude), timed_out }`: the ways the state can end, each taken
+        /// by `exit`. One clause, but the parser takes several, for resolve to report (E0814).
+        exits: Vec<ExitsClause>,
         body: Block,
     },
     Sub {
@@ -179,6 +182,13 @@ pub enum StmtKind {
         rest: Option<Span>,
         wait: Option<(Ident, Expr)>,
         else_: Option<Block>,
+        /// `then { … }` or `then goto X(…);`: what runs after `S` takes one of its exits.
+        then: Option<Then>,
+    },
+    /// `exit name(values)`: ends a state that declares the exit, with these values.
+    Exit {
+        name: Ident,
+        args: Vec<Arg>,
     },
     /// `if c { … } else { … }`. An `else if` is an `else` block holding one `if`.
     If {
@@ -533,6 +543,56 @@ pub(crate) fn prepend<T>(first: T, rest: Option<Vec<T>>) -> Vec<T> {
     let mut v = rest.unwrap_or_default();
     v.insert(0, first);
     v
+}
+
+/// A clause of a state's header, as the parser meets them.
+#[derive(Debug, Clone)]
+pub enum StateClause {
+    Requires(RequiresClause),
+    Exits(ExitsClause),
+}
+
+/// `exits { … }` in a state's header.
+#[derive(Debug, Clone)]
+pub struct ExitsClause {
+    pub exits: Vec<ExitDecl>,
+    pub span: Span,
+}
+
+/// One exit: `locked(alt: Altitude)`, or `timed_out` with no values.
+#[derive(Debug, Clone)]
+pub struct ExitDecl {
+    pub name: Ident,
+    pub values: Vec<Param>,
+    pub span: Span,
+}
+
+/// What follows a `goto` into a state with exits.
+#[derive(Debug, Clone)]
+pub enum Then {
+    /// `then { locked(alt) => { … } timed_out => { … } }`.
+    Arms(Vec<ThenArm>, Span),
+    /// `then goto X(…);`, the one arm of a target with a single exit that has no values. The
+    /// statement is that `goto`.
+    Goto(Box<Stmt>),
+}
+
+/// `locked(alt, _) => { … }`, `locked(..) => { … }` or `timed_out => { … }`.
+#[derive(Debug, Clone)]
+pub struct ThenArm {
+    pub exit: Ident,
+    pub binds: ArmBinds,
+    pub body: Block,
+    pub span: Span,
+}
+
+/// The names an arm gives an exit's values, in order.
+#[derive(Debug, Clone)]
+pub enum ArmBinds {
+    /// `name(a, _)`, or just `name`: one for each value, `None` for `_`.
+    Each(Vec<Option<Ident>>),
+    /// `name(..)`: none of them.
+    Ignore(Span),
 }
 
 /// `requires { a, b }` in a state's header, or the bare `requires a`, which is an error.

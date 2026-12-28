@@ -20,6 +20,11 @@ and on restart model part 3 (`requires` on states, `goto … else`).
   (section 14, step 1). Semantics 6.6 describes them, E0815 is new, and examples/abort.moon shows
   them. Until phase 4, an abort ends at the test runtime's `EXIT`, with no `safe:` sub or P00
   yet (docs/implementation-plan.md, phase 4).
+- **Part 2, built** (t:state-exits-2-exits-then): sections 3–6 and 13, `exits`, `exit`,
+  `goto … then` and arms (section 14, step 2). Semantics 6.7 describes them, E0420–E0426 are
+  new, examples/exits.moon shows the radar-lock wait, and `moonshot report` lists each state's
+  return area and what each `goto … then` saves. `exit` in an arm is E0422: an arm has no exits
+  of its own. `after` and `at` stay until part 3.
 
 ## 1. Why
 
@@ -47,7 +52,7 @@ mentions, which are taken when the `goto` ran and saved with the target. It can'
 every path through it ends in `goto`, `done`, `abort` or `restart`. A restart in an arm runs the
 arm again.
 
-## 3. Declaring exits
+## 3. Declaring exits (built)
 
 ```moonshot
 state await_lock(until: time) exits {
@@ -133,7 +138,7 @@ state descent(
 - A program test parses this layout, so the grammar can't quietly lose it.
 - If headers still get unwieldy, a better syntax is future work, not part of this proposal.
 
-## 4. Entering a state that has exits
+## 4. Entering a state that has exits (built)
 
 ```moonshot
 goto await_lock(until: $clock::now() + 5s) then {
@@ -174,7 +179,7 @@ goto await_lock(until: $clock::now() + t) else {
 
 Part 3's rules for `else` are unchanged.
 
-## 5. Arms
+## 5. Arms (built)
 
 An arm is code that runs after the target exits. The compiler makes each arm a **state of its
 own, with no name**, written where it's used. Its rules follow from that:
@@ -201,7 +206,7 @@ that shows.
 **Diagnostics name arms by place:** `descent.then.locked` (the state, `then`, the exit), in
 errors, restart traces, `restart-at:` lines and the DSKY's restart display.
 
-## 6. What's saved, and why it's bounded
+## 6. What's saved, and why it's bounded (built)
 
 - **A `goto … then` saves a return.** Along with the target's arguments, it saves which call site
   it came from (one word) and the caller values that site's arms use.
@@ -326,7 +331,7 @@ state.
   It fits the arm machinery. **To be discussed once exits are built**, alongside phase 4's
   `on_error`, so there's one way to do it.
 
-## 13. New diagnostics (codes provisional)
+## 13. New diagnostics (built)
 
 | Code | Rule |
 |---|---|

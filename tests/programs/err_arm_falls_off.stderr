@@ -1,0 +1,10 @@
+error[E0423]: arm `main.then.elapsed` can reach its end without leaving
+  --> tests/programs/err_arm_falls_off.moon:10:9
+   |
+10 |         }
+   |         ^ a path gets here
+   |
+   = note: an arm is a state of its own, so there's nothing after it to go on to
+   = help: end every path with a `goto`, `done;`, `goto abort(…)` or `goto restart(…)`
+
+error: could not compile: 1 error

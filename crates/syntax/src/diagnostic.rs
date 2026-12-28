@@ -140,6 +140,23 @@ codes! {
     /// A word in a sub's effects list that isn't an effect, or one written twice.
     BadEffect = "E0413",
 
+    // Exits, `then` and arms (proposal state-exits, sections 3-6).
+    /// A `goto` into a state with exits that has no `then`, or a `then` where the target has none.
+    ThenMissing = "E0420",
+    /// `then` arms that miss an exit, handle one twice, name one the target doesn't have, or
+    /// bind the wrong number of its values.
+    ArmsNotExhaustive = "E0421",
+    /// `exit` in a state that doesn't declare that exit, or an exit declared twice.
+    UndeclaredExit = "E0422",
+    /// A path through an arm that doesn't end in `goto`, `done`, `abort` or `restart`.
+    ArmFallsOff = "E0423",
+    /// `commit`, or a `once` action, in an arm.
+    CommitInArm = "E0424",
+    /// A cycle of `goto … then`: a state called with `then` from inside itself.
+    ThenCycle = "E0425",
+    /// `then goto X(…);` where the target hasn't exactly one exit, with no values.
+    ShortThen = "E0426",
+
     // Control flow.
     /// `return` in a state.
     ReturnInState = "E0501",
@@ -190,8 +207,8 @@ codes! {
     GotoElseFallsThrough = "E0812",
     /// A `goto … else` into a state with no `requires`.
     GotoElseNoRequires = "E0813",
-    /// A `requires` written without its braces, `requires a`, or a second `requires` clause: a
-    /// state has one, `requires { a, b }`.
+    /// A `requires` written without its braces, `requires a`, or a second `requires` or `exits`
+    /// clause: a state has one of each, `requires { a, b }`.
     RequiresClause = "E0814",
     /// `goto abort(…)` or `goto restart(…)` with `after` or `at`: the runtime's states don't
     /// wait.

@@ -27,7 +27,7 @@ the analyses.
 | E0106 | A module (`$name::`) must exist | `err_unknown_module` |
 | E0107 | A parameter is declared once | `err_duplicate_parameter` |
 | E0108 | A state can't be called; states are entered with `goto` (phase 3) | `err_call_to_state` |
-| E0109 | `main` must be a state with no parameters and no `requires`: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters`, `err_requires_on_main` |
+| E0109 | `main` must be a state with no parameters, no `requires` and no `exits`: the program starts there with nothing to give it and nothing to come back to | `err_main_is_a_sub`, `err_main_has_parameters`, `err_requires_on_main`, `err_main_has_exits` |
 | E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch`, `err_match_arm_types`, `err_record_type` |
 | E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand. A state's parameters are read-only too: `goto` gives the next state new ones | `err_assign_to_let`, `err_asm_writes_parameter`, `err_assign_state_param` |
 | E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). A ranged type (semantics 2.5) also holds every value the other range has: a wider one needs `clamp` or `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp`, `err_match_arm_types`, `err_const_type`, `err_ranged_types` |
@@ -77,6 +77,13 @@ the analyses.
 | E0411 | A sub that commits an action is declared `once`: `sub f(…) once -> T` | `err_commit_in_repeatable_sub` |
 | E0412 | Nothing can fail between a committed action and the state's `goto` or `done`: no check range analysis keeps, no call to a sub that can fail. That includes the `goto`'s arguments and `at` time, later statements in the same `commit` block, and, in a `once` sub, what follows its action up to its `return` (semantics 6.4). A `goto restart` there is a failure too: the restart runs the state again (semantics 6.6) | `err_could_fire_twice`, `err_restart_after_commit` |
 | E0413 | The effects between a sub's `)` and `->` are known words (only `once` today), each written once; `repeatable` is the default and isn't written | `err_bad_effect` |
+| E0420 | A `goto` to a state with exits has a `then` saying what happens on each, and one to a state with none has no `then`. A state with exits that goes to itself, or an arm that goes back to its own state, hands the pending return on and writes no `then` (semantics 6.7) | `err_then_missing` |
+| E0421 | The arms of a `then` handle each of the target's exits exactly once, and only those, each binding a name or `_` for every value of its exit, or `..` for none | `err_arms_not_exhaustive` |
+| E0422 | `exit name(…)` names an exit of the state it's in, which declares each exit once. An arm or a sub has no exits. The values are given like a `goto`'s arguments, and checked with the same codes | `err_undeclared_exit` |
+| E0423 | Every path through an arm ends in `goto`, `done`, `goto abort(…)` or `goto restart(…)`: an arm is a state of its own, with nothing after it (found on MIR, as for E0503) | `err_arm_falls_off` |
+| E0424 | An arm commits no action: no `commit`, no `once` call and no plain `@asm` in it. A restart reruns the arm from its start | `err_commit_in_arm` |
+| E0425 | No state reaches itself through `goto … then`s, from a state or an arm of it to the target: each saves a return until the target exits, so a cycle would need unbounded memory | `err_then_cycle` |
+| E0426 | `then goto X(…);` is only for a target with one exit that carries no values | `err_short_then` |
 | **Control flow** | | |
 | E0501 | A state ends with `done` or `goto`, never `return` | `err_return_in_state` |
 | E0502 | Only a state can be `done` | `err_done_in_sub` |
@@ -101,7 +108,7 @@ the analyses.
 | E0811 | A plain `goto` into a state with a `requires` must be proven to meet it, by range analysis or by an `if` around it that tests the same thing; otherwise write `goto S(…) else { … }` (semantics 6.5) | `err_requires_unproven` |
 | E0812 | Every path through a `goto … else` block leaves the state, by `goto` (perhaps to `abort` or `restart`) or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
 | E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
-| E0814 | A state's `requires` is one braced list, `requires { a, b }`: not a bare `requires a`, and not given twice (semantics 6.5) | `err_requires_clause` |
+| E0814 | A state's `requires` is one braced list, `requires { a, b }`: not a bare `requires a`, and not given twice (semantics 6.5). Its `exits` is one braced list too, given once | `err_requires_clause`, `err_exits_clause` |
 | E0815 | A `goto abort` or `goto restart` doesn't wait: no `after` or `at` (semantics 6.6) | `err_goto_runtime_waits` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |

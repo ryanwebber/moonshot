@@ -1,0 +1,9 @@
+error[E0109]: `main` has exits, but nothing goes to it to say what happens on them
+ --> tests/programs/err_main_has_exits.moon:3:7
+  |
+3 | state main () exits { over, } {
+  |       ^^^^ the program starts here
+  |
+  = help: declare it `state main () { … }`
+
+error: could not compile: 1 error

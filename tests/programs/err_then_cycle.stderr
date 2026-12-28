@@ -1,0 +1,10 @@
+error[E0425]: these `goto … then`s go round in a cycle: `ping` → `pong` → `ping`
+  --> tests/programs/err_then_cycle.moon:17:5
+   |
+17 |     goto ping(n: n) then {
+   |     ^^^^^^^^^^^^^^^^^^^^^^ this one closes it
+   |
+   = note: each `goto … then` saves a return until its target exits, so a cycle would need unbounded memory
+   = help: an arm can go back to its own state with no `then`, `goto state(..)`, which hands the same return on
+
+error: could not compile: 1 error

@@ -2,7 +2,9 @@
 //! `json` are two renderings of the same `Report`, and tests read the struct.
 //!
 //! Today it has the checks: each one range analysis couldn't remove, where it is, and why it
-//! stays (semantics 3.2). Memory, timing, capacity and what the build trusts are later phases'.
+//! stays (semantics 3.2), and the returns: what each `goto … then` saves with its target
+//! (proposal state-exits, 5). Memory, timing, capacity and what the build trusts are later
+//! phases'.
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -11,10 +13,11 @@ use syntax::{SourceMap, Span};
 use crate::{
     alarm::Check,
     analysis::ranges::{CheckRecord, Doubt, Facts, Outcome, Values},
-    hir::Guard,
+    exits::Returns,
+    hir::{Guard, Hir},
     mir::{BodyId, Mir},
     symbol::Interner,
-    types::Num,
+    types::{Num, Types},
 };
 
 /// What one build of a program found.
@@ -24,6 +27,96 @@ pub struct Report {
     pub checks: Vec<CheckLine>,
     /// How many checks range analysis proved can't fail, and compiled without them.
     pub removed: usize,
+    /// Each state with exits, in the order they're defined.
+    pub returns: Vec<ReturnArea>,
+}
+
+/// What a state with exits keeps of its callers: the words its parameters have for a pending
+/// return, and what each `goto … then` to it puts there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnArea {
+    pub state: String,
+    /// The site word and the largest set any site saves.
+    pub words: u32,
+    pub sites: Vec<ReturnSite>,
+}
+
+/// One `goto … then`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnSite {
+    pub at: Location,
+    /// The state or arm it's in.
+    pub body: String,
+    /// What it saves, with the words of each.
+    pub saved: Vec<(Saved, u32)>,
+}
+
+/// One thing a `goto … then` saves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saved {
+    /// Which site it is, for `exit` to go back to.
+    Site,
+    /// A value of the caller's that an arm reads.
+    Value(String),
+    /// The pending return of the state named, which an arm hands on.
+    Return(String),
+}
+
+impl std::fmt::Display for Saved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Saved::Site => f.write_str("the site"),
+            Saved::Value(name) => write!(f, "`{name}`"),
+            Saved::Return(state) => write!(f, "the return of `{state}`"),
+        }
+    }
+}
+
+/// Where `span` starts.
+fn location(sources: &SourceMap, span: Span) -> Location {
+    let (line, column) = sources.file(span.file).line_col(span.lo);
+    Location {
+        file: sources.file(span.file).name.clone(),
+        line,
+        column,
+    }
+}
+
+/// The returns of a program: each state with exits, and its sites.
+#[must_use]
+pub fn returns(hir: &Hir, returns: &Returns, types: &Types, interner: &Interner, sources: &SourceMap) -> Vec<ReturnArea> {
+    hir.fns
+        .iter_enumerated()
+        .filter(|(_, f)| !f.exits.is_empty())
+        .map(|(id, _)| {
+            let sites = returns
+                .sites(id)
+                .iter()
+                .map(|site| {
+                    let caller = &hir.fns[site.caller];
+                    let mut saved = vec![(Saved::Site, 1)];
+                    for &(local, _) in &site.saved {
+                        let local = &caller.locals[local];
+                        saved.push((Saved::Value(interner.get(local.name).to_string()), types.words(local.ty)));
+                    }
+                    if site.ret.is_some() {
+                        let words = 1 + returns.area(site.home).map_or(0, |ty| types.words(ty));
+                        saved.push((Saved::Return(hir.qualified_name(site.home, interner)), words));
+                    }
+                    ReturnSite {
+                        at: location(sources, site.span),
+                        body: hir.qualified_name(site.caller, interner),
+                        saved,
+                    }
+                })
+                .collect();
+            ReturnArea {
+                state: hir.qualified_name(id, interner),
+                words: 1 + returns.area(id).map_or(0, |ty| types.words(ty)),
+                sites,
+            }
+        })
+        .collect()
 }
 
 /// A check in the code, and why it couldn't be removed.
@@ -64,7 +157,7 @@ impl Report {
     /// A check whose test is made of several (both ends of a range) is one line: it's removed
     /// when every part is, and always fails when some part does.
     #[must_use]
-    pub fn new(facts: &Facts, mir: &Mir, interner: &Interner, sources: &SourceMap) -> Report {
+    pub fn new(facts: &Facts, mir: &Mir, returns: Vec<ReturnArea>, interner: &Interner, sources: &SourceMap) -> Report {
         let mut sites: Vec<Site> = Vec::new();
         let mut index: HashMap<(BodyId, Span, Check), usize> = HashMap::new();
         for record in facts.checks() {
@@ -82,13 +175,8 @@ impl Report {
             .into_iter()
             .filter_map(|site| {
                 let (fails, why) = site.kept?;
-                let (line, column) = sources.file(site.span.file).line_col(site.span.lo);
                 let line = CheckLine {
-                    at: Location {
-                        file: sources.file(site.span.file).name.clone(),
-                        line,
-                        column,
-                    },
+                    at: location(sources, site.span),
                     body: interner.get(mir.bodies[site.body].name).to_string(),
                     source: sources
                         .text(site.span)
@@ -109,6 +197,7 @@ impl Report {
         Report {
             checks: checks.into_iter().map(|(_, line)| line).collect(),
             removed,
+            returns,
         }
     }
 
@@ -171,6 +260,37 @@ impl Report {
             );
             let _ = writeln!(out, "    {}", why(c.check, c.fails, c.why));
         }
+        if !self.returns.is_empty() {
+            let words: u32 = self.returns.iter().map(|r| r.words).sum();
+            let _ = writeln!(
+                out,
+                "Returns: {} {} with exits, {words} {} for what `goto … then` saves",
+                self.returns.len(),
+                plural(self.returns.len(), "state", "states"),
+                plural(words as usize, "word", "words"),
+            );
+        }
+        for r in &self.returns {
+            let _ = writeln!(
+                out,
+                "  {}: {} {}",
+                r.state,
+                r.words,
+                plural(r.words as usize, "word", "words")
+            );
+            for site in &r.sites {
+                let saved: Vec<String> = site.saved.iter().map(|(what, words)| format!("{what} {words}")).collect();
+                let _ = writeln!(
+                    out,
+                    "    {}:{}:{} in {}: {}",
+                    site.at.file,
+                    site.at.line,
+                    site.at.column,
+                    site.body,
+                    saved.join(", ")
+                );
+            }
+        }
         out
     }
 
@@ -204,9 +324,53 @@ impl Report {
         if !self.checks.is_empty() {
             out.push_str("\n  ");
         }
-        let _ = write!(out, "],\n  \"removed\": {}\n}}\n", self.removed);
+        let _ = write!(out, "],\n  \"removed\": {},\n  \"returns\": [", self.removed);
+        for (i, r) in self.returns.iter().enumerate() {
+            let sites: Vec<String> = r
+                .sites
+                .iter()
+                .map(|site| {
+                    let saved: Vec<String> = site
+                        .saved
+                        .iter()
+                        .map(|(what, words)| {
+                            let what = match what {
+                                Saved::Site => "\"kind\": \"site\"".to_string(),
+                                Saved::Value(name) => format!("\"kind\": \"value\", \"name\": {}", string(name)),
+                                Saved::Return(state) => format!("\"kind\": \"return\", \"state\": {}", string(state)),
+                            };
+                            format!("{{{what}, \"words\": {words}}}")
+                        })
+                        .collect();
+                    format!(
+                        "{{\"file\": {}, \"line\": {}, \"column\": {}, \"body\": {}, \"saved\": [{}]}}",
+                        string(&site.at.file),
+                        site.at.line,
+                        site.at.column,
+                        string(&site.body),
+                        saved.join(", ")
+                    )
+                })
+                .collect();
+            let _ = write!(
+                out,
+                "{}\n    {{\"state\": {}, \"words\": {}, \"sites\": [{}]}}",
+                if i == 0 { "" } else { "," },
+                string(&r.state),
+                r.words,
+                sites.join(", ")
+            );
+        }
+        if !self.returns.is_empty() {
+            out.push_str("\n  ");
+        }
+        out.push_str("]\n}\n");
         out
     }
+}
+
+fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 { one } else { many }
 }
 
 /// The records of one check, as they're merged.
