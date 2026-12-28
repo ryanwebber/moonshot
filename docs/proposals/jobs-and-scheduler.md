@@ -5,7 +5,7 @@ and 9's programs and abort, which are marked unsettled, before phase 4 starts. N
 crew dialogue are phase 7's (5.2). It replaces docs/proposals/programs-and-jobs.md, which assumed
 Luminary's Executive, Waitlist and restart groups would stay. It builds on restart-model.md (a
 state is its parameters) and state-exits.md (exits, arms, waits as states). Section 12 records the
-decisions.
+decisions, and the one question still open.
 
 **Headline: `job`, `task` and `program` are declarations; what they do is library code.** A job
 holds its states, a task its subs, and a program lists its jobs and tasks:
@@ -13,8 +13,10 @@ holds its states, a task its subs, and a program lists its jobs and tasks:
 ```moonshot
 job ROD(priority: 22, on_error: OnError::Restart) {
     state start () {
-        goto hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());
+        goto await_rate(polls: 0) then goto hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());
     }
+
+    state await_rate (polls: int) requires { polls < 10 } exits { valid, } { … }
 
     state hold (commanded: Cmd, clicks_seen: int) { … }
 }
@@ -45,9 +47,17 @@ sample, erasable for scheduling falls from 381 words to about 70.
 
 ## 1. The surface, in samples
 
-Every sample follows today's rules and house style. Subs a sample uses but doesn't define, such as
-`braking_thrust`, are program code not shown; `$lm::`, `$dps::`, `$lr::` are illustrative runtime
-bindings.
+Every sample follows today's rules and house style. What's new is only what this proposal adds:
+the `job`, `task` and `program` blocks, module-level `var`, `@budget` on a task's `run`
+(semantics 12.2), the `Job`, `Task`, `Program` and `OnError` values, the `$core::` intrinsics, and
+`<stdlib>`'s `$program::select` and `$task::schedule_at`. Everything else parses with today's
+parser and follows today's rules: with the blocks taken apart into module-level states and subs,
+each sample parses at 15a2546, except 5.2's sketch, which says what it lacks. 1.1's `BRAKING`
+and `ROD`, with stub subs for the bindings and the shared data, also compile: the once rule, the
+`requires` proofs and the exits hold as 1.1 says. Subs a sample uses but doesn't define, such as
+`braking_thrust`, are program code not shown. Of the runtime bindings only `$clock::now` is callable today;
+`$dps::engine_on` is declared in runtime/interface.moon as an output, which no program can call
+yet, and `$lm::`, `$lr::`, `$dps::set_thrust` and `$dps::trim_gimbal` are illustrative.
 
 ### 1.1 Descent: P63 and P66, a task, four jobs
 
@@ -57,6 +67,7 @@ type Cmd = Rate in -10.0m/s .. 1.0m/s;
 type Altitude = dp<B24, m> in 0.0m .. 30_000.0m;
 
 const CLICK: sp<B0, m/s> = ~0.3048m/s;     // 1 ft/s a ROD click
+const ALM_NO_RADAR: int = 0o1521;
 
 var altitude_rate: Option<Rate> = None;    // written by RADAR (interrupt)
 var altitude: Altitude = 15_000.0m;        // written by SERVICER
@@ -74,6 +85,7 @@ job SERVICER(priority: 20, on_error: OnError::Restart) {
 
 job BRAKING(priority: 21) {               // on_error: Abort, the default
     state start () {
+        $dps::engine_on();                     // a latch: repeatable
         goto guide(clicks_seen: $lm::rod_clicks(), due: $clock::now() + 2s);
     }
 
@@ -81,19 +93,40 @@ job BRAKING(priority: 21) {               // on_error: Abort, the default
         if $lm::att_hold() and $lm::rod_clicks() != clicks_seen {
             goto $program::select(next: P66);  // Luminary's P64 to P66, at a guidance pass
         }
+        // What can fail comes before the commit; the goto after it can't fail.
+        let pulses = gimbal_pulses(alt: altitude);
         $dps::set_thrust(value: braking_thrust(alt: altitude));
+        commit $dps::trim_gimbal(pulses: pulses);  // once: each pulse moves the gimbal
         goto wait_until(time: due) then goto guide(due: due + 2s, ..);
     }
 }
 
 job ROD(priority: 22, on_error: OnError::Restart) {
     state start () {
-        goto hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());
+        goto await_rate(polls: 0) then goto hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());
+    }
+
+    // RADAR's first sample, after the select armed it: ten polls, then an abort.
+    state await_rate (polls: int) requires { polls < 10 } exits { valid, } {
+        match altitude_rate {
+            Some(_) => {
+                exit valid;
+            }
+            None => {
+                goto wait(for: 10cs) then {
+                    elapsed => {
+                        goto await_rate(polls: polls + 1) else {
+                            goto abort(alarm: ALM_NO_RADAR);
+                        }
+                    },
+                }
+            }
+        }
     }
 
     state hold (commanded: Cmd, clicks_seen: int) {
         let clicks = $lm::rod_clicks();
-        let cmd: Cmd = saturate(commanded + CLICK * wrap(clicks - clicks_seen));
+        let cmd: Cmd = saturate((commanded + CLICK * wrap(clicks - clicks_seen)) as Cmd);
         $dps::set_thrust(value: rod_thrust(cmd: cmd, measured: altitude_rate));
         goto wait(for: 200ms) then goto hold(commanded: cmd, clicks_seen: clicks);
     }
@@ -107,8 +140,9 @@ task RADAR(every: 100ms) {
 }
 
 job SAFING(priority: 30, on_error: OnError::Restart) {
+    // Repeatable: a restart in it runs it again. No commit, so no `trim_gimbal` (2.4).
     state start () {
-        $dps::set_thrust(value: 4_500.0N);     // repeatable: a restart in it runs it again
+        $dps::set_thrust(value: 4_500.0N);
         goto $program::select(next: P00);
     }
 }
@@ -125,24 +159,46 @@ state main () {
 }
 ```
 
+`trim_gimbal` stands for an incremental output, declared `once` in its binding: a repeat moves the
+gimbal twice. `engine_on` and `set_thrust` write absolute values, so they're repeatable.
+
 What the compiler finds:
 - **Roots**: `MAIN` (`<stdlib>`'s job for `main`), `SERVICER`, `BRAKING`, `ROD`, `RADAR` and
   `SAFING`.
-- **Owners**: `cycle`, `guide` and `hold` are private to their blocks; `wait_until`, `wait` and
-  `select` are module-level, so each job that reaches them gets its own copy.
+- **Owners**: `cycle`, `guide`, `await_rate` and `hold` are private to their blocks; `wait_until`,
+  `wait` and `select` are module-level, so each job that reaches them gets its own copy.
 - **Overlay**: `BRAKING`, `ROD` and `SAFING` share no program, so they share a slot and frames.
 - **One writer per program**: the throttle by `BRAKING` in P63, `ROD` in P66 and `SAFING` in
   ENGINE_SAFE; `altitude` by `SERVICER`, `altitude_rate` by `RADAR`.
-- **Resume tables**, in block order: `SERVICER`'s `start`, `cycle`, its copy of `wait_until` and
-  the arm: four points. `ROD`'s likewise; `BRAKING`'s adds its copy of `select`; `SAFING`'s is its
-  `start` and its copy of `select`.
+- **The once rule** (E0412): `guide`'s one action is `trim_gimbal`. What can fail comes before
+  it: `gimbal_pulses`, `braking_thrust` and the select test. After it comes only the `goto` into
+  `wait_until` with `time: due`, which can't fail; `due + 2s` is in the arm, a state of its own.
+  `SAFING` can't call `trim_gimbal` at all: an abort program's job has no `commit` (2.4).
+- **`requires`** (E0811): `start`'s `goto await_rate(polls: 0)` is proven by range analysis.
+  The arm's `polls + 1` isn't, since a state's own `requires` proves nothing about its next
+  `goto`, so it has an `else`, which aborts.
+- **Exits**: `await_rate` has one exit, so `start` writes its arm in the `then goto` form. It
+  waits in an arm of its own and goes back with `goto await_rate(…)` and no `then`, which hands
+  `start`'s return on. `ROD`'s copy of `wait` has two sites, `await_rate`'s and `hold`'s.
+- **Resume tables**, in block order: `SERVICER`'s `start`, `cycle`, the arm and its copy of
+  `wait_until`: four points. `BRAKING`'s `start`, `guide`, the arm and its copies of `wait_until`
+  and `select`: five. `ROD`'s `start`, its arm, `await_rate`, its arm, `hold`, its arm and its
+  copy of `wait`: seven. `SAFING`'s `start` and its copy of `select`: two. A `commit` adds no
+  point.
 - **Fields**: `RADAR`'s `run` fits 150 MCT and does only what interrupt code may (2.4); P66's CPU
   load is within 85%.
 
 At `guide`'s `select`, one save ends `BRAKING`, starts `ROD`, leaves `SERVICER` alone and arms
-`RADAR` (3.3). A restart before it stays in P63; one after is in P66 with `ROD` at its `start`. A
-failed check in `BRAKING` aborts: the alarm is recorded and ENGINE_SAFE is selected, which stops
-`SERVICER` and `BRAKING` and starts `SAFING`.
+`RADAR` (3.3). A restart before it stays in P63; one after is in P66 with `ROD` at its `start`.
+The select comes before the trim, so the pass that changes program trims nothing. A GOJAM after
+`trim_gimbal` and before `guide`'s save repeats the pulse: that's the hardware window semantics
+6.4 accepts, and no yield point goes in it (3.4).
+
+`ROD` begins by waiting for `RADAR`'s first sample. If ten polls see none, the `else` aborts. A
+failed check in `BRAKING`, or that abort, records the alarm and selects ENGINE_SAFE, which stops
+`SERVICER` and whichever of `BRAKING` and `ROD` runs, and starts `SAFING` in the slot they share.
+A `ROD` stopped while it waits in `await_rate` never takes the arm: its return is dropped with it
+(3.4).
 
 ### 1.2 A one-shot scheduled task
 
@@ -332,7 +388,10 @@ job's entry is its `start`, a task's code its `run`, a program's jobs and tasks 
   argument. A `run` without one must fit 1 ms, as semantics 8.2 says.
 - **A declaration is checked where it's written**:
   - A job's block holds states and subs, and has a state called `start`, with no parameters. A job
-    is a singleton: its entry takes no parameters, and nothing starts a second instance.
+    is a singleton: its entry takes no parameters, and nothing starts a second instance. `start`
+    has no `requires` and no `exits`, as `main` has neither (E0109): no `goto` enters it. The
+    intrinsics, a select and the restart walk do, with no arguments to check and no arms to
+    return to.
   - A task's block holds subs only, and has one called `run`, with no parameters and no return;
     what it reaches obeys 2.4 and fits its `@budget`.
   - Anything else in a block is an error: a `type`, `const`, `enum` or `var`, or a nested `job`,
@@ -367,7 +426,9 @@ job's entry is its `start`, a task's code its `run`, a program's jobs and tasks 
 These are semantics 8's checks, now applied per root:
 - **Interrupt code** (what a task reaches) has no `goto`, `wait`, `done`, `commit` or interpretive
   maths, and fits its `run`'s `@budget`. It may call the `$core::` request intrinsics: a task's end
-  is a save (4.3).
+  is a save (4.3). So it uses none of semantics 6.4-6.7: with no `goto` it checks no `requires`,
+  takes no `exit` and has no arms, and with no `commit` it calls no `once` sub. That's what lets a
+  restart mid-task run `run` again from the top (4.3): everything it does is repeatable.
 - **One writer per datum and output, per program**: roots in no program count in every one. There
   are no exceptions: an abort selects a program, which stops whatever that program doesn't list,
   so the abort program's job is a writer like any other.
@@ -377,7 +438,13 @@ These are semantics 8's checks, now applied per root:
   while everything else waits. Each such job outranks every job not in an abort program, those in
   no program and the runtime's `CHARIN` included. It follows the rules semantics 10.2 sets for a
   `safe:` sub: only repeatable output calls, no `commit`, a bounded worst case, and no check that
-  can fail. Breaking any of these is a compile error.
+  can fail. Breaking any of these is a compile error. With no `commit` it calls no `once` sub, so
+  it makes outputs safe with absolute writes, which a restart in it repeats harmlessly. A
+  `requires` and `goto … else` are allowed in it: the check is a branch, not a failure.
+- **A `requires` reads only its state's parameters**: no module-level `var`, directly or in a sub
+  it calls (E0810, widened). The check runs once, in the caller's body, and a restart trusts the
+  saved arguments (semantics 6.5). A shared variable can change under another writer between the
+  check and any run of the state, so a condition that read one would prove nothing there.
 - **Untorn reads**: interrupt-level data read from a job is read under `INHINT` when it's more than
   one word.
 - **Overlay**: two jobs with no program in common share a slot and frames, if each is in some
@@ -386,9 +453,11 @@ These are semantics 8's checks, now applied per root:
   could overlay it later.
 - **Yield points and the load check**: `priority`, `period`, `deadline`, `every`, `@budget`,
   `load_limit` and `background` feed semantics 12's analysis, and the compiler places `CCS NEWJOB
-  / TC CHANG1` so no stretch exceeds 0.64 s. There's no run-time alarm for a job running late: the
-  load check is the defence, to revisit with a real P66 in phase 9.
-- **The once rule and range analysis** apply per root, unchanged.
+  / TC CHANG1` so no stretch exceeds 0.64 s, and none between a committed action and the save
+  after it (3.4). There's no run-time alarm for a job running late: the load check is the
+  defence, to revisit with a real P66 in phase 9.
+- **The once rule and range analysis** apply per root, unchanged; 3.4 says what they mean when a
+  stop, a select or an abort comes between a body and its save.
 
 ### 2.5 Where the AGC bends "facilities, not policies"
 
@@ -593,9 +662,78 @@ SAV31   CA      JS.BRAKING      # select's copy in BRAKING: its own word first, 
 
 `STARTJS` and `ARMTS` also apply a save's staged start and arm bits when their operands aren't
 constants. The save stays one routine under `INHINT` and the save-pending word, and the once rule
-(E0412) is unchanged. A `commit` phase and an arm are restart points of their job, as each is a
-phase in group 1 today. `requires` and `goto … else` check in the caller's body, before the save,
-and touch none of this.
+(E0412) is unchanged. Each state, arm and copy of a wait is a restart point of its job, as each
+is a phase in group 1 today; a `commit` adds none. `requires` and `goto … else` check in the
+caller's body, before the save, and touch none of this.
+
+### 3.4 Stops, selects and aborts against `commit`, `requires` and exits
+
+A job's `commit`, `requires` checks and pending returns are its own body's, kept by its own saves
+(semantics 6.4-6.7). A stop, a select or an abort reaches a job from outside: while it's paused at
+a yield or asleep, while it runs (a task's request, or an abort from a task's failed check), or in
+the job's own save. What happens then follows from two rules already decided: a job whose word is
+0 never runs again, and a save that finds its own word 0 or `JSNEW` saves nothing (3.2, 4.2).
+
+**`commit`.**
+- **A job stopped between an action and its save** has done the action, once. The save is
+  dropped, with its arguments, working copies and requests, and the state never runs again: the
+  word is 0, or `JSNEW`, and then the job begins at `start`, which is a fresh run, not the state
+  again. So a stop never repeats a committed action. What's lost is what the state would have done
+  next. The output keeps what the action left, and its writer in the new program, or the abort
+  program's job, commands it from there. Running the save instead of dropping it would break one
+  writer per program: its working copies would land after the new program's writer started.
+- **No yield point between an action and its save.** Semantics 6.4 accepts that a GOJAM between
+  the two repeats the action, because the window is a few instructions. A yield there would let
+  every higher-priority job run inside it, and a GOJAM while they run resumes this job at its
+  state's entry, repeating the action. So the compiler places none from a state's first action to
+  its save, and a stretch there over the 0.64 s limit is a compile error whose help says to move
+  work before the `commit`. Interrupts stay enabled, so a task can still run in the window: T3RUPT's
+  sum (4.3) bounds how much it grows (12, open question 1).
+- **Nothing after an action fails** (E0412), so no `on_error` policy, `Restart` included, and no
+  escalation of this job's count runs the state again. An abort from elsewhere, another root's
+  failed check or escalation, stops this job as above.
+- **`goto abort`, `goto $program::select(…)` and requests after a `commit`** are allowed. The
+  first two are saves, which nothing runs again. Requests are saved, not actions (3.2), and are
+  dropped with the save if a stop got there first.
+- **An abort program's job has no `commit`** (2.4), so the abort path has no `once` output: a GOJAM
+  in it under `OnError::Restart` runs it again from the top, which only absolute writes survive.
+
+**`requires`.**
+- **A check and the save it guards are in one job.** A `goto` reaches only its own job's states: a
+  block's are private, and a module-level state reached from two jobs is copied per job. A start,
+  a select or the restart walk enters a job only at `start`, which has no `requires` (2.2). So no
+  check crosses a job or a program change.
+- **What the check proved holds at the save.** It reads only the staged arguments (2.4), in the
+  caller's staging area, which no other root writes. A job stopped between the check and the save
+  drops the save, so it never enters the state; a job that goes on across a select in that save
+  enters it as checked. An `else` runs in the body, like any code before the save.
+
+**Exits and arms.**
+- **A pending return lives in its job's frames**: `$site` in the target's, the captures and a kept
+  return in the caller's (semantics 6.7). A job stopped while it waits in a state with exits, its
+  own or its copy of `wait`, never takes the arm: the stop disarms its wake in the same save (3.2),
+  and the scheduler drops a job with word 0 before it runs (4.2). Stopped and started (`JSNEW`), it
+  begins at `start`, which reads no frame, and its first `goto … then` writes a `$site` afresh. A
+  program change that doesn't list the job is a stop.
+- **So a stopped job's frames are dead**, and a job that overlays its slot may write them at once.
+  A job's frames are live only while its word names one of its restart points: overlay relies on
+  that, and the restart walk keeps it, resuming only words in range (4.4).
+- **A job that goes on across a select keeps its frames.** Overlay is only between jobs that share
+  no program, so nothing the new program starts shares them, and its arm runs after the wait as if
+  nothing happened.
+- **Arms read captures in place** (semantics 6.7, exits.rs), which is sound because nothing writes
+  the caller's frame while its return is pending, and with several jobs that still holds. No other
+  job writes it: a block's state belongs to its job, and the per-job copies of `wait` give each job
+  its own sites, `$site` dispatch and E0425 check; without them job B's `goto wait(…)` would
+  overwrite the site word A's pending return reads. Tasks write only shared data. Pre-emption
+  mid-arm is harmless: frames and workspaces are per root. An arm that names a **shared** variable
+  reads it when the arm runs, not as captured, which semantics 6.7 should say.
+- **A job stopped mid-arm** drops the arm's save, as any state's: an arm is a state, and a restart
+  point of its job. `exit` is a save too, and tests its own word first like the rest.
+
+Phase 4 updates exits.rs's module doc and sweeps a two-job program with both jobs waiting on a
+pending arm, a stop of a job waiting with one, and a GOJAM between an action and its save while
+another job is ready.
 
 ## 4. The `<stdlib>` scheduler
 
@@ -737,16 +875,8 @@ pending save, initialises shared data, selects P00 and writes 1 into `MAIN`'s wo
 stays. `SYSMAIN` and `SYSEXIT` go: `main` is a job like any other, and a test ends at `EXIT` when no
 job runs and no entry is armed.
 
-**With state exits.** **Arms read captures in place** (semantics 6.7, exits.rs), which is sound
-because nothing writes the caller's frame while its return is pending, and with several jobs it
-still holds. No other job writes it: a block's state belongs to its job, and the per-job copies of
-`wait` give each job its own sites, `$site` dispatch and E0425 check; without them job B's
-`goto wait(…)` would overwrite the site word A's pending return reads. Tasks write only shared
-data. A stopped job's arm never runs, since the scheduler drops a job with word 0 first.
-Pre-emption mid-arm is harmless: frames and workspaces are per root. One thing semantics 6.7
-should say: an arm that names a **shared** variable reads it when the arm runs, not as captured.
-Phase 4 updates exits.rs's module doc and sweeps a two-job program with both jobs waiting on a
-pending arm.
+**With state exits.** A pending return lives in its job's frames, which a stop leaves dead and a
+select keeps: 3.4 says why that is sound, and what a stop, a select or a GOJAM does to an arm.
 
 ## 5. What stays imported from Luminary
 
@@ -1019,3 +1149,11 @@ What Luminary's code gave us, and must now be tested instead:
 fallback. Here it would be a second column of the resume table the compiler emits: per restart
 point, the handler's entry or 0, which the library's restart walk reads. Nothing here gets in its
 way.
+
+**Open (for Ryan).**
+1. **Interrupts between an action and its save.** 3.4 keeps them enabled, so a task can run in the
+   few instructions between a `commit` and its save, and a GOJAM then repeats the action. The
+   alternative is `INHINT` from a state's first committed action to its save, which shuts that
+   window to the save's own length but delays every task by the stretch between them, which the
+   load check would then have to count against each task's lateness. Recommended: enabled, since
+   tasks are short and budgeted (4.3) and semantics 6.4 already accepts the window.
