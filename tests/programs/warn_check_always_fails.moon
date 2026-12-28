@@ -8,7 +8,7 @@ type High = int in 10000..16000;
 type Slot = int in 0..7;
 type Nothing = int in 0..0;
 
-state main () [] {
+state main () {
     var h: High = 12000;
     var zero: Nothing = 0;
     let sum: int = h + h;

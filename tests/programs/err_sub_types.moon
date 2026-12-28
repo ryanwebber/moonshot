@@ -8,7 +8,7 @@
 type Vec2 = { x: int, y: int };
 type Speed = sp<B9, m/s>;
 
-state main () [] {
+state main () {
     let v = Vec2 { x: 1, y: 2 };
     let n = length(of: v);
     let o = maybe(v: 3);

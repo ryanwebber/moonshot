@@ -38,7 +38,7 @@ use crate::{
     mir::{
         self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
     },
-    types::{OptionLayout, Ty, TyId, Types},
+    types::{Num, OptionLayout, Ty, TyId, Types},
 };
 
 /// With `verify`, what range analysis removed is compiled anyway, raising
@@ -50,32 +50,28 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
     // The restart points, each with its phase, the next after the one before: `SYSMAIN`, then
-    // each state's entry and the points after its yields, in body and block order, and last
-    // `SYSEXIT`, where a restart after `done` goes.
-    let states: Vec<BodyId> = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State).collect();
+    // each state's entry, in body order, and last `SYSEXIT`, where a restart after `done` goes.
+    let states = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State);
     let restarts: Vec<Label> = std::iter::once(Label::Start(StartLabel::Main))
-        .chain(states.iter().flat_map(|&b| {
-            let instance = instance_of[b];
-            let resumes = mir.bodies[b].yields().filter(move |&block| facts.live(b, block));
-            std::iter::once(Label::Entry(instance)).chain(resumes.map(move |block| Label::Resume(instance, block)))
-        }))
+        .chain(states.map(|b| Label::Entry(instance_of[b])))
         .chain(std::iter::once(Label::Start(StartLabel::Exit)))
         .collect();
     let ended = Lir::phase_word(restarts.len() - 1);
-    let committed: IndexVec<BodyId, Vec<SlotId>> = mir.bodies.iter().map(committed_values).collect();
-    // The states something commits into: a `goto`'s target, and main when the start commits it.
-    let mut entered: HashSet<BodyId> = mir.bodies[mir.main].init.map(|_| mir.main).into_iter().collect();
+    // The states a `goto … after` or `… at` enters, which have a wake.
+    let mut waits = HashSet::new();
     for body in mir.bodies.iter() {
         for block in body.blocks.iter() {
-            if let Terminator::GotoState { state, .. } = block.term {
-                entered.insert(state);
+            if let Terminator::GotoState {
+                state, wake: Some(_), ..
+            } = block.term
+            {
+                waits.insert(state);
             }
         }
     }
     let program = Program {
         instance_of: &instance_of,
-        committed: &committed,
-        entered,
+        waits,
         phases: restarts
             .iter()
             .enumerate()
@@ -91,32 +87,37 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
                 body: id,
                 kind: body.kind,
                 name: body.name,
-                frame: frame(body, types, scratch, committed[id].clone()),
+                frame: frame(body, types, scratch, program.waits.contains(&id)),
                 items,
                 span: body.span,
             }
         })
         .collect();
 
-    // The job starts by entering main, as a `goto` would, but without a commit when there's
-    // nothing to commit: until a commit changes the phase, a restart starts the job again at
-    // `SYSMAIN`, which enters main afresh just the same.
+    // The job starts by entering main, without a save: until a save changes the phase, a restart
+    // starts the job again at `SYSMAIN`, which enters main afresh just the same. Main has no
+    // parameters, and if something waits to enter it, it starts with a wake that has passed.
     let main = mir.main;
     let mut start = vec![Item::Label(Label::Start(StartLabel::Main))];
-    if let Some(init) = mir.bodies[main].init {
-        start.push(insn(Op::Tc, Operand::Label(Label::Entry(instance_of[init])), None));
-        start.extend(commit(Label::Commit(instance_of[main]), None));
+    if program.waits.contains(&main) {
+        let passed = pool.get(passed().words());
+        let wake = Operand::Slot(SlotRef {
+            instance: instance_of[main],
+            slot: FrameSlot::Wake,
+            word: 0,
+        });
+        start.extend([insn(Op::Dca, passed, None), insn(Op::Dxch, wake, None)]);
     }
     start.push(insn(Op::Tcf, Operand::Label(Label::Entry(instance_of[main])), None));
-    // `done` commits the phase whose restart point is `SYSEXIT`: the job is gone, and a restart
+    // `done` saves the phase whose restart point is `SYSEXIT`: the job is gone, and a restart
     // ends the program again rather than running the job. (With more than one job, phase 4 will
     // make it phase 0, which ends the group, and `ENDOFJOB`.)
     start.push(Item::Label(Label::Start(StartLabel::Done)));
-    start.extend(commit(Label::Start(StartLabel::DoneCommit), None));
+    start.extend(save(Label::Start(StartLabel::DoneSave), None));
     start.extend([
         Item::Label(Label::Start(StartLabel::Exit)),
         insn(Op::Tc, Operand::Runtime(Symbol::Exit), None),
-        Item::Label(Label::Start(StartLabel::DoneCommit)),
+        Item::Label(Label::Start(StartLabel::DoneSave)),
         insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), None),
         Item::Data(ended),
         insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), None),
@@ -130,32 +131,25 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     }
 }
 
+/// A wake that has passed, whenever it's waited until: the mission clock starts at zero.
+fn passed() -> arith::Fixed {
+    arith::Fixed::zero(Num::time().repr)
+}
+
 /// The job's restart group.
 const GROUP: u16 = 1;
 
-/// A journaled commit through `COMMIT` (docs/runtime.md section 4), once staging is done: the
-/// runtime marks the commit pending, runs `routine`, and clears it, and a restart in the
-/// middle runs the routine again.
-fn commit(routine: Label, span: Option<Span>) -> [Item; 5] {
+/// A journaled save through `SAVE` (docs/runtime.md section 4), at a checkpoint: the runtime
+/// marks the save pending, runs `routine`, and clears it, and a restart in the middle runs the
+/// routine again.
+fn save(routine: Label, span: Option<Span>) -> [Item; 5] {
     [
         insn(Op::Inhint, Operand::None, span),
         insn(Op::Caf, Operand::Cadr(routine), span),
-        insn(Op::Tc, Operand::Runtime(Symbol::Commit), span),
+        insn(Op::Tc, Operand::Runtime(Symbol::Save), span),
         Item::Data(Word::from_bits(GROUP)),
         insn(Op::Relint, Operand::None, span),
     ]
-}
-
-/// Copies `words` words from `from` to `to`, a word at a time.
-fn copy_words(from: SlotRef, to: SlotRef, words: u8, span: Option<Span>) -> Vec<Item> {
-    (0..words)
-        .flat_map(|word| {
-            [
-                insn(Op::Ca, Operand::Slot(SlotRef { word, ..from }), span),
-                insn(Op::Ts, Operand::Slot(SlotRef { word, ..to }), span),
-            ]
-        })
-        .collect()
 }
 
 fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
@@ -165,29 +159,16 @@ fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
 /// What lowering a body needs to know of the others.
 struct Program<'a> {
     instance_of: &'a IndexVec<BodyId, InstanceId>,
-    /// Each state's values that have a committed copy.
-    committed: &'a IndexVec<BodyId, Vec<SlotId>>,
-    /// Each restart point's phase word, which the commit routine before it changes to.
+    /// Each restart point's phase word, which the save routine before it changes to.
     phases: HashMap<Label, Word>,
-    /// The states with a commit routine: those something commits into.
-    entered: HashSet<BodyId>,
-}
-
-/// The values a state's body assigns, which need a committed copy beside the working one
-/// (semantics 6.1): a restart goes back to the values the last commit made. Those `promote`
-/// made, and deadlines, are always assigned.
-fn committed_values(body: &Body) -> Vec<SlotId> {
-    if body.kind != BodyKind::State {
-        return Vec::new();
-    }
-    let written = body.written();
-    body.all_values().filter(|v| written.contains(v)).collect()
+    /// The states with a wake: those a `goto … after` or `… at` enters.
+    waits: HashSet<BodyId>,
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
-fn frame(body: &Body, types: &Types, scratch: u8, committed: Vec<SlotId>) -> Frame {
+fn frame(body: &Body, types: &Types, scratch: u8, wake: bool) -> Frame {
     let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a type is a few words");
-    let header = matches!(body.kind, BodyKind::Sub | BodyKind::Init).then(|| CallHeader {
+    let header = (body.kind == BodyKind::Sub).then(|| CallHeader {
         ret_words: words(body.ret),
     });
     let slots = body
@@ -199,7 +180,6 @@ fn frame(body: &Body, types: &Types, scratch: u8, committed: Vec<SlotId>) -> Fra
                 SlotKind::Param(name) => SlotUse::Param(name),
                 SlotKind::Local(name) | SlotKind::Var(name) => SlotUse::Local(name),
                 SlotKind::Temp => SlotUse::Temp,
-                SlotKind::Value(origin) => SlotUse::Value(origin),
             },
         })
         .collect();
@@ -207,7 +187,7 @@ fn frame(body: &Body, types: &Types, scratch: u8, committed: Vec<SlotId>) -> Fra
         header,
         slots,
         scratch,
-        committed,
+        wake,
     }
 }
 
@@ -254,8 +234,8 @@ struct Lowerer<'a> {
     scratch: u8,
     /// The block being lowered.
     block: BlockId,
-    /// The blocks lowered so far that end in a `yield`, whose commit routines go after the code.
-    yields: Vec<BlockId>,
+    /// The blocks lowered so far that end in a `goto`, whose save routines go after the code.
+    gotos: Vec<BlockId>,
 }
 
 /// The scratch words a division uses: the dividend's two, then the divisor's, then
@@ -308,22 +288,18 @@ fn lower_body(
         locals: 0,
         scratch: 0,
         block: BlockId::new(0),
-        yields: Vec::new(),
+        gotos: Vec::new(),
     };
-    // A sub's or initialiser's prologue keeps its return address. A state is never called, so has
-    // none.
-    if matches!(body.kind, BodyKind::Sub | BodyKind::Init) {
+    // A sub's prologue keeps its return address. A state is never called, so has none; one with
+    // a wake waits until it, entered by a `goto` or by a restart, which so waits again for what
+    // is left of the wait (semantics 6.1).
+    if body.kind == BodyKind::Sub {
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
     }
-    // A state's entry, from a `goto` or a restart, starts its working copies at the committed
-    // values. What a yield keeps is set before the yield, so isn't needed yet.
-    let declared: Vec<SlotId> = body.values().collect();
-    let entering: Vec<SlotId> = program.committed[id]
-        .iter()
-        .copied()
-        .filter(|v| declared.contains(v))
-        .collect();
-    l.copy_values(&entering, FrameSlot::Committed, FrameSlot::Mir, body.span);
+    if program.waits.contains(&id) {
+        l.emit(Op::Dca, l.frame(FrameSlot::Wake), body.span);
+        l.emit(Op::Tc, Operand::Runtime(Symbol::Sleepunt), body.span);
+    }
 
     let order: Vec<BlockId> = body.blocks.ids().filter(|&b| facts.live(id, b)).collect();
     for (i, &block) in order.iter().enumerate() {
@@ -358,11 +334,8 @@ fn lower_body(
         l.emit(Op::Tcf, Operand::Label(to), span);
     }
 
-    if program.entered.contains(&id) {
-        l.commit_routine();
-    }
-    for block in std::mem::take(&mut l.yields) {
-        l.yield_commit_routine(block);
+    for block in std::mem::take(&mut l.gotos) {
+        l.save_routine(block);
     }
 
     // Keep only the block labels something jumps to.
@@ -1244,123 +1217,55 @@ impl Lowerer<'_> {
                 self.place(Label::Checkpoint(self.instance, self.block));
                 self.emit(Op::Tcf, Operand::Label(Label::Start(StartLabel::Done)), *span);
             }
-            Terminator::GotoState { state, args, span } => {
-                // The arguments, evaluated in this state, go to the initialisers' parameters;
-                // the initialisers stage the new values; the commit makes them the state's.
+            Terminator::GotoState { state, span, .. } => {
+                // A checkpoint: the save writes the new state's parameters and makes its entry
+                // the restart point; then the new state starts.
                 self.place(Label::Checkpoint(self.instance, self.block));
-                let target = &self.mir.bodies[*state];
-                if let Some(init) = target.init {
-                    let instance = self.instance_of[init];
-                    for (arg, param) in args.iter().zip(self.mir.bodies[init].params()) {
-                        let to = Operand::Slot(SlotRef {
-                            instance,
-                            slot: FrameSlot::Mir(param),
-                            word: 0,
-                        });
-                        self.copy(arg, to, *span);
-                    }
-                    self.emit(Op::Tc, Operand::Label(Label::Entry(instance)), *span);
-                }
-                let entry = self.instance_of[*state];
-                self.items.extend(commit(Label::Commit(entry), Some(*span)));
-                self.emit(Op::Tcf, Operand::Label(Label::Entry(entry)), *span);
-            }
-            Terminator::Yield { wait, next: to, span } => {
-                // A checkpoint: a commit of everything the state keeps, then the point a
-                // restart resumes at, which the normal path runs through too. Each goes on with
-                // the committed values (the same as the working ones, normally), then waits:
-                // gives way to a job of higher priority, if one is waiting, or sleeps until the
-                // deadline. After a restart, the deadline is the committed one: the wait is
-                // armed again against it, not from the restart.
-                let block = self.block;
-                self.place(Label::Checkpoint(self.instance, block));
-                self.yields.push(block);
-                self.items
-                    .extend(commit(Label::YieldCommit(self.instance, block), Some(*span)));
-                self.place(Label::Resume(self.instance, block));
-                let committed = self.program.committed[self.id].clone();
-                self.copy_values(&committed, FrameSlot::Committed, FrameSlot::Mir, *span);
-                match wait {
-                    // `CCS` of +0 (no job waiting) skips the `TC`; `NEWJOB` is never negative.
-                    None => {
-                        self.emit(Op::Ccs, Operand::Runtime(Symbol::Newjob), *span);
-                        self.emit(Op::Tc, Operand::Runtime(Symbol::Chang1), *span);
-                    }
-                    Some(deadline) => {
-                        self.emit(Op::Dca, self.slot(*deadline), *span);
-                        self.emit(Op::Tc, Operand::Runtime(Symbol::Sleepunt), *span);
-                    }
-                }
-                self.jump(*to, next, *span);
+                self.gotos.push(self.block);
+                self.items.extend(save(Label::Save(self.instance, self.block), Some(*span)));
+                self.emit(Op::Tcf, Operand::Label(Label::Entry(self.instance_of[*state])), *span);
             }
             Terminator::Unreachable { .. } => unreachable!("only reachable blocks are lowered"),
         }
     }
 
-    /// Copies each of `values`, from its `from` part of the frame to its `to` part.
-    fn copy_values(&mut self, values: &[SlotId], from: fn(SlotId) -> FrameSlot, to: fn(SlotId) -> FrameSlot, span: Span) {
-        for &value in values {
-            let words = u8::try_from(self.types.words(self.body.slots[value].ty)).expect("a value is a few words");
-            let at = |slot| SlotRef {
-                instance: self.instance,
+    /// The save routine of the `goto` that ends `block`, after the state's code: the time to
+    /// wait until goes to the new state's wake, if it has one, and each argument to its
+    /// parameter; then the phase becomes the one whose restart enters the new state. It runs
+    /// under `INHINT`, and again if a restart interrupts it, so it only copies, from what this
+    /// state's body left, which nothing changes until the new state starts: a `goto` to itself
+    /// reads no parameter it writes (MIR's rule), and copies none as itself.
+    fn save_routine(&mut self, block: BlockId) {
+        let Terminator::GotoState { state, args, wake, span } = &self.body.blocks[block].term else {
+            unreachable!("a save routine is a goto's");
+        };
+        let (state, span) = (*state, *span);
+        self.place(Label::Save(self.instance, block));
+        let target = self.instance_of[state];
+        let to = |slot| {
+            Operand::Slot(SlotRef {
+                instance: target,
                 slot,
                 word: 0,
-            };
-            let copy = copy_words(at(from(value)), at(to(value)), words, Some(span));
-            self.items.extend(copy);
+            })
+        };
+        if self.program.waits.contains(&state) {
+            // A `goto` that doesn't wait, to a state that some `goto` waits to enter, saves a
+            // wake that has passed.
+            let passed = mir::Operand::Const(Const::Num(passed()));
+            self.copy(wake.as_ref().unwrap_or(&passed), to(FrameSlot::Wake), span);
         }
-    }
-
-    /// The commit routine of the `yield` ending `block`: the working values become the
-    /// committed ones, and the phase becomes the one whose restart resumes after the yield. Like
-    /// a state's, it only copies, so a restart can run it again.
-    fn yield_commit_routine(&mut self, block: BlockId) {
-        let span = self.body.blocks[block].term.span();
-        self.place(Label::YieldCommit(self.instance, block));
-        let committed = self.program.committed[self.id].clone();
-        self.copy_values(&committed, FrameSlot::Mir, FrameSlot::Committed, span);
-        let phase = self.program.phases[&Label::Resume(self.instance, block)];
+        let to_self = state == self.id;
+        for (i, (arg, param)) in args.iter().zip(self.mir.bodies[state].params()).enumerate() {
+            if !(to_self && *arg == mir::Operand::Slot(SlotId::new(i))) {
+                self.copy(arg, to(FrameSlot::Mir(param)), span);
+            }
+        }
+        let phase = self.program.phases[&Label::Entry(target)];
         self.items.extend([
             insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), Some(span)),
             Item::Data(phase),
             insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), Some(span)),
-        ]);
-    }
-
-    /// The state's commit routine, after its code: what its initialisers staged becomes its
-    /// values (the committed copy of one the body assigns), and the phase becomes the one whose
-    /// restart enters the state. It runs under `INHINT`, and again if a restart interrupts it,
-    /// so it only copies.
-    fn commit_routine(&mut self) {
-        let span = Some(self.body.span);
-        self.place(Label::Commit(self.instance));
-        if let Some(init) = self.body.init {
-            let staged = self.mir.bodies[init].values();
-            for (from, to) in staged.zip(self.body.values()) {
-                let words = u8::try_from(self.types.words(self.body.slots[to].ty)).expect("a value is a few words");
-                let dst = if self.program.committed[self.id].contains(&to) {
-                    FrameSlot::Committed(to)
-                } else {
-                    FrameSlot::Mir(to)
-                };
-                let from = SlotRef {
-                    instance: self.instance_of[init],
-                    slot: FrameSlot::Mir(from),
-                    word: 0,
-                };
-                let to = SlotRef {
-                    instance: self.instance,
-                    slot: dst,
-                    word: 0,
-                };
-                self.items.extend(copy_words(from, to, words, span));
-            }
-        }
-        let phase = self.program.phases[&Label::Entry(self.instance)];
-        self.items.extend([
-            insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), span),
-            Item::Data(phase),
-            insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), span),
         ]);
     }
 
@@ -1445,8 +1350,6 @@ mod tests {
                 SlotUse::Param(n) => (slot.words, "param", c.interner.get(n).to_string()),
                 SlotUse::Local(n) => (slot.words, "local", c.interner.get(n).to_string()),
                 SlotUse::Temp => (slot.words, "temp", String::new()),
-                SlotUse::Value(crate::mir::ValueOrigin::Declared(n)) => (slot.words, "value", c.interner.get(n).to_string()),
-                SlotUse::Value(_) => (slot.words, "value", String::new()),
             })
             .collect();
         (body.frame.header, slots)
@@ -1483,7 +1386,7 @@ mod tests {
     fn verification_mode_keeps_what_range_analysis_removed_as_traps() {
         // The add can't overflow, and the `if` never goes into its block.
         let program = "type Tiny = int in 0..7;\n\
-                       state main () [] {\n\
+                       state main () {\n\
                        \x20   var s: Tiny = 5;\n\
                        \x20   let r: int = s + s;\n\
                        \x20   if s > 7 { alarm(0o4001); }\n\
@@ -1497,7 +1400,7 @@ mod tests {
 
     #[test]
     fn a_state_has_no_call_header() {
-        let c = compiled("state main () [] { let a: int = 1; done; }\n");
+        let c = compiled("state main () { let a: int = 1; done; }\n");
         let (header, slots) = frame_of(&c, "main");
         assert_eq!(header, None);
         assert_eq!(slots, [(1, "local", "a".to_string())]);
@@ -1506,7 +1409,7 @@ mod tests {
     #[test]
     fn a_sub_returns_as_many_words_as_its_type() {
         let c = compiled(
-            "state main () [] { nothing(); let b: int = one(); done; }\n\
+            "state main () { nothing(); let b: int = one(); done; }\n\
              sub nothing() {}\n\
              sub one() -> int { return 1; }\n",
         );
@@ -1517,7 +1420,7 @@ mod tests {
     #[test]
     fn parameters_come_first_in_order() {
         let c = compiled(
-            "state main () [] { f(x: 1, y: 2); done; }\n\
+            "state main () { f(x: 1, y: 2); done; }\n\
              sub f(x: int, y: int) { let z: int = x + y; }\n",
         );
         let (_, slots) = frame_of(&c, "f");

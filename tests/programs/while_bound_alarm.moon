@@ -2,7 +2,7 @@
 // policy, ends the program there.
 // expect-alarm: 03005
 // expect: ASSRTVAL = 4
-state main () [] {
+state main () {
     var n: int = 0;
     while n < 10 bound 4 {
         n = n + 1;

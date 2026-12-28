@@ -7,7 +7,7 @@
 // expect-error: error[E0110]: expected `bool`, found `int`
 enum Phase { Braking, Approach }
 
-state main () [] {
+state main () {
     let a: Option<int> = Some(1);
     if a == None or a != a {
         alarm(0o1);

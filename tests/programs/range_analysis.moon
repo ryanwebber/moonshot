@@ -47,7 +47,7 @@ sub fall(h: sp<B14, m>, hdot: sp<B9, m/s>) -> sp<B9, s> {
     return 0.0s;
 }
 
-state main () [] {
+state main () {
     var z: int = 0;
     $tests::set_raw(slot: 0, value: steps(n: 9, d: 2));
     $tests::set_raw(slot: 1, value: steps(n: 9, d: z));

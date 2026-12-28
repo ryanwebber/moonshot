@@ -23,7 +23,6 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
     for (id, body) in lir.instances.iter_enumerated() {
         let what = match body.kind {
             BodyKind::State => "STATE",
-            BodyKind::Init => "INIT",
             BodyKind::Sub => "SUB",
         };
         let place = sources.location(body.span);
@@ -44,11 +43,8 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         if body.frame.scratch > 0 {
             parts.push((FrameSlot::Scratch, body.frame.scratch, "SCRATCH".to_string()));
         }
-        for &slot in &body.frame.committed {
-            let info = &body.frame.slots[slot];
-            assert!(matches!(info.what, SlotUse::Value(_)), "only a value has a committed copy");
-            let what = format!("COMMITTED {}", slot_text(info.what, interner));
-            parts.push((FrameSlot::Committed(slot), info.words, what));
+        if body.frame.wake {
+            parts.push((FrameSlot::Wake, 2, "WAKE: THE TIME ENTRY WAITS UNTIL".to_string()));
         }
         for (i, (slot, words, what)) in parts.iter().enumerate() {
             let label = (i == 0).then_some(ws.label.as_str());
@@ -91,7 +87,7 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
 
     let cadrs = lir.cadrs();
     if !cadrs.is_empty() {
-        code.push_str("\n# THE COMMIT ROUTINES, FOR COMMIT\n");
+        code.push_str("\n# THE SAVE ROUTINES, FOR SAVE\n");
         for (i, label) in cadrs.iter().enumerate() {
             line(&mut code, (i == 0).then_some(CADRS), &format!("CADR\t{}", e.label(label)));
         }
@@ -129,17 +125,10 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
 
 /// What a frame slot holds, for the comment beside it.
 fn slot_text(what: SlotUse, interner: &Interner) -> String {
-    use crate::mir::{Promoted, ValueOrigin};
     match what {
         SlotUse::Param(name) => format!("PARAMETER '{}'", interner.get(name)),
         SlotUse::Local(name) => format!("LOCAL '{}'", interner.get(name)),
         SlotUse::Temp => "TEMPORARY".to_string(),
-        SlotUse::Value(ValueOrigin::Declared(name)) => format!("VALUE '{}'", interner.get(name)),
-        SlotUse::Value(ValueOrigin::Promoted(Promoted::Local(name) | Promoted::Var(name))) => {
-            format!("VALUE: LOCAL '{}' ACROSS A YIELD", interner.get(name))
-        }
-        SlotUse::Value(ValueOrigin::Promoted(Promoted::Temp)) => "VALUE: TEMPORARY ACROSS A YIELD".to_string(),
-        SlotUse::Value(ValueOrigin::Deadline) => "VALUE: A YIELD'S DEADLINE".to_string(),
     }
 }
 
@@ -251,7 +240,7 @@ mod tests {
     /// The error policy changes `CHKPOL` and nothing else: the code is the same under both.
     #[test]
     fn the_policies_differ_only_in_chkpol() {
-        const PROGRAM: &str = "state main () [] {\n\
+        const PROGRAM: &str = "state main () {\n\
                                \x20   var n: int = 0;\n\
                                \x20   while n < 10 bound 4 { n = n + 1; }\n\
                                \x20   let q: sp<B3> = (n as sp<B4>) / 3.0;\n\

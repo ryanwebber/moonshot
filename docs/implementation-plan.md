@@ -233,6 +233,12 @@ to get exactly right.
   values.
 - The `restart-at:` header (semantics 16.6), driven through the yaAGC debugger.
 
+*Since then:* the restart model's part 1 (docs/proposals/restart-model.md, 27 Dec) replaced the
+first and fourth items: a state is its parameters, read-only in its body, and a wait is part of
+a `goto` (`goto S(…) after d` and `at t`), so a state has one restart point, its entry. There
+are no `[values]`, initialisers, working copies of a state's values, `yield` or promotion, and
+"commit" is "save" throughout (the runtime's `SAVE`, save-pending words).
+
 **Where to focus**
 - **The restart sweep.** For a small program, force a GOJAM at *every* instruction address the
   program executes, one run per address, and check the final result every time. That turns
@@ -251,8 +257,8 @@ to get exactly right.
       leaving out by name the two lines that copy 16.2's shared data.)
 - [x] The restart sweep is green for every program in `tests/programs/restart/`, every cycle with
       `MOONSHOT_SWEEP=full`.
-- [x] A deliberately broken commit, with the commit-pending check removed, fails the sweep. This
-      shows the test can catch the bug (`the_sweep_fails_a_runtime_that_forgets_pending_commits`).
+- [x] A deliberately broken save, with the save-pending check removed, fails the sweep. This
+      shows the test can catch the bug (`the_sweep_fails_a_runtime_that_forgets_pending_saves`).
 
 ---
 
@@ -260,7 +266,8 @@ to get exactly right.
 
 - `job`, `start` (journaled), priority checks at suspension points and loop back-edges, and
   test programs with no `program`.
-- The `yield` forms: `after`, `at`, re-arming on restart, and the Waitlist wake tasks.
+- Waits (`goto … after` and `at`, built in phase 3 with the restart model's part 1) for several
+  jobs at once: the Waitlist wake tasks.
 - `task`: periodic from nominal time, scheduled, and `@interrupt(T5RUPT)`; re-established after a
   restart.
 - `shared`: one writer per program; untorn reads with `INHINT`; flagwords packed per writer; a
@@ -333,7 +340,7 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 - `noun` tables generated in Luminary's format, with unit conversion and the check that the
   format fits the range.
 - `verb`: extended verbs in the pinball context, with transactional writes.
-- `yield $dsky::flash`.
+- Crew dialogue, the old `yield $dsky::flash` (semantics 9.4, open).
 - `program`: `V37` and `$program::change`, with:
   - the ending-job rule, where an ending job tests its group on resume and ends;
   - stale `Option`s set to `None`;

@@ -5,7 +5,7 @@
 const A: int = B;
 const B: int = -A;
 const C: int = C;
-state main () [] {
+state main () {
     let a = A + 1;
     alarm(C);
     done;

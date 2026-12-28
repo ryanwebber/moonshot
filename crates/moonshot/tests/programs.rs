@@ -62,37 +62,37 @@ mod restart {
     include!(concat!(env!("OUT_DIR"), "/restart_tests.rs"));
 }
 
-/// Checkpoint D: the sweep catches a broken commit. A runtime whose restart path no longer redoes
-/// a commit that a GOJAM interrupted (its commit-pending check, `TC REDOCMTS`, made a `NOOP`) must
-/// fail the sweep of 16.6's countdown: a restart in the middle of a commit then goes back to the old phase
-/// with some values already new.
+/// Checkpoint D: the sweep catches a broken save. A runtime whose restart path no longer redoes
+/// a save that a GOJAM interrupted (its save-pending check, `TC REDOSAVS`, made a `NOOP`) must
+/// fail the sweep of 16.6's countdown: a restart in the middle of a save then runs the countdown
+/// again with some of its parameters already new.
 #[test]
-fn the_sweep_fails_a_runtime_that_forgets_pending_commits() {
-    const CHECK: &str = "GOPROG3A\tTC\tREDOCMTS";
-    let runtime = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-without-redocmts");
+fn the_sweep_fails_a_runtime_that_forgets_pending_saves() {
+    const CHECK: &str = "GOPROG3A\tTC\tREDOSAVS";
+    let runtime = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-without-redosavs");
     copy_dir(&Path::new(REPO_ROOT).join("runtime"), &runtime);
     let restart_path = runtime.join("luminary/FRESH_START_AND_RESTART.agc");
     let text = std::fs::read_to_string(&restart_path).unwrap();
     assert_eq!(
         text.matches(CHECK).count(),
         1,
-        "the commit-pending check moved: update this test"
+        "the save-pending check moved: update this test"
     );
     std::fs::write(&restart_path, text.replace(CHECK, "GOPROG3A\tNOOP\t")).unwrap();
 
     let relative = "tests/programs/restart/ex16_6.moon";
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
-    let swept = sweep::sweep_program("broken-commit-sweep", relative, &source, Some(&runtime));
+    let swept = sweep::sweep_program("broken-save-sweep", relative, &source, Some(&runtime));
     let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) else {
         return;
     };
     assert!(
         !swept.failures.is_empty(),
-        "every one of {} GOJAMs passed without the commit-pending check",
+        "every one of {} GOJAMs passed without the save-pending check",
         swept.runs
     );
     eprintln!("{} of {} GOJAMs failed, as they should", swept.failures.len(), swept.runs);
-    // The countdown's own `restart-at:` lines catch it too: the ones in the middle of a commit.
+    // The countdown's own `restart-at:` lines catch it too: the ones in the middle of a save.
     let failed: Vec<&str> = swept
         .restart_at
         .iter()
@@ -103,8 +103,8 @@ fn the_sweep_fails_a_runtime_that_forgets_pending_commits() {
     assert!(
         failed
             .iter()
-            .any(|line| line.starts_with("restart-at: countdown.commit, hit 7")),
-        "no restart-at line of {relative} failed without the commit-pending check: {:?}",
+            .any(|line| line.starts_with("restart-at: countdown.save, hit 7")),
+        "no restart-at line of {relative} failed without the save-pending check: {:?}",
         swept.restart_at
     );
 }
@@ -233,14 +233,14 @@ fn time_to_ground_is_semantics_16_1() {
         "examples/time_to_ground.moon and semantics.md 16.1 differ"
     );
 }
-/// semantics.md 16.7 shows what 16.2's `goto countdown(from: remaining - 1)` becomes, and it's what
+/// semantics.md 16.7 shows what 16.2's `goto countdown(…) at tick_at` becomes, and it's what
 /// the compiler makes of tests/programs/restart/ex16_2.moon (16.2's phase-3 form): the same
 /// instructions with the same operands, but for the names of labels and addresses, which the doc
 /// makes readable. A name must stand for the same thing everywhere it's used, both ways round.
 #[test]
 fn semantics_16_7_is_what_the_goto_becomes() {
     // 16.2's shared `display_value`, which ex16_2 doesn't have (phase 4 brings shared data): the
-    // commit routine copies its working copy with these two lines, and nothing else does.
+    // save routine copies its working copy with these two lines, and nothing else does.
     const EXCLUDED: [&str; 2] = ["CA G1.WC.DISPVAL", "TS DISPLAY_VALUE"];
 
     let doc = std::fs::read_to_string(Path::new(REPO_ROOT).join("docs/semantics.md")).unwrap();
@@ -263,22 +263,24 @@ fn semantics_16_7_is_what_the_goto_becomes() {
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
     let compilation = moonshot::compile_source(relative, &source, moonshot::Options::default());
     let assembly = compilation.assembly().expect("ex16_2 compiles");
-    // The goto, from its source comment to the next comment; then the commit routine it names.
+    // The goto, from its source comment to the jump into the new state; then the save routine it
+    // names, which may follow it straight away.
     let (_, goto) = assembly
-        .split_once("# goto countdown(from: remaining - 1);")
+        .split_once("# goto countdown(remaining: remaining - 1, tick_at: tick_at + 2cs) at tick_at;")
         .and_then(|(_, rest)| rest.split_once('\n'))
         .expect("ex16_2 has the goto");
     let goto = &goto[..goto.find("\t# ").unwrap_or(goto.len())];
-    let mut generated = instructions(goto);
-    let cadr = generated
-        .iter()
+    let cadr = instructions(goto)
+        .into_iter()
         .find(|(_, op, _)| op == "CAF")
-        .map(|(_, _, operand)| operand.clone())
-        .expect("the goto commits");
+        .map(|(_, _, operand)| operand)
+        .expect("the goto saves");
     let routine = cadr_target(assembly, &cadr);
+    let goto = &goto[..goto.find(&format!("\n{routine}\t")).unwrap_or(goto.len())];
+    let mut generated = instructions(goto);
     let start = assembly
         .find(&format!("\n{routine}\t"))
-        .expect("the commit routine is in the assembly");
+        .expect("the save routine is in the assembly");
     let body = &assembly[start + 1..];
     let end = body.find("TCF\tSWRETURN").expect("the routine ends at SWRETURN") + "TCF\tSWRETURN".len();
     generated.extend(instructions(&body[..end]));
@@ -346,7 +348,7 @@ fn cadr_target(assembly: &str, constant: &str) -> String {
     let n: usize = constant
         .strip_prefix("CADRS+")
         .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("the commit's CADR is {constant}, not one of CADRS"));
+        .unwrap_or_else(|| panic!("the save's CADR is {constant}, not one of CADRS"));
     let table = &assembly[assembly.find("\nCADRS\t").expect("the assembly has CADRS") + 1..];
     let line = table.lines().nth(n).expect("CADRS has the entry");
     line.split_whitespace().last().unwrap().to_owned()
@@ -359,11 +361,7 @@ fn cadr_target(assembly: &str, constant: &str) -> String {
 fn exit_idles_without_restarting() {
     let Some(toolchain) = locate_toolchain() else { return };
     let name = "exit_idles";
-    let compilation = moonshot::compile_source(
-        "exit_idles.moon",
-        "state main () [] { done; }\n",
-        moonshot::Options::default(),
-    );
+    let compilation = moonshot::compile_source("exit_idles.moon", "state main () { done; }\n", moonshot::Options::default());
     let assembly = compilation.assembly().expect("it compiles");
     let dir = WorkDir::new(name).unwrap();
     let seconds = 0.2;
@@ -387,7 +385,7 @@ fn exit_idles_without_restarting() {
 fn straight_line_cost_matches_yaagc() {
     straight_line_cost(
         "straight_line_cost",
-        "state main () [] {\n\
+        "state main () {\n\
          \x20   var a: int = 5;\n\
          \x20   var b: int = wrap(a + 7);\n\
          \x20   b = wrap(b - a);\n\
@@ -408,7 +406,7 @@ fn straight_line_record_cost_matches_yaagc() {
         "straight_line_record_cost",
         "type V = { x: int, y: dp<B14> };\n\
          type W = { v: V, n: int, u: V };\n\
-         state main () [] {\n\
+         state main () {\n\
          \x20   var w = W { v: V { x: 1, y: 2 }, n: 3, u: V { x: 4, y: 5 } };\n\
          \x20   var c = w;\n\
          \x20   c.u.y = w.v.y;\n\
@@ -425,7 +423,7 @@ fn straight_line_record_cost_matches_yaagc() {
 fn straight_line_vec_cost_matches_yaagc() {
     straight_line_cost(
         "straight_line_vec_cost",
-        "state main () [] {\n\
+        "state main () {\n\
          \x20   var v: vec<int> = [1, 2, 3];\n\
          \x20   let k: sp<B2> = 1.5;\n\
          \x20   var w = wrap(v - [4, 5, 6]);\n\
@@ -516,7 +514,7 @@ fn check_costs_match_yaagc() {
         ..Default::default()
     };
     let run = |name: &str, prelude: &str, setup: &str, body: &str| {
-        let source = format!("{prelude}state main () [] {{\n{setup}{body}    done;\n}}\n");
+        let source = format!("{prelude}state main () {{\n{setup}{body}    done;\n}}\n");
         let compilation = moonshot::compile_source(&format!("{name}.moon"), &source, options);
         let assembly = compilation
             .assembly()

@@ -2,7 +2,7 @@
 // covers it.
 // expect-error: error[E0403]: a `once` call must be the last thing a sub does
 // expect-error: error[E0403]: a `once` call must be the last thing a sub does
-state main () [] {
+state main () {
     let a = pulse(n: 1);
     done;
 }

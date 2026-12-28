@@ -2,7 +2,7 @@
 // plus zero), and against constants on either side. `bits` sets 1, 2, 4, 8, 16 and 32 for `<`,
 // `<=`, `>`, `>=`, `==` and `!=`: 35 is "less", 44 "greater" and 26 "equal".
 // expect: ASSRTVAL = 1000
-state main () [] {
+state main () {
     let zero: int = 0;
     let minus_zero: int = -zero;
     let big: int = 16383;

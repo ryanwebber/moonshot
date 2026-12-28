@@ -8,7 +8,7 @@ use crate::common::{REPO_ROOT, SKIP_AGC_ENV, oracle, outcome};
 
 /// Runtime labels where restarts are decided. Without `MOONSHOT_SWEEP=full` a sweep takes every
 /// cycle either side of each hit of these, and of the program's restart points.
-const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "COMMIT", "PHSCHNGX", "TASKOVER", "ENDOFJOB"];
+const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "SAVE", "PHSCHNGX", "TASKOVER", "ENDOFJOB"];
 
 /// A GOJAM before power-up's fresh start has set the phase tables finds them disagreeing, and
 /// the restart path records alarm 01107 before it does the fresh start again (or over, if it had

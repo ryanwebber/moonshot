@@ -12,7 +12,7 @@
 // expect: TESTW6 = 12
 // expect: TESTW7 = 8192
 // expect: TESTW8 = 6
-state main () [] {
+state main () {
     let five: int = 5;
     let big: int = 30;
     let small: int = -4;

@@ -1,6 +1,6 @@
 // Statements after a `return` are checked and compiled, but never run.
 // expect: ASSRTVAL = 7
-state main () [] {
+state main () {
     $tests::exit_with(value: f());
     done;
 }

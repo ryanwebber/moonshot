@@ -1,7 +1,7 @@
 # Restarts with progress in between never escalate, as with Apollo 11's 1202s. On each pass JOB1
-# commits VALUE + 1 into VALUE and phase 1.3, whose restart comes back to PASS, then crashes: a TC
+# saves VALUE + 1 into VALUE and phase 1.3, whose restart comes back to PASS, then crashes: a TC
 # loop trips the TC trap and a GOJAM. So the group restarts on every pass, ten times RSTLIMIT,
-# but each restart follows a commit, and the job finishes when VALUE reaches PASSES.
+# but each restart follows a save, and the job finishes when VALUE reaches PASSES.
 
 $runtime/runtime.agc
 
@@ -31,8 +31,8 @@ PASS		CA	VALUE
 		AD	ONE
 		TS	STAGED
 		INHINT
-		CAF	CMT1ADR
-		TC	COMMIT
+		CAF	SAV1ADR
+		TC	SAVE
 		DEC	1
 		RELINT
 		CS	VALUE
@@ -44,13 +44,13 @@ CRASH		TC	CRASH
 EXIT		CA	NEWJOB
 		TCF	EXIT
 
-CMT1		CA	STAGED
+SAV1		CA	STAGED
 		TS	VALUE
 		TC	PHSCHNGX
 		OCT	00031
 		TCF	SWRETURN
 
-CMT1ADR		CADR	CMT1
+SAV1ADR		CADR	SAV1
 PASSES		DEC	30
 
 		BANK	01

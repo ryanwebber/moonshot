@@ -1,5 +1,5 @@
-# A GOJAM in the middle of a commit restarts the job in its new state. JOB1 starts in phase 1.3,
-# which restarts it from the top, stages 5 for VALUE, and commits through COMMIT: CMT1 copies the
+# A GOJAM in the middle of a save restarts the job in its new state. JOB1 starts in phase 1.3,
+# which restarts it from the top, stages 5 for VALUE, and saves through SAVE: SAV1 copies the
 # staged value and changes group 1 to phase 1.5, whose restart goes to STATE2. A test forces a
 # GOJAM inside that phase change, after PHASE1 is written and before -PHASE1 is. STATE2 copies VALUE
 # to OUT and counts its entries; BOOTS counts fresh starts.
@@ -33,8 +33,8 @@ JOB1		TC	PHASCHNG
 		CAF	FIVE
 		TS	STAGED
 		INHINT
-		CAF	CMT1ADR
-		TC	COMMIT
+		CAF	SAV1ADR
+		TC	SAVE
 		DEC	1
 		RELINT
 STATE2		CA	VALUE
@@ -43,13 +43,13 @@ STATE2		CA	VALUE
 EXIT		CA	NEWJOB
 		TCF	EXIT
 
-CMT1		CA	STAGED
+SAV1		CA	STAGED
 		TS	VALUE
 		TC	PHSCHNGX
 		OCT	00051
 		TCF	SWRETURN
 
-CMT1ADR		CADR	CMT1
+SAV1ADR		CADR	SAV1
 
 		BANK	01
 		SETLOC	RESTART

@@ -1,6 +1,6 @@
 // `-` and unary minus, with variables and constants on either side.
 // expect: ASSRTVAL = 1000
-state main () [] {
+state main () {
     let a: int = 10;
     let b: int = 3;
     expect(got: a - b, want: 7, id: 1);

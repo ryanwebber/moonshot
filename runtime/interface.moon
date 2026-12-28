@@ -32,10 +32,10 @@ extern output $dps::engine_off() {
 }
 
 // The calling sequences lowering uses. A program can't name `$runtime::`; these have no effect,
-// since the analyses see the yield, start or commit they lower, not the call.
+// since the analyses see the start, goto or done they lower, not the call.
 
-extern fn $runtime::commit(routine: Cadr, group: int) {
-    label: "COMMIT", contexts: [job, interrupt, pinball],
+extern fn $runtime::save(routine: Cadr, group: int) {
+    label: "SAVE", contexts: [job, interrupt, pinball],
     interrupts: inhibited, pass: { routine: A, group: inline },
 }
 

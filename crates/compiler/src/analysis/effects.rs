@@ -7,14 +7,11 @@
 //!
 //! After a restart, everything between the last checkpoint and the restart runs again, so a
 //! `once` call in that stretch is made again. The rule narrows the stretch to the call itself:
-//! from a `once` call, every path must reach a checkpoint (`done`, `goto` or `yield`)
+//! from a `once` call, every path must reach a checkpoint (`done` or `goto`)
 //! through nothing but [`free`] statements. In a sub, which has no checkpoints, every
 //! path must reach the `return`, so the rule at the sub's call site covers the call.
 
-use syntax::{
-    Code, Diagnostic, Diagnostics, Span,
-    index::{Idx, IndexVec},
-};
+use syntax::{Code, Diagnostic, Diagnostics, Span, index::IndexVec};
 
 use crate::{
     effect::Effect,
@@ -150,8 +147,7 @@ enum Hazard {
 /// Checks where every `once` call is: in a state, just before a checkpoint; in a sub, just before
 /// it returns.
 pub fn check_once(mir: &Mir, effects: &Effects, interner: &Interner, diagnostics: &mut Diagnostics) {
-    // Initialisers make no `once` call at all: that's their own rule, not this one.
-    for body in mir.bodies.iter().filter(|b| b.kind != BodyKind::Init) {
+    for body in mir.bodies.iter() {
         let reachable = body.reachable();
         for (block, b) in body.blocks.iter_enumerated() {
             if !reachable[block] {
@@ -222,11 +218,8 @@ fn hazard_after(body: &Body, run: &Run) -> Option<Hazard> {
             return Some(Hazard::Stmt(Point { block: at.block, stmt }));
         }
         match &block.term {
-            // `done`, `goto` and `yield` are checkpoints: a yield commits before it waits.
-            Terminator::Done { .. }
-            | Terminator::GotoState { .. }
-            | Terminator::Yield { .. }
-            | Terminator::Unreachable { .. } => {}
+            // `done` and `goto` are the checkpoints.
+            Terminator::Done { .. } | Terminator::GotoState { .. } | Terminator::Unreachable { .. } => {}
             // A state has no `return`, and a sub's is where its caller takes over.
             Terminator::Return { .. } => {}
             term @ (Terminator::Goto { .. } | Terminator::Branch { .. }) => {
@@ -242,52 +235,6 @@ fn hazard_after(body: &Body, run: &Run) -> Option<Hazard> {
     None
 }
 
-/// Where a restart after `call` goes back to: the checkpoints a path to the call last passed,
-/// each a `yield` or the state's entry. Empty in a sub, whose caller decides.
-fn resume_points(body: &Body, call: Point) -> Vec<(Span, &'static str)> {
-    if body.kind == BodyKind::Sub {
-        return Vec::new();
-    }
-    let mut entry = false;
-    let mut yields: Vec<Span> = Vec::new();
-    let mut seen: IndexVec<BlockId, bool> = body.blocks.iter().map(|_| false).collect();
-    seen[call.block] = true;
-    let mut stack = vec![call.block];
-    while let Some(block) = stack.pop() {
-        entry |= block == BlockId::new(0);
-        for (from, b) in body.blocks.iter_enumerated() {
-            match &b.term {
-                // A restart after this `yield` comes back to its `next`.
-                Terminator::Yield { next, span, .. } if *next == block => {
-                    if !yields.contains(span) {
-                        yields.push(*span);
-                    }
-                }
-                term if term.successors().contains(&block) && !seen[from] => {
-                    seen[from] = true;
-                    stack.push(from);
-                }
-                _ => {}
-            }
-        }
-    }
-    yields.sort_by_key(|s| s.lo);
-    let mut points = Vec::new();
-    if entry {
-        points.push((
-            body.span,
-            "a restart after the call goes back to the state's entry, and makes it again",
-        ));
-    }
-    for span in yields {
-        points.push((
-            span,
-            "a restart after the call comes back to this `yield`, and makes it again",
-        ));
-    }
-    points
-}
-
 fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, call: Point, hazard: &Hazard) -> Diagnostic {
     let stmt = &body.blocks[call.block].stmts[call.stmt];
     let (label, why) = effects.explain(mir, interner, stmt);
@@ -297,7 +244,7 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
             Code::OnceBeforeCheckpoint,
             "a `once` call must be followed at once by a checkpoint",
             "a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice",
-            "make the call the last thing before `done`, a `goto` or a `yield`, and work out what the checkpoint needs (a `goto`'s arguments, a `yield at`'s time) before the call",
+            "make the call the last thing before `done` or a `goto`, and work out what the `goto` needs (its arguments, the time it waits until) before the call",
         ),
         BodyKind::Sub => (
             Code::OnceNotLast,
@@ -305,7 +252,6 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
             "a sub that makes a `once` call is `once` itself, and the rule at its call site covers the call only if nothing runs after it",
             "make the call the last thing before the sub returns",
         ),
-        BodyKind::Init => unreachable!("the once rule doesn't check initialisers"),
     };
     let mut d = Diagnostic::error(code, message, span, label);
     d = match hazard {
@@ -318,61 +264,20 @@ fn once_error(mir: &Mir, body: &Body, effects: &Effects, interner: &Interner, ca
             let end = match body.kind {
                 BodyKind::State => "before the next checkpoint",
                 BodyKind::Sub => "before the sub returns",
-                BodyKind::Init => unreachable!("the once rule doesn't check initialisers"),
             };
             d.with_secondary(s.span(), format!("{what}, {end}"))
         }
         Hazard::Loop(span) => d.with_secondary(*span, "the loop comes back to the call, with no checkpoint between"),
     };
-    for (span, text) in resume_points(body, call) {
-        d = d.with_secondary(span, text);
+    if body.kind == BodyKind::State {
+        // The state's entry is its only restart point.
+        d = d.with_secondary(
+            body.span,
+            "a restart after the call goes back to the state's entry, and makes it again",
+        );
     }
     for (span, text) in why {
         d = d.with_secondary(span, text);
     }
     d.with_note(note).with_help(help)
-}
-
-/// Checks that a state's initialisers make no `once` call: a restart while a `goto` stages the
-/// state's values runs them again, and there's no checkpoint inside them to stop it.
-pub fn check_initialisers(mir: &Mir, effects: &Effects, interner: &Interner, diagnostics: &mut Diagnostics) {
-    for (id, body) in mir.bodies.iter_enumerated() {
-        if body.kind != BodyKind::Init || effects.of[id] == Effect::Repeatable {
-            continue;
-        }
-        let reachable = body.reachable();
-        let once = body
-            .blocks
-            .iter_enumerated()
-            .filter(|(block, _)| reachable[*block])
-            .flat_map(|(_, b)| &b.stmts)
-            .filter(|s| effects.of_stmt(s) == Effect::Once);
-        for stmt in once {
-            let (label, why) = effects.explain(mir, interner, stmt);
-            let mut d = Diagnostic::error(
-                Code::OnceInInitialiser,
-                "a state's initialisers may call only `repeatable` functions",
-                stmt.span(),
-                label,
-            );
-            for (span, text) in why {
-                d = d.with_secondary(span, text);
-            }
-            // The state the initialisers belong to: an `Init` body's origin is the state's item.
-            let state = body.origin.map_or(id, |f| mir.body_of[f]);
-            diagnostics.emit(
-                d.with_secondary(
-                    body.span,
-                    format!(
-                        "a restart while entering `{}` runs its initialisers again",
-                        interner.get(mir.bodies[state].name)
-                    ),
-                )
-                .with_note(
-                    "a `goto` stages the new state's values before it commits, and a restart before the commit stages them again",
-                )
-                .with_help("make the call in the state's body, just before a checkpoint, and assign the value there"),
-            );
-        }
-    }
 }

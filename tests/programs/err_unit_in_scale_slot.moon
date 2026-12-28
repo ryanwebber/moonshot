@@ -4,6 +4,6 @@
 sub f(a: sp<m/s>) {}
 sub g(b: sp<m, B9>) {}
 
-state main () [] {
+state main () {
     done;
 }

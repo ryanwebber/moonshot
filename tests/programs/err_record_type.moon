@@ -6,7 +6,7 @@
 type Vec2 = { x: int, y: int };
 type Pair = { x: int, y: int };
 
-state main () [] {
+state main () {
     let v = Vec2 { x: 1, y: 2 };
     let p: Pair = v;
     take(v: Pair { x: 1, y: 2 });

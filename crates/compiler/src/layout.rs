@@ -18,7 +18,7 @@ use crate::{
 
 /// The label of the constant pool.
 pub const CONSTS: &str = "CONSTS";
-/// The label of the commit routines' CADRs.
+/// The label of the save routines' CADRs.
 pub const CADRS: &str = "CADRS";
 
 pub struct Layout {
@@ -29,7 +29,7 @@ pub struct Layout {
     pub workspaces: IndexVec<InstanceId, Workspace>,
     /// Each constant's offset in the pool: a pair takes two words.
     pub consts: IndexVec<ConstId, u32>,
-    /// Each commit routine's CADR's offset from `CADRS`.
+    /// Each save routine's CADR's offset from `CADRS`.
     pub cadrs: HashMap<Label, u32>,
 }
 
@@ -44,8 +44,8 @@ pub struct Workspace {
     pub slots: IndexVec<SlotId, u32>,
     /// The scratch words' offset, if the frame has any.
     pub scratch: Option<u32>,
-    /// Each committed copy's offset.
-    pub committed: HashMap<SlotId, u32>,
+    /// The wake time's offset, for a state that a `goto … at` saves one for.
+    pub wake: Option<u32>,
     pub words: u32,
 }
 
@@ -69,18 +69,14 @@ impl Workspace {
         };
         let slots = frame.slots.iter().map(|s| place(u32::from(s.words))).collect();
         let scratch = (frame.scratch > 0).then(|| place(u32::from(frame.scratch)));
-        let committed = frame
-            .committed
-            .iter()
-            .map(|&s| (s, place(u32::from(frame.slots[s].words))))
-            .collect();
+        let wake = frame.wake.then(|| place(2));
         Workspace {
             label,
             ret_address,
             ret_value,
             slots,
             scratch,
-            committed,
+            wake,
             words: next,
         }
     }
@@ -93,7 +89,7 @@ impl Workspace {
             FrameSlot::ReturnValue => self.ret_value,
             FrameSlot::Mir(s) => self.slots.get(s).copied(),
             FrameSlot::Scratch => self.scratch,
-            FrameSlot::Committed(s) => self.committed.get(&s).copied(),
+            FrameSlot::Wake => self.wake,
         };
         offset.unwrap_or_else(|| panic!("compiler bug: {slot:?} isn't in {}", self.label))
     }
@@ -107,11 +103,11 @@ impl Layout {
         let mut labels = HashMap::new();
         let mut named = 0;
         let mut checkpoints = 0;
+        let mut saves = 0;
         for (id, body) in lir.instances.iter_enumerated() {
             // yaYUL labels are at most 8 characters: a letter and seven hex digits.
             let prefix = match body.kind {
                 BodyKind::State => 'S',
-                BodyKind::Init => 'I',
                 BodyKind::Sub => 'F',
             };
             entries.push(format!("{prefix}{:07X}", id.index()));
@@ -122,13 +118,14 @@ impl Layout {
             for item in &body.items {
                 match item {
                     Item::Label(Label::Entry(_)) => here = Some(entries[id].clone()),
-                    // Nothing jumps to a commit routine but `COMMIT`, which follows its CADR.
-                    Item::Label(label @ Label::Commit(_)) => {
-                        let name = format!("C{:07X}", id.index());
+                    // Nothing jumps to a save routine but `SAVE`, which follows its CADR.
+                    Item::Label(label @ Label::Save(..)) => {
+                        saves += 1;
+                        let name = format!("V{:07X}", saves - 1);
                         labels.insert(*label, name.clone());
                         here = Some(name);
                     }
-                    Item::Label(label @ (Label::Block(..) | Label::Local(..) | Label::YieldCommit(..) | Label::Resume(..))) => {
+                    Item::Label(label @ (Label::Block(..) | Label::Local(..))) => {
                         let name = here.get_or_insert_with(|| {
                             named += 1;
                             format!("L{:07X}", named - 1)
@@ -177,12 +174,7 @@ impl Layout {
     pub fn name(&self, label: &Label) -> String {
         match label {
             Label::Entry(f) => self.entries[*f].clone(),
-            Label::Block(..)
-            | Label::Local(..)
-            | Label::Commit(..)
-            | Label::YieldCommit(..)
-            | Label::Resume(..)
-            | Label::Checkpoint(..) => self.labels[label].clone(),
+            Label::Block(..) | Label::Local(..) | Label::Save(..) | Label::Checkpoint(..) => self.labels[label].clone(),
             Label::Start(start) => start.name().to_string(),
         }
     }
@@ -204,7 +196,7 @@ mod tests {
         Frame {
             header,
             scratch: 0,
-            committed: Vec::new(),
+            wake: false,
             slots: words
                 .iter()
                 .map(|&words| FrameSlotInfo {

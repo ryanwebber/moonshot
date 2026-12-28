@@ -1,5 +1,5 @@
 // expect-error: 5:5 error[E0002]: unexpected `else`
-state main () [] {
+state main () {
     let a: int = 1;
 
     else;

@@ -1,5 +1,5 @@
-# A task's COMMIT in the middle of a job's BANKCALL: JOB1 calls CALLED through BANKCALL over and
-# over, while TICK, a task every 10 ms, commits through COMMIT ten times. COMMIT calls the commit
+# A task's SAVE in the middle of a job's BANKCALL: JOB1 calls CALLED through BANKCALL over and
+# over, while TICK, a task every 10 ms, saves through SAVE ten times. SAVE calls the save
 # routine through SWCALL, which keeps its return in BUF2, as the job's BANKCALL does. The test
 # checks the job still ends at EXIT, with every tick counted and no restart.
 
@@ -43,7 +43,7 @@ EXIT		CA	NEWJOB
 		TCF	EXIT
 
 TICK		CAF	TICKADR
-		TC	COMMIT
+		TC	SAVE
 		DEC	1
 		CS	TICKS
 		AD	TICKMAX
@@ -55,10 +55,10 @@ TICK		CAF	TICKADR
 		2CADR	TICK
 TICKEND		TC	TASKOVER
 
-TICKCMT		INCR	TICKS
+TICKSAV		INCR	TICKS
 		TCF	SWRETURN
 
-TICKADR		CADR	TICKCMT
+TICKADR		CADR	TICKSAV
 TICKMAX		DEC	10
 
 		BANK	01

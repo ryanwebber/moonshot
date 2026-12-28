@@ -6,7 +6,7 @@
 // expect: TESTW3 = -896
 // expect: TESTW4 = 33
 // expect: TESTW5 = -33
-state main () [] {
+state main () {
     let a: sp<B3> = 2.50048828125;
     let f: sp<B1> = 0.75;
     let g: sp<B3> = 2.5;

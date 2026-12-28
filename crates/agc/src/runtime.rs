@@ -14,7 +14,7 @@ pub enum Symbol {
     Exit,
     /// The start code's entry, the job the fresh start begins: it calls `main`.
     Sysmain,
-    /// The start code's `done`: the commit to phase 0 that ends the job, then `SYSEXIT`.
+    /// The start code's `done`: the save of the exit phase that ends the job, then `SYSEXIT`.
     Sysdone,
     /// The start code's exit, reached when `main` is done.
     Sysexit,
@@ -38,9 +38,9 @@ pub enum Symbol {
     Engineon,
     Enginoff,
     /// The `$runtime::` calling sequences of lowering.
-    Commit,
+    Save,
     Phschngx,
-    /// Where a commit routine ends, `TCF SWRETURN`.
+    /// Where a save routine ends, `TCF SWRETURN`.
     Swreturn,
     Novac,
     Waitlist,
@@ -51,7 +51,7 @@ pub enum Symbol {
     /// The erasable word the Executive sets when a job of higher priority is waiting.
     Newjob,
     /// Sleeps the job until the deadline in A and L, a `time`, against the mission clock (a
-    /// `yield at`). The program defines it.
+    /// state's entry that a `goto … at` saved a time for). The program defines it.
     Sleepunt,
     Endofjob,
     Taskover,
@@ -83,7 +83,7 @@ impl Symbol {
         Symbol::Alarm,
         Symbol::Engineon,
         Symbol::Enginoff,
-        Symbol::Commit,
+        Symbol::Save,
         Symbol::Phschngx,
         Symbol::Swreturn,
         Symbol::Novac,
@@ -117,7 +117,7 @@ impl Symbol {
             Symbol::Alarm => "ALARM",
             Symbol::Engineon => "ENGINEON",
             Symbol::Enginoff => "ENGINOFF",
-            Symbol::Commit => "COMMIT",
+            Symbol::Save => "SAVE",
             Symbol::Phschngx => "PHSCHNGX",
             Symbol::Swreturn => "SWRETURN",
             Symbol::Novac => "NOVAC",

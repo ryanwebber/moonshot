@@ -107,7 +107,7 @@ pub fn resolve<'ast>(
     } else {
         cx.diagnostics.emit(
             Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry.file, 0, 0))
-                .with_help("add `state main () [] { … }`, where the program starts"),
+                .with_help("add `state main () { … }`, where the program starts"),
         );
     }
 
@@ -235,7 +235,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let span = f.span;
         self.error(
             Diagnostic::error(Code::BadMain, problem, span, "the program starts here")
-                .with_help("declare it `state main () [] { … }`"),
+                .with_help("declare it `state main () { … }`"),
         );
     }
 
@@ -270,35 +270,6 @@ impl<'ast> Resolver<'_, 'ast> {
             });
         }
         let param_count = to_u32(locals.len());
-        // A state's values follow its parameters. `resolve_signature` resolves their types, and
-        // `resolve_body` their initialisers.
-        if let ast::ItemKind::State { values, .. } = &item.kind {
-            for value in values {
-                let symbol = self.interner.intern(&value.name.name);
-                let earlier = locals
-                    .iter()
-                    .skip(param_count as usize)
-                    .find(|l: &&hir::Local| l.name == symbol);
-                if let Some(earlier) = earlier {
-                    let earlier = earlier.span;
-                    self.error(
-                        Diagnostic::error(
-                            Code::DuplicateValue,
-                            format!("value `{}` is declared twice", value.name.name),
-                            value.name.span,
-                            "declared again here",
-                        )
-                        .with_secondary(earlier, "first declared here"),
-                    );
-                }
-                locals.push(hir::Local {
-                    name: symbol,
-                    ty: TyId::UNKNOWN,
-                    kind: LocalKind::Value,
-                    span: value.name.span,
-                });
-            }
-        }
         let ret = if ret.is_some() { TyId::UNKNOWN } else { TyId::UNIT };
 
         let symbol = self.interner.intern(&name.name);
@@ -309,7 +280,6 @@ impl<'ast> Resolver<'_, 'ast> {
             param_count,
             ret,
             locals,
-            values: Vec::new(),
             body: hir::Block {
                 stmts: Vec::new(),
                 end: name.span,
@@ -598,42 +568,6 @@ impl<'ast> Resolver<'_, 'ast> {
         if let Some(ret) = ret {
             self.fns[id].ret = self.resolve_type(module, ret);
         }
-        if let ast::ItemKind::State { values, .. } = &item.kind {
-            let first = self.fns[id].param_count as usize;
-            for (i, value) in values.iter().enumerate() {
-                let ty = match &value.def {
-                    Some((ty, _)) => self.resolve_type(module, ty),
-                    None => match self.kept_param(id, &value.name) {
-                        Some(param) => self.fns[id].locals[param].ty,
-                        None => TyId::ERROR,
-                    },
-                };
-                self.fns[id].locals[LocalId::new(first + i)].ty = ty;
-            }
-        }
-    }
-
-    /// The parameter the shorthand value `[name]` keeps. Without one, reports the error.
-    fn kept_param(&mut self, f: FnId, name: &ast::Ident) -> Option<LocalId> {
-        let symbol = self.interner.intern(&name.name);
-        let func = &self.fns[f];
-        if let Some(param) = func.params().find(|&p| func.locals[p].name == symbol) {
-            return Some(param);
-        }
-        let state = self.fn_name(f);
-        self.error(
-            Diagnostic::error(
-                Code::ValueWithoutParameter,
-                format!(
-                    "`{}` has no type or initialiser, and `{state}` has no parameter `{}` to keep",
-                    name.name, name.name
-                ),
-                name.span,
-                "no parameter of this name",
-            )
-            .with_help(format!("give it a type and an initialiser: `{}: T = …`", name.name)),
-        );
-        None
     }
 
     /// A type the programmer wrote in `module`: `int`, `bool`, `sp<Bk>`, `dp<Bk>` or a `type`
@@ -946,33 +880,6 @@ impl<'ast> Resolver<'_, 'ast> {
             f: id,
             names: f.params().map(|p| (f.locals[p].name, p)).collect(),
         };
-        // A state's initialisers read its parameters, and its body its values (rule 1).
-        if let ast::ItemKind::State { values, .. } = &item.kind {
-            let first = f.param_count as usize;
-            let mut resolved = Vec::with_capacity(values.len());
-            for (i, value) in values.iter().enumerate() {
-                let local = LocalId::new(first + i);
-                let init = match &value.def {
-                    Some((_, init)) => self.resolve_expr(&scope, init),
-                    None => {
-                        let symbol = self.interner.intern(&value.name.name);
-                        let kind = match scope.names.iter().find(|&&(n, _)| n == symbol) {
-                            Some(&(_, param)) => ExprKind::Local(param),
-                            None => ExprKind::Error(self.reported()),
-                        };
-                        Expr {
-                            kind,
-                            ty: TyId::UNKNOWN,
-                            span: value.name.span,
-                        }
-                    }
-                };
-                resolved.push(hir::Value { local, init });
-            }
-            let f = &self.fns[id];
-            scope.names = resolved.iter().map(|v| (f.locals[v.local].name, v.local)).collect();
-            self.fns[id].values = resolved;
-        }
         self.fns[id].body = self.resolve_block(&mut scope, body);
     }
 
@@ -1193,8 +1100,9 @@ impl<'ast> Resolver<'_, 'ast> {
                 }
                 StmtKind::Done
             }
-            ast::StmtKind::Goto { state, args } => self.resolve_goto(scope, state, args, stmt.span)?,
-            ast::StmtKind::Yield { wait } => self.resolve_yield(scope, wait.as_ref(), stmt.span)?,
+            ast::StmtKind::Goto { state, args, rest, wait } => {
+                self.resolve_goto(scope, state, args, *rest, wait.as_ref(), stmt.span)?
+            }
             ast::StmtKind::Asm(asm) => self.resolve_asm(scope, asm)?,
             ast::StmtKind::Error => return None,
         })
@@ -1388,7 +1296,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let l = &self.fns[scope.f].locals[local];
         let (kind, declared) = (l.kind, l.span);
         let what = match kind {
-            LocalKind::Var | LocalKind::Value => return Some(()),
+            LocalKind::Var => return Some(()),
             LocalKind::Let => "a `let`",
             LocalKind::Param => "a parameter",
             LocalKind::For => "a `for` counter",
@@ -1403,6 +1311,8 @@ impl<'ast> Resolver<'_, 'ast> {
         .with_secondary(declared, "declared here");
         if kind == LocalKind::Let {
             d = d.with_help(format!("declare it `var {}` to change it", name.name));
+        } else if kind == LocalKind::Param && self.fns[scope.f].kind == FnKind::State {
+            d = d.with_help("a state's parameters change only by `goto`; copy it into a `var` to work on it");
         }
         self.error(d);
         None
@@ -1417,26 +1327,6 @@ impl<'ast> Resolver<'_, 'ast> {
         let symbol = self.interner.intern(&name.name);
         if let Some(&(_, local)) = scope.names.iter().rev().find(|(n, _)| *n == symbol) {
             return Ok(local);
-        }
-        let f = &self.fns[scope.f];
-        if f.kind == FnKind::State
-            && let Some(param) = f.params().find(|&p| f.locals[p].name == symbol)
-        {
-            let (state, declared) = (self.fn_name(scope.f), f.locals[param].span);
-            return Err(self.error(
-                Diagnostic::error(
-                    Code::ParamInBody,
-                    format!(
-                        "`{}` is a parameter of `{state}`, which only its initialisers can read",
-                        name.name
-                    ),
-                    name.span,
-                    "read in the body",
-                )
-                .with_secondary(declared, "the parameter")
-                .with_note("the body reads the state's values, which keep what it needs across a restart")
-                .with_help(format!("keep it as a value: `[{}]`", name.name)),
-            ));
         }
         Err(self.error(Diagnostic::error(
             Code::UnknownName,
@@ -1774,7 +1664,7 @@ impl<'ast> Resolver<'_, 'ast> {
             let f = &self.fns[callee];
             f.params().map(|p| f.locals[p].name).collect()
         };
-        let (matched, reported) = self.match_args(scope, &callee_name, Some(defined), &names, args, span);
+        let (matched, reported) = self.match_args(scope, &callee_name, Some(defined), &names, args, Some(span));
         // In the order they're written, which is the order they're evaluated in.
         let args = matched
             .into_iter()
@@ -1790,8 +1680,19 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// `goto S(args)`: from a state, to a state of the entry module, with its parameters given as
-    /// in a call. `None` once an error is reported.
-    fn resolve_goto(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> Option<StmtKind> {
+    /// in a call. `goto S(a: x, ..)` keeps the parameters it doesn't name, so only a state can
+    /// write it of itself. `after d` waits until now plus `d`, `at t` until `t` (semantics 9).
+    /// `None` once an error is reported.
+    fn resolve_goto(
+        &mut self,
+        scope: &Scope,
+        path: &ast::Path,
+        args: &[ast::Arg],
+        rest: Option<Span>,
+        wait: Option<&(ast::Ident, ast::Expr)>,
+        span: Span,
+    ) -> Option<StmtKind> {
+        let wake = wait.map(|(_, value)| self.resolve_expr(scope, value));
         if self.fns[scope.f].kind == FnKind::Sub {
             let name = self.fn_name(scope.f);
             self.error(
@@ -1849,71 +1750,89 @@ impl<'ast> Resolver<'_, 'ast> {
             let f = &self.fns[state];
             f.params().map(|p| f.locals[p].name).collect()
         };
-        let (matched, reported) = self.match_args(scope, &name, Some(defined), &names, args, span);
-        let args = matched
+        let (matched, mut reported) = self.match_args(scope, &name, Some(defined), &names, args, rest.is_none().then_some(span));
+        let mut args: Vec<Arg> = matched
             .into_iter()
             .map(|(param, arg)| Arg {
                 param: ParamIdx::new(param),
                 value: self.resolve_expr(scope, &arg.value),
             })
             .collect();
-        reported.is_none().then_some(StmtKind::Goto { state, args })
-    }
-
-    /// `yield;`, `yield after d;` or `yield at t;`: only in a state. `after d` is `at` now plus
-    /// `d` (semantics 9). `None` once an error is reported.
-    fn resolve_yield(&mut self, scope: &Scope, wait: Option<&(ast::Ident, ast::Expr)>, span: Span) -> Option<StmtKind> {
-        let value = wait.map(|(_, value)| self.resolve_expr(scope, value));
-        if self.fns[scope.f].kind == FnKind::Sub {
-            let name = self.fn_name(scope.f);
-            self.error(
-                Diagnostic::error(
-                    Code::YieldInSub,
-                    format!("`{name}` is a sub, and only a state can `yield`"),
-                    span,
-                    "yield here",
-                )
-                .with_note("a yield is a checkpoint of its state: a restart goes on from there")
-                .with_help("return to the state, and `yield` from there"),
-            );
-            return None;
-        }
-        let Some(((word, _), value)) = wait.zip(value) else {
-            return Some(StmtKind::Yield(None));
-        };
-        match word.name.as_str() {
-            "at" => Some(StmtKind::Yield(Some(value))),
-            "after" => {
-                let now = Expr {
-                    kind: ExprKind::Now,
-                    ty: TyId::UNKNOWN,
-                    span: word.span,
-                };
-                let span = word.span.to(value.span);
-                Some(StmtKind::Yield(Some(Expr {
-                    kind: ExprKind::Binary {
-                        op: ArithOp::Add,
-                        mode: ArithMode::Checked,
-                        lhs: Box::new(now),
-                        rhs: Box::new(value),
-                    },
-                    ty: TyId::UNKNOWN,
-                    span,
-                })))
-            }
-            other => {
-                self.error(
-                    Diagnostic::error(
-                        Code::YieldWord,
-                        format!("`yield` waits `after` a time or `at` one, not `{other}`"),
-                        word.span,
-                        "expected `after` or `at`",
-                    )
-                    .with_help("`yield after 2s;` or `yield at t;`, or `yield;` to give way and go on"),
+        if let Some(rest) = rest {
+            if state == scope.f {
+                // The parameters left out keep their values: each is given as itself.
+                let f = &self.fns[state];
+                let kept: Vec<Arg> = f
+                    .params()
+                    .enumerate()
+                    .filter(|&(i, _)| !args.iter().any(|a| a.param.index() == i))
+                    .map(|(i, p)| Arg {
+                        param: ParamIdx::new(i),
+                        value: Expr {
+                            kind: ExprKind::Local(p),
+                            ty: f.locals[p].ty,
+                            span: rest,
+                        },
+                    })
+                    .collect();
+                args.extend(kept);
+            } else {
+                let here = self.fn_name(scope.f);
+                reported = Some(
+                    self.error(
+                        Diagnostic::error(
+                            Code::GotoRestOtherState,
+                            format!("`..` keeps the parameters of `{here}`, and this goes to `{name}`"),
+                            rest,
+                            "only in a `goto` to the same state",
+                        )
+                        .with_note("`goto S(a: x, ..)` changes some of a state's parameters and keeps the rest")
+                        .with_help(format!("give every parameter of `{name}`")),
+                    ),
                 );
-                None
             }
         }
+        let wake = match (wait, wake) {
+            (Some((word, _)), Some(value)) => match word.name.as_str() {
+                "at" => Some(value),
+                // `after d` is `at $clock::now() + d`, wrapped as the mission clock wraps (at
+                // 2^28 cs, about 31 days), so that it can't fail: it may come after a `once` call.
+                "after" => {
+                    let now = Expr {
+                        kind: ExprKind::Now,
+                        ty: TyId::UNKNOWN,
+                        span: word.span,
+                    };
+                    let span = word.span.to(value.span);
+                    Some(Expr {
+                        kind: ExprKind::Binary {
+                            op: ArithOp::Add,
+                            mode: ArithMode::Wrap,
+                            lhs: Box::new(now),
+                            rhs: Box::new(value),
+                        },
+                        ty: TyId::UNKNOWN,
+                        span,
+                    })
+                }
+                other => {
+                    reported = Some(
+                        self.error(
+                            Diagnostic::error(
+                                Code::GotoWaitWord,
+                                format!("`goto` waits `after` a time or `at` one, not `{other}`"),
+                                word.span,
+                                "expected `after` or `at`",
+                            )
+                            .with_help("`goto S(…) after 2s;` or `goto S(…) at t;`"),
+                        ),
+                    );
+                    None
+                }
+            },
+            _ => None,
+        };
+        reported.is_none().then_some(StmtKind::Goto { state, args, wake })
     }
 
     /// The arguments of a call that failed before them, resolved only for the errors in them.
@@ -2032,6 +1951,8 @@ impl<'ast> Resolver<'_, 'ast> {
     /// one, in the order they're written, with its parameter's index, and the last error found.
     /// An argument that matches nothing is resolved here, for the errors in it.
     /// `defined` is where the callee is defined, for the errors to point at; an intrinsic has none.
+    /// `whole` is the call, where a parameter with no argument is an error, or `None` when
+    /// parameters may go without one (`goto S(a: x, ..)`).
     fn match_args<'e>(
         &mut self,
         scope: &Scope,
@@ -2039,7 +1960,7 @@ impl<'ast> Resolver<'_, 'ast> {
         defined: Option<Span>,
         params: &[Symbol],
         args: &'e [ast::Arg],
-        span: Span,
+        whole: Option<Span>,
     ) -> (Vec<(usize, &'e ast::Arg)>, Option<ErrorReported>) {
         // An intrinsic has nowhere it's defined to point at.
         let defined_here = |d: Diagnostic| match defined {
@@ -2097,7 +2018,9 @@ impl<'ast> Resolver<'_, 'ast> {
             .filter(|(given, _)| given.is_none())
             .map(|(_, &p)| format!("`{}`", self.interner.get(p)))
             .collect();
-        if !missing.is_empty() {
+        if let Some(span) = whole
+            && !missing.is_empty()
+        {
             let (s, list) = if missing.len() == 1 {
                 ("", missing[0].clone())
             } else {
@@ -2202,7 +2125,7 @@ impl<'ast> Resolver<'_, 'ast> {
             }
             Intrinsic::SetRaw => {
                 let params = [self.interner.intern("slot"), self.interner.intern("value")];
-                let (matched, reported) = self.match_args(scope, "set_raw", None, &params, args, span);
+                let (matched, reported) = self.match_args(scope, "set_raw", None, &params, args, Some(span));
                 let arg = |i: usize| matched.iter().find(|(p, _)| *p == i).map(|&(_, a)| a);
                 let (slot_arg, value_arg) = (arg(0), arg(1));
                 let slot = slot_arg.map(|a| self.constant(&a.value, "a test word's slot"));
@@ -2282,7 +2205,7 @@ impl<'ast> Resolver<'_, 'ast> {
             return (Err(reported), named);
         };
         let first = self.resolve_expr(scope, &first.value);
-        let (matched, reported) = self.match_args(scope, name, None, params, rest, span);
+        let (matched, reported) = self.match_args(scope, name, None, params, rest, Some(span));
         for (param, arg) in matched {
             named[param] = Some(arg);
         }

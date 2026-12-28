@@ -6,7 +6,7 @@
 const A: int = MISSING;
 const B: int = main;
 const C: int = ONE;
-state main () [] {
+state main () {
     let a = UNDEFINED;
     done;
 }

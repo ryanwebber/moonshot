@@ -25,7 +25,6 @@ pub enum ItemKind {
     State {
         name: Ident,
         params: Vec<Param>,
-        values: Vec<ValueDef>,
         body: Block,
     },
     Sub {
@@ -35,9 +34,16 @@ pub enum ItemKind {
         body: Block,
     },
     /// `type X = …;`.
-    Type { name: Ident, def: TypeDef },
+    Type {
+        name: Ident,
+        def: TypeDef,
+    },
     /// `const X: T = …;`: a named value, known at compile time.
-    Const { name: Ident, ty: TypeRef, value: Expr },
+    Const {
+        name: Ident,
+        ty: TypeRef,
+        value: Expr,
+    },
 }
 
 impl Item {
@@ -123,15 +129,6 @@ pub struct Param {
     pub span: Span,
 }
 
-/// A state's value: `x: int = 1`, or `x` alone, a value that keeps the parameter `x`.
-#[derive(Debug, Clone)]
-pub struct ValueDef {
-    pub name: Ident,
-    /// The type and the initialiser; `None` for the shorthand.
-    pub def: Option<(TypeRef, Expr)>,
-    pub span: Span,
-}
-
 #[derive(Debug, Clone)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
@@ -171,14 +168,14 @@ pub enum StmtKind {
     Return(Option<Expr>),
     /// `done`: the program has finished.
     Done,
-    /// `goto S(args)`: enter state `S` afresh, with its parameters named as in a call.
+    /// `goto S(args)`: save state `S` with these arguments, named as in a call, and run it.
+    /// `rest` is the span of a `..` after them, which keeps every parameter not named. With
+    /// `wait`, `goto S(…) after d` or `goto S(…) at t`: the word is `after` or `at`, which are
+    /// contextual keywords, and resolution checks it.
     Goto {
         state: Path,
         args: Vec<Arg>,
-    },
-    /// `yield;`, or with `wait`, `yield after d;` or `yield at t;`: the word is `after` or
-    /// `at`, which are contextual keywords, and resolution checks it.
-    Yield {
+        rest: Option<Span>,
         wait: Option<(Ident, Expr)>,
     },
     /// `if c { … } else { … }`. An `else if` is an `else` block holding one `if`.

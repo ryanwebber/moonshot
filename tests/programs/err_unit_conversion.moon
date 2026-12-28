@@ -8,6 +8,6 @@ sub up(h: sp<B14, m>) -> sp<B14, ft> {
     }
     return h as sp<B14, ft>;
 }
-state main () [] {
+state main () {
     done;
 }

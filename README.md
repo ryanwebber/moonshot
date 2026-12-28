@@ -17,8 +17,10 @@ project started to learn more about the AGC architecture and software.
 ## Example
 
 This is an early sketch of where the language is headed. `inc` and `prog` have since been removed
-(modules with `use` will replace them; see [docs/architecture.md](docs/architecture.md)), and `goto`,
-`yield` and the `dsky`, `mem` and `timer` libraries aren't implemented yet.
+(modules with `use` will replace them; see [docs/architecture.md](docs/architecture.md)), and so
+have a state's `[values]` header and `yield`: a state is its parameters, and a wait is part of a
+`goto` ([docs/proposals/restart-model.md](docs/proposals/restart-model.md)). The `dsky`, `mem` and
+`timer` libraries aren't implemented yet.
 [examples/](examples/README.md) has programs that compile and run today, one per feature.
 [docs/semantics.md](docs/semantics.md) is the draft design for the language's semantics.
 
@@ -50,7 +52,7 @@ state main () [
 }
 
 // progs/test_multistate.mns
-state main () [] {
+state main () {
     goto other_state(count: 0);
 }
 

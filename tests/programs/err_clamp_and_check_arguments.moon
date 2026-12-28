@@ -8,7 +8,7 @@
 // expect-error: 20:5 error[E0203]: call to `check` is missing parameter `alarm`
 // expect-error: 21:11 error[E0201]: `alarm` has no parameter `code`
 // expect-error: 22:5 error[E0203]: `alarm` takes one argument, but this gives it 0
-state main () [] {
+state main () {
     let x: int = 5;
     let flag: bool = true;
     let a: int = clamp(lo: 0, hi: 10);

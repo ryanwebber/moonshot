@@ -1,7 +1,7 @@
 // `and`, `or` and `not`, as conditions and as values. The right of `and` and `or` runs only
 // when it decides the result: `boom` ends the program if it's ever called.
 // expect: ASSRTVAL = 1000
-state main () [] {
+state main () {
     let t: bool = true;
     let f: bool = false;
     if f and boom() { $tests::exit_with(value: 1); }

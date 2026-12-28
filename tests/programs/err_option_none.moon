@@ -1,7 +1,7 @@
 // expect-error: error[E0132]: `None` needs a type from its place
 // expect-error: error[E0132]: `None` needs a type from its place
 // expect-error: error[E0132]: `None` needs a type from its place
-state main () [] {
+state main () {
     let a = None;
     let b: Option<int> = None;
     let c = match b {

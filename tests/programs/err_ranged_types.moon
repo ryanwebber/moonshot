@@ -18,7 +18,7 @@ sub limit() -> int {
 
 type Wide = int in 0..limit();
 
-state main () [] {
+state main () {
     var n: int = 9;
     let s: Slot = n;
     let t: Slot = 8;

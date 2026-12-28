@@ -3,7 +3,7 @@
 // last one needs no test, since the `match` is exhaustive.
 enum Phase { Braking, Approach, Terminal, Landed }
 
-state main () [] {
+state main () {
     var p = Phase::Braking;
     var total = 0;
     for i in 0..3 {

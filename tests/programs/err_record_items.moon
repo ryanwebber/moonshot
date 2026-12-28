@@ -7,7 +7,7 @@ type Node = { value: int, next: Node };
 type A = { b: B };
 type B = { a: A };
 
-state main () [] {
+state main () {
     let v = Vec2 { x: 1, y: 2 };
     done;
 }

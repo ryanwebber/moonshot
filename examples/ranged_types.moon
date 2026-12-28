@@ -52,7 +52,7 @@ sub change_unranged(from: Rate, to: Rate) -> Rate {
     return to - from;
 }
 
-state main () [] {
+state main () {
     // The crew clicks down twice, 4 clicks each: -8 m/s, then -9.25, then -10.5, which the
     // saturate holds at the floor, -10 m/s.
     var cmd: Cmd = -8.0m/s;

@@ -7,7 +7,7 @@
 // expect-error: 16:11 error[E0602]: `0o3001` is an alarm code the compiler's checks use: theirs are `0o3000` to `0o3077`
 // expect-error: 17:25 error[E0602]: `0o1202` is an alarm code the runtime uses: the runtime's are `0o1100` to `0o1277`
 // expect-error: 18:11 error[E0602]: `4.5` isn't an alarm code: a code is a whole number
-state main () [] {
+state main () {
     let n: int = 0o4001;
     alarm(n);
     alarm(-0o4001);

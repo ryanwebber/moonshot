@@ -8,7 +8,7 @@ const NEGATIVE: int = -0o4001;
 const FRACTION: sp<B3> = 0.5;
 const FLAG: bool = true;
 const GOOD: int = 0o4001;
-state main () [] {
+state main () {
     alarm(RUNTIME);
     alarm(NEGATIVE);
     alarm(FRACTION);

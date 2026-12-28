@@ -1,49 +1,47 @@
 // expect: ASSRTVAL = 12
 //
-// States: a program is states the job moves between, each with values it keeps.
+// States: a program is states the job moves between, and a state is its parameters.
 //
-// A state's parameters are what a `goto` passes it, and only its initialisers (the `[...]` after
-// them) read them: they make the state's values, which its body reads and writes. `goto` is a
-// checkpoint: the arguments are worked out in the old state and committed with it, so a restart
-// enters the new state afresh, never half way between. `done` ends the job.
+// A restart runs the state the job is in again, from the top, with the arguments it was given.
+// So what a state keeps is exactly its parameter list: its body reads them but can't assign
+// them, and its locals (`let`, `var`) are scratch, made again on each run. The only way to move
+// on is `goto` (or `done`, which ends the job). A `goto` works its arguments out in the old
+// state, then saves the new state and its arguments all at once: a restart sees the old state or
+// the new one, never a mix.
 //
-// `yield` is a checkpoint inside a state: the job gives way and, with `after` or `at`, sleeps.
-// What the state needs after it is committed first, so a restart goes on from the yield, not from
-// the top. A local the body still needs after a yield (`delivered` below) is kept that way too:
-// the compiler makes it one of the state's values. `$clock::now()` reads the mission clock, as a
-// `time`, and a `time` plus a duration is a time.
+// A `goto` can wait. `goto S(…) after d` enters `S` once `d` has passed, and `goto S(…) at t` at
+// the mission time `t`. The wake time is saved with the arguments, so a restart while the job
+// waits waits only for what's left, and a restart after it woke doesn't wait again. Repeating is
+// a `goto` to the same state, and `goto S(a: x, ..)` changes some parameters and keeps the rest.
+// `$clock::now()` reads the mission clock, as a `time`, and a `time` plus a duration is a time.
 //
 // This one is a small descent-engine burn: settle the propellant, burn in steps of half a second,
 // then shut down and report the impulse delivered.
 
-state main () [] {
+state main () {
     goto ullage(steps: 4);
 }
 
 // The ullage jets settle the propellant for a second before the engine lights.
-state ullage (steps: int) [steps] {
-    let lit: time = $clock::now() + 1s;
-    yield at lit;
-    goto burn(steps: steps, lit: lit);
+state ullage (steps: int) {
+    let lit = $clock::now() + 1s;
+    goto burn(left: steps, lit: lit, delivered: 0) at lit;
 }
 
-// Each half-second step delivers 3 units of impulse. `left` and `delivered` survive every yield.
-state burn (steps: int, lit: time) [left: int = steps, lit] {
-    var delivered: int = 0;
-    while left > 0 bound 10 {
-        delivered = delivered + 3;
-        left = left - 1;
-        yield after 50cs;
+// Each half-second step delivers 3 units of impulse.
+state burn (left: int, lit: time, delivered: int) {
+    if left == 0 {
+        // Four steps of half a second: two seconds after the engine lit, give or take a little.
+        let burned = $clock::now() - lit;
+        if burned < 2s or burned > 210cs {
+            alarm(0o1);
+        }
+        goto shutdown(impulse: delivered);
     }
-    // Four steps of half a second: two seconds after the engine lit, give or take a little.
-    let burned = $clock::now() - lit;
-    if burned < 2s or burned > 210cs {
-        alarm(0o1);
-    }
-    goto shutdown(impulse: delivered);
+    goto burn(left: left - 1, delivered: delivered + 3, ..) after 50cs;
 }
 
-state shutdown (impulse: int) [impulse] {
+state shutdown (impulse: int) {
     $tests::exit_with(value: impulse);
     done;
 }

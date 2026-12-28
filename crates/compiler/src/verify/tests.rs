@@ -18,7 +18,7 @@ use crate::{
 
 // fn0/body0/i0 is main, fn1/body1/i1 is twice, fn2/body2/i2 is $tests::exit_with.
 const PROGRAM: &str = "
-state main () [] {
+state main () {
     let a: int = 1;
     $tests::exit_with(value: twice(n: a + 2));
     done;
@@ -179,46 +179,6 @@ fn hir_asm_writes_only_a_var() {
     });
 }
 
-/// A value of main's kept in `l0`, `a`, initialised by reading `a`.
-fn value_reading_a(h: &mut Hir, f: usize) {
-    let span = exit_call(h).span;
-    let f = fun(h, f);
-    let l = LocalId::new(0);
-    let ty = f.locals[l].ty;
-    f.values.push(hir::Value {
-        local: l,
-        init: hir::Expr {
-            kind: ExprKind::Local(l),
-            ty,
-            span,
-        },
-    });
-}
-
-#[test]
-fn hir_a_state_body_reads_no_parameter() {
-    hir_breaks(MAIN, "the state's body reads its parameter l0", |h| {
-        fun(h, MAIN).locals[LocalId::new(0)].kind = LocalKind::Param;
-    });
-}
-
-#[test]
-fn hir_an_initialiser_reads_only_parameters() {
-    hir_breaks(MAIN, "an initialiser reads l0, which isn't a parameter", |h| {
-        value_reading_a(h, MAIN)
-    });
-}
-
-#[test]
-fn hir_a_value_is_a_value_local() {
-    hir_breaks(MAIN, "bad value l0", |h| value_reading_a(h, MAIN));
-}
-
-#[test]
-fn hir_a_sub_has_no_values() {
-    hir_breaks(TWICE, "a sub has values", |h| value_reading_a(h, TWICE));
-}
-
 #[test]
 fn hir_a_local_use_has_its_type() {
     hir_breaks(TWICE, "bad use of l5", |h| {
@@ -344,6 +304,7 @@ fn goto_in_main(h: &mut Hir, f: usize) {
     stmt.kind = StmtKind::Goto {
         state: FnId::new(f),
         args: Vec::new(),
+        wake: None,
     };
 }
 
@@ -367,6 +328,7 @@ fn hir_a_goto_gives_only_the_states_parameters() {
                 param: hir::ParamIdx::new(0),
                 value,
             }],
+            wake: None,
         };
     });
 }
@@ -381,6 +343,7 @@ fn hir_a_sub_has_no_goto() {
                 kind: StmtKind::Goto {
                     state: FnId::new(MAIN),
                     args: Vec::new(),
+                    wake: None,
                 },
                 span,
             },
@@ -388,32 +351,19 @@ fn hir_a_sub_has_no_goto() {
     });
 }
 
-/// A `yield` (`at` main's first local, an `int`, with `deadline`) put first in function `f`.
-fn yield_in(h: &mut Hir, f: usize, deadline: bool) {
-    let span = fun(h, f).body.stmts[0].span;
-    let wait = deadline.then(|| hir::Expr {
-        kind: ExprKind::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)),
-        ty: TyId::INT,
-        span,
-    });
-    fun(h, f).body.stmts.insert(
-        0,
-        hir::Stmt {
-            kind: StmtKind::Yield(wait),
+#[test]
+fn hir_a_goto_waits_until_a_time() {
+    hir_breaks(MAIN, "a goto waits until something that isn't a `time`", |h| {
+        goto_in_main(h, MAIN);
+        let span = fun(h, MAIN).span;
+        let StmtKind::Goto { wake, .. } = &mut fun(h, MAIN).body.stmts.last_mut().unwrap().kind else {
+            unreachable!()
+        };
+        *wake = Some(hir::Expr {
+            kind: ExprKind::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)),
+            ty: TyId::INT,
             span,
-        },
-    );
-}
-
-#[test]
-fn hir_a_sub_has_no_yield() {
-    hir_breaks(TWICE, "a sub yields", |h| yield_in(h, TWICE, false));
-}
-
-#[test]
-fn hir_a_yield_waits_until_a_time() {
-    hir_breaks(MAIN, "a yield waits until something that isn't a `time`", |h| {
-        yield_in(h, MAIN, true)
+        });
     });
 }
 
@@ -459,8 +409,7 @@ fn slot(mir: &mut Mir, b: usize, s: usize) -> &mut mir::SlotDecl {
 }
 
 // body0: s0 = 1; s2 = add s0, 2; s1 = call body1(s2); call body2(s1); done.
-// body1: s1 = add s0, s0; return s1. body2: three @asm; return. main has no values, so no
-// initialisers.
+// body1: s1 = add s0, s0; return s1. body2: three @asm; return. main has no parameters.
 
 #[test]
 fn mir_main_exists() {
@@ -471,27 +420,6 @@ fn mir_main_exists() {
 fn mir_a_body_is_its_functions() {
     mir_breaks(Some(MAIN), "isn't the body of its function fn0", |m| {
         m.body_of[FnId::new(0)] = BodyId::new(1);
-    });
-}
-
-#[test]
-fn mir_initialisers_belong_to_a_state() {
-    mir_breaks(Some(TWICE), "is the initialisers of no state", |m| {
-        body(m, TWICE).kind = mir::BodyKind::Init;
-    });
-}
-
-#[test]
-fn mir_a_state_points_at_its_initialisers() {
-    mir_breaks(Some(MAIN), "body1 isn't initialisers for this state's values", |m| {
-        body(m, MAIN).init = Some(BodyId::new(TWICE));
-    });
-}
-
-#[test]
-fn mir_only_states_have_values() {
-    mir_breaks(Some(TWICE), "only a state and its initialisers have values", |m| {
-        slot(m, TWICE, 1).kind = SlotKind::Value(mir::ValueOrigin::Declared(Symbol::new(0)));
     });
 }
 
@@ -629,6 +557,7 @@ fn goto_state(m: &mut Mir, b: usize, to: usize, args: Vec<mir::Operand>) {
     *term(m, b) = Terminator::GotoState {
         state: BodyId::new(to),
         args,
+        wake: None,
         span,
     };
 }
@@ -648,48 +577,59 @@ fn mir_a_sub_has_no_goto() {
 }
 
 #[test]
-fn mir_a_goto_gives_the_initialisers_parameters() {
+fn mir_a_goto_gives_the_states_parameters() {
     mir_breaks(Some(MAIN), "goto to body0 has the wrong number of arguments", |m| {
         goto_state(m, MAIN, MAIN, vec![mir::Operand::Slot(SlotId::new(0))]);
     });
 }
 
+/// main's first `n` slots made its parameters.
+fn main_params(m: &mut Mir, n: usize) {
+    body(m, MAIN).param_count = u32::try_from(n).unwrap();
+    for i in 0..n {
+        slot(m, MAIN, i).kind = SlotKind::Param(Symbol::new(0));
+    }
+}
+
 #[test]
 fn mir_a_goto_argument_has_its_parameters_type() {
     mir_breaks(Some(MAIN), "goto to body0: an argument has the wrong type", |m| {
-        // twice as main's initialisers, for its `int` parameter.
-        body(m, TWICE).kind = mir::BodyKind::Init;
-        body(m, MAIN).init = Some(BodyId::new(TWICE));
+        main_params(m, 1);
         goto_state(m, MAIN, MAIN, vec![mir::Operand::Const(mir::Const::Bool(true))]);
     });
 }
 
-fn yield_at(m: &mut Mir, b: usize, wait: Option<SlotId>) {
-    let span = term(m, b).span();
-    *term(m, b) = Terminator::Yield {
-        wait,
-        next: mir::BlockId::new(0),
-        span,
-    };
-}
-
 #[test]
-fn mir_only_a_state_yields() {
-    mir_breaks(Some(TWICE), "only a state yields", |m| yield_at(m, TWICE, None));
-}
-
-#[test]
-fn mir_a_yield_waits_until_a_deadline() {
-    mir_breaks(Some(MAIN), "yield waits until s0, which isn't a deadline", |m| {
-        yield_at(m, MAIN, Some(SlotId::new(0)));
+fn mir_a_goto_to_itself_reads_no_other_parameter() {
+    mir_breaks(Some(MAIN), "goto to itself: argument 0 reads another parameter", |m| {
+        main_params(m, 2);
+        let args = vec![mir::Operand::Slot(SlotId::new(1)), mir::Operand::Slot(SlotId::new(0))];
+        goto_state(m, MAIN, MAIN, args);
     });
 }
 
 #[test]
-fn mir_initialisers_have_only_declared_values() {
-    mir_breaks(Some(TWICE), "a value of initialisers isn't declared", |m| {
-        body(m, TWICE).kind = mir::BodyKind::Init;
-        slot(m, TWICE, 1).kind = SlotKind::Value(mir::ValueOrigin::Promoted(mir::Promoted::Temp));
+fn mir_a_goto_to_itself_wakes_by_no_parameter_it_changes() {
+    mir_breaks(Some(MAIN), "goto to itself: the wake reads a parameter it changes", |m| {
+        main_params(m, 1);
+        let zero = agc::arith::Fixed::zero(agc::arith::Ty::sp(agc::arith::Scale::INT));
+        goto_state(m, MAIN, MAIN, vec![mir::Operand::Const(mir::Const::Num(zero))]);
+        let Terminator::GotoState { wake, .. } = term(m, MAIN) else {
+            unreachable!()
+        };
+        // Main's first parameter, which the goto changes to 0.
+        *wake = Some(mir::Operand::Slot(SlotId::new(0)));
+    });
+}
+
+#[test]
+fn mir_a_goto_waits_until_a_time() {
+    mir_breaks(Some(MAIN), "goto to body0 waits until something that isn't a `time`", |m| {
+        goto_state(m, MAIN, MAIN, Vec::new());
+        let Terminator::GotoState { wake, .. } = term(m, MAIN) else {
+            unreachable!()
+        };
+        *wake = Some(mir::Operand::Slot(SlotId::new(0)));
     });
 }
 
@@ -851,7 +791,7 @@ fn lir_main_is_a_state() {
 
 #[test]
 fn lir_only_subs_have_a_call_header() {
-    lir_breaks(Some(MAIN), "only a sub's or initialisers' frame has a call header", |l| {
+    lir_breaks(Some(MAIN), "only a sub's frame has a call header", |l| {
         l.instances[InstanceId::new(MAIN)].frame.header = Some(CallHeader { ret_words: 0 });
     });
 }
@@ -925,8 +865,8 @@ fn lir_data_follows_a_check_failure() {
 }
 
 #[test]
-fn lir_a_phase_changes_only_in_a_commit() {
-    lir_breaks(Some(MAIN), "a phase change outside a commit routine", |l| {
+fn lir_a_phase_changes_only_in_a_save() {
+    lir_breaks(Some(MAIN), "a phase change outside a save routine", |l| {
         let span = l.instances[InstanceId::new(MAIN)].span;
         items(l, MAIN).splice(
             1..1,
@@ -943,8 +883,8 @@ fn lir_a_phase_changes_only_in_a_commit() {
 }
 
 #[test]
-fn lir_commit_takes_a_commit_routine() {
-    lir_breaks(None, "the CADR of i1, which isn't a commit routine", |l| {
+fn lir_save_takes_a_save_routine() {
+    lir_breaks(None, "the CADR of i1, which isn't a save routine", |l| {
         let op = insn(&mut l.start, |o| matches!(o, Operand::Cadr(_)));
         *op = Operand::Cadr(Label::Entry(InstanceId::new(TWICE)));
     });
@@ -958,19 +898,19 @@ fn lir_a_restart_enters_a_state() {
 }
 
 #[test]
-fn lir_a_restart_resumes_only_a_state() {
+fn lir_a_restart_goes_only_to_an_entry() {
     lir_breaks(
         None,
-        "a restart goes to i1.bb0.resume, which isn't a state, the start or the end",
+        "a restart goes to i0.bb0.checkpoint, which isn't a state, the start or the end",
         |l| {
-            l.restarts[1] = Label::Resume(InstanceId::new(TWICE), mir::BlockId::new(0));
+            l.restarts[1] = Label::Checkpoint(InstanceId::new(MAIN), mir::BlockId::new(0));
         },
     );
 }
 
 #[test]
 fn lir_only_a_state_has_checkpoints() {
-    lir_breaks(Some(TWICE), "only a state has checkpoints", |l| {
+    lir_breaks(Some(TWICE), "only a state has checkpoints and save routines", |l| {
         let at = InstanceId::new(TWICE);
         l.instances[at]
             .items
@@ -979,9 +919,9 @@ fn lir_only_a_state_has_checkpoints() {
 }
 
 #[test]
-fn lir_only_a_state_has_committed_values() {
-    lir_breaks(Some(TWICE), "only a state has committed values", |l| {
-        l.instances[InstanceId::new(TWICE)].frame.committed.push(SlotId::new(0));
+fn lir_only_a_state_has_a_wake() {
+    lir_breaks(Some(TWICE), "only a state has a wake", |l| {
+        l.instances[InstanceId::new(TWICE)].frame.wake = true;
     });
 }
 
@@ -1021,7 +961,7 @@ fn mir_a_narrowing_conversion_is_guarded() {
 const ENUM_PROGRAM: &str = "
 enum Phase { Braking, Approach }
 
-state main () [] {
+state main () {
     let p = Phase::Approach;
     match p {
         Phase::Braking => alarm(0o1),
@@ -1153,7 +1093,7 @@ fn hir_a_const_is_a_value_of_its_type() {
     let mut sources = SourceMap::new();
     let entry = sources.add(
         "main.moon",
-        "const A: int = 3;\nconst B: bool = true;\nstate main () [] { done; }\n",
+        "const A: int = 3;\nconst B: bool = true;\nstate main () { done; }\n",
     );
     let c = compile(sources, entry, Options::default());
     assert!(!c.has_errors(), "{}", c.render_diagnostics());
@@ -1166,7 +1106,7 @@ fn hir_a_const_is_a_value_of_its_type() {
 const RECORD_PROGRAM: &str = "
 type V = { x: int, y: int };
 
-state main () [] {
+state main () {
     var v = V { x: 1, y: 2 };
     v.y = v.x;
     done;
@@ -1240,7 +1180,7 @@ fn hir_only_a_var_or_its_field_is_assigned() {
 }
 
 const OPTION_PROGRAM: &str = "
-state main () [] {
+state main () {
     var o: Option<int> = Some(1);
     match o {
         Some(n) => { o = None; }
@@ -1320,7 +1260,7 @@ fn mir_none_is_a_constant_only_with_a_niche() {
 }
 
 const VEC_PROGRAM: &str = "\
-state main () [] {
+state main () {
     var v: vec<sp<B3>> = [1.0, 2.0, 3.0];
     let k: sp<B2> = 1.5;
     v[1] = v[0];

@@ -7,7 +7,7 @@
 // expect-error: error[E0004]: `-` on a `vec<dp>` isn't supported yet
 // expect-error: error[E0114]: `as` can't convert `vec<sp<B3>>` to `int`
 // expect-error: error[E0110]: expected `vec<sp<B5>>`, found `sp<B3>`
-state main () [] {
+state main () {
     let v: vec<sp<B3>> = [1.0, 2.0, 3.0];
     let w: vec<dp<B3>> = [1.0, 2.0, 3.0];
     let s: sp<B3> = 1.0;

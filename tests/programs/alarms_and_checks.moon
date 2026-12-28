@@ -4,7 +4,7 @@
 // expect-alarm: 04001 04002 04003
 // expect: TESTW0 = 1
 // expect: TESTW1 = 0
-state main () [] {
+state main () {
     let a: int = 3;
     let b: int = 5;
     alarm(0o4001);

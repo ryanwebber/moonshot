@@ -17,7 +17,7 @@
 // expect: TESTW13 = 4480
 // expect: TESTW14 = 0
 // expect: TESTW15 = 15384
-state main () [] {
+state main () {
     let a: sp<B3> = 2.50048828125;
     let b: sp<B4> = 1.7509765625;
     let d: dp<B7> = a * b;

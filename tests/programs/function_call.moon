@@ -1,5 +1,5 @@
 // expect: ASSRTVAL = 5678
-state main () [] {
+state main () {
     $tests::exit_with(value: test());
     done;
 }

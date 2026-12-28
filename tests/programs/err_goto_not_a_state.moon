@@ -1,5 +1,5 @@
 // expect-error: error[E0805]: `helper` is a sub, not a state
-state main () [] {
+state main () {
     goto helper();
 }
 

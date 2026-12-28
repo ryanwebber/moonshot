@@ -4,7 +4,7 @@
 // expect: TESTW0 = 14
 // expect: TESTW1 = 0
 // expect: TESTW2 = 0
-state main () [] {
+state main () {
     let n: int = 100;
     let d: int = 7;
     $tests::set_raw(slot: 0, value: (n / d) as int);

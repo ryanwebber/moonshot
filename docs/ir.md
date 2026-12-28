@@ -50,7 +50,7 @@ layer once it's built.
 The example in every section is this program:
 
 ```
-state main () [] {
+state main () {
     let a: int = 1;
     $tests::exit_with(value: twice(n: a + 2));
     done;
@@ -79,8 +79,7 @@ struct Function {
     name: Symbol,
     param_count: u32,                     // they are the first locals; params() lists them
     ret: TyId,                            // Unit for a state, or a sub with no return type
-    locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let | Var | For | Bound | Value, span }
-    values: Vec<Value>,                   // a state's `[values]`: Value { local, init: Expr }; none for a sub
+    locals: IndexVec<LocalId, Local>,     // Local { name, ty, kind: Param | Let | Var | For | Bound, span }
     body: Block,                          // Block { stmts: Vec<Stmt>, end: Span }: end is the closing brace
     span: Span,                           // the function's name
 }
@@ -92,6 +91,7 @@ enum StmtKind {
     While { cond, bound: u16, body: Block, else_: Option<Block> }, // else_ runs if the bound runs out
     Match { scrutinee: Expr, arms: Vec<Arm<Block>> },               // a `match` statement; an expression arm is a one-statement block
     Return(Option<Expr>), Done,                                    // Return only in subs, Done only in states
+    Goto { state: FnId, args: Vec<Arg>, wake: Option<Expr> },      // states only; `..` and `after d` are resolved away
     Asm { op: agc::Op, operand, effect: Effect },                 // effect: `@asm(effect: repeatable)`, else Once
 }
 struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value; UNKNOWN until typeck
@@ -215,17 +215,17 @@ checks:
   its initialiser, an assignment names a `Var`, and a `for` names a `For`;
 - a field is one its base's record has, with that field's type, and a record literal gives each
   field of its record once, with its type; a component is of a vec of its type, and a vec
-  literal has the vec's component type; an assignment's target is a `Var` or `Value` or a field
-  or component of one, with the value's type;
+  literal has the vec's component type; an assignment's target is a `Var` or a field or
+  component of one, with the value's type;
 - calls have the callee's arity, no duplicate arguments, and argument types that match;
 - operands have the types their operator takes, component by component for a vec, and
   conditions are `bool`s;
 - a variant has its enum's type and exists, a `match` has arms, each pattern can match the
   scrutinee's type, and a value `match`'s arms have its type;
-- `return` matches the return type and appears only in subs, and `done` only in states;
-- `@asm` names only its own function's locals, and writes only `var`s and values;
-- only a state has values, each a `Value` local with its initialiser's type; an initialiser reads
-  no local but a parameter, and a state's body reads no parameter;
+- `return` matches the return type and appears only in subs, and `done` and `goto` only in
+  states; a `goto` goes to a state, gives each of its parameters once with its type, and waits
+  until a `time`;
+- `@asm` names only its own function's locals, and writes only `var`s;
 - no local or expression is left `UNKNOWN`, and no `Literal` or `As` is left.
 
 Since `typeck` has already checked the program, these checks are a second opinion, not the
@@ -260,13 +260,11 @@ struct Mir {
     main: BodyId,
 }
 struct Body {
-    kind: BodyKind,                                   // State | Sub | Init; tasks and verbs later
+    kind: BodyKind,                                   // State | Sub; tasks and verbs later
     origin: Option<FnId>,                             // the HIR function it is the code of; None for bodies the compiler makes
     name: Symbol, ret: TyId,                          // name interned once, as `$module::name`; ret Unit when it returns nothing
-    param_count: u32,                                 // they are the first slots; a state has none
-    init: Option<BodyId>,                             // a state's initialisers, if it has parameters or values
-    slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Var(name) | Temp | Value(ValueOrigin), span }
-                                                      // ValueOrigin: Declared(name) | Promoted(Local(name) | Var(name) | Temp) | Deadline
+    param_count: u32,                                 // they are the first slots; a state's are what a restart keeps
+    slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Var(name) | Temp, span }
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry
     span: Span,
 }
@@ -302,9 +300,9 @@ enum Terminator {
     Goto { target, span },
     Branch { cond: Cond, then: BlockId, else_: BlockId, span },
     Return { value: Option<Operand>, span },          // subs only
-    GotoState { state: BodyId, args: Vec<Operand>, span },  // states only: enter `state`, args to its initialisers' parameters
+    GotoState { state: BodyId, args: Vec<Operand>, wake: Option<Operand>, span },  // states only: save args into `state`'s
+                                                      // parameters and enter it, waiting until `wake`, a `time`, if there is one
     Done { span },                                    // states only: the job ends, and today the program
-    Yield { wait: Option<SlotId>, next: BlockId, span },  // states only: a checkpoint, then give way (None) or sleep until the deadline
     Unreachable { span },                             // no path gets here; span is where it would fall through
 }
 ```
@@ -376,38 +374,25 @@ reports is about paths.
   each enum or niche word it reads is a valid one. Every test runs
   before any arm, so a value `match` can assign straight into its destination even when an arm
   reads it. There's no `Terminator::Match` (architecture 5.5); see the table at the end.
-- **States and their values** (semantics 6.1). A state's parameters are read only by its
-  initialisers, and its body reads its values (E0801), so the two are separate bodies. The
-  state's `Body` has no parameters; its first slots are its values (`SlotKind::Value`, in
-  declaration order). Its initialisers are a `BodyKind::Init` body, `S.init`, made when the state
-  has parameters or values: the state's parameters, then one `Value` slot per value, the
-  *staging area*, each assigned from its initialiser in order, and a `Return`. It is the state's
-  only code that reads the parameters. `Body::init` points at it, and its `origin` is the state's
-  function, though `body_of` maps that to the state. Nothing calls it with `Stmt::Call`: entering
-  the state runs it: the job's start, and `goto`.
-  Range analysis knows a value, like a `var`, only by its type's range.
-- **`goto S(a: x)`** is `Terminator::GotoState { state, args }`, with the arguments in `S.init`'s
-  parameter order (or none, when `S` has no initialisers). The arguments are evaluated in the
-  old state, as for a call. `GotoState`, `Done` and `Yield` are the *checkpoints*: each ends
-  a once region (semantics 6.4). A state's *committed values* are the values its body assigns
-  (`Body::written`): only those need a working copy and a committed copy. A value the body only
-  reads is its committed copy.
-- **`yield`** (semantics 16.3) is `Terminator::Yield { wait, next }`, only in a state (E0806).
-  A bare `yield;` has no `wait`. `yield at t` evaluates `t`, a `time` (`dp<B28, cs>`, the
-  mission clock's `TIME2`/`TIME1`), into a slot of its own, `Value(Deadline)`, which is `wait`;
-  `yield after d` is `yield at $clock::now() + d`, the sum checked, so the deadline is fixed when
-  the yield is reached. `next` is a new block, where the code after the yield goes on.
-- **Promotion.** A restart after a yield's commit comes back to the yield with the state's
-  committed values and nothing else, so whatever the code after it reads and doesn't write
-  first must be a value. `promote`, the last step of `mir_build`, finds the slots live into a
-  yield's `next` (a backward liveness fixpoint, erring towards live: a write to part of a slot,
-  or by `@asm`, doesn't end its life) and changes their kind to `Value(Promoted(..))`, keeping
-  their type and every use. A loop counter across a `yield` in the loop is one. `Body::values`
-  is still the declared values, in order (what `S.init` stages); `Body::all_values` adds the
-  promoted ones and the deadlines, which are the committed values a yield's commit copies. It
-  is a pass over MIR rather than part of the analyses because it changes MIR, and they never
-  do; it runs before them because what it makes a value, the effects and range analyses must
-  see as one (a value is known only by its type's range, like a `var`).
+- **States** (semantics 6.1). A state is its parameters: they are the first slots of its
+  `Body`, as a sub's are, and nothing in the body writes them (E0111; the verifier checks it
+  too). A restart keeps them and nothing else, so the body starts again from them. Locals are
+  scratch. Range analysis knows a state's parameter, like a `var`, only by its type's range.
+- **`goto S(a: x)`** is `Terminator::GotoState { state, args, wake }`, with the arguments in
+  `S`'s parameter order, evaluated in the old state, as for a call. `goto S(a: x, ..)` reached
+  MIR as a `goto` that gives each other parameter as itself (resolve did that, and keeps `..` to
+  the state it is in, E0808). `GotoState` and `Done` are the *checkpoints*: each ends a once
+  region (semantics 6.4).
+- **`goto … at t` and `after d`** (semantics 7): `wake` is `t`, a `time` (`dp<B28, cs>`, the
+  mission clock's `TIME2`/`TIME1`); `after d` is `at $clock::now() + d`, the sum wrapping (the
+  clock does, every 2^28 cs), so the time is fixed when the `goto` is reached. The wait isn't
+  MIR's: the new state's entry does it, in LIR, so a restart there waits for what's left.
+- **A `goto` of a state to itself** must be idempotent, since a restart during its save runs
+  the save again: the save copies only what the old state staged. An argument that is the
+  parameter it gives is left as itself, and lowering doesn't copy it. Any other argument, or
+  the wake, that reads a parameter the save changes is first copied into a temp of its own, so
+  the second run reads what the first did (tests/programs/restart/wake_kept.moon). The verifier
+  checks both.
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing
   reaches. That keeps the CFG well formed without a special case for dead code.
 - Falling off the end of a body is a block ending in `Unreachable` at the closing brace. If
@@ -428,15 +413,14 @@ body keeps why, so a diagnostic can follow the chain down to the `@asm`. `check_
 each reachable `Once` statement forward: a run of consecutive `Asm`s is one statement (the block
 form of semantics 13), and the first thing after it that isn't free is an error, E0402 in a state
 and E0403 in a sub, labelled at both the call and what follows it, with the points a restart goes
-back to: the state's entry or a `yield`, whichever a path to the call last passed, found by
-walking back from the call and stopping at each `Yield`'s `next`. Free means it changes nothing
+back to: the state's entry, its only restart point. Free means it changes nothing
 a restart can see and can't fail: an assignment whose arithmetic wraps, saturates or can't fail,
 `$clock::now`, and `SetRaw`. A call, an `Asm`, a `Fail` and an `Alarm` aren't. A path that comes
-back to the call is an error too; `Done` and `Return` end a path cleanly, and so do `GotoState`
-and `Yield`, whose arguments and `yield at` time are worked out before them and checked like any
-statement. `check_initialisers` is the initialiser rule: a state's `Init` body must be
-`Repeatable` (E0404, one error at each `once` statement in it). A `goto` runs the target's `Init`
-as staging, so that body is checked, not the `goto`, and the once rule skips `Init` bodies.
+back to the call is an error too; `Done`, `Return` and `GotoState` end a path cleanly, a
+`goto`'s arguments and wake time being worked out before it and checked like any statement.
+The once check runs before range analysis, so it doesn't know which checks that removes: a
+checked `left - 1` after a `once` call is an error even where it can't fail, and the fix is to
+work it out before the call. (Part 2 of docs/proposals/restart-model.md replaces this rule.)
 
 `analysis::ranges::analyse` is range analysis (semantics 3.2): the interval each slot's value is
 in at each point, from the types' ranges, the operations, and the conditions of the branches
@@ -458,7 +442,7 @@ loop over a plain `int` `var` proves nothing, and one over a ranged `var` can.
 **The verifier** checks:
 - every slot and block an operand or terminator names exists;
 - parameters are the first slots, and nothing writes them: no assignment, call result or `@asm`
-  that writes its operand;
+  that writes its operand; a state's are written only by a `goto`'s save;
 - a `Mul` has at most one `dp` and makes a `dp` at the sum of the scales, a `Div` has an `sp`
   divisor and result, a `Convert` is from a number to a number and has a guard when the
   destination doesn't hold every value of the source, and `SetRaw` stays within the test words;
@@ -471,9 +455,10 @@ loop over a plain `int` `var` proves nothing, and one over a ranged `var` can.
   its variants, and a `None` constant is of an `Option` with a niche; `+` and `-` take operands of their result's type;
   arithmetic is on numbers, never a whole vec;
 - each `return` matches the body's return type;
-- only a state and its initialisers have `Value` slots; a state's `init` is an `Init` body of the
-  same function with values of the same types, and every `Init` body is some state's;
-- only subs and initialisers `return`, and only states are `Done`;
+- a `goto` goes to a state, with an argument of each parameter's type, and a wake, if it has
+  one, that is a `time`; in a `goto` of a state to itself, no argument reads another parameter
+  and the wake reads none the `goto` changes;
+- only subs `return`, and only states are `Done` or `goto`;
 - no reachable block ends in `Unreachable`.
 
 **Dump** of `main`, showing a call. bb1 is where `main` would fall off its end: nothing
@@ -499,13 +484,14 @@ sum.
 sketches. The shape stays the same: new statements, rvalues and terminators, not new layers.
 - **Phase 1:** records and options. `Facts` (5.6) arrived with range analysis, as a side table beside MIR.
 - **Phase 2:** `Callee` replaces `BodyId` in calls, for runtime routines.
-- **Phase 3:** `GotoState`, `Yield`, and `Value` slots. `Done` keeps its meaning. architecture
-  5.5's `Yield(Plain)` and `Yield(At)` are one terminator, `Yield { wait }`, with `None` for
-  plain; `yield after` is a `yield at` whose deadline is computed first (the coordinator moved
-  both in from phase 4), and `Rvalue::Now` reads the clock. `Yield(Flash)` can be another field.
+- **Phase 3:** `GotoState`, with its wake, and `Rvalue::Now`, which reads the clock. `Done`
+  keeps its meaning. architecture 5.5's `Yield` terminators went with the restart model's part 1
+  (docs/proposals/restart-model.md): a state's parameters are what a restart keeps, and a wait
+  is part of a `goto`, so a body has no restart point but its entry, and `Value` slots, the
+  initialisers' `Init` bodies and promotion went too.
 - **Phase 4:** `Start`, `Schedule`, `Output`, and `Shared` slots.
 - **Phase 6:** `Intrinsic`, which lowers to the interpreter.
-- **Phase 7:** `ProgramChange` and `Yield(Flash)`.
+- **Phase 7:** `ProgramChange`, and the DSKY's flashing wait (semantics 9.4, open).
 
 ---
 
@@ -519,24 +505,23 @@ becomes.
 ```rust
 struct Lir { instances: IndexVec<InstanceId, LirBody>, main: InstanceId, start: Vec<Item>, consts: IndexVec<ConstId, agc::arith::Words> }
 struct LirBody { body: BodyId, kind: BodyKind, name: Symbol, frame: Frame, items: Vec<Item>, span: Span }
-struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo>, scratch: u8 }   // header in subs only
+struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo>, scratch: u8, wake: bool }   // header in subs only;
+                                                            // wake in a state a `goto … at` or `after` enters
 struct CallHeader { ret_words: u8 }                         // 0 for a sub that returns nothing
 struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(name) | Local(name) | Temp
 enum Item {
     Label(Label),
     Insn { op: agc::Op, operand: Operand, span: Option<Span> },   // Some in every body; None only in the start code
     Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL` or `TC ALARM`,
-                                                                  // the group after `TC COMMIT`, the phase word after `TC PHSCHNGX`
+                                                                  // the group after `TC SAVE`, the phase word after `TC PHSCHNGX`
 }
 enum Label {
     Entry(InstanceId), Block(InstanceId, BlockId),
     Local(InstanceId, u32),                                       // inside one statement's code: abs, a dp comparison
-    Start(StartLabel),                                            // SYSMAIN, SYSDONE, SYSEXIT, and SYSCMT0 (done's commit routine)
-    Commit(InstanceId),                                           // a state's commit routine
-    YieldCommit(InstanceId, BlockId),                             // the commit routine of the yield ending a block
-    Resume(InstanceId, BlockId),                                  // where the state goes on after that yield: a restart point
-    Checkpoint(InstanceId, BlockId),                              // the start of the goto, yield or done ending a block of a
-                                                                  // state: nothing jumps here; restart tests break here
+    Start(StartLabel),                                            // SYSMAIN, SYSDONE, SYSEXIT, and SYSSAVE0 (done's save routine)
+    Save(InstanceId, BlockId),                                    // the save routine of the goto ending a block of a state
+    Checkpoint(InstanceId, BlockId),                              // the start of the goto or done ending a block of a state,
+                                                                  // before its save: nothing jumps here; restart tests break here
 }
 enum Operand {
     None,
@@ -546,15 +531,13 @@ enum Operand {
     L,                      // the L register, for moving a product's lower word
     TestWord(u8),           // TESTW0 to TESTW15, which $tests::set_raw writes
     Runtime(agc::runtime::Symbol),   // a runtime symbol named by @asm: ASSRTVAL, EXIT; each is code or erasable
-    Cadr(Label),            // CADR of a commit routine, a fixed word in the CADRS pool, for `CAF` before `TC COMMIT`
+    Cadr(Label),            // CADR of a save routine, a fixed word in the CADRS pool, for `CAF` before `TC SAVE`
 }
-enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId), Scratch, Committed(SlotId) }   // the first two need a call header;
-                                                      // Committed(v): the committed copy of a value the state assigns
+enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId), Scratch, Wake }   // the first two need a call header, Wake a wake
 struct Lir { ..., restarts: Vec<Label> }             // restarts[i] is where phase 3 + 2i of group 1 restarts
 ```
 
-**Bodies and instances.** A MIR body is the code of one function, or later of a task, verb or
-initialiser. An LIR instance is a body's code for one context: from phase 4, a sub called from a
+**Bodies and instances.** A MIR body is the code of one function, or later of a task or verb. An LIR instance is a body's code for one context: from phase 4, a sub called from a
 job and from an interrupt has two instances, each with its own workspace. Today there's one
 body per function and one instance per body, and `Mir.body_of` and the lowering map between
 them, so nothing else assumes the ids are equal.
@@ -562,67 +545,55 @@ them, so nothing else assumes the ids are equal.
 **The calling convention** has no stack, since the AGC has none. Each body has one static
 workspace in erasable memory, which is why recursion is an error. For a sub, that's its call
 header (the return address, then the return value if it has one), then its MIR slots,
-parameters first. A state is never called, so its workspace starts with its slots. Last come
-the scratch words its code needs, if any: a division keeps its dividend and a constant divisor
+parameters first. A state is never called, so its workspace starts with its slots, and its
+parameters are what a restart keeps. Then come the scratch words its code needs, if any, and
+last a state's wake, two words, if a `goto … at` or `after` enters it: a division keeps its dividend and a constant divisor
 there. Lowering sizes each part by its type, so LIR stands alone: emit reads only LIR and the
 layout, never MIR.
 - **A call** stores each argument straight into the callee's parameter slots, then does
   `TC entry`. A result is copied out of the callee's return-value slot.
 - **A sub's prologue** saves the return address: `EXTEND; QXCH ra`.
 - **A return** puts its value in `rv`, restores Q with `EXTEND; QXCH ra`, and does `RETURN`.
-- **Commits** (semantics 6.1, docs/runtime.md section 3). Entering a state is a journaled
-  commit: the staging (the arguments into `S.init`'s parameters, `TC S.init`, which fills its
-  staging area) and then
+- **A `goto`** (semantics 6.1, docs/runtime.md section 3) is a journaled save. The old state
+  works out the arguments, and the wake time if it waits, into its own words: a temp, or a
+  parameter or local that is the argument as it is (a constant is copied from the pool). Then
+  the `Checkpoint` label, and
 
   ```
   INHINT
-  CAF CADR(S.commit)        # the commit routine's address, from the CADRS pool
-  TC COMMIT                 # the runtime's journal: runs the routine, keeps its address
+  CAF CADR(S.bbN.save)      # the save routine's address, from the CADRS pool
+  TC SAVE                   # the runtime's journal: runs the routine, keeps its address
   OCT 00001                 # the group (Data)
   RELINT
-  TCF S                     # the body
+  TCF S                     # the new state's entry
   ```
 
-  `S.commit` copies each staged value into the state's values (into `Committed(v)` for a value
-  the body assigns, its working copy otherwise), then `TC PHSCHNGX; OCT phase; TCF SWRETURN`.
-  It is idempotent, so a restart during the commit runs it again from the top. A restart before
-  `TC COMMIT` resumes the old state, which never saw the staging. The verifier allows a phase
-  change only inside a commit routine (or `SYSCMT0`), and `CADR` only of one.
+  `S.bbN.save`, a `Label::Save` after the body's code, copies the wake time into `S`'s `Wake`
+  first, then each argument into its parameter, then `TC PHSCHNGX; OCT phase; TCF SWRETURN`,
+  the phase being the one whose restart enters `S`. An argument that is the parameter it gives,
+  in a `goto` of a state to itself, isn't copied. The routine reads only words the save doesn't
+  write (MIR saw to it for a state's `goto` to itself), so it is idempotent: a restart during
+  the save runs it again from the top, and the new state starts from the same parameters. A
+  restart before `TC SAVE` runs the old state again, which never saw the staging. When `S` has
+  a wake and the `goto` doesn't wait, the save writes it as zero, a time long past. The verifier
+  allows a phase change only inside a save routine (or `SYSSAVE0`), and `CADR` only of one.
+- **A state's entry** is its only restart point. A state with a wake starts with
+  `EXTEND; DCA wake; TC SLEEPUNT`, which sleeps the job until the wake time unless it has
+  passed (docs/runtime.md). The normal path and a restart both run it, so a restart while
+  waiting waits for what's left, and one after waking goes straight on.
 - **Restart phases.** Today there's one job, in restart group 1. Its phases are odd, each one
   entry in the group's `1.3SPOT` table: `SYSMAIN` is phase 3 (`PROGSTRT` sets it before it starts
-  the job), and each restart point after it the next odd phase: each state's entry, and its
-  yields' resume points, in body order, and last `SYSEXIT` (`done`'s, below; `Lir.phase_word`). `Lir.restarts` lists the labels; emit makes `1.3SPOT` from it, one `OCT 57777` (`-PRIO20`: negative, so the
-  restart uses `NOVAC`) and `2CADR label` each. A state's entry, on a restart, first copies
-  each `Committed(v)` into its working copy, so the body starts from the last checkpoint.
-- **`Done`** is `TCF SYSDONE`, which commits the last phase (`SYSCMT0`, which only does
+  the job), then each state's entry, in body order, each the next odd phase, and last `SYSEXIT`
+  (`done`'s, below; `Lir.phase_word`). `Lir.restarts` lists the labels; emit makes `1.3SPOT`
+  from it, one `OCT 57777` (`-PRIO20`: negative, so the restart uses `NOVAC`) and `2CADR label`
+  each. The start code enters `main` with `TCF` at `SYSMAIN`; `main` has no parameters (E0109).
+- **`Done`** is `TCF SYSDONE`, which saves the last phase (`SYSSAVE0`, which only does
   `TC PHSCHNGX; OCT` that phase) and then goes to `SYSEXIT`'s `TC EXIT`. `SYSEXIT` is the last of
   `Lir.restarts`, so a restart after `done` ends the program again. (It was phase 0, which
-  ends the group, until the restart sweep found the catch: a GOJAM between the commit and `EXIT`
-  then left the program idling, never at `EXIT`. Semantics 6.3 wants phase 0 and `ENDOFJOB`, and
+  ends the group, until the restart sweep found the catch: a GOJAM between the save and `EXIT`
+  then left the program idling, never at `EXIT`. Semantics 6.2 wants phase 0 and `ENDOFJOB`, and
   phase 4 brings that back for a job that ends while others run; in phase 3 the one job's end is
   the program's, and the test runtime's `EXIT` stands for it.)
-- **`Yield`** is a commit of everything the state keeps, then a restart point, then the wait:
-
-  ```
-  INHINT; CAF CADR(S.bbN.commit); TC COMMIT; OCT 00001; RELINT
-  S.bbN.resume:             # in Lir.restarts, with its own phase
-  (each Committed(v) into its working copy)
-  CCS NEWJOB; TC CHANG1     # a bare yield: give way if a job of higher priority waits
-  EXTEND; DCA deadline; TC SLEEPUNT   # or a yield at: sleep until the deadline
-  TCF next
-  ```
-
-  `S.bbN.commit`, after the body's code, copies every committed value (`Body::all_values` the
-  body assigns) into `Committed(v)`, then changes to the resume point's phase. The normal path
-  runs through the resume point too, so the code a restart runs is the code every run does.
-  The deadline is a committed value, so after a restart `SLEEPUNT` (docs/runtime.md) sleeps
-  against the deadline the yield computed, not one from the restart. `NEWJOB` is never
-  negative, so `CCS` either does the `TC` or skips it. A state's entry loads only its declared
-  values: what a yield keeps is written before the yield. The restart points are `SYSMAIN`,
-  then each state's entry and its resume points, in body and block order, each the next odd
-  phase. The
-  start code enters `main` with `TCF` at `SYSMAIN`, after `main.init` and its commit if `main` has
-  values.
 
 **Control flow.** A body's items are one flat list, as in architecture.md 5.7, with a
 `Label::Block` where each MIR block starts. Lowering lays blocks out in MIR order and skips
@@ -719,9 +690,9 @@ with `CAF` from the pool, and erasable with `CAE`.
 - each body starts with its entry label, and can't run off its end: its last instruction is a
   `TCF` or a `RETURN`;
 - every instruction in a body has a span;
-- `Data` only follows `TC CHKFAIL`, `TC ALARM`, `TC COMMIT` or `TC PHSCHNGX`;
-- a phase change is only in a commit routine, `CADR` names only one, a restart goes to a state's
-  entry or resume point or `SYSMAIN`, and only a state has committed values and checkpoints.
+- `Data` only follows `TC CHKFAIL`, `TC ALARM`, `TC SAVE` or `TC PHSCHNGX`;
+- a phase change is only in a save routine, `CADR` names only one, a restart goes to a state's
+  entry, `SYSMAIN` or `SYSEXIT`, and only a state has checkpoints and save routines.
 
 **Dump** of `main`. Each body's header gives its frame size in words, and the sum of its
 instructions' costs. `EXTEND` is shown with the instruction it prefixes, and counted in its
@@ -772,12 +743,11 @@ labels with no instruction between them (an empty block, or a block at a body's 
 one name. There's no overlay: every workspace has its own erasable words. Later phases add,
 following architecture.md 5.8:
 - simple bank placement in phase 2;
-- restart tables in phase 3 (done: `CADRS`, the pool of commit routine addresses, and a name,
-  `C` and seven hex digits, for each commit routine; a yield's commit routine and resume point
-  are named like block labels, and a checkpoint `P` and seven hex digits, numbered apart so the
-  other names don't depend on them). `points::restart_points` gives the names of
-  the labels a restart test can name (`s.entry`, `s.body`, `s.commit`, `s.yield#k`,
-  `s.yield#k.commit`: docs/testing.md), from the LIR and the layout;
+- restart tables in phase 3 (done: `CADRS`, the pool of save routine addresses, and a name,
+  `V` and seven hex digits, for each save routine, and a checkpoint `P` and seven hex digits,
+  each numbered apart so the other names don't depend on them). `points::restart_points` gives
+  the labels a restart test can name (`s.entry`, `s.body`, `s.save`: docs/testing.md), from the
+  LIR and the layout;
 - noun tables in phase 7;
 - the interference graph, overlay and full bank placement in phase 8.
 
@@ -787,7 +757,7 @@ program must (docs/runtime.md section 3); emit fills in:
 - The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.
-- The start code (`SYSMAIN`, `SYSDONE`, `SYSEXIT`, `SYSCMT0`), the commit routines' `CADRS`
+- The start code (`SYSMAIN`, `SYSDONE`, `SYSEXIT`, `SYSSAVE0`), the save routines' `CADRS`
   pool, and the restart table entries (`1.3SPOT`) for `{restarts}`.
 - The constant pool (`CONSTS`), one `OCT` a word commented with its value, and `Data` words as
   `OCT`.
@@ -811,12 +781,12 @@ are fixed there.
 |---|---|---|
 | `ProgramModel` (5.4) | None. `Hir.main` stands in for the one program, its one job and its start state | Phase 3 |
 | `main` is found through the program model | `main` must be a state with no parameters (E0109), and it's the program | Phase 3 |
-| States end in `GotoState` or `Done`, and are entered by the Executive | States end in `GotoState` or `Done` and are entered through a commit. `main` is entered with `TCF` from `SYSMAIN`, and there's one job: no `job`, `shared` or nouns (decided with the coordinator, 27 Dec) | Phase 4 |
+| States end in `GotoState` or `Done`, and are entered by the Executive | States end in `GotoState` or `Done` and are entered through a save. `main` is entered with `TCF` from `SYSMAIN`, and there's one job: no `job`, `shared` or nouns (decided with the coordinator, 27 Dec) | Phase 4 |
 | `LabelId` | A `Label` enum: entries, MIR blocks (`Block(instance, block)`), and the start code (`Lir.start`), which has no body | — |
 | LIR items are one flat list (5.7) | The same, with a label at each block. The phase-0 draft of this doc proposed keeping MIR's blocks in LIR; that's left for checkpoint A to decide, since WCET and peephole can rebuild the CFG from labels and jumps | Checkpoint A |
 | `Branch { cond: Operand }` (5.6) | `cond: Cond`, either `Test(Operand)` on a `bool` or `Compare { op, l, r }`. A comparison that only decides a branch never becomes a `bool`, and lowering picks one subtraction and one `BZF`/`BZMF` for it | — (proposed as the design) |
 | `Callee` (sub, runtime routine, intrinsic) | `BodyId`. The stdlib is moonshot source with `@asm` | Phase 2's `interface.moon` adds runtime routines |
-| `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement, with its effect: `@asm(effect: repeatable) OP` declares it, and a run of consecutive `@asm`s counts as one block for the once rule. Effects are only `repeatable` and `once` (semantics 6.4); a call deferred to the next commit is semantics 17.3 | Phase 2's multi-instruction `@asm` blocks, with their checks |
+| `Stmt::Asm { block: AsmId }` | One instruction per `@asm`, inline in the statement, with its effect: `@asm(effect: repeatable) OP` declares it, and a run of consecutive `@asm`s counts as one block for the once rule. Effects are only `repeatable` and `once` (semantics 6.4); a call deferred to the next save is semantics 17.3 | Phase 2's multi-instruction `@asm` blocks, with their checks |
 | Declared effects are checked against inferred ones | Nothing to check: the only declarations are `@asm`'s, which can't be checked (semantics 13), and the runtime interface's, which the compiler doesn't read yet. Subs' effects are always inferred | When the compiler reads `runtime/interface.moon`: a binding written in Moonshot gets its inferred effect compared with the one it declares |
 | `Operand::Channel`, `Register` | `Operand::Runtime(Symbol)` for the runtime symbols `@asm` names, from the closed list in `agc::runtime`, each code or erasable | Phase 2, when the runtime interface declares them |
 | `Check { kind, on }` statements beside the operations (5.5) | Each operation that can fail carries its handling: `ArithMode` on `+` and `-`, a `Guard` on `Div` and a narrowing `Convert`, and lowering emits the check with the operation. A separate check would have to redo the operation to see whether it failed (the `TS` skip, the magnitude compare before `DV` need its operands), and saturating needs the same code anyway. `Stmt::Fail` stays a statement, for checks that aren't one operation (`while` bounds, `check`). Range analysis removes a check with a fact keyed on its operation, `(body, Point, Check)`, and lowering emits the unchecked code for it | — (proposed as the design) |
@@ -829,8 +799,8 @@ are fixed there.
 | `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays An `Option` needs no terminator either: a `Some` pattern's test is a `Compare` on a niche or a `Test` of the tag, and its binding a copy of the payload part after the test | When a `match` long enough to need a table shows up |
 | A `const`'s value is computed at compile time (semantics 1, 2.1.1) | A literal, `true` or `false`, another `const`, or minus a `const` (E0125). No arithmetic, calls or record values | When a program needs a derived constant: fold `+`, `-`, `*` and `/` through the same checks as at run time, failing at compile time instead of raising an alarm |
 | `v[i]` with `i` in 0..2, and `abs(v)` on a `vec` (semantics 2.1, 2.5, 3.1) | A constant index only (E0133), and no `abs` or `==` on a vec | Ranged types (an `int in 0..2` index needs no check, an `INDEX` reads it), and the interpreter for `abs` and `vec<dp>` arithmetic |
-| `yield at t` arms its own Waitlist wake task and `JOBSLEEP`s, since `DELAYJOB` has only 3 slots and a relative delay (semantics 7) | The template's `SLEEPUNT` loops on `DELAYJOB` with the time left until `t`, in steps of at most 160 s. With one job, one slot is enough, and a restart re-arms it from the committed `t` the same way | Phase 4, when several jobs can sleep at once |
-| The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `GotoState`, `Done`, `Yield` and `Unreachable`. `Yield(Plain)` and `Yield(At)` are one `Yield { wait: Option<SlotId> }` | Phases 4 to 7 |
+| A wait (`goto … at t`) arms its own Waitlist wake task and `JOBSLEEP`s, since `DELAYJOB` has only 3 slots and a relative delay (semantics 7) | The state's entry calls the template's `SLEEPUNT`, which loops on `DELAYJOB` with the time left until `t`, in steps of at most 160 s. With one job, one slot is enough, and a restart re-arms it from the saved `t` the same way | Phase 4, when several jobs can sleep at once |
+| The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `GotoState` (with its wake), `Done` and `Unreachable`. There's no `Yield`: a wait is part of a `goto` (docs/proposals/restart-model.md) | Phases 4 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |

@@ -25,7 +25,7 @@ pub fn full() -> bool {
 
 /// The cycles to sweep in `range`: all of them with `MOONSHOT_SWEEP=full`, otherwise every
 /// `STRIDE`th one and those near each cycle in `hits` (a clean run's label hits, so that the code
-/// at those labels, such as a commit routine, is swept cycle by cycle).
+/// at those labels, such as a save routine, is swept cycle by cycle).
 pub fn cycles(range: Range<u64>, hits: &[u64]) -> Vec<u64> {
     if full() {
         range.collect()

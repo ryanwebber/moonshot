@@ -7,7 +7,7 @@ enum Phase { Braking, Approach, Terminal, Landed }
 type Gain = dp<B14>;
 type Track = { id: int, gain: Option<Gain>, phase: Option<Phase> };
 
-state main () [] {
+state main () {
     // A niche: the last variant, and `None` one past it.
     var p: Option<Phase> = Some(Phase::Landed);
     let last = match p {

@@ -27,7 +27,6 @@ extern {
         "false" => Tok::False,
         "for" => Tok::For,
         "goto" => Tok::Goto,
-        "yield" => Tok::Yield,
         "if" => Tok::If,
         "in" => Tok::In,
         "let" => Tok::Let,
@@ -81,8 +80,8 @@ pub Module: Module = {
 }
 
 Item: Item = {
-    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" "[" <values:Comma<ValueDef>> "]" <body:Block> <hi:@R> => Item {
-        kind: ItemKind::State { name, params, values, body },
+    <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" <body:Block> <hi:@R> => Item {
+        kind: ItemKind::State { name, params, body },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "sub" <name:Ident> "(" <params:Comma<Param>> ")" <ret:("->" <TypeRef>)?> <body:Block> <hi:@R> => Item {
@@ -113,14 +112,6 @@ FieldDef: FieldDef = {
 
 Param: Param = {
     <lo:@L> <name:Ident> ":" <ty:TypeRef> <hi:@R> => Param { name, ty, span: Span::new(file, lo, hi) },
-}
-
-ValueDef: ValueDef = {
-    <lo:@L> <name:Ident> ":" <ty:TypeRef> "=" <init:Expr> <hi:@R> => ValueDef {
-        name, def: Some((ty, init)), span: Span::new(file, lo, hi),
-    },
-    // `[remaining]`: a value that keeps the parameter of the same name.
-    <lo:@L> <name:Ident> <hi:@R> => ValueDef { name, def: None, span: Span::new(file, lo, hi) },
 }
 
 // A type where no expression can follow it, so a plain `<` opens its arguments.
@@ -188,9 +179,8 @@ SimpleStmt: StmtKind = {
     <target:Postfix> "=" <value:Value> => StmtKind::Assign { target, value },
     "return" <Value?> => StmtKind::Return(<>),
     "done" => StmtKind::Done,
-    "goto" <state:Path> "(" <args:Comma<Arg>> ")" => StmtKind::Goto { state, args },
-    // `after` and `at` are contextual, so resolution checks the word (E0807).
-    "yield" <wait:(<Ident> <Value>)?> => StmtKind::Yield { wait },
+    // `after` and `at` are contextual, so resolution checks the word (E0809).
+    "goto" <state:Path> "(" <args:GotoArgs> ")" <wait:(<Ident> <Value>)?> => StmtKind::Goto { state, args: args.0, rest: args.1, wait },
     "@asm" <decls:("(" <Comma<AsmDecl>> ")")?> <op:Ident> <operand:AsmOperand?> => StmtKind::Asm(Asm { decls: decls.unwrap_or_default(), op, operand }),
     <Expr> => StmtKind::Expr(<>),
 }
@@ -333,6 +323,12 @@ Number: Number = {
         approx: false,
         span: Span::new(file, lo, hi),
     },
+}
+
+// A `goto`'s arguments, and a `..` after them that keeps the parameters not named.
+GotoArgs: (Vec<Arg>, Option<Span>) = {
+    <Comma<Arg>> => (<>, None),
+    <args:(<Arg> ",")*> <lo:@L> ".." <hi:@R> => (args, Some(Span::new(file, lo, hi))),
 }
 
 Arg: Arg = {

@@ -30,8 +30,8 @@ define_id!(pub struct SlotId, "s");
 define_id!(pub struct BodyId, "body");
 define_id!(pub struct BlockId, "bb");
 
-/// The program as bodies of code. Each state and sub is one body, and each state's initialisers
-/// another; tasks and verbs will be bodies too. Bodies the compiler makes have no HIR function.
+/// The program as bodies of code. Each state and sub is one body; tasks and verbs will be bodies
+/// too. Bodies the compiler makes have no HIR function.
 pub struct Mir {
     pub bodies: IndexVec<BodyId, Body>,
     /// The body of each HIR function.
@@ -47,11 +47,9 @@ pub struct Body {
     pub name: Symbol,
     /// `Unit` when it returns nothing.
     pub ret: TyId,
-    /// The parameters are the first slots, in order. A state has none: its initialisers read them.
+    /// The parameters are the first slots, in order. A state's keep their values across a
+    /// restart: only a `goto` writes them, saved with it (semantics 6.1).
     pub param_count: u32,
-    /// A state's initialisers, which a `goto` to it runs (semantics 6.1, rule 4). `None` for any
-    /// other body.
-    pub init: Option<BodyId>,
     pub slots: IndexVec<SlotId, SlotDecl>,
     /// `bb0` is the entry.
     pub blocks: IndexVec<BlockId, Block>,
@@ -94,32 +92,6 @@ impl Body {
         written
     }
 
-    /// The declared values: a state's `[values]`, or the staged values its initialisers write.
-    /// They come in the same order in both.
-    pub fn values(&self) -> impl Iterator<Item = SlotId> + '_ {
-        self.slots
-            .iter_enumerated()
-            .filter(|(_, s)| matches!(s.kind, SlotKind::Value(ValueOrigin::Declared(_))))
-            .map(|(id, _)| id)
-    }
-
-    /// Every `Value` slot: the declared values, and those the compiler made one (`promote`, and
-    /// each `yield at`'s deadline).
-    pub fn all_values(&self) -> impl Iterator<Item = SlotId> + '_ {
-        self.slots
-            .iter_enumerated()
-            .filter(|(_, s)| matches!(s.kind, SlotKind::Value(_)))
-            .map(|(id, _)| id)
-    }
-
-    /// The blocks that end in a `yield`, in order: the `k` of a yield's restart point.
-    pub fn yields(&self) -> impl Iterator<Item = BlockId> + '_ {
-        self.blocks
-            .iter_enumerated()
-            .filter(|(_, b)| matches!(b.term, Terminator::Yield { .. }))
-            .map(|(id, _)| id)
-    }
-
     /// Which blocks a path from `bb0` reaches.
     #[must_use]
     pub fn reachable(&self) -> IndexVec<BlockId, bool> {
@@ -141,10 +113,6 @@ impl Body {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyKind {
     State,
-    /// A state's initialisers: its parameters, then the staged values it computes from them, in
-    /// the state's order. A `goto` runs it, so nothing calls it with `Stmt::Call`. It ends in
-    /// `Return`.
-    Init,
     Sub,
 }
 
@@ -154,7 +122,6 @@ impl BodyKind {
     pub fn keyword(self) -> &'static str {
         match self {
             BodyKind::State => "state",
-            BodyKind::Init => "init",
             BodyKind::Sub => "sub",
         }
     }
@@ -185,40 +152,6 @@ pub enum SlotKind {
     Var(Symbol),
     /// An intermediate value: the result of an operator or a call, or a loop's bound.
     Temp,
-    /// One of a state's values (semantics 6.1), or in an `Init` body, the staged value for it.
-    /// It keeps its value across a restart: a state's body works on a copy of it, which each
-    /// checkpoint commits.
-    Value(ValueOrigin),
-}
-
-/// Why a state has a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValueOrigin {
-    /// Declared in its `[values]`.
-    Declared(Symbol),
-    /// A slot of this kind, live across a `yield`, which a restart there must find as it was
-    /// (semantics 16.3): `promote` makes it a value. Range analysis knows it as it would the slot.
-    Promoted(Promoted),
-    /// The time a `yield at` waits until, which a restart there waits until again.
-    Deadline,
-}
-
-/// What a promoted value was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Promoted {
-    Local(Symbol),
-    Var(Symbol),
-    Temp,
-}
-
-impl ValueOrigin {
-    /// Whether range analysis knows the value only by its type's range once it's written, as a
-    /// `var`'s: a declared value, which a commit may give any value of its type, or a promoted
-    /// `var`.
-    #[must_use]
-    pub fn by_type(self) -> bool {
-        matches!(self, ValueOrigin::Declared(_) | ValueOrigin::Promoted(Promoted::Var(_)))
-    }
 }
 
 /// Statements, then the terminator that says where control goes next. A block has no span of
@@ -470,29 +403,24 @@ pub enum Terminator {
         value: Option<Operand>,
         span: Span,
     },
-    /// A state is done: its job ends, with a commit to phase 0 so a restart doesn't start it
-    /// again. With one job, that ends the program.
+    /// A state is done: its job ends, with a save of the exit phase so a restart doesn't start
+    /// it again. With one job, that ends the program.
     Done {
         span: Span,
     },
-    /// `goto state(args)`: a checkpoint. `args` are in the parameters' order of `state`'s
-    /// initialisers, evaluated in the old state; then the initialisers stage the new values, a
-    /// journaled commit makes them and the new restart phase current, and `state`'s body starts
-    /// afresh (semantics 6.1, rule 4). A restart before the commit resumes the old state.
+    /// `goto state(args)`, the only checkpoint in a state: `args` are in `state`'s parameters'
+    /// order, evaluated in the old state, and `wake` is the `time` its entry waits until, if it
+    /// waits. A journaled save writes them to `state`'s parameters and makes its entry the
+    /// current restart point; then `state`'s body starts afresh (semantics 6.1). A restart
+    /// before the save runs the old state again; one after it enters `state`, waiting for what's
+    /// left of the wait. In a `goto` of a state to itself, an argument that is the parameter it
+    /// gives isn't copied, and none reads another parameter, nor does `wake` read one that
+    /// changes: `build` copies that into a temp, so a save run again reads what it read the first
+    /// time.
     GotoState {
         state: BodyId,
         args: Vec<Operand>,
-        span: Span,
-    },
-    /// `yield;`, or `yield at t;` with `wait` the `Deadline` value holding `t`: a checkpoint, only
-    /// in a state. A journaled commit makes the state's working values its committed ones (those
-    /// `promote` made, and the deadline, too) and the yield's restart phase current; then the
-    /// job gives way to a job of higher priority, or sleeps until the deadline; then `next`. A
-    /// restart after the commit comes back here, with the committed values, and gives way or
-    /// sleeps again: against the committed deadline, not from the restart.
-    Yield {
-        wait: Option<SlotId>,
-        next: BlockId,
+        wake: Option<Operand>,
         span: Span,
     },
     /// No path reaches here. `span` is where the code would fall through: the end of the
@@ -507,7 +435,7 @@ impl Terminator {
     #[must_use]
     pub fn successors(&self) -> Vec<BlockId> {
         match self {
-            Terminator::Goto { target, .. } | Terminator::Yield { next: target, .. } => vec![*target],
+            Terminator::Goto { target, .. } => vec![*target],
             Terminator::Branch { then, else_, .. } => vec![*then, *else_],
             Terminator::Return { .. }
             | Terminator::Done { .. }
@@ -524,7 +452,6 @@ impl Terminator {
             | Terminator::Return { span, .. }
             | Terminator::Done { span }
             | Terminator::GotoState { span, .. }
-            | Terminator::Yield { span, .. }
             | Terminator::Unreachable { span } => *span,
         }
     }
@@ -568,15 +495,6 @@ impl Mir {
                     SlotKind::Local(name) => format!("local {}", interner.get(name)),
                     SlotKind::Var(name) => format!("var {}", interner.get(name)),
                     SlotKind::Temp => "temp".to_string(),
-                    SlotKind::Value(ValueOrigin::Declared(name)) => format!("value {}", interner.get(name)),
-                    SlotKind::Value(ValueOrigin::Promoted(Promoted::Local(name))) => {
-                        format!("value, promoted local {}", interner.get(name))
-                    }
-                    SlotKind::Value(ValueOrigin::Promoted(Promoted::Var(name))) => {
-                        format!("value, promoted var {}", interner.get(name))
-                    }
-                    SlotKind::Value(ValueOrigin::Promoted(Promoted::Temp)) => "value, promoted temp".to_string(),
-                    SlotKind::Value(ValueOrigin::Deadline) => "value, deadline".to_string(),
                 };
                 let _ = writeln!(out, "    {slot}: {}  // {what}", types.display(decl.ty));
             }
@@ -675,37 +593,10 @@ impl Mir {
         }
         for (id, body) in self.bodies.iter_enumerated() {
             let fail = |what: String| VerifyError::new(Where::Mir(Some(id)), what);
-            // An initialiser's function is its state, whose body points at it.
-            let owner = match body.kind {
-                BodyKind::Init => body.origin.and_then(|f| self.body_of.get(f)).copied(),
-                _ => Some(id),
-            };
             if let Some(f) = body.origin
-                && body.kind != BodyKind::Init
                 && self.body_of.get(f) != Some(&id)
             {
                 errors.push(fail(format!("isn't the body of its function {f}")));
-            }
-            if body.kind == BodyKind::Init && owner.and_then(|o| self.bodies.get(o)).and_then(|o| o.init) != Some(id) {
-                errors.push(fail("is the initialisers of no state".to_string()));
-            }
-            if let Some(init) = body.init {
-                let ok = body.kind == BodyKind::State
-                    && self.bodies.get(init).is_some_and(|i| {
-                        i.kind == BodyKind::Init
-                            && i.origin == body.origin
-                            && i.values().count() == body.values().count()
-                            && i.values().zip(body.values()).all(|(a, b)| i.slots[a].ty == body.slots[b].ty)
-                    });
-                if !ok {
-                    errors.push(fail(format!("{init} isn't initialisers for this state's values")));
-                }
-            }
-            if body.kind != BodyKind::State && body.kind != BodyKind::Init && body.all_values().next().is_some() {
-                errors.push(fail("only a state and its initialisers have values".to_string()));
-            }
-            if body.kind != BodyKind::State && body.all_values().count() != body.values().count() {
-                errors.push(fail("a value of initialisers isn't declared".to_string()));
             }
             let is_param = |d: &SlotDecl| matches!(d.kind, SlotKind::Param(_));
             let params = body.slots.iter().take_while(|d| is_param(d)).count();
@@ -913,12 +804,7 @@ impl BodyVerifier<'_> {
         match (term, body.kind) {
             (Terminator::Return { .. }, BodyKind::State) => return Err("a state returns".to_string()),
             (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
-            (Terminator::Done { .. }, BodyKind::Init) => return Err("initialisers are done".to_string()),
             (Terminator::GotoState { .. }, BodyKind::Sub) => return Err("a sub has a goto".to_string()),
-            (Terminator::GotoState { .. }, BodyKind::Init) => return Err("initialisers have a goto".to_string()),
-            (Terminator::Yield { .. }, BodyKind::Sub | BodyKind::Init) => {
-                return Err("only a state yields".to_string());
-            }
             _ => {}
         }
         for target in term.successors() {
@@ -960,43 +846,38 @@ impl BodyVerifier<'_> {
                     }
                 }
             },
-            Terminator::GotoState { state, args, .. } => {
+            Terminator::GotoState { state, args, wake, .. } => {
                 let Some(target) = self.mir.bodies.get(*state) else {
                     return Err(format!("goto to unknown {state}"));
                 };
                 if target.kind != BodyKind::State {
                     return Err(format!("goto to {state}, which isn't a state"));
                 }
-                let params: Vec<TyId> = match target.init {
-                    Some(init) => {
-                        let init = &self.mir.bodies[init];
-                        init.params().map(|p| init.slots[p].ty).collect()
-                    }
-                    None => Vec::new(),
-                };
-                if args.len() != params.len() {
+                if args.len() != target.params().len() {
                     return Err(format!("goto to {state} has the wrong number of arguments"));
                 }
-                for (arg, ty) in args.iter().zip(params) {
-                    if self.operand(arg)? != erased(self.types.get(ty)) {
+                let to_self = std::ptr::eq(target, body);
+                for (i, (arg, p)) in args.iter().zip(target.params()).enumerate() {
+                    if self.operand(arg)? != erased(self.types.get(target.slots[p].ty)) {
                         return Err(format!("goto to {state}: an argument has the wrong type"));
+                    }
+                    if to_self && arg.slot().is_some_and(|s| s.index() < body.params().len() && s.index() != i) {
+                        return Err(format!("goto to itself: argument {i} reads another parameter"));
+                    }
+                }
+                if let Some(wake) = wake {
+                    if to_self
+                        && let Some(s) = wake.slot()
+                        && args.get(s.index()).is_some_and(|arg| arg.slot() != Some(s))
+                    {
+                        return Err("goto to itself: the wake reads a parameter it changes".to_owned());
+                    }
+                    if self.operand(wake)? != erased(Ty::Num(Num::time())) {
+                        return Err(format!("goto to {state} waits until something that isn't a `time`"));
                     }
                 }
             }
-            Terminator::Yield {
-                wait: Some(deadline), ..
-            } => {
-                let Some(decl) = body.slots.get(*deadline) else {
-                    return Err(format!("yield waits until unknown {deadline}"));
-                };
-                if decl.kind != SlotKind::Value(ValueOrigin::Deadline) || !self.types.is_time(decl.ty) {
-                    return Err(format!("yield waits until {deadline}, which isn't a deadline"));
-                }
-            }
-            Terminator::Goto { .. }
-            | Terminator::Done { .. }
-            | Terminator::Yield { wait: None, .. }
-            | Terminator::Unreachable { .. } => {}
+            Terminator::Goto { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
         }
         Ok(())
     }
@@ -1055,16 +936,17 @@ fn term_text(term: &Terminator, names: Names<'_>) -> String {
         Terminator::Return { value: None, .. } => "return".to_string(),
         Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op, Some(names))),
         Terminator::Done { .. } => "done".to_string(),
-        Terminator::GotoState { state, args, .. } => {
+        Terminator::GotoState { state, args, wake, .. } => {
             let args: Vec<String> = args.iter().map(|a| operand_text(a, Some(names))).collect();
-            format!("goto state {state}({})", args.join(", "))
+            match wake {
+                Some(wake) => format!(
+                    "goto state {state}({}) at {}",
+                    args.join(", "),
+                    operand_text(wake, Some(names))
+                ),
+                None => format!("goto state {state}({})", args.join(", ")),
+            }
         }
-        Terminator::Yield { wait: None, next, .. } => format!("yield -> {next}"),
-        Terminator::Yield {
-            wait: Some(deadline),
-            next,
-            ..
-        } => format!("yield at {deadline} -> {next}"),
         Terminator::Unreachable { .. } => "unreachable".to_string(),
     }
 }

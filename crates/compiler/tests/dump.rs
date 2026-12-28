@@ -6,7 +6,7 @@ use indoc::indoc;
 use syntax::SourceMap;
 
 const PROGRAM: &str = indoc! {"
-    state main () [] {
+    state main () {
         let a: int = 1;
         $tests::exit_with(value: twice(n: a + 2));
         done;
@@ -131,13 +131,13 @@ fn lir() {
                 TCF i0
               SYSDONE:
                 INHINT
-                CAF CADR(SYSCMT0)
-                TC COMMIT
+                CAF CADR(SYSSAVE0)
+                TC SAVE
                 OCT 00001
                 RELINT
               SYSEXIT:
                 TC EXIT
-              SYSCMT0:
+              SYSSAVE0:
                 TC PHSCHNGX
                 OCT 00071
                 TCF SWRETURN
@@ -245,11 +245,11 @@ fn assembly() {
             SYSMAIN		TCF	S0000000
             SYSDONE		INHINT
             		CAF	CADRS + 0
-            		TC	COMMIT
+            		TC	SAVE
             		OCT	00001
             		RELINT
             SYSEXIT		TC	EXIT
-            SYSCMT0		TC	PHSCHNGX
+            SYSSAVE0	TC	PHSCHNGX
             		OCT	00071
             		TCF	SWRETURN
 
@@ -257,8 +257,8 @@ fn assembly() {
             CONSTS		OCT	00001		# 1
             		OCT	00002		# 2
 
-            # THE COMMIT ROUTINES, FOR COMMIT
-            CADRS		CADR	SYSCMT0
+            # THE SAVE ROUTINES, FOR SAVE
+            CADRS		CADR	SYSSAVE0
         "}
     );
 }
@@ -266,7 +266,7 @@ fn assembly() {
 #[test]
 fn errors_stop_the_pipeline_at_their_phase() {
     let mut sources = SourceMap::new();
-    let entry = sources.add("main.moon", "state main () [] { f(); }\nsub f() { f(); }\n");
+    let entry = sources.add("main.moon", "state main () { f(); }\nsub f() { f(); }\n");
     let c = compile(sources, entry, Options::default());
     // Recursion is found in the analyses over MIR, so MIR is built but LIR isn't.
     assert!(c.has_errors());

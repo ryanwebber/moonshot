@@ -3,7 +3,7 @@
 // expect-error: error[E0115]: `Option` takes one type, as in `Option<Rate>` or `Option<sp<B9, m/s>>`
 enum Phase { Braking, Approach }
 
-state main () [] {
+state main () {
     let a: Option<Phase> = Some(Phase::Approach);
     match a {
         Some(Phase::Approach) => alarm(0o1),

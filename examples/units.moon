@@ -23,7 +23,7 @@ sub burn_time(dv: Velocity, a: Accel) -> Burn {
     return dv / a;
 }
 
-state main () [] {
+state main () {
     // A literal's unit is written straight after the number, with no space.
     let f: Thrust = 10_000.0N;
     let m: Mass = 8_000.0kg;

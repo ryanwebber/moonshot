@@ -46,7 +46,7 @@ sub rate_limit(h: Altitude) -> sp<B9, m/s> {
     return 1.0m/s;
 }
 
-state main () [] {
+state main () {
     // A sum over a for loop: 1 + 2 + ... + 10.
     var sum: int = 0;
     for i in 1..10 {

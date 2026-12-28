@@ -3,20 +3,18 @@
 //! debugger, so it never needs to know how the compiler names them.
 //!
 //! For each state `s`:
-//! - `s.entry`: the state's first instruction, where a `goto` or a restart enters it.
-//! - `s.body`: the start of each checkpoint in the body (a `goto`, `yield` or `done`), before its
-//!   staging and commit: the body's work since the last checkpoint is done and none of it is
-//!   committed. A state with several checkpoints has a label for each, and they count together.
-//! - `s.commit`: the commit routine that enters the state. `COMMIT` has marked the commit
-//!   pending, and nothing is copied yet.
-//! - `s.yield#k`: just after the `k`th `yield` of the body (in source order, from 1) has
-//!   committed, where the job then gives way or sleeps. A restart resumes here.
-//! - `s.yield#k.commit`: that yield's commit routine.
+//! - `s.entry`: the state's first instruction, where a `goto` or a restart enters it (and, for a
+//!   state a `goto … at` enters, where it waits).
+//! - `s.body`: each checkpoint in the body (a `goto` or `done`), once the `goto`'s arguments and
+//!   wake time are worked out and before the save: the body's work is done and none of it is
+//!   saved. A state with several checkpoints has a label for each, and they count together.
+//! - `s.save`: the save routines that enter the state, from whichever state's `goto`. `SAVE` has
+//!   marked the save pending, and nothing is copied yet.
 
 use crate::{
     layout::Layout,
     lir::{Item, Label, Lir},
-    mir::{BodyKind, Mir},
+    mir::{BodyKind, Mir, Terminator},
     symbol::Interner,
 };
 
@@ -60,29 +58,17 @@ pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner
             format!("{state}.body"),
             &mut labels.iter().copied().filter(|l| matches!(l, Label::Checkpoint(..))),
         );
-        point(
-            format!("{state}.commit"),
-            &mut labels.iter().copied().filter(|l| matches!(l, Label::Commit(..))),
-        );
-        let mut yields: Vec<_> = labels
-            .iter()
-            .filter_map(|l| match l {
-                Label::Resume(_, block) => Some(*block),
+        // The save routines that enter this state are in the bodies of the states that go to it.
+        let mut saves = lir.instances.iter().flat_map(|source| {
+            source.items.iter().filter_map(move |item| match item {
+                Item::Label(label @ Label::Save(_, block)) => match mir.bodies[source.body].blocks[*block].term {
+                    Terminator::GotoState { state, .. } if state == body.body => Some(*label),
+                    _ => None,
+                },
                 _ => None,
             })
-            .collect();
-        yields.sort_by_key(|&block| mir.bodies[body.body].blocks[block].term.span().lo);
-        for (k, block) in yields.into_iter().enumerate() {
-            let k = k + 1;
-            point(
-                format!("{state}.yield#{k}"),
-                &mut std::iter::once(Label::Resume(instance, block)),
-            );
-            point(
-                format!("{state}.yield#{k}.commit"),
-                &mut std::iter::once(Label::YieldCommit(instance, block)),
-            );
-        }
+        });
+        point(format!("{state}.save"), &mut saves);
     }
     points
 }
@@ -98,12 +84,10 @@ mod tests {
         let mut sources = SourceMap::new();
         let entry = sources.add(
             "main.moon",
-            "state main () [] {
-                yield;
-                yield after 1s;
-                goto next(n: 1);
+            "state main () {
+                goto next(n: 1) after 1s;
             }
-            state next (n: int) [n] {
+            state next (n: int) {
                 if n > 0 {
                     goto next(n: n - 1);
                 }
@@ -114,24 +98,12 @@ mod tests {
         assert!(!c.has_errors(), "{}", c.render_diagnostics());
         let assembly = c.assembly().expect("it compiled");
         let names: Vec<&str> = c.restart_points().iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "main.entry",
-                "main.body",
-                "main.yield#1",
-                "main.yield#1.commit",
-                "main.yield#2",
-                "main.yield#2.commit",
-                "next.entry",
-                "next.body",
-                "next.commit",
-            ]
-        );
+        assert_eq!(names, ["main.entry", "main.body", "next.entry", "next.body", "next.save",]);
         let point = |name: &str| &c.restart_points().iter().find(|p| p.name == name).expect("named").labels;
-        // The two yields' checkpoints and the goto's; next's goto and its done.
-        assert_eq!(point("main.body").len(), 3);
+        // next's goto and its done.
         assert_eq!(point("next.body").len(), 2);
+        // main's save routine and next's own.
+        assert_eq!(point("next.save").len(), 2);
         // Each is a label in the assembly, at the start of a line, where the debugger can break.
         for point in c.restart_points() {
             for label in &point.labels {

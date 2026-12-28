@@ -1,7 +1,7 @@
 error[E0402]: a `once` call must be followed at once by a checkpoint
   --> tests/programs/err_once_before_checkpoint.moon:9:5
    |
- 7 | state main () [] {
+ 7 | state main () {
    |       ---- a restart after the call goes back to the state's entry, and makes it again
 ...
  9 |     pulse();                            // a call runs after it
@@ -14,12 +14,12 @@ error[E0402]: a `once` call must be followed at once by a checkpoint
    |     ----------- `pulse` is `once` because of this: an `@asm` is `once` unless it declares `effect: repeatable`
    |
    = note: a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice
-   = help: make the call the last thing before `done`, a `goto` or a `yield`, and work out what the checkpoint needs (a `goto`'s arguments, a `yield at`'s time) before the call
+   = help: make the call the last thing before `done` or a `goto`, and work out what the `goto` needs (its arguments, the time it waits until) before the call
 
 error[E0402]: a `once` call must be followed at once by a checkpoint
   --> tests/programs/err_once_before_checkpoint.moon:11:5
    |
- 7 | state main () [] {
+ 7 | state main () {
    |       ---- a restart after the call goes back to the state's entry, and makes it again
 ...
 11 |     torque(n: n);
@@ -34,12 +34,12 @@ error[E0402]: a `once` call must be followed at once by a checkpoint
    |     ------- `torque` is `once` because it calls `pulse`
    |
    = note: a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice
-   = help: make the call the last thing before `done`, a `goto` or a `yield`, and work out what the checkpoint needs (a `goto`'s arguments, a `yield at`'s time) before the call
+   = help: make the call the last thing before `done` or a `goto`, and work out what the `goto` needs (its arguments, the time it waits until) before the call
 
 error[E0402]: a `once` call must be followed at once by a checkpoint
   --> tests/programs/err_once_before_checkpoint.moon:14:9
    |
- 7 | state main () [] {
+ 7 | state main () {
    |       ---- a restart after the call goes back to the state's entry, and makes it again
 ...
 14 |         pulse();                        // the loop makes it again
@@ -51,12 +51,12 @@ error[E0402]: a `once` call must be followed at once by a checkpoint
    |     ----------- `pulse` is `once` because of this: an `@asm` is `once` unless it declares `effect: repeatable`
    |
    = note: a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice
-   = help: make the call the last thing before `done`, a `goto` or a `yield`, and work out what the checkpoint needs (a `goto`'s arguments, a `yield at`'s time) before the call
+   = help: make the call the last thing before `done` or a `goto`, and work out what the `goto` needs (its arguments, the time it waits until) before the call
 
 error[E0402]: a `once` call must be followed at once by a checkpoint
   --> tests/programs/err_once_before_checkpoint.moon:20:5
    |
- 7 | state main () [] {
+ 7 | state main () {
    |       ---- a restart after the call goes back to the state's entry, and makes it again
 ...
 20 |     @asm CA (n);                        // ...but this one goes on to the alarm
@@ -65,6 +65,6 @@ error[E0402]: a `once` call must be followed at once by a checkpoint
    |     --------- this runs after it, before the next checkpoint
    |
    = note: a restart repeats everything since the last checkpoint, so a checkpoint straight after a `once` call keeps a restart from making it twice
-   = help: make the call the last thing before `done`, a `goto` or a `yield`, and work out what the checkpoint needs (a `goto`'s arguments, a `yield at`'s time) before the call
+   = help: make the call the last thing before `done` or a `goto`, and work out what the `goto` needs (its arguments, the time it waits until) before the call
 
 error: could not compile: 4 errors

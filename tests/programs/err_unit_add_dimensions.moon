@@ -4,6 +4,6 @@ sub next(h: dp<B24, m>, v: sp<B9, m/s>) -> dp<B24, m> {
     return h + v;
 }
 
-state main () [] {
+state main () {
     done;
 }

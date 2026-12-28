@@ -17,7 +17,7 @@
 // expect: TESTW11 = 16383
 // expect: TESTW12 = -16383
 // expect: TESTW13 = 16383
-state main () [] {
+state main () {
     let a: int = 16000;
     let b: int = 1000;
     let z: int = 0;

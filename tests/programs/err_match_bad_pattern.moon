@@ -5,7 +5,7 @@
 enum Phase { Braking, Approach }
 enum Mode { Auto, Manual }
 
-state main () [] {
+state main () {
     let p = Phase::Approach;
     match p {
         true => alarm(0o1),

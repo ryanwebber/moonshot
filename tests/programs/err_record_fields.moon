@@ -10,7 +10,7 @@
 type Vec2 = { x: int, y: int };
 type Rate = sp<B3>;
 
-state main () [] {
+state main () {
     let a = Vec2 { x: 1, z: 2 };
     let b = Vec2 { x: 1, x: 2, y: 3 };
     let c = Rate { x: 1 };

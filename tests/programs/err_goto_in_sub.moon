@@ -1,5 +1,5 @@
 // expect-error: error[E0804]: `helper` is a sub, and only a state can `goto`
-state main () [] {
+state main () {
     helper();
     done;
 }

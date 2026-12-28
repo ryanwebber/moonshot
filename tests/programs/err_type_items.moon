@@ -11,6 +11,6 @@ type Rate = sp<B9>;
 sub f(r: Rate<B3>, g: f) {}
 type f = int;
 
-state main () [] {
+state main () {
     done;
 }

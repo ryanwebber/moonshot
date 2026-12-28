@@ -3,7 +3,7 @@
 // on-error: continue
 // expect-alarm: 03005
 // expect: ASSRTVAL = 104
-state main () [] {
+state main () {
     var n: int = 0;
     while n < 10 bound 4 {
         n = n + 1;

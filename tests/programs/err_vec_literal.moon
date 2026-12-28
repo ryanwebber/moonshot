@@ -5,7 +5,7 @@
 // expect-error: error[E0113]: `0.5` needs a type
 type Flags = vec<bool>;
 
-state main () [] {
+state main () {
     let a: vec<sp<B3>> = [1.0, 2.0];
     let m: sp<B3, m> = 1.0m;
     let b = [m, 2.0m, 3.0s];

@@ -3,7 +3,7 @@
 // "greater" and 26 "equal". The dp<B7> literals are (560, 6913), (560, 6912), (559, 6913),
 // (561, 0) and (560, 16383).
 // expect: ASSRTVAL = 1000
-state main () [] {
+state main () {
     let d: dp<B7> = 4.378296375274658203125;
     let lower_lo: dp<B7> = 4.3782958984375;
     let lower_hi: dp<B7> = 4.370483875274658203125;

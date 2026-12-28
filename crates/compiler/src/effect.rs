@@ -8,8 +8,7 @@ use std::fmt;
 /// strongest effect of anything it does: [`Effect::join`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Effect {
-    /// Doing it again is harmless: a read, or a write of an absolute value. Allowed anywhere,
-    /// including initialisers.
+    /// Doing it again is harmless: a read, or a write of an absolute value. Allowed anywhere.
     #[default]
     Repeatable,
     /// Doing it again does more, because it's incremental or irreversible. It must be followed at

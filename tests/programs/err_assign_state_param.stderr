@@ -1,0 +1,12 @@
+error[E0111]: `limit` can't be assigned: it's a parameter
+  --> tests/programs/err_assign_state_param.moon:10:9
+   |
+ 8 | state count (limit: int) {
+   |              ----- declared here
+...
+10 |         limit = 2;
+   |         ^^^^^ assigned here
+   |
+   = help: a state's parameters change only by `goto`; copy it into a `var` to work on it
+
+error: could not compile: 1 error

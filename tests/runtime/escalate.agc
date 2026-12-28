@@ -1,6 +1,6 @@
 # A deterministic crash escalates to an abort. JOB1 puts group 1 in phase 1.3, which restarts it
 # from the top, counts its run in RUNS, and crashes: a TC loop trips the TC trap and a GOJAM.
-# Each restart runs it again and it crashes again, with no commit in between. The runtime lets
+# Each restart runs it again and it crashes again, with no save in between. The runtime lets
 # RSTLIMIT (3) such restarts by, and the next is an abort: PROGSAFE, which counts itself in SAFES,
 # then POODOO with alarm 1110, which ends the group.
 

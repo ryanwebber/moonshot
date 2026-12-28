@@ -36,7 +36,7 @@ sub propagate(s: Vertical, dt: sp<B4, s>) -> Vertical {
     };
 }
 
-state main () [] {
+state main () {
     var lm = Lander {
         vertical: Vertical { h: 1_200.0m, hdot: -20.0m/s, at: 100.0s },
         mass:     8_000.0kg,

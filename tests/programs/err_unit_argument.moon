@@ -8,6 +8,6 @@ sub mistake(h: sp<B9, m>) -> sp<B9, m/s> {
     return descend(rate: h);
 }
 
-state main () [] {
+state main () {
     done;
 }

@@ -5,7 +5,7 @@
 enum Phase { Braking, Approach, Braking }
 type Rate = sp<B3>;
 
-state main () [] {
+state main () {
     let p = Phase::Landing;
     let r = Rate::Fast;
     match Phase::Approach {

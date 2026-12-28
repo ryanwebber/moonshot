@@ -32,7 +32,7 @@ pub struct Lir {
     pub start: Vec<Item>,
     /// Group 1's restart table: where a restart in phase 3, 5, 7, … starts the job again (as a
     /// `NOVAC` job). Phase 3 is `SYSMAIN`, before `main` is entered; each state's entry has a
-    /// phase of its own, which its commit routine changes to.
+    /// phase of its own, which each save routine of a `goto` to it changes to.
     pub restarts: Vec<Label>,
     /// Constants, in fixed memory: each distinct word or pair of words once. A `dp`'s pair is
     /// one constant, for the double-word instructions; a single word of it is another.
@@ -52,8 +52,8 @@ impl Lir {
                 Item::Label(_) => 0,
             })
             .sum();
-        // A CADR word for each commit routine.
-        let cadrs = u32::try_from(self.cadrs().len()).expect("a few commit routines");
+        // A CADR word for each save routine.
+        let cadrs = u32::try_from(self.cadrs().len()).expect("a few save routines");
         let consts: u32 = self
             .consts
             .iter()
@@ -62,7 +62,7 @@ impl Lir {
         code + consts + cadrs
     }
 
-    /// The commit routines `CAF` loads the CADR of, each once, in the order first named.
+    /// The save routines `CAF` loads the CADR of, each once, in the order first named.
     #[must_use]
     pub fn cadrs(&self) -> Vec<Label> {
         let mut seen = Vec::new();
@@ -109,7 +109,7 @@ pub enum Item {
         span: Option<Span>,
     },
     /// A word of data in the code: the alarm code after `TC CHKFAIL` or `TC ALARM`, the group
-    /// after `TC COMMIT`, the phase after `TC PHSCHNGX`.
+    /// after `TC SAVE`, the phase after `TC PHSCHNGX`.
     Data(agc::Word),
 }
 
@@ -122,19 +122,13 @@ pub enum Label {
     /// A place inside one statement's code, such as the end of `abs`: lowering numbers them
     /// through the body.
     Local(InstanceId, u32),
-    /// A state's commit routine (semantics 6.1): copies what its initialisers staged into its
-    /// values, and changes to the phase whose restart enters it.
-    Commit(InstanceId),
-    /// The commit routine of the `yield` that ends a block of a state: copies the working
-    /// values into the committed ones, and changes to the phase whose restart resumes there.
-    YieldCommit(InstanceId, BlockId),
-    /// Where a state goes on after the `yield` that ends a block, and a restart after its
-    /// commit resumes: the values are loaded from the committed copies, then the job waits.
-    Resume(InstanceId, BlockId),
-    /// The start of the checkpoint (a `goto`, `yield` or `done`) that ends a block of a state,
-    /// before its staging and its commit: what the body did since the last checkpoint is all
-    /// done, and none of it committed. Nothing jumps here; restart tests stop here (the
-    /// `body` point of semantics 16.6).
+    /// The save routine of the `goto` that ends a block of a state (semantics 6.1): copies the
+    /// arguments into the new state's parameters, and the time it waits until into its wake,
+    /// and changes to the phase whose restart enters it.
+    Save(InstanceId, BlockId),
+    /// The start of the checkpoint (a `goto` or `done`) that ends a block of a state, before its
+    /// save: what the body did since its entry is all done, and none of it saved. Nothing jumps
+    /// here; restart tests stop here (the `body` point of semantics 16.6).
     Checkpoint(InstanceId, BlockId),
     /// A label of the start code.
     Start(StartLabel),
@@ -145,10 +139,10 @@ pub enum Label {
 pub enum StartLabel {
     /// The program's entry point.
     Main,
-    /// Where a state's `done` goes: a commit to phase 0, which ends the job's group.
+    /// Where a state's `done` goes: a save of the phase whose restart goes to `Exit`.
     Done,
-    /// The commit routine of `done`.
-    DoneCommit,
+    /// The save routine of `done`.
+    DoneSave,
     /// Where the program goes when it is done.
     Exit,
 }
@@ -159,7 +153,7 @@ impl StartLabel {
         match self {
             StartLabel::Main => agc::runtime::SYSMAIN,
             StartLabel::Done => agc::runtime::SYSDONE,
-            StartLabel::DoneCommit => "SYSCMT0",
+            StartLabel::DoneSave => "SYSSAVE0",
             StartLabel::Exit => agc::runtime::SYSEXIT,
         }
     }
@@ -177,8 +171,7 @@ pub enum Operand {
     L,
     /// A test word, `TESTW0` to `TESTW15`, which `$tests::set_raw` writes.
     TestWord(u8),
-    /// A word in fixed memory holding the CADR of a commit routine, for `CAF` before
-    /// `TC COMMIT`.
+    /// A word in fixed memory holding the CADR of a save routine, for `CAF` before `TC SAVE`.
     Cadr(Label),
 }
 
@@ -192,10 +185,9 @@ pub struct Frame {
     /// Words lowering uses within a statement, after the slots: a divisor or the difference of
     /// a comparison.
     pub scratch: u8,
-    /// A state's values that its body assigns: each has a committed copy as well as its slot,
-    /// which is the working copy (semantics 6.1). A value the body never assigns has only its
-    /// slot, which the commit writes.
-    pub committed: Vec<SlotId>,
+    /// Whether the frame has a wake: a state that a `goto … after` or `… at` enters keeps the
+    /// time its entry waits until, which a restart there waits until again.
+    pub wake: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,8 +208,6 @@ pub enum SlotUse {
     Param(Symbol),
     Local(Symbol),
     Temp,
-    /// A state's value, or a staged value in its initialisers' frame.
-    Value(crate::mir::ValueOrigin),
 }
 
 impl Frame {
@@ -229,11 +219,7 @@ impl Frame {
             FrameSlot::ReturnAddress => self.header.map(|_| 1),
             FrameSlot::ReturnValue => self.header.map(|h| h.ret_words).filter(|&w| w > 0),
             FrameSlot::Scratch => Some(self.scratch).filter(|&w| w > 0),
-            FrameSlot::Committed(s) => self
-                .committed
-                .contains(&s)
-                .then(|| self.slots.get(s).map(|s| s.words))
-                .flatten(),
+            FrameSlot::Wake => self.wake.then_some(2),
         }
     }
 
@@ -241,8 +227,8 @@ impl Frame {
     #[must_use]
     pub fn words(&self) -> u32 {
         let header = self.header.map_or(0, |h| 1 + u32::from(h.ret_words));
-        let committed: u32 = self.committed.iter().map(|&s| u32::from(self.slots[s].words)).sum();
-        header + self.slots.iter().map(|s| u32::from(s.words)).sum::<u32>() + u32::from(self.scratch) + committed
+        let wake = if self.wake { 2 } else { 0 };
+        header + self.slots.iter().map(|s| u32::from(s.words)).sum::<u32>() + u32::from(self.scratch) + wake
     }
 }
 
@@ -264,8 +250,8 @@ pub enum FrameSlot {
     Mir(SlotId),
     /// The frame's scratch words.
     Scratch,
-    /// The committed copy of a value the state assigns.
-    Committed(SlotId),
+    /// A state's wake, a `time`.
+    Wake,
 }
 
 impl fmt::Display for Label {
@@ -274,9 +260,7 @@ impl fmt::Display for Label {
             Label::Entry(body) => write!(f, "{body}"),
             Label::Block(instance, block) => write!(f, "{instance}.{block}"),
             Label::Local(instance, n) => write!(f, "{instance}.l{n}"),
-            Label::Commit(instance) => write!(f, "{instance}.commit"),
-            Label::YieldCommit(instance, block) => write!(f, "{instance}.{block}.commit"),
-            Label::Resume(instance, block) => write!(f, "{instance}.{block}.resume"),
+            Label::Save(instance, block) => write!(f, "{instance}.{block}.save"),
             Label::Checkpoint(instance, block) => write!(f, "{instance}.{block}.checkpoint"),
             Label::Start(start) => f.write_str(start.name()),
         }
@@ -293,7 +277,7 @@ impl fmt::Display for Operand {
                     FrameSlot::ReturnValue => write!(f, "{instance}.rv"),
                     FrameSlot::Mir(s) => write!(f, "{instance}.{s}"),
                     FrameSlot::Scratch => write!(f, "{instance}.t"),
-                    FrameSlot::Committed(s) => write!(f, "{instance}.{s}.committed"),
+                    FrameSlot::Wake => write!(f, "{instance}.wake"),
                 }?;
                 if *word > 0 {
                     write!(f, "+{word}")?;
@@ -398,13 +382,9 @@ impl Lir {
             for item in items {
                 let &Item::Label(label) = item else { continue };
                 let owner = match label {
-                    Label::Entry(i)
-                    | Label::Block(i, _)
-                    | Label::Local(i, _)
-                    | Label::Commit(i)
-                    | Label::YieldCommit(i, _)
-                    | Label::Resume(i, _)
-                    | Label::Checkpoint(i, _) => Some(i),
+                    Label::Entry(i) | Label::Block(i, _) | Label::Local(i, _) | Label::Save(i, _) | Label::Checkpoint(i, _) => {
+                        Some(i)
+                    }
                     Label::Start(_) => None,
                 };
                 if owner != whose {
@@ -416,12 +396,12 @@ impl Lir {
                 if !defined.insert(label) {
                     errors.push(VerifyError::new(Where::Lir(whose), format!("{label} is defined twice")));
                 }
-                if let Label::Checkpoint(i, _) = label
+                if let Label::Checkpoint(i, _) | Label::Save(i, _) = label
                     && self.instances.get(i).is_some_and(|b| b.kind != BodyKind::State)
                 {
                     errors.push(VerifyError::new(
                         Where::Lir(whose),
-                        format!("marks checkpoint {label}, but only a state has checkpoints"),
+                        format!("defines {label}, but only a state has checkpoints and save routines"),
                     ));
                 }
             }
@@ -439,16 +419,14 @@ impl Lir {
                                 prev,
                                 Item::Insn {
                                     op: Op::Tc,
-                                    operand: Operand::Runtime(
-                                        Symbol::Chkfail | Symbol::Alarm | Symbol::Commit | Symbol::Phschngx
-                                    ),
+                                    operand: Operand::Runtime(Symbol::Chkfail | Symbol::Alarm | Symbol::Save | Symbol::Phschngx),
                                     ..
                                 }
                             )
                         });
                         if !after_call {
                             errors.push(fail(
-                                "data that doesn't follow `TC CHKFAIL`, `TC ALARM`, `TC COMMIT` or `TC PHSCHNGX`".to_string(),
+                                "data that doesn't follow `TC CHKFAIL`, `TC ALARM`, `TC SAVE` or `TC PHSCHNGX`".to_string(),
                             ));
                         }
                     }
@@ -460,18 +438,16 @@ impl Lir {
                             errors.push(fail(format!("`{op} {operand}` has no source span")));
                         }
                         if let Operand::Cadr(label) = operand
-                            && !is_commit(*label)
+                            && !is_save(*label)
                         {
-                            errors.push(fail(format!("the CADR of {label}, which isn't a commit routine")));
+                            errors.push(fail(format!("the CADR of {label}, which isn't a save routine")));
                         }
                         // Luminary writes a phase in two words, and a restart between them is a
-                        // fresh start: so a phase changes only in a commit (docs/runtime.md
+                        // fresh start: so a phase changes only in a save (docs/runtime.md
                         // section 3), which the restart path finishes.
-                        if *op == Op::Tc
-                            && *operand == Operand::Runtime(agc::runtime::Symbol::Phschngx)
-                            && !in_commit(&items[..i])
+                        if *op == Op::Tc && *operand == Operand::Runtime(agc::runtime::Symbol::Phschngx) && !in_save(&items[..i])
                         {
-                            errors.push(fail("a phase change outside a commit routine".to_string()));
+                            errors.push(fail("a phase change outside a save routine".to_string()));
                         }
                     }
                 }
@@ -479,7 +455,7 @@ impl Lir {
         }
         for label in &self.restarts {
             let enters = match label {
-                Label::Entry(i) | Label::Resume(i, _) => self.instances.get(*i).is_some_and(|b| b.kind == BodyKind::State),
+                Label::Entry(i) => self.instances.get(*i).is_some_and(|b| b.kind == BodyKind::State),
                 Label::Start(StartLabel::Main | StartLabel::Exit) => true,
                 _ => false,
             };
@@ -492,13 +468,12 @@ impl Lir {
         }
         for (id, body) in self.instances.iter_enumerated() {
             let fail = |what: &str| VerifyError::new(Where::Lir(Some(id)), what);
-            if !body.frame.committed.is_empty() && body.kind != BodyKind::State {
-                errors.push(fail("only a state has committed values"));
+            if body.frame.wake && body.kind != BodyKind::State {
+                errors.push(fail("only a state has a wake"));
             }
-            // Only a sub or initialisers have a return address and value: a state is never called.
-            let called = matches!(body.kind, BodyKind::Sub | BodyKind::Init);
-            if body.frame.header.is_some() != called {
-                errors.push(fail("only a sub's or initialisers' frame has a call header"));
+            // Only a sub has a return address and value: a state is never called.
+            if body.frame.header.is_some() != (body.kind == BodyKind::Sub) {
+                errors.push(fail("only a sub's frame has a call header"));
             }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
                 errors.push(fail("doesn't start with its entry label"));
@@ -545,20 +520,17 @@ impl Lir {
     }
 }
 
-/// Whether `label` starts a commit routine.
-fn is_commit(label: Label) -> bool {
-    matches!(
-        label,
-        Label::Commit(_) | Label::YieldCommit(..) | Label::Start(StartLabel::DoneCommit)
-    )
+/// Whether `label` starts a save routine.
+fn is_save(label: Label) -> bool {
+    matches!(label, Label::Save(..) | Label::Start(StartLabel::DoneSave))
 }
 
-/// Whether the code before `items`'s end is a commit routine: its last label is one, and
-/// nothing has left it since.
-fn in_commit(items: &[Item]) -> bool {
+/// Whether the code before `items`'s end is a save routine: its last label is one, and nothing
+/// has left it since.
+fn in_save(items: &[Item]) -> bool {
     for item in items.iter().rev() {
         match item {
-            Item::Label(label) => return is_commit(*label),
+            Item::Label(label) => return is_save(*label),
             Item::Insn {
                 op: Op::Tcf | Op::Return,
                 ..

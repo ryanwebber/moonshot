@@ -45,7 +45,7 @@ sub limit(request: Thrust, lo: Thrust, hi: Thrust) -> Thrust {
     return request;
 }
 
-state main () [] {
+state main () {
     // The same call with its arguments in two orders.
     let a = limit(request: HOVER, lo: MIN_THRUST, hi: MAX_THRUST);
     let b = limit(hi: MAX_THRUST, request: HOVER, lo: MIN_THRUST);

@@ -14,7 +14,7 @@ fn render(text: &str) -> String {
 #[test]
 fn errors_in_several_functions_are_all_reported() {
     let text = indoc! {"
-        state main () [] {
+        state main () {
             $tests::exit_with(value: missing);
         }
 
@@ -45,7 +45,7 @@ fn errors_in_several_functions_are_all_reported() {
 #[test]
 fn recursion_points_at_every_call_in_the_cycle() {
     let text = indoc! {"
-        state main () [] {
+        state main () {
             $tests::exit_with(value: even(n: 1)); done;
         }
 
@@ -79,7 +79,7 @@ fn recursion_points_at_every_call_in_the_cycle() {
 #[test]
 fn a_syntax_error_stops_before_resolution() {
     let text = indoc! {"
-        state main () [] {
+        state main () {
             let x = ;
             $tests::exit_with(value: missing);
         }

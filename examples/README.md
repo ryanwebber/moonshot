@@ -26,9 +26,11 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   `check`, `alarm`, and the `continue` error policy.
 - [ranged_types.moon](ranged_types.moon): ranged types, `clamp`, and the checks range analysis
   removes, with the build report.
-- [restart_safety.moon](restart_safety.moon): states and `goto`, effects (`once` and
-  `repeatable`), and the once rule: a `once` call goes just before `goto` or `yield`.
-- [states.moon](states.moon): states, their parameters and values, `goto` and `done`; `yield`,
-  `yield at` and `yield after`, a local kept across a yield, and `$clock::now()`.
+- [states.moon](states.moon): states and their parameters, `goto` and `done`, `goto … at` and
+  `goto … after`, `goto S(a: x, ..)`, and `$clock::now()`.
+- [restart_safety.moon](restart_safety.moon): what a restart runs again, effects (`once` and
+  `repeatable`), and the once rule: a `once` call goes just before `goto` or `done`.
+- [phases.moon](phases.moon): a procedure in phases, as one state with an `enum` parameter that
+  `match` takes apart, the shape of Luminary's restart tables.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
   together: time to the ground, the descent phase, and a bounded loop.

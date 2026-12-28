@@ -1,7 +1,6 @@
 //! HIR → MIR: flattens expressions into slots and statements, in evaluation order, and control
 //! flow into blocks. It also reports the paths that run off the end of a body without a
-//! `return` value or a `done` (E0207, E0503). Last, `promote` makes what a state keeps across a
-//! `yield` one of its values.
+//! `return` value or a `done` (E0207, E0503).
 
 use agc::arith::{self, Fixed};
 use syntax::{
@@ -16,8 +15,8 @@ use crate::{
         PatternKind, StmtKind, UnOp,
     },
     mir::{
-        self, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Operand, Part, Place, Rvalue, SlotDecl, SlotId, SlotKind,
-        Stmt, Terminator, ValueOrigin,
+        self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Part, Place, Rvalue, SlotDecl, SlotId, SlotKind, Stmt,
+        Terminator,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types},
@@ -25,22 +24,13 @@ use crate::{
 
 #[must_use]
 pub fn build(hir: &Hir, types: &Types, interner: &mut Interner, diagnostics: &mut Diagnostics) -> Mir {
-    // One body per function, in the same order, then each state's initialisers.
+    // One body per function, in the same order.
     let body_of: IndexVec<FnId, BodyId> = hir.fns.ids().map(|f| BodyId::new(f.index())).collect();
-    let mut bodies: IndexVec<BodyId, Body> = hir
+    let bodies: IndexVec<BodyId, Body> = hir
         .fns
         .ids()
         .map(|id| build_body(hir, types, &body_of, id, interner, diagnostics))
         .collect();
-    // A state with no parameters and no values has no initialisers: there is nothing to stage.
-    let has_init = |f: &hir::Function| f.kind == FnKind::State && (f.param_count > 0 || !f.values.is_empty());
-    for id in hir.fns.ids().filter(|&id| has_init(&hir.fns[id])) {
-        let init = build_init(hir, types, &body_of, id, interner);
-        bodies[body_of[id]].init = Some(bodies.push(init));
-    }
-    for id in bodies.ids() {
-        crate::promote::promote(&mut bodies[id]);
-    }
     let main = body_of[hir.main];
     Mir { bodies, body_of, main }
 }
@@ -49,7 +39,9 @@ struct Builder<'a> {
     hir: &'a Hir,
     types: &'a Types,
     body_of: &'a IndexVec<FnId, BodyId>,
+    /// The function being built, and its id.
     f: &'a hir::Function,
+    id: FnId,
     slots: IndexVec<SlotId, SlotDecl>,
     /// The slot of each HIR local, once its `let` has been reached.
     locals: Vec<Option<SlotId>>,
@@ -71,6 +63,7 @@ fn build_body(
         types,
         body_of,
         f,
+        id,
         slots: IndexVec::new(),
         locals: vec![None; f.locals.len()],
         blocks: IndexVec::new(),
@@ -78,12 +71,7 @@ fn build_body(
     };
     b.current = b.blocks.push(Block::new(f.body.end));
 
-    // A sub's parameters are its first slots. A state's are its initialisers' (`build_init`), and
-    // its values are its first slots instead.
-    if f.kind == FnKind::Sub {
-        b.params();
-    }
-    b.values();
+    b.params();
 
     b.block(&f.body);
     // Falling off the end of a sub that returns nothing returns. Anywhere else, it's an error
@@ -99,8 +87,7 @@ fn build_body(
         origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
         ret: f.ret,
-        param_count: if f.kind == FnKind::Sub { f.param_count } else { 0 },
-        init: None,
+        param_count: f.param_count,
         slots: b.slots,
         blocks: b.blocks,
         span: f.span,
@@ -109,42 +96,6 @@ fn build_body(
         diagnostics.emit(falls_off(f, interner, end));
     }
     body
-}
-
-/// The initialisers of state `id`: its parameters, then its values, each computed in turn from
-/// the parameters, and `Return`.
-fn build_init(hir: &Hir, types: &Types, body_of: &IndexVec<FnId, BodyId>, id: FnId, interner: &mut Interner) -> Body {
-    let f = &hir.fns[id];
-    let span = f.values.first().map_or(f.span, |v| v.init.span);
-    let mut b = Builder {
-        hir,
-        types,
-        body_of,
-        f,
-        slots: IndexVec::new(),
-        locals: vec![None; f.locals.len()],
-        blocks: IndexVec::new(),
-        current: BlockId::new(0),
-    };
-    b.current = b.blocks.push(Block::new(span));
-    b.params();
-    b.values();
-    for value in &f.values {
-        let slot = b.local(value.local);
-        b.assign(Place::Slot(slot), &value.init);
-    }
-    b.terminate(Terminator::Return { value: None, span });
-    Body {
-        kind: BodyKind::Init,
-        origin: Some(id),
-        name: interner.intern(&format!("{}.init", hir.qualified_name(id, interner))),
-        ret: TyId::UNIT,
-        param_count: f.param_count,
-        init: None,
-        slots: b.slots,
-        blocks: b.blocks,
-        span: f.span,
-    }
 }
 
 /// A path reaches the end of a sub that returns a value, or of a state.
@@ -220,13 +171,6 @@ impl Builder<'_> {
         }
     }
 
-    /// Gives each of a state's values its slot, in order.
-    fn values(&mut self) {
-        for value in &self.f.values {
-            self.declare(value.local);
-        }
-    }
-
     /// Gives `l` its slot.
     fn declare(&mut self, l: LocalId) -> SlotId {
         let decl = &self.f.locals[l];
@@ -234,7 +178,6 @@ impl Builder<'_> {
             ty: decl.ty,
             kind: match decl.kind {
                 LocalKind::Var => SlotKind::Var(decl.name),
-                LocalKind::Value => SlotKind::Value(ValueOrigin::Declared(decl.name)),
                 LocalKind::Let | LocalKind::For | LocalKind::Param | LocalKind::Bound => SlotKind::Local(decl.name),
             },
             span: decl.span,
@@ -400,25 +343,47 @@ impl Builder<'_> {
                 self.end_path(Terminator::Return { value, span });
             }
             StmtKind::Done => self.end_path(Terminator::Done { span }),
-            StmtKind::Yield(wait) => {
-                // The deadline is a value: a restart at the yield waits until it again.
-                let wait = wait.as_ref().map(|t| {
-                    let slot = self.slots.push(SlotDecl {
-                        ty: t.ty,
-                        kind: SlotKind::Value(ValueOrigin::Deadline),
-                        span: t.span,
+            StmtKind::Goto { state, args, wake } => {
+                let mut args = self.args(*state, args);
+                if *state == self.id {
+                    // The save writes the parameters in turn, so it mustn't read one it may
+                    // have written already: an argument that reads another parameter is copied
+                    // first. Saving a parameter as itself copies nothing.
+                    for (i, arg) in args.iter_mut().enumerate() {
+                        if arg
+                            .slot()
+                            .is_some_and(|s| s.index() < self.f.params().len() && s.index() != i)
+                        {
+                            let ty = self.operand_ty(*arg);
+                            let temp = self.temp(ty, span);
+                            self.push(Stmt::Assign {
+                                dst: Place::Slot(temp),
+                                rv: Rvalue::Use(*arg),
+                                span,
+                            });
+                            *arg = Operand::Slot(temp);
+                        }
+                    }
+                }
+                let mut wake = wake.as_ref().map(|t| self.value(t));
+                // The same goes for the wake time, which the save copies first: a parameter the
+                // save then changes is copied first too, or a save run again would read the new one.
+                if *state == self.id
+                    && let Some(t) = &mut wake
+                    && let Some(s) = t.slot()
+                    && args.get(s.index()).is_some_and(|arg| arg.slot() != Some(s))
+                {
+                    let ty = self.operand_ty(*t);
+                    let temp = self.temp(ty, span);
+                    self.push(Stmt::Assign {
+                        dst: Place::Slot(temp),
+                        rv: Rvalue::Use(*t),
+                        span,
                     });
-                    self.assign(Place::Slot(slot), t);
-                    slot
-                });
-                let next = self.new_block(span);
-                self.terminate(Terminator::Yield { wait, next, span });
-                self.current = next;
-            }
-            StmtKind::Goto { state, args } => {
-                let args = self.args(*state, args);
+                    *t = Operand::Slot(temp);
+                }
                 let state = self.body_of[*state];
-                self.end_path(Terminator::GotoState { state, args, span });
+                self.end_path(Terminator::GotoState { state, args, wake, span });
             }
             StmtKind::Asm { op, operand, effect } => {
                 let operand = match operand {
@@ -684,7 +649,7 @@ impl Builder<'_> {
         span: Span,
     ) {
         let by_type = match dst {
-            Place::Slot(s) => matches!(self.slots[s].kind, SlotKind::Var(_) | SlotKind::Value(_)),
+            Place::Slot(s) => matches!(self.slots[s].kind, SlotKind::Var(_)),
             Place::Part(_) => true,
         };
         let result = if hi == Some(dst.operand()) || by_type {

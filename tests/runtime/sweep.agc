@@ -1,13 +1,13 @@
 # Checkpoint C: two jobs and a task survive a GOJAM anywhere, through Luminary's restart tables.
 # PROGSTRT puts group 1 in phase 1.3 and starts JOBA, group 2 in phase 2.3 and starts JOBB, and
 # group 3 in a type C phase that restarts TASKC 20 ms after TBASE3, then schedules TASKC.
-#	JOBA counts COUNTA to 5 and JOBB counts COUNTB to 5, one commit a step: stage the next value,
-#	then COMMIT a routine that copies it and leaves the phase alone. A restart starts each job
-#	again from its loop, which carries on from the last committed value.
-#	TASKC sets TDONE and ends its group (phase 3.0), in a commit.
-#	JOBA ends its group in a commit when done. JOBB, the lower priority, waits for JOBA and
+#	JOBA counts COUNTA to 5 and JOBB counts COUNTB to 5, one save a step: stage the next value,
+#	then SAVE a routine that copies it and leaves the phase alone. A restart starts each job
+#	again from its loop, which carries on from the last saved value.
+#	TASKC sets TDONE and ends its group (phase 3.0), in a save.
+#	JOBA ends its group in a save when done. JOBB, the lower priority, waits for JOBA and
 #	TASKC, then goes to EXIT.
-# Every step is idempotent or committed, so with one GOJAM anywhere after PROGSTRT the run ends
+# Every step is idempotent or saved, so with one GOJAM anywhere after PROGSTRT the run ends
 # with COUNTA 5, COUNTB 5, TDONE 1 and one fresh start (BOOTS 1).
 
 $runtime/runtime.agc
@@ -62,15 +62,15 @@ JOBA		CS	COUNTA		# DONE AT 5.
 		AD	ONE
 		TS	STAGEA
 		INHINT
-		CAF	CMTAADR
-		TC	COMMIT
+		CAF	SAVAADR
+		TC	SAVE
 		DEC	1
 		RELINT
 		TCF	JOBA
 
-ADONE		INHINT			# GROUP 1 INACTIVE, IN A COMMIT.
+ADONE		INHINT			# GROUP 1 INACTIVE, IN A SAVE.
 		CAF	ENDAADR
-		TC	COMMIT
+		TC	SAVE
 		DEC	1
 		RELINT
 		TC	ENDOFJOB
@@ -83,8 +83,8 @@ JOBB		CS	COUNTB
 		AD	ONE
 		TS	STAGEB
 		INHINT
-		CAF	CMTBADR
-		TC	COMMIT
+		CAF	SAVBADR
+		TC	SAVE
 		DEC	2
 		RELINT
 		TCF	JOBB
@@ -101,16 +101,16 @@ BSLEEP		CAF	ONE
 EXIT		CA	NEWJOB
 		TCF	EXIT
 
-TASKC		CAF	ENDCADR		# TDONE AND GROUP 3 INACTIVE, IN A COMMIT.
-		TC	COMMIT
+TASKC		CAF	ENDCADR		# TDONE AND GROUP 3 INACTIVE, IN A SAVE.
+		TC	SAVE
 		DEC	3
 		TC	TASKOVER
 
-CMTA		CA	STAGEA
+SAVA		CA	STAGEA
 		TS	COUNTA
 		TCF	SWRETURN
 
-CMTB		CA	STAGEB
+SAVB		CA	STAGEB
 		TS	COUNTB
 		TCF	SWRETURN
 
@@ -124,8 +124,8 @@ ENDC		CAF	ONE
 		OCT	00003
 		TCF	SWRETURN
 
-CMTAADR		CADR	CMTA
-CMTBADR		CADR	CMTB
+SAVAADR		CADR	SAVA
+SAVBADR		CADR	SAVB
 ENDAADR		CADR	ENDA
 ENDCADR		CADR	ENDC
 

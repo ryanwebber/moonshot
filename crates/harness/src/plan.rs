@@ -22,7 +22,7 @@
 //!   test (semantics 16.6). Besides the normal run, the program runs once more for each such
 //!   line, with a GOJAM forced the `N`th time it reaches `POINT` (or `C` MCTs after), and must
 //!   still do what its `expect:` lines say. `POINT` is one the compiler names (`state.entry`,
-//!   `state.body`, `state.commit`, `state.yield#K`, `state.yield#K.commit`: see the compiler's
+//!   `state.body`, `state.save`: see the compiler's
 //!   `points` module) or a label of the runtime, such as `WAKER`. The GOJAM must happen.
 //! - `// on-error: abort` or `// on-error: continue`: what a failed check does, the compiler's
 //!   `--on-error` option. Abort without it.
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn parses_restart_points() {
         let p = plan(
-            "// expect: A = 1\n// restart-at: count.yield#1, hit 3    # asleep\n\
+            "// expect: A = 1\n// restart-at: count.entry, hit 3    # asleep\n\
              // restart-at: WAKER, hit 1, after 200 cycles\n",
         )
         .unwrap();
@@ -513,7 +513,7 @@ mod tests {
             hit,
             after,
         };
-        assert_eq!(p.restarts, [at("count.yield#1", 3, 0), at("WAKER", 1, 200)]);
+        assert_eq!(p.restarts, [at("count.entry", 3, 0), at("WAKER", 1, 200)]);
         assert!(plan("// expect: A = 1\n// restart-at: count.body\n").is_err());
         assert!(plan("// expect: A = 1\n// restart-at: count.body, hit 0\n").is_err());
         assert!(plan("// expect: A = 1\n// restart-at: count.body, hit 1, after 2\n").is_err());

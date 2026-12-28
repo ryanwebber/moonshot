@@ -13,7 +13,7 @@ enum Phase { Braking, Approach, Terminal, Landed }
 type Count = int in 0..100;
 type Slot = { n: Count, phase: Phase };
 
-state main () [] {
+state main () {
     var s = Slot { n: 0, phase: Phase::Landed };
     $tests::set_raw(slot: 0, value: index(p: s.phase));
     s.n = clamp(big(), lo: 0, hi: 7);

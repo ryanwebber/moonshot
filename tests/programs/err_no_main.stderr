@@ -4,6 +4,6 @@ error[E0102]: the program has no `main`
 1 | // expect-error: error[E0102]: the program has no `main`
   | ^
   |
-  = help: add `state main () [] { … }`, where the program starts
+  = help: add `state main () { … }`, where the program starts
 
 error: could not compile: 1 error

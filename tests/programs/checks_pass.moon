@@ -8,7 +8,7 @@
 // expect: TESTW6 = -8191
 // expect: TESTW7 = 0
 // expect: TESTW8 = 16383
-state main () [] {
+state main () {
     let a: int = 16382;
     let one: int = 1;
     let z: int = 0;

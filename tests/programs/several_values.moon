@@ -1,7 +1,7 @@
 // The harness can read any erasable symbol, not just ASSRTVAL.
 // expect: ASSRTVAL = 42
 // expect: FAILREG = 63
-state main () [] {
+state main () {
     let p: int = 63;
     @asm(effect: repeatable) CAE (p);
     @asm(effect: repeatable) XCH FAILREG;

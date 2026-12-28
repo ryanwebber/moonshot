@@ -14,7 +14,7 @@
 // expect: TESTW11 = 2
 // expect: TESTW12 = 0
 // expect: TESTW13 = 12
-state main () [] {
+state main () {
     let low: int = 3;
     let mid: int = 7;
     let high: int = 30;

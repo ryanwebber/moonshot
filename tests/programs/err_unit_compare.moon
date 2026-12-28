@@ -7,6 +7,6 @@ sub slow(v: sp<B9, m/s>, h: dp<B24, m>) -> bool {
     return false;
 }
 
-state main () [] {
+state main () {
     done;
 }

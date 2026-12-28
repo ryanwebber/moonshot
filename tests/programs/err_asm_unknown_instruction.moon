@@ -1,4 +1,4 @@
 // expect-error: error[E0301]: unknown instruction `WAND`
-state main () [] {
+state main () {
     @asm WAND ASSRTVAL;
 }

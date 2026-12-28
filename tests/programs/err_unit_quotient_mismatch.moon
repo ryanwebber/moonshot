@@ -5,6 +5,6 @@ sub decel(h: dp<B24, m>, v: sp<B9, m/s>) -> sp<B4, m/s2> {
     return a;
 }
 
-state main () [] {
+state main () {
     done;
 }

@@ -52,7 +52,7 @@ sub program(p: Phase) -> int {
     };
 }
 
-state main () [] {
+state main () {
     // High up: no radar yet, so the inertial altitude is used.
     let high = best_altitude(inertial: 16_000.0m, radar: radar(h: 16_000.0m));
     // Lower: the radar has locked on and reads 3 m less.

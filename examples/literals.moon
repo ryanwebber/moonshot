@@ -17,7 +17,7 @@ type Rate = sp<B9, m/s>;          // SCALED AT B9: steps of 1/32 m/s
 // "executive overflow, no core sets" of Apollo 11's descent.
 const ALM_EXEC_OVERFLOW: int = 0o1202;
 
-state main () [] {
+state main () {
     // Underscores group digits. 15_000.0m is exact in any metre type wide enough.
     let ceiling: dp<B24, m> = 15_000.0m;
 

@@ -12,7 +12,7 @@ type Rate = sp<B5, m/s>;
 sub speed(dist: sp<B14, m>, time: sp<B9, s>) -> Rate {
     return dist / time;
 }
-state main () [] {
+state main () {
     let wait: sp<B14, cs> = 2s;
     // 15ms is 1.5cs, which `~` accepts rounding to 2.
     let tick: sp<B14, cs> = ~15ms;

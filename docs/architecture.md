@@ -143,9 +143,9 @@ inside without touching them.
                                  │               states, tasks, programs, shared, outputs)
                                  │ typecheck · const-eval
                                  ▼
-                                MIR      one CFG per body: state, sub, task, verb, initialiser
+                                MIR      one CFG per body: state, sub, task, verb
                                  │ analyses ─► Facts (ranges, effects, contexts, writers, liveness)
-                                 │ check elimination · phase splitting · yield promotion
+                                 │ check elimination · phase splitting
                                  ▼
                                 LIR      AGC instructions, per body, per context instance
                                  │ WCET · inhibited stretches · @asm checks
@@ -176,7 +176,7 @@ inside without touching them.
 **Why three IRs.** Each one exists for a kind of reasoning the others make awkward:
 - **HIR** is the source with meaning attached. Types and units are checked against what the
   programmer wrote, so errors point at the code they wrote.
-- **MIR** is where the language's semantics are explicit: checks, commits, checkpoints, effects
+- **MIR** is where the language's semantics are explicit: checks, saves, checkpoints, effects
   and contexts are all visible as operations and terminators, so the analyses are graph
   problems.
 - **LIR** is where cost and placement are explicit: real instructions with real cycle counts.
@@ -295,12 +295,12 @@ struct ProgramModel {
 
 ### 5.5 MIR (`compiler::mir`)
 
-One `Body` per state, sub, task, verb and initialiser block. A CFG of basic blocks over typed
+One `Body` per state, sub, task and verb. A CFG of basic blocks over typed
 slots. Small and explicit: everything the semantics doc says happens is an operation here.
 
 ```rust
 struct Body { kind: BodyKind, slots: IndexVec<SlotId, SlotDecl>, blocks: IndexVec<BlockId, Block> }
-struct SlotDecl { ty: TyId, kind: SlotKind, span: Span }   // Local | Param | Value | Shared(SharedId) | Temp
+struct SlotDecl { ty: TyId, kind: SlotKind, span: Span }   // Local | Param | Shared(SharedId) | Temp
 struct Block { stmts: Vec<Stmt>, term: Terminator }
 
 enum Stmt {
@@ -308,7 +308,7 @@ enum Stmt {
     Check  { kind: CheckKind, on: SlotId, span: Span },       // overflow, div, narrowing, check()
     Call   { dst: Option<SlotId>, callee: Callee, args: Vec<Operand>, span: Span },
     Output { out: OutputId, args: Vec<Operand>, span: Span }, // via the runtime interface
-    Start  { job: JobId, args: Vec<Operand>, span: Span },    // journaled with the next commit
+    Start  { job: JobId, args: Vec<Operand>, span: Span },    // journaled with the next save
     Schedule { task: TaskId, after: Operand, span: Span },
     Asm    { block: AsmId, span: Span },
 }
@@ -324,8 +324,7 @@ enum Terminator {
     Goto(BlockId),
     Branch { cond: Operand, then: BlockId, else_: BlockId },
     Match  { on: Operand, arms: Vec<(Pattern, BlockId)> },
-    Yield  { kind: YieldKind, next: BlockId },             // a checkpoint: Plain | At(t) | Flash(req)
-    GotoState { state: StateId, args: Vec<Operand> },      // stage, commit, enter
+    GotoState { state: StateId, args: Vec<Operand>, wake: Option<Operand> },  // stage, save, enter (and wait)
     Done,
     ProgramChange { to: ProgramId },
     Return(Option<Operand>),                               // subs only
@@ -346,6 +345,11 @@ Range analysis removes one with a fact keyed on the operation (section 5.6), and
 the operations still `Checked`. Checks that aren't one operation (`while` bounds, `check()`) stay statements.
 [ir.md](ir.md) has the details and the deferrals row.
 
+*As built (restart model, part 1):* there's no `Yield`. A state is its parameters, which a
+restart keeps, and a wait is part of a `goto` (`wake`, done at the new state's entry), so a
+state's only restart point is its entry and nothing is live across a checkpoint: `Value` slots,
+initialiser bodies and yield promotion went with it (docs/proposals/restart-model.md).
+
 ### 5.6 Facts (`compiler::analysis`)
 
 Analyses return facts, keyed by ids, and never rewrite MIR themselves. The passes after them
@@ -358,7 +362,6 @@ struct Facts {
     contexts: IndexVec<SubId, ContextSet>,               // which contexts reach each sub
     writers:  HashMap<(ProgramId, Writable), Context>,   // Writable = Shared(id) | Output(id)
     exposed_reads: HashSet<(BodyId, Point)>,             // reads that need INHINT
-    live_across_yield: HashMap<(BodyId, YieldId), Vec<SlotId>>,
     checks:   Vec<CheckRecord>,                          // every check, kept or removed, and why
 }
 enum Context { Job(JobId), Interrupt, Pinball, RestartPath }
@@ -446,12 +449,12 @@ produces.
 |---|---|---|---|---|
 | 1 | **Call graph** | MIR | edges, SCCs | no recursion (4) |
 | 2 | **Contexts** | call graph, model | `ContextSet` per sub; body instances | task/verb restrictions (8.2, 9.3), workspace copies (8.4) |
-| 3 | **Effects** | call graph, runtime interface | `Effect` per sub | once must precede a checkpoint; initialisers repeatable; no once in tasks (6.4) |
+| 3 | **Effects** | call graph, runtime interface | `Effect` per sub | once must precede a checkpoint; no once in tasks (6.4) |
 | 4 | **Writers** | contexts, model | writer per program per shared/output | one writer (8.3, 13); pinball-owned loads |
 | 5 | **Ranges** | MIR, types | interval per slot per point | check elimination, always-failing warnings (3.2) |
-| 6 | **Liveness across yields** | MIR | promoted locals | yield splitting (7) |
+| 6 | *(gone: liveness across yields; a state has no restart point but its entry)* | | | |
 | 7 | **Exposed reads** | writers, contexts | reads needing INHINT, double-buffered task data | untorn reads (8.3), task stores (8.2) |
-| 8 | **Path endings** | MIR | — | every path ends (6.3); once placement |
+| 8 | **Path endings** | MIR | — | every path ends (6.2); once placement |
 | 9 | **WCET** (on LIR) | LIR, agc costs, runtime costs | WCET per instance and segment | budgets, deadlines (12) |
 | 10 | **Inhibited stretches** (on LIR) | LIR | longest stretch | blocking in response time (12.3) |
 | 11 | **Load and response time** | WCET, periods, model | per-program load, latencies | load limit, deadlines (12.3) |
@@ -477,7 +480,7 @@ of the AGC model:
 - Interpretive operations are grouped into **maximal interpretive regions** before lowering.
   Consecutive `vec<dp>` work becomes one `TC INTPRET … EXIT` region, so the entry cost is paid
   once.
-- `GotoState`, `Yield`, `Done` and `ProgramChange` lower to the commit sequence (semantics 16.7),
+- `GotoState`, `Done` and `ProgramChange` lower to the save sequence (semantics 16.7),
   produced by one function, which is the only code that knows the journal protocol.
 - A small peephole pass over LIR: redundant loads and stores, and `TCF` to the next label.
   Nothing clever: the listing should still read like the source.
@@ -502,7 +505,7 @@ no backward jumps.
 - **`runtime/adapted/`** holds each change the design needs, one file and one commit each. Every
   one has a test that fails on unmodified Luminary:
   - the `PHASCHNG` variant;
-  - the commit-pending check;
+  - the save-pending check;
   - restart-loop escalation;
   - T5RUPT dispatch;
   - latched discretes;
@@ -524,7 +527,7 @@ no backward jumps.
 
   Besides the effect, cost, contexts and interpreter use, each declaration says how its arguments
   and result are passed and what it does to interrupts, and `$runtime::` declarations give
-  lowering its calling sequences (commit, start, schedule, sleep, end, abort). docs/runtime.md
+  lowering its calling sequences (save, start, schedule, sleep, end, abort). docs/runtime.md
   section 5 has the format.
 
   Every `cost` here is **trusted**, so it's listed in the report, and a harness test measures
@@ -572,7 +575,7 @@ removes something or claims something has a dynamic counterpart that the test su
 | WCET bound | the harness measures each segment on yaAGC; measured > static fails the test |
 | one writer, contexts | in verification mode, writes to shared data and outputs go through a tagged path that records the context; the harness checks the log against the writer table |
 | overlay is safe | verification mode fills each overlaid region with a pattern on entry; reading the pattern traps |
-| a commit is atomic | the restart sweep (section 11) |
+| a save is atomic | the restart sweep (section 11) |
 | a runtime cost declaration | measured on yaAGC by a harness test |
 
 Verification mode is a compiler flag, not a different compiler, so it tests the real one.
@@ -674,12 +677,12 @@ trusted. They're listed in every report, and kept small.
    it first reaches that address.
 3. Check the final result every time.
 
-This is the strongest test of the commit protocol, and it's embarrassingly parallel.
+This is the strongest test of the save protocol, and it's embarrassingly parallel.
 
 ### 11.3 Rules
 
 - Every rule in the semantics doc has a code (section 9), and every code has an error test.
-- Every feature has a run test, plus a sweep if it touches a commit.
+- Every feature has a run test, plus a sweep if it touches a save.
 - Every bug fixed gets the test that would have caught it.
 - Generated tests print their seed, and a failing seed is saved under `tests/generated/` as a
   fixed test.
@@ -801,11 +804,11 @@ builds the parts it needs, in their final shape but with only the cases it needs
 | **0. Foundations** | Workspace and crates. `syntax`: lexer, spans, `SourceMap`, `Diagnostic` and the renderer. `compiler`: `Compilation`, HIR, MIR and LIR with only today's features (`Int`, calls, `let`, `+`), the verifiers, and `dump`. `agc`: the ISA table and costs for the instructions we emit. `harness`: `TestPlan`, `Oracle` (yaAGC), `Observation`, located `expect-error`, snapshots, cycle measurement. Diagnostic codes for the existing errors. `docs/ir.md`. |
 | **1. Sequential language** | `Ty` grows to `Fixed`, `Unit`, `Range`, `Record`, `Option`, `Vec<sp>`. MIR: `Check`, `ArithMode`, `Branch`/`Match`. Analyses 1, 5 and 8. `agc::arith` (the model) and the constant folder on top of it. Differential tests. The report, with its checks section. Verification mode for removed checks. |
 | **2. Runtime** | `runtime/` with Luminary extracts and the adaptations. `interface.moon` and the `extern` form. Emit includes the runtime, and the listing reader learns banks. Simple bank placement in layout. `tests/runtime/`. |
-| **3. States and restarts** | Model: states, jobs (one, implicit), groups and phases. MIR: `GotoState`, `Done`, `Yield(Plain)`. Analyses 3 and 6. The commit generator. Restart tables in layout. Harness: `restart-at`, `sweep`. |
-| **4. Concurrency** | Model: jobs, tasks, shared, outputs, contexts. MIR: `Start`, `Schedule`, `Yield(At)`, `Output`. Analyses 2, 4 and 7; body instances per context in LIR. Task double buffers. Verification-mode write logging. Harness: timing offsets. |
+| **3. States and restarts** | Model: states, jobs (one, implicit), groups and phases. MIR: `GotoState` (with its wake), `Done`. Analysis 3. The save generator. Restart tables in layout. Harness: `restart-at`, `sweep`. |
+| **4. Concurrency** | Model: jobs, tasks, shared, outputs, contexts. MIR: `Start`, `Schedule`, `Output`. Analyses 2, 4 and 7; body instances per context in LIR. Task double buffers. Verification-mode write logging. Harness: timing offsets. |
 | **5. Timing** | Analyses 9 to 12. The report's timing and capacity sections. The harness compares measured with static on every run. Interface costs measured. |
 | **6. Interpreter** | `agc::interp` (opcodes, costs, model). Interpretive regions in lowering. VAC areas, push-down depth. Differential tests over the interpreter. |
-| **7. DSKY and programs** | Model: programs, nouns, verbs. MIR: `ProgramChange`, `Yield(Flash)`. Noun tables in layout. Pinball in the runtime. Harness: `keys:`, reading the DSKY and output channels. `safe:`, stale-`Option` clearing. |
+| **7. DSKY and programs** | Model: programs, nouns, verbs. MIR: `ProgramChange`, the DSKY's flashing wait (semantics 9.4, open). Noun tables in layout. Pinball in the runtime. Harness: `keys:`, reading the DSKY and output channels. `safe:`, stale-`Option` clearing. |
 | **8. Memory** | The interference graph and overlay; full bank placement and `EBANK=`. The memory report; the report as one JSON document. Overlay pattern checks in verification mode. |
 | **9. P66** | `tests/bench/`. Report history. |
 

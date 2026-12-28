@@ -5,6 +5,6 @@ sub demo(a: dp<B24, m>) -> sp<B9, m/s> {
     return y;
 }
 
-state main () [] {
+state main () {
     done;
 }

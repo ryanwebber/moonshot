@@ -1,8 +1,29 @@
 # Proposal: a restart model you can read
 
-Status: **proposed**, for Ryan's review. Nothing here is built. When it's accepted, it replaces
-semantics 6 (states, values and restarts), 6.4 (effects), 7 (`yield`) and 9.4 (crew dialogue), and
-the examples in 16 that use them.
+Status: **approved** by Ryan on 27 Dec 2026, and built in two parts.
+- **Part 1, built** (t:restart-model-1-states-as): sections 2, 3, 7 and 9 without `once` and
+  `commit`. A state is its parameters, `goto … after/at` and `goto S(a: x, ..)`, one restart point
+  per state, and "commit" renamed "save". semantics.md 6, 7 and 16 describe it, 9.4 is marked
+  open, and examples/states.moon, restart_safety.moon and phases.moon show it. The once rule
+  (E0402, E0403) still guards `once` calls, its checkpoints now only `goto` and `done`.
+- **Part 2, not built yet:** `once` in signatures and the `commit` keyword (sections 4 and 5),
+  which replace E0402 and E0403.
+
+What part 1 settled that this proposal left open:
+- **`after d` wraps.** `goto S(…) after d` is `at $clock::now() + d` with the sum wrapping, as the
+  mission clock does (every 2^28 cs, about 31 days), so it can't fail, even after a `once` call.
+  `at t + d` written out is checked as usual.
+- **The once check runs before range analysis**, so it can't use what range analysis proves:
+  section 3.2's `left - 1` after the action is an error under E0402 and is worked out before it
+  (examples/phases.moon). Section 5's check, in part 2, may run after it.
+- **A save reads only what the old state staged.** In a `goto` of a state to itself, an argument
+  that reads another parameter, or a wake time that reads a parameter the `goto` changes, is
+  copied into a word of its own first, so a save the restart path runs again reads the same
+  values (tests/programs/restart/wake_kept.moon caught the wake case).
+- **A `goto` with no wait into a state that has one** saves the wake as zero, a time long past.
+
+It replaces semantics 6 (states, values and restarts), 6.4 (effects), 7 (`yield`) and 9.4 (crew
+dialogue), and the examples in 16 that use them.
 
 Agreed in discussion on 27 Dec 2026 (t:investigate-moonshot-repo-language-desig).
 

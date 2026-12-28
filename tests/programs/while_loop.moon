@@ -1,6 +1,6 @@
 // `while` stops when its condition is false; its `else` runs only when the bound runs out.
 // expect: ASSRTVAL = 1000
-state main () [] {
+state main () {
     var n: int = 0;
     while n < 5 bound 10 {
         n = n + 1;

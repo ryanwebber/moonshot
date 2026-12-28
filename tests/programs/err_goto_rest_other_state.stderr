@@ -1,0 +1,10 @@
+error[E0808]: `..` keeps the parameters of `main`, and this goes to `next`
+ --> tests/programs/err_goto_rest_other_state.moon:4:21
+  |
+4 |     goto next(n: 1, ..);
+  |                     ^^ only in a `goto` to the same state
+  |
+  = note: `goto S(a: x, ..)` changes some of a state's parameters and keeps the rest
+  = help: give every parameter of `next`
+
+error: could not compile: 1 error

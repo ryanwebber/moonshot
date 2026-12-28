@@ -30,7 +30,7 @@ const PROGRAM: &str = indoc! {"
         return x + y + q + r + w + n;      // any of these can overflow
     }
 
-    state main () [] {
+    state main () {
         $tests::exit_with(value: f(a: 1, b: 2, s: 3));
         done;
     }

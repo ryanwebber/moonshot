@@ -8,7 +8,7 @@ sub gain(p: Phase) -> int {
     };
 }
 
-state main () [] {
+state main () {
     let on = gain(p: Phase::Braking) == 1;
     match on {
         true => alarm(0o1),

@@ -128,14 +128,12 @@ codes! {
     /// An `@asm` declaration that isn't `effect: repeatable` or `effect: once`, or one given twice.
     AsmDeclaration = "E0304",
 
-    // The analyses.
+    // The analyses. E0404 was a `once` call in a value's initialiser, which states no longer have.
     Recursion = "E0401",
     /// A `once` call in a state that isn't followed at once by a checkpoint (semantics 6.4).
     OnceBeforeCheckpoint = "E0402",
     /// A `once` call in a sub that isn't the last thing the sub does (semantics 6.4).
     OnceNotLast = "E0403",
-    /// A state's initialiser that makes a `once` call (semantics 6.4).
-    OnceInInitialiser = "E0404",
 
     // Control flow.
     /// `return` in a state.
@@ -169,20 +167,15 @@ codes! {
     BadPattern = "E0703",
 
     // States and restarts.
-    /// A state's body reads one of its parameters, which only the initialisers can read.
-    ParamInBody = "E0801",
-    /// The shorthand value `[x]` in a state with no parameter `x` to keep.
-    ValueWithoutParameter = "E0802",
-    /// A state declares a value twice.
-    DuplicateValue = "E0803",
+    // E0801-E0803, E0806 and E0807 were values and `yield`, which states no longer have.
     /// `goto` in a sub.
     GotoInSub = "E0804",
     /// `goto` to something that isn't a state.
     GotoNotAState = "E0805",
-    /// `yield` in a sub.
-    YieldInSub = "E0806",
-    /// `yield` followed by a word other than `after` or `at`.
-    YieldWord = "E0807",
+    /// `goto S(a: x, ..)` to a state other than the one it's in.
+    GotoRestOtherState = "E0808",
+    /// `goto S(…)` followed by a word other than `after` or `at`.
+    GotoWaitWord = "E0809",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.
@@ -473,7 +466,7 @@ mod tests {
     #[test]
     fn renders_primary_with_note_and_help() {
         let mut sources = SourceMap::new();
-        let file = sources.add("prog.moon", "state main () [] {\n    let a: int = b;\n}\n");
+        let file = sources.add("prog.moon", "state main () {\n    let a: int = b;\n}\n");
         let diagnostic = Diagnostic::error(
             Code::Syntax,
             "unknown variable `b`",

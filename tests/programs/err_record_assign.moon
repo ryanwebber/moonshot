@@ -4,7 +4,7 @@
 // Only a variable, or a field of one, can be assigned; a field of a `let` can't be.
 type Vec2 = { x: int, y: int };
 
-state main () [] {
+state main () {
     var v = Vec2 { x: 1, y: 2 };
     let w = v;
     w.x = 3;

@@ -138,7 +138,7 @@ fn restart_resumes_every_group() {
     assert_eq!(values, expected);
 }
 
-/// Adaptation 1: PHSCHNGX changes phase without releasing interrupts, so a commit can do its
+/// Adaptation 1: PHSCHNGX changes phase without releasing interrupts, so a save can do its
 /// copy and its phase change under one INHINT. Luminary's PHASCHNG always ends with RELINT.
 #[test]
 fn phschngx_leaves_interrupts_inhibited() {
@@ -150,43 +150,43 @@ fn phschngx_leaves_interrupts_inhibited() {
     assert_eq!((phase, observation.value("-PHASE1").unwrap().bits()), (1, !phase & 0o77777));
 }
 
-/// Adaptation 2: a GOJAM between the PHASE and -PHASE writes of a commit's phase change redoes
-/// the commit, so the job restarts in its new state. Luminary sees the pair disagree, raises
+/// Adaptation 2: a GOJAM between the PHASE and -PHASE writes of a save's phase change redoes
+/// the save, so the job restarts in its new state. Luminary sees the pair disagree, raises
 /// alarm 1107 and makes a fresh start.
 #[test]
-fn gojam_in_a_commit_redoes_it() {
-    let script = ["BOOTS", "OUT", "ENTERED", "COMMIT1"]
+fn gojam_in_a_save_redoes_it() {
+    let script = ["BOOTS", "OUT", "ENTERED", "SAVE1"]
         .iter()
         .fold(Script::to_exit(), |script, symbol| script.read(*symbol))
         .at(
-            // Hit 1 is JOB1's own PHASCHNG to 1.1; hit 2 is CMT1's PHSCHNGX.
+            // Hit 1 is JOB1's own PHASCHNG to 1.1; hit 2 is SAV1's PHSCHNGX.
             When::Point {
                 label: "BELOW1".into(),
                 hit: 2,
             },
             Action::Gojam,
         );
-    let Some(observation) = run("commit", &script) else { return };
+    let Some(observation) = run("save", &script) else { return };
     assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
     let value = |symbol| observation.value(symbol).unwrap().bits();
     assert_eq!(value("BOOTS"), 1, "a fresh start");
-    assert_eq!((value("OUT"), value("ENTERED"), value("COMMIT1")), (5, 1, 0));
+    assert_eq!((value("OUT"), value("ENTERED"), value("SAVE1")), (5, 1, 0));
 }
 
-/// A task's commit doesn't disturb a job it interrupts in the middle of a BANKCALL: COMMIT keeps
-/// the job's BUF2 across the SWCALL to the commit routine. Without that the job returns into
-/// COMMIT and the run goes astray.
+/// A task's save doesn't disturb a job it interrupts in the middle of a BANKCALL: SAVE keeps
+/// the job's BUF2 across the SWCALL to the save routine. Without that the job returns into
+/// SAVE and the run goes astray.
 #[test]
-fn a_task_commit_keeps_the_jobs_bankcall() {
+fn a_task_save_keeps_the_jobs_bankcall() {
     let script = Script::to_exit().max_seconds(1.0).read("TICKS").read("CALLS");
-    let Some(observation) = run("taskcmt", &script) else { return };
+    let Some(observation) = run("tasksave", &script) else { return };
     assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
     assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
     assert_eq!(observation.value("TICKS").unwrap().bits(), 10);
     assert!(observation.value("CALLS").unwrap().bits() > 10);
 }
 
-/// Adaptation 3: a group that keeps restarting with no commit in between escalates to an abort
+/// Adaptation 3: a group that keeps restarting with no save in between escalates to an abort
 /// on the restart after RSTLIMIT (3): the program's PROGSAFE, then POODOO with alarm 1110.
 /// Luminary restarts it for ever.
 #[test]
@@ -202,7 +202,7 @@ fn a_restart_loop_escalates_to_an_abort() {
     assert_eq!(alarms, [0o1110, 0, 0]);
 }
 
-/// Restarts with a commit in between never escalate, however many there are: the 1202 case.
+/// Restarts with a save in between never escalate, however many there are: the 1202 case.
 #[test]
 fn restarts_with_progress_never_escalate() {
     let script = ["BOOTS", "SAFES", "VALUE"]
@@ -354,7 +354,7 @@ fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u
 }
 
 /// Where restarts are decided: a sampled sweep takes the cycles either side of each hit of these.
-const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "COMMIT", "PHSCHNGX", "TASKOVER", "ENDOFJOB"];
+const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "SAVE", "PHSCHNGX", "TASKOVER", "ENDOFJOB"];
 
 /// Checkpoint C: two jobs and a task, restarted through Luminary's restart tables, survive a GOJAM
 /// at every cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A

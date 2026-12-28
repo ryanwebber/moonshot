@@ -29,7 +29,7 @@ sub accelerate(hdot: Rate, a: Accel, dt: Step) -> Rate {
     return hdot + (a * dt) as Rate;
 }
 
-state main () [] {
+state main () {
     let h0: Altitude = 1_250.0m;
     let hdot0: Rate = -20.0m/s;
     let g: Accel = -1.625m/s2;         // lunar gravity, about: 1.625 is exactly 1664 steps

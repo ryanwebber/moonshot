@@ -5,4 +5,4 @@
 // expect-error: 6:16 error[E0001]: unexpected character `"`
 inc "other.moon" as other
 
-state main () [] {}
+state main () {}

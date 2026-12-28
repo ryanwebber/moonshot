@@ -74,9 +74,7 @@ fn syntax_error(file: FileId, end: u32, error: ParseError<u32, Tok<'_>, ()>) -> 
 /// that can start a statement (or an expression) is expected, they're named as one.
 fn expected_text(expected: &[String]) -> String {
     const EXPRESSION: &[&str] = &["identifier", "number", "(", "[", "-", "~", "not", "true", "false"];
-    const STATEMENT: &[&str] = &[
-        "let", "var", "return", "done", "goto", "yield", "@asm", "if", "for", "while", "match",
-    ];
+    const STATEMENT: &[&str] = &["let", "var", "return", "done", "goto", "@asm", "if", "for", "while", "match"];
     let tokens: Vec<&str> = expected.iter().map(|name| name.trim_matches('"')).collect();
     let has_all = |group: &[&str]| group.iter().all(|t| tokens.contains(t));
     let (group, members): (Option<&str>, Vec<&str>) = if has_all(EXPRESSION) && has_all(STATEMENT) {
@@ -128,7 +126,7 @@ mod tests {
     #[test]
     fn parses_states_and_subs() {
         let (module, errors) = parse_text(indoc::indoc! {"
-            state main (x: int) [ y: int = 2, x, ] {
+            state main (x: int, y: int,) {
                 let z: int = x + y + f(a: 1, b: (2 + 3));
                 @asm CAE (z);
                 @asm TC EXIT;
@@ -142,13 +140,38 @@ mod tests {
         "});
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(module.items.len(), 2);
-        let ast::ItemKind::State { body, values, .. } = &module.items[0].kind else {
+        let ast::ItemKind::State { body, params, .. } = &module.items[0].kind else {
             panic!("not a state")
         };
-        assert_eq!(values.len(), 2);
-        assert!(values[0].def.is_some() && values[1].def.is_none());
+        assert_eq!(params.len(), 2);
         assert_eq!(body.stmts.len(), 5);
         assert!(matches!(module.items[1].kind, ast::ItemKind::Sub { ret: Some(_), .. }));
+    }
+
+    #[test]
+    fn parses_gotos() {
+        let (module, errors) = parse_text(indoc::indoc! {"
+            state main () {
+                goto s(a: 1, b: 2);
+                goto s(a: 1, ..) after 2s;
+                goto s(..) at t;
+            }
+        "});
+        assert!(errors.is_empty(), "{errors:?}");
+        let ast::ItemKind::State { body, .. } = &module.items[0].kind else {
+            panic!("not a state")
+        };
+        let gotos: Vec<_> = body
+            .stmts
+            .iter()
+            .map(|s| match &s.kind {
+                ast::StmtKind::Goto { args, rest, wait, .. } => {
+                    (args.len(), rest.is_some(), wait.as_ref().map(|(w, _)| w.name.as_str()))
+                }
+                _ => panic!("not a goto"),
+            })
+            .collect();
+        assert_eq!(gotos, [(2, false, None), (1, true, Some("after")), (0, true, Some("at"))]);
     }
 
     #[test]
@@ -183,7 +206,7 @@ mod tests {
 
     #[test]
     fn reports_several_errors() {
-        let (_, errors) = parse_text("state main () [] {\n    goto x;\n    let = 3;\n    f(a: 1);\n}\n");
+        let (_, errors) = parse_text("state main () {\n    goto x;\n    let = 3;\n    f(a: 1);\n}\n");
         assert_eq!(
             errors,
             vec![
@@ -410,7 +433,7 @@ mod tests {
     #[test]
     fn statements_with_blocks_need_no_semicolon() {
         let (module, errors) = parse_text(indoc::indoc! {"
-            state main () [] {
+            state main () {
                 var i: int = 0;
                 let n = 3;
                 i = i + 1;

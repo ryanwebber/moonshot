@@ -34,8 +34,8 @@ The source is virtualagc's `Luminary099`, at the commit `scripts/install-agc-too
 | Adaptation | File | What it changes |
 |---|---|---|
 | 1 | `phschngx.agc` | `PHSCHNGX`: a `PHASCHNG` that leaves interrupts as its caller had them. |
-| 2 | `commit.agc` | `COMMIT` and commit-pending words: the restart path redoes a commit a GOJAM interrupted (`REDOCMTS`). |
-| 3 | `escalate.agc` | A group restarted `RSTLIMIT` times with no commit, or a fresh start that never finishes, aborts with alarm 1110. |
+| 2 | `save.agc` | `SAVE` and save-pending words: the restart path redoes a save a GOJAM interrupted (`REDOSAVS`). |
+| 3 | `escalate.agc` | A group restarted `RSTLIMIT` times with no save, or a fresh start that never finishes, aborts with alarm 1110. |
 | 4 | `t5disp.agc` | `T5START`/`T5STOP`: a program task on T5RUPT that survives a restart. |
 | 5 | `latch.agc` | `ENGINEON`/`ENGINOFF` latch the engine discretes, and every restart path re-issues them (`RELATCH`). |
 
@@ -53,7 +53,7 @@ banks 05 to 43.
 
 **Erasable memory.** The runtime takes:
 - unswitched erasable from 0 up to `END-UE` (0720 today): the hardware registers, the interrupt
-  temporaries, the core sets, the VAC areas, the phase tables, the commit-pending words and
+  temporaries, the core sets, the VAC areas, the phase tables, the save-pending words and
   restart counts;
 - the self-check words at 1357-1377, which Luminary puts there;
 - E3 from 1400 to 1451: the Waitlist lists, the restart save area and the `PHSNAME`/`PHSBB` pairs.
@@ -68,7 +68,7 @@ and then defines:
 
 | Symbol | What it is |
 |---|---|
-| `RSTLIMIT` | An `EQUALS`: how many restarts a group may have with no commit in between before it aborts (semantics 10.3). 3 unless the program says otherwise. |
+| `RSTLIMIT` | An `EQUALS`: how many restarts a group may have with no save in between before it aborts (semantics 10.3). 3 unless the program says otherwise. |
 | `CHKPOL` | An `EQUALS`: what `CHKFAIL` does once it has recorded a failed check's code. 0 aborts the program (`TC EXIT`); 1 returns past the code and goes on. |
 | `PROGSTRT` | The fresh start's program set-up: it starts the program's jobs and tasks and sets their restart groups. It's entered through `BANKCALL` under `INHINT`, must leave interrupts inhibited, and ends with `TCF SWRETURN`. |
 | `PROGSAFE` | The program's safe state (semantics 10.2), run first on every abort, under `INHINT`, through `BANKCALL`. It ends with `TC Q`, or `TCF SWRETURN` from another bank. |
@@ -78,27 +78,27 @@ and then defines:
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
 `RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`), a `PROGSTRT` that sets group 1 to phase 3 with `PHSCHNGX` and starts `SYSMAIN` as a `NOVAC` job at priority 20, a
 `PROGSAFE` that does nothing, and restart tables with group 1's 3SPOT entries (phase 3 restarts
-`SYSMAIN`, phase 5 and up each a state's entry or the resume point after one of its yields, then `SYSEXIT`, all
-as `NOVAC` jobs at priority 20) and every other group at `NOSPOT`. Each state's and each yield's
-commit routine, and `SYSCMT0` for `done` (the last phase, whose restart goes to `SYSEXIT`), is the only other place the program changes
-phase (docs/ir.md, "Commits"). It also has what
+`SYSMAIN`, phase 5 and up each a state's entry, then `SYSEXIT`, all
+as `NOVAC` jobs at priority 20) and every other group at `NOSPOT`. Each `goto`'s save routine,
+and `SYSSAVE0` for `done` (the last phase, whose restart goes to `SYSEXIT`), is the only other
+place the program changes phase (docs/ir.md, "A `goto`"). It also has what
 compiled code uses beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of
 the `dp` in A and L agree in sign, `LIMIT`, which replaces it with the largest value of its sign
 (the saturated value of a failed or `saturate`d operation), `SLEEPUNT`, which sleeps the job
-until the deadline in A and L (a `yield at`: `DELAYJOB` from the time left, in steps of at most
-160 s since `DELAYJOB` waits at most 162.5, so it never wakes early, and a deadline already past
+until the time in A and L (the wait at the entry of a state a `goto … at` or `after` enters: `DELAYJOB` from the time left, in steps of at most
+160 s since `DELAYJOB` waits at most 162.5, so it never wakes early, and a time already past
 returns at once), and the test words `ASSRTVAL` and `TESTW0` to `TESTW15`. Its code and
 constants go in bank 05, so for now a compiled program must fit in one bank; bank placement lifts
 that. `crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`),
 and the harness checks them against the runtime's listing and the interface.
 
 PROGSTRT may change phases directly with `PHSCHNGX`. Everywhere else a phase change goes inside a
-commit routine (section 4), because Luminary writes `PHASE` and `-PHASE` apart and a GOJAM between
+save routine (section 4), because Luminary writes `PHASE` and `-PHASE` apart and a GOJAM between
 the two is alarm 1107 and a fresh start, which loses every group. PROGSTRT is safe without one:
 until it returns the restart path does the whole fresh start again (adaptation 3).
 
 So every phase change a compiled program makes outside PROGSTRT, and every `$runtime::phase_change`,
-must be inside a commit: that is the compiler's obligation, not the runtime's. The runtime cannot
+must be inside a save: that is the compiler's obligation, not the runtime's. The runtime cannot
 check it. A LIR verifier check will, once the lowering exists (phase 1a).
 
 ## 4. Calling the runtime
@@ -109,7 +109,7 @@ file records them. The compiler places a `BANKCALL` when the routine and its cal
 different switched banks, from the addresses in the listing. yaYUL accepts a plain `TC` into
 another switched bank without a word: it lands at the same address in the caller's bank.
 
-**Interrupts.** A routine either needs `INHINT` and leaves it (`COMMIT`, `PHSCHNGX`, `ENGINEON`,
+**Interrupts.** A routine either needs `INHINT` and leaves it (`SAVE`, `PHSCHNGX`, `ENGINEON`,
 `T5START`), doesn't care (`CLOCKNOW`, `T5STOP`), does its own `INHINT` and returns still inhibited
 (`NOVAC`, `WAITLIST`), or returns with interrupts enabled (`ALARM`, `DELAYJOB`, and Luminary's own
 `PHASCHNG`). Inside an interrupt none of this matters: the hardware holds off interrupts until
@@ -119,22 +119,22 @@ another switched bank without a word: it lands at the same address in the caller
 temporaries. A task may call them, as Luminary's do, but must not hold anything in those registers
 across the call.
 
-**Commits.** A commit (semantics 6.1) is a routine of its own: the copy of staged values, then
+**Saves.** A save (semantics 6.1) is a routine of its own: the copy of staged values, then
 `PHSCHNGX` to the new phase, then `TCF SWRETURN`. It must be idempotent, lie in banks 00-37 (a
 CADR reaches no further without a superbank) and not start at 37,3777, whose CADR is -0. It runs
-with the caller's EBANK, and may change it. A job or a task commits with:
+with the caller's EBANK, and may change it. A job or a task saves with:
 
 ```
 		INHINT			(STAGING IS COMPLETE)
-		CAF	CADR		(OF THE COMMIT ROUTINE)
-		TC	COMMIT
+		CAF	CADR		(OF THE SAVE ROUTINE)
+		TC	SAVE
 		DEC	G		(THE GROUP, 1-6)
 		RELINT			(RETURNS HERE, STILL INHIBITED; A TASK HAS NO RELINT)
 ```
 
-A task's commit can interrupt a job in the middle of a `BANKCALL`, whose return is in `BUF2`, and
-the routine is called through `SWCALL`, which uses `BUF2` too. `COMMIT` keeps the job's `BUF2`
-across the routine (in `CMTBUF`), so the job doesn't return into `COMMIT`.
+A task's save can interrupt a job in the middle of a `BANKCALL`, whose return is in `BUF2`, and
+the routine is called through `SWCALL`, which uses `BUF2` too. `SAVE` keeps the job's `BUF2`
+across the routine (in `SAVBUF`), so the job doesn't return into `SAVE`.
 
 **T5RUPT.** A program task on T5RUPT is started with `T5START` (A holds the period as a TIME5
 setting, 40000 minus centiseconds, and a `2CADR` of the task follows) and stopped with `T5STOP`.
@@ -159,8 +159,8 @@ extern output $dps::engine_on() {
     interrupts: inhibited, latch: "ENGONFLG",
 }
 
-extern fn $runtime::commit(routine: Cadr, group: int) {
-    label: "COMMIT", contexts: [job, interrupt, pinball],
+extern fn $runtime::save(routine: Cadr, group: int) {
+    label: "SAVE", contexts: [job, interrupt, pinball],
     interrupts: inhibited, pass: { routine: A, group: inline },
 }
 ```
@@ -170,15 +170,15 @@ extern fn $runtime::commit(routine: Cadr, group: int) {
 - **`extern output name(params) { fields }`** declares an output (semantics 13): like a function,
   but a program may command it from one context only, and the runtime re-issues it on restart.
   Declarations that name the same `latch` are one output.
-- **`$runtime::`** names the calling sequences that lowering emits for `yield`, `start`, `done`,
-  commits and aborts. A program can't write them.
+- **`$runtime::`** names the calling sequences that lowering emits for `goto`, `start`, `done`,
+  saves, waits and aborts. A program can't write them.
 
 The fields, in this order:
 
 | Field | Values | Required | Meaning |
 |---|---|---|---|
 | `label` | a string | always | The routine's label in the runtime. |
-| `effect` | `repeatable`, `once` | except `$runtime::` | Semantics 6.4. A call deferred to the next commit, such as `$waitlist::schedule` from a job, is an open question (semantics 17.3). |
+| `effect` | `repeatable`, `once` | except `$runtime::` | Semantics 6.4. A call deferred to the next save, such as `$waitlist::schedule` from a job, is an open question (semantics 17.3). |
 | `cost` | `Nmct` | no | The cost in memory cycles from the calling `TC` through the return to the instruction after the calling sequence. Given only where it's fixed; phase 5 bounds the rest. |
 | `contexts` | `any`, or a list of `job`, `interrupt`, `pinball`, `restart` | always | Semantics 8.4: where it may be called. |
 | `interp` | `true` | no | It uses the interpreter, and so needs a VAC area. Written only when true; none does yet. |
@@ -194,7 +194,7 @@ code. The same test checks that every `label` is in the assembled runtime. A rou
 with `TC Q` pays 2 MCT for it: `TC Q` jumps to Q, location 2, whose contents run as a `TC` back
 to the caller.
 
-Types the language doesn't have yet are the interface's own: `Cadr` (a commit routine), `Phase`
+Types the language doesn't have yet are the interface's own: `Cadr` (a save routine), `Phase`
 (a phase, as `PHSCHNGX`'s `OCT`), `Job`. The compiler has the real parser; the test reads just the
 labels and costs.
 
@@ -228,7 +228,7 @@ Beyond the adaptations, the cuts change these behaviours. Each is marked `MOONSH
   have yet.
 - **No interpreter, pinball or displays yet.** `INTRSM` aborts with 1102, since no job can be
   interpretive. The display jobs the restart path starts (`INITDSP`, `DSPMMJB`) just end.
-- **Commit routines are limited to banks 00-37**, and their EBANK is the caller's (section 4).
+- **Save routines are limited to banks 00-37**, and their EBANK is the caller's (section 4).
 
 ## 7. Tests
 

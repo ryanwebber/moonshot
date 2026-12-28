@@ -6,7 +6,7 @@
 type Position = vec<sp<B9, m>>;
 type Body = { at: Position, id: int };
 
-state main () [] {
+state main () {
     var p: Position = [100.0m, -20.0m, 3.0m];
     let d: vec<sp<B5, m>> = [1.0m, 2.0m, 4.0m];
     // A sum widens `d` to B9, and reads `p` while it's written.

@@ -1,6 +1,6 @@
 // `if`, `else if` and `else`, nested, with each branch setting a different bit.
 // expect: ASSRTVAL = 45
-state main () [] {
+state main () {
     var r: int = 0;
     let a: int = 5;
     if a > 3 {

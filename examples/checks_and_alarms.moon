@@ -46,7 +46,7 @@ sub accept_radar(h: sp<B14, m>) {
     check(h > 0.0m, alarm: ALM_RADAR_DATA_BAD);
 }
 
-state main () [] {
+state main () {
     // 16380 and 10 more is past the 16383 a word holds: the overflow is dropped, leaving 6.
     let count = count_pulses(count: 16_380, pulses: 10);
     if count != 6 {

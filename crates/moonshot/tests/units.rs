@@ -25,7 +25,7 @@ sub speed(dist: dp<B24, m>, time: sp<B9, s>) -> sp<B9, m/s> {
 sub accel(dv: sp<B9, m/s>, dt: sp<B9, s>) -> sp<B4, m/s2> {
     return saturate((dv / dt) as sp<B4, m/s2>);
 }
-state main () [] {
+state main () {
     let h: dp<B24, m> = 15_000.0m;
     let t: sp<B9, s> = 2.5s;
     let wait: sp<B14, cs> = 2s;
@@ -49,7 +49,7 @@ sub speed(dist: dp<B24>, time: sp<B9>) -> sp<B9> {
 sub accel(dv: sp<B9>, dt: sp<B9>) -> sp<B4> {
     return saturate((dv / dt) as sp<B4>);
 }
-state main () [] {
+state main () {
     let h: dp<B24> = 15_000.0;
     let t: sp<B9> = 2.5;
     let wait: sp<B14> = 200.0;

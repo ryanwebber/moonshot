@@ -19,8 +19,8 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        self, Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, Expr, ExprKind, FieldValue, FnId,
-        Function, Guard, Hir, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, Expr, ExprKind, FieldValue, FnId, Function,
+        Guard, Hir, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
@@ -68,7 +68,6 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         let mut locals = mem::take(&mut f.locals);
         let end = f.body.end;
         let body = mem::replace(&mut f.body, Block { stmts: Vec::new(), end });
-        let values = mem::take(&mut f.values);
         let mut checker = Checker {
             fns: &hir.fns,
             params: &params,
@@ -79,11 +78,9 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             f: id,
             locals: &mut locals,
         };
-        let values = values.into_iter().map(|v| checker.value_def(v)).collect();
         let body = checker.block(body);
         let f = &mut hir.fns[id];
         f.locals = locals;
-        f.values = values;
         f.body = body;
     }
 }
@@ -126,7 +123,7 @@ enum Place {
     Payload(TyId),
     /// A component of a `vec` of this type: `v[0] = …`.
     Component(TyId),
-    /// The time `yield at …` waits until.
+    /// The time `goto S(…) at …` waits until.
     Deadline,
 }
 
@@ -179,14 +176,6 @@ impl Checker<'_> {
             stmts: block.stmts.into_iter().map(|s| self.stmt(s)).collect(),
             end: block.end,
         }
-    }
-
-    /// A state's value: its initialiser, checked against its declared type.
-    fn value_def(&mut self, v: hir::Value) -> hir::Value {
-        let ty = self.locals[v.local].ty;
-        let init = self.value(v.init, self.hint(ty));
-        let init = self.coerce(init, ty, Place::Let(self.locals[v.local].name));
-        hir::Value { local: v.local, init }
     }
 
     fn stmt(&mut self, stmt: Stmt) -> Stmt {
@@ -263,15 +252,17 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Return(value) => StmtKind::Return(self.return_value(value, span)),
-            StmtKind::Goto { state, args } => match self.args(state, args) {
-                Ok(args) => StmtKind::Goto { state, args },
-                Err(reported) => StmtKind::Expr(error_expr(reported, span)),
-            },
-            StmtKind::Yield(None) => StmtKind::Yield(None),
-            StmtKind::Yield(Some(deadline)) => {
-                let time = self.types.time();
-                let deadline = self.value(deadline, self.hint(time));
-                StmtKind::Yield(Some(self.coerce(deadline, time, Place::Deadline)))
+            StmtKind::Goto { state, args, wake } => {
+                let args = self.args(state, args);
+                let wake = wake.map(|wake| {
+                    let time = self.types.time();
+                    let wake = self.value(wake, self.hint(time));
+                    self.coerce(wake, time, Place::Deadline)
+                });
+                match args {
+                    Ok(args) => StmtKind::Goto { state, args, wake },
+                    Err(reported) => StmtKind::Expr(error_expr(reported, span)),
+                }
             }
             kind @ (StmtKind::Done | StmtKind::Asm { .. }) => kind,
         };
@@ -371,7 +362,7 @@ impl Checker<'_> {
             Place::Field { record, field } => format!("{} is `{ty}`", self.field_name(record, field)),
             Place::Payload(option) => format!("`{}` holds `{ty}`", self.types.display(option)),
             Place::Component(vec) => format!("a component of `{}` is `{ty}`", self.types.display(vec)),
-            Place::Deadline => format!("`yield` waits until a `time`, `{ty}`"),
+            Place::Deadline => format!("`goto` waits until a `time`, `{ty}`"),
         }
     }
 
@@ -399,7 +390,7 @@ impl Checker<'_> {
             Place::Field { record, field } => format!("{} {is_in}", self.field_name(record, field)),
             Place::Payload(option) => format!("the value of `{}` {is_in}", self.types.display(option)),
             Place::Component(vec) => format!("the components of `{}` are {has}", self.types.display(vec)),
-            Place::Deadline => format!("`yield` waits until a time {has}"),
+            Place::Deadline => format!("`goto` waits until a time {has}"),
         }
     }
 

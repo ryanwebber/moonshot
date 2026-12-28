@@ -1,6 +1,6 @@
 // `for` runs its body for each value in the inclusive range, nested and with negative bounds.
 // expect: ASSRTVAL = 95
-state main () [] {
+state main () {
     var sum: int = 0;
     for i in 1..10 {
         sum = sum + i;

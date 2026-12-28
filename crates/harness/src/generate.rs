@@ -458,7 +458,7 @@ impl Program {
             writeln!(text, "// expect-alarm: {}", codes.join(" ")).unwrap();
         }
         text.push_str(&expects);
-        text.push_str("state main () [] {\n");
+        text.push_str("state main () {\n");
         for line in self.declarations().lines() {
             writeln!(text, "    {line}").unwrap();
         }
@@ -781,7 +781,7 @@ mod tests {
              // expect: TESTW2 = 16383\n\
              // expect: TESTW3 = 0\n\
              // expect: TESTW4 = 3\n\
-             state main () [] {\n\
+             state main () {\n\
              \x20   var v0: sp<B0> = 0.99993896484375;\n\
              \x20   var v1: sp<B0> = 0.00006103515625;\n\
              \x20   var v2: sp<B1> = -0.0003662109375;\n\

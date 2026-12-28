@@ -1,5 +1,5 @@
 // expect: ASSRTVAL = 6
-state main () [] {
+state main () {
     let x: int = first(n: 1);
     $tests::exit_with(value: x);
     done;

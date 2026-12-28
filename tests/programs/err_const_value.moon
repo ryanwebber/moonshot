@@ -7,6 +7,6 @@ const ONE: int = 1;
 const TWO: int = ONE + ONE;
 const ABS: int = abs(-1);
 const TWICE: int = --ONE;
-state main () [] {
+state main () {
     done;
 }

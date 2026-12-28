@@ -8,7 +8,7 @@ type Vec2 = { x: int, y: int };
 type Body = { id: int, mass: dp<B14>, phase: Phase, at: Pos };
 type Pos = { v: Vec2, z: int };
 
-state main () [] {
+state main () {
     var b = Body {
         id: 1,
         mass: 2,

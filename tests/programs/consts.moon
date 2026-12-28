@@ -14,7 +14,7 @@ const MINUS_HALF: sp<B3> = -HALF;
 const STEP: sp<B3, m> = 1.5m;
 const ARMED: bool = true;
 
-state main () [] {
+state main () {
     alarm(ALM_LOW);
     check(ARMED, alarm: ALM_HIGH);
     alarm(ALM_HIGH);

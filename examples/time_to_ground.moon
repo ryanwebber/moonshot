@@ -38,7 +38,7 @@ sub settle_error(e0: Rate) -> Rate {
     return e;
 }
 
-state main () [] {                            // test program: wrapped in `job main` (8.1)
+state main () {                            // test program: wrapped in `job main` (8.1)
     let t = time_to_ground(h: 1_200.0m, hdot: -20.0m/s);   // 60 s
     match classify(h: 1_200.0m) {
         Phase::Approach => $tests::exit_with(value: t as int),

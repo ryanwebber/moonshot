@@ -29,14 +29,14 @@ the analyses.
 | E0108 | A state can't be called; states are entered with `goto` (phase 3) | `err_call_to_state` |
 | E0109 | `main` must be a state with no parameters: the program starts there with nothing to give it | `err_main_is_a_sub`, `err_main_has_parameters` |
 | E0110 | An expression has the type its place needs: a `let` its declared type, an argument its parameter's, a condition `bool`, an operator its operands' | `err_type_mismatch`, `err_match_arm_types`, `err_record_type` |
-| E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand | `err_assign_to_let`, `err_asm_writes_parameter` |
+| E0111 | Only a `var` can be assigned, by `=` or by an `@asm` instruction that writes its operand. A state's parameters are read-only too: `goto` gives the next state new ones | `err_assign_to_let`, `err_asm_writes_parameter`, `err_assign_state_param` |
 | E0112 | A number converts implicitly only to a type that holds every value it can have: the same precision or wider, at the same scale or larger (semantics 2.4). A ranged type (semantics 2.5) also holds every value the other range has: a wider one needs `clamp` or `as` | `err_scale_sum_too_wide`, `err_scale_product_is_dp`, `err_scale_int_product_to_int`, `err_scale_argument_narrower`, `err_scale_return_dp`, `err_match_arm_types`, `err_const_type`, `err_ranged_types` |
 | E0113 | A literal with a fraction has a numeric type around it to give its scale: a declared type, the other operand, or an `as` | `err_scale_untyped_fraction` |
 | E0114 | `as` converts a number to a number; `bool` isn't one | `err_scale_cast_bool` |
 | E0115 | `sp` and `dp` take one scale, written `Bk` (`sp<B3>`, `dp<B-6>`), and then a unit if they have one (`sp<B9, m/s>`); `int`, `bool` and a `type` alias take none; only a number type has a range (`int in 0..7`) | `err_scale_bad_type_argument`, `err_unit_in_scale_slot`, `err_type_items`, `err_ranged_types` |
 | E0116 | A scale, written or computed (a product adds its operands' scales), is within ±1000 | `err_scale_out_of_range` |
 | E0117 | A unit is made of the named units (semantics 2.2), each with a power from 2 to 9 written after it (`m/s2`); programs can't define more | `err_unit_unknown` |
-| E0118 | Units agree: `+`, `-` and comparisons take one unit on both sides, a value has its place's unit (a `let`, a parameter, a return), a literal with no unit is plain, and a `for` range or `while` bound is plain, and a type range's ends are in its type's unit (semantics 2.2, 2.5, 3.1) | `err_unit_add_dimensions`, `err_unit_add_same_dimension`, `err_unit_argument`, `err_unit_compare`, `err_unit_literal_missing`, `err_unit_literal_wrong`, `err_unit_quotient_mismatch`, `err_unit_conversion`, `err_ranged_types` |
+| E0118 | Units agree: `+`, `-` and comparisons take one unit on both sides, a value has its place's unit (a `let`, a parameter, a return), a literal with no unit is plain, and a `for` range or `while` bound is plain, and a type range's ends are in its type's unit (semantics 2.2, 2.5, 3.1) | `err_unit_add_dimensions`, `err_unit_add_same_dimension`, `err_unit_argument`, `err_unit_compare`, `err_unit_literal_missing`, `err_unit_literal_wrong`, `err_unit_quotient_mismatch`, `err_unit_conversion`, `err_ranged_types`, `err_goto_deadline` |
 | E0119 | `as` never converts between dimensions: `m` to `m/s` | `err_unit_cast_dimension` |
 | E0120 | A `type` item can't take a built-in type's name (`int`, `bool`, `sp`, `dp`) | `err_type_items` |
 | E0121 | A type isn't defined in terms of itself | `err_type_items`, `err_record_items` |
@@ -72,9 +72,8 @@ the analyses.
 | E0304 | An `@asm` declaration is `effect: repeatable` or `effect: once`, given at most once | `err_asm_declaration` |
 | **Analyses** | | |
 | E0401 | No recursion, direct or mutual: each sub has one static workspace | `err_recursion`, `err_mutual_recursion` |
-| E0402 | A `once` call in a state is followed at once by a checkpoint (`done`): nothing between but moves and arithmetic that can't fail (semantics 6.4) | `err_once_before_checkpoint` |
+| E0402 | A `once` call in a state is followed at once by a checkpoint (`goto` or `done`): nothing between but moves and arithmetic that can't fail. A `goto … at` deadline counts: `at t + 1s` can overflow (semantics 6.4) | `err_once_before_checkpoint`, `err_once_before_goto`, `err_once_before_goto_after` |
 | E0403 | A `once` call in a sub is the last thing it does before it returns, so the rule at the sub's call site covers it (semantics 6.4) | `err_once_not_last` |
-| E0404 | A state's initialisers call only `repeatable` functions, since a restart while staging runs them again (semantics 6.4) | `err_once_in_initialiser` |
 | **Control flow** | | |
 | E0501 | A state ends with `done` or `goto`, never `return` | `err_return_in_state` |
 | E0502 | Only a state can be `done` | `err_done_in_sub` |
@@ -91,16 +90,17 @@ the analyses.
 | E0702 | Every arm of a `match` can be reached: the arms above it don't already match all it would | `err_match_unreachable_arm` |
 | E0703 | A pattern can match the scrutinee's type: `true` and `false` a `bool`, `Enum::Variant` that enum; `_` matches anything | `err_match_bad_pattern` |
 | **States and restarts** | | |
-| E0801 | A state's body reads its values, not its parameters: only the `[values]` initialisers read parameters (semantics 6.1, rule 1). `[x]` keeps the parameter `x` as a value | `err_param_in_body` |
-| E0802 | The shorthand value `[x]` keeps a parameter `x` of the same name, so the state has one | `err_value_without_parameter` |
-| E0803 | A state declares each value once | `err_duplicate_value` |
 | E0804 | Only a state can `goto`: a sub runs to completion (semantics 4) | `err_goto_in_sub` |
 | E0805 | `goto` names a state, of the program's | `err_goto_not_a_state` |
-| E0806 | Only a state can `yield`: a yield is a checkpoint of its state, where a restart goes on (semantics 16.3) | `err_yield_in_sub` |
-| E0807 | `yield` waits `after` a time or `at` one: `yield after 2s;`, `yield at t;`, or a bare `yield;` | `err_yield_word` |
+| E0808 | `goto S(a: x, ..)` keeps the other parameters of the state it is in, so it goes only to that state (semantics 6.2) | `err_goto_rest_other_state` |
+| E0809 | `goto` waits `after` a time or `at` one: `goto S() after 2s;`, `goto S() at t;` (semantics 6.3) | `err_goto_wait_word` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |
 
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.
+
+Retired codes aren't reused. E0404 was a `once` call in a state's `[values]` initialisers, and
+E0801-E0803, E0806 and E0807 were values and `yield`: states have only their parameters now, and
+a state's one restart point is its entry (semantics 6).

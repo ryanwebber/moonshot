@@ -315,8 +315,8 @@ impl<'a> Analysis<'a> {
             .slots
             .iter_enumerated()
             .map(|(s, decl)| match decl.kind {
-                // A state's values hold what its initialisers or a commit stored, in their range.
-                SlotKind::Param(_) | SlotKind::Value(_) => self.declared(s),
+                // A parameter holds what a call or a saved `goto` gave it, in its range.
+                SlotKind::Param(_) => self.declared(s),
                 _ => self.full(s),
             })
             .collect();
@@ -401,13 +401,11 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// A `var` or declared value is known by its type's range once it's written (a promoted one
-    /// as the slot it was). Nothing follows a part.
+    /// A `var` is known by its type's range once it's written. Nothing follows a part.
     fn write(&self, env: &mut Env, dst: Place, value: Interval) {
         let Place::Slot(dst) = dst else { return };
         env[dst] = match self.body.slots[dst].kind {
             SlotKind::Var(_) => self.declared(dst),
-            SlotKind::Value(origin) if origin.by_type() => self.declared(dst),
             _ => value.clamped(self.full(dst)),
         };
     }
@@ -542,8 +540,7 @@ impl<'a> Analysis<'a> {
     /// goes there.
     fn edges(&self, term: &Terminator, env: &Env) -> Vec<(BlockId, Option<Env>)> {
         match term {
-            // A yield's restart reloads the values it committed, which are these.
-            Terminator::Goto { target, .. } | Terminator::Yield { next: target, .. } => {
+            Terminator::Goto { target, .. } => {
                 vec![(*target, Some(env.clone()))]
             }
             Terminator::Branch { cond, then, else_, .. } => {

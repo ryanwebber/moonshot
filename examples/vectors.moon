@@ -26,7 +26,7 @@ sub manhattan(r: Position) -> int {
     return (abs(r[0]) + abs(r[1]) + abs(r[2])) as int;
 }
 
-state main () [] {
+state main () {
     // Down-range, cross-range and up, relative to the landing site.
     var r: Position = [1_000.0m, -50.0m, 300.0m];
     let v: Velocity = [-30.0m/s, 2.5m/s, -10.0m/s];

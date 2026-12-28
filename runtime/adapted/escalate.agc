@@ -6,16 +6,16 @@
 #		phase) restarts the computer for ever.
 #
 #		The runtime counts each group's restarts since its job's last
-#		commit, in RSTCNT1-6. The restart path counts one each time it
-#		restarts the group (ESCALATE, at the top of RESTARTS), and COMMIT
-#		zeroes the group's count, since a commit by a running job is
-#		progress. A commit the restart path redoes (REDOCMTS) is not: it
+#		save, in RSTCNT1-6. The restart path counts one each time it
+#		restarts the group (ESCALATE, at the top of RESTARTS), and SAVE
+#		zeroes the group's count, since a save by a running job is
+#		progress. A save the restart path redoes (REDOSAVS) is not: it
 #		leaves the count alone, so a crash right after the redo still
-#		counts. On the restart after RSTLIMIT restarts with no commit in
+#		counts. On the restart after RSTLIMIT restarts with no save in
 #		between, ESCALATE aborts: POODOO, which runs the program's PROGSAFE
 #		and ends every group, with alarm 1110. So Apollo 11's 1202s, a
-#		restart after every few commits, never escalate. A fresh start zeroes
-#		the counts (CLRCMTS).
+#		restart after every few saves, never escalate. A fresh start zeroes
+#		the counts (CLRSAVS).
 #
 #		A fresh start gets the same treatment. Luminary's restart tables
 #		say nothing about one under way: a GOJAM in the middle of PROGSTRT,

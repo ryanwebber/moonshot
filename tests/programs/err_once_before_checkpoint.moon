@@ -4,7 +4,7 @@
 // expect-error: error[E0402]: a `once` call must be followed at once by a checkpoint
 // expect-error: error[E0402]: a `once` call must be followed at once by a checkpoint
 // expect-error: error[E0402]: a `once` call must be followed at once by a checkpoint
-state main () [] {
+state main () {
     var n: int = 1;
     pulse();                            // a call runs after it
     $tests::set_raw(slot: 0, value: n);

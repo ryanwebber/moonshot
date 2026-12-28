@@ -1,5 +1,5 @@
 // expect: ASSRTVAL = 21
-state main () [] {
+state main () {
     $tests::exit_with(value: pick(b: 20, a: 1));
     done;
 }

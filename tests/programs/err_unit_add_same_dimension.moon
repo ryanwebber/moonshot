@@ -4,6 +4,6 @@ sub margin(h: sp<B14, m>, floor: sp<B14, ft>) -> sp<B14, m> {
     return h - floor;
 }
 
-state main () [] {
+state main () {
     done;
 }

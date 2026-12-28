@@ -10,6 +10,6 @@ const WIDE: sp<B3> = 0.5;
 const NARROW: sp<B1> = WIDE;
 const STEP: sp<B3, m> = 1.5s;
 const COUNT: int = true;
-state main () [] {
+state main () {
     done;
 }

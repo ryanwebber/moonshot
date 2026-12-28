@@ -1,7 +1,7 @@
 // More than eight constants, and more than eight slots in one workspace: yaYUL reads an
 // address offset like `+ 10` as octal, so emit must write offsets past 7 as `+ 10D`.
 // expect: ASSRTVAL = 4095
-state main () [] {
+state main () {
     let a0: int = 1;
     let a1: int = 2;
     let a2: int = 4;

@@ -20,17 +20,18 @@ cargo test
   | `// expect-error: 5:5 error[E0002]: unexpected` | Compiling must fail with an error whose primary span starts at line 5, column 5, and whose first line (`error[CODE]: message`) contains the text. |
   | `// expect-timeout: SECONDS` | The program must *not* reach `EXIT` within `SECONDS` of AGC time. |
   | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. |
-  | `// restart-at: count.yield#1, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a sleep, or the middle of a commit routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
+  | `// restart-at: count.body, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a wait, or the middle of a save routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
   | `// on-error: continue` | Compile under this error policy, `abort` or `continue` (the compiler's `--on-error`). Any other value fails the test. Without it, `abort`. |
 
   A `restart-at:` point is one the compiler names for each state `s`, or a runtime label in
-  capitals (`WAKER`: a `yield after`'s wait is over and the job not yet woken). The compiler's
+  capitals (`WAKER`: a `goto … after`'s wait is over and the job not yet woken). The compiler's
   (`crates/compiler/src/points.rs`), which `Compilation::restart_points` lists with their
-  labels: `s.entry` (the state's first instruction), `s.body` (the start of each `goto`, `yield`
-  or `done` in the body, counted together: the work since the last checkpoint is done and none
-  of it committed), `s.commit` (the commit routine that enters `s`, the commit pending),
-  `s.yield#k` (just after the `k`th yield in source order commits, where the job then gives way
-  or sleeps, and where a restart resumes) and `s.yield#k.commit` (that yield's commit routine).
+  labels, are three for each state: `s.entry` (the state's first instruction, its only restart
+  point, before the wait if it has one), `s.body` (each `goto` or `done` in the body, counted
+  together, once the `goto`'s arguments and wake time are worked out: the body's work is done
+  and none of it saved) and `s.save` (the save routines that enter `s`, from any state, the save
+  pending). `after N cycles` from a `save` hit lands inside the routine, which copies the wake
+  time first and then the arguments.
   Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
   also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run once for each cycle from power-up to `EXIT` with a
   GOJAM at that cycle, it must still meet its `expect:` lines. By default the sweep is a smoke
@@ -39,9 +40,9 @@ cargo test
   lines can't drift out of the sweep when codegen moves them; `MOONSHOT_SWEEP=full` runs every
   cycle. A GOJAM before power-up's fresh start has set the phase tables may leave alarm 01107,
   which the sweep doesn't count against the program. Keep restart programs short in cycles: a
-  full sweep is a run per cycle. `the_sweep_fails_a_runtime_that_forgets_pending_commits` sweeps
-  `ex16_6` against a runtime without the commit-pending check, and must see it fail, its own
-  mid-commit `restart-at:` line included (Checkpoint D).
+  full sweep is a run per cycle. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
+  `ex16_6` against a runtime without the save-pending check, and must see it fail, its own
+  mid-save `restart-at:` line included (Checkpoint D).
 
   Repeat `expect-error:` for a program with several errors: each line must match. A program
   that must fail also has a snapshot of its rendered diagnostics beside it, `<name>.stderr`, and
@@ -82,7 +83,7 @@ cargo test
 - **`crates/harness/tests/runtime.rs`**: the runtime in `runtime/`, on hand-written programs in
   `tests/runtime/` ([runtime.md](runtime.md) section 7). Its GOJAM sweep forces a restart at one
   cycle a run. By default it runs a smoke test: every 64th cycle, and 4 cycles either side of each
-  hit of a restart-path label (`ENDRSTRT`, `COMMIT`, `PHSCHNGX`, `TASKOVER`, `ENDOFJOB`) in an
+  hit of a restart-path label (`ENDRSTRT`, `SAVE`, `PHSCHNGX`, `TASKOVER`, `ENDOFJOB`) in an
   undisturbed run. Set `MOONSHOT_SWEEP=full` to run every cycle; CI does. The harness's
   `sweep::cycles` picks the cycles, for any other sweep.
 - **`example::<name>`**: each program in `examples/` is a program test that must also compile

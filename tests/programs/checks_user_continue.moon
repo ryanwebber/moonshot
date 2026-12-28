@@ -4,7 +4,7 @@
 // expect-alarm: 05001 05002
 // expect: TESTW0 = 1
 // expect: TESTW1 = 2
-state main () [] {
+state main () {
     let a: int = 3;
     check(a > 4, alarm: 0o5001);
     $tests::set_raw(slot: 0, value: 1);

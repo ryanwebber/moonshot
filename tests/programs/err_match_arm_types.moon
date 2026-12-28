@@ -10,7 +10,7 @@ sub gain(p: Phase, small: sp<B1>, large: sp<B3>) -> sp<B3> {
     };
 }
 
-state main () [] {
+state main () {
     let n = match Phase::Approach {
         Phase::Braking => 1,
         Phase::Approach => true,

@@ -3,7 +3,7 @@
 // expect-error: error[E0702]: this arm can't be reached
 enum Phase { Braking, Approach }
 
-state main () [] {
+state main () {
     let p = Phase::Approach;
     // The same variant twice.
     match p {

@@ -1,5 +1,5 @@
 // expect-error: error[E0203]: call to `sum` is missing parameter `b`
-state main () [] {
+state main () {
     $tests::exit_with(value: sum(a: 1));
 }
 

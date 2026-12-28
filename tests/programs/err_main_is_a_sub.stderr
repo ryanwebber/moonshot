@@ -4,6 +4,6 @@ error[E0109]: `main` is a sub, but the program starts in a state
 2 | sub main () {
   |     ^^^^ the program starts here
   |
-  = help: declare it `state main () [] { … }`
+  = help: declare it `state main () { … }`
 
 error: could not compile: 1 error
