@@ -144,13 +144,7 @@ impl Compilation {
     pub fn report(&self) -> Option<report::Report> {
         let (mir, facts, lir) = (self.mir.as_ref()?, self.facts.as_ref()?, self.lir.as_ref()?);
         let erasable = lir.instances.iter().map(|body| body.frame.words()).sum();
-        let returns = report::returns(
-            self.hir.as_ref()?,
-            self.returns.as_ref()?,
-            &self.types,
-            &self.interner,
-            &self.sources,
-        );
+        let returns = report::returns(self.hir.as_ref()?, self.returns.as_ref()?, &self.interner, &self.sources);
         Some(report::Report::new(
             facts,
             mir,
@@ -236,7 +230,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         return;
     }
     verified(|| hir.verify(&c.types));
-    let Some(returns) = exits::returns(&hir, &mut c.types, &c.interner, &mut c.diagnostics) else {
+    let Some(returns) = exits::returns(&hir, &c.interner, &mut c.diagnostics) else {
         c.hir = Some(hir);
         return;
     };

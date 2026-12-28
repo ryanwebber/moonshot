@@ -1,7 +1,7 @@
 // `goto … then` across restarts. A restart in the target runs it again with the same pending
-// return; one in the exit's save redoes the save into the arm, which reads the exit values and
-// the saved caller values from the target's parameters, untouched; one in an arm runs the arm
-// again with the same values. The nested `then` saves the outer arm's `let` with `settle`.
+// return; one in the exit's save redoes the save of the exit values into the arm, from the target's
+// parameters, untouched; one in an arm runs the arm again with the same values, and the caller's,
+// which it reads in place. The nested `then`'s arm reads the outer arm's `let` in place too.
 // expect: TESTW0 = 12
 // expect: TESTW1 = 5
 // expect: TESTW2 = 3

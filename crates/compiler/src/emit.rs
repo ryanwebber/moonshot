@@ -43,8 +43,15 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         if body.frame.scratch > 0 {
             parts.push((FrameSlot::Scratch, body.frame.scratch, "SCRATCH".to_string()));
         }
-        for (i, (slot, words, what)) in parts.iter().enumerate() {
-            let label = (i == 0).then_some(ws.label.as_str());
+        // The label goes on the first word; a part of no words (an arm's parameter read in place,
+        // from its caller's workspace) is only a comment.
+        let mut label = Some(ws.label.as_str());
+        for (slot, words, what) in &parts {
+            if *words == 0 {
+                line(&mut data, None, &format!("# {what}, READ IN PLACE"));
+                continue;
+            }
+            let label = label.take();
             // `ERASE +N` reserves N + 1 words.
             let erase = match words {
                 1 => "ERASE".to_string(),

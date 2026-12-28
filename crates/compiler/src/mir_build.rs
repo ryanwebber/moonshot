@@ -2,7 +2,10 @@
 //! flow into blocks. It also reports the paths that run off the end of a body without a
 //! `return` value or a `done` (E0207, E0503).
 
-use std::{collections::HashSet, mem};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+};
 
 use agc::arith::{self, Fixed};
 use syntax::{
@@ -12,15 +15,15 @@ use syntax::{
 
 use crate::{
     alarm::Check,
-    exits::{self, Returns},
+    exits::Returns,
     guard,
     hir::{
         self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Guard, Hir, LocalId, LocalKind, LogicOp,
         PatternKind, StmtKind, UnOp,
     },
     mir::{
-        self, Block, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Part, Place, RequiresCheck, Rvalue, SlotDecl, SlotId,
-        SlotKind, Stmt, Terminator,
+        self, Block, BlockId, Body, BodyId, Cond, Const, InPlace, Mir, Operand, Part, Place, RequiresCheck, Rvalue, SlotDecl,
+        SlotId, SlotKind, Stmt, Terminator,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types},
@@ -31,11 +34,34 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
     // One body per function, in the same order.
     let body_of: IndexVec<FnId, BodyId> = hir.fns.ids().map(|f| BodyId::new(f.index())).collect();
     let mut requires_checks = Vec::new();
-    let bodies: IndexVec<BodyId, Body> = hir
+    let (bodies, built): (Vec<Body>, Vec<Built>) = hir
         .fns
         .ids()
         .map(|id| build_body(hir, returns, types, &body_of, id, interner, diagnostics, &mut requires_checks))
-        .collect();
+        .unzip();
+    let mut bodies: IndexVec<BodyId, Body> = bodies.into_iter().collect();
+    // Each arm reads its captures, and a pending return it hands on, where its caller keeps
+    // them, or where the caller reads them from in place: an arm comes after its caller.
+    for id in hir.fns.ids() {
+        let in_place: Vec<InPlace> = built[id.index()]
+            .in_place
+            .iter()
+            .map(|&(caller, what)| {
+                debug_assert!(caller < id, "an arm comes after its caller");
+                let slot = match what {
+                    Root::Local(l) => built[caller.index()].locals[l.index()].expect("a captured local is declared"),
+                    Root::Site => built[caller.index()]
+                        .site
+                        .expect("a return is handed on from where it's pending"),
+                };
+                bodies[body_of[caller]].in_place(slot).unwrap_or(InPlace {
+                    body: body_of[caller],
+                    slot,
+                })
+            })
+            .collect();
+        bodies[body_of[id]].in_place = in_place;
+    }
     let main = body_of[hir.main];
     Mir {
         bodies,
@@ -43,6 +69,21 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
         main,
         requires_checks,
     }
+}
+
+/// What a body's build leaves for the arms after it: each HIR local's slot, the pending return's
+/// site word, and what its own parameters read in place, by caller.
+struct Built {
+    locals: Vec<Option<SlotId>>,
+    site: Option<SlotId>,
+    in_place: Vec<(FnId, Root)>,
+}
+
+/// What a caller keeps that an arm reads: one of its locals, or its pending return's site word.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Root {
+    Local(LocalId),
+    Site,
 }
 
 struct Builder<'a> {
@@ -56,9 +97,12 @@ struct Builder<'a> {
     /// How many of the slots are parameters: the HIR's, then an arm's captured values, then the
     /// pending return's.
     param_count: usize,
-    /// The pending return's parameters, in a state with exits or an arm that hands its home's
-    /// on: the site word, and the area if the home has one.
-    ret: Option<(SlotId, Option<SlotId>)>,
+    /// The pending return's site word, in a state with exits or an arm that hands its home's on.
+    ret: Option<SlotId>,
+    /// An arm's parameters that it reads in place, after the HIR's, by caller.
+    in_place: Vec<(FnId, Root)>,
+    /// Where each parameter read in place is first kept: a named state's local or site word.
+    roots: HashMap<SlotId, (FnId, Root)>,
     slots: IndexVec<SlotId, SlotDecl>,
     /// The slot of each HIR local, once its `let` has been reached.
     locals: Vec<Option<SlotId>>,
@@ -84,7 +128,7 @@ fn build_body(
     interner: &mut Interner,
     diagnostics: &mut Diagnostics,
     requires_checks: &mut Vec<RequiresCheck>,
-) -> Body {
+) -> (Body, Built) {
     let f = &hir.fns[id];
     let mut b = Builder {
         hir,
@@ -95,6 +139,8 @@ fn build_body(
         id,
         param_count: 0,
         ret: None,
+        in_place: Vec::new(),
+        roots: HashMap::new(),
         slots: IndexVec::new(),
         locals: vec![None; f.locals.len()],
         blocks: IndexVec::new(),
@@ -117,6 +163,11 @@ fn build_body(
     }
     let fall_off = b.current;
     let (checks, else_ends, guarded_else) = (b.checks, b.else_ends, b.guarded_else);
+    let built = Built {
+        locals: b.locals,
+        site: b.ret,
+        in_place: b.in_place,
+    };
 
     let body = Body {
         kind: f.kind.into(),
@@ -125,6 +176,8 @@ fn build_body(
         effect: f.effect,
         ret: f.ret,
         param_count: u32::try_from(b.param_count).expect("a few parameters"),
+        // Filled in once the callers are built.
+        in_place: Vec::new(),
         wakes_at: f.wait.map(|_| SlotId::new(0)),
         slots: b.slots,
         blocks: b.blocks,
@@ -155,7 +208,7 @@ fn build_body(
         diagnostics.emit(falls_off(f, interner, end));
     }
     requires_checks.extend(checks);
-    body
+    (body, built)
 }
 
 /// W0007: a `goto … else` whose check can't fail, for the reason `why`.
@@ -238,83 +291,74 @@ impl Builder<'_> {
     }
 
     /// Gives each parameter its slot, in order: the HIR's, then an arm's captured values, then
-    /// the pending return, if there is one (`exits`).
+    /// the pending return's site word, if there is one (`exits`). An arm reads its captures and
+    /// a return it hands on in place, where its caller keeps them.
     fn params(&mut self, interner: &mut Interner) {
-        let captured = self.f.arm.iter().flat_map(|arm| arm.captures.iter().map(|&(l, _)| l));
-        for p in self.f.params().chain(captured) {
-            let local = &self.f.locals[p];
-            let slot = self.slots.push(SlotDecl {
-                ty: local.ty,
-                kind: SlotKind::Param(local.name),
-                span: local.span,
-            });
-            self.locals[p.index()] = Some(slot);
+        for p in self.f.params() {
+            self.param(p);
         }
-        let home = match &self.f.arm {
-            Some(arm) if arm.keeps_return => Some(arm.home),
-            Some(_) => None,
-            None => (!self.f.exits.is_empty()).then_some(self.id),
-        };
-        if let Some(home) = home {
-            let span = self.f.span;
+        if let Some(arm) = &self.f.arm {
+            for &(local, of) in &arm.captures {
+                let slot = self.param(local);
+                self.in_place.push((arm.caller, Root::Local(of)));
+                self.roots.insert(slot, root(self.hir, arm.caller, Root::Local(of)));
+            }
+        }
+        let keeps = self.f.arm.as_ref().is_some_and(|arm| arm.keeps_return);
+        if keeps || (self.f.arm.is_none() && !self.f.exits.is_empty()) {
             let site = self.slots.push(SlotDecl {
                 ty: TyId::INT,
                 kind: SlotKind::Param(interner.intern("$site")),
-                span,
+                span: self.f.span,
             });
-            let area = self.returns.area(home).map(|ty| {
-                self.slots.push(SlotDecl {
-                    ty,
-                    kind: SlotKind::Param(interner.intern("$return")),
-                    span,
-                })
-            });
-            self.ret = Some((site, area));
+            if let Some(arm) = self.f.arm.as_ref().filter(|_| keeps) {
+                self.in_place.push((arm.caller, Root::Site));
+                self.roots.insert(site, root(self.hir, arm.caller, Root::Site));
+            }
+            self.ret = Some(site);
         }
         self.param_count = self.slots.len();
     }
 
-    /// The pending return's parameters, as arguments.
-    fn ret_args(&self) -> Vec<Operand> {
-        let (site, area) = self.ret.expect("a pending return is handed on only where there is one");
-        std::iter::once(site).chain(area).map(Operand::Slot).collect()
+    /// Gives HIR local `p` a parameter's slot.
+    fn param(&mut self, p: LocalId) -> SlotId {
+        let local = &self.f.locals[p];
+        let slot = self.slots.push(SlotDecl {
+            ty: local.ty,
+            kind: SlotKind::Param(local.name),
+            span: local.span,
+        });
+        self.locals[p.index()] = Some(slot);
+        slot
     }
 
-    /// What a `goto … then` saves besides the arguments: the site's number, and the caller's
-    /// values its arms read in the target's area, with the pending return if they hand it on.
-    fn site_args(&mut self, target: FnId, at: hir::SiteIdx, span: Span) -> Vec<Operand> {
+    /// The pending return's site word, as an argument.
+    fn ret_args(&self) -> Vec<Operand> {
+        let site = self.ret.expect("a pending return is handed on only where there is one");
+        vec![Operand::Slot(site)]
+    }
+
+    /// Which of `target`'s saved parameters `arg` reads, if any: one of this state's own, in a
+    /// `goto` to itself, or one an arm reads in place.
+    fn reads_param_of(&self, target: FnId, arg: Operand) -> Option<usize> {
+        let s = arg.slot()?;
+        if target == self.id && s.index() < self.param_count {
+            return Some(s.index());
+        }
+        let &(owner, what) = self.roots.get(&s)?;
+        let params = self.hir.fns[target].params().len();
+        match what {
+            _ if owner != target => None,
+            Root::Local(l) => (l.index() < params).then_some(l.index()),
+            Root::Site => Some(params),
+        }
+    }
+
+    /// What a `goto … then` saves besides the arguments: the site's number. Its arms read the
+    /// rest in place.
+    fn site_args(at: hir::SiteIdx) -> Vec<Operand> {
         let site_number = i16::try_from(at.index()).expect("fewer than 2^14 sites");
-        let mut args = vec![int(site_number)];
-        let Some(ty) = self.returns.area(target) else {
-            return args;
-        };
-        let area = self.temp(ty, span);
-        let site = &self.returns.sites(target)[at];
-        for &(local, word) in &site.saved {
-            let value = Operand::Slot(self.local(local));
-            let part = self.part(Operand::Slot(area), word, self.operand_ty(value));
-            self.push(Stmt::Assign {
-                dst: Place::Part(part),
-                rv: Rvalue::Use(value),
-                span,
-            });
-        }
-        if let Some(word) = site.ret {
-            for (k, value) in self.ret_args().into_iter().enumerate() {
-                let part = self.part(
-                    Operand::Slot(area),
-                    word + u32::try_from(k).expect("two"),
-                    self.operand_ty(value),
-                );
-                self.push(Stmt::Assign {
-                    dst: Place::Part(part),
-                    rv: Rvalue::Use(value),
-                    span,
-                });
-            }
-        }
-        args.push(Operand::Slot(area));
-        args
+        vec![int(site_number)]
     }
 
     /// `exit k(values)`: a `goto` into the arm for `k` of the site the pending return names.
@@ -328,7 +372,7 @@ impl Builder<'_> {
             .into_iter()
             .map(|v| v.expect("HIR checked every value is given"))
             .collect();
-        let (site_word, area) = self.ret.expect("a state with exits has a pending return");
+        let site_word = self.ret.expect("a state with exits has a pending return");
         let sites = self.returns.sites(home);
         if sites.is_empty() {
             // No `goto … then` enters the state, so nothing gets here.
@@ -352,37 +396,21 @@ impl Builder<'_> {
                     span,
                 });
                 self.current = this;
-                self.exit_to(arm, site, area, &values, span);
+                self.exit_to(arm, &values, span);
                 self.current = next;
             } else {
-                self.exit_to(arm, site, area, &values, span);
+                self.exit_to(arm, &values, span);
             }
         }
         self.current = self.new_block(span);
     }
 
-    /// Ends the block with the `goto` into `arm`, of `site`, that an `exit` with `values` takes.
-    fn exit_to(&mut self, arm: FnId, site: &exits::Site, area: Option<SlotId>, values: &[Operand], span: Span) {
-        let of = self.hir.fns[arm].arm.as_ref().expect("an arm");
-        let mut args = values.to_vec();
-        let saved = |local: LocalId| site.saved.iter().find(|&&(l, _)| l == local).map(|&(_, w)| w);
-        let caller = &self.hir.fns[of.caller];
-        for &(_, local) in &of.captures {
-            let word = saved(local).expect("the site saves what its arms read");
-            let area = area.expect("a site that saves something has an area");
-            args.push(Operand::Part(self.part(Operand::Slot(area), word, caller.locals[local].ty)));
-        }
-        if of.keeps_return {
-            let word = site.ret.expect("the site saves the return its arm hands on");
-            let area = area.expect("a site that saves something has an area");
-            args.push(Operand::Part(self.part(Operand::Slot(area), word, TyId::INT)));
-            if let Some(ty) = self.returns.area(of.home) {
-                args.push(Operand::Part(self.part(Operand::Slot(area), word + 1, ty)));
-            }
-        }
+    /// Ends the block with the `goto` into `arm` that an `exit` with `values` takes. The arm
+    /// reads the rest in place.
+    fn exit_to(&mut self, arm: FnId, values: &[Operand], span: Span) {
         self.terminate(Terminator::GotoState {
             state: self.body_of[arm],
-            args,
+            args: values.to_vec(),
             span,
         });
     }
@@ -574,21 +602,20 @@ impl Builder<'_> {
                 then,
             } => {
                 let mut args = self.args(*state, args);
-                if *state == self.id {
-                    // The save writes the parameters in turn, so it mustn't read one it may
-                    // have written already: an argument that reads another parameter is copied
-                    // first. Saving a parameter as itself copies nothing.
-                    for (i, arg) in args.iter_mut().enumerate() {
-                        if arg.slot().is_some_and(|s| s.index() < self.param_count && s.index() != i) {
-                            let ty = self.operand_ty(*arg);
-                            let temp = self.temp(ty, span);
-                            self.push(Stmt::Assign {
-                                dst: Place::Slot(temp),
-                                rv: Rvalue::Use(*arg),
-                                span,
-                            });
-                            *arg = Operand::Slot(temp);
-                        }
+                // The save writes the parameters in turn, so it mustn't read one it may have
+                // written already: an argument that reads another of the target's parameters,
+                // its own in a `goto` to itself or one an arm reads in place, is copied first.
+                // Saving a parameter as itself copies nothing.
+                for (i, arg) in args.iter_mut().enumerate() {
+                    if self.reads_param_of(*state, *arg).is_some_and(|j| j != i) {
+                        let ty = self.operand_ty(*arg);
+                        let temp = self.temp(ty, span);
+                        self.push(Stmt::Assign {
+                            dst: Place::Slot(temp),
+                            rv: Rvalue::Use(*arg),
+                            span,
+                        });
+                        *arg = Operand::Slot(temp);
                     }
                 }
                 // A pending return goes along as itself, so it needs no copy even into the state
@@ -597,8 +624,7 @@ impl Builder<'_> {
                     hir::Then::None => {}
                     hir::Then::Pass => args.extend(self.ret_args()),
                     hir::Then::Arms { site, .. } => {
-                        let saved = self.site_args(*state, *site, span);
-                        args.extend(saved);
+                        args.extend(Self::site_args(*site));
                     }
                 }
                 let target = *state;
@@ -1357,4 +1383,21 @@ impl Builder<'_> {
 fn int(n: i16) -> Operand {
     let n = Fixed::from_units(arith::Ty::INT, i32::from(n)).expect("an `i16` in a loop is a word");
     Operand::Const(Const::Num(n))
+}
+
+/// Where `what`, kept by `caller`, is first kept: an arm's capture, or a return it hands on, is
+/// its own caller's.
+fn root(hir: &Hir, mut caller: FnId, mut what: Root) -> (FnId, Root) {
+    while let Some(arm) = &hir.fns[caller].arm {
+        let next = match what {
+            Root::Local(l) => match arm.captures.iter().find(|&&(c, _)| c == l) {
+                Some(&(_, of)) => Root::Local(of),
+                None => break,
+            },
+            Root::Site if arm.keeps_return => Root::Site,
+            Root::Site => break,
+        };
+        (caller, what) = (arm.caller, next);
+    }
+    (caller, what)
 }

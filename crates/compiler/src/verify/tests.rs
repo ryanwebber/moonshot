@@ -740,10 +740,50 @@ fn mir_a_goto_argument_has_its_parameters_type() {
 
 #[test]
 fn mir_a_goto_to_itself_reads_no_other_parameter() {
-    mir_breaks(Some(MAIN), "goto to itself: argument 0 reads another parameter", |m| {
+    mir_breaks(Some(MAIN), "goto to body0: argument 0 reads another of its parameters", |m| {
         main_params(m, 2);
         let args = vec![mir::Operand::Slot(SlotId::new(1)), mir::Operand::Slot(SlotId::new(0))];
         goto_state(m, MAIN, MAIN, args);
+    });
+}
+
+#[test]
+fn mir_only_a_state_reads_in_place() {
+    mir_breaks(Some(TWICE), "reads in place what aren't a state's parameters", |m| {
+        let at = mir::InPlace {
+            body: BodyId::new(MAIN),
+            slot: SlotId::new(0),
+        };
+        body(m, TWICE).in_place = vec![at];
+    });
+}
+
+#[test]
+fn mir_a_parameter_is_read_in_place_from_another_body() {
+    mir_breaks(
+        Some(MAIN),
+        "s0 is read in place from body0's s0, which isn't kept there",
+        |m| {
+            main_params(m, 1);
+            let at = mir::InPlace {
+                body: BodyId::new(MAIN),
+                slot: SlotId::new(0),
+            };
+            body(m, MAIN).in_place = vec![at];
+        },
+    );
+}
+
+#[test]
+fn mir_a_parameter_read_in_place_has_its_type() {
+    mir_breaks(Some(MAIN), "s0 is read in place from a slot of another type", |m| {
+        main_params(m, 1);
+        slot(m, TWICE, 0).ty = TyId::ERROR;
+        let at = mir::InPlace {
+            body: BodyId::new(TWICE),
+            slot: SlotId::new(0),
+        };
+        body(m, MAIN).in_place = vec![at];
     });
 }
 

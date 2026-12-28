@@ -240,6 +240,17 @@ errors, restart traces, `restart-at:` lines and the DSKY's restart display.
   A target re-entered from its own arms with `..`, like `await_lock` above, doesn't grow
   anything: the same return goes round.
 
+As built, after part 3 (t:arm-captures-read-place-erasable): there's no return area. A
+`goto … then` saves only the site word; the arms read what they capture, and the return they
+hand on, in place, from the caller's workspace (MIR's `Body.in_place`). Nothing writes it while
+the target runs: a state is written only by its own body or a save into it, entering it again
+with a `then` would be a cycle (E0425), and entering it with a plain `goto` drops the returns
+that would have read it. The one save that can write it before the arm reads it is the arm's
+own `goto` back into its caller, and that copies an argument that reads another of the target's
+parameters to a staging word first, as a self-`goto` does (tests/programs/restart/arm_swaps.moon).
+The exit still saves its values into the arm's parameters. The argument assumes one job:
+phase 4, with several, should check it again.
+
 How it's built:
 - **Lowering.** Each call site's arms are states the compiler generates, and `exit k(…)` is a
   `goto` to the arm that the saved call site selects (a jump table on the site word).
@@ -295,7 +306,10 @@ by the exit, so a program that waits uses more words than it did (states.moon 24
 16 to 24; exits.moon, which already waited in a state, stays at 56). Letting the arm read its
 captures from the target's return area, with no copy at the exit, would win that back. An arm
 also knows a captured value only by its type, so a check range analysis removed before the wait
-can come back in the arm (ex16_2's `remaining - 1`).
+can come back in the arm (ex16_2's `remaining - 1`). Both are gone now (t:arm-captures-read-place-erasable):
+the arms read what they capture in place, with no return area and no copy (section 6), so
+states.moon is at 28 words and ex16_2 at 15, and range analysis starts an arm with what the
+caller knew at its `goto`s, so `remaining - 1` has no check again.
 
 ## 9. Tests end in a state (built)
 

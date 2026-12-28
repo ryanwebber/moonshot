@@ -23,9 +23,9 @@
 // locks on the third poll.
 //
 // `moonshot report examples/exits.moon` ends with the returns: for each state with exits, the
-// words its parameters keep for one, and what each `goto … then` into it saves. `wait`'s site
-// saves `await_lock`'s own return, so its area is sized after `await_lock`'s. Then the erasable
-// words all the program's workspaces take:
+// words its parameters keep for one, and what each `goto … then` into it saves. That's only the
+// site: the arms read the caller's values, and the return `wait`'s site hands on, in place, from
+// the caller's workspace. Then the erasable words all the program's workspaces take:
 //
 //     Checks remaining: 4 (0 removed)
 //       examples/exits.moon:57:12 in radar_altitude: overflow in `1200 - polls` (alarm 03001)
@@ -36,13 +36,13 @@
 //         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
 //       examples/exits.moon:104:36 in await_lock.then.elapsed: overflow in `polls + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
-//     Returns: 2 states with exits, 8 words for what `goto … then` saves
-//       await_lock: 2 words
+//     Returns: 2 states with exits, 2 words for what `goto … then` saves
+//       await_lock: 1 word
 //         examples/exits.moon:61:5 in main: the site 1
-//         examples/exits.moon:77:5 in descent: the site 1, `alt` 1
-//       wait: 6 words
-//         examples/exits.moon:99:5 in await_lock: the site 1, `until` 2, `polls` 1, the return of `await_lock` 2
-//     Erasable: 56 words in workspaces
+//         examples/exits.moon:77:5 in descent: the site 1, `alt` in place
+//       wait: 1 word
+//         examples/exits.moon:99:5 in await_lock: the site 1, `until` in place, `polls` in place, the return of `await_lock` in place
+//     Erasable: 37 words in workspaces
 //
 // The examples test checks this report is still what the compiler says.
 

@@ -70,6 +70,10 @@ pub struct Body {
     /// The parameters are the first slots, in order. A state's keep their values across a
     /// restart: only a `goto` writes them, saved with it (semantics 6.1).
     pub param_count: u32,
+    /// The last parameters of an arm, which no `goto` writes: the caller's values it reads, and
+    /// the pending return it hands on, each read in place where the caller keeps it (proposal
+    /// state-exits, 6). The rest are the exit's values.
+    pub in_place: Vec<InPlace>,
     /// The parameter a wait's entry sleeps until (proposal state-exits, 8): the deadline that
     /// `goto wait(for: d)` saved, or the time `goto wait_until(time: t)` did.
     pub wakes_at: Option<SlotId>,
@@ -79,10 +83,30 @@ pub struct Body {
     pub span: Span,
 }
 
+/// Where a parameter read in place is: a slot of another body, which keeps it until the arm
+/// that reads it has gone on. It's never itself in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InPlace {
+    pub body: BodyId,
+    pub slot: SlotId,
+}
+
 impl Body {
     /// The parameters' slots, in declaration order.
     pub fn params(&self) -> impl ExactSizeIterator<Item = SlotId> + use<> {
         (0..self.param_count as usize).map(SlotId::new)
+    }
+
+    /// The parameters a `goto` into the body writes: those not read in place.
+    pub fn saved_params(&self) -> impl ExactSizeIterator<Item = SlotId> + use<> {
+        (0..self.param_count as usize - self.in_place.len()).map(SlotId::new)
+    }
+
+    /// Where `slot` is kept, if it's a parameter read in place.
+    #[must_use]
+    pub fn in_place(&self, slot: SlotId) -> Option<InPlace> {
+        let first = self.param_count as usize - self.in_place.len();
+        slot.index().checked_sub(first).and_then(|i| self.in_place.get(i)).copied()
     }
 
     /// The slots some statement writes.
@@ -439,13 +463,14 @@ pub enum Terminator {
     Done {
         span: Span,
     },
-    /// `goto state(args)`, the only checkpoint in a state: `args` are in `state`'s parameters'
-    /// order, evaluated in the old state. A journaled save writes them to `state`'s parameters
-    /// and makes its entry the current restart point; then `state`'s body starts afresh
-    /// (semantics 6.1). A restart before the save runs the old state again; one after it enters
-    /// `state`. In a `goto` of a state to itself, an argument that is the parameter it gives
-    /// isn't copied, and none reads another parameter: `build` copies that into a temp, so a save
-    /// run again reads what it read the first time.
+    /// `goto state(args)`, the only checkpoint in a state: `args` are in the order of `state`'s
+    /// saved parameters (those not read in place), evaluated in the old state. A journaled save
+    /// writes them to `state`'s parameters and makes its entry the current restart point; then
+    /// `state`'s body starts afresh (semantics 6.1). A restart before the save runs the old state
+    /// again; one after it enters `state`. An argument that is the parameter it gives, in a `goto`
+    /// of a state to itself or one an arm reads in place, isn't copied, and none reads another of
+    /// `state`'s parameters: `build` copies that into a temp, so a save run again reads what it
+    /// read the first time.
     GotoState {
         state: BodyId,
         args: Vec<Operand>,
@@ -536,6 +561,10 @@ impl Mir {
                     SlotKind::Local(name) => format!("local {}", interner.get(name)),
                     SlotKind::Var(name) => format!("var {}", interner.get(name)),
                     SlotKind::Temp => "temp".to_string(),
+                };
+                let what = match body.in_place(slot) {
+                    Some(at) => format!("{what}, read in place: {} {}", at.body, at.slot),
+                    None => what,
                 };
                 let _ = writeln!(out, "    {slot}: {}  // {what}", types.display(decl.ty));
             }
@@ -648,6 +677,27 @@ impl Mir {
             if body.blocks.is_empty() {
                 errors.push(fail("no entry block".to_string()));
             }
+            if body.in_place.len() > params || (!body.in_place.is_empty() && body.kind != BodyKind::State) {
+                errors.push(fail("reads in place what aren't a state's parameters".to_string()));
+            }
+            for (s, at) in body
+                .params()
+                .skip(params.saturating_sub(body.in_place.len()))
+                .zip(&body.in_place)
+            {
+                let kept = self.bodies.get(at.body).and_then(|b| b.slots.get(at.slot).map(|d| (b, d)));
+                match kept {
+                    Some((owner, decl)) if at.body != id && owner.in_place(at.slot).is_none() => {
+                        if erased(types.get(decl.ty)) != erased(types.get(body.slots[s].ty)) {
+                            errors.push(fail(format!("{s} is read in place from a slot of another type")));
+                        }
+                    }
+                    _ => errors.push(fail(format!(
+                        "{s} is read in place from {}'s {}, which isn't kept there",
+                        at.body, at.slot
+                    ))),
+                }
+            }
             if let Some(s) = body.wakes_at {
                 let time = body.slots.get(s).map(|d| erased(types.get(d.ty)));
                 if body.kind != BodyKind::State || s.index() >= params || time != Some(erased(Ty::Num(Num::time()))) {
@@ -655,7 +705,12 @@ impl Mir {
                 }
             }
             let reachable = body.reachable();
-            let v = BodyVerifier { mir: self, body, types };
+            let v = BodyVerifier {
+                mir: self,
+                id,
+                body,
+                types,
+            };
             for (block, b) in body.blocks.iter_enumerated() {
                 let checks = b.stmts.iter().map(|s| v.stmt(s)).chain([v.term(&b.term)]);
                 for what in checks.filter_map(Result::err) {
@@ -689,6 +744,7 @@ fn erased(ty: Ty) -> Ty {
 /// Checks one body's statements and terminators against its slots' types.
 struct BodyVerifier<'a> {
     mir: &'a Mir,
+    id: BodyId,
     body: &'a Body,
     types: &'a Types,
 }
@@ -898,7 +954,7 @@ impl BodyVerifier<'_> {
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
                         // Only against `None`, which is a word no payload has.
                         Ty::Option(payload) => !op.is_ordering() && self.has_niche(payload),
-                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) | Ty::Words(_) => false,
+                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) => false,
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));
@@ -912,16 +968,25 @@ impl BodyVerifier<'_> {
                 if target.kind != BodyKind::State {
                     return Err(format!("goto to {state}, which isn't a state"));
                 }
-                if args.len() != target.params().len() {
+                if args.len() != target.saved_params().len() {
                     return Err(format!("goto to {state} has the wrong number of arguments"));
                 }
-                let to_self = std::ptr::eq(target, body);
-                for (i, (arg, p)) in args.iter().zip(target.params()).enumerate() {
+                for (i, (arg, p)) in args.iter().zip(target.saved_params()).enumerate() {
                     if self.operand(arg)? != erased(self.types.get(target.slots[p].ty)) {
                         return Err(format!("goto to {state}: an argument has the wrong type"));
                     }
-                    if to_self && arg.slot().is_some_and(|s| s.index() < body.params().len() && s.index() != i) {
-                        return Err(format!("goto to itself: argument {i} reads another parameter"));
+                    // The save writes the parameters in turn, so none may read one it writes,
+                    // here or where an arm reads it in place, but as itself.
+                    let reads = arg.slot().map(|s| match body.in_place(s) {
+                        Some(at) => (at.body, at.slot),
+                        None => (self.id, s),
+                    });
+                    if let Some((owner, s)) = reads
+                        && owner == *state
+                        && s.index() < target.saved_params().len()
+                        && s.index() != i
+                    {
+                        return Err(format!("goto to {state}: argument {i} reads another of its parameters"));
                     }
                 }
             }

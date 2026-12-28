@@ -1,11 +1,20 @@
-//! What each `goto … then` saves, and how big each state's return area is (proposal
-//! state-exits, 6).
+//! What each `goto … then` saves (proposal state-exits, 6).
 //!
 //! A `goto T(…) then { … }` is one of `T`'s sites. With `T`'s arguments it saves its site number,
-//! which `exit` dispatches on, and a return area holding the caller's values that the site's arms
-//! read. If an arm hands its home's exits on (`goto home(..)` with no `then`), the caller's own
-//! pending return goes in the area too. `T`'s area is the largest any of its sites needs, which is
-//! bounded because the `then`s can't form a cycle (E0425).
+//! which `exit` dispatches on; that word is all that's saved. The site's arms read the caller's
+//! values in place, where the caller keeps them, and so does one that hands its home's exits on
+//! (`goto home(..)` with no `then`), for the home's pending return.
+//!
+//! That's sound because nothing writes the caller's workspace between the site's save and the
+//! arm's: only the caller's own body does, and a save into the caller. While the return is
+//! pending, the job is in `T`, in an arm of `T` that keeps `T`'s return, or in a target one of
+//! those went to with a `then`, and so on. None of them is the caller: that would be a cycle of
+//! `then`s (E0425, checked below). Any other way on drops the return, so no arm of it runs: a
+//! plain `goto` out of them (even into the caller, which then runs afresh), `done`, `abort` or
+//! `restart`. The arm runs, and its own `goto` back into the caller is the first save that can
+//! write what it reads: that `goto` copies an argument that reads another of the caller's
+//! parameters first (mir_build). tests/programs/restart/arms_nested_in_place.moon,
+//! arm_swaps.moon and arm_caller_reentered.moon force a GOJAM at each step.
 
 use std::collections::HashMap;
 
@@ -17,20 +26,13 @@ use syntax::{
 use crate::{
     hir::{ExitIdx, FnId, Hir, LocalId, SiteIdx},
     symbol::Interner,
-    types::{Ty, TyId, Types},
 };
 
 /// The returns of a whole program.
 #[derive(Default)]
 pub struct Returns {
-    /// Each state with exits: its sites, and its area.
-    targets: HashMap<FnId, Target>,
-}
-
-struct Target {
-    sites: IndexVec<SiteIdx, Site>,
-    /// `Ty::Words`, the area's size, if any site saves something.
-    area: Option<TyId>,
+    /// Each state with exits: its sites.
+    targets: HashMap<FnId, IndexVec<SiteIdx, Site>>,
 }
 
 /// One `goto … then`.
@@ -42,26 +44,17 @@ pub struct Site {
     pub span: Span,
     /// Its arm for each of the target's exits.
     pub arms: IndexVec<ExitIdx, FnId>,
-    /// Each of `caller`'s locals that an arm reads, and the word of the area it's saved at.
-    pub saved: Vec<(LocalId, u32)>,
-    /// Where `home`'s pending return is saved, if an arm hands it on: its site word, then its
-    /// area.
-    pub ret: Option<u32>,
-    /// How many words of the area it uses.
-    pub words: u32,
+    /// Each of `caller`'s locals that an arm reads in place.
+    pub reads: Vec<LocalId>,
+    /// Whether an arm hands `home`'s pending return on, reading it in place.
+    pub hands_on: bool,
 }
 
 impl Returns {
     /// The sites of `target`, a state with exits.
     #[must_use]
     pub fn sites(&self, target: FnId) -> &IndexVec<SiteIdx, Site> {
-        &self.targets[&target].sites
-    }
-
-    /// The type of `state`'s return area, if it has exits and a site saves something.
-    #[must_use]
-    pub fn area(&self, state: FnId) -> Option<TyId> {
-        self.targets.get(&state).and_then(|t| t.area)
+        &self.targets[&target]
     }
 
     /// Every site, by target and in order.
@@ -70,12 +63,12 @@ impl Returns {
         targets.sort_by_key(|&(&id, _)| id);
         targets
             .into_iter()
-            .flat_map(|(&id, t)| t.sites.iter_enumerated().map(move |(s, site)| (id, s, site)))
+            .flat_map(|(&id, sites)| sites.iter_enumerated().map(move |(s, site)| (id, s, site)))
     }
 }
 
-/// Lays out every site's saved values and sizes every area, or reports the cycles (E0425).
-pub fn returns(hir: &Hir, types: &mut Types, interner: &Interner, diagnostics: &mut Diagnostics) -> Option<Returns> {
+/// Finds every site and what its arms read, or reports the cycles (E0425).
+pub fn returns(hir: &Hir, interner: &Interner, diagnostics: &mut Diagnostics) -> Option<Returns> {
     let mut targets: HashMap<FnId, IndexVec<SiteIdx, Site>> = hir
         .fns
         .iter_enumerated()
@@ -92,65 +85,25 @@ pub fn returns(hir: &Hir, types: &mut Types, interner: &Interner, diagnostics: &
                 home: arm.home,
                 span: arm.goto,
                 arms: IndexVec::new(),
-                saved: Vec::new(),
-                ret: None,
-                words: 0,
+                reads: Vec::new(),
+                hands_on: false,
             });
         }
         let site = &mut sites[arm.site];
         debug_assert_eq!(site.arms.len(), arm.exit.index());
         site.arms.push(id);
-        let caller = &hir.fns[arm.caller];
         for &(_, local) in &arm.captures {
-            if !site.saved.iter().any(|&(l, _)| l == local) {
-                site.saved.push((local, site.words));
-                site.words += types.words(caller.locals[local].ty);
+            if !site.reads.contains(&local) {
+                site.reads.push(local);
             }
         }
-        if arm.keeps_return {
-            site.ret = Some(0);
-        }
+        site.hands_on |= arm.keeps_return;
     }
 
     if !acyclic(hir, &targets, interner, diagnostics) {
         return None;
     }
-
-    // Each area is sized after those of the homes whose returns its sites save.
-    let mut sized: HashMap<FnId, u32> = HashMap::new();
-    let ids: Vec<FnId> = targets.keys().copied().collect();
-    for id in ids {
-        size(id, &mut targets, &mut sized);
-    }
-    let targets = targets
-        .into_iter()
-        .map(|(id, sites)| {
-            let area = (sized[&id] > 0).then(|| types.intern(Ty::Words(sized[&id])));
-            (id, Target { sites, area })
-        })
-        .collect();
     Some(Returns { targets })
-}
-
-/// `id`'s area, placing each pending return a site saves after the values.
-fn size(id: FnId, targets: &mut HashMap<FnId, IndexVec<SiteIdx, Site>>, sized: &mut HashMap<FnId, u32>) -> u32 {
-    if let Some(&n) = sized.get(&id) {
-        return n;
-    }
-    let homes: Vec<(SiteIdx, FnId)> = targets[&id]
-        .iter_enumerated()
-        .filter(|(_, s)| s.ret.is_some())
-        .map(|(i, s)| (i, s.home))
-        .collect();
-    for (i, home) in homes {
-        let ret = 1 + size(home, targets, sized);
-        let site = &mut targets.get_mut(&id).expect("a target")[i];
-        site.ret = Some(site.words);
-        site.words += ret;
-    }
-    let n = targets[&id].iter().map(|s| s.words).max().unwrap_or(0);
-    sized.insert(id, n);
-    n
 }
 
 /// Whether no state reaches itself through `goto … then`s, each from a state (or an arm of it)

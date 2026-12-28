@@ -927,21 +927,32 @@ state main() {
 - **A state with exits can go to itself, or wait,** without losing them. `goto S(…, ..)` from S
   with no `then` hands the same pending return on, and so does an arm that goes back to its own
   state (E0420 if either writes a `then`), or exits it.
-- **What's saved.** A `goto … then` saves, with the target's arguments, the site it came from
-  (one word) and the caller values its arms use; if the caller has exits of its own pending, it
-  saves that return too. Each state with exits has one return area, sized to the largest site.
-  `exit` dispatches on the site word to that site's arm, in one journaled save, and the return is
-  used up. A cycle of `goto … then` through arms would need unbounded memory, so it's an error
-  (E0425). `moonshot report` lists each state's area and what each site saves.
+- **What's saved.** A `goto … then` saves, with the target's arguments, the site it came from:
+  one word in the target. The caller's values its arms use stay where they are, in the caller's
+  workspace, and the arms read them there, in place; so does the return an arm keeps, when the
+  caller has exits of its own pending. Nothing writes the caller's workspace while the return
+  is pending: only the caller's own body does, or a save into it. Going back into the caller
+  with a `then` from the target, or from anything it goes to with one, is a cycle (E0425,
+  below), and any other way on, a plain `goto` to another state (even the caller, which then runs
+  afresh), `done`, `abort` or `restart`, drops the return, so none of its arms runs
+  (tests/programs/restart/arm_caller_reentered.moon). The arm's own `goto` back into the caller,
+  if any, is the first save that can write what it reads, so it copies an argument that reads
+  another of the caller's parameters to a staging word first, as a `goto` to itself does
+  (arm_swaps.moon). `exit` dispatches on the site word to that site's arm, saving the exit's
+  values into the arm's parameters in one journaled save, and the return is used up. A cycle of
+  `goto … then` through arms would need unbounded memory, so it's an error (E0425). `moonshot
+  report` lists what each site saves.
 - **Restarts.** A restart in the target runs the target again with its return; one in the exit's
   save runs the target again if the save hadn't finished and the arm if it had, with the same
   values, like any journaled `goto`; one in the arm runs the arm again. The programs in
   tests/programs/restart/exits_*.moon and exit_from_arm.moon force a GOJAM at each.
 
-Lowering: arms are HIR states pushed after the declared ones; in MIR a state with exits (and an
-arm that keeps one) takes two hidden parameters after its own, `$site` and `$return` (a
-`words<n>` area read and written by part), and `exit` is a chain of `$site == i` branches, each a
-`goto` to that site's arm.
+Lowering: arms are HIR states pushed after the declared ones; in MIR a state with exits takes a
+hidden parameter after its own, `$site`, and `exit` is a chain of `$site == i` branches, each a
+`goto` to that site's arm. An arm's parameters are the exit's values, then what it captures and
+the `$site` it keeps, read in place (`Body.in_place`): each names the slot of the state the arm
+is written in (or that state's own home, for a nested arm), no `goto` writes it, and it takes no
+words of the arm's workspace.
 
 ## 7. Waiting: `wait` and `wait_until`
 
@@ -965,7 +976,7 @@ state wait_until (time: time) exits { reached, } { … }
   argument's name; inside, the parameter is `deadline`.
 - `wait_until(time: t)` takes a `time` (E0118), and saves it as it is.
 - **The deadline is the wait's parameter**, saved by the `goto` into it like any argument, with
-  the arm's site and the caller's values the arm reads (6.7). The wait's entry waits until it: a
+  the arm's site; the arm reads the caller's values in place (6.7). The wait's entry waits until it: a
   Waitlist wake task, then `JOBSLEEP`; the task does `JOBWAKE`. That's what Luminary's `DELAYJOB`
   does, but `DELAYJOB` has only 3 slots and takes a relative delay, so the runtime does it
   directly. Each pending wait uses one Waitlist slot (section 12.4). If the time has passed, the
@@ -975,9 +986,9 @@ state wait_until (time: time) exits { reached, } { … }
   doesn't start from zero. **A restart after the wait exits runs the arm without waiting
   again**: the exit's save has moved the job on.
 - The arm is a state like any other, so what it goes to after the wait has no wake time and no
-  wait of its own: a state waits only by going to `wait` or `wait_until`. An arm knows what it
-  captured only by its type, so a check range analysis removes before the wait can come back
-  in the arm (16.7).
+  wait of its own: a state waits only by going to `wait` or `wait_until`. Range analysis knows
+  what an arm captured as the caller knew it at its `goto`s, since the arm reads it in place, so
+  a check removed before the wait stays removed in the arm (16.7).
 - `wait` and `wait_until` are names a program can't use for its own states (E0101), and
   `goto S(…) after d` and `goto S(…) at t`, the old way to wait, are errors that show the new one
   (E0816).
@@ -1984,32 +1995,28 @@ middle of a save. The harness gets the labels of the named points from the compi
 
 `goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tick_at: tick_at +
 1s)` from 16.2 is two gotos. The first, in `countdown`'s body, goes into `wait_until`: its save
-copies `tick_at` into `wait_until`'s `time`, with the site's number and the values the arm reads
-(`remaining` and `tick_at`) in its return area. `wait_until`'s entry is `DCA WAITUNTIL.TIME; TC
-SLEEPUNT`, and its `exit reached` saves those values into the arm's parameters and enters the
-arm, `countdown.then.reached`. The second `goto`, in the arm, is the one below, in generated
-assembly: what the compiler makes of tests/programs/restart/ex16_2.moon, 16.2's phase-3 form
-(which adds 2 cs, not 1 s), with readable labels in place of its generated ones (a test checks the
-two match, but for the labels). The job is in restart group 1, the only one until phase 4. The
+copies `tick_at` into `wait_until`'s `time`, and the site's number into its site word.
+`wait_until`'s entry is `DCA WAITUNTIL.TIME; TC SLEEPUNT`, and its `exit reached` enters the arm,
+`countdown.then.reached`, which reads `remaining` and `tick_at` in place, from `countdown`'s
+workspace: nothing writes it while the job waits (6.7). The second `goto`, in the arm, is the one
+below, in generated assembly: what the compiler makes of tests/programs/restart/ex16_2.moon,
+16.2's phase-3 form (which adds 2 cs, not 1 s), with readable labels in place of its generated
+ones (a test checks the two match, but for the labels). The job is in restart group 1, the only
+one until phase 4. The
 `CA`/`TS` pair that copies `display_value` is 16.2's shared data, which ex16_2 doesn't have; the
 test leaves those two lines out, by name.
 
 ```
-                # 1. stage (interruptible; reads the arm's parameters): the arguments, each in
-                #    its own staging word
-ARM.ENTRY       CAE     ARM.REMAINING
-                AD      NEGONE                 # remaining - 1, checked: the arm knows remaining
-                TS      ARM.ARG.REMAINING      #   only as an int (see below)
-                TCF     ARM.TICK
-                TC      LIMIT                  # overflow: the saturated value, then the alarm
-                XCH     ARM.ARG.REMAINING
-                TC      CHKFAIL
-                OCT     03001
-ARM.TICK        EXTEND
+                # 1. stage (interruptible; reads countdown's parameters, which the save
+                #    routine writes): the arguments, each in its own staging word
+ARM.ENTRY       CAE     CDWN.REMAINING         # the arm reads countdown's own words
+                AD      NEGONE                 # remaining - 1, unchecked: the arm knows
+                TS      ARM.ARG.REMAINING      #   remaining >= 1, as countdown did (see below)
+                EXTEND
                 DCA     TWOCS
                 DXCH    ARM.ARG.TICKAT
                 EXTEND
-                DCA     ARM.TICKAT
+                DCA     CDWN.TICKAT
                 DAS     ARM.ARG.TICKAT         # tick_at + 2cs, checked: A is the overflow
                 EXTEND
                 BZF     ARM.AGREE
@@ -2054,9 +2061,10 @@ what the first did: it reads only staging words, never a parameter it writes. A 
 the job sleeps lands on `wait_until`'s entry, whose phase the first `goto`'s save set, and re-arms
 the wait from the saved `time`: nothing the arm's save writes (tests/programs/restart/wake_kept.moon).
 
-`remaining - 1` keeps its check here: in `countdown`'s body range analysis knows `remaining >= 1`
-at the `goto`, but the arm is a state of its own, and it knows a value it captured only by its
-type. With no wait, `goto countdown(remaining: remaining - 1, ..)` has no check.
+`remaining - 1` has no check here: in `countdown`'s body range analysis knows `remaining >= 1`
+at the `goto`, and the arm reads `remaining` in place, where nothing changes it before the arm
+runs, so the analysis starts the arm with what `countdown`'s slot held at its `goto`s. `tick_at +
+2cs` keeps its check, since `tick_at` is known only by its type.
 
 Phase numbers are 7 bits and written in octal (4.7 is followed by 4.10). An even phase is a double
 restart-table entry, with two restart points, so a state's single entry uses an odd phase.

@@ -167,9 +167,10 @@ fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
     });
     let slots = body
         .slots
-        .iter()
-        .map(|decl| FrameSlotInfo {
-            words: words(decl.ty),
+        .iter_enumerated()
+        // An arm's parameter read in place takes no words: it is its caller's slot.
+        .map(|(s, decl)| FrameSlotInfo {
+            words: if body.in_place(s).is_some() { 0 } else { words(decl.ty) },
             what: match decl.kind {
                 SlotKind::Param(name) => SlotUse::Param(name),
                 SlotKind::Local(name) | SlotKind::Var(name) => SlotUse::Local(name),
@@ -385,8 +386,17 @@ impl Lowerer<'_> {
         })
     }
 
+    /// A slot of this body's frame, or, for an arm's parameter read in place, the caller's
+    /// slot it reads.
     fn slot(&self, slot: SlotId) -> Operand {
-        self.frame(FrameSlot::Mir(slot))
+        match self.body.in_place(slot) {
+            Some(at) => Operand::Slot(SlotRef {
+                instance: self.instance_of[at.body],
+                slot: FrameSlot::Mir(at.slot),
+                word: 0,
+            }),
+            None => self.frame(FrameSlot::Mir(slot)),
+        }
     }
 
     /// Scratch word `word` of this body's frame, which then has at least `words` of them.
@@ -1280,10 +1290,11 @@ impl Lowerer<'_> {
                 word: 0,
             })
         };
-        let to_self = state == self.id;
-        for (i, (arg, param)) in args.iter().zip(self.mir.bodies[state].params()).enumerate() {
-            if !(to_self && *arg == mir::Operand::Slot(SlotId::new(i))) {
-                self.copy(arg, to(FrameSlot::Mir(param)), span);
+        for (arg, param) in args.iter().zip(self.mir.bodies[state].saved_params()) {
+            let dst = to(FrameSlot::Mir(param));
+            let onto_itself = matches!(arg, mir::Operand::Slot(_)) && self.memory(arg) == dst;
+            if !onto_itself {
+                self.copy(arg, dst, span);
             }
         }
         let phase = self.program.phases[&Label::Entry(target)];

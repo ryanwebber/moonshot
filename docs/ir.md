@@ -386,7 +386,9 @@ reports is about paths.
 - **States** (semantics 6.1). A state is its parameters: they are the first slots of its
   `Body`, as a sub's are, and nothing in the body writes them (E0111; the verifier checks it
   too). A restart keeps them and nothing else, so the body starts again from them. Locals are
-  scratch. Range analysis knows a state's parameter, like a `var`, only by its type's range.
+  scratch. Range analysis knows a state's parameter, like a `var`, only by its type's range,
+  but for an arm's parameter read in place (`Body.in_place`, semantics 6.7), which it knows by
+  what the caller's slot held at the caller's `goto`s.
 - **`goto S(a: x)`** is `Terminator::GotoState { state, args }`, with the arguments in
   `S`'s parameter order, evaluated in the old state, as for a call. `goto S(a: x, ..)` reached
   MIR as a `goto` that gives each other parameter as itself (resolve did that, and keeps `..` to

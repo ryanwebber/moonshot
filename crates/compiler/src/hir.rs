@@ -1625,7 +1625,7 @@ impl Verifier<'_> {
                 let comparable = match self.types.get(lhs.ty) {
                     Ty::Num(_) => true,
                     Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) | Ty::Words(_) => false,
+                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));

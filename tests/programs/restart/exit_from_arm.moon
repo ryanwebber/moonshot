@@ -1,5 +1,5 @@
 // An arm's `exit` takes its home's pending return: `poll`'s arm of `wait` exits `ready` itself,
-// so the return rides in `wait`'s area and the arm hands it to `main`'s arm. A restart in the
+// reading the return where `poll` keeps it, and the exit goes to `main`'s arm. A restart in the
 // arm before the exit, as it exits, or as `main`'s arm is entered keeps it.
 // expect: TESTW0 = 3
 // expect: TESTW1 = 7

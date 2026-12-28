@@ -7,14 +7,16 @@
 //! - a failed check goes on with the saturated value (the continue policy), so a result is always
 //!   in its type's representation;
 //! - a parameter, a call's result and a `var` are known only by their types' ranges (semantics
-//!   3.2), and a slot an `@asm` names by its representation's;
+//!   3.2), and a slot an `@asm` names by its representation's; but an arm's parameter read in
+//!   place holds what its caller's slot held at one of the caller's `goto`s, since nothing
+//!   writes it between that `goto`'s save and the arm (`exits`), and is known by that;
 //! - every other slot holds exactly the value last written to it.
 //!
 //! The intervals are in units of each slot's representation, and the ideal results of operations
 //! (before any check) are worked out with the arithmetic model, `agc::arith::fixed`, at the
 //! corners of their operands' intervals: each operation moves one way as each operand grows.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use agc::arith::{
     self, Fixed, Precision,
@@ -28,7 +30,9 @@ use syntax::{
 use crate::{
     alarm::Check,
     hir::{ArithOp, CmpOp, Guard},
-    mir::{AsmOperand, BlockId, Body, BodyId, Cond, Const, Mir, Operand, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator},
+    mir::{
+        AsmOperand, BlockId, Body, BodyId, Cond, Const, InPlace, Mir, Operand, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
+    },
     types::{Num, Ty, TyId, Types},
 };
 
@@ -211,16 +215,28 @@ impl Facts {
     }
 }
 
-/// Analyses every body.
+/// Analyses every body, each after the bodies whose slots its parameters are read in place
+/// from (MIR builds an arm after its caller).
 #[must_use]
 pub fn analyse(mir: &Mir, types: &Types) -> Facts {
     let mut checks = Vec::new();
+    // What each slot read in place can hold when its arm starts, once its body is analysed.
+    let mut kept: HashMap<InPlace, Option<Interval>> = mir
+        .bodies
+        .iter()
+        .flat_map(|b| b.in_place.iter().map(|&at| (at, None)))
+        .collect();
     let bodies = mir
         .bodies
         .iter_enumerated()
         .map(|(id, body)| {
             let mut a = Analysis::new(types, body);
-            a.solve();
+            a.solve(|s| body.in_place(s).and_then(|at| kept[&at]));
+            for (at, value) in &mut kept {
+                if at.body == id {
+                    *value = a.at_gotos(at.slot);
+                }
+            }
             a.facts(id, &mut checks)
         })
         .collect();
@@ -308,15 +324,17 @@ impl<'a> Analysis<'a> {
         self.types.get(ty).num().expect("the MIR verifier checked this is a number")
     }
 
-    /// The fixpoint: every block's entry, from the body's.
-    fn solve(&mut self) {
+    /// The fixpoint: every block's entry, from the body's. `given` knows what a parameter read
+    /// in place can hold.
+    fn solve(&mut self, given: impl Fn(SlotId) -> Option<Interval>) {
         let start: Env = self
             .body
             .slots
             .iter_enumerated()
             .map(|(s, decl)| match decl.kind {
-                // A parameter holds what a call or a saved `goto` gave it, in its range.
-                SlotKind::Param(_) => self.declared(s),
+                // A parameter holds what a call or a saved `goto` gave it, in its range, or what
+                // the slot it's read in place from held.
+                SlotKind::Param(_) => given(s).unwrap_or_else(|| self.declared(s)),
                 _ => self.full(s),
             })
             .collect();
@@ -337,6 +355,23 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
+    }
+
+    /// What `slot` can hold where the body ends in a `goto` to a state, or `None` if it reaches
+    /// none: what an arm that reads it in place starts with.
+    fn at_gotos(&self, slot: SlotId) -> Option<Interval> {
+        let mut values = self.body.blocks.iter_enumerated().filter_map(|(b, block)| {
+            let Terminator::GotoState { .. } = block.term else {
+                return None;
+            };
+            let mut env = self.entry[b].clone()?;
+            for stmt in &block.stmts {
+                self.stmt(&mut env, stmt, &mut |_, _, _| {});
+            }
+            Some(env[slot])
+        });
+        let first = values.next()?;
+        Some(values.fold(first, Interval::hull))
     }
 
     /// Merges `env` into `target`'s entry, widening it once it has grown often enough. Whether

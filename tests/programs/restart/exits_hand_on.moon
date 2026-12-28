@@ -1,5 +1,5 @@
 // A state with exits hands its pending return on across waits: `poll` goes to `wait`, whose one
-// arm comes back with `..` and no `then`, so `poll`'s return rides in `wait`'s area and back.
+// arm comes back with `..` and no `then`, so `poll`'s return stays in `poll`, where the arm reads it.
 // A restart while `wait` sleeps, in the arm's goto back to `poll`, or in `poll`'s exit, keeps it.
 // expect: TESTW0 = 3
 // expect: TESTW1 = 7

@@ -17,7 +17,7 @@ use crate::{
     hir::{Guard, Hir},
     mir::{BodyId, Mir},
     symbol::Interner,
-    types::{Num, Types},
+    types::Num,
 };
 
 /// What one build of a program found.
@@ -50,7 +50,7 @@ pub struct ReturnSite {
     pub at: Location,
     /// The state or arm it's in.
     pub body: String,
-    /// What it saves, with the words of each.
+    /// What it saves, with the words of each: 0 for what its arms read in place.
     pub saved: Vec<(Saved, u32)>,
 }
 
@@ -87,7 +87,7 @@ fn location(sources: &SourceMap, span: Span) -> Location {
 
 /// The returns of a program: each state with exits, and its sites.
 #[must_use]
-pub fn returns(hir: &Hir, returns: &Returns, types: &Types, interner: &Interner, sources: &SourceMap) -> Vec<ReturnArea> {
+pub fn returns(hir: &Hir, returns: &Returns, interner: &Interner, sources: &SourceMap) -> Vec<ReturnArea> {
     hir.fns
         .iter_enumerated()
         .filter(|(_, f)| !f.exits.is_empty())
@@ -98,13 +98,11 @@ pub fn returns(hir: &Hir, returns: &Returns, types: &Types, interner: &Interner,
                 .map(|site| {
                     let caller = &hir.fns[site.caller];
                     let mut saved = vec![(Saved::Site, 1)];
-                    for &(local, _) in &site.saved {
-                        let local = &caller.locals[local];
-                        saved.push((Saved::Value(interner.get(local.name).to_string()), types.words(local.ty)));
+                    for &local in &site.reads {
+                        saved.push((Saved::Value(interner.get(caller.locals[local].name).to_string()), 0));
                     }
-                    if site.ret.is_some() {
-                        let words = 1 + returns.area(site.home).map_or(0, |ty| types.words(ty));
-                        saved.push((Saved::Return(hir.qualified_name(site.home, interner)), words));
+                    if site.hands_on {
+                        saved.push((Saved::Return(hir.qualified_name(site.home, interner)), 0));
                     }
                     ReturnSite {
                         at: location(sources, site.span),
@@ -115,7 +113,7 @@ pub fn returns(hir: &Hir, returns: &Returns, types: &Types, interner: &Interner,
                 .collect();
             ReturnArea {
                 state: hir.qualified_name(id, interner),
-                words: 1 + returns.area(id).map_or(0, |ty| types.words(ty)),
+                words: 1,
                 sites,
             }
         })
@@ -290,7 +288,14 @@ impl Report {
                 plural(r.words as usize, "word", "words")
             );
             for site in &r.sites {
-                let saved: Vec<String> = site.saved.iter().map(|(what, words)| format!("{what} {words}")).collect();
+                let saved: Vec<String> = site
+                    .saved
+                    .iter()
+                    .map(|(what, words)| match words {
+                        0 => format!("{what} in place"),
+                        n => format!("{what} {n}"),
+                    })
+                    .collect();
                 let _ = writeln!(
                     out,
                     "    {}:{}:{} in {}: {}",

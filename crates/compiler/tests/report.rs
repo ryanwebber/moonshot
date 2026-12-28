@@ -180,3 +180,35 @@ fn example_16_1() {
         "}
     );
 }
+
+/// An arm reads what it captures in place, so range analysis starts it with what the caller
+/// knew at its `goto`: past the `if`, `n` is at least 1, and `n - 1` in the arm can't overflow.
+/// `m`, captured where it may be anything, keeps its check.
+#[test]
+fn an_arm_knows_its_captures_as_the_caller_did() {
+    const ARM: &str = indoc! {"
+        state main () {
+            goto count(n: 5, m: 0);
+        }
+
+        state count (n: int, m: int) {
+            if n <= 0 {
+                $tests::exit_with(value: m);
+                done;
+            }
+            goto wait(for: 2cs) then goto count(n: n - 1, m: m - 1);
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", ARM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let report = c.report().expect("the analyses ran");
+    let in_arm: Vec<&str> = report
+        .checks
+        .iter()
+        .filter(|c| c.body == "count.then.elapsed")
+        .map(|c| c.source.as_str())
+        .collect();
+    assert_eq!(in_arm, ["m - 1"]);
+}
