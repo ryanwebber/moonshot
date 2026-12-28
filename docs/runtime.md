@@ -27,6 +27,7 @@ what a program must supply, how the compiler calls it, and where it departs from
 | `constants.agc`, `stubs.agc` | Constants Luminary kept elsewhere, and handlers for the interrupts whose Luminary programs aren't here yet (they resume). |
 | `clock.agc` | `CLOCKNOW`, for `$clock::now`. |
 | `check.agc` | `CHKFAIL`, where compiled code goes when a runtime check fails. |
+| `abort.agc` | `ABTSTAGE` and `ABTCOMIT`, for `goto abort`: stage what `FAILREG` will hold with the code, then, in the save, copy it in and light PROG (section 6). |
 | `interface.moon` | What the compiler knows about all of it (section 5). |
 
 The source is virtualagc's `Luminary099`, at the commit `scripts/install-agc-tools.sh` pins.
@@ -78,7 +79,7 @@ and then defines:
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
 `RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`), a `PROGSTRT` that sets group 1 to phase 3 with `PHSCHNGX` and starts `SYSMAIN` as a `NOVAC` job at priority 20, a
 `PROGSAFE` that does nothing, and restart tables with group 1's 3SPOT entries (phase 3 restarts
-`SYSMAIN`, phase 5 and up each a state's entry, then `SYSEXIT`, all
+`SYSMAIN`, phase 5 and up each a state's entry, then `SYSABORT` if the program has a `goto abort`, then `SYSEXIT`, all
 as `NOVAC` jobs at priority 20) and every other group at `NOSPOT`. Each `goto`'s save routine,
 and `SYSSAVE0` for `done` (the last phase, whose restart goes to `SYSEXIT`), is the only other
 place the program changes phase (docs/ir.md, "A `goto`"). It also has what
@@ -216,6 +217,16 @@ Beyond the adaptations, the cuts change these behaviours. Each is marked `MOONSH
   (semantics 10.2). It no longer sets phase 4.35: the restart tables are the program's, so the
   runtime has no spot of its own. A restart in the middle of an abort resumes the groups as they
   were, and the program meets its abort again.
+- **`goto abort` is a save, not `POODOO`.** Luminary's `ABORT` records its code with `ALARM` and
+  goes to P00 at once; a GOJAM between the two records it again, or not at all. The state calls
+  `ABTSTAGE` with the code after the call (an `OCT`), which works out in `ABTREG` what `FAILREG`
+  will hold, appending as `ALARM` does, and returns past the code. Running it again starts from
+  the same `FAILREG`, so it stages the same words. The save routine then calls `ABTCOMIT`, which
+  copies `ABTREG` into `FAILREG` and lights PROG (`DSPTAB +11D`, as `PROGLARM` does), and changes
+  to the `SYSABORT` phase, so a GOJAM in the routine runs it again and one after it runs only
+  `SYSABORT`. That runs PROGSAFE and, until phase 4 brings P00, ends at the test runtime's `EXIT`.
+  `ABTREG` is three words of unswitched erasable, after `FSTRTPND`. `goto restart` is Luminary's
+  `BAILOUT`, as Luminary has it.
 - **Alarm 1110** is new: a restart loop or a fresh start that never finishes.
 - **Power-up records no alarm.** At power-up the phase tables are all zero, which Luminary takes
   for a failure: alarm 1107 and a fresh start, after which the crew's DSKY fresh start (`SLAP1`)

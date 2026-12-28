@@ -8,8 +8,10 @@ use syntax::{
 
 use super::{VerifyError, Where};
 use crate::{
-    Compilation, Options, compile,
-    hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, ModuleId, ModuleName, StmtKind},
+    Compilation, Options,
+    alarm::AlarmCode,
+    compile,
+    hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, ModuleId, ModuleName, RuntimeState, StmtKind},
     lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
     mir::{self, BodyId, Cond, Mir, Part, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     symbol::Symbol,
@@ -355,6 +357,22 @@ fn hir_a_sub_has_no_goto() {
 }
 
 #[test]
+fn hir_a_sub_has_no_goto_abort() {
+    hir_breaks(TWICE, "a sub has a goto", |h| {
+        let span = fun(h, TWICE).body.stmts[0].span;
+        fun(h, TWICE).body.stmts.insert(
+            0,
+            hir::Stmt {
+                kind: StmtKind::GotoRuntime {
+                    state: RuntimeState::Abort,
+                    alarm: AlarmCode::new(0o4001).unwrap(),
+                },
+                span,
+            },
+        );
+    });
+}
+#[test]
 fn hir_a_goto_waits_until_a_time() {
     hir_breaks(MAIN, "a goto waits until something that isn't a `time`", |h| {
         goto_in_main(h, MAIN);
@@ -579,6 +597,17 @@ fn mir_a_sub_has_no_goto() {
     });
 }
 
+#[test]
+fn mir_a_sub_has_no_goto_restart() {
+    mir_breaks(Some(EXIT_WITH), "a sub has a goto", |m| {
+        let span = term(m, EXIT_WITH).span();
+        *term(m, EXIT_WITH) = Terminator::GotoRuntime {
+            state: RuntimeState::Restart,
+            alarm: AlarmCode::new(0o4001).unwrap(),
+            span,
+        };
+    });
+}
 #[test]
 fn mir_a_goto_gives_the_states_parameters() {
     mir_breaks(Some(MAIN), "goto to body0 has the wrong number of arguments", |m| {
@@ -895,16 +924,20 @@ fn lir_save_takes_a_save_routine() {
 
 #[test]
 fn lir_a_restart_enters_a_state() {
-    lir_breaks(None, "a restart goes to i1, which isn't a state, the start or the end", |l| {
-        l.restarts[1] = Label::Entry(InstanceId::new(TWICE));
-    });
+    lir_breaks(
+        None,
+        "a restart goes to i1, which isn't a state, the start, the abort state or the end",
+        |l| {
+            l.restarts[1] = Label::Entry(InstanceId::new(TWICE));
+        },
+    );
 }
 
 #[test]
 fn lir_a_restart_goes_only_to_an_entry() {
     lir_breaks(
         None,
-        "a restart goes to i0.bb0.checkpoint, which isn't a state, the start or the end",
+        "a restart goes to i0.bb0.checkpoint, which isn't a state, the start, the abort state or the end",
         |l| {
             l.restarts[1] = Label::Checkpoint(InstanceId::new(MAIN), mir::BlockId::new(0));
         },

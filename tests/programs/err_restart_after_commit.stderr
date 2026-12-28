@@ -1,0 +1,11 @@
+error[E0412]: `pulse` could fire twice
+ --> tests/programs/err_restart_after_commit.moon:6:5
+  |
+6 |     commit pulse(n: n);
+  |     ^^^^^^^^^^^^^^^^^^ committed here
+7 |     goto restart(alarm: 0o4001);
+  |     --------------------------- this restarts the computer, and a restart would run `main` again from the top
+  |
+  = help: after a `commit`, `goto abort(alarm: code)` instead: an abort runs nothing again
+
+error: could not compile: 1 error

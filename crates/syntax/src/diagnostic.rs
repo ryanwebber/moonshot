@@ -193,6 +193,9 @@ codes! {
     /// A `requires` written without its braces, `requires a`, or a second `requires` clause: a
     /// state has one, `requires { a, b }`.
     RequiresClause = "E0814",
+    /// `goto abort(…)` or `goto restart(…)` with `after` or `at`: the runtime's states don't
+    /// wait.
+    GotoRuntimeWaits = "E0815",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

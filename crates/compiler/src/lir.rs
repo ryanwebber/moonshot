@@ -143,6 +143,8 @@ pub enum StartLabel {
     Done,
     /// The save routine of `done`.
     DoneSave,
+    /// The abort state, which a `goto abort` enters: the program's safe state, then `Exit`.
+    Abort,
     /// Where the program goes when it is done.
     Exit,
 }
@@ -154,6 +156,7 @@ impl StartLabel {
             StartLabel::Main => agc::runtime::SYSMAIN,
             StartLabel::Done => agc::runtime::SYSDONE,
             StartLabel::DoneSave => "SYSSAVE0",
+            StartLabel::Abort => "SYSABORT",
             StartLabel::Exit => agc::runtime::SYSEXIT,
         }
     }
@@ -419,7 +422,14 @@ impl Lir {
                                 prev,
                                 Item::Insn {
                                     op: Op::Tc,
-                                    operand: Operand::Runtime(Symbol::Chkfail | Symbol::Alarm | Symbol::Save | Symbol::Phschngx),
+                                    operand: Operand::Runtime(
+                                        Symbol::Chkfail
+                                            | Symbol::Alarm
+                                            | Symbol::Save
+                                            | Symbol::Phschngx
+                                            | Symbol::Abtstage
+                                            | Symbol::Bailout,
+                                    ),
                                     ..
                                 }
                             )
@@ -456,13 +466,13 @@ impl Lir {
         for label in &self.restarts {
             let enters = match label {
                 Label::Entry(i) => self.instances.get(*i).is_some_and(|b| b.kind == BodyKind::State),
-                Label::Start(StartLabel::Main | StartLabel::Exit) => true,
+                Label::Start(StartLabel::Main | StartLabel::Abort | StartLabel::Exit) => true,
                 _ => false,
             };
             if !enters || !defined.contains(label) {
                 errors.push(VerifyError::new(
                     Where::Lir(None),
-                    format!("a restart goes to {label}, which isn't a state, the start or the end"),
+                    format!("a restart goes to {label}, which isn't a state, the start, the abort state or the end"),
                 ));
             }
         }
@@ -478,15 +488,16 @@ impl Lir {
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
                 errors.push(fail("doesn't start with its entry label"));
             }
-            // The next body follows in memory, so running off the end would run into it.
-            let last = body.items.iter().rev().find(|item| !matches!(item, Item::Label(_)));
-            let ends = matches!(
-                last,
-                Some(Item::Insn {
-                    op: Op::Tcf | Op::Return,
-                    ..
-                })
-            );
+            // The next body follows in memory, so running off the end would run into it. `BAILOUT`
+            // doesn't return past its code.
+            let mut code = body.items.iter().rev().filter(|item| !matches!(item, Item::Label(_)));
+            let ends = match (code.next(), code.next()) {
+                (Some(Item::Insn { op, .. }), _) => matches!(op, Op::Tcf | Op::Return),
+                (Some(Item::Data(_)), Some(Item::Insn { op, operand, .. })) => {
+                    *op == Op::Tc && *operand == Operand::Runtime(agc::runtime::Symbol::Bailout)
+                }
+                _ => false,
+            };
             if !ends {
                 errors.push(fail("can run off its end"));
             }

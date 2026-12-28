@@ -286,6 +286,15 @@ are no `[values]`, initialisers, working copies of a state's values, `yield` or 
   where tasks and verbs can't go.
 - Hardware access for the first modules (`$clock`, `$lm`, `$lr`, `$dps`), with one writer per
   output.
+- **The abort state, whole** (semantics 6.6 and 10.2). `goto abort` and a failed check under
+  the `abort` policy end at the test runtime's `EXIT` until now. Phase 4 adds:
+  - the program's `safe:` sub, which the abort state runs, and the compile error for a program
+    that commands an output and names none;
+  - **the check that `safe:` is repeatable:** it calls only repeatable subs and makes only
+    repeatable output calls, with no `commit`. The rule is documented already; nothing enforces
+    it yet;
+  - `POODOO` and P00 after it, ending the program's other jobs, in place of `EXIT`;
+  - a restart program that GOJAMs inside `safe:` and checks the outputs end safe.
 
 **Where to focus**
 - **Concurrency errors explain both sides.** "`altitude_rate` is written by task `read_radar` and

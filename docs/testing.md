@@ -19,7 +19,7 @@ cargo test
   | `// expect-error: TEXT` | Compiling must fail, and the rendered diagnostics must contain `TEXT`. |
   | `// expect-error: 5:5 error[E0002]: unexpected` | Compiling must fail with an error whose primary span starts at line 5, column 5, and whose first line (`error[CODE]: message`) contains the text. |
   | `// expect-timeout: SECONDS` | The program must *not* reach `EXIT` within `SECONDS` of AGC time. |
-  | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. |
+  | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. `expect: PROGLITE = -16127` checks the PROG light is lit (`OCT 40400` in the lights word). |
   | `// restart-at: count.body, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a wait, or the middle of a save routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
   | `// on-error: continue` | Compile under this error policy, `abort` or `continue` (the compiler's `--on-error`). Any other value fails the test. Without it, `abort`. |
 
@@ -30,8 +30,9 @@ cargo test
   point, before the wait if it has one), `s.body` (each `goto` or `done` in the body, counted
   together, once the `goto`'s arguments and wake time are worked out: the body's work is done
   and none of it saved) and `s.save` (the save routines that enter `s`, from any state, the save
-  pending). `after N cycles` from a `save` hit lands inside the routine, which copies the wake
-  time first and then the arguments.
+  pending). A program with a `goto abort` has two more, `abort.entry` (the abort state's entry)
+  and `abort.save` (the save routines of its `goto abort`s). `after N cycles` from a `save` hit
+  lands inside the routine, which copies the wake time first and then the arguments.
   Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
   also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run once for each cycle from power-up to `EXIT` with a
   GOJAM at that cycle, it must still meet its `expect:` lines. By default the sweep is a smoke
@@ -39,7 +40,8 @@ cargo test
   restart-path labels, plus the cycle of each `restart-at:` line's GOJAM, so the hand-picked
   lines can't drift out of the sweep when codegen moves them; `MOONSHOT_SWEEP=full` runs every
   cycle. A GOJAM before power-up's fresh start has set the phase tables may leave alarm 01107,
-  which the sweep doesn't count against the program. Keep restart programs short in cycles: a
+  which the sweep doesn't count against the program: it drops it, and moves the program's own
+  alarms up a word (exact for up to two). Keep restart programs short in cycles: a
   full sweep is a run per cycle. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
   `ex16_6` against a runtime without the save-pending check, and must see it fail, its own
   mid-save `restart-at:` line included (Checkpoint D).

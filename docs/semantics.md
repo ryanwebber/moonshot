@@ -538,6 +538,8 @@ state countdown (remaining: int, tick_at: time) {
 | `goto S(…) after d` | Save, then wait `d`, then run `S`. Sugar for `at $clock::now() + d`. |
 | `goto S(…) at t` | Save, then wait until the mission time `t`, then run `S`. |
 | `goto S(…) else { … }` | Check `S`'s `requires` on the arguments first, and run the block instead if they don't meet it (section 6.5). |
+| `goto abort(alarm: c)` | Record the alarm, light PROG, make the outputs safe and end the program (section 6.6). |
+| `goto restart(alarm: c)` | Record the alarm and restart the computer: the state runs again from its entry (section 6.6). |
 | `done` | End the job. |
 
 - `goto` moves to another state of the same job, or to the same state. Every parameter gets an
@@ -776,8 +778,9 @@ state descent (alt: Altitude, rate: Rate, phase: Phase) requires { descending(ra
   arguments and the wake time are worked out, then the check runs, then the save. A failed check
   has saved nothing: the state the `goto` is in is still the current one.
 - **`goto S(…) else { … }` says what happens when the check fails.** The `else` runs instead of the
-  `goto`, and like Swift's `guard`, every path through it must leave the state, by `goto` or
-  `done` (E0812). `alarm(…)` isn't enough: it records the alarm and goes on (section 10.1).
+  `goto`, and like Swift's `guard`, every path through it must leave the state, by `goto` (to a
+  state, `abort` or `restart`, section 6.6) or `done` (E0812). `alarm(…)` isn't enough: it
+  records the alarm and goes on (section 10.1).
 
   ```moonshot
   goto descent(alt: a, rate: r, phase: Phase::Brake) else {
@@ -808,6 +811,43 @@ state descent (alt: Altitude, rate: Rate, phase: Phase) requires { descending(ra
   nothing. A check is a branch, not a failure (section 6.4): a `goto … else` after a committed
   action is fine, since both ways leave the state. What the check runs can still fail, such as
   an overflow in it that range analysis can't remove, and then E0412 applies as anywhere else.
+
+### 6.6 Ending on purpose: `goto abort` and `goto restart`
+
+Two states come with the runtime. Every program can name them without declaring them, and none
+can define a state or sub of either name (E0101):
+
+```moonshot
+goto abort(alarm: ALM_NO_LOCK);        // record the alarm, light PROG, make the outputs safe, end
+goto restart(alarm: ALM_SENSOR_HUNG);  // record the alarm and restart the computer on purpose
+```
+
+- **Each takes one argument, an alarm code,** with the same rules as `alarm(…)`: a program's own
+  code, as a literal or an `int` `const`, not the compiler's checks or the runtime's (E0602,
+  section 10.1). Neither waits (E0815), takes `..` (E0808) or has a `requires`, so an `else` on
+  either is E0813. Only a state can use them, like any `goto` (E0806).
+- **`goto abort` is a save into the runtime's abort state.** The state stages what `FAILREG` will
+  hold with the code added, as `ALARM` adds one, then saves like any `goto`: the save routine
+  copies the staged words into `FAILREG`, lights PROG, and changes the job's phase to the abort
+  state's. That state runs the program's `safe:` sub (section 10.2) and ends the program. A
+  restart before the save runs the state again, which stages the same words again; one after it
+  runs only the abort state, so the alarm is recorded once, wherever a GOJAM comes.
+- **`goto abort` is always safe after a `commit`.** Nothing after it runs the state again, so
+  nothing committed fires twice.
+- **`goto restart` is a software restart (`BAILOUT`).** It records the alarm and restarts every
+  active group from its current phase: the state runs again from its entry, with its saved
+  arguments. That's what the 1202s did on Apollo 11, but on purpose, for a fault a fresh run of the
+  state may clear. Since the state runs again, a `goto restart` after a `commit` is E0412, as any
+  failure there is: the restart would run the action again. Abort instead.
+- **A restart that comes back to the same `goto restart` loops,** so the state needs a condition
+  that changes across restarts, such as the clock or an input. More than three restarts with no save
+  between escalate to an abort with alarm 1110 (section 10.3).
+- **Both end a path,** so a `goto … else` block (section 6.5) may end in either.
+
+Until phase 4 brings `safe:` subs, P00 and the program's other jobs, the abort state runs an empty
+`safe:` and ends the program at the test runtime's `EXIT`, as `done` does (docs/runtime.md).
+`alarm(code)` and `check` stay what they were: they record an alarm and the state goes on (or not,
+by the error policy), where `goto abort` and `goto restart` always leave the state.
 
 ## 7. Waiting: `goto … at` and `after`
 
@@ -1186,6 +1226,12 @@ The compiled code is the same under both: only the runtime's `CHKPOL` differs.
 | `abort` | `POODOO` | put the outputs in the program's safe state (below), end the program's jobs and go to P00, with the alarm on the PROG light |
 | `continue` | `ALARM` | record the alarm and carry on with a defined substitute (below) |
 
+The `restart` and `abort` policies are a failed check doing what `goto restart(alarm: code)` and
+`goto abort(alarm: code)` do on purpose (section 6.6), with the check's code. That's the story
+the docs tell; the lowering is the runtime's: today a failed check under abort records its code
+and ends the program at the test runtime's `EXIT` (`CHKFAIL`), and phase 4 makes it the abort
+state's `safe:` sub and P00.
+
 The substitutes under `continue` are what `saturate` would have given:
 - overflow, a narrowing `as` and a failed division guard give the result saturated at the type's
   limit;
@@ -1214,6 +1260,12 @@ stopped, so it's the one exception to the one-writer rule for outputs. The value
 what the latches hold afterwards, so a restart in P00 re-issues the safe state, not the last
 flight command. A program that commands no outputs needs no `safe:`; one that does and has none
 is a compile error.
+
+**The `safe:` sub must be repeatable.** A GOJAM can land anywhere in it, and the restart path
+runs the abort state, so the sub, again from the top: what it commands has to come out the same
+however many times it starts. So it may call only repeatable subs and make only repeatable
+output calls (section 6.4), with no `commit`. This is the rule now; the compiler enforces it from
+phase 4, which brings `safe:` (docs/implementation-plan.md, phase 4).
 
 ### 10.3 Restart loop protection
 
@@ -1400,6 +1452,8 @@ part of a program is always visible and stays small.
 | `program` / `$program::change` | a major mode: `V37` dispatch, the PROG display, a journaled start and stop of its jobs; an ending job's group test on resume |
 | `noun`, `verb` | pinball noun tables and extended-verb dispatch |
 | `alarm` and the error policies | `ALARM`, `BAILOUT`, `POODOO`; on `abort`, the program's `safe:` sub first |
+| `goto abort(alarm: c)` | stage `FAILREG` with the code (`ABTSTAGE`), then a save whose routine copies it in and lights PROG (`ABTCOMIT`) and changes to the abort state's phase: the `safe:` sub, then (phase 4) `POODOO` |
+| `goto restart(alarm: c)` | `TC BAILOUT` with the code after it |
 | A cross-bank call | `BANKCALL`/`POSTJUMP`, chosen by the placement pass |
 
 ## 15. Implementation status and order of work

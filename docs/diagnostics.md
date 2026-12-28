@@ -19,7 +19,7 @@ the analyses.
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | E0006 | A `0o` number with a digit that isn't octal, or none | `err_bad_octal` |
 | **Names and types** | | |
-| E0101 | A name (a sub, a state or a `type`) is defined once in a module | `err_duplicate_function`, `err_type_items` |
+| E0101 | A name (a sub, a state or a `type`) is defined once in a module, and no sub or state takes the name of a runtime state, `abort` or `restart` (semantics 6.6) | `err_duplicate_function`, `err_type_items`, `err_define_runtime_state` |
 | E0102 | A program has a `state main` | `err_no_main` |
 | E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`, with a unit `sp<Bk, u>`, or a `type` item in the module) | `err_unknown_type`, `err_type_items` |
 | E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope, or a `const` | `err_unknown_name`, `err_const_unknown` |
@@ -75,7 +75,7 @@ the analyses.
 | **Effects and `commit`** | | |
 | E0410 | Calling a `once` sub, or running a plain `@asm`, takes `commit` where it happens: `commit f(…)` or a `commit { … }` block, inside `once` subs too (semantics 6.4) | `err_commit_missing` |
 | E0411 | A sub that commits an action is declared `once`: `sub f(…) once -> T` | `err_commit_in_repeatable_sub` |
-| E0412 | Nothing can fail between a committed action and the state's `goto` or `done`: no check range analysis keeps, no call to a sub that can fail. That includes the `goto`'s arguments and `at` time, later statements in the same `commit` block, and, in a `once` sub, what follows its action up to its `return` (semantics 6.4) | `err_could_fire_twice` |
+| E0412 | Nothing can fail between a committed action and the state's `goto` or `done`: no check range analysis keeps, no call to a sub that can fail. That includes the `goto`'s arguments and `at` time, later statements in the same `commit` block, and, in a `once` sub, what follows its action up to its `return` (semantics 6.4). A `goto restart` there is a failure too: the restart runs the state again (semantics 6.6) | `err_could_fire_twice`, `err_restart_after_commit` |
 | E0413 | The effects between a sub's `)` and `->` are known words (only `once` today), each written once; `repeatable` is the default and isn't written | `err_bad_effect` |
 | **Control flow** | | |
 | E0501 | A state ends with `done` or `goto`, never `return` | `err_return_in_state` |
@@ -86,7 +86,7 @@ the analyses.
 | E0506 | A `while` bound is at least 1 | `err_bad_bound` |
 | **Checks** | | |
 | E0601 | `saturate(e)` is around a `+`, `-`, `/` or `as`, and `wrap(e)` around a `+` or `-`, that doesn't already saturate or wrap | `err_nothing_to_saturate` |
-| E0602 | An `alarm` or `check` code that isn't a whole number written out, or that a program can't raise: 0, beyond 14 bits, or in the compiler's checks' block (030xx) or the runtime's (011xx, 012xx) | `err_bad_alarm_code`, `err_const_alarm_code` |
+| E0602 | An `alarm`, `check`, `goto abort` or `goto restart` code that isn't a whole number written out, or that a program can't raise: 0, beyond 14 bits, or in the compiler's checks' block (030xx) or the runtime's (011xx, 012xx) | `err_bad_alarm_code`, `err_const_alarm_code` |
 | E0603 | `clamp` with constant ends and `lo` above `hi` | `err_empty_clamp` |
 | **`match`** | | |
 | E0701 | A `match` is exhaustive: some arm matches every value of the scrutinee's type. The message lists what no arm covers | `err_match_not_exhaustive` |
@@ -99,9 +99,10 @@ the analyses.
 | E0809 | `goto` waits `after` a time or `at` one: `goto S() after 2s;`, `goto S() at t;` (semantics 6.3) | `err_goto_wait_word` |
 | E0810 | A state's `requires` is repeatable: it reads only the state's parameters and calls only repeatable subs, with no `commit`, `once` call or plain `@asm` (semantics 6.5) | `err_requires_not_repeatable` |
 | E0811 | A plain `goto` into a state with a `requires` must be proven to meet it, by range analysis or by an `if` around it that tests the same thing; otherwise write `goto S(…) else { … }` (semantics 6.5) | `err_requires_unproven` |
-| E0812 | Every path through a `goto … else` block leaves the state, by `goto` or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
+| E0812 | Every path through a `goto … else` block leaves the state, by `goto` (perhaps to `abort` or `restart`) or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
 | E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
 | E0814 | A state's `requires` is one braced list, `requires { a, b }`: not a bare `requires a`, and not given twice (semantics 6.5) | `err_requires_clause` |
+| E0815 | A `goto abort` or `goto restart` doesn't wait: no `after` or `at` (semantics 6.6) | `err_goto_runtime_waits` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

@@ -5,6 +5,6 @@ error[E0812]: this `else` can reach its end without leaving the state
   |     ^ a path gets here
   |
   = note: the `else` runs instead of the `goto`, so nothing may follow it
-  = help: end every path with `goto` or `done;`: `alarm(…)` records an alarm and goes on
+  = help: end every path with a `goto`, perhaps `goto abort(alarm: code)`, or `done;`: `alarm(…)` records an alarm and goes on
 
 error: could not compile: 1 error

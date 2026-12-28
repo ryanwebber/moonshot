@@ -20,7 +20,7 @@ use syntax::{
 use crate::{
     alarm::{AlarmCode, Check},
     effect::Effect,
-    hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, num_text},
+    hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, RuntimeState, num_text},
     symbol::{Interner, Symbol},
     types::{EnumId, Num, OptionLayout, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
@@ -443,6 +443,16 @@ pub enum Terminator {
         wake: Option<Operand>,
         span: Span,
     },
+    /// `goto abort(alarm: code)` or `goto restart(alarm: code)`, into a state the runtime
+    /// provides. An abort is a save, like `GotoState`'s, into the runtime's abort state: the save
+    /// records `alarm` and lights PROG, and the abort state runs the program's safe state, so a
+    /// restart after the save records nothing again. A restart is `BAILOUT`: it records `alarm`
+    /// and restarts the job in the state it's in, which runs again from its entry.
+    GotoRuntime {
+        state: RuntimeState,
+        alarm: AlarmCode,
+        span: Span,
+    },
     /// No path reaches here. `span` is where the code would fall through: the end of the
     /// body, for a block after the last `return`.
     Unreachable {
@@ -460,6 +470,7 @@ impl Terminator {
             Terminator::Return { .. }
             | Terminator::Done { .. }
             | Terminator::GotoState { .. }
+            | Terminator::GotoRuntime { .. }
             | Terminator::Unreachable { .. } => Vec::new(),
         }
     }
@@ -472,6 +483,7 @@ impl Terminator {
             | Terminator::Return { span, .. }
             | Terminator::Done { span }
             | Terminator::GotoState { span, .. }
+            | Terminator::GotoRuntime { span, .. }
             | Terminator::Unreachable { span } => *span,
         }
     }
@@ -825,7 +837,9 @@ impl BodyVerifier<'_> {
         match (term, body.kind) {
             (Terminator::Return { .. }, BodyKind::State) => return Err("a state returns".to_string()),
             (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
-            (Terminator::GotoState { .. }, BodyKind::Sub) => return Err("a sub has a goto".to_string()),
+            (Terminator::GotoState { .. } | Terminator::GotoRuntime { .. }, BodyKind::Sub) => {
+                return Err("a sub has a goto".to_string());
+            }
             _ => {}
         }
         for target in term.successors() {
@@ -898,7 +912,10 @@ impl BodyVerifier<'_> {
                     }
                 }
             }
-            Terminator::Goto { .. } | Terminator::Done { .. } | Terminator::Unreachable { .. } => {}
+            Terminator::Goto { .. }
+            | Terminator::Done { .. }
+            | Terminator::GotoRuntime { .. }
+            | Terminator::Unreachable { .. } => {}
         }
         Ok(())
     }
@@ -968,6 +985,7 @@ fn term_text(term: &Terminator, names: Names<'_>) -> String {
                 None => format!("goto state {state}({})", args.join(", ")),
             }
         }
+        Terminator::GotoRuntime { state, alarm, .. } => format!("goto {}(alarm: {alarm})", state.name()),
         Terminator::Unreachable { .. } => "unreachable".to_string(),
     }
 }

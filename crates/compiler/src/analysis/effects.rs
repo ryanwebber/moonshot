@@ -17,8 +17,8 @@ use crate::{
     alarm::Check,
     analysis::ranges::{Facts, Outcome, Point},
     effect::Effect,
-    hir::Guard,
-    mir::{BlockId, Body, BodyId, BodyKind, Mir, Stmt},
+    hir::{Guard, RuntimeState},
+    mir::{BlockId, Body, BodyId, BodyKind, Mir, Stmt, Terminator},
     symbol::Interner,
 };
 
@@ -29,6 +29,8 @@ enum Failure {
     Check(Check),
     /// A call to a sub that can fail.
     Call(BodyId),
+    /// A `goto restart`, which runs the state again from its entry on purpose.
+    Restart,
 }
 
 struct Rule<'a> {
@@ -88,6 +90,20 @@ impl Rule<'_> {
                         stmt: i,
                     };
                     self.failure(id, point, stmt).map(|failure| (point, failure, stmt.span().lo))
+                });
+                // A `goto restart` fails at the end of its block, after the statements.
+                let first = first.or_else(|| match &body.blocks[at.block].term {
+                    term @ Terminator::GotoRuntime {
+                        state: RuntimeState::Restart,
+                        ..
+                    } => {
+                        let point = Point {
+                            block: at.block,
+                            stmt: stmts.len(),
+                        };
+                        Some((point, Failure::Restart, term.span().lo))
+                    }
+                    _ => None,
                 });
                 match (first, found) {
                     (Some(f), Some((_, _, lo))) if f.2 >= lo => {}
@@ -162,8 +178,9 @@ pub fn check_once(mir: &Mir, facts: &Facts, interner: &Interner, diagnostics: &m
                     continue;
                 };
                 if reported.insert(at) {
-                    let failed = &body.blocks[at.block].stmts[at.stmt];
-                    diagnostics.emit(could_fire_twice(mir, body, interner, s, failed.span(), failure));
+                    let b = &body.blocks[at.block];
+                    let failed = b.stmts.get(at.stmt).map_or(b.term.span(), Stmt::span);
+                    diagnostics.emit(could_fire_twice(mir, body, interner, s, failed, failure));
                 }
             }
         }
@@ -185,6 +202,7 @@ fn could_fire_twice(mir: &Mir, body: &Body, interner: &Interner, action: &Stmt, 
         Failure::Check(Check::LoopBound) => "this loop can run out of its bound".to_string(),
         Failure::Check(Check::User(_)) => "this check can fail".to_string(),
         Failure::Call(callee) => format!("`{}` can fail", name(&mir.bodies[callee])),
+        Failure::Restart => "this restarts the computer".to_string(),
     };
     let again = match body.kind {
         BodyKind::State => format!("a restart would run `{}` again from the top", name(body)),
@@ -200,5 +218,8 @@ fn could_fire_twice(mir: &Mir, body: &Body, interner: &Interner, action: &Stmt, 
         "committed here",
     )
     .with_secondary(at, format!("{fails}, and {again}"))
-    .with_help("work out what can fail before the `commit`")
+    .with_help(match failure {
+        Failure::Restart => "after a `commit`, `goto abort(alarm: code)` instead: an abort runs nothing again",
+        _ => "work out what can fail before the `commit`",
+    })
 }

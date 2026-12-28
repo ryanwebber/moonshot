@@ -30,7 +30,7 @@ use syntax::{
 use crate::{
     alarm::{ANALYSIS_WRONG, Check},
     analysis::ranges::{Facts, Point},
-    hir::{ArithOp, CmpOp, Guard},
+    hir::{ArithOp, CmpOp, Guard, RuntimeState},
     lir::{
         CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Label, Lir, LirBody, Operand, SlotRef, SlotUse,
         StartLabel,
@@ -50,10 +50,23 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
     // The restart points, each with its phase, the next after the one before: `SYSMAIN`, then
-    // each state's entry, in body order, and last `SYSEXIT`, where a restart after `done` goes.
+    // each state's entry, in body order, then the abort state's if a `goto abort` enters it, and
+    // last `SYSEXIT`, where a restart after `done` goes.
+    let aborts = mir.bodies.iter().any(|body| {
+        body.blocks.iter().any(|b| {
+            matches!(
+                b.term,
+                Terminator::GotoRuntime {
+                    state: RuntimeState::Abort,
+                    ..
+                }
+            )
+        })
+    });
     let states = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State);
     let restarts: Vec<Label> = std::iter::once(Label::Start(StartLabel::Main))
         .chain(states.map(|b| Label::Entry(instance_of[b])))
+        .chain(aborts.then_some(Label::Start(StartLabel::Abort)))
         .chain(std::iter::once(Label::Start(StartLabel::Exit)))
         .collect();
     let ended = Lir::phase_word(restarts.len() - 1);
@@ -114,6 +127,14 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     // make it phase 0, which ends the group, and `ENDOFJOB`.)
     start.push(Item::Label(Label::Start(StartLabel::Done)));
     start.extend(save(Label::Start(StartLabel::DoneSave), None));
+    // The abort state: the program's safe state, which a restart runs again, and then the end.
+    // (Phase 4 makes it P00: the groups ended, and the computer idle.)
+    if aborts {
+        start.extend([
+            Item::Label(Label::Start(StartLabel::Abort)),
+            insn(Op::Tc, Operand::Runtime(Symbol::Progsafe), None),
+        ]);
+    }
     start.extend([
         Item::Label(Label::Start(StartLabel::Exit)),
         insn(Op::Tc, Operand::Runtime(Symbol::Exit), None),
@@ -1225,6 +1246,30 @@ impl Lowerer<'_> {
                 self.items.extend(save(Label::Save(self.instance, self.block), Some(*span)));
                 self.emit(Op::Tcf, Operand::Label(Label::Entry(self.instance_of[*state])), *span);
             }
+            Terminator::GotoRuntime {
+                state: RuntimeState::Abort,
+                alarm,
+                span,
+            } => {
+                // Like a `goto`: staging, for the alarm the save records (runtime/abort.agc),
+                // then the save into the abort state, which then starts.
+                self.place(Label::Checkpoint(self.instance, self.block));
+                self.emit(Op::Tc, Operand::Runtime(Symbol::Abtstage), *span);
+                self.items.push(Item::Data(Word::from_bits(alarm.get())));
+                self.gotos.push(self.block);
+                self.items.extend(save(Label::Save(self.instance, self.block), Some(*span)));
+                self.emit(Op::Tcf, Operand::Label(Label::Start(StartLabel::Abort)), *span);
+            }
+            Terminator::GotoRuntime {
+                state: RuntimeState::Restart,
+                alarm,
+                span,
+            } => {
+                // `BAILOUT` records the code after the call and restarts: it doesn't return.
+                self.place(Label::Checkpoint(self.instance, self.block));
+                self.emit(Op::Tc, Operand::Runtime(Symbol::Bailout), *span);
+                self.items.push(Item::Data(Word::from_bits(alarm.get())));
+            }
             Terminator::Unreachable { .. } => unreachable!("only reachable blocks are lowered"),
         }
     }
@@ -1234,12 +1279,24 @@ impl Lowerer<'_> {
     /// parameter; then the phase becomes the one whose restart enters the new state. It runs
     /// under `INHINT`, and again if a restart interrupts it, so it only copies, from what this
     /// state's body left, which nothing changes until the new state starts: a `goto` to itself
-    /// reads no parameter it writes (MIR's rule), and copies none as itself.
+    /// reads no parameter it writes (MIR's rule), and copies none as itself. A `goto abort`'s
+    /// copies what its staging left into `FAILREG`.
     fn save_routine(&mut self, block: BlockId) {
-        let Terminator::GotoState { state, args, wake, span } = &self.body.blocks[block].term else {
-            unreachable!("a save routine is a goto's");
+        let (state, args, wake, span) = match &self.body.blocks[block].term {
+            Terminator::GotoState { state, args, wake, span } => (*state, args, wake, *span),
+            Terminator::GotoRuntime {
+                state: RuntimeState::Abort,
+                span,
+                ..
+            } => {
+                self.place(Label::Save(self.instance, block));
+                self.emit(Op::Tc, Operand::Runtime(Symbol::Abtcomit), *span);
+                let phase = self.program.phases[&Label::Start(StartLabel::Abort)];
+                self.phase_change(phase, *span);
+                return;
+            }
+            _ => unreachable!("a save routine is a goto's"),
         };
-        let (state, span) = (*state, *span);
         self.place(Label::Save(self.instance, block));
         let target = self.instance_of[state];
         let to = |slot| {
@@ -1262,6 +1319,11 @@ impl Lowerer<'_> {
             }
         }
         let phase = self.program.phases[&Label::Entry(target)];
+        self.phase_change(phase, span);
+    }
+
+    /// The end of a save routine: the phase change to `phase`, and back to `SAVE`.
+    fn phase_change(&mut self, phase: Word, span: Span) {
         self.items.extend([
             insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), Some(span)),
             Item::Data(phase),

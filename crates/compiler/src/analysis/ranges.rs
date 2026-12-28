@@ -552,6 +552,7 @@ impl<'a> Analysis<'a> {
             Terminator::Return { .. }
             | Terminator::Done { .. }
             | Terminator::GotoState { .. }
+            | Terminator::GotoRuntime { .. }
             | Terminator::Unreachable { .. } => Vec::new(),
         }
     }

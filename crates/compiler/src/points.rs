@@ -10,10 +10,14 @@
 //!   saved. A state with several checkpoints has a label for each, and they count together.
 //! - `s.save`: the save routines that enter the state, from whichever state's `goto`. `SAVE` has
 //!   marked the save pending, and nothing is copied yet.
+//!
+//! And when a `goto abort` enters the runtime's abort state, `abort.entry`, its first
+//! instruction, and `abort.save`, the saves into it.
 
 use crate::{
+    hir::RuntimeState,
     layout::Layout,
-    lir::{Item, Label, Lir},
+    lir::{Item, Label, Lir, StartLabel},
     mir::{BodyKind, Mir, Terminator},
     symbol::Interner,
 };
@@ -69,6 +73,34 @@ pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner
             })
         });
         point(format!("{state}.save"), &mut saves);
+    }
+    // The abort state's, when a `goto abort` enters it: its entry, and the saves into it.
+    let abort_saves: Vec<String> = lir
+        .instances
+        .iter()
+        .flat_map(|source| {
+            source.items.iter().filter_map(move |item| match item {
+                Item::Label(label @ Label::Save(_, block)) => match mir.bodies[source.body].blocks[*block].term {
+                    Terminator::GotoRuntime {
+                        state: RuntimeState::Abort,
+                        ..
+                    } => Some(layout.name(label)),
+                    _ => None,
+                },
+                _ => None,
+            })
+        })
+        .collect();
+    if !abort_saves.is_empty() {
+        let entry = Label::Start(StartLabel::Abort);
+        points.push(RestartPoint {
+            name: "abort.entry".to_string(),
+            labels: vec![layout.name(&entry)],
+        });
+        points.push(RestartPoint {
+            name: "abort.save".to_string(),
+            labels: abort_saves,
+        });
     }
     points
 }

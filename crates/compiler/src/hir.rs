@@ -153,6 +153,37 @@ pub struct Stmt {
     pub span: Span,
 }
 
+/// A state the runtime provides, which every program can `goto` without declaring it (semantics
+/// 6.6). Its one parameter is an alarm code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuntimeState {
+    /// `goto abort(alarm: code)`: a save into the runtime's abort state, which records the code
+    /// once, lights PROG and runs the program's safe state. Nothing runs again after it.
+    Abort,
+    /// `goto restart(alarm: code)`: `BAILOUT`, a deliberate software restart. It records the
+    /// code, and the restart runs the state again from its entry.
+    Restart,
+}
+
+impl RuntimeState {
+    /// Its name, as a program writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            RuntimeState::Abort => "abort",
+            RuntimeState::Restart => "restart",
+        }
+    }
+
+    /// The runtime state a program names `name`, if any.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [RuntimeState::Abort, RuntimeState::Restart]
+            .into_iter()
+            .find(|state| state.name() == name)
+    }
+}
+
 pub enum StmtKind {
     /// `let` or `var`: the local's kind says which.
     Let {
@@ -206,6 +237,11 @@ pub enum StmtKind {
         /// `goto S(…) else { … }`: what runs instead when the arguments don't meet `S`'s
         /// `requires`. Only into a state with one.
         else_: Option<Block>,
+    },
+    /// `goto abort(alarm: code)` or `goto restart(alarm: code)`: only in a state.
+    GotoRuntime {
+        state: RuntimeState,
+        alarm: AlarmCode,
     },
     /// One instruction. `effect` is what it declares, `once` unless it says `effect: repeatable`:
     /// the compiler can't tell from an instruction whether a write is absolute or incremental.
@@ -743,6 +779,9 @@ impl Dumper<'_> {
                     self.braced(f, else_, depth);
                 }
             }
+            StmtKind::GotoRuntime { state, alarm } => {
+                let _ = write!(self.out, "goto {}(alarm: {alarm})", state.name());
+            }
             StmtKind::Asm { op, operand, effect } => {
                 match effect {
                     Effect::Once => self.out.push_str("@asm"),
@@ -1153,7 +1192,8 @@ impl Verifier<'_> {
             },
             StmtKind::Done if f.kind == FnKind::Sub => Err("a sub is done".to_string()),
             StmtKind::Done => Ok(()),
-            StmtKind::Goto { .. } if f.kind == FnKind::Sub => Err("a sub has a goto".to_string()),
+            StmtKind::Goto { .. } | StmtKind::GotoRuntime { .. } if f.kind == FnKind::Sub => Err("a sub has a goto".to_string()),
+            StmtKind::GotoRuntime { .. } => Ok(()),
             StmtKind::Goto { wake: Some(wake), .. } if !self.types.is_time(wake.ty) => {
                 Err("a goto waits until something that isn't a `time`".to_string())
             }

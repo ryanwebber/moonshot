@@ -127,7 +127,9 @@ fn build_body(
                     "a path gets here",
                 )
                 .with_note("the `else` runs instead of the `goto`, so nothing may follow it")
-                .with_help("end every path with `goto` or `done;`: `alarm(…)` records an alarm and goes on"),
+                .with_help(
+                    "end every path with a `goto`, perhaps `goto abort(alarm: code)`, or `done;`: `alarm(…)` records an alarm and goes on",
+                ),
             );
         }
     }
@@ -398,6 +400,7 @@ impl Builder<'_> {
                 self.end_path(Terminator::Return { value, span });
             }
             StmtKind::Done => self.end_path(Terminator::Done { span }),
+            &StmtKind::GotoRuntime { state, alarm } => self.end_path(Terminator::GotoRuntime { state, alarm, span }),
             StmtKind::Goto {
                 state,
                 args,

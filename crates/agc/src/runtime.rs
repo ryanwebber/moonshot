@@ -58,7 +58,16 @@ pub enum Symbol {
     T5start,
     T5stop,
     Poodoo,
+    /// `goto restart`: records the code after the call, then restarts the computer.
+    Bailout,
     Chkfail,
+    /// The two halves of `goto abort` (runtime/abort.agc): the staging, from the state, of what
+    /// `FAILREG` will hold with the code after the call; and, in the save routine, the copy of it
+    /// into `FAILREG`, with PROG lit.
+    Abtstage,
+    Abtcomit,
+    /// The program's safe state, which an abort runs (semantics 10.2). The program defines it.
+    Progsafe,
 }
 
 /// Whether a symbol names code (for `TC`) or an erasable word (for `XCH`, `CA`, …).
@@ -69,7 +78,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 28] = [
+    pub const ALL: [Symbol; 32] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Sysmain,
@@ -97,7 +106,11 @@ impl Symbol {
         Symbol::T5start,
         Symbol::T5stop,
         Symbol::Poodoo,
+        Symbol::Bailout,
         Symbol::Chkfail,
+        Symbol::Abtstage,
+        Symbol::Abtcomit,
+        Symbol::Progsafe,
     ];
 
     /// The name in the assembly.
@@ -131,7 +144,11 @@ impl Symbol {
             Symbol::T5start => "T5START",
             Symbol::T5stop => "T5STOP",
             Symbol::Poodoo => "POODOO",
+            Symbol::Bailout => "BAILOUT",
             Symbol::Chkfail => "CHKFAIL",
+            Symbol::Abtstage => "ABTSTAGE",
+            Symbol::Abtcomit => "ABTCOMIT",
+            Symbol::Progsafe => "PROGSAFE",
         }
     }
 
@@ -161,6 +178,7 @@ impl Symbol {
                 | Symbol::Agree
                 | Symbol::Limit
                 | Symbol::Sleepunt
+                | Symbol::Progsafe
         )
     }
 }

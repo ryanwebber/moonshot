@@ -25,7 +25,8 @@ use crate::{
     effect::Effect,
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
-        Function, Guard, Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, Stmt, StmtKind, UnOp,
+        Function, Guard, Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, RuntimeState, Stmt, StmtKind,
+        UnOp,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -314,7 +315,21 @@ impl<'ast> Resolver<'_, 'ast> {
     /// Adds `def` to `module` under `name`, unless something there has the name already.
     fn define(&mut self, module: ModuleId, name: &ast::Ident, def: Def) {
         let symbol = self.interner.intern(&name.name);
-        if let Some(&earlier) = self.defs.get(&(module, symbol)) {
+        if matches!(def, Def::Fn(_)) && RuntimeState::from_name(&name.name).is_some() {
+            self.error(
+                Diagnostic::error(
+                    Code::DuplicateDefinition,
+                    format!("`{}` is defined more than once", name.name),
+                    name.span,
+                    "defined again here",
+                )
+                .with_note(format!(
+                    "the runtime provides the state `{}`, and every program can `goto` it",
+                    name.name
+                ))
+                .with_help("give this one another name"),
+            );
+        } else if let Some(&earlier) = self.defs.get(&(module, symbol)) {
             let earlier = match earlier {
                 Def::Fn(f) => self.fns[f].span,
                 Def::Type(t) => self.type_defs[t].name.span,
@@ -1985,9 +2000,15 @@ impl<'ast> Resolver<'_, 'ast> {
             return None;
         }
         let symbol = self.interner.intern(&path.name.name);
-        let state = match (&path.module, self.defs.get(&(scope.module, symbol))) {
-            (None, Some(&Def::Fn(f))) if self.fns[f].kind == FnKind::State => f,
-            (None, Some(&Def::Fn(f))) => {
+        let def = self.defs.get(&(scope.module, symbol)).copied();
+        // The runtime's states are in scope everywhere: a program can't define its own by the names.
+        let runtime = RuntimeState::from_name(&path.name.name);
+        if let (None, Some(runtime)) = (&path.module, runtime) {
+            return self.resolve_runtime_goto(scope, runtime, args, rest, wait, else_span, span);
+        }
+        let state = match (&path.module, def) {
+            (None, Some(Def::Fn(f))) if self.fns[f].kind == FnKind::State => f,
+            (None, Some(Def::Fn(f))) => {
                 let defined = self.fns[f].span;
                 self.error(
                     Diagnostic::error(
@@ -2128,6 +2149,75 @@ impl<'ast> Resolver<'_, 'ast> {
             wake,
             else_,
         })
+    }
+
+    /// `goto abort(alarm: code)` or `goto restart(alarm: code)`, into a state the runtime
+    /// provides (semantics 6.6). Its one parameter is an alarm code, as `alarm`'s is. Neither
+    /// waits, and neither has a `requires` for an `else` to handle.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one `goto`")]
+    fn resolve_runtime_goto(
+        &mut self,
+        scope: &Scope,
+        state: RuntimeState,
+        args: &[ast::Arg],
+        rest: Option<Span>,
+        wait: Option<&(ast::Ident, ast::Expr)>,
+        else_span: Option<Span>,
+        span: Span,
+    ) -> Option<StmtKind> {
+        let name = state.name();
+        let params = [self.interner.intern("alarm")];
+        let (matched, mut reported) = self.match_args(scope, name, None, &params, args, Some(span));
+        let alarm = match matched.first() {
+            Some((_, arg)) => self.alarm_code(scope, &arg.value).ok(),
+            None => None,
+        };
+        if let Some(rest) = rest {
+            let here = self.fn_name(scope.f);
+            reported = Some(
+                self.error(
+                    Diagnostic::error(
+                        Code::GotoRestOtherState,
+                        format!("`..` keeps the parameters of `{here}`, and this goes to `{name}`"),
+                        rest,
+                        "only in a `goto` to the same state",
+                    )
+                    .with_help(format!("leave out the `..`: `goto {name}(alarm: code)`")),
+                ),
+            );
+        }
+        if let Some((word, value)) = wait {
+            reported = Some(
+                self.error(
+                    Diagnostic::error(
+                        Code::GotoRuntimeWaits,
+                        format!("`goto {name}` doesn't wait"),
+                        word.span.to(value.span),
+                        format!("`{name}` happens at once"),
+                    )
+                    .with_help(format!(
+                        "to wait first, `goto` a state of your own that waits, and `goto {name}` from there"
+                    )),
+                ),
+            );
+        }
+        if let Some(else_span) = else_span {
+            reported = Some(
+                self.error(
+                    Diagnostic::error(
+                        Code::GotoElseNoRequires,
+                        format!("`{name}` has no `requires`, so this `else` never runs"),
+                        else_span,
+                        "nothing to check",
+                    )
+                    .with_help("leave out the `else`"),
+                ),
+            );
+        }
+        match (alarm, reported) {
+            (Some(alarm), None) => Some(StmtKind::GotoRuntime { state, alarm }),
+            _ => None,
+        }
     }
 
     /// The arguments of a call that failed before them, resolved only for the errors in them.

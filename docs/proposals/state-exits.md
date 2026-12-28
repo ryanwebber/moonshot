@@ -1,6 +1,6 @@
 # Proposal: states that exit, and arms that say where to go next
 
-Status: **approved by Ryan on 27 Dec 2026, 21:28; not built yet.** Agreed in discussion on
+Status: **approved by Ryan on 27 Dec 2026, 21:28; being built.** Agreed in discussion on
 27 Dec 2026 (t:investigate-moonshot-repo-language-desig):
 
 - named exits (option C below), kept separate from `requires … else`;
@@ -15,6 +15,11 @@ Status: **approved by Ryan on 27 Dec 2026, 21:28; not built yet.** Agreed in dis
 
 It builds on docs/proposals/restart-model.md (a state is its parameters; `once` and `commit`)
 and on restart model part 3 (`requires` on states, `goto … else`).
+
+- **Part 1, built** (t:state-exits-1-abort-restart): section 7, `goto abort` and `goto restart`
+  (section 14, step 1). Semantics 6.6 describes them, E0815 is new, and examples/abort.moon shows
+  them. Until phase 4, an abort ends at the test runtime's `EXIT`, with no `safe:` sub or P00
+  yet (docs/implementation-plan.md, phase 4).
 
 ## 1. Why
 
@@ -219,7 +224,7 @@ How it's built:
 - **Alternative.** Copy the target once per call site, so no site word is saved: more fixed
   memory, less erasable. The compiler could choose per state. Start with the jump table.
 
-## 7. Abort and restart are states
+## 7. Abort and restart are states (built)
 
 ```moonshot
 goto abort(alarm: ALM_NO_LOCK);      // the program's safe: sub, then P00, with the alarm on PROG

@@ -278,7 +278,7 @@ impl Checker<'_> {
                     Err(reported) => StmtKind::Expr(error_expr(reported, span)),
                 }
             }
-            kind @ (StmtKind::Done | StmtKind::Asm { .. }) => kind,
+            kind @ (StmtKind::Done | StmtKind::GotoRuntime { .. } | StmtKind::Asm { .. }) => kind,
         };
         Stmt { kind, span }
     }

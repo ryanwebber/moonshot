@@ -13,13 +13,21 @@ const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "SAVE", "PHSCHNGX", "TASKOVER", "ENDO
 /// A GOJAM before power-up's fresh start has set the phase tables finds them disagreeing, and
 /// the restart path records alarm 01107 before it does the fresh start again (or over, if it had
 /// begun it). That's the runtime telling the truth about the tables, not the program going wrong,
-/// so the sweep doesn't hold it against the program: it reads as no alarm.
+/// so the sweep doesn't hold it against the program: it drops the alarm, and the program's own
+/// move up a word, where they would have been without it. That's exact for a program that
+/// records up to two alarms; a third has taken FAILREG's last word already.
 fn forgive_unfinished_fresh_start(observation: &mut Observation) {
-    for (symbol, word) in &mut observation.symbols {
-        if symbol == agc::runtime::FAILREG && word.bits() == PTBAD_ALARM {
-            *word = agc::Word::from_bits(0);
-        }
+    let word = |observation: &Observation, name: &str| observation.symbols.iter().position(|(symbol, _)| symbol == name);
+    let [first, second, last] = agc::runtime::FAILREG_WORDS.map(|name| word(observation, name));
+    let (Some(first), Some(second), Some(last)) = (first, second, last) else {
+        return;
+    };
+    if observation.symbols[first].1.bits() != PTBAD_ALARM {
+        return;
     }
+    observation.symbols[first].1 = observation.symbols[second].1;
+    observation.symbols[second].1 = observation.symbols[last].1;
+    observation.symbols[last].1 = agc::Word::from_bits(0);
 }
 
 /// The alarm Luminary's restart path records when the phase tables disagree (`PTBAD`).

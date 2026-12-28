@@ -93,6 +93,7 @@ enum StmtKind {
     Match { scrutinee: Expr, arms: Vec<Arm<Block>> },               // a `match` statement; an expression arm is a one-statement block
     Return(Option<Expr>), Done,                                    // Return only in subs, Done only in states
     Goto { state: FnId, args: Vec<Arg>, wake: Option<Expr> },      // states only; `..` and `after d` are resolved away
+    GotoRuntime { state: RuntimeState, alarm: AlarmCode },         // states only: `goto abort(alarm: c)` or `goto restart(alarm: c)`
     Asm { op: agc::Op, operand, effect: Effect },                 // effect: `@asm(effect: repeatable)`, else Once
 }
 // `commit f(…)` and `commit { … }` leave no node: resolve checks them (E0410, E0411, W0005) and
@@ -307,6 +308,7 @@ enum Terminator {
     Return { value: Option<Operand>, span },          // subs only
     GotoState { state: BodyId, args: Vec<Operand>, wake: Option<Operand>, span },  // states only: save args into `state`'s
                                                       // parameters and enter it, waiting until `wake`, a `time`, if there is one
+    GotoRuntime { state: RuntimeState, alarm: AlarmCode, span },  // states only: abort (a save into the abort state) or restart (BAILOUT)
     Done { span },                                    // states only: the job ends, and today the program
     Unreachable { span },                             // no path gets here; span is where it would fall through
 }
@@ -388,6 +390,11 @@ reports is about paths.
   MIR as a `goto` that gives each other parameter as itself (resolve did that, and keeps `..` to
   the state it is in, E0808). `GotoState` and `Done` are the *checkpoints*: each ends the stretch after
   a committed action in which nothing may fail (semantics 6.4).
+- **`goto abort(alarm: c)` and `goto restart(alarm: c)`** are `Terminator::GotoRuntime`, a
+  `RuntimeState` and the code: the runtime's states (semantics 6.6), which every program can name
+  and none can define (resolve, E0101). Neither takes arguments past the code, waits (E0815) or
+  has a `requires`. Abort is a checkpoint like `GotoState`, since nothing after it runs again;
+  restart is a failure, like a check (E0412 after a `commit`; `effects::Failure::Restart`).
 - **`goto … at t` and `after d`** (semantics 7): `wake` is `t`, a `time` (`dp<B28, cs>`, the
   mission clock's `TIME2`/`TIME1`); `after d` is `at $clock::now() + d`, the sum wrapping (the
   clock does, every 2^28 cs), so the time is fixed when the `goto` is reached. The wait isn't
@@ -598,6 +605,12 @@ layout, never MIR.
   then left the program idling, never at `EXIT`. Semantics 6.2 wants phase 0 and `ENDOFJOB`, and
   phase 4 brings that back for a job that ends while others run; in phase 3 the one job's end is
   the program's, and the test runtime's `EXIT` stands for it.)
+- **`GotoRuntime` abort** is `TC ABTSTAGE; OCT code` (stage what `FAILREG` will hold), then a
+  save like a `goto`'s whose routine is `TC ABTCOMIT` (copy it in, light PROG) and a phase change
+  to `SYSABORT`, then `TCF SYSABORT`. `SYSABORT` is `TC PROGSAFE`, falling into `SYSEXIT`; it's
+  in `Lir.restarts` just before `SYSEXIT`, and only in a program with a `goto abort`, so other
+  programs' phases don't move. Phase 4 makes it the `safe:` sub and P00 (docs/runtime.md, 6).
+  **`GotoRuntime` restart** is `TC BAILOUT; OCT code`, which doesn't return.
 
 **Control flow.** A body's items are one flat list, as in architecture.md 5.7, with a
 `Label::Block` where each MIR block starts. Lowering lays blocks out in MIR order and skips

@@ -1,0 +1,17 @@
+error[E0815]: `goto abort` doesn't wait
+ --> tests/programs/err_goto_runtime_waits.moon:5:31
+  |
+5 |     goto abort(alarm: 0o4001) after 1s;
+  |                               ^^^^^^^^ `abort` happens at once
+  |
+  = help: to wait first, `goto` a state of your own that waits, and `goto abort` from there
+
+error[E0815]: `goto restart` doesn't wait
+ --> tests/programs/err_goto_runtime_waits.moon:8:33
+  |
+8 |     goto restart(alarm: 0o4001) at $clock::now() + 1s;
+  |                                 ^^^^^^^^^^^^^^^^^^^^^ `restart` happens at once
+  |
+  = help: to wait first, `goto` a state of your own that waits, and `goto restart` from there
+
+error: could not compile: 2 errors
