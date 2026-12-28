@@ -29,7 +29,26 @@ No annotations: `@context`, `@mode`, `@in_save`, annotated parameter types and e
 references are gone. The scheduler is our own and static (section 4): every job has a slot, a job
 is its resume word, timers are a sorted list of static entries, and a restart resumes each job
 where its word says. For the descent sample, erasable for scheduling falls from 381 words to about
-190. The decisions for Ryan are in section 12.
+190.
+
+**Two grammars, one compiler.** Option 4 (a job block contains its states, a task block is its
+code) writes the same thing as blocks, and its blocks desugar to exactly these constants, so the
+model, the checks, the intrinsics and the scheduler are the same whichever is chosen:
+
+```moonshot
+job ROD (priority: 22, on_error: OnError::Restart) {
+    state start () { … }
+    state hold (commanded: Cmd, clicks_seen: int) { … }
+}
+
+task RADAR (every: 100ms) {
+    altitude_rate = $lr::velocity_z();
+}
+```
+
+Section 1.7 has the samples written as blocks, 2.6 the desugaring and the five places the two
+differ. **Recommendation: option 4's blocks over option 2's model**, with `start` and `select`
+staying library calls (question 1). The decisions for Ryan are in section 12.
 
 ## 1. The surface, in samples
 
@@ -408,7 +427,117 @@ state fly (computer: Computer) {
 That's plain code: subs, states, loops over constant tables. A different library can write
 different code on the same intrinsics (2.5).
 
+### 1.7 The same, written as blocks (option 4)
+
+The descent, from 1.1. The types, the shared data, `engine_safe`, `N60`, `n60`, `FLIGHT` and
+`main` are as there; only the jobs, the task and the programs change.
+
+```moonshot
+job SERVICER (priority: 20, on_error: OnError::Restart) {
+    state start () {
+        goto cycle(due: $clock::now() + 2s);
+    }
+
+    state cycle (due: time) {
+        altitude = integrate_step(alt: altitude);
+        goto wait_until(time: due) then goto cycle(due: due + 2s);
+    }
+}
+
+job BRAKING (priority: 21) {
+    state start () {
+        goto guide(clicks_seen: $lm::rod_clicks(), due: $clock::now() + 2s);
+    }
+
+    state guide (clicks_seen: int, due: time) {
+        if $lm::att_hold() and $lm::rod_clicks() != clicks_seen {
+            goto $program::select(program: P66);
+        }
+        $dps::set_thrust(value: braking_thrust(alt: altitude));
+        goto wait_until(time: due) then goto guide(due: due + 2s, ..);
+    }
+}
+
+job ROD (priority: 22, on_error: OnError::Restart) {
+    state start () {
+        $dsky::show(verb: 16, noun: N60);
+        goto hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());
+    }
+
+    state hold (commanded: Cmd, clicks_seen: int) {
+        let clicks = $lm::rod_clicks();
+        let cmd: Cmd = saturate(commanded + CLICK * wrap(clicks - clicks_seen));
+        rod_cmd = cmd;
+        $dps::set_thrust(value: rod_thrust(cmd: cmd, measured: altitude_rate));
+        goto wait(for: 200ms) then goto hold(commanded: cmd, clicks_seen: clicks);
+    }
+}
+
+task RADAR (every: 100ms, budget: 150mct) {
+    altitude_rate = $lr::velocity_z();
+}
+
+program P63 (number: 63, safe: engine_safe) { SERVICER, BRAKING }
+
+program P66 (number: 66, safe: engine_safe, load_limit: 85) { SERVICER, ROD, RADAR }
+```
+
+The two-job test, from 1.4:
+
+```moonshot
+var ticks: int in 0 .. 100 = 0;    // written by TICK (interrupt)
+var seen: int in 0 .. 100 = 0;     // written by COUNTER
+
+task TICK (every: 10cs) {
+    ticks = saturate(ticks + 1);
+}
+
+job COUNTER (priority: 10) {
+    state start () {
+        $job::start(job: CHECKER);
+        goto count;
+    }
+
+    state count () {
+        seen = ticks;
+        goto wait(for: 5cs) then goto count;
+    }
+}
+
+job CHECKER (priority: 5) {
+    state start () {
+        goto wait(for: 2s) then {
+            elapsed => {
+                if ticks >= 19 and ticks <= 21 and seen <= ticks {
+                    goto $tests::pass;
+                }
+                goto $tests::fail(code: 1);
+            },
+        }
+    }
+}
+
+program TEST (number: 1) { COUNTER, TICK }
+
+state main () {
+    goto $program::select(program: TEST);
+}
+```
+
+Side by side, what each writes for one job and one task:
+
+| | Option 2: constants | Option 4: blocks |
+|---|---|---|
+| A job | `const ROD: Job = Job { entry: rod_start, priority: 22 };` and its states at module level | `job ROD (priority: 22) { state start () {…} … }` |
+| Its entry | Named in `entry:` | The block's state called `start` |
+| Which job a state is in | Found from the call graph | Written: the block it's in (shared states still found) |
+| A task | `const RADAR: Task = Task { run: read_radar, every: 100ms };` and `sub read_radar` | `task RADAR (every: 100ms) { … }`, the body its code |
+| A program | `const P66: Program = Program { number: 66, jobs: [...], … };` | `program P66 (number: 66, …) { SERVICER, ROD, RADAR }`: its roots, jobs and tasks together |
+| Starting, selecting | `$job::start(job: ROD)`, `goto $program::select(program: P66)` | The same |
+| `wait`, `confirm`, `select` | Module-level states, copied per job | The same: a block's states `goto` them |
+
 ## 2. The built-in types
+
 
 ### 2.1 What the language gains
 
@@ -467,7 +596,7 @@ different code on the same intrinsics (2.5).
     program lists at most one `T5` task.
 - **`on_error` gets a default**, `Abort`, where semantics 10.2 says it's required on every job
   and program. Ryan's own sample leaves it off `Program`, which no longer has one: a task carries
-  its own, and verbs and loads run in the key job (question 6). `MAIN`'s is the `--on-error`
+  its own, and verbs and loads run in the key job (question 7). `MAIN`'s is the `--on-error`
   option, as today.
 
 ### 2.3 Roots, and how the compiler knows each context
@@ -522,6 +651,66 @@ What a library can't choose is what the compiler guarantees: static slots and fr
 protocol and once rule, that a program's unlisted roots don't run while it's selected, yield
 placement, what interrupt code may do, and the checks. A library also can't pick a pool of core
 sets allocated at run time, as Luminary's `NOVAC` does: the slot is the compiler's.
+
+### 2.6 Option 4's blocks, desugared to the same model
+
+The compiler's model is one: **roots** (each a job or a task, with its fields), **programs** (sets
+of roots, with their fields), the code each root reaches, and the save with its `$core::` requests.
+Everything from typeck on (2.3-2.5, sections 3 and 4) works on that model and never sees which
+grammar wrote it. Option 4 adds three items to the grammar, each lowered in resolve to what
+option 2 writes by hand:
+
+```
+job ROD (priority: 22) {                  state ROD·start () { … }          // private to ROD
+    state start () { … }          →       state ROD·hold (…) { … }
+    state hold (…) { … }                  const ROD: Job = Job { entry: ROD·start, priority: 22 };
+}
+
+task RADAR (every: 100ms) {       →       sub RADAR·run() { … }
+    …                                     const RADAR: Task = Task { run: RADAR·run, every: 100ms };
+}
+
+program P66 (number: 66) {        →       const P66: Program = Program {
+    SERVICER, ROD, RADAR                      number: 66, jobs: [SERVICER, ROD], tasks: [RADAR],
+}                                         };
+```
+
+(`·` marks a name only the compiler writes.) The header's fields are the type's fields, with the
+same defaults and the same checks, less the one the block supplies: `entry`, `run`, or the lists.
+`Job`, `Task` and `Program` stay built-in types: `$job::start(job: ROD)`, `program.jobs` and
+`$core::selected().safe()` need them as types, whichever writes the values.
+
+Where the two can't be the same, and what each changes in the compiler:
+
+1. **Which job a state belongs to.** Option 2 finds it: a state is in every job that reaches it.
+   Option 4 writes it for the block's states, and still finds it for module-level ones (`wait`,
+   `confirm`, `select`, a program's shared states), which are copied per job exactly as in option 2.
+   So reachability isn't replaced, only given a fact it can check: an owned state is never copied,
+   and its job's resume table is numbered in block order. Resolve gains an owner on each state; the
+   copier skips owned ones.
+2. **Scoping.** A block is a namespace, and its states are **private**: `goto hold` works inside
+   `ROD` and nowhere else, so another job can't reach `ROD`'s states, which is item 1's check for
+   free, as a name error. Lookup is the block, then the module, then `<stdlib>`. A block state may
+   not take a module-level name (two `wait`s would read ambiguously). Resolve gains one scope level.
+3. **The entry.** Option 2 names it in `entry:`; option 4 requires a state called `start` in each
+   block (an error without one). Each job's `start` is its own, by item 2.
+4. **A task's code has no name.** Option 2's `run: read_radar` is a sub a job could also call (it
+   gets a copy per root). Option 4's task body can only run as the task; code it shares, it calls.
+5. **Keywords.** `job`, `task` and `program` are words the library uses as names (`for job in
+   program.jobs`, `$job::start(job: …)`). They're keywords only where an item starts: no item starts
+   with an identifier today, so the parser takes `<ident> <ident> (` at item level as a block when
+   the first is one of the three, and the words stay identifiers everywhere else. That's a few
+   productions in crates/syntax, and no change to the expression grammar.
+
+What stays the same, on purpose:
+- **`start` and `select` stay library calls.** Option 4's sketch had `start ROD;`. As syntax, what
+  starting a running job does (4.2) and what a program change starts would be the compiler's
+  choice, a policy; as `$job::start(job: ROD)` it's `<stdlib>`'s, and 2.5's table still holds.
+- **One way to write each.** With option 4 chosen, blocks are the only way: `Job`, `Task` and
+  `Program` have no literals, as a type with private fields has none. `<stdlib>` writes blocks too:
+  `job ABORT (priority: 31, on_error: OnError::Restart) { state start () { … } }`, with `aborting`'s
+  body as its `start`, and `MAIN` as `job MAIN (priority: 20) { state start () { goto main; } }`,
+  one more restart point than option 2's.
 
 ## 3. Starting and stopping inside the save
 
@@ -851,24 +1040,42 @@ adapted/escalate are kept, per job; everything else stays.
 
 ## 7. Options considered
 
-### 7.1 The surface (Ryan chose 2, 28 Dec)
+### 7.1 The surface (Ryan chose 2, 28 Dec, and asked to weigh 4 against it)
 
 The same fragment in each: notes/surface-options.md in t:investigate-moonshot-repo-language-desig
 has them whole.
 
 1. **Plain records over two core types**, `Resumable` and `Interrupt`, nested in library records,
    with an `Exclusive<T>` for programs. The purest split; noisy where things are declared.
-2. **Built-in types, like `Option`, with library verbs** (this proposal). Reads cleanly, no new
-   grammar; the compiler knows three types' shapes but not what `start` or `select` do.
+2. **Built-in types, like `Option`, with library verbs.** Reads cleanly, no new grammar; the
+   compiler knows three types' shapes but not what `start` or `select` do.
 3. **Declaration keywords**: `job ROD(…) = rod_start;`, `start ROD;`. The shortest, but five
    keywords, and `start` and `select` become syntax.
-4. **A job contains its states**: `job ROD(…) { state start() { … } }`. Shows which job a state
-   belongs to; the most grammar, and shared states such as `wait` need a rule.
+4. **A job contains its states**: `job ROD (…) { state start () { … } }`. Designed in full in 1.7
+   and 2.6, over option 2's model.
 5. **Attributes on the code**: `@job(…) state rod_start()`. Declarations sit by the code; it's the
    annotation style Ryan found hard to read.
 
 6a00b67's `@context`/`@mode`/`@in_save` surface was a sixth: every check of these, the scheduler's
 shape out of the compiler, but a mini-language of annotations naming fields in strings.
+
+**2 against 4.** The model, checks, intrinsics, scheduler and costs are the same (2.6), so this is
+only how programs read and what the front end does:
+
+| | Option 2: constants | Option 4: blocks |
+|---|---|---|
+| Reading a job | Its fields in one place, its states anywhere in the file | Its fields and states together, as the AGC's listings group them |
+| Which job runs a state | Ask the compiler (a report could show it) | Read it, except for shared states |
+| A state reached by two jobs by mistake | Copied silently: a second copy, more erasable | A name error: block states are private |
+| Ceremony | `const ROD: Job = Job {`, a name for each entry and each task's sub | None; `start` is a fixed name |
+| Grammar | None: records, tables, references | Three item forms, three contextual keywords, one scope level |
+| Sharing a task's code with a job | Name the sub in both | Call a sub from the task's body |
+| Indentation | States at column 0 | States one level in: 4 of the 100 columns |
+| Front-end work | — | Desugaring in resolve, an owner per state, one scope level |
+
+**Recommendation: option 4's blocks over option 2's model**: a job's states in its block are what
+a reader of Luminary's P66 expects, and privacy turns a silent extra copy into a name error, for a
+small, contained cost in the front end. Everything else in this proposal stands either way.
 
 ### 7.2 Whose scheduler
 
@@ -897,7 +1104,8 @@ sweep, run on every build, is what makes the runtime proven (section 12).
 their types, calls through them, field defaults, module-level `var`, the three built-in types and
 four field types, and the nine `$core::` intrinsics. Seven keywords leave semantics 1.1 (none is in
 the grammar, so crates/syntax gains only `for … in` over a table and the `[T]` and `sub(…)` type
-forms); `@interrupt(T5RUPT)`, `@period` and `@load_limit` go, into fields. New library files:
+forms; with option 4, `job`, `task` and `program` stay as contextual words and the three block
+items are added, 2.6); `@interrupt(T5RUPT)`, `@period` and `@load_limit` go, into fields. New library files:
 `<stdlib>/job.moon`, `task.moon`, `program.moon`, `dsky.moon`.
 
 **Semantics.** Section 8 is rewritten: the built-ins and their checks (2.2-2.4), the intrinsics
@@ -932,7 +1140,7 @@ Estimates; the build report gives real numbers.
   program. Here: 18 words a job, 44 more with the interpreter, overlaid across programs; 4 a timer
   entry; a few request words a root that makes requests; 4 for the key queue. For 1.1, seven slots
   (`MAIN`, `SERVICER`, `BRAKING` and `ROD` shared, `KEYS`, `MONITOR`, `ABORT`) and the entries come
-  to **about 190 words**. `MAIN` and `ABORT` are in no program, so they overlay nothing (question 7).
+  to **about 190 words**. `MAIN` and `ABORT` are in no program, so they overlay nothing (question 8).
 - **Fixed.** About 950 words of Executive, Waitlist, phase tables and restart routine go; about 600
   come back (scheduler 200, timer list 150, restart walk 100, saves and the three request routines
   100, the key job's Moonshot 50).
@@ -944,7 +1152,9 @@ Estimates; the build report gives real numbers.
 
 Nothing built uses jobs, tasks or programs, so no program changes.
 
-1. **Constant records, tables, references and field defaults**, before phase 4, with an example.
+1. **Constant records, tables, references and field defaults**, before phase 4, with an example;
+   with option 4 chosen, the `job`, `task` and `program` blocks and their desugaring land with the
+   built-in each one makes, in steps 2, 4 and 5.
 2. **`Job` and the scheduler under today's one job**: the built-in, slots, the walk, the timer
    list, `SLEEPJOB` in place of group 1, with `MAIN` the only root. Every program and the full sweep
    stay green, which tests the new restart path against all of phase 3.
@@ -974,33 +1184,37 @@ What Luminary's code gave us, and must now be tested instead:
   after `abort`'s save stopped every other job. A library that called it elsewhere would make two
   writers of an output with no error.
 - **Losing the 1202 class**: overload shows as lateness, not an alarm that sheds work; the load
-  check is the defence (question 9).
+  check is the defence (question 10).
 
 ## 12. Open questions for Ryan
 
-1. **`Job`, `Task` and `Program` as built-in types whose fields the compiler reads (2.2), with
+1. **Which grammar: option 4's `job`, `task` and `program` blocks, or option 2's constants?**
+   Recommended: blocks (7.1), desugared in resolve to the same model (2.6), with `start` and
+   `select` library calls in both, and one way to write each: with blocks chosen, the three types
+   have no literals. Either way the rest of this proposal is unchanged.
+2. **`Job`, `Task` and `Program` as built-in types whose fields the compiler reads (2.2), with
    start, stop, select, timers and restarts in `<stdlib>` on the nine `$core::` intrinsics (3.2)?**
    Recommended: yes. The rest assume it.
-2. **Our own static scheduler (C), rather than Luminary's (A) or Luminary's with sized tables (B)?**
+3. **Our own static scheduler (C), rather than Luminary's (A) or Luminary's with sized tables (B)?**
    Recommended: C (7.2).
-3. **Requests in the body, applied by the save, in place of `@in_save`; a stop then a start is a
+4. **Requests in the body, applied by the save, in place of `@in_save`; a stop then a start is a
    restart from the entry; a job starting itself in its own `done` begins again?** Recommended:
    yes (3.2).
-4. **`start` and `arm` refuse a root the selected program doesn't list, so the compiler can trust
+5. **`start` and `arm` refuse a root the selected program doesn't list, so the compiler can trust
    programs without a promise?** Recommended: yes (3.2). The other way, `select` must keep it.
-5. **The key job written in Moonshot, so nouns' and verbs' contexts come from the call graph with
+6. **The key job written in Moonshot, so nouns' and verbs' contexts come from the call graph with
    no hand-off form?** Recommended: yes (4.5); it costs adapting pinball to return what it needs.
-6. **Defaults: `on_error: Abort` on `Job` and `Task`, `budget: 1ms`, `timer: T3`, `safe` a
+7. **Defaults: `on_error: Abort` on `Job` and `Task`, `budget: 1ms`, `timer: T3`, `safe` a
    do-nothing sub, `load_limit: 100`; and `Program` without `on_error`?** Recommended: yes.
    Semantics 10.2 says `on_error` is required because no default is obvious; Abort is the safe one,
    and Ryan's sample leaves it off.
-7. **`MAIN` and `ABORT` in no program, 36 words that overlay nothing?** Recommended: yes for now;
+8. **`MAIN` and `ABORT` in no program, 36 words that overlay nothing?** Recommended: yes for now;
    listing them in a `<stdlib>` program of their own could overlay them later.
-8. **Field defaults for every record, not only the built-ins?** Recommended: yes; `Noun.load` and
+9. **Field defaults for every record, not only the built-ins?** Recommended: yes; `Noun.load` and
    `Computer.verbs` want them, and the rule is small.
-9. **No run-time alarm for a job running late; the load check is the defence?** Recommended: yes
+10. **No run-time alarm for a job running late; the load check is the defence?** Recommended: yes
    for now; revisit with a real P66 in phase 9.
-10. **Smaller defaults, each recommended yes:** starting a running job does nothing; scheduling a
+11. **Smaller defaults, each recommended yes:** starting a running job does nothing; scheduling a
     scheduled task moves it; job entries take no parameters and jobs are singletons; a resume word
     without a complement, range-checked; drop V30 and V31; pinball's keys through a queue of 4;
     `confirm` polls every 200 ms until phase 7 wakes it on the key.
