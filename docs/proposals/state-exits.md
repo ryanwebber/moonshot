@@ -215,7 +215,7 @@ How it's built:
 
 ```moonshot
 goto abort(alarm: ALM_NO_LOCK);      // the program's safe: sub, then P00, with the alarm on PROG
-goto restart(alarm: 0o1202);         // a deliberate software restart (BAILOUT)
+goto restart(alarm: ALM_SENSOR_HUNG); // a deliberate software restart (BAILOUT); user codes only, like alarm()
 ```
 
 - **They come from the runtime library** and are always in scope, like `$clock::now()`. Every
