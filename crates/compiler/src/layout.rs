@@ -44,8 +44,6 @@ pub struct Workspace {
     pub slots: IndexVec<SlotId, u32>,
     /// The scratch words' offset, if the frame has any.
     pub scratch: Option<u32>,
-    /// The wake time's offset, for a state that a `goto … at` saves one for.
-    pub wake: Option<u32>,
     pub words: u32,
 }
 
@@ -69,14 +67,12 @@ impl Workspace {
         };
         let slots = frame.slots.iter().map(|s| place(u32::from(s.words))).collect();
         let scratch = (frame.scratch > 0).then(|| place(u32::from(frame.scratch)));
-        let wake = frame.wake.then(|| place(2));
         Workspace {
             label,
             ret_address,
             ret_value,
             slots,
             scratch,
-            wake,
             words: next,
         }
     }
@@ -89,7 +85,6 @@ impl Workspace {
             FrameSlot::ReturnValue => self.ret_value,
             FrameSlot::Mir(s) => self.slots.get(s).copied(),
             FrameSlot::Scratch => self.scratch,
-            FrameSlot::Wake => self.wake,
         };
         offset.unwrap_or_else(|| panic!("compiler bug: {slot:?} isn't in {}", self.label))
     }
@@ -196,7 +191,6 @@ mod tests {
         Frame {
             header,
             scratch: 0,
-            wake: false,
             slots: words
                 .iter()
                 .map(|&words| FrameSlotInfo {

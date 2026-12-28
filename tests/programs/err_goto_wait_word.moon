@@ -1,4 +1,4 @@
-// expect-error: error[E0809]: `goto` waits `after` a time or `at` one, not `until`
+// expect-error: error[E0809]: `goto S(…)` ends at its arguments, not `until`
 state main () {
     goto main() until 2s;
 }

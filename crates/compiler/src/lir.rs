@@ -123,8 +123,7 @@ pub enum Label {
     /// through the body.
     Local(InstanceId, u32),
     /// The save routine of the `goto` that ends a block of a state (semantics 6.1): copies the
-    /// arguments into the new state's parameters, and the time it waits until into its wake,
-    /// and changes to the phase whose restart enters it.
+    /// arguments into the new state's parameters, and changes to the phase whose restart enters it.
     Save(InstanceId, BlockId),
     /// The start of the checkpoint (a `goto` or `done`) that ends a block of a state, before its
     /// save: what the body did since its entry is all done, and none of it saved. Nothing jumps
@@ -188,9 +187,6 @@ pub struct Frame {
     /// Words lowering uses within a statement, after the slots: a divisor or the difference of
     /// a comparison.
     pub scratch: u8,
-    /// Whether the frame has a wake: a state that a `goto … after` or `… at` enters keeps the
-    /// time its entry waits until, which a restart there waits until again.
-    pub wake: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,7 +218,6 @@ impl Frame {
             FrameSlot::ReturnAddress => self.header.map(|_| 1),
             FrameSlot::ReturnValue => self.header.map(|h| h.ret_words).filter(|&w| w > 0),
             FrameSlot::Scratch => Some(self.scratch).filter(|&w| w > 0),
-            FrameSlot::Wake => self.wake.then_some(2),
         }
     }
 
@@ -230,8 +225,7 @@ impl Frame {
     #[must_use]
     pub fn words(&self) -> u32 {
         let header = self.header.map_or(0, |h| 1 + u32::from(h.ret_words));
-        let wake = if self.wake { 2 } else { 0 };
-        header + self.slots.iter().map(|s| u32::from(s.words)).sum::<u32>() + u32::from(self.scratch) + wake
+        header + self.slots.iter().map(|s| u32::from(s.words)).sum::<u32>() + u32::from(self.scratch)
     }
 }
 
@@ -253,8 +247,6 @@ pub enum FrameSlot {
     Mir(SlotId),
     /// The frame's scratch words.
     Scratch,
-    /// A state's wake, a `time`.
-    Wake,
 }
 
 impl fmt::Display for Label {
@@ -280,7 +272,6 @@ impl fmt::Display for Operand {
                     FrameSlot::ReturnValue => write!(f, "{instance}.rv"),
                     FrameSlot::Mir(s) => write!(f, "{instance}.{s}"),
                     FrameSlot::Scratch => write!(f, "{instance}.t"),
-                    FrameSlot::Wake => write!(f, "{instance}.wake"),
                 }?;
                 if *word > 0 {
                     write!(f, "+{word}")?;
@@ -478,9 +469,6 @@ impl Lir {
         }
         for (id, body) in self.instances.iter_enumerated() {
             let fail = |what: &str| VerifyError::new(Where::Lir(Some(id)), what);
-            if body.frame.wake && body.kind != BodyKind::State {
-                errors.push(fail("only a state has a wake"));
-            }
             // Only a sub has a return address and value: a state is never called.
             if body.frame.header.is_some() != (body.kind == BodyKind::Sub) {
                 errors.push(fail("only a sub's frame has a call header"));

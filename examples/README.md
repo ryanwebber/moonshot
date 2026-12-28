@@ -26,8 +26,8 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   `check`, `alarm`, and the `continue` error policy.
 - [ranged_types.moon](ranged_types.moon): ranged types, `clamp`, and the checks range analysis
   removes, with the build report.
-- [states.moon](states.moon): states and their parameters, `goto` and `done`, `goto … at` and
-  `goto … after`, `goto S(a: x, ..)`, and `$clock::now()`.
+- [states.moon](states.moon): states and their parameters, `goto` and `done`, waiting with
+  `wait(for: d)` and `wait_until(time: t)`, `goto S(a: x, ..)`, and `$clock::now()`.
 - [restart_safety.moon](restart_safety.moon): what a restart runs again, `once` in a signature,
   `commit`, and what the compiler proves: nothing after a committed action, before the `goto`,
   can fail and make it happen twice.
@@ -40,6 +40,7 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   program with an alarm, from a `goto … else`, and restarting on purpose.
 - [exits.moon](exits.moon): a state's `exits`, `exit`, and `goto … then` with arms: a radar-lock
   wait with a timeout, called from two places, that waits and comes back to itself with its exits
-  pending, and the build report's table of what each `goto … then` saves.
+  pending or exits from the wait's arm, and the build report's table of what each `goto … then`
+  saves.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
   together: time to the ground, the descent phase, and a bounded loop.

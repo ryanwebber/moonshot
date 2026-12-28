@@ -6,10 +6,10 @@
 type P = { a: int, b: int };
 state main() {
     let p = P { a: 1, b: 10 };
-    goto wait(n: 1) then {
+    goto hold(n: 1) then {
         elapsed => {
             let q = p.a + p.b;
-            goto wait(n: 2) then {
+            goto hold(n: 2) then {
                 elapsed => {
                     $tests::set_raw(slot: 0, value: q);
                     goto loop(i: 0);
@@ -33,13 +33,13 @@ state count(i: int, to: int) exits { reached(at: int), } {
     if i >= to {
         exit reached(at: i);
     }
-    goto wait(n: 0) then {
+    goto hold(n: 0) then {
         elapsed => {
-            goto wait(n: 0) then goto count(i: i + 1, ..);
+            goto hold(n: 0) then goto count(i: i + 1, ..);
         },
     }
 }
 
-state wait(n: int) exits { elapsed, } {
+state hold(n: int) exits { elapsed, } {
     exit elapsed;
 }

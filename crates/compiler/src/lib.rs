@@ -39,6 +39,10 @@ use crate::{
 /// The standard library: each module's name, file name and source.
 const STDLIB: &[(&str, &str, &str)] = &[("$tests", "<stdlib>/tests.moon", include_str!("stdlib/tests.moon"))];
 
+/// The runtime library's waits, `wait` and `wait_until`: states named alone, as the entry file's
+/// are, which resolution adds to a program that names them.
+const WAITS: (&str, &str) = ("<stdlib>/waits.moon", include_str!("stdlib/waits.moon"));
+
 /// How many test words the program template reserves, `TESTRAW0` on, for
 /// `$tests::set_raw(slot: n, value: e)` to store values in and the harness to read.
 pub const TEST_WORDS: u8 = 16;
@@ -135,10 +139,11 @@ impl Compilation {
         self.lir.as_ref()
     }
 
-    /// The build report, if the analyses ran: they do when the program has no errors.
+    /// The build report, if the program compiled.
     #[must_use]
     pub fn report(&self) -> Option<report::Report> {
-        let (mir, facts) = (self.mir.as_ref()?, self.facts.as_ref()?);
+        let (mir, facts, lir) = (self.mir.as_ref()?, self.facts.as_ref()?, self.lir.as_ref()?);
+        let erasable = lir.instances.iter().map(|body| body.frame.words()).sum();
         let returns = report::returns(
             self.hir.as_ref()?,
             self.returns.as_ref()?,
@@ -146,7 +151,14 @@ impl Compilation {
             &self.interner,
             &self.sources,
         );
-        Some(report::Report::new(facts, mir, returns, &self.interner, &self.sources))
+        Some(report::Report::new(
+            facts,
+            mir,
+            returns,
+            erasable,
+            &self.interner,
+            &self.sources,
+        ))
     }
 
     /// The text form of a layer, if the compiler got as far as building it.
@@ -188,6 +200,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         .iter()
         .map(|&(module, name, text)| (module, c.sources.add(name, text)))
         .collect();
+    let waits = c.sources.add(WAITS.0, WAITS.1);
     let mut parse = |file| {
         let (ast, diagnostics) = syntax::parser::parse(&c.sources, file);
         c.diagnostics.append(diagnostics);
@@ -195,6 +208,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     };
     let entry_ast = parse(entry);
     let stdlib_asts: Vec<_> = stdlib.iter().map(|&(_, file)| parse(file)).collect();
+    let waits_ast = parse(waits);
     if c.has_errors() {
         return;
     }
@@ -210,7 +224,11 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         .zip(&stdlib_asts)
         .map(|(&(module, file), ast)| (module, ParsedFile { file, ast }))
         .collect();
-    let Some(mut hir) = resolve::resolve(entry, &stdlib, &mut c.interner, &mut c.types, &mut c.diagnostics) else {
+    let waits = ParsedFile {
+        file: waits,
+        ast: &waits_ast,
+    };
+    let Some(mut hir) = resolve::resolve(entry, &stdlib, waits, &mut c.interner, &mut c.types, &mut c.diagnostics) else {
         return;
     };
     typeck::check(&mut hir, &c.interner, &mut c.types, &mut c.diagnostics);

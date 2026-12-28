@@ -1,38 +1,53 @@
+error[E0422]: `main` declares no exits
+ --> tests/programs/err_undeclared_exit.moon:9:27
+  |
+7 | state main () {
+  |       ---- declared here
+...
+9 |         elapsed => { exit elapsed; }
+  |                           ^^^^^^^ not an exit of this state
+  |
+  = note: an `exit` in an arm is an exit of `main`, the state it's written in
+  = help: declare it in the state's header: `exits { elapsed, }`
+
 error[E0422]: `plain` declares no exits
-  --> tests/programs/err_undeclared_exit.moon:11:10
+  --> tests/programs/err_undeclared_exit.moon:14:10
    |
-10 | state plain () {
+13 | state plain () {
    |       ----- declared here
-11 |     exit elapsed;
+14 |     exit elapsed;
    |          ^^^^^^^ not an exit of this state
    |
    = help: declare it in the state's header: `exits { elapsed, }`
 
-error[E0422]: `wait` has no exit `timed_out`
-  --> tests/programs/err_undeclared_exit.moon:16:14
+error[E0422]: `hold` has no exit `timed_out`
+  --> tests/programs/err_undeclared_exit.moon:19:14
    |
-14 | state wait (n: int) exits { elapsed, } {
+17 | state hold (n: int) exits { elapsed, } {
    |       ---- declared here
 ...
-16 |         exit timed_out;
+19 |         exit timed_out;
    |              ^^^^^^^^^ not an exit of this state
    |
    = help: declare it in the state's header: `exits { timed_out, }`
 
-error[E0422]: an arm has no exits of its own
-  --> tests/programs/err_undeclared_exit.moon:19:27
+error[E0422]: `hold` has no exit `stopped`
+  --> tests/programs/err_undeclared_exit.moon:24:22
    |
-19 |         elapsed => { exit elapsed; }
-   |                           ^^^^^^^ an arm can't exit
+17 | state hold (n: int) exits { elapsed, } {
+   |       ---- declared here
+...
+24 |                 exit stopped;
+   |                      ^^^^^^^ not an exit of this state
    |
-   = note: an arm runs after its target exits, as a state of its own
-   = help: to take an exit of `wait`, go back to it with `goto wait(..)` and `exit` there
+   = note: an `exit` in an arm is an exit of `hold`, the state it's written in
+   = help: declare it in the state's header: `exits { stopped, }`
 
 error[E0422]: `twice` declares the exit `elapsed` twice
-  --> tests/programs/err_undeclared_exit.moon:27:33
+  --> tests/programs/err_undeclared_exit.moon:35:33
    |
-27 | state twice () exits { elapsed, elapsed, } {
+35 | state twice () exits { elapsed, elapsed, } {
    |                                 ^^^^^^^ declared again here
    |                        ------- first declared here
 
-error: could not compile: 4 errors
+error: could not compile: 5 errors

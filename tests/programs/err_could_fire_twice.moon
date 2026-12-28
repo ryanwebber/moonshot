@@ -1,6 +1,6 @@
 // From a committed action to the state's `goto` or `done`, nothing may fail: a restart would run
-// the state again from the top and repeat the action. That covers the `goto`'s arguments and wake
-// time, later statements in the same `commit` block, and what a `once` sub does after its own
+// the state again from the top and repeat the action. That covers the `goto`'s arguments (a wait's
+// time too), later statements in the same `commit` block, and what a `once` sub does after its own
 // action.
 // expect-error: error[E0412]: `pulse` could fire twice
 // expect-error: error[E0412]: `pulse` could fire twice
@@ -26,7 +26,7 @@ state next (n: int) {
 
 state timed (start: time) {
     commit pulse();
-    goto loop(n: 3) at start + 1s;      // the wake time can overflow
+    goto wait_until(time: start + 1s) then goto loop(n: 3);    // the wait's time can overflow
 }
 
 state loop (n: int) {

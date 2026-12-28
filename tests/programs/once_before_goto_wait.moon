@@ -12,11 +12,11 @@ state fire (fired: int) {
         $tests::set_raw(slot: 0, value: fired);
         let wake = $clock::now() + 1s;
         commit pulse();
-        goto last() at wake;
+        goto wait_until(time: wake) then goto last();
     }
     let next = fired + 1;
     commit pulse();
-    goto fire(fired: next) after 2cs;
+    goto wait(for: 2cs) then goto fire(fired: next);
 }
 
 state last () {

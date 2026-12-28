@@ -3,8 +3,8 @@
 //!
 //! Today it has the checks: each one range analysis couldn't remove, where it is, and why it
 //! stays (semantics 3.2), and the returns: what each `goto … then` saves with its target
-//! (proposal state-exits, 5). Memory, timing, capacity and what the build trusts are later
-//! phases'.
+//! (proposal state-exits, 5), and the erasable words the program's workspaces take. The rest of
+//! memory, timing, capacity and what the build trusts are later phases'.
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -29,6 +29,9 @@ pub struct Report {
     pub removed: usize,
     /// Each state with exits, in the order they're defined.
     pub returns: Vec<ReturnArea>,
+    /// The erasable words of every state's and sub's workspace, arms' and waits' too. The
+    /// runtime's own erasable isn't counted.
+    pub erasable: u32,
 }
 
 /// What a state with exits keeps of its callers: the words its parameters have for a pending
@@ -157,7 +160,14 @@ impl Report {
     /// A check whose test is made of several (both ends of a range) is one line: it's removed
     /// when every part is, and always fails when some part does.
     #[must_use]
-    pub fn new(facts: &Facts, mir: &Mir, returns: Vec<ReturnArea>, interner: &Interner, sources: &SourceMap) -> Report {
+    pub fn new(
+        facts: &Facts,
+        mir: &Mir,
+        returns: Vec<ReturnArea>,
+        erasable: u32,
+        interner: &Interner,
+        sources: &SourceMap,
+    ) -> Report {
         let mut sites: Vec<Site> = Vec::new();
         let mut index: HashMap<(BodyId, Span, Check), usize> = HashMap::new();
         for record in facts.checks() {
@@ -198,6 +208,7 @@ impl Report {
             checks: checks.into_iter().map(|(_, line)| line).collect(),
             removed,
             returns,
+            erasable,
         }
     }
 
@@ -291,6 +302,12 @@ impl Report {
                 );
             }
         }
+        let _ = writeln!(
+            out,
+            "Erasable: {} {} in workspaces",
+            self.erasable,
+            plural(self.erasable as usize, "word", "words")
+        );
         out
     }
 
@@ -364,7 +381,7 @@ impl Report {
         if !self.returns.is_empty() {
             out.push_str("\n  ");
         }
-        out.push_str("]\n}\n");
+        let _ = write!(out, "],\n  \"erasable\": {}\n}}\n", self.erasable);
         out
     }
 }

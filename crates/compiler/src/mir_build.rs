@@ -125,6 +125,7 @@ fn build_body(
         effect: f.effect,
         ret: f.ret,
         param_count: u32::try_from(b.param_count).expect("a few parameters"),
+        wakes_at: f.wait.map(|_| SlotId::new(0)),
         slots: b.slots,
         blocks: b.blocks,
         span: f.span,
@@ -318,7 +319,8 @@ impl Builder<'_> {
 
     /// `exit k(values)`: a `goto` into the arm for `k` of the site the pending return names.
     fn exit(&mut self, exit: hir::ExitIdx, args: &[hir::Arg], span: Span) {
-        let mut values: Vec<Option<Operand>> = vec![None; self.f.exits[exit].values.len()];
+        let home = self.f.home(self.id);
+        let mut values: Vec<Option<Operand>> = vec![None; self.hir.fns[home].exits[exit].values.len()];
         for arg in args {
             values[arg.param.index()] = Some(self.value(&arg.value));
         }
@@ -327,7 +329,7 @@ impl Builder<'_> {
             .map(|v| v.expect("HIR checked every value is given"))
             .collect();
         let (site_word, area) = self.ret.expect("a state with exits has a pending return");
-        let sites = self.returns.sites(self.id);
+        let sites = self.returns.sites(home);
         if sites.is_empty() {
             // No `goto … then` enters the state, so nothing gets here.
             self.end_path(Terminator::Done { span });
@@ -381,7 +383,6 @@ impl Builder<'_> {
         self.terminate(Terminator::GotoState {
             state: self.body_of[arm],
             args,
-            wake: None,
             span,
         });
     }
@@ -565,7 +566,6 @@ impl Builder<'_> {
             StmtKind::Goto {
                 state,
                 args,
-                wake,
                 else_,
                 then,
             } => {
@@ -586,23 +586,6 @@ impl Builder<'_> {
                             *arg = Operand::Slot(temp);
                         }
                     }
-                }
-                let mut wake = wake.as_ref().map(|t| self.value(t));
-                // The same goes for the wake time, which the save copies first: a parameter the
-                // save then changes is copied first too, or a save run again would read the new one.
-                if *state == self.id
-                    && let Some(t) = &mut wake
-                    && let Some(s) = t.slot()
-                    && args.get(s.index()).is_some_and(|arg| arg.slot() != Some(s))
-                {
-                    let ty = self.operand_ty(*t);
-                    let temp = self.temp(ty, span);
-                    self.push(Stmt::Assign {
-                        dst: Place::Slot(temp),
-                        rv: Rvalue::Use(*t),
-                        span,
-                    });
-                    *t = Operand::Slot(temp);
                 }
                 // A pending return goes along as itself, so it needs no copy even into the state
                 // it's the return of.
@@ -627,7 +610,7 @@ impl Builder<'_> {
                     if else_.is_some() && !target_fn.requires.is_empty() {
                         self.guarded_else.push((target, span));
                     }
-                    self.end_path(Terminator::GotoState { state, args, wake, span });
+                    self.end_path(Terminator::GotoState { state, args, span });
                     return;
                 }
                 // The check runs on the arguments, before the save: each clause as if in the
@@ -687,14 +670,13 @@ impl Builder<'_> {
                             self.terminate(Terminator::GotoState {
                                 state,
                                 args: args.clone(),
-                                wake,
                                 span,
                             });
                         }
                     }
                 }
                 self.current = pass;
-                self.end_path(Terminator::GotoState { state, args, wake, span });
+                self.end_path(Terminator::GotoState { state, args, span });
             }
             StmtKind::Asm { op, operand, effect } => {
                 let operand = match operand {

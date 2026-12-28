@@ -1,0 +1,30 @@
+// An arm's `exit` takes its home's pending return: `poll`'s arm of `wait` exits `ready` itself,
+// so the return rides in `wait`'s area and the arm hands it to `main`'s arm. A restart in the
+// arm before the exit, as it exits, or as `main`'s arm is entered keeps it.
+// expect: TESTW0 = 3
+// expect: TESTW1 = 7
+// restart-at: wait.entry, hit 2
+// restart-at: poll.then.elapsed.body, hit 4
+// restart-at: main.then.ready.save, hit 1, after 2 cycles
+// restart-at: main.then.ready.entry, hit 1
+state main () {
+    let mark: int = 7;
+    goto poll(n: 0) then {
+        ready(count) => {
+            $tests::set_raw(slot: 0, value: count);
+            $tests::set_raw(slot: 1, value: mark);
+            done;
+        },
+    }
+}
+
+state poll (n: int) exits { ready(count: int), } {
+    goto wait(for: 2cs) then {
+        elapsed => {
+            if n >= 3 {
+                exit ready(count: n);
+            }
+            goto poll(n: n + 1, ..);
+        },
+    }
+}

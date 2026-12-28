@@ -23,8 +23,15 @@ and on restart model part 3 (`requires` on states, `goto … else`).
 - **Part 2, built** (t:state-exits-2-exits-then): sections 3–6 and 13, `exits`, `exit`,
   `goto … then` and arms (section 14, step 2). Semantics 6.7 describes them, E0420–E0426 are
   new, examples/exits.moon shows the radar-lock wait, and `moonshot report` lists each state's
-  return area and what each `goto … then` saves. `exit` in an arm is E0422: an arm has no exits
-  of its own. `after` and `at` stay until part 3.
+  return area and what each `goto … then` saves. `after` and `at` stayed until part 3.
+- **Part 3, built** (t:state-exits-3-waits-as): section 8, waits as states (section 14, step 3).
+  `wait` and `wait_until` are states in the compiler's `<stdlib>/waits.moon`, added to a program
+  when a `goto` names one; every `after` and `at` in examples/, tests/ and semantics.md moved
+  over, the wake time left the target's save, and `after`/`at` are E0816, which points at the
+  new form. E0815 (a runtime state can't wait) went with them. Semantics 7 describes it,
+  examples/states.moon shows both, and `moonshot report` gives the erasable total. Also in part
+  3: an `exit` in an arm is its home's exit (the state it's written in), so an arm can exit
+  without going back first; E0422 stays for an exit that state doesn't declare.
 
 ## 1. Why
 
@@ -198,6 +205,9 @@ own, with no name**, written where it's used. Its rules follow from that:
 5. **On restart.** A restart while an arm runs runs the arm again from its start, with the same
    exit values and saved caller values. With no `commit` in it, that's always safe.
 6. **Nesting.** An arm may itself `goto X(…) then { … }`. Section 6 says what that saves.
+7. **Exiting.** An `exit` in an arm is an exit of the state it's written in, its home: the arm
+   keeps the home's pending return, as one that goes back with `..` does, and the exit takes it
+   (built in part 3; until then it was E0422).
 
 The build report lists, for each `goto … then`, the caller values it saves and their words of
 erasable memory. Mentioning a caller value in an arm costs memory, and the report is where
@@ -246,7 +256,7 @@ goto restart(alarm: ALM_SENSOR_HUNG); // a deliberate software restart (BAILOUT)
 - **A failed check under the `abort` policy** behaves as if it did `goto abort(alarm: code)`.
   This changes nothing at runtime, but it gives the docs one story.
 
-## 8. Waits are states: `after` and `at` go
+## 8. Waits are states: `after` and `at` go (built)
 
 ```moonshot
 state wait(for: duration) exits { elapsed }      // built in
@@ -270,6 +280,15 @@ goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tic
   arguments use today. In the source, `then goto` is longer than `after`.
 - **Steady cadence** uses `wait_until(time: due)` with `due + period` handed on, as now. A
   `wait(for:)` loop drifts by the body's run time.
+
+As built: `wait`'s parameter is `deadline: time`, and `for:` is the name a `goto` gives it, with
+`$clock::now() + d` as its value. "Nothing at runtime" didn't hold for erasable memory: the
+values an arm reads are saved in the wait's return area, then copied into the arm's parameters
+by the exit, so a program that waits uses more words than it did (states.moon 24 to 49, ex16_2
+16 to 24; exits.moon, which already waited in a state, stays at 56). Letting the arm read its
+captures from the target's return area, with no copy at the exit, would win that back. An arm
+also knows a captured value only by its type, so a check range analysis removed before the wait
+can come back in the arm (ex16_2's `remaining - 1`).
 
 ## 9. Tests end in a state
 
@@ -344,7 +363,7 @@ state.
 | E0426 | `then goto X(…);` where the target has more than one exit, or its exit has values |
 
 `after` and `at` get a removal error that points at `wait` and `wait_until`, like the retired
-`[values]`.
+`[values]`: E0816 (built).
 
 ## 14. Order of work
 

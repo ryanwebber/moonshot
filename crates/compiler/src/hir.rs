@@ -108,10 +108,43 @@ pub struct Function {
     pub exits: IndexVec<ExitIdx, ExitDef>,
     /// What an arm is: `resolve` makes each arm of a `goto … then` a state of its own.
     pub arm: Option<ArmOf>,
+    /// Which of the runtime library's waits it is, if it's one.
+    pub wait: Option<Wait>,
     pub locals: IndexVec<LocalId, Local>,
     pub body: Block,
     /// The function's name where it's defined.
     pub span: Span,
+}
+
+/// A wait from the runtime library (proposal state-exits, section 8): a state whose one parameter
+/// is a `time`, which its entry waits until, and which then takes its one exit. `resolve` adds
+/// each the first time a `goto` names it, from `<stdlib>/waits.moon`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Wait {
+    /// `goto wait(for: d)`: the `goto` gives it the deadline `$clock::now() + d`, wrapped as the
+    /// clock wraps, so a restart while it waits waits only for what's left.
+    For,
+    /// `goto wait_until(time: t)`.
+    Until,
+}
+
+impl Wait {
+    pub const ALL: [Wait; 2] = [Wait::For, Wait::Until];
+
+    /// Its name, as a program writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Wait::For => "wait",
+            Wait::Until => "wait_until",
+        }
+    }
+
+    /// The wait a program names `name`, if any.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|wait| wait.name() == name)
+    }
 }
 
 /// One of a state's exits: `locked(alt: Altitude)`.
@@ -162,6 +195,11 @@ pub enum Then {
 }
 
 impl Function {
+    /// The named state whose exits an `exit` here takes: this one, `me`, or an arm's home.
+    pub fn home(&self, me: FnId) -> FnId {
+        self.arm.as_ref().map_or(me, |arm| arm.home)
+    }
+
     /// The parameters' locals, in declaration order.
     pub fn params(&self) -> impl ExactSizeIterator<Item = LocalId> + use<> {
         (0..self.param_count as usize).map(LocalId::new)
@@ -284,12 +322,11 @@ pub enum StmtKind {
     /// Only in a state.
     Done,
     /// `goto S(args)`: only in a state, and `state` is one. Every parameter is given once, as in
-    /// a call; resolution gives each one `..` keeps as itself. `wake` is the `time` the new
-    /// state's entry waits until: resolution makes `goto S(…) after d` `at $clock::now() + d`.
+    /// a call; resolution gives each one `..` keeps as itself, and makes `goto wait(for: d)`'s
+    /// argument the deadline, `$clock::now() + d`.
     Goto {
         state: FnId,
         args: Vec<Arg>,
-        wake: Option<Expr>,
         /// `goto S(…) else { … }`: what runs instead when the arguments don't meet `S`'s
         /// `requires`. Only into a state with one.
         else_: Option<Block>,
@@ -760,6 +797,9 @@ impl Hir {
                     captures.join(", ")
                 );
             }
+            if f.wait.is_some() {
+                d.out.push_str("  // entry waits until p0");
+            }
             let _ = writeln!(d.out, "{main}");
             d.block(f, &f.body, 1);
         }
@@ -860,16 +900,11 @@ impl Dumper<'_> {
             StmtKind::Goto {
                 state,
                 args,
-                wake,
                 else_,
                 then,
             } => {
                 let _ = write!(self.out, "goto {state} {}", self.hir.qualified_name(*state, self.interner));
                 self.args(*state, args);
-                if let Some(wake) = wake {
-                    self.out.push_str(" at ");
-                    self.expr(wake);
-                }
                 if let Some(else_) = else_ {
                     self.out.push_str(" else");
                     self.braced(f, else_, depth);
@@ -884,7 +919,7 @@ impl Dumper<'_> {
                 }
             }
             StmtKind::Exit { exit, args } => {
-                let def = &f.exits[*exit];
+                let def = &f.arm.as_ref().map_or(f, |arm| &self.hir.fns[arm.home]).exits[*exit];
                 let names: Vec<Symbol> = def.values.iter().map(|v| v.name).collect();
                 let _ = write!(self.out, "exit {exit} {}", self.interner.get(def.name));
                 self.named_args(&names, args);
@@ -1164,6 +1199,13 @@ impl Hir {
             if !f.exits.is_empty() && (f.kind != FnKind::State || f.arm.is_some()) {
                 fail("only a named state has exits".to_string());
             }
+            if f.wait.is_some() {
+                let one_time = f.param_count == 1 && types.is_time(f.locals[LocalId::new(0)].ty);
+                let one_exit = f.exits.len() == 1 && f.exits.iter().all(|e| e.values.is_empty());
+                if f.kind != FnKind::State || f.arm.is_some() || !one_time || !one_exit {
+                    fail("a wait isn't a named state of one `time`, with one exit and no values".to_string());
+                }
+            }
             let captured = || f.locals.iter_enumerated().filter(|(_, l)| l.kind == LocalKind::Captured);
             match &f.arm {
                 None if captured().count() > 0 => fail("a function that isn't an arm captures".to_string()),
@@ -1245,6 +1287,11 @@ impl Verifier<'_> {
     }
 
     /// Checks one statement. Errors in the blocks it holds go to `fail`, so each is reported.
+    /// The state whose exits an `exit` in `f` takes: `f`, or its home if it's an arm.
+    fn home_of<'f>(&'f self, f: &'f Function) -> &'f Function {
+        f.arm.as_ref().map_or(f, |arm| &self.hir.fns[arm.home])
+    }
+
     fn stmt(&self, f: &Function, stmt: &Stmt, fail: &mut impl FnMut(String)) -> Result<(), String> {
         let local = |l: LocalId, kinds: &[LocalKind]| match f.locals.get(l) {
             Some(local) if kinds.contains(&local.kind) => Ok(local.ty),
@@ -1331,13 +1378,9 @@ impl Verifier<'_> {
             StmtKind::Done => Ok(()),
             StmtKind::Goto { .. } | StmtKind::GotoRuntime { .. } if f.kind == FnKind::Sub => Err("a sub has a goto".to_string()),
             StmtKind::GotoRuntime { .. } => Ok(()),
-            StmtKind::Goto { wake: Some(wake), .. } if !self.types.is_time(wake.ty) => {
-                Err("a goto waits until something that isn't a `time`".to_string())
-            }
             StmtKind::Goto {
                 state,
                 args,
-                wake,
                 else_,
                 then,
             } => match self.hir.fns.get(*state) {
@@ -1349,12 +1392,14 @@ impl Verifier<'_> {
                         }
                     }
                     self.then(f, *state, then)?;
-                    self.args(f, "goto", *state, args)?;
-                    wake.as_ref().map_or(Ok(()), |wake| self.expr(f, wake))
+                    self.args(f, "goto", *state, args)
                 }
                 _ => Err(format!("goto to {state}, which isn't a named state")),
             },
-            StmtKind::Exit { exit, args } => match f.exits.get(*exit) {
+            StmtKind::Exit { .. } if f.arm.as_ref().is_some_and(|arm| !arm.keeps_return) => {
+                Err("an arm exits, but doesn't keep its home's return".to_string())
+            }
+            StmtKind::Exit { exit, args } => match self.home_of(f).exits.get(*exit) {
                 Some(def) => {
                     let tys: Vec<TyId> = def.values.iter().map(|v| v.ty).collect();
                     self.values(f, &format!("exit {exit}"), &tys, args)

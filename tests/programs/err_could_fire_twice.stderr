@@ -33,8 +33,8 @@ error[E0412]: `pulse` could fire twice
    |
 28 |     commit pulse();
    |     ^^^^^^^^^^^^^^ committed here
-29 |     goto loop(n: 3) at start + 1s;      // the wake time can overflow
-   |                        ---------- this can overflow, and a restart would run `timed` again from the top
+29 |     goto wait_until(time: start + 1s) then goto loop(n: 3);    // the wait's time can overflow
+   |                           ---------- this can overflow, and a restart would run `timed` again from the top
    |
    = help: work out what can fail before the `commit`
 

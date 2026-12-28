@@ -53,7 +53,7 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
     match phase {
         Phase::Ullage => {
             set_ullage(on: true);
-            goto descent_burn(phase: Phase::Ignite, ..) after 4cs;
+            goto wait(for: 4cs) then goto descent_burn(phase: Phase::Ignite, ..);
         }
         Phase::Ignite => {
             set_engine(on: true);
@@ -66,10 +66,17 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
             }
             // Everything that can fail comes before the trim fires (restart_safety.moon). `left - 1`
             // can come after it: `left` is at least 1 here, so range analysis proves it can't overflow.
+            // The wait's deadline can't fail either.
             let pulses = trim_pulses(left: left);
+            let next_left = left - 1;
             let next_impulse = impulse + 3;
             commit fire_trim(pulses: pulses);
-            goto descent_burn(phase: Phase::Thrust, left: left - 1, impulse: next_impulse, ..) after 2cs;
+            goto wait(for: 2cs) then goto descent_burn(
+                phase: Phase::Thrust,
+                left: next_left,
+                impulse: next_impulse,
+                ..
+            );
         }
         Phase::Shutdown => {
             set_engine(on: false);

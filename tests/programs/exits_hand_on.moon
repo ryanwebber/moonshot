@@ -1,4 +1,4 @@
-// A state with exits hands its own return on: `await_lock` waits in `wait` and comes back with
+// A state with exits hands its own return on: `await_lock` waits in `hold` and comes back with
 // `..` (its own values, taken at the goto) and no `then`, so the same return goes round. The
 // short form `then goto report(x: x)` is the one arm of `tick`'s one exit.
 // expect: TESTW0 = 42
@@ -30,7 +30,7 @@ state tick(n: int) exits { over, } {
     goto tick(n: n + 1);
 }
 
-// Hands its own return on through `wait`.
+// Hands its own return on through `hold`.
 state await_lock(tries: int, limit: int)
 exits { locked(alt: int,), timed_out, } {
     if tries == 3 {
@@ -40,9 +40,9 @@ exits { locked(alt: int,), timed_out, } {
     if tries >= limit {
         exit timed_out;
     }
-    goto wait(n: 1) then goto await_lock(tries: tries + 1, ..);
+    goto hold(n: 1) then goto await_lock(tries: tries + 1, ..);
 }
 
-state wait(n: int) exits { elapsed, } {
+state hold(n: int) exits { elapsed, } {
     exit elapsed;
 }

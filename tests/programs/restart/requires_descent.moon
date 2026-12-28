@@ -1,11 +1,11 @@
 // A state with a `requires`, entered by `goto … else`. The check runs on the arguments before
-// the save, so a restart anywhere ends the same: one before the save runs the old state again,
-// which checks again; one after it enters the new state with the saved arguments, which aren't
-// checked again. Here the rate eases by 4 each step until it isn't a descent any more, and the
-// `else` goes to `hold` instead.
+// the save, so a restart anywhere ends the same: one before the save runs the old state (here
+// the arm after the wait) again, which checks again; one after it enters the new state with the
+// saved arguments, which aren't checked again. Here the rate eases by 4 each step until it isn't
+// a descent any more, and the `else` goes to `hold` instead.
 // expect: TESTW0 = 22
 // expect: TESTW1 = 3
-// restart-at: descent.body, hit 3    # the check has failed, `hold`'s save not started
+// restart-at: descent.then.elapsed.body, hit 3    # the check has failed, `hold`'s save not started
 // restart-at: descent.save, hit 2, after 6 cycles
 // restart-at: hold.save, hit 1, after 6 cycles
 sub descending(rate: int) -> bool {
@@ -19,8 +19,12 @@ state main () {
 }
 
 state descent (alt: int, rate: int, steps: int) requires { descending(rate: rate) } {
-    goto descent(alt: alt + rate, rate: rate + 4, steps: steps + 1) after 2cs else {
-        goto hold(alt: alt + rate, steps: steps + 1);
+    goto wait(for: 2cs) then {
+        elapsed => {
+            goto descent(alt: alt + rate, rate: rate + 4, steps: steps + 1) else {
+                goto hold(alt: alt + rate, steps: steps + 1);
+            }
+        },
     }
 }
 

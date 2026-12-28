@@ -1,7 +1,7 @@
-error[E0814]: `wait` has a second `exits`
+error[E0814]: `hold` has a second `exits`
   --> tests/programs/err_exits_clause.moon:10:34
    |
-10 | state wait (n: int) exits { a, } exits { b, } {
+10 | state hold (n: int) exits { a, } exits { b, } {
    |                                  ^^^^^^^^^^^^ a second clause
    |                     ------------ the first
    |

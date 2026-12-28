@@ -10,7 +10,7 @@
 //     cycle, stays short.
 // Phases 4 (jobs, shared data) and 7 (nouns, the DSKY) restore the rest line for line.
 // expect: TESTW0 = 0
-// restart-at: countdown.entry, hit 4, after 1000 cycles    # waiting to enter
+// restart-at: wait_until.entry, hit 4, after 1000 cycles    # waiting to enter
 // restart-at: countdown.body, hit 6    # the goto's arguments worked out, not yet saved
 // restart-at: countdown.save, hit 8, after 6 cycles    # during the save
 
@@ -24,6 +24,6 @@ state countdown (remaining: int, tick_at: time) {
         done;
     }
     // A fixed cadence: each wake time is the last one plus 2 cs, so restarts don't stretch it.
-    // Range analysis: remaining >= 1 here, so `remaining - 1` has no check.
-    goto countdown(remaining: remaining - 1, tick_at: tick_at + 2cs) at tick_at;
+    // `remaining - 1` is worked out in the arm, which knows remaining only as an int: checked.
+    goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tick_at: tick_at + 2cs);
 }

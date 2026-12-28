@@ -10,12 +10,12 @@
 // Phases 4 (jobs, shared data) and 7 (`on_error: restart`) restore the rest line for line.
 // (This is the countdown the sweep is shown to catch a broken save with: programs.rs.)
 // expect: ASSRTVAL = 10
-// restart-at: countdown.entry, hit 3, after 200 cycles    # waiting the third time: the wait is re-armed
+// restart-at: wait.entry, hit 3, after 200 cycles    # waiting the third time: the wait is re-armed
 // restart-at: countdown.body,  hit 5    # the fifth goto's arguments worked out, not yet saved
 // restart-at: countdown.save,  hit 7    # at the start of the sixth goto's save
 // The rest aren't 16.6's: a GOJAM at each other kind of point, and inside the waits and saves.
 // restart-at: WAKER, hit 4    # the wake is due, the job not run
-// restart-at: countdown.save, hit 7, after 12 cycles    # remaining copied, seen not yet
+// restart-at: countdown.save, hit 7, after 5 cycles    # remaining copied, seen not yet
 // restart-at: countdown.entry, hit 1
 // restart-at: main.body, hit 1
 
@@ -29,5 +29,5 @@ state countdown (remaining: int, seen: int) {
         $tests::exit_with(value: ticks_seen - 1);
         done;
     }
-    goto countdown(remaining: remaining - 1, seen: ticks_seen) after 10ms;
+    goto wait(for: 10ms) then goto countdown(remaining: remaining - 1, seen: ticks_seen);
 }

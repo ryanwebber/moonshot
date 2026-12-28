@@ -9,10 +9,11 @@
 // state, then saves the new state and its arguments all at once: a restart sees the old state or
 // the new one, never a mix.
 //
-// A `goto` can wait. `goto S(…) after d` enters `S` once `d` has passed, and `goto S(…) at t` at
-// the mission time `t`. The wake time is saved with the arguments, so a restart while the job
-// waits waits only for what's left, and a restart after it woke doesn't wait again. Repeating is
-// a `goto` to the same state, and `goto S(a: x, ..)` changes some parameters and keeps the rest.
+// Waiting is a state too. `goto wait(for: d) then goto S(…);` enters `S` once `d` has passed,
+// and `goto wait_until(time: t) then goto S(…);` at the mission time `t`. `wait` saves its
+// deadline, now plus `d`, so a restart while the job waits waits only for what's left, and a
+// restart after it woke doesn't wait again. Repeating is a `goto` to the same state, and `goto S(a: x, ..)` changes
+// some parameters and keeps the rest.
 // `$clock::now()` reads the mission clock, as a `time`, and a `time` plus a duration is a time.
 //
 // This one is a small descent-engine burn: settle the propellant, burn in steps of half a second,
@@ -25,7 +26,7 @@ state main () {
 // The ullage jets settle the propellant for a second before the engine lights.
 state ullage (steps: int) {
     let lit = $clock::now() + 1s;
-    goto burn(left: steps, lit: lit, delivered: 0) at lit;
+    goto wait_until(time: lit) then goto burn(left: steps, lit: lit, delivered: 0);
 }
 
 // Each half-second step delivers 3 units of impulse.
@@ -38,7 +39,7 @@ state burn (left: int, lit: time, delivered: int) {
         }
         goto shutdown(impulse: delivered);
     }
-    goto burn(left: left - 1, delivered: delivered + 3, ..) after 50cs;
+    goto wait(for: 50cs) then goto burn(left: left - 1, delivered: delivered + 3, ..);
 }
 
 state shutdown (impulse: int) {

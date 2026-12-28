@@ -1,19 +1,19 @@
-// A wake time is a `time`, and the time `goto … after` waits is a duration: a number with no unit
-// or the wrong one isn't, and `time` is one type, with no scale or unit to give.
-// expect-error: 9:24 error[E0118]: `n` has no unit, but `goto` waits until a time in `cs`
+// A wait's time is a `time`, and how long `wait` waits is a duration: a number with no unit or
+// the wrong one isn't, and `time` is one type, with no scale or unit to give.
+// expect-error: 9:31 error[E0118]: `n` has no unit, but parameter `time` of `wait_until` is in `cs`
 // expect-error: 12:21 error[E0115]: `time` takes no scale or unit
-// expect-error: 16:21 error[E0118]: can't add `cs` and `m`
+// expect-error: 16:19 error[E0118]: can't add `cs` and `m`
 state main () {
     let n: int = 5;
     if n > 4 {
-        goto main() at n;
+        goto wait_until(time: n) then goto main();
     }
     if n > 3 {
         let t: time<cs> = $clock::now();
-        goto main() at t;
+        goto wait_until(time: t) then goto main();
     }
     if n > 2 {
-        goto main() after 3m;
+        goto wait(for: 3m) then goto main();
     }
     done;
 }

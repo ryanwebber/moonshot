@@ -1,10 +1,10 @@
-error[E0118]: `n` has no unit, but `goto` waits until a time in `cs`
- --> tests/programs/err_goto_deadline.moon:9:24
+error[E0118]: `n` has no unit, but parameter `time` of `wait_until` is in `cs`
+ --> tests/programs/err_goto_deadline.moon:9:31
   |
-9 |         goto main() at n;
-  |                        ^ this is `int`
+9 |         goto wait_until(time: n) then goto main();
+  |                               ^ this is `int`
   |
-  = note: `goto` waits until a `time`, `dp<B28, cs>`
+  = note: parameter `time` of `wait_until` is `dp<B28, cs>`
   = help: if it is in `cs`, say so with `as dp<B28, cs>`
 
 error[E0115]: `time` takes no scale or unit
@@ -16,12 +16,12 @@ error[E0115]: `time` takes no scale or unit
    = note: `time` is `dp<B28, cs>`
 
 error[E0118]: can't add `cs` and `m`
-  --> tests/programs/err_goto_deadline.moon:16:21
+  --> tests/programs/err_goto_deadline.moon:16:19
    |
-16 |         goto main() after 3m;
-   |                     ^^^^^^^^ different units
-   |                     ----- this is `dp<B28, cs>`
-   |                           -- this is `sp<B2, m>`
+16 |         goto wait(for: 3m) then goto main();
+   |                   ^^^^^^^ different units
+   |                   --- this is `dp<B28, cs>`
+   |                        -- this is `sp<B2, m>`
    |
    = note: `m` is a length, and `cs` is a time
 

@@ -21,7 +21,7 @@ Facts about Luminary's internals were checked against the source in [luminary-no
 4. [Control flow and locals](#4-control-flow-and-locals)
 5. [Subroutines and intrinsics](#5-subroutines-and-intrinsics)
 6. [States and restarts](#6-states-and-restarts)
-7. [Waiting: `goto … at` and `after`](#7-waiting-goto--at-and-after)
+7. [Waiting: `wait` and `wait_until`](#7-waiting-wait-and-wait_until)
 8. [Jobs, tasks and shared data](#8-jobs-tasks-and-shared-data)
 9. [Programs, nouns and verbs (the DSKY)](#9-programs-nouns-and-verbs-the-dsky)
 10. [Alarms and error policy](#10-alarms-and-error-policy)
@@ -76,7 +76,6 @@ The whole list:
 | Declarations | `type` `enum` `const` `shared` `sub` `state` `requires` `job` `task` `program` `noun` `verb` |
 | Statements | `let` `var` `if` `else` `match` `for` `in` `while` `bound` `return` `goto` `done` `start` |
 | Expressions | `as` `not` `and` `or` `true` `false` |
-| Contextual (only after a `goto`'s arguments) | `after` `at` |
 
 Everything else is a name: intrinsics such as `saturate` and `clamp`, runtime functions such as
 `$program::change`, and `Some` and `None`. `_` is the wildcard pattern in `match`.
@@ -496,12 +495,11 @@ state countdown (remaining: int, tick_at: time) {
    body leaves no trace in erasable memory. A job's writes to `shared` data (section 8.3) are
    kept the same way: the body works on working copies, and they're saved with its `goto`.
 4. **Every save is journaled.** `goto S(args)` lowers to three steps:
-   1. **Stage.** Evaluate the arguments, and the wake time of a `goto … at` or `after`, into the
-      job's staging area. This may read the current state's parameters freely, so `goto
+   1. **Stage.** Evaluate the arguments into the job's staging area. This may read the current state's parameters freely, so `goto
       countdown(remaining: remaining - 1)` works. It's interruptible, and it can fail: a restart
       here runs the old state again, and nothing has been saved.
    2. **Save.** The compiler emits the copy and the phase change as a *save routine*: copy the
-      wake time and the staged arguments into S's parameters, and the working copies of shared
+      staged arguments into S's parameters, and the working copies of shared
       data into the shared data, then `PHSCHNGX` to (the job's group, S's entry phase). The job
       then saves under one `INHINT`, through the runtime's `SAVE`, in three steps:
       1. **set** the group's *save-pending* word to the routine's CADR, in one `TS`, after
@@ -520,8 +518,8 @@ state countdown (remaining: int, tick_at: time) {
    redoes the very copy and phase change that were interrupted, writing both words of the pair.
    A restart therefore sees either the old state whole or the new state whole. The routine copies
    so that running it twice does what running it once did: it reads only staging words, so in a
-   `goto` of a state to itself an argument that reads another parameter, or a wake time that reads
-   one the `goto` changes, is staged in a word of its own first.
+   `goto` of a state to itself an argument that reads another parameter is staged in a word of its
+   own first.
 
    This is a write-ahead journal with a single entry. It costs one word per restart group plus a
    staging area per job, which all the job's states share. Luminary's `PHASCHNG` does its own
@@ -535,8 +533,8 @@ state countdown (remaining: int, tick_at: time) {
 |---|---|
 | `goto S(a: x, b: y)` | Save `S` and its arguments, then run `S`. |
 | `goto S(a: x, ..)` | The same, with every argument not named unchanged. Only for a `goto` to the same state (E0808). |
-| `goto S(…) after d` | Save, then wait `d`, then run `S`. Sugar for `at $clock::now() + d`. |
-| `goto S(…) at t` | Save, then wait until the mission time `t`, then run `S`. |
+| `goto wait(for: d) then goto S(…);` | Wait `d`, then run `S`: `wait` is a state, and the arm goes on (section 7). |
+| `goto wait_until(time: t) then goto S(…);` | Wait until the mission time `t`, then run `S`. |
 | `goto S(…) else { … }` | Check `S`'s `requires` on the arguments first, and run the block instead if they don't meet it (section 6.5). |
 | `goto abort(alarm: c)` | Record the alarm, light PROG, make the outputs safe and end the program (section 6.6). |
 | `goto restart(alarm: c)` | Record the alarm and restart the computer: the state runs again from its entry (section 6.6). |
@@ -547,8 +545,8 @@ state countdown (remaining: int, tick_at: time) {
   the save copies nothing for it.
 - **The arguments are worked out first, in the old state.** That can fail. If it does, a restart
   runs the old state again, and nothing has been saved.
-- **A wait is part of the `goto`** (section 7). The wake time is saved with the arguments, and the
-  new state's entry waits until it.
+- **A wait is a state of its own** (section 7): `goto wait(for: d) then goto S(…)` saves the
+  deadline, and once it has passed `wait` exits and its arm goes to `S`.
 - **Repeating is a `goto` to the same state.** There's no loop-with-a-wait construct. A cycle that
   runs for ever, a counted sequence and a guidance loop are all a self-`goto`:
 
@@ -558,7 +556,10 @@ state countdown (remaining: int, tick_at: time) {
       if remaining <= 0 {
           done;
       }
-      goto countdown(remaining: remaining - 1, tick_at: tick_at + 1s) at tick_at;
+      goto wait_until(time: tick_at) then goto countdown(
+          remaining: remaining - 1,
+          tick_at: tick_at + 1s,
+      );
   }
   ```
 
@@ -589,7 +590,7 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
     match phase {
         Phase::Ullage => {
             set_ullage(on: true);                         // a discrete: repeatable
-            goto descent_burn(phase: Phase::Ignite, ..) after 1s;
+            goto wait(for: 1s) then goto descent_burn(phase: Phase::Ignite, ..);
         }
         Phase::Ignite => {
             set_engine(on: true);
@@ -601,10 +602,15 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
                 goto descent_burn(phase: Phase::Shutdown, ..);
             }
             let pulses = trim_pulses(left: left);
+            let next_left = left - 1;
             let next_impulse = impulse + 3;
             commit fire_trim(pulses: pulses);
-            goto descent_burn(phase: Phase::Thrust, left: left - 1, impulse: next_impulse, ..)
-                after 50cs;
+            goto wait(for: 50cs) then goto descent_burn(
+                phase: Phase::Thrust,
+                left: next_left,
+                impulse: next_impulse,
+                ..
+            );
         }
         Phase::Shutdown => {
             set_engine(on: false);
@@ -703,7 +709,7 @@ commit {
 **What the compiler proves: a committed action can't happen twice because of a failure in the
 program.** After a restart, the state's body runs again from the top. So from a committed action to
 the state's `goto` or `done`, nothing may fail (E0412, "`fire_jets` could fire twice"). That
-covers the code after the action, the `goto`'s arguments and wake time included, later statements
+covers the code after the action, the `goto`'s arguments included, later statements
 in the same `commit` block, and, in a `once` sub, what follows its action up to its `return` (the
 rule at the sub's caller covers the rest, where the call is the action).
 
@@ -711,8 +717,8 @@ rule at the sub's caller covers the rest, where the call is the action).
   narrowing `as`, a `while` bound running out with no `else`), `check`, and a call to a sub that can
   fail.
 - What can't: moves, comparisons, branches, arithmetic that range analysis proves safe, `saturate`
-  and `wrap`, `alarm` (which never aborts), and calls to subs that can't fail. `after d` can't fail
-  (it wraps, as the mission clock does); `at t + 1s` can.
+  and `wrap`, `alarm` (which never aborts), and calls to subs that can't fail. `wait(for: d)` can't fail (its
+  deadline wraps, as the mission clock does); `wait_until(time: t + 1s)` can.
 - The rule runs after range analysis, so it sees what range analysis proved: a branch that always
   goes one way is followed that way only.
 
@@ -730,7 +736,7 @@ The common runtime operations aren't `once`, because the runtime records them as
 save:
 - `$waitlist::schedule` from a job;
 - `start`;
-- the wait of a `goto … at` or `after`.
+- the Waitlist wake of a wait, `wait` or `wait_until`.
 
 The restart path re-establishes them (sections 7 and 8.2). That's how Luminary's restart tables
 re-create waitlist tasks and jobs.
@@ -775,7 +781,7 @@ state descent (alt: Altitude, rate: Rate, phase: Phase) requires { descending(ra
 
   Each condition is proven on its own (below), and the check runs only the ones that aren't.
 - **It's checked at each `goto` into the state, on the arguments, before anything is saved.** The
-  arguments and the wake time are worked out, then the check runs, then the save. A failed check
+  arguments are worked out, then the check runs, then the save. A failed check
   has saved nothing: the state the `goto` is in is still the current one.
 - **`goto S(…) else { … }` says what happens when the check fails.** The `else` runs instead of the
   `goto`, and like Swift's `guard`, every path through it must leave the state, by `goto` (to a
@@ -824,7 +830,7 @@ goto restart(alarm: ALM_SENSOR_HUNG);  // record the alarm and restart the compu
 
 - **Each takes one argument, an alarm code,** with the same rules as `alarm(…)`: a program's own
   code, as a literal or an `int` `const`, not the compiler's checks or the runtime's (E0602,
-  section 10.1). Neither waits (E0815), takes `..` (E0808) or has a `requires`, so an `else` on
+  section 10.1). Neither takes `..` (E0808) or has a `requires`, so an `else` on
   either is E0813. Only a state can use them, like any `goto` (E0806).
 - **`goto abort` is a save into the runtime's abort state.** The state stages what `FAILREG` will
   hold with the code added, as `ALARM` adds one, then saves like any `goto`: the save routine
@@ -860,7 +866,7 @@ state await_lock(
     until: time,
     polls: int,
 ) exits {
-    locked(alt: int,),
+    locked(alt: int),
     timed_out,
 } {
     if radar_locked(polls: polls) {
@@ -869,7 +875,7 @@ state await_lock(
     if $clock::now() >= until {
         exit timed_out;
     }
-    goto pause() after 10cs then goto await_lock(polls: polls + 1, ..);
+    goto wait(for: 10cs) then goto await_lock(polls: polls + 1, ..);
 }
 
 state main() {
@@ -897,11 +903,13 @@ state main() {
   arm sees the exit's values and the caller's parameters and locals it mentions, **taken when
   the `goto` ran**. `..` in an arm's `goto` fills the rest of the caller's parameters from those
   values. Every path ends in `goto`, `done`, `goto abort` or `goto restart` (E0423); it has no
-  `commit` (E0424), so a restart in it simply runs it again; and it has no exits of its own, so
-  `exit` in an arm is E0422 (go back to the state and exit there).
+  `commit` (E0424), so a restart in it simply runs it again. It has no exits of its own: an
+  `exit` in an arm is an exit of the state it's written in, which must declare it (E0422), and
+  the arm keeps that state's pending return to take it, as one that goes back to the state does
+  (tests/programs/exits_from_arm.moon).
 - **A state with exits can go to itself, or wait,** without losing them. `goto S(…, ..)` from S
   with no `then` hands the same pending return on, and so does an arm that goes back to its own
-  state (E0420 if either writes a `then`).
+  state (E0420 if either writes a `then`), or exits it.
 - **What's saved.** A `goto … then` saves, with the target's arguments, the site it came from
   (one word) and the caller values its arms use; if the caller has exits of its own pending, it
   saves that return too. Each state with exits has one return area, sized to the largest site.
@@ -911,36 +919,51 @@ state main() {
 - **Restarts.** A restart in the target runs the target again with its return; one in the exit's
   save runs the target again if the save hadn't finished and the arm if it had, with the same
   values, like any journaled `goto`; one in the arm runs the arm again. The programs in
-  tests/programs/restart/exits_*.moon force a GOJAM at each.
+  tests/programs/restart/exits_*.moon and exit_from_arm.moon force a GOJAM at each.
 
 Lowering: arms are HIR states pushed after the declared ones; in MIR a state with exits (and an
 arm that keeps one) takes two hidden parameters after its own, `$site` and `$return` (a
 `words<n>` area read and written by part), and `exit` is a chain of `$site == i` branches, each a
 `goto` to that site's arm.
 
-## 7. Waiting: `goto … at` and `after`
+## 7. Waiting: `wait` and `wait_until`
 
-A job waits only between two runs of a state, as part of the `goto`:
+A job waits only between two runs of a state, in a state that waits: the runtime's `wait` and
+`wait_until`, which every program can go to. Their arms go on when the time comes:
 
 ```moonshot
-goto countdown(remaining: remaining - 1, tick_at: tick_at + 1s) at tick_at;   // an absolute time
-goto settle(samples: samples + 1) after 50ms;                                  // a delay
+goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tick_at: tick_at + 1s);
+goto wait(for: 50ms) then goto settle(samples: samples + 1);
 ```
 
-- `after d` is sugar for `at $clock::now() + d`. The sum wraps as the mission clock does, at
-  2^28 cs (about 31 days), so it can't fail; `d` is a time (E0118).
-- `at t` takes a `time` (E0118).
-- **The wake time is saved with the arguments**, in the new state's frame. The new state's entry
-  waits until it: a Waitlist wake task, then `JOBSLEEP`; the task does `JOBWAKE`. That's what
-  Luminary's `DELAYJOB` does, but `DELAYJOB` has only 3 slots and takes a relative delay, so the
-  runtime does it directly. Each pending wait uses one Waitlist slot (section 12.4). If `t` has
-  passed, the state runs at once. (Until phase 4 the runtime's `SLEEPUNT` loops on `DELAYJOB`
-  with the time left: with one job, one slot is enough. docs/ir.md, section 9.)
+They're states with one exit each, declared in the compiler's `<stdlib>/waits.moon`:
+
+```moonshot
+state wait (deadline: time) exits { elapsed, } { … }
+state wait_until (time: time) exits { reached, } { … }
+```
+
+- `wait(for: d)` saves its deadline, `$clock::now() + d`, not `d`. The sum wraps as the mission
+  clock does, at 2^28 cs (about 31 days), so it can't fail; `d` is a time (E0118). `for` is the
+  argument's name; inside, the parameter is `deadline`.
+- `wait_until(time: t)` takes a `time` (E0118), and saves it as it is.
+- **The deadline is the wait's parameter**, saved by the `goto` into it like any argument, with
+  the arm's site and the caller's values the arm reads (6.7). The wait's entry waits until it: a
+  Waitlist wake task, then `JOBSLEEP`; the task does `JOBWAKE`. That's what Luminary's `DELAYJOB`
+  does, but `DELAYJOB` has only 3 slots and takes a relative delay, so the runtime does it
+  directly. Each pending wait uses one Waitlist slot (section 12.4). If the time has passed, the
+  wait exits at once. (Until phase 4 the runtime's `SLEEPUNT` loops on `DELAYJOB` with the time
+  left: with one job, one slot is enough. docs/ir.md, section 9.)
 - **A restart while the job waits re-arms the same wait**, for the time that's left: a timer
-  doesn't start from zero. **A restart after the job wakes runs the body without waiting
-  again**: the saved time has passed, so the wait at the entry ends at once.
-- A `goto` with no wait to a state that some `goto` waits to enter saves a wake time that has
-  always passed, the clock's zero. A state no `goto` waits to enter has no wake time and no wait.
+  doesn't start from zero. **A restart after the wait exits runs the arm without waiting
+  again**: the exit's save has moved the job on.
+- The arm is a state like any other, so what it goes to after the wait has no wake time and no
+  wait of its own: a state waits only by going to `wait` or `wait_until`. An arm knows what it
+  captured only by its type, so a check range analysis removes before the wait can come back
+  in the arm (16.7).
+- `wait` and `wait_until` are names a program can't use for its own states (E0101), and
+  `goto S(…) after d` and `goto S(…) at t`, the old way to wait, are errors that show the new one
+  (E0816).
 
 There's no "wait for a condition". A job that should react to something polls it on its own
 cycle, or a periodic task that sees it `start`s a job (section 8.2), which is how Luminary does
@@ -1352,7 +1375,7 @@ the program says otherwise. The abort raises alarm 1110.
 |---|---|---|---|
 | Code, constants, noun tables | fixed memory (36 banks) | forever | none |
 | `shared` | erasable, unswitched when possible | forever: initialised at a fresh start | none. Data a task writes has two copies (section 8.2) |
-| Job parameters (all its states, with their wake times) | erasable | while the job runs | **one union across the job's states**; across programs |
+| Job parameters (all its states, waits included) | erasable | while the job runs | **one union across the job's states**; across programs |
 | The job's staging area | erasable | during a `goto` or `start` | shared by all the job's states |
 | Working copies (`shared` data that a body assigns) | erasable | during one run of a body | can share with the staging area when they're never needed at the same time |
 | Save-pending words | erasable | forever | none (one per restart group) |
@@ -1401,7 +1424,7 @@ Static analysis answers "is there time?", with annotations for what the compiler
 For each program, the compiler adds up:
 - WCET / period for each periodic task;
 - WCET / period for each job. A job's activation rate is worked out from what wakes it: its own
-  `goto … at` and `goto … after` cycle, or the rate of the task or job that starts it. Where that
+  cycle through `wait` or `wait_until`, or the rate of the task or job that starts it. Where that
   can't be worked out, such as a job started by a crew verb, the job needs `@period`, or it's an
   error;
 - the runtime's interrupt handlers;
@@ -1512,7 +1535,7 @@ part of a program is always visible and stays small.
 | `vec<dp>`/`mat`, `D*D`, `D/D` and the math functions | interpretive: `TC INTPRET`, `VXM`, `MXV`, `DOT`, `UNIT`, `VXSC`, `DMP`, `DDV`, `SQRT`, `SIN`, `STORE`, `EXIT` |
 | `state` | one restart phase, for its entry, in the job's group. Restart table entries point at the entry. |
 | `goto`, `done`: the save | stage, then `INHINT`, save-pending, copy, `PHASCHNG`, clear, `RELINT` |
-| `goto … at`/`after` | a saved wake time, then at the new state's entry a Waitlist wake task and `JOBSLEEP`/`JOBWAKE` (or `DELAYJOB`) |
+| `wait`/`wait_until` | states: a saved deadline, then at the entry a Waitlist wake task and `JOBSLEEP`/`JOBWAKE` (or `DELAYJOB`), then the exit |
 | `done` | a save with a `PHASCHNG` to phase 0 inside it, then `ENDOFJOB` |
 | `job` / `start` | a journaled group activation, then `NOVAC`/`FINDVAC`; restart table entries |
 | `task` / `schedule` | `WAITLIST` / `LONGCALL`, `TASKOVER`; a prologue that checks the task's program is selected |
@@ -1535,7 +1558,7 @@ Today the compiler has:
 - `sp`, `dp` and `int` with scales, checked arithmetic, `clamp`, and units (section 2.2), except
   conversions between units by a factor other than 1.
 
-States with parameters, `goto` (with `after` and `at`), `done`, the journaled save and restarts
+States with parameters, `goto`, waits, `done`, the journaled save and restarts
 are phase 3's. `prog` and `inc` were removed in phase 0b; modules with `use`
 replace them.
 
@@ -1679,18 +1702,20 @@ state countdown (remaining: int, tick_at: time) {
         done;
     }
     // A fixed cadence: each wake time is the last one plus 1 s, so restarts don't stretch it.
-    // Range analysis: remaining >= 1 here, so `remaining - 1` has no check.
-    goto countdown(remaining: remaining - 1, tick_at: tick_at + 1s) at tick_at;
+    goto wait_until(time: tick_at) then goto countdown(
+        remaining: remaining - 1,
+        tick_at: tick_at + 1s,
+    );
 }
 
 job counter { priority: 10, start: start_countdown(), on_error: abort }
 ```
 
-On a restart while the job waits to enter `countdown`, the entry re-arms the wait for what's left
-of the second, then runs the body with `remaining` and `tick_at` as saved. The display isn't
-re-requested, and the count doesn't skip or repeat. On a restart before the `goto`'s save, the
-job runs the body again from the top, with the same parameters: the wait it entered by has passed,
-so it goes on at once and works out the same `goto`. A restart during the save is covered by
+On a restart while the job waits in `wait_until`, its entry re-arms the wait for what's left of
+the second, then the arm runs `countdown` with `remaining` and `tick_at` as the `goto` captured
+them. The display isn't re-requested, and the count doesn't skip or repeat. On a restart before
+the `goto`'s save, the job runs the body again from the top, with the same parameters, and works
+out the same `goto`. A restart during the save is covered by
 rule 4.
 
 ### 16.3 A wait across a restart
@@ -1703,19 +1728,19 @@ state settle (samples: int, start: time) {
         done;
     }
     let now = $clock::now();
-    goto settle(samples: samples + 1, start: now) after 50ms;
+    goto wait(for: 50ms) then goto settle(samples: samples + 1, start: now);
 }
 ```
 
-What lies between two runs of `settle`: the `goto` works out the arguments, `samples + 1` and
-`now`, and the wake time, `$clock::now() + 50ms`, which wraps as the mission clock does and so
-can't fail. The save copies the wake time into `settle`'s frame, beside its parameters, then the
-arguments, then changes the phase to `settle`'s entry. The entry waits until the saved time
-(`DCA` the wake, `TC SLEEPUNT`), and then the body runs.
+What lies between two runs of `settle`: the `goto` into `wait` works out its deadline,
+`$clock::now() + 50ms`, which wraps as the mission clock does and so can't fail. The save copies
+it into `wait`'s frame, with the values the arm reads, `samples` and `now`, then changes the phase
+to `wait`'s entry. The entry waits until the saved deadline (`DCA` it, `TC SLEEPUNT`), then exits
+`elapsed`: a save into the arm, which goes to `settle` with `samples + 1` and `now`.
 
-A restart at any point of the wait lands on the entry, which waits again until the same saved
-time: the 50 ms aren't restarted from zero, so `elapsed` is still about 50 ms. A restart after the
-wake also lands on the entry, but the saved time has passed, so the body runs at once. A count
+A restart at any point of the wait lands on `wait`'s entry, which waits again until the same saved
+deadline: the 50 ms aren't restarted from zero, so `elapsed` is still about 50 ms. A restart after
+the exit's save lands in the arm, which doesn't wait. A count
 that carries over is a parameter, as `samples` is: nothing else survives a restart (6.1).
 
 ### 16.4 A cycling job, shared data and a record
@@ -1750,7 +1775,8 @@ job servicer {
 
 state first_interval () {
     let due = $clock::now() + 2s;
-    goto integrate(last: $pipa::counts(), due: due) at due;
+    let last = $pipa::counts();
+    goto wait_until(time: due) then goto integrate(last: last, due: due);
 }
 
 @deadline(1500ms)
@@ -1766,12 +1792,15 @@ state integrate (last: vec<int>, due: time) {           // runs at `due`, the en
         at:       due,
     };
     let next = due + 2s;
-    goto integrate(last: now, due: next) at next;        // saves nav and the next cycle together
+    goto wait_until(time: next) then goto integrate(     // saves nav and the next cycle together
+        last: now,
+        due: next,
+    );
 }
 ```
 
 On a restart before the `goto` saves, the job runs `integrate` again from the top. Its wait ended
-at `due`, which has passed, so it goes on at once, reads the counters again (they've counted a
+at `due`, so it reads the counters again (they've counted a
 little more since `last`, and those pulses are included now), and saves. On a restart after the
 save, it waits for the next `due`. Passing `due + 2s` rather than reading the clock keeps the
 cycle at exactly 2 s.
@@ -1780,7 +1809,7 @@ The compiler reports for this example:
 - `servicer` uses interpretive math, so it's started with `FINDVAC` and needs a VAC area.
 - `nav` is written only by `servicer`, at its saves, so its reads need no `INHINT`. A second
   writer would be an error.
-- Load: `servicer`'s WCET every 2 s, a rate taken from its `goto … at` cycle.
+- Load: `servicer`'s WCET every 2 s, a rate taken from its `wait_until` cycle.
 
 ### 16.5 A small P66: rate of descent, crew input, throttle
 
@@ -1842,7 +1871,7 @@ state rod_hold (commanded: Cmd, clicks_seen: int) {
     let thr = saturate((lm_mass * a) as Thrust);               // into the throttling range
     $dps::set_thrust(value: thr);             // repeatable: an absolute command (13)
 
-    goto rod_hold(commanded: cmd, clicks_seen: clicks) after 200ms;
+    goto wait(for: 200ms) then goto rod_hold(commanded: cmd, clicks_seen: clicks);
 }
 
 // What an abort leaves the engine at (10.2): the author's choice.
@@ -1876,7 +1905,7 @@ What the compiler checks in this program:
 - **Time.** `read_radar` must fit its budget, and `rod_hold`'s segment must meet its deadline.
   The program's load adds up to:
   - `read_radar`: 150 MCT every 100 ms;
-  - `rod_hold`'s WCET every 200 ms, a rate taken from its `goto … after`;
+  - `rod_hold`'s WCET every 200 ms, a rate taken from its `wait(for: 200ms)`;
   - the runtime's interrupt handlers;
   - the 15% background.
 
@@ -1884,8 +1913,8 @@ What the compiler checks in this program:
 - **Capacity.** One restart group, one core set, and Waitlist slots for the task and one `goto`
   wait.
 
-On a restart while the job is sleeping, the wait is re-armed, with `commanded` and `clicks_seen`
-as the `goto` saved them. Clicks that came during the restart are in the next
+On a restart while the job is sleeping, the wait is re-armed, with `cmd` and `clicks` as the
+`goto` captured them for the arm. Clicks that came during the restart are in the next
 cycle's total, so none is lost. The throttle holds its last command, because `$dps::set_thrust`
 sends only changes (section 13).
 
@@ -1900,9 +1929,9 @@ yaAGC debugger, and then checks the final values:
 
 ```moonshot
 // expect: ASSRTVAL = 10
-// restart-at: countdown.entry, hit 3, after 200 cycles    # while the job waits to enter the third time
+// restart-at: wait.entry, hit 3, after 200 cycles    # while the job waits the third time
 // restart-at: countdown.body,  hit 5    # the fifth goto's arguments worked out, not yet saved
-// restart-at: countdown.save,  hit 7, after 12 cycles     # in the middle of a save into countdown
+// restart-at: countdown.save,  hit 7, after 5 cycles      # in the middle of a save into countdown
 
 shared ticks_seen: int = 0;                    // written only by job t
 
@@ -1912,7 +1941,7 @@ state countdown (remaining: int) {
         $tests::exit_with(value: ticks_seen - 1);
         done;
     }
-    goto countdown(remaining: remaining - 1) after 10ms;
+    goto wait(for: 10ms) then goto countdown(remaining: remaining - 1);
 }
 
 job t { priority: 10, start: countdown(remaining: 10), on_error: restart }
@@ -1920,15 +1949,14 @@ job t { priority: 10, start: countdown(remaining: 10), on_error: restart }
 
 The body runs to completion 11 times, for `remaining` from 10 down to 0, so the right answer is 10
 whatever the restarts did. Each restart point exercises a different rule:
-- In the wait at the entry: the wake time is saved, and the wait is re-armed for what's left
-  (section 7).
+- In the wait: its deadline is saved, and the wait is re-armed for what's left (section 7).
 - After the unsaved increment: the working copy is thrown away (rule 3). Without rule 3 the test
   reads 11.
 - In the middle of the save: the journal rolls the save forward (rule 4).
 
 Each `restart-at:` line is a run of its own, with one GOJAM; the program also runs once without.
-The points are `state.entry` (the state's first instruction, where it waits if a `goto` waits to
-enter it), `state.body` (each `goto` or `done` of the body, once its arguments are worked out and
+The points are `state.entry` (the state's first instruction, where `wait` and `wait_until`
+wait), `state.body` (each `goto` or `done` of the body, once its arguments are worked out and
 before the save, counted together) and `state.save` (the save routines that enter the state, from
 any state's `goto`, counted together); a label of the runtime, such as `WAKER`, names a point
 there. `, after N cycles` puts the GOJAM that many MCTs after the hit: into the wait, or the
@@ -1937,59 +1965,62 @@ middle of a save. The harness gets the labels of the named points from the compi
 
 ### 16.7 What one `goto` becomes
 
-`goto countdown(remaining: remaining - 1, tick_at: tick_at + 1s) at tick_at` from 16.2, in
-generated assembly: what the compiler makes of tests/programs/restart/ex16_2.moon, 16.2's
-phase-3 form (which adds 2 cs, not 1 s), with readable labels in place of its generated ones (a
-test checks the two match, but for the labels). The job is in restart group 1, the only one until
-phase 4. The `CA`/`TS` pair that copies `display_value` is 16.2's shared data, which ex16_2
-doesn't have; the test leaves those two lines out, by name.
+`goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tick_at: tick_at +
+1s)` from 16.2 is two gotos. The first, in `countdown`'s body, goes into `wait_until`: its save
+copies `tick_at` into `wait_until`'s `time`, with the site's number and the values the arm reads
+(`remaining` and `tick_at`) in its return area. `wait_until`'s entry is `DCA WAITUNTIL.TIME; TC
+SLEEPUNT`, and its `exit reached` saves those values into the arm's parameters and enters the
+arm, `countdown.then.reached`. The second `goto`, in the arm, is the one below, in generated
+assembly: what the compiler makes of tests/programs/restart/ex16_2.moon, 16.2's phase-3 form
+(which adds 2 cs, not 1 s), with readable labels in place of its generated ones (a test checks the
+two match, but for the labels). The job is in restart group 1, the only one until phase 4. The
+`CA`/`TS` pair that copies `display_value` is 16.2's shared data, which ex16_2 doesn't have; the
+test leaves those two lines out, by name.
 
 ```
-                # 1. stage (interruptible; reads the old parameters): the arguments and the
-                #    wake time, each in its own staging word
-CDWN.GOTO       CAE     CDWN.REMAINING
-                AD      NEGONE                 # no overflow check: range analysis proves remaining >= 1
-                TS      CDWN.ARG.REMAINING
-                EXTEND
-                DCA     TWOCS
-                DXCH    CDWN.ARG.TICKAT
-                EXTEND
-                DCA     CDWN.TICKAT
-                DAS     CDWN.ARG.TICKAT        # tick_at + 2cs, checked: A is the overflow
-                EXTEND
-                BZF     CDWN.AGREE
+                # 1. stage (interruptible; reads the arm's parameters): the arguments, each in
+                #    its own staging word
+ARM.ENTRY       CAE     ARM.REMAINING
+                AD      NEGONE                 # remaining - 1, checked: the arm knows remaining
+                TS      ARM.ARG.REMAINING      #   only as an int (see below)
+                TCF     ARM.TICK
                 TC      LIMIT                  # overflow: the saturated value, then the alarm
-                DXCH    CDWN.ARG.TICKAT
+                XCH     ARM.ARG.REMAINING
                 TC      CHKFAIL
                 OCT     03001
-CDWN.AGREE      EXTEND
-                DCA     CDWN.ARG.TICKAT
-                TC      AGREE                  # give the two words one sign
-                DXCH    CDWN.ARG.TICKAT
+ARM.TICK        EXTEND
+                DCA     TWOCS
+                DXCH    ARM.ARG.TICKAT
                 EXTEND
-                DCA     CDWN.TICKAT            # `at tick_at`: the old tick_at, which the save
-                DXCH    CDWN.ARG.WAKE          # replaces, so it's staged too
+                DCA     ARM.TICKAT
+                DAS     ARM.ARG.TICKAT         # tick_at + 2cs, checked: A is the overflow
+                EXTEND
+                BZF     ARM.AGREE
+                TC      LIMIT
+                DXCH    ARM.ARG.TICKAT
+                TC      CHKFAIL
+                OCT     03001
+ARM.AGREE       EXTEND
+                DCA     ARM.ARG.TICKAT
+                TC      AGREE                  # give the two words one sign
+                DXCH    ARM.ARG.TICKAT
 
                 # 2. save (journaled): SAVE marks the group's save pending, runs the save
                 #    routine below, then clears the mark
-CDWN.CHECK      INHINT                         # the goto's checkpoint (16.6's countdown.body)
-                CAF     CDWN.SAVCADR           # CADR CDWN.SAVE
+ARM.CHECK       INHINT                         # the goto's checkpoint (countdown.then.reached.body)
+                CAF     ARM.SAVCADR            # CADR ARM.SAVE
                 TC      SAVE
                 OCT     00001                  # restart group 1
                 RELINT
 
-                # 3. enter the new state: its entry waits until the saved wake time
+                # 3. enter the new state
                 TCF     CDWN.ENTRY
 
-                # the save routine: the wake time, then staging -> the new state's parameters,
-                # then the phase
-CDWN.SAVE       EXTEND
-                DCA     CDWN.ARG.WAKE
-                DXCH    CDWN.WAKE
-                CAE     CDWN.ARG.REMAINING
+                # the save routine: staging -> the new state's parameters, then the phase
+ARM.SAVE        CAE     ARM.ARG.REMAINING
                 XCH     CDWN.REMAINING
                 EXTEND
-                DCA     CDWN.ARG.TICKAT
+                DCA     ARM.ARG.TICKAT
                 DXCH    CDWN.TICKAT
                 CA      G1.WC.DISPVAL          # shared data's working copy -> display_value
                 TS      DISPLAY_VALUE
@@ -1998,14 +2029,17 @@ CDWN.SAVE       EXTEND
                 TCF     SWRETURN
 ```
 
-The restart table entry for (group 1, phase 7) points at `CDWN.ENTRY`, which starts `DCA
-CDWN.WAKE; TC SLEEPUNT`: a restart lands on the wait and re-arms it from the saved time. On a
-restart, before anything else, the runtime checks the group's save-pending word, which `SAVE` set
-to `CDWN.SAVE`'s `CADR`. If it's set, the runtime runs the routine again, the copy and the
-`PHSCHNGX`, then restarts group 1 at its new phase (rule 4). The routine can run twice, and the
-second time does what the first did: it reads only staging words, never a parameter it writes.
-That's why the wake is staged: read straight from `tick_at`, a save run again after it had copied
-`tick_at` would wait 2 cs too long (tests/programs/restart/wake_kept.moon).
+The restart table entry for (group 1, phase 7) points at `CDWN.ENTRY`. On a restart, before
+anything else, the runtime checks the group's save-pending word, which `SAVE` set to `ARM.SAVE`'s
+`CADR`. If it's set, the runtime runs the routine again, the copy and the `PHSCHNGX`, then
+restarts group 1 at its new phase (rule 4). The routine can run twice, and the second time does
+what the first did: it reads only staging words, never a parameter it writes. A restart while
+the job sleeps lands on `wait_until`'s entry, whose phase the first `goto`'s save set, and re-arms
+the wait from the saved `time`: nothing the arm's save writes (tests/programs/restart/wake_kept.moon).
+
+`remaining - 1` keeps its check here: in `countdown`'s body range analysis knows `remaining >= 1`
+at the `goto`, but the arm is a state of its own, and it knows a value it captured only by its
+type. With no wait, `goto countdown(remaining: remaining - 1, ..)` has no check.
 
 Phase numbers are 7 bits and written in octal (4.7 is followed by 4.10). An even phase is a double
 restart-table entry, with two restart points, so a state's single entry uses an odd phase.
@@ -2129,5 +2163,5 @@ with `commit` (6.4).
 | `$waitlist::schedule(task: Task, after: time)` | (saved: 17.3) | from a job, made at its next save (section 8.2) |
 | `$program::change(to: P)` | (ends the state) | section 9.1 |
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |
-| `$runtime::sleep_until(t: time)` | (internal) | the wait at the entry of a state a `goto … at` or `after` enters (section 7) |
+| `$runtime::sleep_until(t: time)` | (internal) | the wait at the entry of `wait` and `wait_until` (section 7) |
 | `$tests::exit_with(value: int)`, `$tests::set(slot: int, value: int)` | repeatable | test harness: `set` stores into a numbered result slot |

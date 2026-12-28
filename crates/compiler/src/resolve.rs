@@ -26,7 +26,7 @@ use crate::{
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
         Function, Guard, Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, RuntimeState, Stmt, StmtKind,
-        UnOp,
+        UnOp, Wait,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -43,9 +43,12 @@ pub struct ParsedFile<'a> {
 }
 
 /// Resolves the entry file and the standard library's modules, each with its name (`$tests`).
+/// `waits` defines the runtime library's waits, which go in the entry module of a program that
+/// names them.
 pub fn resolve<'ast>(
     entry: ParsedFile<'ast>,
     stdlib: &[(&str, ParsedFile<'ast>)],
+    waits: ParsedFile<'ast>,
     interner: &mut Interner,
     types: &mut Types,
     diagnostics: &mut Diagnostics,
@@ -68,6 +71,9 @@ pub fn resolve<'ast>(
         frames: Vec::new(),
         sites: HashMap::new(),
         arm_names: HashMap::new(),
+        waits: waits.ast,
+        wait_fns: HashMap::new(),
+        pending_waits: Vec::new(),
     };
 
     let entry_module = cx.add_module(ModuleName::Entry, entry);
@@ -105,6 +111,10 @@ pub fn resolve<'ast>(
         cx.resolve_requires(id, item);
     }
     for (id, item) in fns {
+        cx.resolve_body(id, item);
+    }
+    // The waits the bodies named, which name none themselves.
+    for (id, item) in std::mem::take(&mut cx.pending_waits) {
         cx.resolve_body(id, item);
     }
 
@@ -219,6 +229,12 @@ struct Resolver<'a, 'ast> {
     /// How many arms of each name each module has, so that a second `goto … then` in a state
     /// names its arms apart.
     arm_names: HashMap<(ModuleId, String), u32>,
+    /// Where the runtime library's waits are defined.
+    waits: &'ast ast::Module,
+    /// The waits added so far: a `goto` adds each the first time it names it.
+    wait_fns: HashMap<Wait, FnId>,
+    /// The waits added whose bodies are still to be resolved.
+    pending_waits: Vec<(FnId, &'ast ast::Item)>,
 }
 
 /// What an arm runs: its block, or the one `goto` of `then goto X(…);`.
@@ -284,6 +300,18 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     fn declare(&mut self, module: ModuleId, item: &ast::Item) -> FnId {
+        let id = self.add_fn(module, item);
+        let name = match &item.kind {
+            ast::ItemKind::State { name, .. } | ast::ItemKind::Sub { name, .. } => name,
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only states and subs are functions"),
+        };
+        self.define(module, name, Def::Fn(id));
+        id
+    }
+
+    /// The function `item` defines, with its signature still to be resolved, and no name in the
+    /// module yet.
+    fn add_fn(&mut self, module: ModuleId, item: &ast::Item) -> FnId {
         let (kind, name, params, ret) = match &item.kind {
             ast::ItemKind::State { name, params, .. } => (FnKind::State, name, params, None),
             ast::ItemKind::Sub { name, params, ret, .. } => (FnKind::Sub, name, params, ret.as_ref()),
@@ -321,7 +349,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let ret = if ret.is_some() { TyId::UNKNOWN } else { TyId::UNIT };
 
         let symbol = self.interner.intern(&name.name);
-        let id = self.fns.push(Function {
+        self.fns.push(Function {
             kind,
             module,
             name: symbol,
@@ -331,21 +359,41 @@ impl<'ast> Resolver<'_, 'ast> {
             requires: Vec::new(),
             exits: IndexVec::new(),
             arm: None,
+            wait: None,
             locals,
             body: hir::Block {
                 stmts: Vec::new(),
                 end: name.span,
             },
             span: name.span,
-        });
-        self.define(module, name, Def::Fn(id));
+        })
+    }
+
+    /// The runtime library's `wait`, adding it to the program the first time it's named. Its body
+    /// is resolved with the others'.
+    fn wait_state(&mut self, wait: Wait) -> FnId {
+        if let Some(&f) = self.wait_fns.get(&wait) {
+            return f;
+        }
+        let waits = self.waits;
+        let item = waits
+            .items
+            .iter()
+            .find(|item| matches!(&item.kind, ast::ItemKind::State { name, .. } if name.name == wait.name()))
+            .expect("waits.moon defines each wait");
+        let id = self.add_fn(ModuleId::ENTRY, item);
+        self.fns[id].wait = Some(wait);
+        self.resolve_signature(id, item);
+        self.pending_waits.push((id, item));
+        self.wait_fns.insert(wait, id);
         id
     }
 
     /// Adds `def` to `module` under `name`, unless something there has the name already.
     fn define(&mut self, module: ModuleId, name: &ast::Ident, def: Def) {
         let symbol = self.interner.intern(&name.name);
-        if matches!(def, Def::Fn(_)) && RuntimeState::from_name(&name.name).is_some() {
+        let runtime = RuntimeState::from_name(&name.name).is_some() || Wait::from_name(&name.name).is_some();
+        if matches!(def, Def::Fn(_)) && module == ModuleId::ENTRY && runtime {
             self.error(
                 Diagnostic::error(
                     Code::DuplicateDefinition,
@@ -2163,8 +2211,8 @@ impl<'ast> Resolver<'_, 'ast> {
 
     /// `goto S(args)`: from a state, to a state of the entry module, with its parameters given as
     /// in a call. `goto S(a: x, ..)` keeps the parameters it doesn't name, so only a state can
-    /// write it of itself. `after d` waits until now plus `d`, `at t` until `t` (semantics 9).
-    /// `None` once an error is reported.
+    /// write it of itself. `goto wait(for: d)` and `goto wait_until(time: t)` enter the runtime
+    /// library's waits (proposal state-exits, 8). `None` once an error is reported.
     #[expect(clippy::too_many_arguments, reason = "the parts of one `goto`")]
     fn resolve_goto(
         &mut self,
@@ -2177,7 +2225,7 @@ impl<'ast> Resolver<'_, 'ast> {
         then: Option<&ast::Then>,
         span: Span,
     ) -> Option<StmtKind> {
-        let wake = wait.map(|(_, value)| self.resolve_expr(scope, value));
+        let mut reported = wait.map(|(word, value)| self.wait_word(scope, word, value));
         let else_span = else_.map(|block| block.span);
         let else_ = else_.map(|block| self.resolve_block(&mut scope.clone(), block));
         if self.fns[scope.f].kind == FnKind::Sub {
@@ -2200,11 +2248,13 @@ impl<'ast> Resolver<'_, 'ast> {
         // The runtime's states are in scope everywhere: a program can't define its own by the names.
         let runtime = RuntimeState::from_name(&path.name.name);
         if let (None, Some(runtime)) = (&path.module, runtime) {
-            return self.resolve_runtime_goto(scope, runtime, args, rest, wait, else_span, span);
+            return self.resolve_runtime_goto(scope, runtime, args, rest, reported, else_span, span);
         }
-        let state = match (&path.module, def) {
-            (None, Some(Def::Fn(f))) if self.fns[f].kind == FnKind::State => f,
-            (None, Some(Def::Fn(f))) => {
+        let waits = Wait::from_name(&path.name.name).filter(|_| path.module.is_none());
+        let state = match (waits, &path.module, def) {
+            (Some(wait), ..) => self.wait_state(wait),
+            (None, None, Some(Def::Fn(f))) if self.fns[f].kind == FnKind::State => f,
+            (None, None, Some(Def::Fn(f))) => {
                 let defined = self.fns[f].span;
                 self.error(
                     Diagnostic::error(
@@ -2238,17 +2288,29 @@ impl<'ast> Resolver<'_, 'ast> {
             }
         };
         let name = self.fn_name(state);
-        let defined = self.fns[state].span;
-        let names: Vec<Symbol> = {
-            let f = &self.fns[state];
-            f.params().map(|p| f.locals[p].name).collect()
+        // A wait's definition is the runtime library's, which a note couldn't show.
+        let defined = waits.is_none().then_some(self.fns[state].span);
+        let names: Vec<Symbol> = match waits {
+            // `wait`'s parameter is its deadline, and the `goto` gives how long until it.
+            Some(Wait::For) => vec![self.interner.intern("for")],
+            _ => {
+                let f = &self.fns[state];
+                f.params().map(|p| f.locals[p].name).collect()
+            }
         };
-        let (matched, mut reported) = self.match_args(scope, &name, Some(defined), &names, args, rest.is_none().then_some(span));
+        let (matched, unmatched) = self.match_args(scope, &name, defined, &names, args, rest.is_none().then_some(span));
+        reported = reported.or(unmatched);
         let mut args: Vec<Arg> = matched
             .into_iter()
-            .map(|(param, arg)| Arg {
-                param: ParamIdx::new(param),
-                value: self.resolve_expr(scope, &arg.value),
+            .map(|(param, arg)| {
+                let value = self.resolve_expr(scope, &arg.value);
+                Arg {
+                    param: ParamIdx::new(param),
+                    value: match waits {
+                        Some(Wait::For) => deadline(arg, value),
+                        _ => value,
+                    },
+                }
             })
             .collect();
         let home = self.fns[scope.f].arm.as_ref().map_or(scope.f, |arm| arm.home);
@@ -2292,46 +2354,6 @@ impl<'ast> Resolver<'_, 'ast> {
                 );
             }
         }
-        let wake = match (wait, wake) {
-            (Some((word, _)), Some(value)) => match word.name.as_str() {
-                "at" => Some(value),
-                // `after d` is `at $clock::now() + d`, wrapped as the mission clock wraps (at
-                // 2^28 cs, about 31 days), so that it can't fail: it may come after a `once` call.
-                "after" => {
-                    let now = Expr {
-                        kind: ExprKind::Now,
-                        ty: TyId::UNKNOWN,
-                        span: word.span,
-                    };
-                    let span = word.span.to(value.span);
-                    Some(Expr {
-                        kind: ExprKind::Binary {
-                            op: ArithOp::Add,
-                            mode: ArithMode::Wrap,
-                            lhs: Box::new(now),
-                            rhs: Box::new(value),
-                        },
-                        ty: TyId::UNKNOWN,
-                        span,
-                    })
-                }
-                other => {
-                    reported = Some(
-                        self.error(
-                            Diagnostic::error(
-                                Code::GotoWaitWord,
-                                format!("`goto` waits `after` a time or `at` one, not `{other}`"),
-                                word.span,
-                                "expected `after` or `at`",
-                            )
-                            .with_help("`goto S(…) after 2s;` or `goto S(…) at t;`"),
-                        ),
-                    );
-                    None
-                }
-            },
-            _ => None,
-        };
         if let Some(else_span) = else_span.filter(|_| self.fns[state].requires.is_empty()) {
             reported = Some(
                 self.error(
@@ -2341,7 +2363,7 @@ impl<'ast> Resolver<'_, 'ast> {
                         else_span,
                         "nothing to check",
                     )
-                    .with_secondary(defined, "declared here, with no `requires`")
+                    .with_secondary(self.fns[state].span, "declared here, with no `requires`")
                     .with_help("leave out the `else`"),
                 ),
             );
@@ -2354,10 +2376,40 @@ impl<'ast> Resolver<'_, 'ast> {
         Some(StmtKind::Goto {
             state,
             args,
-            wake,
             else_,
             then,
         })
+    }
+
+    /// The word and value after `goto S(…)`, which is always an error now: `after d` and `at t`
+    /// were how a `goto` waited, and a wait is a state of its own.
+    fn wait_word(&mut self, scope: &Scope, word: &ast::Ident, value: &ast::Expr) -> ErrorReported {
+        self.resolve_expr(scope, value);
+        let span = word.span.to(value.span);
+        let diagnostic = match word.name.as_str() {
+            "after" => Diagnostic::error(
+                Code::GotoWaitRemoved,
+                "`goto … after` is gone: a wait is a state now",
+                span,
+                "waits here",
+            )
+            .with_help("wait first, then go: `goto wait(for: d) then goto S(…);`"),
+            "at" => Diagnostic::error(
+                Code::GotoWaitRemoved,
+                "`goto … at` is gone: a wait is a state now",
+                span,
+                "waits here",
+            )
+            .with_help("wait first, then go: `goto wait_until(time: t) then goto S(…);`"),
+            other => Diagnostic::error(
+                Code::GotoWaitWord,
+                format!("`goto S(…)` ends at its arguments, not `{other}`"),
+                word.span,
+                "unexpected word",
+            )
+            .with_help("to wait first, `goto wait(for: d) then goto S(…);`"),
+        };
+        self.error(diagnostic)
     }
 
     /// What a `goto` into `state` says about its exits (proposal state-exits, 4). Its arms are
@@ -2598,6 +2650,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 captures: Vec::new(),
                 keeps_return: false,
             }),
+            wait: None,
             locals,
             body: hir::Block { stmts: Vec::new(), end },
             span,
@@ -2628,36 +2681,38 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// `exit name(values)`: only in a state that declares the exit, with each value given once,
-    /// as in a call.
+    /// as in a call. In an arm it's an exit of the arm's home, which then keeps the home's
+    /// pending return, as a `goto` back to the home does.
     fn resolve_exit(&mut self, scope: &Scope, name: &ast::Ident, args: &[ast::Arg], span: Span) -> Option<StmtKind> {
         let symbol = self.interner.intern(&name.name);
-        let f = &self.fns[scope.f];
+        let home = self.fns[scope.f].home(scope.f);
+        let f = &self.fns[home];
         let exit = f.exits.iter().position(|e| e.name == symbol);
         let Some(exit) = exit else {
-            let here = self.fn_name(scope.f);
-            let why = match (f.kind, &f.arm) {
-                (FnKind::Sub, _) => format!("`{here}` is a sub, and only a state has exits"),
-                (FnKind::State, Some(_)) => "an arm has no exits of its own".to_string(),
-                (FnKind::State, None) if f.exits.is_empty() => format!("`{here}` declares no exits"),
-                (FnKind::State, None) => format!("`{here}` has no exit `{}`", name.name),
+            let here = self.fn_name(home);
+            let why = match f.kind {
+                FnKind::Sub => format!("`{here}` is a sub, and only a state has exits"),
+                FnKind::State if f.exits.is_empty() => format!("`{here}` declares no exits"),
+                FnKind::State => format!("`{here}` has no exit `{}`", name.name),
             };
-            let diagnostic = match &f.arm {
-                Some(arm) => {
-                    let home = self.fn_name(arm.home);
-                    Diagnostic::error(Code::UndeclaredExit, why, name.span, "an arm can't exit")
-                        .with_note("an arm runs after its target exits, as a state of its own")
-                        .with_help(format!(
-                            "to take an exit of `{home}`, go back to it with `goto {home}(..)` and `exit` there"
-                        ))
-                }
-                None => Diagnostic::error(Code::UndeclaredExit, why, name.span, "not an exit of this state")
-                    .with_secondary(f.span, "declared here")
-                    .with_help(format!("declare it in the state's header: `exits {{ {}, }}`", name.name)),
-            };
+            let mut diagnostic = Diagnostic::error(Code::UndeclaredExit, why, name.span, "not an exit of this state")
+                .with_secondary(f.span, "declared here")
+                .with_help(format!("declare it in the state's header: `exits {{ {}, }}`", name.name));
+            if home != scope.f {
+                diagnostic = diagnostic.with_note(format!(
+                    "an `exit` in an arm is an exit of `{here}`, the state it's written in"
+                ));
+            }
             self.resolve_args_for_errors(scope, args);
             self.error(diagnostic);
             return None;
         };
+        if home != scope.f {
+            for frame in &self.frames {
+                self.fns[frame.arm].arm.as_mut().expect("a frame is an arm's").keeps_return = true;
+            }
+        }
+        let f = &self.fns[home];
         let exit = hir::ExitIdx::new(exit);
         let def = &f.exits[exit];
         let defined = def.span;
@@ -2683,13 +2738,14 @@ impl<'ast> Resolver<'_, 'ast> {
         state: RuntimeState,
         args: &[ast::Arg],
         rest: Option<Span>,
-        wait: Option<&(ast::Ident, ast::Expr)>,
+        reported: Option<ErrorReported>,
         else_span: Option<Span>,
         span: Span,
     ) -> Option<StmtKind> {
         let name = state.name();
         let params = [self.interner.intern("alarm")];
-        let (matched, mut reported) = self.match_args(scope, name, None, &params, args, Some(span));
+        let (matched, unmatched) = self.match_args(scope, name, None, &params, args, Some(span));
+        let mut reported = reported.or(unmatched);
         let alarm = match matched.first() {
             Some((_, arg)) => self.alarm_code(scope, &arg.value).ok(),
             None => None,
@@ -2705,21 +2761,6 @@ impl<'ast> Resolver<'_, 'ast> {
                         "only in a `goto` to the same state",
                     )
                     .with_help(format!("leave out the `..`: `goto {name}(alarm: code)`")),
-                ),
-            );
-        }
-        if let Some((word, value)) = wait {
-            reported = Some(
-                self.error(
-                    Diagnostic::error(
-                        Code::GotoRuntimeWaits,
-                        format!("`goto {name}` doesn't wait"),
-                        word.span.to(value.span),
-                        format!("`{name}` happens at once"),
-                    )
-                    .with_help(format!(
-                        "to wait first, `goto` a state of your own that waits, and `goto {name}` from there"
-                    )),
                 ),
             );
         }
@@ -3359,4 +3400,25 @@ enum Intrinsic {
     SetRaw,
     /// `$clock::now()`.
     Now,
+}
+
+/// The deadline `goto wait(for: d)` saves, `$clock::now() + d`, from its argument `for: d`. It's
+/// wrapped as the mission clock wraps (at 2^28 cs, about 31 days), so that it can't fail: it may
+/// come after a `once` call.
+fn deadline(arg: &ast::Arg, d: Expr) -> Expr {
+    let now = Expr {
+        kind: ExprKind::Now,
+        ty: TyId::UNKNOWN,
+        span: arg.name.as_ref().map_or(d.span, |name| name.span),
+    };
+    Expr {
+        kind: ExprKind::Binary {
+            op: ArithOp::Add,
+            mode: ArithMode::Wrap,
+            lhs: Box::new(now),
+            rhs: Box::new(d),
+        },
+        ty: TyId::UNKNOWN,
+        span: arg.span,
+    }
 }

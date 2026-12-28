@@ -1,22 +1,30 @@
-// `exit` names one of the state's own exits. An arm has none: it runs after its target exited.
+// `exit` names one of the state's own exits. An arm's are its home's: those of the state it's in.
 // expect-error: error[E0422]: `plain` declares no exits
-// expect-error: error[E0422]: `wait` has no exit `timed_out`
-// expect-error: error[E0422]: an arm has no exits of its own
+// expect-error: error[E0422]: `hold` has no exit `timed_out`
+// expect-error: error[E0422]: `main` declares no exits
+// expect-error: error[E0422]: `hold` has no exit `stopped`
 // expect-error: error[E0422]: `twice` declares the exit `elapsed` twice
 state main () {
-    goto plain();
+    goto tick() then {
+        elapsed => { exit elapsed; }
+    }
 }
 
 state plain () {
     exit elapsed;
 }
 
-state wait (n: int) exits { elapsed, } {
+state hold (n: int) exits { elapsed, } {
     if n > 1 {
         exit timed_out;
     }
     goto tick() then {
-        elapsed => { exit elapsed; }
+        elapsed => {
+            if n > 2 {
+                exit stopped;
+            }
+            exit elapsed;
+        }
     }
 }
 

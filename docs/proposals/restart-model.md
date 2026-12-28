@@ -1,6 +1,9 @@
 # Proposal: a restart model you can read
 
 Status: **approved** by Ryan on 27 Dec 2026, and **fully built**, in three parts.
+Since then, `goto … after` and `at` have gone: a wait is a state, `goto wait(for: d) then goto
+S(…)` or `wait_until(time: t)` (docs/proposals/state-exits.md, 8; E0816). This proposal keeps
+the old forms as they were agreed.
 - **Part 1, built** (t:restart-model-1-states-as): sections 2, 3, 7 and 9 without `once` and
   `commit`. A state is its parameters, `goto … after/at` and `goto S(a: x, ..)`, one restart point
   per state, and "commit" renamed "save". semantics.md 6, 7 and 16 describe it, 9.4 is marked

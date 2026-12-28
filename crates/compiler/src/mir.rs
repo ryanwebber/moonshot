@@ -70,6 +70,9 @@ pub struct Body {
     /// The parameters are the first slots, in order. A state's keep their values across a
     /// restart: only a `goto` writes them, saved with it (semantics 6.1).
     pub param_count: u32,
+    /// The parameter a wait's entry sleeps until (proposal state-exits, 8): the deadline that
+    /// `goto wait(for: d)` saved, or the time `goto wait_until(time: t)` did.
+    pub wakes_at: Option<SlotId>,
     pub slots: IndexVec<SlotId, SlotDecl>,
     /// `bb0` is the entry.
     pub blocks: IndexVec<BlockId, Block>,
@@ -429,18 +432,15 @@ pub enum Terminator {
         span: Span,
     },
     /// `goto state(args)`, the only checkpoint in a state: `args` are in `state`'s parameters'
-    /// order, evaluated in the old state, and `wake` is the `time` its entry waits until, if it
-    /// waits. A journaled save writes them to `state`'s parameters and makes its entry the
-    /// current restart point; then `state`'s body starts afresh (semantics 6.1). A restart
-    /// before the save runs the old state again; one after it enters `state`, waiting for what's
-    /// left of the wait. In a `goto` of a state to itself, an argument that is the parameter it
-    /// gives isn't copied, and none reads another parameter, nor does `wake` read one that
-    /// changes: `build` copies that into a temp, so a save run again reads what it read the first
-    /// time.
+    /// order, evaluated in the old state. A journaled save writes them to `state`'s parameters
+    /// and makes its entry the current restart point; then `state`'s body starts afresh
+    /// (semantics 6.1). A restart before the save runs the old state again; one after it enters
+    /// `state`. In a `goto` of a state to itself, an argument that is the parameter it gives
+    /// isn't copied, and none reads another parameter: `build` copies that into a temp, so a save
+    /// run again reads what it read the first time.
     GotoState {
         state: BodyId,
         args: Vec<Operand>,
-        wake: Option<Operand>,
         span: Span,
     },
     /// `goto abort(alarm: code)` or `goto restart(alarm: code)`, into a state the runtime
@@ -638,6 +638,12 @@ impl Mir {
             }
             if body.blocks.is_empty() {
                 errors.push(fail("no entry block".to_string()));
+            }
+            if let Some(s) = body.wakes_at {
+                let time = body.slots.get(s).map(|d| erased(types.get(d.ty)));
+                if body.kind != BodyKind::State || s.index() >= params || time != Some(erased(Ty::Num(Num::time()))) {
+                    errors.push(fail(format!("wakes at {s}, which isn't a `time` parameter of a state")));
+                }
             }
             let reachable = body.reachable();
             let v = BodyVerifier { mir: self, body, types };
@@ -881,7 +887,7 @@ impl BodyVerifier<'_> {
                     }
                 }
             },
-            Terminator::GotoState { state, args, wake, .. } => {
+            Terminator::GotoState { state, args, .. } => {
                 let Some(target) = self.mir.bodies.get(*state) else {
                     return Err(format!("goto to unknown {state}"));
                 };
@@ -898,17 +904,6 @@ impl BodyVerifier<'_> {
                     }
                     if to_self && arg.slot().is_some_and(|s| s.index() < body.params().len() && s.index() != i) {
                         return Err(format!("goto to itself: argument {i} reads another parameter"));
-                    }
-                }
-                if let Some(wake) = wake {
-                    if to_self
-                        && let Some(s) = wake.slot()
-                        && args.get(s.index()).is_some_and(|arg| arg.slot() != Some(s))
-                    {
-                        return Err("goto to itself: the wake reads a parameter it changes".to_owned());
-                    }
-                    if self.operand(wake)? != erased(Ty::Num(Num::time())) {
-                        return Err(format!("goto to {state} waits until something that isn't a `time`"));
                     }
                 }
             }
@@ -974,16 +969,9 @@ fn term_text(term: &Terminator, names: Names<'_>) -> String {
         Terminator::Return { value: None, .. } => "return".to_string(),
         Terminator::Return { value: Some(op), .. } => format!("return {}", operand_text(op, Some(names))),
         Terminator::Done { .. } => "done".to_string(),
-        Terminator::GotoState { state, args, wake, .. } => {
+        Terminator::GotoState { state, args, .. } => {
             let args: Vec<String> = args.iter().map(|a| operand_text(a, Some(names))).collect();
-            match wake {
-                Some(wake) => format!(
-                    "goto state {state}({}) at {}",
-                    args.join(", "),
-                    operand_text(wake, Some(names))
-                ),
-                None => format!("goto state {state}({})", args.join(", ")),
-            }
+            format!("goto state {state}({})", args.join(", "))
         }
         Terminator::GotoRuntime { state, alarm, .. } => format!("goto {}(alarm: {alarm})", state.name()),
         Terminator::Unreachable { .. } => "unreachable".to_string(),

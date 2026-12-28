@@ -38,7 +38,7 @@ use crate::{
     mir::{
         self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
     },
-    types::{Num, OptionLayout, Ty, TyId, Types},
+    types::{OptionLayout, Ty, TyId, Types},
 };
 
 /// With `verify`, what range analysis removed is compiled anyway, raising
@@ -70,21 +70,8 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
         .chain(std::iter::once(Label::Start(StartLabel::Exit)))
         .collect();
     let ended = Lir::phase_word(restarts.len() - 1);
-    // The states a `goto … after` or `… at` enters, which have a wake.
-    let mut waits = HashSet::new();
-    for body in mir.bodies.iter() {
-        for block in body.blocks.iter() {
-            if let Terminator::GotoState {
-                state, wake: Some(_), ..
-            } = block.term
-            {
-                waits.insert(state);
-            }
-        }
-    }
     let program = Program {
         instance_of: &instance_of,
-        waits,
         phases: restarts
             .iter()
             .enumerate()
@@ -100,7 +87,7 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
                 body: id,
                 kind: body.kind,
                 name: body.name,
-                frame: frame(body, types, scratch, program.waits.contains(&id)),
+                frame: frame(body, types, scratch),
                 items,
                 span: body.span,
             }
@@ -108,19 +95,9 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
         .collect();
 
     // The job starts by entering main, without a save: until a save changes the phase, a restart
-    // starts the job again at `SYSMAIN`, which enters main afresh just the same. Main has no
-    // parameters, and if something waits to enter it, it starts with a wake that has passed.
+    // starts the job again at `SYSMAIN`, which enters main afresh just the same.
     let main = mir.main;
     let mut start = vec![Item::Label(Label::Start(StartLabel::Main))];
-    if program.waits.contains(&main) {
-        let passed = pool.get(passed().words());
-        let wake = Operand::Slot(SlotRef {
-            instance: instance_of[main],
-            slot: FrameSlot::Wake,
-            word: 0,
-        });
-        start.extend([insn(Op::Dca, passed, None), insn(Op::Dxch, wake, None)]);
-    }
     start.push(insn(Op::Tcf, Operand::Label(Label::Entry(instance_of[main])), None));
     // `done` saves the phase whose restart point is `SYSEXIT`: the job is gone, and a restart
     // ends the program again rather than running the job. (With more than one job, phase 4 will
@@ -152,11 +129,6 @@ pub fn lower(mir: &Mir, types: &Types, facts: &Facts, verify: bool) -> Lir {
     }
 }
 
-/// A wake that has passed, whenever it's waited until: the mission clock starts at zero.
-fn passed() -> arith::Fixed {
-    arith::Fixed::zero(Num::time().repr)
-}
-
 /// The job's restart group.
 const GROUP: u16 = 1;
 
@@ -182,12 +154,10 @@ struct Program<'a> {
     instance_of: &'a IndexVec<BodyId, InstanceId>,
     /// Each restart point's phase word, which the save routine before it changes to.
     phases: HashMap<Label, Word>,
-    /// The states with a wake: those a `goto … after` or `… at` enters.
-    waits: HashSet<BodyId>,
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
-fn frame(body: &Body, types: &Types, scratch: u8, wake: bool) -> Frame {
+fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
     let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a type is a few words");
     let header = (body.kind == BodyKind::Sub).then(|| CallHeader {
         ret_words: words(body.ret),
@@ -204,12 +174,7 @@ fn frame(body: &Body, types: &Types, scratch: u8, wake: bool) -> Frame {
             },
         })
         .collect();
-    Frame {
-        header,
-        slots,
-        scratch,
-        wake,
-    }
+    Frame { header, slots, scratch }
 }
 
 /// The constant pool: each distinct word or pair of words once.
@@ -311,14 +276,14 @@ fn lower_body(
         block: BlockId::new(0),
         gotos: Vec::new(),
     };
-    // A sub's prologue keeps its return address. A state is never called, so has none; one with
-    // a wake waits until it, entered by a `goto` or by a restart, which so waits again for what
-    // is left of the wait (semantics 6.1).
+    // A sub's prologue keeps its return address. A state is never called, so has none; a wait
+    // sleeps until its parameter, entered by a `goto` or by a restart, which so sleeps again for
+    // what is left of the wait (proposal state-exits, 8).
     if body.kind == BodyKind::Sub {
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
     }
-    if program.waits.contains(&id) {
-        l.emit(Op::Dca, l.frame(FrameSlot::Wake), body.span);
+    if let Some(wakes_at) = body.wakes_at {
+        l.emit(Op::Dca, l.frame(FrameSlot::Mir(wakes_at)), body.span);
         l.emit(Op::Tc, Operand::Runtime(Symbol::Sleepunt), body.span);
     }
 
@@ -1274,16 +1239,15 @@ impl Lowerer<'_> {
         }
     }
 
-    /// The save routine of the `goto` that ends `block`, after the state's code: the time to
-    /// wait until goes to the new state's wake, if it has one, and each argument to its
-    /// parameter; then the phase becomes the one whose restart enters the new state. It runs
+    /// The save routine of the `goto` that ends `block`, after the state's code: each argument
+    /// goes to its new state's parameter; then the phase becomes the one whose restart enters the new state. It runs
     /// under `INHINT`, and again if a restart interrupts it, so it only copies, from what this
     /// state's body left, which nothing changes until the new state starts: a `goto` to itself
     /// reads no parameter it writes (MIR's rule), and copies none as itself. A `goto abort`'s
     /// copies what its staging left into `FAILREG`.
     fn save_routine(&mut self, block: BlockId) {
-        let (state, args, wake, span) = match &self.body.blocks[block].term {
-            Terminator::GotoState { state, args, wake, span } => (*state, args, wake, *span),
+        let (state, args, span) = match &self.body.blocks[block].term {
+            Terminator::GotoState { state, args, span } => (*state, args, *span),
             Terminator::GotoRuntime {
                 state: RuntimeState::Abort,
                 span,
@@ -1306,12 +1270,6 @@ impl Lowerer<'_> {
                 word: 0,
             })
         };
-        if self.program.waits.contains(&state) {
-            // A `goto` that doesn't wait, to a state that some `goto` waits to enter, saves a
-            // wake that has passed.
-            let passed = mir::Operand::Const(Const::Num(passed()));
-            self.copy(wake.as_ref().unwrap_or(&passed), to(FrameSlot::Wake), span);
-        }
         let to_self = state == self.id;
         for (i, (arg, param)) in args.iter().zip(self.mir.bodies[state].params()).enumerate() {
             if !(to_self && *arg == mir::Operand::Slot(SlotId::new(i))) {

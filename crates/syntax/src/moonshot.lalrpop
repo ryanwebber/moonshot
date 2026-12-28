@@ -410,8 +410,8 @@ Number: Number = {
     },
 }
 
-// `goto S(args)`, and `after d` or `at t` if it waits. `after` and `at` are contextual, so
-// resolution checks the word (E0809).
+// `goto S(args)`, and a word and a value after them: `after d` and `at t` were how a `goto`
+// waited, and resolution reports them as gone (E0816), and any other word (E0809).
 GotoHead: (Path, Vec<Arg>, Option<Span>, Option<(Ident, Expr)>) = {
     "goto" <state:Path> "(" <args:GotoArgs> ")" <wait:(<Ident> <Value>)?> => (state, args.0, args.1, wait),
 }
@@ -423,7 +423,13 @@ GotoArgs: (Vec<Arg>, Option<Span>) = {
 }
 
 Arg: Arg = {
-    <lo:@L> <name:(<Ident> ":")?> <value:Value> <hi:@R> => Arg { name, value, span: Span::new(file, lo, hi) },
+    <lo:@L> <name:(<ArgName> ":")?> <value:Value> <hi:@R> => Arg { name, value, span: Span::new(file, lo, hi) },
+}
+
+// An argument's name: `for` too, though it's a keyword, as in `goto wait(for: 2s)`.
+ArgName: Ident = {
+    Ident,
+    <lo:@L> "for" <hi:@R> => Ident { name: "for".to_string(), span: Span::new(file, lo, hi) },
 }
 
 Path: Path = {

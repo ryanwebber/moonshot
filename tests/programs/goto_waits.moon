@@ -6,7 +6,7 @@
 // expect: TESTW2 = 1
 state main () {
     let start: time = $clock::now();
-    goto two(start: start) after 2s;
+    goto wait(for: 2s) then goto two(start: start);
 }
 
 state two (start: time) {
@@ -14,7 +14,7 @@ state two (start: time) {
     if woke - start >= 2s and woke - start <= 205cs {
         $tests::set_raw(slot: 0, value: 1);
     }
-    goto five(start: start) at start + 5s;
+    goto wait_until(time: start + 5s) then goto five(start: start);
 }
 
 state five (start: time) {
@@ -22,7 +22,7 @@ state five (start: time) {
     if later - start >= 5s and later - start <= 505cs {
         $tests::set_raw(slot: 1, value: 1);
     }
-    goto past(later: later) at start;
+    goto wait_until(time: start) then goto past(later: later);
 }
 
 state past (later: time) {

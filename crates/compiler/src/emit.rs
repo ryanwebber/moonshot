@@ -43,9 +43,6 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         if body.frame.scratch > 0 {
             parts.push((FrameSlot::Scratch, body.frame.scratch, "SCRATCH".to_string()));
         }
-        if body.frame.wake {
-            parts.push((FrameSlot::Wake, 2, "WAKE: THE TIME ENTRY WAITS UNTIL".to_string()));
-        }
         for (i, (slot, words, what)) in parts.iter().enumerate() {
             let label = (i == 0).then_some(ws.label.as_str());
             // `ERASE +N` reserves N + 1 words.

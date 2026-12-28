@@ -324,7 +324,7 @@ enum Terminator {
     Goto(BlockId),
     Branch { cond: Operand, then: BlockId, else_: BlockId },
     Match  { on: Operand, arms: Vec<(Pattern, BlockId)> },
-    GotoState { state: StateId, args: Vec<Operand>, wake: Option<Operand> },  // stage, save, enter (and wait)
+    GotoState { state: StateId, args: Vec<Operand> },  // stage, save, enter
     Done,
     ProgramChange { to: ProgramId },
     Return(Option<Operand>),                               // subs only
@@ -346,7 +346,7 @@ the operations still `Checked`. Checks that aren't one operation (`while` bounds
 [ir.md](ir.md) has the details and the deferrals row.
 
 *As built (restart model, part 1):* there's no `Yield`. A state is its parameters, which a
-restart keeps, and a wait is part of a `goto` (`wake`, done at the new state's entry), so a
+restart keeps, and a wait is a state of its own (`wait`, `wait_until`; docs/proposals/state-exits.md, 8), so a
 state's only restart point is its entry and nothing is live across a checkpoint: `Value` slots,
 initialiser bodies and yield promotion went with it (docs/proposals/restart-model.md).
 
@@ -804,7 +804,7 @@ builds the parts it needs, in their final shape but with only the cases it needs
 | **0. Foundations** | Workspace and crates. `syntax`: lexer, spans, `SourceMap`, `Diagnostic` and the renderer. `compiler`: `Compilation`, HIR, MIR and LIR with only today's features (`Int`, calls, `let`, `+`), the verifiers, and `dump`. `agc`: the ISA table and costs for the instructions we emit. `harness`: `TestPlan`, `Oracle` (yaAGC), `Observation`, located `expect-error`, snapshots, cycle measurement. Diagnostic codes for the existing errors. `docs/ir.md`. |
 | **1. Sequential language** | `Ty` grows to `Fixed`, `Unit`, `Range`, `Record`, `Option`, `Vec<sp>`. MIR: `Check`, `ArithMode`, `Branch`/`Match`. Analyses 1, 5 and 8. `agc::arith` (the model) and the constant folder on top of it. Differential tests. The report, with its checks section. Verification mode for removed checks. |
 | **2. Runtime** | `runtime/` with Luminary extracts and the adaptations. `interface.moon` and the `extern` form. Emit includes the runtime, and the listing reader learns banks. Simple bank placement in layout. `tests/runtime/`. |
-| **3. States and restarts** | Model: states, jobs (one, implicit), groups and phases. MIR: `GotoState` (with its wake), `Done`. Analysis 3. The save generator. Restart tables in layout. Harness: `restart-at`, `sweep`. |
+| **3. States and restarts** | Model: states, jobs (one, implicit), groups and phases. MIR: `GotoState`, `Done`. Analysis 3. The save generator. Restart tables in layout. Harness: `restart-at`, `sweep`. |
 | **4. Concurrency** | Model: jobs, tasks, shared, outputs, contexts. MIR: `Start`, `Schedule`, `Output`. Analyses 2, 4 and 7; body instances per context in LIR. Task double buffers. Verification-mode write logging. Harness: timing offsets. |
 | **5. Timing** | Analyses 9 to 12. The report's timing and capacity sections. The harness compares measured with static on every run. Interface costs measured. |
 | **6. Interpreter** | `agc::interp` (opcodes, costs, model). Interpretive regions in lowering. VAC areas, push-down depth. Differential tests over the interpreter. |

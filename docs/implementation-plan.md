@@ -237,7 +237,9 @@ to get exactly right.
 first and fourth items: a state is its parameters, read-only in its body, and a wait is part of
 a `goto` (`goto S(…) after d` and `at t`), so a state has one restart point, its entry. There
 are no `[values]`, initialisers, working copies of a state's values, `yield` or promotion, and
-"commit" is "save" throughout (the runtime's `SAVE`, save-pending words).
+"commit" is "save" throughout (the runtime's `SAVE`, save-pending words). State exits' part 3
+(docs/proposals/state-exits.md, 8) then made a wait a state of its own: `goto wait(for: d) then
+goto S(…)` and `wait_until(time: t)`, with `after` and `at` a removal error (E0816).
 
 **Where to focus**
 - **The restart sweep.** For a small program, force a GOJAM at *every* instruction address the
@@ -276,7 +278,7 @@ are no `[values]`, initialisers, working copies of a state's values, `yield` or 
 - `job`, `start`
   (journaled), priority checks at suspension points and loop back-edges, and
   test programs with no `program`.
-- Waits (`goto … after` and `at`, built in phase 3 with the restart model's part 1) for several
+- Waits (`wait` and `wait_until`, built in phase 3 as states, state exits part 3) for several
   jobs at once: the Waitlist wake tasks.
 - `task`: periodic from nominal time, scheduled, and `@interrupt(T5RUPT)`; re-established after a
   restart.

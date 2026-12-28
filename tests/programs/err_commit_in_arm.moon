@@ -3,7 +3,7 @@
 // expect-error: error[E0424]: an arm can't commit an action
 // expect-error: error[E0424]: an arm can't commit an action
 state main () {
-    goto wait(n: 1) then {
+    goto hold(n: 1) then {
         elapsed => {
             commit fire();
             done;
@@ -12,7 +12,7 @@ state main () {
 }
 
 state other () {
-    goto wait(n: 2) then {
+    goto hold(n: 2) then {
         elapsed => {
             commit {
                 fire();
@@ -22,7 +22,7 @@ state other () {
     }
 }
 
-state wait (n: int) exits { elapsed, } {
+state hold (n: int) exits { elapsed, } {
     exit elapsed;
 }
 

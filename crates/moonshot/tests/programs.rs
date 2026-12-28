@@ -64,8 +64,9 @@ mod restart {
 
 /// Checkpoint D: the sweep catches a broken save. A runtime whose restart path no longer redoes
 /// a save that a GOJAM interrupted (its save-pending check, `TC REDOSAVS`, made a `NOOP`) must
-/// fail the sweep of 16.6's countdown: a restart in the middle of a save then runs the countdown
-/// again with some of its parameters already new.
+/// fail the sweep of 16.6's countdown, and of a state that goes to itself: a restart in the middle
+/// of that save runs the state again with some of its parameters already new. (16.6's own saves
+/// can't show that one: each goes into `wait` or out of its arm, never into the state running.)
 #[test]
 fn the_sweep_fails_a_runtime_that_forgets_pending_saves() {
     const CHECK: &str = "GOPROG3A\tTC\tREDOSAVS";
@@ -80,32 +81,43 @@ fn the_sweep_fails_a_runtime_that_forgets_pending_saves() {
     );
     std::fs::write(&restart_path, text.replace(CHECK, "GOPROG3A\tNOOP\t")).unwrap();
 
-    let relative = "tests/programs/restart/ex16_6.moon";
-    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
-    let swept = sweep::sweep_program("broken-save-sweep", relative, &source, Some(&runtime));
-    let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) else {
+    let sweep = |relative: &str| {
+        let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+        let swept = sweep::sweep_program("broken-save-sweep", relative, &source, Some(&runtime));
+        swept.unwrap_or_else(|e| panic!("{e}"))
+    };
+    let Some(countdown) = sweep("tests/programs/restart/ex16_6.moon") else {
         return;
     };
     assert!(
-        !swept.failures.is_empty(),
+        !countdown.failures.is_empty(),
         "every one of {} GOJAMs passed without the save-pending check",
-        swept.runs
+        countdown.runs
     );
-    eprintln!("{} of {} GOJAMs failed, as they should", swept.failures.len(), swept.runs);
-    // The countdown's own `restart-at:` lines catch it too: the ones in the middle of a save.
-    let failed: Vec<&str> = swept
+    eprintln!(
+        "{} of {} GOJAMs failed, as they should",
+        countdown.failures.len(),
+        countdown.runs
+    );
+
+    // The swap's own `restart-at:` lines catch it too: the ones in the middle of its save.
+    let relative = "tests/programs/restart/goto_swaps.moon";
+    let Some(swapped) = sweep(relative) else {
+        return;
+    };
+    let failed: Vec<&str> = swapped
         .restart_at
         .iter()
-        .filter(|(_, cycle)| swept.failures.iter().any(|(failed, _)| failed == cycle))
+        .filter(|(_, cycle)| swapped.failures.iter().any(|(failed, _)| failed == cycle))
         .map(|(line, _)| line.as_str())
         .collect();
     eprintln!("and so did {failed:?}");
     assert!(
         failed
             .iter()
-            .any(|line| line.starts_with("restart-at: countdown.save, hit 7")),
+            .any(|line| line.starts_with("restart-at: pair.save, hit 2, after")),
         "no restart-at line of {relative} failed without the save-pending check: {:?}",
-        swept.restart_at
+        swapped.restart_at
     );
 }
 
@@ -233,7 +245,7 @@ fn time_to_ground_is_semantics_16_1() {
         "examples/time_to_ground.moon and semantics.md 16.1 differ"
     );
 }
-/// semantics.md 16.7 shows what 16.2's `goto countdown(…) at tick_at` becomes, and it's what
+/// semantics.md 16.7 shows what the `goto` in the arm of 16.2's wait becomes, and it's what
 /// the compiler makes of tests/programs/restart/ex16_2.moon (16.2's phase-3 form): the same
 /// instructions with the same operands, but for the names of labels and addresses, which the doc
 /// makes readable. A name must stand for the same thing everywhere it's used, both ways round.
@@ -263,12 +275,17 @@ fn semantics_16_7_is_what_the_goto_becomes() {
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
     let compilation = moonshot::compile_source(relative, &source, moonshot::Options::default());
     let assembly = compilation.assembly().expect("ex16_2 compiles");
-    // The goto, from its source comment to the jump into the new state; then the save routine it
-    // names, which may follow it straight away.
+    // The arm's goto, from its source comment to the jump into the new state; then the save
+    // routine it names, which may follow it straight away.
     let (_, goto) = assembly
-        .split_once("# goto countdown(remaining: remaining - 1, tick_at: tick_at + 2cs) at tick_at;")
+        .split_once("\n# STATE countdown.then.reached ")
+        .and_then(|(_, arm)| {
+            arm.split_once(
+                "# goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tick_at: tick_at + 2cs);",
+            )
+        })
         .and_then(|(_, rest)| rest.split_once('\n'))
-        .expect("ex16_2 has the goto");
+        .expect("ex16_2 has the goto, in the arm of its wait");
     let goto = &goto[..goto.find("\t# ").unwrap_or(goto.len())];
     let cadr = instructions(goto)
         .into_iter()

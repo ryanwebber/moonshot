@@ -4,9 +4,9 @@
 //!
 //! For each state `s`:
 //! - `s.entry`: the state's first instruction, where a `goto` or a restart enters it (and, for a
-//!   state a `goto … at` enters, where it waits).
-//! - `s.body`: each checkpoint in the body (a `goto` or `done`), once the `goto`'s arguments and
-//!   wake time are worked out and before the save: the body's work is done and none of it is
+//!   wait, `wait.entry` and `wait_until.entry`, where it sleeps).
+//! - `s.body`: each checkpoint in the body (a `goto` or `done`), once the `goto`'s arguments are
+//!   worked out and before the save: the body's work is done and none of it is
 //!   saved. A state with several checkpoints has a label for each, and they count together.
 //! - `s.save`: the save routines that enter the state, from whichever state's `goto`. `SAVE` has
 //!   marked the save pending, and nothing is copied yet.
@@ -117,7 +117,7 @@ mod tests {
         let entry = sources.add(
             "main.moon",
             "state main () {
-                goto next(n: 1) after 1s;
+                goto wait(for: 1s) then goto next(n: 1);
             }
             state next (n: int) {
                 if n > 0 {
@@ -130,11 +130,24 @@ mod tests {
         assert!(!c.has_errors(), "{}", c.render_diagnostics());
         let assembly = c.assembly().expect("it compiled");
         let names: Vec<&str> = c.restart_points().iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["main.entry", "main.body", "next.entry", "next.body", "next.save",]);
+        let expected = [
+            "main.entry",
+            "main.body",
+            "next.entry",
+            "next.body",
+            "next.save",
+            "wait.entry",
+            "wait.body",
+            "wait.save",
+            "main.then.elapsed.entry",
+            "main.then.elapsed.body",
+            "main.then.elapsed.save",
+        ];
+        assert_eq!(names, expected);
         let point = |name: &str| &c.restart_points().iter().find(|p| p.name == name).expect("named").labels;
         // next's goto and its done.
         assert_eq!(point("next.body").len(), 2);
-        // main's save routine and next's own.
+        // The arm's save routine and next's own.
         assert_eq!(point("next.save").len(), 2);
         // Each is a label in the assembly, at the start of a line, where the debugger can break.
         for point in c.restart_points() {

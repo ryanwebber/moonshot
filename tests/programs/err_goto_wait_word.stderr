@@ -1,9 +1,9 @@
-error[E0809]: `goto` waits `after` a time or `at` one, not `until`
+error[E0809]: `goto S(…)` ends at its arguments, not `until`
  --> tests/programs/err_goto_wait_word.moon:3:17
   |
 3 |     goto main() until 2s;
-  |                 ^^^^^ expected `after` or `at`
+  |                 ^^^^^ unexpected word
   |
-  = help: `goto S(…) after 2s;` or `goto S(…) at t;`
+  = help: to wait first, `goto wait(for: d) then goto S(…);`
 
 error: could not compile: 1 error

@@ -2,7 +2,7 @@
 // abort(…)` or `goto restart(…)`. There's nothing after it to fall into.
 // expect-error: error[E0423]: arm `main.then.elapsed` can reach its end without leaving
 state main () {
-    goto wait(n: 1) then {
+    goto hold(n: 1) then {
         elapsed(k) => {
             if k > 0 {
                 done;
@@ -11,6 +11,6 @@ state main () {
     }
 }
 
-state wait (n: int) exits { elapsed(k: int), } {
+state hold (n: int) exits { elapsed(k: int), } {
     exit elapsed(k: n);
 }

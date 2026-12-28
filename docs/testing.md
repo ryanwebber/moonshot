@@ -27,12 +27,12 @@ cargo test
   capitals (`WAKER`: a `goto … after`'s wait is over and the job not yet woken). The compiler's
   (`crates/compiler/src/points.rs`), which `Compilation::restart_points` lists with their
   labels, are three for each state: `s.entry` (the state's first instruction, its only restart
-  point, before the wait if it has one), `s.body` (each `goto` or `done` in the body, counted
-  together, once the `goto`'s arguments and wake time are worked out: the body's work is done
+  point, where `wait` and `wait_until` wait), `s.body` (each `goto` or `done` in the body, counted
+  together, once the `goto`'s arguments are worked out: the body's work is done
   and none of it saved) and `s.save` (the save routines that enter `s`, from any state, the save
   pending). A program with a `goto abort` has two more, `abort.entry` (the abort state's entry)
   and `abort.save` (the save routines of its `goto abort`s). `after N cycles` from a `save` hit
-  lands inside the routine, which copies the wake time first and then the arguments.
+  lands inside the routine, which copies the arguments in order.
   Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
   also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run once for each cycle from power-up to `EXIT` with a
   GOJAM at that cycle, it must still meet its `expect:` lines. By default the sweep is a smoke

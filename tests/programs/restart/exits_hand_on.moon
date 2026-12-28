@@ -1,10 +1,10 @@
-// A state with exits hands its pending return on across waits: `poll` goes to `pause`, whose one
-// arm comes back with `..` and no `then`, so `poll`'s return rides in `pause`'s area and back.
-// A restart while `pause` waits, in the arm's goto back to `poll`, or in `poll`'s exit, keeps it.
+// A state with exits hands its pending return on across waits: `poll` goes to `wait`, whose one
+// arm comes back with `..` and no `then`, so `poll`'s return rides in `wait`'s area and back.
+// A restart while `wait` sleeps, in the arm's goto back to `poll`, or in `poll`'s exit, keeps it.
 // expect: TESTW0 = 3
 // expect: TESTW1 = 7
-// restart-at: pause.entry, hit 2
-// restart-at: poll.then.done_waiting.entry, hit 1
+// restart-at: wait.entry, hit 2
+// restart-at: poll.then.elapsed.entry, hit 1
 // restart-at: poll.save, hit 2, after 3 cycles
 // restart-at: poll.save, hit 3, after 7 cycles
 // restart-at: main.then.ready.save, hit 1, after 2 cycles
@@ -23,9 +23,5 @@ state poll (n: int) exits { ready(count: int), } {
     if n >= 3 {
         exit ready(count: n);
     }
-    goto pause() after 2cs then goto poll(n: n + 1, ..);
-}
-
-state pause () exits { done_waiting, } {
-    exit done_waiting;
+    goto wait(for: 2cs) then goto poll(n: n + 1, ..);
 }

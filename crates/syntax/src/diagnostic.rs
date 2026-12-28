@@ -196,7 +196,7 @@ codes! {
     GotoNotAState = "E0805",
     /// `goto S(a: x, ..)` to a state other than the one it's in.
     GotoRestOtherState = "E0808",
-    /// `goto S(…)` followed by a word other than `after` or `at`.
+    /// `goto S(…)` followed by a word and a value, other than the removed `after` and `at`.
     GotoWaitWord = "E0809",
     /// A state's `requires` that commits or calls a `once` sub: it runs at every `goto` into the
     /// state, so it must be repeatable.
@@ -210,9 +210,9 @@ codes! {
     /// A `requires` written without its braces, `requires a`, or a second `requires` or `exits`
     /// clause: a state has one of each, `requires { a, b }`.
     RequiresClause = "E0814",
-    /// `goto abort(…)` or `goto restart(…)` with `after` or `at`: the runtime's states don't
-    /// wait.
-    GotoRuntimeWaits = "E0815",
+    // E0815 was `goto abort` or `goto restart` with `after` or `at`, which are gone.
+    /// `goto S(…) after d` or `goto S(…) at t`: waits are states now, `wait` and `wait_until`.
+    GotoWaitRemoved = "E0816",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

@@ -138,8 +138,6 @@ enum Place {
     Payload(TyId),
     /// A component of a `vec` of this type: `v[0] = …`.
     Component(TyId),
-    /// The time `goto S(…) at …` waits until.
-    Deadline,
     /// A value of an exit of the state being checked: `exit name(value: …)`.
     ExitValue { exit: Symbol, name: Symbol },
 }
@@ -272,22 +270,15 @@ impl Checker<'_> {
             StmtKind::Goto {
                 state,
                 args,
-                wake,
                 else_,
                 then,
             } => {
                 let args = self.args(state, args);
-                let wake = wake.map(|wake| {
-                    let time = self.types.time();
-                    let wake = self.value(wake, self.hint(time));
-                    self.coerce(wake, time, Place::Deadline)
-                });
                 let else_ = else_.map(|b| self.block(b));
                 match args {
                     Ok(args) => StmtKind::Goto {
                         state,
                         args,
-                        wake,
                         else_,
                         then,
                     },
@@ -415,7 +406,6 @@ impl Checker<'_> {
             Place::Field { record, field } => format!("{} is `{ty}`", self.field_name(record, field)),
             Place::Payload(option) => format!("`{}` holds `{ty}`", self.types.display(option)),
             Place::Component(vec) => format!("a component of `{}` is `{ty}`", self.types.display(vec)),
-            Place::Deadline => format!("`goto` waits until a `time`, `{ty}`"),
             Place::ExitValue { exit, name } => format!("value `{}` of exit `{}` is `{ty}`", self.name(name), self.name(exit)),
         }
     }
@@ -444,7 +434,6 @@ impl Checker<'_> {
             Place::Field { record, field } => format!("{} {is_in}", self.field_name(record, field)),
             Place::Payload(option) => format!("the value of `{}` {is_in}", self.types.display(option)),
             Place::Component(vec) => format!("the components of `{}` are {has}", self.types.display(vec)),
-            Place::Deadline => format!("`goto` waits until a time {has}"),
             Place::ExitValue { exit, name } => format!("value `{}` of exit `{}` {is_in}", self.name(name), self.name(exit)),
         }
     }
@@ -1575,7 +1564,7 @@ impl Checker<'_> {
     /// The values of `exit exit(…)`, each converted to its declared type.
     fn exit_values(&mut self, exit: ExitIdx, args: Vec<Arg>) -> Result<Vec<Arg>, ErrorReported> {
         let mut reported = None;
-        let def = &self.fns[self.f].exits[exit];
+        let def = &self.fns[self.fns[self.f].home(self.f)].exits[exit];
         let (exit_name, values): (Symbol, Vec<(Symbol, TyId)>) = (def.name, def.values.iter().map(|v| (v.name, v.ty)).collect());
         let args = args
             .into_iter()

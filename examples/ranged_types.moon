@@ -12,8 +12,9 @@
 // `moonshot report examples/ranged_types.moon` lists the checks that remain, and why:
 //
 //     Checks remaining: 1 (4 removed)
-//       examples/ranged_types.moon:52:12 in change_unranged: overflow in `to - from` (alarm 03001)
+//       examples/ranged_types.moon:53:12 in change_unranged: overflow in `to - from` (alarm 03001)
 //         it can be -1023.9375..1023.9375, and `sp<B9>` holds -511.96875..511.96875
+//     Erasable: 32 words in workspaces
 //
 // Among the four it removed is the same subtraction in `change`, on rates the crew could
 // command. The examples test checks this report is still what the compiler says.

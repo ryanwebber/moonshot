@@ -306,7 +306,6 @@ fn goto_in_main(h: &mut Hir, f: usize) {
     stmt.kind = StmtKind::Goto {
         state: FnId::new(f),
         args: Vec::new(),
-        wake: None,
         else_: None,
         then: hir::Then::None,
     };
@@ -332,7 +331,6 @@ fn hir_a_goto_gives_only_the_states_parameters() {
                 param: hir::ParamIdx::new(0),
                 value,
             }],
-            wake: None,
             else_: None,
             then: hir::Then::None,
         };
@@ -349,7 +347,6 @@ fn hir_a_sub_has_no_goto() {
                 kind: StmtKind::Goto {
                     state: FnId::new(MAIN),
                     args: Vec::new(),
-                    wake: None,
                     else_: None,
                     then: hir::Then::None,
                 },
@@ -376,19 +373,14 @@ fn hir_a_sub_has_no_goto_abort() {
     });
 }
 #[test]
-fn hir_a_goto_waits_until_a_time() {
-    hir_breaks(MAIN, "a goto waits until something that isn't a `time`", |h| {
-        goto_in_main(h, MAIN);
-        let span = fun(h, MAIN).span;
-        let StmtKind::Goto { wake, .. } = &mut fun(h, MAIN).body.stmts.last_mut().unwrap().kind else {
-            unreachable!()
-        };
-        *wake = Some(hir::Expr {
-            kind: ExprKind::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)),
-            ty: TyId::INT,
-            span,
-        });
-    });
+fn hir_a_wait_is_a_state_of_one_time() {
+    hir_breaks(
+        MAIN,
+        "a wait isn't a named state of one `time`, with one exit and no values",
+        |h| {
+            fun(h, MAIN).wait = Some(hir::Wait::For);
+        },
+    );
 }
 
 #[test]
@@ -406,11 +398,11 @@ fn hir_reports_every_broken_function() {
     assert_reports(&errors, Where::Hir(Some(FnId::new(MAIN))), "missing an argument");
 }
 
-// HIR: exits and arms. fn0 is main, fn1 is wait; the arm comes after the standard library.
+// HIR: exits and arms. fn0 is main, fn1 is hold; the arm comes after the standard library.
 const EXITS: &str = "
 state main () {
     let a: int = 1;
-    goto wait(n: a) then {
+    goto hold(n: a) then {
         elapsed(k) => {
             $tests::exit_with(value: k + a);
             done;
@@ -418,7 +410,7 @@ state main () {
     }
 }
 
-state wait (n: int) exits { elapsed(k: int), } {
+state hold (n: int) exits { elapsed(k: int), } {
     exit elapsed(k: n);
 }
 ";
@@ -440,7 +432,7 @@ fn the_arm(hir: &Hir) -> usize {
     hir.fns.iter().position(|f| f.arm.is_some()).expect("main's goto has an arm")
 }
 
-/// main's `goto wait(…) then { … }`.
+/// main's `goto hold(…) then { … }`.
 fn then_of(hir: &mut Hir) -> &mut hir::Then {
     match &mut fun(hir, MAIN).body.stmts[1].kind {
         StmtKind::Goto { then, .. } => then,
@@ -448,11 +440,11 @@ fn then_of(hir: &mut Hir) -> &mut hir::Then {
     }
 }
 
-/// wait's `exit elapsed(k: n)`.
+/// hold's `exit elapsed(k: n)`.
 fn exit_of(hir: &mut Hir) -> (&mut hir::ExitIdx, &mut Vec<hir::Arg>) {
     match &mut fun(hir, WAIT).body.stmts[0].kind {
         StmtKind::Exit { exit, args } => (exit, args),
-        _ => unreachable!("wait's statement is the exit"),
+        _ => unreachable!("hold's statement is the exit"),
     }
 }
 
@@ -694,7 +686,6 @@ fn goto_state(m: &mut Mir, b: usize, to: usize, args: Vec<mir::Operand>) {
     *term(m, b) = Terminator::GotoState {
         state: BodyId::new(to),
         args,
-        wake: None,
         span,
     };
 }
@@ -757,27 +748,9 @@ fn mir_a_goto_to_itself_reads_no_other_parameter() {
 }
 
 #[test]
-fn mir_a_goto_to_itself_wakes_by_no_parameter_it_changes() {
-    mir_breaks(Some(MAIN), "goto to itself: the wake reads a parameter it changes", |m| {
-        main_params(m, 1);
-        let zero = agc::arith::Fixed::zero(agc::arith::Ty::sp(agc::arith::Scale::INT));
-        goto_state(m, MAIN, MAIN, vec![mir::Operand::Const(mir::Const::Num(zero))]);
-        let Terminator::GotoState { wake, .. } = term(m, MAIN) else {
-            unreachable!()
-        };
-        // Main's first parameter, which the goto changes to 0.
-        *wake = Some(mir::Operand::Slot(SlotId::new(0)));
-    });
-}
-
-#[test]
-fn mir_a_goto_waits_until_a_time() {
-    mir_breaks(Some(MAIN), "goto to body0 waits until something that isn't a `time`", |m| {
-        goto_state(m, MAIN, MAIN, Vec::new());
-        let Terminator::GotoState { wake, .. } = term(m, MAIN) else {
-            unreachable!()
-        };
-        *wake = Some(mir::Operand::Slot(SlotId::new(0)));
+fn mir_a_wait_wakes_at_a_time_parameter() {
+    mir_breaks(Some(MAIN), "wakes at s0, which isn't a `time` parameter of a state", |m| {
+        body(m, MAIN).wakes_at = Some(SlotId::new(0));
     });
 }
 
@@ -1067,13 +1040,6 @@ fn lir_only_a_state_has_checkpoints() {
         l.instances[at]
             .items
             .insert(1, Item::Label(Label::Checkpoint(at, mir::BlockId::new(0))));
-    });
-}
-
-#[test]
-fn lir_only_a_state_has_a_wake() {
-    lir_breaks(Some(TWICE), "only a state has a wake", |l| {
-        l.instances[InstanceId::new(TWICE)].frame.wake = true;
     });
 }
 

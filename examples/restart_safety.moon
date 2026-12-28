@@ -16,7 +16,7 @@
 // program. From the action to the state's `goto` or `done`, nothing may fail: no check that can
 // trip, no call that can fail (E0412, "`fire_jets` could fire twice"). So work out what can fail
 // before the `commit`. Moves, comparisons, branches and arithmetic that range analysis proves
-// safe can come after it, and so can a `goto … after d`: its wake time can't fail.
+// safe can come after it, and so can a `goto wait(for: d)`: its deadline, now plus `d`, can't fail.
 
 // The jets: a stand-in for `$imu::torque`, which isn't built yet.
 sub fire_jets(pulses: int) once {
@@ -56,5 +56,5 @@ state coast (impulse: int, trim: int) {
     let next_impulse = impulse + 1;
     let next_trim = trim + 1;
     commit fire_jets(pulses: 1);
-    goto coast(impulse: next_impulse, trim: next_trim) after 2cs;
+    goto wait(for: 2cs) then goto coast(impulse: next_impulse, trim: next_trim);
 }
