@@ -87,6 +87,18 @@ The runtime keeps 01 to 04, as now. The program gets:
 The runtime's free words in banks 01 and 04 become constants in `agc::runtime`, kept equal to the
 assembled runtime by a harness test, as `PROGRAM_ERASABLE` is.
 
+**Fixed-fixed is over budget once the interpreter comes.** Banks 02 and 03 hold 2048 words. The
+runtime takes about 1254 of them today (464 in 02, ~790 in 03). The maths proposal's interpreter
+needs about 937 more, because it dispatches from fixed-fixed and switches `FBANK` itself. Add
+this proposal's own items: the template routines (36), `RESUMEAT` (~12) and ~10 table words a
+job. That comes to about 2250 words, roughly 200 more than fixed-fixed holds. Moving the resume
+tables out of bank 03 (3.4) frees their space, but it isn't enough. So the runtime has to move
+code that compiled code doesn't call on a hot path, and that need not run with `FBANK` arbitrary,
+out of fixed-fixed. That means the select (`SELECTP`), the abort path and the restart-only parts
+of the scheduler, moved into bank 01 or 04 behind small fixed-fixed entry stubs that switch
+`FBANK` with `DTCF`. 4b measures each routine's size and moves enough to leave the interpreter's
+937 words free, and a harness test keeps fixed-fixed's free words at or above that figure.
+
 ### 3.2 Cross-bank transfers
 
 A switched bank is reached by setting `FBANK`. The cheapest way is **`DTCF`** (`DXCH FBANK`):
@@ -388,3 +400,7 @@ by these rules from the start, not retrofitted.
    entry, in test builds only, for overlap bugs that fail at once instead of by chance.
 7. **Banks 40-43 and bank 00**? Recommend leaving 40-43 out until a program needs more than 27
    banks; use bank 00 if a hand-written test shows it works.
+8. **Make room in fixed-fixed for the interpreter** (3.1) by moving the select, the abort path and
+   the restart-only scheduler code into switched banks behind stubs? Recommend **yes, in 4b**:
+   the interpreter must be in fixed-fixed, and these routines cost a few cycles more each time
+   they run, which is rarely.
