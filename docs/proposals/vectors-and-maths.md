@@ -772,7 +772,7 @@ Every sample was compiled with the moonshot binary at d5d2c34 (origin/toolchain)
 | The same with each such operation as a stand-in sub of the proposed type (`servicer_standins.moon`) | **compiles**: the types, units, literals, job and states check. Its workspaces are 393 words (7.3) |
 | 6's LANDISP task (`landisp_task.moon`) | 2 errors: E0105 for `dot` and `sin` |
 | The same with `dot` written out and `sin` dropped (`landisp_task_today.moon`) | **compiles**, as a task, with the narrowing `as` |
-| 5.3's header (`header.moon`, with a state and a `main`) | 1 error: E0201, `a job has no field `maths`` |
+| 5.3's header (`header.moon`, with a state and a `main`) | 1 error: E0201, "a job has no field maths" |
 
 Working them found:
 - a product narrows only with `as`, which section 3.2 keeps;
