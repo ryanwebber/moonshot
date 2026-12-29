@@ -259,8 +259,10 @@ interpreted, a `DOT` only about 1.3 times.
 
 **The interpreter's ~937 words of fixed-fixed** are a large share of the 2,048 words of fixed-fixed
 memory, and they need it. The interpreter dispatches from fixed-fixed and switches `FBANK`
-itself (INTERP:290, 281-282). Phase 4b's banking should count on it (section 13, question 5; noted
-to the coordinator).
+itself (INTERP:290, 281-282). They don't fit beside today's runtime: memory.md (ae08f12, 3.1 and
+its question 8) counts about 2,250 words wanted against 2,048, and plans to move rarely called
+runtime code (select, the abort path, restart-only scheduler parts) out of fixed-fixed behind
+stubs until 937 words are free, with a harness test that keeps them free.
 
 ### 5.2 The default comes from the types
 
@@ -397,7 +399,7 @@ Nothing in the area survives a save: the job resumes at its state's entry (jobs-
 4.2). The area does survive a job switch, since each slot has its own and the core set keeps
 PUSHLOC (EXECUTIVE.agc:247-271).
 
-The area is the job's, not the program's. Phase 4b's memory.md (ba689be, 4.5) shrinks the slot of
+The area is the job's, not the program's. Phase 4b's memory.md (ae08f12, 4.5) shrinks the slot of
 a compiled job to 6 words and gives each job its slot size through JOBTAB. A job that reaches
 interpretive code keeps the full 12-word core set as well as its area: it can be switched out
 in the middle of a region, with its value in MPAC and MODE, and the executive must save them
@@ -457,10 +459,9 @@ code reads more often than interpretive code stays in the workspace.
 
 **This is phase 4b's business too.** The interpreter area is one more overlay region whose
 lifetime is "between two saves of one job". This proposal assumes, and docs/proposals/memory.md
-(phase 4b, ba689be) agrees on all but the first:
+(phase 4b, ae08f12) agrees:
 1. each job that reaches interpretive code has an area of its own, live across its yields, and a
-   12-word core set (7.1); memory.md 4.5 lets a program's jobs share one area when their regions
-   never yield, which no interpretive region can promise;
+   12-word core set (7.1), overlaid only with jobs of other programs;
 2. nothing in it is live across a save;
 3. the compiler may place interpretive temporaries at FIXLOC-relative offsets in it;
 4. `vec` and `mat` values outside it are ordinary erasable, overlaid like any other.
