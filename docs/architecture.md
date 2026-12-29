@@ -777,6 +777,21 @@ Phase 3 added one more, for timing:
   whenever a 10 ms tick fell between them, so moving the start code by a few MCTs broke tests that
   had nothing to do with it. `Observation::code_cycles_between` leaves the ticks out.
 
+Three more make a run fast. They change no behaviour a test can see, only how long a start or a
+command takes; each patch's header has its measurements:
+- `0009-debugger-answers-at-once.patch`: the debugger slept 10 ms whenever no command was waiting,
+  and the stdin reader, on a non-blocking stdin, slept as long again, so each command took 10 to
+  25 ms. Now the debugger polls every 0.1 ms and stdin blocks. `the_debugger_answers_at_once` fails
+  without it.
+- `0010-no-host-name-lookup.patch`: each of the ten DSKY sockets looked up the host's own name, only
+  to take the address family. On macOS that goes through mDNSResponder one process at a time, about
+  70 ms a start with a yaAGC on every core.
+- `0011-buffered-symbol-table.patch`: the symbol table was read with one `read()` a record, about
+  2300 system calls a start, which cost about 9 ms each start with a yaAGC on every core.
+
+The last two only show under parallel load, so no test can tell them apart from a slow machine.
+Together the three took a sweep run from about 330 ms to about 12 ms on 18 cores.
+
 With patch 2, the in-process simulator in section 14 is much less likely to be needed.
 
 ---
@@ -792,7 +807,12 @@ With patch 2, the in-process simulator in section 14 is much less likely to be n
   - tests run in parallel, each in its own directory (as today);
   - the runtime is assembled with the program every time, because yaYUL has no linker, so
     measure that early;
-  - a sweep reuses one yaAGC process per worker where the debugger allows it;
+  - a sweep starts a fresh yaAGC for every run, one run a core, so no run's result can
+    depend on the run before it. A start takes about 4 ms (12 ms with every core busy), most of
+    it the host starting a process; reusing one would need a reset in yaAGC, a patch the
+    measurements don't call for;
+  - a restart program stays short: a sweep runs it once for every cycle, so a few thousand
+    cycles, a few iterations and waits of a few centiseconds;
   - if sweeps are still too slow, see the simulator decision in section 14.
 - `--release` for the generated-test and sweep runs.
 

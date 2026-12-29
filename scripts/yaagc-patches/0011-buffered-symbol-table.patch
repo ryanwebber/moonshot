@@ -1,0 +1,42 @@
+yaAGC: read the symbol table through stdio, not a read() a record.
+
+yaAGC loads the rope's symbol table at every start, and read it with
+one read() for each symbol and each source line: about 2300 system
+calls for a moonshot program's 637 KB table. Alone that cost about
+1.3 ms; with a yaAGC on each of 18 cores, as a sweep runs them, about
+9 ms a start, half of each run's wall time. fread reads the same bytes
+in a few large reads. A sweep then ran 1460 runs a second instead of
+390.
+
+A speed fix, not one of the features in docs/architecture.md 11.4.
+
+diff --git a/yaAGC/agc_symtab.c b/yaAGC/agc_symtab.c
+--- a/yaAGC/agc_symtab.c
++++ b/yaAGC/agc_symtab.c
+@@ -348,7 +348,7 @@
+ 
+   // Read in the SymbolFile_t structure as the header
+   //printf ("__BYTE_ORDER=%0x04X\n", BYTE_ORDER);
+-  read (fd, &symfile, sizeof(SymbolFile_t));
++  fread (&symfile, sizeof(SymbolFile_t), 1, fp);
+   //printf ("NumberSymbols=0x%08X\n", symfile.NumberSymbols);
+   //printf ("NumberLines=0x%08X\n", symfile.NumberLines);
+   LittleEndian32 (&symfile.NumberSymbols);
+@@ -376,7 +376,7 @@
+ 	}
+ 
+       // Read it in from the symbol table file
+-      read (fd, symbol, sizeof(Symbol_t));
++      fread (symbol, sizeof(Symbol_t), 1, fp);	// moonshot: buffered, not a read() a symbol
+       LittleEndian32 (symbol);
+       LittleEndian32 (&symbol->Value.Value);
+       LittleEndian32 (&symbol->Type);
+@@ -401,7 +401,7 @@
+ 	}
+ 
+       // Read it in from the symbol table file
+-      read (fd, Line, sizeof(SymbolLine_t));
++      fread (Line, sizeof(SymbolLine_t), 1, fp);	// moonshot: buffered, not a read() a line
+       LittleEndian32 (Line);
+       LittleEndian32 (&Line->CodeAddress.Value);
+       LittleEndian32 (&Line->LineNumber);

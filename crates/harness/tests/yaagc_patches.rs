@@ -6,13 +6,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harness::{Action, Observation, Oracle, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles};
+use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, debugger::Debugger, oracle::cycles};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
 
 /// Assembles `tests/agc/<name>.agc` and runs it, or returns `None` when the tools are missing and
 /// `MOONSHOT_SKIP_AGC=1` is set.
 fn run(name: &str, script: &Script) -> Option<Observation> {
+    let (toolchain, rope, mut dir) = assemble(name)?;
+    match YaAgc::new(toolchain).run(&rope, script) {
+        Ok(observation) => Some(observation),
+        Err(e) => panic!("{e:#}\n(files kept in {})", dir.keep().display()),
+    }
+}
+
+/// Assembles `tests/agc/<name>.agc`, or returns `None` when the tools are missing and
+/// `MOONSHOT_SKIP_AGC=1` is set.
+fn assemble(name: &str) -> Option<(Toolchain, Rope, WorkDir)> {
     let toolchain = match Toolchain::locate() {
         Ok(toolchain) => toolchain,
         Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => return None,
@@ -23,11 +33,8 @@ fn run(name: &str, script: &Script) -> Option<Observation> {
         .join(format!("{name}.agc"));
     let source = std::fs::read_to_string(&path).unwrap();
     let mut dir = WorkDir::new(name).unwrap();
-    let result = toolchain
-        .assemble(&source, &dir, name)
-        .and_then(|rope| YaAgc::new(toolchain).run(&rope, script));
-    match result {
-        Ok(observation) => Some(observation),
+    match toolchain.assemble(&source, &dir, name) {
+        Ok(rope) => Some((toolchain, rope, dir)),
         Err(e) => panic!("{e:#}\n(files kept in {})", dir.keep().display()),
     }
 }
@@ -193,4 +200,21 @@ fn timing_code_leaves_out_the_timers() {
     let Some(observation) = run("ticks", &script) else { return };
     assert_eq!(observation.cycles_between("C1", "C16"), Some(16), "{observation:#?}");
     assert_eq!(observation.code_cycles_between("C1", "C16"), Some(15), "{observation:#?}");
+}
+
+/// Patch 9: the debugger answers a command as soon as it reads it. yaAGC slept 10 ms each time it
+/// found no line waiting, and its stdin reader as long again, so 200 commands took over 2 s.
+#[test]
+fn the_debugger_answers_at_once() {
+    let Some((toolchain, rope, _dir)) = assemble("spin") else {
+        return;
+    };
+    let mut debugger = Debugger::start(&toolchain.yaagc, &rope.path, None, Duration::from_secs(30)).unwrap();
+    let start = Instant::now();
+    for _ in 0..200 {
+        debugger.command("info cycles").unwrap();
+    }
+    let elapsed = start.elapsed();
+    debugger.quit().unwrap();
+    assert!(elapsed < Duration::from_secs(1), "200 commands took {elapsed:?}");
 }

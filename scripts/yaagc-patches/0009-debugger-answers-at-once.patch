@@ -1,0 +1,44 @@
+yaAGC: answer a debugger command at once, not on the next 10 ms poll.
+
+Two 10 ms sleeps sat between the harness writing a command and yaAGC
+running it. The engine set stdin non-blocking, so nbfgets' reader thread
+got EAGAIN from fgets and slept 10 ms before trying again; and the
+debugger's prompt loop (rfgets) slept 10 ms each time it found no line
+ready. Every command, an `info cycles` or a `print` as much as a `cont`,
+cost 10 to 25 ms of wall time, and a swept run of 17 commands about
+300 ms, of which the emulation was about 1 ms. Now stdin stays blocking
+(only the reader thread reads it), and the prompt loop polls every
+0.1 ms. A command takes about 0.1 ms, and the swept run about 20 ms.
+At the prompt, yaAGC now uses about 4% of a core while it waits.
+
+A speed fix, not one of the features in docs/architecture.md 11.4.
+
+diff --git a/yaAGC/agc_debugger.c b/yaAGC/agc_debugger.c
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -146,7 +146,7 @@
+ #else
+ 	      struct timespec req, rem;
+ 	      req.tv_sec = 0;
+-	      req.tv_nsec = 10000000;
++	      req.tv_nsec = 100000;	// moonshot: 0.1 ms, not 10 ms: each command waited out this poll
+ 	      nanosleep (&req, &rem);
+ #endif // WIN32
+ 	    }
+diff --git a/yaAGC/agc_engine_init.c b/yaAGC/agc_engine_init.c
+--- a/yaAGC/agc_engine_init.c
++++ b/yaAGC/agc_engine_init.c
+@@ -232,11 +232,8 @@
+   int RetVal = 0, i, j, Bank;
+   FILE *cd = NULL;
+ 
+-#ifndef WIN32
+-  // The purpose of this is to make sure that getchar doesn't halt the program
+-  // when there's no keystroke immediately available.
+-  UnblockSocket (fileno (stdin));
+-#endif
++  // moonshot: stdin stays blocking. Only nbfgets reads it, on its own thread, which
++  // otherwise polled it every 10 ms.
+ 
+   // Fix for Issue #29 Return the values as the API documents
+   if (RomImage)

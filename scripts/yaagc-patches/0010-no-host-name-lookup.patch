@@ -1,0 +1,57 @@
+yaAGC: don't look up our own host name to open the DSKY sockets.
+
+yaAGC opens its ten server sockets when the debugger first waits for a
+command, and for each one it looked up the machine's own host name,
+only to take the address family (always AF_INET) from the answer: it
+binds to INADDR_ANY either way. On macOS the lookup goes through
+mDNSResponder, which answers one process at a time. Alone, the ten
+lookups took about 5 ms; with a yaAGC on each of 18 cores, as a sweep
+runs them, about 70 ms a start, most of each run's wall time. Now the
+family is AF_INET without the lookup. When the lookup failed, yaAGC
+used to open no sockets; now it always opens them.
+
+A speed fix, not one of the features in docs/architecture.md 11.4.
+
+diff --git a/yaAGC/agc_utilities.c b/yaAGC/agc_utilities.c
+--- a/yaAGC/agc_utilities.c
++++ b/yaAGC/agc_utilities.c
+@@ -284,35 +284,16 @@
+ int
+ EstablishSocket (unsigned short portnum, int MaxClients)
+ {
+-  char myname[MAXHOSTNAME + 1];
+   int s, i;
+   struct sockaddr_in sa;
+-  struct hostent *hp;
+ 
+   InitializeSocketSystem ();
+ 
+   memset (&sa, 0, sizeof (struct sockaddr_in));	/* clear our address */
+-  gethostname (myname, MAXHOSTNAME);	/* who are we? */
+-  hp = gethostbyname (myname);	/* get our address info */
+-  if (hp == NULL)		/* we don't exist !? */
+-    {
+-      char s[32];
+-      switch (h_errno)
+-      {
+-      case HOST_NOT_FOUND: strcpy(s, "Host not found"); break;
+-      case NO_ADDRESS: strcpy(s, "No address"); break;
+-      //case NO_DATA: strcpy(s, "No data"); break;
+-      case NO_RECOVERY: strcpy(s, "No recovery"); break;
+-      case TRY_AGAIN: strcpy(s, "Try again"); break;
+-      default:
+-        sprintf(s, "Error %d", h_errno);
+-        break;
+-      }
+-      fprintf(stderr, "gethostbyname (\"%s\" %d) reports %s\n", myname, portnum, s);
+-      ErrorCodes = 0x101;
+-      return (-1);
+-    }
+-  sa.sin_family = hp->h_addrtype;	/* this is our host address */
++  // moonshot: no lookup of our own host name. Only its address family was used, and on macOS
++  // the lookup goes to mDNSResponder, one process at a time: with a yaAGC on every core it
++  // took 70 ms a start.
++  sa.sin_family = AF_INET;
+   sa.sin_port = htons (portnum);	/* this is our port number */
+   if ((s = socket (AF_INET, SOCK_STREAM, 0)) < 0)	/* create socket */
+     {
