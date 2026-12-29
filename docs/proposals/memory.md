@@ -267,7 +267,7 @@ program has. A developer who wants two jobs overlaid puts them in different prog
 ### 4.4 Per-instance workspaces, and shared ones
 
 A sub is **yield-free** in a context when neither it nor anything it calls has a yielding loop
-head. Every word of a yield-free sub's workspace is then transient: caller writes the arguments,
+head or interpretive code (the interpreter can switch jobs between any two ops). Every word of a yield-free sub's workspace is then transient: caller writes the arguments,
 calls, and reads the result into its own slot with no yield between. By rule 3, all job contexts'
 copies of a yield-free sub interfere with nothing in each other. So they can be **one instance**,
 one copy of the code and one workspace for every job that calls it, provided the copies' code is
