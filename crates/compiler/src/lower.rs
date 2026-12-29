@@ -164,7 +164,7 @@ pub fn lower(
         .iter_enumerated()
         .map(|(g, global)| lir::Global {
             name: global.name,
-            words: u8::try_from(types.words(global.ty)).expect("a `var` is a few words"),
+            words: u8::try_from(types.words(global.ty)).expect("a `var` is at most 255 words (E0136)"),
             init: init_words(global, types, &program.rows)
                 .chunks(2)
                 .map(|chunk| {
@@ -351,7 +351,7 @@ struct Program<'a> {
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
 fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
-    let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a type is a few words");
+    let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a value is at most 255 words (E0136)");
     let header = (body.kind == BodyKind::Sub).then(|| CallHeader {
         ret_words: words(body.ret),
     });
@@ -861,7 +861,7 @@ impl<'a> Lowerer<'a> {
     /// Copies `words` words from `src` to `dst`, both in memory: two at a time with `DCA` and
     /// `DXCH`, and an odd last one with `CAE` and `XCH`.
     fn move_words(&mut self, src: &Operand, dst: &Operand, words: u32, span: Span) {
-        let words = u8::try_from(words).expect("a value is a few words");
+        let words = u8::try_from(words).expect("a value is at most 255 words (E0136)");
         for word in (0..words).step_by(2) {
             if word + 1 < words {
                 self.emit(Op::Dca, at(src, word), span);
@@ -1206,19 +1206,14 @@ impl<'a> Lowerer<'a> {
             // The writer reads its working copy, the others what its saves committed. A job's
             // saves publish under `INHINT` and jobs don't interrupt each other, so a read of a
             // job's `var` is whole however long it is. A task's is at most two words (E0919): one
-            // `DCA`, which no task's end save can interrupt halfway.
+            // `DCA`, which no task's end save can interrupt halfway (`Lir::verify` checks it).
             Rvalue::Global(g) => {
                 let from = if self.has_copy(*g) {
                     Operand::WorkingCopy { global: *g, word: 0 }
                 } else {
                     Operand::Global { global: *g, word: 0 }
                 };
-                let words = self.global_words(*g);
-                debug_assert!(
-                    words <= 2 || !matches!(self.program.roots.writer(*g), Some(Writer::Task(_))),
-                    "a task's `var` is at most two words"
-                );
-                self.move_words(&from, &to, words, span);
+                self.move_words(&from, &to, self.global_words(*g), span);
             }
             Rvalue::Now => {
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Clocknow), span);

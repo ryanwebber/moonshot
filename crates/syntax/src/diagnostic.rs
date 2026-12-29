@@ -104,6 +104,8 @@ codes! {
     NotAVec = "E0134",
     /// A vector literal without exactly three components.
     VecLength = "E0135",
+    /// A `var`, local, parameter or return value longer than the compiler addresses.
+    ValueTooLong = "E0136",
     /// An `as` between units of one dimension whose factor isn't 1, such as `ft` to `m`: not
     /// supported yet.
     UnsupportedUnitConversion = "E0140",

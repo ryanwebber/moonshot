@@ -1105,6 +1105,16 @@ fn lir_only_the_writer_uses_a_working_copy() {
 }
 
 #[test]
+fn lir_a_task_s_var_is_at_most_two_words() {
+    lir_breaks(None, "global0 is a task's, and 3 words", |l| {
+        add_lir_global(l, Some(lir::Writer::Task(lir::TaskRow::of(0))));
+        let global = &mut l.globals[hir::GlobalId::new(0)];
+        global.words = 3;
+        global.init = vec![ConstId::new(0); 3];
+    });
+}
+
+#[test]
 fn lir_only_a_save_routine_writes_a_var() {
     let what = "`TS global0+0`, but only its writer's save routines write a `var`";
     lir_breaks(Some(MAIN), what, |l| {

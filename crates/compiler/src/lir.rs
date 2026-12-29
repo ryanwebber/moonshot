@@ -865,6 +865,10 @@ impl Lir {
             if global.writer.is_some_and(|w| !exists(w)) {
                 errors.push(program_wide(format!("{g}'s writer isn't a job or a task")));
             }
+            // A job reads a task's `var` with one `DCA` (E0919).
+            if matches!(global.writer, Some(Writer::Task(_))) && global.words > 2 {
+                errors.push(program_wide(format!("{g} is a task's, and {} words", global.words)));
+            }
         }
         for (task, row) in self.tasks.iter().zip(1..) {
             if task.row != TaskRow(row) {

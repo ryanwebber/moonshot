@@ -191,6 +191,36 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         f.body = body;
         f.requires = requires;
     }
+    check_sizes(hir, interner, types, diagnostics);
+}
+
+/// The most words a value may take: the MIR and LIR address a value's words with a byte.
+pub const MAX_VALUE_WORDS: u32 = 255;
+
+/// Reports each module-level `var`, local, parameter and return value longer than
+/// [`MAX_VALUE_WORDS`] (E0136). Every other value is a part of one of these.
+fn check_sizes(hir: &Hir, interner: &Interner, types: &Types, diagnostics: &mut Diagnostics) {
+    let globals = hir.globals.iter().map(|g| (g.name, "is", g.ty, g.span));
+    let locals = hir
+        .fns
+        .iter()
+        .flat_map(|f| f.locals.iter().map(|l| (l.name, "is", l.ty, l.span)));
+    let rets = hir.fns.iter().map(|f| (f.name, "returns", f.ret, f.span));
+    for (name, is, ty, span) in globals.chain(locals).chain(rets) {
+        let words = types.words(ty);
+        if words > MAX_VALUE_WORDS {
+            diagnostics.emit(Diagnostic::error(
+                Code::ValueTooLong,
+                format!(
+                    "`{}` {is} a `{}`, which is {words} words",
+                    interner.get(name),
+                    types.display(ty)
+                ),
+                span,
+                format!("more than {MAX_VALUE_WORDS} words"),
+            ));
+        }
+    }
 }
 
 struct Checker<'a> {

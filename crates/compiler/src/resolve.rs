@@ -680,10 +680,12 @@ impl<'ast> Resolver<'_, 'ast> {
             ast::ExprKind::Call {
                 callee: ast::Path { module: None, name, .. },
                 args,
-            } if name.name == "Some" => match self.only_arg_by("Some", "e", args, e.span, &mut |r, e| r.global_value(module, e)) {
-                Ok(value) => expr(ExprKind::Some(Box::new(value))),
-                Err(reported) => expr(ExprKind::Error(reported)),
-            },
+            } if name.name == "Some" => {
+                match self.only_arg_by("Some", "e", args, e.span, &mut |r, e| r.global_value(module, e)) {
+                    Ok(value) => expr(ExprKind::Some(Box::new(value))),
+                    Err(reported) => expr(ExprKind::Error(reported)),
+                }
+            }
             ast::ExprKind::Name(ast::Path { module: None, name, .. }) if name.name == "None" => expr(ExprKind::None),
             _ => self
                 .const_value(
@@ -4347,7 +4349,11 @@ impl<'ast> Resolver<'_, 'ast> {
         value: &mut impl FnMut(&mut Self, &ast::Expr) -> Expr,
     ) -> Result<Expr, ErrorReported> {
         let wrong = match args {
-            [ast::Arg { name: None, value: arg, .. }] => return Ok(value(self, arg)),
+            [
+                ast::Arg {
+                    name: None, value: arg, ..
+                },
+            ] => return Ok(value(self, arg)),
             [ast::Arg { name: Some(param), .. }] => Diagnostic::error(
                 Code::UnknownArgument,
                 format!("`{name}` has no parameter `{}`", param.name),

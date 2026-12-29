@@ -1025,7 +1025,7 @@ impl Builder<'_> {
         };
         Part {
             slot,
-            word: at + u8::try_from(word).expect("a value is a few words"),
+            word: at + u8::try_from(word).expect("a value is at most 255 words (E0136)"),
             ty,
         }
     }
@@ -1466,7 +1466,7 @@ impl Builder<'_> {
         };
         for f in fields {
             let field = &self.types.record_def(r).fields[f.field];
-            let at = word + u8::try_from(field.offset).expect("a record is a few words");
+            let at = word + u8::try_from(field.offset).expect("a value is at most 255 words (E0136)");
             match &f.value.kind {
                 ExprKind::Record { fields, .. } => self.record_values(field.ty, at, fields, out),
                 _ => {
