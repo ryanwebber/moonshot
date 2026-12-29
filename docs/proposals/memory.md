@@ -449,9 +449,8 @@ Step labels are the effort board's; implementation-plan.md's phase 8 items move 
 should be laid out by these rules from the start, not retrofitted.
 
 **Docs that change with it**, as each step lands:
-- semantics.md (5.1, 8.4, the sub row of 11 and its staging bullet already match): 1469 (36 banks); 1475,
-  1483 and 1642 (`BANKCALL`/`POSTJUMP`, now `DTCF`); 1478-1480 (staging: saves read the old
-  state's words; the save-input class); 1545-1546 (306 words).
+- semantics.md (5.1, 8.4, the sub row of 11 and its staging bullet already match): 1472 (36 banks); 1479,
+  1487 and 1646 (`BANKCALL`/`POSTJUMP`, now `DTCF`); 1549-1550 (306 words).
 - architecture.md: 390, 419 and 514 (layout, placement, bank 05).
 - runtime.md: `JOBTAB`'s row, the slot layout, the contract of 4.3.
 - implementation-plan.md: phase 8's items move to 4b, 4m and 8a.
