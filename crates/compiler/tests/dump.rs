@@ -357,3 +357,53 @@ fn errors_stop_the_pipeline_at_their_phase() {
     assert!(c.dump(Stage::Lir).is_none());
     assert!(c.assembly().is_none());
 }
+
+/// Semantics 8.2: a task never yields. Jobs yield at each state's entry and each loop's head when
+/// there's another job to give way to, but a task runs in T3RUPT, which a yield can't leave, so
+/// its `run` has no `CHANG1`, loop or not, while the job beside it has one at its loop.
+#[test]
+fn a_task_never_yields() {
+    const PROGRAM: &str = indoc! {"
+        var n: int = 0;
+
+        task TICK (every: 2cs) {
+            sub run() {
+                for i in 1..3 {
+                    n = wrap(n + i);
+                }
+            }
+        }
+
+        job OTHER (priority: 5) {
+            state start () {
+                var m: int = 0;
+                for i in 1..3 {
+                    m = wrap(m + i);
+                }
+                done;
+            }
+        }
+
+        state main () {
+            $core::start(OTHER);
+            $core::arm(TICK, at: $clock::now());
+            done;
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", PROGRAM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let lir = c.dump(Stage::Lir).expect("every layer is built");
+    // Each instance's code, from its `iN:` line to the next.
+    let instance = |name: &str| -> String {
+        let start = lir.find(name).unwrap_or_else(|| panic!("no `{name}` in\n{lir}"));
+        let rest = &lir[start..];
+        let end = rest[1..].find("\ni").map_or(rest.len(), |at| at + 1);
+        rest[..end].to_string()
+    };
+    let run = instance("run TICK.run");
+    assert!(run.contains("interrupt"), "{run}");
+    assert!(!run.contains("CHANG1"), "a task's run yields:\n{run}");
+    assert_eq!(instance("state OTHER.start").matches("TC CHANG1").count(), 2, "{lir}");
+}

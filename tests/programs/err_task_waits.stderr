@@ -1,0 +1,27 @@
+error[E0804]: `run` is a sub, and only a state can `goto`
+  --> tests/programs/err_task_waits.moon:10:9
+   |
+10 |         goto wait(for: 1cs) then goto main;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ goto here
+   |
+   = note: a sub runs to completion, and returns to its caller
+   = help: return to the state, and `goto` from there
+
+error[E0502]: `run` is a sub, and only a state can be `done`
+  --> tests/programs/err_task_waits.moon:16:9
+   |
+16 |         done;
+   |         ^^^^ done here
+   |
+   = help: a sub ends with `return`
+
+error[E0804]: `settle` is a sub, and only a state can `goto`
+  --> tests/programs/err_task_waits.moon:26:9
+   |
+26 |         goto wait_until(time: $clock::now() + 1cs) then goto main;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ goto here
+   |
+   = note: a sub runs to completion, and returns to its caller
+   = help: return to the state, and `goto` from there
+
+error: could not compile: 3 errors

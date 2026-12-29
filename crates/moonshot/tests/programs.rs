@@ -69,23 +69,8 @@ mod restart {
 /// can't show that one: each goes into `wait` or out of its arm, never into the state running.)
 #[test]
 fn the_sweep_fails_a_runtime_that_forgets_pending_saves() {
-    const CHECK: &str = "RSTREDO\t\tTC\tREDOSAVS";
-    let runtime = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-without-redosavs");
-    copy_dir(&Path::new(REPO_ROOT).join("runtime"), &runtime);
-    let restart_path = runtime.join("sched/restart.agc");
-    let text = std::fs::read_to_string(&restart_path).unwrap();
-    assert_eq!(
-        text.matches(CHECK).count(),
-        1,
-        "the save-pending check moved: update this test"
-    );
-    std::fs::write(&restart_path, text.replace(CHECK, "RSTREDO\t\tNOOP\t")).unwrap();
-
-    let sweep = |relative: &str| {
-        let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
-        let swept = sweep::sweep_program("broken-save-sweep", relative, &source, Some(&runtime));
-        swept.unwrap_or_else(|e| panic!("{e}"))
-    };
+    let runtime = runtime_without_redosavs("runtime-without-redosavs");
+    let sweep = |relative: &str| sweep_on(&runtime, "broken-save-sweep", relative);
     let Some(countdown) = sweep("tests/programs/restart/ex16_6.moon") else {
         return;
     };
@@ -119,6 +104,59 @@ fn the_sweep_fails_a_runtime_that_forgets_pending_saves() {
         "no restart-at line of {relative} failed without the save-pending check: {:?}",
         swapped.restart_at
     );
+}
+
+/// Checkpoint E: a task's staged stores survive a sweep that GOJAMs inside the task, and the sweep
+/// would see them torn. `restart/task_staged.moon` passes its sweep with every program test; here,
+/// on the runtime without the save-pending check, a GOJAM in the middle of the task's end save
+/// leaves its `var`s half published, and the sweep fails there.
+#[test]
+fn the_sweep_fails_a_task_whose_end_save_is_not_redone() {
+    let runtime = runtime_without_redosavs("runtime-without-redosavs-task");
+    let relative = "tests/programs/restart/task_staged.moon";
+    let Some(swept) = sweep_on(&runtime, "broken-task-save-sweep", relative) else {
+        return;
+    };
+    let failed: Vec<&str> = swept
+        .restart_at
+        .iter()
+        .filter(|(_, cycle)| swept.failures.iter().any(|(failed, _)| failed == cycle))
+        .map(|(line, _)| line.as_str())
+        .collect();
+    eprintln!(
+        "{} of {} GOJAMs failed, as they should, among them {failed:?}",
+        swept.failures.len(),
+        swept.sweep.cycles.len()
+    );
+    assert!(
+        failed.iter().any(|line| line.starts_with("restart-at: PAIR.run.save")),
+        "no restart-at line in PAIR's end save failed without the save-pending check: {:?}",
+        swept.restart_at
+    );
+}
+
+/// A copy of `runtime/` in `dir` whose restart path no longer redoes a save that a GOJAM
+/// interrupted: its save-pending check, `TC REDOSAVS`, is a `NOOP`.
+fn runtime_without_redosavs(dir: &str) -> std::path::PathBuf {
+    const CHECK: &str = "RSTREDO\t\tTC\tREDOSAVS";
+    let runtime = Path::new(env!("CARGO_TARGET_TMPDIR")).join(dir);
+    copy_dir(&Path::new(REPO_ROOT).join("runtime"), &runtime);
+    let restart_path = runtime.join("sched/restart.agc");
+    let text = std::fs::read_to_string(&restart_path).unwrap();
+    assert_eq!(
+        text.matches(CHECK).count(),
+        1,
+        "the save-pending check moved: update this test"
+    );
+    std::fs::write(&restart_path, text.replace(CHECK, "RSTREDO\t\tNOOP\t")).unwrap();
+    runtime
+}
+
+/// The sweep of the program at `relative` on `runtime`; `None` without yaAGC.
+fn sweep_on(runtime: &Path, name: &str, relative: &str) -> Option<sweep::Swept> {
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let swept = sweep::sweep_program(name, relative, &source, Some(runtime));
+    swept.unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// A run that ends in `$tests::fail` fails its test with the fail's code, though its `expect:`
