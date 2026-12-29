@@ -284,7 +284,9 @@ interpretive code get. Nothing in it is live across a save, and if interpretive 
 contain a yield, nothing in it is live across a yield either. All of it is then transient, so by
 rule 3 the jobs of one program can share **one** area (each job sets `FIXLOC` to it on entering
 interpretive code), not one area each. The overlay verifier counts the words it addresses
-relative to `FIXLOC` as the area's words.
+relative to `FIXLOC` as the area's words. A job whose interpretive code can yield (yields.rs
+finds a yield inside a region) keeps an area of its own, yield-live, which still overlays across
+programs by rule 5.
 
 ### 4.6 Switched erasable
 
