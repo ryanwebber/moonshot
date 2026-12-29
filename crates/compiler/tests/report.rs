@@ -132,6 +132,7 @@ fn text() {
             it can be 0..16483, and `int` holds -16383..16383
         Erasable: 62 of 626 words: 23 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
           MAIN: 42 words: 23 in workspaces, 19 for the scheduler, 0 for working copies
+        Fixed: 173 of 29058 words of code, in 1 bank (05 173); 9 in bank 03 for the tables, 38 in bank 02
         "#}
     );
 }
@@ -157,7 +158,8 @@ fn json() {
           "removed": 5,
           "returns": [],
           "quiet_loops": [],
-          "erasable": {"workspaces": 23, "scheduler": 20, "vars": 0, "tests": 19, "available": 626, "by_root": [{"root": "MAIN", "workspaces": 23, "scheduler": 19, "copies": 0}]}
+          "erasable": {"workspaces": 23, "scheduler": 20, "vars": 0, "tests": 19, "available": 626, "by_root": [{"root": "MAIN", "workspaces": 23, "scheduler": 19, "copies": 0}]},
+          "fixed": {"banks": [{"bank": "05", "words": 173}], "tables": 9, "bank02": 38, "available": 29058}
         }
         "#}
     );
@@ -180,6 +182,7 @@ fn example_16_1() {
             it can be -536870910..536870910, and `int` holds -16383..16383
         Erasable: 58 of 626 words: 19 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
           MAIN: 38 words: 19 in workspaces, 19 for the scheduler, 0 for working copies
+        Fixed: 167 of 29058 words of code, in 1 bank (05 167); 9 in bank 03 for the tables, 38 in bank 02
         "}
     );
 }

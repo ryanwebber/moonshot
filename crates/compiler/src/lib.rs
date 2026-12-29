@@ -9,6 +9,7 @@
 
 pub mod alarm;
 pub mod analysis;
+pub mod banks;
 pub mod effect;
 pub mod emit;
 pub mod exits;
@@ -69,6 +70,10 @@ pub struct Options {
     /// anyway, and so is every branch it decided, raising [`alarm::ANALYSIS_WRONG`] if the
     /// analysis was wrong. The test suite runs every program this way too.
     pub verify_analyses: bool,
+    /// Spreads the code over the banks (crate::banks::place): each part goes in the next bank
+    /// with room after the last one's, so that nearly every goto and call is far. For tests: a
+    /// program that fits fits this way too.
+    pub spread_banks: bool,
 }
 
 /// A layer `--dump` can print.
@@ -105,6 +110,7 @@ pub struct Compilation {
     roots: Option<analysis::roots::Roots>,
     yields: Option<analysis::yields::Yields>,
     lir: Option<Lir>,
+    placement: Option<banks::Placement>,
     assembly: Option<String>,
     points: Vec<points::RestartPoint>,
 }
@@ -143,6 +149,29 @@ impl Compilation {
         &self.points
     }
 
+    /// Where the code went in fixed memory, if the program fit.
+    #[must_use]
+    pub fn placement(&self) -> Option<&banks::Placement> {
+        self.placement.as_ref()
+    }
+
+    /// The words of each fixed bank, 00 to 43, the assembled program uses, the runtime's and its
+    /// own, as yaYUL's usage table counts them: empty unless the program compiled. A test checks
+    /// it against the table, which keeps placement's sizes honest.
+    #[must_use]
+    pub fn fixed_usage(&self) -> Vec<(banks::Bank, u32)> {
+        let (Some(lir), Some(placement), Some(_)) = (&self.lir, &self.placement, &self.assembly) else {
+            return Vec::new();
+        };
+        let mut usage: Vec<(banks::Bank, u32)> = (0..0o44)
+            .map(|bank| (bank, agc::runtime::RUNTIME_FIXED.get(usize::from(bank)).copied().unwrap_or(0)))
+            .collect();
+        for (bank, words) in placement.used(lir) {
+            usage[usize::from(bank)].1 += words;
+        }
+        usage
+    }
+
     /// The LIR, if the compiler got as far as building it.
     #[must_use]
     pub fn lir(&self) -> Option<&Lir> {
@@ -162,6 +191,7 @@ impl Compilation {
     pub fn report(&self) -> Option<report::Report> {
         let (mir, facts, lir) = (self.mir.as_ref()?, self.facts.as_ref()?, self.lir.as_ref()?);
         let returns = report::returns(self.hir.as_ref()?, self.returns.as_ref()?, &self.interner, &self.sources);
+        let fixed = report::Fixed::of(&self.placement.as_ref()?.used(lir));
         Some(report::Report::new(
             facts,
             mir,
@@ -174,6 +204,7 @@ impl Compilation {
                 &self.interner,
                 &self.sources,
             ),
+            fixed,
             &self.interner,
             &self.sources,
         ))
@@ -206,6 +237,7 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         roots: None,
         yields: None,
         lir: None,
+        placement: None,
         assembly: None,
         points: Vec::new(),
     };
@@ -330,8 +362,19 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     c.facts = Some(facts);
     c.roots = Some(roots);
     c.yields = Some(yields);
-    let Ok(lir) = lowered else { return };
+    let Ok(mut lir) = lowered else { return };
     verified(|| lir.verify());
+    let mut placement = match banks::place(&lir, options.spread_banks) {
+        Ok(placement) => placement,
+        Err(full) => {
+            fixed_full(c, &lir, full);
+            c.lir = Some(lir);
+            return;
+        }
+    };
+    placement.apply(&mut lir);
+    verified(|| lir.verify());
+    verified(|| placement.verify(&lir));
     if let Some(past) = Erasable::first_past_the_end(&lir) {
         let erasable = Erasable::of(&lir);
         let body = &lir.instances[past];
@@ -362,8 +405,64 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         c.lir = Some(lir);
         return;
     }
-    let layout = Layout::new(&lir);
-    c.assembly = Some(emit::emit(&lir, &layout, &c.sources, &c.interner));
+    let layout = Layout::new(&lir, &placement);
+    c.assembly = Some(emit::emit(&lir, &layout, &placement, &c.sources, &c.interner));
     c.points = points::restart_points(mir, &lir, &layout, &c.interner);
     c.lir = Some(lir);
+    c.placement = Some(placement);
+}
+
+/// E0819: the program's code doesn't fit in fixed memory.
+fn fixed_full(c: &mut Compilation, lir: &Lir, full: banks::Full) {
+    let name = |unit| banks::unit_name(lir, unit, &c.interner, "`");
+    let span = |unit| lir.instances[banks::unit_instance(lir, unit)].span;
+    let largest = || {
+        format!(
+            "the largest parts: {}",
+            banks::largest(lir, 10)
+                .iter()
+                .map(|&(unit, words)| format!("{} {words} words", name(unit)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let diagnostic = match full {
+        banks::Full::Unit { unit, words } => Diagnostic::error(
+            Code::FixedFull,
+            format!("{} takes {words} words of fixed memory, more than a bank holds", name(unit)),
+            span(unit),
+            "a state's, sub's or `run`'s code, with its constants, goes in one bank",
+        )
+        .with_note(format!(
+            "a bank has room for {} words; split it into states or subs",
+            banks::bank_room()
+        )),
+        banks::Full::Banks { unit } => {
+            let (least, available) = (banks::least(lir), banks::available());
+            let message = if least > available {
+                format!("the program's code needs at least {least} words of fixed memory, and it has {available}")
+            } else {
+                format!(
+                    "the program's code doesn't fit in the banks of fixed memory: it needs at least {least} words of the {available}, but each part goes in one bank, and the ends of the banks are left over"
+                )
+            };
+            Diagnostic::error(
+                Code::FixedFull,
+                message,
+                span(unit),
+                format!("{} is the first part that doesn't fit", name(unit)),
+            )
+            .with_note(largest())
+        }
+        banks::Full::Tables { words } => Diagnostic::error(
+            Code::FixedFull,
+            format!(
+                "the job, task and program tables take {words} words of fixed-fixed memory, and there are {}",
+                banks::table_room()
+            ),
+            lir.instances[banks::unit_instance(lir, banks::Unit::Init)].span,
+            "six words a job and a task, three a program",
+        ),
+    };
+    c.diagnostics.emit(diagnostic);
 }

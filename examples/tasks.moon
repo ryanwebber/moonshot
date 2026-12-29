@@ -24,16 +24,17 @@
 // working copies of the `var`s they write.
 //
 //     Checks remaining: 2 (0 removed)
-//       examples/tasks.moon:47:29 in SAMPLE.run: overflow in `samples + 1` (alarm 03001)
+//       examples/tasks.moon:48:29 in SAMPLE.run: overflow in `samples + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
-//       examples/tasks.moon:63:43 in main: overflow in `now + 5cs` (alarm 03001)
+//       examples/tasks.moon:64:43 in main: overflow in `now + 5cs` (alarm 03001)
 //         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/tasks.moon:64:5 in main
+//         examples/tasks.moon:65:5 in main
 //     Erasable: 83 of 626 words: 23 in workspaces, 37 for the scheduler, 4 for vars and their working copies, 19 for tests
 //       MAIN: 43 words: 18 in workspaces, 25 for the scheduler, 0 for working copies
 //       tasks (SAMPLE, MARK): 18 words: 5 in workspaces, 11 for the scheduler, 2 for working copies
+//     Fixed: 510 of 29058 words of code, in 1 bank (05 510); 21 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 

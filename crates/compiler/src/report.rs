@@ -4,7 +4,9 @@
 //! Today it has the checks: each one range analysis couldn't remove, where it is, and why it
 //! stays (semantics 3.2), and the returns: what each `goto … then` saves with its target
 //! (proposal state-exits, 5), and the program's erasable: its workspaces, the jobs' words and the
-//! test words, and the loops that don't yield (W0008, proposal jobs-and-scheduler 2.4). The rest of memory, timing, capacity and what the build trusts are later phases'.
+//! test words, the program's fixed memory: its code by bank and its tables, and the loops that
+//! don't yield (W0008, proposal jobs-and-scheduler 2.4). Timing, capacity and what the build
+//! trusts are later phases'.
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -39,8 +41,48 @@ pub struct Report {
     pub erasable: Erasable,
     /// Each job's part of it, in job table order, then the tasks'.
     pub by_root: Vec<RootErasableLine>,
+    /// The program's fixed memory, the runtime's not part of it.
+    pub fixed: Fixed,
     /// The loops that don't yield, by job, in source order in each.
     pub quiet_loops: Vec<QuietLoopLine>,
+}
+
+/// The program's fixed memory: its code in the switched banks placement filled (docs/runtime.md
+/// section 2), and in fixed-fixed, the template's code in bank 02 and the tables in bank 03.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixed {
+    /// Each switched bank with the program's code, and its words, in bank order.
+    pub banks: Vec<(u8, u32)>,
+    /// The words of bank 02 the template's code takes.
+    pub bank02: u32,
+    /// The words of bank 03 the job, task and program tables take.
+    pub tables: u32,
+    /// The words of the switched banks the program has.
+    pub available: u32,
+}
+
+impl Fixed {
+    /// From each bank's words, as [`crate::banks::Placement::used`] counts them.
+    #[must_use]
+    pub fn of(used: &[(u8, u32)]) -> Self {
+        let words = |bank: u8| used.iter().find(|&&(b, _)| b == bank).map_or(0, |&(_, w)| w);
+        Fixed {
+            banks: used
+                .iter()
+                .copied()
+                .filter(|&(bank, _)| bank != 0o02 && bank != 0o03)
+                .collect(),
+            bank02: words(0o02),
+            tables: words(0o03),
+            available: crate::banks::available(),
+        }
+    }
+
+    /// The words of the switched banks the code takes.
+    #[must_use]
+    pub fn code(&self) -> u32 {
+        self.banks.iter().map(|&(_, words)| words).sum()
+    }
 }
 
 /// One root's part of the program's erasable (see [`RootErasable`]).
@@ -214,18 +256,20 @@ pub enum Fails {
 }
 
 impl Report {
-    /// The report for a program whose MIR is `mir`, whose range analysis found `facts`, and whose
-    /// LIR, `lir`, says what erasable it takes.
+    /// The report for a program whose MIR is `mir`, whose range analysis found `facts`, whose
+    /// LIR, `lir`, says what erasable it takes, and whose banks are `fixed`.
     ///
     /// A check whose test is made of several (both ends of a range) is one line: it's removed
     /// when every part is, and always fails when some part does.
     #[must_use]
+    #[expect(clippy::too_many_arguments, reason = "what each part of the report is made from")]
     pub fn new(
         facts: &Facts,
         mir: &Mir,
         returns: Vec<ReturnArea>,
         lir: &Lir,
         quiet_loops: Vec<QuietLoopLine>,
+        fixed: Fixed,
         interner: &Interner,
         sources: &SourceMap,
     ) -> Report {
@@ -274,6 +318,7 @@ impl Report {
                 .iter()
                 .map(|e| RootErasableLine::of(e, interner))
                 .collect(),
+            fixed,
             quiet_loops,
         }
     }
@@ -396,6 +441,19 @@ impl Report {
                 j.copies
             );
         }
+        let f = &self.fixed;
+        let banks: Vec<String> = f.banks.iter().map(|&(bank, words)| format!("{bank:02o} {words}")).collect();
+        let _ = writeln!(
+            out,
+            "Fixed: {} of {} words of code, in {} {} ({}); {} in bank 03 for the tables, {} in bank 02",
+            f.code(),
+            f.available,
+            f.banks.len(),
+            plural(f.banks.len(), "bank", "banks"),
+            banks.join(", "),
+            f.tables,
+            f.bank02
+        );
         out
     }
 
@@ -495,7 +553,20 @@ impl Report {
                 j.copies
             );
         }
-        out.push_str("]}\n}\n");
+        let f = &self.fixed;
+        let banks: Vec<String> = f
+            .banks
+            .iter()
+            .map(|&(bank, words)| format!("{{\"bank\": \"{bank:02o}\", \"words\": {words}}}"))
+            .collect();
+        let _ = write!(
+            out,
+            "]}},\n  \"fixed\": {{\"banks\": [{}], \"tables\": {}, \"bank02\": {}, \"available\": {}}}\n}}\n",
+            banks.join(", "),
+            f.tables,
+            f.bank02,
+            f.available
+        );
         out
     }
 }

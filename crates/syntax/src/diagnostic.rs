@@ -215,6 +215,9 @@ codes! {
     /// A program whose workspaces, with the jobs' and the test words, take more unswitched
     /// erasable than the runtime leaves it.
     ErasableFull = "E0818",
+    /// A program whose code doesn't fit in fixed memory: a part bigger than a bank, more parts
+    /// than the banks hold, or more tables than bank 03 has room for.
+    FixedFull = "E0819",
 
     // Jobs and tasks (proposal jobs-and-scheduler, 2.2, 2.4 and 2.6).
     /// An item in a job's block that isn't a state or a sub, one in a task's that isn't a sub, or

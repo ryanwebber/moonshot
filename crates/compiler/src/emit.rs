@@ -7,18 +7,23 @@ use agc::{Op, arith::Words};
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
+    banks::{Bank, Placement, Unit},
     hir::GlobalId,
-    layout::{CADRS, CONSTS, Layout, SLOT_WORDS, TASK_WORDS},
+    layout::{Layout, SLOT_WORDS, TASK_WORDS, pool_label},
     lir::{self, Context, FrameSlot, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer, words_text},
     mir::BodyKind,
     symbol::Interner,
 };
 
 #[must_use]
-pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner) -> String {
-    let e = Emitter { lir, layout, sources };
+pub fn emit(lir: &Lir, layout: &Layout, placement: &Placement, sources: &SourceMap, interner: &Interner) -> String {
+    let e = Emitter {
+        lir,
+        layout,
+        sources,
+        bank: 0o03,
+    };
     let mut data = String::new();
-    let mut code = String::new();
 
     for (id, body) in lir.instances.iter_enumerated() {
         let what = match body.kind {
@@ -36,7 +41,16 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
         // Each part of the frame, with how many words it takes.
         let mut parts = Vec::new();
         if let Some(header) = body.frame.header {
-            parts.push((FrameSlot::ReturnAddress, 1, "RETURN ADDRESS".to_string()));
+            parts.push((
+                FrameSlot::ReturnAddress,
+                header.ret_address_words(),
+                if header.far {
+                    "RETURN BANK AND ADDRESS"
+                } else {
+                    "RETURN ADDRESS"
+                }
+                .to_string(),
+            ));
             if header.ret_words > 0 {
                 parts.push((FrameSlot::ReturnValue, header.ret_words, "RETURN VALUE".to_string()));
             }
@@ -58,42 +72,6 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
             let label = label.take();
             let erase = erase(usize::from(*words));
             line(&mut data, label, &format!("{erase}\t\t# {what} (+{})", ws.offset(*slot)));
-        }
-
-        code.push('\n');
-        let start = code.len();
-        let _ = write!(code, "# {what} {} ({place})", interner.get(body.name));
-        end_line(&mut code, start);
-        e.items(&mut code, &body.items);
-    }
-
-    if !lir.consts.is_empty() {
-        code.push_str("\n# CONSTANT POOL\n");
-        for (k, words) in lir.consts.iter_enumerated() {
-            let label = (k.index() == 0).then_some(CONSTS);
-            match *words {
-                Words::Single(w) => line(
-                    &mut code,
-                    label,
-                    &format!("OCT\t{:05o}\t\t# {}", w.bits(), words_text(*words)),
-                ),
-                Words::Double(d) => {
-                    line(
-                        &mut code,
-                        label,
-                        &format!("OCT\t{:05o}\t\t# {}", d.hi.bits(), words_text(*words)),
-                    );
-                    line(&mut code, None, &format!("OCT\t{:05o}", d.lo.bits()));
-                }
-            }
-        }
-    }
-
-    let cadrs = lir.cadrs();
-    if !cadrs.is_empty() {
-        code.push_str("\n# THE SAVE ROUTINES, FOR SAVE\n");
-        for (i, label) in cadrs.iter().enumerate() {
-            line(&mut code, (i == 0).then_some(CADRS), &format!("CADR\t{}", e.label(label)));
         }
     }
 
@@ -172,7 +150,7 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
         );
         line(&mut job_tables, None, &format!("ADRES\tSLOT{row:04}"));
         line(&mut job_tables, None, &format!("DEC\t{}", job.resume.count()));
-        line(&mut job_tables, None, &format!("GENADR\tR{row:04}"));
+        line(&mut job_tables, None, &format!("CADR\tR{row:04}"));
     }
     // Each row's `on_error`, for CHKFAIL: 0 abort, 1 continue, 2 restart.
     for job in &lir.jobs {
@@ -224,42 +202,23 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
     }
     job_tables.push_str(&task_tables);
     program_tables(&mut job_tables, lir, interner);
-    line(&mut job_tables, None, "EBANK=\tLST1");
-    for job in &lir.jobs {
-        let row = job.row.number();
-        for (point, label) in job.resume.iter() {
-            let first = (point == lir::Point::START).then(|| format!("R{row:04}"));
-            line(
-                &mut job_tables,
-                first.as_deref(),
-                &format!("2CADR\t{}\t# POINT {}", e.label(&label), point.number()),
-            );
+    let mut code = String::new();
+    for bank in &placement.banks {
+        let e = Emitter { bank: bank.bank, ..e };
+        code.push('\n');
+        line(&mut code, None, &format!("BANK\t{:02o}", bank.bank));
+        line(&mut code, None, "COUNT*\t$$/PROG");
+        for unit in &bank.units {
+            e.unit(&mut code, *unit, interner);
         }
+        e.bank_pools(&mut code, bank);
     }
-
-    // The fresh start gives each `var` its first value, under `INHINT`, before `MAIN` starts.
-    let mut proginit = String::new();
-    for (g, global) in lir.globals.iter_enumerated() {
-        let first = (g.index() == 0).then_some("PROGINIT");
-        let value = address(CONSTS, layout.consts[global.init] as usize);
-        if global.words == 2 {
-            line(&mut proginit, first, "EXTEND");
-            line(&mut proginit, None, &format!("DCA\t{value}"));
-            line(&mut proginit, None, &format!("DXCH\t{}", global_words(g)));
-        } else {
-            line(&mut proginit, first, &format!("CAF\t{value}"));
-            line(&mut proginit, None, &format!("TS\t{}", global_words(g)));
-        }
-    }
-    let first = lir.globals.is_empty().then_some("PROGINIT");
-    line(&mut proginit, first, "TCF\tSWRETURN");
 
     format!(
         include_str!("program.agc.in"),
         njobs = n,
         ntasks = lir.tasks.len(),
         nprogs = lir.programs.len(),
-        proginit = proginit,
         job_words = job_words,
         data = data,
         job_tables = job_tables,
@@ -416,10 +375,13 @@ fn slot_text(what: SlotUse, interner: &Interner) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Emitter<'a> {
     lir: &'a Lir,
     layout: &'a Layout,
     sources: &'a SourceMap,
+    /// The bank the code is in, whose pools its operands name.
+    bank: Bank,
 }
 
 /// One line of assembly: the label column, then the rest.
@@ -458,6 +420,109 @@ fn end_line(out: &mut String, start: usize) {
 }
 
 impl Emitter<'_> {
+    /// A unit's code, or a resume table's 2CADRs.
+    fn unit(&self, out: &mut String, unit: Unit, interner: &Interner) {
+        let lir = self.lir;
+        match unit {
+            Unit::Init => {
+                // The fresh start gives each `var` its first value, under `INHINT`, before `MAIN`
+                // starts.
+                out.push_str("\n# THE FRESH START: EACH MODULE-LEVEL VAR TAKES ITS FIRST VALUE. THE RUNTIME STARTS MAIN AFTER\n");
+                out.push_str("# THIS.\n");
+                for (g, global) in lir.globals.iter_enumerated() {
+                    let first = (g.index() == 0).then_some("PROGINIT");
+                    let value = self.operand(&Operand::Const(global.init));
+                    if global.words == 2 {
+                        line(out, first, "EXTEND");
+                        line(out, None, &format!("DCA\t{value}"));
+                        line(out, None, &format!("DXCH\t{}", global_words(g)));
+                    } else {
+                        line(out, first, &format!("CAF\t{value}"));
+                        line(out, None, &format!("TS\t{}", global_words(g)));
+                    }
+                }
+                line(out, lir.globals.is_empty().then_some("PROGINIT"), "TCF\tSWRETURN");
+            }
+            Unit::Instance(id) => {
+                let body = &lir.instances[id];
+                let what = match body.kind {
+                    BodyKind::State => "STATE",
+                    BodyKind::Sub => "SUB",
+                    BodyKind::Run => "RUN",
+                };
+                out.push('\n');
+                let start = out.len();
+                let _ = write!(
+                    out,
+                    "# {what} {} ({})",
+                    interner.get(body.name),
+                    self.sources.location(body.span)
+                );
+                end_line(out, start);
+                self.items(out, &body.items);
+            }
+            Unit::Resume(job) => {
+                let job = &lir.jobs[job];
+                let row = job.row.number();
+                out.push('\n');
+                let start = out.len();
+                let _ = write!(
+                    out,
+                    "# {}'S RESUME TABLE: WHERE EACH RESTART POINT RESUMES IT",
+                    interner.get(job.name)
+                );
+                end_line(out, start);
+                line(out, None, "EBANK=\tLST1");
+                for (point, label) in job.resume.iter() {
+                    let first = (point == lir::Point::START).then(|| format!("R{row:04}"));
+                    line(
+                        out,
+                        first.as_deref(),
+                        &format!("2CADR\t{}\t# POINT {}", self.label(&label), point.number()),
+                    );
+                }
+            }
+        }
+    }
+
+    /// A bank's pools: its constants, its save routines' CADRs, its far pairs.
+    fn bank_pools(&self, out: &mut String, bank: &crate::banks::BankCode) {
+        let lir = self.lir;
+        if !bank.consts.is_empty() {
+            out.push_str("\n# CONSTANT POOL\n");
+            let label = pool_label("CONSTS", bank.bank);
+            for (i, &k) in bank.consts.iter().enumerate() {
+                let words = lir.consts[k];
+                let label = (i == 0).then_some(label.as_str());
+                match words {
+                    Words::Single(w) => line(out, label, &format!("OCT\t{:05o}\t\t# {}", w.bits(), words_text(words))),
+                    Words::Double(d) => {
+                        line(out, label, &format!("OCT\t{:05o}\t\t# {}", d.hi.bits(), words_text(words)));
+                        line(out, None, &format!("OCT\t{:05o}", d.lo.bits()));
+                    }
+                }
+            }
+        }
+        if !bank.cadrs.is_empty() {
+            out.push_str("\n# THE SAVE ROUTINES, FOR SAVE\n");
+            let label = pool_label("CADRS", bank.bank);
+            for (i, l) in bank.cadrs.iter().enumerate() {
+                line(out, (i == 0).then_some(label.as_str()), &format!("CADR\t{}", self.label(l)));
+            }
+        }
+        if !bank.fars.is_empty() {
+            out.push_str("\n# THE BANK AND ADDRESS OF EACH BODY ITS CODE TRANSFERS TO FAR, FOR DXCH FBANK\n");
+            let label = pool_label("FARS", bank.bank);
+            for (i, &t) in bank.fars.iter().enumerate() {
+                line(
+                    out,
+                    (i == 0).then_some(label.as_str()),
+                    &format!("2FCADR\t{}", self.label(&Label::Entry(t))),
+                );
+            }
+        }
+    }
+
     fn items(&self, out: &mut String, items: &[Item]) {
         let mut label = None;
         let mut last_line: Option<(syntax::FileId, usize)> = None;
@@ -501,6 +566,10 @@ impl Emitter<'_> {
         end_line(out, start);
     }
 
+    fn pools(&self) -> &crate::layout::Pools {
+        &self.layout.pools[&self.bank]
+    }
+
     fn label(&self, label: &Label) -> String {
         self.layout.name(label)
     }
@@ -513,11 +582,12 @@ impl Emitter<'_> {
                 address(label, offset as usize)
             }
             Operand::Label(label) => self.label(label),
-            Operand::Const(k) => address(CONSTS, self.layout.consts[*k] as usize),
+            Operand::Const(k) => address(&pool_label("CONSTS", self.bank), self.pools().consts[k] as usize),
             Operand::L => "L".to_string(),
             Operand::TestWord(n) => format!("TESTW{n}"),
             Operand::Runtime(symbol) => symbol.name().to_string(),
-            Operand::Cadr(label) => address(CADRS, self.layout.cadrs[label] as usize),
+            Operand::Cadr(label) => address(&pool_label("CADRS", self.bank), self.pools().cadrs[label] as usize),
+            Operand::Far(t) => address(&pool_label("FARS", self.bank), self.pools().fars[t] as usize),
             Operand::ResumeWord(row) => resume_word(*row),
             Operand::Request { context, request, word } => address(&request_words(*context, *request), usize::from(*word)),
             Operand::ArmDue { context, task, word } => {

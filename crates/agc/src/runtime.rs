@@ -81,6 +81,10 @@ pub enum Symbol {
     /// Selects the program of the row in A (runtime/sched/select.agc): a save routine's select.
     Selectp,
     Testend,
+    /// The fixed-bank register. `DXCH FBANK` is a transfer to another bank (`DTCF`): A and L,
+    /// a bank and an address in its window, go to FBANK and Z, and the old ones come back in
+    /// A and L.
+    Fbank,
 }
 
 /// Whether a symbol names code (for `TC`) or an erasable word (for `XCH`, `CA`, …).
@@ -91,7 +95,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 35] = [
+    pub const ALL: [Symbol; 36] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -127,6 +131,7 @@ impl Symbol {
         Symbol::Abtgo,
         Symbol::Selectp,
         Symbol::Testend,
+        Symbol::Fbank,
     ];
 
     /// The name in the assembly.
@@ -168,6 +173,7 @@ impl Symbol {
             Symbol::Abtgo => "ABTGO",
             Symbol::Selectp => "SELECTP",
             Symbol::Testend => "TESTEND",
+            Symbol::Fbank => "FBANK",
         }
     }
 
@@ -179,7 +185,9 @@ impl Symbol {
     #[must_use]
     pub const fn kind(self) -> SymbolKind {
         match self {
-            Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob | Symbol::Tasknxt | Symbol::Testend => SymbolKind::Erasable,
+            Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob | Symbol::Tasknxt | Symbol::Testend | Symbol::Fbank => {
+                SymbolKind::Erasable
+            }
             _ => SymbolKind::Code,
         }
     }
@@ -211,6 +219,44 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
 pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o216..0o1400;
+
+/// The words of fixed bank `bank` yaYUL lets code use: 1024, less the word it writes after the
+/// last one used, the bank's "bugger word" (a checksum); and in bank 37 one more, since a `CADR`
+/// of 37,3777 would be −0.
+#[must_use]
+pub const fn bank_words(bank: u8) -> u32 {
+    if bank == 0o37 { 1022 } else { 1023 }
+}
+
+/// The words of each of banks 00 to 04 the runtime takes, as yaYUL's usage table counts them (not
+/// the bugger word after a bank's last): it fills each from the bank's start. Every program test
+/// checks a compiled program's banks against the table, these included.
+pub const RUNTIME_FIXED: [u32; 5] = [0, 438, 464, 807, 13];
+
+/// The words of bank 01 kept for the interpreter, which sets `FBANK` to bank 00 and 01 itself:
+/// Luminary has 157 of it there (proposal memory, 3.1).
+pub const INTERPRETER_BANK01: u32 = 157;
+
+/// The banks a program's code goes in: 05 to 37, then what the runtime leaves of 04 and 01. Bank
+/// 00 is the interpreter's, 02 and 03 (fixed-fixed) the runtime's, and 40 to 43 need the
+/// superbank bit, which a transfer between banks (`DXCH FBANK`) doesn't set.
+pub const PROGRAM_BANKS: [u8; 29] = [
+    0o05, 0o06, 0o07, 0o10, 0o11, 0o12, 0o13, 0o14, 0o15, 0o16, 0o17, 0o20, 0o21, 0o22, 0o23, 0o24, 0o25, 0o26, 0o27, 0o30, 0o31,
+    0o32, 0o33, 0o34, 0o35, 0o36, 0o37, 0o04, 0o01,
+];
+
+/// The words of `bank` a program can have: what the runtime leaves of it (and of bank 01, what the
+/// interpreter's share leaves too).
+#[must_use]
+pub const fn program_words(bank: u8) -> u32 {
+    let runtime = if (bank as usize) < RUNTIME_FIXED.len() {
+        RUNTIME_FIXED[bank as usize]
+    } else {
+        0
+    };
+    let interpreter = if bank == 0o01 { INTERPRETER_BANK01 } else { 0 };
+    bank_words(bank) - runtime - interpreter
+}
 
 /// `FAILREG`'s three words: the first code, the second, the most recent. yaAGC's debugger prints a
 /// word by a label, not as `FAILREG +1`, so the program's template names the other two.

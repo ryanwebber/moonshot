@@ -1,0 +1,30 @@
+yaAGC: allow 2048 breakpoints, not 256.
+
+A sweep's undisturbed run stops at every restart point of the program,
+as a breakpoint each, and a program bigger than a bank has more than
+256 of them (a job can have 511). yaAGC checks each breakpoint at each
+instruction, but only that run sets them, so the cost is one traced
+run's.
+
+--- a/yaAGC/agc_debug.h
++++ b/yaAGC/agc_debug.h
+@@ -1,7 +1,7 @@
+ #ifndef AGC_DEBUG_H
+ #define AGC_DEBUG_H
+ 
+-#define MAX_BREAKPOINTS 256
++#define MAX_BREAKPOINTS 2048	/* moonshot: was 256 */
+ #define PATTERN_SIZE 017777777
+ #define PAT "%08o"
+ 
+--- a/yaAGC/agc_debugger.h
++++ b/yaAGC/agc_debugger.h
+@@ -48,7 +48,7 @@
+ /* Time between checks for --debug keystrokes. */
+ #define KEYSTROKE_CHECK (sysconf (_SC_CLK_TCK) / 4)
+ 
+-#define MAX_BREAKPOINTS 256
++#define MAX_BREAKPOINTS 2048	/* moonshot: was 256 */
+ #define PATTERN_SIZE 017777777
+ #define PAT "%08o"
+ 

@@ -1130,7 +1130,10 @@ fn lir_a_point_resumes_only_at_an_entry() {
 #[test]
 fn lir_only_subs_have_a_call_header() {
     lir_breaks(Some(MAIN), "only a sub's frame has a call header", |l| {
-        l.instances[InstanceId::new(MAIN)].frame.header = Some(CallHeader { ret_words: 0 });
+        l.instances[InstanceId::new(MAIN)].frame.header = Some(CallHeader {
+            ret_words: 0,
+            far: false,
+        });
     });
 }
 

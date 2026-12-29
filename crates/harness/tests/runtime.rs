@@ -232,8 +232,10 @@ fn the_interface_matches_the_runtime() {
             SymbolKind::Code => 'F',
             SymbolKind::Erasable => 'E',
         };
+        // A register, `FBANK`, is a constant in yaYUL's table, an address it `EQUALS`.
+        let register = kind == 'E' && symbols.contains(&('C', symbol.name()));
         assert!(
-            symbols.contains(&(kind, symbol.name())),
+            symbols.contains(&(kind, symbol.name())) || register,
             "the runtime has no {kind} symbol {}",
             symbol.name()
         );
