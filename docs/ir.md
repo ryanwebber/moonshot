@@ -702,8 +702,8 @@ layout, never MIR.
   declaration names; `MAIN`'s, from the prelude (`<stdlib>/job.moon`), is `MAIN.start`, a state
   that only does `goto main`, so `main` is point 2 and has no parameters (E0109). Emit makes the
   job's `JOBTAB` row (priority, slot, point count, the table's address) and the table, one
-  `2CADR` a point. More points than the resume word numbers below `JSNEW`, 8191, is E0817; the
-  bank the code goes in fills long before (docs/runtime.md, section 3).
+  `2CADR` a point, in a bank placement picks. More points than one bank of `2CADR`s holds, 511,
+  is E0817.
 - **`Done`** is `TCF ENDOFJOB`, which writes 0 in the job's resume word and ends it, so a
   restart leaves it ended. In a root that makes requests or writes a `var`, it's a save instead,
   with `ENDOFJOB` where a `goto` has the new state: its routine publishes the working copies, does
@@ -881,14 +881,30 @@ words, the workspaces, the `var`s and working copies), and `Erasable::by_root` s
 workspace copies; its copies' workspaces, its scheduler words, its working copies), for E0818's
 notes and the build report. Later phases add,
 following architecture.md 5.8:
-- simple bank placement in phase 2;
+- bank placement in phase 4b (done: `compiler::banks`, below);
 - restart tables in phase 3 (done: `CADRS`, the pool of save routine addresses, and a name,
   `V` and seven hex digits, for each save routine, and a checkpoint `P` and seven hex digits,
   each numbered apart so the other names don't depend on them). `points::restart_points` gives
   the labels a restart test can name (`s.entry`, `s.body`, `s.save`: docs/testing.md), from the
   LIR and the layout;
 - noun tables in phase 7;
-- the interference graph, overlay and full bank placement in phase 8.
+- the interference graph and overlay in phase 8.
+
+**Banks** (`compiler::banks`) places the code once the LIR is lowered and verified. A unit is
+`PROGINIT`, a body instance, or a job's resume table, and goes whole in one bank with the pools it
+uses: its constants (`CONSTSnn`), its save routines' CADRs (`CADRSnn`) and the far targets it
+jumps to (`FARSnn`, a `2FCADR` each), each pool once a bank. The units go in order, context by
+context: its states and runs, then the job's resume table, then the subs they call, depth first,
+so callers and callees tend to share a bank. Each unit goes in the open bank or, if it doesn't fit,
+the next: banks 05 to 37, then 04 and 01 (`agc::runtime::PROGRAM_BANKS`), with the room
+`agc::runtime::program_words` leaves. A unit's size is worked out as if every `goto` and call to
+another body were far, so the worst case always fits. `Placement::apply` rewrites the LIR: a jump
+or call to a body in another bank becomes `EXTEND; DCA (Far); DXCH FBANK`, and a sub any caller
+reaches from another bank gets a 2-word return address with a `DXCH` prologue and a far return.
+`Placement::verify` checks that code reaches another bank only that way and that each bank fits;
+its count of each bank is checked against yaYUL's usage table in every program test. Too big is
+E0819. `Options::spread_banks` places each unit in the next bank in turn instead, so that nearly
+every jump is far, for tests.
 
 **Emit** prints yaYUL text into the program template (`crates/compiler/src/program.agc.in`) with
 `format!`. The template includes the runtime (`$runtime/runtime.agc`) and supplies what a
@@ -902,9 +918,9 @@ program must (docs/runtime.md section 3); emit fills in:
 - The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.
-- The save routines' `CADRS` pool.
-- The constant pool (`CONSTS`), one `OCT` a word commented with its value, and `Data` words as
-  `OCT`.
+- The code, bank by bank as placement gives it (`BANK nn`), each bank's units then its pools: the
+  save routines' `CADRSnn`, the constants (`CONSTSnn`), one `OCT` a word commented with its value,
+  and the far targets (`FARSnn`, `2FCADR`). `Data` words are `OCT`.
 
 An address past the start of a workspace or the pool is written `W0000001 + 3`, and `+ 10D` from
 8 on: yaYUL reads an offset's digits as octal when they can be, so a bare `+ 10` is 8.
@@ -946,7 +962,7 @@ are fixed there.
 
 | The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `GotoState`, `Done` and `Unreachable`. A wait is a state, `wait` or `wait_until` (docs/proposals/state-exits.md, 8) | Phases 4 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
-| Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` is only the word after a runtime call that reads it: an alarm code, or a row after `TC SAVE`, `TC OWNWORD`, `TC JOBSTART` or `TC JOBSTOP` | Phase 2's bank placement |
+| Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as each bank's `CONSTSnn`, the constants its units read. `Item::Data` is only the word after a runtime call that reads it: an alarm code, or a row after `TC SAVE`, `TC OWNWORD`, `TC JOBSTART` or `TC JOBSTOP` | None planned |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
 | `typecheck` turns HIR into MIR (section 4) | `typeck` fills in HIR in place, between `resolve` and `mir_build`: `resolve` leaves the types `UNKNOWN`, the literals as written and `as` unchecked. One HIR type, not an untyped and a typed one | — |
 | Each job and program has an `on_error` (semantics 10.2; architecture 5.4's `Program` and `Job`) | Each job's and task's, a word of `JOBPOL` or `TASKPOL` a row, which `CHKFAIL` reads through `RUNROOT`. A program has none (jobs proposal, 2.2); a failed check with no root running aborts the whole program | — (the proposal's form) |

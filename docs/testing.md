@@ -77,7 +77,7 @@ cargo test
   that stores its results (1 or 0 for a comparison) in the test words, with `expect:` headers from
   the model. Its operations may overflow, divide by zero or narrow too far, checked, `saturate`d
   or `wrap`ped: it runs in a job of its own with `on_error: OnError::Continue`, and the model
-  gives the saturated results and an `expect-alarm:` header. A program is cut to fewer cases until its code fits in 900 words, so that it fits in bank 05 beside the template.
+  gives the saturated results and an `expect-alarm:` header. A program is cut to fewer cases until it fits in fixed memory (no E0819).
   `cargo test` runs seeds 0 to 47 in about two seconds; `MOONSHOT_SEED=<n>` starts elsewhere and
   `MOONSHOT_PROGRAMS=<n>` runs more (3000 take about 1.5 minutes). A program that fails, or makes the compiler panic, is saved as
   `tests/generated/seed_<n>.moon`, and `saved_programs` runs everything saved there on every
@@ -162,7 +162,8 @@ And in yaYUL, and its symbols in the debugger:
 - **`SU`, `DV`, `TS`, `LXCH`, `DAS` and the other erasable-only instructions take a 10-bit
   address.** A constant in fixed memory is "Operand out of range": copy it to erasable first.
 - **A plain `TC` into another switched bank assembles without a word.** It jumps to the same
-  address in the current bank. Call across banks with `BANKCALL`.
+  address in the current bank. Call across banks with `BANKCALL`, or the compiler's far transfer
+  (`EXTEND; DCA` a `2FCADR`; `DXCH FBANK`).
 - **A breakpoint can't be set on a label defined with `EQUALS`** (yaAGC's debugger says "Illegal
   syntax for break"), so the harness can't stop at one. Put the point on an instruction.
 

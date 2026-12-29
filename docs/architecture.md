@@ -427,6 +427,23 @@ one program. Sub workspaces interfere along the call graph, within one context. 
 then assigned greedily, largest first. That's simple and predictable, and the report shows the
 result.
 
+*As built (phase 4b):* placement is a pass of its own, `compiler::banks`, between lowering and
+layout. Its units are `PROGINIT`, each body instance and each job's resume table, each whole in
+one bank with the constants, save routine CADRs and far targets it uses (a pool of each per bank).
+It takes them context by context, a job's states, then its resume table, then its subs depth
+first, and fills banks 05 to 37, then 04 and 01, each unit in the open bank or the next. A unit is
+sized as if every jump out of it were far, so the count is an upper bound and placement never
+has to undo a choice. Then `Placement::apply` turns each jump to another bank into a far transfer,
+`EXTEND; DCA FARSnn +k; DXCH FBANK` (no `BANKCALL`/`POSTJUMP`: `DXCH FBANK` sets the bank and
+jumps in one instruction, 3 words and 4 MCT), and gives a sub any caller reaches from another bank
+a 2-word return (`DXCH` in, `DXCH FBANK` out). The job table holds each resume table's `CADR`,
+and the scheduler's `RESUMEAT` reads a point from any bank. yaYUL refuses a CADR of fixed-fixed,
+so what all banks reach, `EXIT`, `AGREE` and `LIMIT`, is in bank 02 and reached with `TC`/`TCF`.
+A program that doesn't fit is E0819, with the first part left over and the ten largest.
+`Options::spread_banks` (`--spread-banks`) puts each unit in the next bank in turn, so nearly
+every jump is far: the program tests run each program that way as well, and check every bank's
+count against yaYUL's usage table.
+
 ### 5.9 The report (`compiler::report`)
 
 ```rust
@@ -455,7 +472,9 @@ program has no errors, and tests read the struct, with one snapshot per renderin
 
 Beside those, `returns` lists each state with exits; `erasable` is the program's unswitched
 erasable by part (test words, the jobs' and tasks' scheduler words, workspaces, `var`s and
-working copies), and `by_root` each job's share of it and the tasks' together; `quiet_loops` lists the loops that don't yield (W0008), by job.
+working copies), and `by_root` each job's share of it and the tasks' together; `fixed` is the
+program's fixed memory, the words of each bank its code takes and the tables' in bank 03;
+`quiet_loops` lists the loops that don't yield (W0008), by job.
 
 ---
 
@@ -511,8 +530,8 @@ of the AGC model:
 - A small peephole pass over LIR: redundant loads and stores, and `TCF` to the next label.
   Nothing clever: the listing should still read like the source.
 
-**Layout** (5.8) assigns erasable, places code in banks, inserts `BANKCALL`/`POSTJUMP` and
-`EBANK=` where an instance calls across banks, and generates the job, resume and noun tables.
+**Layout** (5.8) assigns erasable, places code in banks, turns each jump across banks into a
+far transfer (`DXCH FBANK`), sets `EBANK=`, and generates the job, resume and noun tables.
 
 **Emit** writes one yaYUL source file: the program's code and data, then `$`-includes of the
 runtime. It runs yaYUL, and reads the listing back for the symbol table and addresses. The

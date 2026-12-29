@@ -1,7 +1,8 @@
 # Proposal: memory — code over all the banks, and erasable reuse with proof
 
 Status: **version 2, decisions taken (29 Dec, by the toolchain effort's coordinator for Ryan,
-under his "minimize memory with proven correctness"); nothing built yet.** Section 8 records them. It settles how semantics 11 and
+under his "minimize memory with proven correctness"); fixed memory (4b) built, and 3.8 says where
+it differs from this.** Section 8 records the decisions. It settles how semantics 11 and
 architecture 5.8 get built: fixed memory over all the banks (step 4b on the effort board), then
 erasable overlay (a new step, 4m), then switched erasable (8a). It builds on the jobs proposal
 ([jobs-and-scheduler.md](jobs-and-scheduler.md)): roots, contexts, saves and programs. A
@@ -207,6 +208,44 @@ fixed-fixed.
 `RESUMEAT` would run in no test. A test-only option shrinks the bank capacity the placer uses (to,
 say, 128 words), and the program and restart tests run with it too, so today's programs go far
 and their resumes land in other banks.
+
+### 3.8 As built (4b)
+
+Step 4b built 3.1 to 3.4 and 3.7 in one step (4b-1 and 4b-2 together), with these differences:
+- **A bank holds 1023 words, not 1024.** yaYUL writes a checksum word (its "bugger word") after a
+  bank's last, and its usage table doesn't count it. `agc::runtime::RUNTIME_FIXED` is the
+  runtime's words in banks 00 to 04 (0, 438, 464, 807, 13), and every program test checks the
+  placement's count of every bank, 02 and 03 included, against the usage table: that is the
+  yaYUL count test and the fixed-fixed free-words test in one.
+- **`EXIT` is in bank 02, not copied into each bank.** yaYUL refuses a `CADR` of a fixed-fixed
+  address ("Fatal error"), so the idle loop can't `POSTJUMP` to it; it ends with `TCF EXIT`, and
+  compiled code and stdlib `@asm` reach it with `TC EXIT` from any bank. `AGREE`, `LIMIT` and
+  `EXIT` are the template's 38 words of bank 02. Resume tables can't go in fixed-fixed either, for
+  the same reason.
+- **`JOBTAB` keeps 4-word rows.** Its last word was the table's `GENADR`; it is now its `CADR`,
+  bank and address in one word, since a table is all in one bank. `RESUMEAT` (A = point − 1,
+  `SCHIDX` = 4 × row, 19 words in bank 03) switches to the table's bank, reads the `2CADR` and
+  switches back. `SLOTOF`'s stride and the row offsets don't change.
+- **A resume table is a unit of its own**, placed after its job's states and before its subs, not
+  necessarily in the first state's bank.
+- **Placement is next-fit** (the open bank or the next), not first-fit: simpler, and the order
+  already keeps a context together. Banks are 05 to 37, then 04 and 01 (less 157 words of bank 01
+  for the interpreter). Units are sized as if every jump out were far.
+- **Spread mode instead of a small bank.** `--spread-banks` (`Options::spread_banks`) puts each
+  unit in the next bank in turn, so nearly every goto and call is far and every resume table is in
+  a bank of its own; the program tests run every program that way too, with the usage check. A
+  small capacity would have tested less: a unit bigger than it couldn't be placed at all.
+- **E0817 is 511 points a job**; E0819 names a part bigger than a bank, or the first part left over
+  with the ten largest, or tables over bank 03's room (216 words, 6 a job, 6 a task, 3 a program).
+- **The report's Fixed line** gives the words of each bank and the tables'; the per-unit lines and
+  the far edges of section 6 aren't built.
+- **Not built:** runtime constants by name (3.5's first rule); constants and CADRs are per bank,
+  deduplicated within it.
+
+Measured with it: `tests/programs/restart/many_states.moon`, 72 states with an arm each and 153
+points, takes 5582 words in six banks. A state with exits returns by comparing its return word
+with each call site's, about 22 words a site, so a state called from about 45 places no longer
+fits in a bank; the stdlib waits will reach that first. That dispatch should become a table.
 
 ## 4. Erasable memory: reuse with proof
 

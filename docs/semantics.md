@@ -500,8 +500,8 @@ state countdown (remaining: int, tick_at: time) {
    kept the same way: the body works on working copies, and they're saved with its `goto`.
    Each restart point is a row of the job's resume table, and the job's resume word holds the
    point it's at: its start, each state's entry (arms and waits too), and the abort state if a
-   `goto abort` enters it. A job has at most 8191 (E0817), the numbers below the word's
-   "started" bit; the bank its code goes in fills long before (docs/runtime.md, section 3).
+   `goto abort` enters it. A job has at most 511 (E0817): its resume table, a `2CADR` a point,
+   is in one bank (docs/runtime.md, section 2).
 4. **Every save is journaled.** `goto S(args)` lowers to three steps:
    1. **Stage.** Evaluate the arguments into the job's staging area. This may read the current state's parameters freely, so `goto
       countdown(remaining: remaining - 1)` works. It's interruptible, and it can fail: a restart
@@ -1486,10 +1486,16 @@ same way, before any root's count, and past `RSTLIMIT` aborts the whole program 
   runs again from the top, so a word it reads can't share an address with a word it writes.
 - Two `sub` workspace copies can share memory when the call graph shows they're never active
   together in the same context.
-- Code placement, cross-bank calls (`BANKCALL`/`POSTJUMP`) and `EBANK=` are entirely the compiler's
-  job. The developer never writes them.
+- Code placement, cross-bank calls and `EBANK=` are entirely the compiler's job. The developer
+  never writes them. Each state, `run` and sub goes whole in one bank with its constants, and the
+  compiler fills banks 05 to 37, then what the runtime leaves of 04 and 01; a `goto` or call to
+  another bank is a far transfer (`DXCH FBANK`), a sub reached from another bank returns the same
+  way, and each job's resume table goes in a bank like any part (docs/runtime.md, section 2).
+  Where code goes changes nothing it does: `--spread-banks` puts each part in the next bank in
+  turn, and the tests run every program that way too.
 - Every build writes a **memory report**: fixed memory per bank, erasable by class, and the overlap
-  savings. A build that doesn't fit fails, listing the largest contributors.
+  savings. A build that doesn't fit fails, listing the largest contributors (E0818 for erasable,
+  E0819 for fixed).
 
 ## 12. Timing, load and capacity analysis
 
@@ -1546,10 +1552,11 @@ compile time.
 ### 12.4 Capacity
 
 The runtime has fixed tables. The compiler checks the worst case against each:
-- **restart points**, below 8192 per job, the bits of its resume word under `JSNEW` (E0817);
-- **the fixed-fixed tables**: the job and task tables and every job's resume table share what
-  bank 03 leaves, about 306 words;
-- **the code's bank**: until bank placement, a program's code and constants fit in one bank.
+- **restart points**, at most 511 per job, a bank of `2CADR`s (E0817);
+- **the fixed-fixed tables**: the job, task and program tables share what bank 03 leaves, 216
+  words (E0819);
+- **fixed memory**: each part of the code fits in one bank, and all of it in the banks the
+  runtime leaves (E0819).
 
 Jobs and tasks have no other table to fill: each has its own row, slot and timer entry, so there
 are no slots to run out of at runtime, Luminary's 1201, 1202 and 1203. The build fails when
@@ -1645,7 +1652,7 @@ part of a program is always visible and stays small.
 | `alarm` and the error policies | `ALARM`, `BAILOUT`, and on `abort` `ABTSTGA` and `ABTGO`, as `goto abort` |
 | `goto abort(alarm: c)` | stage `FAILREG` with the code and the program to select (`ABTSTAGE`), then `ABTGO`: set the abort path's word to the root, and the path copies `FAILREG` in, lights PROG (`ABTCOMIT`), ends the root and selects the abort program (`SELECTP`); a restart finishes it |
 | `goto restart(alarm: c)` | `TC BAILOUT` with the code after it |
-| A cross-bank call | `BANKCALL`/`POSTJUMP`, chosen by the placement pass |
+| A cross-bank `goto` or call | `EXTEND; DCA FARSnn +k; DXCH FBANK`, a `2FCADR` of the target in the bank's table, chosen by the placement pass; a far sub returns with `DXCH FBANK` too |
 
 ## 15. Implementation status and order of work
 
@@ -1660,9 +1667,10 @@ Today the compiler has:
 It also has states with parameters, `goto`, waits, `done`, the journaled save and restarts
 (phase 3), and the scheduler runtime with several jobs and tasks: `job` and `task` declarations,
 `$core::start`, `$core::stop`, `$core::arm`, `$core::disarm` and `$task::schedule_at`, yields,
-per-root `on_error`, and module-level `var` with one writer (phase 4 steps 1 to 3), and
+per-root `on_error`, and module-level `var` with one writer (phase 4 steps 1 to 3),
 programs: `program` declarations, `goto $program::select`, abort programs and the abort path
-(phase 4 step 4).
+(phase 4 step 4), and code banking: placement over the banks, far gotos and calls, and resume
+tables in any bank (phase 4b).
 
 The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
 
@@ -2151,8 +2159,8 @@ at the `goto`, and the arm reads `remaining` in place, where nothing changes it 
 runs, so the analysis starts the arm with what `countdown`'s slot held at its `goto`s. `tick_at +
 2cs` keeps its check, since `tick_at` is known only by its type.
 
-A job's points are numbered from 1, its start state's entry first, and its resume word stays
-below `JSNEW`, 8192: a job has at most 8191 points (E0817).
+A job's points are numbered from 1, its start state's entry first. Its resume table is a `2CADR`
+a point in one bank, so a job has at most 511 points (E0817).
 
 ## 17. Decisions and open questions
 

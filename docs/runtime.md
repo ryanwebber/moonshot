@@ -44,16 +44,26 @@ Each file's header says why Luminary's code doesn't do it, and its test in
 
 ## 2. Memory
 
-**Fixed memory.** The runtime takes banks 01 to 04. Banks 02 and 03 are fixed-fixed and hold the
-scheduler and everything called from interrupts or without `BANKCALL`, beside the program's job
-table and resume tables (section 3). Bank 01 holds the restart path and `REDOSAVS`. Bank 04 holds
-T4RUPT and the DAP idler, which Luminary had in banks 12 and 16. Banks 05 to 43 are the program's;
-the compiler puts all its code in bank 05 for now, which holds about 64 states.
+**Fixed memory.** The runtime takes most of banks 01 to 04. Banks 02 and 03 are fixed-fixed and
+hold the scheduler and everything called from interrupts or without `BANKCALL`, beside the
+program's job, task and program tables (section 3). Bank 01 holds the restart path, `REDOSAVS` and
+the interpreter. Bank 04 holds T4RUPT and the DAP idler, which Luminary had in banks 12 and 16.
+The program has banks 05 to 37 and what's left of 04 and 01 for its code, and room in 02 and 03
+for `EXIT`, `AGREE`, `LIMIT` and its tables. `agc::runtime::RUNTIME_FIXED` is the runtime's words
+in banks 00 to 04, and every program test checks the compiler's count of each bank against yaYUL's
+usage table. A bank holds 1023 words, not 1024: yaYUL puts a word of its own (the bank's "bugger
+word", a checksum) after the last, and bank 37 has one less again.
 
-The program's tables share bank 03 with the scheduler and `SELECTP`, which leaves them about 225
-words: a resume table takes 2 words a point, so a program has room for about 110 restart points, well below the
-8191 a resume word can number (E0817). More code or points than fit is yaYUL's error ("Next code
-may overflow storage", then an address out of range), not the compiler's.
+The compiler places the code (`crates/compiler/src/banks.rs`): each state, `run` and sub whole in
+one bank, with its constants, its CADRs and the far addresses it uses, and each job's resume table
+in a bank of its own choosing, like the rest. It fills banks 05 to 37, then 04 and 01, in turn,
+each part in the bank it's on or the next. A jump or call to another bank is a far transfer:
+`EXTEND; DCA FARSnn +k; DXCH FBANK`, where `FARSnn` is the bank's table of `2FCADR`s, which sets
+the bank and jumps at once. A sub that any caller reaches from another bank is far: its prologue
+keeps the caller's bank and return (`DXCH`) and it returns with the same `DXCH FBANK`. yaYUL
+refuses a CADR of fixed-fixed, so code in fixed-fixed is reached with a plain `TC` or `TCF` from
+any bank. A program that doesn't fit is E0819, from the compiler, with its largest parts; a job
+has at most 511 restart points, a bank's worth of 2CADRs (E0817).
 
 **Erasable memory.** The runtime takes:
 - unswitched erasable from 0 up to `END-UE` (0216 today): the hardware registers, the interrupt
@@ -79,9 +89,9 @@ and then defines:
 |---|---|
 | `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
 | `RSTLIMIT` | An `EQUALS`: how many GOJAMs a root (a job or a task) may have with no save of its own in between before it is ended with alarm 1110 (semantics 10.3). 3 unless the program says otherwise. |
-| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
+| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`CADR`), which can be in any bank. |
 | `JOBPOL` | In fixed-fixed: a word a job row, row N at `JOBPOL +(N-1)`: what `CHKFAIL` does with a failed check's code in that job, its `on_error`. 0 (`Abort`) aborts the root, as `goto abort` does; 1 (`Continue`) records the code and returns past it; 2 (`Restart`) records the code and restarts as a GOJAM in the job would (`RSTCHK`, section 7). A failed check with no root running (`PROGINIT`) aborts. |
-| resume tables | In fixed-fixed: one per job, a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. |
+| resume tables | One per job, in one bank, any but fixed-fixed: a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. The scheduler reads one with `RESUMEAT`, which switches to its bank and back. |
 | `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
 | `TASKPOL` | In fixed-fixed: a word a task row, row M at `TASKPOL +(M-1)`: the task's `on_error`, as `JOBPOL`'s, but never 2: a restart in a task would restart in whichever job it interrupted. `CHKFAIL` picks the table by the running root, a job's row or a task's. With no tasks, a bare `TASKPOL EQUALS`. |
 | `JWORD` | `NJOBS` words of unswitched erasable: each job's resume word. |
@@ -94,10 +104,10 @@ and then defines:
 | `PROGNUM`, `PROGBIT`, `PROGABT` | The program table, in fixed-fixed: a word a program row in each, row P at `+P`: the number PROG shows (`MODREG`); the program's bit of the membership masks, 0 for `P00` and `1 << (P-1)` for the rest; and the row an abort while it's selected selects, + 1, or +0 for an abort program, which keeps the selection (section 7). |
 | `JOBPRGS`, `TASKPRGS` | In fixed-fixed: a word a job row and a task row, the membership mask: the `PROGBIT`s of the programs that list it, 0 for a root in no program. With no tasks, a bare `TASKPRGS EQUALS`. |
 | `TASKPER` | In fixed-fixed: a word a task row, 1 for a periodic task and 0 for a one-shot one: a select arms a periodic task it lists at now, and leaves a one-shot one for its arm. With no tasks, a bare `TASKPER EQUALS`. |
-| `EXIT` | Where the run ends, with no job ready and the timer list empty. The harness stops there. |
+| `EXIT` | Where the run ends, with no job ready and the timer list empty. The harness stops there. In fixed-fixed: the idle loop ends with `TCF EXIT`, and so does compiled code from any bank. |
 
-The tables must be in fixed-fixed because the dispatch and the restart path read them with
-`INDEX` from banks 02, 03 and 01.
+The tables but the resume tables must be in fixed-fixed because the dispatch and the restart path
+read them with `INDEX` from banks 02, 03 and 01.
 
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
 `RSTLIMIT` 3, a job row for each root (`MAIN`, row 1, then each job a `$core::start` reaches,
@@ -115,8 +125,7 @@ beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of th
 agree in sign, `LIMIT`, which replaces it with the largest value of its sign (the saturated value
 of a failed or `saturate`d operation), and the test words `ASSRTVAL`, `TESTW0` to `TESTW15`, and
 `TESTEND` and `TESTFAIL` (how `$tests::pass` or `$tests::fail` ended the program). Its code and
-constants go in bank 05, so for now a compiled program must fit in one bank (a state that only
-goes to the next takes 16 words there, so about 64 states fit); bank placement lifts that.
+constants go in the banks placement gives them (section 2); `EXIT`, `AGREE` and `LIMIT` in bank 02.
 `crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`), and
 the harness checks them against the runtime's listing and the interface.
 
@@ -128,10 +137,9 @@ runtime cannot check it, and the LIR verifier does.
 
 **Calling sequences.** Each routine's header gives its calling sequence: the TC, what goes in A
 and L, and the words after the TC (an `OCT`, a `DEC`, a `2CADR`). Section 5 says how the interface
-file records them, and section 7 lists the scheduler's. The compiler places a `BANKCALL` when the
-routine and its caller are in different switched banks, from the addresses in the listing. yaYUL
-accepts a plain `TC` into another switched bank without a word: it lands at the same address in
-the caller's bank.
+file records them, and section 7 lists the scheduler's. Compiled code enters the runtime as the header says;
+between its own banks the compiler uses a far transfer (section 2). yaYUL accepts a plain `TC` into another switched bank
+without a word: it lands at the same address in the caller's bank.
 
 **Interrupts.** A routine either needs `INHINT` and leaves it (`SAVE`, `OWNWORD`, `ABTSTAGE`,
 `ENGINEON`, `T5START`), doesn't care (`CLOCKNOW`, `T5STOP`), or returns with interrupts enabled
