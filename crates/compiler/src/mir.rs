@@ -36,10 +36,21 @@ pub struct Mir {
     pub bodies: IndexVec<BodyId, Body>,
     /// The body of each HIR function.
     pub body_of: IndexVec<FnId, BodyId>,
-    pub main: BodyId,
+    /// The jobs lowered, `MAIN` first: the only root until the scheduler's intrinsics come
+    /// (proposal jobs-and-scheduler, section 10).
+    pub jobs: Vec<Job>,
     /// Each `goto` that checks its state's `requires`, for the check after range analysis that
     /// a plain one can't fail (E0811) and that an `else` can run (W0007).
     pub requires_checks: Vec<RequiresCheck>,
+}
+
+/// A job: a singleton whose code starts at its `start` state, with no arguments.
+pub struct Job {
+    pub name: Symbol,
+    /// 1 to 31, higher first.
+    pub priority: u16,
+    /// A state with no parameters.
+    pub start: BodyId,
 }
 
 /// Where a `goto` checks its state's `requires`: the clauses it checks branch in turn to the
@@ -74,9 +85,6 @@ pub struct Body {
     /// the pending return it hands on, each read in place where the caller keeps it (proposal
     /// state-exits, 6). The rest are the exit's values.
     pub in_place: Vec<InPlace>,
-    /// The parameter a wait's entry sleeps until (proposal state-exits, 8): the deadline that
-    /// `goto wait(for: d)` saved, or the time `goto wait_until(time: t)` did.
-    pub wakes_at: Option<SlotId>,
     pub slots: IndexVec<SlotId, SlotDecl>,
     /// `bb0` is the entry.
     pub blocks: IndexVec<BlockId, Block>,
@@ -547,10 +555,13 @@ impl Mir {
                 format!(" -> {}", types.display(body.ret))
             };
             let effect = if body.effect == Effect::Once { " once" } else { "" };
-            let main = if id == self.main { "  // main" } else { "" };
+            let start = match self.jobs.iter().find(|j| j.start == id) {
+                Some(job) => format!("  // start of job {}", interner.get(job.name)),
+                None => String::new(),
+            };
             let _ = writeln!(
                 out,
-                "{id}: {} {}({}){effect}{ret}{main}",
+                "{id}: {} {}({}){effect}{ret}{start}",
                 body.kind.keyword(),
                 interner.get(body.name),
                 params.join(", ")
@@ -656,11 +667,23 @@ impl Mir {
     /// failure is a compiler bug. Checking goes on after a broken statement or terminator.
     pub fn verify(&self, types: &Types) -> Vec<VerifyError> {
         let mut errors = Vec::new();
-        if !self.bodies.contains(self.main) {
-            errors.push(VerifyError::new(
-                Where::Mir(None),
-                format!("main {} doesn't exist", self.main),
-            ));
+        if self.jobs.is_empty() {
+            errors.push(VerifyError::new(Where::Mir(None), "no jobs".to_string()));
+        }
+        for job in &self.jobs {
+            let start = self.bodies.get(job.start);
+            if !start.is_some_and(|b| b.kind == BodyKind::State && b.param_count == 0) {
+                errors.push(VerifyError::new(
+                    Where::Mir(None),
+                    format!("job start {} isn't a state without parameters", job.start),
+                ));
+            }
+            if !(1..=31).contains(&job.priority) {
+                errors.push(VerifyError::new(
+                    Where::Mir(None),
+                    format!("job priority {} isn't 1 to 31", job.priority),
+                ));
+            }
         }
         for (id, body) in self.bodies.iter_enumerated() {
             let fail = |what: String| VerifyError::new(Where::Mir(Some(id)), what);
@@ -696,12 +719,6 @@ impl Mir {
                         "{s} is read in place from {}'s {}, which isn't kept there",
                         at.body, at.slot
                     ))),
-                }
-            }
-            if let Some(s) = body.wakes_at {
-                let time = body.slots.get(s).map(|d| erased(types.get(d.ty)));
-                if body.kind != BodyKind::State || s.index() >= params || time != Some(erased(Ty::Num(Num::time()))) {
-                    errors.push(fail(format!("wakes at {s}, which isn't a `time` parameter of a state")));
                 }
             }
             let reachable = body.reachable();

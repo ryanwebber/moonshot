@@ -4,7 +4,7 @@
 # next ends MAIN through the abort path, with alarm 1110. J2, which MAIN outranks, then runs,
 # so the abort ended only MAIN; and with nothing left the run ends at EXIT.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

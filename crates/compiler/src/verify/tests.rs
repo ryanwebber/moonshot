@@ -12,7 +12,7 @@ use crate::{
     alarm::AlarmCode,
     compile,
     hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, ModuleId, ModuleName, RuntimeState, StmtKind},
-    lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
+    lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef},
     mir::{self, BodyId, Cond, Mir, Part, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     symbol::Symbol,
     types::{FieldIdx, TyId},
@@ -541,8 +541,24 @@ fn slot(mir: &mut Mir, b: usize, s: usize) -> &mut mir::SlotDecl {
 // body1: s1 = add s0, s0; return s1. body2: three @asm; return. main has no parameters.
 
 #[test]
-fn mir_main_exists() {
-    mir_breaks(None, "main body9 doesn't exist", |m| m.main = BodyId::new(9));
+fn mir_a_program_has_a_job() {
+    mir_breaks(None, "no jobs", |m| m.jobs.clear());
+}
+
+#[test]
+fn mir_a_job_starts_at_a_state_without_parameters() {
+    mir_breaks(None, "job start body1 isn't a state without parameters", |m| {
+        m.jobs[0].start = BodyId::new(TWICE);
+    });
+    mir_breaks(None, "job start body9 isn't a state without parameters", |m| {
+        m.jobs[0].start = BodyId::new(9);
+    });
+}
+
+#[test]
+fn mir_a_job_s_priority_is_1_to_31() {
+    mir_breaks(None, "job priority 0 isn't 1 to 31", |m| m.jobs[0].priority = 0);
+    mir_breaks(None, "job priority 32 isn't 1 to 31", |m| m.jobs[0].priority = 32);
 }
 
 #[test]
@@ -788,13 +804,6 @@ fn mir_a_parameter_read_in_place_has_its_type() {
 }
 
 #[test]
-fn mir_a_wait_wakes_at_a_time_parameter() {
-    mir_breaks(Some(MAIN), "wakes at s0, which isn't a `time` parameter of a state", |m| {
-        body(m, MAIN).wakes_at = Some(SlotId::new(0));
-    });
-}
-
-#[test]
 fn mir_a_return_matches_the_return_type() {
     mir_breaks(Some(TWICE), "return doesn't match the return type", |m| {
         let Terminator::Return { value, .. } = term(m, TWICE) else {
@@ -946,8 +955,61 @@ fn items(lir: &mut Lir, i: usize) -> &mut Vec<Item> {
 }
 
 #[test]
-fn lir_main_is_a_state() {
-    lir_breaks(None, "main i1 isn't a state", |l| l.main = InstanceId::new(TWICE));
+fn lir_main_is_the_first_row() {
+    lir_breaks(None, "the first job isn't MAIN's row", |l| l.jobs[0].row = Row::of(1));
+    lir_breaks(None, "row 2 is in the job table's row 1", |l| l.jobs[0].row = Row::of(1));
+}
+
+#[test]
+fn lir_labels_exist() {
+    lir_breaks(Some(MAIN), "`TC i9` is malformed", |l| {
+        let op = insn(items(l, MAIN), |o| matches!(o, Operand::Label(Label::Entry(_))));
+        *op = Operand::Label(Label::Entry(InstanceId::new(9)));
+    });
+}
+
+/// Puts `op operand` first in main's code, after its label.
+fn insert(l: &mut Lir, op: agc::Op, operand: Operand) {
+    let span = l.instances[InstanceId::new(MAIN)].span;
+    items(l, MAIN).insert(1, Item::Insn { op, operand, span });
+}
+
+#[test]
+fn lir_only_a_save_routine_writes_a_resume_word() {
+    let what = "`TS JWORD(1)`, but only a save routine's `TS` touches a resume word";
+    lir_breaks(Some(MAIN), what, |l| insert(l, agc::Op::Ts, Operand::ResumeWord(Row::MAIN)));
+}
+
+#[test]
+fn lir_a_resume_word_is_a_job_s() {
+    lir_breaks(Some(MAIN), "`CA JWORD(2)` is malformed", |l| {
+        insert(l, agc::Op::Ca, Operand::ResumeWord(Row::of(1)));
+    });
+}
+
+#[test]
+fn lir_save_takes_a_save_routine() {
+    lir_breaks(Some(MAIN), "the CADR of i1, which isn't a save routine", |l| {
+        insert(l, agc::Op::Caf, Operand::Cadr(Label::Entry(InstanceId::new(TWICE))));
+    });
+}
+
+#[test]
+fn lir_a_point_resumes_at_a_state() {
+    lir_breaks(None, "row 1's point 1 resumes at i1, which isn't a state", |l| {
+        l.jobs[0].resume.labels_mut()[0] = Label::Entry(InstanceId::new(TWICE));
+    });
+}
+
+#[test]
+fn lir_a_point_resumes_only_at_an_entry() {
+    lir_breaks(
+        None,
+        "row 1's point 1 resumes at i0.bb0.checkpoint, which isn't a state",
+        |l| {
+            l.jobs[0].resume.labels_mut()[0] = Label::Checkpoint(InstanceId::new(MAIN), mir::BlockId::new(0));
+        },
+    );
 }
 
 #[test]
@@ -982,25 +1044,10 @@ fn lir_constants_exist() {
 }
 
 #[test]
-fn lir_labels_exist() {
-    lir_breaks(Some(MAIN), "`TCF SYSDONE` is malformed", |l| {
-        l.start.retain(|item| !matches!(item, Item::Label(Label::Start(_))));
-    });
-}
-
-#[test]
 fn lir_an_operand_is_the_kind_its_op_takes() {
     lir_breaks(Some(MAIN), "`TC k0` is malformed", |l| {
         let op = insn(items(l, MAIN), |o| matches!(o, Operand::Label(Label::Entry(_))));
         *op = Operand::Const(ConstId::new(0));
-    });
-}
-
-#[test]
-fn lir_checks_the_start_code() {
-    lir_breaks(None, "`TCF i9` is malformed", |l| {
-        let op = insn(&mut l.start, |o| matches!(o, Operand::Label(Label::Entry(_))));
-        *op = Operand::Label(Label::Entry(InstanceId::new(9)));
     });
 }
 
@@ -1020,57 +1067,9 @@ fn lir_a_body_defines_only_its_own_labels() {
 
 #[test]
 fn lir_data_follows_a_check_failure() {
-    lir_breaks(Some(MAIN), "data that doesn't follow `TC CHKFAIL`, `TC ALARM`", |l| {
+    lir_breaks(Some(MAIN), "data that doesn't follow a call that reads it", |l| {
         items(l, MAIN).insert(1, Item::Data(agc::Word::from_bits(0o3001)));
     });
-}
-
-#[test]
-fn lir_a_phase_changes_only_in_a_save() {
-    lir_breaks(Some(MAIN), "a phase change outside a save routine", |l| {
-        let span = l.instances[InstanceId::new(MAIN)].span;
-        items(l, MAIN).splice(
-            1..1,
-            [
-                Item::Insn {
-                    op: agc::Op::Tc,
-                    operand: Operand::Runtime(agc::runtime::Symbol::Phschngx),
-                    span: Some(span),
-                },
-                Item::Data(agc::Word::from_bits(0o31)),
-            ],
-        );
-    });
-}
-
-#[test]
-fn lir_save_takes_a_save_routine() {
-    lir_breaks(None, "the CADR of i1, which isn't a save routine", |l| {
-        let op = insn(&mut l.start, |o| matches!(o, Operand::Cadr(_)));
-        *op = Operand::Cadr(Label::Entry(InstanceId::new(TWICE)));
-    });
-}
-
-#[test]
-fn lir_a_restart_enters_a_state() {
-    lir_breaks(
-        None,
-        "a restart goes to i1, which isn't a state, the start, the abort state or the end",
-        |l| {
-            l.restarts.labels_mut()[1] = Label::Entry(InstanceId::new(TWICE));
-        },
-    );
-}
-
-#[test]
-fn lir_a_restart_goes_only_to_an_entry() {
-    lir_breaks(
-        None,
-        "a restart goes to i0.bb0.checkpoint, which isn't a state, the start, the abort state or the end",
-        |l| {
-            l.restarts.labels_mut()[1] = Label::Checkpoint(InstanceId::new(MAIN), mir::BlockId::new(0));
-        },
-    );
 }
 
 #[test]
@@ -1080,16 +1079,6 @@ fn lir_only_a_state_has_checkpoints() {
         l.instances[at]
             .items
             .insert(1, Item::Label(Label::Checkpoint(at, mir::BlockId::new(0))));
-    });
-}
-
-#[test]
-fn lir_a_body_instruction_has_a_span() {
-    lir_breaks(Some(TWICE), "has no source span", |l| {
-        let Some(Item::Insn { span, .. }) = items(l, TWICE).get_mut(1) else {
-            unreachable!("twice's first instruction follows its label")
-        };
-        *span = None;
     });
 }
 

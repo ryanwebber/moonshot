@@ -62,11 +62,15 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
             .collect();
         bodies[body_of[id]].in_place = in_place;
     }
-    let main = body_of[hir.main];
+    let jobs = vec![mir::Job {
+        name: interner.intern("MAIN"),
+        priority: 20,
+        start: body_of[hir.main],
+    }];
     Mir {
         bodies,
         body_of,
-        main,
+        jobs,
         requires_checks,
     }
 }
@@ -178,7 +182,6 @@ fn build_body(
         param_count: u32::try_from(b.param_count).expect("a few parameters"),
         // Filled in once the callers are built.
         in_place: Vec::new(),
-        wakes_at: f.wait.map(|_| SlotId::new(0)),
         slots: b.slots,
         blocks: b.blocks,
         span: f.span,

@@ -1,9 +1,0 @@
-error[E0817]: the program has 64 restart points, and its restart group has phases for 63
-  --> tests/programs/err_too_many_restart_points.moon:65:7
-   |
-65 | state s61 () { done; }
-   |       ^^^ `s61` is the first state without one
-   |
-   = note: a restart point is the start, each state's entry (arms and waits too), the abort state if a `goto abort` enters it, and the end
-
-error: could not compile: 1 error

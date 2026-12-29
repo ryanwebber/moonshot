@@ -3,7 +3,7 @@
 # save wakes MIDJOB, and its yield lets MIDJOB finish before MAIN does. LOJOB (10) ties with MAIN
 # and comes after it in the table, so it runs only once MAIN ends.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

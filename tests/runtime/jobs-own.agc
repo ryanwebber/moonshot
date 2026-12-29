@@ -4,7 +4,7 @@
 # the running job (TASK1 stops J6) or restarts it (TASK2 restarts J7, once). PROGINIT starts them
 # all; each outranks the next, and MAIN comes last. No BADn label is ever reached.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

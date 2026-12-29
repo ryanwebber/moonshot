@@ -3,7 +3,7 @@
 # RSTLIMIT (3) more times; then it aborts with alarm 1110: PROGSAFE, which counts itself in
 # SAFES, then every job ended, so the run ends at EXIT.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

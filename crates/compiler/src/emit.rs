@@ -9,7 +9,7 @@ use syntax::{SourceMap, Span, index::Idx};
 use crate::{
     OnError,
     layout::{CADRS, CONSTS, Layout},
-    lir::{FrameSlot, Item, Label, Lir, Operand, SlotUse, words_text},
+    lir::{self, FrameSlot, Item, Label, Lir, Operand, Row, SlotUse, words_text},
     mir::BodyKind,
     symbol::Interner,
 };
@@ -52,7 +52,6 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
                 continue;
             }
             let label = label.take();
-            // `ERASE +N` reserves N + 1 words.
             let erase = match words {
                 1 => "ERASE".to_string(),
                 n => format!("ERASE\t+{}", n - 1),
@@ -63,9 +62,6 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         let _ = writeln!(code, "\n# {what} {} ({place})", interner.get(body.name));
         e.items(&mut code, &body.items);
     }
-
-    code.push('\n');
-    e.items(&mut code, &lir.start);
 
     if !lir.consts.is_empty() {
         code.push_str("\n# CONSTANT POOL\n");
@@ -97,34 +93,82 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         }
     }
 
-    // Group 1's restart table: each restart starts the job again, as a NOVAC job (a negative
-    // priority) at priority 20, where its phase says.
-    let mut restarts = String::new();
-    for (i, (phase, label)) in lir.restarts.iter().enumerate() {
-        let phase = phase.number();
-        let spot = (i == 0).then_some("1.3SPOT");
+    // Each job's words, in its row's place, and its rows in the tables.
+    let mut job_words = String::new();
+    let mut job_tables = String::new();
+    let n = lir.jobs.len();
+    line(&mut job_words, Some("JWORD"), &erase(n));
+    for job in &lir.jobs {
+        let offset = match job.row.number() - 1 {
+            0 => String::new(),
+            k => format!(" +{k}D"),
+        };
+        line(&mut job_words, Some(&resume_word(job.row)), &format!("EQUALS\tJWORD{offset}"));
+    }
+    line(&mut job_words, Some("JSAVE"), &erase(n + 1));
+    line(&mut job_words, Some("JCOUNT"), &erase(n));
+    for job in &lir.jobs {
+        let row = job.row.number();
         line(
-            &mut restarts,
-            spot,
-            &format!("OCT\t57777\t\t# 1.{phase:o}: -PRIO20, {}.", e.label(&label)),
+            &mut job_words,
+            Some(&format!("SLOT{row:04}")),
+            &format!("ERASE\t+15D\t\t# {}'S SLOT", interner.get(job.name)),
         );
-        line(&mut restarts, None, &format!("2CADR\t{}", e.label(&label)));
-        restarts.push('\n');
+    }
+    line(&mut job_tables, Some("JOBTAB"), "EQUALS");
+    for job in &lir.jobs {
+        let row = job.row.number();
+        let name = interner.get(job.name);
+        line(
+            &mut job_tables,
+            None,
+            &format!("DEC\t{}\t\t# ROW {row}: {name}", job.priority),
+        );
+        line(&mut job_tables, None, &format!("ADRES\tSLOT{row:04}"));
+        line(&mut job_tables, None, &format!("DEC\t{}", job.resume.count()));
+        line(&mut job_tables, None, &format!("GENADR\tR{row:04}"));
+    }
+    line(&mut job_tables, None, "EBANK=\tLST1");
+    for job in &lir.jobs {
+        let row = job.row.number();
+        for (point, label) in job.resume.iter() {
+            let first = (point == lir::Point::START).then(|| format!("R{row:04}"));
+            line(
+                &mut job_tables,
+                first.as_deref(),
+                &format!("2CADR\t{}\t# POINT {}", e.label(&label), point.number()),
+            );
+        }
     }
 
     // The policy reaches the template only as `CHKPOL`'s value.
     let chkpol_comment = match on_error {
-        OnError::Abort => "A FAILED CHECK ABORTS THE PROGRAM AT EXIT.",
+        OnError::Abort => "A FAILED CHECK ABORTS THE PROGRAM.",
         OnError::Continue => "A FAILED CHECK RECORDS ITS ALARM AND GOES ON.",
     };
     format!(
         include_str!("program.agc.in"),
         chkpol = on_error.chkpol(),
         chkpol_comment = chkpol_comment,
+        njobs = n,
+        job_words = job_words,
         data = data,
+        job_tables = job_tables,
         code = code,
-        restarts = restarts
     )
+}
+
+/// `ERASE` for `words` words: `ERASE +N` reserves N + 1.
+fn erase(words: usize) -> String {
+    match words {
+        1 => "ERASE".to_string(),
+        n => format!("ERASE\t+{}D", n - 1),
+    }
+}
+
+/// The name of a job's resume word: `Jnnnn` for row nnnn.
+fn resume_word(row: Row) -> String {
+    format!("J{:04}", row.number())
 }
 
 /// What a frame slot holds, for the comment beside it.
@@ -160,9 +204,7 @@ impl Emitter<'_> {
             match item {
                 Item::Label(l) => label = Some(self.label(l)),
                 Item::Insn { op, operand, span } => {
-                    if let Some(span) = span {
-                        self.source_comment(out, *span, &mut last_line);
-                    }
+                    self.source_comment(out, *span, &mut last_line);
                     let operand = self.operand(operand);
                     let text = if operand.is_empty() {
                         op.mnemonic().to_string()
@@ -213,6 +255,7 @@ impl Emitter<'_> {
             Operand::TestWord(n) => format!("TESTW{n}"),
             Operand::Runtime(symbol) => symbol.name().to_string(),
             Operand::Cadr(label) => address(CADRS, self.layout.cadrs[label] as usize),
+            Operand::ResumeWord(row) => resume_word(*row),
         }
     }
 }
@@ -290,8 +333,8 @@ mod tests {
         }
     }
 
-    /// The template defines the program's symbols, except the start code's; the runtime defines the
-    /// rest, which the harness checks against the assembled runtime.
+    /// The template defines the program's symbols; the runtime defines the rest, which the
+    /// harness checks against the assembled runtime.
     #[test]
     fn the_template_defines_the_programs_symbols() {
         let template = defined_labels(TEMPLATE);
@@ -301,9 +344,8 @@ mod tests {
             .filter_map(|l| l.split_whitespace().next())
             .collect();
         for symbol in Symbol::ALL {
-            let start_code = matches!(symbol, Symbol::Sysmain | Symbol::Sysdone | Symbol::Sysexit);
             let defined = template.contains(&symbol.name());
-            assert_eq!(defined, symbol.is_the_programs() && !start_code, "{symbol} in the template");
+            assert_eq!(defined, symbol.is_the_programs(), "{symbol} in the template");
             if defined {
                 assert_eq!(
                     erasable.contains(&symbol.name()),

@@ -37,29 +37,21 @@ extern output $dps::engine_off() {
 // The calling sequences lowering uses. A program can't name `$runtime::`, so none says `once`:
 // the analyses see the start, goto or done they lower, not the call.
 
-extern fn $runtime::save(routine: Cadr, group: int) {
+// OWNWORD tests the running job's own resume word: 0 ends the job and JSNEW sends it to its start,
+// so it returns only when the job goes on (docs/runtime.md section 7).
+extern fn $runtime::own_word(row: int) {
+    label: "OWNWORD", contexts: [job],
+    interrupts: inhibited, pass: { row: inline },
+}
+
+extern fn $runtime::save(routine: Cadr, row: int) {
     label: "SAVE", contexts: [job, interrupt, pinball],
-    interrupts: inhibited, pass: { routine: A, group: inline },
+    interrupts: inhibited, pass: { routine: A, row: inline },
 }
 
-extern fn $runtime::phase_change(phase: Phase) {
-    label: "PHSCHNGX", contexts: [job, interrupt, pinball, restart],
-    interrupts: inhibited, pass: { phase: inline },
-}
-
-extern fn $runtime::start(job: Job, priority: int) {
-    label: "NOVAC", contexts: any,
-    interrupts: inhibits, pass: { priority: A, job: inline2 },
-}
-
-extern fn $runtime::schedule(task: Task, after: int) {
-    label: "WAITLIST", contexts: any,
-    interrupts: inhibits, pass: { after: A, task: inline2 },
-}
-
-extern fn $runtime::sleep(after: int) {
-    label: "DELAYJOB", contexts: [job],
-    interrupts: releases, pass: { after: A },
+extern fn $runtime::sleep_until(t: time) {
+    label: "SLEEPJOB", contexts: [job],
+    interrupts: releases, pass: { t: AL },
 }
 
 extern fn $runtime::end_job() {
@@ -80,12 +72,18 @@ extern fn $runtime::t5_stop() {
     interrupts: any,
 }
 
-extern fn $runtime::abort(code: int) {
-    label: "POODOO", contexts: any,
-    returns: false, pass: { code: inline },
+// A whole-program abort: ABTSTAGE works out what FAILREG will hold with the code, and ABTGO sets
+// ABTALL and restarts, and the restart records it (docs/runtime.md section 3).
+extern fn $runtime::abort_stage(code: int) {
+    label: "ABTSTAGE", contexts: [job, interrupt],
+    interrupts: inhibited, pass: { code: inline },
 }
 
-// A failed runtime check: CHKFAIL records the code in FAILREG, then aborts at EXIT or returns past
+extern fn $runtime::abort() {
+    label: "ABTGO", contexts: [job, interrupt], returns: false,
+}
+
+// A failed runtime check: CHKFAIL records the code in FAILREG, then aborts the program or returns past
 // the code, as the program's CHKPOL says (docs/runtime.md section 3), so it may not return.
 extern fn $runtime::check_failed(code: int) {
     label: "CHKFAIL", contexts: any,

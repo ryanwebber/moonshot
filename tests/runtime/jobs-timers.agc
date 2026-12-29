@@ -5,7 +5,7 @@
 # has run 4 times, then disarms it. TASK6's end save disarms TASK7, due in the same T3RUPT, which
 # so never runs. MAIN ends at once, and with nothing left armed the run ends at EXIT.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

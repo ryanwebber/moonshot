@@ -1994,13 +1994,13 @@ middle of a save. The harness gets the labels of the named points from the compi
 `goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tick_at: tick_at +
 1s)` from 16.2 is two gotos. The first, in `countdown`'s body, goes into `wait_until`: its save
 copies `tick_at` into `wait_until`'s `time`, and the site's number into its site word.
-`wait_until`'s entry is `DCA WAITUNTIL.TIME; TC SLEEPUNT`, and its `exit reached` enters the arm,
+`wait_until`'s entry is `DCA WAITUNTIL.TIME; TC SLEEPJOB`, and its `exit reached` enters the arm,
 `countdown.then.reached`, which reads `remaining` and `tick_at` in place, from `countdown`'s
 workspace: nothing writes it while the job waits (6.7). The second `goto`, in the arm, is the one
 below, in generated assembly: what the compiler makes of tests/programs/restart/ex16_2.moon,
-16.2's phase-3 form (which adds 2 cs, not 1 s), with readable labels in place of its generated
-ones (a test checks the two match, but for the labels). The job is in restart group 1, the only
-one until phase 4. The
+16.2's form under one job (which adds 2 cs, not 1 s), with readable labels in place of its
+generated ones (a test checks the two match, but for the labels). The job is `MAIN`, row 1 of the
+job table, the only job until phase 4 step 2. The
 `CA`/`TS` pair that copies `display_value` is 16.2's shared data, which ex16_2 doesn't have; the
 test leaves those two lines out, by name.
 
@@ -2027,18 +2027,22 @@ ARM.AGREE       EXTEND
                 TC      AGREE                  # give the two words one sign
                 DXCH    ARM.ARG.TICKAT
 
-                # 2. save (journaled): SAVE marks the group's save pending, runs the save
+                # 2. save (journaled): SAVE marks the job's save pending, runs the save
                 #    routine below, then clears the mark
 ARM.CHECK       INHINT                         # the goto's checkpoint (countdown.then.reached.body)
+                TC      OWNWORD                # stopped or sent to start? then don't save
+                OCT     00001                  # job row 1, MAIN
                 CAF     ARM.SAVCADR            # CADR ARM.SAVE
                 TC      SAVE
-                OCT     00001                  # restart group 1
+                OCT     00001
+                TC      OWNWORD                # again: did its own save stop it?
+                OCT     00001
                 RELINT
 
                 # 3. enter the new state
                 TCF     CDWN.ENTRY
 
-                # the save routine: staging -> the new state's parameters, then the phase
+                # the save routine: staging -> the new state's parameters, then the point
 ARM.SAVE        CAE     ARM.ARG.REMAINING
                 XCH     CDWN.REMAINING
                 EXTEND
@@ -2046,26 +2050,26 @@ ARM.SAVE        CAE     ARM.ARG.REMAINING
                 DXCH    CDWN.TICKAT
                 CA      G1.WC.DISPVAL          # shared data's working copy -> display_value
                 TS      DISPLAY_VALUE
-                TC      PHSCHNGX               # PHASCHNG, leaving interrupts inhibited
-                OCT     00071                  # type A: group 1, phase 7 (odd: one restart entry)
+                CAF     CDWN.POINT             # countdown's entry: point 2 of MAIN's resume table
+                TS      MAIN.WORD              # MAIN's resume word
                 TCF     SWRETURN
 ```
 
-The restart table entry for (group 1, phase 7) points at `CDWN.ENTRY`. On a restart, before
-anything else, the runtime checks the group's save-pending word, which `SAVE` set to `ARM.SAVE`'s
-`CADR`. If it's set, the runtime runs the routine again, the copy and the `PHSCHNGX`, then
-restarts group 1 at its new phase (rule 4). The routine can run twice, and the second time does
-what the first did: it reads only staging words, never a parameter it writes. A restart while
-the job sleeps lands on `wait_until`'s entry, whose phase the first `goto`'s save set, and re-arms
-the wait from the saved `time`: nothing the arm's save writes (tests/programs/restart/wake_kept.moon).
+Point 2 of `MAIN`'s resume table is `CDWN.ENTRY`. On a restart, before anything else, the runtime
+checks each job's save-pending word, which `SAVE` set to `ARM.SAVE`'s `CADR`. If it's set, the
+runtime runs the routine again, the copy and the resume word, then resumes `MAIN` at the point
+its word now holds (rule 4). The routine can run twice, and the second time does what the first
+did: it reads only staging words and constants, never a word it writes. A restart while the job
+sleeps lands on `wait_until`'s entry, whose point the first `goto`'s save set, and re-arms the
+wait from the saved `time`: nothing the arm's save writes (tests/programs/restart/wake_kept.moon).
 
 `remaining - 1` has no check here: in `countdown`'s body range analysis knows `remaining >= 1`
 at the `goto`, and the arm reads `remaining` in place, where nothing changes it before the arm
 runs, so the analysis starts the arm with what `countdown`'s slot held at its `goto`s. `tick_at +
 2cs` keeps its check, since `tick_at` is known only by its type.
 
-Phase numbers are 7 bits and written in octal (4.7 is followed by 4.10). An even phase is a double
-restart-table entry, with two restart points, so a state's single entry uses an odd phase.
+A job's points are numbered from 1, its start state's entry first, and its resume word stays
+below `JSNEW`, 8192: a job has at most 8191 points (E0817).
 
 ## 17. Decisions and open questions
 

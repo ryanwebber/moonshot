@@ -1,7 +1,7 @@
 //! The symbols of a compiled program that the compiler, the harness, the CLI or a program's `@asm`
 //! refer to: the runtime's (`runtime/`, docs/runtime.md), which are the labels in
-//! `runtime/interface.moon` and a few more, and the few that the compiler's program template and
-//! start code define.
+//! `runtime/interface.moon` and a few more, and the few that the compiler's program template
+//! defines.
 
 use std::fmt;
 
@@ -10,14 +10,9 @@ use std::fmt;
 pub enum Symbol {
     /// The power-up and restart entry point at 04000.
     Gojam,
-    /// Where a finished program goes: an idle loop the harness stops at. The program defines it.
+    /// Where a finished program goes: an idle loop the harness stops at, which the scheduler's
+    /// idle loop enters once no job and no task is left. The program defines it.
     Exit,
-    /// The start code's entry, the job the fresh start begins: it calls `main`.
-    Sysmain,
-    /// The start code's `done`: the save of the exit phase that ends the job, then `SYSEXIT`.
-    Sysdone,
-    /// The start code's exit, reached when `main` is done.
-    Sysexit,
     /// An erasable word set aside for tests: programs store the value they check there. The
     /// program defines it.
     Assrtval,
@@ -37,22 +32,22 @@ pub enum Symbol {
     /// `$dps::engine_on` and `$dps::engine_off`.
     Engineon,
     Enginoff,
-    /// The `$runtime::` calling sequences of lowering.
+    /// The journaled save, `$runtime::save`, which runs a save routine (docs/runtime.md, the
+    /// scheduler).
     Save,
-    Phschngx,
     /// Where a save routine ends, `TCF SWRETURN`.
     Swreturn,
-    Novac,
-    Waitlist,
-    Delayjob,
-    /// The Executive's `CHANG1`: the job gives way to one of higher priority, after
+    /// The running job's test of its own resume word, before and after a save, under `INHINT`.
+    Ownword,
+    /// The scheduler's yield, `CHANG1`: the job gives way to one of higher priority, after
     /// `CCS NEWJOB`.
     Chang1,
-    /// The erasable word the Executive sets when a job of higher priority is waiting.
+    /// The erasable word the scheduler sets when a job of higher priority is ready.
     Newjob,
-    /// Sleeps the job until the deadline in A and L, a `time`, against the mission clock (a
-    /// state's entry that a `goto … at` saved a time for). The program defines it.
-    Sleepunt,
+    /// Sleeps the running job until the deadline in A and L, a `time`, against the mission clock:
+    /// what a wait does.
+    Sleepjob,
+    /// The running job is done: its resume word 0.
     Endofjob,
     Taskover,
     T5start,
@@ -61,11 +56,11 @@ pub enum Symbol {
     /// `goto restart`: records the code after the call, then restarts the computer.
     Bailout,
     Chkfail,
-    /// The two halves of `goto abort` (runtime/abort.agc): the staging, from the state, of what
-    /// `FAILREG` will hold with the code after the call; and, in the save routine, the copy of it
-    /// into `FAILREG`, with PROG lit.
+    /// The two halves of `goto abort` (runtime/abort.agc): the staging of what `FAILREG` will
+    /// hold with the code after the call; and the whole-program abort, which a restart finishes,
+    /// recording the staged code once.
     Abtstage,
-    Abtcomit,
+    Abtgo,
     /// The program's safe state, which an abort runs (semantics 10.2). The program defines it.
     Progsafe,
     Testend,
@@ -79,12 +74,9 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 33] = [
+    pub const ALL: [Symbol; 27] = [
         Symbol::Gojam,
         Symbol::Exit,
-        Symbol::Sysmain,
-        Symbol::Sysdone,
-        Symbol::Sysexit,
         Symbol::Assrtval,
         Symbol::Agree,
         Symbol::Limit,
@@ -94,14 +86,11 @@ impl Symbol {
         Symbol::Engineon,
         Symbol::Enginoff,
         Symbol::Save,
-        Symbol::Phschngx,
         Symbol::Swreturn,
-        Symbol::Novac,
-        Symbol::Waitlist,
-        Symbol::Delayjob,
+        Symbol::Ownword,
         Symbol::Chang1,
         Symbol::Newjob,
-        Symbol::Sleepunt,
+        Symbol::Sleepjob,
         Symbol::Endofjob,
         Symbol::Taskover,
         Symbol::T5start,
@@ -110,7 +99,7 @@ impl Symbol {
         Symbol::Bailout,
         Symbol::Chkfail,
         Symbol::Abtstage,
-        Symbol::Abtcomit,
+        Symbol::Abtgo,
         Symbol::Progsafe,
         Symbol::Testend,
     ];
@@ -121,9 +110,6 @@ impl Symbol {
         match self {
             Symbol::Gojam => "GOJAM",
             Symbol::Exit => "EXIT",
-            Symbol::Sysmain => "SYSMAIN",
-            Symbol::Sysdone => "SYSDONE",
-            Symbol::Sysexit => "SYSEXIT",
             Symbol::Assrtval => "ASSRTVAL",
             Symbol::Agree => "AGREE",
             Symbol::Limit => "LIMIT",
@@ -133,14 +119,11 @@ impl Symbol {
             Symbol::Engineon => "ENGINEON",
             Symbol::Enginoff => "ENGINOFF",
             Symbol::Save => "SAVE",
-            Symbol::Phschngx => "PHSCHNGX",
             Symbol::Swreturn => "SWRETURN",
-            Symbol::Novac => "NOVAC",
-            Symbol::Waitlist => "WAITLIST",
-            Symbol::Delayjob => "DELAYJOB",
+            Symbol::Ownword => "OWNWORD",
             Symbol::Chang1 => "CHANG1",
             Symbol::Newjob => "NEWJOB",
-            Symbol::Sleepunt => "SLEEPUNT",
+            Symbol::Sleepjob => "SLEEPJOB",
             Symbol::Endofjob => "ENDOFJOB",
             Symbol::Taskover => "TASKOVER",
             Symbol::T5start => "T5START",
@@ -149,7 +132,7 @@ impl Symbol {
             Symbol::Bailout => "BAILOUT",
             Symbol::Chkfail => "CHKFAIL",
             Symbol::Abtstage => "ABTSTAGE",
-            Symbol::Abtcomit => "ABTCOMIT",
+            Symbol::Abtgo => "ABTGO",
             Symbol::Progsafe => "PROGSAFE",
             Symbol::Testend => "TESTEND",
         }
@@ -173,16 +156,7 @@ impl Symbol {
     pub const fn is_the_programs(self) -> bool {
         matches!(
             self,
-            Symbol::Exit
-                | Symbol::Sysmain
-                | Symbol::Sysdone
-                | Symbol::Sysexit
-                | Symbol::Assrtval
-                | Symbol::Agree
-                | Symbol::Limit
-                | Symbol::Sleepunt
-                | Symbol::Progsafe
-                | Symbol::Testend
+            Symbol::Exit | Symbol::Assrtval | Symbol::Agree | Symbol::Limit | Symbol::Progsafe | Symbol::Testend
         )
     }
 }
@@ -195,9 +169,7 @@ impl fmt::Display for Symbol {
 
 pub const GOJAM: &str = Symbol::Gojam.name();
 pub const EXIT: &str = Symbol::Exit.name();
-pub const SYSMAIN: &str = Symbol::Sysmain.name();
-pub const SYSDONE: &str = Symbol::Sysdone.name();
-pub const SYSEXIT: &str = Symbol::Sysexit.name();
+pub const ENDOFJOB: &str = Symbol::Endofjob.name();
 pub const ASSRTVAL: &str = Symbol::Assrtval.name();
 pub const FAILREG: &str = Symbol::Failreg.name();
 
@@ -262,7 +234,7 @@ impl fmt::Display for TestEnd {
 /// (docs/runtime.md section 3, semantics 10.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnError {
-    /// End the program at `EXIT`: `CHKPOL` 0.
+    /// Abort the program, as `goto abort` does: its safe state, then `EXIT`. `CHKPOL` 0.
     #[default]
     Abort,
     /// Go on past the check, with its substitute value: `CHKPOL` 1.

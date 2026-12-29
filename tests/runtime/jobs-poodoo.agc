@@ -4,7 +4,7 @@
 # abort's restart finds nothing to run, so the run ends at EXIT: J2 and TSK1 never run, and 1234
 # is recorded once, however a GOJAM in V37KLEAN or after it falls.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

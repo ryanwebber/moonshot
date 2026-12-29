@@ -69,17 +69,17 @@ mod restart {
 /// can't show that one: each goes into `wait` or out of its arm, never into the state running.)
 #[test]
 fn the_sweep_fails_a_runtime_that_forgets_pending_saves() {
-    const CHECK: &str = "GOPROG3A\tTC\tREDOSAVS";
+    const CHECK: &str = "RSTREDO\t\tTC\tREDOSAVS";
     let runtime = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-without-redosavs");
     copy_dir(&Path::new(REPO_ROOT).join("runtime"), &runtime);
-    let restart_path = runtime.join("luminary/FRESH_START_AND_RESTART.agc");
+    let restart_path = runtime.join("sched/restart.agc");
     let text = std::fs::read_to_string(&restart_path).unwrap();
     assert_eq!(
         text.matches(CHECK).count(),
         1,
         "the save-pending check moved: update this test"
     );
-    std::fs::write(&restart_path, text.replace(CHECK, "GOPROG3A\tNOOP\t")).unwrap();
+    std::fs::write(&restart_path, text.replace(CHECK, "RSTREDO\t\tNOOP\t")).unwrap();
 
     let sweep = |relative: &str| {
         let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
@@ -396,8 +396,8 @@ fn cadr_target(assembly: &str, constant: &str) -> String {
 }
 
 /// After `EXIT` the AGC idles: it keeps tickling the night watchman, and nothing restarts it. The
-/// run watches `SYSEXIT`, which goes to `EXIT` once; a breakpoint on `EXIT` would stop every time
-/// round its loop.
+/// run watches `ENDOFJOB`, which the last job ends at once before the scheduler goes to `EXIT`; a
+/// breakpoint on `EXIT` would stop every time round its loop.
 #[test]
 fn exit_idles_without_restarting() {
     let Some(toolchain) = locate_toolchain() else { return };
@@ -408,11 +408,11 @@ fn exit_idles_without_restarting() {
     let seconds = 0.2;
     let observation = toolchain
         .assemble(assembly, &dir, name)
-        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &Script::for_seconds(seconds).point(agc::runtime::SYSDONE)))
+        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &Script::for_seconds(seconds).point(agc::runtime::ENDOFJOB)))
         .unwrap_or_else(|e| panic!("{e:#}"));
     assert!(
-        observation.hits.iter().any(|hit| hit.label == agc::runtime::SYSDONE),
-        "never reached SYSEXIT:\n{}",
+        observation.hits.iter().any(|hit| hit.label == agc::runtime::ENDOFJOB),
+        "never reached ENDOFJOB:\n{}",
         observation.transcript
     );
     assert_eq!(observation.restarts, [], "restarted after EXIT:\n{}", observation.transcript);
@@ -421,7 +421,7 @@ fn exit_idles_without_restarting() {
 
 /// For code with no branches or calls (so `wrap`, which has no check), the LIR's static cost
 /// (each instruction once, as the `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
-/// against yaAGC: from `SYSMAIN` to `SYSDONE` is the start code's `TC` into `main`, then `main`.
+/// against yaAGC: from `main`'s entry to `ENDOFJOB`, where its `done` goes, is `main`.
 #[test]
 fn straight_line_cost_matches_yaagc() {
     straight_line_cost(
@@ -476,33 +476,42 @@ fn straight_line_vec_cost_matches_yaagc() {
     );
 }
 
+/// The label `main`'s entry is at: where `MAIN`'s start state goes, the first thing the job runs.
+fn main_entry(compilation: &moonshot::Compilation) -> String {
+    let point = compilation.restart_points().iter().find(|point| point.name == "main.entry");
+    point.expect("main has an entry").labels[0].clone()
+}
+
 fn straight_line_cost(name: &str, source: &str) {
     let Some(toolchain) = locate_toolchain() else { return };
     let compilation = moonshot::compile_source(&format!("{name}.moon"), source, moonshot::Options::default());
     let lir = compilation
         .lir()
         .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
-    let expected = u64::from(agc::Op::Tcf.cost() + compiler::lir::cost(&lir.instances[lir.main].items));
+    let main = lir.jobs[0].resume.start();
+    let compiler::lir::Label::Entry(main) = main else {
+        unreachable!("a job starts at a state")
+    };
+    let expected = u64::from(compiler::lir::cost(&lir.instances[main].items));
+    let entry = main_entry(&compilation);
 
     let assembly = compilation.assembly().expect("it compiles");
     let dir = WorkDir::new(name).unwrap();
-    let script = Script::for_seconds(0.1)
-        .point(agc::runtime::SYSMAIN)
-        .point(agc::runtime::SYSDONE);
+    let script = Script::for_seconds(0.1).point(&entry).point(agc::runtime::ENDOFJOB);
     let observation = toolchain
         .assemble(assembly, &dir, name)
         .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &script))
         .unwrap_or_else(|e| panic!("{e:#}"));
     let measured = observation
-        .code_cycles_between(agc::runtime::SYSMAIN, agc::runtime::SYSDONE)
-        .unwrap_or_else(|| panic!("didn't go from SYSMAIN to SYSDONE:\n{}", observation.transcript));
-    eprintln!("{name}: {measured} MCT from SYSMAIN to SYSDONE");
+        .code_cycles_between(&entry, agc::runtime::ENDOFJOB)
+        .unwrap_or_else(|| panic!("didn't go from main's entry to ENDOFJOB:\n{}", observation.transcript));
+    eprintln!("{name}: {measured} MCT from main's entry to ENDOFJOB");
     assert_eq!(measured, expected, "{}", compilation.dump(compiler::Stage::Lir).unwrap());
 }
 
 /// What each way of handling a failure costs, on the path that fits and the one that doesn't:
 /// the table in docs/ir.md ("What checks cost"), measured on yaAGC. Each case is one statement, and
-/// its cost is the run from `SYSMAIN` to `SYSDONE` less the same program without it. A failing
+/// its cost is the run from `main`'s entry to `ENDOFJOB` less the same program without it. A failing
 /// case runs under `continue`, so it includes `CHKFAIL` recording its first code.
 ///
 /// The second table is checks range analysis proved can't fail, on ranged variables: each lowers
@@ -561,16 +570,15 @@ fn check_costs_match_yaagc() {
             .assembly()
             .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
         let dir = WorkDir::new(name).unwrap();
-        let script = Script::for_seconds(0.1)
-            .point(agc::runtime::SYSMAIN)
-            .point(agc::runtime::SYSDONE);
+        let entry = main_entry(&compilation);
+        let script = Script::for_seconds(0.1).point(&entry).point(agc::runtime::ENDOFJOB);
         let observation = toolchain
             .assemble(assembly, &dir, name)
             .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &script))
             .unwrap_or_else(|e| panic!("{e:#}"));
         observation
-            .code_cycles_between(agc::runtime::SYSMAIN, agc::runtime::SYSDONE)
-            .unwrap_or_else(|| panic!("{name} didn't go from SYSMAIN to SYSDONE:\n{}", observation.transcript))
+            .code_cycles_between(&entry, agc::runtime::ENDOFJOB)
+            .unwrap_or_else(|| panic!("{name} didn't go from main's entry to ENDOFJOB:\n{}", observation.transcript))
     };
     let mut wrong = Vec::new();
     for (table, prelude, setup, cases) in [("check_cost", "", SETUP, CASES), ("proven_cost", TYPES, RANGED, PROVEN)] {

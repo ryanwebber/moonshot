@@ -8,7 +8,7 @@
 # Every step is idempotent or saved, so with one GOJAM anywhere the run ends with COUNTA 5,
 # COUNTB 5, TDONE 1 and one fresh start (BOOTS 1), or two if the GOJAM came during the first.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

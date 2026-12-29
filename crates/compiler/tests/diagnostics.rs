@@ -88,3 +88,35 @@ fn a_syntax_error_stops_before_resolution() {
     assert!(rendered.starts_with("error[E0002]: unexpected `;`"), "{rendered}");
     assert!(!rendered.contains("E0104"), "{rendered}");
 }
+
+/// A chain of `states` states after `main`, each going to the next, the last `done`.
+fn chain(states: usize) -> String {
+    let mut text = String::from("state main () { goto s1; }\n");
+    for i in 1..states {
+        text.push_str(&format!("state s{i} () {{ goto s{}; }}\n", i + 1));
+    }
+    text.push_str(&format!("state s{states} () {{ done; }}\n"));
+    text
+}
+
+/// A job's resume word holds its restart point's number, which stays below `JSNEW`: 8191 points
+/// compile, and the 8192nd is an error at the state that has it, never a word that wraps.
+#[test]
+fn a_job_has_at_most_8191_restart_points() {
+    assert_eq!(render(&chain(8190)), "");
+    let rendered = render(&chain(8191));
+    assert_eq!(
+        rendered,
+        indoc! {"
+            error[E0817]: the job `MAIN` has 8192 restart points, and a job has at most 8191
+                --> main.moon:8192:7
+                 |
+            8192 | state s8191 () { done; }
+                 |       ^^^^^ `s8191` is the first state past them
+                 |
+                 = note: a restart point is each state's entry, arms and waits too: its number is the job's resume word, which stays below `JSNEW`, 8192
+
+            error: could not compile: 1 error
+        "}
+    );
+}

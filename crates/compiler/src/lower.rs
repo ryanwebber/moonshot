@@ -35,8 +35,8 @@ use crate::{
     analysis::ranges::{Facts, Point},
     hir::{ArithOp, CmpOp, Guard, RuntimeState},
     lir::{
-        CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, GROUP, InstanceId, Item, Label, Lir, LirBody, Operand, Phase,
-        RestartTable, SlotRef, SlotUse, StartLabel,
+        self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Job, Label, Lir, LirBody, Operand,
+        ResumeTable, Row, SlotRef, SlotUse,
     },
     mir::{
         self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
@@ -49,7 +49,7 @@ use crate::{
 /// [`alarm::ANALYSIS_WRONG`](crate::alarm::ANALYSIS_WRONG) where the analysis was wrong (see
 /// `Lowerer::verify`).
 ///
-/// A program with more restart points than its restart group has phases for is an error
+/// A job with more restart points than its resume word numbers below `JSNEW` is an error
 /// (E0817).
 pub fn lower(
     mir: &Mir,
@@ -62,51 +62,39 @@ pub fn lower(
     let mut pool = Pool::default();
     // One instance per body, until phase 4 gives subs one per context.
     let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
-    // The restart points, each with its phase, the next after the one before: `SYSMAIN`, then
-    // each state's entry, in body order, then the abort state's if a `goto abort` enters it, and
-    // last `SYSEXIT`, where a restart after `done` goes.
-    let aborts = mir.bodies.iter().any(|body| {
-        body.blocks.iter().any(|b| {
-            matches!(
-                b.term,
-                Terminator::GotoRuntime {
-                    state: RuntimeState::Abort,
-                    ..
-                }
-            )
-        })
-    });
-    let states: Vec<BodyId> = mir.bodies.ids().filter(|&b| mir.bodies[b].kind == BodyKind::State).collect();
-    let points = std::iter::once(Label::Start(StartLabel::Main))
-        .chain(states.iter().map(|&b| Label::Entry(instance_of[b])))
-        .chain(aborts.then_some(Label::Start(StartLabel::Abort)))
-        .chain(std::iter::once(Label::Start(StartLabel::Exit)))
+    // Each job's restart points: its start, then each other state's entry, in body order. Every
+    // state is `MAIN`'s until a second job is lowered.
+    let [main] = &mir.jobs[..] else {
+        unreachable!("only MAIN is lowered")
+    };
+    let states: Vec<BodyId> = std::iter::once(main.start)
+        .chain(
+            mir.bodies
+                .ids()
+                .filter(|&b| b != main.start && mir.bodies[b].kind == BodyKind::State),
+        )
         .collect();
-    let restarts = RestartTable::new(points).map_err(|too_many| {
-        // `SYSMAIN` comes before the states, and the abort state and `SYSEXIT` after them: the
-        // first state without a phase is where the program has too many.
-        let fit = RestartTable::MAX_POINTS - 2 - usize::from(aborts);
-        let state = &mir.bodies[states[fit]];
+    let resume = ResumeTable::new(states.iter().map(|&b| Label::Entry(instance_of[b])).collect()).map_err(|too_many| {
+        let state = &mir.bodies[states[usize::from(lir::Point::MAX.number())]];
         diagnostics.emit(
             Diagnostic::error(
                 Code::TooManyRestartPoints,
                 format!(
-                    "the program has {} restart points, and its restart group has phases for {}",
+                    "the job `{}` has {} restart points, and a job has at most {}",
+                    interner.get(main.name),
                     too_many.points,
-                    RestartTable::MAX_POINTS
+                    lir::Point::MAX.number()
                 ),
                 state.span,
-                format!("`{}` is the first state without one", interner.get(state.name)),
+                format!("`{}` is the first state past them", interner.get(state.name)),
             )
-            .with_note(
-                "a restart point is the start, each state's entry (arms and waits too), the abort state if a `goto abort` enters it, and the end",
-            ),
+            .with_note("a restart point is each state's entry, arms and waits too: its number is the job's resume word, which stays below `JSNEW`, 8192"),
         )
     })?;
-    let (ended, _) = restarts.iter().last().expect("the end is a restart point");
+    let row = Row::MAIN;
     let program = Program {
         instance_of: &instance_of,
-        phases: restarts.iter().map(|(phase, label)| (label, phase)).collect(),
+        points: resume.iter().map(|(point, label)| (label, (row, point))).collect(),
     };
     let instances = mir
         .bodies
@@ -123,64 +111,47 @@ pub fn lower(
             }
         })
         .collect();
-
-    // The job starts by entering main, without a save: until a save changes the phase, a restart
-    // starts the job again at `SYSMAIN`, which enters main afresh just the same.
-    let main = mir.main;
-    let mut start = vec![Item::Label(Label::Start(StartLabel::Main))];
-    start.push(insn(Op::Tcf, Operand::Label(Label::Entry(instance_of[main])), None));
-    // `done` saves the phase whose restart point is `SYSEXIT`: the job is gone, and a restart
-    // ends the program again rather than running the job. (With more than one job, phase 4 will
-    // make it phase 0, which ends the group, and `ENDOFJOB`.)
-    start.push(Item::Label(Label::Start(StartLabel::Done)));
-    start.extend(save(Label::Start(StartLabel::DoneSave), None));
-    // The abort state: the program's safe state, which a restart runs again, and then the end.
-    // (Phase 4 makes it P00: the groups ended, and the computer idle.)
-    if aborts {
-        start.extend([
-            Item::Label(Label::Start(StartLabel::Abort)),
-            insn(Op::Tc, Operand::Runtime(Symbol::Progsafe), None),
-        ]);
-    }
-    start.extend([
-        Item::Label(Label::Start(StartLabel::Exit)),
-        insn(Op::Tc, Operand::Runtime(Symbol::Exit), None),
-        Item::Label(Label::Start(StartLabel::DoneSave)),
-        insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), None),
-        Item::Data(ended.word()),
-        insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), None),
-    ]);
+    let jobs = vec![Job {
+        name: main.name,
+        row,
+        priority: main.priority,
+        resume,
+    }];
     Ok(Lir {
-        main: instance_of[main],
         instances,
-        start,
-        restarts,
+        jobs,
         consts: pool.consts,
     })
 }
 
-/// A journaled save through `SAVE` (docs/runtime.md section 4), at a checkpoint: the runtime
-/// marks the save pending, runs `routine`, and clears it, and a restart in the middle runs the
-/// routine again.
-fn save(routine: Label, span: Option<Span>) -> [Item; 5] {
+/// A save at a checkpoint, between two tests of the job's own word (proposal jobs-and-scheduler,
+/// 3.3): under `INHINT`, a job a select or an abort has stopped ends at `OWNWORD` before saving,
+/// or after its own save stopped it; else `SAVE` marks the save pending, runs `routine` and clears
+/// it, and a restart in the middle runs the routine again. Then the new state starts.
+fn save(routine: Label, row: Row, entry: Label, span: Span) -> [Item; 10] {
     [
         insn(Op::Inhint, Operand::None, span),
+        insn(Op::Tc, Operand::Runtime(Symbol::Ownword), span),
+        Item::Data(row.word()),
         insn(Op::Caf, Operand::Cadr(routine), span),
         insn(Op::Tc, Operand::Runtime(Symbol::Save), span),
-        Item::Data(Word::from_bits(GROUP)),
+        Item::Data(row.word()),
+        insn(Op::Tc, Operand::Runtime(Symbol::Ownword), span),
+        Item::Data(row.word()),
         insn(Op::Relint, Operand::None, span),
+        insn(Op::Tcf, Operand::Label(entry), span),
     ]
 }
 
-fn insn(op: Op, operand: Operand, span: Option<Span>) -> Item {
+fn insn(op: Op, operand: Operand, span: Span) -> Item {
     Item::Insn { op, operand, span }
 }
 
 /// What lowering a body needs to know of the others.
 struct Program<'a> {
     instance_of: &'a IndexVec<BodyId, InstanceId>,
-    /// Each restart point's phase word, which the save routine before it changes to.
-    phases: HashMap<Label, Phase>,
+    /// Each state entry's job and restart point, which a save routine into it writes.
+    points: HashMap<Label, (Row, lir::Point)>,
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
@@ -304,15 +275,9 @@ fn lower_body(
         block: BlockId::new(0),
         gotos: Vec::new(),
     };
-    // A sub's prologue keeps its return address. A state is never called, so has none; a wait
-    // sleeps until its parameter, entered by a `goto` or by a restart, which so sleeps again for
-    // what is left of the wait (proposal state-exits, 8).
+    // A sub's prologue keeps its return address. A state is never called, so has none.
     if body.kind == BodyKind::Sub {
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
-    }
-    if let Some(wakes_at) = body.wakes_at {
-        l.emit(Op::Dca, l.frame(FrameSlot::Mir(wakes_at)), body.span);
-        l.emit(Op::Tc, Operand::Runtime(Symbol::Sleepunt), body.span);
     }
 
     let order: Vec<BlockId> = body.blocks.ids().filter(|&b| facts.live(id, b)).collect();
@@ -335,17 +300,17 @@ fn lower_body(
     }
     // A trap records the analysis's mistake, then goes where the edge went: under `continue` the
     // program goes on as it would without the analysis. A block the analysis found no path to
-    // isn't compiled, so an edge to one ends the program instead.
+    // isn't compiled, so an edge to one ends the job instead.
     for (label, target, span) in std::mem::take(&mut l.traps) {
         l.place(label);
         l.emit(Op::Tc, Operand::Runtime(Symbol::Chkfail), span);
         l.items.push(Item::Data(Word::from_bits(ANALYSIS_WRONG)));
         let to = if facts.live(id, target) {
-            l.block_label(target)
+            Operand::Label(l.block_label(target))
         } else {
-            Label::Start(StartLabel::Exit)
+            Operand::Runtime(Symbol::Endofjob)
         };
-        l.emit(Op::Tcf, Operand::Label(to), span);
+        l.emit(Op::Tcf, to, span);
     }
 
     for block in std::mem::take(&mut l.gotos) {
@@ -399,7 +364,7 @@ fn const_words(c: Const, types: &Types) -> Words {
 
 impl Lowerer<'_> {
     fn emit(&mut self, op: Op, operand: Operand, span: Span) {
-        self.items.push(insn(op, operand, Some(span)));
+        self.items.push(insn(op, operand, span));
     }
 
     fn frame(&self, slot: FrameSlot) -> Operand {
@@ -1244,30 +1209,33 @@ impl Lowerer<'_> {
                 self.emit(Op::Return, Operand::None, *span);
             }
             Terminator::Done { span } => {
+                // The job ends: `ENDOFJOB` writes 0 in its word, so a restart leaves it ended.
                 self.place(Label::Checkpoint(self.instance, self.block));
-                self.emit(Op::Tcf, Operand::Label(Label::Start(StartLabel::Done)), *span);
+                self.emit(Op::Tcf, Operand::Runtime(Symbol::Endofjob), *span);
             }
             Terminator::GotoState { state, span, .. } => {
                 // A checkpoint: the save writes the new state's parameters and makes its entry
-                // the restart point; then the new state starts.
+                // the job's restart point; then the new state starts.
                 self.place(Label::Checkpoint(self.instance, self.block));
                 self.gotos.push(self.block);
-                self.items.extend(save(Label::Save(self.instance, self.block), Some(*span)));
-                self.emit(Op::Tcf, Operand::Label(Label::Entry(self.instance_of[*state])), *span);
+                let entry = Label::Entry(self.instance_of[*state]);
+                let (row, _) = self.program.points[&entry];
+                self.items
+                    .extend(save(Label::Save(self.instance, self.block), row, entry, *span));
             }
             Terminator::GotoRuntime {
                 state: RuntimeState::Abort,
                 alarm,
                 span,
             } => {
-                // Like a `goto`: staging, for the alarm the save records (runtime/abort.agc),
-                // then the save into the abort state, which then starts.
+                // The whole program aborts (runtime/abort.agc): under `INHINT`, `ABTSTAGE` stages
+                // the alarm, and `ABTGO` sets `ABTALL` and restarts, which records it once, runs
+                // the program's safe state and ends every job and task.
                 self.place(Label::Checkpoint(self.instance, self.block));
+                self.emit(Op::Inhint, Operand::None, *span);
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Abtstage), *span);
                 self.items.push(Item::Data(Word::from_bits(alarm.get())));
-                self.gotos.push(self.block);
-                self.items.extend(save(Label::Save(self.instance, self.block), Some(*span)));
-                self.emit(Op::Tcf, Operand::Label(Label::Start(StartLabel::Abort)), *span);
+                self.emit(Op::Tcf, Operand::Runtime(Symbol::Abtgo), *span);
             }
             Terminator::GotoRuntime {
                 state: RuntimeState::Restart,
@@ -1284,27 +1252,15 @@ impl Lowerer<'_> {
     }
 
     /// The save routine of the `goto` that ends `block`, after the state's code: each argument
-    /// goes to its new state's parameter; then the phase becomes the one whose restart enters the new state. It runs
-    /// under `INHINT`, and again if a restart interrupts it, so it only copies, from what this
-    /// state's body left, which nothing changes until the new state starts: a `goto` to itself
-    /// reads no parameter it writes (MIR's rule), and copies none as itself. A `goto abort`'s
-    /// copies what its staging left into `FAILREG`.
+    /// goes to its new state's parameter; then the job's resume word gets the restart point of the
+    /// new state's entry. It runs under `INHINT`, and again if a restart interrupts it, so it only
+    /// copies, from what this state's body left, which nothing changes until the new state starts:
+    /// a `goto` to itself reads no parameter it writes (MIR's rule), and copies none as itself.
     fn save_routine(&mut self, block: BlockId) {
-        let (state, args, span) = match &self.body.blocks[block].term {
-            Terminator::GotoState { state, args, span } => (*state, args, *span),
-            Terminator::GotoRuntime {
-                state: RuntimeState::Abort,
-                span,
-                ..
-            } => {
-                self.place(Label::Save(self.instance, block));
-                self.emit(Op::Tc, Operand::Runtime(Symbol::Abtcomit), *span);
-                let phase = self.program.phases[&Label::Start(StartLabel::Abort)];
-                self.phase_change(phase, *span);
-                return;
-            }
-            _ => unreachable!("a save routine is a goto's"),
+        let Terminator::GotoState { state, args, span } = &self.body.blocks[block].term else {
+            unreachable!("a save routine is a goto's")
         };
+        let (state, span) = (*state, *span);
         self.place(Label::Save(self.instance, block));
         let target = self.instance_of[state];
         let to = |slot| {
@@ -1321,17 +1277,11 @@ impl Lowerer<'_> {
                 self.copy(arg, dst, span);
             }
         }
-        let phase = self.program.phases[&Label::Entry(target)];
-        self.phase_change(phase, span);
-    }
-
-    /// The end of a save routine: the phase change to `phase`, and back to `SAVE`.
-    fn phase_change(&mut self, phase: Phase, span: Span) {
-        self.items.extend([
-            insn(Op::Tc, Operand::Runtime(Symbol::Phschngx), Some(span)),
-            Item::Data(phase.word()),
-            insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), Some(span)),
-        ]);
+        let (row, point) = self.program.points[&Label::Entry(target)];
+        let point = self.pool.get(Words::Single(point.word()));
+        self.emit(Op::Caf, point, span);
+        self.emit(Op::Ts, Operand::ResumeWord(row), span);
+        self.emit(Op::Tcf, Operand::Runtime(Symbol::Swreturn), span);
     }
 
     /// Branches on `l op r`, two numbers of one type or two `bool`s, going to `then` by the jump
@@ -1431,7 +1381,10 @@ mod tests {
         let c = compile(sources, entry, options);
         assert!(!c.has_errors(), "{}", c.render_diagnostics());
         let lir = c.lir.as_ref().expect("it lowers");
-        let items = &lir.instances[lir.main].items;
+        let Label::Entry(main) = lir.jobs[0].resume.start() else {
+            unreachable!("a job starts at a state's entry")
+        };
+        let items = &lir.instances[main].items;
         items
             .windows(2)
             .filter_map(|pair| match pair {

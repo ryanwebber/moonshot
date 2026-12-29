@@ -4,7 +4,7 @@
 # due, so it runs and crashes again. The runtime lets RSTLIMIT (3) such restarts by, and the next
 # disarms TSK1 through the abort path with alarm 1110; with nothing left the run ends at EXIT.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

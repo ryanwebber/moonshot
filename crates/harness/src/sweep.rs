@@ -18,6 +18,13 @@ pub const STRIDE: u64 = 64;
 pub const BEFORE: u64 = 4;
 pub const AFTER: u64 = 4;
 
+/// The runtime's labels where restarts are decided: the end of the restart walk, a save and the
+/// own-word tests either side of it, a sleep, the scheduler choosing a job, the timer list, a task
+/// and a job ending. A sampled sweep takes the cycles either side of each hit of these too.
+pub const NEAR: [&str; 9] = [
+    "RSTGO", "SAVE", "OWNWORD", "SLEEPJOB", "CHANJOB", "TMRLINK", "T3RUPT", "TASKOVER", "ENDOFJOB",
+];
+
 /// Whether `MOONSHOT_SWEEP=full` asks for every cycle.
 pub fn full() -> bool {
     std::env::var("MOONSHOT_SWEEP").is_ok_and(|value| value == "full")

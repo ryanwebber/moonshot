@@ -2,7 +2,7 @@
 # and saves it, ten times; the test GOJAMs after each save but the last. Each restart resumes
 # MAIN at its start, as its word stays 1, and the save it made zeroed its count.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

@@ -49,7 +49,7 @@ fn mir() {
     assert_eq!(
         dump(Stage::Mir),
         indoc! {"
-            body0: state main()  // main
+            body0: state main()  // start of job MAIN
                 s0: int  // local a
                 s1: int  // temp
                 s2: int  // temp
@@ -101,7 +101,7 @@ fn lir() {
                 XCH i2.s0
                 TC i2
               i0.bb0.checkpoint:
-                TCF SYSDONE
+                TCF ENDOFJOB
             i1: sub twice  // body1, frame: 4 words, every instruction once: 22 MCT
               i1:
                 EXTEND QXCH i1.ra
@@ -126,25 +126,9 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
-            start:
-              SYSMAIN:
-                TCF i0
-              SYSDONE:
-                INHINT
-                CAF CADR(SYSSAVE0)
-                TC SAVE
-                OCT 00001
-                RELINT
-              SYSEXIT:
-                TC EXIT
-              SYSSAVE0:
-                TC PHSCHNGX
-                OCT 00071
-                TCF SWRETURN
-            restarts:
-              OCT 00031 -> SYSMAIN
-              OCT 00051 -> i0
-              OCT 00071 -> SYSEXIT
+            jobs:
+              row 1 MAIN, priority 20:
+                1 -> i0
             consts:
               k0 = 1
               k1 = 2
@@ -152,7 +136,7 @@ fn lir() {
     );
 }
 
-/// The code the compiler generates: the two `CODE GENERATION` sections of the output, which hold
+/// The code the compiler generates: the three `CODE GENERATION` sections of the output, which hold
 /// the workspace (erasable) and the code, start code and constants (fixed). The runtime around
 /// them is `crates/compiler/src/program.agc.in`, copied as it is.
 #[test]
@@ -168,10 +152,16 @@ fn assembly() {
         .skip(1)
         .map(|section| section.split(END).next().unwrap().trim_matches('\n'))
         .collect();
-    assert_eq!(sections.len(), 2, "{assembly}");
+    assert_eq!(sections.len(), 3, "{assembly}");
     assert_eq!(
         sections.join("\n\n# ...\n\n") + "\n",
         indoc! {"
+            JWORD		ERASE
+            J0001		EQUALS	JWORD
+            JSAVE		ERASE	+1D
+            JCOUNT		ERASE
+            SLOT0001	ERASE	+15D		# MAIN'S SLOT
+
             # WORKSPACE :: STATE main (main.moon:1:7)
             W0000000	ERASE		# LOCAL 'a' (+0)
             		ERASE		# TEMPORARY (+1)
@@ -186,6 +176,16 @@ fn assembly() {
             # WORKSPACE :: SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
             W0000002	ERASE		# RETURN ADDRESS (+0)
             		ERASE		# PARAMETER 'value' (+1)
+
+            # ...
+
+            JOBTAB		EQUALS
+            		DEC	20		# ROW 1: MAIN
+            		ADRES	SLOT0001
+            		DEC	1
+            		GENADR	R0001
+            		EBANK=	LST1
+            R0001		2CADR	S0000000	# POINT 1
 
             # ...
 
@@ -206,7 +206,7 @@ fn assembly() {
             		XCH	W0000002 + 1
             		TC	F0000002
             		# done;
-            P0000000	TCF	SYSDONE
+            P0000000	TCF	ENDOFJOB
 
             # SUB twice (main.moon:7:5)
             		# sub twice(n: int) -> int {
@@ -242,23 +242,9 @@ fn assembly() {
             		QXCH	W0000002 + 0
             		RETURN
 
-            SYSMAIN		TCF	S0000000
-            SYSDONE		INHINT
-            		CAF	CADRS + 0
-            		TC	SAVE
-            		OCT	00001
-            		RELINT
-            SYSEXIT		TC	EXIT
-            SYSSAVE0	TC	PHSCHNGX
-            		OCT	00071
-            		TCF	SWRETURN
-
             # CONSTANT POOL
             CONSTS		OCT	00001		# 1
             		OCT	00002		# 2
-
-            # THE SAVE ROUTINES, FOR SAVE
-            CADRS		CADR	SYSSAVE0
         "}
     );
 }

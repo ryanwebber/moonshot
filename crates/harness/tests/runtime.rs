@@ -1,11 +1,10 @@
 //! Assembly tests of the runtime (`runtime/`), one program each in `tests/runtime/`. They don't
 //! depend on the compiler.
 
-use std::ops::RangeInclusive;
 use std::path::Path;
 
 use agc::runtime::{Symbol, SymbolKind};
-use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir, sweep};
+use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
 
@@ -56,190 +55,12 @@ fn run(name: &str, script: &Script) -> Option<Observation> {
     }
 }
 
-/// The fresh start runs the program's PROGSTRT, whose job runs once. Power-up is a fresh start but
-/// not a failure, so FAILREG stays empty: Luminary records alarm 1107 for it.
-#[test]
-fn boots_and_runs_the_first_job() {
-    let script = Script::to_exit().read("RUNS").read("REDOCTR").read("FAILREG");
-    let Some(observation) = run("boot", &script) else { return };
-    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
-    assert_eq!(observation.value("RUNS").unwrap().bits(), 1);
-    assert_eq!(observation.value("FAILREG").unwrap().bits(), 0, "FAILREG");
-    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
-}
-
-/// MCTs in one Waitlist tick (10 ms), the resolution of a delay.
-fn tick() -> u64 {
-    cycles(0.01)
-}
-
-/// A task put on the Waitlist for 0.5 s runs 0.5 s later.
-#[test]
-fn waitlist_runs_a_task_after_its_delay() {
-    let script = Script::to_exit().point("SCHEDULD").point("TASK1");
-    let Some(observation) = run("waitlist", &script) else { return };
-    let delay = observation.cycles_between("SCHEDULD", "TASK1").expect("TASK1 never ran");
-    assert!(delay.abs_diff(cycles(0.5)) <= tick(), "delay {delay} MCTs");
-}
-
-/// DELAYJOB puts a job to sleep and the Waitlist wakes it 0.3 s later.
-#[test]
-fn delayjob_sleeps_and_wakes() {
-    let script = Script::to_exit().point("ASLEEP").point("AWAKE");
-    let Some(observation) = run("sleep", &script) else { return };
-    let delay = observation.cycles_between("ASLEEP", "AWAKE").expect("the job never woke");
-    assert!(delay.abs_diff(cycles(0.3)) <= tick(), "delay {delay} MCTs");
-}
-
-/// The Executive runs the highest priority first, and changes to a higher one at CCS NEWJOB.
-#[test]
-fn executive_runs_jobs_by_priority() {
-    let labels = ["HIJOB", "LOJOB", "MIDJOB", "LOJOB2"];
-    let script = labels.iter().fold(Script::to_exit(), |script, label| script.point(*label));
-    let Some(observation) = run("priorities", &script) else {
-        return;
-    };
-    let order: Vec<&str> = observation.hits.iter().map(|hit| hit.label.as_str()).collect();
-    assert_eq!(order, [&labels[..], &["EXIT"]].concat());
-}
-
-/// A GOJAM restarts every active group from its phase, by each of PHASCHNG's forms, without
-/// falling back to a fresh start.
-#[test]
-fn restart_resumes_every_group() {
-    let counters = ["BOOTS", "R1", "R2", "R3", "R4", "R4T", "R5", "R6"];
-    let script = counters
-        .iter()
-        .fold(Script::to_exit().max_seconds(1.0), |script, counter| script.read(*counter))
-        .at(
-            When::Point {
-                label: "READY".into(),
-                hit: 1,
-            },
-            Action::Gojam,
-        );
-    let Some(observation) = run("groups", &script) else { return };
-    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
-    let values: Vec<(&str, u16)> = counters
-        .iter()
-        .map(|counter| (*counter, observation.value(counter).unwrap().bits()))
-        .collect();
-    // R6 counts SETUP's first pass too.
-    let expected = [
-        ("BOOTS", 1),
-        ("R1", 1),
-        ("R2", 1),
-        ("R3", 1),
-        ("R4", 1),
-        ("R4T", 1),
-        ("R5", 1),
-        ("R6", 2),
-    ];
-    assert_eq!(values, expected);
-}
-
-/// Adaptation 1: PHSCHNGX changes phase without releasing interrupts, so a save can do its
-/// copy and its phase change under one INHINT. Luminary's PHASCHNG always ends with RELINT.
-#[test]
-fn phschngx_leaves_interrupts_inhibited() {
-    let script = Script::to_exit().read("SEEN").read("PHASE1").read("-PHASE1");
-    let Some(observation) = run("phschngx", &script) else { return };
-    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
-    assert_eq!(observation.value("SEEN").unwrap().bits(), 1, "the task ran inside the INHINT");
-    let phase = observation.value("PHASE1").unwrap().bits();
-    assert_eq!((phase, observation.value("-PHASE1").unwrap().bits()), (1, !phase & 0o77777));
-}
-
-/// Adaptation 2: a GOJAM between the PHASE and -PHASE writes of a save's phase change redoes
-/// the save, so the job restarts in its new state. Luminary sees the pair disagree, raises
-/// alarm 1107 and makes a fresh start.
-#[test]
-fn gojam_in_a_save_redoes_it() {
-    let script = ["BOOTS", "OUT", "ENTERED", "SAVE1"]
-        .iter()
-        .fold(Script::to_exit(), |script, symbol| script.read(*symbol))
-        .at(
-            // Hit 1 is JOB1's own PHASCHNG to 1.1; hit 2 is SAV1's PHSCHNGX.
-            When::Point {
-                label: "BELOW1".into(),
-                hit: 2,
-            },
-            Action::Gojam,
-        );
-    let Some(observation) = run("save", &script) else { return };
-    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
-    let value = |symbol| observation.value(symbol).unwrap().bits();
-    assert_eq!(value("BOOTS"), 1, "a fresh start");
-    assert_eq!((value("OUT"), value("ENTERED"), value("SAVE1")), (5, 1, 0));
-}
-
-/// A task's save doesn't disturb a job it interrupts in the middle of a BANKCALL: SAVE keeps
-/// the job's BUF2 across the SWCALL to the save routine. Without that the job returns into
-/// SAVE and the run goes astray.
-#[test]
-fn a_task_save_keeps_the_jobs_bankcall() {
-    let script = Script::to_exit().max_seconds(1.0).read("TICKS").read("CALLS");
-    let Some(observation) = run("tasksave", &script) else { return };
-    assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
-    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
-    assert_eq!(observation.value("TICKS").unwrap().bits(), 10);
-    assert!(observation.value("CALLS").unwrap().bits() > 10);
-}
-
-/// Adaptation 3: a group that keeps restarting with no save in between escalates to an abort
-/// on the restart after RSTLIMIT (3): the program's PROGSAFE, then POODOO with alarm 1110.
-/// Luminary restarts it for ever.
-#[test]
-fn a_restart_loop_escalates_to_an_abort() {
-    let script = ["BOOTS", "RUNS", "SAFES", "FAILREG", "FAILREG1", "FAILREG2"]
-        .iter()
-        .fold(Script::to_exit().max_seconds(0.5), |script, symbol| script.read(*symbol));
-    let Some(observation) = run("escalate", &script) else { return };
-    let value = |symbol| observation.value(symbol).unwrap().bits();
-    assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
-    assert_eq!((value("BOOTS"), value("RUNS"), value("SAFES")), (1, 4, 1));
-    let alarms = ["FAILREG", "FAILREG1", "FAILREG2"].map(value);
-    assert_eq!(alarms, [0o1110, 0, 0]);
-}
-
-/// Restarts with a save in between never escalate, however many there are: the 1202 case.
-#[test]
-fn restarts_with_progress_never_escalate() {
-    let script = ["BOOTS", "SAFES", "VALUE"]
-        .iter()
-        .fold(Script::to_exit(), |script, symbol| script.read(*symbol));
-    let Some(observation) = run("progress", &script) else { return };
-    let value = |symbol| observation.value(symbol).unwrap().bits();
-    assert_eq!(observation.restarts.len(), 29, "{:?}", observation.restarts);
-    assert_eq!((value("BOOTS"), value("SAFES"), value("VALUE")), (1, 0, 30));
-}
-
-/// Adaptation 3, for a fresh start: a restart in the middle of PROGSTRT starts it again, and a
-/// fresh start that never finishes aborts after RSTLIMIT (3) more tries, with alarm 1110, rather
-/// than restarting for ever. Luminary restarts whatever groups PROGSTRT had set up so far, here
-/// none, and idles.
-#[test]
-fn a_fresh_start_that_never_finishes_aborts() {
-    let script = ["BOOTS", "FAILREG", "FAILREG1", "FAILREG2"]
-        .iter()
-        .fold(Script::to_exit().max_seconds(0.5), |script, symbol| script.read(*symbol));
-    let Some(observation) = run("fsloop", &script) else { return };
-    let value = |symbol| observation.value(symbol).unwrap().bits();
-    assert_eq!(value("BOOTS"), 4, "the fresh start and 3 more");
-    assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
-    assert!(observation.restarts.iter().all(|restart| restart.alarm == Some(0o4)));
-    assert_eq!(["FAILREG", "FAILREG1", "FAILREG2"].map(value), [0o1110, 0, 0]);
-}
-
 /// Adaptation 4: the program's T5RUPT task runs every period, and on after a restart. Luminary's
 /// restart hands T5RUPT back to DAPIDLER, which only idles.
 #[test]
 fn the_t5rupt_task_runs_on_after_a_restart() {
     let gojam = cycles(0.2);
-    let script = Script::to_exit()
-        .max_seconds(0.5)
-        .point("T5TASK")
-        .at(When::Cycle(gojam), Action::Gojam);
+    let script = Script::for_seconds(0.5).point("T5TASK").at(When::Cycle(gojam), Action::Gojam);
     let Some(observation) = run("t5", &script) else { return };
     assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
     let runs: Vec<u64> = observation
@@ -259,7 +80,8 @@ fn the_t5rupt_task_runs_on_after_a_restart() {
 #[test]
 fn a_label_the_runtime_has_fails_to_assemble() {
     let Ok(toolchain) = Toolchain::locate() else { return };
-    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/runtime/boot.agc")).unwrap()
+    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/runtime/jobs-boot.agc"))
+        .unwrap()
         + "\n\t\tBANK\t05\nLOW2\t\tOCT\t0\n";
     let dir = WorkDir::new("duplicated").unwrap();
     let error = toolchain.assemble(&source, &dir, "duplicated").unwrap_err();
@@ -313,86 +135,17 @@ fn failed_checks_go_on_and_fill_failreg() {
     assert_eq!(["FAILREG", "FAILREG1", "FAILREG2"].map(value), [0o3001, 0o3002, 0o43004]);
 }
 
-/// With CHKPOL 0, a failed check records its code and ends the program at EXIT.
+/// With CHKPOL 0, a failed check aborts the program: it records its code, runs the safe state
+/// once, ends every job, and the idle loop ends the run at EXIT.
 #[test]
 fn a_failed_check_aborts_to_exit() {
-    let script = Script::to_exit().read("PASSED").read("FAILREG");
+    let script = Script::to_exit().read("PASSED").read("FAILREG").read("SAFES");
     let Some(observation) = run("chkabort", &script) else { return };
     assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
     assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
     assert_eq!(observation.value("PASSED").unwrap().bits(), 0, "the code after the check ran");
     assert_eq!(observation.value("FAILREG").unwrap().bits(), 0o3005);
-}
-
-const SWEEP_COUNTERS: [&str; 4] = ["BOOTS", "COUNTA", "COUNTB", "TDONE"];
-
-fn sweep_script() -> Script {
-    SWEEP_COUNTERS
-        .iter()
-        .fold(Script::to_exit().max_seconds(1.0).point("ENDRSTRT"), |script, counter| {
-            script.read(*counter)
-        })
-}
-
-/// What the Checkpoint C program must end with, disturbed or not: both jobs' counts and the
-/// task's flag, at EXIT after exactly the restarts forced, with `boots` runs of PROGSTRT.
-fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u16>) -> Result<(), String> {
-    if observation.exit.is_none() {
-        return Err(format!("never reached EXIT; restarts {:?}", observation.restarts));
-    }
-    if observation.restarts.len() != gojams {
-        return Err(format!("restarts {:?}", observation.restarts));
-    }
-    let values: Vec<u16> = SWEEP_COUNTERS
-        .iter()
-        .map(|counter| observation.value(counter).map_or(u16::MAX, |word| word.bits()))
-        .collect();
-    if !boots.contains(&values[0]) || values[1..] != [5, 5, 1] {
-        return Err(format!("{SWEEP_COUNTERS:?} are {values:?}"));
-    }
-    Ok(())
-}
-
-/// Where restarts are decided: a sampled sweep takes the cycles either side of each hit of these.
-const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "SAVE", "PHSCHNGX", "TASKOVER", "ENDOFJOB"];
-
-/// Checkpoint C: two jobs and a task, restarted through Luminary's restart tables, survive a GOJAM
-/// at every cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A
-/// GOJAM before the fresh start is done (the first ENDRSTRT) may run PROGSTRT a second time.
-/// Every cycle with `MOONSHOT_SWEEP=full`; otherwise a sample that takes the cycles either side
-/// of each label in [`SWEEP_NEAR`].
-#[test]
-fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
-    let Some(program) = Program::assemble("sweep") else { return };
-    let clean = program
-        .run(&SWEEP_NEAR.iter().fold(sweep_script(), |script, label| script.point(*label)))
-        .unwrap();
-    check_sweep(&clean, 0, 1..=1).unwrap();
-    let fresh_start_done = clean.hits.iter().find(|hit| hit.label == "ENDRSTRT").unwrap().cycle;
-    let end = clean.exit.unwrap();
-
-    let hits: Vec<u64> = clean.hits.iter().map(|hit| hit.cycle).collect();
-    let cycles = sweep::cycles(1..end, &hits);
-    eprintln!("sweeping {} of the {} cycles in 1..{end}", cycles.len(), end - 1);
-    let failures: Vec<String> = sweep::each(&cycles, |cycle| {
-        let script = sweep_script().at(When::Cycle(cycle), Action::Gojam);
-        let boots = if cycle < fresh_start_done { 1..=2 } else { 1..=1 };
-        program
-            .run(&script)
-            .map_err(|e| format!("{e:#}"))
-            .and_then(|observation| check_sweep(&observation, 1, boots))
-    })
-    .into_iter()
-    .filter_map(|(cycle, result)| result.err().map(|e| format!("GOJAM at cycle {cycle}: {e}")))
-    .collect();
-    let shown: Vec<&str> = failures.iter().take(10).map(String::as_str).collect();
-    assert!(
-        failures.is_empty(),
-        "{} of {} GOJAMs in 1..{end} failed, first:\n{}",
-        failures.len(),
-        cycles.len(),
-        shown.join("\n")
-    );
+    assert_eq!(observation.value("SAFES").unwrap().bits(), 1);
 }
 
 /// One `extern` declaration in `runtime/interface.moon`: its label, and its cost if it declares one.

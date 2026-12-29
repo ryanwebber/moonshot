@@ -23,7 +23,7 @@
 //!   line, with a GOJAM forced the `N`th time it reaches `POINT` (or `C` MCTs after), and must
 //!   still do what its `expect:` lines say. `POINT` is one the compiler names (`state.entry`,
 //!   `state.body`, `state.save`: see the compiler's
-//!   `points` module) or a label of the runtime, such as `WAKER`. The GOJAM must happen.
+//!   `points` module) or a label of the runtime, such as `T3WAKE`. The GOJAM must happen.
 //! - `// on-error: abort` or `// on-error: continue`: what a failed check does, the compiler's
 //!   `--on-error` option. Abort without it.
 //!
@@ -509,7 +509,7 @@ mod tests {
         assert!(plan("// expect: A = 1\n// expect-timeout: 2\n").is_err());
         // No header: it must end in `goto $tests::pass`.
         assert_eq!(plan("fn main() {}\n").unwrap().expectation, Expectation::Pass);
-        assert!(plan("// restart-at: WAKER, hit 1\n").is_ok());
+        assert!(plan("// restart-at: T3WAKE, hit 1\n").is_ok());
     }
 
     #[test]
@@ -534,7 +534,7 @@ mod tests {
     fn parses_restart_points() {
         let p = plan(
             "// expect: A = 1\n// restart-at: count.entry, hit 3    # asleep\n\
-             // restart-at: WAKER, hit 1, after 200 cycles\n",
+             // restart-at: T3WAKE, hit 1, after 200 cycles\n",
         )
         .unwrap();
         let at = |point: &str, hit, after| RestartAt {
@@ -542,7 +542,7 @@ mod tests {
             hit,
             after,
         };
-        assert_eq!(p.restarts, [at("count.entry", 3, 0), at("WAKER", 1, 200)]);
+        assert_eq!(p.restarts, [at("count.entry", 3, 0), at("T3WAKE", 1, 200)]);
         assert!(plan("// expect: A = 1\n// restart-at: count.body\n").is_err());
         assert!(plan("// expect: A = 1\n// restart-at: count.body, hit 0\n").is_err());
         assert!(plan("// expect: A = 1\n// restart-at: count.body, hit 1, after 2\n").is_err());
@@ -550,7 +550,7 @@ mod tests {
 
         // A point is the compiler's, or a runtime label; the GOJAM goes at any of its labels.
         let points = vec![("count.body".to_string(), vec!["L0000001".to_string(), "L0000004".to_string()])];
-        let p = plan("// expect: A = 1\n// restart-at: count.body, hit 2\n// restart-at: WAKER, hit 1\n").unwrap();
+        let p = plan("// expect: A = 1\n// restart-at: count.body, hit 2\n// restart-at: T3WAKE, hit 1\n").unwrap();
         let scripts = p.restart_scripts(&points).unwrap();
         assert_eq!(
             scripts[0].1.events[0].when,
@@ -561,7 +561,7 @@ mod tests {
             }
         );
         assert!(scripts[0].1.points.contains(&"L0000004".to_string()));
-        assert_eq!(scripts[1].1.points.last().map(String::as_str), Some("WAKER"));
+        assert_eq!(scripts[1].1.points.last().map(String::as_str), Some("T3WAKE"));
         let p = plan("// expect: A = 1\n// restart-at: count.entry, hit 1\n").unwrap();
         let err = p.restart_scripts(&points).unwrap_err();
         assert!(err.contains("no point count.entry. It has: count.body"), "{err}");
@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn a_restart_test_needs_its_gojam() {
-        let p = plan("// expect: A = 1\n// restart-at: WAKER, hit 1\n").unwrap();
+        let p = plan("// expect: A = 1\n// restart-at: T3WAKE, hit 1\n").unwrap();
         let mut run = Observation {
             exit: Some(100),
             symbols: std::iter::once("A")

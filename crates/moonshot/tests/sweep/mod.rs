@@ -2,36 +2,9 @@
 
 use std::path::Path;
 
-use harness::{Action, CompileOutcome, Observation, Oracle, Script, TestPlan, When, WorkDir, sweep};
+use harness::{Action, CompileOutcome, Oracle, Script, TestPlan, When, WorkDir, sweep};
 
 use crate::common::{REPO_ROOT, SKIP_AGC_ENV, oracle, outcome};
-
-/// Runtime labels where restarts are decided. Without `MOONSHOT_SWEEP=full` a sweep takes every
-/// cycle either side of each hit of these, and of the program's restart points.
-const SWEEP_NEAR: [&str; 5] = ["ENDRSTRT", "SAVE", "PHSCHNGX", "TASKOVER", "ENDOFJOB"];
-
-/// A GOJAM before power-up's fresh start has set the phase tables finds them disagreeing, and
-/// the restart path records alarm 01107 before it does the fresh start again (or over, if it had
-/// begun it). That's the runtime telling the truth about the tables, not the program going wrong,
-/// so the sweep doesn't hold it against the program: it drops the alarm, and the program's own
-/// move up a word, where they would have been without it. That's exact for a program that
-/// records up to two alarms; a third has taken FAILREG's last word already.
-fn forgive_unfinished_fresh_start(observation: &mut Observation) {
-    let word = |observation: &Observation, name: &str| observation.symbols.iter().position(|(symbol, _)| symbol == name);
-    let [first, second, last] = agc::runtime::FAILREG_WORDS.map(|name| word(observation, name));
-    let (Some(first), Some(second), Some(last)) = (first, second, last) else {
-        return;
-    };
-    if observation.symbols[first].1.bits() != PTBAD_ALARM {
-        return;
-    }
-    observation.symbols[first].1 = observation.symbols[second].1;
-    observation.symbols[second].1 = observation.symbols[last].1;
-    observation.symbols[last].1 = agc::Word::from_bits(0);
-}
-
-/// The alarm Luminary's restart path records when the phase tables disagree (`PTBAD`).
-const PTBAD_ALARM: u16 = 0o1107;
 
 /// What a restart sweep found.
 pub struct Swept {
@@ -103,7 +76,7 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
         .assemble(assembly, &dir, name)
         .map_err(|e| format!("{e:#}\n  (files kept in {})", dir.keep().display()))?;
 
-    // The undisturbed run, stopping at the program's points, the runtime's in SWEEP_NEAR and
+    // The undisturbed run, stopping at the program's points, the runtime's in `sweep::NEAR` and
     // those its `restart-at:` lines name, to find the cycles worth sweeping one by one.
     let restart_labels = |point: &str| -> Vec<String> {
         points
@@ -114,7 +87,7 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
     let near: Vec<String> = points
         .iter()
         .flat_map(|(_, labels)| labels.iter().cloned())
-        .chain(SWEEP_NEAR.map(String::from))
+        .chain(sweep::NEAR.map(String::from))
         .chain(plan.restarts.iter().flat_map(|restart| restart_labels(&restart.point)))
         .collect();
     let clean = oracle
@@ -122,11 +95,6 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
         .map_err(|e| format!("{e:#}"))?;
     plan.check_run(&clean).map_err(|e| format!("the undisturbed run: {e}"))?;
     let end = clean.exit.expect("check_run saw it reach EXIT");
-    let fresh_start_done = clean
-        .hits
-        .iter()
-        .find(|hit| hit.label == "ENDRSTRT")
-        .map_or(0, |hit| hit.cycle);
     let hits: Vec<u64> = clean.hits.iter().map(|hit| hit.cycle).collect();
 
     // The cycle of each `restart-at:` line's GOJAM, which the sweep always takes: whatever
@@ -153,10 +121,7 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
     eprintln!("{name}: sweeping {} of the {} cycles in 1..{end}", cycles.len(), end - 1);
     let failures: Vec<(u64, String)> = sweep::each(&cycles, |cycle| {
         let script = script.clone().at(When::Cycle(cycle), Action::Gojam);
-        let mut observation = oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))?;
-        if cycle < fresh_start_done {
-            forgive_unfinished_fresh_start(&mut observation);
-        }
+        let observation = oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))?;
         match observation.restarts.len() {
             1 => plan.check_run(&observation),
             _ => Err(format!("restarts {:?}", observation.restarts)),

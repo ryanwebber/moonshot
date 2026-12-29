@@ -3,7 +3,7 @@
 # for 20 cs, so TSK1 runs while it sleeps, and the task's end save disarms it. Then nothing is
 # left and the idle loop ends the run at EXIT.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

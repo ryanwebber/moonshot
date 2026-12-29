@@ -30,24 +30,21 @@ cargo test
   each run must still end in `$tests::pass`.
 
   A `restart-at:` point is one the compiler names for each state `s`, or a runtime label in
-  capitals (`WAKER`: a `goto … after`'s wait is over and the job not yet woken). The compiler's
+  capitals (`T3WAKE`: a job's wait is over and the job not yet woken). The compiler's
   (`crates/compiler/src/points.rs`), which `Compilation::restart_points` lists with their
   labels, are three for each state: `s.entry` (the state's first instruction, its only restart
   point, where `wait` and `wait_until` wait), `s.body` (each `goto` or `done` in the body, counted
   together, once the `goto`'s arguments are worked out: the body's work is done
   and none of it saved) and `s.save` (the save routines that enter `s`, from any state, the save
-  pending). A program with a `goto abort` has two more, `abort.entry` (the abort state's entry)
-  and `abort.save` (the save routines of its `goto abort`s). `after N cycles` from a `save` hit
+  pending). `after N cycles` from a `save` hit
   lands inside the routine, which copies the arguments in order.
   Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
   also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run once for each cycle from power-up to `EXIT` with a
   GOJAM at that cycle, it must still meet its `expect:` lines (or end in `$tests::pass`). By default the sweep is a smoke
   test, every 64th cycle and 4 either side of each hit of the program's points and the
-  restart-path labels, plus the cycle of each `restart-at:` line's GOJAM, so the hand-picked
+  restart-path labels near a save (`harness::sweep::NEAR`), plus the cycle of each `restart-at:` line's GOJAM, so the hand-picked
   lines can't drift out of the sweep when codegen moves them; `MOONSHOT_SWEEP=full` runs every
-  cycle. A GOJAM before power-up's fresh start has set the phase tables may leave alarm 01107,
-  which the sweep doesn't count against the program: it drops it, and moves the program's own
-  alarms up a word (exact for up to two). Keep restart programs short in cycles: a
+  cycle. Keep restart programs short in cycles: a
   full sweep is a run per cycle. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
   `ex16_6` against a runtime without the save-pending check, and must see it fail, its own
   mid-save `restart-at:` line included (Checkpoint D).

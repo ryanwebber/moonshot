@@ -3,7 +3,7 @@
 # pending at once (boot 2), and a task entry armed as another task (boot 3). On boot 4 MAIN ends,
 # and with nothing left the run ends at EXIT.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

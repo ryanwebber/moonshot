@@ -4,7 +4,7 @@
 # from the top, and MAIN resumes at point 2, which counts ENTERED and ends. A GOJAM before the
 # save resumes MAIN at point 1, which runs again. A fresh start counts BOOTS.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	0

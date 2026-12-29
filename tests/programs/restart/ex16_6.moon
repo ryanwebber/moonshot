@@ -14,7 +14,7 @@
 // restart-at: countdown.body,  hit 5    # the fifth goto's arguments worked out, not yet saved
 // restart-at: countdown.save,  hit 7    # at the start of the sixth goto's save
 // The rest aren't 16.6's: a GOJAM at each other kind of point, and inside the waits and saves.
-// restart-at: WAKER, hit 4    # the wake is due, the job not run
+// restart-at: T3WAKE, hit 4    # the wake is due, the job not run
 // restart-at: countdown.save, hit 7, after 5 cycles    # remaining copied, seen not yet
 // restart-at: countdown.entry, hit 1
 // restart-at: main.body, hit 1

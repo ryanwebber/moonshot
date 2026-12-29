@@ -136,7 +136,6 @@ impl Layout {
                         });
                         labels.insert(*label, name.clone());
                     }
-                    Item::Label(Label::Start(_)) => {}
                     Item::Insn { .. } | Item::Data(_) => here = None,
                 }
             }
@@ -170,7 +169,6 @@ impl Layout {
         match label {
             Label::Entry(f) => self.entries[*f].clone(),
             Label::Block(..) | Label::Local(..) | Label::Save(..) | Label::Checkpoint(..) => self.labels[label].clone(),
-            Label::Start(start) => start.name().to_string(),
         }
     }
 

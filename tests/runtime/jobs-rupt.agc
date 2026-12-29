@@ -8,7 +8,7 @@
 # SBC/SFAR/SCHK. J2 pads its start by its start count and its loop by the runs so far, so the
 # interrupts land all over it. BADRET, a BANKCALL that returned out of step, is never reached.
 
-$runtime/runtime-jobs.agc
+$runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 CHKPOL		EQUALS	1

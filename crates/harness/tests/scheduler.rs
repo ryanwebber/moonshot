@@ -1,4 +1,4 @@
-//! Assembly tests of the scheduler (`runtime/sched/`, through `runtime/runtime-jobs.agc`), one
+//! Assembly tests of the scheduler (`runtime/sched/`, through `runtime/runtime.agc`), one
 //! program each in `tests/runtime/jobs-*.agc`. They don't depend on the compiler.
 
 mod common;
@@ -330,23 +330,18 @@ fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u
     Ok(())
 }
 
-/// Where restarts are decided: a sampled sweep takes the cycles either side of each hit of these.
-const SWEEP_NEAR: [&str; 9] = [
-    "RSTGO", "SAVE", "OWNWORD", "SLEEPJOB", "CHANJOB", "TMRLINK", "T3RUPT", "TASKOVER", "ENDOFJOB",
-];
-
 /// Two jobs and a task, restarted through the scheduler's restart walk, survive a GOJAM at every
 /// cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A GOJAM
 /// before the fresh start is done (the first RSTGO) may run PROGINIT a second time. Every cycle
 /// with `MOONSHOT_SWEEP=full`; otherwise a sample that takes the cycles either side of each label
-/// in [`SWEEP_NEAR`].
+/// in [`sweep::NEAR`].
 #[test]
 fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     let Some(program) = Program::assemble("jobs-sweep") else {
         return;
     };
     let clean = program
-        .run(&SWEEP_NEAR.iter().fold(sweep_script(), |script, label| script.point(*label)))
+        .run(&sweep::NEAR.iter().fold(sweep_script(), |script, label| script.point(*label)))
         .unwrap();
     check_sweep(&clean, 0, 1..=1).unwrap();
     let fresh_start_done = clean.hits.iter().find(|hit| hit.label == "RSTGO").unwrap().cycle;
@@ -388,7 +383,7 @@ fn sweep_from(
     let Some(program) = Program::assemble(name) else {
         return;
     };
-    let labels = [&SWEEP_NEAR[..], &[from]].concat();
+    let labels = [&sweep::NEAR[..], &[from]].concat();
     let clean = program
         .run(&labels.iter().fold(script(), |script, label| script.point(*label)))
         .unwrap();

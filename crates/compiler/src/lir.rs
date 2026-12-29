@@ -25,13 +25,8 @@ define_id!(pub struct InstanceId, "i");
 
 pub struct Lir {
     pub instances: IndexVec<InstanceId, LirBody>,
-    /// The instance the start code enters.
-    pub main: InstanceId,
-    /// The code the runtime starts: `SYSMAIN` enters `main`, `SYSDONE` is where a state's
-    /// `done` goes, and `SYSEXIT` goes to `EXIT`.
-    pub start: Vec<Item>,
-    /// Group 1's restart table.
-    pub restarts: RestartTable,
+    /// The jobs, in row order: the job table's rows, which the runtime's scheduler runs.
+    pub jobs: Vec<Job>,
     /// Constants, in fixed memory: each distinct word or pair of words once. A `dp`'s pair is
     /// one constant, for the double-word instructions; a single word of it is another.
     pub consts: IndexVec<ConstId, Words>,
@@ -39,10 +34,11 @@ pub struct Lir {
 
 impl Lir {
     /// The words of fixed memory the compiled code and its constants take, which for now must
-    /// fit in one bank beside the template's (docs/runtime.md).
+    /// fit in one bank beside the template's (docs/runtime.md). The job table and the resume
+    /// tables are in fixed-fixed, apart from them.
     #[must_use]
     pub fn fixed_words(&self) -> u32 {
-        let items = self.instances.iter().flat_map(|body| &body.items).chain(&self.start);
+        let items = self.instances.iter().flat_map(|body| &body.items);
         let code: u32 = items
             .map(|item| match item {
                 Item::Insn { op, .. } => 1 + u32::from(op.is_extended()),
@@ -64,8 +60,7 @@ impl Lir {
     #[must_use]
     pub fn cadrs(&self) -> Vec<Label> {
         let mut seen = Vec::new();
-        let items = self.instances.iter().flat_map(|body| &body.items).chain(&self.start);
-        for item in items {
+        for item in self.instances.iter().flat_map(|body| &body.items) {
             if let Item::Insn {
                 operand: Operand::Cadr(label),
                 ..
@@ -79,66 +74,110 @@ impl Lir {
     }
 }
 
-/// A phase of the job's restart group that starts the job again at a restart point: phase
-/// 3, 5, 7, … 127, the odd ones of `PHSCHNGX`'s 7-bit phase past phase 1. Only
-/// [`RestartTable`] makes one, so its word never spills into `PHSCHNGX`'s option bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Phase(u8);
+/// A job's row in the job table, from 1: `JOBTAB +4(N-1)`. It numbers the job's words too: its
+/// resume word, `JWORD +N-1`, and its save-pending word, `JSAVE +N`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Row(u16);
 
-impl Phase {
-    /// The phase of restart point `i`, if the group has one for it.
-    fn of_point(i: usize) -> Option<Phase> {
-        let i = u8::try_from(i).ok().filter(|&i| usize::from(i) < RestartTable::MAX_POINTS)?;
-        Some(Phase(3 + 2 * i))
+impl Row {
+    /// `MAIN`'s, which a fresh start starts.
+    pub const MAIN: Row = Row(1);
+
+    /// The row of the job `index` places from the first.
+    #[must_use]
+    pub fn of(index: usize) -> Row {
+        Row(u16::try_from(index + 1).expect("fewer than 2^15 jobs"))
     }
 
-    /// The phase's number, `3 + 2i` for restart point `i`.
     #[must_use]
-    pub fn number(self) -> u8 {
+    pub fn number(self) -> u16 {
         self.0
     }
 
-    /// The phase word, as `PHSCHNGX`'s `OCT`: the phase above the group.
+    /// The row's number, as the word after `TC OWNWORD` and `TC SAVE`.
     #[must_use]
     pub fn word(self) -> Word {
-        Word::from_bits(u16::from(self.0) << 3 | GROUP)
+        Word::from_bits(self.0)
     }
 }
 
-/// The job's restart group.
-pub const GROUP: u16 = 1;
+impl fmt::Display for Row {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "row {}", self.0)
+    }
+}
 
-/// Group 1's restart table: where a restart in each phase starts the job again (as a `NOVAC`
-/// job), the `i`th point in phase `3 + 2i`. Point 0 is `SYSMAIN`, before `main` is entered;
-/// each state's entry has a phase of its own, which each save routine of a `goto` to it changes
-/// to; the last is `SYSEXIT`, where a restart after `done` goes.
+/// A job: a row of the job table, and where each of its restart points resumes it.
 #[derive(Debug, Clone)]
-pub struct RestartTable(Vec<Label>);
+pub struct Job {
+    pub name: Symbol,
+    pub row: Row,
+    /// Higher runs first: 1 to 31, as the declaration's header type says.
+    pub priority: u16,
+    pub resume: ResumeTable,
+}
 
-/// More restart points than group 1 has phases for.
+/// A restart point of a job: what the job's resume word holds once a save has entered it, from
+/// 1 to [`Point::MAX`]. Only [`ResumeTable`] makes one, so a point never reaches `JSNEW`, bit 14,
+/// the word of a job that must begin again at its start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Point(u16);
+
+impl Point {
+    /// The job's start, where the scheduler enters a job whose word is `JSNEW`, writing 1.
+    pub const START: Point = Point(1);
+    /// The last point below `JSNEW`.
+    pub const MAX: Point = Point(0o17777);
+
+    #[must_use]
+    pub fn number(self) -> u16 {
+        self.0
+    }
+
+    /// The point's number, as the save routine writes it in the resume word.
+    #[must_use]
+    pub fn word(self) -> Word {
+        Word::from_bits(self.0)
+    }
+}
+
+/// A job's resume table: the state entry each of its restart points resumes the job at after a
+/// restart, point 1, the job's start, first. Each state's entry is a point, which each save
+/// routine of a `goto` to it writes in the resume word.
+#[derive(Debug, Clone)]
+pub struct ResumeTable(Vec<Label>);
+
+/// More restart points than a resume word can number below `JSNEW` (E0817).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooManyRestarts {
+pub struct TooManyPoints {
     pub points: usize,
 }
 
-impl RestartTable {
-    /// The most restart points the group's phases can hold: the odd phases 3 to 127.
-    pub const MAX_POINTS: usize = 63;
-
-    /// The table of `points`, in phase order, if the group has a phase for each.
-    pub fn new(points: Vec<Label>) -> Result<RestartTable, TooManyRestarts> {
-        if points.len() > Self::MAX_POINTS {
-            return Err(TooManyRestarts { points: points.len() });
+impl ResumeTable {
+    /// The table of `points`, the start first, if each has a number below `JSNEW`.
+    pub fn new(points: Vec<Label>) -> Result<ResumeTable, TooManyPoints> {
+        assert!(!points.is_empty(), "a job has a start");
+        if points.len() > usize::from(Point::MAX.0) {
+            return Err(TooManyPoints { points: points.len() });
         }
-        Ok(RestartTable(points))
+        Ok(ResumeTable(points))
     }
 
-    /// Each point with its phase, in phase order.
-    pub fn iter(&self) -> impl Iterator<Item = (Phase, Label)> + '_ {
-        self.0
-            .iter()
-            .enumerate()
-            .map(|(i, &label)| (Phase::of_point(i).expect("checked when made"), label))
+    /// Each point with where it resumes, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (Point, Label)> + '_ {
+        self.0.iter().zip(1..).map(|(&label, n)| (Point(n), label))
+    }
+
+    /// How many points there are, the number in the job table. Never 0: a job has a start.
+    #[must_use]
+    pub fn count(&self) -> u16 {
+        u16::try_from(self.0.len()).expect("checked when made")
+    }
+
+    /// The job's start, point 1.
+    #[must_use]
+    pub fn start(&self) -> Label {
+        self.0[0]
     }
 
     /// The points, to break one in a verifier test. The table can't grow through it.
@@ -161,14 +200,14 @@ pub struct LirBody {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     Label(Label),
-    /// `span` is the source the instruction comes from; the start code has none.
+    /// `span` is the source the instruction comes from.
     Insn {
         op: Op,
         operand: Operand,
-        span: Option<Span>,
+        span: Span,
     },
-    /// A word of data in the code: the alarm code after `TC CHKFAIL` or `TC ALARM`, the group
-    /// after `TC SAVE`, the phase after `TC PHSCHNGX`.
+    /// A word of data in the code: the alarm code after `TC CHKFAIL`, `TC ALARM`, `TC ABTSTAGE`
+    /// or `TC BAILOUT`, the job's row after `TC OWNWORD` or `TC SAVE`.
     Data(agc::Word),
 }
 
@@ -182,42 +221,13 @@ pub enum Label {
     /// through the body.
     Local(InstanceId, u32),
     /// The save routine of the `goto` that ends a block of a state (semantics 6.1): copies the
-    /// arguments into the new state's parameters, and changes to the phase whose restart enters it.
+    /// arguments into the new state's parameters, and writes the restart point of its entry in the
+    /// job's resume word.
     Save(InstanceId, BlockId),
     /// The start of the checkpoint (a `goto` or `done`) that ends a block of a state, before its
     /// save: what the body did since its entry is all done, and none of it saved. Nothing jumps
     /// here; restart tests stop here (the `body` point of semantics 16.6).
     Checkpoint(InstanceId, BlockId),
-    /// A label of the start code.
-    Start(StartLabel),
-}
-
-/// The labels of the start code, which calls `main` and then goes to the runtime's `EXIT`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StartLabel {
-    /// The program's entry point.
-    Main,
-    /// Where a state's `done` goes: a save of the phase whose restart goes to `Exit`.
-    Done,
-    /// The save routine of `done`.
-    DoneSave,
-    /// The abort state, which a `goto abort` enters: the program's safe state, then `Exit`.
-    Abort,
-    /// Where the program goes when it is done.
-    Exit,
-}
-
-impl StartLabel {
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            StartLabel::Main => agc::runtime::SYSMAIN,
-            StartLabel::Done => agc::runtime::SYSDONE,
-            StartLabel::DoneSave => "SYSSAVE0",
-            StartLabel::Abort => "SYSABORT",
-            StartLabel::Exit => agc::runtime::SYSEXIT,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +244,8 @@ pub enum Operand {
     TestWord(u8),
     /// A word in fixed memory holding the CADR of a save routine, for `CAF` before `TC SAVE`.
     Cadr(Label),
+    /// A job's resume word, which only a save routine writes.
+    ResumeWord(Row),
 }
 
 /// What a body's static workspace holds, and how big each part is. Layout turns it into offsets.
@@ -316,7 +328,6 @@ impl fmt::Display for Label {
             Label::Local(instance, n) => write!(f, "{instance}.l{n}"),
             Label::Save(instance, block) => write!(f, "{instance}.{block}.save"),
             Label::Checkpoint(instance, block) => write!(f, "{instance}.{block}.checkpoint"),
-            Label::Start(start) => f.write_str(start.name()),
         }
     }
 }
@@ -343,6 +354,7 @@ impl fmt::Display for Operand {
             Operand::L => f.write_str("L"),
             Operand::TestWord(n) => write!(f, "TESTW{n}"),
             Operand::Cadr(label) => write!(f, "CADR({label})"),
+            Operand::ResumeWord(row) => write!(f, "JWORD({})", row.number()),
         }
     }
 }
@@ -399,11 +411,12 @@ impl Lir {
             );
             items(&mut out, &body.items);
         }
-        out.push_str("start:\n");
-        items(&mut out, &self.start);
-        out.push_str("restarts:\n");
-        for (phase, label) in self.restarts.iter() {
-            let _ = writeln!(out, "  OCT {:05o} -> {label}", phase.word().bits());
+        out.push_str("jobs:\n");
+        for job in &self.jobs {
+            let _ = writeln!(out, "  {} {}, priority {}:", job.row, interner.get(job.name), job.priority);
+            for (point, label) in job.resume.iter() {
+                let _ = writeln!(out, "    {} -> {label}", point.number());
+            }
         }
         out.push_str("consts:\n");
         for (k, value) in self.consts.iter_enumerated() {
@@ -417,51 +430,43 @@ impl Lir {
     #[must_use]
     pub fn verify(&self) -> Vec<VerifyError> {
         let mut errors = Vec::new();
-        if self.instances.get(self.main).is_none_or(|main| main.kind != BodyKind::State) {
-            errors.push(VerifyError::new(
-                Where::Lir(None),
-                format!("main {} isn't a state", self.main),
-            ));
+        let program_wide = |what: String| VerifyError::new(Where::Lir(None), what);
+        if self.jobs.first().is_none_or(|job| job.row != Row::MAIN) {
+            errors.push(program_wide("the first job isn't MAIN's row".to_string()));
         }
-        // Each label is defined once, in the start code or the body it belongs to.
+        for (job, row) in self.jobs.iter().zip(1..) {
+            if job.row != Row(row) {
+                errors.push(program_wide(format!("{} is in the job table's row {row}", job.row)));
+            }
+        }
+        // Each label is defined once, in the body it belongs to.
         let mut defined = HashSet::new();
-        let all: Vec<(Option<InstanceId>, &[Item])> = self
-            .instances
-            .iter_enumerated()
-            .map(|(id, b)| (Some(id), &b.items[..]))
-            .chain([(None, &self.start[..])])
-            .collect();
-        for &(whose, items) in &all {
-            for item in items {
+        for (whose, body) in self.instances.iter_enumerated() {
+            for item in &body.items {
                 let &Item::Label(label) = item else { continue };
-                let owner = match label {
-                    Label::Entry(i) | Label::Block(i, _) | Label::Local(i, _) | Label::Save(i, _) | Label::Checkpoint(i, _) => {
-                        Some(i)
-                    }
-                    Label::Start(_) => None,
-                };
+                let fail = |what: String| VerifyError::new(Where::Lir(Some(whose)), what);
+                let (Label::Entry(owner)
+                | Label::Block(owner, _)
+                | Label::Local(owner, _)
+                | Label::Save(owner, _)
+                | Label::Checkpoint(owner, _)) = label;
                 if owner != whose {
-                    errors.push(VerifyError::new(
-                        Where::Lir(whose),
-                        format!("defines {label}, which isn't its own"),
-                    ));
+                    errors.push(fail(format!("defines {label}, which isn't its own")));
                 }
                 if !defined.insert(label) {
-                    errors.push(VerifyError::new(Where::Lir(whose), format!("{label} is defined twice")));
+                    errors.push(fail(format!("{label} is defined twice")));
                 }
-                if let Label::Checkpoint(i, _) | Label::Save(i, _) = label
-                    && self.instances.get(i).is_some_and(|b| b.kind != BodyKind::State)
-                {
-                    errors.push(VerifyError::new(
-                        Where::Lir(whose),
-                        format!("defines {label}, but only a state has checkpoints and save routines"),
-                    ));
+                if matches!(label, Label::Checkpoint(..) | Label::Save(..)) && body.kind != BodyKind::State {
+                    errors.push(fail(format!(
+                        "defines {label}, but only a state has checkpoints and save routines"
+                    )));
                 }
             }
         }
-        for &(whose, items) in &all {
+        for (whose, body) in self.instances.iter_enumerated() {
+            let items = &body.items[..];
             for (i, item) in items.iter().enumerate() {
-                let fail = |what: String| VerifyError::new(Where::Lir(whose), what);
+                let fail = |what: String| VerifyError::new(Where::Lir(Some(whose)), what);
                 match item {
                     Item::Label(_) => {}
                     Item::Data(_) => {
@@ -476,7 +481,7 @@ impl Lir {
                                         Symbol::Chkfail
                                             | Symbol::Alarm
                                             | Symbol::Save
-                                            | Symbol::Phschngx
+                                            | Symbol::Ownword
                                             | Symbol::Abtstage
                                             | Symbol::Bailout,
                                     ),
@@ -486,44 +491,44 @@ impl Lir {
                         });
                         if !after_call {
                             errors.push(fail(
-                                "data that doesn't follow `TC CHKFAIL`, `TC ALARM`, `TC SAVE` or `TC PHSCHNGX`".to_string(),
+                                "data that doesn't follow a call that reads it, such as `TC CHKFAIL` or `TC SAVE`".to_string(),
                             ));
                         }
                     }
-                    Item::Insn { op, operand, span } => {
+                    Item::Insn { op, operand, .. } => {
                         if !self.fits(*op, operand, &defined) {
                             errors.push(fail(format!("`{op} {operand}` is malformed")));
                         }
-                        if whose.is_some() && span.is_none() {
-                            errors.push(fail(format!("`{op} {operand}` has no source span")));
-                        }
                         if let Operand::Cadr(label) = operand
-                            && !is_save(*label)
+                            && !matches!(label, Label::Save(..))
                         {
                             errors.push(fail(format!("the CADR of {label}, which isn't a save routine")));
                         }
-                        // Luminary writes a phase in two words, and a restart between them is a
-                        // fresh start: so a phase changes only in a save (docs/runtime.md
-                        // section 3), which the restart path finishes.
-                        if *op == Op::Tc && *operand == Operand::Runtime(agc::runtime::Symbol::Phschngx) && !in_save(&items[..i])
-                        {
-                            errors.push(fail("a phase change outside a save routine".to_string()));
+                        // A restart resumes a job at the point its word holds, so the word
+                        // changes only in a save, which the restart path finishes (docs/runtime.md,
+                        // the scheduler).
+                        if matches!(operand, Operand::ResumeWord(_)) && (*op != Op::Ts || !in_save(&items[..i])) {
+                            errors.push(fail(format!(
+                                "`{op} {operand}`, but only a save routine's `TS` touches a resume word"
+                            )));
                         }
                     }
                 }
             }
         }
-        for (_, label) in self.restarts.iter() {
-            let enters = match label {
-                Label::Entry(i) => self.instances.get(i).is_some_and(|b| b.kind == BodyKind::State),
-                Label::Start(StartLabel::Main | StartLabel::Abort | StartLabel::Exit) => true,
-                _ => false,
-            };
-            if !enters || !defined.contains(&label) {
-                errors.push(VerifyError::new(
-                    Where::Lir(None),
-                    format!("a restart goes to {label}, which isn't a state, the start, the abort state or the end"),
-                ));
+        for job in &self.jobs {
+            for (point, label) in job.resume.iter() {
+                let enters = match label {
+                    Label::Entry(i) => self.instances.get(i).is_some_and(|b| b.kind == BodyKind::State),
+                    _ => false,
+                };
+                if !enters || !defined.contains(&label) {
+                    errors.push(program_wide(format!(
+                        "{}'s point {} resumes at {label}, which isn't a state",
+                        job.row,
+                        point.number()
+                    )));
+                }
             }
         }
         for (id, body) in self.instances.iter_enumerated() {
@@ -562,6 +567,9 @@ impl Lir {
             (OperandKind::Erasable | OperandKind::Memory, Operand::Runtime(s)) => s.kind() == SymbolKind::Erasable,
             (OperandKind::Erasable | OperandKind::Memory, Operand::L) => words == 1,
             (OperandKind::Erasable | OperandKind::Memory, Operand::TestWord(n)) => n + words <= TEST_WORDS,
+            (OperandKind::Erasable | OperandKind::Memory, Operand::ResumeWord(row)) => {
+                words == 1 && self.jobs.iter().any(|job| job.row == *row)
+            }
             (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot, word })) => self
                 .instances
                 .get(*instance)
@@ -578,17 +586,12 @@ impl Lir {
     }
 }
 
-/// Whether `label` starts a save routine.
-fn is_save(label: Label) -> bool {
-    matches!(label, Label::Save(..) | Label::Start(StartLabel::DoneSave))
-}
-
 /// Whether the code before `items`'s end is a save routine: its last label is one, and nothing
 /// has left it since.
 fn in_save(items: &[Item]) -> bool {
     for item in items.iter().rev() {
         match item {
-            Item::Label(label) => return is_save(*label),
+            Item::Label(label) => return matches!(label, Label::Save(..)),
             Item::Insn {
                 op: Op::Tcf | Op::Return,
                 ..
@@ -615,25 +618,28 @@ pub fn cost(items: &[Item]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syntax::index::Idx;
 
     fn points(n: usize) -> Vec<Label> {
-        vec![Label::Start(StartLabel::Exit); n]
+        vec![Label::Entry(InstanceId::new(0)); n]
     }
 
     #[test]
-    fn the_last_point_takes_phase_127() {
-        let table = RestartTable::new(points(RestartTable::MAX_POINTS)).unwrap();
-        let phases: Vec<u8> = table.iter().map(|(phase, _)| phase.number()).collect();
-        assert_eq!(phases.first(), Some(&3));
-        assert_eq!(phases.last(), Some(&127));
-        assert!(phases.windows(2).all(|w| w[1] == w[0] + 2));
+    fn the_last_point_is_just_below_jsnew() {
+        let table = ResumeTable::new(points(8191)).unwrap();
+        let numbers: Vec<u16> = table.iter().map(|(point, _)| point.number()).collect();
+        assert_eq!(numbers.first(), Some(&1));
+        assert_eq!(numbers.last(), Some(&0o17777));
+        assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1));
+        assert_eq!(table.count(), 8191);
+        // `JSNEW` is bit 14, `OCT 20000`.
         let (last, _) = table.iter().last().unwrap();
-        assert_eq!(last.word().bits(), 0o1771);
+        assert_eq!(last.word().bits() + 1, 0o20000);
     }
 
     #[test]
-    fn a_point_past_phase_127_is_refused() {
-        let err = RestartTable::new(points(RestartTable::MAX_POINTS + 1)).unwrap_err();
-        assert_eq!(err, TooManyRestarts { points: 64 });
+    fn a_point_at_jsnew_is_refused() {
+        let err = ResumeTable::new(points(8192)).unwrap_err();
+        assert_eq!(err, TooManyPoints { points: 8192 });
     }
 }
