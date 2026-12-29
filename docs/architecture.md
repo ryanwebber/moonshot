@@ -692,14 +692,15 @@ trusted. They're listed in every report, and kept small.
 | IR snapshots | a few, for the trickiest lowerings | every `cargo test` |
 | Runtime tests (assembly only) | `tests/runtime/` | every `cargo test` |
 | Differential (model vs yaAGC, programs vs model) | generated, seeded | a small run always; a large run nightly |
-| Restart sweeps | `tests/programs/restart/`, with a `sweep:` header | small ones always; full ones nightly |
+| Restart sweeps | `tests/programs/restart/`, with a `sweep:` header | a sample by address always; every instruction before merging a runtime or save change |
 | Verification mode | every run test, a second time | always |
 | Luminary comparison (P66) | `tests/bench/` | nightly; the numbers are kept in the report history |
 
 **The restart sweep.** For a program with a `sweep:` header:
-1. Run it once to record every instruction address it executes.
-2. Then, for each address (or every Nth one, for big programs), run it again with a GOJAM when
-   it first reaches that address.
+1. Run it once to record every instruction it executes, with its cycle and address.
+2. Then run it again with a GOJAM at each of a sample of them: for each address, the first and
+   last times it runs there and two more drawn with a seed made from the program's name, and
+   every instruction near the restart path's labels. `MOONSHOT_SWEEP=full` takes every one.
 3. Check the final result every time.
 
 This is the strongest test of the save protocol, and it's embarrassingly parallel.
@@ -792,6 +793,13 @@ command takes; each patch's header has its measurements:
 The last two only show under parallel load, so no test can tell them apart from a slow machine.
 Together the three took a sweep run from about 330 ms to about 12 ms on 18 cores.
 
+And one lets a sweep choose its GOJAMs:
+- `0012-trace.patch`: after the debugger's `trace`, `--io-log` also gets a line for each
+  instruction as it is about to run (its cycle, Z, BB and the superbank bits), the places where
+  `until-cycle` can stop. A sweep traces its undisturbed run only, to restart once an instruction
+  instead of once a cycle (every cycle inside an instruction gives the same run) and to sample by
+  address (section 11.2). The other runs don't trace.
+
 With patch 2, the in-process simulator in section 14 is much less likely to be needed.
 
 ---
@@ -811,8 +819,10 @@ With patch 2, the in-process simulator in section 14 is much less likely to be n
     depend on the run before it. A start takes about 4 ms (12 ms with every core busy), most of
     it the host starting a process; reusing one would need a reset in yaAGC, a patch the
     measurements don't call for;
-  - a restart program stays short: a sweep runs it once for every cycle, so a few thousand
-    cycles, a few iterations and waits of a few centiseconds;
+  - a sweep restarts at instructions, not cycles, and by default at a sample by address
+    (section 11.2); the full sweep is for changes to the runtime and to how saves lower;
+  - a restart program stays short: the full sweep runs it once for every instruction, so a few
+    thousand cycles, a few iterations and waits of a few centiseconds;
   - if sweeps are still too slow, see the simulator decision in section 14.
 - `--release` for the generated-test and sweep runs.
 

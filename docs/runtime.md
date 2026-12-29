@@ -396,11 +396,10 @@ it or stopping it there, a save redone after a GOJAM with its word already writt
 escalation and the abort path under GOJAM, a save that crashes every time and a task that crashes
 every run, restarts that make progress, a fresh start that never finishes and a GOJAM at every
 cycle of its abort, a GOJAM at every cycle of `V37KLEAN` after a `POODOO`, and Checkpoint C's
-sweep: two jobs and a task (`jobs-sweep.agc`), once for each cycle from power-up to `EXIT` with a
-GOJAM at that cycle, checking every run ends as an undisturbed one does. By default the sweeps
-run a smoke test, every 64th cycle and the cycles either side of each label in
-`harness::sweep::NEAR` (the restart path's and a save's); `MOONSHOT_SWEEP=full` runs every cycle,
-and CI sets it ([testing.md](testing.md)).
+sweep: two jobs and a task (`jobs-sweep.agc`), once for each instruction from power-up to `EXIT`
+with a GOJAM there, checking every run ends as an undisturbed one does. By default the sweeps
+take a sample by place in the code, every address at least once; `MOONSHOT_SWEEP=full` takes
+every instruction ([testing.md](testing.md#restart-sweeps)).
 
 Compiled programs run on the same runtime, so every program test in `tests/programs/` and the
 restart sweep of `tests/programs/restart/` test it too.

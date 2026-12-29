@@ -92,12 +92,12 @@ fn the_sweep_fails_a_runtime_that_forgets_pending_saves() {
     assert!(
         !countdown.failures.is_empty(),
         "every one of {} GOJAMs passed without the save-pending check",
-        countdown.runs
+        countdown.sweep.cycles.len()
     );
     eprintln!(
         "{} of {} GOJAMs failed, as they should",
         countdown.failures.len(),
-        countdown.runs
+        countdown.sweep.cycles.len()
     );
 
     // The swap's own `restart-at:` lines catch it too: the ones in the middle of its save.

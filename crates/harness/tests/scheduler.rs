@@ -332,25 +332,27 @@ fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u
 
 /// Two jobs and a task, restarted through the scheduler's restart walk, survive a GOJAM at every
 /// cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A GOJAM
-/// before the fresh start is done (the first RSTGO) may run PROGINIT a second time. Every cycle
-/// with `MOONSHOT_SWEEP=full`; otherwise a sample that takes the cycles either side of each label
-/// in [`sweep::NEAR`].
+/// before the fresh start is done (the first RSTGO) may run PROGINIT a second time. Every
+/// instruction with `MOONSHOT_SWEEP=full`; otherwise the sample [`sweep::plan`] takes.
 #[test]
 fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     let Some(program) = Program::assemble("jobs-sweep") else {
         return;
     };
     let clean = program
-        .run(&sweep::NEAR.iter().fold(sweep_script(), |script, label| script.point(*label)))
+        .run(
+            &sweep::NEAR
+                .iter()
+                .fold(sweep_script().traced(), |script, label| script.point(*label)),
+        )
         .unwrap();
     check_sweep(&clean, 0, 1..=1).unwrap();
     let fresh_start_done = clean.hits.iter().find(|hit| hit.label == "RSTGO").unwrap().cycle;
     let end = clean.exit.unwrap();
 
-    let hits: Vec<u64> = clean.hits.iter().map(|hit| hit.cycle).collect();
-    let cycles = sweep::cycles(1..end, &hits);
-    eprintln!("sweeping {} of the {} cycles in 1..{end}", cycles.len(), end - 1);
-    let failures: Vec<String> = sweep::each(&cycles, |cycle| {
+    let sweep = sweep::plan("jobs-sweep", 1..end, &clean, &[]);
+    eprintln!("jobs-sweep: {sweep}");
+    let failures: Vec<String> = sweep::each(&sweep.cycles, |cycle| {
         let script = sweep_script().at(When::Cycle(cycle), Action::Gojam);
         let boots = if cycle < fresh_start_done { 1..=2 } else { 1..=1 };
         program
@@ -364,15 +366,15 @@ fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     let shown: Vec<&str> = failures.iter().take(10).map(String::as_str).collect();
     assert!(
         failures.is_empty(),
-        "{} of {} GOJAMs in 1..{end} failed, first:\n{}",
+        "{} of {} GOJAMs failed ({sweep}), first:\n{}",
         failures.len(),
-        cycles.len(),
+        sweep.cycles.len(),
         shown.join("\n")
     );
 }
 
 /// Runs `program` with a GOJAM at each cycle from the `hit`th hit of `from` to EXIT, one a run
-/// (every cycle with `MOONSHOT_SWEEP=full`, else a sample near the scheduler's labels), and checks
+/// (every instruction with `MOONSHOT_SWEEP=full`, else the sample [`sweep::plan`] takes), and checks
 /// each run with `check`, given the GOJAMs forced: 0 for the undisturbed run, then 1.
 fn sweep_from(
     name: &str,
@@ -385,14 +387,14 @@ fn sweep_from(
     };
     let labels = [&sweep::NEAR[..], &[from]].concat();
     let clean = program
-        .run(&labels.iter().fold(script(), |script, label| script.point(*label)))
+        .run(&labels.iter().fold(script().traced(), |script, label| script.point(*label)))
         .unwrap();
     check(&clean, 0).map_err(|e| format!("undisturbed: {e}")).unwrap();
     let start = clean.hits.iter().filter(|h| h.label == from).nth(hit - 1).expect(from).cycle;
     let end = clean.exit.unwrap();
-    let hits: Vec<u64> = clean.hits.iter().map(|hit| hit.cycle).collect();
-    let cycles = sweep::cycles(start..end, &hits);
-    let failures: Vec<String> = sweep::each(&cycles, |cycle| {
+    let sweep = sweep::plan(name, start..end, &clean, &[]);
+    eprintln!("{name}: {sweep}");
+    let failures: Vec<String> = sweep::each(&sweep.cycles, |cycle| {
         program
             .run(&script().at(When::Cycle(cycle), Action::Gojam))
             .map_err(|e| format!("{e:#}"))
@@ -404,9 +406,9 @@ fn sweep_from(
     let shown: Vec<&str> = failures.iter().take(10).map(String::as_str).collect();
     assert!(
         failures.is_empty(),
-        "{} of {} GOJAMs in {start}..{end} failed, first:\n{}",
+        "{} of {} GOJAMs failed ({sweep}), first:\n{}",
         failures.len(),
-        cycles.len(),
+        sweep.cycles.len(),
         shown.join("\n")
     );
 }

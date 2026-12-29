@@ -249,8 +249,8 @@ to get exactly right.
       (`tests/programs/restart/ex16_2.moon` and `ex16_6.moon`, whose headers list what was
       dropped or substituted; 16.7 is checked by `semantics_16_7_is_what_the_goto_becomes`,
       leaving out by name the two lines that copy 16.2's shared data.)
-- [x] The restart sweep is green for every program in `tests/programs/restart/`, every cycle with
-      `MOONSHOT_SWEEP=full`.
+- [x] The restart sweep is green for every program in `tests/programs/restart/`, every
+      instruction with `MOONSHOT_SWEEP=full`.
 - [x] A deliberately broken save, with the save-pending check removed, fails the sweep. This
       shows the test can catch the bug (`the_sweep_fails_a_runtime_that_forgets_pending_saves`).
 

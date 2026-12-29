@@ -1,0 +1,82 @@
+yaAGC: add `trace` to the debugger, for a sweep's undisturbed run.
+
+After `trace`, --io-log also gets `cycle @ Z BB channel7` (all but the
+cycle in octal; BB masked to its FB and EB bits, channel 7 to its
+superbank bits) for each instruction as it is about to run: the places
+where `until-cycle` can stop, so a GOJAM at any cycle comes at one of
+them. A restart sweep reads it from one undisturbed run to restart once
+an instruction rather than once a cycle, and to sample by address. The
+other runs don't trace and cost nothing more.
+
+diff --git a/yaAGC/agc_debugger.c b/yaAGC/agc_debugger.c
+index 966f650..02cf1d6 100644
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -96,6 +96,7 @@ int NumFromFiles = 1;
+ static char s1[129], s2[129], s3[129], s4[129], s5[129];
+ static int BreakPending = 0;
+ uint64_t DbgStopCycle = 0;	// moonshot: see `until-cycle`
++int DbgTrace = 0;		// moonshot: see `trace`
+ 
+ /* Prompt String
+  * Allow the prompt to be changed in gdb/mi mode
+@@ -226,6 +227,12 @@ DbgHasBreakEvent ()
+ 		    InstructionStarted = 0;
+ 		}
+ 	    }
++	  /* moonshot: `trace` logs each instruction as it is about to run: where `until-cycle`
++	     can stop. The cycle, Z, BB and the superbank bits of channel 7, in octal but the cycle. */
++	  if (DbgTrace && IoLog != NULL)
++	    fprintf (IoLog, FORMAT_64U " @ %o %o %o\n", (unsigned long long) Debugger.State->CycleCounter,
++		     Debugger.State->Erasable[0][RegZ] & 07777, Debugger.State->Erasable[0][RegBB] & 076007,
++		     Debugger.State->OutputChannel7 & 0160);
+ 	  /* moonshot: `until-cycle N` stops at the first instruction at or after cycle N. */
+ 	  if (DbgStopCycle && Debugger.State->CycleCounter >= DbgStopCycle)
+ 	    {
+diff --git a/yaAGC/agc_debugger.h b/yaAGC/agc_debugger.h
+index 8bab32c..c4471a0 100644
+--- a/yaAGC/agc_debugger.h
++++ b/yaAGC/agc_debugger.h
+@@ -73,6 +73,7 @@ extern int NumFromFiles;
+ extern char agcPrompt[16];
+ extern int LogCount;
+ extern uint64_t DbgStopCycle;   /* moonshot */
++extern int DbgTrace;            /* moonshot */
+ 
+ extern unsigned short DbgGetWatch (agc_t* State, Breakpoint_t * bp);
+ extern int DbgGetFromZ (agc_t * State);
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index c30ec4a..6041a5d 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2081,6 +2081,17 @@ GdbmiHandleUntilCycle (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: trace. From now on, --io-log also gets a line for each instruction.
++ */
++static GdbmiResult
++GdbmiHandleTrace (int i)
++{
++  DbgTrace = 1;
++  printf ("Tracing.\n");
++  return (GdbmiCmdDone);
++}
++
+ /**
+  * moonshot: force a restart. Runs the GOJAM sequence a hardware alarm would,
+  * before the next instruction, so a test can restart at an exact point.
+@@ -2125,10 +2136,11 @@ GdbmiHandleInject (int i)
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[36] =
++GdbmiCommands_t GdbmiConsoleRootCommands[37] =
+   {
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
++    { "TRACE", GdbmiHandleTrace },
+     { "GOJAM", GdbmiHandleGojam },
+     { "INJECT", GdbmiHandleInject },
+     { "SET ", GdbmiHandleSet },

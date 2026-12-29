@@ -46,6 +46,9 @@ pub struct Script {
     pub symbols: Vec<String>,
     /// Restarts and inputs, each at a point or a cycle.
     pub events: Vec<Event>,
+    /// Whether to record every instruction the run executes, in [`Observation::trace`]: for a
+    /// sweep's undisturbed run.
+    pub trace: bool,
 }
 
 impl Script {
@@ -65,6 +68,7 @@ impl Script {
             points: Vec::new(),
             symbols: Vec::new(),
             events: Vec::new(),
+            trace: false,
         }
     }
 
@@ -75,6 +79,11 @@ impl Script {
 
     pub fn point(mut self, label: impl Into<String>) -> Self {
         self.points.push(label.into());
+        self
+    }
+
+    pub fn traced(mut self) -> Self {
+        self.trace = true;
         self
     }
 
@@ -140,6 +149,8 @@ pub struct Observation {
     pub restarts: Vec<Restart>,
     /// Every write to an output channel, in order.
     pub io: Vec<IoWrite>,
+    /// With [`Script::trace`], every instruction the run began, in order.
+    pub trace: Vec<Step>,
     /// The debugger conversation, for failure messages.
     pub transcript: String,
 }
@@ -157,6 +168,39 @@ pub struct Restart {
     pub cycle: u64,
     /// Channel 077's alarm bits, for a hardware alarm. `None` for a forced restart.
     pub alarm: Option<u16>,
+}
+
+/// An instruction about to run: the cycle, where a GOJAM [`When::Cycle`] at it would come, and
+/// its address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub cycle: u64,
+    pub place: Place,
+}
+
+/// Where an instruction is: Z, and the bank Z is in when it's switchable (0 when it isn't).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place {
+    pub bank: u16,
+    pub z: u16,
+}
+
+impl Place {
+    /// From Z, BB and channel 7, as yaAGC's `trace` writes them: switched erasable is banked by
+    /// EB, switched fixed by FB and, for banks 30 to 37, the superbank bits. `bank` tells places
+    /// apart; it isn't always the bank's number.
+    fn new(z: u16, bb: u16, channel7: u16) -> Self {
+        let bank = match z {
+            0o1400..0o2000 => bb & 0o7,
+            0o2000..0o4000 => match bb >> 10 {
+                // The superbank bits pick which banks 30 to 37 are; keep them apart from the rest.
+                fb @ 0o30.. => fb | (channel7 & 0o160) << 1,
+                fb => fb,
+            },
+            _ => 0,
+        };
+        Self { bank, z }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,7 +276,7 @@ impl Oracle for YaAgc {
 
         let log = std::fs::read_to_string(&io_log).with_context(|| format!("reading {}", io_log.display()))?;
         std::fs::remove_file(&io_log).with_context(|| format!("removing {}", io_log.display()))?;
-        let io = parse_io_log(&log)?;
+        let (io, trace) = parse_io_log(&log)?;
         // A hardware alarm logs channel 077 at the cycle of its GOJAM, just before the restart.
         for restart in &mut observation.restarts {
             restart.alarm = io
@@ -243,6 +287,7 @@ impl Oracle for YaAgc {
                 .map(|write| write.value);
         }
         observation.io = io;
+        observation.trace = trace;
         Ok(observation)
     }
 }
@@ -256,6 +301,16 @@ fn io_log_path(rope: &Rope) -> PathBuf {
 
 fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observation> {
     let mut observation = Observation::default();
+
+    if script.trace {
+        let answer = debugger.command("trace")?;
+        if !answer.contains("Tracing") {
+            bail!(
+                "`trace` failed: {} (is .agc-tools stale? rerun scripts/install-agc-tools.sh)",
+                answer.trim()
+            );
+        }
+    }
 
     let stop = script.stop.as_deref();
     let mut labels: Vec<&str> = std::iter::once(GOJAM).chain(stop).collect();
@@ -402,21 +457,34 @@ fn breakpoint_label(answer: &str) -> Option<&str> {
     rest.split_whitespace().next()
 }
 
-/// Reads `--io-log` output: `cycle channel value`, the cycle in decimal and the others in octal.
-fn parse_io_log(log: &str) -> anyhow::Result<Vec<IoWrite>> {
-    log.lines()
-        .map(|line| {
-            let mut fields = line.split_whitespace();
-            let write = (|| {
-                Some(IoWrite {
-                    cycle: fields.next()?.parse().ok()?,
-                    channel: u16::from_str_radix(fields.next()?, 8).ok()?,
-                    value: u16::from_str_radix(fields.next()?, 8).ok()?,
-                })
-            })();
-            write.with_context(|| format!("bad --io-log line {line:?}"))
-        })
-        .collect()
+/// Reads `--io-log` output: the writes, `cycle channel value`, and with `trace` the steps,
+/// `cycle @ Z BB channel7`; the cycle in decimal and the others in octal.
+fn parse_io_log(log: &str) -> anyhow::Result<(Vec<IoWrite>, Vec<Step>)> {
+    let (mut writes, mut steps) = (Vec::new(), Vec::new());
+    for line in log.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let octal = |field: &str| u16::from_str_radix(field, 8).ok();
+        let parsed = match fields[..] {
+            [cycle, "@", z, bb, channel7] => (|| {
+                steps.push(Step {
+                    cycle: cycle.parse().ok()?,
+                    place: Place::new(octal(z)?, octal(bb)?, octal(channel7)?),
+                });
+                Some(())
+            })(),
+            [cycle, channel, value] => (|| {
+                writes.push(IoWrite {
+                    cycle: cycle.parse().ok()?,
+                    channel: octal(channel)?,
+                    value: octal(value)?,
+                });
+                Some(())
+            })(),
+            _ => None,
+        };
+        parsed.with_context(|| format!("bad --io-log line {line:?}"))?;
+    }
+    Ok((writes, steps))
 }
 
 #[cfg(test)]
@@ -433,7 +501,7 @@ mod tests {
 
     #[test]
     fn reads_io_log() {
-        let writes = parse_io_log("36 5 00000\n120 10 12345\n").unwrap();
+        let (writes, steps) = parse_io_log("36 5 00000\n40 @ 2050 24003 0\n120 10 12345\n").unwrap();
         assert_eq!(
             writes[1],
             IoWrite {
@@ -441,6 +509,13 @@ mod tests {
                 channel: 0o10,
                 value: 0o12345
             }
+        );
+        assert_eq!(
+            steps,
+            [Step {
+                cycle: 40,
+                place: Place { bank: 0o12, z: 0o2050 }
+            }]
         );
         assert!(parse_io_log("36 5\n").is_err());
     }

@@ -8,14 +8,12 @@ use crate::common::{REPO_ROOT, SKIP_AGC_ENV, oracle, outcome};
 
 /// What a restart sweep found.
 pub struct Swept {
-    /// The cycle the undisturbed run reached `EXIT` at: the sweep forced GOJAMs before it.
-    pub end: u64,
-    /// How many runs it made, one GOJAM each.
-    pub runs: usize,
+    /// The GOJAMs it forced, one a run.
+    pub sweep: sweep::Sweep,
     /// The GOJAMs the program didn't survive: the cycle, and what went wrong.
     pub failures: Vec<(u64, String)>,
-    /// Each of the header's `restart-at:` lines, and the cycle its GOJAM comes at, which the
-    /// sweep took too.
+    /// Each of the header's `restart-at:` lines, and the cycle of the instruction its GOJAM comes
+    /// at, which the sweep took too.
     pub restart_at: Vec<(String, u64)>,
 }
 
@@ -32,18 +30,18 @@ impl Swept {
             .map(|(cycle, e)| format!("GOJAM at cycle {cycle}: {e}"))
             .collect();
         Err(format!(
-            "{} of {} GOJAMs in 1..{} failed, first:\n{}",
+            "{} of {} GOJAMs failed ({}), first:\n{}",
             self.failures.len(),
-            self.runs,
-            self.end,
+            self.sweep.cycles.len(),
+            self.sweep,
             shown.join("\n")
         ))
     }
 }
 
 /// The restart sweep (implementation plan, Checkpoint D) of `source`, a program with a header that
-/// expects values: one run for each sampled cycle from power-up to `EXIT` (every cycle with
-/// `MOONSHOT_SWEEP=full`, see [`harness::sweep`]), each with a GOJAM at that cycle, must leave what
+/// expects values: one run for each instruction [`sweep::plan`] picks from power-up to `EXIT` (every
+/// one with `MOONSHOT_SWEEP=full`, see [`harness::sweep`]), each with a GOJAM there, must leave what
 /// the header expects. `runtime` replaces `runtime/`, for the test that a broken runtime fails.
 /// `None` when it's skipped for want of yaAGC.
 pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&Path>) -> Result<Option<Swept>, String> {
@@ -69,8 +67,8 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
         .assemble(assembly, &dir, name)
         .map_err(|e| format!("{e:#}\n  (files kept in {})", dir.keep().display()))?;
 
-    // The undisturbed run, stopping at the program's points, the runtime's in `sweep::NEAR` and
-    // those its `restart-at:` lines name, to find the cycles worth sweeping one by one.
+    // The undisturbed run, traced, stopping at the program's points, the runtime's in
+    // `sweep::NEAR` and those its `restart-at:` lines name, to find the instructions to sweep.
     let restart_labels = |point: &str| -> Vec<String> {
         points
             .iter()
@@ -84,11 +82,10 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
         .chain(plan.restarts.iter().flat_map(|restart| restart_labels(&restart.point)))
         .collect();
     let clean = oracle
-        .run(&rope, &near.into_iter().fold(script.clone(), Script::point))
+        .run(&rope, &near.into_iter().fold(script.clone().traced(), Script::point))
         .map_err(|e| format!("{e:#}"))?;
     plan.check_run(&clean).map_err(|e| format!("the undisturbed run: {e}"))?;
     let end = clean.exit.expect("check_run saw it reach EXIT");
-    let hits: Vec<u64> = clean.hits.iter().map(|hit| hit.cycle).collect();
 
     // The cycle of each `restart-at:` line's GOJAM, which the sweep always takes: whatever
     // codegen does to the hand-picked counts, the sweep covers what they meant to.
@@ -103,16 +100,17 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
                 .filter(|hit| labels.contains(&hit.label))
                 .nth(restart.hit - 1)
                 .ok_or_else(|| format!("{relative}: the undisturbed run never reached `{restart}`"))?;
-            Ok((restart.to_string(), hit.cycle + restart.after))
+            // A GOJAM comes at the first instruction at or after its cycle: name that one.
+            let at = hit.cycle + restart.after;
+            let step = clean.trace.iter().find(|step| step.cycle >= at);
+            Ok((restart.to_string(), step.map_or(at, |step| step.cycle)))
         })
         .collect::<Result<_, String>>()?;
 
-    let mut cycles = sweep::cycles(1..end, &hits);
-    cycles.extend(restart_at.iter().map(|(_, cycle)| *cycle).filter(|cycle| *cycle < end));
-    cycles.sort_unstable();
-    cycles.dedup();
-    eprintln!("{name}: sweeping {} of the {} cycles in 1..{end}", cycles.len(), end - 1);
-    let failures: Vec<(u64, String)> = sweep::each(&cycles, |cycle| {
+    let always: Vec<u64> = restart_at.iter().map(|(_, cycle)| *cycle).collect();
+    let sweep = sweep::plan(name, 1..end, &clean, &always);
+    eprintln!("{name}: {sweep}");
+    let failures: Vec<(u64, String)> = sweep::each(&sweep.cycles, |cycle| {
         let script = script.clone().at(When::Cycle(cycle), Action::Gojam);
         let observation = oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))?;
         match observation.restarts.len() {
@@ -127,8 +125,7 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
         eprintln!("{name}: files kept in {}", dir.keep().display());
     }
     Ok(Some(Swept {
-        end,
-        runs: cycles.len(),
+        sweep,
         failures,
         restart_at,
     }))

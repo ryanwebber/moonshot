@@ -218,3 +218,34 @@ fn the_debugger_answers_at_once() {
     debugger.quit().unwrap();
     assert!(elapsed < Duration::from_secs(1), "200 commands took {elapsed:?}");
 }
+
+/// Patch 12, `trace`: a traced run lists each instruction as it is about to run, with its cycle
+/// and address, and a run told to stop at a cycle inside an instruction stops at the next one
+/// listed: the sweep's GOJAMs come at the instructions the trace lists.
+#[test]
+fn trace_lists_each_instruction() {
+    let script = Script::to_exit().point("FROM").point("TO").traced();
+    let Some(observation) = run("timing", &script) else { return };
+    let from = observation.hits.iter().find(|hit| hit.label == "FROM").unwrap().cycle;
+    let at = observation
+        .trace
+        .iter()
+        .position(|step| step.cycle == from)
+        .expect("FROM is traced");
+    // CA ONE, AD ONE, TS X, then TO: one instruction every 2 MCTs, at consecutive addresses.
+    let steps = &observation.trace[at..at + 4];
+    assert!(
+        steps
+            .iter()
+            .zip(0..)
+            .all(|(step, i)| step.cycle == from + 2 * i && step.place.z == steps[0].place.z + i as u16 && step.place.bank == 0),
+        "{steps:?}"
+    );
+
+    let inside = Script {
+        max_cycles: from + 1,
+        ..Script::to_exit()
+    };
+    let Some(stopped) = run("timing", &inside) else { return };
+    assert_eq!(stopped.cycles, from + 2, "a stop inside an instruction comes at the next one");
+}

@@ -40,13 +40,11 @@ cargo test
   named after the job, `ROD.hold.entry`, and a module-level state reached from a job other than
   `MAIN` is that job's copy, `ROD::shared.entry`; arms are `caller.then.exit`.
   Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
-  also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run once for each cycle from power-up to `EXIT` with a
-  GOJAM at that cycle, it must still meet its `expect:` lines (or end in `$tests::pass`). By default the sweep is a smoke
-  test, every 64th cycle and 4 either side of each hit of the program's points and the
-  restart-path labels near a save (`harness::sweep::NEAR`), plus the cycle of each `restart-at:` line's GOJAM, so the hand-picked
-  lines can't drift out of the sweep when codegen moves them; `MOONSHOT_SWEEP=full` runs every
-  cycle. Keep restart programs short in cycles: a
-  full sweep is a run per cycle. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
+  also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run many times from power-up to `EXIT`, each
+  with a GOJAM at one instruction, it must still meet its `expect:` lines (or end in `$tests::pass`). Which instructions
+  is below ([Restart sweeps](#restart-sweeps)); the GOJAM of each `restart-at:` line is always one of them, so the
+  hand-picked lines can't drift out of the sweep when codegen moves them. Keep restart programs short in cycles: a
+  full sweep is a run per instruction. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
   `ex16_6` against a runtime without the save-pending check, and must see it fail, its own
   mid-save `restart-at:` line included (Checkpoint D).
 
@@ -88,11 +86,8 @@ cargo test
 - **`crates/harness/tests/runtime.rs`**: the runtime in `runtime/`, on hand-written programs in
   `tests/runtime/` ([runtime.md](runtime.md) section 8).
 - **`crates/harness/tests/scheduler.rs`**: the scheduler (`runtime/sched/`, [runtime.md](runtime.md)
-  section 7), on the `tests/runtime/jobs-*.agc` programs. Its GOJAM sweep forces a restart at one
-  cycle a run. By default it runs a smoke test: every 64th cycle, and 4 cycles either side of each
-  hit of a restart-path label (`sweep::NEAR`: `RSTGO`, `SAVE`, `OWNWORD`, `SLEEPJOB`, `CHANJOB`,
-  `TMRLINK`, `T3RUPT`, `TASKOVER`, `ENDOFJOB`) in an undisturbed run. Set `MOONSHOT_SWEEP=full` to run every cycle; CI does. The harness's
-  `sweep::cycles` picks the cycles, for any other sweep.
+  section 7), on the `tests/runtime/jobs-*.agc` programs. Its GOJAM sweeps force a restart at
+  one instruction a run, chosen as below.
 - **`example::<name>`**: each program in `examples/` is a program test that must also compile
   with no warnings and run to an `expect:` result or `$tests::pass`; an example that quotes its build report
   (`//     Checks remaining:` …) must quote what the compiler reports. `examples_are_in_the_readme`
@@ -117,6 +112,37 @@ of `e` (one for an `sp`, two for a `dp`, upper first) in the test words `TESTW0`
 from `TESTWn` on, and `// expect: TESTWn = N` reads each word as a signed integer: a value's raw
 units, not the value. A `dp`'s words agree in sign, but its upper word can be −0 or +0 for a
 small negative value, so a test that doesn't know which compares the decoded value.
+
+## Restart sweeps
+
+A sweep (`harness::sweep`) first runs the program undisturbed with yaAGC's `trace` on, which
+lists every instruction it begins: its cycle and its address (Z, and the bank when Z is in
+switched memory). A GOJAM at a cycle comes at the first instruction at or after it, so a sweep
+restarts at instructions, not cycles: every cycle inside one instruction gives the same run.
+`sweep::plan` picks them:
+
+- **By default** (`cargo test`), a sample by place in the code. For each address the run
+  executed, the first and the last time it did and `sweep::PICKS` (2) more times drawn with a
+  seeded generator; every instruction within 4 cycles of a hit of the program's points and the
+  runtime's restart-path labels (`sweep::NEAR`: `RSTGO`, `SAVE`, `OWNWORD`, `SLEEPJOB`,
+  `CHANJOB`, `TMRLINK`, `T3RUPT`, `TASKOVER`, `ENDOFJOB`); and each `restart-at:` line's GOJAM.
+  Every address gets at least one GOJAM; the sample comes to 30% to 45% of a program's
+  instructions. The seed comes from the sweep's name, so every `cargo test`
+  runs the same GOJAMs; each sweep prints its seed (`… seed 1828050350292054814
+  (MOONSHOT_SWEEP_SEED=1828050350292054814 replays it)`), and a failure names the cycle of each
+  failing GOJAM.
+- **`MOONSHOT_SWEEP_SEED=<n>`** samples with another seed.
+- **`MOONSHOT_SWEEP=random`** draws a new seed for each sweep, printed as above. Loop it for a
+  soak run (`while MOONSHOT_SWEEP=random cargo test restart; do :; done`).
+- **`MOONSHOT_SWEEP=full`** restarts at every instruction: the exhaustive sweep, two to three times
+  the runs of the sample. Run it before merging any change to the runtime (`runtime/`) or to
+  how saves, restarts, phases or waits lower, and as a soak run. It takes under a minute on
+  this Mac's 18 cores, so running it at every merge, beside the default, is cheap too. CI
+  doesn't set it.
+
+`the_sweep_fails_a_runtime_that_forgets_pending_saves` is the check on the sample: with the
+save-pending check taken out of the runtime, the default sweep of `ex16_6` must fail, and does
+(all 8 of the GOJAMs the full sweep fails, under every seed tried).
 
 ## Writing AGC test code by hand
 
