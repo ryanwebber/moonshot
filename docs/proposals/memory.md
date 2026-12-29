@@ -457,9 +457,9 @@ should be laid out by these rules from the start, not retrofitted.
 - examples/jobs.moon 39, examples/ranged_types.moon 17 and examples/README.md 47 quote the
   report's "Erasable: N of 626" line; they change with the report.
 
-## 8. Decisions, and what is still open
+## 8. Decisions
 
-Decided 29 Dec, as recommended (the review's questions Q-A to Q-G, and the ones they settle):
+Decided 29 Dec, as recommended:
 
 1. **Erasable overlay is step 4m, right after 4b**, not phase 8a.
 2. **Hot-path scheduler code may leave fixed-fixed for bank 01 behind stubs**, as Luminary's did,
@@ -475,12 +475,9 @@ Decided 29 Dec, as recommended (the review's questions Q-A to Q-G, and the ones 
 8. **The interpreter area and `FIXLOC` at each switch go in 6a**, with vectors-and-maths.md, and
    4b and 4m are split into the steps of section 7.
 
-Still open, with a recommendation, to settle in the step that needs them:
-
-9. **Shrink the job slot from 16 words to 6 for jobs without interpretive code** (4.5), with a
-   size per job? Recommend **yes**, in 4m-3: the largest single saving, for about 13 changes in
-   the scheduler.
-10. **Placement hints** (`@bank`, `@near`) for the developer? Recommend **no**: placement is the
-    compiler's, the report shows far edges, and nothing measured asks for hints yet.
-11. **Banks 40-43?** Recommend leaving them out until a program needs more than 27 banks; using
-    them needs the superbank bit saved in every interrupt lead-in.
+9. **Jobs without interpretive code get a 6-word slot** instead of 16 (4.5), with a size per
+   job in `JOBTAB`, in 4m-3: the largest single saving, for about 13 changes in the scheduler.
+10. **No placement hints** (`@bank`, `@near`): placement is the compiler's, the report shows far
+    edges, and nothing measured asks for hints.
+11. **No banks 40-43** until a program needs more than 27 banks; using them needs the superbank
+    bit saved in every interrupt lead-in.
