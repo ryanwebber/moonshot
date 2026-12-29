@@ -11,6 +11,10 @@
 //! - it has no `wait`, no action (a `once` call or a plain `@asm`, which only a `commit` makes)
 //!   and no check that can fail (E0916). A `requires` and `goto … else` are allowed: the check is
 //!   a branch, not a failure. The interpreter, which the rules also keep out, isn't supported yet.
+//!
+//! A task in an abort program has none of these rules: it can't command an output (E0909 keeps
+//! the `RELINT` an output's sub ends with out of a task's code), and an abort in it ends that task
+//! alone and keeps the selection, so what the abort job made safe stays safe.
 
 use std::collections::{BTreeMap, HashSet};
 

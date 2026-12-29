@@ -1259,14 +1259,16 @@ job BRAKING(priority: 20) {
   task that some program lists and `P` doesn't, then starts each job `P` lists and arms each
   periodic task it lists at now; a one-shot task waits for its arm. Stops come before starts. A
   job or task in both goes on undisturbed; one that had ended starts again. Jobs and tasks in no
-  program, `MAIN` among them, are never stopped or started by a select. The selecting job ends, and starts again from its
-  `start` if `P` lists it.
+  program, `MAIN` among them, are never stopped or started by a select. The selecting job ends,
+  and starts again from its `start` if `P` lists it.
 - **The selection survives a restart.** The selected-program word is kept, `MODREG` is rebuilt
   from it, and a restart mid-save redoes `SELECTP` from the top, which leaves what the first try
   left (tests/programs/restart/select_once.moon).
 - **Starting what a program doesn't list.** `$core::start(J)` and `$core::arm(T)` of a job or
   task some program lists do nothing unless the selected program lists it, so the selection
-  decides what runs.
+  decides what runs. One the compiler sees refused every time is an error (E0918): a start or arm
+  from a root some program lists, of a root none of the programs it runs in lists, where those
+  are the ones listing it and the ones its code selects.
 - **An abort is a select.** `goto abort`, a failed check under `OnError::Abort` and an escalation
   past the restart limit select the selected program's `abort` (sections 6.6 and 10.2). An abort
   while an abort program is selected records its alarm and keeps the selection.

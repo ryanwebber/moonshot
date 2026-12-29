@@ -233,7 +233,8 @@ impl Job {
 pub enum OnError {
     /// Restart the program, counted against the job like any other restart.
     Restart,
-    /// Abort the program, as `goto abort` does: its safe state, then `EXIT`.
+    /// Abort, as `goto abort` does: end the root and select its program's abort program, or
+    /// keep the selection if that is an abort program (docs/runtime.md, the abort path).
     Abort,
     /// Record the check's alarm and go on with its substitute value.
     Continue,
@@ -480,8 +481,9 @@ pub struct Stmt {
 /// 6.6). Its one parameter is an alarm code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuntimeState {
-    /// `goto abort(alarm: code)`: a save into the runtime's abort state, which records the code
-    /// once, lights PROG and runs the program's safe state. Nothing runs again after it.
+    /// `goto abort(alarm: code)`: the runtime's abort path, a save of its own, which records the
+    /// code once, lights PROG, ends the root and selects its program's abort program, or keeps
+    /// the selection if that is an abort program.
     Abort,
     /// `goto restart(alarm: code)`: `BAILOUT`, a deliberate software restart. It records the
     /// code, and the restart runs the state again from its entry.

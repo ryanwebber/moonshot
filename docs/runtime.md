@@ -374,6 +374,20 @@ records the alarm, ends the root with its pending save, which may be what crashe
 program (`SELECTP`) and clears `ABTPND`, so a GOJAM anywhere in it finishes it once. A job is
 ended, a task disarmed, and a task's staged writes dropped. Escalation stages 1110.
 
+The program it selects is staged from `SELPROG` as the abort finds it. So an escalation of a root
+whose select save crashes after `SELECTP` has written `SELPROG`, which it does first, selects the
+new program's abort program: the save is dropped, and the abort's `SELECTP` sets every row for
+the abort program, so all that's left of the half-done select is which abort program it chose.
+An abort while an abort program is selected keeps the selection and ends only the root that failed, so a failure in
+an abort program's own job leaves PROG lit, the abort program selected and, unless another of its
+roots runs, nothing running; E0916 keeps the abort job from failing in a way the compiler can see.
+
+**Membership.** `JOBSTRTA` and `TASKARMR` refuse a start or arm of a root some program lists
+while the selected program doesn't: that is what keeps a program's roots from running beside
+another's. The compiler rejects a request refused every time (E0918), so a refusal at run time
+needs a caller that may run in more than one program: a root in no program, or one whose save
+selects, as `tests/programs/select_save.moon` does.
+
 **Aborting the program.** `POODOO` runs `V37KLEAN`, which ends every job, disarms every task,
 drops every pending save and selects P00, as section 6 says; the restart that follows finds nothing
 to run. `ABTALL` keeps such an abort under way until `V37KLEAN` is done: set, a restart skips

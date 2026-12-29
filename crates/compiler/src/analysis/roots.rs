@@ -28,6 +28,10 @@
 //! ([`Roots::check_outputs`], E0905 and E0917): an abort stops what its abort program doesn't list,
 //! so the abort program's job makes the output safe with nothing else commanding it, and a root in
 //! no program would go on commanding it.
+//!
+//! A start or arm of a root that some program lists takes only while one of those programs is
+//! selected, so one that no program its caller runs in lists is refused every time
+//! ([`Roots::check_refusals`], E0918).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -117,6 +121,11 @@ pub struct Roots {
     reads: Vec<BTreeSet<GlobalId>>,
     /// The outputs each job's code commands, then each task's, each with its first command.
     outputs: Vec<BTreeMap<Output, Span>>,
+    /// The jobs each job's code starts and the tasks it arms by name, then each task's, each
+    /// with its first request.
+    requested: Vec<BTreeMap<Writer, Span>>,
+    /// The programs each job's code names, then each task's: the ones it may select.
+    named: Vec<BTreeSet<ProgramId>>,
 }
 
 /// What a context's code reaches.
@@ -170,6 +179,8 @@ impl Requests {
 
 /// What one root's code reaches.
 struct Reach {
+    /// The jobs it starts and the tasks it arms by name, each with its first request.
+    requested: BTreeMap<Root, Span>,
     bodies: BTreeSet<BodyId>,
     jobs: BTreeSet<JobId>,
     tasks: BTreeSet<TaskId>,
@@ -182,6 +193,7 @@ struct Reach {
 
 fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
     let mut r = Reach {
+        requested: BTreeMap::new(),
         bodies: BTreeSet::new(),
         jobs: BTreeSet::new(),
         tasks: BTreeSet::new(),
@@ -226,8 +238,18 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
                                 r.outputs.entry(output).or_insert(stmt.span());
                             }
                         }
-                        Stmt::Request { request, .. } => *r.requests.of(*request) = true,
-                        Stmt::Arm { .. } => r.requests.arm = true,
+                        Stmt::Request { request, target, span } => {
+                            *r.requests.of(*request) = true;
+                            if let (Request::Start, Operand::Const(Const::Job(job))) = (request, target) {
+                                r.requested.entry(Root::Job(*job)).or_insert(*span);
+                            }
+                        }
+                        Stmt::Arm { task, span, .. } => {
+                            r.requests.arm = true;
+                            if let Operand::Const(Const::Task(task)) = task {
+                                r.requested.entry(Root::Task(*task)).or_insert(*span);
+                            }
+                        }
                         Stmt::StoreGlobal { global, span, .. } => {
                             r.stores.entry(*global).or_insert(*span);
                         }
@@ -271,7 +293,7 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
 }
 
 /// A job or a task, while the roots are being found.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Root {
     Job(JobId),
     Task(TaskId),
@@ -358,10 +380,20 @@ impl Roots {
         if !tasks.is_empty() {
             contexts.push(named(&task_reach));
         }
+        let writer = |root: &Root| match root {
+            Root::Job(j) => Writer::Job(job_index[j]),
+            Root::Task(t) => Writer::Task(task_index[t]),
+        };
         Roots {
             stores: job_reach.iter().chain(&task_reach).map(|r| r.stores.clone()).collect(),
             reads: job_reach.iter().chain(&task_reach).map(|r| r.reads.clone()).collect(),
             outputs: job_reach.iter().chain(&task_reach).map(|r| r.outputs.clone()).collect(),
+            requested: job_reach
+                .iter()
+                .chain(&task_reach)
+                .map(|r| r.requested.iter().map(|(root, &at)| (writer(root), at)).collect())
+                .collect(),
+            named: job_reach.iter().chain(&task_reach).map(|r| r.programs.clone()).collect(),
             contexts,
             jobs,
             tasks,
@@ -521,6 +553,78 @@ impl Roots {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// Where `writer`'s entries are in the per-root lists: each job's, then each task's.
+    fn slot(&self, writer: Writer) -> usize {
+        match writer {
+            Writer::Job(i) => i,
+            Writer::Task(i) => self.jobs.len() + i,
+        }
+    }
+
+    /// The program rows that list `writer`.
+    fn listing(&self, mir: &Mir, writer: Writer) -> BTreeSet<usize> {
+        (0..self.programs.len())
+            .filter(|&row| self.lists(mir, self.programs[row], writer))
+            .collect()
+    }
+
+    /// Reports each start of a job and arm of a task by name that the runtime refuses every time
+    /// (E0918): a root some program lists starts or arms only while one of those is selected,
+    /// and the caller runs only while a program that lists it is selected, unless no program
+    /// does, or its own save selects a program. With none of those in common, the request never
+    /// takes.
+    pub fn check_refusals(&self, mir: &Mir, interner: &Interner, diagnostics: &mut Diagnostics) {
+        let root = |w: Writer| match w {
+            Writer::Job(i) => interner.get(mir.jobs[self.jobs[i]].name),
+            Writer::Task(i) => interner.get(mir.tasks[self.tasks[i]].name),
+        };
+        for caller in self.writers() {
+            let mut runs = self.listing(mir, caller);
+            if runs.is_empty() {
+                continue;
+            }
+            runs.extend(self.named[self.slot(caller)].iter().filter_map(|&p| self.program_index(p)));
+            for (&target, &at) in &self.requested[self.slot(caller)] {
+                let listed = self.listing(mir, target);
+                if listed.is_empty() || !listed.is_disjoint(&runs) {
+                    continue;
+                }
+                let (verb, noun) = match target {
+                    Writer::Job(_) => ("starts", "a start"),
+                    Writer::Task(_) => ("arms", "an arm"),
+                };
+                let names = |rows: &BTreeSet<usize>| {
+                    rows.iter()
+                        .map(|&row| format!("`{}`", interner.get(mir.programs[self.programs[row]].name)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                diagnostics.emit(
+                    Diagnostic::error(
+                        Code::AlwaysRefused,
+                        format!(
+                            "`{}` {verb} `{}`, which no program it runs in lists",
+                            root(caller),
+                            root(target)
+                        ),
+                        at,
+                        format!("refused every time: `{}` runs only in {}", root(caller), names(&runs)),
+                    )
+                    .with_note(format!(
+                        "{noun} of a root some program lists takes only while one of those is selected: `{}` is in {}",
+                        root(target),
+                        names(&listed)
+                    ))
+                    .with_help(format!(
+                        "list `{}` in a program `{}` runs in, or select one of its programs first",
+                        root(target),
+                        root(caller)
+                    )),
+                );
             }
         }
     }

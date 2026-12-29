@@ -283,20 +283,26 @@ fn program_tables(out: &mut String, lir: &Lir, interner: &Interner) {
             tasks[row.number() as usize - 1] |= program.row.bit();
         }
     }
-    for (column, label) in ["PROGNUM", "PROGBIT", "PROGABT"].into_iter().enumerate() {
+    type Column = fn(&lir::Program) -> String;
+    let columns: [(&str, Column); 3] = [
+        ("PROGNUM", |p| format!("DEC\t{}", p.number)),
+        ("PROGBIT", |p| format!("OCT\t{:05o}", p.row.bit())),
+        ("PROGABT", |p| {
+            if p.is_abort {
+                "DEC\t0".to_string()
+            } else {
+                format!("DEC\t{}", p.abort.index() + 1)
+            }
+        }),
+    ];
+    for (label, word) in columns {
         for program in &lir.programs {
             let first = (program.row == lir::ProgramRow::IDLE).then_some(label);
-            let word = match column {
-                0 => format!("DEC\t{}", program.number),
-                1 => format!("OCT\t{:05o}", program.row.bit()),
-                _ if program.is_abort => "DEC\t0".to_string(),
-                _ => format!("DEC\t{}", program.abort.number() + 1),
-            };
             let name = interner.get(program.name);
             line(
                 out,
                 first,
-                &format!("{word}\t\t# {}: {name}", program.row.to_string().to_uppercase()),
+                &format!("{}\t\t# {}: {name}", word(program), program.row.to_string().to_uppercase()),
             );
         }
     }

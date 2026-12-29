@@ -203,12 +203,16 @@ fn read_all(script: Script, symbols: &[&str]) -> Script {
     symbols.iter().fold(script, |script, symbol| script.read(*symbol))
 }
 
-/// A resume word past its job's points, two saves pending at once and a task entry armed as
-/// another task are each alarm 1107 and a fresh start.
+/// A resume word past its job's points, two saves pending at once, a task entry armed as
+/// another task and a selected program outside the program table are each alarm 1107 and a
+/// fresh start, which selects P00. A valid selection survives a plain restart, MODREG rebuilt.
 #[test]
 fn corruption_is_alarm_1107_and_a_fresh_start() {
-    let script = read_all(Script::to_exit().max_seconds(1.0).read("BOOTS"), &FAILREGS);
-    let script = (1..=3).fold(script, |script, hit| {
+    let script = read_all(
+        Script::to_exit().max_seconds(1.0),
+        &[&["BOOTS", "SELSUM", "SELPROG", "MODREG"][..], &FAILREGS].concat(),
+    );
+    let script = (1..=6).fold(script, |script, hit| {
         script.at(
             When::Point {
                 label: "CORRUPT".into(),
@@ -221,9 +225,11 @@ fn corruption_is_alarm_1107_and_a_fresh_start() {
         return;
     };
     assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
-    assert_eq!(observation.restarts.len(), 3, "{:?}", observation.restarts);
-    assert_eq!(values(&observation, ["BOOTS"]), [4]);
-    assert_eq!(values(&observation, FAILREGS), [0o1107; 3]);
+    assert_eq!(observation.restarts.len(), 6, "{:?}", observation.restarts);
+    assert_eq!(values(&observation, ["BOOTS", "SELSUM"]), [6, 0], "BOOTS, SELSUM");
+    assert_eq!(values(&observation, ["SELPROG", "MODREG"]), [1, 7], "SELPROG, MODREG");
+    // Five alarms: the third word holds the latest, with bit 15 for more than three.
+    assert_eq!(values(&observation, FAILREGS), [0o1107, 0o1107, 0o41107]);
 }
 
 const ESCALATE: [&str; 3] = ["BOOTS", "RUNS", "J2RUN"];
@@ -460,16 +466,22 @@ fn a_gojam_in_the_fresh_start_abort_finishes_it_once() {
 /// A POODOO from a job ends every job and task through V37KLEAN, and a GOJAM anywhere from the
 /// point V37KLEAN marks the abort under way (V37ALL) to EXIT finishes it, rather than resuming
 /// the rows not yet ended: neither the job that called POODOO nor the job and task it outranked
-/// run again, and its alarm is recorded once.
+/// run again, its alarm is recorded once, and P00 is selected in place of the P1 PROGINIT left.
 #[test]
 fn a_gojam_inside_v37klean_finishes_the_abort() {
     fn script() -> Script {
         read_all(
             Script::to_exit().max_seconds(1.0),
-            &[&["MAINRUN", "J2RUN", "TSKRUN"][..], &FAILREGS].concat(),
+            &[&["MAINRUN", "J2RUN", "TSKRUN", "SELPROG", "MODREG"][..], &FAILREGS].concat(),
         )
     }
-    let counters = [("MAINRUN", 1..=1), ("J2RUN", 0..=0), ("TSKRUN", 0..=0)];
+    let counters = [
+        ("MAINRUN", 1..=1),
+        ("J2RUN", 0..=0),
+        ("TSKRUN", 0..=0),
+        ("SELPROG", 0..=0),
+        ("MODREG", 0..=0),
+    ];
     sweep_from("jobs-poodoo", script, ("V37ALL", 1), |observation, forced| {
         ended_with(observation, forced, &counters, [0o1234, 0, 0])
     });

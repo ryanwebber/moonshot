@@ -306,6 +306,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     let roots = analysis::roots::Roots::find(mir, &facts);
     roots.check_writers(mir, &c.interner, &mut c.diagnostics);
     roots.check_outputs(mir, &c.interner, &mut c.diagnostics);
+    roots.check_refusals(mir, &c.interner, &mut c.diagnostics);
     roots.check_interrupt_code(mir, &c.interner, &mut c.diagnostics);
     analysis::aborts::check_abort_jobs(mir, hir, &facts, &roots, &c.interner, &mut c.diagnostics);
     if c.has_errors() {

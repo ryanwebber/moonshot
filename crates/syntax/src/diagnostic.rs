@@ -261,6 +261,8 @@ codes! {
     AbortCode = "E0916",
     /// An output commanded by a root no program lists: no abort program would make it safe.
     OutputOutsidePrograms = "E0917",
+    /// A start or arm of a root that the selected program never lists while its caller runs.
+    AlwaysRefused = "E0918",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

@@ -1042,7 +1042,7 @@ impl<'a> Lowerer<'a> {
             word: 0,
         };
         if let mir::Operand::Const(Const::Program(program)) = target {
-            let staged = self.word_const(Word::from_bits(self.program.rows.programs[program].number() + 1));
+            let staged = self.word_const(Word::from_bits(self.program.rows.programs[program].index() + 1));
             self.emit(Op::Caf, staged, span);
         } else {
             self.load(target, span);

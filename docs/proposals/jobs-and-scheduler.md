@@ -1358,7 +1358,10 @@ built-in it makes, and each header argument with its declaration.
    and `MODREG`, then stops or disarms each root some program lists and the new one doesn't,
    then starts each job it lists and arms each periodic task it lists at now. The membership
    test is in `JOBSTRTA` and `TASKARMR` too, so `$core::start` and `$core::arm` of a root that
-   only other programs list do nothing. A select starts a listed job that has already ended,
+   only other programs list do nothing. The compile error for one always refused is E0918, from
+   a caller some program lists whose programs, with every program its code selects, all leave
+   the target out; a caller in no program is never held to it, since any program may be
+   selected while it runs. A select starts a listed job that has already ended,
    the selecting job included: one whose `done` selects a program that lists it starts again.
    P00 is declared in `<stdlib>/job.moon` beside `MAIN`. A build has at most 15 programs, P00
    among them, since a membership mask is one word with a bit for each program but P00 (E0914).

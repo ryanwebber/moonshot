@@ -174,8 +174,9 @@ impl ProgramRow {
         ProgramRow(u16::try_from(index).expect("at most hir::Program::MAX programs"))
     }
 
+    /// The row, from 0: not the program's `number`, which PROG shows.
     #[must_use]
-    pub fn number(self) -> u16 {
+    pub fn index(self) -> u16 {
         self.0
     }
 
@@ -260,15 +261,19 @@ impl fmt::Display for Writer {
 }
 
 /// A kind of request word (proposal jobs-and-scheduler, 3.2): starts and stops have a bit for
-/// each row of the job table, arms and disarms one for each row of the task table.
+/// each row of the job table, arms and disarms one for each row of the task table. A select is
+/// no mask but one word holding a row (see [`Requested::Select`]): it is staged and applied by
+/// the save with the masks, so it is a kind of request word too, but
+/// [`request_bit`] and [`Requested::of_tasks`] are for the masks only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Requested {
     Start,
     Stop,
     Arm,
     Disarm,
-    /// A select: one word, the program table row of the program to select, plus one, or 0 for
-    /// none. The last select before the save wins.
+    /// A select: one word, not a mask: the program table row of the program to select, plus
+    /// one, or 0 for none, which `CCS` turns back into the row. The last select before the save
+    /// wins.
     Select,
 }
 

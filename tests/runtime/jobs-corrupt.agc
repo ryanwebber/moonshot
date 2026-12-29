@@ -1,14 +1,17 @@
 # Corruption is alarm 1107 and a fresh start. MAIN corrupts one thing a boot, by BOOTS, and the
 # test GOJAMs at CORRUPT each time: a resume word past its job's points (boot 1), two saves
-# pending at once (boot 2), and a task entry armed as another task (boot 3). On boot 4 MAIN ends,
-# and with nothing left the run ends at EXIT.
+# pending at once (boot 2), a task entry armed as another task (boot 3), and a selected program
+# past the program table (boot 4) or below it (boot 5). Each fresh start selects P00, which
+# PROGINIT checks by adding SELPROG and MODREG into SELSUM. Boot 6 selects P1, a valid row, so its
+# GOJAM is a plain restart that keeps the selection and rebuilds MODREG from it (7); MAIN ends
+# there, and with nothing left the run ends at EXIT.
 
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2
 NTASKS		EQUALS	1
-NPROGS		EQUALS	1
+NPROGS		EQUALS	2
 FAILREG1	EQUALS	FAILREG +1	# FOR THE TEST TO READ.
 FAILREG2	EQUALS	FAILREG +2
 
@@ -20,6 +23,7 @@ SLOT1		ERASE	+15D
 SLOT2		ERASE	+15D
 T1ENT		ERASE	+4
 BOOTS		ERASE
+SELSUM		ERASE
 
 		BLOCK	03
 		SETLOC	FFTAG6
@@ -45,10 +49,13 @@ TASKTAB		2CADR	TSK1
 		ADRES	T1ENT
 TASKPOL		DEC	0		# EACH TASK ROW'S ON_ERROR: ABORT.
 
-# THE PROGRAM TABLE: P00 ONLY, SO NO ROW IS IN A PROGRAM (SCHED/SELECT.AGC).
+# THE PROGRAM TABLE: P00 AND P1 (NUMBER 7), WHICH LISTS NO ROW (SCHED/SELECT.AGC).
 PROGNUM		DEC	0
+		DEC	7
 PROGBIT		OCT	0
+		OCT	1
 PROGABT		DEC	0
+		DEC	1		# P00'S ROW + 1.
 JOBPRGS		OCT	0
 		OCT	0
 TASKPRGS	OCT	0
@@ -60,31 +67,40 @@ TASKPER		DEC	0
 D7		DEC	7
 
 PROGINIT	INCR	BOOTS
+		CA	SELPROG		# P00, AS EVERY FRESH START SELECTS IT.
+		AD	MODREG
+		AD	SELSUM
+		TS	SELSUM
 		TCF	SWRETURN
 
 MAIN		INHINT
-		CS	BOOTS
-		AD	THREE		# 2, 1, 0 OR -1 FOR BOOTS 1 TO 4.
-		EXTEND
-		BZMF	BOOT34
-		AD	NEGONE
-		EXTEND
-		BZF	BOOT2
-		CAF	D7		# BOOT 1: J2 AT POINT 7 OF 1.
+		INDEX	BOOTS
+		TCF	BOOTTAB	-1
+BOOTTAB		TCF	BOOT1
+		TCF	BOOT2
+		TCF	BOOT3
+		TCF	BOOT4
+		TCF	BOOT5
+		CAF	ONE		# BOOT 6: P1 SELECTED, AND MAIN ENDS.
+		TS	SELPROG
+		TCF	CORRUPT
+BOOT1		CAF	D7		# BOOT 1: J2 AT POINT 7 OF 1.
 		TS	JWORD	+1
 		TCF	CORRUPT
 BOOT2		CAF	SAVADR		# BOOT 2: J2'S SAVE AND THE INTERRUPT'S, BOTH PENDING.
 		TS	JSAVE
 		TS	JSAVE	+2
 		TCF	CORRUPT
-BOOT34		EXTEND
-		BZF	BOOT3
-		RELINT			# BOOT 4: DONE.
-		TC	ENDOFJOB
 BOOT3		CS	TWO		# BOOT 3: TSK1'S ENTRY ARMED AS TASK 2.
 		TS	T1ENT	+2
+		TCF	CORRUPT
+BOOT4		CAF	TWO		# BOOT 4: THE ROW PAST THE TABLE, NPROGS.
+		TS	SELPROG
+		TCF	CORRUPT
+BOOT5		CS	ONE		# BOOT 5: A ROW BELOW IT, -1.
+		TS	SELPROG
 CORRUPT		RELINT
-		TC	ENDOFJOB	# A GOJAM COMES FIRST.
+		TC	ENDOFJOB	# A GOJAM COMES FIRST, BUT AFTER BOOT 6'S.
 
 J2		TC	ENDOFJOB
 TSK1		TCF	TASKOVER

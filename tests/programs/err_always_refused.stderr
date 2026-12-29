@@ -1,0 +1,19 @@
+error[E0918]: `A` starts `B`, which no program it runs in lists
+ --> tests/programs/err_always_refused.moon:8:9
+  |
+8 |         $core::start(B);
+  |         ^^^^^^^^^^^^^^^ refused every time: `A` runs only in `P1`
+  |
+  = note: a start of a root some program lists takes only while one of those is selected: `B` is in `P2`
+  = help: list `B` in a program `A` runs in, or select one of its programs first
+
+error[E0918]: `A` arms `BEEP`, which no program it runs in lists
+ --> tests/programs/err_always_refused.moon:9:9
+  |
+9 |         $core::arm(BEEP, at: $clock::now());
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ refused every time: `A` runs only in `P1`
+  |
+  = note: an arm of a root some program lists takes only while one of those is selected: `BEEP` is in `P2`
+  = help: list `BEEP` in a program `A` runs in, or select one of its programs first
+
+error: could not compile: 2 errors

@@ -2,14 +2,15 @@
 # started J2, which MAIN outranks, and armed TSK1 for 50 cs on. GOPOODOO runs V37KLEAN, which ends
 # every job, disarms every task and selects P00, and the abort's restart finds nothing to run, so
 # the run ends at EXIT: J2 and TSK1 never run, and 1234 is recorded once, however a GOJAM in
-# V37KLEAN or after it falls.
+# V37KLEAN or after it falls. PROGINIT selects P1 first, so P00 is selected at EXIT only if V37KLEAN
+# selected it.
 
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2
 NTASKS		EQUALS	1
-NPROGS		EQUALS	1
+NPROGS		EQUALS	2
 FAILREG1	EQUALS	FAILREG +1	# FOR THE TEST TO READ.
 FAILREG2	EQUALS	FAILREG +2
 
@@ -49,10 +50,13 @@ TASKTAB		2CADR	TSK1
 		ADRES	T1ENT
 TASKPOL		DEC	0		# EACH TASK ROW'S ON_ERROR: ABORT.
 
-# THE PROGRAM TABLE: P00 ONLY, SO NO ROW IS IN A PROGRAM (SCHED/SELECT.AGC).
+# THE PROGRAM TABLE: P00 AND P1 (NUMBER 7), WHICH LISTS NO ROW (SCHED/SELECT.AGC).
 PROGNUM		DEC	0
+		DEC	7
 PROGBIT		OCT	0
+		OCT	1
 PROGABT		DEC	0
+		DEC	1		# P00'S ROW + 1.
 JOBPRGS		OCT	0
 		OCT	0
 TASKPRGS	OCT	0
@@ -62,6 +66,7 @@ TASKPER		DEC	0
 		COUNT*	$$/TEST
 
 TEN50		DEC	50
+D7		DEC	7
 
 PROGINIT	TC	JOBSTART
 		DEC	2
@@ -76,6 +81,10 @@ PROGINIT	TC	JOBSTART
 		DCA	DUE
 		TC	TASKARM
 		DEC	1
+		CAF	ONE		# P1 SELECTED, AS A SELECT WOULD LEAVE IT.
+		TS	SELPROG
+		CAF	D7
+		TS	MODREG
 		TCF	SWRETURN
 
 MAIN		INCR	MAINRUN
