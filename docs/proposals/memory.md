@@ -395,7 +395,7 @@ core set only for the jobs that have it (about 13 places in runtime/sched change
 
 The core words overlay across programs (rule 5); the wake entry is permanent (4.3).
 
-The interpreter area (43 words; 53 a job with its 16-word slot, less 6 the two share: 43 + 16 − 6, the maths proposal) is a separate region that only jobs reaching
+The interpreter area (43 words; with the 16-word slot it needs where a basic-code job has 6, 53 a job: the maths proposal) is a separate region that only jobs reaching
 interpretive code get. Nothing in it is live across a save, but all of it is yield-live: another
 job can run between any two interpretive ops, and enter interpretive code of its own. So each job
 that reaches interpretive code has an area of its own, overlaid only across programs (rule 5). The
