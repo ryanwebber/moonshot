@@ -8,8 +8,8 @@ until Ryan approves the proposal. Section 13 records the decisions on its questi
 Revision 2 folds in the end-to-end review (t:5d-review-vectors-maths-proposal, of 6d5fbb7). The
 main changes: a job switch must carry the interpreter's state, which today's runtime doesn't
 (section 8); the interpreter rounds in places and keeps a third word in MPAC, so the bits are its
-own (12.1); an interpretive job costs 53 words of erasable and the interpreter takes banks 00 and
-01 as well as fixed-fixed (5.1); and the SERVICER sample is rescaled as Luminary scaled it (3.3).
+own (12.1); an interpretive job costs 53 more words of erasable than a compiled one, and the
+interpreter takes banks 00 and 01 as well as fixed-fixed (5.1); and the SERVICER sample is rescaled as Luminary scaled it (3.3).
 
 **Headline: the types choose the maths, and a job's header chooses its code.**
 - A value's precision decides how it is computed. `sp` and `vec<sp>` work is basic code
@@ -17,8 +17,8 @@ own (12.1); an interpretive job costs 53 words of erasable and the interpreter t
   interpreter by default.
 - A job whose header says `maths: Maths::Basic` gets basic code for every operation that has a
   basic form. That is faster and larger. An operation with no basic form is then an error, so
-  that job needs no interpreter area, and saves 47 of the 53 words of erasable an interpretive
-  job costs.
+  that job needs no interpreter area and a 6-word slot, and saves the 53 extra words of erasable
+  an interpretive job costs.
 - Interrupt code is always basic.
 - The compiler never switches lowering on its own. The build report shows every interpretive
   region's cost both ways, in words and in MCT, and the developer chooses.
@@ -142,7 +142,7 @@ indicator: `BOV` straight after the operation, which costs 1 to 2 words.
 | `a + b`, `a - b` on `vec<dp>`, `mat` rows | the larger scale; the other operand shifted | `VAD`, `VSU`, `BVSU` | overflow (OVFIND, INTERP:770-830) |
 | `-v` | same | `VCOMP` | no |
 | `v * s`, `s * v` (s a `dp` or `sp`) | `vec<dp<B(a+b)>>`, units multiply; each component rounded (`VROUND`, INTERP:1203-1240) | `VXSC` | no: a product at B(a+b) can't overflow |
-| `v / s` | `vec<dp>`, scale from context, as scalar quotients (semantics 3.1); B(a−b) without | `V/SC` | the division guard |
+| `v / s` | `vec<dp>`, scale from context, as scalar quotients (semantics 3.1); B(a−b) without. When s is a constant power of two, 2ⁿ, it is a shift: `vec<dp<Ba>>`, each component rounded (INTERP:1471) | `VSRn`, or `V/SC` for any other s | the division guard; none for a power of two |
 | D `*` D | `dp<B(a+b)>`; MPAC+2 keeps a third word (12.1) | `DMP` | no |
 | D `/` D | `dp`, scale from context | `DDV`, `BDDV` | the division guard; DVOVF saturates and sets OVFIND (INTERP:1824-1829) |
 | `dot(a, b)` | `dp<B(a+b)>`, units multiply; a third word in MPAC+2 | `DOT`; `VSQ` for `dot(v, v)` | overflow: of the x+y partial sum or of the total. A carry out of x+y goes to OVFIND and is dropped from the sum (INTERP:983-987, 2486-2491) |
@@ -306,7 +306,7 @@ the routine; only 6 come from dividing by `SHIFT11` with `DDV`.
 | Code per op | 1 to 1.5 words: half an op-pair word plus an address word, or none for a push-down operand (INTERP:100-131) | 4 to 6 words for a `dp` add; about 15 for a `dot` calling DOTSUB; about 60 inline (*inferred*) |
 | Time per op | 50 to 60 MCT of fetch and decode (0.6-0.7 ms), plus the arithmetic: `DAD` about 12, `DOT` about 210, `VXV` about 370 MCT (*inferred*) | the arithmetic alone: DMPSUB is 49 MCT (INTERP:912) |
 | Fixed memory | the interpreter, once: about 2,080 words. 937 of them are in fixed-fixed, 989 in bank 00 (all of it) and 157 in bank 01 (from the listing) | none |
-| Erasable | 53 words a job that reaches it: a 43-word area and a 16-word slot where a compiled job has 6 (7.1) | workspace temporaries for what the interpreter keeps in MPAC and the push-down list |
+| Erasable | 53 more words a job that reaches it: a 43-word area, and a 16-word slot where a compiled job has 6 (7.1) | workspace temporaries for what the interpreter keeps in MPAC and the push-down list |
 | Yields | between op pairs (`DANZIG` tests `NEWJOB` only when the pair's second op is done, INTERP:86-91; `STODL`/`STCALL` run as one) | only at state entries and loop heads, so a whole state segment blocks higher-priority jobs |
 
 Dispatch costs depend on the operand's address mode and on whether the op is the first or second
@@ -321,7 +321,7 @@ of its pair (from the listing, *inferred*; yaAGC measurement in phase 6 is the a
 
 The fixed-memory trade favours the interpreter as soon as a program has more than about 200
 interpretive ops (*inferred*, about 10 words saved per op). That is far less than guidance needs.
-That break-even counts fixed memory only: each interpretive job also costs 53 words of the
+That break-even counts fixed memory only: each interpretive job also costs 53 more words of the
 program's 626 words of erasable, so three take 159, a quarter of the pool. The time trade favours
 basic code most for cheap ops: a `DAD` is about five times slower interpreted, a `DOT` only about
 1.3 times. Basic code pays in pre-emption instead: it yields only at state entries and loop heads,
@@ -380,7 +380,7 @@ job THROTTLE (priority: 30, maths: Maths::Basic) { … }
 - `Maths::Basic` lowers every operation that has a basic form (section 6) to it. An operation
   with none is an error, E0920, which names the operation and the job. Such a job reaches no
   interpretive code, so it needs no 43-word interpreter area and its slot is 6 words, not 16
-  (7.1; memory.md 4.5): 53 words of erasable become 6. Some of the 47 go back to workspace
+  (7.1; memory.md 4.5): 59 words of erasable become 6. Some of the 53 saved go back to workspace
   temporaries for what the interpreter kept in MPAC and on the push-down list. And if no job
   reaches interpretive code, the program links no interpreter at all, and banks 00 and 01 are
   the program's, apart from the routines a basic `sqrt` or `abs(v)` calls (section 6).
@@ -526,8 +526,8 @@ The area is the job's, not the program's. Phase 4b's memory.md (e8bfd81, 4.5) sh
 a compiled job to 6 words and gives each job its slot size through JOBTAB. A job that reaches
 interpretive code keeps the full 16-word slot, with its 12-word core set, as well as its area: it
 can be switched out in the middle of a region, with its value in MPAC and MODE, and the executive
-must save them (EXECUTIVE.agc:247-271). That is **53 words of erasable a job**, where a compiled
-job costs 6. Two jobs of one program cannot share an area either: the interpreter can switch jobs
+must save them (EXECUTIVE.agc:247-271). That is **59 words of erasable a job**, 53 more
+than a compiled job's 6. Two jobs of one program cannot share an area either: the interpreter can switch jobs
 between op pairs, at DANZIG (`CCS NEWJOB` / `TCF CHANG2`, INTERPRETER.agc:86-91), so another job
 can run in the middle of a region and enter interpretive code of its own. Only jobs that can
 never be live together, those in different programs (jobs-and-scheduler 2.4), may overlay their
@@ -931,15 +931,15 @@ Phase 5 then needs five things from this proposal:
 - **Interrupts off.** The interpreter runs with interrupts on. Only `INHINT`-wrapped basic calls
   (`SPSIN`), reads of task-written vectors (section 9) and saves of vector parameters add time
   with interrupts off.
-- **Capacity.** Each job that reaches interpretive code costs 53 words of erasable (7.1).
-  `Maths::Basic` gives back 47 of them, less the workspace temporaries its basic code needs.
+- **Capacity.** Each job that reaches interpretive code costs 53 more words of erasable than a
+  compiled one (7.1). `Maths::Basic` gives back all 53, less the workspace temporaries its basic
+  code needs.
 
 ## 13. Questions and decisions
 
 Questions 1-12 are the first draft's, with the review's corrections to their premises; 13-16
-are new from the review. All are decided as recommended (29 Dec 2026). Ryan decided 12, 13 and
-15; the rest follow the review's recommendation, which the coordinator accepted for him. The
-options not taken stay, for the record.
+are new from the review. Ryan decided all 16 as recommended (29 Dec 2026). The options not
+taken stay, for the record.
 
 1. **How fine is the lowering switch?**
    - (a) A job's header, `maths: Maths::Basic`.
@@ -1019,15 +1019,15 @@ options not taken stay, for the record.
       (116 for three, about 19% of the pool), and E0922 would lift. Other jobs would then wait
       up to a whole region's WCET, tens of ms, and `DANZIG` (imported code) changes.
 
-    **Decided by Ryan, 29 Dec: (a) now**, and reconsider a per-job non-yielding option once
+    **Decided: (a) now**, and reconsider a per-job non-yielding option once
     phase 5 bounds region WCET.
 13. **Does "precision chooses the interpreter by default" still hold, now that its cost is
-    clear?** Each interpretive job costs 53 words of the 626-word erasable pool, and the
+    clear?** Each interpretive job costs 53 more words of the 626-word erasable pool, and the
     interpreter takes fixed-fixed, all of bank 00 and part of bank 01 (5.1).
     - (a) Keep the default (section 5.2).
     - (b) Default to basic code, with the interpreter opted into.
 
-    **Decided by Ryan, 29 Dec: (a).** Luminary's guidance doesn't fit in basic code, and the
+    **Decided: (a).** Luminary's guidance doesn't fit in basic code, and the
     report's per-job erasable (5.4) lets a developer choose `Basic` knowingly.
 14. **Overflow policies on vector checks.** `VAD` and `VSU` wrap each component and set one OVFIND
     that doesn't say which (INTERP:784-850), so `continue`, `saturate` and `wrap` have no
@@ -1043,7 +1043,7 @@ options not taken stay, for the record.
       opt in to Luminary's clamp.
     - (b) Clamp silently, as Luminary does.
 
-    **Decided by Ryan, 29 Dec: (a).**
+    **Decided: (a).**
 16. **A warning for low-precision products.** When a `dp` product's scale leaves its lsb coarser
     than the target's (as `v * dt` at B35 did in the first draft's sample, 3.3):
     - (a) a warning, naming the operand to narrow first;
