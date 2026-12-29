@@ -1011,13 +1011,16 @@ impl Lir {
             if !runs_in {
                 errors.push(fail("a state runs in a job, a task's `run` in the interrupt context"));
             }
+            use agc::runtime::Symbol;
             // Interrupt code never yields (semantics 8.2): T3RUPT can't be left for a job.
             let yields = body.items.iter().any(|item| {
                 matches!(item, Item::Insn { operand: Operand::Runtime(s), .. }
-                    if matches!(s, agc::runtime::Symbol::Chang1 | agc::runtime::Symbol::Newjob))
+                    if matches!(s, Symbol::Chang1 | Symbol::Newjob | Symbol::Sleepjob | Symbol::Endofjob))
             });
             if body.context == Context::Interrupt && yields {
-                errors.push(fail("interrupt code yields: it reads `NEWJOB` or goes to `CHANG1`"));
+                errors.push(fail(
+                    "interrupt code yields: it reads `NEWJOB` or goes to `CHANG1`, `SLEEPJOB` or `ENDOFJOB`",
+                ));
             }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
                 errors.push(fail("doesn't start with its entry label"));
