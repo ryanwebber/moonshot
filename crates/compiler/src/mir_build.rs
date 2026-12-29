@@ -127,7 +127,10 @@ fn init_parts(e: &hir::Expr, word: u32, types: &Types, parts: &mut Vec<(u32, Con
         ExprKind::Num(n) => parts.push((word, Const::Num(*n))),
         ExprKind::Bool(b) => parts.push((word, Const::Bool(*b))),
         ExprKind::Vector(components) => {
-            let lane = types.words(components[0].ty);
+            let Ty::Vec(lane) = types.get(e.ty) else {
+                unreachable!("a `vec` literal is a `vec`");
+            };
+            let lane = types.words(lane);
             for (c, i) in components.iter().zip(0..) {
                 init_parts(c, word + i * lane, types, parts);
             }
@@ -152,7 +155,7 @@ fn init_parts(e: &hir::Expr, word: u32, types: &Types, parts: &mut Vec<(u32, Con
                     init_parts(v, word, types, parts);
                     parts.push((word + tag, Const::Bool(true)));
                 }
-                _ => unreachable!(),
+                _ => unreachable!("the outer match takes only `None` and `Some`"),
             }
         }
         _ => unreachable!("HIR checked that a global's value is folded"),
@@ -1336,9 +1339,9 @@ impl Builder<'_> {
             }
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
-        // Arithmetic on a `vec` is on each component: a copy is of the whole.
+        // Arithmetic on a `vec` is on each component: a copy, or a read of a `var`, is of the whole.
         match self.types.get(e.ty) {
-            Ty::Vec(c) if !matches!(rv, Rvalue::Use(_)) => self.per_component(dst, c, &rv, span),
+            Ty::Vec(c) if !matches!(rv, Rvalue::Use(_) | Rvalue::Global(_)) => self.per_component(dst, c, &rv, span),
             _ => self.push(Stmt::Assign { dst, rv, span }),
         }
     }

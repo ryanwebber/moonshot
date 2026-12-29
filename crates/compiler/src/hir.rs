@@ -1603,18 +1603,8 @@ impl Hir {
             }
         }
         for (id, g) in self.globals.iter_enumerated() {
-            if !folded(&g.value) || g.value.ty != g.ty {
+            if !folded(types, &g.value, g.ty) {
                 program_wide(&mut errors, format!("{id}'s value isn't one of its type"));
-            }
-        }
-        // A `var`'s first value is constants, or a record, `vec` or `Option` of them.
-        fn folded(e: &Expr) -> bool {
-            match &e.kind {
-                ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::None => true,
-                ExprKind::Some(payload) => folded(payload),
-                ExprKind::Vector(components) => components.iter().all(folded),
-                ExprKind::Record { fields, .. } => fields.iter().all(|f| folded(&f.value)),
-                _ => false,
             }
         }
         let v = Verifier { hir: self, types };
@@ -1681,6 +1671,27 @@ impl Hir {
             v.block(f, &f.body, &mut fail);
         }
         errors
+    }
+}
+
+/// Whether `e`, a `var`'s first value, is constants of type `ty`, or a record, `vec` or `Option`
+/// of them with each part of the type its place in `ty` says.
+fn folded(types: &Types, e: &Expr, ty: TyId) -> bool {
+    if e.ty != ty {
+        return false;
+    }
+    match (&e.kind, types.get(ty)) {
+        (ExprKind::Num(n), Ty::Num(num)) => n.ty() == num.repr,
+        (ExprKind::Bool(_), Ty::Bool) | (ExprKind::None, Ty::Option(_)) => true,
+        (ExprKind::Some(payload), Ty::Option(of)) => folded(types, payload, of),
+        (ExprKind::Vector(components), Ty::Vec(lane)) => components.iter().all(|c| folded(types, c, lane)),
+        (ExprKind::Record { of, fields }, Ty::Record(r)) => {
+            *of == r
+                && fields
+                    .iter()
+                    .all(|f| folded(types, &f.value, types.record_def(r).fields[f.field].ty))
+        }
+        _ => false,
     }
 }
 

@@ -848,6 +848,23 @@ impl Mir {
                 ));
             }
         }
+        for (id, g) in self.globals.iter_enumerated() {
+            let mut next = 0;
+            for &(word, c) in &g.init {
+                // A constant is a number of one or two words, or a word of anything else.
+                let size = match c.ty() {
+                    Ty::Num(n) => n.words(),
+                    _ => 1,
+                };
+                if word < next || !part_holds(types, g.ty, word, c.ty()) {
+                    errors.push(VerifyError::new(
+                        Where::Mir(None),
+                        format!("{id}'s first value has {c:?} at +{word}, which isn't one of its parts there, after the last"),
+                    ));
+                }
+                next = word + size;
+            }
+        }
         for task in self.tasks.iter() {
             let run = self.bodies.get(task.run);
             if !run.is_some_and(|b| b.kind == BodyKind::Run && b.param_count == 0 && b.ret == TyId::UNIT) {
@@ -941,6 +958,30 @@ impl Mir {
             }
         }
         errors
+    }
+}
+
+/// Whether a value of type `ty` (erased) starts `word` words into one of type `whole`: as
+/// [`Types::has_part`], with units and ranges ignored, as a constant has none.
+fn part_holds(types: &Types, whole: TyId, word: u32, ty: Ty) -> bool {
+    if word == 0 && erased(types.get(whole)) == ty {
+        return true;
+    }
+    match types.get(whole) {
+        Ty::Record(r) => types
+            .record_def(r)
+            .fields
+            .iter()
+            .any(|f| (f.offset..f.offset + types.words(f.ty)).contains(&word) && part_holds(types, f.ty, word - f.offset, ty)),
+        Ty::Option(payload) => match types.option_layout(payload) {
+            OptionLayout::Tagged { tag } if word == tag => ty == Ty::Bool,
+            _ => word < types.words(payload) && part_holds(types, payload, word, ty),
+        },
+        Ty::Vec(c) => {
+            let n = types.words(c);
+            word < 3 * n && part_holds(types, c, word % n, ty)
+        }
+        _ => false,
     }
 }
 

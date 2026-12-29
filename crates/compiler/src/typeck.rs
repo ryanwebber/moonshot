@@ -1039,13 +1039,34 @@ impl Checker<'_> {
             ExprKind::Convert {
                 operand,
                 kind: Conversion::Widen,
-            } => match (self.fold(*operand).kind, self.types.get(e.ty).number()) {
-                (ExprKind::Num(n), Some(to)) => ExprKind::Num(n.widen(to.repr)),
-                (kind, _) => kind,
-            },
+            } => return self.widened(self.fold(*operand), e.ty),
             kind => kind,
         };
         Expr { kind, ..e }
+    }
+
+    /// `e`, folded, widened to `ty`: a number to its wider form, and a `vec` or `Some` part by
+    /// part, so every number in it has the type its place in `ty` says.
+    fn widened(&self, e: Expr, ty: TyId) -> Expr {
+        let kind = match (e.kind, self.types.get(ty)) {
+            (ExprKind::Num(n), Ty::Num(to)) => ExprKind::Num(n.widen(to.repr)),
+            (ExprKind::Vector(components), Ty::Vec(lane)) => {
+                ExprKind::Vector(Box::new(components.map(|c| self.widened(c, lane))))
+            }
+            (ExprKind::Some(payload), Ty::Option(of)) => ExprKind::Some(Box::new(self.widened(*payload, of))),
+            (kind @ ExprKind::None, _) => kind,
+            (kind, _) => {
+                return Expr {
+                    kind: ExprKind::Convert {
+                        operand: Box::new(Expr { kind, ..e }),
+                        kind: Conversion::Widen,
+                    },
+                    ty,
+                    span: e.span,
+                };
+            }
+        };
+        Expr { kind, ty, span: e.span }
     }
 
     /// A `match` that gives a value. Every arm converts implicitly to the first arm's type

@@ -608,15 +608,40 @@ fn mir_a_body_has_an_entry_block() {
     });
 }
 
-/// Adds `var g0: ty` to the program.
+/// Adds `var g0: ty = +0` to the program.
 fn add_global(m: &mut Mir, ty: TyId) {
     let span = m.bodies[BodyId::new(MAIN)].span;
     m.globals.push(mir::Global {
         name: Symbol::new(0),
         ty,
-        init: vec![(0, mir::Const::Bool(false))],
+        init: Vec::new(),
         span,
     });
+}
+
+#[test]
+fn mir_a_var_first_value_is_of_its_parts() {
+    let first = |init: Vec<(u32, mir::Const)>| {
+        move |m: &mut Mir| {
+            add_global(m, TyId::INT);
+            m.globals[hir::GlobalId::new(0)].init = init;
+        }
+    };
+    let what = "first value has";
+    mir_breaks(None, what, first(vec![(0, mir::Const::Bool(true))]));
+    mir_breaks(
+        None,
+        what,
+        first(vec![(1, mir::Const::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT)))]),
+    );
+    mir_breaks(
+        None,
+        what,
+        first(vec![
+            (0, mir::Const::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT))),
+            (0, mir::Const::Num(agc::arith::Fixed::zero(agc::arith::Ty::INT))),
+        ]),
+    );
 }
 
 #[test]
