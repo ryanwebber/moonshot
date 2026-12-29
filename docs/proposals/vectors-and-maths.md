@@ -395,8 +395,20 @@ Each job slot that reaches interpretive code has a 44-word interpreter area (job
 
 Nothing in the area survives a save: the job resumes at its state's entry (jobs-and-scheduler
 4.2). The area does survive a job switch, since each slot has its own and the core set keeps
-PUSHLOC (EXECUTIVE.agc:247-271). Jobs that share no program share a slot (jobs-and-scheduler 2.4),
-and so share the area too. That is safe for the same reason sharing the slot is.
+PUSHLOC (EXECUTIVE.agc:247-271).
+
+The area is the job's, not the program's. Phase 4b's memory.md (ba689be, 4.5) shrinks the slot of
+a compiled job to 6 words and gives each job its slot size through JOBTAB. A job that reaches
+interpretive code keeps the full 12-word core set as well as its area: it can be switched out
+in the middle of a region, with its value in MPAC and MODE, and the executive must save them
+(EXECUTIVE.agc:247-271). Two jobs of one program cannot share an area either: the interpreter
+can switch jobs between any two ops, at DANZIG (`CCS NEWJOB` / `TCF CHANG2`, INTERPRETER.agc:90-91),
+so another job can run in the middle of a region and enter interpretive code of its own. Only
+jobs that can never be live together, those in different programs (jobs-and-scheduler 2.4), may
+overlay their areas, for the same reason they may overlay their slots. Making regions that never
+yield, so a program could share one area, would need a non-yielding interpreter entry; question
+12 recommends against it. The interrupt context has its own area, and its own copy of any shared
+code (7.4).
 
 ### 7.2 The depth check
 
@@ -444,14 +456,14 @@ reaches the area only through `INDEX FIXLOC`, about one more word per access, so
 code reads more often than interpretive code stays in the workspace.
 
 **This is phase 4b's business too.** The interpreter area is one more overlay region whose
-lifetime is "between two saves of one slot's job". docs/proposals/memory.md (phase 4b) is not
-written yet. This proposal assumes:
-1. the area is in the slot;
+lifetime is "between two saves of one job". This proposal assumes, and docs/proposals/memory.md
+(phase 4b, ba689be) agrees on all but the first:
+1. each job that reaches interpretive code has an area of its own, live across its yields, and a
+   12-word core set (7.1); memory.md 4.5 lets a program's jobs share one area when their regions
+   never yield, which no interpretive region can promise;
 2. nothing in it is live across a save;
 3. the compiler may place interpretive temporaries at FIXLOC-relative offsets in it;
 4. `vec` and `mat` values outside it are ordinary erasable, overlaid like any other.
-
-The coordinator has this list.
 
 The stand-in sample (section 15) shows what is at stake. With each operation a sub, its
 parameters get a workspace of their own, and SERVICER's workspaces come to 393 of the program's
