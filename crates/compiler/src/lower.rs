@@ -483,9 +483,15 @@ fn lower_body(
         }
         // The working copies start as what the last save committed: a restart into the state,
         // or a task's run again, drops what its body stored since (proposal jobs-and-scheduler,
-        // 4.1, 4.3). A run loads every task's, so it reads none another task's run left
-        // half-done.
+        // 4.1, 4.3). Tasks share their copies, so a run loads those it reads too, not only its
+        // own: another task's run that a restart cut short may have left one half-done.
+        let run = (body.kind == BodyKind::Run).then(|| Writer::Task(l.task().0));
         for g in l.copies() {
+            if let Some(task) = run
+                && !program.roots.touches(task, g)
+            {
+                continue;
+            }
             let words = l.global_words(g);
             l.move_words(
                 &Operand::Global { global: g, word: 0 },
@@ -1108,9 +1114,9 @@ impl<'a> Lowerer<'a> {
         let proven = |check| !verify && removed(check);
         match rv {
             Rvalue::Use(value) => self.copy(value, to, span),
-            // The writer reads its working copy, the others what its saves committed. A job
-            // reads a task's `var` of more than two words under `INHINT`, as the task's end save
-            // may interrupt it between its pairs.
+            // The writer reads its working copy, the others what its saves committed. A `var`'s
+            // first value is a literal, so it's at most two words: one `DCA`, which no task's end
+            // save can interrupt halfway.
             Rvalue::Global(g) => {
                 let from = if self.has_copy(*g) {
                     Operand::WorkingCopy { global: *g, word: 0 }
@@ -1118,16 +1124,8 @@ impl<'a> Lowerer<'a> {
                     Operand::Global { global: *g, word: 0 }
                 };
                 let words = self.global_words(*g);
-                let torn = matches!(self.context, Context::Job(_))
-                    && matches!(self.program.roots.writer(*g), Some(Writer::Task(_)))
-                    && words > 2;
-                if torn {
-                    self.emit(Op::Inhint, Operand::None, span);
-                }
+                debug_assert!(words <= 2, "a module-level `var` is at most two words");
                 self.move_words(&from, &to, words, span);
-                if torn {
-                    self.emit(Op::Relint, Operand::None, span);
-                }
             }
             Rvalue::Now => {
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Clocknow), span);

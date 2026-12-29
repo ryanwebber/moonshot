@@ -2286,6 +2286,13 @@ impl<'ast> Resolver<'_, 'ast> {
         if once.is_some() { Effect::Once } else { Effect::Repeatable }
     }
 
+    /// Whether `id` is the `run` in a task's block, good or not.
+    fn is_task_run(&self, id: FnId) -> bool {
+        self.block_defs
+            .iter()
+            .any(|(&(owner, symbol), &f)| f == id && matches!(owner, Owner::Task(_)) && self.interner.get(symbol) == "run")
+    }
+
     /// A sub commits an action exactly when it's declared `once` (E0411, W0004).
     fn check_declared_effect(&mut self, id: FnId, effects: &[ast::Ident]) {
         let name = self.fn_name(id);
@@ -2319,7 +2326,8 @@ impl<'ast> Resolver<'_, 'ast> {
                     .with_help(format!("declare it `sub {name}(…) once`")),
                 );
             }
-            (Effect::Once, None) => {
+            // A task's `run` that's `once` is E0906 already.
+            (Effect::Once, None) if !self.is_task_run(id) => {
                 let span = effects.iter().find(|w| w.name == "once").map_or(f.span, |w| w.span);
                 self.diagnostics.warn(
                     Diagnostic::warning(

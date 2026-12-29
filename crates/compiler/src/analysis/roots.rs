@@ -15,7 +15,9 @@
 //! are the ones its code names, and its saves look at the request words for those rows only.
 //!
 //! [`check_requests`] is E0904: a save applies stops before starts, so starting and stopping one
-//! job before the same save would read as either order and do only one.
+//! job before the same save would read as either order and do only one. It's E0910 for a task
+//! too, but only for a disarm after an arm: a save applies disarms before arms, which is the
+//! order `$task::schedule_at` writes them in.
 //!
 //! A module-level `var` has one writer, the job or task whose code stores to it (E0905,
 //! [`Roots::check_writers`]): it works on a copy of the `var`, and its saves publish the copy, so
@@ -33,7 +35,7 @@ use syntax::{
 use crate::{
     analysis::ranges::Facts,
     hir::{GlobalId, JobId, Request, TaskId},
-    mir::{BlockId, Body, BodyId, BodyKind, Const, Mir, Operand, Stmt, Terminator},
+    mir::{BlockId, Body, BodyId, BodyKind, Const, Mir, Operand, Rvalue, Stmt, Terminator},
     symbol::Interner,
 };
 
@@ -64,6 +66,8 @@ pub struct Roots {
     /// The module-level `var`s each job's code stores to, then each task's, each with its first
     /// store.
     stores: Vec<BTreeMap<GlobalId, Span>>,
+    /// The module-level `var`s each job's code reads, then each task's, in the same order.
+    reads: Vec<BTreeSet<GlobalId>>,
 }
 
 /// What a context's code reaches.
@@ -119,6 +123,7 @@ struct Reach {
     tasks: BTreeSet<TaskId>,
     requests: Requests,
     stores: BTreeMap<GlobalId, Span>,
+    reads: BTreeSet<GlobalId>,
 }
 
 fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
@@ -128,6 +133,7 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
         tasks: BTreeSet::new(),
         requests: Requests::default(),
         stores: BTreeMap::new(),
+        reads: BTreeSet::new(),
     };
     // An `exit` goes to the arm of every site of its state, but in this root only to those of
     // the `goto … then`s its code reaches: an arm waits here until its caller is reached.
@@ -155,6 +161,12 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
                         Stmt::Arm { .. } => r.requests.arm = true,
                         Stmt::StoreGlobal { global, span, .. } => {
                             r.stores.entry(*global).or_insert(*span);
+                        }
+                        Stmt::Assign {
+                            rv: Rvalue::Global(global),
+                            ..
+                        } => {
+                            r.reads.insert(*global);
                         }
                         _ => {}
                     }
@@ -259,6 +271,7 @@ impl Roots {
         }
         Roots {
             stores: job_reach.iter().chain(&task_reach).map(|r| r.stores.clone()).collect(),
+            reads: job_reach.iter().chain(&task_reach).map(|r| r.reads.clone()).collect(),
             contexts,
             jobs,
             tasks,
@@ -298,6 +311,16 @@ impl Roots {
             Writer::Job(i) => &self.stores[i],
             Writer::Task(i) => &self.stores[self.jobs.len() + i],
         }
+    }
+
+    /// Whether `writer`'s code reads or stores to `global`.
+    #[must_use]
+    pub fn touches(&self, writer: Writer, global: GlobalId) -> bool {
+        let i = match writer {
+            Writer::Job(i) => i,
+            Writer::Task(i) => self.jobs.len() + i,
+        };
+        self.stores[i].contains_key(&global) || self.reads[i].contains(&global)
     }
 
     /// The root that stores to `global`, if one does: [`Roots::check_writers`] has kept it to
@@ -413,6 +436,7 @@ pub fn check_requests(mir: &Mir, facts: &Facts, interner: &Interner, diagnostics
     for (id, body) in mir.bodies.iter_enumerated() {
         if matches!(body.kind, BodyKind::State | BodyKind::Run) {
             check_state(mir, facts, id, body, &subs, interner, diagnostics);
+            check_arms(mir, facts, id, interner, diagnostics);
         }
     }
 }
@@ -500,4 +524,148 @@ fn start_and_stop(mir: &Mir, interner: &Interner, job: JobId, start: Span, stop:
     .with_secondary(save, "before this save, which would apply both")
     .with_note("a save applies its stops before its starts, so the job would only start")
     .with_help("start it in one state and stop it in another, so that each save does one")
+}
+
+/// Where a task's arms and disarms stand on one path since a state's entry. No stand is no arm.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stand {
+    /// Its last request was an arm.
+    Armed(Span),
+    /// A disarm came after the arm, which the save would apply all the same.
+    Undone { arm: Span, disarm: Span },
+}
+
+/// The stands each task may have, over the paths that reach a point.
+type Stands = BTreeMap<TaskId, Vec<Stand>>;
+
+/// Adds `from`'s stands to `into`'s, saying whether that added any.
+fn join(into: &mut Stands, from: &Stands) -> bool {
+    let mut changed = false;
+    for (&task, stands) in from {
+        let known = into.entry(task).or_default();
+        for &stand in stands {
+            if !known.contains(&stand) {
+                known.push(stand);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Reports each task that a state or a task's `run` may disarm after arming it, before one save
+/// (E0910). It follows calls into their subs, with the tasks their handle parameters name.
+fn check_arms(mir: &Mir, facts: &Facts, id: BodyId, interner: &Interner, diagnostics: &mut Diagnostics) {
+    let mut reported = BTreeSet::new();
+    walk_arms(mir, facts, id, Stands::new(), &[], None, &mut |stands, save| {
+        for (&task, stands) in stands {
+            for stand in stands {
+                if let &Stand::Undone { arm, disarm } = stand
+                    && reported.insert(task)
+                {
+                    diagnostics.emit(arm_and_disarm(mir, interner, task, arm, disarm, save));
+                }
+            }
+        }
+    });
+}
+
+/// The stands at `id`'s returns, from `entry` at its start, calling `save` with the stands at
+/// each save. `handles` are the tasks its parameters name, where they're known; `call` is the
+/// call in the state that got here, which stands for every request made under it.
+fn walk_arms(
+    mir: &Mir,
+    facts: &Facts,
+    id: BodyId,
+    entry: Stands,
+    handles: &[Option<TaskId>],
+    call: Option<Span>,
+    save: &mut dyn FnMut(&Stands, Span),
+) -> Stands {
+    let body = &mir.bodies[id];
+    let task = |op: &Operand| match *op {
+        Operand::Const(Const::Task(task)) => Some(task),
+        Operand::Slot(slot) => handles.get(slot.index()).copied().flatten(),
+        _ => None,
+    };
+    let mut at: IndexVec<BlockId, Option<Stands>> = body.blocks.iter().map(|_| None).collect();
+    at[BlockId::new(0)] = Some(entry);
+    let mut work = vec![BlockId::new(0)];
+    let mut out = Stands::new();
+    while let Some(block) = work.pop() {
+        let mut stands = at[block].clone().expect("a block on the list has stands");
+        let b = &body.blocks[block];
+        for stmt in &b.stmts {
+            match stmt {
+                Stmt::Arm { task: op, span, .. } => {
+                    if let Some(t) = task(op) {
+                        stands.insert(t, vec![Stand::Armed(call.unwrap_or(*span))]);
+                    }
+                }
+                Stmt::Request {
+                    request: Request::Disarm,
+                    target,
+                    span,
+                } => {
+                    if let Some(t) = task(target)
+                        && let Some(known) = stands.get_mut(&t)
+                    {
+                        let mut undone = Vec::new();
+                        for &stand in known.iter() {
+                            let stand = match stand {
+                                Stand::Armed(arm) => Stand::Undone {
+                                    arm,
+                                    disarm: call.unwrap_or(*span),
+                                },
+                                undone => undone,
+                            };
+                            if !undone.contains(&stand) {
+                                undone.push(stand);
+                            }
+                        }
+                        *known = undone;
+                    }
+                }
+                Stmt::Call { callee, args, span, .. } => {
+                    let named: Vec<Option<TaskId>> = args.iter().map(task).collect();
+                    stands = walk_arms(mir, facts, *callee, stands, &named, Some(call.unwrap_or(*span)), save);
+                }
+                _ => {}
+            }
+        }
+        match b.term {
+            Terminator::GotoState { .. } | Terminator::Done { .. } => save(&stands, b.term.span()),
+            Terminator::Return { .. } if body.kind == BodyKind::Run => save(&stands, b.term.span()),
+            Terminator::Return { .. } => {
+                join(&mut out, &stands);
+            }
+            _ => {}
+        }
+        let next = match facts.decided(id, block) {
+            Some(only) => vec![only],
+            None => b.term.successors(),
+        };
+        for to in next {
+            let first = at[to].is_none();
+            let known = at[to].get_or_insert_with(Stands::new);
+            if join(known, &stands) || first {
+                work.push(to);
+            }
+        }
+    }
+    out
+}
+
+fn arm_and_disarm(mir: &Mir, interner: &Interner, task: TaskId, arm: Span, disarm: Span, save: Span) -> Diagnostic {
+    let name = interner.get(mir.tasks[task].name);
+    Diagnostic::error(
+        Code::ArmAndDisarm,
+        format!("`{name}` may be disarmed after it's armed, before one save"),
+        disarm,
+        "disarmed here",
+    )
+    .with_secondary(arm, "after it's armed here")
+    .with_secondary(save, "before this save, which would apply both")
+    .with_note("a save applies its disarms before its arms, so the task would stay armed")
+    .with_help("arm it in one state and disarm it in another, or don't arm it before this save")
 }

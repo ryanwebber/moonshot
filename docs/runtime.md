@@ -50,13 +50,13 @@ table and resume tables (section 3). Bank 01 holds the restart path and `REDOSAV
 T4RUPT and the DAP idler, which Luminary had in banks 12 and 16. Banks 05 to 43 are the program's;
 the compiler puts all its code in bank 05 for now, which holds about 64 states.
 
-The program's tables share bank 03 with the scheduler, which leaves them about 350 words: a resume
-table takes 2 words a point, so a program has room for about 170 restart points, well below the
+The program's tables share bank 03 with the scheduler, which leaves them about 306 words: a resume
+table takes 2 words a point, so a program has room for about 150 restart points, well below the
 8191 a resume word can number (E0817). More code or points than fit is yaYUL's error ("Next code
 may overflow storage", then an address out of range), not the compiler's.
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0207 today): the hardware registers, the interrupt
+- unswitched erasable from 0 up to `END-UE` (0211 today): the hardware registers, the interrupt
   temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table, the T5
   words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
@@ -301,13 +301,13 @@ with it.
 | a job | `TC JOBSLEEP` | Sleep until a `JOBWAKE`. |
 | a job | `TC ENDOFJOB` | Done: word 0. |
 | a job | `CAF` cadr / `TC SAVE` / `DEC N` | A save (section 4). |
-| a periodic task | `EXTEND` / `DCA` period / `TC TASKNEXT` | At the top of its run: its next due time into `TASKNXT`, its entry's due time a period on, or as many periods as it takes not to be before now. So the grid is kept, a run missed beyond one is lost, and a run again after a restart works out the same time. |
+| a periodic task | `EXTEND` / `DCA` period / `TC TASKNEXT` | At the top of its run: its next due time into `TASKNXT`, its entry's due time a period on, or as many periods as it takes not to be before now, up to 4. So the grid is kept, a run missed beyond one is lost, and a run again after a restart works out the same time. A task more than 4 periods late (a long restart, since `TASKARM` never arms in the past) starts its grid again at now: a bounded loop, not a `DV`, since a 1 cs task armed far back would otherwise step in T3RUPT long enough to be restarted there until alarm 1110. |
 | a task | `CAF` cadr / `TC SAVE` / `DEC 0` | Its end save, then `TCF TASKOVER`. |
 | a task | `TCF TASKEND` | End with no end save, disarmed: where a program built with `--verify-analyses` finds a check that can't fail failing. |
 | a save routine, `PROGINIT` | `TC JOBSTART` / `DEC N` | `JSNEW` over a 0, otherwise nothing. |
 | a save routine | `TC JOBSTOP` / `DEC N` | Word and count 0, wake disarmed. |
 | a save routine | `TC JOBWAKE` / `DEC N` | Wake N if it sleeps. |
-| a save routine, `PROGINIT` | `DCA` due / `TC TASKARM` / `DEC M` | Arm task M for the due time, unless it's armed. |
+| a save routine, `PROGINIT` | `DCA` due / `TC TASKARM` / `DEC M` | Arm task M for the due time, or now if that's before now, unless it's armed: then it does nothing, and the time it had stays. |
 | a save routine | `DCA` due / `TC TASKAT` / `DEC M` | Arm task M for the due time, armed or not: a periodic task's end save, with `TASKNXT`. |
 | a save routine | `TC TASKDSRM` / `DEC M` | Disarm task M. |
 

@@ -1,0 +1,14 @@
+error[E0910]: `BEEP` may be disarmed after it's armed, before one save
+  --> tests/programs/err_arm_and_disarm.moon:16:5
+   |
+15 |     $task::schedule_at(which: BEEP, time: $clock::now() + 20cs);
+   |     ----------------------------------------------------------- after it's armed here
+16 |     cancel(which: BEEP);
+   |     ^^^^^^^^^^^^^^^^^^^ disarmed here
+17 |     done;
+   |     ---- before this save, which would apply both
+   |
+   = note: a save applies its disarms before its arms, so the task would stay armed
+   = help: arm it in one state and disarm it in another, or don't arm it before this save
+
+error: could not compile: 1 error

@@ -240,6 +240,9 @@ codes! {
     ScheduleAtPeriodic = "E0908",
     /// An `@asm RELINT` that interrupt code reaches: interrupts don't nest.
     RelintInInterrupt = "E0909",
+    /// A disarm after an arm of the same task, on a path to the same save: the save would apply
+    /// the arm.
+    ArmAndDisarm = "E0910",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

@@ -119,6 +119,7 @@ the analyses.
 | E0907 | A task's `on_error` is `Abort` or `Continue`: `Restart` would restart in whichever job the task interrupted (jobs proposal, 1.4) | `err_task_restart` |
 | E0908 | `$task::schedule_at` names a one-shot task: the scheduler re-arms a periodic one on its grid, which arming it again would move (jobs proposal, 1.4) | `err_schedule_at_periodic` |
 | E0909 | Code a task reaches doesn't `RELINT`: it runs in T3RUPT, and interrupts don't nest (jobs proposal, 2.4) | `err_relint_in_task` |
+| E0910 | A state or a task's `run` doesn't disarm a task after arming it before the same save: a save applies disarms before arms, so the task would stay armed. Disarm then arm, as `$task::schedule_at` writes them, is the order the save runs (jobs proposal, 3.2) | `err_arm_and_disarm` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

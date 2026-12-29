@@ -1,9 +1,9 @@
 // A task interleaves with the job it interrupts, and what each sees depends on when it runs. TICK
 // flips `stamp` every 1 cs between 16383 cs and 16384 cs, which differ in both words of a `time`,
 // and MAIN reads it in loops that run across several of TICK's runs, without waiting. A job reads
-// a `var` a task writes with interrupts inhibited, so it sees one value or the other, never the
-// upper word of one with the lower word of the other (0 cs or 32767 cs); and it sees the value
-// change, since TICK runs while MAIN loops.
+// a two-word `var` a task writes with one `DCA`, which T3RUPT can't split, so it sees one value or
+// the other, never the upper word of one with the lower word of the other (0 cs or 32767 cs); and
+// it sees the value change, since TICK runs while MAIN loops.
 
 type Count = int in 0 .. 1000;
 

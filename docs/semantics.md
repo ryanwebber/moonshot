@@ -1089,11 +1089,16 @@ task SAMPLE (every: 2cs) {
   nothing but the timer calls (E0906). A task's name is a `Task` value, for the intrinsics.
 - **Arming.** `$core::arm(T, at: t)` makes `T` due at `t`, and `$core::disarm(T)` takes that back.
   Both are requests: they take effect at the caller's next save, a job's `goto` or `done` or a
-  task's end, with its other requests. A periodic task stays on its grid, `t` and then every
-  `every` on from it, until it's disarmed; a one-shot one runs once, and its end disarms it.
-  `$task::schedule_at(which: T, time: t)` (`<stdlib>/task.moon`) runs a one-shot task once at
-  `t`, moving it if it was already armed; naming a periodic task is E0908, since the scheduler
-  re-arms that on its grid. A fresh start arms nothing: `MAIN` arms what the program needs.
+  task's end, with its other requests. A save applies them in one order: stops, disarms, starts,
+  arms. So a disarm written after an arm of the same task before one save would be undone by the
+  arm, and is E0910 (as starting and stopping one job is E0904); a disarm then an arm moves the
+  task. Arming a task that's already armed does nothing: its time stays. A periodic task stays on
+  its grid, `t` and then every `every` on from it, until it's disarmed, but never starts in the
+  past: armed at a `t` before now, its grid starts at now. A one-shot one runs once, and its end
+  disarms it. `$task::schedule_at(which: T, time: t)` (`<stdlib>/task.moon`) disarms then arms,
+  so it runs a one-shot task once at `t`, moving it if it was already armed; naming a periodic
+  task is E0908, since the scheduler re-arms that on its grid. A fresh start arms nothing: `MAIN`
+  arms what the program needs.
 - **Order.** Tasks due together run back to back in one T3RUPT, in order of due time, and those
   due at the same time in row order. T3 and the clock count whole centiseconds, so a task can read
   `$clock::now()` a centisecond or two past its due time, and a restart just before it adds about
@@ -1184,9 +1189,8 @@ job COUNTER (priority: 5) {
   many again; both count toward E0818 and show in the build report.
 - **Reads are never torn.** Jobs switch only at yields (8.1), and saves run with interrupts
   inhibited, so a job never reads a `var` halfway through a job's save. A task's end save can come
-  between any two instructions, so a job reads a `var` a task writes in one go: one or two words
-  with one `DCA`, and a longer one under `INHINT`. (Since a `var`'s first value is a literal, none
-  is longer than two words yet.)
+  between any two instructions, so a job reads a `var` a task writes in one go. A `var`'s first
+  value is a literal, so it's one or two words, read with one `DCA`, which nothing interrupts.
 - **A `requires` doesn't read one** (E0810, section 6.5): the `var` can change between the check
   and the state's run.
 - **Range facts are per read.** A branch on a `var` refines only the value that branch read, not
@@ -1512,7 +1516,7 @@ compile time.
 The runtime has fixed tables. The compiler checks the worst case against each:
 - **restart points**, below 8192 per job, the bits of its resume word under `JSNEW` (E0817);
 - **the fixed-fixed tables**: the job and task tables and every job's resume table share what
-  bank 03 leaves, about 350 words;
+  bank 03 leaves, about 306 words;
 - **the code's bank**: until bank placement, a program's code and constants fit in one bank.
 
 Jobs and tasks have no other table to fill: each has its own row, slot and timer entry, so there

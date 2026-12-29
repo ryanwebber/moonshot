@@ -1345,9 +1345,11 @@ built-in it makes, and each header argument with its declaration.
 
    As built, `@asm` has no `writes:` yet, so there are no channels to count toward one writer,
    and a module-level `var` holds at most 2 words (its initialiser is a literal), which a job
-   reads with one `DCA`: the `INHINT` read of a longer var a task writes has no program to test it
-   until records or vecs can be module-level. A `run` that commits an action is an error (E0906)
-   like one that's `once`.
+   reads with one `DCA`, so no read needs `INHINT` yet: the untorn read of a longer one comes with
+   module-level records and vecs, and its test with it. A `run` that commits an action is an error
+   (E0906) like one that's `once`. Arming in the past arms at now (4.3), and `TASKNEXT` catches a
+   task up at most 4 periods before it starts the grid again at now, so a long restart can't keep
+   T3RUPT stepping; a disarm after an arm of one task before a save is E0910, as E0904 is for jobs.
 4. **Programs and abort**: `program`, `Program`, the program table, `$core::select` with `SELECTP`,
    `STARTJS` and `ARMTS`, `select`, P00, the runtime's abort path with its save-pending word, the
    abort-program checks, bindings and the harness's interleaving runs; Checkpoint E.
@@ -1358,7 +1360,7 @@ built-in it makes, and each header argument with its declaration.
 
 A job's restart points are numbered below `JSNEW` in its resume word, so at most 8191; past that
 is a compile error (E0817). Long before it, the resume tables fill what bank 03 leaves (2 words a
-point, about 170 points in all), which yaYUL reports.
+point, about 150 points in all), which yaYUL reports.
 
 ## 11. Risks
 
@@ -1436,9 +1438,12 @@ What Luminary's code gave us, and must now be tested instead:
     (step 2): a test that needs `Continue` declares a job with `on_error: OnError::Continue` and
     starts it from `main` (2.2).
 17. **A periodic task's next point is the first not before now** (found in step 3, agreed with
-    the effort coordinator 29 Dec; was "after now", 4.3). T3 and the clock count whole centiseconds, so a run on time can read a
-    centisecond or two past its due, and with a short `every` the next point of the grid is now:
-    "after now" skipped it, losing a run of a 2 cs task armed at now.
+    the effort coordinator 29 Dec; was "after now", 4.3). T3 and the clock count whole
+    centiseconds, so a run on time can read a centisecond or two past its due, and with a short
+    `every` the next point of the grid is now: "after now" skipped it, losing a run of a 2 cs task
+    armed at now. Arming at a time before now arms at now, and the catch-up stops after 4
+    periods, starting the grid again at now (found in review, 29 Dec): stepping one period at a
+    time from far back kept T3RUPT busy until it was restarted there, and ended in alarm 1110.
 
 **`on_error`, deferred.** A state-level handler (state-exits, option F) would be a header clause,
 `} on_error { … } {`, after `requires` and `exits`, refining the job's `on_error`, which stays the
