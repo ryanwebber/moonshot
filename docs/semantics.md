@@ -1193,7 +1193,8 @@ job COUNTER (priority: 5) {
   inhibited, so a job never reads a `var` halfway through a job's save, however long it is. A
   task's end save can come between any two instructions, so a job reads a `var` a task writes in
   one go: such a `var` is one or two words (E0919 otherwise), read with one `DCA`, which nothing
-  interrupts. A record a task writes is two `var`s, or one written by a job.
+  interrupts. Split a longer record a task writes into `var`s of a word or two, or have a job
+  write it.
 - **A `requires` doesn't read one** (E0810, section 6.5): the `var` can change between the check
   and the state's run.
 - **Range facts are per read.** A branch on a `var` refines only the value that branch read, not
@@ -1468,7 +1469,7 @@ same way, before any root's count, and past `RSTLIMIT` aborts the whole program 
 | Class | Lives in | Lifetime | Overlap |
 |---|---|---|---|
 | Code, constants, noun tables | fixed memory (36 banks) | forever | none |
-| `shared` | erasable, unswitched when possible | forever: initialised at a fresh start | none. Data a task writes has two copies (section 8.2) |
+| `shared` | erasable, unswitched when possible | forever: initialised at a fresh start | none. Its writer works on a copy of its own (sections 8.2, 8.3) |
 | Job parameters (all its states, waits included) | erasable | while the job runs | **one union across the job's states**; across programs |
 | The job's staging area | erasable | during a `goto` or `start` | shared by all the job's states |
 | Working copies (`shared` data that a body assigns) | erasable | during one run of a body | can share with the staging area when they're never needed at the same time |
@@ -1633,7 +1634,7 @@ part of a program is always visible and stays small.
 | `done` | `ENDOFJOB`, which writes 0 in the job's resume word |
 | `job` / `start` | a job table row (priority, slot, resume table) and a resume word; a start writes `JSNEW` there in a save |
 | `task` / `schedule` | a task table row and a timer entry, armed in a save, and run from T3RUPT (`TASKNEXT`); an arm of a task some program lists does nothing unless the selected program lists it |
-| a task's stores to shared data | two copies and a selector word, flipped with one `TS` at the end of the task |
+| a task's stores to shared data | to the task's working copy, published by its end save, which `REDOSAVS` redoes after a restart in it |
 | a job's read of shared data written at interrupt level | one `DCA`: a `var` a task writes is at most two words |
 | `program` / `$program::select` | a program table row (number, membership bit, abort row) and each root's membership mask; a select is `SELECTP` in the save: the selected-program word and `MODREG`, then stops and starts |
 | `noun`, `verb` | pinball noun tables and extended-verb dispatch |
@@ -1997,9 +1998,10 @@ What the compiler checks in this program:
   `LUNAR_G` to the saturated acceleration.
 - **One writer per shared variable.** `altitude_rate` is written only in the interrupt context.
   It's two words (the `Option` and the rate), so the job reads it with one `DCA`, and
-  the task's store is double-buffered, so a restart can't leave it half written. The
-  rate and its validity are one variable, so they can't disagree. When P66 ends and nothing in
-  the next program writes it, it is to become `None` (8.3, not built yet).
+  the task stores to its working copy, which its end save publishes whole (`REDOSAVS` redoes
+  a save a restart cut short), so a restart can't leave it half written. The rate and its
+  validity are one variable, so they can't disagree. When P66 ends and nothing in the next
+  program writes it, it is to become `None` (8.3, not built yet).
 - **One writer per output.** Of P66's roots only `ROD_GUIDANCE` commands the throttle, and
   of `P66_SAFE`'s only `P66_SAFING`.
 - **Time.** `READ_RADAR` must fit its budget, and `rod_hold`'s segment must meet its deadline.
@@ -2196,7 +2198,7 @@ Each decision is reflected in the sections given.
       shared variable per program rather than for the whole build (8.3);
     - a select stops the jobs the new program doesn't list in its save, so none runs on memory
       the new program reuses (9.1);
-    - a task's stores are all or nothing, through two copies and a selector (8.2);
+    - a task's stores are all or nothing: its end save publishes its working copies (8.2);
     - a shared `Option` whose writer a select stops becomes `None` (8.3; not built yet);
     - an abort selects the program's abort program, whose jobs set the outputs it leaves behind
       (10.2);

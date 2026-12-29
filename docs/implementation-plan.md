@@ -316,7 +316,8 @@ of work, step by step, with what each step built.
     `err_job_scope`, `err_start_and_stop` (E0904), `err_arm_and_disarm` (E0910),
     `err_schedule_at_periodic` (E0908), `err_var_value` (E0125), `err_requires_var` (E0810),
     `err_erasable_jobs` (E0818), and `warn_loop_without_yield` (W0008).
-- [x] A task's double-buffered store survives a sweep that GOJAMs inside the task
+- [x] A task's staged stores (its working copies, published by its end save) survive a sweep
+      that GOJAMs inside the task
       (`tests/programs/restart/task_staged.moon`), and a runtime that doesn't redo a task's
       end save fails it (`the_sweep_fails_a_task_whose_end_save_is_not_redone`).
 

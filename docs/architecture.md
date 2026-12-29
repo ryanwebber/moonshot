@@ -472,7 +472,7 @@ produces.
 | 4 | **Writers** | contexts, model | writer per program per shared/output | one writer (8.3, 13); pinball-owned loads |
 | 5 | **Ranges** | MIR, types | interval per slot per point | check elimination, always-failing warnings (3.2) |
 | 6 | *(none: a state has no restart point but its entry, so nothing is live across one)* | | | |
-| 7 | **Exposed reads** | writers, contexts | reads needing INHINT, double-buffered task data | untorn reads (8.3), task stores (8.2) |
+| 7 | **Exposed reads** | writers, contexts | reads needing INHINT, task data published by end saves | untorn reads (8.3), task stores (8.2) |
 | 8 | **Path endings** | MIR | — | every path ends (6.2); once placement |
 | 9 | **WCET** (on LIR) | LIR, agc costs, runtime costs | WCET per instance and segment | budgets, deadlines (12) |
 | 10 | **Inhibited stretches** (on LIR) | LIR | longest stretch | blocking in response time (12.3) |
