@@ -7,11 +7,14 @@
 //! scratch, since it's never called. Each part takes as many words as its type needs.
 //!
 //! Every workspace's parts are in one pool, `FRAMES`, each at its own offset there ([`Frames`]),
-//! so that parts that never hold a value at once can share words. Nothing shares yet: each part
-//! has words of its own. The overlay verifier (crate::verify::overlay) checks the offsets.
+//! so that parts that never hold a value at once can share words: the overlay allocator
+//! ([`overlay`]) gives the offsets, and the overlay verifier (crate::verify::overlay) checks them
+//! in every build.
 //!
 //! All of it goes in the program's unswitched erasable, after the template's test words and the
 //! scheduler's words: [`Erasable`] counts it, and more than fits is an error (E0818).
+
+pub mod overlay;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -44,6 +47,8 @@ pub struct Erasable {
     pub scheduler: u32,
     /// Every state's and sub's workspace, arms' and waits' too: the words of `FRAMES`.
     pub workspaces: u32,
+    /// What the workspaces would take with no overlay: the sum of their sizes.
+    pub unshared: u32,
     /// Each module-level `var`, and its writer's working copy of it.
     pub vars: u32,
 }
@@ -64,6 +69,10 @@ pub struct RootErasable {
     pub root: RootName,
     /// The words of `FRAMES` its copies of states and subs take.
     pub workspaces: u32,
+    /// The words its states (or the tasks' `run`s) take, and what they'd take with no overlay.
+    pub states: (u32, u32),
+    /// The words its subs take, and what they'd take with no overlay.
+    pub subs: (u32, u32),
     /// A job's resume word, save-pending word, restart count, slot and staged requests; the
     /// tasks' timer entries and staged requests.
     pub scheduler: u32,
@@ -90,6 +99,7 @@ impl Erasable {
             tests: Self::TESTS,
             scheduler: 1 + Self::by_root(lir, frames).iter().map(|root| root.scheduler).sum::<u32>(),
             workspaces: frames.words,
+            unshared: lir.instances.iter().map(|body| body.frame.words()).sum(),
             vars: lir
                 .globals
                 .iter()
@@ -103,18 +113,25 @@ impl Erasable {
         self.tests + self.scheduler + self.vars + self.workspaces
     }
 
+    /// What [`Erasable::total`] would be with no overlay.
+    #[must_use]
+    pub fn unshared_total(&self) -> u32 {
+        self.total() - self.workspaces + self.unshared
+    }
+
     /// Each job's part, in job table order, then the tasks', if there are tasks.
     #[must_use]
     pub fn by_root(lir: &Lir, frames: &Frames) -> Vec<RootErasable> {
-        let workspaces = |context| {
-            let words: BTreeSet<u32> = lir
-                .instances
-                .iter_enumerated()
-                .filter(|(_, body)| body.context == context)
-                .flat_map(|(id, _)| frames.workspaces[id].words())
-                .collect();
-            u32::try_from(words.len()).expect("a pool's worth")
+        // The distinct words of `FRAMES` the bodies `which` picks take, and the sum of their sizes.
+        let words = |which: &dyn Fn(&crate::lir::LirBody) -> bool| {
+            let bodies = || lir.instances.iter_enumerated().filter(|(_, body)| which(body));
+            let words: BTreeSet<u32> = bodies().flat_map(|(id, _)| frames.workspaces[id].words()).collect();
+            let unshared = bodies().map(|(_, body)| body.frame.words()).sum();
+            (u32::try_from(words.len()).expect("a pool's worth"), unshared)
         };
+        let workspaces = |context| words(&|body| body.context == context).0;
+        let states = |context| words(&|body| body.context == context && body.kind != BodyKind::Sub);
+        let subs = |context| words(&|body| body.context == context && body.kind == BodyKind::Sub);
         let copies = |of: &dyn Fn(Writer) -> bool| {
             lir.globals
                 .iter()
@@ -125,12 +142,16 @@ impl Erasable {
         let jobs = lir.jobs.iter().map(|job| RootErasable {
             root: RootName::Job(job.name),
             workspaces: workspaces(Context::Job(job.row)),
+            states: states(Context::Job(job.row)),
+            subs: subs(Context::Job(job.row)),
             scheduler: 3 + SLOT_WORDS + lir.staging_words(&job.staging),
             copies: copies(&|w| w == Writer::Job(job.row)),
         });
         let tasks = (!lir.tasks.is_empty()).then(|| RootErasable {
             root: RootName::Tasks(lir.tasks.iter().map(|task| task.name).collect()),
             workspaces: workspaces(Context::Interrupt),
+            states: states(Context::Interrupt),
+            subs: subs(Context::Interrupt),
             scheduler: TASK_WORDS * u32::try_from(lir.tasks.len()).expect("a few tasks") + lir.staging_words(&lir.interrupt),
             copies: copies(&|w| matches!(w, Writer::Task(_))),
         });

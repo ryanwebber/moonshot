@@ -91,6 +91,10 @@ pub struct RootErasableLine {
     /// The job's name, or `tasks` and theirs.
     pub root: String,
     pub workspaces: u32,
+    /// Its states' words (the tasks' `run`s'), and before overlay.
+    pub states: (u32, u32),
+    /// Its subs' words, and before overlay.
+    pub subs: (u32, u32),
     pub scheduler: u32,
     pub copies: u32,
 }
@@ -118,6 +122,8 @@ impl RootErasableLine {
         RootErasableLine {
             root: root_name(&e.root, interner, ""),
             workspaces: e.workspaces,
+            states: e.states,
+            subs: e.subs,
             scheduler: e.scheduler,
             copies: e.copies,
         }
@@ -125,6 +131,21 @@ impl RootErasableLine {
 
     fn total(&self) -> u32 {
         self.workspaces + self.scheduler + self.copies
+    }
+
+    /// `(states 10 of 14, subs 4 of 6)`, leaving out what it has none of.
+    fn overlay(&self) -> String {
+        let states = if self.root.starts_with("tasks") { "runs" } else { "states" };
+        let parts: Vec<String> = [(states, self.states), ("subs", self.subs)]
+            .iter()
+            .filter(|(_, (_, before))| *before > 0)
+            .map(|(what, (words, before))| format!("{what} {words} of {before}"))
+            .collect();
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", parts.join(", "))
+        }
     }
 }
 
@@ -423,9 +444,11 @@ impl Report {
         let e = &self.erasable;
         let _ = writeln!(
             out,
-            "Erasable: {} of {} words: {} in workspaces, {} for the scheduler, {} for vars and their working copies, {} for tests",
+            "Erasable: {} of {} words, {} before overlay ({}): {} in workspaces, {} for the scheduler, {} for vars and their working copies, {} for tests",
             e.total(),
             Erasable::AVAILABLE,
+            e.unshared_total(),
+            saving(e.unshared_total(), e.total()),
             e.workspaces,
             e.scheduler,
             e.vars,
@@ -434,10 +457,11 @@ impl Report {
         for j in &self.by_root {
             let _ = writeln!(
                 out,
-                "  {}: {} words: {} in workspaces, {} for the scheduler, {} for working copies",
+                "  {}: {} words: {} in workspaces{}, {} for the scheduler, {} for working copies",
                 j.root,
                 j.total(),
                 j.workspaces,
+                j.overlay(),
                 j.scheduler,
                 j.copies
             );
@@ -536,8 +560,9 @@ impl Report {
         let e = &self.erasable;
         let _ = write!(
             out,
-            "],\n  \"erasable\": {{\"workspaces\": {}, \"scheduler\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}, \"by_root\": [",
+            "],\n  \"erasable\": {{\"workspaces\": {}, \"before_overlay\": {}, \"scheduler\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}, \"by_root\": [",
             e.workspaces,
+            e.unshared,
             e.scheduler,
             e.vars,
             e.tests,
@@ -546,10 +571,14 @@ impl Report {
         for (i, j) in self.by_root.iter().enumerate() {
             let _ = write!(
                 out,
-                "{}{{\"root\": {}, \"workspaces\": {}, \"scheduler\": {}, \"copies\": {}}}",
+                "{}{{\"root\": {}, \"workspaces\": {}, \"states\": {{\"words\": {}, \"before_overlay\": {}}}, \"subs\": {{\"words\": {}, \"before_overlay\": {}}}, \"scheduler\": {}, \"copies\": {}}}",
                 if i == 0 { "" } else { ", " },
                 string(&j.root),
                 j.workspaces,
+                j.states.0,
+                j.states.1,
+                j.subs.0,
+                j.subs.1,
                 j.scheduler,
                 j.copies
             );
@@ -570,6 +599,12 @@ impl Report {
         );
         out
     }
+}
+
+/// How much smaller `after` is than `before`: `−60%`, to the nearest percent.
+fn saving(before: u32, after: u32) -> String {
+    let saved = before.saturating_sub(after);
+    format!("\u{2212}{}%", (saved * 100 + before / 2) / before.max(1))
 }
 
 fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {

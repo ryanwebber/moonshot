@@ -54,7 +54,8 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   between them, the engine as an output with one writer in each, and an abort into a `SAFE`
   program whose job shuts the engine down and selects `P00`.
 - [banks.moon](banks.moon): fixed memory: how the compiler places code in banks, far gotos and
-  calls between them, and the build report's words by bank.
+  calls between them, the build report's words by bank, and erasable: states' workspaces
+  overlaid, and what that saves.
 - [testing.moon](testing.moon): how a program test ends: `goto $tests::pass` and
   `goto $tests::fail(code: n)`, which the run reports, and what `// expect:` lines add.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above

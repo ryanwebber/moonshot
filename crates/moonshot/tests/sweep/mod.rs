@@ -6,6 +6,14 @@ use harness::{Action, CompileOutcome, Oracle, Script, TestPlan, When, WorkDir, s
 
 use crate::common::{REPO_ROOT, SKIP_AGC_ENV, oracle, outcome};
 
+/// The options the program tests sweep with: poisoned (memory.md 5), as they run.
+pub fn poisoned() -> moonshot::Options {
+    moonshot::Options {
+        poison: true,
+        ..moonshot::Options::default()
+    }
+}
+
 /// What a restart sweep found.
 pub struct Swept {
     /// The GOJAMs it forced, one a run.
@@ -42,16 +50,18 @@ impl Swept {
 /// The restart sweep (implementation plan, Checkpoint D) of `source`, a program with a header that
 /// expects values: one run for each instruction [`sweep::plan`] picks from power-up to `EXIT` (every
 /// one with `MOONSHOT_SWEEP=full`, see [`harness::sweep`]), each with a GOJAM there, must leave what
-/// the header expects. `runtime` replaces `runtime/`, for the test that a broken runtime fails.
-/// `None` when it's skipped for want of yaAGC.
-pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&Path>) -> Result<Option<Swept>, String> {
+/// the header expects. `runtime` replaces `runtime/`, for the test that a broken runtime fails. It's
+/// compiled with `options`: the program tests sweep it poisoned ([`poisoned`]), and the tests that a
+/// broken overlay fails lay it out wrong (memory.md 5). `None` when it's skipped for want of yaAGC.
+pub fn sweep_program(
+    name: &str,
+    relative: &str,
+    source: &str,
+    runtime: Option<&Path>,
+    options: moonshot::Options,
+) -> Result<Option<Swept>, String> {
     let path = Path::new(REPO_ROOT).join(relative);
     let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
-    // Poisoned (memory.md 5), as the program tests run it.
-    let options = moonshot::Options {
-        poison: true,
-        ..moonshot::Options::default()
-    };
     let compilation = moonshot::compile_source(relative, source, options);
     let compiled = outcome(&compilation);
     let CompileOutcome::Compiled { assembly, points, .. } = &compiled else {

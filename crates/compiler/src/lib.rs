@@ -78,6 +78,10 @@ pub struct Options {
     /// value over the words of its workspace that aren't live there. For tests: a broken overlay
     /// then reads poison at once. The test suite runs every program this way.
     pub poison: bool,
+    /// Breaks one rule of the overlay on purpose, and makes the overlay verifier's errors
+    /// [`Compilation::overlay_errors`] instead of a panic. For the tests that show a broken
+    /// overlay fails.
+    pub mutation: Option<layout::overlay::Mutation>,
 }
 
 /// A layer `--dump` can print.
@@ -116,6 +120,7 @@ pub struct Compilation {
     lir: Option<Lir>,
     placement: Option<banks::Placement>,
     frames: Option<Frames>,
+    overlay_errors: Vec<String>,
     assembly: Option<String>,
     points: Vec<points::RestartPoint>,
 }
@@ -181,6 +186,13 @@ impl Compilation {
     #[must_use]
     pub fn frames(&self) -> Option<&Frames> {
         self.frames.as_ref()
+    }
+
+    /// What the overlay verifier found wrong, under [`Options::mutation`]: empty otherwise, since
+    /// any error is a compiler bug.
+    #[must_use]
+    pub fn overlay_errors(&self) -> &[String] {
+        &self.overlay_errors
     }
 
     /// The LIR, if the compiler got as far as building it.
@@ -251,6 +263,7 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         lir: None,
         placement: None,
         frames: None,
+        overlay_errors: Vec::new(),
         assembly: None,
         points: Vec::new(),
     };
@@ -392,7 +405,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     placement.apply(&mut lir);
     verified(|| lir.verify());
     verified(|| placement.verify(&lir));
-    let frames = Frames::sequential(&lir);
+    let frames = Frames::overlaid(&lir, &layout::overlay::captures(mir), options.mutation);
     if let Some(past) = Erasable::first_past_the_end(&lir, &frames) {
         let erasable = Erasable::of(&lir, &frames);
         let body = &lir.instances[past];
@@ -408,8 +421,8 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
                 format!("`{}`'s workspace is the first that doesn't fit", c.interner.get(body.name)),
             )
             .with_note(format!(
-                "{} words in workspaces, {} for the scheduler, {} for `var`s and their working copies, {} for tests; nothing overlays workspaces yet",
-                erasable.workspaces, erasable.scheduler, erasable.vars, erasable.tests
+                "{} words in workspaces ({} before overlay), {} for the scheduler, {} for `var`s and their working copies, {} for tests",
+                erasable.workspaces, erasable.unshared, erasable.scheduler, erasable.vars, erasable.tests
             ))
             .with_note(format!(
                 "by root: {}",
@@ -426,7 +439,10 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     // Unlike the other verifiers, this one runs in every build: the overlay rests on it.
     if let Err(errors) = verify::overlay::check(&lir, &frames) {
         let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        panic!("compiler bug: the overlay is wrong:\n  {}", list.join("\n  "));
+        if options.mutation.is_none() {
+            panic!("compiler bug: the overlay is wrong:\n  {}", list.join("\n  "));
+        }
+        c.overlay_errors = list;
     }
     let layout = Layout::new(&lir, &placement, frames.clone());
     c.assembly = Some(emit::emit(&lir, &layout, &placement, &c.sources, &c.interner));

@@ -66,7 +66,9 @@ cargo test
   compiled twice, and the two outputs must be identical. Its runs are compiled with `--poison`
   (architecture 10): each body's entry writes `52525` over the workspace words not live there,
   so a word the overlay shared wrongly reads as poison; under `MOONSHOT_SWEEP=full` it's run
-  unpoisoned too. A program that runs is run a second time compiled with `--verify-analyses`
+  unpoisoned too. `the_overlay_s_rules_each_fail_a_program_broken` compiles one restart program
+  per overlay rule with `Options::mutation` breaking that rule, and checks that the overlay
+  verifier refuses it and that the program then fails at run time (memory.md 5). A program that runs is run a second time compiled with `--verify-analyses`
   (architecture 10) as well, and must meet its header the same way: alarm 03077 there means
   range analysis removed a check, or decided a branch, wrongly.
 - **`crates/harness/tests/yaagc_patches.rs`**: one or more tests per yaAGC patch, on small

@@ -320,6 +320,15 @@ Two words may share an address unless they interfere. They interfere when:
 Allocation stays as architecture 5.8 says: greedy, largest first, onto the interference graph,
 deterministic. Rules 1, 2 and 4 give most of the saving; 3 and 5 decide how much several jobs cost.
 
+*As built (4m-2):* rules 1, 2 and 4, at body granularity (architecture 5.8): two parts of one body
+always interfere, so a body's own parameters and temporaries never share with each other, and two
+bodies' parts interfere when a chain joins them or one names the other's part, which is how a save
+keeps its inputs from the target's parameters. A capture, a slot in any body's `in_place` list
+(arm captures, the handed-on `$site`), interferes with everything in its context rather than only
+with what can run while it's live. Rules 3 and 5 are 4m-3: each job context has a region of its
+own. One fix the verifier forced: a tagged `None` now writes its payload's words as zero, since a
+whole-`Option` copy reads them.
+
 ### 4.3 What the allocator uses, what the verifier checks, what is assumed
 
 The **allocator** uses the analyses the compiler already has: yields (analysis/yields.rs), saves
@@ -464,6 +473,17 @@ with tests of their own.
 every run and sweep. It poisons every word of a workspace not live at the body's entry, shared or
 not, which costs two instructions a word: the differential test sizes its programs poisoned.
 
+*As built (4m-2):* `Options::mutation` (`layout::overlay::Mutation`) has four of the mutations:
+`ParamToTemporary`, `SaveInputToTarget`, `CaptureToSub` and `TaskOverJob`; the yield-live one is
+4m-3's, with rule 3. With a mutation set the verifier still runs, and its errors go to
+`Compilation::overlay_errors` instead of failing the build. The table's programs are
+`restart/overlay_restart_rule`, `overlay_save_inputs`, `overlay_captures`, `overlay_call_chain`
+and `overlay_task_in_sub`, all swept, and `the_overlay_s_rules_each_fail_a_program_broken`
+(crates/moonshot/tests/programs.rs) checks each mutation against its program. Poisoned, every
+mutation fails without a GOJAM, the restart rule's too: its temporary's poison goes into the
+parameter's word. So that one is also swept unpoisoned, where its undisturbed run passes and the
+sweep fails it. The allocator's own unit tests are layout/overlay/tests.rs.
+
 **The runtime contract** gets runtime tests (hand-written `tests/runtime/*.agc`), each with a
 mutation that must fail: a `JOBSTART` that ignores membership; a `SELECTP` that starts a row
 before stopping its overlay partner; an ended row sharing core words with an armed row, then
@@ -491,6 +511,17 @@ Erasable: 412 of 626 words, 1031 before overlay (−60%)
 
 A build that doesn't fit (E0818, E0819) lists the largest contributors in its note: the ten
 largest bodies (fixed), or the largest regions after overlay, each with its context (erasable).
+
+*As built (4m-2):* the erasable line gives the total before overlay and the saving, and each root
+its states' and subs' workspace words, after and before overlay (a task's are "runs"):
+
+```
+Erasable: 49 of 626 words, 88 before overlay (−44%): 10 in workspaces, 20 for the scheduler, …
+  MAIN: 29 words: 10 in workspaces (states 3 of 42, subs 7 of 7), 19 for the scheduler, …
+```
+
+The JSON has `before_overlay`, and `states` and `subs` for each root. There's no "saved by" line
+yet; E0818's note gives the workspaces' words before overlay.
 
 ## 7. Order, and what else changes
 

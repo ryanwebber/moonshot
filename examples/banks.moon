@@ -19,11 +19,18 @@
 // Here fourteen checks before launch, alike on purpose, take one bank and part of the next: the
 // first thirteen are in bank 05, and the last, the resume table and `in_limits` in 06, so the
 // goto to the last check is far, and so are the calls to `in_limits` from 05. `moonshot report examples/banks.moon` shows the words each bank has,
-// and bank 03's, which holds the job, task and program tables:
+// and bank 03's, which holds the job, task and program tables.
+//
+// Erasable memory is shared out too. A job runs one state at a time, so its states' workspaces
+// overlay: the fourteen checks' 42 words of workspace take 3, the largest one's. Subs overlay
+// along the call graph, each above whatever calls it. The overlay verifier checks every build's
+// overlay from its code alone: a word two parts share must never hold both their values at once,
+// and a restart, which reruns a state from its entry, must find its parameters as they were. The
+// report gives what the overlay saved:
 //
 //     Checks remaining: 0 (0 removed)
-//     Erasable: 88 of 626 words: 49 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
-//       MAIN: 68 words: 49 in workspaces, 19 for the scheduler, 0 for working copies
+//     Erasable: 49 of 626 words, 88 before overlay (−44%): 10 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
+//       MAIN: 29 words: 10 in workspaces (states 3 of 42, subs 7 of 7), 19 for the scheduler, 0 for working copies
 //     Fixed: 1060 of 29058 words of code, in 2 banks (05 919, 06 141); 9 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.

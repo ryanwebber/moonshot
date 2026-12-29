@@ -37,10 +37,10 @@
 //       wait:
 //         examples/jobs.moon:68:13 in GUIDANCE.descend, reads `step` in place
 //         examples/jobs.moon:83:13 in DISPLAY.show
-//     Erasable: 108 of 626 words: 26 in workspaces, 59 for the scheduler, 4 for vars and their working copies, 19 for tests
+//     Erasable: 105 of 626 words, 108 before overlay (−3%): 23 in workspaces, 59 for the scheduler, 4 for vars and their working copies, 19 for tests
 //       MAIN: 20 words: 0 in workspaces, 20 for the scheduler, 0 for working copies
-//       GUIDANCE: 35 words: 14 in workspaces, 19 for the scheduler, 2 for working copies
-//       DISPLAY: 31 words: 12 in workspaces, 19 for the scheduler, 0 for working copies
+//       GUIDANCE: 34 words: 13 in workspaces (states 13 of 14), 19 for the scheduler, 2 for working copies
+//       DISPLAY: 29 words: 10 in workspaces (states 10 of 10, subs 2 of 2), 19 for the scheduler, 0 for working copies
 //     Fixed: 387 of 29058 words of code, in 1 bank (05 387); 21 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.

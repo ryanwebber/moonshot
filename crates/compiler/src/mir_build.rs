@@ -26,7 +26,7 @@ use crate::{
         SlotDecl, SlotId, SlotKind, Stmt, Terminator,
     },
     symbol::Interner,
-    types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types},
+    types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types, VariantIdx},
 };
 
 #[must_use]
@@ -990,18 +990,58 @@ impl Builder<'_> {
         }
     }
 
-    /// `dst = None`: the word no payload has, or a false tag. The payload of a tagged `None` is
-    /// left as it was: nothing reads it.
+    /// `dst = None`: the word no payload has, or a false tag over a zero payload. Nothing reads
+    /// the payload of a `None` as a value, but a copy of the whole `Option` reads its words: they
+    /// get a value here, so that a word is never read before something writes it, which the
+    /// overlay verifier (crate::verify::overlay) would take for a value live since the start.
     fn none(&mut self, dst: Place, ty: TyId, span: Span) {
         let Ty::Option(payload) = self.types.get(ty) else {
             unreachable!("HIR checked that `None` is an `Option`")
         };
         let (dst, value) = match self.types.option_layout(payload) {
             OptionLayout::Niche { .. } => (dst, Const::None(payload)),
-            OptionLayout::Tagged { tag } => (Place::Part(self.part(dst.operand(), tag, TyId::BOOL)), Const::Bool(false)),
+            OptionLayout::Tagged { tag } => {
+                self.zero(dst.operand(), 0, payload, span);
+                (Place::Part(self.part(dst.operand(), tag, TyId::BOOL)), Const::Bool(false))
+            }
         };
         self.push(Stmt::Assign {
             dst,
+            rv: Rvalue::Use(Operand::Const(value)),
+            span,
+        });
+    }
+
+    /// Zeroes the value of type `ty` `word` words into `base`, one scalar at a time: a `None`'s
+    /// payload. A handle has no zero, and no `Option` holds one.
+    fn zero(&mut self, base: Operand, word: u32, ty: TyId, span: Span) {
+        let value = match self.types.get(ty) {
+            Ty::Bool => Const::Bool(false),
+            Ty::Num(n) => Const::Num(Fixed::zero(n.repr)),
+            Ty::Enum(e) => Const::Enum(e, VariantIdx::new(0)),
+            Ty::Record(r) => {
+                let fields: Vec<_> = self.types.record_def(r).fields.iter().map(|f| (f.offset, f.ty)).collect();
+                for (offset, field) in fields {
+                    self.zero(base, word + offset, field, span);
+                }
+                return;
+            }
+            Ty::Vec(lane) => {
+                let words = self.types.words(lane);
+                for i in 0..3 {
+                    self.zero(base, word + i * words, lane, span);
+                }
+                return;
+            }
+            Ty::Option(_) => {
+                let part = self.part(base, word, ty);
+                return self.none(Place::Part(part), ty, span);
+            }
+            Ty::Unit | Ty::Error | Ty::Unknown | Ty::Job | Ty::Task | Ty::Program => return,
+        };
+        let part = self.part(base, word, ty);
+        self.push(Stmt::Assign {
+            dst: Place::Part(part),
             rv: Rvalue::Use(Operand::Const(value)),
             span,
         });

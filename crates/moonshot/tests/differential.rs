@@ -92,6 +92,7 @@ fn program(seed: u64) -> String {
             verify_analyses: true,
             spread_banks: true,
             poison: true,
+            mutation: None,
         };
         let compilation = moonshot::compile_source("generated.moon", &source, options);
         let fits = !compilation.diagnostics().iter().any(|d| d.code == syntax::Code::FixedFull);

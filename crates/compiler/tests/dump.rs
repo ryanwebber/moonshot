@@ -228,7 +228,7 @@ fn assembly() {
             JCOUNT		ERASE
             SLOT0001	ERASE	+15D		# MAIN'S SLOT
 
-            FRAMES		ERASE	+8D		# EVERY WORKSPACE: 9 WORDS
+            FRAMES		ERASE	+6D		# EVERY WORKSPACE: 7 WORDS
 
             # WORKSPACE :: STATE main (main.moon:1:7)
             		# LOCAL 'a': FRAMES + 0
@@ -242,8 +242,8 @@ fn assembly() {
             		# TEMPORARY: FRAMES + 6
 
             # WORKSPACE :: SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
-            		# RETURN ADDRESS: FRAMES + 7
-            		# PARAMETER 'value': FRAMES + 8D
+            		# RETURN ADDRESS: FRAMES + 3
+            		# PARAMETER 'value': FRAMES + 4
 
             # WORKSPACE :: STATE MAIN.start (<stdlib>/job.moon:8:11)
 
@@ -287,7 +287,7 @@ fn assembly() {
             		CAE	FRAMES + 4
             		XCH	FRAMES + 1
             		CAE	FRAMES + 1
-            		XCH	FRAMES + 8D
+            		XCH	FRAMES + 4
             		TC	F0000002
             		# done;
             P0000000	TCF	ENDOFJOB
@@ -335,16 +335,16 @@ fn assembly() {
             # SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
             		# sub exit_with (value: int) {
             F0000002	EXTEND
-            		QXCH	FRAMES + 7
+            		QXCH	FRAMES + 3
             		# @asm(effect: repeatable) CAE (value);
-            		CAE	FRAMES + 8D
+            		CAE	FRAMES + 4
             		# @asm(effect: repeatable) XCH ASSRTVAL;
             		XCH	ASSRTVAL
             		# @asm(effect: repeatable) TC EXIT;
             		TC	EXIT
             		# }
             		EXTEND
-            		QXCH	FRAMES + 7
+            		QXCH	FRAMES + 3
             		RETURN
 
             # CONSTANT POOL

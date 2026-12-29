@@ -14,6 +14,7 @@ mod sweep;
 use std::{collections::BTreeSet, path::Path};
 
 use common::{REPO_ROOT, locate_toolchain};
+use compiler::layout::overlay::Mutation;
 use harness::{Oracle, Script, TestPlan, WorkDir, YaAgc, plan::Expectation};
 
 fn record_cycles(name: &str, cycles: Option<u64>) {
@@ -37,7 +38,7 @@ fn run_restart_program(file: &str) {
     check_program_in("tests/programs/restart", file, &name);
     let relative = format!("tests/programs/restart/{file}.moon");
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
-    let swept = sweep::sweep_program(&format!("{name}-sweep"), &relative, &source, None);
+    let swept = sweep::sweep_program(&format!("{name}-sweep"), &relative, &source, None, sweep::poisoned());
     if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
         swept.check().unwrap_or_else(|e| panic!("{relative}: {e}"));
     }
@@ -141,6 +142,73 @@ fn the_sweep_fails_a_task_whose_end_save_is_not_redone() {
     );
 }
 
+/// The overlay's rules each matter (memory.md 5): for each [`Mutation`], a program whose layout it
+/// breaks. The program passes as laid out; the overlay verifier refuses the broken layout (it
+/// panics in a build without a mutation, so here its errors are collected instead); and, its
+/// refusal let through, the program fails at run time, and the restart rule's breakage only
+/// under the sweep.
+#[test]
+fn the_overlay_s_rules_each_fail_a_program_broken() {
+    let cases = [
+        (Mutation::ParamToTemporary, "overlay_restart_rule"),
+        (Mutation::SaveInputToTarget, "overlay_save_inputs"),
+        (Mutation::CaptureToSub, "overlay_captures"),
+        (Mutation::TaskOverJob, "overlay_task_in_sub"),
+    ];
+    for (mutation, file) in cases {
+        let relative = format!("tests/programs/restart/{file}.moon");
+        let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
+        let options = |mutation| moonshot::Options {
+            mutation,
+            ..moonshot::Options::default()
+        };
+        assert!(
+            moonshot::compile_source(&relative, &source, options(None))
+                .overlay_errors()
+                .is_empty(),
+            "{relative}: the overlay verifier refused the allocator's layout"
+        );
+        let broken = moonshot::compile_source(&relative, &source, options(Some(mutation)));
+        assert!(
+            !broken.overlay_errors().is_empty(),
+            "{relative}: the overlay verifier let {mutation:?} through"
+        );
+        let name = format!("mutated-{file}");
+        match common::check_program_with(&name, &relative, &source, Some(mutation)) {
+            Ok(None) => return, // no yaAGC
+            Ok(Some(_)) => panic!("{relative} passed with {mutation:?}"),
+            Err(e) => eprintln!(
+                "{relative} with {mutation:?} failed, as it should: {}",
+                e.lines().next().unwrap_or("")
+            ),
+        }
+    }
+
+    // Unpoisoned, the restart rule's breakage shows only when a GOJAM reruns `step`: its
+    // undisturbed run passes, and the sweep fails it. (Poisoned, the word `doubled`'s poison goes
+    // into is `n`'s, so every run fails.)
+    let (mutation, relative) = (Mutation::ParamToTemporary, "tests/programs/restart/overlay_restart_rule.moon");
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let options = moonshot::Options {
+        mutation: Some(mutation),
+        ..moonshot::Options::default()
+    };
+    let Some(swept) = sweep::sweep_program("mutated-sweep", relative, &source, None, options).unwrap_or_else(|e| panic!("{e}"))
+    else {
+        return;
+    };
+    assert!(
+        !swept.failures.is_empty(),
+        "{relative} with {mutation:?}, unpoisoned: every one of {} GOJAMs passed",
+        swept.sweep.cycles.len()
+    );
+    eprintln!(
+        "and unpoisoned its sweep failed {} of {} GOJAMs",
+        swept.failures.len(),
+        swept.sweep.cycles.len()
+    );
+}
+
 /// A copy of `runtime/` in `dir` whose restart path no longer redoes a save that a GOJAM
 /// interrupted: its save-pending check, `TC REDOSAVS`, is a `NOOP`.
 fn runtime_without_redosavs(dir: &str) -> std::path::PathBuf {
@@ -161,7 +229,7 @@ fn runtime_without_redosavs(dir: &str) -> std::path::PathBuf {
 /// The sweep of the program at `relative` on `runtime`; `None` without yaAGC.
 fn sweep_on(runtime: &Path, name: &str, relative: &str) -> Option<sweep::Swept> {
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
-    let swept = sweep::sweep_program(name, relative, &source, Some(runtime));
+    let swept = sweep::sweep_program(name, relative, &source, Some(runtime), sweep::poisoned());
     swept.unwrap_or_else(|e| panic!("{e}"))
 }
 

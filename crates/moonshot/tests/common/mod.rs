@@ -3,6 +3,7 @@
 
 use std::{path::Path, sync::OnceLock};
 
+use compiler::layout::overlay::Mutation;
 use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
 use moonshot::Compilation;
 
@@ -71,10 +72,24 @@ pub fn oracle() -> Option<&'static YaAgc> {
 /// On a failed run the program's directory (assembly, listing, rope, I/O log) is kept, and the
 /// error says where.
 pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<Observation>, String> {
+    check_program_with(name, relative, source, None)
+}
+
+/// [`check_program`], with the overlay laid out wrong in the way `mutation` says, in every build
+/// it makes (memory.md 5).
+pub fn check_program_with(
+    name: &str,
+    relative: &str,
+    source: &str,
+    mutation: Option<Mutation>,
+) -> Result<Option<Observation>, String> {
     let path = Path::new(REPO_ROOT).join(relative);
     let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
 
-    let options = moonshot::Options::default();
+    let options = moonshot::Options {
+        mutation,
+        ..moonshot::Options::default()
+    };
     let compilation = moonshot::compile_source(relative, source, options);
     let again = moonshot::compile_source(relative, source, options);
     if compilation.assembly() != again.assembly() {
@@ -165,6 +180,7 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
         verify_analyses: true,
         spread_banks: true,
         poison: true,
+        mutation,
     };
     let verified = moonshot::compile_source(relative, source, options);
     let verified_usage = verified.fixed_usage();

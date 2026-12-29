@@ -130,8 +130,8 @@ fn text() {
             it can be 0..32766, and `int` holds -16383..16383
           main.moon:12:12 in f: overflow in `x + y + q + r + w + n` (alarm 03001)
             it can be 0..16483, and `int` holds -16383..16383
-        Erasable: 62 of 626 words: 23 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
-          MAIN: 42 words: 23 in workspaces, 19 for the scheduler, 0 for working copies
+        Erasable: 60 of 626 words, 62 before overlay (−3%): 21 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
+          MAIN: 40 words: 21 in workspaces (states 1 of 1, subs 20 of 22), 19 for the scheduler, 0 for working copies
         Fixed: 173 of 29058 words of code, in 1 bank (05 173); 9 in bank 03 for the tables, 38 in bank 02
         "#}
     );
@@ -158,7 +158,7 @@ fn json() {
           "removed": 5,
           "returns": [],
           "quiet_loops": [],
-          "erasable": {"workspaces": 23, "scheduler": 20, "vars": 0, "tests": 19, "available": 626, "by_root": [{"root": "MAIN", "workspaces": 23, "scheduler": 19, "copies": 0}]},
+          "erasable": {"workspaces": 21, "before_overlay": 23, "scheduler": 20, "vars": 0, "tests": 19, "available": 626, "by_root": [{"root": "MAIN", "workspaces": 21, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 20, "before_overlay": 22}, "scheduler": 19, "copies": 0}]},
           "fixed": {"banks": [{"bank": "05", "words": 173}], "tables": 9, "bank02": 38, "available": 29058}
         }
         "#}
@@ -180,8 +180,8 @@ fn example_16_1() {
         Checks remaining: 1 (2 removed)
           time_to_ground.moon:21:12 in time_to_ground: quotient in `saturate(h / -hdot)` (saturates)
             it can be -536870910..536870910, and `int` holds -16383..16383
-        Erasable: 58 of 626 words: 19 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
-          MAIN: 38 words: 19 in workspaces, 19 for the scheduler, 0 for working copies
+        Erasable: 52 of 626 words, 58 before overlay (−10%): 13 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
+          MAIN: 32 words: 13 in workspaces (states 2 of 2, subs 11 of 17), 19 for the scheduler, 0 for working copies
         Fixed: 167 of 29058 words of code, in 1 bank (05 167); 9 in bank 03 for the tables, 38 in bank 02
         "}
     );
