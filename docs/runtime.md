@@ -29,7 +29,7 @@ from [architecture.md](architecture.md) section 8.
 | `constants.agc`, `stubs.agc` | Constants Luminary kept elsewhere, and handlers for the interrupts whose Luminary programs aren't here yet (they resume). |
 | `clock.agc` | `CLOCKNOW`, for `$clock::now`. |
 | `check.agc` | `CHKFAIL`, where compiled code goes when a runtime check fails. |
-| `abort.agc` | `ABTSTAGE`, `ABTGO` and `ABTCOMIT`: a whole-program abort that records its alarm once (section 6). |
+| `abort.agc` | `ABTSTAGE`, `ABTGO` and `ABTCOMIT`: an abort that records its alarm once and selects the abort program (section 6). |
 | `interface.moon` | What the compiler knows about all of it (section 5). |
 
 The source is virtualagc's `Luminary099`, at the commit `scripts/install-agc-tools.sh` pins.
@@ -50,20 +50,20 @@ table and resume tables (section 3). Bank 01 holds the restart path and `REDOSAV
 T4RUPT and the DAP idler, which Luminary had in banks 12 and 16. Banks 05 to 43 are the program's;
 the compiler puts all its code in bank 05 for now, which holds about 64 states.
 
-The program's tables share bank 03 with the scheduler, which leaves them about 306 words: a resume
-table takes 2 words a point, so a program has room for about 150 restart points, well below the
+The program's tables share bank 03 with the scheduler and `SELECTP`, which leaves them about 225
+words: a resume table takes 2 words a point, so a program has room for about 110 restart points, well below the
 8191 a resume word can number (E0817). More code or points than fit is yaYUL's error ("Next code
 may overflow storage", then an address out of range), not the compiler's.
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0211 today): the hardware registers, the interrupt
+- unswitched erasable from 0 up to `END-UE` (0216 today): the hardware registers, the interrupt
   temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table, the T5
   words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`.
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
-01400: 631 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
+01400: 626 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
 The compiler allocates the test words, each job's words (resume word, save word, count and slot)
 and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
 yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
@@ -80,7 +80,7 @@ and then defines:
 | `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
 | `RSTLIMIT` | An `EQUALS`: how many GOJAMs a root (a job or a task) may have with no save of its own in between before it is ended with alarm 1110 (semantics 10.3). 3 unless the program says otherwise. |
 | `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
-| `JOBPOL` | In fixed-fixed: a word a job row, row N at `JOBPOL +(N-1)`: what `CHKFAIL` does with a failed check's code in that job, its `on_error`. 0 (`Abort`) aborts the program, as `goto abort` does; 1 (`Continue`) records the code and returns past it; 2 (`Restart`) records the code and restarts as a GOJAM in the job would (`RSTCHK`, section 7). A failed check with no root running (`PROGINIT`) aborts. |
+| `JOBPOL` | In fixed-fixed: a word a job row, row N at `JOBPOL +(N-1)`: what `CHKFAIL` does with a failed check's code in that job, its `on_error`. 0 (`Abort`) aborts the root, as `goto abort` does; 1 (`Continue`) records the code and returns past it; 2 (`Restart`) records the code and restarts as a GOJAM in the job would (`RSTCHK`, section 7). A failed check with no root running (`PROGINIT`) aborts. |
 | resume tables | In fixed-fixed: one per job, a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. |
 | `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
 | `TASKPOL` | In fixed-fixed: a word a task row, row M at `TASKPOL +(M-1)`: the task's `on_error`, as `JOBPOL`'s, but never 2: a restart in a task would restart in whichever job it interrupted. `CHKFAIL` picks the table by the running root, a job's row or a task's. With no tasks, a bare `TASKPOL EQUALS`. |
@@ -88,9 +88,12 @@ and then defines:
 | `JSAVE` | `NJOBS +1` words: the save-pending words. `JSAVE` is the interrupt context's, shared by every task's end save; `JSAVE +N` is job row N's. |
 | `JCOUNT` | `NJOBS` words: each job's GOJAMs, as the running root, since its last save. |
 | slots | 16 words of unswitched erasable per job, which `JOBTAB` names. |
-| task entries | 5 words of unswitched erasable per task, which `TASKTAB` names. |
+| task entries | 5 words of unswitched erasable per task, which `TASKTAB` names; the fifth is the task's GOJAMs, as the running root, since its last complete run. |
 | `PROGINIT` | The fresh start's set-up, after the scheduler's words are zeroed: it may start jobs and arm tasks as a save routine does. Entered through `BANKCALL` under `INHINT`, it leaves interrupts inhibited and ends with `TCF SWRETURN`. `MAIN` starts after it. |
-| `PROGSAFE` | The program's safe state (semantics 10.2), run on every whole-program abort, under `INHINT`, through `BANKCALL`. It ends with `TC Q`, or `TCF SWRETURN` from another bank. A GOJAM may run it again, so it must be repeatable. |
+| `NPROGS` | An `EQUALS`: how many program rows. Row 0 is `P00`. At most 15 (E0914). |
+| `PROGNUM`, `PROGBIT`, `PROGABT` | The program table, in fixed-fixed: a word a program row in each, row P at `+P`: the number PROG shows (`MODREG`); the program's bit of the membership masks, 0 for `P00` and `1 << (P-1)` for the rest; and the row an abort while it's selected selects, + 1, or +0 for an abort program, which keeps the selection (section 7). |
+| `JOBPRGS`, `TASKPRGS` | In fixed-fixed: a word a job row and a task row, the membership mask: the `PROGBIT`s of the programs that list it, 0 for a root in no program. With no tasks, a bare `TASKPRGS EQUALS`. |
+| `TASKPER` | In fixed-fixed: a word a task row, 1 for a periodic task and 0 for a one-shot one: a select arms a periodic task it lists at now, and leaves a one-shot one for its arm. With no tasks, a bare `TASKPER EQUALS`. |
 | `EXIT` | Where the run ends, with no job ready and the timer list empty. The harness stops there. |
 
 The tables must be in fixed-fixed because the dispatch and the restart path read them with
@@ -100,8 +103,8 @@ A compiled program gets these from the compiler's template, `crates/compiler/src
 `RSTLIMIT` 3, a job row for each root (`MAIN`, row 1, then each job a `$core::start` reaches,
 semantics 8) at the priority its declaration gives, with its `on_error` in `JOBPOL`, a task row
 for each task a `$core::arm` reaches (jobs proposal, 1.4), its `on_error` in `TASKPOL`, a
-`PROGINIT` that gives each module-level `var` its first value and a `PROGSAFE` that does nothing,
-and each job row's resume table: point 1 its start,
+`PROGINIT` that gives each module-level `var` its first value, a program row for `P00` and each
+program declared, with each root's membership mask, and each job row's resume table: point 1 its start,
 then each state's entry (arms' and waits' too) in the order the compiler numbers them, a job
 having its own copy of every state it reaches. Tasks have no resume table: a restart in one runs
 its `run` again from the top. They share one interrupt context, so the code they reach has one
@@ -229,19 +232,25 @@ labels and costs.
 Beyond the scheduler, which replaces Luminary's Executive, Waitlist and restart path outright, the
 cuts change these behaviours. Each is marked `MOONSHOT` in the source.
 
-- **A fresh start starts the program.** Luminary went to P00 and waited for a V37. The runtime
-  zeroes the scheduler's words, calls `PROGINIT` and starts `MAIN` (section 7).
-- **A whole-program abort records its alarm once.** Luminary's `ABORT` records its code with
-  `ALARM` and goes to P00 at once; a GOJAM between the two records it again, or not at all. A
-  `goto abort`, and a failed check under `on_error: OnError::Abort`, call `ABTSTAGE` (or `ABTSTGA`, with the code
-  in A) under `INHINT`, which works out in `ABTREG` what `FAILREG` will hold, appending as `ALARM`
-  does; running it again starts from the same `FAILREG`, so it stages the same words. `ABTGO` then
-  sets `ABTALL` and restarts through `ENEMA`, and the restart finishes the abort (section 7):
-  `ABTCOMIT` copies `ABTREG` into `FAILREG` and lights PROG (`DSPTAB +11D`, as `PROGLARM` does),
-  `PROGSAFE` runs and every job and task ends. Nothing is recorded before `ABTALL` is set, so a
-  GOJAM before it runs the state or the check again, and one after it finishes the abort. Until
-  phase 4 brings P00 the run then ends at `EXIT`. `goto restart` is Luminary's `BAILOUT`.
-- **`POODOO` runs `PROGSAFE`** (semantics 10.2) before `V37KLEAN` ends every job and task.
+- **A fresh start selects P00 and starts the program.** Luminary went to P00 and waited for a
+  V37. The runtime zeroes the scheduler's words, selects P00, calls `PROGINIT` and starts `MAIN`
+  (section 7), which selects the first program from code.
+- **An abort ends one root and selects the abort program, and records its alarm once.**
+  Luminary's `ABORT` records its code with `ALARM` and goes to P00 at once, ending everything; a
+  GOJAM between the two records it again, or not at all. A `goto abort`, and a failed check under
+  `on_error: OnError::Abort`, call `ABTSTAGE` (or `ABTSTGA`, with the code in A) under `INHINT`,
+  which works out in `ABTREG` what `FAILREG` will hold, appending as `ALARM` does, and in `ABTSEL`
+  the program it selects: the selected program's `PROGABT`, or +0 to keep the selection while an
+  abort program is selected. Running it again starts from the same `FAILREG` and selection, so it
+  stages the same words. `ABTGO` then sets `ABTPND` to the running root and runs the abort path
+  (section 7): `ABTCOMIT` copies `ABTREG` into `FAILREG` and lights PROG (`DSPTAB +11D`, as
+  `PROGLARM` does), the root ends, `SELECTP` selects the staged program and `ABTPND` is cleared.
+  Nothing is recorded before `ABTPND` is set, so a GOJAM before it runs the state or the check
+  again, and one after it finishes the path. With no root running (`PROGINIT`), `ABTGO` sets
+  `ABTALL` instead and the restart ends everything and selects P00. `goto restart` is Luminary's
+  `BAILOUT`.
+- **`POODOO` ends everything and selects P00** through `V37KLEAN`, as Luminary's does; it makes
+  no output safe, since the runtime's own faults have no abort program to name.
 - **Alarm 1110** is new: a root that restarts `RSTLIMIT` times with no save, or a fresh start that
   never finishes.
 - **Power-up records no alarm.** Luminary took erasable all zero for a failure: alarm 1107 and a
@@ -273,6 +282,7 @@ calling sequences compiled code uses.
 | `sched/timers.agc` | The timer list on T3: task requests, `SLEEPJOB`, `T3RUPT`, `TASKOVER`, and `RESUME`, the exit of every interrupt. |
 | `sched/save.agc` | `SAVE` and `REDOSAVS`, with a save-pending word per job. |
 | `sched/restart.agc` | The restart and fresh-start paths and the abort path. |
+| `sched/select.agc` | `SELECTP`: the select of a program, which a save routine and the abort path call. |
 
 ### The words
 
@@ -338,7 +348,8 @@ A GOJAM enters `GOPROG`; `BAILOUT` and an abort's restart enter `ENEMA`; a faile
 2. finishes a whole-program abort under way (`ABTALL`, below);
 3. goes on with a fresh start already under way (`FSTRTPND`), up to `RSTLIMIT` times, then
    aborts the program with 1110;
-4. finishes the abort path if it was under way (`ABTPND`); otherwise, after a GOJAM or at `RSTCHK`,
+4. checks the selected program's row (`SELPROG`), which it keeps, and rebuilds `MODREG` from it;
+   finishes the abort path if it was under way (`ABTPND`); otherwise, after a GOJAM or at `RSTCHK`,
    counts one against the running root (`RUNROOT`) unless it has ended with no save pending, and past
    `RSTLIMIT` ends it through the abort path with 1110. A job's count is `JCOUNT`, zeroed by each
    save of its own that completes; a task's is its entry's +4, zeroed when a run of it ends. The
@@ -353,25 +364,27 @@ A GOJAM enters `GOPROG`; `BAILOUT` and an abort's restart enter `ENEMA`; a faile
 A word out of range, an entry armed as another's, or more than one pending save is corruption:
 alarm 1107 and a fresh start, counted in `FSTRTPND` before the alarm, so a GOJAM in it makes the
 fresh start again without recording 1107 twice. The first GOJAM after erasable was all zero is
-power-up, a fresh start with no alarm. A fresh start zeroes every word, slot and entry, calls
-`PROGINIT` and starts `MAIN`. A job that sleeps when a restart comes resumes at its restart point
+power-up, a fresh start with no alarm. A fresh start zeroes every word, slot and entry, selects
+P00, calls `PROGINIT` and starts `MAIN`. A job that sleeps when a restart comes resumes at its restart point
 with its wake disarmed: the point's code sleeps again if it must.
 
-**The abort path.** Escalation's stages the alarm, sets `ABTPND` to the root it ends (job
-row N, or task -M), records the alarm, ends the root with its pending save, which may be what
-crashes, and clears `ABTPND`, so a GOJAM anywhere in it finishes it once. A job is ended, a task
-disarmed. It doesn't run `PROGSAFE`: only the root ends.
+**The abort path.** `goto abort`'s, a failed check's and escalation's: it stages the alarm and
+the program it selects (`ABTSEL`), sets `ABTPND` to the root it ends (job row N, or task -M),
+records the alarm, ends the root with its pending save, which may be what crashes, selects the
+program (`SELECTP`) and clears `ABTPND`, so a GOJAM anywhere in it finishes it once. A job is
+ended, a task disarmed, and a task's staged writes dropped. Escalation stages 1110.
 
-**Aborting the program.** `POODOO` runs `PROGSAFE`, then `V37KLEAN`, which ends every job, disarms
-every task and drops every pending save, as section 6 says; the restart that follows finds nothing
+**Aborting the program.** `POODOO` runs `V37KLEAN`, which ends every job, disarms every task,
+drops every pending save and selects P00, as section 6 says; the restart that follows finds nothing
 to run. `ABTALL` keeps such an abort under way until `V37KLEAN` is done: set, a restart skips
-everything else, records the staged alarm, runs `PROGSAFE` and `V37KLEAN` again and dispatches to
+everything else, records the staged alarm, runs `V37KLEAN` again and dispatches to
 the idle loop, so a GOJAM partway never resumes the rows not yet ended. `V37KLEAN` sets it on entry
 from `POODOO`, staging `FAILREG` as it is, since `ALARM` has recorded the code already, and clears
 it last. A fresh start that never finishes stages 1110 and sets it itself. From `POODOO`'s `ALARM`
 to the moment `V37KLEAN` sets `ABTALL` a GOJAM is still an ordinary restart: the job that called
 `POODOO` resumes, meets its fault again and records the alarm a second time. Compiled code's
-own aborts leave no such gap: `ABTGO` sets `ABTALL` before anything is recorded (section 6). `PROGSAFE` may run more than once, so it must be repeatable.
+own aborts leave no such gap: `ABTGO` sets `ABTPND`, or `ABTALL` with no root running, before
+anything is recorded (section 6).
 
 **What it costs.** The relinks are the restart's main cost, each a walk of the list: with seven
 tasks armed, a GOJAM to dispatch is about 1440 MCT, 17 ms, and a task due in that time runs that
@@ -385,7 +398,8 @@ phase 9, which must add it to the test. Escalation counts only GOJAMs and failed
 ### Memory
 
 The scheduler's own words are 26 of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`,
-`TMRHEAD`, `ABTPND`, `ABTALL`, `TASKNXT` and temporaries), the last below `END-UE`. Each job's and task's
+`TMRHEAD`, `ABTPND`, `ABTALL`, `TASKNXT` and temporaries), then 5 for the selected program
+(`SELPROG`, `MODREG`, `ABTSEL` and `SELECTP`'s temporaries), the last below `END-UE`. Each job's and task's
 words are the program's (section 3).
 
 ## 8. Tests

@@ -116,7 +116,8 @@ enum ExprKind {
     Num(Fixed), Bool(bool), Local(LocalId),         // Num: a literal rounded to its type
     Global(GlobalId),                               // a module-level `var`'s value, or as an assignment's target the variable
     Job(JobId),                                     // a job's name as a value: its handle, a `Job`
-    Request { request: Start | Stop, job },         // `$core::start(J)`, `$core::stop(J)`: Unit; the caller's next save applies it
+    Program(ProgramId),                             // a program's name as a value: its handle, a `Program`
+    Request { request: Start | Stop | Disarm | Select, target },  // `$core::start(J)`, `stop(J)`, `disarm(T)`, `select(P)`: Unit; the caller's next save applies it
     Variant { of: EnumId, variant: VariantIdx },     // `Phase::Braking`
     Field { base, field: FieldIdx },              // `a.f`: base a record
     Record { of: RecordId, fields: Vec<FieldValue> }, // `R { f: e, … }`: FieldValue { field, value }, each field once, in source order
@@ -205,8 +206,10 @@ enum ExprKind {
   index that isn't a constant, which waits for ranged types.
 - A job's name, where a value is wanted, is `ExprKind::Job`, of type `Job`. Only a `const`, a
   `let`, a parameter or an argument holds one: a `var`, a record field, an `Option`'s payload or a
-  comparison of handles is E0903. `$core::start(J)` and `$core::stop(J)` are `ExprKind::Request`,
-  a `Unit` expression.
+  comparison of handles is E0903. `$core::start(J)`, `$core::stop(J)`, `$core::disarm(T)` and `$core::select(P)` are
+  `ExprKind::Request`, a `Unit` expression. A `program` is a `hir::Program` (`Hir.programs`, by
+  `ProgramId`): its number, its `abort`, `P00` when the header names none, and the jobs and tasks
+  it lists; `P00` is the prelude's.
 - A module-level `var` is a `Global`, resolved after the `const`s: its first value is what a
   `const`'s may be (E0125), so its type is a number or a `bool`, and `typeck` folds it the same
   way. A name in a body that isn't a local and names one is `ExprKind::Global`, which an
@@ -317,7 +320,7 @@ enum Stmt {
     Alarm  { code: AlarmCode, span },                 // alarm(code): record it and go on, whatever the policy
     TestEnd { end: TestEnd, span },                   // $tests::pass or fail: into TESTEND; a `done` follows
     StoreGlobal { global: GlobalId, value: Operand, span },  // `G = value`: into the writer's working copy, which its saves publish
-    Request { request: Start | Stop, job: Operand, span },   // into the root's request words, which its next save applies;
+    Request { request: Start | Stop | Disarm | Select, target: Operand, span },  // into the root's request words, which its next save applies;
                                                       // not an action: a restart drops it, and the body's next run makes it again
 }
 enum Rvalue {
@@ -449,7 +452,8 @@ reports is about paths.
   checks both.
 - **Jobs and module-level `var`s** (semantics 8). Every HIR job becomes a `mir::Job`, with its
   `on_error`, and `Mir.main` is `MAIN`; which of them run is for `analysis::roots`. A job's name
-  is the constant `Const::Job`, and `$core::start(J)`/`stop(J)` a `Stmt::Request` on its operand.
+  is the constant `Const::Job`, a program's `Const::Program`, and each `$core::` request a
+  `Stmt::Request` on its operand.
   A read of a module-level `var` is `Rvalue::Global` into a slot, and an assignment to one a
   `Stmt::StoreGlobal`: MIR doesn't say which words they touch, since only lowering knows which
   root writes it. Its first value is `Global.init`, a constant.
@@ -576,7 +580,8 @@ sketches. The shape stays the same: new statements, rvalues and terminators, not
 - **Phase 4:** `Request` and `StoreGlobal`, and `Mir.globals` for module-level `var`s (in place
   of a `Shared` slot kind); then `Schedule` for tasks and `Output`.
 - **Phase 6:** `Intrinsic`, which lowers to the interpreter.
-- **Phase 7:** `ProgramChange`, and the DSKY's flashing wait (semantics 9.4, open).
+- **Phase 7:** the DSKY's flashing wait (semantics 9.4, open). A program change is a
+  `Request::Select` and a `done`, from phase 4.
 
 ---
 
@@ -707,8 +712,9 @@ layout, never MIR.
 - **A `goto` into another root's arm** (an `exit` into the arm of a `goto … then` another root
   makes, which this root's code never reaches) is `TC CHKFAIL; OCT 03077; TCF ENDOFJOB`.
 - **`GotoRuntime` abort** is `INHINT; TC ABTSTAGE; OCT code` (stage what `FAILREG` will hold),
-  then `TCF ABTGO`, which sets `ABTALL` and restarts; the restart path records the alarm once,
-  lights PROG, runs `PROGSAFE` and ends every job and task (docs/runtime.md, section 7).
+  then `TCF ABTGO`, which runs the abort path: it records the alarm once, lights PROG, ends the
+  root and selects the abort program, and a restart partway finishes it (docs/runtime.md, section
+  7).
   **`GotoRuntime` restart** is `TC BAILOUT; OCT code`, which doesn't return.
 - **`Stmt::TestEnd`** (from `goto $tests::pass` or `$tests::fail`, which MIR builds as it and a
   `done`) is `DCA` of a double constant, `DXCH TESTEND`: 1 for pass, or 2 and the fail's code in
@@ -728,8 +734,8 @@ nothing jumps to.
   and subtracting zero is nothing. A `Test` loads the `bool` and `BZF`s to `else` on false (+0).
 - **A goto** is `TCF`.
 - **A failed check** is `TC CHKFAIL` followed by its alarm code as a `Data` word. `CHKFAIL`
-  records the code in `FAILREG` and, as the running job's `on_error` says, ends the program
-  (`Abort`), restarts (`Restart`) or returns past the code word (`Continue`).
+  records the code in `FAILREG` and, as the running root's `on_error` says, aborts it as `goto
+  abort` does (`Abort`), restarts (`Restart`) or returns past the code word (`Continue`).
 - **An alarm** is `TC ALARM` and its code, the same way: `ALARM` records it and always returns
   past the code word (it's also where `CHKFAIL` goes under `Continue`).
 
@@ -916,9 +922,9 @@ are fixed there.
 
 | architecture.md | Today | Becomes the sketch when |
 |---|---|---|
-| `ProgramModel` (5.4) | None. `Hir.jobs` holds the jobs and `Hir.main` is `MAIN`; `analysis::roots` finds the roots (`MAIN` and each job its code names), and they're the one program's. No tasks or programs | Steps 3 and 4 of docs/proposals/jobs-and-scheduler.md |
+| `ProgramModel` (5.4) | None. `Hir.jobs`, `Hir.tasks` and `Hir.programs` hold the declarations, `Hir.main` is `MAIN` and `Hir.idle` is `P00`; `analysis::roots` finds the roots (`MAIN`, each job and task code names, and each a reachable program lists) and which programs list each (`Roots.programs`), and lowering lays out the program table from that | — (the proposal's form) |
 | `main` is found through the program model | `main` must be a state with no parameters (E0109), and it's the program | Phase 3 |
-| States end in `GotoState` or `Done`, and are entered by the scheduler | States end in `GotoState` or `Done` and are entered through a save; the scheduler enters a job at its start or, after a restart, at its resume word's point. Every root is lowered, with its own row, resume table and copies of its bodies; a job no root's code names is checked but not lowered. Module-level `var`s stand for `shared`, each with at most one writer. No tasks, programs, outputs or nouns | Steps 3 and 4 of docs/proposals/jobs-and-scheduler.md; nouns in phase 7 |
+| States end in `GotoState` or `Done`, and are entered by the scheduler | States end in `GotoState` or `Done` and are entered through a save; the scheduler enters a job at its start or, after a restart, at its resume word's point. Every root is lowered, with its own row, resume table and copies of its bodies; a job no root's code names is checked but not lowered. Module-level `var`s stand for `shared`, each with at most one writer. Outputs are the `$dps` engine only. No nouns | Phase 7, nouns; outputs as the bindings come |
 | `LabelId` | A `Label` enum: entries, MIR blocks (`Block(instance, block)`), local labels, save routines and checkpoints | — |
 | LIR items are one flat list (5.7) | The same, with a label at each block. The phase-0 draft of this doc proposed keeping MIR's blocks in LIR; that's left for checkpoint A to decide, since WCET and peephole can rebuild the CFG from labels and jumps | Checkpoint A |
 | `Branch { cond: Operand }` (5.6) | `cond: Cond`, either `Test(Operand)` on a `bool` or `Compare { op, l, r }`. A comparison that only decides a branch never becomes a `bool`, and lowering picks one subtraction and one `BZF`/`BZMF` for it | — (proposed as the design) |
@@ -942,7 +948,7 @@ are fixed there.
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` is only the word after a runtime call that reads it: an alarm code, or a row after `TC SAVE`, `TC OWNWORD`, `TC JOBSTART` or `TC JOBSTOP` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
 | `typecheck` turns HIR into MIR (section 4) | `typeck` fills in HIR in place, between `resolve` and `mir_build`: `resolve` leaves the types `UNKNOWN`, the literals as written and `as` unchecked. One HIR type, not an untyped and a typed one | — |
-| Each job and program has an `on_error` (semantics 10.2; architecture 5.4's `Program` and `Job`) | Each job's, a word of `JOBPOL` a row, which `CHKFAIL` reads through `RUNROOT`. No tasks or programs yet, so nothing has a program's `on_error`; a failed check with no job running aborts | Steps 3 and 4 of docs/proposals/jobs-and-scheduler.md |
+| Each job and program has an `on_error` (semantics 10.2; architecture 5.4's `Program` and `Job`) | Each job's and task's, a word of `JOBPOL` or `TASKPOL` a row, which `CHKFAIL` reads through `RUNROOT`. A program has none (jobs proposal, 2.2); a failed check with no root running aborts the whole program | — (the proposal's form) |
 | `moonshot dump --hir/--mir/--lir/--layout` | `moonshot build --dump=hir\|mir\|lir`, as implementation-plan.md 0b says. No layout dump | The memory report (phase 8) |
 
 | Emit runs yaYUL and reads the listing (section 7) | Emit stops at text, and the runtime comes from a template | Phase 2 |

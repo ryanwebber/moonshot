@@ -560,7 +560,7 @@ no backward jumps.
 - **`runtime/sched/`** is the scheduler, written for moonshot in place of Luminary's Executive,
   Waitlist and restart tables (docs/proposals/jobs-and-scheduler.md).
 - **docs/runtime.md** describes the runtime: its memory, what a program must supply (the job
-  table, the resume tables, PROGSAFE), its calling conventions, and where it departs from Luminary.
+  table, the resume tables, the program table), its calling conventions, and where it departs from Luminary.
 
 ---
 

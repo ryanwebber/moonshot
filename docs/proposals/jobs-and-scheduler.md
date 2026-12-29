@@ -1,6 +1,6 @@
 # Proposal: jobs, tasks and programs as declarations, on a scheduler of our own
 
-Status: **accepted (Ryan, 28 Dec); steps 1 (the runtime, runtime/sched/, and the compiler on it) 2 (several jobs) and 3 (tasks) built.** It settles semantics 8 (jobs, tasks, shared data)
+Status: **accepted (Ryan, 28 Dec); steps 1 (the runtime, runtime/sched/, and the compiler on it), 2 (several jobs), 3 (tasks) and 4 (programs and abort) built.** It settles semantics 8 (jobs, tasks, shared data)
 and 9's programs and abort, which are marked unsettled, before phase 4 starts. Nouns, verbs and
 crew dialogue are phase 7's (5.2). It replaces docs/proposals/programs-and-jobs.md, which assumed
 Luminary's Executive, Waitlist and restart groups would stay. It builds on restart-model.md (a
@@ -57,9 +57,8 @@ each sample parses at 15a2546, except 5.2's sketch, which says what it lacks. 1.
 and `ROD`, and 1.2's and 1.3's states and task code, with stub subs for the bindings and the shared
 data, also compile at 8ed8350: the once rule, the `requires` proofs and the exits hold as 1.1
 says. Subs a sample uses but doesn't define, such as `braking_thrust`, are program code not shown.
-Of the runtime bindings only `$clock::now` is callable today; `$dps::engine_on` is declared in
-runtime/interface.moon as an output, which no program can call yet, and `$lm::`, `$lr::`,
-`$dps::set_thrust` and `$dps::trim_gimbal` are illustrative.
+Of the runtime bindings `$clock::now`, `$dps::engine_on` and `$dps::engine_off` are callable
+since step 4; `$lm::`, `$lr::`, `$dps::set_thrust` and `$dps::trim_gimbal` are illustrative.
 
 ### 1.1 Descent: P63 and P66, a task, four jobs
 
@@ -1353,6 +1352,31 @@ built-in it makes, and each header argument with its declaration.
 4. **Programs and abort**: `program`, `Program`, the program table, `$core::select` with `SELECTP`,
    `STARTJS` and `ARMTS`, `select`, P00, the runtime's abort path with its save-pending word, the
    abort-program checks, bindings and the harness's interleaving runs; Checkpoint E.
+
+   As built, `SELECTP` (runtime/sched/select.agc) is one table-driven walk of the job and task
+   rows rather than separate `STARTJS` and `ARMTS` routines: it writes the selected-program word
+   and `MODREG`, then stops or disarms each root some program lists and the new one doesn't,
+   then starts each job it lists and arms each periodic task it lists at now. The membership
+   test is in `JOBSTRTA` and `TASKARMR` too, so `$core::start` and `$core::arm` of a root that
+   only other programs list do nothing. A select starts a listed job that has already ended,
+   the selecting job included: one whose `done` selects a program that lists it starts again.
+   P00 is declared in `<stdlib>/job.moon` beside `MAIN`. A build has at most 15 programs, P00
+   among them, since a membership mask is one word with a bit for each program but P00 (E0914).
+   An abort ends the failing root through the abort path (`ABTPND`, runtime/abort.agc) and
+   selects `PROGABT`'s program; a whole-program abort (`ABTALL`: a check failing with no root
+   running, the fresh-start loop and `POODOO`) still ends everything, now selecting P00
+   (`V37KLEAN`). A task's restart count is its entry's fifth word. The abort-program checks are
+   E0915 (priority) and E0916 (a wait, a committed action or a check range analysis leaves in);
+   a GOJAM in an abort job rerunning it from its last save follows from those rules and needs no
+   check of its own, and with no interpretive code yet there is none to forbid. Of the bindings,
+   `$dps::engine_on` and `$dps::engine_off` (`<stdlib>/dps.moon`) are the one output: one
+   writer per program (E0905) and only from a root some program lists (E0917). Both need
+   `INHINT`, which a task's code can't give back (E0909), so a task can't command the engine
+   yet. Module-level `var`s keep one writer for the whole build, so a select sets no `Option` to
+   `None` yet: that comes with one writer per program for data. The harness needs no separate
+   interleaving runs: the restart sweep's GOJAMs, a fresh start's among them, shift every
+   program against the clock and its tasks, and the select and abort programs in
+   tests/programs/restart/ are swept at each step of the save and the path.
 5. **The interpreter's areas** (phase 6). Pinball and the DSKY are phase 7's proposal (5.2). A
    task's `timer:` argument waits for phase 9's DAP, the only T5 task; until then
    runtime/adapted/t5disp.agc and `$runtime::t5_start` stay dormant. Timing (the 0.64 s yields,
@@ -1360,7 +1384,8 @@ built-in it makes, and each header argument with its declaration.
 
 A job's restart points are numbered below `JSNEW` in its resume word, so at most 8191; past that
 is a compile error (E0817). Long before it, the resume tables fill what bank 03 leaves (2 words a
-point, about 150 points in all), which yaYUL reports.
+point, about 150 points in all, and about 110 once step 4 put `SELECTP` there too), which yaYUL
+reports.
 
 ## 11. Risks
 

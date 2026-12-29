@@ -81,7 +81,7 @@ The whole list:
 | Expressions | `as` `not` `and` `or` `true` `false` |
 
 Everything else is a name: intrinsics such as `saturate` and `clamp`, runtime functions such as
-`$program::change`, and `Some` and `None`. `_` is the wildcard pattern in `match`.
+`$clock::now`, and `Some` and `None`. `_` is the wildcard pattern in `match`.
 
 Annotations (`@budget`, `@deadline` and the rest, section 12.2) are written before the declaration
 they apply to.
@@ -539,7 +539,7 @@ state countdown (remaining: int, tick_at: time) {
 | `goto wait(for: d) then goto S(…);` | Wait `d`, then run `S`: `wait` is a state, and the arm goes on (section 7). |
 | `goto wait_until(time: t) then goto S(…);` | Wait until the mission time `t`, then run `S`. |
 | `goto S(…) else { … }` | Check `S`'s `requires` on the arguments first, and run the block instead if they don't meet it (section 6.5). |
-| `goto abort(alarm: c)` | Record the alarm, light PROG, make the outputs safe and end the program (section 6.6). |
+| `goto abort(alarm: c)` | stage `FAILREG` with the code and the program to select (`ABTSTAGE`), then `ABTGO`: set the abort path's word to the root, and the path copies `FAILREG` in, lights PROG (`ABTCOMIT`), ends the root and selects the abort program (`SELECTP`); a restart finishes it |
 | `goto restart(alarm: c)` | Record the alarm and restart the computer: the state runs again from its entry (section 6.6). |
 | `goto $tests::pass` | A test program has passed: record it and end, as `done` does (section 6.6). |
 | `goto $tests::fail(code: n)` | A test program has failed, with the constant code `n`: record it and end. |
@@ -580,8 +580,7 @@ the usual missing-argument error (E0203), whose help says to write them in paren
   `INHINT`, so a restart sees either the job still in its last state or the job gone, never a
   finished job that runs again. The memory of its parameters can then be reused. The runtime
   ends the program when no job is left (docs/ir.md, `Done`).
-- `$program::change(to: P)` also ends a state (section 9.1).
-- A path through a state body that reaches the end with no `goto`, `done` or program change is a
+- A path through a state body that reaches the end with no `goto` or `done` is a
   compile error.
 
 ### 6.3 Procedures in phases
@@ -840,13 +839,16 @@ goto restart(alarm: ALM_SENSOR_HUNG);  // record the alarm and restart the compu
   code, as a literal or an `int` `const`, not the compiler's checks or the runtime's (E0602,
   section 10.1). Neither takes `..` (E0808) or has a `requires`, so an `else` on
   either is E0813. Only a state can use them, like any `goto` (E0806).
-- **`goto abort` ends the whole program, and records its alarm once.** Under `INHINT` the state
-  stages what `FAILREG` will hold with the code added, as `ALARM` adds one, then sets the
-  runtime's abort word (`ABTALL`) and restarts the computer. The restart finishes the abort: it
-  copies the staged words into `FAILREG`, lights PROG, puts the outputs in the program's safe
-  state (section 10.2) and ends every job and task. A restart before the word is set runs the
-  state again, which stages the same words again; one after it only finishes the abort, so the
-  alarm is recorded once, wherever a GOJAM comes.
+- **`goto abort` ends the root that runs it and selects the program's abort program, and records
+  its alarm once.** Under `INHINT` the state stages what `FAILREG` will hold with the code added,
+  as `ALARM` adds one, and the program the abort selects: the selected program's `abort`, or the
+  selection as it is while an abort program is selected (section 9.1). Then it sets the abort
+  path's own save-pending word to the root and runs the path: it copies the staged words into
+  `FAILREG`, lights PROG, ends the root, selects the staged program and clears the word. A
+  restart before the word is set runs the state again, which stages the same words again; one
+  after it finishes the path, so the alarm is recorded once and the program selected once,
+  wherever a GOJAM comes. The select stops whatever the abort program doesn't list and starts
+  its jobs, which make the outputs safe (section 10.2); jobs and tasks in no program go on.
 - **`goto abort` is always safe after a `commit`.** Nothing after it runs the state again, so
   nothing committed fires twice.
 - **`goto restart` is a software restart (`BAILOUT`).** It records the alarm and resumes every
@@ -859,8 +861,9 @@ goto restart(alarm: ALM_SENSOR_HUNG);  // record the alarm and restart the compu
   between escalate to an abort with alarm 1110 (section 10.3).
 - **Both end a path,** so a `goto … else` block (section 6.5) may end in either.
 
-Until phase 4 step 4 brings abort programs and P00, the safe state is an empty `PROGSAFE`, and
-with every job ended the program ends at the test runtime's `EXIT`, as after `done`
+With no root running (a check failing in `PROGINIT`), an abort is of the whole program
+(`ABTALL`): the restart finishes it by ending every job and task and selecting P00. A test
+program ends at the test runtime's `EXIT` once nothing is left to run, as after `done`
 (docs/runtime.md, section 6).
 `alarm(code)` and `check` stay what they were: they record an alarm and the state goes on (or not,
 by the error policy), where `goto abort` and `goto restart` always leave the state.
@@ -1002,9 +1005,8 @@ and a long computation is split into phases (6.3).
 
 [docs/proposals/jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) settles how jobs, tasks
 and programs are declared, started and scheduled, and its section 10 the order they're built in.
-Jobs (8.1), tasks (8.2) and the data they share (8.3) follow its steps 1 to 3. The parts of 8.3
-and 8.4 that concern programs and the pinball context don't follow the proposal yet: its step 4
-changes them.
+Jobs (8.1), tasks (8.2) and the data they share (8.3) follow its steps 1 to 3, and programs
+(9.1) its step 4. The pinball context (8.4) comes with phase 7.
 
 ### 8.1 Jobs
 
@@ -1045,7 +1047,7 @@ job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
   handles come with the intrinsics.
 - **`MAIN`** is every program's first job, declared in the prelude (`<stdlib>/job.moon`) at
   priority 20. Its `start` goes to `main`, so a program's `state main` is where it runs (E0109).
-  A fresh start starts `MAIN` and nothing else.
+  A fresh start selects P00 (section 9.1) and starts `MAIN` and nothing else.
 - **Starting and stopping.** `$core::start(J)` and `$core::stop(J)` make their requests in the body
   and take effect in the next save, with the state's own (proposal, 3.2). Starting a job that's
   running does nothing. A module-level state or sub reached from two jobs gets a copy per job.
@@ -1200,9 +1202,9 @@ job COUNTER (priority: 5) {
   reads of two variables can straddle a save. So a reading and its validity are one
   `Option<Rate>`, not a `Rate` and a `bool`, and a navigation state is one record (section 2.1.1).
 
-What the proposal adds in its step 4: the pinball context as a writer; one writer per program
+Not built yet: the pinball context as a writer (phase 7); one writer per program for shared data
 rather than per build, with a select that sets a writerless `Option` to `None`; and `bool`s packed
-into flagwords by writer.
+into flagwords by writer. Outputs already have one writer per program (section 13).
 
 ### 8.4 Contexts
 
@@ -1212,7 +1214,8 @@ The contexts are:
 - the pinball context: pinball's own job, in which extended verbs and noun loads run (section
   9.3). It's a job like any other for pre-emption and torn reads, but it has no states and
   can't wait;
-- the restart path, which also runs a program's `safe:` sub on an abort (section 10.2).
+- the restart path, which finishes an abort: it ends the failing root and selects the abort
+  program (section 10.2).
 
 For every `sub`, the compiler works out which contexts can reach it and gives it one workspace copy
 for each (section 5.1). That's what makes static workspaces safe with concurrency. It holds even
@@ -1220,45 +1223,64 @@ when a job switch happens in the middle of a call, because the other job has its
 
 ## 9. Programs, nouns and verbs (the DSKY)
 
-**Unsettled.** This section is a starting point with no settled design: how programs, nouns and
-verbs are declared (keywords, or values handed to the runtime) is open, and is to be settled in a
-proposal before phase 7 (implementation-plan.md, phase 7).
+Programs (9.1) follow docs/proposals/jobs-and-scheduler.md, its step 4. Nouns, verbs and crew
+dialogue (9.2 to 9.4) are **unsettled**: a starting point with no settled design, to be settled
+in a proposal before phase 7 (implementation-plan.md, phase 7).
 
 ### 9.1 Programs (major modes)
 
+A program is a major mode: a set of jobs and tasks that run only while it's selected.
+
 ```moonshot
-@load_limit(85%)
-program P66 "rate of descent" {
-    jobs:     [ROD_GUIDANCE],
-    tasks:    [READ_RADAR],
-    on_error: OnError::Restart,    // for its tasks, extended verbs and loads (section 10)
-    safe:     p66_safe,            // the outputs an abort leaves behind (section 10.2)
+program P63(number: 63, abort: SAFE) { BRAKING, GUIDE_TICK }
+program SAFE(number: 70) { SAFING }
+
+job BRAKING(priority: 20) {
+    state start () {
+        // … braking guidance …
+        goto $program::select(next: P64);    // Luminary's P63 to P64, at a guidance pass
+    }
 }
 ```
 
-- A program is selected with `V37 E 66 E`, or from code with `$program::change(to: P66)`, which is
-  how Luminary moves from P63 to P64 automatically. In Luminary a click of the ROD switch in P64
-  enters P66 only with the mode switch in ATT HOLD, at the next guidance pass; clicks in AUTO are thrown away. Here that's P64's guidance job seeing `$lm::rod_clicks()` change, with whatever rule the program sets.
-- **Entering** a program starts its jobs and its periodic tasks. **Leaving** it stops the old
-  program's jobs and tasks that the new one doesn't list; the runtime enforces this. A job or
-  task listed in both keeps running undisturbed. Overlapping the job parameters of different programs
-  (section 11) is worked out per job, from which programs list it.
-- `$program::change(to: P)` doesn't return. It's journaled: one save records the new major mode,
-  saves the caller's working copies, activates the groups of the new program's jobs and
-  deactivates the groups of the old jobs that end. A restart before the save continues in the
-  old program; a restart after it starts the new one.
-- **An ending job never runs again.** Jobs switch only at priority checks and waits, so every
-  other job is paused at one of them when the change is saved. The generated code there tests the
-  job's group first thing on resuming, before it touches any of its parameters, and an inactive group
-  goes straight to `ENDOFJOB`. Its unsaved working copies are dropped, it saves nothing, and
-  it issues no output. That's what makes it safe for the new program's jobs to reuse its memory
-  (section 11) at once. A wait or scheduled task of an ending job wakes it only to end
-  it, and each task's generated prologue checks that its program is still selected. Until an
-  ending job reaches its `ENDOFJOB` it still holds its core set and VAC area, which the capacity
-  check counts (section 12.4).
-- A job listed in P can't call `$program::change(to: P)`; that's a compile error. It would end
-  the state it's called from with nowhere to go.
-- The PROG display shows the current program.
+- **The header** takes `number`, from 0 to 99 and unique (E0911), which `SELECTP` writes into
+  `MODREG` for the PROG display, and `abort`, the program an abort in it selects, `P00` unless
+  it names another (E0913). The body lists the module's jobs and tasks, each once (E0912). A
+  build has at most 15 programs, `P00` among them (E0914). The name is a value of the built-in
+  type `Program`, a handle code passes on and reads nothing from (section 8.1's handles).
+- **`P00` is the idle program.** The prelude (`<stdlib>/job.moon`) declares it, with number 0
+  and an empty list. A fresh start selects it; `MAIN`, in no program, then selects the first
+  real one.
+- **Selecting.** `goto $program::select(next: P)` (`<stdlib>/program.moon`) is a state that
+  makes the `$core::select(P)` request and ends its job with `done`. The request takes effect in
+  the save, after the state's own word, so a select is journaled like any other request (section
+  8.1): a restart before the save stays in the old program, one after it is in the new. The save
+  runs `SELECTP`, which writes the selected-program word, then stops each job and disarms each
+  task that some program lists and `P` doesn't, then starts each job `P` lists and arms each
+  periodic task it lists at now; a one-shot task waits for its arm. Stops come before starts. A
+  job or task in both goes on undisturbed; one that had ended starts again. Jobs and tasks in no
+  program, `MAIN` among them, are never stopped or started by a select. The selecting job ends, and starts again from its
+  `start` if `P` lists it.
+- **The selection survives a restart.** The selected-program word is kept, `MODREG` is rebuilt
+  from it, and a restart mid-save redoes `SELECTP` from the top, which leaves what the first try
+  left (tests/programs/restart/select_once.moon).
+- **Starting what a program doesn't list.** `$core::start(J)` and `$core::arm(T)` of a job or
+  task some program lists do nothing unless the selected program lists it, so the selection
+  decides what runs.
+- **An abort is a select.** `goto abort`, a failed check under `OnError::Abort` and an escalation
+  past the restart limit select the selected program's `abort` (sections 6.6 and 10.2). An abort
+  while an abort program is selected records its alarm and keeps the selection.
+- **Abort programs** are the ones some program's `abort` names. Their jobs make the outputs safe
+  while nothing else runs, so each outranks every job in no abort program, `MAIN` included
+  (E0915), and runs in one stretch: no wait, no committed action and no check range analysis
+  leaves in (E0916), since a restart redoes it from its last save and a failure in it would have
+  nowhere to go. The compiler doesn't check what values make an output safe; a test of the abort
+  program does.
+- **One writer per output, per program.** Of the roots a program lists, one commands each
+  output (E0905), and a root in no program commands none (E0917): no abort program would make it
+  safe. So an abort program's job is the output's writer while it's selected, like any other.
+- **V37 and the PROG display's digits** come with pinball in phase 7. Until then a program is
+  selected only from code.
 
 ### 9.2 Nouns
 
@@ -1380,16 +1402,16 @@ when the check fails (docs/runtime.md section 3).
 | `on_error` | Lowering | Effect |
 |---|---|---|
 | `OnError::Restart` | `RSTCHK` | record the alarm and restart as a GOJAM in the job would: every job runs its state again from its entry, and the restart counts against the job (10.3), so a check that fails every time ends the job with 1110. A restart is what happened at the 1202s on Apollo 11. |
-| `OnError::Abort` | `ABTSTGA`, `ABTGO` | put the outputs in the program's safe state (below), end the program's jobs and go to P00, with the alarm on the PROG light |
+| `OnError::Abort` | `ABTSTGA`, `ABTGO` | end the root and select the program's `abort` program, which makes the outputs safe (below), with the alarm on the PROG light |
 | `OnError::Continue` | `ALARM` | record the alarm and carry on with a defined substitute (below) |
 
 The `Restart` and `Abort` policies are a failed check doing what `goto restart(alarm: code)` and
 `goto abort(alarm: code)` do on purpose (section 6.6), with the check's code, except that a
 failed check's restart is counted against its job and a `goto restart` isn't: the check would
-fail again on every run, and the count is what stops it. That's the story the docs tell; the
-lowering is the runtime's: today a failed check under `Abort` aborts the whole program as
-`goto abort` does (`CHKFAIL`), and ends at the test runtime's `EXIT` until phase 4 step 4 brings
-P00. A failed check with no job running aborts.
+fail again on every run, and the count is what stops it. `CHKFAIL` lowers both through the
+same runtime path as the states, so a failed check under `Abort` ends its root and selects the
+abort program as `goto abort` does. A failed check with no root running aborts the whole program
+(section 6.6).
 
 The substitutes under `Continue` are what `saturate` would have given:
 - overflow, a narrowing `as` and a failed division guard give the result saturated at the type's
@@ -1401,40 +1423,42 @@ The substitutes under `Continue` are what `saturate` would have given:
 To handle one particular failure differently from the job's policy, handle it where it happens:
 `saturate`, `clamp`, a `while … else`, or an `if` before the operation.
 
-**What an abort leaves behind.** Ending the jobs doesn't stop the hardware: the engine would stay
-at its last throttle setting and the jets at their last selection, and the restart path would
-keep re-issuing the latched discretes (section 13). So every program that commands an output
-names a `safe:` sub, and an abort runs it before `POODOO`. What's safe depends on the phase of
-flight, so the program author writes it:
+**What an abort leaves behind.** Ending the failing root doesn't stop the hardware: the engine
+would stay at its last throttle setting and the jets at their last selection. So an abort selects
+the program's `abort` program (section 9.1), whose jobs command the outputs to what's safe in
+that phase of flight. The select stops every other root a program lists, and the abort program's
+jobs outrank every job in no program, so they run first and in one stretch. What's safe is the
+author's choice, written as a job:
 
 ```moonshot
-sub p66_safe() {
-    $dps::set_thrust(value: 4_500.0N);   // illustrative: the author decides what's safe here
+job SAFING(priority: 30) {
+    state start () {
+        $dps::engine_off();                    // repeatable: an absolute command (13)
+        goto $program::select(next: P00);
+    }
 }
+
+program SAFE(number: 70) { SAFING }
+program P63(number: 63, abort: SAFE) { BRAKING }
 ```
 
-The `safe:` sub may make only repeatable output calls, with no interpretive operations and a
-bounded worst case. It runs in the restart path's context, after the program's other writers have
-stopped, so it's the one exception to the one-writer rule for outputs. The values it commands are
-what the latches hold afterwards, so a restart in P00 re-issues the safe state, not the last
-flight command. A program that commands no outputs needs no `safe:`; one that does and has none
-is a compile error.
-
-**The `safe:` sub must be repeatable.** A GOJAM can land anywhere in it, and the restart path
-runs the abort state, so the sub, again from the top: what it commands has to come out the same
-however many times it starts. So it may call only repeatable subs and make only repeatable
-output calls (section 6.4), with no `commit`. The compiler enforces it from
-phase 4 step 4, which brings `safe:` (docs/proposals/jobs-and-scheduler.md, section 10).
+A GOJAM in an abort program's job runs it again from its last save, so what it commands has to
+come out the same however many times it starts: E0916 keeps it to repeatable calls, with no wait,
+no committed action and no check that can fail. A failed task's staged writes are dropped: the
+task ends with no save. A program whose roots command no output can keep the default `abort`,
+`P00`, which lists nothing and so stops everything a program lists.
 
 ### 10.3 Restart loop protection
 
-If a job restarts more than N times with no save in between, the runtime escalates to
-`abort`, including the program's `safe:` sub, so a deterministic bug can't loop forever. A save
-is progress only when a running job makes it: the save the restart path redoes (section 6.1)
-doesn't reset the count, so a crash right after the redo still counts. Restarts with saves in
-between, like Apollo 11's 1202s, never escalate, however many there are. The counts live in
-erasable memory and only a fresh start zeroes them. N is a program EQUALS, `RSTLIMIT`, 3 unless
-the program says otherwise. The abort raises alarm 1110.
+If a root restarts more than N times with no save in between (a job) or no complete run (a task),
+the runtime escalates to an abort of that root with alarm 1110: it ends the root, drops its
+pending save, and selects the program's `abort` program, as `goto abort` does. So a deterministic
+bug can't loop forever. A save is progress only when a running job makes it: the save the restart
+path redoes (section 6.1) doesn't reset the count, so a crash right after the redo still counts.
+Restarts with saves in between, like Apollo 11's 1202s, never escalate, however many there are.
+The counts live in erasable memory and only a fresh start zeroes them. N is a program EQUALS,
+`RSTLIMIT`, 3 unless the program says otherwise. A fresh start that keeps failing is counted the
+same way, before any root's count, and past `RSTLIMIT` aborts the whole program with 1110.
 
 ## 11. Memory model
 
@@ -1552,7 +1576,7 @@ part of a program is always visible and stays small.
   each output's journal, the last thrust sent or the latched discrete, with a single writer, so
   `set_thrust`'s read of what it last sent can't race another caller. The DSKY isn't one of these
   outputs: `$dsky::show` is a request to pinball, which arbitrates between programs and the crew
-  as Luminary's did. The `safe:` sub is the one exception (section 10.2).
+  as Luminary's did. An abort program's job is a writer like any other (section 9.1).
 - **Outputs and restarts.** Programs command outputs as absolute values, so the commands are
   repeatable, even where the hardware is incremental:
   - The descent engine's throttle is driven through the `THRUST` counter, which takes a change in
@@ -1605,13 +1629,13 @@ part of a program is always visible and stays small.
 | `wait`/`wait_until` | states: a saved deadline, then at the entry `SLEEPJOB` (the job's wake entry on the timer list), then the exit |
 | `done` | `ENDOFJOB`, which writes 0 in the job's resume word |
 | `job` / `start` | a job table row (priority, slot, resume table) and a resume word; a start writes `JSNEW` there in a save |
-| `task` / `schedule` | `WAITLIST` / `LONGCALL`, `TASKOVER`; a prologue that checks the task's program is selected |
+| `task` / `schedule` | a task table row and a timer entry, armed in a save, and run from T3RUPT (`TASKNEXT`); an arm of a task some program lists does nothing unless the selected program lists it |
 | a task's stores to shared data | two copies and a selector word, flipped with one `TS` at the end of the task |
 | a job's read of multi-word shared data written at interrupt level | `INHINT` … `RELINT`, inserted by the compiler |
-| `program` / `$program::change` | a major mode: `V37` dispatch, the PROG display, a journaled start and stop of its jobs; an ending job's group test on resume |
+| `program` / `$program::select` | a program table row (number, membership bit, abort row) and each root's membership mask; a select is `SELECTP` in the save: the selected-program word and `MODREG`, then stops and starts |
 | `noun`, `verb` | pinball noun tables and extended-verb dispatch |
 | `alarm` and the error policies | `ALARM`, `BAILOUT`, and on `abort` `ABTSTGA` and `ABTGO`, as `goto abort` |
-| `goto abort(alarm: c)` | stage `FAILREG` with the code (`ABTSTAGE`), then `ABTGO`: set `ABTALL` and restart, and the restart copies it in, lights PROG (`ABTCOMIT`), runs `PROGSAFE` and ends every job and task |
+| `goto abort(alarm: c)` | stage `FAILREG` with the code and the program to select (`ABTSTAGE`), then `ABTGO`: set the abort path's word to the root, and the path copies `FAILREG` in, lights PROG (`ABTCOMIT`), ends the root and selects the abort program (`SELECTP`); a restart finishes it |
 | `goto restart(alarm: c)` | `TC BAILOUT` with the code after it |
 | A cross-bank call | `BANKCALL`/`POSTJUMP`, chosen by the placement pass |
 
@@ -1628,7 +1652,9 @@ Today the compiler has:
 It also has states with parameters, `goto`, waits, `done`, the journaled save and restarts
 (phase 3), and the scheduler runtime with several jobs and tasks: `job` and `task` declarations,
 `$core::start`, `$core::stop`, `$core::arm`, `$core::disarm` and `$task::schedule_at`, yields,
-per-root `on_error`, and module-level `var` with one writer (phase 4 steps 1 to 3).
+per-root `on_error`, and module-level `var` with one writer (phase 4 steps 1 to 3), and
+programs: `program` declarations, `goto $program::select`, abort programs and the abort path
+(phase 4 step 4).
 
 The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
 
@@ -1644,7 +1670,7 @@ The order of work, in outline. [implementation-plan.md](implementation-plan.md) 
 5. **The runtime:** its own scheduler and restart path, and Luminary's alarms. Then `job`, `task`,
    `start`, `shared` with its working copies and untorn reads, and per-context workspace copies.
 6. **The interpreter:** lowering `vec`, `mat`, `D*D` and `D/D` onto Luminary's interpreter.
-7. **The DSKY:** `program`, `noun`, `verb`, pinball, and flash dialogues (open: 9.4).
+7. **The DSKY:** `noun`, `verb`, pinball and V37, and flash dialogues (open: 9.4).
 8. **Memory overlap, code banking, and the memory, timing and capacity reports.**
 
 ## 16. Complete examples
@@ -1945,18 +1971,18 @@ state rod_hold (commanded: Cmd, clicks_seen: int) {
 }
 
 // What an abort leaves the engine at (10.2): the author's choice.
-sub p66_safe() {
-    $dps::set_thrust(value: 4_500.0N);        // illustrative
+job P66_SAFING(priority: 30) {
+    state start () {
+        $dps::set_thrust(value: 4_500.0N);    // illustrative
+        goto $program::select(next: P00);
+    }
 }
+
+program P66_SAFE(number: 71) { P66_SAFING }
 
 @load_limit(85%)
 @background(15%)                              // counter increments and downlink
-program P66 "rate of descent" {
-    jobs:     [ROD_GUIDANCE],
-    tasks:    [READ_RADAR],
-    on_error: OnError::Restart,
-    safe:     p66_safe,
-}
+program P66(number: 66, abort: P66_SAFE) { ROD_GUIDANCE, READ_RADAR }
 ```
 
 What the compiler checks in this program:
@@ -1969,9 +1995,9 @@ What the compiler checks in this program:
   It's two words (the `Option` and the rate), so the job reads it with interrupts inhibited, and
   the task's store is double-buffered, so a restart can't leave it half written. The
   rate and its validity are one variable, so they can't disagree. When P66 ends and nothing in
-  the next program writes it, it becomes `None`.
-- **One writer per output.** Only `ROD_GUIDANCE` commands the throttle; `p66_safe` is the
-  exception an abort makes.
+  the next program writes it, it is to become `None` (8.3, not built yet).
+- **One writer per output.** Of P66's roots only `ROD_GUIDANCE` commands the throttle, and
+  of `P66_SAFE`'s only `P66_SAFING`.
 - **Time.** `READ_RADAR` must fit its budget, and `rod_hold`'s segment must meet its deadline.
   The program's load adds up to:
   - `READ_RADAR`: 150 MCT every 100 ms;
@@ -1991,7 +2017,7 @@ sends only changes (section 13).
 
 Checkpoint D runs this in its phase-3 form, `tests/programs/restart/ex16_6.moon`: one implicit
 job and no shared data, so the count is a value passed through the `goto`; its header lists each
-change. The full form comes with phases 4 (jobs, shared data) and 7 (`on_error: OnError::Restart` on programs).
+change. The full form comes with phase 4 (jobs, shared data, programs).
 
 Test programs gain a header that forces a hardware restart (GOJAM) at a named point, through the
 yaAGC debugger, and then checks the final values:
@@ -2156,19 +2182,20 @@ Each decision is reflected in the sections given.
     runtime counts them and programs read the count.
 12. **`start`** (8.1). Saved with the starting job's next `goto`. Starting a running job
     is an alarm, and the start is dropped.
-13. **Program changes** (9.1). Jobs listed in both programs keep running; the others end at their
-    next priority check or wait.
+13. **Program changes** (9.1). Jobs and tasks listed in both programs keep running; the select
+    stops the others in its save.
 14. **A state is its parameters** (6.1; docs/proposals/restart-model.md, part 1): a state has one
     restart point, its entry, and waits only in a `goto`.
 15. **The safety review's fixes.** A review for safety found gaps where two contexts meet, or
-    where something ends. Each is closed by a rule or a check, with no new syntax except `safe:`:
+    where something ends. Each is closed by a rule or a check, with no new syntax:
     - one writer per hardware output, per program, like shared data (13), and one writer per
       shared variable per program rather than for the whole build (8.3);
-    - an ending job tests its group first thing on resuming, so it never runs on memory the new
-      program reuses (9.1);
+    - a select stops the jobs the new program doesn't list in its save, so none runs on memory
+      the new program reuses (9.1);
     - a task's stores are all or nothing, through two copies and a selector (8.2);
-    - a shared `Option` whose writer a program change stops becomes `None` (8.3);
-    - an abort runs the program's `safe:` sub, which sets the outputs it leaves behind (10.2);
+    - a shared `Option` whose writer a select stops becomes `None` (8.3; not built yet);
+    - an abort selects the program's abort program, whose jobs set the outputs it leaves behind
+      (10.2);
     - time with interrupts inhibited counts as blocking in the timing analysis (12.3);
     - the compiler checks what it can of an `@asm` block, and the report lists what it trusts
       (13, 12.5);
@@ -2215,7 +2242,7 @@ with `commit` (6.4).
 | `$imu::attitude() -> vec<sp<B0, rev>>` | repeatable | the CDU angles |
 | `$rcs::fire(jets: Jets)` | repeatable | set the RCS jet channels: an absolute command |
 | `$task::schedule_at(which: Task, time: time)` | (saved: 17.3) | run a one-shot task once at `time`, made at the caller's next save (section 8.2) |
-| `$program::change(to: P)` | (ends the state) | section 9.1 |
+| `$program::select(next: P)` | (a state: saved) | select `P`, in the caller's save (section 9.1) |
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |
 | `$runtime::sleep_until(t: time)` | (internal) | the wait at the entry of `wait` and `wait_until` (section 7) |
 | `$tests::exit_with(value: int)`, `$tests::set(slot: int, value: int)` | repeatable | test harness: `set` stores into a numbered result slot |
