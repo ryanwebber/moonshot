@@ -1105,6 +1105,17 @@ fn lir_only_the_writer_uses_a_working_copy() {
 }
 
 #[test]
+fn lir_interrupt_code_never_yields() {
+    let what = "interrupt code yields";
+    for symbol in [agc::runtime::Symbol::Newjob, agc::runtime::Symbol::Chang1] {
+        lir_breaks(Some(MAIN), what, |l| {
+            l.instances[InstanceId::new(MAIN)].context = lir::Context::Interrupt;
+            insert(l, agc::Op::Tc, Operand::Runtime(symbol));
+        });
+    }
+}
+
+#[test]
 fn lir_a_task_s_var_is_at_most_two_words() {
     lir_breaks(None, "global0 is a task's, and 3 words", |l| {
         add_lir_global(l, Some(lir::Writer::Task(lir::TaskRow::of(0))));

@@ -360,17 +360,27 @@ fn errors_stop_the_pipeline_at_their_phase() {
 
 /// Semantics 8.2: a task never yields. Jobs yield at each state's entry and each loop's head when
 /// there's another job to give way to, but a task runs in T3RUPT, which a yield can't leave, so
-/// its `run` has no `CHANG1`, loop or not, while the job beside it has one at its loop.
+/// its `run` has no `CHANG1`, loop or not, while the job beside it has one at its loop. A sub
+/// both call has an instance for each context, and only the job's yields at its loop.
 #[test]
 fn a_task_never_yields() {
     const PROGRAM: &str = indoc! {"
         var n: int = 0;
+
+        sub sum(from: int) -> int {
+            var m: int = from;
+            for i in 1..3 {
+                m = wrap(m + i);
+            }
+            return m;
+        }
 
         task TICK (every: 2cs) {
             sub run() {
                 for i in 1..3 {
                     n = wrap(n + i);
                 }
+                n = sum(from: n);
             }
         }
 
@@ -380,6 +390,7 @@ fn a_task_never_yields() {
                 for i in 1..3 {
                     m = wrap(m + i);
                 }
+                m = sum(from: m);
                 done;
             }
         }
@@ -395,15 +406,31 @@ fn a_task_never_yields() {
     let c = compile(sources, entry, Options::default());
     assert!(!c.has_errors(), "{}", c.render_diagnostics());
     let lir = c.dump(Stage::Lir).expect("every layer is built");
-    // Each instance's code, from its `iN:` line to the next.
-    let instance = |name: &str| -> String {
-        let start = lir.find(name).unwrap_or_else(|| panic!("no `{name}` in\n{lir}"));
+    // Each instance's code, from its `iN:` line to the next, for the first whose line has `name`
+    // and `context`.
+    let instance = |name: &str, context: &str| -> String {
+        let start = lir
+            .match_indices("\ni")
+            .map(|(at, _)| at + 1)
+            .find(|&at| {
+                lir[at..]
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.contains(name) && line.contains(context))
+            })
+            .unwrap_or_else(|| panic!("no `{name}` in {context} in\n{lir}"));
         let rest = &lir[start..];
         let end = rest[1..].find("\ni").map_or(rest.len(), |at| at + 1);
         rest[..end].to_string()
     };
-    let run = instance("run TICK.run");
-    assert!(run.contains("interrupt"), "{run}");
+    let run = instance("run TICK.run", "interrupt");
     assert!(!run.contains("CHANG1"), "a task's run yields:\n{run}");
-    assert_eq!(instance("state OTHER.start").matches("TC CHANG1").count(), 2, "{lir}");
+    assert_eq!(
+        instance("state OTHER.start", "row 2").matches("TC CHANG1").count(),
+        2,
+        "{lir}"
+    );
+    let sum = instance("sub sum", "interrupt");
+    assert!(!sum.contains("CHANG1"), "a task's sub yields:\n{sum}");
+    assert_eq!(instance("sub sum", "row 2").matches("TC CHANG1").count(), 1, "{lir}");
 }
