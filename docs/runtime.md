@@ -1,10 +1,10 @@
 # The runtime
 
-The runtime is the Luminary099 code a Moonshot program runs on: the Executive, the Waitlist, the
-restart path and its phase tables, alarms and aborts, and the T3, T4 and T5 interrupts. It's
-assembly, in `runtime/`, assembled with each program by yaYUL. This document says what's in it,
-what a program must supply, how the compiler calls it, and where it departs from Luminary and from
-[architecture.md](architecture.md) section 8.
+The runtime is what a Moonshot program runs on: the scheduler (jobs, the timer list on T3, saves
+and the restart path), Luminary099's interrupts, alarms and aborts, and the T4 and T5 interrupts.
+It's assembly, in `runtime/`, assembled with each program by yaYUL. This document says what's in
+it, what a program must supply, how the compiler calls it, and where it departs from Luminary and
+from [architecture.md](architecture.md) section 8.
 
 1. [What's in `runtime/`](#1-whats-in-runtime)
 2. [Memory](#2-memory)
@@ -23,46 +23,46 @@ what a program must supply, how the compiler calls it, and where it departs from
 |---|---|
 | `runtime.agc` | The file a program includes, first. It includes the rest in order. |
 | `luminary/` | Luminary099's files, cut to what the runtime uses, with Luminary's labels, comments and page markers. Each file's header says what was cut. A line changed for Moonshot carries a `MOONSHOT` comment. |
-| `adapted/` | The five adaptations, one file and one commit each (table below). |
-| `erasable.agc` | Luminary's erasable assignments, cut to the registers the runtime uses, in Luminary's order. |
+| `sched/` | The scheduler, the jobs proposal's ([jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) sections 3 and 4), in place of Luminary's Executive, Waitlist, restart tables and restart path (section 7). |
+| `adapted/` | Two of Luminary's routines changed for Moonshot, one file each (table below). |
+| `erasable.agc` | Luminary's erasable assignments, cut to the registers the runtime uses, in Luminary's order, and the runtime's own words. |
 | `constants.agc`, `stubs.agc` | Constants Luminary kept elsewhere, and handlers for the interrupts whose Luminary programs aren't here yet (they resume). |
 | `clock.agc` | `CLOCKNOW`, for `$clock::now`. |
 | `check.agc` | `CHKFAIL`, where compiled code goes when a runtime check fails. |
-| `abort.agc` | `ABTSTAGE` and `ABTCOMIT`, for `goto abort`: stage what `FAILREG` will hold with the code, then, in the save, copy it in and light PROG (section 6). |
+| `abort.agc` | `ABTSTAGE`, `ABTGO` and `ABTCOMIT`: a whole-program abort that records its alarm once (section 6). |
 | `interface.moon` | What the compiler knows about all of it (section 5). |
-| `runtime-jobs.agc`, `sched/` | The runtime under the scheduler, which replaces the Executive, the Waitlist and the restart path (section 7). |
 
 The source is virtualagc's `Luminary099`, at the commit `scripts/install-agc-tools.sh` pins.
 
-| Adaptation | File | What it changes |
-|---|---|---|
-| 1 | `phschngx.agc` | `PHSCHNGX`: a `PHASCHNG` that leaves interrupts as its caller had them. |
-| 2 | `save.agc` | `SAVE` and save-pending words: the restart path redoes a save a GOJAM interrupted (`REDOSAVS`). |
-| 3 | `escalate.agc` | A group restarted `RSTLIMIT` times with no save, or a fresh start that never finishes, aborts with alarm 1110. |
-| 4 | `t5disp.agc` | `T5START`/`T5STOP`: a program task on T5RUPT that survives a restart. |
-| 5 | `latch.agc` | `ENGINEON`/`ENGINOFF` latch the engine discretes, and every restart path re-issues them (`RELATCH`). |
+| File | What it changes |
+|---|---|
+| `adapted/t5disp.agc` | `T5START`/`T5STOP`: a program task on T5RUPT that survives a restart. |
+| `adapted/latch.agc` | `ENGINEON`/`ENGINOFF` latch the engine discretes, and every restart path re-issues them (`RELATCH`). |
 
-Each adaptation's file header says why Luminary's code doesn't do it, and its test in
+Each file's header says why Luminary's code doesn't do it, and its test in
 `crates/harness/tests/runtime.rs` fails on unmodified Luminary.
 
 ## 2. Memory
 
-**Fixed memory.** The runtime takes banks 00 to 04. Banks 02 and 03 are fixed-fixed and hold
-everything called from interrupts or without `BANKCALL`. Bank 00 holds `DELAYJOB`, which Luminary
-says must stay there. Bank 01 holds the Executive's and the Waitlist's switched parts and the
-restart routine, beside the program's restart tables (section 3). Bank 04 holds the rest of the
-switched code: Luminary spread it over banks 06, 10, 13, 14, 16 and 25. The program's code goes in
-banks 05 to 43.
+**Fixed memory.** The runtime takes banks 01 to 04. Banks 02 and 03 are fixed-fixed and hold the
+scheduler and everything called from interrupts or without `BANKCALL`, beside the program's job
+table and resume tables (section 3). Bank 01 holds the restart path and `REDOSAVS`. Bank 04 holds
+T4RUPT and the DAP idler, which Luminary had in banks 12 and 16. The program's code goes in banks
+05 to 43.
+
+The program's tables share bank 03 with the scheduler, which leaves them about 350 words: a resume
+table takes 2 words a point, so a program's restart points are bounded there well below the 8191
+a resume word can number (E0817). More than fit is yaYUL's error, not the compiler's.
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0753 today): the hardware registers, the interrupt
-  temporaries, the core sets, the VAC areas, the phase tables, the save-pending words and
-  restart counts, and the scheduler's words (section 7);
-- the self-check words at 1357-1377, which Luminary puts there;
-- E3 from 1400 to 1451: the Waitlist lists, the restart save area and the `PHSNAME`/`PHSBB` pairs.
+- unswitched erasable from 0 up to `END-UE` (0207 today): the hardware registers, the interrupt
+  temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table, the T5
+  words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
+- `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
+  `EBANK=`.
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE`, and the compiler allocates
-around the runtime's. A switched-erasable bank other than E3 is entirely the program's.
+around the runtime's. Switched-erasable banks are the program's, E3 after its first word.
 
 ## 3. What a program supplies
 
@@ -71,75 +71,80 @@ and then defines:
 
 | Symbol | What it is |
 |---|---|
-| `RSTLIMIT` | An `EQUALS`: how many restarts a group may have with no save in between before it aborts (semantics 10.3). 3 unless the program says otherwise. |
-| `CHKPOL` | An `EQUALS`: what `CHKFAIL` does once it has recorded a failed check's code. 0 aborts the program (`TC EXIT`); 1 returns past the code and goes on. |
-| `PROGSTRT` | The fresh start's program set-up: it starts the program's jobs and tasks and sets their restart groups. It's entered through `BANKCALL` under `INHINT`, must leave interrupts inhibited, and ends with `TCF SWRETURN`. |
-| `PROGSAFE` | The program's safe state (semantics 10.2), run first on every abort, under `INHINT`, through `BANKCALL`. It ends with `TC Q`, or `TCF SWRETURN` from another bank. |
-| `SIZETAB` | The restart tables, in bank 01 after `SETLOC RESTART`, in Luminary's format: twelve entries, a 2SPOT and a 3SPOT for each of the six groups, then the spots. A group with no restarts points both entries at `NOSPOT`, an `EQUALS` the program defines. |
-| `EXIT` | Where a test program ends. The harness stops there. |
+| `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
+| `RSTLIMIT` | An `EQUALS`: how many GOJAMs a root (a job or a task) may have with no save of its own in between before it is ended with alarm 1110 (semantics 10.3). 3 unless the program says otherwise. |
+| `CHKPOL` | An `EQUALS`: what `CHKFAIL` does once it has a failed check's code. 0 aborts the program, as `goto abort` does; 1 records the code and returns past it. |
+| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
+| resume tables | In fixed-fixed: one per job, a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. |
+| `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
+| `JWORD` | `NJOBS` words of unswitched erasable: each job's resume word. |
+| `JSAVE` | `NJOBS +1` words: the save-pending words. `JSAVE` is the interrupt context's, shared by every task's end save; `JSAVE +N` is job row N's. |
+| `JCOUNT` | `NJOBS` words: each job's GOJAMs, as the running root, since its last save. |
+| slots | 16 words of unswitched erasable per job, which `JOBTAB` names. |
+| task entries | 5 words of unswitched erasable per task, which `TASKTAB` names. |
+| `PROGINIT` | The fresh start's set-up, after the scheduler's words are zeroed: it may start jobs and arm tasks as a save routine does. Entered through `BANKCALL` under `INHINT`, it leaves interrupts inhibited and ends with `TCF SWRETURN`. `MAIN` starts after it. |
+| `PROGSAFE` | The program's safe state (semantics 10.2), run on every whole-program abort, under `INHINT`, through `BANKCALL`. It ends with `TC Q`, or `TCF SWRETURN` from another bank. A GOJAM may run it again, so it must be repeatable. |
+| `EXIT` | Where the run ends, with no job ready and the timer list empty. The harness stops there. |
+
+The tables must be in fixed-fixed because the dispatch and the restart path read them with
+`INDEX` from banks 02, 03 and 01.
 
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
-`RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`), a `PROGSTRT` that sets group 1 to phase 3 with `PHSCHNGX` and starts `SYSMAIN` as a `NOVAC` job at priority 20, a
-`PROGSAFE` that does nothing, and restart tables with group 1's 3SPOT entries (phase 3 restarts
-`SYSMAIN`, phase 5 and up each a state's entry, then `SYSABORT` if the program has a `goto abort`, then `SYSEXIT`, all
-as `NOVAC` jobs at priority 20; the phase is 7 bits, so phase 127 is the last and a program has
-at most 63 restart points, E0817) and every other group at `NOSPOT`. Each `goto`'s save routine,
-and `SYSSAVE0` for `done` (the last phase, whose restart goes to `SYSEXIT`), is the only other
-place the program changes phase (docs/ir.md, "A `goto`"). It also has what
-compiled code uses beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of
-the `dp` in A and L agree in sign, `LIMIT`, which replaces it with the largest value of its sign
-(the saturated value of a failed or `saturate`d operation), `SLEEPUNT`, which sleeps the job
-until the time in A and L (the wait at the entry of a state a `goto … at` or `after` enters: `DELAYJOB` from the time left, in steps of at most
-160 s since `DELAYJOB` waits at most 162.5, so it never wakes early, and a time already past
-returns at once), and the test words `ASSRTVAL`, `TESTW0` to `TESTW15`, and `TESTEND` and `TESTFAIL`
-(how `$tests::pass` or `$tests::fail` ended the program). Its code and
-constants go in bank 05, so for now a compiled program must fit in one bank; bank placement lifts
-that. `crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`),
-and the harness checks them against the runtime's listing and the interface.
+`RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`),
+one job row, `MAIN`'s, at the priority its declaration in the prelude gives (20), and no tasks,
+a `PROGINIT` and a `PROGSAFE` that do nothing, and `MAIN`'s resume table: point 1 its start,
+`MAIN.start`, then each state's entry (arms' and waits' too) in the order the compiler numbers
+them. Each `goto`'s save routine writes the new state's point in `MAIN`'s resume word, and `done`
+ends the job (`ENDOFJOB`), which leaves the run nothing to do. It also has what compiled code uses
+beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of the `dp` in A and L
+agree in sign, `LIMIT`, which replaces it with the largest value of its sign (the saturated value
+of a failed or `saturate`d operation), and the test words `ASSRTVAL`, `TESTW0` to `TESTW15`, and
+`TESTEND` and `TESTFAIL` (how `$tests::pass` or `$tests::fail` ended the program). Its code and
+constants go in bank 05, so for now a compiled program must fit in one bank (a state that only
+goes to the next takes 16 words there, so about 64 states fit); bank placement lifts that.
+`crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`), and
+the harness checks them against the runtime's listing and the interface.
 
-PROGSTRT may change phases directly with `PHSCHNGX`. Everywhere else a phase change goes inside a
-save routine (section 4), because Luminary writes `PHASE` and `-PHASE` apart and a GOJAM between
-the two is alarm 1107 and a fresh start, which loses every group. PROGSTRT is safe without one:
-until it returns the restart path does the whole fresh start again (adaptation 3).
-
-So every phase change a compiled program makes outside PROGSTRT, and every `$runtime::phase_change`,
-must be inside a save: that is the compiler's obligation, not the runtime's. The runtime cannot
-check it. A LIR verifier check will, once the lowering exists (phase 1a).
+A job's restart point changes only inside a save routine (section 4), which the restart path
+finishes if a GOJAM interrupts it. That is the compiler's obligation, not the runtime's: the
+runtime cannot check it, and the LIR verifier does.
 
 ## 4. Calling the runtime
 
 **Calling sequences.** Each routine's header gives its calling sequence: the TC, what goes in A
 and L, and the words after the TC (an `OCT`, a `DEC`, a `2CADR`). Section 5 says how the interface
-file records them. The compiler places a `BANKCALL` when the routine and its caller are in
-different switched banks, from the addresses in the listing. yaYUL accepts a plain `TC` into
-another switched bank without a word: it lands at the same address in the caller's bank.
+file records them, and section 7 lists the scheduler's. The compiler places a `BANKCALL` when the
+routine and its caller are in different switched banks, from the addresses in the listing. yaYUL
+accepts a plain `TC` into another switched bank without a word: it lands at the same address in
+the caller's bank.
 
-**Interrupts.** A routine either needs `INHINT` and leaves it (`SAVE`, `PHSCHNGX`, `ENGINEON`,
-`T5START`), doesn't care (`CLOCKNOW`, `T5STOP`), does its own `INHINT` and returns still inhibited
-(`NOVAC`, `WAITLIST`), or returns with interrupts enabled (`ALARM`, `DELAYJOB`, and Luminary's own
-`PHASCHNG`). Inside an interrupt none of this matters: the hardware holds off interrupts until
-`RESUME` whatever `RELINT` does.
+**Interrupts.** A routine either needs `INHINT` and leaves it (`SAVE`, `OWNWORD`, `ABTSTAGE`,
+`ENGINEON`, `T5START`), doesn't care (`CLOCKNOW`, `T5STOP`), or returns with interrupts enabled
+(`ALARM`, `SLEEPJOB`, `CHKFAIL`). Inside an interrupt none of this matters: the hardware holds off
+interrupts until `RESUME` whatever `RELINT` does.
 
-**Interrupt temporaries.** `PHSCHNGX`, the Executive and the Waitlist use the ITEMP and RUPTREG
-temporaries. A task may call them, as Luminary's do, but must not hold anything in those registers
-across the call.
-
-**Saves.** A save (semantics 6.1) is a routine of its own: the copy of staged values, then
-`PHSCHNGX` to the new phase, then `TCF SWRETURN`. It must be idempotent, lie in banks 00-37 (a
-CADR reaches no further without a superbank) and not start at 37,3777, whose CADR is -0. It runs
-with the caller's EBANK, and may change it. A job or a task saves with:
+**Saves.** A save (semantics 6.1) is a routine of its own: the copy of staged values, then the
+requests it makes of the scheduler, then the new restart point written in the job's resume word,
+then `TCF SWRETURN`. It must be straight-line and read no word it writes (section 7), lie in banks
+00-37 (a CADR reaches no further without a superbank) and not start at 37,3777, whose CADR is -0.
+It runs with the caller's EBANK, and may change it. A job saves with:
 
 ```
 		INHINT			(STAGING IS COMPLETE)
+		TC	OWNWORD		(STOPPED OR SENT TO ITS START? THEN NO SAVE)
+		DEC	N		(THE JOB'S ROW)
 		CAF	CADR		(OF THE SAVE ROUTINE)
 		TC	SAVE
-		DEC	G		(THE GROUP, 1-6)
-		RELINT			(RETURNS HERE, STILL INHIBITED; A TASK HAS NO RELINT)
+		DEC	N
+		TC	OWNWORD		(DID ITS OWN SAVE STOP IT?)
+		DEC	N
+		RELINT			(RETURNS HERE, STILL INHIBITED)
 ```
 
-A task's save can interrupt a job in the middle of a `BANKCALL`, whose return is in `BUF2`, and
-the routine is called through `SWCALL`, which uses `BUF2` too. `SAVE` keeps the job's `BUF2`
-across the routine (in `SAVBUF`), so the job doesn't return into `SAVE`.
+A task's save, its end save, is `DEC 0` and has no `OWNWORD`. A task's save can interrupt a job in
+the middle of a `BANKCALL`, whose return is in `BUF2`, and the routine is called through
+`SWCALL`, which uses `BUF2` too. `SAVE` keeps the job's `BUF2` across the routine (in `SAVBUF`),
+so the job doesn't return into `SAVE`.
 
 **T5RUPT.** A program task on T5RUPT is started with `T5START` (A holds the period as a TIME5
 setting, 40000 minus centiseconds, and a `2CADR` of the task follows) and stopped with `T5STOP`.
@@ -164,9 +169,9 @@ extern output $dps::engine_on() {
     interrupts: inhibited, latch: "ENGONFLG",
 }
 
-extern fn $runtime::save(routine: Cadr, group: int) {
+extern fn $runtime::save(routine: Cadr, row: int) {
     label: "SAVE", contexts: [job, interrupt, pinball],
-    interrupts: inhibited, pass: { routine: A, group: inline },
+    interrupts: inhibited, pass: { routine: A, row: inline },
 }
 ```
 
@@ -174,12 +179,12 @@ extern fn $runtime::save(routine: Cadr, group: int) {
   program writes, with its module (`$clock::now`), or bare for an intrinsic (`alarm`). Its effects
   are written as a sub's are (semantics 6.4): `once` between `)` and `->` if repeating a call does
   more, nothing if it's repeatable. None is `once` yet. A call deferred to the next save, such as
-  `$waitlist::schedule` from a job, is an open question (semantics 17.3). `$runtime::` entries
-  never say `once`: the analyses see the `goto`, `start` or `done` they lower, not the call.
+  a task request from a job, is an open question (semantics 17.3). `$runtime::` entries
+  never say `once`: the analyses see the `goto`, `done` or abort they lower, not the call.
 - **`extern output name(params) { fields }`** declares an output (semantics 13): like a function,
   but a program may command it from one context only, and the runtime re-issues it on restart.
   Declarations that name the same `latch` are one output.
-- **`$runtime::`** names the calling sequences that lowering emits for `goto`, `start`, `done`,
+- **`$runtime::`** names the calling sequences that lowering emits for `goto`, `done`,
   saves, waits and aborts. A program can't write them.
 
 The fields, in this order:
@@ -202,89 +207,56 @@ code. The same test checks that every `label` is in the assembled runtime. A rou
 with `TC Q` pays 2 MCT for it: `TC Q` jumps to Q, location 2, whose contents run as a `TC` back
 to the caller.
 
-Types the language doesn't have yet are the interface's own: `Cadr` (a save routine), `Phase`
-(a phase, as `PHSCHNGX`'s `OCT`), `Job`. The compiler has the real parser; the test reads just the
+Types the language doesn't have yet are the interface's own: `Cadr` (a save routine) and `Task`
+(a T5RUPT task's `2CADR`). The compiler has the real parser; the test reads just the
 labels and costs.
 
 ## 6. Departures from Luminary
 
-Beyond the adaptations, the cuts change these behaviours. Each is marked `MOONSHOT` in the source.
+Beyond the scheduler, which replaces Luminary's Executive, Waitlist and restart path outright, the
+cuts change these behaviours. Each is marked `MOONSHOT` in the source.
 
 - **A fresh start starts the program.** Luminary went to P00 and waited for a V37. The runtime
-  calls PROGSTRT (section 3), and with no group active the restart path idles, where Luminary set
-  phase 4.33 and flashed V37 for the crew.
-- **A GOJAM in a fresh start does it again.** Luminary's restart tables say nothing about a fresh
-  start under way, so a GOJAM in the middle of PROGSTRT would restart only the groups it had set
-  up. `FSTRTPND` counts fresh starts begun until PROGSTRT returns; while it's set, the restart path
-  does the fresh start again, up to `RSTLIMIT` times, then aborts with 1110 (adaptation 3).
-- **Aborts run PROGSAFE.** `GOPOODOO` calls the program's PROGSAFE before it ends the groups
-  (semantics 10.2). It doesn't set Luminary's phase 4.35: the restart tables are the
-  program's, so the runtime has no spot of its own. A restart in the middle of an abort resumes the groups as they
-  were, and the program meets its abort again.
-- **`goto abort` is a save, not `POODOO`.** Luminary's `ABORT` records its code with `ALARM` and
-  goes to P00 at once; a GOJAM between the two records it again, or not at all. The state calls
-  `ABTSTAGE` with the code after the call (an `OCT`), which works out in `ABTREG` what `FAILREG`
-  will hold, appending as `ALARM` does, and returns past the code. Running it again starts from
-  the same `FAILREG`, so it stages the same words. The save routine then calls `ABTCOMIT`, which
-  copies `ABTREG` into `FAILREG` and lights PROG (`DSPTAB +11D`, as `PROGLARM` does), and changes
-  to the `SYSABORT` phase, so a GOJAM in the routine runs it again and one after it runs only
-  `SYSABORT`. That runs PROGSAFE and, until phase 4 brings P00, ends at the test runtime's `EXIT`.
-  `ABTREG` is three words of unswitched erasable, after `FSTRTPND`. `goto restart` is Luminary's
-  `BAILOUT`, as Luminary has it.
-- **Alarm 1110** is new: a restart loop or a fresh start that never finishes.
-- **Power-up records no alarm.** At power-up the phase tables are all zero, which Luminary takes
-  for a failure: alarm 1107 and a fresh start, after which the crew's DSKY fresh start (`SLAP1`)
-  cleared `FAILREG`. The runtime has no crew, so the first restart since erasable was all zero
-  (`REDOCTR` is 1) does the fresh start with no alarm, and `FAILREG` starts empty. A later 1107 is
-  still recorded.
+  zeroes the scheduler's words, calls `PROGINIT` and starts `MAIN` (section 7).
+- **A whole-program abort records its alarm once.** Luminary's `ABORT` records its code with
+  `ALARM` and goes to P00 at once; a GOJAM between the two records it again, or not at all. A
+  `goto abort`, and a failed check under `CHKPOL` 0, call `ABTSTAGE` (or `ABTSTGA`, with the code
+  in A) under `INHINT`, which works out in `ABTREG` what `FAILREG` will hold, appending as `ALARM`
+  does; running it again starts from the same `FAILREG`, so it stages the same words. `ABTGO` then
+  sets `ABTALL` and restarts through `ENEMA`, and the restart finishes the abort (section 7):
+  `ABTCOMIT` copies `ABTREG` into `FAILREG` and lights PROG (`DSPTAB +11D`, as `PROGLARM` does),
+  `PROGSAFE` runs and every job and task ends. Nothing is recorded before `ABTALL` is set, so a
+  GOJAM before it runs the state or the check again, and one after it finishes the abort. Until
+  phase 4 brings P00 the run then ends at `EXIT`. `goto restart` is Luminary's `BAILOUT`.
+- **`POODOO` runs `PROGSAFE`** (semantics 10.2) before `V37KLEAN` ends every job and task.
+- **Alarm 1110** is new: a root that restarts `RSTLIMIT` times with no save, or a fresh start that
+  never finishes.
+- **Power-up records no alarm.** Luminary took erasable all zero for a failure: alarm 1107 and a
+  fresh start, after which the crew's DSKY fresh start (`SLAP1`) cleared `FAILREG`. The runtime has
+  no crew, so the first restart since erasable was all zero (`REDOCTR` is 1) does the fresh start
+  with no alarm, and `FAILREG` starts empty. A later 1107 is still recorded.
 - **Failed checks.** `CHKFAIL` records a code as `ALARM` does: the first in `FAILREG`, the second
   in `FAILREG +1`, the latest in `FAILREG +2`, with bit 15 once there have been more than three.
   The compiler's codes are 03001 to 03005. A fresh start after a restart keeps `FAILREG`, as in
   Luminary, so it still says why.
-- **No DAP.** `DAPIDLER` is an idler, and T5RUPT dispatches to the program's task (adaptation 4).
-  T4RUPT keeps only its clock; it drove the DSKY relays and the IMU, which the runtime doesn't
-  have yet.
-- **No interpreter, pinball or displays yet.** `INTRSM` aborts with 1102, since no job can be
-  interpretive. The display jobs the restart path starts (`INITDSP`, `DSPMMJB`) just end.
+- **No DAP.** `DAPIDLER` is an idler, and T5RUPT dispatches to the program's task
+  (`adapted/t5disp.agc`). T4RUPT keeps only its clock; it drove the DSKY relays and the IMU, which
+  the runtime doesn't have yet.
+- **No interpreter, pinball or displays yet.**
 - **Save routines are limited to banks 00-37**, and their EBANK is the caller's (section 4).
 
 ## 7. The scheduler
 
-`runtime/runtime-jobs.agc` is the runtime under the jobs proposal
-([jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) sections 3 and 4): `runtime.agc` with
-`runtime/sched/` in place of Luminary's Executive, Waitlist, restart tables and restart path.
-Phase 4 step 1a built it and tests it with hand-written programs; the compiler still targets
-`runtime.agc` until step 1b lowers to this one. This section is that interface: what 1b emits,
-and the words it lays out.
+`runtime/sched/` is the jobs proposal's scheduler ([jobs-and-scheduler.md](proposals/jobs-and-scheduler.md)
+sections 3 and 4). This section is its interface: what a program lays out, the words, and the
+calling sequences compiled code uses.
 
 | File | What it is |
 |---|---|
 | `sched/sched.agc` | Dispatch: `CHANJOB`, the yield, sleeps, `OWNWORD`, the end of a job, the requests a save applies to jobs, the idle loop. |
 | `sched/timers.agc` | The timer list on T3: task requests, `SLEEPJOB`, `T3RUPT`, `TASKOVER`, and `RESUME`, the exit of every interrupt. |
 | `sched/save.agc` | `SAVE` and `REDOSAVS`, with a save-pending word per job. |
-| `sched/restart.agc` | The restart and fresh-start paths and 1a's abort path. |
-
-### What a program supplies
-
-Instead of section 3's `PROGSTRT` and `SIZETAB`, a program on the scheduler defines:
-
-| Symbol | What it is |
-|---|---|
-| `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
-| `RSTLIMIT`, `CHKPOL` | As in section 3. |
-| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 0 to 16383, higher runs first; `CHANJOB` never picks a negative one, so 1b must reject it), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
-| resume tables | In fixed-fixed: one per job, a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. |
-| `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
-| `JWORD` | `NJOBS` words of unswitched erasable: each job's resume word. |
-| `JSAVE` | `NJOBS +1` words: the save-pending words. `JSAVE` is the interrupt context's, shared by every task's end save; `JSAVE +N` is job row N's. |
-| `JCOUNT` | `NJOBS` words: each job's GOJAMs, as the running root, since its last save. |
-| slots | 16 words of unswitched erasable per job, which `JOBTAB` names. |
-| task entries | 5 words of unswitched erasable per task, which `TASKTAB` names. |
-| `PROGINIT` | The fresh start's set-up, after the scheduler's words are zeroed: it may start jobs and arm tasks as a save routine does. Entered through `BANKCALL` under `INHINT`, it leaves interrupts inhibited and ends with `TCF SWRETURN`. `MAIN` starts after it. |
-| `PROGSAFE`, `EXIT` | As in section 3. |
-
-The tables must be in fixed-fixed because the dispatch and the restart path read them with
-`INDEX` from banks 02, 03 and 01.
+| `sched/restart.agc` | The restart and fresh-start paths and the abort path. |
 
 ### The words
 
@@ -301,7 +273,9 @@ due, and stays armed, off the list, while it runs.
 
 ### Calling sequences
 
-Each file's header has them in full. The yield, the sleeps and `ENDOFJOB` inhibit interrupts themselves and never return to an inhibited caller; everything else needs `INHINT` and returns with it.
+Each file's header has them in full. The yield, the sleeps and `ENDOFJOB` inhibit interrupts
+themselves and never return to an inhibited caller; everything else needs `INHINT` and returns
+with it.
 
 | From | Call | What it does |
 |---|---|---|
@@ -310,7 +284,7 @@ Each file's header has them in full. The yield, the sleeps and `ENDOFJOB` inhibi
 | a job | `DCA` due / `TC SLEEPJOB` | Sleep until the due time, then go on at the return. Tests the word as `OWNWORD` does. |
 | a job | `TC JOBSLEEP` | Sleep until a `JOBWAKE`. |
 | a job | `TC ENDOFJOB` | Done: word 0. |
-| a job | `CAF` cadr / `TC SAVE` / `DEC N` | A save (below). |
+| a job | `CAF` cadr / `TC SAVE` / `DEC N` | A save (section 4). |
 | a task | `CAF` cadr / `TC SAVE` / `DEC 0` | Its end save, then `TCF TASKOVER`. |
 | a save routine, `PROGINIT` | `TC JOBSTART` / `DEC N` | `JSNEW` over a 0, otherwise nothing. |
 | a save routine | `TC JOBSTOP` / `DEC N` | Word and count 0, wake disarmed. |
@@ -325,8 +299,9 @@ same answer. Every request above keeps to that, so a save may make any number of
 save is wrapped in `OWNWORD`, because another save, a task's, may have stopped or restarted the
 job in the meantime; and an interrupt that zeroes the running job's word, or sets it to `JSNEW`,
 returns the job to `OWNEND` instead of the interrupted instruction (`RESUME`). Code that runs with
-interrupts on holds none of the scheduler's words, so that is safe anywhere. 1b's code must keep
-that invariant; `jobs-rupt.agc` fails if `SAVE` stops keeping `BUF2` or `RESUME` stops redirecting.
+interrupts on holds none of the scheduler's words, so that is safe anywhere. Compiled code keeps
+that invariant: it touches the scheduler only through the calls above, under `INHINT`.
+`jobs-rupt.agc` fails if `SAVE` stops keeping `BUF2` or `RESUME` stops redirecting.
 
 ### The timer list
 
@@ -363,7 +338,7 @@ power-up, a fresh start with no alarm. A fresh start zeroes every word, slot and
 `PROGINIT` and starts `MAIN`. A job that sleeps when a restart comes resumes at its restart point
 with its wake disarmed: the point's code sleeps again if it must.
 
-**The abort path.** 1a's, for escalation, stages the alarm, sets `ABTPND` to the root it ends (job
+**The abort path.** Escalation's stages the alarm, sets `ABTPND` to the root it ends (job
 row N, or task -M), records the alarm, ends the root with its pending save, which may be what
 crashes, and clears `ABTPND`, so a GOJAM anywhere in it finishes it once. A job is ended, a task
 disarmed. It doesn't run `PROGSAFE`: only the root ends.
@@ -376,9 +351,8 @@ the idle loop, so a GOJAM partway never resumes the rows not yet ended. `V37KLEA
 from `POODOO`, staging `FAILREG` as it is, since `ALARM` has recorded the code already, and clears
 it last. A fresh start that never finishes stages 1110 and sets it itself. From `POODOO`'s `ALARM`
 to the moment `V37KLEAN` sets `ABTALL` a GOJAM is still an ordinary restart: the job that called
-`POODOO` resumes, meets its fault again and records the alarm a second time. A whole-program
-abort that 1b lowers must stage its alarm and set `ABTALL` before anything else, leaving the gap
-to `POODOO`. `PROGSAFE` may run more than once, so it must be repeatable.
+`POODOO` resumes, meets its fault again and records the alarm a second time. Compiled code's
+own aborts leave no such gap: `ABTGO` sets `ABTALL` before anything is recorded (section 6). `PROGSAFE` may run more than once, so it must be repeatable.
 
 **What it costs.** The relinks are the restart's main cost, each a walk of the list: with seven
 tasks armed, a GOJAM to dispatch is about 1440 MCT, 17 ms, and a task due in that time runs that
@@ -391,31 +365,33 @@ phase 9, which must add it to the test. Escalation counts only GOJAMs; a softwar
 
 ### Memory
 
-The scheduler adds 24 words of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`, `TMRHEAD`,
-`ABTPND`, `ABTALL` and temporaries), so `END-UE` is 0753 for both runtimes. The words above are the
-program's, from `SETLOC END-UE` on.
+The scheduler's own words are 24 of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`,
+`TMRHEAD`, `ABTPND`, `ABTALL` and temporaries), the last below `END-UE`. Each job's and task's
+words are the program's (section 3).
 
 ## 8. Tests
 
-`tests/runtime/` holds one assembly program per test, and `crates/harness/tests/runtime.rs` runs
-them on yaAGC: a job that sleeps and wakes, a Waitlist task, two priorities, a GOJAM in the middle
-of each, the restart path resuming every group, one test per adaptation, the interface check, and
-Checkpoint C's sweep. The sweep (`two_jobs_and_a_task_survive_a_gojam_at_every_cycle`) runs
-`tests/runtime/sweep.agc`, two jobs and a task in three restart groups, once for each cycle from
-power-up to EXIT with a GOJAM at that cycle, and checks every run ends as an undisturbed one does.
-By default it runs a smoke test, every 64th cycle and the cycles either side of each restart-path
-label, in a few seconds; `MOONSHOT_SWEEP=full` runs every cycle, in about a minute, and CI sets it ([testing.md](testing.md)).
+`tests/runtime/` holds one assembly program per test, each on the scheduler with a job table of
+its own. `crates/harness/tests/runtime.rs` runs the runtime's own: the T5RUPT task across a
+restart, the engine latch across a software restart, failed checks under each `CHKPOL`, a label
+the runtime defines failing to assemble in a program, and the interface check.
 
 The scheduler's programs are `tests/runtime/jobs-*.agc`, run by
 `crates/harness/tests/scheduler.rs`: booting and ending, priorities and yields, the timer list's
 order and times (and after a GOJAM in the middle of an insert), `OWNWORD` at each place a job
-meets its own word, a task interrupting a job in `BANKCALL`, a far bank or `CHKFAIL` and
-leaving it or stopping it there, a save redone after a GOJAM with its word already written, corruption,
+meets its own word, a task interrupting a job in `BANKCALL`, a far bank or `CHKFAIL` and leaving
+it or stopping it there, a save redone after a GOJAM with its word already written, corruption,
 escalation and the abort path under GOJAM, a save that crashes every time and a task that crashes
 every run, restarts that make progress, a fresh start that never finishes and a GOJAM at every
-cycle of its abort, a GOJAM at every cycle of `V37KLEAN` after a `POODOO`, and a sweep of two
-jobs and a task (`jobs-sweep.agc`) with a GOJAM at every cycle under `MOONSHOT_SWEEP=full`.
-A test here assembles with `runtime-jobs.agc`, not `runtime.agc`.
+cycle of its abort, a GOJAM at every cycle of `V37KLEAN` after a `POODOO`, and Checkpoint C's
+sweep: two jobs and a task (`jobs-sweep.agc`), once for each cycle from power-up to `EXIT` with a
+GOJAM at that cycle, checking every run ends as an undisturbed one does. By default the sweeps
+run a smoke test, every 64th cycle and the cycles either side of each label in
+`harness::sweep::NEAR` (the restart path's and a save's); `MOONSHOT_SWEEP=full` runs every cycle,
+and CI sets it ([testing.md](testing.md)).
+
+Compiled programs run on the same runtime, so every program test in `tests/programs/` and the
+restart sweep of `tests/programs/restart/` test it too.
 
 Writing one of these by hand: [testing.md](testing.md) lists the yaAGC and yaYUL traps that
 catch hand-written programs out.

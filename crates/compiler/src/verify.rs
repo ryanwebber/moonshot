@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Where a broken invariant is: a body in one of the layers, or `None` for the program as a
-/// whole (its `main`, the start code).
+/// whole (its `main`, its jobs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Where {
     Hir(Option<FnId>),

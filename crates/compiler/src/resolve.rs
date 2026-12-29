@@ -25,8 +25,8 @@ use crate::{
     effect::Effect,
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
-        Function, Guard, Hir, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName, ParamIdx, RuntimeState, Stmt, StmtKind,
-        TestEnd, UnOp, Wait,
+        Function, Guard, HeaderValue, Hir, Job, JobField, JobId, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName,
+        ParamIdx, RuntimeState, Stmt, StmtKind, TestEnd, UnOp, Wait,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -43,11 +43,12 @@ pub struct ParsedFile<'a> {
 }
 
 /// Resolves the entry file and the standard library's modules, each with its name (`$tests`).
-/// `waits` defines the runtime library's waits, which go in the entry module of a program that
-/// names them.
+/// `prelude` holds what every program has in its entry module, `MAIN` and `OnError`. `waits`
+/// defines the runtime library's waits, which go in the entry module of a program that names them.
 pub fn resolve<'ast>(
     entry: ParsedFile<'ast>,
     stdlib: &[(&str, ParsedFile<'ast>)],
+    prelude: ParsedFile<'ast>,
     waits: ParsedFile<'ast>,
     interner: &mut Interner,
     types: &mut Types,
@@ -75,6 +76,10 @@ pub fn resolve<'ast>(
         waits: waits.ast,
         wait_fns: HashMap::new(),
         pending_waits: Vec::new(),
+        jobs: IndexVec::new(),
+        block_defs: HashMap::new(),
+        prelude: prelude.file,
+        prelude_names: HashSet::new(),
     };
 
     let entry_module = cx.add_module(ModuleName::Entry, entry);
@@ -84,6 +89,15 @@ pub fn resolve<'ast>(
         let name = ModuleName::Named(cx.interner.intern(name));
         files.push((cx.add_module(name, file), file));
     }
+    // The prelude's items are the entry module's, after the program's own, so that the program's
+    // functions keep their ids. A program can't take their names.
+    cx.prelude_names = prelude
+        .ast
+        .items
+        .iter()
+        .map(|item| cx.interner.intern(&item.name().name))
+        .collect();
+    files.push((entry_module, prelude));
 
     // Declarations are order-independent (semantics 2.1.1): every name is declared before any
     // type is resolved, and every type before any signature uses it.
@@ -94,9 +108,11 @@ pub fn resolve<'ast>(
                 ast::ItemKind::Type { name, def } => cx.declare_type(module, name, def),
                 ast::ItemKind::Const { name, ty, value } => cx.declare_const(module, name, ty, value),
                 ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => fns.push((cx.declare(module, item), item)),
+                ast::ItemKind::Job { .. } => cx.declare_job(module, item, &mut fns),
             }
         }
     }
+    cx.check_block_names();
     for id in cx.type_defs.ids() {
         cx.type_of(id, None);
     }
@@ -104,6 +120,7 @@ pub fn resolve<'ast>(
         // An error is reported, and each use becomes `ExprKind::Error`.
         let _ = cx.const_of(id, None);
     }
+    let headers: Vec<_> = cx.jobs.ids().map(|id| cx.job_header(id)).collect();
     for &(id, item) in &fns {
         cx.resolve_signature(id, item);
     }
@@ -111,33 +128,55 @@ pub fn resolve<'ast>(
     for &(id, item) in &fns {
         cx.resolve_requires(id, item);
     }
+    let main_symbol = cx.interner.intern("main");
+    let main_is_good = match cx.defs.get(&(ModuleId::ENTRY, main_symbol)) {
+        Some(&Def::Fn(f)) => cx.check_main(f),
+        Some(Def::Type(_) | Def::Const(_) | Def::Job(_)) | None => {
+            cx.diagnostics.emit(
+                Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry.file, 0, 0))
+                    .with_help("add `state main () { … }`, where the program starts"),
+            );
+            false
+        }
+    };
     for (id, item) in fns {
-        cx.resolve_body(id, item);
+        // `MAIN` goes to `main`, which has been reported if it can't.
+        if item.span.file != cx.prelude || main_is_good {
+            cx.resolve_body(id, item);
+        }
     }
     // The waits the bodies named, which name none themselves.
     for (id, item) in std::mem::take(&mut cx.pending_waits) {
         cx.resolve_body(id, item);
     }
 
-    let main_symbol = cx.interner.intern("main");
-    let main = match cx.defs.get(&(ModuleId::ENTRY, main_symbol)) {
-        Some(&Def::Fn(f)) => Some(f),
-        Some(Def::Type(_) | Def::Const(_)) | None => None,
+    let root_symbol = cx.interner.intern("MAIN");
+    let Some(&Def::Job(root)) = cx.defs.get(&(ModuleId::ENTRY, root_symbol)) else {
+        unreachable!("<stdlib>/job.moon defines `MAIN`, and no program can");
     };
-    if let Some(main) = main {
-        cx.check_main(main);
-    } else {
-        cx.diagnostics.emit(
-            Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry.file, 0, 0))
-                .with_help("add `state main () { … }`, where the program starts"),
-        );
+    let mut jobs = IndexVec::new();
+    for (decl, header) in cx.jobs.iter().zip(headers) {
+        let (Some(start), Some((priority, on_error))) = (decl.start, header) else {
+            continue;
+        };
+        jobs.push(Job {
+            name: cx.interner.intern(&decl.name.name),
+            module: decl.module,
+            start,
+            priority,
+            on_error,
+            span: decl.span,
+        });
     }
-
+    if !main_is_good || jobs.len() != cx.jobs.len() {
+        return None;
+    }
     Some(Hir {
         modules: cx.modules,
         fns: cx.fns,
         consts: cx.consts,
-        main: main?,
+        jobs,
+        root,
     })
 }
 
@@ -148,6 +187,17 @@ enum Def {
     Fn(FnId),
     Type(TypeDefId),
     Const(ConstDeclId),
+    Job(JobId),
+}
+
+/// A `job` item, its header resolved once every `const` is.
+struct JobDecl<'ast> {
+    module: ModuleId,
+    name: &'ast ast::Ident,
+    header: &'ast [ast::Arg],
+    /// Its block's `state start ()`, if it has a good one (E0902).
+    start: Option<FnId>,
+    span: Span,
 }
 
 define_id!(struct TypeDefId, "type");
@@ -241,6 +291,14 @@ struct Resolver<'a, 'ast> {
     wait_fns: HashMap<Wait, FnId>,
     /// The waits added whose bodies are still to be resolved.
     pending_waits: Vec<(FnId, &'ast ast::Item)>,
+    /// The `job` items.
+    jobs: IndexVec<JobId, JobDecl<'ast>>,
+    /// The states and subs in each job's block, which only its block can name.
+    block_defs: HashMap<(JobId, Symbol), FnId>,
+    /// The file `<stdlib>/job.moon`, whose items are the entry module's.
+    prelude: FileId,
+    /// The names it defines, which the program's own items can't take.
+    prelude_names: HashSet<Symbol>,
 }
 
 /// What an arm runs: its block, or the one `goto` of `then goto X(…);`.
@@ -290,11 +348,11 @@ impl<'ast> Resolver<'_, 'ast> {
 
     /// The program starts in `main` with nothing to give it, so it must be a state with no
     /// parameters.
-    fn check_main(&mut self, main: FnId) {
+    fn check_main(&mut self, main: FnId) -> bool {
         let f = &self.fns[main];
         let problem = match (f.kind, f.param_count) {
             (FnKind::State, 0) if !f.exits.is_empty() => "`main` has exits, but nothing goes to it to say what happens on them",
-            (FnKind::State, 0) => return,
+            (FnKind::State, 0) => return true,
             (FnKind::Sub, _) => "`main` is a sub, but the program starts in a state",
             (FnKind::State, _) => "`main` has parameters, but nothing gives them values",
         };
@@ -303,25 +361,30 @@ impl<'ast> Resolver<'_, 'ast> {
             Diagnostic::error(Code::BadMain, problem, span, "the program starts here")
                 .with_help("declare it `state main () { … }`"),
         );
+        false
     }
 
     fn declare(&mut self, module: ModuleId, item: &ast::Item) -> FnId {
-        let id = self.add_fn(module, item);
+        let id = self.add_fn(module, item, None);
         let name = match &item.kind {
             ast::ItemKind::State { name, .. } | ast::ItemKind::Sub { name, .. } => name,
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only states and subs are functions"),
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Job { .. } => {
+                unreachable!("only states and subs are functions")
+            }
         };
         self.define(module, name, Def::Fn(id));
         id
     }
 
-    /// The function `item` defines, with its signature still to be resolved, and no name in the
-    /// module yet.
-    fn add_fn(&mut self, module: ModuleId, item: &ast::Item) -> FnId {
+    /// The function `item` defines, in the block of `owner` if it's a job's, with its signature
+    /// still to be resolved, and no name in the module yet.
+    fn add_fn(&mut self, module: ModuleId, item: &ast::Item, owner: Option<JobId>) -> FnId {
         let (kind, name, params, ret) = match &item.kind {
             ast::ItemKind::State { name, params, .. } => (FnKind::State, name, params, None),
             ast::ItemKind::Sub { name, params, ret, .. } => (FnKind::Sub, name, params, ret.as_ref()),
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only states and subs are functions"),
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Job { .. } => {
+                unreachable!("only states and subs are functions")
+            }
         };
 
         let mut locals = IndexVec::new();
@@ -366,6 +429,7 @@ impl<'ast> Resolver<'_, 'ast> {
             exits: IndexVec::new(),
             arm: None,
             wait: None,
+            owner,
             locals,
             body: hir::Block {
                 stmts: Vec::new(),
@@ -387,7 +451,7 @@ impl<'ast> Resolver<'_, 'ast> {
             .iter()
             .find(|item| matches!(&item.kind, ast::ItemKind::State { name, .. } if name.name == wait.name()))
             .expect("waits.moon defines each wait");
-        let id = self.add_fn(ModuleId::ENTRY, item);
+        let id = self.add_fn(ModuleId::ENTRY, item, None);
         self.fns[id].wait = Some(wait);
         self.resolve_signature(id, item);
         self.pending_waits.push((id, item));
@@ -413,11 +477,23 @@ impl<'ast> Resolver<'_, 'ast> {
                 ))
                 .with_help("give this one another name"),
             );
+        } else if module == ModuleId::ENTRY && name.span.file != self.prelude && self.prelude_names.contains(&symbol) {
+            self.error(
+                Diagnostic::error(
+                    Code::DuplicateDefinition,
+                    format!("`{}` is defined more than once", name.name),
+                    name.span,
+                    "defined again here",
+                )
+                .with_note(format!("the standard library provides `{}` to every program", name.name))
+                .with_help("give this one another name"),
+            );
         } else if let Some(&earlier) = self.defs.get(&(module, symbol)) {
             let earlier = match earlier {
                 Def::Fn(f) => self.fns[f].span,
                 Def::Type(t) => self.type_defs[t].name.span,
                 Def::Const(c) => self.const_decls[c].name.span,
+                Def::Job(j) => self.jobs[j].name.span,
             };
             self.error(
                 Diagnostic::error(
@@ -465,6 +541,254 @@ impl<'ast> Resolver<'_, 'ast> {
         self.define(module, name, Def::Const(id));
     }
 
+    /// Declares a `job` item and the states and subs in its block, which go in `fns` with the
+    /// module's. Its header is resolved later, by `job_header`.
+    fn declare_job(&mut self, module: ModuleId, item: &'ast ast::Item, fns: &mut Vec<(FnId, &'ast ast::Item)>) {
+        let ast::ItemKind::Job { name, header, items } = &item.kind else {
+            unreachable!("declare_job takes a job");
+        };
+        let id = self.jobs.push(JobDecl {
+            module,
+            name,
+            header,
+            start: None,
+            span: item.span,
+        });
+        self.define(module, name, Def::Job(id));
+        for item in items {
+            let what = match &item.kind {
+                ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => {
+                    let f = self.add_fn(module, item, Some(id));
+                    let symbol = self.fns[f].name;
+                    if let Some(&earlier) = self.block_defs.get(&(id, symbol)) {
+                        let earlier = self.fns[earlier].span;
+                        self.error(
+                            Diagnostic::error(
+                                Code::DuplicateDefinition,
+                                format!("`{}` is defined more than once", item.name().name),
+                                item.name().span,
+                                "defined again here",
+                            )
+                            .with_secondary(earlier, "first defined here"),
+                        );
+                    } else {
+                        self.block_defs.insert((id, symbol), f);
+                    }
+                    fns.push((f, item));
+                    continue;
+                }
+                ast::ItemKind::Type { .. } => "a type",
+                ast::ItemKind::Const { .. } => "a `const`",
+                ast::ItemKind::Job { .. } => "a job",
+            };
+            self.error(
+                Diagnostic::error(
+                    Code::JobItem,
+                    format!("`{}` is {what} in the block of `{}`", item.name().name, name.name),
+                    item.name().span,
+                    "a job's block holds only its states and subs",
+                )
+                .with_help("declare it outside the job"),
+            );
+        }
+        self.jobs[id].start = self.job_start(id, name, items);
+    }
+
+    /// The `state start ()` in a job's block, where the job starts with nothing to give it.
+    fn job_start(&mut self, id: JobId, job: &ast::Ident, items: &[ast::Item]) -> Option<FnId> {
+        let Some(start) = items.iter().find(|item| {
+            matches!(&item.kind, ast::ItemKind::State { name, .. } | ast::ItemKind::Sub { name, .. } if name.name == "start")
+        }) else {
+            self.error(
+                Diagnostic::error(
+                    Code::JobStart,
+                    format!("`{}` has no `start`", job.name),
+                    job.span,
+                    "a job starts in its block's `start`",
+                )
+                .with_help("add `state start () { … }` to its block"),
+            );
+            return None;
+        };
+        let problem = match &start.kind {
+            ast::ItemKind::Sub { .. } => "`start` is a sub, but a job starts in a state",
+            ast::ItemKind::State { params, .. } if !params.is_empty() => "`start` has parameters, but nothing gives them values",
+            ast::ItemKind::State { requires, .. } if !requires.is_empty() => {
+                "`start` has a `requires`, but nothing goes to it to check it"
+            }
+            ast::ItemKind::State { exits, .. } if !exits.is_empty() => {
+                "`start` has exits, but nothing goes to it to say what happens on them"
+            }
+            _ => {
+                let symbol = self.interner.intern("start");
+                return self.block_defs.get(&(id, symbol)).copied();
+            }
+        };
+        self.error(
+            Diagnostic::error(
+                Code::JobStart,
+                problem,
+                start.name().span,
+                format!("`{}` starts here", job.name),
+            )
+            .with_help("declare it `state start () { … }`"),
+        );
+        None
+    }
+
+    /// Reports each state or sub in a job's block that takes a name the block could otherwise
+    /// see: one in the job's module, or a runtime state or wait. Every block has its `start`.
+    fn check_block_names(&mut self) {
+        let start = self.interner.intern("start");
+        let mut taken: Vec<FnId> = self
+            .block_defs
+            .iter()
+            .filter(|&(&(job, symbol), _)| {
+                let name = self.interner.get(symbol);
+                symbol != start
+                    && (self.defs.contains_key(&(self.jobs[job].module, symbol))
+                        || RuntimeState::from_name(name).is_some()
+                        || Wait::from_name(name).is_some())
+            })
+            .map(|(_, &f)| f)
+            .collect();
+        taken.sort_unstable();
+        for f in taken {
+            let (name, span, job) = (self.fns[f].name, self.fns[f].span, self.fns[f].owner.expect("in a block"));
+            let (name, job) = (self.interner.get(name).to_owned(), self.jobs[job].name.name.clone());
+            self.error(
+                Diagnostic::error(
+                    Code::JobItem,
+                    format!("`{name}` in the block of `{job}` takes a name its module has already"),
+                    span,
+                    "a name the block can see",
+                )
+                .with_help("give this one another name"),
+            );
+        }
+    }
+
+    /// The values `id`'s header gives its fields: a named argument each, `priority` required.
+    fn job_header(&mut self, id: JobId) -> Option<(HeaderValue, Option<HeaderValue>)> {
+        let JobDecl {
+            module, name, header, ..
+        } = self.jobs[id];
+        let mut values: [Option<HeaderValue>; JobField::ALL.len()] = Default::default();
+        let mut failed = false;
+        for arg in header {
+            let Some(arg_name) = &arg.name else {
+                self.error(
+                    Diagnostic::error(
+                        Code::UnknownArgument,
+                        format!("`{}`'s header names each field it gives a value for", name.name),
+                        arg.span,
+                        "a value without a field",
+                    )
+                    .with_help("write `priority: 20`"),
+                );
+                failed = true;
+                continue;
+            };
+            let Some(field) = JobField::ALL.into_iter().find(|f| f.name() == arg_name.name) else {
+                let fields: Vec<String> = JobField::ALL.iter().map(|f| format!("`{}`", f.name())).collect();
+                self.error(
+                    Diagnostic::error(
+                        Code::UnknownArgument,
+                        format!("a job has no field `{}`", arg_name.name),
+                        arg_name.span,
+                        "not a field",
+                    )
+                    .with_help(format!("its fields are {}", fields.join(" and "))),
+                );
+                failed = true;
+                continue;
+            };
+            let slot = &mut values[field as usize];
+            if slot.is_some() {
+                self.error(Diagnostic::error(
+                    Code::DuplicateArgument,
+                    format!("`{}` is given twice", field.name()),
+                    arg_name.span,
+                    "given again here",
+                ));
+                failed = true;
+                continue;
+            }
+            match self.header_value(module, field, &arg.value) {
+                Ok(value) => values[field as usize] = Some(value),
+                Err(_) => failed = true,
+            }
+        }
+        let [priority, on_error] = values;
+        let Some(priority) = priority else {
+            if !failed {
+                self.error(
+                    Diagnostic::error(
+                        Code::MissingArgument,
+                        format!("`{}` has no `priority`", name.name),
+                        name.span,
+                        "a job runs at the priority its header gives",
+                    )
+                    .with_help(format!(
+                        "give it one from {} to {}, higher first: `job {}(priority: 20)`",
+                        Job::PRIORITIES.start(),
+                        Job::PRIORITIES.end(),
+                        name.name
+                    )),
+                );
+            }
+            return None;
+        };
+        (!failed).then_some((priority, on_error))
+    }
+
+    /// The value a header gives `field`: a priority is written as a `const`'s value is, and an
+    /// `on_error` is a variant of `OnError`.
+    fn header_value(&mut self, module: ModuleId, field: JobField, e: &ast::Expr) -> Result<HeaderValue, ErrorReported> {
+        match field {
+            JobField::Priority => {
+                let int = |units| Fixed::from_units(arith::Ty::INT, units).expect("a priority is an int");
+                let range = Num::plain(arith::Ty::INT).in_range(int(*Job::PRIORITIES.start()), int(*Job::PRIORITIES.end()));
+                let ty = self.types.number(range);
+                let (value, _) =
+                    self.const_value(module, e, "a job's `priority` must be a literal, a `const`, or minus either")?;
+                Ok(HeaderValue { ty, value })
+            }
+            JobField::OnError => {
+                let on_error = self.interner.intern("OnError");
+                let Some(&Def::Type(of)) = self.defs.get(&(ModuleId::ENTRY, on_error)) else {
+                    unreachable!("<stdlib>/job.moon defines `OnError`");
+                };
+                let ty = self.type_of(of, None);
+                let kind = match &e.kind {
+                    ast::ExprKind::Name(path) if path.module.as_ref().is_some_and(|m| m.name == "OnError") => {
+                        match self.variant(ModuleId::ENTRY, path).expect("`OnError` is a type") {
+                            Ok((of, variant)) => ExprKind::Variant { of, variant },
+                            Err(reported) => return Err(reported),
+                        }
+                    }
+                    _ => {
+                        return Err(self.error(
+                            Diagnostic::error(
+                                Code::BadConstValue,
+                                "a job's `on_error` must be a variant of `OnError`",
+                                e.span,
+                                "not `OnError::…`",
+                            )
+                            .with_help("write `OnError::Restart`, `OnError::Abort` or `OnError::Continue`"),
+                        ));
+                    }
+                };
+                let value = Expr {
+                    kind,
+                    ty: TyId::UNKNOWN,
+                    span: e.span,
+                };
+                Ok(HeaderValue { ty, value })
+            }
+        }
+    }
+
     /// The `const` `id`, resolving it the first time. `at` is where it's named, if it is: a cycle
     /// is reported there.
     fn const_of(&mut self, id: ConstDeclId, at: Option<Span>) -> Result<ResolvedConst, ErrorReported> {
@@ -488,16 +812,22 @@ impl<'ast> Resolver<'_, 'ast> {
                 let (module, name, ty, value) = (decl.module, decl.name, decl.ty, decl.value);
                 self.const_decls[id].state = ConstState::Resolving;
                 let ty = self.resolve_type(module, ty);
-                let resolved = self.const_value(module, value).map(|(value, literal)| ResolvedConst {
-                    id: self.consts.push(ConstDef {
-                        name: self.interner.intern(&name.name),
-                        ty,
+                let resolved = self
+                    .const_value(
+                        module,
                         value,
-                        span: name.span,
-                    }),
-                    ty,
-                    literal,
-                });
+                        "a `const`'s value must be a literal, another `const`, or minus either",
+                    )
+                    .map(|(value, literal)| ResolvedConst {
+                        id: self.consts.push(ConstDef {
+                            name: self.interner.intern(&name.name),
+                            ty,
+                            value,
+                            span: name.span,
+                        }),
+                        ty,
+                        literal,
+                    });
                 self.const_decls[id].state = ConstState::Resolved(resolved);
                 resolved
             }
@@ -505,8 +835,9 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// A `const`'s value, and the literal it comes to: a literal, `true` or `false`, another
-    /// `const`, or minus a `const` (a minus on a literal is part of the literal).
-    fn const_value(&mut self, module: ModuleId, e: &ast::Expr) -> Result<(Expr, Option<Literal>), ErrorReported> {
+    /// `const`, or minus a `const` (a minus on a literal is part of the literal). `rule` says so,
+    /// for anything else.
+    fn const_value(&mut self, module: ModuleId, e: &ast::Expr, rule: &str) -> Result<(Expr, Option<Literal>), ErrorReported> {
         let expr = |kind| Expr {
             kind,
             ty: TyId::UNKNOWN,
@@ -525,13 +856,8 @@ impl<'ast> Resolver<'_, 'ast> {
         };
         let ast::ExprKind::Name(ast::Path { module: None, name, .. }) = &operand.kind else {
             return Err(self.error(
-                Diagnostic::error(
-                    Code::BadConstValue,
-                    "a `const`'s value must be a literal, another `const`, or minus either",
-                    e.span,
-                    "not a literal or a `const`",
-                )
-                .with_help("arithmetic on constants isn't supported yet: write the value out"),
+                Diagnostic::error(Code::BadConstValue, rule, e.span, "not a literal or a `const`")
+                    .with_help("arithmetic on constants isn't supported yet: write the value out"),
             ));
         };
         let named = match self.module_const(module, name) {
@@ -678,7 +1004,9 @@ impl<'ast> Resolver<'_, 'ast> {
         let (params, ret) = match &item.kind {
             ast::ItemKind::State { params, .. } => (params, None),
             ast::ItemKind::Sub { params, ret, .. } => (params, ret.as_ref()),
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only states and subs are functions"),
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Job { .. } => {
+                unreachable!("only states and subs are functions")
+            }
         };
         let module = self.fns[id].module;
         for (param, p) in params.iter().zip(self.fns[id].params()) {
@@ -1048,6 +1376,7 @@ impl<'ast> Resolver<'_, 'ast> {
             Some(Def::Fn(f)) if self.fns[*f].kind == FnKind::State => "a state, not a type",
             Some(Def::Fn(_)) => "a sub, not a type",
             Some(Def::Const(_)) => "a `const`, not a type",
+            Some(Def::Job(_)) => "a job, not a type",
             None => "not a type",
         };
         self.error(
@@ -1131,7 +1460,9 @@ impl<'ast> Resolver<'_, 'ast> {
     fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
         let body = match &item.kind {
             ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } => unreachable!("only a function has a body"),
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Job { .. } => {
+                unreachable!("only a function has a body")
+            }
         };
         let f = &self.fns[id];
         let mut scope = Scope {
@@ -2027,6 +2358,15 @@ impl<'ast> Resolver<'_, 'ast> {
         }
     }
 
+    /// What `symbol`, written without a module, names where `scope` is: its job's block's states
+    /// and subs shadow its module's.
+    fn lookup(&self, scope: &Scope, symbol: Symbol) -> Option<Def> {
+        let block = self.fns[scope.f].owner.and_then(|job| self.block_defs.get(&(job, symbol)));
+        block
+            .map(|&f| Def::Fn(f))
+            .or_else(|| self.defs.get(&(scope.module, symbol)).copied())
+    }
+
     /// `path` as `Enum::Variant`, or `None` if its first part doesn't name a type, so it may name
     /// a module.
     fn variant(&mut self, module: ModuleId, path: &ast::Path) -> Option<Result<(EnumId, VariantIdx), ErrorReported>> {
@@ -2150,7 +2490,11 @@ impl<'ast> Resolver<'_, 'ast> {
         };
 
         let symbol = self.interner.intern(&path.name.name);
-        let Some(&Def::Fn(callee)) = self.defs.get(&(module, symbol)) else {
+        let def = match path.module {
+            None => self.lookup(scope, symbol),
+            Some(_) => self.defs.get(&(module, symbol)).copied(),
+        };
+        let Some(Def::Fn(callee)) = def else {
             let intrinsic = match (path.module.as_ref().map(|m| m.name.as_str()), path.name.name.as_str()) {
                 (None, "abs") => Some(Intrinsic::Abs),
                 (None, "saturate") => Some(Intrinsic::Saturate),
@@ -2249,7 +2593,7 @@ impl<'ast> Resolver<'_, 'ast> {
             return None;
         }
         let symbol = self.interner.intern(&path.name.name);
-        let def = self.defs.get(&(scope.module, symbol)).copied();
+        let def = self.lookup(scope, symbol);
         // The runtime's states are in scope everywhere: a program can't define its own by the names.
         let runtime = RuntimeState::from_name(&path.name.name);
         if let (None, Some(runtime)) = (&path.module, runtime) {
@@ -2630,6 +2974,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 keeps_return: false,
             }),
             wait: None,
+            owner: self.fns[caller].owner,
             locals,
             body: hir::Block { stmts: Vec::new(), end },
             span,

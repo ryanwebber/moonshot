@@ -7,7 +7,8 @@ compile until the features they use land.
 
 The goal is a language for writing an LM guidance computer program: P63 through P66 and the
 routines under them. It runs on the real Block II AGC through yaYUL and yaAGC, alongside a runtime
-adapted from Luminary (Executive, Waitlist, restart, interpreter, pinball). Every construct below
+of its own (a scheduler for jobs and timers, and the restart path) and Luminary's interrupts,
+alarms, interpreter and pinball, adapted (docs/runtime.md). Every construct below
 has a direct lowering to something the AGC and Luminary actually do. Section 14 maps them.
 
 Facts about Luminary's internals were checked against the source in [luminary-notes.md](luminary-notes.md)
@@ -48,9 +49,10 @@ Facts about Luminary's internals were checked against the source in [luminary-no
    the job or program, and `@asm` blocks, which nothing checks.
 3. **Restarts are part of the language.** A program has to survive a hardware restart in the
    middle of anything, as Luminary did. States and their parameters say what survives. The
-   compiler generates the phase bookkeeping that Luminary's programmers wrote by hand.
+   compiler generates the restart bookkeeping that Luminary's programmers wrote by hand as phase
+   tables.
 4. **Static answers to "does it fit?"** The compiler reports fixed memory, erasable memory,
-   worst-case time, CPU load and runtime capacity (job slots, Waitlist slots, restart groups). You
+   worst-case time, CPU load and runtime capacity (job slots, timer entries, restart points). You
    don't find out by flying.
 5. **Ergonomics that cost nothing at runtime.** Named arguments, type inference for locals, and
    `goto S(a: x, ..)` are all resolved at compile time.
@@ -61,9 +63,10 @@ Facts about Luminary's internals were checked against the source in [luminary-no
    (which reads need interrupts inhibited, which jobs need a VAC area, where priority checks go),
    the programmer doesn't write it.
 7. **A small runtime, and the flight software is the program.** The runtime is only what every
-   AGC program needs and no program should have to write in assembly: the Executive, the
-   Waitlist, the restart path, alarms, the interpreter, pinball's keyboard and display handling
-   with the standard verbs, and typed access to the hardware. All of it is adapted from Luminary.
+   AGC program needs and no program should have to write in assembly: the scheduler (jobs and
+   timers), the restart path, alarms, the interpreter, pinball's keyboard and display handling
+   with the standard verbs, and typed access to the hardware. The scheduler and restart path are
+   its own (docs/proposals/jobs-and-scheduler.md, 4.1); the rest is adapted from Luminary.
    Everything that flies is the program's: guidance, navigation, the autopilot, the major modes
    and the extended verbs the crew calls from the DSKY.
 
@@ -494,18 +497,19 @@ state countdown (remaining: int, tick_at: time) {
    restart point, its entry. A restart throws away everything the body did since, so a half-run
    body leaves no trace in erasable memory. A job's writes to `shared` data (section 8.3) are
    kept the same way: the body works on working copies, and they're saved with its `goto`.
-   Each restart point takes a phase of the job's restart group, and the phase is 7 bits, so a
-   program has at most 63 (E0817): the start, each state's entry (arms and waits too), the abort
-   state if a `goto abort` enters it, and the end. (Phase 4's resume words lift the limit.)
+   Each restart point is a row of the job's resume table, and the job's resume word holds the
+   point it's at: its start, each state's entry (arms and waits too), and the abort state if a
+   `goto abort` enters it. A job has at most 8191 (E0817), the numbers below the word's
+   "started" bit; the bank its code goes in fills long before (docs/runtime.md, section 3).
 4. **Every save is journaled.** `goto S(args)` lowers to three steps:
    1. **Stage.** Evaluate the arguments into the job's staging area. This may read the current state's parameters freely, so `goto
       countdown(remaining: remaining - 1)` works. It's interruptible, and it can fail: a restart
       here runs the old state again, and nothing has been saved.
    2. **Save.** The compiler emits the copy and the phase change as a *save routine*: copy the
       staged arguments into S's parameters, and the working copies of shared
-      data into the shared data, then `PHSCHNGX` to (the job's group, S's entry phase). The job
+      data into the shared data, then write S's entry point in the job's resume word. The job
       then saves under one `INHINT`, through the runtime's `SAVE`, in three steps:
-      1. **set** the group's *save-pending* word to the routine's CADR, in one `TS`, after
+      1. **set** the job's *save-pending* word to the routine's CADR, in one `TS`, after
          staging is complete;
       2. **call** the routine;
       3. **clear** the word.
@@ -514,21 +518,17 @@ state countdown (remaining: int, tick_at: time) {
    3. **Enter.** Jump to S's entry.
 
    GOJAM ignores `INHINT`, so a restart can land in the middle of the copy. The restart path checks
-   each group's save-pending word before anything else, including before Luminary's check that
-   each `PHASE`/`-PHASE` pair matches. A GOJAM between those two writes would otherwise be alarm
-   1107 and a fresh start, which loses every group. If the word is set, staging was complete,
-   because it's filled before the word is set. The restart path calls the routine again, so it
-   redoes the very copy and phase change that were interrupted, writing both words of the pair.
+   each job's save-pending word before it resumes any job. If the word is set, staging was
+   complete, because it's filled before the word is set. The restart path calls the routine
+   again, so it redoes the very copy and resume-word write that were interrupted.
    A restart therefore sees either the old state whole or the new state whole. The routine copies
    so that running it twice does what running it once did: it reads only staging words, so in a
    `goto` of a state to itself an argument that reads another parameter is staged in a word of its
    own first.
 
-   This is a write-ahead journal with a single entry. It costs one word per restart group plus a
-   staging area per job, which all the job's states share. Luminary's `PHASCHNG` does its own
-   `INHINT` and always ends with `RELINT`, whatever the caller's state, so the adapted runtime gets
-   a variant, `PHSCHNGX`, that leaves interrupts alone. Like the original, it uses `ITEMP` and
-   `RUPTREG` temporaries, so no interrupt handler may call it.
+   This is a write-ahead journal with a single entry. It costs one word per job plus a staging
+   area per job, which all the job's states share. A save routine writes the resume word with one
+   `TS`, so it needs no temporaries and leaves interrupts as it found them.
 
 ### 6.2 Moving on: `goto`
 
@@ -576,12 +576,11 @@ the usual missing-argument error (E0203), whose help says to write them in paren
   Passing `tick_at + 1s` gives a fixed one-second cadence that restarts don't stretch.
 - **Loops inside a body are still allowed** (`for`, `while … bound N`), but they can't wait.
   Waiting is always between runs of a state.
-- `done` saves, ends the job (`ENDOFJOB`), and deactivates its restart group. The deactivation
-  is part of the save (a `PHASCHNG` to phase 0 inside it), so a restart sees either the job
-  still in its last state or the job gone, never a finished job that runs again. The memory of
-  its parameters can then be reused. (Until phase 4 there's one job, and its end is the program's:
-  `done` saves instead a phase whose restart goes to the test runtime's `EXIT`, so a restart
-  after it ends the program again. docs/ir.md, `Done`.)
+- `done` ends the job (`ENDOFJOB`), which writes 0 in its resume word with one `TS`, under
+  `INHINT`, so a restart sees either the job still in its last state or the job gone, never a
+  finished job that runs again. The memory of its parameters can then be reused. (Until step 2
+  of docs/proposals/jobs-and-scheduler.md there's one job, and its end is the program's: the
+  runtime ends the program when no job is left. docs/ir.md, `Done`.)
 - `$program::change(to: P)` also ends a state (section 9.1).
 - A path through a state body that reaches the end with no `goto`, `done` or program change is a
   compile error.
@@ -590,7 +589,7 @@ the usual missing-argument error (E0203), whose help says to write them in paren
 
 A procedure with several stages is one state with a phase parameter, or several states. `match`
 must be exhaustive, so the compiler checks that every phase is handled. This is the shape of
-Luminary's own restart tables, where a job's progress is a phase number in its restart group.
+Luminary's own restart tables, where a job's progress was a phase number in its restart group.
 examples/phases.moon runs this one:
 
 ```moonshot
@@ -745,10 +744,9 @@ The common runtime operations aren't `once`, because the runtime records them as
 save:
 - `$waitlist::schedule` from a job;
 - `start`;
-- the Waitlist wake of a wait, `wait` or `wait_until`.
+- the timer wake of a wait, `wait` or `wait_until`.
 
-The restart path re-establishes them (sections 7 and 8.2). That's how Luminary's restart tables
-re-create waitlist tasks and jobs.
+The restart path re-establishes them (sections 7 and 8.2) from each job's resume word.
 
 ### 6.5 Preconditions: `requires`
 
@@ -841,16 +839,17 @@ goto restart(alarm: ALM_SENSOR_HUNG);  // record the alarm and restart the compu
   code, as a literal or an `int` `const`, not the compiler's checks or the runtime's (E0602,
   section 10.1). Neither takes `..` (E0808) or has a `requires`, so an `else` on
   either is E0813. Only a state can use them, like any `goto` (E0806).
-- **`goto abort` is a save into the runtime's abort state.** The state stages what `FAILREG` will
-  hold with the code added, as `ALARM` adds one, then saves like any `goto`: the save routine
-  copies the staged words into `FAILREG`, lights PROG, and changes the job's phase to the abort
-  state's. That state runs the program's `safe:` sub (section 10.2) and ends the program. A
-  restart before the save runs the state again, which stages the same words again; one after it
-  runs only the abort state, so the alarm is recorded once, wherever a GOJAM comes.
+- **`goto abort` ends the whole program, and records its alarm once.** Under `INHINT` the state
+  stages what `FAILREG` will hold with the code added, as `ALARM` adds one, then sets the
+  runtime's abort word (`ABTALL`) and restarts the computer. The restart finishes the abort: it
+  copies the staged words into `FAILREG`, lights PROG, puts the outputs in the program's safe
+  state (section 10.2) and ends every job and task. A restart before the word is set runs the
+  state again, which stages the same words again; one after it only finishes the abort, so the
+  alarm is recorded once, wherever a GOJAM comes.
 - **`goto abort` is always safe after a `commit`.** Nothing after it runs the state again, so
   nothing committed fires twice.
-- **`goto restart` is a software restart (`BAILOUT`).** It records the alarm and restarts every
-  active group from its current phase: the state runs again from its entry, with its saved
+- **`goto restart` is a software restart (`BAILOUT`).** It records the alarm and resumes every
+  job at its restart point: the state runs again from its entry, with its saved
   arguments. That's what the 1202s did on Apollo 11, but on purpose, for a fault a fresh run of the
   state may clear. Since the state runs again, a `goto restart` after a `commit` is E0412, as any
   failure there is: the restart would run the action again. Abort instead.
@@ -859,8 +858,9 @@ goto restart(alarm: ALM_SENSOR_HUNG);  // record the alarm and restart the compu
   between escalate to an abort with alarm 1110 (section 10.3).
 - **Both end a path,** so a `goto … else` block (section 6.5) may end in either.
 
-Until phase 4 brings `safe:` subs, P00 and the program's other jobs, the abort state runs an empty
-`safe:` and ends the program at the test runtime's `EXIT`, as `done` does (docs/runtime.md).
+Until phase 4 step 4 brings abort programs and P00, the safe state is an empty `PROGSAFE`, and
+with every job ended the program ends at the test runtime's `EXIT`, as after `done`
+(docs/runtime.md, section 6).
 `alarm(code)` and `check` stay what they were: they record an alarm and the state goes on (or not,
 by the error policy), where `goto abort` and `goto restart` always leave the state.
 
@@ -978,12 +978,10 @@ state wait_until (time: time) exits { reached, } { … }
   argument's name; inside, the parameter is `deadline`.
 - `wait_until(time: t)` takes a `time` (E0118), and saves it as it is.
 - **The deadline is the wait's parameter**, saved by the `goto` into it like any argument, with
-  the arm's site; the arm reads the caller's values in place (6.7). The wait's entry waits until it: a
-  Waitlist wake task, then `JOBSLEEP`; the task does `JOBWAKE`. That's what Luminary's `DELAYJOB`
-  does, but `DELAYJOB` has only 3 slots and takes a relative delay, so the runtime does it
-  directly. Each pending wait uses one Waitlist slot (section 12.4). If the time has passed, the
-  wait exits at once. (Until phase 4 the runtime's `SLEEPUNT` loops on `DELAYJOB` with the time
-  left: with one job, one slot is enough. docs/ir.md, section 9.)
+  the arm's site; the arm reads the caller's values in place (6.7). The wait's entry sleeps until
+  it, through the scheduler's `SLEEPJOB`: it arms the job's own wake entry on the timer list for
+  that time, and the job sleeps until T3RUPT wakes it. If the time has passed, the wait exits at
+  once. Every job has its wake entry in its slot, so waits need no table of their own.
 - **A restart while the job waits re-arms the same wait**, for the time that's left: a timer
   doesn't start from zero. **A restart after the wait exits runs the arm without waiting
   again**: the exit's save has moved the job on.
@@ -1001,60 +999,63 @@ and a long computation is split into phases (6.3).
 
 ## 8. Jobs, tasks and shared data
 
-**Unsettled.** How jobs and tasks are declared and started (`job { … }`, `start`, `task` here, or
-standard library calls) has no settled design, and is to be settled in a proposal before phase 4
-(implementation-plan.md, phase 4). What the runtime guarantees below holds whatever the syntax.
+[docs/proposals/jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) (accepted 28 Dec) settles
+how jobs, tasks and programs are declared, started and scheduled, and section 10 of it the order
+they land in. A program declares jobs today, and the compiler checks them; `MAIN` is the only one
+that runs, until step 2 brings the intrinsics that start the others, their yields and
+module-level `var`. Tasks (8.2) and the sharing rules after them are still described as they were
+before the proposal, which steps 2 and 3 rewrite.
 
 ### 8.1 Jobs
 
-A job is a state machine run by the Executive. It's a Luminary job with a priority and a restart
-group. The compiler assigns the groups and their phases.
+A job is a state machine the runtime's scheduler runs (docs/runtime.md, section 7): a row of the
+job table with a priority, a resume word that says which of its restart points it's at, and a
+slot for its registers. A `job` declaration makes one. Its header gives values for the fields of
+the built-in type `Job`, and its block holds its states and subs:
 
 ```moonshot
-job rod_guidance {
-    priority: 22,
-    start:    rod_hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks()),
-    on_error: restart,                     // section 10
+const ROD_PRIORITY: int in 1..31 = 22;
+
+job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
+    state start () {
+        goto hold(commanded: 0, seen: 0);
+    }
+
+    state hold (commanded: int, seen: int) {
+        goto hold(commanded: step(rate: commanded), ..);
+    }
+
+    sub step(rate: int) -> int {
+        return wrap(rate - 1);
+    }
 }
 ```
 
-- A job is a singleton. `start rod_guidance` creates it in its `start:` state. The arguments
-  there are evaluated when the `start` runs, so they can read shared data and call repeatable
-  functions.
-- **`start` is journaled.**
-  1. It stages the first state's arguments into the *starter's* staging area.
-  2. Under `INHINT` and save-pending, it copies them into the new job's parameters and activates
-     the new job's group with `PHASCHNG`. A `start` from a job happens in the starting job's next
-     save, along with its own; a `start` from a task happens at once, since the task already
-     runs with interrupts inhibited.
-  3. It creates the job, with `NOVAC`, or with `FINDVAC` if the job uses the interpreter (the
-     compiler infers which).
-
-  If a restart lands after step 2, the restart path creates the job from the group's phase, even
-  if the `NOVAC` never happened. That's how Luminary's restart tables re-create jobs.
-- **Starting a job that's already running** is tested inside the save, so it can't race with
-  the job ending. The `start` is dropped and `ALM_JOB_RUNNING` is raised as a plain alarm: the
-  running job carries on, and the starter isn't affected. Overload shows on the PROG light rather
-  than as a silent duplicate.
-- A higher-priority job pre-empts at the next priority check. In Luminary that's `CCS NEWJOB` then
-  `TC CHANG1` (the interpreter makes the same test between instructions), or at `ENDOFJOB` and
-  `JOBSLEEP`. The compiler inserts priority checks at waits and at the back-edges of
-  long loops, including loops inside subs, according to the timing analysis (section 12).
-- **The hardware limits this.** The Night Watchman forces a GOJAM if `NEWJOB` isn't read for
-  0.64 s. The TC Trap does the same after 5 ms of nothing but `TC`/`TCF`, and Rupt Lock after
-  140 ms inside one interrupt or 140 ms with none. So the longest stretch between priority checks
-  isn't only a latency question: the timing analysis checks it against 0.64 s, and checks every
-  interrupt handler against 140 ms. Scratch words Luminary calls Exec temporaries don't survive a
-  priority check, so the compiler never keeps a value in them across one.
-- A state may belong to only one job. A state reachable by `goto` from two jobs' `start:` states
-  is a compile error, because its parameters and phases belong to one restart group.
-- **Test programs.** A file with no `program` is a test program: every job in it is started at a
-  fresh start. A file with `state main` and no `job` gets
-  `job main { priority: 1, start: main(), on_error: abort }`.
+- **The header** is an argument list of constants: a literal, a `const`, minus either, or an
+  enum's variant. `priority` is an `int in 1 .. 31`, higher first, and has no default (E0203);
+  `on_error` is an `OnError` (`Restart`, `Abort` or `Continue`, section 10.2), `Abort` if it's left
+  out. A value out of its field's type is the usual range error (E0208), and a name that isn't a
+  field is E0201.
+- **The block** holds states and subs only (E0901), and a state called `start` with no
+  parameters (E0902): the job's entry. Nothing `goto`s it; the scheduler enters a job there when
+  it starts. A job is a singleton, so `start` takes no arguments.
+- **A block's states and subs are its own.** They see the block's items and their module's, and
+  nothing outside the block can name them (E0805), nor the job itself in an expression (E0101):
+  handles come with the intrinsics.
+- **`MAIN`** is every program's first job, declared in the prelude (`<stdlib>/job.moon`) at
+  priority 20. Its `start` goes to `main`, so a program's `state main` is where it runs (E0109).
+  A fresh start starts `MAIN` and nothing else.
+- **What step 2 adds.** `$core::start(J)` and `$core::stop(J)` make their requests in the body
+  and take effect in the next save, with the state's own (proposal, 3.2). Starting a job that's
+  running does nothing. A job yields to a higher-priority one only at the yield points the
+  compiler places (`CCS NEWJOB` / `TC CHANG1`), whose spacing the timing analysis checks against
+  the Night Watchman's 0.64 s, and the TC Trap and Rupt Lock limits; scratch words don't survive
+  a yield. A module-level state or sub reached from two jobs gets a copy per job.
 
 ### 8.2 Tasks
 
-A task is a Waitlist task. It runs at interrupt level, from T3RUPT, with interrupts inhibited, and
+A task is an entry on the scheduler's timer list. It runs at interrupt level, from T3RUPT, with
+interrupts inhibited, and
 must be short.
 
 ```moonshot
@@ -1083,7 +1084,7 @@ Luminary does, and exposes what a program needs as a repeatable read, such as th
 `$lm::rod_clicks()`. A job compares it with the total it last saw, so no event is lost and none is
 counted twice.
 
-**Restarts.** A restart empties the Waitlist. The restart path re-establishes:
+**Restarts.** The restart path re-establishes:
 - every `@period` task of the selected program, at its next nominal time after the restart. The
   nominal times are kept in erasable that is never overlaid, so a restart neither skips a period
   nor runs one twice in quick succession;
@@ -1108,7 +1109,7 @@ its own state from run to run, such as a filter's last output, and update it wit
 **The digital autopilot is a task too.** The DAP is the LM's attitude control: about ten times a
 second it compares the LM's attitude with the commanded one, fires RCS jets, and trims the descent
 engine's gimbal. Like the rest of the flight software, the program writes it. Luminary runs it
-from its own timer interrupt (T5RUPT) rather than the Waitlist, so its timing doesn't depend on
+from its own timer interrupt (T5RUPT) rather than the Waitlist, its T3 timer list, so its timing doesn't depend on
 what else is queued. In Moonshot it's an ordinary task with `@interrupt(T5RUPT)` (section 12.2):
 
 ```moonshot
@@ -1194,7 +1195,7 @@ proposal before phase 7 (implementation-plan.md, phase 7).
 ```moonshot
 @load_limit(85%)
 program P66 "rate of descent" {
-    jobs:     [rod_guidance],
+    jobs:     [ROD_GUIDANCE],
     tasks:    [read_radar],
     on_error: restart,             // for its tasks, extended verbs and loads (section 10)
     safe:     p66_safe,            // the outputs an abort leaves behind (section 10.2)
@@ -1295,10 +1296,12 @@ check(h > 0.0m, alarm: ALM_NEG_ALT);   // a failed safety check if the condition
 ```
 
 Alarm codes are octal constants, as on the DSKY. V05 N09 shows the first alarm, the second, and the
-most recent. The runtime raises the Executive overflow alarms 1201 and 1202 itself.
+most recent. The runtime raises its own alarms itself: 1107 for corrupt restart words and 1110 for
+a restart loop (10.3).
 
 A program can't raise a code the compiler's checks use (the 030 block, 03000 to 03077, below) or
-the runtime does (the 011 and 012 blocks: the Executive's, the Waitlist's and the restarts'), nor
+the runtime does (the 011 and 012 blocks: Luminary's scheduling and restart alarms, kept clear for
+the runtime), nor
 0, which is an empty alarm word, nor one beyond 14 bits: `FAILREG` keeps bit 15 to mark more than
 three alarms. A code is written as a literal, `alarm(0o4001)`, or as an `int` `const` whose value
 is one, `alarm(ALM_LOW)`.
@@ -1335,21 +1338,21 @@ chose case by case: a restart for Executive overload (the 1202s), an abort for a
 going on unsafe, and an alarm and carry on for bad radar data. So the programmer chooses each time,
 and the choice is visible in the declaration.
 
-Until phase 3 brings jobs and programs, phase 1 takes the policy as a compiler option for the whole
+Until phase 4 step 2 reads each job's `on_error`, the policy is a compiler option for the whole
 program, `--on-error=abort` or `--on-error=continue` (abort if it's not given), and has no `restart`.
 The compiled code is the same under both: only the runtime's `CHKPOL` differs.
 
 | `on_error` | Lowering | Effect |
 |---|---|---|
-| `restart` | `BAILOUT` | a software restart: every active group runs its job's state again from its entry. That's what happened at the 1202s on Apollo 11. |
-| `abort` | `POODOO` | put the outputs in the program's safe state (below), end the program's jobs and go to P00, with the alarm on the PROG light |
+| `restart` | `BAILOUT` | a software restart: every job runs its state again from its entry. That's what happened at the 1202s on Apollo 11. |
+| `abort` | `ABTSTGA`, `ABTGO` | put the outputs in the program's safe state (below), end the program's jobs and go to P00, with the alarm on the PROG light |
 | `continue` | `ALARM` | record the alarm and carry on with a defined substitute (below) |
 
 The `restart` and `abort` policies are a failed check doing what `goto restart(alarm: code)` and
 `goto abort(alarm: code)` do on purpose (section 6.6), with the check's code. That's the story
-the docs tell; the lowering is the runtime's: today a failed check under abort records its code
-and ends the program at the test runtime's `EXIT` (`CHKFAIL`), and phase 4 makes it the abort
-state's `safe:` sub and P00.
+the docs tell; the lowering is the runtime's: today a failed check under abort aborts the whole
+program as `goto abort` does (`CHKFAIL`), and ends at the test runtime's `EXIT` until phase 4
+step 4 brings P00.
 
 The substitutes under `continue` are what `saturate` would have given:
 - overflow, a narrowing `as` and a failed division guard give the result saturated at the type's
@@ -1384,11 +1387,11 @@ is a compile error.
 runs the abort state, so the sub, again from the top: what it commands has to come out the same
 however many times it starts. So it may call only repeatable subs and make only repeatable
 output calls (section 6.4), with no `commit`. The compiler enforces it from
-phase 4, which brings `safe:` (docs/implementation-plan.md, phase 4).
+phase 4 step 4, which brings `safe:` (docs/proposals/jobs-and-scheduler.md, section 10).
 
 ### 10.3 Restart loop protection
 
-If a group restarts more than N times with no save in between, the runtime escalates to
+If a job restarts more than N times with no save in between, the runtime escalates to
 `abort`, including the program's `safe:` sub, so a deterministic bug can't loop forever. A save
 is progress only when a running job makes it: the save the restart path redoes (section 6.1)
 doesn't reset the count, so a crash right after the redo still counts. Restarts with saves in
@@ -1405,9 +1408,9 @@ the program says otherwise. The abort raises alarm 1110.
 | Job parameters (all its states, waits included) | erasable | while the job runs | **one union across the job's states**; across programs |
 | The job's staging area | erasable | during a `goto` or `start` | shared by all the job's states |
 | Working copies (`shared` data that a body assigns) | erasable | during one run of a body | can share with the staging area when they're never needed at the same time |
-| Save-pending words | erasable | forever | none (one per restart group) |
+| Resume and save-pending words | erasable | forever | none (one of each per job) |
 | `sub` workspaces | erasable, one copy per context | during a call | **overlaid by call graph** |
-| Runtime (core sets, VAC areas, restart words, pinball) | Luminary's erasable layout | forever | none |
+| Runtime (job slots, the timer list, restart counts, pinball) | the runtime's erasable layout (docs/runtime.md, section 2) | forever | none |
 
 - A job's states are never live together, so they share one region, sized for the largest state.
   The staging area is what makes this safe: the new state's arguments are computed before the old
@@ -1443,7 +1446,7 @@ Static analysis answers "is there time?", with annotations for what the compiler
 | `@period(t)` | task, job | on a task, makes it periodic (section 8.2). On a job, declares how often it's activated, when the compiler can't work that out. |
 | `@deadline(t)` | job, state | each segment must finish within `t` of the job waking, including pre-emption by higher priorities |
 | `@load_limit(p)` | program | the total CPU load must be ≤ p |
-| `@interrupt(T5RUPT)` | task | run the task from the T5RUPT timer every `@period`, instead of from the Waitlist (section 8.2) |
+| `@interrupt(T5RUPT)` | task | run the task from the T5RUPT timer every `@period`, instead of from the timer list (section 8.2) |
 | `@background(p)` | program | load the program can't see, such as cycle stealing by PIPA and CDU counter increments, and downlink |
 
 ### 12.3 The load check
@@ -1461,7 +1464,7 @@ It compares the total with `@load_limit`. For deadlines it runs a standard respo
 over the priorities. The report shows the margin per program.
 
 **Time with interrupts off.** While interrupts are inhibited, nothing else runs: not T5RUPT and
-the DAP, not the Waitlist, not RADARUPT or the keyboard. So the longest inhibited stretch anywhere
+the DAP, not T3RUPT's tasks, not RADARUPT or the keyboard. So the longest inhibited stretch anywhere
 in the program or the runtime is added, as blocking time, to the response time of every interrupt
 and every job, and the report shows each interrupt's worst latency. Every periodic task must
 still finish within its period with that blocking included, or the build fails. The report lists
@@ -1475,13 +1478,14 @@ compile time.
 ### 12.4 Capacity
 
 The runtime has fixed tables. The compiler checks the worst case against each:
-- **restart groups**, one per job (Luminary has 6);
-- **core sets and VAC areas**, the jobs that can exist at once (Luminary has 8 core sets and 5 VAC areas; alarms 1202 and 1201),
-  including jobs a program change has ended but that haven't yet reached `ENDOFJOB` (section 9.1);
-- **Waitlist slots**: periodic tasks, scheduled tasks and `goto` waits that can be pending at
-  once (Luminary has 9; alarm 1203), and `DELAYJOB` slots if the runtime uses it (3; alarm 1104).
+- **restart points**, below 8192 per job, the bits of its resume word under `JSNEW` (E0817);
+- **the fixed-fixed tables**: the job and task tables and every job's resume table share what
+  bank 03 leaves, about 350 words;
+- **the code's bank**: until bank placement, a program's code and constants fit in one bank.
 
-Running out of any of these at runtime is the 1201/1202 class of alarm. Here it's a compile error.
+Jobs and tasks have no other table to fill: each has its own row, slot and timer entry, so there
+are no slots to run out of at runtime, Luminary's 1201, 1202 and 1203. The build fails when
+erasable or fixed memory runs out (docs/proposals/jobs-and-scheduler.md, 4.2).
 
 ### 12.5 Checking the analysis
 
@@ -1560,18 +1564,18 @@ part of a program is always visible and stays small.
 |---|---|
 | `sp`/`dp` arithmetic, element-by-element `vec<sp>` | `AD`, `SU`, `MP`, `DV`, `DAS`, `DCA`, `DXCH`, with the `TS` overflow skip |
 | `vec<dp>`/`mat`, `D*D`, `D/D` and the math functions | interpretive: `TC INTPRET`, `VXM`, `MXV`, `DOT`, `UNIT`, `VXSC`, `DMP`, `DDV`, `SQRT`, `SIN`, `STORE`, `EXIT` |
-| `state` | one restart phase, for its entry, in the job's group. Restart table entries point at the entry. |
-| `goto`, `done`: the save | stage, then `INHINT`, save-pending, copy, `PHASCHNG`, clear, `RELINT` |
-| `wait`/`wait_until` | states: a saved deadline, then at the entry a Waitlist wake task and `JOBSLEEP`/`JOBWAKE` (or `DELAYJOB`), then the exit |
-| `done` | a save with a `PHASCHNG` to phase 0 inside it, then `ENDOFJOB` |
-| `job` / `start` | a journaled group activation, then `NOVAC`/`FINDVAC`; restart table entries |
+| `state` | one restart point, for its entry, in the job's resume table (a `2CADR` of the entry) |
+| `goto`: the save | stage, then `INHINT`, `OWNWORD`, `SAVE` (save-pending, copy, the resume word, clear), `OWNWORD`, `RELINT` |
+| `wait`/`wait_until` | states: a saved deadline, then at the entry `SLEEPJOB` (the job's wake entry on the timer list), then the exit |
+| `done` | `ENDOFJOB`, which writes 0 in the job's resume word |
+| `job` / `start` | a job table row (priority, slot, resume table) and a resume word; a start writes `JSNEW` there in a save |
 | `task` / `schedule` | `WAITLIST` / `LONGCALL`, `TASKOVER`; a prologue that checks the task's program is selected |
 | a task's stores to shared data | two copies and a selector word, flipped with one `TS` at the end of the task |
 | a job's read of multi-word shared data written at interrupt level | `INHINT` … `RELINT`, inserted by the compiler |
 | `program` / `$program::change` | a major mode: `V37` dispatch, the PROG display, a journaled start and stop of its jobs; an ending job's group test on resume |
 | `noun`, `verb` | pinball noun tables and extended-verb dispatch |
-| `alarm` and the error policies | `ALARM`, `BAILOUT`, `POODOO`; on `abort`, the program's `safe:` sub first |
-| `goto abort(alarm: c)` | stage `FAILREG` with the code (`ABTSTAGE`), then a save whose routine copies it in and lights PROG (`ABTCOMIT`) and changes to the abort state's phase: the `safe:` sub, then (phase 4) `POODOO` |
+| `alarm` and the error policies | `ALARM`, `BAILOUT`, and on `abort` `ABTSTGA` and `ABTGO`, as `goto abort` |
+| `goto abort(alarm: c)` | stage `FAILREG` with the code (`ABTSTAGE`), then `ABTGO`: set `ABTALL` and restart, and the restart copies it in, lights PROG (`ABTCOMIT`), runs `PROGSAFE` and ends every job and task |
 | `goto restart(alarm: c)` | `TC BAILOUT` with the code after it |
 | A cross-bank call | `BANKCALL`/`POSTJUMP`, chosen by the placement pass |
 
@@ -1585,8 +1589,9 @@ Today the compiler has:
 - `sp`, `dp` and `int` with scales, checked arithmetic, `clamp`, and units (section 2.2), except
   conversions between units by a factor other than 1.
 
-States with parameters, `goto`, waits, `done`, the journaled save and restarts
-are phase 3's.
+It also has states with parameters, `goto`, waits, `done`, the journaled save and restarts
+(phase 3), and the scheduler runtime with `job` declarations, where `MAIN` is the only job that
+runs (phase 4 step 1).
 
 The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
 
@@ -1599,7 +1604,7 @@ The order of work, in outline. [implementation-plan.md](implementation-plan.md) 
    chosen points in yaAGC and check that the program resumes correctly.
 4. **A first real measurement:** port one Luminary routine, such as the P66 rate-of-descent loop,
    and compare its fixed-memory size and cycle count with the original on the same inputs.
-5. **The runtime from Luminary:** the Executive, Waitlist, restart and alarms. Then `job`, `task`,
+5. **The runtime:** its own scheduler and restart path, and Luminary's alarms. Then `job`, `task`,
    `start`, `shared` with its working copies and untorn reads, and per-context workspace copies.
 6. **The interpreter:** lowering `vec`, `mat`, `D*D` and `D/D` onto Luminary's interpreter.
 7. **The DSKY:** `program`, `noun`, `verb`, pinball, and flash dialogues (open: 9.4).
@@ -1703,9 +1708,9 @@ state spin () {
 
 ### 16.2 States: parameters, a self-goto that waits, and done
 
-Checkpoint D runs this in its phase-3 form, `tests/programs/restart/ex16_2.moon`: one implicit
+Checkpoint D runs this in its phase-3 form, `tests/programs/restart/ex16_2.moon`: `MAIN` for its
 job, no shared data and no DSKY, and a 2 cs tick; its header lists each change. The full form
-comes with phases 4 (jobs, shared data) and 7 (nouns, the DSKY).
+comes with phase 4 step 2 (starting jobs, shared data) and phase 7 (nouns, the DSKY).
 
 ```moonshot
 // Count down on the DSKY once a second, then finish.
@@ -1713,13 +1718,15 @@ comes with phases 4 (jobs, shared data) and 7 (nouns, the DSKY).
 //   - The state goes to itself: the arguments are worked out from the old parameters, then the
 //     save replaces them.
 
-shared display_value: int = 0;                // written only by job `counter`
+shared display_value: int = 0;                // written only by job `COUNTER`
 
 noun N91 { r1: display(display_value, fmt: "xxxxx") }
 
-state start_countdown () {
-    $dsky::show(verb: 16, noun: N91);         // monitor N91; repeatable
-    goto countdown(remaining: 10, tick_at: $clock::now() + 1s);
+job COUNTER(priority: 10) {
+    state start () {
+        $dsky::show(verb: 16, noun: N91);     // monitor N91; repeatable
+        goto countdown(remaining: 10, tick_at: $clock::now() + 1s);
+    }
 }
 
 state countdown (remaining: int, tick_at: time) {
@@ -1733,8 +1740,6 @@ state countdown (remaining: int, tick_at: time) {
         tick_at: tick_at + 1s,
     );
 }
-
-job counter { priority: 10, start: start_countdown(), on_error: abort }
 ```
 
 On a restart while the job waits in `wait_until`, its entry re-arms the wait for what's left of
@@ -1760,8 +1765,9 @@ state settle (samples: int, start: time) {
 
 What lies between two runs of `settle`: the `goto` into `wait` works out its deadline,
 `$clock::now() + 50ms`, which wraps as the mission clock does and so can't fail. The save copies
-it into `wait`'s frame, with the values the arm reads, `samples` and `now`, then changes the phase
-to `wait`'s entry. The entry waits until the saved deadline (`DCA` it, `TC SLEEPUNT`), then exits
+it into `wait`'s frame, with the values the arm reads, `samples` and `now`, then writes `wait`'s
+entry point in the job's resume word. The entry waits until the saved deadline (`DCA` it,
+`TC SLEEPJOB`), then exits
 `elapsed`: a save into the arm, which goes to `settle` with `samples + 1` and `now`.
 
 A restart at any point of the wait lands on `wait`'s entry, which waits again until the same saved
@@ -1785,7 +1791,7 @@ type NavState = {
     at:       time,
 };
 
-shared nav: NavState = NavState {             // written by servicer
+shared nav: NavState = NavState {             // written by SERVICER
     position: [0.0m, 0.0m, 0.0m],
     velocity: [0.0m/s, 0.0m/s, 0.0m/s],
     at:       0cs,
@@ -1793,10 +1799,10 @@ shared nav: NavState = NavState {             // written by servicer
 
 const PIPA_SCALE: sp<B-4, m/s> = ~0.01m/s;   // velocity per LM PIPA pulse
 
-job servicer {
-    priority: 20,
-    start:    first_interval(),
-    on_error: restart,
+job SERVICER(priority: 20, on_error: OnError::Restart) {
+    state start () {
+        goto first_interval;
+    }
 }
 
 state first_interval () {
@@ -1832,10 +1838,10 @@ save, it waits for the next `due`. Passing `due + 2s` rather than reading the cl
 cycle at exactly 2 s.
 
 The compiler reports for this example:
-- `servicer` uses interpretive math, so it's started with `FINDVAC` and needs a VAC area.
-- `nav` is written only by `servicer`, at its saves, so its reads need no `INHINT`. A second
+- `SERVICER` uses interpretive math, so its slot has an interpreter area.
+- `nav` is written only by `SERVICER`, at its saves, so its reads need no `INHINT`. A second
   writer would be an error.
-- Load: `servicer`'s WCET every 2 s, a rate taken from its `wait_until` cycle.
+- Load: `SERVICER`'s WCET every 2 s, a rate taken from its `wait_until` cycle.
 
 ### 16.5 A small P66: rate of descent, crew input, throttle
 
@@ -1870,10 +1876,10 @@ task read_radar() {
 
 // ── The guidance job ────────────────────────────────────────────────────────
 
-job rod_guidance {
-    priority: 22,
-    start:    rod_hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks()),   // evaluated when it's started
-    on_error: restart,
+job ROD_GUIDANCE(priority: 22, on_error: OnError::Restart) {
+    state start () {
+        goto rod_hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());   // read when it starts
+    }
 }
 
 @deadline(150ms)
@@ -1908,7 +1914,7 @@ sub p66_safe() {
 @load_limit(85%)
 @background(15%)                              // counter increments and downlink
 program P66 "rate of descent" {
-    jobs:     [rod_guidance],
+    jobs:     [ROD_GUIDANCE],
     tasks:    [read_radar],
     on_error: restart,
     safe:     p66_safe,
@@ -1926,7 +1932,7 @@ What the compiler checks in this program:
   the task's store is double-buffered, so a restart can't leave it half written. The
   rate and its validity are one variable, so they can't disagree. When P66 ends and nothing in
   the next program writes it, it becomes `None`.
-- **One writer per output.** Only `rod_guidance` commands the throttle; `p66_safe` is the
+- **One writer per output.** Only `ROD_GUIDANCE` commands the throttle; `p66_safe` is the
   exception an abort makes.
 - **Time.** `read_radar` must fit its budget, and `rod_hold`'s segment must meet its deadline.
   The program's load adds up to:
@@ -1936,8 +1942,7 @@ What the compiler checks in this program:
   - the 15% background.
 
   That total is checked against 85%.
-- **Capacity.** One restart group, one core set, and Waitlist slots for the task and one `goto`
-  wait.
+- **Capacity.** One job row and slot, and a timer entry for the task.
 
 On a restart while the job is sleeping, the wait is re-armed, with `cmd` and `clicks` as the
 `goto` captured them for the arm. Clicks that came during the restart are in the next
@@ -1959,7 +1964,7 @@ yaAGC debugger, and then checks the final values:
 // restart-at: countdown.body,  hit 5    # the fifth goto's arguments worked out, not yet saved
 // restart-at: countdown.save,  hit 7, after 5 cycles      # in the middle of a save into countdown
 
-shared ticks_seen: int = 0;                    // written only by job t
+shared ticks_seen: int = 0;                    // written only by job T
 
 state countdown (remaining: int) {
     ticks_seen = ticks_seen + 1;               // a working copy (rule 3); the body reads its own write
@@ -1970,7 +1975,11 @@ state countdown (remaining: int) {
     goto wait(for: 10ms) then goto countdown(remaining: remaining - 1);
 }
 
-job t { priority: 10, start: countdown(remaining: 10), on_error: restart }
+job T(priority: 10, on_error: OnError::Restart) {
+    state start () {
+        goto countdown(remaining: 10);
+    }
+}
 ```
 
 The body runs to completion 11 times, for `remaining` from 10 down to 0, so the right answer is 10
@@ -2050,7 +2059,7 @@ ARM.SAVE        CAE     ARM.ARG.REMAINING
                 DXCH    CDWN.TICKAT
                 CA      G1.WC.DISPVAL          # shared data's working copy -> display_value
                 TS      DISPLAY_VALUE
-                CAF     CDWN.POINT             # countdown's entry: point 2 of MAIN's resume table
+                CAF     CDWN.POINT             # countdown's entry: point 3 of MAIN's resume table
                 TS      MAIN.WORD              # MAIN's resume word
                 TCF     SWRETURN
 ```
@@ -2088,7 +2097,7 @@ Each decision is reflected in the sections given.
    needed it.
 3. **The DAP** (8.2). Written by the program, like all flight software: an ordinary task with
    `@interrupt(T5RUPT)`. The runtime owns only the T5RUPT dispatch. Principle 7 draws the line:
-   the runtime is the Executive, Waitlist, restarts, alarms, interpreter, pinball and hardware
+   the runtime is the scheduler, restarts, alarms, interpreter, pinball and hardware
    access; everything that flies is the program's.
 4. **Pinball** (9). Pinball's code is Luminary's, with two small changes. The language declares
    nouns, for display and load, and the compiler writes the tables, because it has to write them

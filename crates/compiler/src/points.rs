@@ -101,9 +101,12 @@ mod tests {
         let expected = [
             "main.entry",
             "main.body",
+            "main.save",
             "next.entry",
             "next.body",
             "next.save",
+            "MAIN.start.entry",
+            "MAIN.start.body",
             "wait.entry",
             "wait.body",
             "wait.save",

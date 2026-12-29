@@ -5,7 +5,7 @@
 // A procedure with several stages can be several states, or one state whose parameters say how
 // far it has got: here an `enum`, matched at the top of the body. `match` must be exhaustive, so
 // the compiler checks every phase is handled. It's the shape of Luminary's own restart tables,
-// where a job's progress is a phase number in its restart group: a restart runs the phase the job
+// where a job's progress was a phase number in its restart group: a restart runs the phase the job
 // was in again, and each `goto` moves it on, saving the next phase and what it needs at once.
 // `goto descent_burn(phase: …, ..)` gives the phase and keeps the other parameters as they are.
 //

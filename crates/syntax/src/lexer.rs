@@ -31,6 +31,7 @@ pub enum Tok<'input> {
     Goto,
     If,
     In,
+    Job,
     Let,
     Match,
     Not,
@@ -119,6 +120,7 @@ impl fmt::Display for Tok<'_> {
             Tok::Goto => "goto",
             Tok::If => "if",
             Tok::In => "in",
+            Tok::Job => "job",
             Tok::Let => "let",
             Tok::Match => "match",
             Tok::Not => "not",
@@ -167,10 +169,10 @@ impl fmt::Display for Tok<'_> {
     }
 }
 
-/// The keywords, as written.
 /// The most digits a number literal may have, counting leading zeros.
 const MAX_DIGITS: u32 = 38;
 
+/// The keywords, as written.
 const KEYWORDS: &[(&str, Tok<'static>)] = &[
     ("and", Tok::And),
     ("as", Tok::As),
@@ -187,6 +189,7 @@ const KEYWORDS: &[(&str, Tok<'static>)] = &[
     ("goto", Tok::Goto),
     ("if", Tok::If),
     ("in", Tok::In),
+    ("job", Tok::Job),
     ("let", Tok::Let),
     ("match", Tok::Match),
     ("not", Tok::Not),

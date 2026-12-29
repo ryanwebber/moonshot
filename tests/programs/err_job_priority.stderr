@@ -1,0 +1,25 @@
+error[E0208]: `0` is outside `int in 1..31`
+ --> tests/programs/err_job_priority.moon:6:20
+  |
+6 | job IDLE(priority: 0) {
+  |                    ^ too negative
+  |
+  = note: `int in 1..31` holds 1 to 31
+
+error[E0208]: `-1` is outside `int in 1..31`
+  --> tests/programs/err_job_priority.moon:10:21
+   |
+10 | job BELOW(priority: -1) {
+   |                     ^^ too negative
+   |
+   = note: `int in 1..31` holds 1 to 31
+
+error[E0208]: `32` is outside `int in 1..31`
+  --> tests/programs/err_job_priority.moon:14:21
+   |
+14 | job ABOVE(priority: 32) {
+   |                     ^^ too large
+   |
+   = note: `int in 1..31` holds 1 to 31
+
+error: could not compile: 3 errors

@@ -32,6 +32,7 @@ extern {
         "goto" => Tok::Goto,
         "if" => Tok::If,
         "in" => Tok::In,
+        "job" => Tok::Job,
         "let" => Tok::Let,
         "match" => Tok::Match,
         "not" => Tok::Not,
@@ -116,6 +117,11 @@ Item: Item = {
     },
     <lo:@L> "enum" <name:Ident> "{" <first:Ident> <mut variants:("," <Ident>)*> ","? "}" <hi:@R> => Item {
         kind: ItemKind::Type { name, def: TypeDef::Enum({ variants.insert(0, first); variants }) },
+        span: Span::new(file, lo, hi),
+    },
+    // The header is a call's argument list, so no space goes before its `(`.
+    <lo:@L> "job" <name:Ident> "(" <header:Comma<Arg>> ")" "{" <items:Item*> "}" <hi:@R> => Item {
+        kind: ItemKind::Job { name, header, items },
         span: Span::new(file, lo, hi),
     },
 }

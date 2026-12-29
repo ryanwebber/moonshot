@@ -30,7 +30,8 @@ fn hir() {
     assert_eq!(
         dump(Stage::Hir),
         indoc! {"
-            fn0: state main()  // main
+            job0: job MAIN(priority: 20) start fn3  // root
+            fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
                 done
@@ -40,6 +41,8 @@ fn hir() {
                 @asm(effect: repeatable) CAE (l0)
                 @asm(effect: repeatable) XCH ASSRTVAL
                 @asm(effect: repeatable) TC EXIT
+            fn3: state MAIN.start()
+                goto fn0 main()
         "}
     );
 }
@@ -49,7 +52,7 @@ fn mir() {
     assert_eq!(
         dump(Stage::Mir),
         indoc! {"
-            body0: state main()  // start of job MAIN
+            body0: state main()
                 s0: int  // local a
                 s1: int  // temp
                 s2: int  // temp
@@ -76,6 +79,11 @@ fn mir() {
                 asm(repeatable) XCH ASSRTVAL
                 asm(repeatable) TC EXIT
                 return
+            body3: state MAIN.start()  // start of job MAIN
+              bb0:
+                goto state body0()
+              bb1:
+                unreachable
         "}
     );
 }
@@ -126,9 +134,27 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
+            i3: state MAIN.start  // body3, frame: 0 words, every instruction once: 13 MCT
+              i3:
+              i3.bb0.checkpoint:
+                INHINT
+                TC OWNWORD
+                OCT 00001
+                CAF CADR(i3.bb0.save)
+                TC SAVE
+                OCT 00001
+                TC OWNWORD
+                OCT 00001
+                RELINT
+                TCF i0
+              i3.bb0.save:
+                CAF k1
+                TS JWORD(1)
+                TCF SWRETURN
             jobs:
               row 1 MAIN, priority 20:
-                1 -> i0
+                1 -> i3
+                2 -> i0
             consts:
               k0 = 1
               k1 = 2
@@ -177,15 +203,18 @@ fn assembly() {
             W0000002	ERASE		# RETURN ADDRESS (+0)
             		ERASE		# PARAMETER 'value' (+1)
 
+            # WORKSPACE :: STATE MAIN.start (<stdlib>/job.moon:7:11)
+
             # ...
 
             JOBTAB		EQUALS
             		DEC	20		# ROW 1: MAIN
             		ADRES	SLOT0001
-            		DEC	1
+            		DEC	2
             		GENADR	R0001
             		EBANK=	LST1
-            R0001		2CADR	S0000000	# POINT 1
+            R0001		2CADR	S0000003	# POINT 1
+            		2CADR	S0000000	# POINT 2
 
             # ...
 
@@ -242,9 +271,28 @@ fn assembly() {
             		QXCH	W0000002 + 0
             		RETURN
 
+            # STATE MAIN.start (<stdlib>/job.moon:7:11)
+            		# goto main;
+            S0000003	INHINT
+            		TC	OWNWORD
+            		OCT	00001
+            		CAF	CADRS + 0
+            		TC	SAVE
+            		OCT	00001
+            		TC	OWNWORD
+            		OCT	00001
+            		RELINT
+            		TCF	S0000000
+            V0000000	CAF	CONSTS + 1
+            		TS	J0001
+            		TCF	SWRETURN
+
             # CONSTANT POOL
             CONSTS		OCT	00001		# 1
             		OCT	00002		# 2
+
+            # THE SAVE ROUTINES, FOR SAVE
+            CADRS		CADR	V0000000
         "}
     );
 }

@@ -1,5 +1,6 @@
 //! Every diagnostic code is documented and tested: `docs/diagnostics.md` has a row for it, and
-//! each test program that row names exists and reports it.
+//! each test that row names exists and reports it: a program in tests/programs, or, written
+//! `file::name`, a test in crates/compiler/tests whose program is too large to keep as a file.
 
 use std::{fs, path::Path};
 
@@ -7,7 +8,7 @@ use syntax::Code;
 
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
-/// The rows of the code table: each code, and the test programs its row names.
+/// The rows of the code table: each code, and the tests its row names.
 fn documented() -> Vec<(String, Vec<String>)> {
     let doc = fs::read_to_string(Path::new(REPO_ROOT).join("docs/diagnostics.md")).expect("docs/diagnostics.md");
     doc.lines()
@@ -35,15 +36,24 @@ fn every_code_is_documented_and_tested() {
             panic!("{code} has no row in docs/diagnostics.md");
         };
         assert!(!tests.is_empty(), "{code}'s row in docs/diagnostics.md names no test");
+        let tag = format!("[{code}]");
         for test in tests {
-            let source = fs::read_to_string(programs.join(format!("{test}.moon")))
-                .unwrap_or_else(|_| panic!("{code}'s test {test} isn't in tests/programs"));
-            let stderr = fs::read_to_string(programs.join(format!("{test}.stderr"))).unwrap_or_default();
-            let tag = format!("[{code}]");
-            assert!(
-                source.contains(&tag) || stderr.contains(&tag),
-                "{code}'s test {test} doesn't report {code}"
-            );
+            let reports = if let Some((file, name)) = test.split_once("::") {
+                let path = Path::new(REPO_ROOT).join(format!("crates/compiler/tests/{file}.rs"));
+                let source = fs::read_to_string(&path).unwrap_or_else(|_| panic!("{code}'s test {test}: no {}", path.display()));
+                let start = source
+                    .find(&format!("fn {name}()"))
+                    .unwrap_or_else(|| panic!("{code}'s test {test} isn't in {}", path.display()));
+                let body = &source[start..];
+                let end = body.find("\n}\n").map_or(body.len(), |end| end + 2);
+                body[..end].contains(&tag)
+            } else {
+                let source = fs::read_to_string(programs.join(format!("{test}.moon")))
+                    .unwrap_or_else(|_| panic!("{code}'s test {test} isn't in tests/programs"));
+                let stderr = fs::read_to_string(programs.join(format!("{test}.stderr"))).unwrap_or_default();
+                source.contains(&tag) || stderr.contains(&tag)
+            };
+            assert!(reports, "{code}'s test {test} doesn't report {code}");
         }
     }
 }

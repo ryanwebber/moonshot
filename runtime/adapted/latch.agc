@@ -1,7 +1,7 @@
 # Copyright:	Public domain.
 # Filename:	latch.agc
-# Purpose:	Adaptation 5: latched output discretes, re-issued on every
-#		restart (semantics.md 13).
+# Purpose:	Latched output discretes, re-issued on every restart
+#		(semantics.md 13).
 #		GOJAM zeroes the output channels. Luminary latches the engine in
 #		ENGONFLG and re-issues it, with THRUST DRIVE, in SETINFL, but only
 #		on a hardware restart: a software restart (BAILOUT, 1201/1202)
@@ -9,9 +9,9 @@
 #		THRUST DRIVE (channel 14 bit 4) on the way. So after a 1202 the
 #		throttle counter stopped driving until a job set it again.
 #
-#		RELATCH is SETINFL's code made a subroutine, and STARTSB2 ends by
-#		jumping to it, so every restart path re-issues the latches: GOJAM
-#		(DORSTART), ENEMA and GOPROG2 alike. SETINFL is left as a jump.
+#		RELATCH is SETINFL's code made a subroutine, and every restart path
+#		ends its re-initialisation by jumping to it (RSTHW, sched/restart.agc),
+#		so a GOJAM and a software restart alike re-issue the latches.
 #		ENGINEON and ENGINOFF set the engine and its latch together.
 #
 #		CALLING SEQUENCES (UNDER INHINT)

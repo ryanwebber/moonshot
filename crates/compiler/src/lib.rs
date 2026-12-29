@@ -43,6 +43,9 @@ const STDLIB: &[(&str, &str, &str)] = &[("$tests", "<stdlib>/tests.moon", includ
 /// are, which resolution adds to a program that names them.
 const WAITS: (&str, &str) = ("<stdlib>/waits.moon", include_str!("stdlib/waits.moon"));
 
+/// What every program has in its entry module: `MAIN`, the job a fresh start starts, and `OnError`.
+const PRELUDE: (&str, &str) = ("<stdlib>/job.moon", include_str!("stdlib/job.moon"));
+
 /// How many test words the program template reserves, `TESTRAW0` on, for
 /// `$tests::set_raw(slot: n, value: e)` to store values in and the harness to read.
 pub const TEST_WORDS: u8 = 16;
@@ -139,6 +142,14 @@ impl Compilation {
         self.lir.as_ref()
     }
 
+    /// The lowered body of the state or sub named `name` (its qualified name, `MAIN.start` for a
+    /// job's), if the LIR was built and lowered it.
+    #[must_use]
+    pub fn instance(&self, name: &str) -> Option<&lir::LirBody> {
+        let lir = self.lir.as_ref()?;
+        lir.instances.iter().find(|body| self.interner.get(body.name) == name)
+    }
+
     /// The build report, if the program compiled.
     #[must_use]
     pub fn report(&self) -> Option<report::Report> {
@@ -194,6 +205,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         .iter()
         .map(|&(module, name, text)| (module, c.sources.add(name, text)))
         .collect();
+    let prelude = c.sources.add(PRELUDE.0, PRELUDE.1);
     let waits = c.sources.add(WAITS.0, WAITS.1);
     let mut parse = |file| {
         let (ast, diagnostics) = syntax::parser::parse(&c.sources, file);
@@ -202,6 +214,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     };
     let entry_ast = parse(entry);
     let stdlib_asts: Vec<_> = stdlib.iter().map(|&(_, file)| parse(file)).collect();
+    let prelude_ast = parse(prelude);
     let waits_ast = parse(waits);
     if c.has_errors() {
         return;
@@ -218,11 +231,23 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         .zip(&stdlib_asts)
         .map(|(&(module, file), ast)| (module, ParsedFile { file, ast }))
         .collect();
+    let prelude = ParsedFile {
+        file: prelude,
+        ast: &prelude_ast,
+    };
     let waits = ParsedFile {
         file: waits,
         ast: &waits_ast,
     };
-    let Some(mut hir) = resolve::resolve(entry, &stdlib, waits, &mut c.interner, &mut c.types, &mut c.diagnostics) else {
+    let Some(mut hir) = resolve::resolve(
+        entry,
+        &stdlib,
+        prelude,
+        waits,
+        &mut c.interner,
+        &mut c.types,
+        &mut c.diagnostics,
+    ) else {
         return;
     };
     typeck::check(&mut hir, &c.interner, &mut c.types, &mut c.diagnostics);

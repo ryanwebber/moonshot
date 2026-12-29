@@ -1,13 +1,13 @@
-// semantics.md 16.6, Testing restarts, in its phase-3 form. Phase 3 has one implicit job and no
-// shared data, so against 16.6 this:
+// semantics.md 16.6, Testing restarts, in its phase-3 form. Only MAIN runs, with no shared data,
+// so against 16.6 this:
 //   - drops `shared ticks_seen: int = 0;` and carries the count in a parameter of the state,
 //     `seen`, given by the `goto`. It's transactional the same way (rule 3): a restart runs the
 //     body again from the parameters, throwing away its count until the `goto` saves it, so
 //     without rule 3 the test still reads 11.
-//   - drops `job t { priority: 10, start: countdown(remaining: 10, seen: 0), on_error: restart }`,
-//     and adds the state `main` that starts the job instead: `goto countdown(remaining: 10,
-//     seen: 0)`. Its error policy is the test default, abort.
-// Phases 4 (jobs, shared data) and 7 (`on_error: restart`) restore the rest line for line.
+//   - drops `job T(priority: 10, on_error: OnError::Restart) { … }`, and has `main`, which MAIN's
+//     start goes to, do what T's `start` does: `goto countdown(remaining: 10, seen: 0)`. Its error
+//     policy is MAIN's, abort.
+// Phase 4 step 2 (starting jobs, shared data, `OnError::Restart`) restores the rest line for line.
 // (This is the countdown the sweep is shown to catch a broken save with: programs.rs.)
 // expect: ASSRTVAL = 10
 // restart-at: wait.entry, hit 3, after 200 cycles    # waiting the third time: the wait is re-armed

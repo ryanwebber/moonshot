@@ -485,14 +485,10 @@ fn main_entry(compilation: &moonshot::Compilation) -> String {
 fn straight_line_cost(name: &str, source: &str) {
     let Some(toolchain) = locate_toolchain() else { return };
     let compilation = moonshot::compile_source(&format!("{name}.moon"), source, moonshot::Options::default());
-    let lir = compilation
-        .lir()
+    let main = compilation
+        .instance("main")
         .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
-    let main = lir.jobs[0].resume.start();
-    let compiler::lir::Label::Entry(main) = main else {
-        unreachable!("a job starts at a state")
-    };
-    let expected = u64::from(compiler::lir::cost(&lir.instances[main].items));
+    let expected = u64::from(compiler::lir::cost(&main.items));
     let entry = main_entry(&compilation);
 
     let assembly = compilation.assembly().expect("it compiles");

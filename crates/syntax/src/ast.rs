@@ -47,6 +47,13 @@ pub enum ItemKind {
     Type { name: Ident, def: TypeDef },
     /// `const X: T = …;`: a named value, known at compile time.
     Const { name: Ident, ty: TypeRef, value: Expr },
+    /// `job NAME(priority: 20) { … }`: a job, its header the values of its fields and its block
+    /// its states and subs. The parser takes any items in the block, for resolve to report.
+    Job {
+        name: Ident,
+        header: Vec<Arg>,
+        items: Vec<Item>,
+    },
 }
 
 impl Item {
@@ -56,7 +63,8 @@ impl Item {
             ItemKind::State { name, .. }
             | ItemKind::Sub { name, .. }
             | ItemKind::Type { name, .. }
-            | ItemKind::Const { name, .. } => name,
+            | ItemKind::Const { name, .. }
+            | ItemKind::Job { name, .. } => name,
         }
     }
 }

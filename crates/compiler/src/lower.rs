@@ -60,21 +60,22 @@ pub fn lower(
     diagnostics: &mut Diagnostics,
 ) -> Result<Lir, ErrorReported> {
     let mut pool = Pool::default();
-    // One instance per body, until phase 4 gives subs one per context.
-    let instance_of: IndexVec<BodyId, InstanceId> = mir.bodies.ids().map(|b| InstanceId::new(b.index())).collect();
-    // Each job's restart points: its start, then each other state's entry, in body order. Every
-    // state is `MAIN`'s until a second job is lowered.
     let [main] = &mir.jobs[..] else {
         unreachable!("only MAIN is lowered")
     };
+    // `MAIN`'s bodies and those in no job's block: every state is `MAIN`'s until a second job is
+    // lowered. One instance each, until phase 4 gives subs one per context.
+    let lowered = |b: BodyId| mir.bodies[b].owner.is_none_or(|job| job == main.id);
+    let instance_of = Instances::new(mir.bodies.ids().map(lowered));
+    // Each job's restart points: its start, then each other state's entry, in body order.
     let states: Vec<BodyId> = std::iter::once(main.start)
         .chain(
             mir.bodies
                 .ids()
-                .filter(|&b| b != main.start && mir.bodies[b].kind == BodyKind::State),
+                .filter(|&b| b != main.start && mir.bodies[b].kind == BodyKind::State && lowered(b)),
         )
         .collect();
-    let resume = ResumeTable::new(states.iter().map(|&b| Label::Entry(instance_of[b])).collect()).map_err(|too_many| {
+    let resume = ResumeTable::new(states.iter().map(|&b| Label::Entry(instance_of.of(b))).collect()).map_err(|too_many| {
         let state = &mir.bodies[states[usize::from(lir::Point::MAX.number())]];
         diagnostics.emit(
             Diagnostic::error(
@@ -99,6 +100,7 @@ pub fn lower(
     let instances = mir
         .bodies
         .iter_enumerated()
+        .filter(|&(id, _)| lowered(id))
         .map(|(id, body)| {
             let (items, scratch) = lower_body(mir, types, facts, verify, &program, id, &mut pool);
             LirBody {
@@ -147,9 +149,33 @@ fn insn(op: Op, operand: Operand, span: Span) -> Item {
     Item::Insn { op, operand, span }
 }
 
+/// The instance of each body lowered.
+struct Instances(IndexVec<BodyId, Option<InstanceId>>);
+
+impl Instances {
+    /// Numbers the bodies `lowered` says are, in order.
+    fn new(lowered: impl Iterator<Item = bool>) -> Self {
+        let mut next = 0;
+        Instances(
+            lowered
+                .map(|is| {
+                    is.then(|| {
+                        next += 1;
+                        InstanceId::new(next - 1)
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn of(&self, body: BodyId) -> InstanceId {
+        self.0[body].expect("lowered code reaches only lowered bodies")
+    }
+}
+
 /// What lowering a body needs to know of the others.
 struct Program<'a> {
-    instance_of: &'a IndexVec<BodyId, InstanceId>,
+    instance_of: &'a Instances,
     /// Each state entry's job and restart point, which a save routine into it writes.
     points: HashMap<Label, (Row, lir::Point)>,
 }
@@ -209,7 +235,7 @@ struct Lowerer<'a> {
     id: BodyId,
     body: &'a Body,
     program: &'a Program<'a>,
-    instance_of: &'a IndexVec<BodyId, InstanceId>,
+    instance_of: &'a Instances,
     instance: InstanceId,
     items: Vec<Item>,
     pool: &'a mut Pool,
@@ -254,7 +280,7 @@ fn lower_body(
 ) -> (Vec<Item>, u8) {
     let instance_of = program.instance_of;
     let body = &mir.bodies[id];
-    let instance = instance_of[id];
+    let instance = instance_of.of(id);
     let mut l = Lowerer {
         mir,
         types,
@@ -380,7 +406,7 @@ impl Lowerer<'_> {
     fn slot(&self, slot: SlotId) -> Operand {
         match self.body.in_place(slot) {
             Some(at) => Operand::Slot(SlotRef {
-                instance: self.instance_of[at.body],
+                instance: self.instance_of.of(at.body),
                 slot: FrameSlot::Mir(at.slot),
                 word: 0,
             }),
@@ -573,7 +599,7 @@ impl Lowerer<'_> {
         match stmt {
             Stmt::Assign { dst, rv, span } => self.assign(*dst, rv, point, *span),
             Stmt::Call { dst, callee, args, span } => {
-                let target = self.instance_of[*callee];
+                let target = self.instance_of.of(*callee);
                 let place = |slot| {
                     Operand::Slot(SlotRef {
                         instance: target,
@@ -1218,7 +1244,7 @@ impl Lowerer<'_> {
                 // the job's restart point; then the new state starts.
                 self.place(Label::Checkpoint(self.instance, self.block));
                 self.gotos.push(self.block);
-                let entry = Label::Entry(self.instance_of[*state]);
+                let entry = Label::Entry(self.instance_of.of(*state));
                 let (row, _) = self.program.points[&entry];
                 self.items
                     .extend(save(Label::Save(self.instance, self.block), row, entry, *span));
@@ -1262,7 +1288,7 @@ impl Lowerer<'_> {
         };
         let (state, span) = (*state, *span);
         self.place(Label::Save(self.instance, block));
-        let target = self.instance_of[state];
+        let target = self.instance_of.of(state);
         let to = |slot| {
             Operand::Slot(SlotRef {
                 instance: target,
@@ -1381,10 +1407,12 @@ mod tests {
         let c = compile(sources, entry, options);
         assert!(!c.has_errors(), "{}", c.render_diagnostics());
         let lir = c.lir.as_ref().expect("it lowers");
-        let Label::Entry(main) = lir.jobs[0].resume.start() else {
-            unreachable!("a job starts at a state's entry")
-        };
-        let items = &lir.instances[main].items;
+        let main = lir
+            .instances
+            .iter()
+            .find(|b| c.interner.get(b.name) == "main")
+            .expect("main is lowered");
+        let items = &main.items;
         items
             .windows(2)
             .filter_map(|pair| match pair {

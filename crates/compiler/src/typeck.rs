@@ -20,7 +20,7 @@ use crate::{
     TEST_WORDS,
     hir::{
         Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, ExitIdx, Expr, ExprKind, FieldValue, FnId,
-        Function, Guard, Hir, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        Function, Guard, Hir, JobField, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
@@ -57,11 +57,40 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             types,
             diagnostics,
             // A `const`'s value has no locals and no `return`.
-            f: hir.main,
+            f: hir.jobs[hir.root].start,
             locals: &mut IndexVec::new(),
         }
         .const_value(value, name, ty);
         hir.consts[id].value = value;
+    }
+    let start = hir.jobs[hir.root].start;
+    // A job's header, which names only `const`s.
+    for job in hir.jobs.iter_mut() {
+        let name = job.name;
+        let fields = [
+            (JobField::Priority, Some(&mut job.priority)),
+            (JobField::OnError, job.on_error.as_mut()),
+        ];
+        for (field, header) in fields {
+            let Some(header) = header else { continue };
+            let placeholder = Expr {
+                kind: ExprKind::Bool(false),
+                ty: TyId::UNKNOWN,
+                span: header.value.span,
+            };
+            let value = mem::replace(&mut header.value, placeholder);
+            header.value = Checker {
+                fns: &hir.fns,
+                params: &params,
+                consts: &hir.consts,
+                interner,
+                types,
+                diagnostics,
+                f: start,
+                locals: &mut IndexVec::new(),
+            }
+            .header_value(value, name, field, header.ty);
+        }
     }
     for id in hir.fns.ids() {
         // An arm's captured locals have its caller's types, which the caller, checked first,
@@ -140,6 +169,8 @@ enum Place {
     Component(TyId),
     /// A value of an exit of the state being checked: `exit name(value: …)`.
     ExitValue { exit: Symbol, name: Symbol },
+    /// A field in a job's header: `job ROD(priority: …)`.
+    JobField { job: Symbol, field: JobField },
 }
 
 /// What a literal takes its type from (semantics 2.3), a quotient its scale (3.1), and `None`
@@ -407,6 +438,7 @@ impl Checker<'_> {
             Place::Payload(option) => format!("`{}` holds `{ty}`", self.types.display(option)),
             Place::Component(vec) => format!("a component of `{}` is `{ty}`", self.types.display(vec)),
             Place::ExitValue { exit, name } => format!("value `{}` of exit `{}` is `{ty}`", self.name(name), self.name(exit)),
+            Place::JobField { job, field } => format!("`{}`'s `{}` is `{ty}`", self.name(job), field.name()),
         }
     }
 
@@ -435,6 +467,7 @@ impl Checker<'_> {
             Place::Payload(option) => format!("the value of `{}` {is_in}", self.types.display(option)),
             Place::Component(vec) => format!("the components of `{}` are {has}", self.types.display(vec)),
             Place::ExitValue { exit, name } => format!("value `{}` of exit `{}` {is_in}", self.name(name), self.name(exit)),
+            Place::JobField { job, field } => format!("`{}`'s `{}` {is_in}", self.name(job), field.name()),
         }
     }
 
@@ -857,6 +890,13 @@ impl Checker<'_> {
             ty,
             span,
         }
+    }
+
+    /// A job's header value, checked as a `const`'s.
+    fn header_value(&mut self, value: Expr, job: Symbol, field: JobField, ty: TyId) -> Expr {
+        let value = self.value(value, self.hint(ty));
+        let value = self.coerce(value, ty, Place::JobField { job, field });
+        self.fold(value)
     }
 
     /// A `const`'s value, checked as a `let`'s would be and folded to a number or a `bool`.

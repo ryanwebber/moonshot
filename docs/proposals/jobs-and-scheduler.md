@@ -454,8 +454,9 @@ and tasks its list.
   because no default was obvious: Abort is the safe one. `Program` has none: each job and task
   carries its own, and `MAIN` takes the default like any job. A task takes `Abort` or `Continue`,
   never `Restart` (2.4). A test that needs `Continue` declares a job with
-  `on_error: OnError::Continue` and starts it from `main`: the harness has no `--on-error` and no
-  `// on-error:` header. The other defaults (`abort: P00`,
+  `on_error: OnError::Continue` and starts it from `main`: from step 2, which reads each job's
+  `on_error`, the harness has no `--on-error` and no `// on-error:` header. The other defaults
+  (`abort: P00`,
   `load_limit: 100`, `background: 0`, and 1 ms for a `run` without `@budget`) are what a program
   that doesn't care should get.
 
@@ -1189,7 +1190,7 @@ shared variable when it runs (3.4). Elsewhere in semantics:
   `requires` calls, and no requests, 2.4), and 6.6;
 - 8.4 (one interrupt context for all tasks, 2.4);
 - 10.2 (`on_error` defaults to `Abort`, and a task's is `Abort` or `Continue`; `safe:` goes,
-  2.4; the harness's `--on-error` goes, 2.2), and 10.3 (counts per root, 4.4);
+  2.4; the harness's `--on-error` goes in step 2, 2.2), and 10.3 (counts per root, 4.4);
 - 7, 11, 12, 13 and 14 lose `DELAYJOB`, the capacity counts and the `PHSCHNGX` lowering, and gain
   slots, entries and T3RUPT's sum;
 - 16.4 and 16.5 are rewritten in the new syntax; 17.1 and 18 follow.
@@ -1275,14 +1276,16 @@ built-in it makes, and each header argument with its declaration.
      in place of group 1, with their tests in tests/runtime.
    - **1b, the compiler and harness**: the declaration, `Job`, `MAIN` the only root, the resume
      table in place of `SIZETAB` and `PROGSTRT`, the call-site lowering (3.3), and the harness
-     edits that follow: the sweep's near-save points, the `GOPROG3A` patch test, symbols, the
-     interface test, and `--on-error` and `// on-error:` removed (2.2).
+     edits that follow: the sweep's near-save points, the `GOPROG3A` patch test, symbols and the
+     interface test. A user `job` is parsed, resolved and type-checked but not yet lowered:
+     only `MAIN` runs.
 
    Every program and the full sweep stay green, which tests the new restart path against all of
    phase 3.
 2. **Several jobs**: the job intrinsics, owners and copies per root, structural yield points
    (2.4), module-level `var` with one writer and `INHINT` reads, `OnError::Restart` and per-root
-   `on_error` through the running-root word, `examples/jobs.moon`.
+   `on_error` through the running-root word, with `--on-error` and `// on-error:` removed (2.2),
+   `examples/jobs.moon`.
 3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks and the
    error for a task's `Restart` (2.4), and staged task stores (4.3).
 4. **Programs and abort**: `program`, `Program`, the program table, `$core::select` with `SELECTP`,
@@ -1293,8 +1296,9 @@ built-in it makes, and each header argument with its declaration.
    runtime/adapted/t5disp.agc and `$runtime::t5_start` stay dormant. Timing (the 0.64 s yields,
    `@budget`, `deadline`, `load_limit`) is phase 5's; overlay is phase 8's.
 
-More than 63 restart points is a compile error (E0817), since the phase word holds no more;
-step 1's resume words remove the limit.
+A job's restart points are numbered below `JSNEW` in its resume word, so at most 8191; past that
+is a compile error (E0817). Long before it, the resume tables fill what bank 03 leaves (2 words a
+point, about 170 points in all), which yaYUL reports.
 
 ## 11. Risks
 
@@ -1368,9 +1372,9 @@ What Luminary's code gave us, and must now be tested instead:
     compile-time bound of about 1 ms on the window under `INHINT`, wasn't taken (3.4).
 15. **A task's `on_error` is `Abort` (the default) or `Continue`**: `OnError::Restart` on a task
     is a compile error, so no interrupt-context restart count is needed (2.4).
-16. **The harness's `--on-error` and `// on-error:` go** when `MAIN` moves to `<stdlib>` (step
-    1b): a test that needs `Continue` declares a job with `on_error: OnError::Continue` and starts
-    it from `main` (2.2).
+16. **The harness's `--on-error` and `// on-error:` go** when jobs carry their own `on_error`
+    (step 2): a test that needs `Continue` declares a job with `on_error: OnError::Continue` and
+    starts it from `main` (2.2).
 
 **`on_error`, deferred.** A state-level handler (state-exits, option F) would be a header clause,
 `} on_error { … } {`, after `requires` and `exits`, refining the job's `on_error`, which stays the

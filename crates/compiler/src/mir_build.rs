@@ -62,10 +62,12 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
             .collect();
         bodies[body_of[id]].in_place = in_place;
     }
+    let root = &hir.jobs[hir.root];
     let jobs = vec![mir::Job {
-        name: interner.intern("MAIN"),
-        priority: 20,
-        start: body_of[hir.main],
+        id: hir.root,
+        name: root.name,
+        priority: root.priority(),
+        start: body_of[root.start],
     }];
     Mir {
         bodies,
@@ -177,6 +179,7 @@ fn build_body(
         kind: f.kind.into(),
         origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
+        owner: f.owner,
         effect: f.effect,
         ret: f.ret,
         param_count: u32::try_from(b.param_count).expect("a few parameters"),

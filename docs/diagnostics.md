@@ -19,7 +19,7 @@ the analyses.
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | E0006 | A `0o` number with a digit that isn't octal, or none | `err_bad_octal` |
 | **Names and types** | | |
-| E0101 | A name (a sub, a state or a `type`) is defined once in a module, and no sub or state takes the name of a runtime state, `abort` or `restart` (semantics 6.6) | `err_duplicate_function`, `err_type_items`, `err_define_runtime_state` |
+| E0101 | A name (a sub, a state or a `type`) is defined once in a module (the standard library's `MAIN` and `OnError` among its entry module's), and no sub or state takes the name of a runtime state, `abort` or `restart` (semantics 6.6) | `err_duplicate_function`, `err_type_items`, `err_define_runtime_state`, `err_job_scope` |
 | E0102 | A program has a `state main` | `err_no_main` |
 | E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`, with a unit `sp<Bk, u>`, or a `type` item in the module) | `err_unknown_type`, `err_type_items` |
 | E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope, or a `const` | `err_unknown_name`, `err_const_unknown` |
@@ -43,7 +43,7 @@ the analyses.
 | E0122 | `Enum::Name` names a variant the enum has | `err_enum_items` |
 | E0123 | An `enum`'s variants have different names | `err_enum_items` |
 | E0124 | A `const` isn't defined in terms of itself, directly or through other `const`s | `err_const_cycle` |
-| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals) | `err_const_value` |
+| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals). A job's `on_error` is an `OnError::` variant | `err_const_value`, `err_job_header` |
 | E0126 | A record's fields have different names | `err_record_items` |
 | E0127 | `r.f` and `R { f: … }` name a field the record has | `err_record_fields` |
 | E0128 | A record literal gives every field | `err_record_fields` |
@@ -56,14 +56,14 @@ the analyses.
 | E0135 | A vector literal has three components | `err_vec_literal` |
 | E0140 | `as` between two units of one dimension whose factor isn't 1 (`m` to `ft`) isn't supported yet (ir.md, deferrals). Attaching a unit, dropping one, and a factor of 1 (`m*rad` to `m`) are | `err_unit_conversion` |
 | **Calls and returns** | | |
-| E0201 | An argument names a parameter of the callee | `err_unknown_argument`, `err_clamp_and_check_arguments` |
-| E0202 | An argument is given once | `err_duplicate_argument` |
-| E0203 | Every parameter gets an argument | `err_missing_argument`, `err_clamp_and_check_arguments` |
+| E0201 | An argument names a parameter of the callee, and a job's header a field of a job | `err_unknown_argument`, `err_clamp_and_check_arguments`, `err_job_header` |
+| E0202 | An argument is given once, and a job's field too | `err_duplicate_argument`, `err_job_header` |
+| E0203 | Every parameter gets an argument, and every job a `priority` | `err_missing_argument`, `err_clamp_and_check_arguments`, `err_job_header` |
 | E0204 | A call used as a value must return one | `err_void_call_as_value` |
 | E0205 | A sub with no return type returns no value | `err_unexpected_return_value` |
 | E0206 | A sub with a return type returns a value | `err_missing_return_value` |
 | E0207 | Every path through a sub with a return type ends in `return` (found on MIR, so a path after a `return` or a `done` is no path) | `err_missing_return` |
-| E0208 | A literal fits in its type: an `sp<B3>` holds values strictly between -8 and 8, an `int` -16383 to 16383, and a ranged type its range | `err_literal_out_of_range`, `err_scale_literal_too_large`, `err_ranged_types` |
+| E0208 | A literal fits in its type: an `sp<B3>` holds values strictly between -8 and 8, an `int` -16383 to 16383, and a ranged type its range, so a job's priority is 1 to 31 | `err_literal_out_of_range`, `err_scale_literal_too_large`, `err_ranged_types`, `err_job_priority` |
 | E0209 | A literal is exact in its type, after any conversion to its place's unit: `0.1m/s` as an `sp<B9, m/s>` lies between 0.09375 and 0.125, and `15ms` as a `cs` is 1.5. The message names the two nearest values; a `~` in front, `~0.1m/s`, accepts the nearer | `err_inexact_literal` |
 | **`@asm`** | | |
 | E0301 | The instruction is one the compiler knows (`agc::isa`) | `err_asm_unknown_instruction` |
@@ -101,14 +101,16 @@ the analyses.
 | E0703 | A pattern can match the scrutinee's type: `true` and `false` a `bool`, `Enum::Variant` that enum; `_` matches anything | `err_match_bad_pattern` |
 | **States and restarts** | | |
 | E0804 | Only a state can `goto`: a sub runs to completion (semantics 4) | `err_goto_in_sub` |
-| E0805 | `goto` names a state, of the program's | `err_goto_not_a_state` |
+| E0805 | `goto` names a state, of the program's: a job's own states only from its block | `err_goto_not_a_state`, `err_job_scope` |
 | E0808 | `goto S(a: x, ..)` keeps the other parameters of the state it is in, so it goes only to that state (semantics 6.2) | `err_goto_rest_other_state` |
 | E0810 | A state's `requires` is repeatable: it reads only the state's parameters and calls only repeatable subs, with no `commit`, `once` call or plain `@asm` (semantics 6.5) | `err_requires_not_repeatable` |
 | E0811 | A plain `goto` into a state with a `requires` must be proven to meet it, by range analysis or by an `if` around it that tests the same thing; otherwise write `goto S(…) else { … }` (semantics 6.5) | `err_requires_unproven` |
 | E0812 | Every path through a `goto … else` block leaves the state, by `goto` (perhaps to `abort` or `restart`) or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
 | E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
 | E0814 | A state's `requires` is one braced list, `requires { a, b }`: not a bare `requires a`, and not given twice (semantics 6.5). Its `exits` is one braced list too, given once | `err_requires_clause`, `err_exits_clause` |
-| E0817 | A program has at most 63 restart points: the start, each state's entry (arms and waits too), the abort state if a `goto abort` enters it, and the end. Each takes a phase of the job's restart group, and the phase is 7 bits (docs/semantics.md section 6.1) | `err_too_many_restart_points` |
+| E0817 | A job has at most 8191 restart points: its start, each state's entry, arms and waits too. A point's number is the job's resume word, which stays below `JSNEW` (docs/runtime.md section 7) | `diagnostics::a_job_has_at_most_8191_restart_points` |
+| E0901 | A job's block holds only its states and subs, and none takes a name its module has already: in the block, a name means the job's item first (jobs proposal, section 2) | `err_job_block` |
+| E0902 | A job starts in its block's `state start ()`, a state with no parameters, `requires` or `exits`: point 1 of its resume table, which a restart before its first save resumes with nothing | `err_job_start` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

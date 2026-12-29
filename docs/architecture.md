@@ -485,7 +485,7 @@ of the AGC model:
   Nothing clever: the listing should still read like the source.
 
 **Layout** (5.8) assigns erasable, places code in banks, inserts `BANKCALL`/`POSTJUMP` and
-`EBANK=` where an instance calls across banks, and generates the restart and noun tables.
+`EBANK=` where an instance calls across banks, and generates the job, resume and noun tables.
 
 **Emit** writes one yaYUL source file: the program's code and data, then `$`-includes of the
 runtime. It runs yaYUL, and reads the listing back for the symbol table and addresses. The
@@ -503,9 +503,6 @@ no backward jumps.
   with Luminary's labels and comments. A diff against the original shows only cuts.
 - **`runtime/adapted/`** holds each change the design needs, one file and one commit each. Every
   one has a test that fails on unmodified Luminary:
-  - the `PHASCHNG` variant;
-  - the save-pending check;
-  - restart-loop escalation;
   - T5RUPT dispatch;
   - latched discretes;
   - pinball's untorn reads and blank registers.
@@ -533,8 +530,10 @@ no backward jumps.
   each one on yaAGC so the declaration can't drift from the code. The same test checks every
   label is in the runtime.
 - **`runtime/erasable.agc`** is the runtime's own erasable map. The compiler allocates around it.
-- **docs/runtime.md** describes the runtime: its memory, what a program must supply (PROGSTRT,
-  PROGSAFE, the restart tables), its calling conventions, and where it departs from Luminary.
+- **`runtime/sched/`** is the scheduler, written for moonshot in place of Luminary's Executive,
+  Waitlist and restart tables (docs/proposals/jobs-and-scheduler.md).
+- **docs/runtime.md** describes the runtime: its memory, what a program must supply (the job
+  table, the resume tables, PROGSAFE), its calling conventions, and where it departs from Luminary.
 
 ---
 

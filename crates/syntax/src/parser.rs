@@ -151,6 +151,34 @@ mod tests {
     }
 
     #[test]
+    fn parses_jobs() {
+        let (module, errors) = parse_text(indoc::indoc! {"
+            job ROD(priority: 12, on_error: OnError::Restart) {
+                state start () { goto hold; }
+                sub f() {}
+            }
+        "});
+        assert!(errors.is_empty(), "{errors:?}");
+        let ast::ItemKind::Job { header, items, .. } = &module.items[0].kind else {
+            panic!("not a job")
+        };
+        assert_eq!(header.len(), 2);
+        assert!(matches!(
+            items[..],
+            [
+                ast::Item {
+                    kind: ast::ItemKind::State { .. },
+                    ..
+                },
+                ast::Item {
+                    kind: ast::ItemKind::Sub { .. },
+                    ..
+                },
+            ]
+        ));
+    }
+
+    #[test]
     fn parses_gotos() {
         let (module, errors) = parse_text(indoc::indoc! {"
             state main () {

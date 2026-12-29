@@ -30,6 +30,7 @@ define_id!(pub struct FnId, "fn");
 define_id!(pub struct LocalId, "l");
 define_id!(pub struct ParamIdx, "p");
 define_id!(pub struct ConstDefId, "const");
+define_id!(pub struct JobId, "job");
 define_id!(pub struct ExitIdx, "exit");
 define_id!(pub struct SiteIdx, "site");
 
@@ -45,7 +46,67 @@ pub struct Hir {
     pub fns: IndexVec<FnId, Function>,
     /// Each `const` item, after any it names: `typeck` checks them in order.
     pub consts: IndexVec<ConstDefId, ConstDef>,
-    pub main: FnId,
+    /// Every `job`, `<stdlib>`'s `MAIN` among them.
+    pub jobs: IndexVec<JobId, Job>,
+    /// `MAIN`, the job a fresh start starts, whose `start` goes to the entry module's `main`: the
+    /// only root until the scheduler's intrinsics can start another (proposal jobs-and-scheduler,
+    /// section 10).
+    pub root: JobId,
+}
+
+/// `job NAME(priority: p, on_error: e) { … }`: a singleton whose code starts at its block's
+/// `state start ()`. Its states and subs are functions with it as their `owner`. `resolve`
+/// allows a literal, a `const`, minus either, or an enum's variant as a header value; `typeck`
+/// checks each against its field's type and folds it to a value.
+pub struct Job {
+    pub name: Symbol,
+    pub module: ModuleId,
+    pub start: FnId,
+    /// An `int in 1 .. 31`, higher first.
+    pub priority: HeaderValue,
+    /// An `OnError`; `Abort` when the header leaves it out.
+    pub on_error: Option<HeaderValue>,
+    pub span: Span,
+}
+
+/// A value in a job's header, and its field's type.
+pub struct HeaderValue {
+    pub ty: TyId,
+    pub value: Expr,
+}
+
+/// A field of a job that its header gives a value for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobField {
+    Priority,
+    OnError,
+}
+
+impl JobField {
+    pub const ALL: [JobField; 2] = [JobField::Priority, JobField::OnError];
+
+    /// Its name, as a header writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            JobField::Priority => "priority",
+            JobField::OnError => "on_error",
+        }
+    }
+}
+
+impl Job {
+    /// The priorities a job may have, higher first (proposal jobs-and-scheduler, 2.2).
+    pub const PRIORITIES: std::ops::RangeInclusive<i32> = 1..=31;
+
+    /// Its priority, once `typeck` has checked it.
+    #[must_use]
+    pub fn priority(&self) -> u16 {
+        match self.priority.value.kind {
+            ExprKind::Num(n) => u16::try_from(n.units()).expect("typeck checked it's 1 to 31"),
+            _ => unreachable!("typeck folds a job's priority to a number"),
+        }
+    }
 }
 
 /// `const NAME: T = value;`. `resolve` allows a literal, another `const`, or minus either as the
@@ -111,6 +172,9 @@ pub struct Function {
     pub arm: Option<ArmOf>,
     /// Which of the runtime library's waits it is, if it's one.
     pub wait: Option<Wait>,
+    /// The job whose block it's in, or that of the state it's an arm of. Nothing outside the
+    /// block can name it.
+    pub owner: Option<JobId>,
     pub locals: IndexVec<LocalId, Local>,
     pub body: Block,
     /// The function's name where it's defined.
@@ -729,9 +793,13 @@ impl Hir {
     #[must_use]
     pub fn qualified_name(&self, f: FnId, interner: &Interner) -> String {
         let f = &self.fns[f];
+        let name = match f.owner {
+            Some(job) => format!("{}.{}", interner.get(self.jobs[job].name), interner.get(f.name)),
+            None => interner.get(f.name).to_string(),
+        };
         match self.modules[f.module].name {
-            ModuleName::Named(module) => format!("{}::{}", interner.get(module), interner.get(f.name)),
-            ModuleName::Entry => interner.get(f.name).to_string(),
+            ModuleName::Named(module) => format!("{}::{name}", interner.get(module)),
+            ModuleName::Entry => name,
         }
     }
 
@@ -749,6 +817,16 @@ impl Hir {
             d.expr(&c.value);
             d.out.push('\n');
         }
+        for (id, job) in self.jobs.iter_enumerated() {
+            let _ = write!(d.out, "{id}: job {}(priority: ", interner.get(job.name));
+            d.expr(&job.priority.value);
+            if let Some(on_error) = &job.on_error {
+                d.out.push_str(", on_error: ");
+                d.expr(&on_error.value);
+            }
+            let root = if id == self.root { "  // root" } else { "" };
+            let _ = writeln!(d.out, ") start {}{root}", job.start);
+        }
         for (id, f) in self.fns.iter_enumerated() {
             let params: Vec<String> = f.params().map(|p| d.local(f, p)).collect();
             let ret = if f.ret == TyId::UNIT {
@@ -757,7 +835,6 @@ impl Hir {
                 format!(" -> {}", types.display(f.ret))
             };
             let effect = if f.effect == Effect::Once { " once" } else { "" };
-            let main = if id == self.main { "  // main" } else { "" };
             let _ = write!(
                 d.out,
                 "{id}: {} {}({}){effect}{ret}",
@@ -804,7 +881,7 @@ impl Hir {
             if f.wait.is_some() {
                 d.out.push_str("  // entry waits until p0");
             }
-            let _ = writeln!(d.out, "{main}");
+            d.out.push('\n');
             d.block(f, &f.body, 1);
         }
         d.out
@@ -1175,10 +1252,27 @@ impl Hir {
                 );
             }
         }
-        if !self.fns.contains(self.main) {
-            program_wide(&mut errors, format!("main {} doesn't exist", self.main));
-        } else if self.fns[self.main].module != ModuleId::ENTRY {
-            program_wide(&mut errors, format!("main {} isn't in the entry module", self.main));
+        if !self.jobs.contains(self.root) || self.jobs[self.root].module != ModuleId::ENTRY {
+            program_wide(&mut errors, format!("the root {} isn't a job in the entry module", self.root));
+        }
+        for (id, job) in self.jobs.iter_enumerated() {
+            let start = self.fns.get(job.start);
+            if !start.is_some_and(|f| f.kind == FnKind::State && f.param_count == 0 && f.arm.is_none() && f.owner == Some(id)) {
+                program_wide(
+                    &mut errors,
+                    format!("{id}'s start {} isn't a state of its own with no parameters", job.start),
+                );
+            }
+            let fields = std::iter::once(&job.priority).chain(&job.on_error);
+            if fields
+                .into_iter()
+                .any(|h| !matches!(h.value.kind, ExprKind::Num(_) | ExprKind::Variant { .. }) || h.value.ty != h.ty)
+            {
+                program_wide(
+                    &mut errors,
+                    format!("{id}'s header has a value that isn't one of its field's type"),
+                );
+            }
         }
         for (id, c) in self.consts.iter_enumerated() {
             // Each use is a copy of the value, checked where it's used.
@@ -1192,6 +1286,11 @@ impl Hir {
             let mut fail = |what: String| errors.push(VerifyError::new(Where::Hir(Some(id)), what));
             if !self.modules.contains(f.module) {
                 fail(format!("its module {} doesn't exist", f.module));
+            }
+            if f.owner
+                .is_some_and(|job| !self.jobs.contains(job) || self.jobs[job].module != f.module)
+            {
+                fail("its owner isn't a job in its module".to_string());
             }
             let params = f.locals.iter().take_while(|l| l.kind == LocalKind::Param).count();
             if params != f.params().len() || f.locals.iter().skip(params).any(|l| l.kind == LocalKind::Param) {

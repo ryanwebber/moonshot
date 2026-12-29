@@ -13,7 +13,7 @@
 // `int` constant is how an alarm code gets a name. Declarations at the top level can come in
 // any order.
 //
-// A program starts at `state main`. Until jobs arrive in a later phase, it's the only state a
+// A program starts at `state main`. Until its own jobs run (phase 4 step 2), it's the only state a
 // program needs, and it ends with `done`. `$tests::exit_with` reports a result to the test.
 
 type Thrust = sp<B16, N>;           // SCALED AT B16: steps of 4 N

@@ -11,7 +11,9 @@ use crate::{
     Compilation, Options,
     alarm::AlarmCode,
     compile,
-    hir::{self, AsmOperand, CmpOp, ExprKind, FnId, Hir, LocalId, LocalKind, ModuleId, ModuleName, RuntimeState, StmtKind},
+    hir::{
+        self, AsmOperand, CmpOp, ExprKind, FnId, Hir, JobId, LocalId, LocalKind, ModuleId, ModuleName, RuntimeState, StmtKind,
+    },
     lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef},
     mir::{self, BodyId, Cond, Mir, Part, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     symbol::Symbol,
@@ -108,14 +110,38 @@ fn args(e: &mut hir::Expr) -> &mut Vec<hir::Arg> {
 }
 
 #[test]
-fn hir_main_exists() {
-    hir_breaks(PROGRAM_WIDE, "main fn9 doesn't exist", |h| h.main = FnId::new(9));
+fn hir_the_root_is_a_job() {
+    hir_breaks(PROGRAM_WIDE, "the root job9 isn't a job in the entry module", |h| {
+        h.root = JobId::new(9)
+    });
 }
 
 #[test]
-fn hir_main_is_in_the_entry_module() {
-    hir_breaks(PROGRAM_WIDE, "main fn0 isn't in the entry module", |h| {
-        fun(h, MAIN).module = ModuleId::new(1);
+fn hir_a_job_starts_in_a_state_of_its_own() {
+    hir_breaks(
+        PROGRAM_WIDE,
+        "job0's start fn0 isn't a state of its own with no parameters",
+        |h| {
+            h.jobs[JobId::new(0)].start = FnId::new(MAIN);
+        },
+    );
+}
+
+#[test]
+fn hir_a_job_header_is_folded() {
+    hir_breaks(
+        PROGRAM_WIDE,
+        "job0's header has a value that isn't one of its field's type",
+        |h| {
+            h.jobs[JobId::new(0)].priority.value.kind = ExprKind::Bool(true);
+        },
+    );
+}
+
+#[test]
+fn hir_an_owner_is_a_job() {
+    hir_breaks(MAIN, "its owner isn't a job in its module", |h| {
+        fun(h, MAIN).owner = Some(JobId::new(9))
     });
 }
 

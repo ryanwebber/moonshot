@@ -20,7 +20,7 @@ use syntax::{
 use crate::{
     alarm::{AlarmCode, Check},
     effect::Effect,
-    hir::{ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, RuntimeState, TestEnd, num_text},
+    hir::{self, ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, RuntimeState, TestEnd, num_text},
     symbol::{Interner, Symbol},
     types::{EnumId, Num, OptionLayout, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
@@ -46,6 +46,7 @@ pub struct Mir {
 
 /// A job: a singleton whose code starts at its `start` state, with no arguments.
 pub struct Job {
+    pub id: hir::JobId,
     pub name: Symbol,
     /// 1 to 31, higher first.
     pub priority: u16,
@@ -74,6 +75,8 @@ pub struct Body {
     pub origin: Option<FnId>,
     /// `name` or `$module::name`, for dumps and listings.
     pub name: Symbol,
+    /// The job whose block it's in, if it's in one.
+    pub owner: Option<hir::JobId>,
     /// What it declares (semantics 6.4): `once` only for a sub written `sub f(…) once`.
     pub effect: Effect,
     /// `Unit` when it returns nothing.

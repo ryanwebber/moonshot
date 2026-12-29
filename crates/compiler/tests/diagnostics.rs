@@ -100,19 +100,20 @@ fn chain(states: usize) -> String {
 }
 
 /// A job's resume word holds its restart point's number, which stays below `JSNEW`: 8191 points
-/// compile, and the 8192nd is an error at the state that has it, never a word that wraps.
+/// compile, `MAIN.start` and `main` among them, and the 8192nd is an error at the state that has
+/// it, never a word that wraps.
 #[test]
 fn a_job_has_at_most_8191_restart_points() {
-    assert_eq!(render(&chain(8190)), "");
-    let rendered = render(&chain(8191));
+    assert_eq!(render(&chain(8189)), "");
+    let rendered = render(&chain(8190));
     assert_eq!(
         rendered,
         indoc! {"
             error[E0817]: the job `MAIN` has 8192 restart points, and a job has at most 8191
-                --> main.moon:8192:7
+                --> main.moon:8191:7
                  |
-            8192 | state s8191 () { done; }
-                 |       ^^^^^ `s8191` is the first state past them
+            8191 | state s8190 () { done; }
+                 |       ^^^^^ `s8190` is the first state past them
                  |
                  = note: a restart point is each state's entry, arms and waits too: its number is the job's resume word, which stays below `JSNEW`, 8192
 

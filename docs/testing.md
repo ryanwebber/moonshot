@@ -88,8 +88,8 @@ cargo test
 - **`crates/harness/tests/runtime.rs`**: the runtime in `runtime/`, on hand-written programs in
   `tests/runtime/` ([runtime.md](runtime.md) section 7). Its GOJAM sweep forces a restart at one
   cycle a run. By default it runs a smoke test: every 64th cycle, and 4 cycles either side of each
-  hit of a restart-path label (`ENDRSTRT`, `SAVE`, `PHSCHNGX`, `TASKOVER`, `ENDOFJOB`) in an
-  undisturbed run. Set `MOONSHOT_SWEEP=full` to run every cycle; CI does. The harness's
+  hit of a restart-path label (`sweep::NEAR`: `RSTGO`, `SAVE`, `OWNWORD`, `SLEEPJOB`, `CHANJOB`,
+  `TMRLINK`, `T3RUPT`, `TASKOVER`, `ENDOFJOB`) in an undisturbed run. Set `MOONSHOT_SWEEP=full` to run every cycle; CI does. The harness's
   `sweep::cycles` picks the cycles, for any other sweep.
 - **`example::<name>`**: each program in `examples/` is a program test that must also compile
   with no warnings and run to an `expect:` result or `$tests::pass`; an example that quotes its build report

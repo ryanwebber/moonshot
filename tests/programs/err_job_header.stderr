@@ -1,0 +1,31 @@
+error[E0201]: a job has no field `colour`
+ --> tests/programs/err_job_header.moon:7:25
+  |
+7 | job COLOUR(priority: 3, colour: 2) {
+  |                         ^^^^^^ not a field
+  |
+  = help: its fields are `priority` and `on_error`
+
+error[E0202]: `priority` is given twice
+  --> tests/programs/err_job_header.moon:11:24
+   |
+11 | job TWICE(priority: 3, priority: 4) {
+   |                        ^^^^^^^^ given again here
+
+error[E0203]: `NOPRI` has no `priority`
+  --> tests/programs/err_job_header.moon:15:5
+   |
+15 | job NOPRI(on_error: OnError::Abort) {
+   |     ^^^^^ a job runs at the priority its header gives
+   |
+   = help: give it one from 1 to 31, higher first: `job NOPRI(priority: 20)`
+
+error[E0125]: a job's `on_error` must be a variant of `OnError`
+  --> tests/programs/err_job_header.moon:19:32
+   |
+19 | job ERR(priority: 2, on_error: 1) {
+   |                                ^ not `OnError::…`
+   |
+   = help: write `OnError::Restart`, `OnError::Abort` or `OnError::Continue`
+
+error: could not compile: 4 errors

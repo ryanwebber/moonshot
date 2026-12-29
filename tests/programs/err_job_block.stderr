@@ -1,0 +1,17 @@
+error[E0901]: `K` is a `const` in the block of `ROD`
+ --> tests/programs/err_job_block.moon:7:11
+  |
+7 |     const K: int = 1;
+  |           ^ a job's block holds only its states and subs
+  |
+  = help: declare it outside the job
+
+error[E0901]: `main` in the block of `ROD` takes a name its module has already
+  --> tests/programs/err_job_block.moon:13:11
+   |
+13 |     state main () {
+   |           ^^^^ a name the block can see
+   |
+   = help: give this one another name
+
+error: could not compile: 2 errors

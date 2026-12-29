@@ -55,8 +55,8 @@ fn run(name: &str, script: &Script) -> Option<Observation> {
     }
 }
 
-/// Adaptation 4: the program's T5RUPT task runs every period, and on after a restart. Luminary's
-/// restart hands T5RUPT back to DAPIDLER, which only idles.
+/// T5 dispatch (adapted/t5disp.agc): the program's T5RUPT task runs every period, and on after a
+/// restart. Luminary's restart hands T5RUPT back to DAPIDLER, which only idles.
 #[test]
 fn the_t5rupt_task_runs_on_after_a_restart() {
     let gojam = cycles(0.2);
@@ -103,8 +103,9 @@ fn channel_at_end(observation: &Observation, channel: u16) -> u16 {
     }
 }
 
-/// Adaptation 5: a software restart (a 1202 through BAILOUT) re-issues the engine-on discrete and
-/// THRUST DRIVE. Luminary's software restart skips SETINFL and clears THRUST DRIVE.
+/// The latch (adapted/latch.agc): a software restart (a 1202 through BAILOUT) re-issues the
+/// engine-on discrete and THRUST DRIVE. Luminary's software restart skips SETINFL and clears
+/// THRUST DRIVE.
 #[test]
 fn a_software_restart_keeps_the_engine_latched() {
     let script = Script::to_exit().read("BOOTS").read("BAILS");

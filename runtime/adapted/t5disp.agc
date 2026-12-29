@@ -1,6 +1,6 @@
 # Copyright:	Public domain.
 # Filename:	t5disp.agc
-# Purpose:	Adaptation 4: T5RUPT dispatch to a program task (semantics.md 8.2).
+# Purpose:	T5RUPT dispatch to a program task (semantics.md 8.2).
 #		In Luminary the DAP owns T5RUPT: each DAP routine sets T5ADR and
 #		TIME5 for the next, and a restart puts T5ADR back to DAPIDLER, which
 #		Luminary's DAP start-up then took over. The runtime has no DAP, so
@@ -9,11 +9,11 @@
 #		The runtime keeps the program's task as a 2CADR in T5PROG (+0 for
 #		none) and its period as a TIME5 setting in T5TIME, in unswitched
 #		erasable that a restart leaves alone. T5ADR always holds T5DISP:
-#		STARTSB1 sets it on every restart, where Luminary set DAPIDLER, and
-#		the TIME5 it sets brings the first T5RUPT within 30 ms. Each T5RUPT,
-#		T5DISP sets TIME5 for the next period and calls the task, or with no
-#		task waits 100 ms as DAPIDLER did. A fresh start forgets the task
-#		(T5CLEAR).
+#		every restart sets it (RSTHW, sched/restart.agc), where Luminary set
+#		DAPIDLER, and the TIME5 it sets brings the first T5RUPT within 30 ms.
+#		Each T5RUPT, T5DISP sets TIME5 for the next period and calls the
+#		task, or with no task waits 100 ms as DAPIDLER did. A fresh start
+#		forgets the task (T5CLEAR).
 #
 #		The task runs in interrupt context, entered with the BBANK of its
 #		2CADR, and ends with TCF RESUME.
