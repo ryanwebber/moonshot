@@ -1179,8 +1179,8 @@ job COUNTER (priority: 5) {
 - **One writer.** Every store to a `var` is in one job's or one task's code, reached from its
   root (8.1, 8.2), and a second one that stores to it is an error (E0905). Each task is a writer
   of its own. The others only read it.
-- **Initialised once.** Its first value is a literal, a `const`, or minus either, so for now its
-  type is a number or a `bool` (E0125 otherwise). The fresh start gives it that value
+- **Initialised once.** Its first value is a literal, a `const`, or minus either, or a record,
+  `vec`, `Some` or `None` built of them (E0125 otherwise). The fresh start gives it that value
   (`PROGINIT`, before `MAIN` starts). After that it keeps its value across
   restarts. A program that needs a fresh value sets it itself.
 - **Writes are transactional.** The writer reads and writes a working copy of its own, which each
@@ -1190,9 +1190,10 @@ job COUNTER (priority: 5) {
   entry loads the copy again. Each `var` costs its words in erasable, and its writer's copy as
   many again; both count toward E0818 and show in the build report.
 - **Reads are never torn.** Jobs switch only at yields (8.1), and saves run with interrupts
-  inhibited, so a job never reads a `var` halfway through a job's save. A task's end save can come
-  between any two instructions, so a job reads a `var` a task writes in one go. A `var`'s first
-  value is a literal, so it's one or two words, read with one `DCA`, which nothing interrupts.
+  inhibited, so a job never reads a `var` halfway through a job's save, however long it is. A
+  task's end save can come between any two instructions, so a job reads a `var` a task writes in
+  one go: such a `var` is one or two words (E0919 otherwise), read with one `DCA`, which nothing
+  interrupts. A record a task writes is two `var`s, or one written by a job.
 - **A `requires` doesn't read one** (E0810, section 6.5): the `var` can change between the check
   and the state's run.
 - **Range facts are per read.** A branch on a `var` refines only the value that branch read, not
@@ -1633,7 +1634,7 @@ part of a program is always visible and stays small.
 | `job` / `start` | a job table row (priority, slot, resume table) and a resume word; a start writes `JSNEW` there in a save |
 | `task` / `schedule` | a task table row and a timer entry, armed in a save, and run from T3RUPT (`TASKNEXT`); an arm of a task some program lists does nothing unless the selected program lists it |
 | a task's stores to shared data | two copies and a selector word, flipped with one `TS` at the end of the task |
-| a job's read of multi-word shared data written at interrupt level | `INHINT` … `RELINT`, inserted by the compiler |
+| a job's read of shared data written at interrupt level | one `DCA`: a `var` a task writes is at most two words |
 | `program` / `$program::select` | a program table row (number, membership bit, abort row) and each root's membership mask; a select is `SELECTP` in the save: the selected-program word and `MODREG`, then stops and starts |
 | `noun`, `verb` | pinball noun tables and extended-verb dispatch |
 | `alarm` and the error policies | `ALARM`, `BAILOUT`, and on `abort` `ABTSTGA` and `ABTGO`, as `goto abort` |
@@ -1958,10 +1959,11 @@ state rod_hold (commanded: Cmd, clicks_seen: int) {
     let cmd = saturate((commanded + CLICK * new_clicks) as Cmd);
 
     // Two words written at interrupt level: the compiler reads them untorn, together.
-    let measured = match altitude_rate {
-        Some(v) => v,
-        None    => { alarm(ALM_RADAR_DATA_BAD); cmd }   // no data: zero rate error, hold weight
-    };
+    var measured: Rate = cmd;                 // no data: zero rate error, hold weight
+    match altitude_rate {
+        Some(v) => { measured = v; }
+        None    => { alarm(ALM_RADAR_DATA_BAD); }
+    }
 
     // a = (cmd − measured) / τ + g;  thrust = mass × a
     let err = saturate(cmd - measured);                         // Rate
@@ -1994,7 +1996,7 @@ What the compiler checks in this program:
   throttling range. One runtime check remains, and the build report lists it: adding
   `LUNAR_G` to the saturated acceleration.
 - **One writer per shared variable.** `altitude_rate` is written only in the interrupt context.
-  It's two words (the `Option` and the rate), so the job reads it with interrupts inhibited, and
+  It's two words (the `Option` and the rate), so the job reads it with one `DCA`, and
   the task's store is double-buffered, so a restart can't leave it half written. The
   rate and its validity are one variable, so they can't disagree. When P66 ends and nothing in
   the next program writes it, it is to become `None` (8.3, not built yet).

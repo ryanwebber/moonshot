@@ -2876,7 +2876,9 @@ impl<'ast> Resolver<'_, 'ast> {
                     name: self.interner.intern(&field.name),
                     span: field.span,
                 },
-                ast::ExprKind::Record { ty, fields } => self.resolve_record(scope.module, ty, fields, &mut |r, e| r.resolve_expr(scope, e)),
+                ast::ExprKind::Record { ty, fields } => {
+                    self.resolve_record(scope.module, ty, fields, &mut |r, e| r.resolve_expr(scope, e))
+                }
                 ast::ExprKind::Index { base, index } => ExprKind::Index {
                     base: Box::new(self.resolve_expr(scope, base)),
                     index: Box::new(self.resolve_expr(scope, index)),
@@ -3926,7 +3928,12 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// `[x, y, z]`: a `vec` has exactly three components, each resolved by `value`.
-    fn resolve_vector(&mut self, components: &[ast::Expr], span: Span, value: &mut impl FnMut(&mut Self, &ast::Expr) -> Expr) -> ExprKind {
+    fn resolve_vector(
+        &mut self,
+        components: &[ast::Expr],
+        span: Span,
+        value: &mut impl FnMut(&mut Self, &ast::Expr) -> Expr,
+    ) -> ExprKind {
         let resolved: Vec<Expr> = components.iter().map(|c| value(self, c)).collect();
         match <Box<[Expr; 3]>>::try_from(resolved.into_boxed_slice()) {
             Ok(components) => ExprKind::Vector(components),
@@ -3942,7 +3949,13 @@ impl<'ast> Resolver<'_, 'ast> {
     /// `R { f: e, … }`: every field of the record type `R`, each once, in any order, each value
     /// resolved by `value`. The values are resolved whatever is wrong with the fields, for the
     /// errors in them.
-    fn resolve_record(&mut self, module: ModuleId, name: &ast::Ident, inits: &[ast::FieldInit], value: &mut impl FnMut(&mut Self, &ast::Expr) -> Expr) -> ExprKind {
+    fn resolve_record(
+        &mut self,
+        module: ModuleId,
+        name: &ast::Ident,
+        inits: &[ast::FieldInit],
+        value: &mut impl FnMut(&mut Self, &ast::Expr) -> Expr,
+    ) -> ExprKind {
         let ty = self.resolve_type(
             module,
             &ast::TypeRef {

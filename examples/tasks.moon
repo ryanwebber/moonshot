@@ -11,11 +11,14 @@
 // back, both with the job's next save. A periodic task stays on its grid, `t` and then every `p`
 // on from it, until it's disarmed; a one-shot one runs once and is disarmed by its end.
 // `$task::schedule_at(which: T, time: t)` (re)schedules a one-shot task. A task is a writer of its
-// own: the module-level `var`s it stores to are its, and jobs only read them.
+// own: the module-level `var`s it stores to are its, and jobs only read them. A `var` can be a
+// record, `vec` or `Option`, with a first value built of literals and `const`s, but one a task
+// writes is at most two words (E0919 otherwise), which a job reads with one `DCA`: no interrupt
+// comes between its words, so the job never sees half of a task's end.
 //
 // Here `SAMPLE` counts every 2 cs into `samples`, from when `main` arms it, and disarms itself at
-// 5. `MARK`, scheduled 5 cs on, notes the count when it runs: 3, for the runs due at 0, 2 and
-// 4 cs, since the timer runs whatever is due in order of due time, however late it runs them.
+// 5. `MARK`, scheduled 5 cs on, notes the count in `mark` when it runs: `Some(3)`, for the runs
+// due at 0, 2 and 4 cs, since the timer runs whatever is due in order of due time, however late it runs them.
 // `main` waits until both are done, and checks.
 //
 // `moonshot report examples/tasks.moon` shows the tasks' part of erasable on one line, since they
@@ -24,23 +27,23 @@
 // working copies of the `var`s they write.
 //
 //     Checks remaining: 2 (0 removed)
-//       examples/tasks.moon:47:29 in SAMPLE.run: overflow in `samples + 1` (alarm 03001)
+//       examples/tasks.moon:50:29 in SAMPLE.run: overflow in `samples + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
-//       examples/tasks.moon:63:43 in main: overflow in `now + 5cs` (alarm 03001)
+//       examples/tasks.moon:66:43 in main: overflow in `now + 5cs` (alarm 03001)
 //         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/tasks.moon:64:5 in main
-//     Erasable: 83 of 626 words: 23 in workspaces, 37 for the scheduler, 4 for vars and their working copies, 19 for tests
-//       MAIN: 43 words: 18 in workspaces, 25 for the scheduler, 0 for working copies
-//       tasks (SAMPLE, MARK): 18 words: 5 in workspaces, 11 for the scheduler, 2 for working copies
+//         examples/tasks.moon:67:5 in main
+//     Erasable: 88 of 626 words: 26 in workspaces, 37 for the scheduler, 6 for vars and their working copies, 19 for tests
+//       MAIN: 44 words: 19 in workspaces, 25 for the scheduler, 0 for working copies
+//       tasks (SAMPLE, MARK): 21 words: 7 in workspaces, 11 for the scheduler, 3 for working copies
 //
 // The examples test checks this report is still what the compiler says.
 
 type Count = int in 0 .. 100;
 
 var samples: Count = 0;     // SAMPLE's
-var at_mark: Count = 0;     // MARK's
+var mark: Option<Count> = None;    // MARK's: `None` until it runs
 
 task SAMPLE (every: 2cs) {
     sub run() {
@@ -53,7 +56,7 @@ task SAMPLE (every: 2cs) {
 
 task MARK {
     sub run() {
-        at_mark = samples;
+        mark = Some(samples);
     }
 }
 
@@ -67,9 +70,14 @@ state main () {
 state check () {
     let n = samples;
     $tests::set_raw(slot: 0, value: n as int);
-    $tests::set_raw(slot: 1, value: at_mark as int);
-    if n != 5 or at_mark != 3 {
-        goto $tests::fail(code: 1);
+    match mark {
+        Some(m) => {
+            $tests::set_raw(slot: 1, value: m as int);
+            if n == 5 and m == 3 {
+                goto $tests::pass;
+            }
+        }
+        None => {}
     }
-    goto $tests::pass;
+    goto $tests::fail(code: 1);
 }

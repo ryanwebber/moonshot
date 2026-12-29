@@ -211,8 +211,8 @@ enum ExprKind {
   `ProgramId`): its number, its `abort`, `P00` when the header names none, and the jobs and tasks
   it lists; `P00` is the prelude's.
 - A module-level `var` is a `Global`, resolved after the `const`s: its first value is what a
-  `const`'s may be (E0125), so its type is a number or a `bool`, and `typeck` folds it the same
-  way. A name in a body that isn't a local and names one is `ExprKind::Global`, which an
+  `const`'s may be, or a record, `vec`, `Some` or `None` built of such values (E0125), and
+  `typeck` folds each part the same way. A name in a body that isn't a local and names one is `ExprKind::Global`, which an
   assignment can target as a whole. A state's `requires` can't read one or make a request,
   itself or through a sub it calls (E0810).
 
@@ -456,7 +456,8 @@ reports is about paths.
   `Stmt::Request` on its operand.
   A read of a module-level `var` is `Rvalue::Global` into a slot, and an assignment to one a
   `Stmt::StoreGlobal`: MIR doesn't say which words they touch, since only lowering knows which
-  root writes it. Its first value is `Global.init`, a constant.
+  root writes it. Its first value is `Global.init`, the constants of its parts, each at its word
+  offset (the words none covers are +0).
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing
   reaches. That keeps the CFG well formed without a special case for dead code.
 - Falling off the end of a body is a block ending in `Unreachable` at the closing brace. If
@@ -823,8 +824,8 @@ with `CAF` from the pool, and erasable with `CAE`.
   is in its own row, and only a state has checkpoints and save routines;
 - a body touches only its own job's request words, of a kind the job makes and a word below
   `request_words`; only a `var`'s writer has a working copy and touches it; a `var` is written
-  only in its writer's save routines; a `var`'s first value is a constant of its words, and its
-  writer is a job.
+  only in its writer's save routines; a `var`'s first value is constants that fill its words,
+  and its writer is a job.
 
 **Dump** of `main`. Each body's header gives its frame size in words, and the sum of its
 instructions' costs. `EXTEND` is shown with the instruction it prefixes, and counted in its
@@ -896,8 +897,8 @@ program must (docs/runtime.md section 3); emit fills in:
   `RQSnnnn` for starts and `RQTnnnn` for stops, if it makes them), its `JOBTAB` row, its word of
   `JOBPOL` (its `on_error`), and its resume table (`Rnnnn`, a `2CADR` a point).
 - Each module-level `var` (`GVnnnn`) and its writer's working copy (`GWnnnn`), and `PROGINIT`,
-  which the fresh start runs: it gives each `var` its first value (`CAF`/`TS`, or `DCA`/`DXCH`)
-  and does `TCF SWRETURN`.
+  which the fresh start runs: it gives each `var` its first value, a word (`CAF`/`TS`) or two
+  (`DCA`/`DXCH`) at a time, and does `TCF SWRETURN`.
 - The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.

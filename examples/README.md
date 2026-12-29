@@ -47,7 +47,8 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   with one writer, `on_error: OnError::Continue`, and the build report's erasable by job.
 - [tasks.moon](tasks.moon): tasks, which the timer runs when they're due: a periodic one armed
   with `$core::arm` that counts into a module-level `var` and disarms itself, a one-shot one
-  scheduled with `$task::schedule_at`, the order they run in, and the tasks' part of erasable.
+  scheduled with `$task::schedule_at` that stores an `Option`, the order they run in, the two
+  words a task's `var` can be, and the tasks' part of erasable.
 - [programs.moon](programs.moon): programs, which jobs run together: P63 and P64 with a select
   between them, the engine as an output with one writer in each, and an abort into a `SAFE`
   program whose job shuts the engine down and selects `P00`.

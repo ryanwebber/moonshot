@@ -1342,10 +1342,11 @@ built-in it makes, and each header argument with its declaration.
 3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks and the
    error for a task's `Restart` (2.4), and staged task stores (4.3), `examples/tasks.moon`.
 
-   As built, `@asm` has no `writes:` yet, so there are no channels to count toward one writer,
-   and a module-level `var` holds at most 2 words (its initialiser is a literal), which a job
-   reads with one `DCA`, so no read needs `INHINT` yet: the untorn read of a longer one comes with
-   module-level records and vecs, and its test with it. A `run` that commits an action is an error
+   As built, `@asm` has no `writes:` yet, so there are no channels to count toward one writer.
+   A module-level `var` can be a record, `vec` or `Option` (its first value built of literals and
+   `const`s, which `PROGINIT` stores word by word), but one a task writes is at most 2 words
+   (E0919), which a job reads with one `DCA`, so no read needs `INHINT`: a job's save publishes
+   under `INHINT`, so a longer `var` a job writes reads untorn without it. A `run` that commits an action is an error
    (E0906) like one that's `once`. Arming in the past arms at now (4.3), and `TASKNEXT` catches a
    task up at most 4 periods before it starts the grid again at now, so a long restart can't keep
    T3RUPT stepping; a disarm after an arm of one task before a save is E0910, as E0904 is for jobs.

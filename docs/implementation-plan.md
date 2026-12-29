@@ -258,37 +258,33 @@ to get exactly right.
 
 ## Phase 4: jobs, tasks, shared data, yield
 
-> **Design open (27 Dec 2026).** How a program declares and starts jobs and tasks has no settled
-> design. Semantics section 8 (`job { … }`, `start`, `task`) is a starting point, not a decision.
-> Ryan would rather a standard library call replace special syntax and keywords where it can
-> (for example starting a job as a call into `$job::`, with its priority and error policy as
-> arguments), as with the programs, nouns and verbs of phase 7. Settle both in one proposal,
-> reviewed by Ryan, before this phase starts. What the runtime must guarantee doesn't change
-> with the syntax: a journaled start, one restart group per job, priority checks, the context
-> analysis.
+docs/proposals/jobs-and-scheduler.md (accepted, 28 Dec 2026) settles the design: `job`, `task`
+and `program` are declarations, on a scheduler of our own (runtime/sched/) in place of
+Luminary's Executive and Waitlist, and starting, stopping, arming and selecting are `<stdlib>`
+calls (`$core::start`, `$core::arm`, `$program::select`). Its section 10 is this phase's order
+of work, step by step, with what each step built.
 
-- `job`, `start`
-  (journaled), priority checks at suspension points and loop back-edges, and
-  test programs with no `program`.
-- Waits (`wait` and `wait_until`, built in phase 3 as states, state exits part 3) for several
-  jobs at once: the Waitlist wake tasks.
-- `task`: periodic on its grid from nominal time, or one-shot and scheduled; re-established after
-  a restart. Its `timer:` argument (T5RUPT) waits for phase 9's DAP.
-- Module-level `var`: one writer per program; untorn reads with `INHINT`; flagwords packed per
-  writer; a task's stores staged in working copies and published by its end save.
-- **The context analysis:** which contexts reach each sub, one workspace copy per context, and
-  where tasks and verbs can't go.
-- Hardware access for the first modules (`$clock`, `$lm`, `$lr`, `$dps`), with one writer per
-  output.
-- **The abort state, whole** (semantics 6.6 and 10.2). `goto abort` and a failed check under
-  the `abort` policy end at the test runtime's `EXIT` until now. Phase 4 adds:
-  - the program's `safe:` sub, which the abort state runs, and the compile error for a program
-    that commands an output and names none;
-  - **the check that `safe:` is repeatable:** it calls only repeatable subs and makes only
-    repeatable output calls, with no `commit`. The rule is documented already; nothing enforces
-    it yet;
-  - `POODOO` and P00 after it, ending the program's other jobs, in place of `EXIT`;
-  - a restart program that GOJAMs inside `safe:` and checks the outputs end safe.
+- `job`: a job table row, a slot and a resume table; starts and stops in the save, journaled
+  through a request word; structural yield points, with W0008 for a loop with none; test programs
+  with no `program`.
+- Waits (`wait` and `wait_until`, states since phase 3) for several jobs at once, on the timer
+  list.
+- `task`: periodic on its grid from nominal time, or one-shot with `schedule_at`, armed in a save
+  and re-armed after a restart. Its `timer:` argument (T5RUPT) waits for phase 9's DAP.
+- Module-level `var`: one writer for the build (E0905), its writer's working copy, published by
+  each save; a task's stores staged and published by its end save; first values that can be
+  records, `vec`s and `Option`s. A `var` a task writes is at most two words (E0919), read untorn
+  with one `DCA`. Not yet: one writer per program for data, a select setting a writerless
+  `Option` to `None`, and `bool`s packed into flagwords.
+- **The context analysis:** each root's context (a job's, or the interrupt context for every
+  task), one workspace copy per context, and where a task's code can't go (E0906, E0909).
+- Outputs: `$dps::engine_on` and `engine_off`, with one writer per program (E0905) and only from
+  a root some program lists (E0917). `$lm`, `$lr` and the other bindings come with their hardware
+  models.
+- `program`: the program table, `$program::select` (`SELECTP`), P00, and abort: a failing root
+  ends through the abort path, which selects its program's `abort` program, whose jobs make the
+  outputs safe (E0915, E0916 for what such a job can't do). `POODOO` ends everything and
+  selects P00.
 
 **Where to focus**
 - **Concurrency errors explain both sides.** "`altitude_rate` is written by task `read_radar` and
@@ -299,11 +295,30 @@ to get exactly right.
 
 ### Checkpoint E
 
-- [ ] Example 16.4 runs, and so does 16.5 without its noun.
-- [ ] Each compile-time rule in sections 8.1 to 8.4 has a test that it rejects what it should:
-      two writers, a task with a `yield`, interpretive math in a task, and a `commit` in a
-      task.
-- [ ] A task's double-buffered store survives a sweep that GOJAMs inside the task.
+- [x] Examples 16.4 and 16.5 run, in their phase-4 form: `tests/programs/restart/ex16_4.moon`
+      and `ex16_5.moon`, restart-swept, whose headers list what was left out (16.4's `vec<dp>`
+      and interpretive gravity, for phase 6; 16.5's noun, for phase 7; timing annotations, for
+      phase 5; hardware bindings, as test subs) and why. 16.4 in full is Checkpoint G's.
+- [x] Each compile-time rule in sections 8.1 to 8.4 has a test that it rejects what it should:
+  - two writers: `err_two_writers`, `err_two_writers_task`, and of an output
+    `err_two_output_writers` (E0905);
+  - a task that yields or waits: a task's code is subs, which can't `goto` or be `done`
+    (`err_task_waits`), and has no yield point (`a_task_never_yields`); a `run` with parameters,
+    a result, a caller, a committed action or `once` (`err_task_run`, E0906); `RELINT` in a
+    task's code (`err_relint_in_task`, E0909); a task's `OnError::Restart`
+    (`err_task_restart`, E0907); a `var` a task writes that one `DCA` can't read
+    (`err_task_var_too_long`, E0919);
+  - a `commit` in a task: `err_task_run` (E0906);
+  - interpretive math in a task: there's no interpretive code until phase 6, so this moves to
+    Checkpoint G;
+  - the declarations: `err_job_header`, `err_job_priority`, `err_job_block`, `err_task_block`
+    (E0901), `err_job_start` (E0902), `err_job_handle`, `err_task_handle` (E0903),
+    `err_job_scope`, `err_start_and_stop` (E0904), `err_arm_and_disarm` (E0910),
+    `err_schedule_at_periodic` (E0908), `err_var_value` (E0125), `err_requires_var` (E0810),
+    `err_erasable_jobs` (E0818), and `warn_loop_without_yield` (W0008).
+- [x] A task's double-buffered store survives a sweep that GOJAMs inside the task
+      (`tests/programs/restart/task_staged.moon`), and a runtime that doesn't redo a task's
+      end save fails it (`the_sweep_fails_a_task_whose_end_save_is_not_redone`).
 
 ---
 
@@ -342,6 +357,7 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 
 - [ ] The servicer example (16.4) runs with real `vec<dp>` arithmetic, and the Rust model agrees
       with it.
+- [ ] Interpretive math in a task is a compile error, with a test that it rejects it (3.4).
 - [ ] The push-down check rejects an expression that would overflow, with a message that says
       where to split it.
 
