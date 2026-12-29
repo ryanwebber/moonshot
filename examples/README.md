@@ -44,7 +44,8 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   saves.
 - [jobs.moon](jobs.moon): several jobs at different priorities, started from `main` with
   `$core::start`, each ending with `done`; yields and waits between them, a module-level `var`
-  with one writer, `on_error: OnError::Continue`, and the build report's erasable by job.
+  with one writer, a record with a first value, `on_error: OnError::Continue`, and the build
+  report's erasable by job.
 - [tasks.moon](tasks.moon): tasks, which the timer runs when they're due: a periodic one armed
   with `$core::arm` that counts into a module-level `var` and disarms itself, a one-shot one
   scheduled with `$task::schedule_at` that stores an `Option`, the order they run in, the two

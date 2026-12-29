@@ -17,35 +17,38 @@
 //
 // A module-level `var` is how jobs share data. It has one writer (a second is an error), which
 // works on a copy of its own: every reader sees what the writer's last save committed, and a
-// restart drops what the writer stored since. A `requires` can't read one.
+// restart drops what the writer stored since. A `requires` can't read one. A `var` may be a
+// record, as `descent` is, a `vec` or an `Option`, and starts at its first value.
 //
-// Here `GUIDANCE` brings the altitude down in four steps, one every 2 cs, and `DISPLAY`, at a
-// lower priority, polls it until it reaches 1100. The last reading is below the low-altitude
-// limit, so `DISPLAY`'s check raises 01406, and the job goes on to report it.
+// Here `GUIDANCE` brings the altitude down in four steps of `descent.rate`, one every 2 cs, and
+// `DISPLAY`, at a lower priority, polls it until it reaches 1100. The last reading is below the
+// low-altitude limit, so `DISPLAY`'s check raises 01406, and the job goes on to report it.
 //
 // `moonshot report examples/jobs.moon` shows each job's part of erasable: its workspaces, its
 // scheduler words (resume word, save-pending word, restart count, slot, and the words its requests
 // take), and its working copies:
 //
 //     Checks remaining: 2 (1 removed)
-//       examples/jobs.moon:52:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
+//       examples/jobs.moon:55:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
 //         range analysis can't prove the condition holds
-//       examples/jobs.moon:61:20 in GUIDANCE.descend: overflow in `altitude - 100` (alarm 03001)
-//         it can be -16483..16283, and `int` holds -16383..16383
+//       examples/jobs.moon:65:39 in GUIDANCE.descend: overflow in `d.altitude + d.rate` (alarm 03001)
+//         it can be -32766..32766, and `int` holds -16383..16383
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/jobs.moon:63:13 in GUIDANCE.descend, reads `step` in place
-//         examples/jobs.moon:78:13 in DISPLAY.show
-//     Erasable: 101 of 626 words: 21 in workspaces, 59 for the scheduler, 2 for vars and their working copies, 19 for tests
+//         examples/jobs.moon:67:13 in GUIDANCE.descend, reads `step` in place
+//         examples/jobs.moon:82:13 in DISPLAY.show
+//     Erasable: 108 of 626 words: 26 in workspaces, 59 for the scheduler, 4 for vars and their working copies, 19 for tests
 //       MAIN: 20 words: 0 in workspaces, 20 for the scheduler, 0 for working copies
-//       GUIDANCE: 31 words: 11 in workspaces, 19 for the scheduler, 1 for working copies
-//       DISPLAY: 29 words: 10 in workspaces, 19 for the scheduler, 0 for working copies
+//       GUIDANCE: 35 words: 14 in workspaces, 19 for the scheduler, 2 for working copies
+//       DISPLAY: 31 words: 12 in workspaces, 19 for the scheduler, 0 for working copies
 //
 // The examples test checks this report is still what the compiler says.
 
 const ALM_LOW_ALTITUDE: int = 0o1406;
 
-var altitude: int = 1500;           // written by GUIDANCE
+// The lander's descent, which GUIDANCE writes: a record, which starts at its first value.
+type Descent = { altitude: int, rate: int };
+var descent: Descent = Descent { altitude: 1500, rate: -100 };
 
 // The low-altitude advisory: an alarm, which the job's `on_error` decides about.
 sub advise(h: int) {
@@ -58,7 +61,8 @@ job GUIDANCE (priority: 25) {
     }
 
     state descend (step: int) {
-        altitude = altitude - 100;
+        let d = descent;
+        descent = Descent { altitude: d.altitude + d.rate, rate: d.rate };
         if step < 4 {
             goto wait(for: 2cs) then goto descend(step: step + 1);
         }
@@ -73,7 +77,7 @@ job DISPLAY (priority: 10, on_error: OnError::Continue) {
     }
 
     state show () {
-        let h = altitude;
+        let h = descent.altitude;
         if h > 1100 {
             goto wait(for: 1cs) then goto show;
         }
