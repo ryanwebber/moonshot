@@ -18,12 +18,12 @@ use crate::{
     exits::Returns,
     guard,
     hir::{
-        self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Guard, Hir, LocalId, LocalKind, LogicOp,
+        self, ArithMode, ArithOp, CmpOp, Conversion, ExprKind, FnId, FnKind, Guard, Hir, LocalId, LocalKind, LogicOp, Owner,
         PatternKind, StmtKind, UnOp,
     },
     mir::{
-        self, Block, BlockId, Body, BodyId, Cond, Const, InPlace, Mir, Operand, Part, Place, RequiresCheck, Rvalue, SlotDecl,
-        SlotId, SlotKind, Stmt, Terminator,
+        self, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, InPlace, Mir, Operand, Part, Place, RequiresCheck, Rvalue,
+        SlotDecl, SlotId, SlotKind, Stmt, Terminator,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types},
@@ -72,6 +72,16 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
             start: body_of[job.start],
         })
         .collect();
+    let tasks = hir
+        .tasks
+        .iter()
+        .map(|task| mir::Task {
+            name: task.name,
+            every: task.every(),
+            on_error: task.on_error(),
+            run: body_of[task.run],
+        })
+        .collect();
     let globals = hir
         .globals
         .iter()
@@ -91,6 +101,7 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
         body_of,
         jobs,
         main: hir.main,
+        tasks,
         requires_checks,
         globals,
     }
@@ -194,8 +205,9 @@ fn build_body(
         in_place: b.in_place,
     };
 
+    let is_run = matches!(f.owner, Some(Owner::Task(task)) if hir.tasks[task].run == id);
     let body = Body {
-        kind: f.kind.into(),
+        kind: if is_run { BodyKind::Run } else { f.kind.into() },
         origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
         owner: f.owner,
@@ -1081,13 +1093,20 @@ impl Builder<'_> {
             } if self.types.lane_num(operand.ty) == self.types.lane_num(e.ty) => Some(self.value(operand)),
             ExprKind::Variant { of, variant } => Some(Operand::Const(Const::Enum(*of, *variant))),
             ExprKind::Job(job) => Some(Operand::Const(Const::Job(*job))),
-            ExprKind::Request { request, job } => {
-                let job = self.value(job);
+            ExprKind::Task(task) => Some(Operand::Const(Const::Task(*task))),
+            ExprKind::Request { request, target } => {
+                let target = self.value(target);
                 self.push(Stmt::Request {
                     request: *request,
-                    job,
+                    target,
                     span: e.span,
                 });
+                None
+            }
+            ExprKind::Arm { task, at } => {
+                let task = self.value(task);
+                let at = self.value(at);
+                self.push(Stmt::Arm { task, at, span: e.span });
                 None
             }
             ExprKind::None => match self.types.get(e.ty) {
@@ -1159,6 +1178,7 @@ impl Builder<'_> {
             | ExprKind::Bool(_)
             | ExprKind::Variant { .. }
             | ExprKind::Job(_)
+            | ExprKind::Task(_)
             | ExprKind::Local(_)
             | ExprKind::Field { .. }
             | ExprKind::Component { .. } => Rvalue::Use(self.value(e)),
@@ -1246,7 +1266,11 @@ impl Builder<'_> {
                 self.current = join;
                 return;
             }
-            ExprKind::SetRaw { .. } | ExprKind::Alarm(_) | ExprKind::Check { .. } | ExprKind::Request { .. } => {
+            ExprKind::SetRaw { .. }
+            | ExprKind::Alarm(_)
+            | ExprKind::Check { .. }
+            | ExprKind::Request { .. }
+            | ExprKind::Arm { .. } => {
                 unreachable!("this has no value")
             }
             ExprKind::Literal(_)

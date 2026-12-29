@@ -19,8 +19,8 @@ use syntax::{
 use crate::{
     TEST_WORDS,
     hir::{
-        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, ExitIdx, Expr, ExprKind, FieldValue, FnId,
-        Function, GlobalId, Guard, Hir, JobField, Local, LocalId, LocalKind, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, ExitIdx, Expr, ExprKind, Field, FieldValue,
+        FnId, Function, GlobalId, Guard, Hir, Local, LocalId, LocalKind, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
@@ -91,13 +91,21 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         .const_value(value, name, ty);
         hir.globals[id].value = value;
     }
-    // A job's header, which names only `const`s.
-    for job in hir.jobs.iter_mut() {
-        let name = job.name;
+    // The jobs' and tasks' headers, which name only `const`s.
+    let jobs = hir.jobs.iter_mut().map(|job| {
         let fields = [
-            (JobField::Priority, Some(&mut job.priority)),
-            (JobField::OnError, job.on_error.as_mut()),
+            (Field::Priority, Some(&mut job.priority)),
+            (Field::OnError, job.on_error.as_mut()),
         ];
+        (job.name, fields)
+    });
+    let tasks = hir.tasks.iter_mut().map(|task| {
+        (
+            task.name,
+            [(Field::Every, task.every.as_mut()), (Field::OnError, task.on_error.as_mut())],
+        )
+    });
+    for (name, fields) in jobs.chain(tasks) {
         for (field, header) in fields {
             let Some(header) = header else { continue };
             let placeholder = Expr {
@@ -200,8 +208,10 @@ enum Place {
     Component(TyId),
     /// A value of an exit of the state being checked: `exit name(value: …)`.
     ExitValue { exit: Symbol, name: Symbol },
-    /// A field in a job's header: `job ROD(priority: …)`.
-    JobField { job: Symbol, field: JobField },
+    /// A field in a job's or a task's header: `job ROD(priority: …)`.
+    Header { owner: Symbol, field: Field },
+    /// When `$core::arm` arms its task for: `$core::arm(T, at: …)`.
+    ArmAt,
 }
 
 /// What a literal takes its type from (semantics 2.3), a quotient its scale (3.1), and `None`
@@ -268,8 +278,8 @@ impl Checker<'_> {
                     let init = self.value(init, self.hint(ty));
                     self.coerce(init, ty, Place::Let(self.locals[local].name))
                 };
-                if self.locals[local].kind == LocalKind::Var && self.locals[local].ty == TyId::JOB {
-                    self.error(handle_held(self.locals[local].span, "a `var`"));
+                if self.locals[local].kind == LocalKind::Var && self.locals[local].ty.is_handle() {
+                    self.error(handle_held(self.locals[local].span, "a `var`", self.locals[local].ty));
                 }
                 StmtKind::Let { local, init }
             }
@@ -473,7 +483,8 @@ impl Checker<'_> {
             Place::Payload(option) => format!("`{}` holds `{ty}`", self.types.display(option)),
             Place::Component(vec) => format!("a component of `{}` is `{ty}`", self.types.display(vec)),
             Place::ExitValue { exit, name } => format!("value `{}` of exit `{}` is `{ty}`", self.name(name), self.name(exit)),
-            Place::JobField { job, field } => format!("`{}`'s `{}` is `{ty}`", self.name(job), field.name()),
+            Place::Header { owner, field } => format!("`{}`'s `{}` is `{ty}`", self.name(owner), field.name()),
+            Place::ArmAt => format!("`$core::arm`'s `at` is `{ty}`"),
         }
     }
 
@@ -502,7 +513,8 @@ impl Checker<'_> {
             Place::Payload(option) => format!("the value of `{}` {is_in}", self.types.display(option)),
             Place::Component(vec) => format!("the components of `{}` are {has}", self.types.display(vec)),
             Place::ExitValue { exit, name } => format!("value `{}` of exit `{}` {is_in}", self.name(name), self.name(exit)),
-            Place::JobField { job, field } => format!("`{}`'s `{}` {is_in}", self.name(job), field.name()),
+            Place::Header { owner, field } => format!("`{}`'s `{}` {is_in}", self.name(owner), field.name()),
+            Place::ArmAt => format!("`$core::arm`'s `at` {is_in}"),
         }
     }
 
@@ -689,14 +701,34 @@ impl Checker<'_> {
                 self.typed(ExprKind::Now, time, span)
             }
             ExprKind::Job(job) => self.typed(ExprKind::Job(job), TyId::JOB, span),
-            ExprKind::Request { request, job } => {
-                let job = self.value(*job, Hint::None);
-                let job = self.expect(job, TyId::JOB, format!("`{}` takes a job", request.written()));
-                if let ExprKind::Error(reported) = job.kind {
+            ExprKind::Task(task) => self.typed(ExprKind::Task(task), TyId::TASK, span),
+            ExprKind::Request { request, target } => {
+                let target = self.value(*target, Hint::None);
+                let (handle, takes) = if request.of_task() {
+                    (TyId::TASK, "a task")
+                } else {
+                    (TyId::JOB, "a job")
+                };
+                let target = self.expect(target, handle, format!("`{}` takes {takes}", request.written()));
+                if let ExprKind::Error(reported) = target.kind {
                     return error_expr(reported, span);
                 }
-                let job = Box::new(job);
-                self.typed(ExprKind::Request { request, job }, TyId::UNIT, span)
+                let target = Box::new(target);
+                self.typed(ExprKind::Request { request, target }, TyId::UNIT, span)
+            }
+            ExprKind::Arm { task, at } => {
+                let task = self.value(*task, Hint::None);
+                let task = self.expect(task, TyId::TASK, "`$core::arm` takes a task".to_string());
+                let time = self.types.time();
+                let at = self.value(*at, self.hint(time));
+                let at = self.coerce(at, time, Place::ArmAt);
+                for e in [&task, &at] {
+                    if let ExprKind::Error(reported) = e.kind {
+                        return error_expr(reported, span);
+                    }
+                }
+                let (task, at) = (Box::new(task), Box::new(at));
+                self.typed(ExprKind::Arm { task, at }, TyId::UNIT, span)
             }
             ExprKind::Check { cond, code } => {
                 let cond = self.condition(*cond);
@@ -779,8 +811,8 @@ impl Checker<'_> {
             };
             (value, ty)
         };
-        if value.ty == TyId::JOB {
-            return error_expr(self.error(handle_held(value.span, "an `Option`'s payload")), span);
+        if value.ty.is_handle() {
+            return error_expr(self.error(handle_held(value.span, "an `Option`'s payload", value.ty)), span);
         }
         if let ExprKind::Error(reported) = value.kind {
             return error_expr(reported, span);
@@ -941,10 +973,10 @@ impl Checker<'_> {
         }
     }
 
-    /// A job's header value, checked as a `const`'s.
-    fn header_value(&mut self, value: Expr, job: Symbol, field: JobField, ty: TyId) -> Expr {
+    /// A job's or a task's header value, checked as a `const`'s.
+    fn header_value(&mut self, value: Expr, owner: Symbol, field: Field, ty: TyId) -> Expr {
         let value = self.value(value, self.hint(ty));
-        let value = self.coerce(value, ty, Place::JobField { job, field });
+        let value = self.coerce(value, ty, Place::Header { owner, field });
         self.fold(value)
     }
 
@@ -1495,16 +1527,19 @@ impl Checker<'_> {
             _ if matches!(self.types.get(lhs.ty), Ty::Option(_)) => {
                 return error_expr(self.no_option_compare(op, lhs.span), span);
             }
-            _ if [&lhs, &rhs].iter().any(|side| side.ty == TyId::JOB) => {
-                let side = if lhs.ty == TyId::JOB { &lhs } else { &rhs };
+            _ if [&lhs, &rhs].iter().any(|side| side.ty.is_handle()) => {
+                let side = if lhs.ty.is_handle() { &lhs } else { &rhs };
+                let handle = if side.ty == TyId::TASK { "Task" } else { "Job" };
                 let reported = self.error(
                     Diagnostic::error(
-                        Code::JobHandle,
-                        format!("`{symbol}` can't compare `Job`s"),
+                        Code::Handle,
+                        format!("`{symbol}` can't compare `{handle}`s"),
                         side.span,
-                        "a `Job`",
+                        format!("a `{handle}`"),
                     )
-                    .with_note("a handle has no `==`: which jobs code may name is what the compiler finds, not a value it tests"),
+                    .with_note(
+                        "a handle has no `==`: which roots code may name is what the compiler finds, not a value it tests",
+                    ),
                 );
                 return error_expr(reported, span);
             }

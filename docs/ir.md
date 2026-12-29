@@ -868,9 +868,10 @@ something jumps to gets a name too (`L` and seven hex digits), and so does each 
 constant has its offset in the pool, one word or two. yaYUL takes one label a line, so
 labels with no instruction between them (an empty block, or a block at a body's entry) share
 one name. There's no overlay: every workspace has its own erasable words. `Erasable` counts what
-the program takes of its unswitched erasable (the test words, the jobs' scheduler words, the
-workspaces, the `var`s and working copies), and `Erasable::by_job` splits it by job
-(`JobErasable`: its copies' workspaces, its scheduler words, its working copies), for E0818's
+the program takes of its unswitched erasable (the test words, the jobs' and tasks' scheduler
+words, the workspaces, the `var`s and working copies), and `Erasable::by_root` splits it by root
+(`RootErasable`: each job, and the tasks together, since they share the interrupt context's
+workspace copies; its copies' workspaces, its scheduler words, its working copies), for E0818's
 notes and the build report. Later phases add,
 following architecture.md 5.8:
 - simple bank placement in phase 2;

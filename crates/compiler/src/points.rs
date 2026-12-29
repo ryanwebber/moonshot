@@ -13,12 +13,15 @@
 //!
 //! A job's own states are named for it already (`ROD.hold`). Each job other than `MAIN` has its
 //! own copy of a module's state, named for the job: `ROD::shared.entry`, `ROD::wait.entry`.
+//!
+//! A task's `run` has the same three, named for its task: `TICK.run.entry`, `TICK.run.body` (its
+//! end, once its work is done) and `TICK.run.save` (its end save).
 
 use std::collections::HashMap;
 
 use crate::{
     layout::Layout,
-    lir::{Item, Label, Lir, Row},
+    lir::{Context, Item, Label, Lir, Row},
     mir::{BodyId, BodyKind, Mir, Terminator},
     symbol::Interner,
 };
@@ -34,26 +37,30 @@ pub struct RestartPoint {
 pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner) -> Vec<RestartPoint> {
     // The save routines that enter each state are in the bodies of the states that go to it, in
     // the same job: the same state's copy in another job has its own.
-    let mut saves: HashMap<(Row, BodyId), Vec<Label>> = HashMap::new();
+    let mut saves: HashMap<(Context, BodyId), Vec<Label>> = HashMap::new();
     for source in lir.instances.iter() {
         for item in &source.items {
             if let &Item::Label(label @ Label::Save(_, block)) = item
                 && let Terminator::GotoState { state, .. } = mir.bodies[source.body].blocks[block].term
             {
-                saves.entry((source.row, state)).or_default().push(label);
+                saves.entry((source.context, state)).or_default().push(label);
             }
         }
     }
     let mut points = Vec::new();
     for (instance, body) in lir.instances.iter_enumerated() {
-        if body.kind != BodyKind::State {
+        if !matches!(body.kind, BodyKind::State | BodyKind::Run) {
             continue;
         }
         // A job's own states are already named for it (`ROD.hold`); a module's state copied into a
-        // job other than MAIN is named for the job too (`ROD::shared`).
+        // job other than MAIN is named for the job too (`ROD::shared`). A task's `run` is named
+        // for its task (`TICK.run`).
         let state = interner.get(body.name);
-        let state = match lir.jobs.iter().find(|job| job.row == body.row) {
-            Some(job) if body.row != Row::MAIN => {
+        let state = match (
+            body.context,
+            lir.jobs.iter().find(|job| Context::Job(job.row) == body.context),
+        ) {
+            (Context::Job(row), Some(job)) if row != Row::MAIN => {
                 let job = interner.get(job.name);
                 match state.strip_prefix(job) {
                     Some(rest) if rest.starts_with('.') => state.to_string(),
@@ -87,9 +94,17 @@ pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner
             format!("{state}.body"),
             &mut labels.iter().copied().filter(|l| matches!(l, Label::Checkpoint(..))),
         );
+        // A task's end saves are its run's own; a state's are in the states that go to it.
+        if body.kind == BodyKind::Run {
+            point(
+                format!("{state}.save"),
+                &mut labels.iter().copied().filter(|l| matches!(l, Label::Save(..))),
+            );
+            continue;
+        }
         point(
             format!("{state}.save"),
-            &mut saves.get(&(body.row, body.body)).into_iter().flatten().copied(),
+            &mut saves.get(&(body.context, body.body)).into_iter().flatten().copied(),
         );
     }
     points

@@ -3,7 +3,8 @@
 # Purpose:	CHKFAIL, where compiled code goes when a runtime check fails (an
 #		array index out of range, say). It does what the running root's
 #		on_error says, its word of the program's JOBPOL table, one a job
-#		row (docs/runtime.md section 7):
+#		row, or of its TASKPOL table, one a task row (docs/runtime.md
+#		section 7):
 #		0	Abort: abort the program, as a goto abort does (abort.agc),
 #			which records the code exactly once;
 #		1	Continue: record the check's code in FAILREG as ALARM does
@@ -15,9 +16,8 @@
 #			GOJAM does (RSTCHK, sched/restart.agc): the restart counts
 #			against the root, so a check that fails every time escalates
 #			to an abort with 1110, and every job runs again from its
-#			resume word.
-#		With no job running (RUNROOT +0, PROGINIT) or in a task, a failed
-#		check aborts.
+#			resume word. Never a task's: a task's on_error can't say it.
+#		With no root running (RUNROOT +0, PROGINIT), a failed check aborts.
 #
 #		FAILREG is empty after power-up, which records no alarm here. A
 #		fresh start after a restart keeps it, as Luminary does, so that it
@@ -36,13 +36,17 @@
 
 		COUNT*	$$/CHECK
 
-CHKFAIL		CCS	RUNROOT		# JOB ROW N GIVES N - 1, ITS WORD OF JOBPOL.
-		TCF	CHKJOB
+CHKFAIL		CCS	RUNROOT		# JOB ROW N GIVES N - 1, ITS WORD OF JOBPOL,
+		TCF	CHKJOB		# AND TASK -M GIVES M - 1, ITS WORD OF TASKPOL.
 		TCF	CHKABORT	# +0: NO ROOT.
-		TCF	CHKABORT	# A TASK.
+		TCF	CHKTASK
 		TCF	CHKABORT
 CHKJOB		INDEX	A
 		CA	JOBPOL
+		INDEX	A
+		TCF	CHKDISP
+CHKTASK		INDEX	A
+		CA	TASKPOL
 		INDEX	A
 		TCF	CHKDISP
 

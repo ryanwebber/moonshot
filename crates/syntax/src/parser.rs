@@ -179,6 +179,31 @@ mod tests {
     }
 
     #[test]
+    fn parses_tasks() {
+        let (module, errors) = parse_text(indoc::indoc! {"
+            task TICK(every: 2cs, on_error: OnError::Continue) {
+                sub run() {}
+            }
+            task STAMP {
+                sub run() {}
+                sub helper() {}
+            }
+        "});
+        assert!(errors.is_empty(), "{errors:?}");
+        let [tick, stamp] = &module.items[..] else {
+            panic!("not two items")
+        };
+        let ast::ItemKind::Task { header, items, .. } = &tick.kind else {
+            panic!("not a task")
+        };
+        assert_eq!((header.len(), items.len()), (2, 1));
+        let ast::ItemKind::Task { header, items, .. } = &stamp.kind else {
+            panic!("not a task")
+        };
+        assert_eq!((header.len(), items.len()), (0, 2));
+    }
+
+    #[test]
     fn parses_gotos() {
         let (module, errors) = parse_text(indoc::indoc! {"
             state main () {

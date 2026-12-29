@@ -13,7 +13,7 @@ use syntax::{Span, define_id, index::IndexVec};
 use crate::{
     TEST_WORDS,
     analysis::roots::Requests,
-    hir::{self, GlobalId, Request},
+    hir::{self, GlobalId},
     mir::BodyKind,
     mir::{BlockId, BodyId, SlotId},
     symbol::{Interner, Symbol},
@@ -21,14 +21,18 @@ use crate::{
 };
 
 define_id!(pub struct ConstId, "k");
-// An instance is a body's code for one context. A sub called from a job and from an interrupt
-// will have two, each with its own workspace. Today every body has exactly one.
+// An instance is a body's code for one context: a sub called from a job and from a task has two,
+// each with its own workspace.
 define_id!(pub struct InstanceId, "i");
 
 pub struct Lir {
     pub instances: IndexVec<InstanceId, LirBody>,
     /// The jobs, in row order: the job table's rows, which the runtime's scheduler runs.
     pub jobs: Vec<Job>,
+    /// The tasks, in row order: the task table's rows, which T3RUPT runs.
+    pub tasks: Vec<Task>,
+    /// What the interrupt context, which all tasks share, stages for their end saves.
+    pub interrupt: Staging,
     /// Constants, in fixed memory: each distinct word or pair of words once. A `dp`'s pair is
     /// one constant, for the double-word instructions; a single word of it is another.
     pub consts: IndexVec<ConstId, Words>,
@@ -44,8 +48,8 @@ pub struct Global {
     pub words: u8,
     /// Its first value, which the fresh start (`PROGINIT`) gives it.
     pub init: ConstId,
-    /// The row of the job that stores to it, which has a working copy, if one does.
-    pub writer: Option<Row>,
+    /// The job or task that stores to it, which has a working copy, if one does.
+    pub writer: Option<Writer>,
 }
 
 impl Lir {
@@ -123,6 +127,143 @@ impl fmt::Display for Row {
     }
 }
 
+/// A task's row in the task table, from 1: `TASKTAB +3(M-1)`. The running-root word of task M is
+/// -M, and the timer entry's armed word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TaskRow(u16);
+
+impl TaskRow {
+    /// The row of the task `index` places from the first.
+    #[must_use]
+    pub fn of(index: usize) -> TaskRow {
+        TaskRow(u16::try_from(index + 1).expect("fewer than 2^15 tasks"))
+    }
+
+    #[must_use]
+    pub fn number(self) -> u16 {
+        self.0
+    }
+
+    /// The row's number, as the word after `TC TASKARM`, `TC TASKAT` and `TC TASKDSRM`.
+    #[must_use]
+    pub fn word(self) -> Word {
+        Word::from_bits(self.0)
+    }
+}
+
+impl fmt::Display for TaskRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "task row {}", self.0)
+    }
+}
+
+/// Whose copy of a body some code is: a job's, or the interrupt context's, which all tasks share
+/// (proposal jobs-and-scheduler, 2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Context {
+    Job(Row),
+    Interrupt,
+}
+
+impl fmt::Display for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Context::Job(row) => write!(f, "{row}"),
+            Context::Interrupt => f.write_str("interrupt"),
+        }
+    }
+}
+
+/// Who stores to a module-level `var`: a job, or a task, each a writer of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Writer {
+    Job(Row),
+    Task(TaskRow),
+}
+
+impl Writer {
+    /// The context its code runs in.
+    #[must_use]
+    pub fn context(self) -> Context {
+        match self {
+            Writer::Job(row) => Context::Job(row),
+            Writer::Task(_) => Context::Interrupt,
+        }
+    }
+}
+
+impl fmt::Display for Writer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Writer::Job(row) => write!(f, "{row}"),
+            Writer::Task(row) => write!(f, "{row}"),
+        }
+    }
+}
+
+/// A kind of request word (proposal jobs-and-scheduler, 3.2): starts and stops have a bit for
+/// each row of the job table, arms and disarms one for each row of the task table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Requested {
+    Start,
+    Stop,
+    Arm,
+    Disarm,
+}
+
+impl Requested {
+    pub const ALL: [Requested; 4] = [Requested::Start, Requested::Stop, Requested::Arm, Requested::Disarm];
+
+    /// Whether `requests` has this kind.
+    #[must_use]
+    pub fn made(self, requests: Requests) -> bool {
+        match self {
+            Requested::Start => requests.start,
+            Requested::Stop => requests.stop,
+            Requested::Arm => requests.arm,
+            Requested::Disarm => requests.disarm,
+        }
+    }
+
+    /// Whether its bits are task rows, not job rows.
+    #[must_use]
+    pub fn of_tasks(self) -> bool {
+        matches!(self, Requested::Arm | Requested::Disarm)
+    }
+}
+
+impl From<hir::Request> for Requested {
+    fn from(request: hir::Request) -> Requested {
+        match request {
+            hir::Request::Start => Requested::Start,
+            hir::Request::Stop => Requested::Stop,
+            hir::Request::Disarm => Requested::Disarm,
+        }
+    }
+}
+
+/// What a context stages for its saves: the request words of each kind it makes, and a due time
+/// for each task it may arm.
+#[derive(Debug, Clone, Default)]
+pub struct Staging {
+    pub requests: Requests,
+    /// The tasks its arms can name, each with two words for the due time: empty unless it arms.
+    pub arms: Vec<TaskRow>,
+}
+
+/// A task: a row of the task table, and its timer entry.
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub name: Symbol,
+    pub row: TaskRow,
+    /// In centiseconds: `None` for a one-shot task.
+    pub every: Option<u32>,
+    /// What a failed check in its code does: its row of `TASKPOL`, `Abort` or `Continue`.
+    pub on_error: hir::OnError,
+    /// Its `run`'s instance, which T3RUPT enters.
+    pub run: InstanceId,
+}
+
 /// A job: a row of the job table, and where each of its restart points resumes it.
 #[derive(Debug, Clone)]
 pub struct Job {
@@ -133,35 +274,50 @@ pub struct Job {
     pub priority: u16,
     /// What a failed check in its code does: its row of `JOBPOL`.
     pub on_error: hir::OnError,
-    /// What its code requests, each kind with its words (see [`Operand::Request`]).
-    pub requests: Requests,
+    /// What its code stages for its saves (see [`Operand::Request`]).
+    pub staging: Staging,
     pub resume: ResumeTable,
 }
 
 impl Lir {
-    /// The words each kind of request a job makes takes: a bit for each row, 14 to a word, so a
+    /// The words each kind of request takes: a bit for each row of its table, 14 to a word, so a
     /// word is never negative.
     #[must_use]
-    pub fn request_words(&self) -> u8 {
-        u8::try_from(self.jobs.len().div_ceil(usize::from(REQUEST_BITS))).expect("a few jobs")
+    pub fn request_words(&self, kind: Requested) -> u8 {
+        let rows = if kind.of_tasks() { self.tasks.len() } else { self.jobs.len() };
+        u8::try_from(rows.div_ceil(usize::from(REQUEST_BITS))).expect("a few rows")
     }
 
-    /// The words of `job`'s requests, both kinds.
+    /// The words `staging` takes: each kind of request it makes, and its due times.
     #[must_use]
-    pub fn requests_of(&self, job: &Job) -> u32 {
-        let kinds = u32::from(job.requests.start) + u32::from(job.requests.stop);
-        kinds * u32::from(self.request_words())
+    pub fn staging_words(&self, staging: &Staging) -> u32 {
+        let words: u32 = Requested::ALL
+            .into_iter()
+            .filter(|kind| kind.made(staging.requests))
+            .map(|kind| u32::from(self.request_words(kind)))
+            .sum();
+        words + 2 * u32::try_from(staging.arms.len()).expect("a few tasks")
+    }
+
+    /// What `context` stages.
+    #[must_use]
+    pub fn staging(&self, context: Context) -> Option<&Staging> {
+        match context {
+            Context::Job(row) => self.jobs.iter().find(|job| job.row == row).map(|job| &job.staging),
+            Context::Interrupt => Some(&self.interrupt),
+        }
     }
 }
 
 /// The rows a request word has a bit for.
 pub const REQUEST_BITS: u16 = 14;
 
-/// Where the bit for a request of `row` is: its word, and the bit's value.
+/// Where the bit for a request of row `row` (of the job or the task table) is: its word, and the
+/// bit's value.
 #[must_use]
-pub fn request_bit(row: Row) -> (u8, Word) {
-    let n = row.number() - 1;
-    let word = u8::try_from(n / REQUEST_BITS).expect("a few jobs");
+pub fn request_bit(row: u16) -> (u8, Word) {
+    let n = row - 1;
+    let word = u8::try_from(n / REQUEST_BITS).expect("a few rows");
     (word, Word::from_bits(1 << (n % REQUEST_BITS)))
 }
 
@@ -238,8 +394,9 @@ impl ResumeTable {
 pub struct LirBody {
     /// The MIR body this is an instance of.
     pub body: BodyId,
-    /// The job whose copy of the body it is: its code runs only in that job.
-    pub row: Row,
+    /// Whose copy of the body it is: a job's, whose code runs only in that job, or the interrupt
+    /// context's, which runs only in tasks.
+    pub context: Context,
     pub kind: BodyKind,
     pub name: Symbol,
     pub frame: Frame,
@@ -257,7 +414,8 @@ pub enum Item {
         span: Span,
     },
     /// A word of data in the code: the alarm code after `TC CHKFAIL`, `TC ALARM`, `TC ABTSTAGE`
-    /// or `TC BAILOUT`, the job's row after `TC OWNWORD` or `TC SAVE`.
+    /// or `TC BAILOUT`, the job's row after `TC OWNWORD` or `TC SAVE` (0 for a task's), the task's
+    /// row after `TC TASKARM`, `TC TASKAT` or `TC TASKDSRM`.
     Data(agc::Word),
 }
 
@@ -272,11 +430,13 @@ pub enum Label {
     Local(InstanceId, u32),
     /// The save routine of the `goto` that ends a block of a state (semantics 6.1): copies the
     /// arguments into the new state's parameters, and writes the restart point of its entry in the
-    /// job's resume word.
+    /// job's resume word. Or a task's end save, at the return that ends a block of its `run`:
+    /// advances or disarms its entry.
     Save(InstanceId, BlockId),
-    /// The start of the checkpoint (a `goto` or `done`) that ends a block of a state, before its
-    /// save: what the body did since its entry is all done, and none of it saved. Nothing jumps
-    /// here; restart tests stop here (the `body` point of semantics 16.6).
+    /// The start of the checkpoint (a `goto` or `done`) that ends a block of a state, or the end
+    /// of a task's `run`, before its save: what the body did since its entry is all done, and
+    /// none of it saved. Nothing jumps here; restart tests stop here (the `body` point of
+    /// semantics 16.6).
     Checkpoint(InstanceId, BlockId),
 }
 
@@ -297,24 +457,32 @@ pub enum Operand {
     /// A job's resume word, which only a save routine writes.
     ResumeWord(Row),
     /// Word `word` of a module-level `var`: what its writer's saves have committed, which the
-    /// other jobs read. Only its writer's save routines write it.
+    /// other roots read. Only its writer's save routines write it.
     Global {
         global: GlobalId,
         word: u8,
     },
     /// Word `word` of the writer's working copy of a module-level `var`, which its code reads and
     /// writes. Each of its states' entries loads it from the `var`, so a restart drops what the
-    /// body stored since.
+    /// body stored since. A task's is the interrupt context's: every task's `run` loads every
+    /// task's copies, so a task reads none another left half-written by a restart.
     WorkingCopy {
         global: GlobalId,
         word: u8,
     },
-    /// Word `word` of the requests of a kind that the job of `row` has made since its state's
-    /// entry, a bit for each row (see [`request_bit`]). The state's entry clears them, its code
-    /// sets bits, and its save routines apply them.
+    /// Word `word` of the requests of a kind that `context` has made since its state's entry or
+    /// its task's start, a bit for each row (see [`request_bit`]). The entry clears them, the code
+    /// sets bits, and the saves apply them.
     Request {
-        row: Row,
-        request: Request,
+        context: Context,
+        request: Requested,
+        word: u8,
+    },
+    /// Word `word` of the due time `context` has staged for an arm of `task`, which its saves
+    /// apply when the task's bit is set in its arm words.
+    ArmDue {
+        context: Context,
+        task: TaskRow,
         word: u8,
     },
 }
@@ -428,14 +596,36 @@ impl fmt::Display for Operand {
             Operand::ResumeWord(row) => write!(f, "JWORD({})", row.number()),
             Operand::Global { global, word } => write!(f, "{global}+{word}"),
             Operand::WorkingCopy { global, word } => write!(f, "COPY({global})+{word}"),
-            Operand::Request { row, request, word } => {
+            Operand::Request { context, request, word } => {
                 let kind = match request {
-                    Request::Start => "STARTS",
-                    Request::Stop => "STOPS",
+                    Requested::Start => "STARTS",
+                    Requested::Stop => "STOPS",
+                    Requested::Arm => "ARMS",
+                    Requested::Disarm => "DISARMS",
                 };
-                write!(f, "{kind}({})+{word}", row.number())
+                write!(f, "{kind}({context})+{word}")
             }
+            Operand::ArmDue { context, task, word } => write!(f, "DUE({context}, {})+{word}", task.number()),
         }
+    }
+}
+
+/// The requests a context makes, as the dump lists them after its job or `tasks`.
+fn staging_text(staging: &Staging) -> String {
+    let kinds: Vec<&str> = Requested::ALL
+        .into_iter()
+        .filter(|kind| kind.made(staging.requests))
+        .map(|kind| match kind {
+            Requested::Start => "starts",
+            Requested::Stop => "stops",
+            Requested::Arm => "arms",
+            Requested::Disarm => "disarms",
+        })
+        .collect();
+    match kinds.split_last() {
+        None => String::new(),
+        Some((last, [])) => format!(", {last}"),
+        Some((last, rest)) => format!(", {} and {last}", rest.join(", ")),
     }
 }
 
@@ -480,10 +670,10 @@ impl Lir {
             }
         };
         for (id, body) in self.instances.iter_enumerated() {
-            let whose = if body.row == Row::MAIN {
+            let whose = if body.context == Context::Job(Row::MAIN) {
                 String::new()
             } else {
-                format!(", {}", body.row)
+                format!(", {}", body.context)
             };
             let _ = writeln!(
                 out,
@@ -502,29 +692,44 @@ impl Lir {
                 hir::OnError::Abort => String::new(),
                 other => format!(", on_error {}", other.name()),
             };
-            let requests = match (job.requests.start, job.requests.stop) {
-                (false, false) => "",
-                (true, false) => ", starts",
-                (false, true) => ", stops",
-                (true, true) => ", starts and stops",
-            };
             let _ = writeln!(
                 out,
-                "  {} {}, priority {}{on_error}{requests}:",
+                "  {} {}, priority {}{on_error}{}:",
                 job.row,
                 interner.get(job.name),
-                job.priority
+                job.priority,
+                staging_text(&job.staging)
             );
             for (point, label) in job.resume.iter() {
                 let _ = writeln!(out, "    {} -> {label}", point.number());
             }
+        }
+        if !self.tasks.is_empty() {
+            let _ = writeln!(out, "tasks{}:", staging_text(&self.interrupt));
+        }
+        for task in &self.tasks {
+            let every = match task.every {
+                Some(cs) => format!("every {cs} cs"),
+                None => "one-shot".to_string(),
+            };
+            let on_error = match task.on_error {
+                hir::OnError::Abort => String::new(),
+                other => format!(", on_error {}", other.name()),
+            };
+            let _ = writeln!(
+                out,
+                "  {} {}, {every}{on_error}: {}",
+                task.row,
+                interner.get(task.name),
+                task.run
+            );
         }
         if !self.globals.is_empty() {
             out.push_str("globals:\n");
         }
         for (g, global) in self.globals.iter_enumerated() {
             let writer = match global.writer {
-                Some(row) => format!(", written by {row}"),
+                Some(writer) => format!(", written by {writer}"),
                 None => String::new(),
             };
             let _ = writeln!(
@@ -565,8 +770,38 @@ impl Lir {
             if !fits {
                 errors.push(program_wide(format!("{g}'s first value isn't a constant of its words")));
             }
-            if global.writer.is_some_and(|row| !self.jobs.iter().any(|job| job.row == row)) {
-                errors.push(program_wide(format!("{g}'s writer isn't a job")));
+            let exists = |writer: Writer| match writer {
+                Writer::Job(row) => self.jobs.iter().any(|job| job.row == row),
+                Writer::Task(row) => self.tasks.iter().any(|task| task.row == row),
+            };
+            if global.writer.is_some_and(|w| !exists(w)) {
+                errors.push(program_wide(format!("{g}'s writer isn't a job or a task")));
+            }
+        }
+        for (task, row) in self.tasks.iter().zip(1..) {
+            if task.row != TaskRow(row) {
+                errors.push(program_wide(format!("{} is in the task table's row {row}", task.row)));
+            }
+            let runs = self
+                .instances
+                .get(task.run)
+                .is_some_and(|b| b.kind == BodyKind::Run && b.context == Context::Interrupt);
+            if !runs {
+                errors.push(program_wide(format!(
+                    "{} runs {}, which isn't a `run` in the interrupt context",
+                    task.row, task.run
+                )));
+            }
+            if task.on_error == hir::OnError::Restart {
+                errors.push(program_wide(format!("{}'s on_error is Restart", task.row)));
+            }
+        }
+        if self.tasks.is_empty() && (self.interrupt.requests.any() || !self.interrupt.arms.is_empty()) {
+            errors.push(program_wide("a program with no tasks stages interrupt requests".to_string()));
+        }
+        for staging in self.jobs.iter().map(|job| &job.staging).chain([&self.interrupt]) {
+            if !staging.requests.arm && !staging.arms.is_empty() {
+                errors.push(program_wide("due times staged by a context that doesn't arm".to_string()));
             }
         }
         // Each label is defined once, in the body it belongs to.
@@ -586,9 +821,11 @@ impl Lir {
                 if !defined.insert(label) {
                     errors.push(fail(format!("{label} is defined twice")));
                 }
-                if matches!(label, Label::Checkpoint(..) | Label::Save(..)) && body.kind != BodyKind::State {
+                if matches!(label, Label::Checkpoint(..) | Label::Save(..))
+                    && !matches!(body.kind, BodyKind::State | BodyKind::Run)
+                {
                     errors.push(fail(format!(
-                        "defines {label}, but only a state has checkpoints and save routines"
+                        "defines {label}, but only a state and a task's `run` have checkpoints and save routines"
                     )));
                 }
             }
@@ -615,7 +852,10 @@ impl Lir {
                                             | Symbol::Abtstage
                                             | Symbol::Bailout
                                             | Symbol::Jobstart
-                                            | Symbol::Jobstop,
+                                            | Symbol::Jobstop
+                                            | Symbol::Taskarm
+                                            | Symbol::Taskat
+                                            | Symbol::Taskdsrm,
                                     ),
                                     ..
                                 }
@@ -631,23 +871,23 @@ impl Lir {
                         if !self.fits(*op, operand, &defined) {
                             errors.push(fail(format!("`{op} {operand}` is malformed")));
                         }
-                        // A job's code sets and applies only its own requests.
-                        if let Operand::Request { row, .. } = operand
-                            && *row != body.row
+                        // A context's code sets and applies only its own requests.
+                        if let Operand::Request { context, .. } | Operand::ArmDue { context, .. } = operand
+                            && *context != body.context
                         {
-                            errors.push(fail(format!("`{op} {operand}`, another job's requests")));
+                            errors.push(fail(format!("`{op} {operand}`, another context's requests")));
                         }
                         // A `var` changes only at its writer's saves, from the working copy only
-                        // its writer has.
-                        let writer = |g: &GlobalId| self.globals.get(*g).and_then(|g| g.writer);
+                        // its writer's context has.
+                        let writer = |g: &GlobalId| self.globals.get(*g).and_then(|g| g.writer).map(Writer::context);
                         if let Operand::WorkingCopy { global, .. } = operand
-                            && writer(global) != Some(body.row)
+                            && writer(global) != Some(body.context)
                         {
-                            errors.push(fail(format!("`{op} {operand}`, another job's working copy")));
+                            errors.push(fail(format!("`{op} {operand}`, another context's working copy")));
                         }
                         if let Operand::Global { global, .. } = operand
                             && op.writes_operand()
-                            && (writer(global) != Some(body.row) || !in_save(&items[..i]))
+                            && (writer(global) != Some(body.context) || !in_save(&items[..i]))
                         {
                             errors.push(fail(format!(
                                 "`{op} {operand}`, but only its writer's save routines write a `var`"
@@ -691,6 +931,14 @@ impl Lir {
             if body.frame.header.is_some() != (body.kind == BodyKind::Sub) {
                 errors.push(fail("only a sub's frame has a call header"));
             }
+            let runs_in = match body.kind {
+                BodyKind::State => matches!(body.context, Context::Job(_)),
+                BodyKind::Run => body.context == Context::Interrupt,
+                BodyKind::Sub => true,
+            };
+            if !runs_in {
+                errors.push(fail("a state runs in a job, a task's `run` in the interrupt context"));
+            }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
                 errors.push(fail("doesn't start with its entry label"));
             }
@@ -731,12 +979,13 @@ impl Lir {
                 .globals
                 .get(*global)
                 .is_some_and(|g| g.writer.is_some() && word + words <= g.words),
-            (OperandKind::Erasable | OperandKind::Memory, Operand::Request { row, request, word }) => {
-                let makes = |job: &Job| match request {
-                    Request::Start => job.requests.start,
-                    Request::Stop => job.requests.stop,
-                };
-                words == 1 && *word < self.request_words() && self.jobs.iter().any(|job| job.row == *row && makes(job))
+            (OperandKind::Erasable | OperandKind::Memory, Operand::Request { context, request, word }) => {
+                words == 1
+                    && *word < self.request_words(*request)
+                    && self.staging(*context).is_some_and(|s| request.made(s.requests))
+            }
+            (OperandKind::Erasable | OperandKind::Memory, Operand::ArmDue { context, task, word }) => {
+                word + words <= 2 && self.staging(*context).is_some_and(|s| s.arms.contains(task))
             }
             (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot, word })) => self
                 .instances

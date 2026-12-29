@@ -1,0 +1,13 @@
+error[E0908]: `TICK` is periodic, so the scheduler arms it itself
+ --> tests/programs/err_schedule_at_periodic.moon:9:31
+  |
+4 | task TICK(every: 10cs) {
+  |           ----------- its period
+...
+9 |     $task::schedule_at(which: TICK, time: $clock::now() + 5cs);
+  |                               ^^^^ a task with `every`
+  |
+  = note: arming it here would move its grid
+  = help: arm a periodic task to start it, with `$core::arm(T, at: $clock::now())`, and disarm it to stop it
+
+error: could not compile: 1 error

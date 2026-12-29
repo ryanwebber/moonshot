@@ -63,7 +63,7 @@ may overflow storage", then an address out of range), not the compiler's.
   `EBANK=`.
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
-01400: 633 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
+01400: 631 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
 The compiler allocates the test words, each job's words (resume word, save word, count and slot)
 and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
 yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
@@ -80,9 +80,10 @@ and then defines:
 | `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
 | `RSTLIMIT` | An `EQUALS`: how many GOJAMs a root (a job or a task) may have with no save of its own in between before it is ended with alarm 1110 (semantics 10.3). 3 unless the program says otherwise. |
 | `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
-| `JOBPOL` | In fixed-fixed: a word a job row, row N at `JOBPOL +(N-1)`: what `CHKFAIL` does with a failed check's code in that job, its `on_error`. 0 (`Abort`) aborts the program, as `goto abort` does; 1 (`Continue`) records the code and returns past it; 2 (`Restart`) records the code and restarts as a GOJAM in the job would (`RSTCHK`, section 7). A failed check with no job running, or in a task, aborts. |
+| `JOBPOL` | In fixed-fixed: a word a job row, row N at `JOBPOL +(N-1)`: what `CHKFAIL` does with a failed check's code in that job, its `on_error`. 0 (`Abort`) aborts the program, as `goto abort` does; 1 (`Continue`) records the code and returns past it; 2 (`Restart`) records the code and restarts as a GOJAM in the job would (`RSTCHK`, section 7). A failed check with no root running (`PROGINIT`) aborts. |
 | resume tables | In fixed-fixed: one per job, a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. |
 | `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
+| `TASKPOL` | In fixed-fixed: a word a task row, row M at `TASKPOL +(M-1)`: the task's `on_error`, as `JOBPOL`'s, but never 2: a restart in a task would restart in whichever job it interrupted. `CHKFAIL` picks the table by the running root, a job's row or a task's. With no tasks, a bare `TASKPOL EQUALS`. |
 | `JWORD` | `NJOBS` words of unswitched erasable: each job's resume word. |
 | `JSAVE` | `NJOBS +1` words: the save-pending words. `JSAVE` is the interrupt context's, shared by every task's end save; `JSAVE +N` is job row N's. |
 | `JCOUNT` | `NJOBS` words: each job's GOJAMs, as the running root, since its last save. |
@@ -97,11 +98,14 @@ The tables must be in fixed-fixed because the dispatch and the restart path read
 
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
 `RSTLIMIT` 3, a job row for each root (`MAIN`, row 1, then each job a `$core::start` reaches,
-semantics 8) at the priority its declaration gives, with its `on_error` in `JOBPOL`, and no tasks,
-a `PROGINIT` that gives each module-level `var` its first value and a `PROGSAFE` that does
-nothing, and each row's resume table: point 1 its start,
+semantics 8) at the priority its declaration gives, with its `on_error` in `JOBPOL`, a task row
+for each task a `$core::arm` reaches (jobs proposal, 1.4), its `on_error` in `TASKPOL`, a
+`PROGINIT` that gives each module-level `var` its first value and a `PROGSAFE` that does nothing,
+and each job row's resume table: point 1 its start,
 then each state's entry (arms' and waits' too) in the order the compiler numbers them, a job
-having its own copy of every state it reaches. Each `goto`'s save routine writes the new state's
+having its own copy of every state it reaches. Tasks have no resume table: a restart in one runs
+its `run` again from the top. They share one interrupt context, so the code they reach has one
+copy for all of them, beside the jobs' copies. Each `goto`'s save routine writes the new state's
 point in its job's resume word, and `done` ends the job (`ENDOFJOB`); once every job has ended the
 run has nothing to do. It also has what compiled code uses
 beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of the `dp` in A and L
@@ -215,8 +219,9 @@ code. The same test checks that every `label` is in the assembled runtime. A rou
 with `TC Q` pays 2 MCT for it: `TC Q` jumps to Q, location 2, whose contents run as a `TC` back
 to the caller.
 
-Types the language doesn't have yet are the interface's own: `Cadr` (a save routine) and `Task`
-(a T5RUPT task's `2CADR`). The compiler has the real parser; the test reads just the
+Types the language doesn't have are the interface's own: `Cadr` (a save routine). The `Task` of
+the dormant `$runtime::t5_start` is a T5RUPT task's `2CADR`, not the language's `Task`, until
+phase 9 gives a task a `timer:`. The compiler has the real parser; the test reads just the
 labels and costs.
 
 ## 6. Departures from Luminary
@@ -296,12 +301,14 @@ with it.
 | a job | `TC JOBSLEEP` | Sleep until a `JOBWAKE`. |
 | a job | `TC ENDOFJOB` | Done: word 0. |
 | a job | `CAF` cadr / `TC SAVE` / `DEC N` | A save (section 4). |
+| a periodic task | `EXTEND` / `DCA` period / `TC TASKNEXT` | At the top of its run: its next due time into `TASKNXT`, its entry's due time a period on, or as many periods as it takes not to be before now. So the grid is kept, a run missed beyond one is lost, and a run again after a restart works out the same time. |
 | a task | `CAF` cadr / `TC SAVE` / `DEC 0` | Its end save, then `TCF TASKOVER`. |
+| a task | `TCF TASKEND` | End with no end save, disarmed: where a program built with `--verify-analyses` finds a check that can't fail failing. |
 | a save routine, `PROGINIT` | `TC JOBSTART` / `DEC N` | `JSNEW` over a 0, otherwise nothing. |
 | a save routine | `TC JOBSTOP` / `DEC N` | Word and count 0, wake disarmed. |
 | a save routine | `TC JOBWAKE` / `DEC N` | Wake N if it sleeps. |
 | a save routine, `PROGINIT` | `DCA` due / `TC TASKARM` / `DEC M` | Arm task M for the due time, unless it's armed. |
-| a save routine | `DCA` due / `TC TASKAT` / `DEC M` | Arm task M for the due time, armed or not: a periodic task's end save. |
+| a save routine | `DCA` due / `TC TASKAT` / `DEC M` | Arm task M for the due time, armed or not: a periodic task's end save, with `TASKNXT`. |
 | a save routine | `TC TASKDSRM` / `DEC M` | Disarm task M. |
 
 A save routine is straight-line, entered through `SWCALL` under `INHINT`, ends at `SWRETURN`, and
@@ -377,8 +384,8 @@ phase 9, which must add it to the test. Escalation counts only GOJAMs and failed
 
 ### Memory
 
-The scheduler's own words are 24 of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`,
-`TMRHEAD`, `ABTPND`, `ABTALL` and temporaries), the last below `END-UE`. Each job's and task's
+The scheduler's own words are 26 of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`,
+`TMRHEAD`, `ABTPND`, `ABTALL`, `TASKNXT` and temporaries), the last below `END-UE`. Each job's and task's
 words are the program's (section 3).
 
 ## 8. Tests

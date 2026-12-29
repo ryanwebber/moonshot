@@ -41,6 +41,7 @@ extern {
         "return" => Tok::Return,
         "state" => Tok::State,
         "sub" => Tok::Sub,
+        "task" => Tok::Task,
         "then" => Tok::Then,
         "true" => Tok::True,
         "type" => Tok::Type,
@@ -126,6 +127,11 @@ Item: Item = {
     // The header is a call's argument list, so no space goes before its `(`.
     <lo:@L> "job" <name:Ident> "(" <header:Comma<Arg>> ")" "{" <items:Item*> "}" <hi:@R> => Item {
         kind: ItemKind::Job { name, header, items },
+        span: Span::new(file, lo, hi),
+    },
+    // A task with nothing to say leaves its header out: `task STAMP {`.
+    <lo:@L> "task" <name:Ident> <header:("(" <Comma<Arg>> ")")?> "{" <items:Item*> "}" <hi:@R> => Item {
+        kind: ItemKind::Task { name, header: header.unwrap_or_default(), items },
         span: Span::new(file, lo, hi),
     },
 }

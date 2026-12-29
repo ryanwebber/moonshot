@@ -30,7 +30,7 @@ fn hir() {
     assert_eq!(
         dump(Stage::Hir),
         indoc! {"
-            job0: job MAIN(priority: 20) start fn3  // a fresh start starts it
+            job0: job MAIN(priority: 20) start fn4  // a fresh start starts it
             fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
@@ -41,7 +41,10 @@ fn hir() {
                 @asm(effect: repeatable) CAE (l0)
                 @asm(effect: repeatable) XCH ASSRTVAL
                 @asm(effect: repeatable) TC EXIT
-            fn3: state MAIN.start()
+            fn3: sub $task::schedule_at(l0 which: Task, l1 time: dp<B28, cs>)
+                $core::disarm(l0)
+                $core::arm(l0, at: l1)
+            fn4: state MAIN.start()
                 goto fn0 main()
         "}
     );
@@ -79,7 +82,14 @@ fn mir() {
                 asm(repeatable) XCH ASSRTVAL
                 asm(repeatable) TC EXIT
                 return
-            body3: state MAIN.start()  // start of job MAIN
+            body3: sub $task::schedule_at(s0, s1)
+                s0: Task  // param which
+                s1: dp<B28, cs>  // param time
+              bb0:
+                $core::disarm(s0)
+                $core::arm(s0, at: s1)
+                return
+            body4: state MAIN.start()  // start of job MAIN
               bb0:
                 goto state body0()
               bb1:
@@ -134,7 +144,7 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
-            i3: state MAIN.start  // body3, frame: 0 words, every instruction once: 13 MCT
+            i3: state MAIN.start  // body4, frame: 0 words, every instruction once: 13 MCT
               i3:
               i3.bb0.checkpoint:
                 INHINT
@@ -213,6 +223,8 @@ fn assembly() {
             		DEC	2
             		GENADR	R0001
             JOBPOL		DEC	0		# ROW 1: ABORT
+            TASKTAB		EQUALS
+            TASKPOL		EQUALS
             		EBANK=	LST1
             R0001		2CADR	S0000003	# POINT 1
             		2CADR	S0000000	# POINT 2

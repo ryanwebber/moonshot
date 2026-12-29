@@ -140,8 +140,8 @@ fn hir_a_job_header_is_folded() {
 
 #[test]
 fn hir_an_owner_is_a_job() {
-    hir_breaks(MAIN, "its owner isn't a job in its module", |h| {
-        fun(h, MAIN).owner = Some(JobId::new(9))
+    hir_breaks(MAIN, "its owner isn't a job or task in its module", |h| {
+        fun(h, MAIN).owner = Some(hir::Owner::Job(JobId::new(9)))
     });
 }
 
@@ -1052,7 +1052,7 @@ fn lir_only_a_save_routine_writes_a_resume_word() {
 }
 
 /// Adds a one-word `var g0` to the program, written by `writer`.
-fn add_lir_global(l: &mut Lir, writer: Option<Row>) {
+fn add_lir_global(l: &mut Lir, writer: Option<lir::Writer>) {
     l.globals.push(lir::Global {
         name: Symbol::new(0),
         words: 1,
@@ -1063,9 +1063,11 @@ fn add_lir_global(l: &mut Lir, writer: Option<Row>) {
 
 #[test]
 fn lir_only_the_writer_uses_a_working_copy() {
-    let what = "`CA COPY(global0)+0`, another job's working copy";
+    let what = "`CA COPY(global0)+0`, another context's working copy";
     lir_breaks(Some(MAIN), what, |l| {
-        add_lir_global(l, Some(Row::of(2)));
+        // MAIN writes it, and its code is moved to the interrupt context.
+        add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
+        l.instances[InstanceId::new(MAIN)].context = lir::Context::Interrupt;
         insert(
             l,
             agc::Op::Ca,
@@ -1081,7 +1083,7 @@ fn lir_only_the_writer_uses_a_working_copy() {
 fn lir_only_a_save_routine_writes_a_var() {
     let what = "`TS global0+0`, but only its writer's save routines write a `var`";
     lir_breaks(Some(MAIN), what, |l| {
-        add_lir_global(l, Some(Row::MAIN));
+        add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
         insert(
             l,
             agc::Op::Ts,
@@ -1187,7 +1189,7 @@ fn lir_data_follows_a_check_failure() {
 
 #[test]
 fn lir_only_a_state_has_checkpoints() {
-    lir_breaks(Some(TWICE), "only a state has checkpoints and save routines", |l| {
+    lir_breaks(Some(TWICE), "only a state and a task's `run` have checkpoints", |l| {
         let at = InstanceId::new(TWICE);
         l.instances[at]
             .items

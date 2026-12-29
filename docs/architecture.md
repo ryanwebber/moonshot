@@ -454,8 +454,8 @@ program has no errors, and tests read the struct, with one snapshot per renderin
 `Report::summary` on stderr: the counts by kind, and each check that fails every time.
 
 Beside those, `returns` lists each state with exits; `erasable` is the program's unswitched
-erasable by part (test words, the jobs' scheduler words, workspaces, `var`s and working copies),
-and `by_job` each job's share of it; `quiet_loops` lists the loops that don't yield (W0008), by job.
+erasable by part (test words, the jobs' and tasks' scheduler words, workspaces, `var`s and
+working copies), and `by_root` each job's share of it and the tasks' together; `quiet_loops` lists the loops that don't yield (W0008), by job.
 
 ---
 

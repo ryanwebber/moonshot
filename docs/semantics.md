@@ -83,7 +83,7 @@ The whole list:
 Everything else is a name: intrinsics such as `saturate` and `clamp`, runtime functions such as
 `$program::change`, and `Some` and `None`. `_` is the wildcard pattern in `match`.
 
-Annotations (`@period`, `@budget` and the rest, section 12.2) are written before the declaration
+Annotations (`@budget`, `@deadline` and the rest, section 12.2) are written before the declaration
 they apply to.
 
 ## 2. Types and scaling
@@ -131,7 +131,7 @@ The other types:
 
 There are no user-defined generic types, arrays (beyond `vec` and `mat`), strings or pointers.
 `vec`, `mat` and `Option` are built in. So are three types that name declarations: `Task` (a
-declared `task`, for `$waitlist::schedule`), `Noun` (a declared `noun`) and `Key` (the crew's
+declared `task`, for `$core::arm`), `Noun` (a declared `noun`) and `Key` (the crew's
 response to a flash: `Key::Proceed`, `Key::Enter` or `Key::Terminate`).
 
 ### 2.1.1 Records
@@ -736,16 +736,17 @@ few instructions between the action and the save, and a burst of restarts can re
 times. So `once` functions in the runtime are designed to tolerate repeats where they can, for
 example by journaling a pulse count before issuing it.
 
-A task can't `commit` (section 8.2): it has no saved state, so nothing could stop a restart from
-repeating its action. (Tasks aren't built yet, so nothing checks this.)
+A task can't `commit` (section 8.2, E0906): a restart in it runs its `run` again from the top, so
+nothing could stop it repeating the action.
 
 The common runtime operations aren't `once`, because the runtime records them as part of the
 save:
-- `$waitlist::schedule` from a job;
-- `start`;
+- `$core::arm`, `$core::disarm` and `$task::schedule_at`;
+- `$core::start` and `$core::stop`;
 - the timer wake of a wait, `wait` or `wait_until`.
 
-The restart path re-establishes them (sections 7 and 8.2) from each job's resume word.
+The restart path re-establishes them (sections 7 and 8.2) from each job's resume word and the
+armed timer entries.
 
 ### 6.5 Preconditions: `requires`
 
@@ -1001,9 +1002,9 @@ and a long computation is split into phases (6.3).
 
 [docs/proposals/jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) settles how jobs, tasks
 and programs are declared, started and scheduled, and its section 10 the order they're built in.
-Jobs (8.1) and the data they share (8.3) follow its steps 1 and 2. Tasks (8.2) and the parts of
-8.3 that concern tasks, programs and the pinball context don't follow the proposal yet: its steps
-3 and 4 change them.
+Jobs (8.1), tasks (8.2) and the data they share (8.3) follow its steps 1 to 3. The parts of 8.3
+and 8.4 that concern programs and the pinball context don't follow the proposal yet: its step 4
+changes them.
 
 ### 8.1 Jobs
 
@@ -1061,80 +1062,89 @@ job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
 
 ### 8.2 Tasks
 
-A task is an entry on the scheduler's timer list. It runs at interrupt level, from T3RUPT, with
-interrupts inhibited, and
-must be short.
+A task is a short piece of code the timer runs when it's due: an entry on the scheduler's timer
+list (docs/runtime.md, section 7), run from T3RUPT with interrupts inhibited, between whatever
+instructions a job was running. A `task` declaration makes one. Its header gives values for the
+fields of the built-in type `Task`, and its block holds subs, one of them `run`:
 
 ```moonshot
-@period(100ms)
-@budget(150mct)
-task read_radar() {
-    altitude_rate = $lr::velocity_z();
+type Count = int in 0 .. 100;
+
+var samples: Count = 0;     // SAMPLE's
+
+task SAMPLE (every: 2cs) {
+    sub run() {
+        samples = saturate((samples + 1) as Count);
+        if samples == 5 {
+            $core::disarm(SAMPLE);
+        }
+    }
 }
 ```
 
-The compiler restricts tasks:
-- no `goto`, interpretive operations, or `commit` (6.4);
-- the worst case fits the task's `@budget`, or 1 ms (about 85 MCT) if there isn't one;
-- a task may `start` a job, `$waitlist::schedule` a task, and write shared data it owns.
+- **The header** is constants, as a job's (8.1). `every` is a `time`; a task without it is
+  one-shot. `on_error` is `Abort` or `Continue`, `Abort` if it's left out: `Restart` would
+  restart in whichever job the task interrupted (E0907).
+- **The block** holds subs only (E0901), and a `sub run()` with no parameters and no result, which
+  nothing but the timer calls (E0906). A task's name is a `Task` value, for the intrinsics.
+- **Arming.** `$core::arm(T, at: t)` makes `T` due at `t`, and `$core::disarm(T)` takes that back.
+  Both are requests: they take effect at the caller's next save, a job's `goto` or `done` or a
+  task's end, with its other requests. A periodic task stays on its grid, `t` and then every
+  `every` on from it, until it's disarmed; a one-shot one runs once, and its end disarms it.
+  `$task::schedule_at(which: T, time: t)` (`<stdlib>/task.moon`) runs a one-shot task once at
+  `t`, moving it if it was already armed; naming a periodic task is E0908, since the scheduler
+  re-arms that on its grid. A fresh start arms nothing: `MAIN` arms what the program needs.
+- **Order.** Tasks due together run back to back in one T3RUPT, in order of due time, and those
+  due at the same time in row order. T3 and the clock count whole centiseconds, so a task can read
+  `$clock::now()` a centisecond or two past its due time, and a restart just before it adds about
+  one more.
+- **Interrupt code.** Everything a task reaches runs in the interrupt context, which all tasks
+  share: they can't pre-empt each other, so a sub reached from several tasks has one workspace
+  copy for them all, and another for each job that reaches it (8.4). A task has no states, so it
+  has no `goto`, `wait` or `done`, and its `run` is repeatable: it can't be `once` or commit an
+  action (E0906, section 6.4). `@asm` it reaches can't `RELINT` (E0909), since interrupts don't
+  nest. Timing (`@budget`) is phase 5's.
 
-**Scheduling.** A task runs in one of two ways:
-- `@period(t)` makes it periodic: it runs every `t` while its program is selected. It's
-  rescheduled from its *nominal* time (the time it was due), not from when it ran, so it doesn't
-  drift. The period feeds the load analysis.
-- Without `@period`, it runs only when a job or task schedules it, with
-  `$waitlist::schedule(task: …, after: …)`. From a job it's saved with the job's next
-  `goto` (section 6.4).
+**A task's end is a save.** A restart mid-task finds its entry still armed and due, so the task
+runs again, once, from the top. So its stores to module-level `var`s go to working copies, as a
+job's do (8.3), and its end publishes them, with the entry's next due time and its requests, in
+one save routine the restart path redoes. A restart sees every store of the task's run or none of
+them, and a task can keep its own state from run to run, such as a count, with `x = x + 1`.
+
+**Restarts.** The restart path relinks every armed entry. A periodic task whose due time has
+passed runs once at once, and is then due at the first point of its grid not before now: runs
+missed beyond the first are lost, never bunched. Every job's pending wait is re-armed by the wait
+itself (section 7).
 
 Hardware events, such as a click of the ROD switch, aren't tasks. The runtime handles them, as
 Luminary does, and exposes what a program needs as a repeatable read, such as the running total
 `$lm::rod_clicks()`. A job compares it with the total it last saw, so no event is lost and none is
 counted twice.
 
-**Restarts.** The restart path re-establishes:
-- every `@period` task of the selected program, at its next nominal time after the restart. The
-  nominal times are kept in erasable that is never overlaid, so a restart neither skips a period
-  nor runs one twice in quick succession;
-- every task a job had scheduled and saved. Its record is cleared when it starts, so a
-  restart after that doesn't run it again;
-- every job's pending wait (section 7).
+[examples/tasks.moon](../examples/tasks.moon) has a periodic and a one-shot task.
 
-**A task's stores are all or nothing.** A task has no `goto`, but GOJAM can still land in
-the middle of it, and a task that stores a two-word `Option`, a record, or two variables would
-leave half of them new. So the compiler gives each task's shared data two copies and a one-word
-selector. The task reads the current copy, writes the other one, and as its last instruction
-flips the selector with a single `TS`, which a restart can't split. A restart sees every store of
-the task's last run or none of them. A job reading the data goes through the selector, with
-interrupts inhibited (section 8.3). A task whose stores add up to one word gets no second copy,
-because a one-word store can't be split. The cost, double the erasable for task-written data,
-shows in the memory report.
-
-A task that isn't re-run after a restart doesn't repeat itself either: a periodic task resumes at
-its next nominal time, and a scheduled one's record is cleared when it starts. So a task can keep
-its own state from run to run, such as a filter's last output, and update it with `x = x + …`.
-
-**The digital autopilot is a task too.** The DAP is the LM's attitude control: about ten times a
-second it compares the LM's attitude with the commanded one, fires RCS jets, and trims the descent
-engine's gimbal. Like the rest of the flight software, the program writes it. Luminary runs it
-from its own timer interrupt (T5RUPT) rather than the Waitlist, its T3 timer list, so its timing doesn't depend on
-what else is queued. In Moonshot it's an ordinary task with `@interrupt(T5RUPT)` (section 12.2):
+**The digital autopilot will be a task too.** The DAP is the LM's attitude control: about ten
+times a second it compares the LM's attitude with the commanded one, fires RCS jets, and trims the
+descent engine's gimbal. Like the rest of the flight software, the program writes it. Luminary
+runs it from its own timer interrupt (T5RUPT) rather than the Waitlist, its T3 timer list, so its
+timing doesn't depend on what else is queued. In Moonshot it's a task like any other, which
+phase 9 gives a `timer:` argument that runs it from T5RUPT instead of the timer list (jobs
+proposal, section 10):
 
 ```moonshot
-@interrupt(T5RUPT)
-@period(100ms)
-@budget(250mct)
-task dap() {
-    let error = wrap(attitude_target - $imu::attitude());   // CDU angles wrap; illustrative law
-    let jets  = select_jets(error: error);                  // a program sub
-    $rcs::fire(jets: jets);                                 // repeatable: sets the jet channels
+task DAP (every: 10cs) {
+    sub run() {
+        let error = wrap(attitude_target - $imu::attitude());   // CDU angles wrap; illustrative law
+        let jets  = select_jets(error: error);                  // a program sub
+        $rcs::fire(jets: jets);                                 // repeatable: sets the jet channels
+    }
 }
 ```
 
-It follows every task rule: no `goto`, no interpretive math, no `commit`, within its
-budget, and its stores are all or nothing. The runtime only owns the T5RUPT dispatch, which
-calls the program's `@interrupt(T5RUPT)` task each period and re-establishes it after a restart.
-At most one task may claim T5RUPT. Guidance commands the DAP through shared data, such as
-`attitude_target`, which a job writes and the DAP reads untorn.
+It follows every task rule, and its stores are all or nothing. The runtime only owns the T5RUPT
+dispatch (runtime/adapted/t5disp.agc), which calls it each period and re-establishes it after a
+restart. Guidance commands the DAP through shared data, such as `attitude_target`, which a job
+writes and the DAP reads untorn.
 
 ### 8.3 Shared data
 
@@ -1159,21 +1169,24 @@ job COUNTER (priority: 5) {
 }
 ```
 
-- **One writer.** Every store to a `var` is in one job's code, reached from its root (8.1),
-  and a second job that stores to it is an error (E0905). The others only read it.
+- **One writer.** Every store to a `var` is in one job's or one task's code, reached from its
+  root (8.1, 8.2), and a second one that stores to it is an error (E0905). Each task is a writer
+  of its own. The others only read it.
 - **Initialised once.** Its first value is a literal, a `const`, or minus either, so for now its
   type is a number or a `bool` (E0125 otherwise). The fresh start gives it that value
   (`PROGINIT`, before `MAIN` starts). After that it keeps its value across
   restarts. A program that needs a fresh value sets it itself.
 - **Writes are transactional.** The writer reads and writes a working copy of its own, which each
-  of its states' entries loads from the `var`, and each of its saves (a `goto`'s or a `done`'s)
-  copies back, as rule 3 saves parameters. So a reader sees only what a save committed, and a
+  of its states' entries (or a task's start) loads from the `var`, and each of its saves (a
+  `goto`'s, a `done`'s or a task's end) copies back, as rule 3 saves parameters. So a reader sees only what a save committed, and a
   restart, which resumes the writer at its last save, drops what the body stored since: the
   entry loads the copy again. Each `var` costs its words in erasable, and its writer's copy as
   many again; both count toward E0818 and show in the build report.
 - **Reads are never torn.** Jobs switch only at yields (8.1), and saves run with interrupts
-  inhibited, so a job never reads a `var` halfway through a save. Nothing at interrupt level
-  writes one yet, so no read needs `INHINT`.
+  inhibited, so a job never reads a `var` halfway through a job's save. A task's end save can come
+  between any two instructions, so a job reads a `var` a task writes in one go: one or two words
+  with one `DCA`, and a longer one under `INHINT`. (Since a `var`'s first value is a literal, none
+  is longer than two words yet.)
 - **A `requires` doesn't read one** (E0810, section 6.5): the `var` can change between the check
   and the state's run.
 - **Range facts are per read.** A branch on a `var` refines only the value that branch read, not
@@ -1183,9 +1196,9 @@ job COUNTER (priority: 5) {
   reads of two variables can straddle a save. So a reading and its validity are one
   `Option<Rate>`, not a `Rate` and a `bool`, and a navigation state is one record (section 2.1.1).
 
-What the proposal adds in its steps 3 and 4: tasks and the pinball context as writers, whose
-multi-word values a job reads under `INHINT`; one writer per program rather than per build, with
-a select that sets a writerless `Option` to `None`; and `bool`s packed into flagwords by writer.
+What the proposal adds in its step 4: the pinball context as a writer; one writer per program
+rather than per build, with a select that sets a writerless `Option` to `None`; and `bool`s packed
+into flagwords by writer.
 
 ### 8.4 Contexts
 
@@ -1213,7 +1226,7 @@ proposal before phase 7 (implementation-plan.md, phase 7).
 @load_limit(85%)
 program P66 "rate of descent" {
     jobs:     [ROD_GUIDANCE],
-    tasks:    [read_radar],
+    tasks:    [READ_RADAR],
     on_error: OnError::Restart,    // for its tasks, extended verbs and loads (section 10)
     safe:     p66_safe,            // the outputs an abort leaves behind (section 10.2)
 }
@@ -1222,7 +1235,7 @@ program P66 "rate of descent" {
 - A program is selected with `V37 E 66 E`, or from code with `$program::change(to: P66)`, which is
   how Luminary moves from P63 to P64 automatically. In Luminary a click of the ROD switch in P64
   enters P66 only with the mode switch in ATT HOLD, at the next guidance pass; clicks in AUTO are thrown away. Here that's P64's guidance job seeing `$lm::rod_clicks()` change, with whatever rule the program sets.
-- **Entering** a program starts its jobs and its `@period` tasks. **Leaving** it stops the old
+- **Entering** a program starts its jobs and its periodic tasks. **Leaving** it stops the old
   program's jobs and tasks that the new one doesn't list; the runtime enforces this. A job or
   task listed in both keeps running undisturbed. Overlapping the job parameters of different programs
   (section 11) is worked out per job, from which programs list it.
@@ -1347,8 +1360,8 @@ A program test names the codes it expects with `// expect-alarm:` (docs/testing.
 
 A failed safety check is handled according to a policy. The failed checks are: overflow, a
 division guard, a narrowing `as`, a `while` bound running out with no `else`, and `check`. The
-policy is the job's `on_error` for code in a job, and the program's `on_error` for its tasks,
-extended verbs and noun loads.
+policy is the job's `on_error` for code in a job, the task's for code in a task (`Abort` or
+`Continue`, section 8.2), and the program's `on_error` for its extended verbs and noun loads.
 
 **`on_error` defaults to `OnError::Abort`.** Luminary chose case by case: a restart for Executive
 overload (the 1202s), an abort for a failure that made going on unsafe, and an alarm and carry on
@@ -1356,9 +1369,9 @@ for bad radar data. Aborting is the choice that never carries on with a wrong va
 one a job gets when its header says nothing; a job that wants another says so where it's
 declared. `MAIN`'s is `Abort`.
 
-The compiled code is the same under every policy: each job's `on_error` is a word of the
-program's job tables, which the runtime's `CHKFAIL` reads for the job running when the check
-fails (docs/runtime.md section 3).
+The compiled code is the same under every policy: each job's and task's `on_error` is a word of
+the program's job and task tables, which the runtime's `CHKFAIL` reads for the job or task running
+when the check fails (docs/runtime.md section 3).
 
 | `on_error` | Lowering | Effect |
 |---|---|---|
@@ -1463,10 +1476,9 @@ Static analysis answers "is there time?", with annotations for what the compiler
 | Annotation | On | Meaning |
 |---|---|---|
 | `@budget(t)` | task, verb, sub, state | WCET must be ≤ t (in `mct`, `ms` or `cs`); otherwise it's an error. On a state, it applies to each segment. |
-| `@period(t)` | task, job | on a task, makes it periodic (section 8.2). On a job, declares how often it's activated, when the compiler can't work that out. |
+| `@period(t)` | job | declares how often the job is activated, when the compiler can't work that out. A task's period is its `every` (section 8.2). |
 | `@deadline(t)` | job, state | each segment must finish within `t` of the job waking, including pre-emption by higher priorities |
 | `@load_limit(p)` | program | the total CPU load must be ≤ p |
-| `@interrupt(T5RUPT)` | task | run the task from the T5RUPT timer every `@period`, instead of from the timer list (section 8.2) |
 | `@background(p)` | program | load the program can't see, such as cycle stealing by PIPA and CDU counter increments, and downlink |
 
 ### 12.3 The load check
@@ -1610,9 +1622,9 @@ Today the compiler has:
   conversions between units by a factor other than 1.
 
 It also has states with parameters, `goto`, waits, `done`, the journaled save and restarts
-(phase 3), and the scheduler runtime with several jobs: `job` declarations, `$core::start` and
-`$core::stop`, yields, per-job `on_error`, and module-level `var` with one writer (phase 4 steps 1
-and 2).
+(phase 3), and the scheduler runtime with several jobs and tasks: `job` and `task` declarations,
+`$core::start`, `$core::stop`, `$core::arm`, `$core::disarm` and `$task::schedule_at`, yields,
+per-root `on_error`, and module-level `var` with one writer (phase 4 steps 1 to 3).
 
 The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
 
@@ -1880,7 +1892,7 @@ const CLICK:   sp<B0, m/s> = ~0.3048m/s;     // 1 ft/s; B0 resolves it to about 
 const INV_TAU: sp<B0, Hz>  = ~0.6667Hz;      // 1 / 1.5 s response time: multiply, don't divide
 const LUNAR_G: Accel       = ~1.62m/s2;      // illustrative: the real law uses local gravity
 
-var altitude_rate: Option<Rate> = None;    // written by the read_radar task
+var altitude_rate: Option<Rate> = None;    // written by the READ_RADAR task
 var lm_mass: sp<B15, kg> = 15_000.0kg;     // written by a mass-estimation job (not shown)
 
 noun N60 {
@@ -1889,10 +1901,11 @@ noun N60 {
 
 // ── Interrupt level ─────────────────────────────────────────────────────────
 
-@period(100ms)
 @budget(150mct)
-task read_radar() {
-    altitude_rate = $lr::velocity_z();        // repeatable: the last RADARUPT sample, None if stale
+task READ_RADAR (every: 10cs) {
+    sub run() {
+        altitude_rate = $lr::velocity_z();    // repeatable: the last RADARUPT sample, None if stale
+    }
 }
 
 // ── The guidance job ────────────────────────────────────────────────────────
@@ -1936,7 +1949,7 @@ sub p66_safe() {
 @background(15%)                              // counter increments and downlink
 program P66 "rate of descent" {
     jobs:     [ROD_GUIDANCE],
-    tasks:    [read_radar],
+    tasks:    [READ_RADAR],
     on_error: OnError::Restart,
     safe:     p66_safe,
 }
@@ -1955,9 +1968,9 @@ What the compiler checks in this program:
   the next program writes it, it becomes `None`.
 - **One writer per output.** Only `ROD_GUIDANCE` commands the throttle; `p66_safe` is the
   exception an abort makes.
-- **Time.** `read_radar` must fit its budget, and `rod_hold`'s segment must meet its deadline.
+- **Time.** `READ_RADAR` must fit its budget, and `rod_hold`'s segment must meet its deadline.
   The program's load adds up to:
-  - `read_radar`: 150 MCT every 100 ms;
+  - `READ_RADAR`: 150 MCT every 100 ms;
   - `rod_hold`'s WCET every 200 ms, a rate taken from its `wait(for: 200ms)`;
   - the runtime's interrupt handlers;
   - the 15% background.
@@ -2116,8 +2129,8 @@ Each decision is reflected in the sections given.
    repeat once" class was considered and dropped: restarts can come in bursts, so it would mean
    nothing. A separate `pure` class was dropped too: the optimiser doesn't move reads, so nothing
    needed it.
-3. **The DAP** (8.2). Written by the program, like all flight software: an ordinary task with
-   `@interrupt(T5RUPT)`. The runtime owns only the T5RUPT dispatch. Principle 7 draws the line:
+3. **The DAP** (8.2). Written by the program, like all flight software: an ordinary task, which phase 9
+   runs from T5RUPT. The runtime owns only the T5RUPT dispatch. Principle 7 draws the line:
    the runtime is the scheduler, restarts, alarms, interpreter, pinball and hardware
    access; everything that flies is the program's.
 4. **Pinball** (9). Pinball's code is Luminary's, with two small changes. The language declares
@@ -2172,11 +2185,11 @@ and line, are in [luminary-notes.md](luminary-notes.md).
 
 ### 17.3 Open
 
-1. **Calls deferred to the next save** (6.4, 8.2). `$waitlist::schedule` from a job takes effect
-   only when the job saves, so a restart before the save drops it and one after doesn't repeat
-   it: it's safe anywhere a `repeatable` call is, without being one. The compiler models only the two classes of 6.4, so
-   whether this is an effect or a property of the call is left to phase 4, which brings
-   `$waitlist::schedule` in.
+1. **Calls deferred to the next save** (6.4, 8.2). A request (`$core::start`, `$core::arm` and the
+   rest) takes effect only when its caller saves, so a restart before the save drops it and one
+   after doesn't repeat it: it's safe anywhere a `repeatable` call is, without being one. The
+   compiler models only the two classes of 6.4, and treats a request as repeatable; whether it
+   should be an effect of its own is open.
 
 ## 18. Appendix: runtime modules used in this document
 
@@ -2197,7 +2210,7 @@ with `commit` (6.4).
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
 | `$imu::attitude() -> vec<sp<B0, rev>>` | repeatable | the CDU angles |
 | `$rcs::fire(jets: Jets)` | repeatable | set the RCS jet channels: an absolute command |
-| `$waitlist::schedule(task: Task, after: time)` | (saved: 17.3) | from a job, made at its next save (section 8.2) |
+| `$task::schedule_at(which: Task, time: time)` | (saved: 17.3) | run a one-shot task once at `time`, made at the caller's next save (section 8.2) |
 | `$program::change(to: P)` | (ends the state) | section 9.1 |
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |
 | `$runtime::sleep_until(t: time)` | (internal) | the wait at the entry of `wait` and `wait_until` (section 7) |

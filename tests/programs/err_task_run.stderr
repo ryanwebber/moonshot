@@ -1,0 +1,47 @@
+error[E0906]: `SAMPLE` has no `run`
+ --> tests/programs/err_task_run.moon:9:6
+  |
+9 | task SAMPLE {
+  |      ^^^^^^ a task runs its block's `run`
+  |
+  = help: add `sub run() { … }` to its block
+
+error[E0906]: `run` has parameters, but nothing gives them values
+  --> tests/programs/err_task_run.moon:14:9
+   |
+14 |     sub run(n: int) {}
+   |         ^^^ `TAKES` runs here
+   |
+   = help: declare it `sub run() { … }`
+
+error[E0906]: `run` returns a value, but nothing takes it
+  --> tests/programs/err_task_run.moon:18:9
+   |
+18 |     sub run() -> int {
+   |         ^^^ `GIVES` runs here
+   |
+   = help: declare it `sub run() { … }`
+
+error[E0906]: a task's `run` is called by nothing but its timer
+  --> tests/programs/err_task_run.moon:27:9
+   |
+24 |     sub run() {}
+   |         --- the task's `run` is defined here
+...
+27 |         run();
+   |         ^^^ a call to `run`
+   |
+   = help: move what both need into a sub that each calls
+
+error[E0906]: `run` commits an action, but a restart runs it again from the top
+  --> tests/programs/err_task_run.moon:39:9
+   |
+38 |     sub run() {
+   |         --- a task's `run`
+39 |         commit pulse();
+   |         ^^^^^^^^^^^^^^ committed here
+   |
+   = note: a task can't be `once`: a restart in it runs its `run` again, so the action would happen twice
+   = help: commit the action in a job's state, and have the task leave it a value
+
+error: could not compile: 5 errors

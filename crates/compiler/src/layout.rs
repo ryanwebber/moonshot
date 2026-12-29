@@ -7,7 +7,7 @@
 //! overlay yet: every workspace is its own.
 //!
 //! All of it goes in the program's unswitched erasable, after the template's test words and the
-//! jobs' words: [`Erasable`] counts it, and more than fits is an error (E0818).
+//! scheduler's words: [`Erasable`] counts it, and more than fits is an error (E0818).
 
 use std::collections::HashMap;
 
@@ -15,13 +15,16 @@ use agc::arith::Words;
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
-    lir::{ConstId, Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef},
+    lir::{ConstId, Context, Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef, Writer},
     mir::{BodyKind, SlotId},
     symbol::Symbol,
 };
 
 /// A job's slot: its core set, 16 words (docs/runtime.md section 2).
 pub const SLOT_WORDS: u32 = 16;
+
+/// A task's timer entry: due time, armed word, link and restart count (runtime/sched/timers.agc).
+pub const TASK_WORDS: u32 = 5;
 
 /// What a program takes of its unswitched erasable ([`agc::runtime::PROGRAM_ERASABLE`]), in the
 /// order the template allocates it.
@@ -30,29 +33,40 @@ pub struct Erasable {
     /// The template's words for tests: `ASSRTVAL`, `TESTW0` to `TESTW15`, `TESTEND` and
     /// `TESTFAIL`.
     pub tests: u32,
-    /// The scheduler's words for the jobs: each one's resume word, save-pending word, restart
-    /// count, slot and request words, and the interrupt context's save-pending word.
-    pub jobs: u32,
+    /// The scheduler's words: each job's resume word, save-pending word, restart count, slot and
+    /// staged requests, each task's timer entry, the tasks' staged requests, and the interrupt
+    /// context's save-pending word.
+    pub scheduler: u32,
     /// Every state's and sub's workspace, arms' and waits' too.
     pub workspaces: u32,
     /// Each module-level `var`, and its writer's working copy of it.
     pub vars: u32,
 }
 
-/// One job's part of [`Erasable`]: what its row and its code take. The rest is the program's:
-/// the test words, the interrupt context's save-pending word and the `var`s themselves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JobErasable {
-    pub job: Symbol,
+/// Whose part of [`Erasable`] a [`RootErasable`] is: a job's, or the tasks', which share the
+/// interrupt context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootName {
+    Job(Symbol),
+    Tasks(Vec<Symbol>),
+}
+
+/// One context's part of [`Erasable`]: what a job's row and code take, or what the tasks' rows and
+/// their shared code do. The rest is the program's: the test words, the interrupt context's
+/// save-pending word and the `var`s themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootErasable {
+    pub root: RootName,
     /// The workspaces of its copies of states and subs.
     pub workspaces: u32,
-    /// Its resume word, save-pending word, restart count, slot and request words.
+    /// A job's resume word, save-pending word, restart count, slot and staged requests; the
+    /// tasks' timer entries and staged requests.
     pub scheduler: u32,
     /// Its working copies of the `var`s it writes.
     pub copies: u32,
 }
 
-impl JobErasable {
+impl RootErasable {
     #[must_use]
     pub fn total(&self) -> u32 {
         self.workspaces + self.scheduler + self.copies
@@ -67,10 +81,9 @@ impl Erasable {
 
     #[must_use]
     pub fn of(lir: &Lir) -> Self {
-        let jobs = u32::try_from(lir.jobs.len()).expect("a few jobs");
         Erasable {
             tests: Self::TESTS,
-            jobs: jobs * (3 + SLOT_WORDS) + 1 + lir.jobs.iter().map(|job| lir.requests_of(job)).sum::<u32>(),
+            scheduler: 1 + Self::by_root(lir).iter().map(|root| root.scheduler).sum::<u32>(),
             workspaces: lir.instances.iter().map(|body| body.frame.words()).sum(),
             vars: lir
                 .globals
@@ -82,31 +95,39 @@ impl Erasable {
 
     #[must_use]
     pub fn total(&self) -> u32 {
-        self.tests + self.jobs + self.vars + self.workspaces
+        self.tests + self.scheduler + self.vars + self.workspaces
     }
 
-    /// Each job's part, in job table order.
+    /// Each job's part, in job table order, then the tasks', if there are tasks.
     #[must_use]
-    pub fn by_job(lir: &Lir) -> Vec<JobErasable> {
-        lir.jobs
-            .iter()
-            .map(|job| JobErasable {
-                job: job.name,
-                workspaces: lir
-                    .instances
-                    .iter()
-                    .filter(|body| body.row == job.row)
-                    .map(|body| body.frame.words())
-                    .sum(),
-                scheduler: 3 + SLOT_WORDS + lir.requests_of(job),
-                copies: lir
-                    .globals
-                    .iter()
-                    .filter(|g| g.writer == Some(job.row))
-                    .map(|g| u32::from(g.words))
-                    .sum(),
-            })
-            .collect()
+    pub fn by_root(lir: &Lir) -> Vec<RootErasable> {
+        let workspaces = |context| {
+            lir.instances
+                .iter()
+                .filter(|body| body.context == context)
+                .map(|body| body.frame.words())
+                .sum()
+        };
+        let copies = |of: &dyn Fn(Writer) -> bool| {
+            lir.globals
+                .iter()
+                .filter(|g| g.writer.is_some_and(of))
+                .map(|g| u32::from(g.words))
+                .sum()
+        };
+        let jobs = lir.jobs.iter().map(|job| RootErasable {
+            root: RootName::Job(job.name),
+            workspaces: workspaces(Context::Job(job.row)),
+            scheduler: 3 + SLOT_WORDS + lir.staging_words(&job.staging),
+            copies: copies(&|w| w == Writer::Job(job.row)),
+        });
+        let tasks = (!lir.tasks.is_empty()).then(|| RootErasable {
+            root: RootName::Tasks(lir.tasks.iter().map(|task| task.name).collect()),
+            workspaces: workspaces(Context::Interrupt),
+            scheduler: TASK_WORDS * u32::try_from(lir.tasks.len()).expect("a few tasks") + lir.staging_words(&lir.interrupt),
+            copies: copies(&|w| matches!(w, Writer::Task(_))),
+        });
+        jobs.chain(tasks).collect()
     }
 
     /// The first instance whose workspace doesn't fit, if one doesn't: workspaces go in instance
@@ -114,7 +135,7 @@ impl Erasable {
     #[must_use]
     pub fn first_past_the_end(lir: &Lir) -> Option<InstanceId> {
         let before = Self::of(lir);
-        let mut used = before.tests + before.jobs + before.vars;
+        let mut used = before.tests + before.scheduler + before.vars;
         lir.instances.iter_enumerated().find_map(|(id, body)| {
             used += body.frame.words();
             (used > Self::AVAILABLE).then_some(id)
@@ -210,6 +231,7 @@ impl Layout {
             let prefix = match body.kind {
                 BodyKind::State => 'S',
                 BodyKind::Sub => 'F',
+                BodyKind::Run => 'R',
             };
             entries.push(format!("{prefix}{:07X}", id.index()));
             workspaces.push(Workspace::new(format!("W{:07X}", id.index()), &body.frame));

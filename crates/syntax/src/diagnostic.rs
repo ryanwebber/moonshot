@@ -216,20 +216,30 @@ codes! {
     /// erasable than the runtime leaves it.
     ErasableFull = "E0818",
 
-    // Jobs (proposal jobs-and-scheduler, 2.2 and 2.6).
-    /// An item in a job's block that isn't a state or a sub, or a state or sub there that takes a
-    /// module-level name.
-    JobItem = "E0901",
+    // Jobs and tasks (proposal jobs-and-scheduler, 2.2, 2.4 and 2.6).
+    /// An item in a job's block that isn't a state or a sub, one in a task's that isn't a sub, or
+    /// a state or sub there that takes a module-level name.
+    BlockItem = "E0901",
     /// A job without a `state start ()` in its block: one with no parameters, `requires` or
     /// `exits`.
     JobStart = "E0902",
-    /// A `Job` handle somewhere only a constant, a `let`, a parameter or an argument may hold one:
-    /// a `var`, a record field, an `Option`'s payload, or a comparison.
-    JobHandle = "E0903",
+    /// A `Job` or `Task` handle somewhere only a constant, a `let`, a parameter or an argument may
+    /// hold one: a `var`, a record field, an `Option`'s payload, or a comparison.
+    Handle = "E0903",
     /// A start and a stop of the same job, with constant operands, on a path to the same save.
     StartAndStop = "E0904",
     /// A module-level `var` that two roots write: each has one writer.
     TwoWriters = "E0905",
+    /// A task without a good `sub run()` in its block: one with no parameters, no return, not
+    /// `once`, and called by nothing but T3RUPT.
+    TaskRun = "E0906",
+    /// A task with `on_error: OnError::Restart`: a task aborts or goes on.
+    TaskRestart = "E0907",
+    /// A `$task::schedule_at` of a constant task with `every`: the scheduler re-arms a periodic
+    /// task itself.
+    ScheduleAtPeriodic = "E0908",
+    /// An `@asm RELINT` that interrupt code reaches: interrupts don't nest.
+    RelintInInterrupt = "E0909",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

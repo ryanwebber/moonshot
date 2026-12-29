@@ -30,7 +30,7 @@ define_id!(pub struct SlotId, "s");
 define_id!(pub struct BodyId, "body");
 define_id!(pub struct BlockId, "bb");
 
-/// The program as bodies of code. Each state and sub is one body; tasks and verbs will be bodies
+/// The program as bodies of code. Each state, sub and task run is one body; verbs will be bodies
 /// too. Bodies the compiler makes have no HIR function.
 pub struct Mir {
     pub bodies: IndexVec<BodyId, Body>,
@@ -41,6 +41,8 @@ pub struct Mir {
     pub jobs: IndexVec<hir::JobId, Job>,
     /// `MAIN`, the job a fresh start starts.
     pub main: hir::JobId,
+    /// Every task, as HIR numbers them. Lowering runs those reachable code arms.
+    pub tasks: IndexVec<hir::TaskId, Task>,
     /// Each `goto` that checks its state's `requires`, for the check after range analysis that
     /// a plain one can't fail (E0811) and that an `else` can run (W0007).
     pub requires_checks: Vec<RequiresCheck>,
@@ -68,6 +70,17 @@ pub struct Job {
     pub start: BodyId,
 }
 
+/// A task: code T3RUPT runs, from its `run` to its end, each time its timer entry is due.
+pub struct Task {
+    pub name: Symbol,
+    /// In centiseconds, in `hir::Task::EVERY`: `None` for a one-shot task.
+    pub every: Option<u32>,
+    /// `Abort` or `Continue`.
+    pub on_error: hir::OnError,
+    /// A `BodyKind::Run`.
+    pub run: BodyId,
+}
+
 /// Where a `goto` checks its state's `requires`: the clauses it checks branch in turn to the
 /// next, or each to a failing block of its own, and the last one to `pass`, which saves. A
 /// failing block goes to the `else` block, or for a plain `goto` to the same save, and then
@@ -89,8 +102,8 @@ pub struct Body {
     pub origin: Option<FnId>,
     /// `name` or `$module::name`, for dumps and listings.
     pub name: Symbol,
-    /// The job whose block it's in, if it's in one.
-    pub owner: Option<hir::JobId>,
+    /// The job or task whose block it's in, if it's in one.
+    pub owner: Option<hir::Owner>,
     /// For an arm, the state or arm whose `goto … then` it's an arm of: an `exit` reaches it only
     /// in a root that reaches that `goto`.
     pub arm_of: Option<FnId>,
@@ -163,7 +176,8 @@ impl Body {
                     | Stmt::Fail { .. }
                     | Stmt::Alarm { .. }
                     | Stmt::StoreGlobal { .. }
-                    | Stmt::Request { .. } => {}
+                    | Stmt::Request { .. }
+                    | Stmt::Arm { .. } => {}
                 }
             }
         }
@@ -186,12 +200,14 @@ impl Body {
     }
 }
 
-/// What a body is the code of (architecture 5.5). Tasks and verbs join with the features that
-/// make them.
+/// What a body is the code of (architecture 5.5). Verbs join with the feature that makes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyKind {
     State,
     Sub,
+    /// A task's `run`: a sub with no parameters and no return that nothing calls. T3RUPT enters
+    /// it, and its return is the task's end, a save.
+    Run,
 }
 
 impl BodyKind {
@@ -201,6 +217,7 @@ impl BodyKind {
         match self {
             BodyKind::State => "state",
             BodyKind::Sub => "sub",
+            BodyKind::Run => "run",
         }
     }
 }
@@ -294,7 +311,15 @@ pub enum Stmt {
     /// restart before the save drops it, and the body's next run makes it again.
     Request {
         request: hir::Request,
-        job: Operand,
+        target: Operand,
+        span: Span,
+    },
+    /// `$core::arm(task, at: at)`, `task` a `Task` and `at` a `time`: recorded in the root's
+    /// arm word, with the time, which its next save applies (proposal jobs-and-scheduler, 3.2).
+    /// Not an action, as a request isn't.
+    Arm {
+        task: Operand,
+        at: Operand,
         span: Span,
     },
 }
@@ -311,7 +336,8 @@ impl Stmt {
             | Stmt::Fail { span, .. }
             | Stmt::Alarm { span, .. }
             | Stmt::StoreGlobal { span, .. }
-            | Stmt::Request { span, .. } => *span,
+            | Stmt::Request { span, .. }
+            | Stmt::Arm { span, .. } => *span,
         }
     }
 }
@@ -457,6 +483,8 @@ pub enum Const {
     None(TyId),
     /// A job's handle, whose word is its row in the job table: lowering numbers the rows.
     Job(hir::JobId),
+    /// A task's handle, whose word is its row in the task table.
+    Task(hir::TaskId),
 }
 
 impl Operand {
@@ -480,6 +508,7 @@ impl Const {
             Const::Enum(e, _) => Ty::Enum(e),
             Const::None(payload) => Ty::Option(payload),
             Const::Job(_) => Ty::Job,
+            Const::Task(_) => Ty::Task,
         }
     }
 }
@@ -590,7 +619,8 @@ impl Block {
                 }
                 Stmt::Call { args, .. } => out.extend(args.iter().copied()),
                 Stmt::SetRaw { value, .. } | Stmt::StoreGlobal { value, .. } => out.push(*value),
-                Stmt::Request { job, .. } => out.push(*job),
+                Stmt::Request { target, .. } => out.push(*target),
+                Stmt::Arm { task, at, .. } => out.extend([*task, *at]),
                 Stmt::Asm { .. } | Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => {}
             }
         }
@@ -747,7 +777,14 @@ impl Mir {
             Stmt::TestEnd { end, .. } => format!("test_end {end}"),
             Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
             Stmt::Alarm { code, .. } => format!("alarm ({code})"),
-            Stmt::Request { request, job, .. } => format!("{}({})", request.written(), operand_text(job, Some(names))),
+            Stmt::Request { request, target, .. } => {
+                format!("{}({})", request.written(), operand_text(target, Some(names)))
+            }
+            Stmt::Arm { task, at, .. } => format!(
+                "$core::arm({}, at: {})",
+                operand_text(task, Some(names)),
+                operand_text(at, Some(names))
+            ),
             Stmt::StoreGlobal { global, value, .. } => {
                 format!(
                     "{} = {}",
@@ -780,6 +817,40 @@ impl Mir {
                 errors.push(VerifyError::new(
                     Where::Mir(None),
                     format!("job priority {} isn't 1 to 31", job.priority),
+                ));
+            }
+        }
+        for task in self.tasks.iter() {
+            let run = self.bodies.get(task.run);
+            if !run.is_some_and(|b| b.kind == BodyKind::Run && b.param_count == 0 && b.ret == TyId::UNIT) {
+                errors.push(VerifyError::new(
+                    Where::Mir(None),
+                    format!("task run {} isn't a run without parameters", task.run),
+                ));
+            }
+            if task
+                .every
+                .is_some_and(|cs| !i32::try_from(cs).is_ok_and(|cs| hir::Task::EVERY.contains(&cs)))
+            {
+                errors.push(VerifyError::new(
+                    Where::Mir(None),
+                    "a task's period is out of range".to_string(),
+                ));
+            }
+            if task.on_error == hir::OnError::Restart {
+                errors.push(VerifyError::new(Where::Mir(None), "a task restarts".to_string()));
+            }
+        }
+        let runs = self.tasks.iter().filter(|t| self.bodies.contains(t.run)).map(|t| t.run);
+        let mut is_run: IndexVec<BodyId, bool> = self.bodies.iter().map(|_| false).collect();
+        for run in runs {
+            is_run[run] = true;
+        }
+        for (id, body) in self.bodies.iter_enumerated() {
+            if (body.kind == BodyKind::Run) != is_run[id] {
+                errors.push(VerifyError::new(
+                    Where::Mir(Some(id)),
+                    "a run that isn't one task's, or a task's run that isn't a run".to_string(),
                 ));
             }
         }
@@ -973,10 +1044,19 @@ impl BodyVerifier<'_> {
                 ..
             } if !(1..=TestEnd::MAX_CODE).contains(code) => Err(format!("a test fails with code {code}")),
             Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => Ok(()),
-            Stmt::Request { job, .. } => match self.operand(job)? {
-                Ty::Job => Ok(()),
-                _ => Err("a request names something that isn't a job".to_string()),
+            Stmt::Request { request, target, .. } => match (self.operand(target)?, request.of_task()) {
+                (Ty::Job, false) | (Ty::Task, true) => Ok(()),
+                _ => Err("a request names the wrong kind of handle".to_string()),
             },
+            Stmt::Arm { task, at, .. } => {
+                if self.operand(task)? != Ty::Task {
+                    return Err("an arm names something that isn't a task".to_string());
+                }
+                if self.operand(at)?.num() != Some(Num::time().repr) {
+                    return Err("an arm's time isn't a time".to_string());
+                }
+                Ok(())
+            }
             Stmt::StoreGlobal { global, value, .. } => {
                 if self.operand(value)? != self.global(*global)? {
                     return Err(format!("the store to {global} has the wrong type"));
@@ -1054,8 +1134,8 @@ impl BodyVerifier<'_> {
         let body = self.body;
         match (term, body.kind) {
             (Terminator::Return { .. }, BodyKind::State) => return Err("a state returns".to_string()),
-            (Terminator::Done { .. }, BodyKind::Sub) => return Err("a sub is done".to_string()),
-            (Terminator::GotoState { .. } | Terminator::GotoRuntime { .. }, BodyKind::Sub) => {
+            (Terminator::Done { .. }, BodyKind::Sub | BodyKind::Run) => return Err("a sub is done".to_string()),
+            (Terminator::GotoState { .. } | Terminator::GotoRuntime { .. }, BodyKind::Sub | BodyKind::Run) => {
                 return Err("a sub has a goto".to_string());
             }
             _ => {}
@@ -1092,7 +1172,7 @@ impl BodyVerifier<'_> {
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
                         // Only against `None`, which is a word no payload has.
                         Ty::Option(payload) => !op.is_ordering() && self.has_niche(payload),
-                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) | Ty::Job => false,
+                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) | Ty::Job | Ty::Task => false,
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));
@@ -1167,6 +1247,7 @@ fn operand_text(op: &Operand, names: Option<Names<'_>>) -> String {
             None => format!("{e}::{v}"),
         },
         Operand::Const(Const::Job(job)) => job.to_string(),
+        Operand::Const(Const::Task(task)) => task.to_string(),
     }
 }
 

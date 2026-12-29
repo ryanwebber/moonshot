@@ -1,6 +1,6 @@
 # Proposal: jobs, tasks and programs as declarations, on a scheduler of our own
 
-Status: **accepted (Ryan, 28 Dec); steps 1 (the runtime, runtime/sched/, and the compiler on it) and 2 (several jobs) built.** It settles semantics 8 (jobs, tasks, shared data)
+Status: **accepted (Ryan, 28 Dec); steps 1 (the runtime, runtime/sched/, and the compiler on it) 2 (several jobs) and 3 (tasks) built.** It settles semantics 8 (jobs, tasks, shared data)
 and 9's programs and abort, which are marked unsettled, before phase 4 starts. Nouns, verbs and
 crew dialogue are phase 7's (5.2). It replaces docs/proposals/programs-and-jobs.md, which assumed
 Luminary's Executive, Waitlist and restart groups would stay. It builds on restart-model.md (a
@@ -1020,7 +1020,9 @@ and `$runtime::t5_start`, dormant until phase 9's DAP gives a task a `timer:` ar
 - **Ending a task disarms its entry**, whether a stop, a select or an abort ended it, so a failed
   task whose end save never ran doesn't fire again.
 - After a restart, a periodic task whose nominal time has passed runs once at once, then is due at
-  the first point of its grid after now. Runs missed beyond the first are lost, never bunched.
+  the first point of its grid not before now. Runs missed beyond the first are lost, never
+  bunched. A point at now still runs: T3 and the clock count whole centiseconds, so a run on time
+  can read a centisecond or two past its due, and with a short `every` the next point is now.
 - T3's tasks run back to back in one T3RUPT, so the load check bounds it by the sum of the
   selected program's budgets, blocking time for every other interrupt. T3RUPT re-reads the list's
   head and the armed flag after each task's save, so a task that a select or an abort disarmed
@@ -1339,7 +1341,13 @@ built-in it makes, and each header argument with its declaration.
    applied by the save routine, with no inlined form (3.3). The bits are cleared at each state
    entry of a root that makes requests.
 3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks and the
-   error for a task's `Restart` (2.4), and staged task stores (4.3).
+   error for a task's `Restart` (2.4), and staged task stores (4.3), `examples/tasks.moon`.
+
+   As built, `@asm` has no `writes:` yet, so there are no channels to count toward one writer,
+   and a module-level `var` holds at most 2 words (its initialiser is a literal), which a job
+   reads with one `DCA`: the `INHINT` read of a longer var a task writes has no program to test it
+   until records or vecs can be module-level. A `run` that commits an action is an error (E0906)
+   like one that's `once`.
 4. **Programs and abort**: `program`, `Program`, the program table, `$core::select` with `SELECTP`,
    `STARTJS` and `ARMTS`, `select`, P00, the runtime's abort path with its save-pending word, the
    abort-program checks, bindings and the harness's interleaving runs; Checkpoint E.

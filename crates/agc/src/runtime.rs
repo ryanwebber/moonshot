@@ -51,9 +51,22 @@ pub enum Symbol {
     /// the row after the call at its start unless it's running already, `JOBSTOP` ends it.
     Jobstart,
     Jobstop,
+    /// A save routine's requests of tasks (runtime/sched/timers.agc), the task's row after the
+    /// call: `TASKARM` arms its entry for the due time in A and L unless it's armed already,
+    /// `TASKAT` arms it for that time whether or not it is, `TASKDSRM` disarms it.
+    Taskarm,
+    Taskat,
+    Taskdsrm,
+    /// In a periodic task: the running task's due time plus the period in A and L, as many times
+    /// as it takes to be after now, into `TASKNXT`, which its end save gives `TASKAT`.
+    Tasknext,
+    Tasknxt,
     /// The running job is done: its resume word 0.
     Endofjob,
+    /// The end of a task, after its end save: T3RUPT goes on to the next entry that's due.
     Taskover,
+    /// The end of a task with no end save: its entry disarmed, then `TASKOVER`.
+    Taskend,
     T5start,
     T5stop,
     Poodoo,
@@ -78,7 +91,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 29] = [
+    pub const ALL: [Symbol; 35] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -97,8 +110,14 @@ impl Symbol {
         Symbol::Sleepjob,
         Symbol::Jobstart,
         Symbol::Jobstop,
+        Symbol::Taskarm,
+        Symbol::Taskat,
+        Symbol::Taskdsrm,
+        Symbol::Tasknext,
+        Symbol::Tasknxt,
         Symbol::Endofjob,
         Symbol::Taskover,
+        Symbol::Taskend,
         Symbol::T5start,
         Symbol::T5stop,
         Symbol::Poodoo,
@@ -132,8 +151,14 @@ impl Symbol {
             Symbol::Sleepjob => "SLEEPJOB",
             Symbol::Jobstart => "JOBSTART",
             Symbol::Jobstop => "JOBSTOP",
+            Symbol::Taskarm => "TASKARM",
+            Symbol::Taskat => "TASKAT",
+            Symbol::Taskdsrm => "TASKDSRM",
+            Symbol::Tasknext => "TASKNEXT",
+            Symbol::Tasknxt => "TASKNXT",
             Symbol::Endofjob => "ENDOFJOB",
             Symbol::Taskover => "TASKOVER",
+            Symbol::Taskend => "TASKEND",
             Symbol::T5start => "T5START",
             Symbol::T5stop => "T5STOP",
             Symbol::Poodoo => "POODOO",
@@ -154,7 +179,7 @@ impl Symbol {
     #[must_use]
     pub const fn kind(self) -> SymbolKind {
         match self {
-            Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob | Symbol::Testend => SymbolKind::Erasable,
+            Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob | Symbol::Tasknxt | Symbol::Testend => SymbolKind::Erasable,
             _ => SymbolKind::Code,
         }
     }
@@ -185,7 +210,7 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
-pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o207..0o1400;
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o211..0o1400;
 
 /// `FAILREG`'s three words: the first code, the second, the most recent. yaAGC's debugger prints a
 /// word by a label, not as `FAILREG +1`, so the program's template names the other two.

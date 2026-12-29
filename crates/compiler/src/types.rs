@@ -35,6 +35,14 @@ impl TyId {
     /// one, and the HIR verifier rejects any left.
     pub const UNKNOWN: TyId = TyId(4);
     pub const JOB: TyId = TyId(5);
+    pub const TASK: TyId = TyId(6);
+
+    /// Whether it's a handle, `Job` or `Task`: something only a constant, a `let`, a parameter or
+    /// an argument may hold (E0903).
+    #[must_use]
+    pub fn is_handle(self) -> bool {
+        self == TyId::JOB || self == TyId::TASK
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,6 +70,8 @@ pub enum Ty {
     /// A handle to a job, `Job`: one word, its row in the job table. Only a `const`, a `let`, a
     /// parameter or an argument holds one (proposal jobs-and-scheduler, 2.1).
     Job,
+    /// A handle to a task, `Task`: one word, its row in the task table. Held where a `Job` may be.
+    Task,
 }
 
 /// One of a `vec`'s three components: `v[0]`, `v[1]` or `v[2]`. Constant for now; a ranged
@@ -270,6 +280,7 @@ impl fmt::Display for Ty {
             Ty::Option(t) => write!(f, "Option<{t}>"),
             Ty::Vec(t) => write!(f, "vec<{t}>"),
             Ty::Job => f.write_str("Job"),
+            Ty::Task => f.write_str("Task"),
         }
     }
 }
@@ -357,6 +368,7 @@ impl Types {
             (TyId::BOOL, Ty::Bool),
             (TyId::UNKNOWN, Ty::Unknown),
             (TyId::JOB, Ty::Job),
+            (TyId::TASK, Ty::Task),
         ];
         for (id, ty) in fixed {
             let interned = types.intern(ty);
@@ -450,7 +462,7 @@ impl Types {
     pub fn words(&self, id: TyId) -> u32 {
         match self.get(id) {
             Ty::Unit | Ty::Error | Ty::Unknown => 0,
-            Ty::Bool | Ty::Enum(_) | Ty::Job => 1,
+            Ty::Bool | Ty::Enum(_) | Ty::Job | Ty::Task => 1,
             Ty::Num(n) => n.words(),
             Ty::Record(r) => self.records[r].words,
             Ty::Vec(t) => 3 * self.words(t),

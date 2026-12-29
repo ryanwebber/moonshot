@@ -44,7 +44,10 @@ use crate::{
 };
 
 /// The standard library: each module's name, file name and source.
-const STDLIB: &[(&str, &str, &str)] = &[("$tests", "<stdlib>/tests.moon", include_str!("stdlib/tests.moon"))];
+const STDLIB: &[(&str, &str, &str)] = &[
+    ("$tests", "<stdlib>/tests.moon", include_str!("stdlib/tests.moon")),
+    ("$task", "<stdlib>/task.moon", include_str!("stdlib/task.moon")),
+];
 
 /// The runtime library's waits, `wait` and `wait_until`: states named alone, as the entry file's
 /// are, which resolution adds to a program that names them.
@@ -300,6 +303,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     // The backend.
     let roots = analysis::roots::Roots::find(mir, &facts);
     roots.check_writers(mir, &c.interner, &mut c.diagnostics);
+    roots.check_interrupt_code(mir, &c.interner, &mut c.diagnostics);
     if c.has_errors() {
         c.facts = Some(facts);
         c.roots = Some(roots);
@@ -338,14 +342,14 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
                 format!("`{}`'s workspace is the first that doesn't fit", c.interner.get(body.name)),
             )
             .with_note(format!(
-                "{} words in workspaces, {} for jobs, {} for `var`s and their working copies, {} for tests; nothing overlays workspaces yet",
-                erasable.workspaces, erasable.jobs, erasable.vars, erasable.tests
+                "{} words in workspaces, {} for the scheduler, {} for `var`s and their working copies, {} for tests; nothing overlays workspaces yet",
+                erasable.workspaces, erasable.scheduler, erasable.vars, erasable.tests
             ))
             .with_note(format!(
-                "by job: {}",
-                Erasable::by_job(&lir)
+                "by root: {}",
+                Erasable::by_root(&lir)
                     .iter()
-                    .map(|e| format!("`{}` {} words", c.interner.get(e.job), e.total()))
+                    .map(|e| format!("{} {} words", report::root_name(&e.root, &c.interner, "`"), e.total()))
                     .collect::<Vec<_>>()
                     .join(", ")
             )),

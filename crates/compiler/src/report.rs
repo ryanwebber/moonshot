@@ -19,7 +19,7 @@ use crate::{
     },
     exits::Returns,
     hir::{Guard, Hir},
-    layout::{Erasable, JobErasable},
+    layout::{Erasable, RootErasable, RootName},
     lir::Lir,
     mir::{BodyId, Mir},
     symbol::Interner,
@@ -37,26 +37,44 @@ pub struct Report {
     pub returns: Vec<ReturnArea>,
     /// The program's unswitched erasable, which the runtime's own words aren't part of.
     pub erasable: Erasable,
-    /// Each job's part of it, in job table order.
-    pub by_job: Vec<JobErasableLine>,
+    /// Each job's part of it, in job table order, then the tasks'.
+    pub by_root: Vec<RootErasableLine>,
     /// The loops that don't yield, by job, in source order in each.
     pub quiet_loops: Vec<QuietLoopLine>,
 }
 
-/// One job's part of the program's erasable (see [`JobErasable`]).
+/// One root's part of the program's erasable (see [`RootErasable`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobErasableLine {
-    pub job: String,
+pub struct RootErasableLine {
+    /// The job's name, or `tasks` and theirs.
+    pub root: String,
     pub workspaces: u32,
     pub scheduler: u32,
     pub copies: u32,
 }
 
-impl JobErasableLine {
+/// A root's name: a job's, or for the tasks, which share the interrupt context, `tasks (A, B)`;
+/// each name between `quote`s.
+#[must_use]
+pub fn root_name(root: &RootName, interner: &Interner, quote: &str) -> String {
+    match root {
+        RootName::Job(name) => format!("{quote}{}{quote}", interner.get(*name)),
+        RootName::Tasks(names) => format!(
+            "tasks ({})",
+            names
+                .iter()
+                .map(|&n| format!("{quote}{}{quote}", interner.get(n)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+impl RootErasableLine {
     #[must_use]
-    pub fn of(e: &JobErasable, interner: &Interner) -> Self {
-        JobErasableLine {
-            job: interner.get(e.job).to_string(),
+    pub fn of(e: &RootErasable, interner: &Interner) -> Self {
+        RootErasableLine {
+            root: root_name(&e.root, interner, ""),
             workspaces: e.workspaces,
             scheduler: e.scheduler,
             copies: e.copies,
@@ -252,9 +270,9 @@ impl Report {
             removed,
             returns,
             erasable: Erasable::of(lir),
-            by_job: Erasable::by_job(lir)
+            by_root: Erasable::by_root(lir)
                 .iter()
-                .map(|e| JobErasableLine::of(e, interner))
+                .map(|e| RootErasableLine::of(e, interner))
                 .collect(),
             quiet_loops,
         }
@@ -359,19 +377,19 @@ impl Report {
         let e = &self.erasable;
         let _ = writeln!(
             out,
-            "Erasable: {} of {} words: {} in workspaces, {} for jobs, {} for vars and their working copies, {} for tests",
+            "Erasable: {} of {} words: {} in workspaces, {} for the scheduler, {} for vars and their working copies, {} for tests",
             e.total(),
             Erasable::AVAILABLE,
             e.workspaces,
-            e.jobs,
+            e.scheduler,
             e.vars,
             e.tests
         );
-        for j in &self.by_job {
+        for j in &self.by_root {
             let _ = writeln!(
                 out,
                 "  {}: {} words: {} in workspaces, {} for the scheduler, {} for working copies",
-                j.job,
+                j.root,
                 j.total(),
                 j.workspaces,
                 j.scheduler,
@@ -459,19 +477,19 @@ impl Report {
         let e = &self.erasable;
         let _ = write!(
             out,
-            "],\n  \"erasable\": {{\"workspaces\": {}, \"jobs\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}, \"by_job\": [",
+            "],\n  \"erasable\": {{\"workspaces\": {}, \"scheduler\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}, \"by_root\": [",
             e.workspaces,
-            e.jobs,
+            e.scheduler,
             e.vars,
             e.tests,
             Erasable::AVAILABLE
         );
-        for (i, j) in self.by_job.iter().enumerate() {
+        for (i, j) in self.by_root.iter().enumerate() {
             let _ = write!(
                 out,
-                "{}{{\"job\": {}, \"workspaces\": {}, \"scheduler\": {}, \"copies\": {}}}",
+                "{}{{\"root\": {}, \"workspaces\": {}, \"scheduler\": {}, \"copies\": {}}}",
                 if i == 0 { "" } else { ", " },
-                string(&j.job),
+                string(&j.root),
                 j.workspaces,
                 j.scheduler,
                 j.copies

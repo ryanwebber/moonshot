@@ -7,16 +7,16 @@ use agc::{Op, arith::Words};
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
-    hir::{GlobalId, Request},
-    layout::{CADRS, CONSTS, Layout, SLOT_WORDS},
-    lir::{self, FrameSlot, Item, Label, Lir, Operand, Row, SlotUse, words_text},
+    hir::GlobalId,
+    layout::{CADRS, CONSTS, Layout, SLOT_WORDS, TASK_WORDS},
+    lir::{self, Context, FrameSlot, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer, words_text},
     mir::BodyKind,
     symbol::Interner,
 };
 
 #[must_use]
 pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner) -> String {
-    let e = Emitter { layout, sources };
+    let e = Emitter { lir, layout, sources };
     let mut data = String::new();
     let mut code = String::new();
 
@@ -24,6 +24,7 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
         let what = match body.kind {
             BodyKind::State => "STATE",
             BodyKind::Sub => "SUB",
+            BodyKind::Run => "RUN",
         };
         let place = sources.location(body.span);
 
@@ -118,20 +119,25 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
             &format!("{}\t\t# {}'S SLOT", erase(SLOT_WORDS as usize), interner.get(job.name)),
         );
     }
-    let words = usize::from(lir.request_words());
-    for job in &lir.jobs {
-        for (request, makes, what) in [
-            (Request::Start, job.requests.start, "STARTS"),
-            (Request::Stop, job.requests.stop, "STOPS"),
-        ] {
-            if makes {
-                line(
-                    &mut job_words,
-                    Some(&request_words(job.row, request)),
-                    &format!("{}\t\t# {}'S {what}", erase(words), interner.get(job.name)),
-                );
-            }
-        }
+    for task in &lir.tasks {
+        line(
+            &mut job_words,
+            Some(&task_entry(task.row)),
+            &format!(
+                "{}\t\t# {}'S TIMER ENTRY",
+                erase(TASK_WORDS as usize),
+                interner.get(task.name)
+            ),
+        );
+    }
+    // What each context stages for its saves.
+    let contexts = lir
+        .jobs
+        .iter()
+        .map(|job| (Context::Job(job.row), &job.staging, format!("{}'S", interner.get(job.name))))
+        .chain((!lir.tasks.is_empty()).then(|| (Context::Interrupt, &lir.interrupt, "THE TASKS'".to_owned())));
+    for (context, staging, whose) in contexts {
+        staging_words(&mut job_words, lir, context, staging, &whose);
     }
     // Each module-level `var`, and its writer's working copy.
     for (g, global) in lir.globals.iter_enumerated() {
@@ -142,12 +148,12 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
             Some(&global_words(g)),
             &format!("{}\t\t# VAR {name}", erase(words)),
         );
-        if let Some(row) = global.writer {
-            let writer = lir
-                .jobs
-                .iter()
-                .find(|job| job.row == row)
-                .map_or("", |job| interner.get(job.name));
+        if let Some(writer) = global.writer {
+            let writer = match writer {
+                Writer::Job(row) => lir.jobs.iter().find(|job| job.row == row).map(|job| job.name),
+                Writer::Task(row) => lir.tasks.iter().find(|task| task.row == row).map(|task| task.name),
+            }
+            .map_or("ITS WRITER", |name| interner.get(name));
             line(
                 &mut job_words,
                 Some(&working_copy(g)),
@@ -176,12 +182,47 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
             first,
             &format!(
                 "DEC\t{}\t\t# ROW {}: {}",
-                job.on_error.jobpol(),
+                job.on_error.policy(),
                 job.row.number(),
                 job.on_error.name().to_uppercase()
             ),
         );
     }
+    // Each task's row: where T3RUPT enters it, and its timer entry. Then its `on_error`, for
+    // CHKFAIL: 0 abort, 1 continue.
+    let mut task_tables = String::new();
+    for task in &lir.tasks {
+        let first = (task.row.number() == 1).then_some("TASKTAB");
+        line(
+            &mut task_tables,
+            first,
+            &format!(
+                "2CADR\t{}\t# TASK ROW {}: {}",
+                e.label(&Label::Entry(task.run)),
+                task.row.number(),
+                interner.get(task.name)
+            ),
+        );
+        line(&mut task_tables, None, &format!("ADRES\t{}", task_entry(task.row)));
+    }
+    for task in &lir.tasks {
+        let first = (task.row.number() == 1).then_some("TASKPOL");
+        line(
+            &mut task_tables,
+            first,
+            &format!(
+                "DEC\t{}\t\t# TASK ROW {}: {}",
+                task.on_error.policy(),
+                task.row.number(),
+                task.on_error.name().to_uppercase()
+            ),
+        );
+    }
+    if lir.tasks.is_empty() {
+        line(&mut task_tables, Some("TASKTAB"), "EQUALS");
+        line(&mut task_tables, Some("TASKPOL"), "EQUALS");
+    }
+    job_tables.push_str(&task_tables);
     line(&mut job_tables, None, "EBANK=\tLST1");
     for job in &lir.jobs {
         let row = job.row.number();
@@ -215,6 +256,7 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
     format!(
         include_str!("program.agc.in"),
         njobs = n,
+        ntasks = lir.tasks.len(),
         proginit = proginit,
         job_words = job_words,
         data = data,
@@ -246,13 +288,62 @@ fn working_copy(g: GlobalId) -> String {
     format!("GW{:04}", g.index() + 1)
 }
 
-/// The name of a job's request words of a kind: `RQSnnnn` for its starts, `RQTnnnn` its stops.
-fn request_words(row: Row, request: Request) -> String {
+/// The words `context` stages, each kind of request it makes, then a due time for each task
+/// it may arm, each comment opening with `whose`, its owner's possessive.
+fn staging_words(out: &mut String, lir: &Lir, context: Context, staging: &Staging, whose: &str) {
+    for (request, what) in [
+        (Requested::Start, "STARTS"),
+        (Requested::Stop, "STOPS"),
+        (Requested::Arm, "ARMS"),
+        (Requested::Disarm, "DISARMS"),
+    ] {
+        if request.made(staging.requests) {
+            let words = usize::from(lir.request_words(request));
+            line(
+                out,
+                Some(&request_words(context, request)),
+                &format!("{}\t\t# {whose} {what}", erase(words)),
+            );
+        }
+    }
+    if !staging.arms.is_empty() {
+        line(
+            out,
+            Some(&arm_dues(context)),
+            &format!("{}\t\t# {whose} DUE TIMES TO ARM", erase(2 * staging.arms.len())),
+        );
+    }
+}
+
+/// The name of a context's own words: `nnnn` for job row nnnn, `INT` for the tasks'.
+fn context_name(context: Context) -> String {
+    match context {
+        Context::Job(row) => format!("{:04}", row.number()),
+        Context::Interrupt => "INT".to_string(),
+    }
+}
+
+/// The name of a context's request words of a kind: `RQS` for its starts, `RQT` its stops,
+/// `RQA` its arms, `RQD` its disarms, then the context.
+fn request_words(context: Context, request: Requested) -> String {
     let kind = match request {
-        Request::Start => 'S',
-        Request::Stop => 'T',
+        Requested::Start => 'S',
+        Requested::Stop => 'T',
+        Requested::Arm => 'A',
+        Requested::Disarm => 'D',
     };
-    format!("RQ{kind}{:04}", row.number())
+    format!("RQ{kind}{}", context_name(context))
+}
+
+/// The name of the due times a context stages for its arms: `ADnnnn`, two words for each task
+/// it may arm, each comment opening with `whose`, its owner's possessive.
+fn arm_dues(context: Context) -> String {
+    format!("AD{}", context_name(context))
+}
+
+/// The name of a task's timer entry: `TSKmmmm` for task row mmmm.
+fn task_entry(row: TaskRow) -> String {
+    format!("TSK{:04}", row.number())
 }
 
 /// What a frame slot holds, for the comment beside it.
@@ -265,6 +356,7 @@ fn slot_text(what: SlotUse, interner: &Interner) -> String {
 }
 
 struct Emitter<'a> {
+    lir: &'a Lir,
     layout: &'a Layout,
     sources: &'a SourceMap,
 }
@@ -366,7 +458,16 @@ impl Emitter<'_> {
             Operand::Runtime(symbol) => symbol.name().to_string(),
             Operand::Cadr(label) => address(CADRS, self.layout.cadrs[label] as usize),
             Operand::ResumeWord(row) => resume_word(*row),
-            Operand::Request { row, request, word } => address(&request_words(*row, *request), usize::from(*word)),
+            Operand::Request { context, request, word } => address(&request_words(*context, *request), usize::from(*word)),
+            Operand::ArmDue { context, task, word } => {
+                let staging = self.lir.staging(*context).expect("the verifier checked the context stages");
+                let at = staging
+                    .arms
+                    .iter()
+                    .position(|t| t == task)
+                    .expect("the verifier checked it arms the task");
+                address(&arm_dues(*context), 2 * at + usize::from(*word))
+            }
             Operand::Global { global, word } => address(&global_words(*global), usize::from(*word)),
             Operand::WorkingCopy { global, word } => address(&working_copy(*global), usize::from(*word)),
         }

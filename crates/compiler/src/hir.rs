@@ -31,6 +31,7 @@ define_id!(pub struct LocalId, "l");
 define_id!(pub struct ParamIdx, "p");
 define_id!(pub struct ConstDefId, "const");
 define_id!(pub struct JobId, "job");
+define_id!(pub struct TaskId, "task");
 define_id!(pub struct GlobalId, "global");
 define_id!(pub struct ExitIdx, "exit");
 define_id!(pub struct SiteIdx, "site");
@@ -53,6 +54,15 @@ pub struct Hir {
     pub jobs: IndexVec<JobId, Job>,
     /// `MAIN`, the job a fresh start starts, whose `start` goes to the entry module's `main`.
     pub main: JobId,
+    /// Every `task`.
+    pub tasks: IndexVec<TaskId, Task>,
+}
+
+/// The block a function is in: a job's or a task's. Nothing outside the block can name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Owner {
+    Job(JobId),
+    Task(TaskId),
 }
 
 /// `job NAME(priority: p, on_error: e) { … }`: a singleton whose code starts at its block's
@@ -70,29 +80,84 @@ pub struct Job {
     pub span: Span,
 }
 
-/// A value in a job's header, and its field's type.
+/// A value in a job's or a task's header, and its field's type.
 pub struct HeaderValue {
     pub ty: TyId,
     pub value: Expr,
 }
 
-/// A field of a job that its header gives a value for.
+/// A field of a job or a task that its header gives a value for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JobField {
+pub enum Field {
     Priority,
     OnError,
+    Every,
 }
 
-impl JobField {
-    pub const ALL: [JobField; 2] = [JobField::Priority, JobField::OnError];
+impl Field {
+    /// A job's fields.
+    pub const JOB: [Field; 2] = [Field::Priority, Field::OnError];
+    /// A task's fields.
+    pub const TASK: [Field; 2] = [Field::Every, Field::OnError];
+    /// Every field, each at its index.
+    pub const ALL: [Field; 3] = [Field::Priority, Field::OnError, Field::Every];
 
     /// Its name, as a header writes it.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            JobField::Priority => "priority",
-            JobField::OnError => "on_error",
+            Field::Priority => "priority",
+            Field::OnError => "on_error",
+            Field::Every => "every",
         }
+    }
+}
+
+/// `task NAME(every: t, on_error: e) { … }`: code that T3RUPT runs at interrupt level, from its
+/// block's `sub run()` to its end, when its timer entry is due (proposal jobs-and-scheduler, 2.2
+/// and 4.3). Its subs are functions with it as their `owner`. With `every` it's periodic: each run
+/// moves its entry on by `every`. Without, it's one-shot: each run disarms it.
+pub struct Task {
+    pub name: Symbol,
+    pub module: ModuleId,
+    pub run: FnId,
+    /// A `time in 1cs .. 1_296_000s`; `None` for a one-shot task.
+    pub every: Option<HeaderValue>,
+    /// An `OnError`, `Abort` or `Continue`; `Abort` when the header leaves it out.
+    pub on_error: Option<HeaderValue>,
+    pub span: Span,
+}
+
+impl Task {
+    /// The periods a periodic task may have, in centiseconds: from T3's resolution to half the
+    /// clock's wrap, so due times compare (proposal jobs-and-scheduler, 2.2).
+    pub const EVERY: std::ops::RangeInclusive<i32> = 1..=129_600_000;
+
+    /// Its period in centiseconds, once `typeck` has checked it: `None` for a one-shot task.
+    #[must_use]
+    pub fn every(&self) -> Option<u32> {
+        let every = self.every.as_ref()?;
+        match every.value.kind {
+            ExprKind::Num(n) => Some(u32::try_from(n.units()).expect("typeck checked it's in `Task::EVERY`")),
+            _ => unreachable!("typeck folds a task's `every` to a number"),
+        }
+    }
+
+    /// What a failed check in its code does, once `typeck` has checked it: `Abort` when the
+    /// header leaves it out. `resolve` has refused `Restart`.
+    #[must_use]
+    pub fn on_error(&self) -> OnError {
+        on_error(self.on_error.as_ref())
+    }
+}
+
+fn on_error(value: Option<&HeaderValue>) -> OnError {
+    let Some(on_error) = value else {
+        return OnError::Abort;
+    };
+    match on_error.value.kind {
+        ExprKind::Variant { variant, .. } => OnError::ALL[variant.index()],
+        _ => unreachable!("resolve allows only a variant of `OnError`"),
     }
 }
 
@@ -104,13 +169,7 @@ impl Job {
     /// header leaves it out.
     #[must_use]
     pub fn on_error(&self) -> OnError {
-        let Some(on_error) = &self.on_error else {
-            return OnError::Abort;
-        };
-        match on_error.value.kind {
-            ExprKind::Variant { variant, .. } => OnError::ALL[variant.index()],
-            _ => unreachable!("resolve allows only a variant of `OnError`"),
-        }
+        on_error(self.on_error.as_ref())
     }
 
     /// Its priority, once `typeck` has checked it.
@@ -138,9 +197,9 @@ pub enum OnError {
 impl OnError {
     pub const ALL: [OnError; 3] = [OnError::Restart, OnError::Abort, OnError::Continue];
 
-    /// Its word in `JOBPOL`, which `CHKFAIL` dispatches on (runtime/check.agc).
+    /// Its word in `JOBPOL` or `TASKPOL`, which `CHKFAIL` dispatches on (runtime/check.agc).
     #[must_use]
-    pub const fn jobpol(self) -> u16 {
+    pub const fn policy(self) -> u16 {
         match self {
             OnError::Abort => 0,
             OnError::Continue => 1,
@@ -232,9 +291,9 @@ pub struct Function {
     pub arm: Option<ArmOf>,
     /// Which of the runtime library's waits it is, if it's one.
     pub wait: Option<Wait>,
-    /// The job whose block it's in, or that of the state it's an arm of. Nothing outside the
-    /// block can name it.
-    pub owner: Option<JobId>,
+    /// The block it's in, or that of the state it's an arm of. Nothing outside the block can
+    /// name it.
+    pub owner: Option<Owner>,
     pub locals: IndexVec<LocalId, Local>,
     pub body: Block,
     /// The function's name where it's defined.
@@ -595,11 +654,20 @@ pub enum ExprKind {
     Now,
     /// A job's name used as a value: its handle, a `Job`.
     Job(JobId),
-    /// `$core::start(J)` or `$core::stop(J)`, with `job` a `Job`: the request the caller's next
-    /// save applies (proposal jobs-and-scheduler, 3.2). A `Unit` expression.
+    /// A task's name used as a value: its handle, a `Task`.
+    Task(TaskId),
+    /// `$core::start(J)`, `$core::stop(J)` or `$core::disarm(T)`, with `target` the request's
+    /// handle: the request the caller's next save applies (proposal jobs-and-scheduler, 3.2). A
+    /// `Unit` expression.
     Request {
         request: Request,
-        job: Box<Expr>,
+        target: Box<Expr>,
+    },
+    /// `$core::arm(T, at: t)`, with `task` a `Task` and `at` a `time`: T's entry armed for `t` by
+    /// the caller's next save, unless it's armed already. A `Unit` expression.
+    Arm {
+        task: Box<Expr>,
+        at: Box<Expr>,
     },
     /// `check(cond, alarm: code)`: when `cond`, a `bool`, is false, fails like a compiler check
     /// with the alarm `code` (semantics 10.1). A `Unit` expression.
@@ -644,13 +712,16 @@ pub enum ExprKind {
     Error(ErrorReported),
 }
 
-/// What a `$core::` request asks of a job.
+/// What a `$core::` request with only a handle asks: `$core::arm`, which has a time too, is
+/// `ExprKind::Arm`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Request {
     /// `$core::start(J)`: J begins at its `start` unless it's running.
     Start,
     /// `$core::stop(J)`: J ends, as at its `done`.
     Stop,
+    /// `$core::disarm(T)`: T's entry is disarmed, so it doesn't run until it's armed again.
+    Disarm,
 }
 
 impl Request {
@@ -660,7 +731,14 @@ impl Request {
         match self {
             Request::Start => "$core::start",
             Request::Stop => "$core::stop",
+            Request::Disarm => "$core::disarm",
         }
+    }
+
+    /// Whether its handle is a `Task`, not a `Job`.
+    #[must_use]
+    pub const fn of_task(self) -> bool {
+        matches!(self, Request::Disarm)
     }
 }
 
@@ -884,12 +962,30 @@ impl Hir {
     pub fn qualified_name(&self, f: FnId, interner: &Interner) -> String {
         let f = &self.fns[f];
         let name = match f.owner {
-            Some(job) => format!("{}.{}", interner.get(self.jobs[job].name), interner.get(f.name)),
+            Some(owner) => format!("{}.{}", interner.get(self.owner_name(owner)), interner.get(f.name)),
             None => interner.get(f.name).to_string(),
         };
         match self.modules[f.module].name {
             ModuleName::Named(module) => format!("{}::{name}", interner.get(module)),
             ModuleName::Entry => name,
+        }
+    }
+
+    /// The name of the job or task `owner` is.
+    #[must_use]
+    pub fn owner_name(&self, owner: Owner) -> Symbol {
+        match owner {
+            Owner::Job(job) => self.jobs[job].name,
+            Owner::Task(task) => self.tasks[task].name,
+        }
+    }
+
+    /// The module of the job or task `owner` is.
+    #[must_use]
+    pub fn owner_module(&self, owner: Owner) -> ModuleId {
+        match owner {
+            Owner::Job(job) => self.jobs[job].module,
+            Owner::Task(task) => self.tasks[task].module,
         }
     }
 
@@ -921,6 +1017,15 @@ impl Hir {
             }
             let main = if id == self.main { "  // a fresh start starts it" } else { "" };
             let _ = writeln!(d.out, ") start {}{main}", job.start);
+        }
+        for (id, task) in self.tasks.iter_enumerated() {
+            let _ = write!(d.out, "{id}: task {}(", interner.get(task.name));
+            let fields = [("every", &task.every), ("on_error", &task.on_error)];
+            for (i, (field, value)) in fields.into_iter().filter_map(|(f, v)| Some((f, v.as_ref()?))).enumerate() {
+                let _ = write!(d.out, "{}{field}: ", if i > 0 { ", " } else { "" });
+                d.expr(&value.value);
+            }
+            let _ = writeln!(d.out, ") run {}", task.run);
         }
         for (id, f) in self.fns.iter_enumerated() {
             let params: Vec<String> = f.params().map(|p| d.local(f, p)).collect();
@@ -1274,9 +1379,19 @@ impl Dumper<'_> {
             ExprKind::Job(job) => {
                 let _ = write!(self.out, "{job}");
             }
-            ExprKind::Request { request, job } => {
+            ExprKind::Task(task) => {
+                let _ = write!(self.out, "{task}");
+            }
+            ExprKind::Request { request, target } => {
                 let _ = write!(self.out, "{}(", request.written());
-                self.expr(job);
+                self.expr(target);
+                self.out.push(')');
+            }
+            ExprKind::Arm { task, at } => {
+                self.out.push_str("$core::arm(");
+                self.expr(task);
+                self.out.push_str(", at: ");
+                self.expr(at);
                 self.out.push(')');
             }
             ExprKind::Check { cond, code } => {
@@ -1363,7 +1478,9 @@ impl Hir {
         }
         for (id, job) in self.jobs.iter_enumerated() {
             let start = self.fns.get(job.start);
-            if !start.is_some_and(|f| f.kind == FnKind::State && f.param_count == 0 && f.arm.is_none() && f.owner == Some(id)) {
+            if !start.is_some_and(|f| {
+                f.kind == FnKind::State && f.param_count == 0 && f.arm.is_none() && f.owner == Some(Owner::Job(id))
+            }) {
                 program_wide(
                     &mut errors,
                     format!("{id}'s start {} isn't a state of its own with no parameters", job.start),
@@ -1378,6 +1495,44 @@ impl Hir {
                     &mut errors,
                     format!("{id}'s header has a value that isn't one of its field's type"),
                 );
+            }
+        }
+        for (id, task) in self.tasks.iter_enumerated() {
+            let run = self.fns.get(task.run);
+            if !run.is_some_and(|f| {
+                f.kind == FnKind::Sub
+                    && f.param_count == 0
+                    && f.ret == TyId::UNIT
+                    && f.effect != Effect::Once
+                    && f.owner == Some(Owner::Task(id))
+            }) {
+                program_wide(
+                    &mut errors,
+                    format!(
+                        "{id}'s run {} isn't a repeatable sub of its own with no parameters or result",
+                        task.run
+                    ),
+                );
+            }
+            let fields = task.every.iter().chain(&task.on_error);
+            if fields
+                .into_iter()
+                .any(|h| !matches!(h.value.kind, ExprKind::Num(_) | ExprKind::Variant { .. }) || h.value.ty != h.ty)
+            {
+                program_wide(
+                    &mut errors,
+                    format!("{id}'s header has a value that isn't one of its field's type"),
+                );
+            }
+            if task.every.is_some()
+                && task
+                    .every()
+                    .is_none_or(|cs| !i32::try_from(cs).is_ok_and(|cs| Task::EVERY.contains(&cs)))
+            {
+                program_wide(&mut errors, format!("{id}'s `every` is out of range"));
+            }
+            if task.on_error() == OnError::Restart {
+                program_wide(&mut errors, format!("{id}'s `on_error` is `Restart`"));
             }
         }
         for (id, c) in self.consts.iter_enumerated() {
@@ -1399,10 +1554,14 @@ impl Hir {
             if !self.modules.contains(f.module) {
                 fail(format!("its module {} doesn't exist", f.module));
             }
+            let owner_exists = |owner: Owner| match owner {
+                Owner::Job(job) => self.jobs.contains(job),
+                Owner::Task(task) => self.tasks.contains(task),
+            };
             if f.owner
-                .is_some_and(|job| !self.jobs.contains(job) || self.jobs[job].module != f.module)
+                .is_some_and(|owner| !owner_exists(owner) || self.owner_module(owner) != f.module)
             {
-                fail("its owner isn't a job in its module".to_string());
+                fail("its owner isn't a job or task in its module".to_string());
             }
             let params = f.locals.iter().take_while(|l| l.kind == LocalKind::Param).count();
             if params != f.params().len() || f.locals.iter().skip(params).any(|l| l.kind == LocalKind::Param) {
@@ -1844,7 +2003,7 @@ impl Verifier<'_> {
                 let comparable = match self.types.get(lhs.ty) {
                     Ty::Num(_) => true,
                     Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) | Ty::Job => false,
+                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) | Ty::Job | Ty::Task => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));
@@ -1882,11 +2041,24 @@ impl Verifier<'_> {
                 }
                 Ok(())
             }
-            ExprKind::Request { request, job } => {
-                if job.ty != TyId::JOB || e.ty != TyId::UNIT {
+            ExprKind::Task(_) => {
+                if e.ty != TyId::TASK {
+                    return Err("a task's handle isn't a `Task`".to_string());
+                }
+                Ok(())
+            }
+            ExprKind::Request { request, target } => {
+                let handle = if request.of_task() { TyId::TASK } else { TyId::JOB };
+                if target.ty != handle || e.ty != TyId::UNIT {
                     return Err(format!("`{}` has the wrong types", request.written()));
                 }
-                self.expr(f, job)
+                self.expr(f, target)
+            }
+            ExprKind::Arm { task, at } => {
+                if task.ty != TyId::TASK || !self.types.is_time(at.ty) || e.ty != TyId::UNIT {
+                    return Err("`$core::arm` has the wrong types".to_string());
+                }
+                both(task, at)
             }
             ExprKind::Check { cond, .. } => {
                 if cond.ty != TyId::BOOL || e.ty != TyId::UNIT {

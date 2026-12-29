@@ -1,0 +1,10 @@
+error[E0909]: `RELINT` in code a task reaches
+ --> tests/programs/err_relint_in_task.moon:6:5
+  |
+6 |     @asm(effect: repeatable) RELINT;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `quiet` is reached from a task's `run`
+  |
+  = note: a task runs in T3RUPT, with interrupts inhibited until it ends: interrupts don't nest
+  = help: leave interrupts to the runtime in code a task can reach
+
+error: could not compile: 1 error

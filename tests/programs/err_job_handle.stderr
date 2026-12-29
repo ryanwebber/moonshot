@@ -4,7 +4,7 @@ error[E0903]: a record field can't hold a `Job`
 12 | type Held = { which: Job };
    |                      ^^^ a `Job` here
    |
-   = note: a handle is a constant, a `let`, a parameter or an argument, so the jobs code can name are known when it's compiled
+   = note: a handle is a constant, a `let`, a parameter or an argument, so the roots code can name are known when it's compiled
 
 error[E0903]: an `Option`'s payload can't hold a `Job`
   --> tests/programs/err_job_handle.moon:15:23
@@ -12,7 +12,7 @@ error[E0903]: an `Option`'s payload can't hold a `Job`
 15 |     let maybe: Option<Job> = None;
    |                       ^^^ a `Job` here
    |
-   = note: a handle is a constant, a `let`, a parameter or an argument, so the jobs code can name are known when it's compiled
+   = note: a handle is a constant, a `let`, a parameter or an argument, so the roots code can name are known when it's compiled
 
 error[E0903]: a `var` can't hold a `Job`
   --> tests/programs/err_job_handle.moon:16:9
@@ -20,6 +20,6 @@ error[E0903]: a `var` can't hold a `Job`
 16 |     var j = ROD;
    |         ^ a `Job` here
    |
-   = note: a handle is a constant, a `let`, a parameter or an argument, so the jobs code can name are known when it's compiled
+   = note: a handle is a constant, a `let`, a parameter or an argument, so the roots code can name are known when it's compiled
 
 error: could not compile: 3 errors

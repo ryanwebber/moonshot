@@ -24,9 +24,9 @@ use crate::{
     alarm::{AlarmCode, BadAlarmCode},
     effect::Effect,
     hir::{
-        self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
-        Function, Global, GlobalId, Guard, HeaderValue, Hir, Job, JobField, JobId, LocalId, LocalKind, LogicOp, Module, ModuleId,
-        ModuleName, ParamIdx, Request, RuntimeState, Stmt, StmtKind, TestEnd, UnOp, Wait,
+        self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, Field, FieldValue, FnId, FnKind,
+        Function, Global, GlobalId, Guard, HeaderValue, Hir, Job, JobId, LocalId, LocalKind, LogicOp, Module, ModuleId,
+        ModuleName, OnError, Owner, ParamIdx, Request, RuntimeState, Stmt, StmtKind, Task, TaskId, TestEnd, UnOp, Wait,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -83,6 +83,8 @@ pub fn resolve<'ast>(
         wait_fns: HashMap::new(),
         pending_waits: Vec::new(),
         jobs: IndexVec::new(),
+        tasks: IndexVec::new(),
+        task_runs: HashSet::new(),
         block_defs: HashMap::new(),
         prelude: prelude.file,
         prelude_names: HashSet::new(),
@@ -116,6 +118,7 @@ pub fn resolve<'ast>(
                 ast::ItemKind::Var { name, ty, value } => cx.declare_global(module, name, ty, value),
                 ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => fns.push((cx.declare(module, item), item)),
                 ast::ItemKind::Job { .. } => cx.declare_job(module, item, &mut fns),
+                ast::ItemKind::Task { .. } => cx.declare_task(module, item, &mut fns),
             }
         }
     }
@@ -129,6 +132,7 @@ pub fn resolve<'ast>(
     }
     cx.resolve_globals();
     let headers: Vec<_> = cx.jobs.ids().map(|id| cx.job_header(id)).collect();
+    let task_headers: Vec<_> = cx.tasks.ids().map(|id| cx.task_header(id)).collect();
     for &(id, item) in &fns {
         cx.resolve_signature(id, item);
     }
@@ -139,7 +143,7 @@ pub fn resolve<'ast>(
     let main_symbol = cx.interner.intern("main");
     let main_is_good = match cx.defs.get(&(ModuleId::ENTRY, main_symbol)) {
         Some(&Def::Fn(f)) => cx.check_main(f),
-        Some(Def::Type(_) | Def::Const(_) | Def::Global(_) | Def::Job(_)) | None => {
+        Some(Def::Type(_) | Def::Const(_) | Def::Global(_) | Def::Job(_) | Def::Task(_)) | None => {
             cx.diagnostics.emit(
                 Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry.file, 0, 0))
                     .with_help("add `state main () { … }`, where the program starts"),
@@ -177,7 +181,21 @@ pub fn resolve<'ast>(
             span: decl.span,
         });
     }
-    if !main_is_good || jobs.len() != cx.jobs.len() {
+    let mut tasks = IndexVec::new();
+    for (decl, header) in cx.tasks.iter().zip(task_headers) {
+        let (Some(run), Some((every, on_error))) = (decl.run, header) else {
+            continue;
+        };
+        tasks.push(Task {
+            name: cx.interner.intern(&decl.name.name),
+            module: decl.module,
+            run,
+            every,
+            on_error,
+            span: decl.span,
+        });
+    }
+    if !main_is_good || jobs.len() != cx.jobs.len() || tasks.len() != cx.tasks.len() {
         return None;
     }
     Some(Hir {
@@ -186,6 +204,7 @@ pub fn resolve<'ast>(
         consts: cx.consts,
         globals: cx.globals,
         jobs,
+        tasks,
         main,
     })
 }
@@ -199,6 +218,7 @@ enum Def {
     Const(ConstDeclId),
     Global(GlobalId),
     Job(JobId),
+    Task(TaskId),
 }
 
 /// A `job` item, its header resolved once every `const` is.
@@ -208,6 +228,16 @@ struct JobDecl<'ast> {
     header: &'ast [ast::Arg],
     /// Its block's `state start ()`, if it has a good one (E0902).
     start: Option<FnId>,
+    span: Span,
+}
+
+/// A `task` item, its header resolved once every `const` is.
+struct TaskDecl<'ast> {
+    module: ModuleId,
+    name: &'ast ast::Ident,
+    header: &'ast [ast::Arg],
+    /// Its block's `sub run()`, if it has a good one (E0906).
+    run: Option<FnId>,
     span: Span,
 }
 
@@ -257,7 +287,7 @@ enum TypeState {
 }
 
 /// The type names the compiler defines, which a `type` item can't take.
-const BUILTIN_TYPES: [&str; 6] = ["int", "bool", "sp", "dp", "time", "Job"];
+const BUILTIN_TYPES: [&str; 7] = ["int", "bool", "sp", "dp", "time", "Job", "Task"];
 
 /// Why a loop's bounds must be constants.
 const LOOP_COUNT: &str = "every loop's count is known when the program is compiled";
@@ -315,8 +345,11 @@ struct Resolver<'a, 'ast> {
     pending_waits: Vec<(FnId, &'ast ast::Item)>,
     /// The `job` items.
     jobs: IndexVec<JobId, JobDecl<'ast>>,
-    /// The states and subs in each job's block, which only its block can name.
-    block_defs: HashMap<(JobId, Symbol), FnId>,
+    /// The `task` items, and their blocks' `run`s, which nothing but T3RUPT calls.
+    tasks: IndexVec<TaskId, TaskDecl<'ast>>,
+    task_runs: HashSet<FnId>,
+    /// The states and subs in each block, which only the block can name.
+    block_defs: HashMap<(Owner, Symbol), FnId>,
     /// The file `<stdlib>/job.moon`, whose items are the entry module's.
     prelude: FileId,
     /// The names it defines, which the program's own items can't take.
@@ -390,7 +423,11 @@ impl<'ast> Resolver<'_, 'ast> {
         let id = self.add_fn(module, item, None);
         let name = match &item.kind {
             ast::ItemKind::State { name, .. } | ast::ItemKind::Sub { name, .. } => name,
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Var { .. } | ast::ItemKind::Job { .. } => {
+            ast::ItemKind::Type { .. }
+            | ast::ItemKind::Const { .. }
+            | ast::ItemKind::Var { .. }
+            | ast::ItemKind::Job { .. }
+            | ast::ItemKind::Task { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -398,13 +435,17 @@ impl<'ast> Resolver<'_, 'ast> {
         id
     }
 
-    /// The function `item` defines, in the block of `owner` if it's a job's, with its signature
+    /// The function `item` defines, in the block of `owner` if it's in one, with its signature
     /// still to be resolved, and no name in the module yet.
-    fn add_fn(&mut self, module: ModuleId, item: &ast::Item, owner: Option<JobId>) -> FnId {
+    fn add_fn(&mut self, module: ModuleId, item: &ast::Item, owner: Option<Owner>) -> FnId {
         let (kind, name, params, ret) = match &item.kind {
             ast::ItemKind::State { name, params, .. } => (FnKind::State, name, params, None),
             ast::ItemKind::Sub { name, params, ret, .. } => (FnKind::Sub, name, params, ret.as_ref()),
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Var { .. } | ast::ItemKind::Job { .. } => {
+            ast::ItemKind::Type { .. }
+            | ast::ItemKind::Const { .. }
+            | ast::ItemKind::Var { .. }
+            | ast::ItemKind::Job { .. }
+            | ast::ItemKind::Task { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -517,6 +558,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 Def::Const(c) => self.const_decls[c].name.span,
                 Def::Global(g) => self.globals[g].span,
                 Def::Job(j) => self.jobs[j].name.span,
+                Def::Task(t) => self.tasks[t].name.span,
             };
             self.error(
                 Diagnostic::error(
@@ -618,44 +660,101 @@ impl<'ast> Resolver<'_, 'ast> {
             span: item.span,
         });
         self.define(module, name, Def::Job(id));
+        self.declare_block(module, Owner::Job(id), name, items, fns);
+        self.jobs[id].start = self.job_start(id, name, items);
+    }
+
+    /// Declares a `task` item and the subs in its block, which go in `fns` with the module's. Its
+    /// header is resolved later, by `task_header`.
+    fn declare_task(&mut self, module: ModuleId, item: &'ast ast::Item, fns: &mut Vec<(FnId, &'ast ast::Item)>) {
+        let ast::ItemKind::Task { name, header, items } = &item.kind else {
+            unreachable!("declare_task takes a task");
+        };
+        let id = self.tasks.push(TaskDecl {
+            module,
+            name,
+            header,
+            run: None,
+            span: item.span,
+        });
+        self.define(module, name, Def::Task(id));
+        self.declare_block(module, Owner::Task(id), name, items, fns);
+        let run = self.task_run(id, name, items);
+        self.tasks[id].run = run;
+        self.task_runs.extend(run);
+    }
+
+    /// Declares the functions in `owner`'s block, `items`, reporting anything else there: a job's
+    /// block holds states and subs, a task's only subs, since interrupt code has no states.
+    fn declare_block(
+        &mut self,
+        module: ModuleId,
+        owner: Owner,
+        name: &ast::Ident,
+        items: &'ast [ast::Item],
+        fns: &mut Vec<(FnId, &'ast ast::Item)>,
+    ) {
+        let (holds, help) = match owner {
+            Owner::Job(_) => ("a job's block holds only its states and subs", "declare it outside the job"),
+            Owner::Task(_) => (
+                "a task's block holds only its subs",
+                "declare it outside the task; a task runs to its end, so it has no states",
+            ),
+        };
         for item in items {
             let what = match &item.kind {
-                ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => {
-                    let f = self.add_fn(module, item, Some(id));
-                    let symbol = self.fns[f].name;
-                    if let Some(&earlier) = self.block_defs.get(&(id, symbol)) {
-                        let earlier = self.fns[earlier].span;
-                        self.error(
-                            Diagnostic::error(
-                                Code::DuplicateDefinition,
-                                format!("`{}` is defined more than once", item.name().name),
-                                item.name().span,
-                                "defined again here",
-                            )
-                            .with_secondary(earlier, "first defined here"),
-                        );
-                    } else {
-                        self.block_defs.insert((id, symbol), f);
-                    }
-                    fns.push((f, item));
+                ast::ItemKind::Sub { .. } => {
+                    self.declare_in_block(module, owner, item, fns);
                     continue;
                 }
+                ast::ItemKind::State { .. } if matches!(owner, Owner::Job(_)) => {
+                    self.declare_in_block(module, owner, item, fns);
+                    continue;
+                }
+                ast::ItemKind::State { .. } => "a state",
                 ast::ItemKind::Type { .. } => "a type",
                 ast::ItemKind::Const { .. } => "a `const`",
                 ast::ItemKind::Var { .. } => "a `var`",
                 ast::ItemKind::Job { .. } => "a job",
+                ast::ItemKind::Task { .. } => "a task",
             };
             self.error(
                 Diagnostic::error(
-                    Code::JobItem,
+                    Code::BlockItem,
                     format!("`{}` is {what} in the block of `{}`", item.name().name, name.name),
                     item.name().span,
-                    "a job's block holds only its states and subs",
+                    holds,
                 )
-                .with_help("declare it outside the job"),
+                .with_help(help),
             );
         }
-        self.jobs[id].start = self.job_start(id, name, items);
+    }
+
+    /// Declares the state or sub `item` in `owner`'s block.
+    fn declare_in_block(
+        &mut self,
+        module: ModuleId,
+        owner: Owner,
+        item: &'ast ast::Item,
+        fns: &mut Vec<(FnId, &'ast ast::Item)>,
+    ) {
+        let f = self.add_fn(module, item, Some(owner));
+        let symbol = self.fns[f].name;
+        if let Some(&earlier) = self.block_defs.get(&(owner, symbol)) {
+            let earlier = self.fns[earlier].span;
+            self.error(
+                Diagnostic::error(
+                    Code::DuplicateDefinition,
+                    format!("`{}` is defined more than once", item.name().name),
+                    item.name().span,
+                    "defined again here",
+                )
+                .with_secondary(earlier, "first defined here"),
+            );
+        } else {
+            self.block_defs.insert((owner, symbol), f);
+        }
+        fns.push((f, item));
     }
 
     /// The `state start ()` in a job's block, where the job starts with nothing to give it.
@@ -685,7 +784,7 @@ impl<'ast> Resolver<'_, 'ast> {
             }
             _ => {
                 let symbol = self.interner.intern("start");
-                return self.block_defs.get(&(id, symbol)).copied();
+                return self.block_defs.get(&(Owner::Job(id), symbol)).copied();
             }
         };
         self.error(
@@ -700,17 +799,60 @@ impl<'ast> Resolver<'_, 'ast> {
         None
     }
 
-    /// Reports each state or sub in a job's block that takes a name the block could otherwise
-    /// see: one in the job's module, or a runtime state or wait. Every block has its `start`.
+    /// The `sub run()` in a task's block, which T3RUPT runs when the task is due. A restart in it
+    /// runs it again from the top, so it's repeatable, not `once`.
+    fn task_run(&mut self, id: TaskId, task: &ast::Ident, items: &[ast::Item]) -> Option<FnId> {
+        let Some(run) = items.iter().find(|item| {
+            matches!(&item.kind, ast::ItemKind::State { name, .. } | ast::ItemKind::Sub { name, .. } if name.name == "run")
+        }) else {
+            self.error(
+                Diagnostic::error(
+                    Code::TaskRun,
+                    format!("`{}` has no `run`", task.name),
+                    task.span,
+                    "a task runs its block's `run`",
+                )
+                .with_help("add `sub run() { … }` to its block"),
+            );
+            return None;
+        };
+        let problem = match &run.kind {
+            // Reported as a state in a task's block.
+            ast::ItemKind::State { .. } => return None,
+            ast::ItemKind::Sub { params, .. } if !params.is_empty() => "`run` has parameters, but nothing gives them values",
+            ast::ItemKind::Sub { ret: Some(_), .. } => "`run` returns a value, but nothing takes it",
+            ast::ItemKind::Sub { effects, .. } if effects.iter().any(|e| e.name == "once") => {
+                "`run` is `once`, but a restart runs it again from the top"
+            }
+            _ => {
+                let symbol = self.interner.intern("run");
+                return self.block_defs.get(&(Owner::Task(id), symbol)).copied();
+            }
+        };
+        self.error(
+            Diagnostic::error(Code::TaskRun, problem, run.name().span, format!("`{}` runs here", task.name))
+                .with_help("declare it `sub run() { … }`"),
+        );
+        None
+    }
+
+    /// Reports each state or sub in a block that takes a name the block could otherwise see: one
+    /// in its module, or a runtime state or wait. Every job's block has its `start`, and every
+    /// task's its `run`.
     fn check_block_names(&mut self) {
         let start = self.interner.intern("start");
+        let run = self.interner.intern("run");
         let mut taken: Vec<FnId> = self
             .block_defs
             .iter()
-            .filter(|&(&(job, symbol), _)| {
+            .filter(|&(&(owner, symbol), _)| {
                 let name = self.interner.get(symbol);
-                symbol != start
-                    && (self.defs.contains_key(&(self.jobs[job].module, symbol))
+                let (module, entry) = match owner {
+                    Owner::Job(job) => (self.jobs[job].module, start),
+                    Owner::Task(task) => (self.tasks[task].module, run),
+                };
+                symbol != entry
+                    && (self.defs.contains_key(&(module, symbol))
                         || RuntimeState::from_name(name).is_some()
                         || Wait::from_name(name).is_some())
             })
@@ -718,12 +860,16 @@ impl<'ast> Resolver<'_, 'ast> {
             .collect();
         taken.sort_unstable();
         for f in taken {
-            let (name, span, job) = (self.fns[f].name, self.fns[f].span, self.fns[f].owner.expect("in a block"));
-            let (name, job) = (self.interner.get(name).to_owned(), self.jobs[job].name.name.clone());
+            let (name, span, owner) = (self.fns[f].name, self.fns[f].span, self.fns[f].owner.expect("in a block"));
+            let owner = match owner {
+                Owner::Job(job) => self.jobs[job].name.name.clone(),
+                Owner::Task(task) => self.tasks[task].name.name.clone(),
+            };
+            let name = self.interner.get(name).to_owned();
             self.error(
                 Diagnostic::error(
-                    Code::JobItem,
-                    format!("`{name}` in the block of `{job}` takes a name its module has already"),
+                    Code::BlockItem,
+                    format!("`{name}` in the block of `{owner}` takes a name its module has already"),
                     span,
                     "a name the block can see",
                 )
@@ -737,8 +883,66 @@ impl<'ast> Resolver<'_, 'ast> {
         let JobDecl {
             module, name, header, ..
         } = self.jobs[id];
-        let mut values: [Option<HeaderValue>; JobField::ALL.len()] = Default::default();
+        let [priority, on_error, _] = self.header(module, name, header, &Field::JOB)?;
+        let Some(priority) = priority else {
+            self.error(
+                Diagnostic::error(
+                    Code::MissingArgument,
+                    format!("`{}` has no `priority`", name.name),
+                    name.span,
+                    "a job runs at the priority its header gives",
+                )
+                .with_help(format!(
+                    "give it one from {} to {}, higher first: `job {}(priority: 20)`",
+                    Job::PRIORITIES.start(),
+                    Job::PRIORITIES.end(),
+                    name.name
+                )),
+            );
+            return None;
+        };
+        Some((priority, on_error))
+    }
+
+    /// The values `id`'s header gives its fields: a named argument each, neither required.
+    fn task_header(&mut self, id: TaskId) -> Option<(Option<HeaderValue>, Option<HeaderValue>)> {
+        let TaskDecl {
+            module, name, header, ..
+        } = self.tasks[id];
+        let [_, on_error, every] = self.header(module, name, header, &Field::TASK)?;
+        if let Some(value) = &on_error
+            && let ExprKind::Variant { variant, .. } = value.value.kind
+            && OnError::ALL[variant.index()] == OnError::Restart
+        {
+            self.error(
+                Diagnostic::error(
+                    Code::TaskRestart,
+                    format!("`{}` restarts the computer when a check in it fails", name.name),
+                    value.value.span,
+                    "a task can't restart",
+                )
+                .with_note(
+                    "a task's restart would come back inside whatever job it interrupted, and with no job running nothing would stop it failing again",
+                )
+                .with_help("give it `OnError::Abort` or `OnError::Continue`"),
+            );
+            return None;
+        }
+        Some((every, on_error))
+    }
+
+    /// The values `header` gives `fields`, the fields of `name`'s declaration, each where its
+    /// `Field` is: `None` if any is wrong.
+    fn header(
+        &mut self,
+        module: ModuleId,
+        name: &ast::Ident,
+        header: &[ast::Arg],
+        fields: &[Field],
+    ) -> Option<[Option<HeaderValue>; Field::ALL.len()]> {
+        let mut values: [Option<HeaderValue>; Field::ALL.len()] = Default::default();
         let mut failed = false;
+        let what = if fields == Field::JOB { "a job" } else { "a task" };
         for arg in header {
             let Some(arg_name) = &arg.name else {
                 self.error(
@@ -748,27 +952,26 @@ impl<'ast> Resolver<'_, 'ast> {
                         arg.span,
                         "a value without a field",
                     )
-                    .with_help("write `priority: 20`"),
+                    .with_help(format!("write `{}: …`", fields[0].name())),
                 );
                 failed = true;
                 continue;
             };
-            let Some(field) = JobField::ALL.into_iter().find(|f| f.name() == arg_name.name) else {
-                let fields: Vec<String> = JobField::ALL.iter().map(|f| format!("`{}`", f.name())).collect();
+            let Some(&field) = fields.iter().find(|f| f.name() == arg_name.name) else {
+                let names: Vec<String> = fields.iter().map(|f| format!("`{}`", f.name())).collect();
                 self.error(
                     Diagnostic::error(
                         Code::UnknownArgument,
-                        format!("a job has no field `{}`", arg_name.name),
+                        format!("{what} has no field `{}`", arg_name.name),
                         arg_name.span,
                         "not a field",
                     )
-                    .with_help(format!("its fields are {}", fields.join(" and "))),
+                    .with_help(format!("its fields are {}", names.join(" and "))),
                 );
                 failed = true;
                 continue;
             };
-            let slot = &mut values[field as usize];
-            if slot.is_some() {
+            if values[field as usize].is_some() {
                 self.error(Diagnostic::error(
                     Code::DuplicateArgument,
                     format!("`{}` is given twice", field.name()),
@@ -778,47 +981,33 @@ impl<'ast> Resolver<'_, 'ast> {
                 failed = true;
                 continue;
             }
-            match self.header_value(module, field, &arg.value) {
+            match self.header_value(module, what, field, &arg.value) {
                 Ok(value) => values[field as usize] = Some(value),
                 Err(_) => failed = true,
             }
         }
-        let [priority, on_error] = values;
-        let Some(priority) = priority else {
-            if !failed {
-                self.error(
-                    Diagnostic::error(
-                        Code::MissingArgument,
-                        format!("`{}` has no `priority`", name.name),
-                        name.span,
-                        "a job runs at the priority its header gives",
-                    )
-                    .with_help(format!(
-                        "give it one from {} to {}, higher first: `job {}(priority: 20)`",
-                        Job::PRIORITIES.start(),
-                        Job::PRIORITIES.end(),
-                        name.name
-                    )),
-                );
-            }
-            return None;
-        };
-        (!failed).then_some((priority, on_error))
+        (!failed).then_some(values)
     }
 
-    /// The value a header gives `field`: a priority is written as a `const`'s value is, and an
-    /// `on_error` is a variant of `OnError`.
-    fn header_value(&mut self, module: ModuleId, field: JobField, e: &ast::Expr) -> Result<HeaderValue, ErrorReported> {
+    /// The value a header of `what`, "a job" or "a task", gives `field`: a priority or a period
+    /// is written as a `const`'s value is, and an `on_error` is a variant of `OnError`.
+    fn header_value(&mut self, module: ModuleId, what: &str, field: Field, e: &ast::Expr) -> Result<HeaderValue, ErrorReported> {
         match field {
-            JobField::Priority => {
-                let int = |units| Fixed::from_units(arith::Ty::INT, units).expect("a priority is an int");
-                let range = Num::plain(arith::Ty::INT).in_range(int(*Job::PRIORITIES.start()), int(*Job::PRIORITIES.end()));
+            Field::Priority | Field::Every => {
+                let range = if field == Field::Priority {
+                    let int = |units| Fixed::from_units(arith::Ty::INT, units).expect("a priority is an int");
+                    Num::plain(arith::Ty::INT).in_range(int(*Job::PRIORITIES.start()), int(*Job::PRIORITIES.end()))
+                } else {
+                    let time = Num::time();
+                    let cs = |units| Fixed::from_units(time.repr, units).expect("a period is a time");
+                    time.in_range(cs(*Task::EVERY.start()), cs(*Task::EVERY.end()))
+                };
                 let ty = self.types.number(range);
-                let (value, _) =
-                    self.const_value(module, e, "a job's `priority` must be a literal, a `const`, or minus either")?;
+                let message = format!("{what}'s `{}` must be a literal, a `const`, or minus either", field.name());
+                let (value, _) = self.const_value(module, e, &message)?;
                 Ok(HeaderValue { ty, value })
             }
-            JobField::OnError => {
+            Field::OnError => {
                 let on_error = self.interner.intern("OnError");
                 let Some(&Def::Type(of)) = self.defs.get(&(ModuleId::ENTRY, on_error)) else {
                     unreachable!("<stdlib>/job.moon defines `OnError`");
@@ -835,7 +1024,7 @@ impl<'ast> Resolver<'_, 'ast> {
                         return Err(self.error(
                             Diagnostic::error(
                                 Code::BadConstValue,
-                                "a job's `on_error` must be a variant of `OnError`",
+                                format!("{what}'s `on_error` must be a variant of `OnError`"),
                                 e.span,
                                 "not `OnError::…`",
                             )
@@ -1044,8 +1233,8 @@ impl<'ast> Resolver<'_, 'ast> {
         for field in fields {
             let symbol = self.interner.intern(&field.name.name);
             let ty = self.resolve_type(module, &field.ty);
-            let ty = if ty == TyId::JOB {
-                self.error(handle_held(field.ty.name.span, "a record field"));
+            let ty = if ty.is_handle() {
+                self.error(handle_held(field.ty.name.span, "a record field", ty));
                 TyId::ERROR
             } else {
                 ty
@@ -1074,7 +1263,11 @@ impl<'ast> Resolver<'_, 'ast> {
         let (params, ret) = match &item.kind {
             ast::ItemKind::State { params, .. } => (params, None),
             ast::ItemKind::Sub { params, ret, .. } => (params, ret.as_ref()),
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Var { .. } | ast::ItemKind::Job { .. } => {
+            ast::ItemKind::Type { .. }
+            | ast::ItemKind::Const { .. }
+            | ast::ItemKind::Var { .. }
+            | ast::ItemKind::Job { .. }
+            | ast::ItemKind::Task { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -1173,7 +1366,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let precision = match name {
             "sp" => Precision::Single,
             "dp" => Precision::Double,
-            "int" | "bool" | "Job" => {
+            "int" | "bool" | "Job" | "Task" => {
                 if let Some(arg) = ty.args.first() {
                     self.error(Diagnostic::error(
                         Code::BadTypeArgument,
@@ -1186,7 +1379,8 @@ impl<'ast> Resolver<'_, 'ast> {
                 return match name {
                     "int" => TyId::INT,
                     "bool" => TyId::BOOL,
-                    _ => TyId::JOB,
+                    "Job" => TyId::JOB,
+                    _ => TyId::TASK,
                 };
             }
             "time" => {
@@ -1384,8 +1578,8 @@ impl<'ast> Resolver<'_, 'ast> {
         let Some(payload) = self.type_argument(module, ty, "`Option<Rate>` or `Option<sp<B9, m/s>>`") else {
             return TyId::ERROR;
         };
-        if payload == TyId::JOB {
-            self.error(handle_held(ty.args[0].span(), "an `Option`'s payload"));
+        if payload.is_handle() {
+            self.error(handle_held(ty.args[0].span(), "an `Option`'s payload", payload));
             return TyId::ERROR;
         }
         self.types.intern(Ty::Option(payload))
@@ -1456,6 +1650,7 @@ impl<'ast> Resolver<'_, 'ast> {
             Some(Def::Const(_)) => "a `const`, not a type",
             Some(Def::Global(_)) => "a `var`, not a type",
             Some(Def::Job(_)) => "a job, not a type",
+            Some(Def::Task(_)) => "a task, not a type",
             None => "not a type",
         };
         self.error(
@@ -1577,7 +1772,11 @@ impl<'ast> Resolver<'_, 'ast> {
     fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
         let body = match &item.kind {
             ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Var { .. } | ast::ItemKind::Job { .. } => {
+            ast::ItemKind::Type { .. }
+            | ast::ItemKind::Const { .. }
+            | ast::ItemKind::Var { .. }
+            | ast::ItemKind::Job { .. }
+            | ast::ItemKind::Task { .. } => {
                 unreachable!("only a function has a body")
             }
         };
@@ -2092,6 +2291,20 @@ impl<'ast> Resolver<'_, 'ast> {
         let name = self.fn_name(id);
         let f = &self.fns[id];
         match (f.effect, self.first_action) {
+            (Effect::Repeatable, Some(action)) if self.task_runs.contains(&id) => {
+                let span = f.span;
+                self.error(
+                    Diagnostic::error(
+                        Code::TaskRun,
+                        "`run` commits an action, but a restart runs it again from the top",
+                        action,
+                        "committed here",
+                    )
+                    .with_secondary(span, "a task's `run`")
+                    .with_note("a task can't be `once`: a restart in it runs its `run` again, so the action would happen twice")
+                    .with_help("commit the action in a job's state, and have the task leave it a value"),
+                );
+            }
             (Effect::Repeatable, Some(action)) => {
                 let span = f.span;
                 self.error(
@@ -2477,13 +2690,14 @@ impl<'ast> Resolver<'_, 'ast> {
                 Err(reported) => ExprKind::Error(reported),
             };
         }
-        // A job is a value, its handle: a local can shadow its name, as it can `None`'s.
+        // A job or a task is a value, its handle: a local can shadow its name, as it can `None`'s.
         let symbol = self.interner.intern(&path.name.name);
-        if path.module.is_none()
-            && !self.is_local(scope, &path.name)
-            && let Some(Def::Job(job)) = self.lookup(scope, symbol)
-        {
-            return ExprKind::Job(job);
+        if path.module.is_none() && !self.is_local(scope, &path.name) {
+            match self.lookup(scope, symbol) {
+                Some(Def::Job(job)) => return ExprKind::Job(job),
+                Some(Def::Task(task)) => return ExprKind::Task(task),
+                _ => {}
+            }
         }
         if path.module.is_none()
             && let Some(global) = self.global(scope, &path.name)
@@ -2513,10 +2727,12 @@ impl<'ast> Resolver<'_, 'ast> {
         }
     }
 
-    /// What `symbol`, written without a module, names where `scope` is: its job's block's states
-    /// and subs shadow its module's.
+    /// What `symbol`, written without a module, names where `scope` is: its block's states and
+    /// subs shadow its module's.
     fn lookup(&self, scope: &Scope, symbol: Symbol) -> Option<Def> {
-        let block = self.fns[scope.f].owner.and_then(|job| self.block_defs.get(&(job, symbol)));
+        let block = self.fns[scope.f]
+            .owner
+            .and_then(|owner| self.block_defs.get(&(owner, symbol)));
         block
             .map(|&f| Def::Fn(f))
             .or_else(|| self.defs.get(&(scope.module, symbol)).copied())
@@ -2626,14 +2842,23 @@ impl<'ast> Resolver<'_, 'ast> {
         }
         // So is `$core`: its intrinsics make requests the caller's next save applies.
         if path.module.as_ref().is_some_and(|m| m.name == "$core") {
-            let request = match path.name.name.as_str() {
-                "start" => Some(Request::Start),
-                "stop" => Some(Request::Stop),
+            let intrinsic = match path.name.name.as_str() {
+                "start" => Some(Intrinsic::Request(Request::Start)),
+                "stop" => Some(Intrinsic::Request(Request::Stop)),
+                "disarm" => Some(Intrinsic::Request(Request::Disarm)),
+                "arm" => Some(Intrinsic::Arm),
                 _ => None,
             };
-            if let Some(request) = request {
-                return self.intrinsic(scope, Intrinsic::Request(request), args, span);
+            if let Some(intrinsic) = intrinsic {
+                return self.intrinsic(scope, intrinsic, args, span);
             }
+        }
+        if path.module.as_ref().is_some_and(|m| m.name == "$task")
+            && path.name.name == "schedule_at"
+            && let Some(reported) = self.schedule_periodic(scope, args)
+        {
+            self.resolve_args_for_errors(scope, args);
+            return ExprKind::Error(reported);
         }
         let module = match &path.module {
             None => scope.module,
@@ -2687,6 +2912,20 @@ impl<'ast> Resolver<'_, 'ast> {
 
         let callee_name = self.fn_name(callee);
         let defined = self.fns[callee].span;
+        if self.task_runs.contains(&callee) {
+            let reported = self.error(
+                Diagnostic::error(
+                    Code::TaskRun,
+                    "a task's `run` is called by nothing but its timer",
+                    path.name.span,
+                    "a call to `run`",
+                )
+                .with_secondary(defined, "the task's `run` is defined here")
+                .with_help("move what both need into a sub that each calls"),
+            );
+            self.resolve_args_for_errors(scope, args);
+            return ExprKind::Error(reported);
+        }
         if self.fns[callee].kind == FnKind::State {
             let reported = self.error(
                 Diagnostic::error(
@@ -3639,19 +3878,41 @@ impl<'ast> Resolver<'_, 'ast> {
                     (Ok(_), ..) => unreachable!("a missing argument is reported"),
                 }
             }
-            Intrinsic::Request(request) => match self.only_arg(scope, request.written(), "J", args, span) {
-                Ok(_) if let Some(state) = self.in_requires => {
-                    ExprKind::Error(self.action_in_requires(state, span, "makes a request".to_string()))
-                }
-                Ok(job) => {
-                    self.requests.entry(scope.f).or_insert(span);
-                    ExprKind::Request {
-                        request,
-                        job: Box::new(job),
+            Intrinsic::Request(request) => {
+                let handle = if request.of_task() { "T" } else { "J" };
+                match self.only_arg(scope, request.written(), handle, args, span) {
+                    Ok(_) if let Some(state) = self.in_requires => {
+                        ExprKind::Error(self.action_in_requires(state, span, "makes a request".to_string()))
                     }
+                    Ok(target) => {
+                        self.requests.entry(scope.f).or_insert(span);
+                        ExprKind::Request {
+                            request,
+                            target: Box::new(target),
+                        }
+                    }
+                    Err(reported) => ExprKind::Error(reported),
                 }
-                Err(reported) => ExprKind::Error(reported),
-            },
+            }
+            Intrinsic::Arm => {
+                let params = [self.interner.intern("at")];
+                let (task, named) = self.first_and_named(scope, "$core::arm", "$core::arm(T, at: t)", &params, args, span);
+                let at = named[0].map(|a| self.resolve_expr(scope, &a.value));
+                match (task, at) {
+                    (Ok(_), Some(_)) if let Some(state) = self.in_requires => {
+                        ExprKind::Error(self.action_in_requires(state, span, "makes a request".to_string()))
+                    }
+                    (Ok(task), Some(at)) => {
+                        self.requests.entry(scope.f).or_insert(span);
+                        ExprKind::Arm {
+                            task: Box::new(task),
+                            at: Box::new(at),
+                        }
+                    }
+                    (Err(reported), _) => ExprKind::Error(reported),
+                    (Ok(_), None) => unreachable!("a missing argument is reported"),
+                }
+            }
             Intrinsic::Now => {
                 if let Some(arg) = args.first() {
                     self.resolve_args_for_errors(scope, args);
@@ -3696,6 +3957,41 @@ impl<'ast> Resolver<'_, 'ast> {
                 }
             }
         }
+    }
+
+    /// E0908, for a `$task::schedule_at` whose first argument names a task with `every`: the
+    /// scheduler re-arms a periodic task itself, so a second arming would move its grid.
+    fn schedule_periodic(&mut self, scope: &Scope, args: &[ast::Arg]) -> Option<ErrorReported> {
+        let arg = args.first()?;
+        let ast::ExprKind::Name(path) = &arg.value.kind else {
+            return None;
+        };
+        let symbol = self.interner.intern(&path.name.name);
+        if path.module.is_some() || self.is_local(scope, &path.name) {
+            return None;
+        }
+        let Some(Def::Task(task)) = self.lookup(scope, symbol) else {
+            return None;
+        };
+        let decl = &self.tasks[task];
+        let every = decl
+            .header
+            .iter()
+            .find(|a| a.name.as_ref().is_some_and(|n| n.name == "every"))?;
+        let (name, every) = (decl.name.name.clone(), every.span);
+        Some(
+            self.error(
+                Diagnostic::error(
+                    Code::ScheduleAtPeriodic,
+                    format!("`{name}` is periodic, so the scheduler arms it itself"),
+                    arg.value.span,
+                    "a task with `every`",
+                )
+                .with_secondary(every, "its period")
+                .with_note("arming it here would move its grid")
+                .with_help("arm a periodic task to start it, with `$core::arm(T, at: $clock::now())`, and disarm it to stop it"),
+            ),
+        )
     }
 
     /// The one unnamed argument of the intrinsic `name`, resolved: `name(x)`, with `x` its
@@ -4034,8 +4330,10 @@ enum Intrinsic {
     SetRaw,
     /// `$clock::now()`.
     Now,
-    /// `$core::start(J)` or `$core::stop(J)`.
+    /// `$core::start(J)`, `$core::stop(J)` or `$core::disarm(T)`.
     Request(Request),
+    /// `$core::arm(T, at: t)`.
+    Arm,
 }
 
 /// The deadline `goto wait(for: d)` saves, `$clock::now() + d`, from its argument `for: d`. It's
@@ -4059,9 +4357,16 @@ fn deadline(arg: &ast::Arg, d: Expr) -> Expr {
     }
 }
 
-/// E0903: a `Job` handle in `place`, which can't hold one.
-pub(crate) fn handle_held(span: Span, place: &str) -> Diagnostic {
-    Diagnostic::error(Code::JobHandle, format!("{place} can't hold a `Job`"), span, "a `Job` here").with_note(
-        "a handle is a constant, a `let`, a parameter or an argument, so the jobs code can name are known when it's compiled",
+/// E0903: a handle, `handle` a `Job` or `Task`, in `place`, which can't hold one.
+pub(crate) fn handle_held(span: Span, place: &str, handle: TyId) -> Diagnostic {
+    let handle = if handle == TyId::TASK { "Task" } else { "Job" };
+    Diagnostic::error(
+        Code::Handle,
+        format!("{place} can't hold a `{handle}`"),
+        span,
+        format!("a `{handle}` here"),
+    )
+    .with_note(
+        "a handle is a constant, a `let`, a parameter or an argument, so the roots code can name are known when it's compiled",
     )
 }

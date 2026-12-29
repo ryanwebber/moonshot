@@ -1,0 +1,9 @@
+error[E0901]: `settle` is a state in the block of `TICK`
+ --> tests/programs/err_task_block.moon:7:11
+  |
+7 |     state settle () {
+  |           ^^^^^^ a task's block holds only its subs
+  |
+  = help: declare it outside the task; a task runs to its end, so it has no states
+
+error: could not compile: 1 error

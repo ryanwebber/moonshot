@@ -1,0 +1,10 @@
+error[E0907]: `TICK` restarts the computer when a check in it fails
+ --> tests/programs/err_task_restart.moon:4:34
+  |
+4 | task TICK(every: 10cs, on_error: OnError::Restart) {
+  |                                  ^^^^^^^^^^^^^^^^ a task can't restart
+  |
+  = note: a task's restart would come back inside whatever job it interrupted, and with no job running nothing would stop it failing again
+  = help: give it `OnError::Abort` or `OnError::Continue`
+
+error: could not compile: 1 error

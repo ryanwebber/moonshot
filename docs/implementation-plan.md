@@ -272,10 +272,10 @@ to get exactly right.
   test programs with no `program`.
 - Waits (`wait` and `wait_until`, built in phase 3 as states, state exits part 3) for several
   jobs at once: the Waitlist wake tasks.
-- `task`: periodic from nominal time, scheduled, and `@interrupt(T5RUPT)`; re-established after a
-  restart.
-- `shared`: one writer per program; untorn reads with `INHINT`; flagwords packed per writer; a
-  task's stores double-buffered behind a selector.
+- `task`: periodic on its grid from nominal time, or one-shot and scheduled; re-established after
+  a restart. Its `timer:` argument (T5RUPT) waits for phase 9's DAP.
+- Module-level `var`: one writer per program; untorn reads with `INHINT`; flagwords packed per
+  writer; a task's stores staged in working copies and published by its end save.
 - **The context analysis:** which contexts reach each sub, one workspace copy per context, and
   where tasks and verbs can't go.
 - Hardware access for the first modules (`$clock`, `$lm`, `$lr`, `$dps`), with one writer per

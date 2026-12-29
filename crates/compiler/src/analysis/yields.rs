@@ -20,7 +20,11 @@ use syntax::{
 };
 
 use crate::{
-    analysis::{effects::is_action, ranges::Facts, roots::Roots},
+    analysis::{
+        effects::is_action,
+        ranges::Facts,
+        roots::{Context, Roots},
+    },
     hir::{OnError, RuntimeState},
     mir::{BlockId, Body, BodyId, BodyKind, Mir, Stmt, Terminator},
     symbol::{Interner, Symbol},
@@ -70,7 +74,8 @@ impl Yields {
             heads: Vec::new(),
             quiet_loops: Vec::new(),
         };
-        for (root, bodies) in roots.bodies.iter().enumerate() {
+        for root in 0..roots.jobs.len() {
+            let bodies = &roots.reached(Context::Job(root)).bodies;
             let guarded = restarts.iter().enumerate().any(|(other, &can)| can && other != root);
             let quiet = if guarded {
                 quiet_subs(mir, facts, bodies, &after)
@@ -102,7 +107,7 @@ impl Yields {
 /// code reaches a `goto restart`. A GOJAM can come anywhere, and the once rule allows for it.
 fn can_restart(mir: &Mir, facts: &Facts, roots: &Roots, root: usize) -> bool {
     mir.jobs[roots.jobs[root]].on_error == OnError::Restart
-        || roots.bodies[root].iter().any(|&id| {
+        || roots.reached(Context::Job(root)).bodies.iter().any(|&id| {
             mir.bodies[id].blocks.iter_enumerated().any(|(block, b)| {
                 facts.live(id, block)
                     && matches!(

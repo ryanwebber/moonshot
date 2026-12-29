@@ -56,6 +56,14 @@ pub enum ItemKind {
         header: Vec<Arg>,
         items: Vec<Item>,
     },
+    /// `task NAME(every: 10cs) { … }`: a task, its header the values of its fields, which may be
+    /// left out with none, and its block its subs. The parser takes any items in the block, for
+    /// resolve to report.
+    Task {
+        name: Ident,
+        header: Vec<Arg>,
+        items: Vec<Item>,
+    },
 }
 
 impl Item {
@@ -67,7 +75,8 @@ impl Item {
             | ItemKind::Type { name, .. }
             | ItemKind::Const { name, .. }
             | ItemKind::Var { name, .. }
-            | ItemKind::Job { name, .. } => name,
+            | ItemKind::Job { name, .. }
+            | ItemKind::Task { name, .. } => name,
         }
     }
 }

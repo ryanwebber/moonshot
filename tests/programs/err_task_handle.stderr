@@ -1,0 +1,17 @@
+error[E0903]: a `var` can't hold a `Task`
+  --> tests/programs/err_task_handle.moon:10:9
+   |
+10 |     var last = STAMP;
+   |         ^^^^ a `Task` here
+   |
+   = note: a handle is a constant, a `let`, a parameter or an argument, so the roots code can name are known when it's compiled
+
+error[E0903]: an `Option`'s payload can't hold a `Task`
+  --> tests/programs/err_task_handle.moon:11:23
+   |
+11 |     let maybe: Option<Task> = None;
+   |                       ^^^^ a `Task` here
+   |
+   = note: a handle is a constant, a `let`, a parameter or an argument, so the roots code can name are known when it's compiled
+
+error: could not compile: 2 errors

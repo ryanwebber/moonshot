@@ -130,7 +130,8 @@ pub fn is_action(mir: &Mir, stmt: &Stmt) -> bool {
         | Stmt::Fail { .. }
         | Stmt::Alarm { .. }
         | Stmt::StoreGlobal { .. }
-        | Stmt::Request { .. } => false,
+        | Stmt::Request { .. }
+        | Stmt::Arm { .. } => false,
     }
 }
 
@@ -213,7 +214,7 @@ fn could_fire_twice(mir: &Mir, body: &Body, interner: &Interner, action: &Stmt, 
         Failure::Restart => "this restarts the computer".to_string(),
     };
     let again = match body.kind {
-        BodyKind::State => format!("a restart would run `{}` again from the top", name(body)),
+        BodyKind::State | BodyKind::Run => format!("a restart would run `{}` again from the top", name(body)),
         BodyKind::Sub => format!(
             "a restart would run the state that called `{}` again from the top",
             name(body)

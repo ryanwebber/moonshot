@@ -317,7 +317,7 @@ impl<'a> Analysis<'a> {
             Operand::Slot(s) => self.ty(s),
             Operand::Part(p) => p.ty,
             Operand::Const(Const::Num(n)) => return n.ty(),
-            Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_) | Const::Job(_)) => {
+            Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_) | Const::Job(_) | Const::Task(_)) => {
                 unreachable!("the MIR verifier checked this is a number")
             }
         };
@@ -413,7 +413,7 @@ impl<'a> Analysis<'a> {
             Operand::Part(p) => declared(self.types.get(p.ty)),
             Operand::Const(Const::Num(n)) => Interval::point(n.units().into()),
             Operand::Const(Const::Bool(b)) => Interval::point(i64::from(b)),
-            Operand::Const(Const::Enum(..) | Const::None(_) | Const::Job(_)) => ANY,
+            Operand::Const(Const::Enum(..) | Const::None(_) | Const::Job(_) | Const::Task(_)) => ANY,
         }
     }
 
@@ -439,7 +439,8 @@ impl<'a> Analysis<'a> {
             | Stmt::Fail { .. }
             | Stmt::Alarm { .. }
             | Stmt::StoreGlobal { .. }
-            | Stmt::Request { .. } => {}
+            | Stmt::Request { .. }
+            | Stmt::Arm { .. } => {}
         }
     }
 
