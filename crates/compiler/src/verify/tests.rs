@@ -110,9 +110,9 @@ fn args(e: &mut hir::Expr) -> &mut Vec<hir::Arg> {
 }
 
 #[test]
-fn hir_the_root_is_a_job() {
-    hir_breaks(PROGRAM_WIDE, "the root job9 isn't a job in the entry module", |h| {
-        h.root = JobId::new(9)
+fn hir_main_is_a_job() {
+    hir_breaks(PROGRAM_WIDE, "MAIN, job9, isn't a job in the entry module", |h| {
+        h.main = JobId::new(9)
     });
 }
 
@@ -567,24 +567,24 @@ fn slot(mir: &mut Mir, b: usize, s: usize) -> &mut mir::SlotDecl {
 // body1: s1 = add s0, s0; return s1. body2: three @asm; return. main has no parameters.
 
 #[test]
-fn mir_a_program_has_a_job() {
-    mir_breaks(None, "no jobs", |m| m.jobs.clear());
+fn mir_main_is_a_job() {
+    mir_breaks(None, "MAIN, job9, isn't a job", |m| m.main = hir::JobId::new(9));
 }
 
 #[test]
 fn mir_a_job_starts_at_a_state_without_parameters() {
     mir_breaks(None, "job start body1 isn't a state without parameters", |m| {
-        m.jobs[0].start = BodyId::new(TWICE);
+        m.jobs[m.main].start = BodyId::new(TWICE);
     });
     mir_breaks(None, "job start body9 isn't a state without parameters", |m| {
-        m.jobs[0].start = BodyId::new(9);
+        m.jobs[m.main].start = BodyId::new(9);
     });
 }
 
 #[test]
 fn mir_a_job_s_priority_is_1_to_31() {
-    mir_breaks(None, "job priority 0 isn't 1 to 31", |m| m.jobs[0].priority = 0);
-    mir_breaks(None, "job priority 32 isn't 1 to 31", |m| m.jobs[0].priority = 32);
+    mir_breaks(None, "job priority 0 isn't 1 to 31", |m| m.jobs[m.main].priority = 0);
+    mir_breaks(None, "job priority 32 isn't 1 to 31", |m| m.jobs[m.main].priority = 32);
 }
 
 #[test]

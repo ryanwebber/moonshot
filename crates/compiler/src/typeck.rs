@@ -20,10 +20,11 @@ use crate::{
     TEST_WORDS,
     hir::{
         Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, ExitIdx, Expr, ExprKind, FieldValue, FnId,
-        Function, Guard, Hir, JobField, Local, LocalId, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        Function, Guard, Hir, JobField, Local, LocalId, LocalKind, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
+    resolve::handle_held,
     symbol::{Interner, Symbol},
     types::{self, Component, FieldIdx, Num, RecordId, Ty, TyId, Types, exact, scale_in_range},
     units::{MAX_POWER, Unit},
@@ -57,13 +58,13 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             types,
             diagnostics,
             // A `const`'s value has no locals and no `return`.
-            f: hir.jobs[hir.root].start,
+            f: hir.jobs[hir.main].start,
             locals: &mut IndexVec::new(),
         }
         .const_value(value, name, ty);
         hir.consts[id].value = value;
     }
-    let start = hir.jobs[hir.root].start;
+    let start = hir.jobs[hir.main].start;
     // A job's header, which names only `const`s.
     for job in hir.jobs.iter_mut() {
         let name = job.name;
@@ -237,6 +238,9 @@ impl Checker<'_> {
                     let init = self.value(init, self.hint(ty));
                     self.coerce(init, ty, Place::Let(self.locals[local].name))
                 };
+                if self.locals[local].kind == LocalKind::Var && self.locals[local].ty == TyId::JOB {
+                    self.error(handle_held(self.locals[local].span, "a `var`"));
+                }
                 StmtKind::Let { local, init }
             }
             StmtKind::Assign { target, value } => {
@@ -652,6 +656,16 @@ impl Checker<'_> {
                 let time = self.types.time();
                 self.typed(ExprKind::Now, time, span)
             }
+            ExprKind::Job(job) => self.typed(ExprKind::Job(job), TyId::JOB, span),
+            ExprKind::Request { request, job } => {
+                let job = self.value(*job, Hint::None);
+                let job = self.expect(job, TyId::JOB, format!("`{}` takes a job", request.written()));
+                if let ExprKind::Error(reported) = job.kind {
+                    return error_expr(reported, span);
+                }
+                let job = Box::new(job);
+                self.typed(ExprKind::Request { request, job }, TyId::UNIT, span)
+            }
             ExprKind::Check { cond, code } => {
                 let cond = self.condition(*cond);
                 if let ExprKind::Error(reported) = cond.kind {
@@ -733,6 +747,9 @@ impl Checker<'_> {
             };
             (value, ty)
         };
+        if value.ty == TyId::JOB {
+            return error_expr(self.error(handle_held(value.span, "an `Option`'s payload")), span);
+        }
         if let ExprKind::Error(reported) = value.kind {
             return error_expr(reported, span);
         }
@@ -1445,6 +1462,14 @@ impl Checker<'_> {
             }
             _ if matches!(self.types.get(lhs.ty), Ty::Option(_)) => {
                 return error_expr(self.no_option_compare(op, lhs.span), span);
+            }
+            _ if [&lhs, &rhs].iter().any(|side| side.ty == TyId::JOB) => {
+                let side = if lhs.ty == TyId::JOB { &lhs } else { &rhs };
+                let reported = self.error(
+                    Diagnostic::error(Code::JobHandle, format!("`{symbol}` can't compare `Job`s"), side.span, "a `Job`")
+                        .with_note("a handle has no `==`: which jobs code may name is what the compiler finds, not a value it tests"),
+                );
+                return error_expr(reported, span);
             }
             _ if [&lhs, &rhs].iter().any(|side| matches!(self.types.get(side.ty), Ty::Vec(_))) => {
                 let reported = self.error(

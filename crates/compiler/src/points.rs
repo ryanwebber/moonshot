@@ -10,10 +10,13 @@
 //!   saved. A state with several checkpoints has a label for each, and they count together.
 //! - `s.save`: the save routines that enter the state, from whichever state's `goto`. `SAVE` has
 //!   marked the save pending, and nothing is copied yet.
+//!
+//! A job's own states are named for it already (`ROD.hold`). Each job other than `MAIN` has its
+//! own copy of a module's state, named for the job: `ROD::shared.entry`, `ROD::wait.entry`.
 
 use crate::{
     layout::Layout,
-    lir::{Item, Label, Lir},
+    lir::{Item, Label, Lir, Row},
     mir::{BodyKind, Mir, Terminator},
     symbol::Interner,
 };
@@ -32,7 +35,19 @@ pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner
         if body.kind != BodyKind::State {
             continue;
         }
+        // A job's own states are already named for it (`ROD.hold`); a module's state copied into a
+        // job other than MAIN is named for the job too (`ROD::shared`).
         let state = interner.get(body.name);
+        let state = match lir.jobs.iter().find(|job| job.row == body.row) {
+            Some(job) if body.row != Row::MAIN => {
+                let job = interner.get(job.name);
+                match state.strip_prefix(job) {
+                    Some(rest) if rest.starts_with('.') => state.to_string(),
+                    _ => format!("{job}::{state}"),
+                }
+            }
+            _ => state.to_string(),
+        };
         let labels: Vec<Label> = body
             .items
             .iter()
@@ -59,7 +74,8 @@ pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner
             &mut labels.iter().copied().filter(|l| matches!(l, Label::Checkpoint(..))),
         );
         // The save routines that enter this state are in the bodies of the states that go to it.
-        let mut saves = lir.instances.iter().flat_map(|source| {
+        // The same state's copy in another job has its own.
+        let mut saves = lir.instances.iter().filter(|source| source.row == body.row).flat_map(|source| {
             source.items.iter().filter_map(move |item| match item {
                 Item::Label(label @ Label::Save(_, block)) => match mir.bodies[source.body].blocks[*block].term {
                     Terminator::GotoState { state, .. } if state == body.body => Some(*label),
@@ -130,5 +146,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A module's state has a copy in each job that reaches it, with its own points.
+    #[test]
+    fn a_state_in_another_job_is_named_for_it() {
+        let mut sources = SourceMap::new();
+        let entry = sources.add(
+            "main.moon",
+            "job ROD (priority: 10) {
+                state start () { goto hold(n: 1); }
+                state hold (n: int) { goto shared(n: n); }
+            }
+            state shared (n: int) { done; }
+            state main () {
+                $core::start(ROD);
+                goto shared(n: 2);
+            }",
+        );
+        let c = compile(sources, entry, Options::default());
+        assert!(!c.has_errors(), "{}", c.render_diagnostics());
+        let names: Vec<&str> = c.restart_points().iter().map(|p| p.name.as_str()).collect();
+        for name in ["shared.save", "ROD.hold.entry", "ROD::shared.entry", "ROD::shared.save"] {
+            assert!(names.contains(&name), "no {name} in {names:?}");
+        }
+        let point = |name: &str| &c.restart_points().iter().find(|p| p.name == name).expect("named").labels;
+        // Each copy is entered by its own job's goto alone.
+        assert_eq!(point("shared.save").len(), 1);
+        assert_eq!(point("ROD::shared.save").len(), 1);
+        assert_ne!(point("shared.save"), point("ROD::shared.save"));
     }
 }

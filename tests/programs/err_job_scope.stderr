@@ -1,24 +1,18 @@
 error[E0101]: `MAIN` is defined more than once
-  --> tests/programs/err_job_scope.moon:16:5
+  --> tests/programs/err_job_scope.moon:14:5
    |
-16 | job MAIN(priority: 20) {
+14 | job MAIN(priority: 20) {
    |     ^^^^ defined again here
    |
    = note: the standard library provides `MAIN` to every program
    = help: give this one another name
 
-error[E0104]: unknown name `ROD`
-  --> tests/programs/err_job_scope.moon:21:13
-   |
-21 |     let r = ROD;
-   |             ^^^ not a parameter or a `let` in scope
-
 error[E0805]: unknown state `hold`
-  --> tests/programs/err_job_scope.moon:22:10
+  --> tests/programs/err_job_scope.moon:19:10
    |
-22 |     goto hold;
+19 |     goto hold;
    |          ^^^^ no state of the program by this name
    |
    = note: `goto` enters one of the program's own states
 
-error: could not compile: 3 errors
+error: could not compile: 2 errors

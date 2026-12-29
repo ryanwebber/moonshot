@@ -47,6 +47,10 @@ pub enum Symbol {
     /// Sleeps the running job until the deadline in A and L, a `time`, against the mission clock:
     /// what a wait does.
     Sleepjob,
+    /// A save routine's requests (docs/runtime.md, the scheduler): `JOBSTART` puts the job of
+    /// the row after the call at its start unless it's running already, `JOBSTOP` ends it.
+    Jobstart,
+    Jobstop,
     /// The running job is done: its resume word 0.
     Endofjob,
     Taskover,
@@ -74,7 +78,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 27] = [
+    pub const ALL: [Symbol; 29] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -91,6 +95,8 @@ impl Symbol {
         Symbol::Chang1,
         Symbol::Newjob,
         Symbol::Sleepjob,
+        Symbol::Jobstart,
+        Symbol::Jobstop,
         Symbol::Endofjob,
         Symbol::Taskover,
         Symbol::T5start,
@@ -124,6 +130,8 @@ impl Symbol {
             Symbol::Chang1 => "CHANG1",
             Symbol::Newjob => "NEWJOB",
             Symbol::Sleepjob => "SLEEPJOB",
+            Symbol::Jobstart => "JOBSTART",
+            Symbol::Jobstop => "JOBSTOP",
             Symbol::Endofjob => "ENDOFJOB",
             Symbol::Taskover => "TASKOVER",
             Symbol::T5start => "T5START",
@@ -236,50 +244,6 @@ impl fmt::Display for TestEnd {
     }
 }
 
-/// What `CHKFAIL` does once it has recorded a failed check's code: the program's `CHKPOL`
-/// (docs/runtime.md section 3, semantics 10.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OnError {
-    /// Abort the program, as `goto abort` does: its safe state, then `EXIT`. `CHKPOL` 0.
-    #[default]
-    Abort,
-    /// Go on past the check, with its substitute value: `CHKPOL` 1.
-    Continue,
-}
-
-impl OnError {
-    pub const ALL: [OnError; 2] = [OnError::Abort, OnError::Continue];
-
-    /// Its name, as the CLI and a test's `// on-error:` header write it.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            OnError::Abort => "abort",
-            OnError::Continue => "continue",
-        }
-    }
-
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<OnError> {
-        OnError::ALL.into_iter().find(|p| p.name() == name)
-    }
-
-    /// The value of `CHKPOL`.
-    #[must_use]
-    pub const fn chkpol(self) -> u8 {
-        match self {
-            OnError::Abort => 0,
-            OnError::Continue => 1,
-        }
-    }
-}
-
-impl fmt::Display for OnError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,14 +268,5 @@ mod tests {
         assert_eq!(TestEnd::from_words([0, 0]), Ok(None));
         assert!(TestEnd::from_words([2, 0]).is_err());
         assert!(TestEnd::from_words([1, 5]).is_err());
-    }
-
-    #[test]
-    fn policies_round_trip() {
-        for p in OnError::ALL {
-            assert_eq!(OnError::from_name(p.name()), Some(p));
-        }
-        assert_eq!(OnError::from_name("restart"), None);
-        assert_eq!(OnError::default().chkpol(), 0);
     }
 }

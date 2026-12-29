@@ -36,9 +36,11 @@ pub struct Mir {
     pub bodies: IndexVec<BodyId, Body>,
     /// The body of each HIR function.
     pub body_of: IndexVec<FnId, BodyId>,
-    /// The jobs lowered, `MAIN` first: the only root until the scheduler's intrinsics come
-    /// (proposal jobs-and-scheduler, section 10).
-    pub jobs: Vec<Job>,
+    /// Every job, as HIR numbers them. Lowering runs those `MAIN` starts, and those they start
+    /// (proposal jobs-and-scheduler, 3).
+    pub jobs: IndexVec<hir::JobId, Job>,
+    /// `MAIN`, the job a fresh start starts.
+    pub main: hir::JobId,
     /// Each `goto` that checks its state's `requires`, for the check after range analysis that
     /// a plain one can't fail (E0811) and that an `else` can run (W0007).
     pub requires_checks: Vec<RequiresCheck>,
@@ -46,10 +48,10 @@ pub struct Mir {
 
 /// A job: a singleton whose code starts at its `start` state, with no arguments.
 pub struct Job {
-    pub id: hir::JobId,
     pub name: Symbol,
     /// In `hir::Job::PRIORITIES`, higher first: the verifier checks it.
     pub priority: u16,
+    pub on_error: hir::OnError,
     /// A state with no parameters.
     pub start: BodyId,
 }
@@ -144,7 +146,8 @@ impl Body {
                     | Stmt::SetRaw { .. }
                     | Stmt::TestEnd { .. }
                     | Stmt::Fail { .. }
-                    | Stmt::Alarm { .. } => {}
+                    | Stmt::Alarm { .. }
+                    | Stmt::Request { .. } => {}
                 }
             }
         }
@@ -252,8 +255,8 @@ pub enum Stmt {
         end: TestEnd,
         span: Span,
     },
-    /// A check failed: records its alarm. Under the abort policy the program ends here; under
-    /// continue, it goes on with the next statement.
+    /// A check failed: records its alarm. Under `OnError::Abort` the program ends here, and under
+    /// `Restart` the job runs its state again; under `Continue`, it goes on with the next statement.
     Fail {
         check: Check,
         span: Span,
@@ -261,6 +264,14 @@ pub enum Stmt {
     /// `alarm(code)`: records the alarm and goes on, whatever the error policy.
     Alarm {
         code: AlarmCode,
+        span: Span,
+    },
+    /// `$core::start(job)` or `$core::stop(job)`, `job` a `Job`: recorded in the root's request
+    /// words, which its next save applies (proposal jobs-and-scheduler, 3.2). Not an action: a
+    /// restart before the save drops it, and the body's next run makes it again.
+    Request {
+        request: hir::Request,
+        job: Operand,
         span: Span,
     },
 }
@@ -275,7 +286,8 @@ impl Stmt {
             | Stmt::SetRaw { span, .. }
             | Stmt::TestEnd { span, .. }
             | Stmt::Fail { span, .. }
-            | Stmt::Alarm { span, .. } => *span,
+            | Stmt::Alarm { span, .. }
+            | Stmt::Request { span, .. } => *span,
         }
     }
 }
@@ -416,6 +428,8 @@ pub enum Const {
     /// `None` of an `Option` of this payload type, one that has a word to spare for it
     /// (`OptionLayout::Niche`). An `Option` with a tag has no constant: its `None` is its tag.
     None(TyId),
+    /// A job's handle, whose word is its row in the job table: lowering numbers the rows.
+    Job(hir::JobId),
 }
 
 impl Operand {
@@ -438,6 +452,7 @@ impl Const {
             Const::Num(n) => Ty::Num(Num::plain(n.ty())),
             Const::Enum(e, _) => Ty::Enum(e),
             Const::None(payload) => Ty::Option(payload),
+            Const::Job(_) => Ty::Job,
         }
     }
 }
@@ -534,6 +549,41 @@ impl Terminator {
 }
 
 impl Block {
+    /// Every operand its statements and terminator read.
+    #[must_use]
+    pub fn operands(&self) -> Vec<Operand> {
+        let mut out = Vec::new();
+        for stmt in &self.stmts {
+            match stmt {
+                Stmt::Assign { rv, .. } => {
+                    let _ = rv.clone().map_operands(|op| {
+                        out.push(op);
+                        op
+                    });
+                }
+                Stmt::Call { args, .. } => out.extend(args.iter().copied()),
+                Stmt::SetRaw { value, .. } => out.push(*value),
+                Stmt::Request { job, .. } => out.push(*job),
+                Stmt::Asm { .. } | Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => {}
+            }
+        }
+        match &self.term {
+            Terminator::Branch { cond: Cond::Test(op), .. } => out.push(*op),
+            Terminator::Branch {
+                cond: Cond::Compare { l, r, .. },
+                ..
+            } => out.extend([*l, *r]),
+            Terminator::Return { value: Some(op), .. } => out.push(*op),
+            Terminator::GotoState { args, .. } => out.extend(args.iter().copied()),
+            Terminator::Goto { .. }
+            | Terminator::Return { value: None, .. }
+            | Terminator::Done { .. }
+            | Terminator::GotoRuntime { .. }
+            | Terminator::Unreachable { .. } => {}
+        }
+        out
+    }
+
     /// An empty block whose terminator isn't known yet.
     #[must_use]
     pub fn new(span: Span) -> Self {
@@ -663,6 +713,7 @@ impl Mir {
             Stmt::TestEnd { end, .. } => format!("test_end {end}"),
             Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
             Stmt::Alarm { code, .. } => format!("alarm ({code})"),
+            Stmt::Request { request, job, .. } => format!("{}({})", request.written(), operand_text(job, Some(names))),
         }
     }
 
@@ -670,10 +721,10 @@ impl Mir {
     /// failure is a compiler bug. Checking goes on after a broken statement or terminator.
     pub fn verify(&self, types: &Types) -> Vec<VerifyError> {
         let mut errors = Vec::new();
-        if self.jobs.is_empty() {
-            errors.push(VerifyError::new(Where::Mir(None), "no jobs".to_string()));
+        if !self.jobs.contains(self.main) {
+            errors.push(VerifyError::new(Where::Mir(None), format!("MAIN, {}, isn't a job", self.main)));
         }
-        for job in &self.jobs {
+        for job in self.jobs.iter() {
             let start = self.bodies.get(job.start);
             if !start.is_some_and(|b| b.kind == BodyKind::State && b.param_count == 0) {
                 errors.push(VerifyError::new(
@@ -870,6 +921,10 @@ impl BodyVerifier<'_> {
                 ..
             } if !(1..=TestEnd::MAX_CODE).contains(code) => Err(format!("a test fails with code {code}")),
             Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => Ok(()),
+            Stmt::Request { job, .. } => match self.operand(job)? {
+                Ty::Job => Ok(()),
+                _ => Err("a request names something that isn't a job".to_string()),
+            },
         }
     }
 
@@ -974,7 +1029,7 @@ impl BodyVerifier<'_> {
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
                         // Only against `None`, which is a word no payload has.
                         Ty::Option(payload) => !op.is_ordering() && self.has_niche(payload),
-                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) => false,
+                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) | Ty::Job => false,
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));
@@ -1048,6 +1103,7 @@ fn operand_text(op: &Operand, names: Option<Names<'_>>) -> String {
             }
             None => format!("{e}::{v}"),
         },
+        Operand::Const(Const::Job(job)) => job.to_string(),
     }
 }
 

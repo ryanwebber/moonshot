@@ -6,15 +6,16 @@
 #		job table says where each restart point resumes, and its resume
 #		words say which point each job is at.
 #
-#		A RESTART (GOJAM AT GOPROG; BAILOUT AND AN ABORT'S WHIMPER AT ENEMA)
+#		A RESTART (GOJAM AT GOPROG; BAILOUT AND AN ABORT'S WHIMPER AT ENEMA;
+#		A FAILED CHECK UNDER ON_ERROR RESTART AT RSTCHK)
 #			1. re-initialises the counters, T5 and the latched outputs,
 #			   empties the timer list and disarms every job's wake;
 #			2. finishes a whole-program abort under way (ABTALL);
 #			3. goes on with a fresh start already under way (FSTRTPND),
 #			   up to RSTLIMIT times, then aborts the program with 1110;
 #			4. finishes the abort path if it was under way (ABTPND);
-#			   else, after a GOJAM, counts one against the running root,
-#			   a job or task not ended, and past RSTLIMIT since its last
+#			   else, after a GOJAM or at RSTCHK, counts one against the
+#			   running root, a job or task not ended, and past RSTLIMIT since its last
 #			   save (a job) or run (a task), ends it through the abort
 #			   path with alarm 1110, its pending save with it;
 #			5. redoes the pending save (save.agc);
@@ -74,6 +75,12 @@ ENEMA		INHINT			# A SOFTWARE RESTART: NO ROOT TO COUNT AGAINST.
 		TS	RUNROOT
 		TC	RSTHW
 		TC	RSTEMPTY
+
+		TCF	RSTCOMN
+
+RSTCHK		INHINT			# A FAILED CHECK UNDER RESTART (CHECK.AGC): RUNROOT
+		TC	RSTHW		# STAYS, SO IT COUNTS AGAINST THE ROOT AS A GOJAM
+		TC	RSTEMPTY	# DOES.
 
 RSTCOMN		CA	ABTALL		# A WHOLE-PROGRAM ABORT UNDER WAY: FINISH IT.
 		EXTEND

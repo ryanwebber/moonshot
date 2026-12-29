@@ -1,0 +1,13 @@
+error[E0810]: the `requires` of `guarded` calls `go`, which makes a request through `launch`
+  --> tests/programs/err_requires_request.moon:19:29
+   |
+11 |     $core::start(ROD);
+   |     ----------------- the request
+...
+19 | state guarded () requires { go() } {
+   |                             ^^^^ not repeatable
+   |
+   = note: a `requires` is checked at every `goto` into the state, before anything is saved
+   = help: check only the parameters, with repeatable subs
+
+error: could not compile: 1 error

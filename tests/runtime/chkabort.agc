@@ -1,11 +1,10 @@
-# CHKFAIL with CHKPOL 0: a failed check aborts the program, without running what follows the
-# check. The abort records the code in FAILREG, runs PROGSAFE and ends every job, so the idle loop
-# ends the run at EXIT.
+# CHKFAIL in a job whose on_error is Abort (JOBPOL 0): a failed check aborts the program, without
+# running what follows the check. The abort records the code in FAILREG, runs PROGSAFE and ends
+# every job, so the idle loop ends the run at EXIT.
 
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
-CHKPOL		EQUALS	0
 NJOBS		EQUALS	1
 NTASKS		EQUALS	0
 
@@ -26,6 +25,7 @@ JOBTAB		DEC	20		# MAIN.
 		ADRES	SLOT1
 		DEC	1
 		GENADR	RT1
+JOBPOL		DEC	0		# EACH ROW'S ON_ERROR: ABORT.
 
 		EBANK=	LST1
 RT1		2CADR	MAIN

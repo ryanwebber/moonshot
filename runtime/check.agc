@@ -1,15 +1,23 @@
 # Copyright:	Public domain.
 # Filename:	check.agc
 # Purpose:	CHKFAIL, where compiled code goes when a runtime check fails (an
-#		array index out of range, say). It does what the program's CHKPOL,
-#		an EQUALS, says:
-#		1	go on: record the check's code in FAILREG as ALARM does
+#		array index out of range, say). It does what the running root's
+#		on_error says, its word of the program's JOBPOL table, one a job
+#		row (docs/runtime.md section 7):
+#		0	Abort: abort the program, as a goto abort does (abort.agc),
+#			which records the code exactly once;
+#		1	Continue: record the check's code in FAILREG as ALARM does
 #			(the first code in FAILREG, the second in FAILREG +1, the
 #			most recent in FAILREG +2, with bit 15 set there once there
 #			have been more than three), turn on the PROG light, release
 #			interrupts, and return past the code;
-#		0	abort the program, as a goto abort does (abort.agc), which
-#			records the code exactly once.
+#		2	Restart: record the code as ALARM does, then restart as a
+#			GOJAM does (RSTCHK, sched/restart.agc): the restart counts
+#			against the root, so a check that fails every time escalates
+#			to an abort with 1110, and every job runs again from its
+#			resume word.
+#		With no job running (RUNROOT +0, PROGINIT) or in a task, a failed
+#		check aborts.
 #
 #		FAILREG is empty after power-up, which records no alarm here. A
 #		fresh start after a restart keeps it, as Luminary does, so that it
@@ -18,7 +26,7 @@
 #		CALLING SEQUENCE
 #			TC	CHKFAIL
 #			OCT	CODE
-#			...			(RETURNS HERE, IF CHKPOL IS 1)
+#			...			(RETURNS HERE, UNDER CONTINUE)
 
 		BLOCK	02
 		SETLOC	FFTAG4
@@ -28,15 +36,32 @@
 
 		COUNT*	$$/CHECK
 
-CHKFAIL		CAF	CHKPOLW
-		EXTEND
-		BZF	CHKABORT
+CHKFAIL		CCS	RUNROOT		# JOB ROW N GIVES N - 1, ITS WORD OF JOBPOL.
+		TCF	CHKJOB
+		TCF	CHKABORT	# +0: NO ROOT.
+		TCF	CHKABORT	# A TASK.
+		TCF	CHKABORT
+CHKJOB		INDEX	A
+		CA	JOBPOL
+		INDEX	A
+		TCF	CHKPOLS
+
+CHKPOLS		TCF	CHKABORT	# 0, ABORT.
 		TCF	ALARM		# 1, GO ON: ALARM RECORDS IT AND RETURNS PAST THE CODE.
 
-CHKABORT	INHINT			# 0, ABORT THE PROGRAM, WITH THE CODE.
+		INHINT			# 2, RESTART: RECORD THE CODE AS BAILOUT DOES,
+		CA	Q
+		TS	ALMCADR
+		INDEX	Q
+		CA	0
+		TS	L
+		TC	PRIOENT		# WHICH RETURNS PAST ONE WORD,
+		NOOP
+		TC	POSTJUMP	# AND RESTART, COUNTED AGAINST THE ROOT.
+		CADR	RSTCHK
+
+CHKABORT	INHINT			# ABORT THE PROGRAM, WITH THE CODE.
 		INDEX	Q
 		CA	0
 		TC	ABTSTGA
 		TCF	ABTGO
-
-CHKPOLW		ADRES	CHKPOL

@@ -57,16 +57,9 @@ const PRELUDE: (&str, &str) = ("<stdlib>/job.moon", include_str!("stdlib/job.moo
 /// `$tests::set_raw(slot: n, value: e)` to store values in and the harness to read.
 pub const TEST_WORDS: u8 = 16;
 
-/// What a failed check does: phase 1 takes it as a compiler option for the whole program
-/// (semantics 10.2). Phase 3 gives each job and program its own `on_error`, and `restart`.
-pub use agc::runtime::OnError;
-
 /// How to compile a program.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    /// The program's `CHKPOL`. The code is the same under both policies; only the template's
-    /// `CHKPOL` differs. Abort unless the CLI or a test's header says otherwise.
-    pub on_error: OnError,
     /// Verification mode (architecture 10): every check range analysis removed is compiled
     /// anyway, and so is every branch it decided, raising [`alarm::ANALYSIS_WRONG`] if the
     /// analysis was wrong. The test suite runs every program this way too.
@@ -288,16 +281,19 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     let hir = c.hir.as_ref().expect("built before MIR");
     analysis::check_requires(mir, hir, &facts, &c.interner, &mut c.diagnostics);
     analysis::effects::check_once(mir, &facts, &c.interner, &mut c.diagnostics);
+    analysis::roots::check_requests(mir, &facts, &c.interner, &mut c.diagnostics);
     if c.has_errors() {
         c.facts = Some(facts);
         return;
     }
 
     // The backend.
+    let roots = analysis::roots::Roots::find(mir, &facts);
     let lowered = lower::lower(
         mir,
         &c.types,
         &facts,
+        &roots,
         options.verify_analyses,
         &c.interner,
         &mut c.diagnostics,
@@ -328,7 +324,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         return;
     }
     let layout = Layout::new(&lir);
-    c.assembly = Some(emit::emit(&lir, &layout, options.on_error, &c.sources, &c.interner));
+    c.assembly = Some(emit::emit(&lir, &layout, &c.sources, &c.interner));
     c.points = points::restart_points(mir, &lir, &layout, &c.interner);
     c.lir = Some(lir);
 }

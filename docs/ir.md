@@ -335,7 +335,7 @@ reports is about paths.
   steps, so it never computes `hi + 1` and can run to 16383.
 - `while c bound N` keeps a temp counting down from N. When `c` still holds and the count is
   zero, the `else` block runs; without one, a `Fail { LoopBound }` records alarm 03005 and the
-  loop is left (under the abort policy, the program has already ended there).
+  loop is left (under `Abort` or `Restart`, the job never gets there).
 - `check(c, alarm: code)` branches on `c`, and the false side is a `Fail { User(code) }` that
   rejoins: under continue, the program goes on after the check. `alarm(code)` is
   `Stmt::Alarm`, which records the code whatever the policy.
@@ -636,10 +636,10 @@ nothing jumps to.
   and subtracting zero is nothing. A `Test` loads the `bool` and `BZF`s to `else` on false (+0).
 - **A goto** is `TCF`.
 - **A failed check** is `TC CHKFAIL` followed by its alarm code as a `Data` word. `CHKFAIL`
-  records the code in `FAILREG` and, under the abort policy, ends the program; under continue
-  it returns past the code word.
+  records the code in `FAILREG` and, as the running job's `on_error` says, ends the program
+  (`Abort`), restarts (`Restart`) or returns past the code word (`Continue`).
 - **An alarm** is `TC ALARM` and its code, the same way: `ALARM` records it and always returns
-  past the code word (it's also where `CHKFAIL` goes under continue).
+  past the code word (it's also where `CHKFAIL` goes under `Continue`).
 
 **Numbers.** An `int`, `bool` or `sp` is one word and a `dp` two, upper first, and a `SlotRef`
 names a word of its slot. Every `dp` lowering stores has words that agree in sign (an upper
@@ -682,14 +682,15 @@ when A is ±0) in both words, and the store takes what it needs.
 
 **What checks cost.** In MCT, for one `let r = …` on slots, from `check_costs_match_yaagc` in
 `crates/moonshot/tests/programs.rs`, which measures each on yaAGC. A failing `Checked` case runs
-under `continue`, and about 45 MCT of it is `CHKFAIL` recording the code.
+in an `OnError::Continue` job, and about 51 MCT of it is `CHKFAIL` finding the job's policy and
+recording the code.
 
 | Operation | `wrap` | fits (checked or `saturate`) | fails, `saturate` | fails, checked |
 |---|---|---|---|---|
-| `sp` `+` | 8 | 7 | 18 | 63 |
-| `dp` `+` | 39 | 41 | 54 | 99 |
-| `/` (to `sp<B3>`) | — | 43 | 20 (by zero) | 65 (by zero), 114 (quotient) |
-| narrowing `as` | — | 11 | 21 | 66 |
+| `sp` `+` | 8 | 7 | 18 | 69 |
+| `dp` `+` | 39 | 41 | 54 | 105 |
+| `/` (to `sp<B3>`) | — | 43 | 20 (by zero) | 71 (by zero), 120 (quotient) |
+| narrowing `as` | — | 11 | 21 | 72 |
 
 With the check proven unnecessary (the `PROVEN` table, on ranged operands such as
 `Tiny = int in 0..7`): an `sp` `+` costs 6, a `dp` `+` 39 (the `wrap` cost), a narrowing `as` 8,
@@ -697,7 +698,7 @@ and a `/` to `sp<B3>` 27. An `int / int` quotient always fits, so `(a / b) as in
 zero test, at 30.
 
 The intrinsics, measured the same way: `clamp` on `int`s costs 18 MCT when the value is between
-its ends, 19 below and 22 above. A `check` that holds costs 8, one that fails 52 (with
+its ends, 19 below and 22 above. A `check` that holds costs 8, one that fails 58 (with
 `CHKFAIL`), and an `alarm` 40.
 
 A checked `sp` sum is a cycle cheaper than a wrapping one: `TS` stores and tests at once, while
@@ -835,7 +836,7 @@ are fixed there.
 | Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
 | `typecheck` turns HIR into MIR (section 4) | `typeck` fills in HIR in place, between `resolve` and `mir_build`: `resolve` leaves the types `UNKNOWN`, the literals as written and `as` unchecked. One HIR type, not an untyped and a typed one | — |
-| Each job and program has an `on_error` (semantics 10.2; architecture 5.4's `Program` and `Job`) | One policy for the whole program, `compiler::Options::on_error` (`--on-error=abort\|continue`, a test's `// on-error:` header), which only sets the template's `CHKPOL`: the code is the same under both. A job's `on_error:` header is checked but not read. No `restart` (`BAILOUT`) | Step 2 of docs/proposals/jobs-and-scheduler.md |
+| Each job and program has an `on_error` (semantics 10.2; architecture 5.4's `Program` and `Job`) | Each job's, a word of `JOBPOL` a row, which `CHKFAIL` reads through `RUNROOT`. No tasks or programs yet, so nothing has a program's `on_error`; a failed check with no job running aborts | Steps 3 and 4 of docs/proposals/jobs-and-scheduler.md |
 | `moonshot dump --hir/--mir/--lir/--layout` | `moonshot build --dump=hir\|mir\|lir`, as implementation-plan.md 0b says. No layout dump | The memory report (phase 8) |
 
 | Emit runs yaYUL and reads the listing (section 7) | Emit stops at text, and the runtime comes from a template | Phase 2 |

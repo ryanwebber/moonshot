@@ -23,7 +23,7 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
 - [enums_and_option.moon](enums_and_option.moon): `enum`, `Option` and `match`.
 - [vectors.moon](vectors.moon): `vec` arithmetic, components and literals.
 - [checks_and_alarms.moon](checks_and_alarms.moon): checked arithmetic, `saturate`, `wrap`,
-  `check`, `alarm`, and the `continue` error policy.
+  `check`, `alarm`, and a job with `on_error: OnError::Continue`.
 - [ranged_types.moon](ranged_types.moon): ranged types, `clamp`, and the checks range analysis
   removes, with the build report.
 - [states.moon](states.moon): states and their parameters, `goto` and `done`, waiting with

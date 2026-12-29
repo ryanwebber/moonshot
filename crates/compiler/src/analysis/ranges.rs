@@ -4,7 +4,7 @@
 //! is proved unnecessary, kept, or found to fail every time it runs (semantics 3.2).
 //!
 //! What it assumes, so that what it proves holds whatever the error policy:
-//! - a failed check goes on with the saturated value (the continue policy), so a result is always
+//! - a failed check goes on with the saturated value (as under `OnError::Continue`), so a result is always
 //!   in its type's representation;
 //! - a parameter, a call's result and a `var` are known only by their types' ranges (semantics
 //!   3.2), and a slot an `@asm` names by its representation's; but an arm's parameter read in
@@ -317,7 +317,7 @@ impl<'a> Analysis<'a> {
             Operand::Slot(s) => self.ty(s),
             Operand::Part(p) => p.ty,
             Operand::Const(Const::Num(n)) => return n.ty(),
-            Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_)) => {
+            Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_) | Const::Job(_)) => {
                 unreachable!("the MIR verifier checked this is a number")
             }
         };
@@ -413,7 +413,7 @@ impl<'a> Analysis<'a> {
             Operand::Part(p) => declared(self.types.get(p.ty)),
             Operand::Const(Const::Num(n)) => Interval::point(n.units().into()),
             Operand::Const(Const::Bool(b)) => Interval::point(i64::from(b)),
-            Operand::Const(Const::Enum(..) | Const::None(_)) => ANY,
+            Operand::Const(Const::Enum(..) | Const::None(_) | Const::Job(_)) => ANY,
         }
     }
 
@@ -437,7 +437,8 @@ impl<'a> Analysis<'a> {
             | Stmt::SetRaw { .. }
             | Stmt::TestEnd { .. }
             | Stmt::Fail { .. }
-            | Stmt::Alarm { .. } => {}
+            | Stmt::Alarm { .. }
+            | Stmt::Request { .. } => {}
         }
     }
 

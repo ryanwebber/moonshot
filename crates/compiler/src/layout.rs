@@ -30,7 +30,7 @@ pub struct Erasable {
     /// `TESTFAIL`.
     pub tests: u32,
     /// The scheduler's words for the jobs: each one's resume word, save-pending word, restart
-    /// count and slot, and the interrupt context's save-pending word.
+    /// count, slot and request words, and the interrupt context's save-pending word.
     pub jobs: u32,
     /// Every state's and sub's workspace, arms' and waits' too.
     pub workspaces: u32,
@@ -47,7 +47,7 @@ impl Erasable {
         let jobs = u32::try_from(lir.jobs.len()).expect("a few jobs");
         Erasable {
             tests: Self::TESTS,
-            jobs: jobs * (3 + SLOT_WORDS) + 1,
+            jobs: jobs * (3 + SLOT_WORDS) + 1 + lir.jobs.iter().map(|job| lir.requests_of(job)).sum::<u32>(),
             workspaces: lir.instances.iter().map(|body| body.frame.words()).sum(),
         }
     }

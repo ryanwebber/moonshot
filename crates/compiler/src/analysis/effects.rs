@@ -53,14 +53,6 @@ impl Rule<'_> {
         }
     }
 
-    fn is_action(&self, stmt: &Stmt) -> bool {
-        match stmt {
-            Stmt::Asm { effect, .. } => *effect == Effect::Once,
-            Stmt::Call { callee, .. } => self.mir.bodies[*callee].effect == Effect::Once,
-            Stmt::Assign { .. } | Stmt::SetRaw { .. } | Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => false,
-        }
-    }
-
     /// The blocks a branch at the end of `block` can go to.
     fn successors(&self, id: BodyId, body: &Body, block: BlockId) -> Vec<BlockId> {
         match self.facts.decided(id, block) {
@@ -126,6 +118,21 @@ impl Rule<'_> {
     }
 }
 
+/// Whether `stmt` is an action: a call to a `once` sub, or a plain `@asm`.
+#[must_use]
+pub fn is_action(mir: &Mir, stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Asm { effect, .. } => *effect == Effect::Once,
+        Stmt::Call { callee, .. } => mir.bodies[*callee].effect == Effect::Once,
+        Stmt::Assign { .. }
+        | Stmt::SetRaw { .. }
+        | Stmt::TestEnd { .. }
+        | Stmt::Fail { .. }
+        | Stmt::Alarm { .. }
+        | Stmt::Request { .. } => false,
+    }
+}
+
 /// Reports each committed action that something after it, before the state saves, can make
 /// happen twice (E0412).
 pub fn check_once(mir: &Mir, facts: &Facts, interner: &Interner, diagnostics: &mut Diagnostics) {
@@ -171,7 +178,7 @@ pub fn check_once(mir: &Mir, facts: &Facts, interner: &Interner, diagnostics: &m
                 continue;
             }
             for (stmt, s) in b.stmts.iter().enumerate() {
-                if !rule.is_action(s) {
+                if !is_action(mir, s) {
                     continue;
                 }
                 let Some((at, failure)) = rule.failure_after(id, Point { block, stmt }) else {

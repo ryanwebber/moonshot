@@ -22,7 +22,6 @@ cargo test
   | `// expect-timeout: SECONDS` | The program must *not* reach `EXIT` within `SECONDS` of AGC time. |
   | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. `expect: PROGLITE = -16127` checks the PROG light is lit (`OCT 40400` in the lights word). |
   | `// restart-at: count.body, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a wait, or the middle of a save routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
-  | `// on-error: continue` | Compile under this error policy, `abort` or `continue` (the compiler's `--on-error`). Any other value fails the test. Without it, `abort`. |
 
   Whatever the header says, a run that ends in `goto $tests::fail(code: n)` fails the test, and
   the failure says `ended in `goto $tests::fail(code: n)``. The `restart-at:` runs and the
@@ -77,9 +76,8 @@ cargo test
   and comparisons of it, compiled and run, against `agc::arith::fixed`. Each seed is one program
   that stores its results (1 or 0 for a comparison) in the test words, with `expect:` headers from
   the model. Its operations may overflow, divide by zero or narrow too far, checked, `saturate`d
-  or `wrap`ped: it runs under `on-error: continue`, and the model gives the saturated
-  results and an `expect-alarm:` header. A program is cut to
-  fewer cases until its code fits in 900 words, so that it fits in bank 05 beside the template.
+  or `wrap`ped: it runs in a job of its own with `on_error: OnError::Continue`, and the model
+  gives the saturated results and an `expect-alarm:` header. A program is cut to fewer cases until its code fits in 900 words, so that it fits in bank 05 beside the template.
   `cargo test` runs seeds 0 to 47 in about two seconds; `MOONSHOT_SEED=<n>` starts elsewhere and
   `MOONSHOT_PROGRAMS=<n>` runs more (3000 take about 1.5 minutes). A program that fails, or makes the compiler panic, is saved as
   `tests/generated/seed_<n>.moon`, and `saved_programs` runs everything saved there on every

@@ -34,6 +34,7 @@ impl TyId {
     /// What `resolve` gives every expression, and a `let` without a type. `typeck` replaces each
     /// one, and the HIR verifier rejects any left.
     pub const UNKNOWN: TyId = TyId(4);
+    pub const JOB: TyId = TyId(5);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,6 +59,9 @@ pub enum Ty {
     Option(TyId),
     /// `vec<T>`: three numbers of type `T`, one after another.
     Vec(TyId),
+    /// A handle to a job, `Job`: one word, its row in the job table. Only a `const`, a `let`, a
+    /// parameter or an argument holds one (proposal jobs-and-scheduler, 2.1).
+    Job,
 }
 
 /// One of a `vec`'s three components: `v[0]`, `v[1]` or `v[2]`. Constant for now; a ranged
@@ -265,6 +269,7 @@ impl fmt::Display for Ty {
             Ty::Record(r) => write!(f, "{r}"),
             Ty::Option(t) => write!(f, "Option<{t}>"),
             Ty::Vec(t) => write!(f, "vec<{t}>"),
+            Ty::Job => f.write_str("Job"),
         }
     }
 }
@@ -351,6 +356,7 @@ impl Types {
             (TyId::INT, Ty::INT),
             (TyId::BOOL, Ty::Bool),
             (TyId::UNKNOWN, Ty::Unknown),
+            (TyId::JOB, Ty::Job),
         ];
         for (id, ty) in fixed {
             let interned = types.intern(ty);
@@ -444,7 +450,7 @@ impl Types {
     pub fn words(&self, id: TyId) -> u32 {
         match self.get(id) {
             Ty::Unit | Ty::Error | Ty::Unknown => 0,
-            Ty::Bool | Ty::Enum(_) => 1,
+            Ty::Bool | Ty::Enum(_) | Ty::Job => 1,
             Ty::Num(n) => n.words(),
             Ty::Record(r) => self.records[r].words,
             Ty::Vec(t) => 3 * self.words(t),

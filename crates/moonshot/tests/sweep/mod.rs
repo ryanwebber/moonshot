@@ -49,14 +49,7 @@ impl Swept {
 pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&Path>) -> Result<Option<Swept>, String> {
     let path = Path::new(REPO_ROOT).join(relative);
     let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
-    let compilation = moonshot::compile_source(
-        relative,
-        source,
-        moonshot::Options {
-            on_error: plan.on_error,
-            ..Default::default()
-        },
-    );
+    let compilation = moonshot::compile_source(relative, source, moonshot::Options::default());
     let compiled = outcome(&compilation);
     let CompileOutcome::Compiled { assembly, points, .. } = &compiled else {
         return Err(format!("{relative}: a swept program must compile"));

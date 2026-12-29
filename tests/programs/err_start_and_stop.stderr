@@ -1,0 +1,14 @@
+error[E0904]: `ROD` may be both started and stopped before one save
+  --> tests/programs/err_start_and_stop.moon:16:5
+   |
+15 |     $core::start(ROD);
+   |     ----------------- and started here
+16 |     restart_rod();
+   |     ^^^^^^^^^^^^^ stopped here
+17 |     done;
+   |     ---- before this save, which would apply both
+   |
+   = note: a save applies its stops before its starts, so the job would only start
+   = help: start it in one state and stop it in another, so that each save does one
+
+error: could not compile: 1 error

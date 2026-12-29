@@ -223,6 +223,13 @@ codes! {
     /// A job without a `state start ()` in its block: one with no parameters, `requires` or
     /// `exits`.
     JobStart = "E0902",
+    /// A `Job` handle somewhere only a constant, a `let`, a parameter or an argument may hold one:
+    /// a `var`, a record field, an `Option`'s payload, or a comparison.
+    JobHandle = "E0903",
+    /// A start and a stop of the same job, with constant operands, on a path to the same save.
+    StartAndStop = "E0904",
+    /// A module-level `var` that two roots write: each has one writer.
+    TwoWriters = "E0905",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.
@@ -237,6 +244,8 @@ codes! {
     RequiresNeverHolds = "W0006",
     /// A `goto … else` whose check the compiler proves holds, so its `else` never runs.
     ElseNeverRuns = "W0007",
+    /// A loop with no yield point, between an action and its save: while it runs, no other job does.
+    LoopWithoutYield = "W0008",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

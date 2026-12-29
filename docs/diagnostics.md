@@ -103,7 +103,7 @@ the analyses.
 | E0804 | Only a state can `goto`: a sub runs to completion (semantics 4) | `err_goto_in_sub` |
 | E0805 | `goto` names a state, of the program's: a job's own states only from its block | `err_goto_not_a_state`, `err_job_scope` |
 | E0808 | `goto S(a: x, ..)` keeps the other parameters of the state it is in, so it goes only to that state (semantics 6.2) | `err_goto_rest_other_state` |
-| E0810 | A state's `requires` is repeatable: it reads only the state's parameters and calls only repeatable subs, with no `commit`, `once` call or plain `@asm` (semantics 6.5) | `err_requires_not_repeatable` |
+| E0810 | A state's `requires` is repeatable: it reads only the state's parameters and calls only repeatable subs, with no `commit`, `once` call, `$core::start`/`stop` or plain `@asm` (semantics 6.5) | `err_requires_not_repeatable`, `err_requires_request` |
 | E0811 | A plain `goto` into a state with a `requires` must be proven to meet it, by range analysis or by an `if` around it that tests the same thing; otherwise write `goto S(…) else { … }` (semantics 6.5) | `err_requires_unproven` |
 | E0812 | Every path through a `goto … else` block leaves the state, by `goto` (perhaps to `abort` or `restart`) or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
 | E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
@@ -112,6 +112,8 @@ the analyses.
 | E0818 | The program's erasable fits in the 633 words between the runtime's `END-UE` and `LST1`: the test words, each job's words and every workspace, as `moonshot report` counts them. Nothing overlays workspaces yet (docs/runtime.md section 2) | `err_erasable_full` |
 | E0901 | A job's block holds only its states and subs, and none takes a name its module has already: in the block, a name means the job's item first (jobs proposal, section 2) | `err_job_block` |
 | E0902 | A job starts in its block's `state start ()`, a state with no parameters, `requires` or `exits`: point 1 of its resume table, which a restart before its first save resumes with nothing | `err_job_start` |
+| E0903 | A `Job` handle is a constant, a `let`, a parameter or an argument: no `var`, record field or `Option` holds one, so the jobs a root can start or stop are the ones its code names (jobs proposal, 2.3) | `err_job_handle` |
+| E0904 | A state doesn't both start and stop one job before the same save: a save applies stops before starts, so the order written isn't the one run (jobs proposal, 3.2) | `err_start_and_stop` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

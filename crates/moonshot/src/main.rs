@@ -2,26 +2,24 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use harness::{Oracle, Script, Toolchain, WorkDir, YaAgc};
-use moonshot::{CompileFailed, OnError, Options, Stage};
+use moonshot::{CompileFailed, Options, Stage};
 
 const USAGE: &str = "\
 Usage:
-  moonshot <file.moon> [--dump=STAGE] [--on-error=POLICY]
+  moonshot <file.moon> [--dump=STAGE]
                                         Compile to yaYUL assembly on stdout
-  moonshot build <file.moon> [-o FILE] [--dump=STAGE] [--on-error=POLICY]
+  moonshot build <file.moon> [-o FILE] [--dump=STAGE]
                                         Compile to yaYUL assembly (stdout unless -o). It includes
                                         $runtime/runtime.agc: assemble it beside a runtime/ link
                                         A summary of the checks that remain goes to stderr
   moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT.
                                         It says if the program ended in $tests::pass, and fails
                                         if it ended in $tests::fail
-  moonshot report <file.moon> [--json] [--on-error=POLICY]
+  moonshot report <file.moon> [--json]
                                         Compile, and print the build report: the checks that
                                         remain, where they are and why. --json for the same as JSON
 
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
---on-error=abort|continue says what a failed check does: end the program at EXIT (abort, the
-default), or record its alarm and go on with a substitute value (continue).
 --verify-analyses (build, run, report) compiles the checks range analysis removed anyway, and the
 branches it decided, raising alarm 03077 if the analysis was wrong: a compiler bug.
 
@@ -29,7 +27,6 @@ Options for run:
   --print SYMBOL     Print an erasable symbol's value at EXIT (repeatable; default ASSRTVAL)
   --timeout SECONDS  Give up if EXIT isn't reached in this much AGC time (default 10)
   --keep             Keep the assembly, listing and rope, and print where they are
-  --on-error=POLICY  As for build
 
 run finds yaYUL and yaAGC through MOONSHOT_YAYUL/MOONSHOT_YAAGC, MOONSHOT_AGC_TOOLS, the
 repository's .agc-tools/bin (scripts/install-agc-tools.sh) or PATH.";
@@ -71,7 +68,6 @@ fn build(args: &[String]) -> anyhow::Result<()> {
                 let stage = &other["--dump=".len()..];
                 dump = Some(Stage::from_name(stage).with_context(|| format!("--dump takes hir, mir or lir, not `{stage}`"))?);
             }
-            other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
             "--verify-analyses" => options.verify_analyses = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
@@ -127,7 +123,6 @@ fn run(args: &[String]) -> anyhow::Result<()> {
                     .context("--timeout")?;
             }
             "--keep" => keep = true,
-            other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
             "--verify-analyses" => options.verify_analyses = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
@@ -181,7 +176,6 @@ fn report(args: &[String]) -> anyhow::Result<()> {
     for arg in args {
         match arg.as_str() {
             "--json" => json = true,
-            other if other.starts_with("--on-error=") => options.on_error = on_error(other)?,
             "--verify-analyses" => options.verify_analyses = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
@@ -192,10 +186,4 @@ fn report(args: &[String]) -> anyhow::Result<()> {
     let report = moonshot::report(&moonshot::compile_file(&input, options)?)?;
     print!("{}", if json { report.json() } else { report.text() });
     Ok(())
-}
-
-/// The policy in `--on-error=POLICY`.
-fn on_error(arg: &str) -> anyhow::Result<OnError> {
-    let name = &arg["--on-error=".len()..];
-    OnError::from_name(name).with_context(|| format!("--on-error takes abort or continue, not `{name}`"))
 }

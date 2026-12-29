@@ -24,8 +24,6 @@
 //!   still do what its `expect:` lines say. `POINT` is one the compiler names (`state.entry`,
 //!   `state.body`, `state.save`: see the compiler's
 //!   `points` module) or a label of the runtime, such as `T3WAKE`. The GOJAM must happen.
-//! - `// on-error: abort` or `// on-error: continue`: what a failed check does, the compiler's
-//!   `--on-error` option. Abort without it.
 //!
 //! A program with none of the `expect` lines must end in `goto $tests::pass`. Whatever its
 //! header says, a run that ends in `goto $tests::fail(code: n)` fails the test with the code.
@@ -36,7 +34,7 @@
 
 use std::path::{Path, PathBuf};
 
-use agc::runtime::{FAILREG_WORDS, OnError, TEST_END_WORDS, TestEnd};
+use agc::runtime::{FAILREG_WORDS, TEST_END_WORDS, TestEnd};
 
 use crate::oracle::{Action, Observation, Script, When, cycles};
 
@@ -113,8 +111,6 @@ pub struct TestPlan {
     pub expectation: Expectation,
     /// What `FAILREG`'s words hold at `EXIT`: the alarm codes, then +0s.
     pub alarms: [u16; 3],
-    /// The error policy to compile it under.
-    pub on_error: OnError,
     /// Its `restart-at:` lines, a run each.
     pub restarts: Vec<RestartAt>,
 }
@@ -174,7 +170,6 @@ impl TestPlan {
         let mut errors = Vec::new();
         let mut timeout = None;
         let mut alarms = None;
-        let mut on_error = None;
         let mut restarts = Vec::new();
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
@@ -191,12 +186,6 @@ impl TestPlan {
                 alarms = Some(parse_alarms(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("restart-at:") {
                 restarts.push(RestartAt::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
-            } else if let Some(rest) = line.strip_prefix("on-error:") {
-                let policy =
-                    OnError::from_name(rest.trim()).ok_or_else(|| format!("bad `{line}`: the policy is abort or continue"))?;
-                if on_error.replace(policy).is_some() {
-                    return Err("more than one `on-error:` line".into());
-                }
             }
         }
 
@@ -221,7 +210,6 @@ impl TestPlan {
             path: path.to_path_buf(),
             expectation,
             alarms: alarms.unwrap_or_default(),
-            on_error: on_error.unwrap_or_default(),
             restarts,
         })
     }
@@ -510,24 +498,6 @@ mod tests {
         // No header: it must end in `goto $tests::pass`.
         assert_eq!(plan("fn main() {}\n").unwrap().expectation, Expectation::Pass);
         assert!(plan("// restart-at: T3WAKE, hit 1\n").is_ok());
-    }
-
-    #[test]
-    fn parses_the_policy() {
-        assert_eq!(plan("// expect: A = 1\n").unwrap().on_error, OnError::Abort);
-        let p = plan("// on-error: continue\n// expect: A = 1\n").unwrap();
-        assert_eq!(p.on_error, OnError::Continue);
-        assert_eq!(
-            plan("// on-error: abort\n// expect: A = 1\n").unwrap().on_error,
-            OnError::Abort
-        );
-        assert!(
-            plan("// on-error: restart\n// expect: A = 1\n")
-                .unwrap_err()
-                .contains("abort or continue")
-        );
-        assert!(plan("// on-error: Continue\n// expect: A = 1\n").is_err());
-        assert!(plan("// on-error: abort\n// on-error: continue\n// expect: A = 1\n").is_err());
     }
 
     #[test]

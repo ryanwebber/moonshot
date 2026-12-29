@@ -3,8 +3,8 @@
 //! take the codes from here.
 
 /// A check that compiled code makes. When one fails, the code calls the runtime's `CHKFAIL`
-/// with the check's alarm code, which records it in `FAILREG` and then aborts or goes on, as
-/// the program's error policy says.
+/// with the check's alarm code, which records it in `FAILREG` and then aborts, restarts or goes
+/// on, as the running job's `on_error` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Check {
     /// An arithmetic result doesn't fit its type.

@@ -45,7 +45,7 @@ Facts about Luminary's internals were checked against the source in [luminary-no
 2. **Safe by default, unsafe by declaration.** Arithmetic is checked. Scales and units are
    checked. Shared data and hardware outputs have one writer, and reads are never torn. Loops are
    bounded. Each relaxation is
-   spelled out where it applies: `saturate` and `wrap` at the operation, `on_error: continue` on
+   spelled out where it applies: `saturate` and `wrap` at the operation, `on_error: OnError::Continue` on
    the job or program, and `@asm` blocks, which nothing checks.
 3. **Restarts are part of the language.** A program has to survive a hardware restart in the
    middle of anything, as Luminary did. States and their parameters say what survives. The
@@ -1198,7 +1198,7 @@ proposal before phase 7 (implementation-plan.md, phase 7).
 program P66 "rate of descent" {
     jobs:     [ROD_GUIDANCE],
     tasks:    [read_radar],
-    on_error: restart,             // for its tasks, extended verbs and loads (section 10)
+    on_error: OnError::Restart,    // for its tasks, extended verbs and loads (section 10)
     safe:     p66_safe,            // the outputs an abort leaves behind (section 10.2)
 }
 ```
@@ -1334,28 +1334,31 @@ division guard, a narrowing `as`, a `while` bound running out with no `else`, an
 policy is the job's `on_error` for code in a job, and the program's `on_error` for its tasks,
 extended verbs and noun loads.
 
-**`on_error` is required** on every job and every program. No default would be obvious. Luminary
-chose case by case: a restart for Executive overload (the 1202s), an abort for a failure that made
-going on unsafe, and an alarm and carry on for bad radar data. So the programmer chooses each time,
-and the choice is visible in the declaration.
+**`on_error` defaults to `OnError::Abort`.** Luminary chose case by case: a restart for Executive
+overload (the 1202s), an abort for a failure that made going on unsafe, and an alarm and carry on
+for bad radar data. Aborting is the choice that never carries on with a wrong value, so it's the
+one a job gets when its header says nothing; a job that wants another says so where it's
+declared. `MAIN`'s is `Abort`.
 
-Until phase 4 step 2 reads each job's `on_error`, the policy is a compiler option for the whole
-program, `--on-error=abort` or `--on-error=continue` (abort if it's not given), and has no `restart`.
-The compiled code is the same under both: only the runtime's `CHKPOL` differs.
+The compiled code is the same under every policy: each job's `on_error` is a word of the
+program's job tables, which the runtime's `CHKFAIL` reads for the job running when the check
+fails (docs/runtime.md section 3).
 
 | `on_error` | Lowering | Effect |
 |---|---|---|
-| `restart` | `BAILOUT` | a software restart: every job runs its state again from its entry. That's what happened at the 1202s on Apollo 11. |
-| `abort` | `ABTSTGA`, `ABTGO` | put the outputs in the program's safe state (below), end the program's jobs and go to P00, with the alarm on the PROG light |
-| `continue` | `ALARM` | record the alarm and carry on with a defined substitute (below) |
+| `OnError::Restart` | `RSTCHK` | record the alarm and restart as a GOJAM in the job would: every job runs its state again from its entry, and the restart counts against the job (10.3), so a check that fails every time ends the job with 1110. A restart is what happened at the 1202s on Apollo 11. |
+| `OnError::Abort` | `ABTSTGA`, `ABTGO` | put the outputs in the program's safe state (below), end the program's jobs and go to P00, with the alarm on the PROG light |
+| `OnError::Continue` | `ALARM` | record the alarm and carry on with a defined substitute (below) |
 
-The `restart` and `abort` policies are a failed check doing what `goto restart(alarm: code)` and
-`goto abort(alarm: code)` do on purpose (section 6.6), with the check's code. That's the story
-the docs tell; the lowering is the runtime's: today a failed check under abort aborts the whole
-program as `goto abort` does (`CHKFAIL`), and ends at the test runtime's `EXIT` until phase 4
-step 4 brings P00.
+The `Restart` and `Abort` policies are a failed check doing what `goto restart(alarm: code)` and
+`goto abort(alarm: code)` do on purpose (section 6.6), with the check's code, except that a
+failed check's restart is counted against its job and a `goto restart` isn't: the check would
+fail again on every run, and the count is what stops it. That's the story the docs tell; the
+lowering is the runtime's: today a failed check under `Abort` aborts the whole program as
+`goto abort` does (`CHKFAIL`), and ends at the test runtime's `EXIT` until phase 4 step 4 brings
+P00. A failed check with no job running aborts.
 
-The substitutes under `continue` are what `saturate` would have given:
+The substitutes under `Continue` are what `saturate` would have given:
 - overflow, a narrowing `as` and a failed division guard give the result saturated at the type's
   limit;
 - division by zero gives ± the maximum, with the dividend's sign;
@@ -1917,7 +1920,7 @@ sub p66_safe() {
 program P66 "rate of descent" {
     jobs:     [ROD_GUIDANCE],
     tasks:    [read_radar],
-    on_error: restart,
+    on_error: OnError::Restart,
     safe:     p66_safe,
 }
 ```
@@ -1954,7 +1957,7 @@ sends only changes (section 13).
 
 Checkpoint D runs this in its phase-3 form, `tests/programs/restart/ex16_6.moon`: one implicit
 job and no shared data, so the count is a value passed through the `goto`; its header lists each
-change. The full form comes with phases 4 (jobs, shared data) and 7 (`on_error: restart`).
+change. The full form comes with phases 4 (jobs, shared data) and 7 (`on_error: OnError::Restart` on programs).
 
 Test programs gain a header that forces a hardware restart (GOJAM) at a named point, through the
 yaAGC debugger, and then checks the final values:
@@ -2104,8 +2107,8 @@ Each decision is reflected in the sections given.
    nouns, for display and load, and the compiler writes the tables, because it has to write them
    anyway and declaring them lets it check them. Extended verbs and loads run in pinball's job,
    with transactional writes.
-5. **Error policy** (10.2). `on_error` is required on every job and program, because no default
-   would be obvious.
+5. **Error policy** (10.2). `on_error` defaults to `OnError::Abort`, the only policy that cannot hide a fault;
+   `Restart` and `Continue` are opted into on the job.
 6. **Units** (2.2). Three dimensions, with algebra over them, angles as named dimensionless
    units, and a fixed list of named units needed by AGC programs. No user-defined units.
 7. **Loop bounds** (4). Every `while` has a constant `bound`. Running out is a failed check, which

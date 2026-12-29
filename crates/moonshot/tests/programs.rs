@@ -173,10 +173,7 @@ fn run_example(name: &str) {
         matches!(plan.expectation, Expectation::Values(_) | Expectation::Pass),
         "{relative}: an example must run to `EXIT`, to the result its `// expect:` lines give or to `goto $tests::pass`"
     );
-    let options = moonshot::Options {
-        on_error: plan.on_error,
-        ..Default::default()
-    };
+    let options = moonshot::Options::default();
     let compilation = moonshot::compile_source(&relative, &source, options);
     assert!(
         compilation.diagnostics().is_empty(),
@@ -507,8 +504,8 @@ fn straight_line_cost(name: &str, source: &str) {
 
 /// What each way of handling a failure costs, on the path that fits and the one that doesn't:
 /// the table in docs/ir.md ("What checks cost"), measured on yaAGC. Each case is one statement, and
-/// its cost is the run from `main`'s entry to `ENDOFJOB` less the same program without it. A failing
-/// case runs under `continue`, so it includes `CHKFAIL` recording its first code.
+/// its cost is the run from its job's entry to `ENDOFJOB` less the same program without it. The job
+/// is `OnError::Continue`, so a failing case includes `CHKFAIL` recording its first code.
 ///
 /// The second table is checks range analysis proved can't fail, on ranged variables: each lowers
 /// as the code without its check. It has its own setup, so the first table's runs don't change.
@@ -523,25 +520,25 @@ fn check_costs_match_yaagc() {
         ("sp_wrap", "let r: int = wrap(a + b);", 8),
         ("sp_checked", "let r: int = a + b;", 7),
         ("sp_saturate", "let r: int = saturate(a + b);", 7),
-        ("sp_checked_overflow", "let r: int = big + k;", 63),
+        ("sp_checked_overflow", "let r: int = big + k;", 69),
         ("sp_saturate_overflow", "let r: int = saturate(big + k);", 18),
         ("dp_wrap", "let r: dp<B14> = wrap(x + x);", 39),
         ("dp_checked", "let r: dp<B14> = x + x;", 41),
-        ("dp_checked_overflow", "let r: dp<B14> = y + y;", 99),
+        ("dp_checked_overflow", "let r: dp<B14> = y + y;", 105),
         ("dp_saturate_overflow", "let r: dp<B14> = saturate(y + y);", 54),
         // At `sp<B3>`, as `int`'s quotient of two `int`s always fits.
         ("div_checked", "let r: sp<B3> = (a / b) as sp<B3>;", 43),
-        ("div_by_zero", "let r: int = (a / z) as int;", 65),
+        ("div_by_zero", "let r: int = (a / z) as int;", 71),
         ("div_saturate_by_zero", "let r: int = saturate((a / z) as int);", 20),
-        ("div_quotient_too_large", "let r: sp<B1> = (big / b) as sp<B1>;", 114),
+        ("div_quotient_too_large", "let r: sp<B1> = (big / b) as sp<B1>;", 120),
         ("narrow_checked", "let r: sp<B3> = a as sp<B3>;", 11),
-        ("narrow_checked_lost", "let r: sp<B3> = big as sp<B3>;", 66),
+        ("narrow_checked_lost", "let r: sp<B3> = big as sp<B3>;", 72),
         ("narrow_saturate_lost", "let r: sp<B3> = saturate(big as sp<B3>);", 21),
         ("clamp_inside", "let r: int = clamp(a, lo: z, hi: b);", 18),
         ("clamp_below", "let r: int = clamp(z, lo: a, hi: b);", 19),
         ("clamp_above", "let r: int = clamp(big, lo: a, hi: b);", 22),
         ("check_holds", "check(a < b, alarm: 0o4001);", 8),
-        ("check_fails", "check(a > b, alarm: 0o4001);", 52),
+        ("check_fails", "check(a > b, alarm: 0o4001);", 58),
         ("alarm", "alarm(0o4001);", 40),
     ];
     const TYPES: &str = "type Tiny = int in 0..7;\ntype Positive = int in 1..100;\ntype Few = dp<B14> in 0..100;\n";
@@ -555,18 +552,20 @@ fn check_costs_match_yaagc() {
         ("div_proven", "let r: sp<B3> = (s / p) as sp<B3>;", 27),
         ("narrow_proven", "let r: sp<B3> = s as sp<B3>;", 8),
     ];
-    let options = moonshot::Options {
-        on_error: moonshot::OnError::Continue,
-        ..Default::default()
-    };
+    // In a job of its own, so that a failed check goes on: measured from its start to its end.
     let run = |name: &str, prelude: &str, setup: &str, body: &str| {
-        let source = format!("{prelude}state main () {{\n{setup}{body}    done;\n}}\n");
-        let compilation = moonshot::compile_source(&format!("{name}.moon"), &source, options);
+        let source = format!(
+            "{prelude}job CHECKS (priority: 10, on_error: OnError::Continue) {{\n\
+             state start () {{\n{setup}{body}    done;\n}}\n}}\n\
+             state main () {{ $core::start(CHECKS); done; }}\n"
+        );
+        let compilation = moonshot::compile_source(&format!("{name}.moon"), &source, moonshot::Options::default());
         let assembly = compilation
             .assembly()
             .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
         let dir = WorkDir::new(name).unwrap();
-        let entry = main_entry(&compilation);
+        let point = compilation.restart_points().iter().find(|point| point.name == "CHECKS.start.entry");
+        let entry = point.expect("CHECKS has an entry").labels[0].clone();
         let script = Script::for_seconds(0.1).point(&entry).point(agc::runtime::ENDOFJOB);
         let observation = toolchain
             .assemble(assembly, &dir, name)
@@ -574,7 +573,7 @@ fn check_costs_match_yaagc() {
             .unwrap_or_else(|e| panic!("{e:#}"));
         observation
             .code_cycles_between(&entry, agc::runtime::ENDOFJOB)
-            .unwrap_or_else(|| panic!("{name} didn't go from main's entry to ENDOFJOB:\n{}", observation.transcript))
+            .unwrap_or_else(|| panic!("{name} didn't go from CHECKS's entry to ENDOFJOB:\n{}", observation.transcript))
     };
     let mut wrong = Vec::new();
     for (table, prelude, setup, cases) in [("check_cost", "", SETUP, CASES), ("proven_cost", TYPES, RANGED, PROVEN)] {

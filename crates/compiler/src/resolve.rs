@@ -26,7 +26,7 @@ use crate::{
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
         Function, Guard, HeaderValue, Hir, Job, JobField, JobId, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName,
-        ParamIdx, RuntimeState, Stmt, StmtKind, TestEnd, UnOp, Wait,
+        ParamIdx, Request, RuntimeState, Stmt, StmtKind, TestEnd, UnOp, Wait,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -69,6 +69,9 @@ pub fn resolve<'ast>(
         commit: None,
         first_action: None,
         in_requires: None,
+        requests: HashMap::new(),
+        calls: HashMap::new(),
+        requires_calls: Vec::new(),
         frames: Vec::new(),
         sites: HashMap::new(),
         bare_gotos: HashSet::new(),
@@ -149,9 +152,10 @@ pub fn resolve<'ast>(
     for (id, item) in std::mem::take(&mut cx.pending_waits) {
         cx.resolve_body(id, item);
     }
+    cx.check_requests_in_requires();
 
-    let root_symbol = cx.interner.intern("MAIN");
-    let Some(&Def::Job(root)) = cx.defs.get(&(ModuleId::ENTRY, root_symbol)) else {
+    let main_symbol = cx.interner.intern("MAIN");
+    let Some(&Def::Job(main)) = cx.defs.get(&(ModuleId::ENTRY, main_symbol)) else {
         unreachable!("<stdlib>/job.moon defines `MAIN`, and no program can");
     };
     let mut jobs = IndexVec::new();
@@ -176,7 +180,7 @@ pub fn resolve<'ast>(
         fns: cx.fns,
         consts: cx.consts,
         jobs,
-        root,
+        main,
     })
 }
 
@@ -246,7 +250,7 @@ enum TypeState {
 }
 
 /// The type names the compiler defines, which a `type` item can't take.
-const BUILTIN_TYPES: [&str; 5] = ["int", "bool", "sp", "dp", "time"];
+const BUILTIN_TYPES: [&str; 6] = ["int", "bool", "sp", "dp", "time", "Job"];
 
 /// Why a loop's bounds must be constants.
 const LOOP_COUNT: &str = "every loop's count is known when the program is compiled";
@@ -275,6 +279,12 @@ struct Resolver<'a, 'ast> {
     /// Resolving the `requires` of this state: it runs at every `goto` into it, so it may not
     /// commit or call a `once` sub (E0810).
     in_requires: Option<FnId>,
+    /// The first `$core::start` or `$core::stop` in each function's body, the subs each body
+    /// calls, and each call in a `requires`: a `requires` may not make a request, through a sub
+    /// either (E0810).
+    requests: HashMap<FnId, Span>,
+    calls: HashMap<FnId, Vec<FnId>>,
+    requires_calls: Vec<(FnId, FnId, Span)>,
     /// The arms being resolved, innermost last: everything resolved while there is one is in
     /// the innermost.
     frames: Vec<Frame>,
@@ -980,6 +990,12 @@ impl<'ast> Resolver<'_, 'ast> {
         for field in fields {
             let symbol = self.interner.intern(&field.name.name);
             let ty = self.resolve_type(module, &field.ty);
+            let ty = if ty == TyId::JOB {
+                self.error(handle_held(field.ty.name.span, "a record field"));
+                TyId::ERROR
+            } else {
+                ty
+            };
             if let Some(&at) = first.get(&symbol) {
                 self.error(
                     Diagnostic::error(
@@ -1103,7 +1119,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let precision = match name {
             "sp" => Precision::Single,
             "dp" => Precision::Double,
-            "int" | "bool" => {
+            "int" | "bool" | "Job" => {
                 if let Some(arg) = ty.args.first() {
                     self.error(Diagnostic::error(
                         Code::BadTypeArgument,
@@ -1113,7 +1129,11 @@ impl<'ast> Resolver<'_, 'ast> {
                     ));
                     return TyId::ERROR;
                 }
-                return if name == "int" { TyId::INT } else { TyId::BOOL };
+                return match name {
+                    "int" => TyId::INT,
+                    "bool" => TyId::BOOL,
+                    _ => TyId::JOB,
+                };
             }
             "time" => {
                 if let Some(arg) = ty.args.first() {
@@ -1310,6 +1330,10 @@ impl<'ast> Resolver<'_, 'ast> {
         let Some(payload) = self.type_argument(module, ty, "`Option<Rate>` or `Option<sp<B9, m/s>>`") else {
             return TyId::ERROR;
         };
+        if payload == TyId::JOB {
+            self.error(handle_held(ty.args[0].span(), "an `Option`'s payload"));
+            return TyId::ERROR;
+        }
         self.types.intern(Ty::Option(payload))
     }
 
@@ -1442,19 +1466,48 @@ impl<'ast> Resolver<'_, 'ast> {
         self.fns[id].requires = exprs;
     }
 
+    /// E0810 for each sub a `requires` calls that makes a request, itself or through the subs it
+    /// calls: the request would be the `goto`'s, applied by its save.
+    fn check_requests_in_requires(&mut self) {
+        for (state, callee, span) in std::mem::take(&mut self.requires_calls) {
+            let mut seen = HashSet::new();
+            let mut stack = vec![callee];
+            while let Some(f) = stack.pop() {
+                if !seen.insert(f) {
+                    continue;
+                }
+                if let Some(&at) = self.requests.get(&f) {
+                    let (callee_name, f_name) = (self.fn_name(callee), self.fn_name(f));
+                    let what = if f == callee {
+                        format!("calls `{callee_name}`, which makes a request")
+                    } else {
+                        format!("calls `{callee_name}`, which makes a request through `{f_name}`")
+                    };
+                    let d = self.requires_diagnostic(state, span, what).with_secondary(at, "the request");
+                    self.error(d);
+                    break;
+                }
+                stack.extend(self.calls.get(&f).into_iter().flatten().copied());
+            }
+        }
+    }
+
     /// E0810: an action in a `requires`, which runs again at every `goto`.
-    fn action_in_requires(&mut self, state: FnId, span: Span, what: String) {
+    fn action_in_requires(&mut self, state: FnId, span: Span, what: String) -> ErrorReported {
+        let d = self.requires_diagnostic(state, span, what);
+        self.error(d)
+    }
+
+    fn requires_diagnostic(&self, state: FnId, span: Span, what: String) -> Diagnostic {
         let name = self.fn_name(state);
-        self.error(
-            Diagnostic::error(
-                Code::RequiresNotRepeatable,
-                format!("the `requires` of `{name}` {what}"),
-                span,
-                "not repeatable",
-            )
-            .with_note("a `requires` is checked at every `goto` into the state, before anything is saved")
-            .with_help("check only the parameters, with repeatable subs"),
-        );
+        Diagnostic::error(
+            Code::RequiresNotRepeatable,
+            format!("the `requires` of `{name}` {what}"),
+            span,
+            "not repeatable",
+        )
+        .with_note("a `requires` is checked at every `goto` into the state, before anything is saved")
+        .with_help("check only the parameters, with repeatable subs")
     }
 
     fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
@@ -2340,6 +2393,14 @@ impl<'ast> Resolver<'_, 'ast> {
                 Err(reported) => ExprKind::Error(reported),
             };
         }
+        // A job is a value, its handle: a local can shadow its name, as it can `None`'s.
+        let symbol = self.interner.intern(&path.name.name);
+        if path.module.is_none()
+            && !self.is_local(scope, &path.name)
+            && let Some(Def::Job(job)) = self.lookup(scope, symbol)
+        {
+            return ExprKind::Job(job);
+        }
         // `None` is a name like any other, so a local can shadow it.
         if path.module.is_none() && path.name.name == "None" && !self.is_local(scope, &path.name) {
             return ExprKind::None;
@@ -2469,6 +2530,17 @@ impl<'ast> Resolver<'_, 'ast> {
         if path.module.as_ref().is_some_and(|m| m.name == "$clock") && path.name.name == "now" {
             return self.intrinsic(scope, Intrinsic::Now, args, span);
         }
+        // So is `$core`: its intrinsics make requests the caller's next save applies.
+        if path.module.as_ref().is_some_and(|m| m.name == "$core") {
+            let request = match path.name.name.as_str() {
+                "start" => Some(Request::Start),
+                "stop" => Some(Request::Stop),
+                _ => None,
+            };
+            if let Some(request) = request {
+                return self.intrinsic(scope, Intrinsic::Request(request), args, span);
+            }
+        }
         let module = match &path.module {
             None => scope.module,
             Some(m) => {
@@ -2553,6 +2625,10 @@ impl<'ast> Resolver<'_, 'ast> {
             None => {
                 if self.fns[callee].effect == Effect::Once {
                     self.action(span, Some(callee));
+                }
+                match self.in_requires {
+                    Some(state) => self.requires_calls.push((state, callee, span)),
+                    None => self.calls.entry(scope.f).or_default().push(callee),
                 }
                 ExprKind::Call { callee, args }
             }
@@ -3469,6 +3545,19 @@ impl<'ast> Resolver<'_, 'ast> {
                     (Ok(_), ..) => unreachable!("a missing argument is reported"),
                 }
             }
+            Intrinsic::Request(request) => match self.only_arg(scope, request.written(), "J", args, span) {
+                Ok(_) if let Some(state) = self.in_requires => {
+                    ExprKind::Error(self.action_in_requires(state, span, "makes a request".to_string()))
+                }
+                Ok(job) => {
+                    self.requests.entry(scope.f).or_insert(span);
+                    ExprKind::Request {
+                        request,
+                        job: Box::new(job),
+                    }
+                }
+                Err(reported) => ExprKind::Error(reported),
+            },
             Intrinsic::Now => {
                 if let Some(arg) = args.first() {
                     self.resolve_args_for_errors(scope, args);
@@ -3851,6 +3940,8 @@ enum Intrinsic {
     SetRaw,
     /// `$clock::now()`.
     Now,
+    /// `$core::start(J)` or `$core::stop(J)`.
+    Request(Request),
 }
 
 /// The deadline `goto wait(for: d)` saves, `$clock::now() + d`, from its argument `for: d`. It's
@@ -3872,4 +3963,15 @@ fn deadline(arg: &ast::Arg, d: Expr) -> Expr {
         ty: TyId::UNKNOWN,
         span: arg.span,
     }
+}
+
+/// E0903: a `Job` handle in `place`, which can't hold one.
+pub(crate) fn handle_held(span: Span, place: &str) -> Diagnostic {
+    Diagnostic::error(
+        Code::JobHandle,
+        format!("{place} can't hold a `Job`"),
+        span,
+        "a `Job` here",
+    )
+    .with_note("a handle is a constant, a `let`, a parameter or an argument, so the jobs code can name are known when it's compiled")
 }

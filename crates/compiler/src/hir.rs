@@ -48,10 +48,8 @@ pub struct Hir {
     pub consts: IndexVec<ConstDefId, ConstDef>,
     /// Every `job`, `<stdlib>`'s `MAIN` among them.
     pub jobs: IndexVec<JobId, Job>,
-    /// `MAIN`, the job a fresh start starts, whose `start` goes to the entry module's `main`: the
-    /// only root until the scheduler's intrinsics can start another (proposal jobs-and-scheduler,
-    /// section 10).
-    pub root: JobId,
+    /// `MAIN`, the job a fresh start starts, whose `start` goes to the entry module's `main`.
+    pub main: JobId,
 }
 
 /// `job NAME(priority: p, on_error: e) { … }`: a singleton whose code starts at its block's
@@ -99,12 +97,61 @@ impl Job {
     /// The priorities a job may have, higher first (proposal jobs-and-scheduler, 2.2).
     pub const PRIORITIES: std::ops::RangeInclusive<i32> = 1..=31;
 
+    /// What a failed check in its code does, once `typeck` has checked it: `Abort` when the
+    /// header leaves it out.
+    #[must_use]
+    pub fn on_error(&self) -> OnError {
+        let Some(on_error) = &self.on_error else {
+            return OnError::Abort;
+        };
+        match on_error.value.kind {
+            ExprKind::Variant { variant, .. } => OnError::ALL[variant.index()],
+            _ => unreachable!("resolve allows only a variant of `OnError`"),
+        }
+    }
+
     /// Its priority, once `typeck` has checked it.
     #[must_use]
     pub fn priority(&self) -> u16 {
         match self.priority.value.kind {
             ExprKind::Num(n) => u16::try_from(n.units()).expect("typeck checked it's 1 to 31"),
             _ => unreachable!("typeck folds a job's priority to a number"),
+        }
+    }
+}
+
+/// What a failed check does in a job's code (semantics 10.2): `<stdlib>/job.moon`'s `OnError`,
+/// whose variants are in this order. The runtime reads it from the job's row of `JOBPOL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnError {
+    /// Restart the program, counted against the job like any other restart.
+    Restart,
+    /// Abort the program, as `goto abort` does: its safe state, then `EXIT`.
+    Abort,
+    /// Record the check's alarm and go on with its substitute value.
+    Continue,
+}
+
+impl OnError {
+    pub const ALL: [OnError; 3] = [OnError::Restart, OnError::Abort, OnError::Continue];
+
+    /// Its word in `JOBPOL`, which `CHKFAIL` dispatches on (runtime/check.agc).
+    #[must_use]
+    pub const fn jobpol(self) -> u16 {
+        match self {
+            OnError::Abort => 0,
+            OnError::Continue => 1,
+            OnError::Restart => 2,
+        }
+    }
+
+    /// Its name, as the job's header writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            OnError::Restart => "Restart",
+            OnError::Abort => "Abort",
+            OnError::Continue => "Continue",
         }
     }
 }
@@ -531,6 +578,14 @@ pub enum ExprKind {
     Alarm(AlarmCode),
     /// `$clock::now()`: the mission clock, a `time`.
     Now,
+    /// A job's name used as a value: its handle, a `Job`.
+    Job(JobId),
+    /// `$core::start(J)` or `$core::stop(J)`, with `job` a `Job`: the request the caller's next
+    /// save applies (proposal jobs-and-scheduler, 3.2). A `Unit` expression.
+    Request {
+        request: Request,
+        job: Box<Expr>,
+    },
     /// `check(cond, alarm: code)`: when `cond`, a `bool`, is false, fails like a compiler check
     /// with the alarm `code` (semantics 10.1). A `Unit` expression.
     Check {
@@ -572,6 +627,26 @@ pub enum ExprKind {
     /// An expression that didn't resolve. Its error has been reported, and HIR with errors
     /// never goes on to MIR.
     Error(ErrorReported),
+}
+
+/// What a `$core::` request asks of a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Request {
+    /// `$core::start(J)`: J begins at its `start` unless it's running.
+    Start,
+    /// `$core::stop(J)`: J ends, as at its `done`.
+    Stop,
+}
+
+impl Request {
+    /// The intrinsic, as code calls it.
+    #[must_use]
+    pub const fn written(self) -> &'static str {
+        match self {
+            Request::Start => "$core::start",
+            Request::Stop => "$core::stop",
+        }
+    }
 }
 
 /// How a conversion can go wrong, which decides whether it's checked.
@@ -824,8 +899,8 @@ impl Hir {
                 d.out.push_str(", on_error: ");
                 d.expr(&on_error.value);
             }
-            let root = if id == self.root { "  // root" } else { "" };
-            let _ = writeln!(d.out, ") start {}{root}", job.start);
+            let main = if id == self.main { "  // a fresh start starts it" } else { "" };
+            let _ = writeln!(d.out, ") start {}{main}", job.start);
         }
         for (id, f) in self.fns.iter_enumerated() {
             let params: Vec<String> = f.params().map(|p| d.local(f, p)).collect();
@@ -1173,6 +1248,14 @@ impl Dumper<'_> {
                 let _ = write!(self.out, "alarm({code})");
             }
             ExprKind::Now => self.out.push_str("$clock::now()"),
+            ExprKind::Job(job) => {
+                let _ = write!(self.out, "{job}");
+            }
+            ExprKind::Request { request, job } => {
+                let _ = write!(self.out, "{}(", request.written());
+                self.expr(job);
+                self.out.push(')');
+            }
             ExprKind::Check { cond, code } => {
                 self.out.push_str("check(");
                 self.expr(cond);
@@ -1252,8 +1335,8 @@ impl Hir {
                 );
             }
         }
-        if !self.jobs.contains(self.root) || self.jobs[self.root].module != ModuleId::ENTRY {
-            program_wide(&mut errors, format!("the root {} isn't a job in the entry module", self.root));
+        if !self.jobs.contains(self.main) || self.jobs[self.main].module != ModuleId::ENTRY {
+            program_wide(&mut errors, format!("MAIN, {}, isn't a job in the entry module", self.main));
         }
         for (id, job) in self.jobs.iter_enumerated() {
             let start = self.fns.get(job.start);
@@ -1724,7 +1807,7 @@ impl Verifier<'_> {
                 let comparable = match self.types.get(lhs.ty) {
                     Ty::Num(_) => true,
                     Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) => false,
+                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) | Ty::Job => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));
@@ -1755,6 +1838,18 @@ impl Verifier<'_> {
                     return Err("`$clock::now()` isn't a `time`".to_string());
                 }
                 Ok(())
+            }
+            ExprKind::Job(_) => {
+                if e.ty != TyId::JOB {
+                    return Err("a job's handle isn't a `Job`".to_string());
+                }
+                Ok(())
+            }
+            ExprKind::Request { request, job } => {
+                if job.ty != TyId::JOB || e.ty != TyId::UNIT {
+                    return Err(format!("`{}` has the wrong types", request.written()));
+                }
+                self.expr(f, job)
             }
             ExprKind::Check { cond, .. } => {
                 if cond.ty != TyId::BOOL || e.ty != TyId::UNIT {

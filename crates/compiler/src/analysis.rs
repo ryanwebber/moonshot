@@ -7,6 +7,7 @@
 
 pub mod effects;
 pub mod ranges;
+pub mod roots;
 
 use std::collections::HashSet;
 

@@ -7,15 +7,15 @@ use agc::{Op, arith::Words};
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
-    OnError,
     layout::{CADRS, CONSTS, Layout, SLOT_WORDS},
+    hir::Request,
     lir::{self, FrameSlot, Item, Label, Lir, Operand, Row, SlotUse, words_text},
     mir::BodyKind,
     symbol::Interner,
 };
 
 #[must_use]
-pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, interner: &Interner) -> String {
+pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner) -> String {
     let e = Emitter { layout, sources };
     let mut data = String::new();
     let mut code = String::new();
@@ -118,6 +118,21 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
             &format!("{}\t\t# {}'S SLOT", erase(SLOT_WORDS as usize), interner.get(job.name)),
         );
     }
+    let words = usize::from(lir.request_words());
+    for job in &lir.jobs {
+        for (request, makes, what) in [
+            (Request::Start, job.requests.start, "STARTS"),
+            (Request::Stop, job.requests.stop, "STOPS"),
+        ] {
+            if makes {
+                line(
+                    &mut job_words,
+                    Some(&request_words(job.row, request)),
+                    &format!("{}\t\t# {}'S {what}", erase(words), interner.get(job.name)),
+                );
+            }
+        }
+    }
     line(&mut job_tables, Some("JOBTAB"), "EQUALS");
     for job in &lir.jobs {
         let row = job.row.number();
@@ -130,6 +145,15 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         line(&mut job_tables, None, &format!("ADRES\tSLOT{row:04}"));
         line(&mut job_tables, None, &format!("DEC\t{}", job.resume.count()));
         line(&mut job_tables, None, &format!("GENADR\tR{row:04}"));
+    }
+    // Each row's `on_error`, for CHKFAIL: 0 abort, 1 continue, 2 restart.
+    for job in &lir.jobs {
+        let first = (job.row == Row::MAIN).then_some("JOBPOL");
+        line(
+            &mut job_tables,
+            first,
+            &format!("DEC\t{}\t\t# ROW {}: {}", job.on_error.jobpol(), job.row.number(), job.on_error.name().to_uppercase()),
+        );
     }
     line(&mut job_tables, None, "EBANK=\tLST1");
     for job in &lir.jobs {
@@ -144,15 +168,8 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         }
     }
 
-    // The policy reaches the template only as `CHKPOL`'s value.
-    let chkpol_comment = match on_error {
-        OnError::Abort => "A FAILED CHECK ABORTS THE PROGRAM.",
-        OnError::Continue => "A FAILED CHECK RECORDS ITS ALARM AND GOES ON.",
-    };
     format!(
         include_str!("program.agc.in"),
-        chkpol = on_error.chkpol(),
-        chkpol_comment = chkpol_comment,
         njobs = n,
         job_words = job_words,
         data = data,
@@ -172,6 +189,15 @@ fn erase(words: usize) -> String {
 /// The name of a job's resume word: `Jnnnn` for row nnnn.
 fn resume_word(row: Row) -> String {
     format!("J{:04}", row.number())
+}
+
+/// The name of a job's request words of a kind: `RQSnnnn` for its starts, `RQTnnnn` its stops.
+fn request_words(row: Row, request: Request) -> String {
+    let kind = match request {
+        Request::Start => 'S',
+        Request::Stop => 'T',
+    };
+    format!("RQ{kind}{:04}", row.number())
 }
 
 /// What a frame slot holds, for the comment beside it.
@@ -285,6 +311,7 @@ impl Emitter<'_> {
             Operand::Runtime(symbol) => symbol.name().to_string(),
             Operand::Cadr(label) => address(CADRS, self.layout.cadrs[label] as usize),
             Operand::ResumeWord(row) => resume_word(*row),
+            Operand::Request { row, request, word } => address(&request_words(*row, *request), usize::from(*word)),
         }
     }
 }
@@ -301,7 +328,7 @@ fn address(base: &str, offset: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use agc::runtime::{OnError, Symbol, SymbolKind};
+    use agc::runtime::{Symbol, SymbolKind};
 
     const TEMPLATE: &str = include_str!("program.agc.in");
 
@@ -313,39 +340,42 @@ mod tests {
             .collect()
     }
 
-    /// The error policy changes `CHKPOL` and nothing else: the code is the same under both.
+    /// A job's `on_error` changes its word of `JOBPOL` and nothing else: the code is the same
+    /// under every policy.
     #[test]
-    fn the_policies_differ_only_in_chkpol() {
-        const PROGRAM: &str = "state main () {\n\
-                               \x20   var n: int = 0;\n\
-                               \x20   while n < 10 bound 4 { n = n + 1; }\n\
-                               \x20   let q: sp<B3> = (n as sp<B4>) / 3.0;\n\
-                               \x20   let r: sp<B1> = q as sp<B1>;\n\
-                               \x20   done;\n\
-                               }\n";
-        let assembly = |on_error| {
-            let mut sources = syntax::SourceMap::new();
-            let entry = sources.add("main.moon", PROGRAM);
-            let c = crate::compile(
-                sources,
-                entry,
-                crate::Options {
-                    on_error,
-                    ..Default::default()
-                },
+    fn the_policies_differ_only_in_jobpol() {
+        let assembly = |on_error: &str| {
+            let program = format!(
+                "job W (priority: 10, on_error: OnError::{on_error}) {{\n\
+                 \x20   state start () {{\n\
+                 \x20       var n: int = 0;\n\
+                 \x20       while n < 10 bound 4 {{ n = n + 1; }}\n\
+                 \x20       let q: sp<B3> = (n as sp<B4>) / 3.0;\n\
+                 \x20       let r: sp<B1> = q as sp<B1>;\n\
+                 \x20       done;\n\
+                 \x20   }}\n\
+                 }}\n\
+                 state main () {{ $core::start(W); done; }}\n"
             );
+            let mut sources = syntax::SourceMap::new();
+            let entry = sources.add("main.moon", &program);
+            let c = crate::compile(sources, entry, crate::Options::default());
             c.assembly()
                 .unwrap_or_else(|| panic!("{}", c.render_diagnostics()))
                 .to_string()
         };
-        let (abort, go_on) = (assembly(OnError::Abort), assembly(OnError::Continue));
-        assert_eq!(abort.lines().count(), go_on.lines().count());
-        let differ: Vec<(&str, &str)> = abort.lines().zip(go_on.lines()).filter(|(a, b)| a != b).collect();
-        let [(a, b)] = differ[..] else {
-            panic!("{} lines differ: {differ:#?}", differ.len())
-        };
-        assert!(a.starts_with("CHKPOL\t\tEQUALS\t0\t"), "{a}");
-        assert!(b.starts_with("CHKPOL\t\tEQUALS\t1\t"), "{b}");
+        let abort = assembly("Abort");
+        for (other, word) in [("Continue", 1), ("Restart", 2)] {
+            let other_text = assembly(other);
+            assert_eq!(abort.lines().count(), other_text.lines().count());
+            let differ: Vec<(&str, &str)> =
+                abort.lines().zip(other_text.lines()).filter(|(a, b)| a != b).collect();
+            let [(a, b)] = differ[..] else {
+                panic!("{} lines differ: {differ:#?}", differ.len())
+            };
+            assert!(a.starts_with("\t\tDEC\t0\t\t# ROW 2: ABORT"), "{a}");
+            assert!(b.starts_with(&format!("\t\tDEC\t{word}\t\t# ROW 2: ")), "{b}");
+        }
     }
     /// A long comment is cut to what yaYUL reads, between characters; a short line is kept.
     #[test]

@@ -32,8 +32,11 @@ use syntax::{
 
 use crate::{
     alarm::{ANALYSIS_WRONG, Check},
-    analysis::ranges::{Facts, Point},
-    hir::{ArithOp, CmpOp, Guard, RuntimeState},
+    analysis::{
+        ranges::{Facts, Point},
+        roots::Roots,
+    },
+    hir::{ArithOp, CmpOp, Guard, JobId, Request, RuntimeState},
     lir::{
         self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Job, Label, Lir, LirBody, Operand,
         ResumeTable, Row, SlotRef, SlotUse,
@@ -49,62 +52,79 @@ use crate::{
 /// [`alarm::ANALYSIS_WRONG`](crate::alarm::ANALYSIS_WRONG) where the analysis was wrong (see
 /// `Lowerer::verify`).
 ///
+/// Each root gets its own row of the job table, and its own instance of every body its code
+/// reaches (proposal jobs-and-scheduler, 3.1), so no two jobs share a workspace.
+///
 /// A job with more restart points than its resume word numbers below `JSNEW` is an error
 /// (E0817).
 pub fn lower(
     mir: &Mir,
     types: &Types,
     facts: &Facts,
+    roots: &Roots,
     verify: bool,
     interner: &Interner,
     diagnostics: &mut Diagnostics,
 ) -> Result<Lir, ErrorReported> {
     let mut pool = Pool::default();
-    let [main] = &mir.jobs[..] else {
-        unreachable!("only MAIN is lowered")
-    };
-    // `MAIN`'s bodies and those in no job's block: every state is `MAIN`'s until a second job is
-    // lowered. One instance each, until phase 4 gives subs one per context.
-    let lowered = |b: BodyId| mir.bodies[b].owner.is_none_or(|job| job == main.id);
-    let instance_of = Instances::new(mir.bodies.ids().map(lowered));
-    // Each job's restart points: its start, then each other state's entry, in body order.
-    let states: Vec<BodyId> = std::iter::once(main.start)
-        .chain(
-            mir.bodies
-                .ids()
-                .filter(|&b| b != main.start && mir.bodies[b].kind == BodyKind::State && lowered(b)),
-        )
-        .collect();
-    let resume = ResumeTable::new(states.iter().map(|&b| Label::Entry(instance_of.of(b))).collect()).map_err(|too_many| {
-        let state = &mir.bodies[states[usize::from(lir::Point::MAX.number())]];
-        diagnostics.emit(
-            Diagnostic::error(
-                Code::TooManyRestartPoints,
-                format!(
-                    "the job `{}` has {} restart points, and a job has at most {}",
-                    interner.get(main.name),
-                    too_many.points,
-                    lir::Point::MAX.number()
-                ),
-                state.span,
-                format!("`{}` is the first state past them", interner.get(state.name)),
+    let instance_of = Instances::new(roots);
+    let mut jobs = Vec::new();
+    let mut points = HashMap::new();
+    for (root, &id) in roots.jobs.iter().enumerate() {
+        let job = &mir.jobs[id];
+        let row = Row::of(root);
+        // Each job's restart points: its start, then each other state's entry, in body order.
+        let states: Vec<BodyId> = std::iter::once(job.start)
+            .chain(
+                roots.bodies[root]
+                    .iter()
+                    .copied()
+                    .filter(|&b| b != job.start && mir.bodies[b].kind == BodyKind::State),
             )
-            .with_note("a restart point is each state's entry, arms and waits too: its number is the job's resume word, which stays below `JSNEW`, 8192"),
-        )
-    })?;
-    let row = Row::MAIN;
+            .collect();
+        let resume = ResumeTable::new(states.iter().map(|&b| Label::Entry(instance_of.of(root, b))).collect())
+            .map_err(|too_many| {
+                let state = &mir.bodies[states[usize::from(lir::Point::MAX.number())]];
+                diagnostics.emit(
+                    Diagnostic::error(
+                        Code::TooManyRestartPoints,
+                        format!(
+                            "the job `{}` has {} restart points, and a job has at most {}",
+                            interner.get(job.name),
+                            too_many.points,
+                            lir::Point::MAX.number()
+                        ),
+                        state.span,
+                        format!("`{}` is the first state past them", interner.get(state.name)),
+                    )
+                    .with_note("a restart point is each state's entry, arms and waits too: its number is the job's resume word, which stays below `JSNEW`, 8192"),
+                )
+            })?;
+        points.extend(resume.iter().map(|(point, label)| (label, point)));
+        jobs.push(Job {
+            name: job.name,
+            row,
+            priority: job.priority,
+            on_error: job.on_error,
+            requests: roots.requests[root],
+            resume,
+        });
+    }
     let program = Program {
         instance_of: &instance_of,
-        points: resume.iter().map(|(point, label)| (label, (row, point))).collect(),
+        roots,
+        rows: roots.jobs.iter().enumerate().map(|(root, &job)| (job, Row::of(root))).collect(),
+        points,
     };
-    let instances = mir
-        .bodies
-        .iter_enumerated()
-        .filter(|&(id, _)| lowered(id))
-        .map(|(id, body)| {
-            let (items, scratch) = lower_body(mir, types, facts, verify, &program, id, &mut pool);
+    let instances = instance_of
+        .0
+        .iter()
+        .map(|&(root, id)| {
+            let body = &mir.bodies[id];
+            let (items, scratch) = lower_body(mir, types, facts, verify, &program, root, id, &mut pool);
             LirBody {
                 body: id,
+                row: Row::of(root),
                 kind: body.kind,
                 name: body.name,
                 frame: frame(body, types, scratch),
@@ -113,12 +133,6 @@ pub fn lower(
             }
         })
         .collect();
-    let jobs = vec![Job {
-        name: main.name,
-        row,
-        priority: main.priority,
-        resume,
-    }];
     Ok(Lir {
         instances,
         jobs,
@@ -129,8 +143,9 @@ pub fn lower(
 /// A save at a checkpoint, between two tests of the job's own word (proposal jobs-and-scheduler,
 /// 3.3): under `INHINT`, a job a select or an abort has stopped ends at `OWNWORD` before saving,
 /// or after its own save stopped it; else `SAVE` marks the save pending, runs `routine` and clears
-/// it, and a restart in the middle runs the routine again. Then the new state starts.
-fn save(routine: Label, row: Row, entry: Label, span: Span) -> [Item; 10] {
+/// it, and a restart in the middle runs the routine again. Then the new state starts (`then`), or
+/// for a `done`, the second `OWNWORD` ends the job its save stopped.
+fn save(routine: Label, row: Row, then: Operand, span: Span) -> [Item; 10] {
     [
         insn(Op::Inhint, Operand::None, span),
         insn(Op::Tc, Operand::Runtime(Symbol::Ownword), span),
@@ -141,7 +156,7 @@ fn save(routine: Label, row: Row, entry: Label, span: Span) -> [Item; 10] {
         insn(Op::Tc, Operand::Runtime(Symbol::Ownword), span),
         Item::Data(row.word()),
         insn(Op::Relint, Operand::None, span),
-        insn(Op::Tcf, Operand::Label(entry), span),
+        insn(Op::Tcf, then, span),
     ]
 }
 
@@ -149,35 +164,34 @@ fn insn(op: Op, operand: Operand, span: Span) -> Item {
     Item::Insn { op, operand, span }
 }
 
-/// The instance of each body lowered.
-struct Instances(IndexVec<BodyId, Option<InstanceId>>);
+/// The instances: one of each body for each root whose code reaches it, by root, then body.
+struct Instances(IndexVec<InstanceId, (usize, BodyId)>, HashMap<(usize, BodyId), InstanceId>);
 
 impl Instances {
-    /// Numbers the bodies `lowered` says are, in order.
-    fn new(lowered: impl Iterator<Item = bool>) -> Self {
-        let mut next = 0;
-        Instances(
-            lowered
-                .map(|is| {
-                    is.then(|| {
-                        next += 1;
-                        InstanceId::new(next - 1)
-                    })
-                })
-                .collect(),
-        )
+    fn new(roots: &Roots) -> Self {
+        let keys: IndexVec<InstanceId, (usize, BodyId)> = roots
+            .bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(root, bodies)| bodies.iter().map(move |&b| (root, b)))
+            .collect();
+        let index = keys.iter_enumerated().map(|(id, &key)| (key, id)).collect();
+        Instances(keys, index)
     }
 
-    fn of(&self, body: BodyId) -> InstanceId {
-        self.0[body].expect("lowered code reaches only lowered bodies")
+    fn of(&self, root: usize, body: BodyId) -> InstanceId {
+        self.1[&(root, body)]
     }
 }
 
 /// What lowering a body needs to know of the others.
 struct Program<'a> {
     instance_of: &'a Instances,
-    /// Each state entry's job and restart point, which a save routine into it writes.
-    points: HashMap<Label, (Row, lir::Point)>,
+    roots: &'a Roots,
+    /// Each root's row, the value of its job's name.
+    rows: HashMap<JobId, Row>,
+    /// Each state entry's restart point, which a save routine into it writes.
+    points: HashMap<Label, lir::Point>,
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
@@ -236,6 +250,9 @@ struct Lowerer<'a> {
     body: &'a Body,
     program: &'a Program<'a>,
     instance_of: &'a Instances,
+    /// The root whose instance this is, and its row.
+    root: usize,
+    row: Row,
     instance: InstanceId,
     items: Vec<Item>,
     pool: &'a mut Pool,
@@ -275,12 +292,13 @@ fn lower_body(
     facts: &Facts,
     verify: bool,
     program: &Program<'_>,
+    root: usize,
     id: BodyId,
     pool: &mut Pool,
 ) -> (Vec<Item>, u8) {
     let instance_of = program.instance_of;
     let body = &mir.bodies[id];
-    let instance = instance_of.of(id);
+    let instance = instance_of.of(root, id);
     let mut l = Lowerer {
         mir,
         types,
@@ -293,6 +311,8 @@ fn lower_body(
         body,
         program,
         instance_of,
+        root,
+        row: Row::of(root),
         instance,
         items: vec![Item::Label(Label::Entry(instance))],
         pool,
@@ -304,6 +324,14 @@ fn lower_body(
     // A sub's prologue keeps its return address. A state is never called, so has none.
     if body.kind == BodyKind::Sub {
         l.emit(Op::Qxch, l.frame(FrameSlot::ReturnAddress), body.span);
+    }
+    // A state starts with no requests made: its saves apply only those since its entry.
+    if body.kind == BodyKind::State {
+        for word in l.request_words() {
+            let zero = l.zero();
+            l.emit(Op::Caf, zero, body.span);
+            l.emit(Op::Ts, word, body.span);
+        }
     }
 
     let order: Vec<BlockId> = body.blocks.ids().filter(|&b| facts.live(id, b)).collect();
@@ -372,10 +400,11 @@ fn at(operand: &Operand, word: u8) -> Operand {
     }
 }
 
-/// A constant's words: `false` is +0 and `true` is +1, and `None` the word its payload doesn't
-/// use.
-fn const_words(c: Const, types: &Types) -> Words {
+/// A constant's words: `false` is +0 and `true` is +1, `None` the word its payload doesn't use,
+/// and a job its row.
+fn const_words(c: Const, types: &Types, rows: &HashMap<JobId, Row>) -> Words {
     match c {
+        Const::Job(job) => Words::Single(rows[&job].word()),
         Const::Bool(b) => Words::Single(Word::from_bits(u16::from(b))),
         Const::Num(n) => n.words(),
         Const::Enum(_, v) => Words::Single(Word::from_bits(
@@ -406,7 +435,7 @@ impl Lowerer<'_> {
     fn slot(&self, slot: SlotId) -> Operand {
         match self.body.in_place(slot) {
             Some(at) => Operand::Slot(SlotRef {
-                instance: self.instance_of.of(at.body),
+                instance: self.instance_of.of(self.root, at.body),
                 slot: FrameSlot::Mir(at.slot),
                 word: 0,
             }),
@@ -494,7 +523,7 @@ impl Lowerer<'_> {
     fn word(&mut self, op: &mir::Operand, word: u8) -> Operand {
         match op {
             mir::Operand::Slot(_) | mir::Operand::Part(_) => at(&self.memory(op), word),
-            mir::Operand::Const(c) => match (const_words(*c, self.types), word) {
+            mir::Operand::Const(c) => match (const_words(*c, self.types, &self.program.rows), word) {
                 (Words::Single(w), 0) => self.word_const(w),
                 (Words::Double(d), 0) => self.word_const(d.hi),
                 (Words::Double(d), 1) => self.word_const(d.lo),
@@ -507,7 +536,7 @@ impl Lowerer<'_> {
     fn pair(&mut self, op: &mir::Operand) -> Operand {
         match op {
             mir::Operand::Slot(_) | mir::Operand::Part(_) => self.memory(op),
-            mir::Operand::Const(c) => self.pool.get(const_words(*c, self.types)),
+            mir::Operand::Const(c) => self.pool.get(const_words(*c, self.types, &self.program.rows)),
         }
     }
 
@@ -527,7 +556,7 @@ impl Lowerer<'_> {
     fn load_negated(&mut self, op: &mir::Operand, span: Span) {
         match op {
             mir::Operand::Const(c) => {
-                let Words::Single(w) = const_words(*c, self.types) else {
+                let Words::Single(w) = const_words(*c, self.types, &self.program.rows) else {
                     unreachable!("compiler bug: {c:?} isn't one word")
                 };
                 let k = self.word_const(negate(w));
@@ -599,7 +628,7 @@ impl Lowerer<'_> {
         match stmt {
             Stmt::Assign { dst, rv, span } => self.assign(*dst, rv, point, *span),
             Stmt::Call { dst, callee, args, span } => {
-                let target = self.instance_of.of(*callee);
+                let target = self.instance_of.of(self.root, *callee);
                 let place = |slot| {
                     Operand::Slot(SlotRef {
                         instance: target,
@@ -639,6 +668,106 @@ impl Lowerer<'_> {
                 // `ALARM` records the code after the call and returns past it.
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Alarm), *span);
                 self.items.push(Item::Data(Word::from_bits(code.get())));
+            }
+            Stmt::Request { request, job, span } => self.request(*request, job, *span),
+        }
+    }
+
+    /// Every request word of this instance's root, each kind it makes.
+    fn request_words(&self) -> Vec<Operand> {
+        let made = self.program.roots.requests[self.root];
+        let words = self.program.roots.jobs.len().div_ceil(usize::from(lir::REQUEST_BITS));
+        [(Request::Start, made.start), (Request::Stop, made.stop)]
+            .into_iter()
+            .filter(|&(_, makes)| makes)
+            .flat_map(|(request, _)| {
+                (0..words).map(move |word| Operand::Request {
+                    row: Row::of(self.root),
+                    request,
+                    word: u8::try_from(word).expect("a few jobs"),
+                })
+            })
+            .collect()
+    }
+
+    /// The rows this instance's root names, which are all its handles can be.
+    fn named_rows(&self) -> Vec<Row> {
+        self.program.roots.named[self.root].iter().map(|&r| Row::of(r)).collect()
+    }
+
+    /// Records a request of the job `job` is, for the next save to apply: its bit in the root's
+    /// request words. A handle that isn't a constant is compared with each row the root names.
+    fn request(&mut self, request: Request, job: &mir::Operand, span: Span) {
+        if let mir::Operand::Const(Const::Job(job)) = job {
+            let row = self.program.rows[job];
+            self.set_request(request, row, span);
+            return;
+        }
+        let Some((&last, rows)) = self.named_rows().split_last().map(|(l, r)| (l, r.to_vec())) else {
+            unreachable!("a handle's root names the job it holds")
+        };
+        let end = self.local();
+        let mut sets = Vec::new();
+        for row in rows {
+            // h is row r when r - h is ±0.
+            let set = self.local();
+            self.emit(Op::Cs, self.memory(job), span);
+            let k = self.word_const(row.word());
+            self.emit(Op::Ad, k, span);
+            self.emit(Op::Bzf, Operand::Label(set), span);
+            sets.push((set, row));
+        }
+        self.set_request(request, last, span);
+        for (set, row) in sets {
+            self.emit(Op::Tcf, Operand::Label(end), span);
+            self.place(set);
+            self.set_request(request, row, span);
+        }
+        self.place(end);
+    }
+
+    /// Sets `row`'s bit in this root's request words of `request`: `w | bit` is `w + (bit & ~w)`.
+    fn set_request(&mut self, request: Request, row: Row, span: Span) {
+        let (word, bit) = lir::request_bit(row);
+        let w = Operand::Request {
+            row: self.row,
+            request,
+            word,
+        };
+        let bit = self.word_const(bit);
+        self.emit(Op::Cs, w.clone(), span);
+        self.emit(Op::Mask, bit, span);
+        self.emit(Op::Ad, w.clone(), span);
+        self.emit(Op::Ts, w, span);
+    }
+
+    /// In a save routine, applies the requests the state made: each stop, then each start, of the
+    /// rows the root names (proposal jobs-and-scheduler, 3.2). It reads only the request words,
+    /// which no save writes, so a redone save applies the same ones.
+    fn apply_requests(&mut self, span: Span) {
+        let made = self.program.roots.requests[self.root];
+        for (request, makes, call) in [
+            (Request::Stop, made.stop, Symbol::Jobstop),
+            (Request::Start, made.start, Symbol::Jobstart),
+        ] {
+            if !makes {
+                continue;
+            }
+            for row in self.named_rows() {
+                let (word, bit) = lir::request_bit(row);
+                let skip = self.local();
+                let w = Operand::Request {
+                    row: self.row,
+                    request,
+                    word,
+                };
+                let bit = self.word_const(bit);
+                self.emit(Op::Cae, w, span);
+                self.emit(Op::Mask, bit, span);
+                self.emit(Op::Bzf, Operand::Label(skip), span);
+                self.emit(Op::Tc, Operand::Runtime(call), span);
+                self.items.push(Item::Data(row.word()));
+                self.place(skip);
             }
         }
     }
@@ -701,7 +830,7 @@ impl Lowerer<'_> {
     }
 
     /// Records a failed check: `TC CHKFAIL` and its alarm code, or `ANALYSIS_WRONG` for a check
-    /// range analysis removed (`claimed`). Under the continue policy `CHKFAIL` returns past the
+    /// range analysis removed (`claimed`). Under `OnError::Continue` `CHKFAIL` returns past the
     /// code, so what follows runs.
     fn fail(&mut self, check: Check, span: Span) {
         let code = if self.claimed.contains(&check) {
@@ -911,7 +1040,7 @@ impl Lowerer<'_> {
                 let bound = (!proven.fits).then(|| self.word_const(Word::from_bits(magnitude - 1)));
                 (scratch, bound)
             }
-            mir::Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_)) => {
+            mir::Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_) | Const::Job(_)) => {
                 unreachable!("compiler bug: a divisor that isn't a number")
             }
             mir::Operand::Slot(_) | mir::Operand::Part(_) => {
@@ -1234,6 +1363,17 @@ impl Lowerer<'_> {
                 self.emit(Op::Qxch, self.frame(FrameSlot::ReturnAddress), *span);
                 self.emit(Op::Return, Operand::None, *span);
             }
+            Terminator::Done { span } if self.program.roots.requests[self.root].any() => {
+                // A save that ends the job and applies its requests, both or neither.
+                self.place(Label::Checkpoint(self.instance, self.block));
+                self.gotos.push(self.block);
+                self.items.extend(save(
+                    Label::Save(self.instance, self.block),
+                    self.row,
+                    Operand::Runtime(Symbol::Endofjob),
+                    *span,
+                ));
+            }
             Terminator::Done { span } => {
                 // The job ends: `ENDOFJOB` writes 0 in its word, so a restart leaves it ended.
                 self.place(Label::Checkpoint(self.instance, self.block));
@@ -1244,10 +1384,13 @@ impl Lowerer<'_> {
                 // the job's restart point; then the new state starts.
                 self.place(Label::Checkpoint(self.instance, self.block));
                 self.gotos.push(self.block);
-                let entry = Label::Entry(self.instance_of.of(*state));
-                let (row, _) = self.program.points[&entry];
-                self.items
-                    .extend(save(Label::Save(self.instance, self.block), row, entry, *span));
+                let entry = Label::Entry(self.instance_of.of(self.root, *state));
+                self.items.extend(save(
+                    Label::Save(self.instance, self.block),
+                    self.row,
+                    Operand::Label(entry),
+                    *span,
+                ));
             }
             Terminator::GotoRuntime {
                 state: RuntimeState::Abort,
@@ -1282,13 +1425,25 @@ impl Lowerer<'_> {
     /// new state's entry. It runs under `INHINT`, and again if a restart interrupts it, so it only
     /// copies, from what this state's body left, which nothing changes until the new state starts:
     /// a `goto` to itself reads no parameter it writes (MIR's rule), and copies none as itself.
+    ///
+    /// A `done`'s save routine, in a job that makes requests, stops the job itself: the second
+    /// `OWNWORD` then ends it. Either routine then applies the requests.
     fn save_routine(&mut self, block: BlockId) {
-        let Terminator::GotoState { state, args, span } = &self.body.blocks[block].term else {
-            unreachable!("a save routine is a goto's")
+        let (state, args, span) = match &self.body.blocks[block].term {
+            Terminator::GotoState { state, args, span } => (state, args, span),
+            Terminator::Done { span } => {
+                self.place(Label::Save(self.instance, block));
+                self.emit(Op::Tc, Operand::Runtime(Symbol::Jobstop), *span);
+                self.items.push(Item::Data(self.row.word()));
+                self.apply_requests(*span);
+                self.emit(Op::Tcf, Operand::Runtime(Symbol::Swreturn), *span);
+                return;
+            }
+            _ => unreachable!("a save routine is a goto's or a done's"),
         };
         let (state, span) = (*state, *span);
         self.place(Label::Save(self.instance, block));
-        let target = self.instance_of.of(state);
+        let target = self.instance_of.of(self.root, state);
         let to = |slot| {
             Operand::Slot(SlotRef {
                 instance: target,
@@ -1303,10 +1458,12 @@ impl Lowerer<'_> {
                 self.copy(arg, dst, span);
             }
         }
-        let (row, point) = self.program.points[&Label::Entry(target)];
+        let point = self.program.points[&Label::Entry(target)];
         let point = self.pool.get(Words::Single(point.word()));
         self.emit(Op::Caf, point, span);
-        self.emit(Op::Ts, Operand::ResumeWord(row), span);
+        self.emit(Op::Ts, Operand::ResumeWord(self.row), span);
+        // After the resume word, so that a job that stops itself stays stopped.
+        self.apply_requests(span);
         self.emit(Op::Tcf, Operand::Runtime(Symbol::Swreturn), span);
     }
 

@@ -79,8 +79,8 @@ and then defines:
 |---|---|
 | `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
 | `RSTLIMIT` | An `EQUALS`: how many GOJAMs a root (a job or a task) may have with no save of its own in between before it is ended with alarm 1110 (semantics 10.3). 3 unless the program says otherwise. |
-| `CHKPOL` | An `EQUALS`: what `CHKFAIL` does once it has a failed check's code. 0 aborts the program, as `goto abort` does; 1 records the code and returns past it. |
 | `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
+| `JOBPOL` | In fixed-fixed: a word a job row, row N at `JOBPOL +(N-1)`: what `CHKFAIL` does with a failed check's code in that job, its `on_error`. 0 (`Abort`) aborts the program, as `goto abort` does; 1 (`Continue`) records the code and returns past it; 2 (`Restart`) records the code and restarts as a GOJAM in the job would (`RSTCHK`, section 7). A failed check with no job running, or in a task, aborts. |
 | resume tables | In fixed-fixed: one per job, a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. |
 | `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
 | `JWORD` | `NJOBS` words of unswitched erasable: each job's resume word. |
@@ -96,12 +96,13 @@ The tables must be in fixed-fixed because the dispatch and the restart path read
 `INDEX` from banks 02, 03 and 01.
 
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
-`RSTLIMIT` 3, `CHKPOL` from the compiler's error policy (0, abort, unless `--on-error=continue`),
-one job row, `MAIN`'s, at the priority its declaration in the prelude gives (20), and no tasks,
-a `PROGINIT` and a `PROGSAFE` that do nothing, and `MAIN`'s resume table: point 1 its start,
-`MAIN.start`, then each state's entry (arms' and waits' too) in the order the compiler numbers
-them. Each `goto`'s save routine writes the new state's point in `MAIN`'s resume word, and `done`
-ends the job (`ENDOFJOB`), which leaves the run nothing to do. It also has what compiled code uses
+`RSTLIMIT` 3, a job row for each root (`MAIN`, row 1, then each job a `$core::start` reaches,
+semantics 8) at the priority its declaration gives, with its `on_error` in `JOBPOL`, and no tasks,
+a `PROGINIT` and a `PROGSAFE` that do nothing, and each row's resume table: point 1 its start,
+then each state's entry (arms' and waits' too) in the order the compiler numbers them, a job
+having its own copy of every state it reaches. Each `goto`'s save routine writes the new state's
+point in its job's resume word, and `done` ends the job (`ENDOFJOB`); once every job has ended the
+run has nothing to do. It also has what compiled code uses
 beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of the `dp` in A and L
 agree in sign, `LIMIT`, which replaces it with the largest value of its sign (the saturated value
 of a failed or `saturate`d operation), and the test words `ASSRTVAL`, `TESTW0` to `TESTW15`, and
@@ -226,7 +227,7 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   zeroes the scheduler's words, calls `PROGINIT` and starts `MAIN` (section 7).
 - **A whole-program abort records its alarm once.** Luminary's `ABORT` records its code with
   `ALARM` and goes to P00 at once; a GOJAM between the two records it again, or not at all. A
-  `goto abort`, and a failed check under `CHKPOL` 0, call `ABTSTAGE` (or `ABTSTGA`, with the code
+  `goto abort`, and a failed check under `on_error: OnError::Abort`, call `ABTSTAGE` (or `ABTSTGA`, with the code
   in A) under `INHINT`, which works out in `ABTREG` what `FAILREG` will hold, appending as `ALARM`
   does; running it again starts from the same `FAILREG`, so it stages the same words. `ABTGO` then
   sets `ABTALL` and restarts through `ENEMA`, and the restart finishes the abort (section 7):
@@ -245,6 +246,9 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   in `FAILREG +1`, the latest in `FAILREG +2`, with bit 15 once there have been more than three.
   The compiler's codes are 03001 to 03005. A fresh start after a restart keeps `FAILREG`, as in
   Luminary, so it still says why.
+  Under `OnError::Restart` a failed check records its code and restarts as Luminary's `BAILOUT`
+  does, but through `RSTCHK`, which keeps `RUNROOT`: the restart counts against the job, so a check
+  that fails every time ends the job with 1110 instead of restarting the computer for ever.
 - **No DAP.** `DAPIDLER` is an idler, and T5RUPT dispatches to the program's task
   (`adapted/t5disp.agc`). T4RUPT keeps only its clock; it drove the DSKY relays and the IMU, which
   the runtime doesn't have yet.
@@ -319,14 +323,15 @@ compare modulo 2^28, so any two may be up to half the clock's range apart.
 
 ### Restarts
 
-A GOJAM enters `GOPROG`; `BAILOUT` and an abort's restart enter `ENEMA`. The restart:
+A GOJAM enters `GOPROG`; `BAILOUT` and an abort's restart enter `ENEMA`; a failed check under
+`OnError::Restart` enters `RSTCHK`. The restart:
 1. re-initialises the counters, T5 and the latched outputs, empties the timer list (every link 0)
    and disarms every job's wake;
 2. finishes a whole-program abort under way (`ABTALL`, below);
 3. goes on with a fresh start already under way (`FSTRTPND`), up to `RSTLIMIT` times, then
    aborts the program with 1110;
-4. finishes the abort path if it was under way (`ABTPND`); otherwise, after a GOJAM, counts one
-   against the running root (`RUNROOT`) unless it has ended with no save pending, and past
+4. finishes the abort path if it was under way (`ABTPND`); otherwise, after a GOJAM or at `RSTCHK`,
+   counts one against the running root (`RUNROOT`) unless it has ended with no save pending, and past
    `RSTLIMIT` ends it through the abort path with 1110. A job's count is `JCOUNT`, zeroed by each
    save of its own that completes; a task's is its entry's +4, zeroed when a run of it ends. The
    count comes before the save is redone, and `RUNROOT` is cleared only after, so a save that
@@ -366,8 +371,8 @@ late.
 
 **Not yet.** The idle loop ends the run at `EXIT` when no job is ready and the timer list is
 empty, without looking at the T5RUPT task (`T5PROG`): nothing arms one until the DAP does, in
-phase 9, which must add it to the test. Escalation counts only GOJAMs; a software restart
-(`ENEMA`) counts nothing.
+phase 9, which must add it to the test. Escalation counts only GOJAMs and failed checks under
+`Restart`; a software restart (`ENEMA`) counts nothing.
 
 ### Memory
 
@@ -379,7 +384,7 @@ words are the program's (section 3).
 
 `tests/runtime/` holds one assembly program per test, each on the scheduler with a job table of
 its own. `crates/harness/tests/runtime.rs` runs the runtime's own: the T5RUPT task across a
-restart, the engine latch across a software restart, failed checks under each `CHKPOL`, a label
+restart, the engine latch across a software restart, failed checks under `Abort` and `Continue`, a label
 the runtime defines failing to assemble in a program, and the interface check.
 
 The scheduler's programs are `tests/runtime/jobs-*.agc`, run by

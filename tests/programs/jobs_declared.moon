@@ -1,5 +1,6 @@
-// A job other than MAIN, declared and checked but not yet run: only MAIN runs until phase 4
-// step 2 starts jobs. Its block's states and subs see the job's own items and its module's.
+// A job is checked whether or not anything starts it, but one that nothing names isn't a root:
+// it gets no row and none of its code is built, so it never runs. Its block's states and subs see
+// the job's own items and its module's.
 // expect: TESTW0 = 5
 const P: int in 1..31 = 12;
 

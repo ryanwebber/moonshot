@@ -1010,8 +1010,10 @@ more restart points is a compile error, so the two never meet.
 and to no other; a GOJAM with no root running counts against none. A save the root makes zeroes
 its count, and so does ending it; for a task, a run that ends does. A save the restart path
 redoes doesn't: it isn't progress (semantics 10.3). The running-root word is cleared only after
-the redo, so a GOJAM in a redone save counts too. Only a GOJAM counts: `BAILOUT` and an abort's
-own restart have no running root to blame.
+the redo, so a GOJAM in a redone save counts too. A GOJAM and a failed check under `OnError::Restart` count; the check restarts through
+`RSTCHK`, which keeps the running-root word so the count lands on the failing root and escalates
+past `RSTLIMIT` like any other. `BAILOUT` and an abort's own restart have no running root to
+blame. (Step 2 filled this in: the proposal first counted only a GOJAM.)
 
 A task's count is a fifth word of its entry. Without it, a task whose every run ends in a GOJAM
 (a TC trap, a parity fail) would run again on every restart, its entry still armed and due, and
@@ -1022,7 +1024,7 @@ chooses only between `Abort` and `Continue` for a failed check.
 An **abort** is a program change, and one runtime path makes it: `goto abort(alarm: code)`, a
 failed check under `OnError::Abort` and escalation all take it. A failed check finds its policy
 from the running-root word, reading that root's `on_error` from the tables, so each job and task
-carries its own (today's `CHKPOL` goes). The path runs under `INHINT` as a save of its own, with a
+carries its own (`JOBPOL`, one word a job row; step 2 deleted `CHKPOL`). The path runs under `INHINT` as a save of its own, with a
 save-pending word of its own, in this order: stage the alarm and the selected program's `abort`
 row (`ABTREG`, as today), set the word, record the alarm in `FAILREG` (`ABTCOMIT`), end the
 failing root, call `SELECTP`, then clear the word. A GOJAM before the word is set loses the

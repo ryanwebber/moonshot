@@ -62,17 +62,21 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
             .collect();
         bodies[body_of[id]].in_place = in_place;
     }
-    let root = &hir.jobs[hir.root];
-    let jobs = vec![mir::Job {
-        id: hir.root,
-        name: root.name,
-        priority: root.priority(),
-        start: body_of[root.start],
-    }];
+    let jobs = hir
+        .jobs
+        .iter()
+        .map(|job| mir::Job {
+            name: job.name,
+            priority: job.priority(),
+            on_error: job.on_error(),
+            start: body_of[job.start],
+        })
+        .collect();
     Mir {
         bodies,
         body_of,
         jobs,
+        main: hir.main,
         requires_checks,
     }
 }
@@ -572,7 +576,7 @@ impl Builder<'_> {
                 });
                 self.block(body);
                 self.goto(header, body.end);
-                // Running out without an `else` is a failed check. Under the continue policy
+                // Running out without an `else` is a failed check. Under `OnError::Continue`
                 // the loop is left, as with an `else`.
                 self.current = ran_out;
                 match else_ {
@@ -1055,6 +1059,16 @@ impl Builder<'_> {
                 kind: Conversion::Widen,
             } if self.types.lane_num(operand.ty) == self.types.lane_num(e.ty) => Some(self.value(operand)),
             ExprKind::Variant { of, variant } => Some(Operand::Const(Const::Enum(*of, *variant))),
+            ExprKind::Job(job) => Some(Operand::Const(Const::Job(*job))),
+            ExprKind::Request { request, job } => {
+                let job = self.value(job);
+                self.push(Stmt::Request {
+                    request: *request,
+                    job,
+                    span: e.span,
+                });
+                None
+            }
             ExprKind::None => match self.types.get(e.ty) {
                 Ty::Option(payload) if matches!(self.types.option_layout(payload), OptionLayout::Niche { .. }) => {
                     Some(Operand::Const(Const::None(payload)))
@@ -1082,7 +1096,7 @@ impl Builder<'_> {
                 None
             }
             ExprKind::Check { cond, code } => {
-                // A failed check under the continue policy goes on after it, as one that held.
+                // A failed check under `OnError::Continue` goes on after it, as one that held.
                 let fail = self.new_block(e.span);
                 let ok = self.new_block(e.span);
                 self.cond(cond, ok, fail);
@@ -1123,6 +1137,7 @@ impl Builder<'_> {
             ExprKind::Num(_)
             | ExprKind::Bool(_)
             | ExprKind::Variant { .. }
+            | ExprKind::Job(_)
             | ExprKind::Local(_)
             | ExprKind::Field { .. }
             | ExprKind::Component { .. } => Rvalue::Use(self.value(e)),
@@ -1209,7 +1224,9 @@ impl Builder<'_> {
                 self.current = join;
                 return;
             }
-            ExprKind::SetRaw { .. } | ExprKind::Alarm(_) | ExprKind::Check { .. } => unreachable!("this has no value"),
+            ExprKind::SetRaw { .. } | ExprKind::Alarm(_) | ExprKind::Check { .. } | ExprKind::Request { .. } => {
+                unreachable!("this has no value")
+            }
             ExprKind::Literal(_)
             | ExprKind::Const(_)
             | ExprKind::As { .. }

@@ -1,5 +1,5 @@
-// Under the abort policy, the first failed check ends the program: here a quotient that doesn't
-// fit, alarm 03002, so nothing after it runs.
+// Under `OnError::Abort`, the default, the first failed check ends the program: here a quotient
+// that doesn't fit, alarm 03002, so nothing after it runs.
 // expect-alarm: 03002
 // expect: TESTW0 = 14
 // expect: TESTW1 = 0

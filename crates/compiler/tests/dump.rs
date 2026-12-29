@@ -30,7 +30,7 @@ fn hir() {
     assert_eq!(
         dump(Stage::Hir),
         indoc! {"
-            job0: job MAIN(priority: 20) start fn3  // root
+            job0: job MAIN(priority: 20) start fn3  // a fresh start starts it
             fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
@@ -212,6 +212,7 @@ fn assembly() {
             		ADRES	SLOT0001
             		DEC	2
             		GENADR	R0001
+            JOBPOL		DEC	0		# ROW 1: ABORT
             		EBANK=	LST1
             R0001		2CADR	S0000003	# POINT 1
             		2CADR	S0000000	# POINT 2

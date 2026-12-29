@@ -2,7 +2,7 @@
 # Filename:	abort.agc
 # Purpose:	A whole-program abort that records its alarm code exactly once
 #		however the computer restarts: a goto abort (semantics.md 6.6), a
-#		failed check under CHKPOL 0, and the restart path's own (the
+#		failed check under on_error Abort, and the restart path's own (the
 #		scheduler's, sched/restart.agc).
 #
 #		ALARM appends a code to FAILREG in place, so running it again

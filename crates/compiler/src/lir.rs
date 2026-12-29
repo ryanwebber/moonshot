@@ -12,6 +12,8 @@ use syntax::{Span, define_id, index::IndexVec};
 
 use crate::{
     TEST_WORDS,
+    analysis::roots::Requests,
+    hir::{self, Request},
     mir::BodyKind,
     mir::{BlockId, BodyId, SlotId},
     symbol::{Interner, Symbol},
@@ -115,7 +117,38 @@ pub struct Job {
     /// Higher runs first. A plain word, as the job table's `DEC` holds it: MIR's verifier has
     /// already kept it in `hir::Job::PRIORITIES`, so a narrower type would only be checked twice.
     pub priority: u16,
+    /// What a failed check in its code does: its row of `JOBPOL`.
+    pub on_error: hir::OnError,
+    /// What its code requests, each kind with its words (see [`Operand::Request`]).
+    pub requests: Requests,
     pub resume: ResumeTable,
+}
+
+impl Lir {
+    /// The words each kind of request a job makes takes: a bit for each row, 14 to a word, so a
+    /// word is never negative.
+    #[must_use]
+    pub fn request_words(&self) -> u8 {
+        u8::try_from(self.jobs.len().div_ceil(usize::from(REQUEST_BITS))).expect("a few jobs")
+    }
+
+    /// The words of `job`'s requests, both kinds.
+    #[must_use]
+    pub fn requests_of(&self, job: &Job) -> u32 {
+        let kinds = u32::from(job.requests.start) + u32::from(job.requests.stop);
+        kinds * u32::from(self.request_words())
+    }
+}
+
+/// The rows a request word has a bit for.
+pub const REQUEST_BITS: u16 = 14;
+
+/// Where the bit for a request of `row` is: its word, and the bit's value.
+#[must_use]
+pub fn request_bit(row: Row) -> (u8, Word) {
+    let n = row.number() - 1;
+    let word = u8::try_from(n / REQUEST_BITS).expect("a few jobs");
+    (word, Word::from_bits(1 << (n % REQUEST_BITS)))
 }
 
 /// A restart point of a job: what the job's resume word holds once a save has entered it, from
@@ -191,6 +224,8 @@ impl ResumeTable {
 pub struct LirBody {
     /// The MIR body this is an instance of.
     pub body: BodyId,
+    /// The job whose copy of the body it is: its code runs only in that job.
+    pub row: Row,
     pub kind: BodyKind,
     pub name: Symbol,
     pub frame: Frame,
@@ -247,6 +282,10 @@ pub enum Operand {
     Cadr(Label),
     /// A job's resume word, which only a save routine writes.
     ResumeWord(Row),
+    /// Word `word` of the requests of a kind that the job of `row` has made since its state's
+    /// entry, a bit for each row (see [`request_bit`]). The state's entry clears them, its code
+    /// sets bits, and its save routines apply them.
+    Request { row: Row, request: Request, word: u8 },
 }
 
 /// What a body's static workspace holds, and how big each part is. Layout turns it into offsets.
@@ -356,6 +395,13 @@ impl fmt::Display for Operand {
             Operand::TestWord(n) => write!(f, "TESTW{n}"),
             Operand::Cadr(label) => write!(f, "CADR({label})"),
             Operand::ResumeWord(row) => write!(f, "JWORD({})", row.number()),
+            Operand::Request { row, request, word } => {
+                let kind = match request {
+                    Request::Start => "STARTS",
+                    Request::Stop => "STOPS",
+                };
+                write!(f, "{kind}({})+{word}", row.number())
+            }
         }
     }
 }
@@ -401,9 +447,14 @@ impl Lir {
             }
         };
         for (id, body) in self.instances.iter_enumerated() {
+            let whose = if body.row == Row::MAIN {
+                String::new()
+            } else {
+                format!(", {}", body.row)
+            };
             let _ = writeln!(
                 out,
-                "{id}: {} {}  // {}, frame: {} words, every instruction once: {} MCT",
+                "{id}: {} {}  // {}{whose}, frame: {} words, every instruction once: {} MCT",
                 body.kind.keyword(),
                 interner.get(body.name),
                 body.body,
@@ -414,7 +465,23 @@ impl Lir {
         }
         out.push_str("jobs:\n");
         for job in &self.jobs {
-            let _ = writeln!(out, "  {} {}, priority {}:", job.row, interner.get(job.name), job.priority);
+            let on_error = match job.on_error {
+                hir::OnError::Abort => String::new(),
+                other => format!(", on_error {}", other.name()),
+            };
+            let requests = match (job.requests.start, job.requests.stop) {
+                (false, false) => "",
+                (true, false) => ", starts",
+                (false, true) => ", stops",
+                (true, true) => ", starts and stops",
+            };
+            let _ = writeln!(
+                out,
+                "  {} {}, priority {}{on_error}{requests}:",
+                job.row,
+                interner.get(job.name),
+                job.priority
+            );
             for (point, label) in job.resume.iter() {
                 let _ = writeln!(out, "    {} -> {label}", point.number());
             }
@@ -484,7 +551,9 @@ impl Lir {
                                             | Symbol::Save
                                             | Symbol::Ownword
                                             | Symbol::Abtstage
-                                            | Symbol::Bailout,
+                                            | Symbol::Bailout
+                                            | Symbol::Jobstart
+                                            | Symbol::Jobstop,
                                     ),
                                     ..
                                 }
@@ -499,6 +568,12 @@ impl Lir {
                     Item::Insn { op, operand, .. } => {
                         if !self.fits(*op, operand, &defined) {
                             errors.push(fail(format!("`{op} {operand}` is malformed")));
+                        }
+                        // A job's code sets and applies only its own requests.
+                        if let Operand::Request { row, .. } = operand
+                            && *row != body.row
+                        {
+                            errors.push(fail(format!("`{op} {operand}`, another job's requests")));
                         }
                         if let Operand::Cadr(label) = operand
                             && !matches!(label, Label::Save(..))
@@ -570,6 +645,13 @@ impl Lir {
             (OperandKind::Erasable | OperandKind::Memory, Operand::TestWord(n)) => n + words <= TEST_WORDS,
             (OperandKind::Erasable | OperandKind::Memory, Operand::ResumeWord(row)) => {
                 words == 1 && self.jobs.iter().any(|job| job.row == *row)
+            }
+            (OperandKind::Erasable | OperandKind::Memory, Operand::Request { row, request, word }) => {
+                let makes = |job: &Job| match request {
+                    Request::Start => job.requests.start,
+                    Request::Stop => job.requests.stop,
+                };
+                words == 1 && *word < self.request_words() && self.jobs.iter().any(|job| job.row == *row && makes(job))
             }
             (OperandKind::Erasable | OperandKind::Memory, Operand::Slot(SlotRef { instance, slot, word })) => self
                 .instances

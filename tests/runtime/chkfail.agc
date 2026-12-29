@@ -1,10 +1,10 @@
-# CHKFAIL with CHKPOL 1: four failed checks in a job each return past their code, and FAILREG ends
-# holding the first, the second, and the fourth with bit 15 (more than three).
+# CHKFAIL in a job whose on_error is Continue (JOBPOL 1): four failed checks each return past their
+# code, and FAILREG ends holding the first, the second, and the fourth with bit 15 (more than
+# three).
 
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
-CHKPOL		EQUALS	1
 NJOBS		EQUALS	1
 NTASKS		EQUALS	0
 FAILREG1	EQUALS	FAILREG +1	# FOR THE TEST TO READ.
@@ -26,6 +26,7 @@ JOBTAB		DEC	20		# MAIN.
 		ADRES	SLOT1
 		DEC	1
 		GENADR	RT1
+JOBPOL		DEC	1		# EACH ROW'S ON_ERROR: CONTINUE.
 
 		EBANK=	LST1
 RT1		2CADR	MAIN

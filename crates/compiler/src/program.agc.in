@@ -4,7 +4,6 @@
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3		# GOJAMS A ROOT MAY HAVE WITH NO SAVE BETWEEN.
-CHKPOL		EQUALS	{chkpol}		# {chkpol_comment}
 NJOBS		EQUALS	{njobs}
 NTASKS		EQUALS	0
 

@@ -121,8 +121,8 @@ fn a_software_restart_keeps_the_engine_latched() {
     assert_eq!(drive & 0o10, 0o10, "channel 14 is {drive:05o}, after {writes:?}");
 }
 
-/// With CHKPOL 1, a failed check returns past its code, and FAILREG keeps the first two codes and
-/// the most recent, marked as one of more than three.
+/// Under `on_error` Continue, a failed check returns past its code, and FAILREG keeps the first two
+/// codes and the most recent, marked as one of more than three.
 #[test]
 fn failed_checks_go_on_and_fill_failreg() {
     let script = ["PASSED", "FAILREG", "FAILREG1", "FAILREG2"]
@@ -136,8 +136,8 @@ fn failed_checks_go_on_and_fill_failreg() {
     assert_eq!(["FAILREG", "FAILREG1", "FAILREG2"].map(value), [0o3001, 0o3002, 0o43004]);
 }
 
-/// With CHKPOL 0, a failed check aborts the program: it records its code, runs the safe state
-/// once, ends every job, and the idle loop ends the run at EXIT.
+/// Under `on_error` Abort, a failed check aborts the program: it records its code, runs the safe
+/// state once, ends every job, and the idle loop ends the run at EXIT.
 #[test]
 fn a_failed_check_aborts_to_exit() {
     let script = Script::to_exit().read("PASSED").read("FAILREG").read("SAFES");
