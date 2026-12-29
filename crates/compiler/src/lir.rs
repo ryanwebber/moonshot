@@ -112,7 +112,8 @@ impl fmt::Display for Row {
 pub struct Job {
     pub name: Symbol,
     pub row: Row,
-    /// Higher runs first: 1 to 31, as the declaration's header type says.
+    /// Higher runs first. A plain word, as the job table's `DEC` holds it: MIR's verifier has
+    /// already kept it in `hir::Job::PRIORITIES`, so a narrower type would only be checked twice.
     pub priority: u16,
     pub resume: ResumeTable,
 }

@@ -130,7 +130,7 @@ fn text() {
             it can be 0..32766, and `int` holds -16383..16383
           main.moon:12:12 in f: overflow in `x + y + q + r + w + n` (alarm 03001)
             it can be 0..16483, and `int` holds -16383..16383
-        Erasable: 23 words in workspaces
+        Erasable: 62 of 633 words: 23 in workspaces, 20 for jobs, 19 for tests
         "#}
     );
 }
@@ -155,7 +155,7 @@ fn json() {
           ],
           "removed": 5,
           "returns": [],
-          "erasable": 23
+          "erasable": {"workspaces": 23, "jobs": 20, "tests": 19, "available": 633}
         }
         "#}
     );
@@ -176,7 +176,7 @@ fn example_16_1() {
         Checks remaining: 1 (2 removed)
           time_to_ground.moon:21:12 in time_to_ground: quotient in `saturate(h / -hdot)` (saturates)
             it can be -536870910..536870910, and `int` holds -16383..16383
-        Erasable: 27 words in workspaces
+        Erasable: 66 of 633 words: 27 in workspaces, 20 for jobs, 19 for tests
         "}
     );
 }

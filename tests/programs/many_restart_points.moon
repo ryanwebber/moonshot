@@ -1,6 +1,6 @@
-// More restart points than the 63 a phase word could number: MAIN's start, main and 63 more
-// states, 65 in all, as many as fit in the bank a program's code goes in. A restart in the last
-// state resumes it from the end of the job's resume table, and one after `done` ends the job again.
+// A job with 65 restart points: MAIN's start, main and 63 more states, as many as fit in bank 05,
+// where a program's code goes. A restart in the last state resumes it from the end of the job's
+// resume table, and one after `done` ends the job again.
 // expect: TESTW0 = 63
 // restart-at: s63.entry, hit 1
 // restart-at: ENDOFJOB, hit 1

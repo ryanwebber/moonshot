@@ -47,12 +47,13 @@ Each file's header says why Luminary's code doesn't do it, and its test in
 **Fixed memory.** The runtime takes banks 01 to 04. Banks 02 and 03 are fixed-fixed and hold the
 scheduler and everything called from interrupts or without `BANKCALL`, beside the program's job
 table and resume tables (section 3). Bank 01 holds the restart path and `REDOSAVS`. Bank 04 holds
-T4RUPT and the DAP idler, which Luminary had in banks 12 and 16. The program's code goes in banks
-05 to 43.
+T4RUPT and the DAP idler, which Luminary had in banks 12 and 16. Banks 05 to 43 are the program's;
+the compiler puts all its code in bank 05 for now, which holds about 64 states.
 
 The program's tables share bank 03 with the scheduler, which leaves them about 350 words: a resume
-table takes 2 words a point, so a program's restart points are bounded there well below the 8191
-a resume word can number (E0817). More than fit is yaYUL's error, not the compiler's.
+table takes 2 words a point, so a program has room for about 170 restart points, well below the
+8191 a resume word can number (E0817). More code or points than fit is yaYUL's error ("Next code
+may overflow storage", then an address out of range), not the compiler's.
 
 **Erasable memory.** The runtime takes:
 - unswitched erasable from 0 up to `END-UE` (0207 today): the hardware registers, the interrupt
@@ -61,8 +62,13 @@ a resume word can number (E0817). More than fit is yaYUL's error, not the compil
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`.
 
-The rest is the program's. Program erasable starts at `SETLOC END-UE`, and the compiler allocates
-around the runtime's. Switched-erasable banks are the program's, E3 after its first word.
+The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
+01400: 633 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
+The compiler allocates the test words, each job's words (resume word, save word, count and slot)
+and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
+yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
+it. Switched-erasable banks are the program's, E3 after its first word; the compiler doesn't use
+them yet.
 
 ## 3. What a program supplies
 

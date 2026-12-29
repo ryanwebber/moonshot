@@ -109,6 +109,7 @@ the analyses.
 | E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
 | E0814 | A state's `requires` is one braced list, `requires { a, b }`: not a bare `requires a`, and not given twice (semantics 6.5). Its `exits` is one braced list too, given once | `err_requires_clause`, `err_exits_clause` |
 | E0817 | A job has at most 8191 restart points: its start, each state's entry, arms and waits too. A point's number is the job's resume word, which stays below `JSNEW` (docs/runtime.md section 7) | `diagnostics::a_job_has_at_most_8191_restart_points` |
+| E0818 | The program's erasable fits in the 633 words between the runtime's `END-UE` and `LST1`: the test words, each job's words and every workspace, as `moonshot report` counts them. Nothing overlays workspaces yet (docs/runtime.md section 2) | `err_erasable_full` |
 | E0901 | A job's block holds only its states and subs, and none takes a name its module has already: in the block, a name means the job's item first (jobs proposal, section 2) | `err_job_block` |
 | E0902 | A job starts in its block's `state start ()`, a state with no parameters, `requires` or `exits`: point 1 of its resume table, which a restart before its first save resumes with nothing | `err_job_start` |
 | **Warnings** | | |

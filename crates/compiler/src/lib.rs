@@ -30,10 +30,17 @@ pub mod types;
 pub mod units;
 pub mod verify;
 
-use syntax::{Diagnostic, Diagnostics, FileId, SourceMap, diagnostic::render_all};
+use syntax::{Code, Diagnostic, Diagnostics, FileId, SourceMap, diagnostic::render_all};
 
 use crate::{
-    hir::Hir, layout::Layout, lir::Lir, mir::Mir, resolve::ParsedFile, symbol::Interner, types::Types, verify::verified,
+    hir::Hir,
+    layout::{Erasable, Layout},
+    lir::Lir,
+    mir::Mir,
+    resolve::ParsedFile,
+    symbol::Interner,
+    types::Types,
+    verify::verified,
 };
 
 /// The standard library: each module's name, file name and source.
@@ -154,7 +161,7 @@ impl Compilation {
     #[must_use]
     pub fn report(&self) -> Option<report::Report> {
         let (mir, facts, lir) = (self.mir.as_ref()?, self.facts.as_ref()?, self.lir.as_ref()?);
-        let erasable = lir.instances.iter().map(|body| body.frame.words()).sum();
+        let erasable = Erasable::of(lir);
         let returns = report::returns(self.hir.as_ref()?, self.returns.as_ref()?, &self.interner, &self.sources);
         Some(report::Report::new(
             facts,
@@ -298,6 +305,28 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     c.facts = Some(facts);
     let Ok(lir) = lowered else { return };
     verified(|| lir.verify());
+    if let Some(past) = Erasable::first_past_the_end(&lir) {
+        let erasable = Erasable::of(&lir);
+        let body = &lir.instances[past];
+        c.diagnostics.emit(
+            Diagnostic::error(
+                Code::ErasableFull,
+                format!(
+                    "the program needs {} words of erasable, and it has {}",
+                    erasable.total(),
+                    Erasable::AVAILABLE
+                ),
+                body.span,
+                format!("`{}`'s workspace is the first that doesn't fit", c.interner.get(body.name)),
+            )
+            .with_note(format!(
+                "{} words in workspaces, {} for jobs, {} for tests; nothing overlays workspaces yet",
+                erasable.workspaces, erasable.jobs, erasable.tests
+            )),
+        );
+        c.lir = Some(lir);
+        return;
+    }
     let layout = Layout::new(&lir);
     c.assembly = Some(emit::emit(&lir, &layout, options.on_error, &c.sources, &c.interner));
     c.points = points::restart_points(mir, &lir, &layout, &c.interner);

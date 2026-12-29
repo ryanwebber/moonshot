@@ -173,6 +173,12 @@ pub const ENDOFJOB: &str = Symbol::Endofjob.name();
 pub const ASSRTVAL: &str = Symbol::Assrtval.name();
 pub const FAILREG: &str = Symbol::Failreg.name();
 
+/// The program's unswitched erasable: from the runtime's `END-UE` up to E3 at 01400, whose first
+/// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
+/// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
+/// assembled runtime is the start here.
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o207..0o1400;
+
 /// `FAILREG`'s three words: the first code, the second, the most recent. yaAGC's debugger prints a
 /// word by a label, not as `FAILREG +1`, so the program's template names the other two.
 pub const FAILREG_WORDS: [&str; 3] = [FAILREG, "FAILREG1", "FAILREG2"];

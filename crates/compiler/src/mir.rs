@@ -48,7 +48,7 @@ pub struct Mir {
 pub struct Job {
     pub id: hir::JobId,
     pub name: Symbol,
-    /// 1 to 31, higher first.
+    /// In `hir::Job::PRIORITIES`, higher first: the verifier checks it.
     pub priority: u16,
     /// A state with no parameters.
     pub start: BodyId,
@@ -681,7 +681,7 @@ impl Mir {
                     format!("job start {} isn't a state without parameters", job.start),
                 ));
             }
-            if !(1..=31).contains(&job.priority) {
+            if !hir::Job::PRIORITIES.contains(&i32::from(job.priority)) {
                 errors.push(VerifyError::new(
                     Where::Mir(None),
                     format!("job priority {} isn't 1 to 31", job.priority),

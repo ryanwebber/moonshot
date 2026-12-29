@@ -32,10 +32,10 @@
 #		keeps, calls the program's PROGINIT, which may start jobs and arm
 #		tasks as a save routine does, and starts MAIN, row 1.
 #
-#		The abort path (1a's, for escalation; 1b's selects the program's
-#		abort row too) stages the alarm, sets ABTPND to the root it ends,
-#		records the alarm, ends the root and clears ABTPND, so a GOJAM
-#		anywhere in it neither loses the abort nor records it twice. A
+#		The abort path, which escalation takes, stages the alarm, sets
+#		ABTPND to the root it ends, records the alarm, ends the root and
+#		clears ABTPND, so a GOJAM anywhere in it neither loses the abort
+#		nor records it twice. A
 #		whole-program abort sets ABTALL instead and ends everything in
 #		V37KLEAN, which clears it last.
 

@@ -5,6 +5,9 @@
 //! in order, parameters first, then the scratch words lowering uses. A state's is just its slots and
 //! scratch, since it's never called. Each part takes as many words as its type needs. There's no
 //! overlay yet: every workspace is its own.
+//!
+//! All of it goes in the program's unswitched erasable, after the template's test words and the
+//! jobs' words: [`Erasable`] counts it, and more than fits is an error (E0818).
 
 use std::collections::HashMap;
 
@@ -15,6 +18,57 @@ use crate::{
     lir::{ConstId, Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef},
     mir::{BodyKind, SlotId},
 };
+
+/// A job's slot: its core set, 16 words (docs/runtime.md section 2).
+pub const SLOT_WORDS: u32 = 16;
+
+/// What a program takes of its unswitched erasable ([`agc::runtime::PROGRAM_ERASABLE`]), in the
+/// order the template allocates it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Erasable {
+    /// The template's words for tests: `ASSRTVAL`, `TESTW0` to `TESTW15`, `TESTEND` and
+    /// `TESTFAIL`.
+    pub tests: u32,
+    /// The scheduler's words for the jobs: each one's resume word, save-pending word, restart
+    /// count and slot, and the interrupt context's save-pending word.
+    pub jobs: u32,
+    /// Every state's and sub's workspace, arms' and waits' too.
+    pub workspaces: u32,
+}
+
+impl Erasable {
+    /// The template's test words (program.agc.in; a test below checks the count).
+    pub const TESTS: u32 = 19;
+    /// The words there are.
+    pub const AVAILABLE: u32 = (agc::runtime::PROGRAM_ERASABLE.end - agc::runtime::PROGRAM_ERASABLE.start) as u32;
+
+    #[must_use]
+    pub fn of(lir: &Lir) -> Self {
+        let jobs = u32::try_from(lir.jobs.len()).expect("a few jobs");
+        Erasable {
+            tests: Self::TESTS,
+            jobs: jobs * (3 + SLOT_WORDS) + 1,
+            workspaces: lir.instances.iter().map(|body| body.frame.words()).sum(),
+        }
+    }
+
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.tests + self.jobs + self.workspaces
+    }
+
+    /// The first instance whose workspace doesn't fit, if one doesn't: workspaces go in instance
+    /// order after the rest.
+    #[must_use]
+    pub fn first_past_the_end(lir: &Lir) -> Option<InstanceId> {
+        let before = Self::of(lir);
+        let mut used = before.tests + before.jobs;
+        lir.instances.iter_enumerated().find_map(|(id, body)| {
+            used += body.frame.words();
+            (used > Self::AVAILABLE).then_some(id)
+        })
+    }
+}
 
 /// The label of the constant pool.
 pub const CONSTS: &str = "CONSTS";

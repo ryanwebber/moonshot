@@ -256,3 +256,23 @@ fn the_interface_matches_the_runtime() {
         assert_eq!(actual, cost, "{} costs {actual} mct, interface.moon says {cost}", e.label);
     }
 }
+
+/// The program's erasable the compiler counts, `agc::runtime::PROGRAM_ERASABLE`, is what the
+/// runtime leaves it: from `END-UE` up to `LST1`, the first word of E3.
+#[test]
+fn the_programs_erasable_is_what_the_runtime_leaves() {
+    let Some(program) = Program::assemble("costs") else { return };
+    let listing = &program.rope.listing;
+    let table = &listing[listing.find("\nSymbol Table\n").unwrap()..];
+    let tokens: Vec<&str> = table.split_whitespace().collect();
+    let value = |name: &str| {
+        tokens
+            .windows(2)
+            .find(|pair| pair[0] == name)
+            .map(|pair| pair[1])
+            .unwrap_or_else(|| panic!("no {name} in the symbol table"))
+    };
+    let end_ue = u16::from_str_radix(value("END-UE"), 8).unwrap();
+    assert_eq!(end_ue, agc::runtime::PROGRAM_ERASABLE.start, "END-UE is {end_ue:o}");
+    assert_eq!(value("LST1"), format!("E3,{:o}", agc::runtime::PROGRAM_ERASABLE.end));
+}

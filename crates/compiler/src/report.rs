@@ -3,8 +3,8 @@
 //!
 //! Today it has the checks: each one range analysis couldn't remove, where it is, and why it
 //! stays (semantics 3.2), and the returns: what each `goto … then` saves with its target
-//! (proposal state-exits, 5), and the erasable words the program's workspaces take. The rest of
-//! memory, timing, capacity and what the build trusts are later phases'.
+//! (proposal state-exits, 5), and the program's erasable: its workspaces, the jobs' words and the
+//! test words. The rest of memory, timing, capacity and what the build trusts are later phases'.
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -15,6 +15,7 @@ use crate::{
     analysis::ranges::{CheckRecord, Doubt, Facts, Outcome, Values},
     exits::Returns,
     hir::{Guard, Hir},
+    layout::Erasable,
     mir::{BodyId, Mir},
     symbol::Interner,
     types::Num,
@@ -29,9 +30,8 @@ pub struct Report {
     pub removed: usize,
     /// Each state with exits, in the order they're defined.
     pub returns: Vec<ReturnArea>,
-    /// The erasable words of every state's and sub's workspace, arms' and waits' too. The
-    /// runtime's own erasable isn't counted.
-    pub erasable: u32,
+    /// The program's unswitched erasable, which the runtime's own words aren't part of.
+    pub erasable: Erasable,
 }
 
 /// A state with exits and its callers. A pending return to it is one word, the site's number,
@@ -138,7 +138,7 @@ impl Report {
         facts: &Facts,
         mir: &Mir,
         returns: Vec<ReturnArea>,
-        erasable: u32,
+        erasable: Erasable,
         interner: &Interner,
         sources: &SourceMap,
     ) -> Report {
@@ -272,11 +272,15 @@ impl Report {
                 );
             }
         }
+        let e = &self.erasable;
         let _ = writeln!(
             out,
-            "Erasable: {} {} in workspaces",
-            self.erasable,
-            plural(self.erasable as usize, "word", "words")
+            "Erasable: {} of {} words: {} in workspaces, {} for jobs, {} for tests",
+            e.total(),
+            Erasable::AVAILABLE,
+            e.workspaces,
+            e.jobs,
+            e.tests
         );
         out
     }
@@ -340,7 +344,15 @@ impl Report {
         if !self.returns.is_empty() {
             out.push_str("\n  ");
         }
-        let _ = write!(out, "],\n  \"erasable\": {}\n}}\n", self.erasable);
+        let e = &self.erasable;
+        let _ = write!(
+            out,
+            "],\n  \"erasable\": {{\"workspaces\": {}, \"jobs\": {}, \"tests\": {}, \"available\": {}}}\n}}\n",
+            e.workspaces,
+            e.jobs,
+            e.tests,
+            Erasable::AVAILABLE
+        );
         out
     }
 }

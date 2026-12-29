@@ -14,7 +14,7 @@
 //     Checks remaining: 1 (4 removed)
 //       examples/ranged_types.moon:53:12 in change_unranged: overflow in `to - from` (alarm 03001)
 //         it can be -1023.9375..1023.9375, and `sp<B9>` holds -511.96875..511.96875
-//     Erasable: 32 words in workspaces
+//     Erasable: 71 of 633 words: 32 in workspaces, 20 for jobs, 19 for tests
 //
 // Among the four it removed is the same subtraction in `change`, on rates the crew could
 // command. The examples test checks this report is still what the compiler says.

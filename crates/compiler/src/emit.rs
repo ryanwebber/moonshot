@@ -8,7 +8,7 @@ use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
     OnError,
-    layout::{CADRS, CONSTS, Layout},
+    layout::{CADRS, CONSTS, Layout, SLOT_WORDS},
     lir::{self, FrameSlot, Item, Label, Lir, Operand, Row, SlotUse, words_text},
     mir::BodyKind,
     symbol::Interner,
@@ -52,10 +52,7 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
                 continue;
             }
             let label = label.take();
-            let erase = match words {
-                1 => "ERASE".to_string(),
-                n => format!("ERASE\t+{}", n - 1),
-            };
+            let erase = erase(usize::from(*words));
             line(&mut data, label, &format!("{erase}\t\t# {what} (+{})", ws.offset(*slot)));
         }
 
@@ -112,7 +109,7 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         line(
             &mut job_words,
             Some(&format!("SLOT{row:04}")),
-            &format!("ERASE\t+15D\t\t# {}'S SLOT", interner.get(job.name)),
+            &format!("{}\t\t# {}'S SLOT", erase(SLOT_WORDS as usize), interner.get(job.name)),
         );
     }
     line(&mut job_tables, Some("JOBTAB"), "EQUALS");
@@ -322,6 +319,27 @@ mod tests {
     fn an_offset_past_seven_is_decimal() {
         assert_eq!(super::address("CONSTS", 7), "CONSTS + 7");
         assert_eq!(super::address("CONSTS", 10), "CONSTS + 10D");
+    }
+
+    /// `Erasable::TESTS` is what the template reserves itself: every `ERASE` in it, `ERASE +N`
+    /// being N + 1 words (octal, or decimal with a `D`).
+    #[test]
+    fn the_templates_erasable_is_counted() {
+        let words: u32 = TEMPLATE
+            .lines()
+            .filter_map(|l| {
+                let mut fields = l.split('#').next()?.split_whitespace().skip_while(|f| *f != "ERASE");
+                fields.next()?;
+                Some(match fields.next().and_then(|n| n.strip_prefix('+')) {
+                    None => 1,
+                    Some(n) => match n.strip_suffix('D') {
+                        Some(decimal) => decimal.parse::<u32>().unwrap() + 1,
+                        None => u32::from_str_radix(n, 8).unwrap() + 1,
+                    },
+                })
+            })
+            .sum();
+        assert_eq!(words, crate::layout::Erasable::TESTS);
     }
 
     /// The harness reads FAILREG a word at a time, by name.

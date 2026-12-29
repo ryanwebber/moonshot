@@ -589,7 +589,7 @@ the usual missing-argument error (E0203), whose help says to write them in paren
 
 A procedure with several stages is one state with a phase parameter, or several states. `match`
 must be exhaustive, so the compiler checks that every phase is handled. This is the shape of
-Luminary's own restart tables, where a job's progress was a phase number in its restart group.
+Luminary's own restart tables, where a job's progress is a phase number in its restart group.
 examples/phases.moon runs this one:
 
 ```moonshot
@@ -999,12 +999,12 @@ and a long computation is split into phases (6.3).
 
 ## 8. Jobs, tasks and shared data
 
-[docs/proposals/jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) (accepted 28 Dec) settles
-how jobs, tasks and programs are declared, started and scheduled, and section 10 of it the order
-they land in. A program declares jobs today, and the compiler checks them; `MAIN` is the only one
-that runs, until step 2 brings the intrinsics that start the others, their yields and
-module-level `var`. Tasks (8.2) and the sharing rules after them are still described as they were
-before the proposal, which steps 2 and 3 rewrite.
+[docs/proposals/jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) settles how jobs, tasks
+and programs are declared, started and scheduled, and its section 10 the order they're built in.
+A program declares jobs, and the compiler parses, resolves and type-checks them. `MAIN` is the
+only job that runs: the intrinsics that start the others, their yields and module-level `var`
+are not implemented yet. Tasks and shared data (8.2 onwards) don't follow the proposal yet: its
+steps 2 and 3 change them.
 
 ### 8.1 Jobs
 
@@ -1037,10 +1037,11 @@ job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
   out. A value out of its field's type is the usual range error (E0208), and a name that isn't a
   field is E0201.
 - **The block** holds states and subs only (E0901), and a state called `start` with no
-  parameters (E0902): the job's entry. Nothing `goto`s it; the scheduler enters a job there when
-  it starts. A job is a singleton, so `start` takes no arguments.
+  parameters (E0902): the job's entry. The scheduler enters a job there when it starts, and a
+  state in the block can `goto start` like any other. A job is a singleton, so `start` takes no
+  arguments.
 - **A block's states and subs are its own.** They see the block's items and their module's, and
-  nothing outside the block can name them (E0805), nor the job itself in an expression (E0101):
+  nothing outside the block can name them (E0805), nor the job itself in an expression (E0104):
   handles come with the intrinsics.
 - **`MAIN`** is every program's first job, declared in the prelude (`<stdlib>/job.moon`) at
   priority 20. Its `start` goes to `main`, so a program's `state main` is where it runs (E0109).

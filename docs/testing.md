@@ -86,7 +86,9 @@ cargo test
   `cargo test`. Once the bug is fixed, keep the program as a regression or move it into
   `tests/programs/`. If the model was wrong, fix it and regenerate the program.
 - **`crates/harness/tests/runtime.rs`**: the runtime in `runtime/`, on hand-written programs in
-  `tests/runtime/` ([runtime.md](runtime.md) section 7). Its GOJAM sweep forces a restart at one
+  `tests/runtime/` ([runtime.md](runtime.md) section 8).
+- **`crates/harness/tests/scheduler.rs`**: the scheduler (`runtime/sched/`, [runtime.md](runtime.md)
+  section 7), on the `tests/runtime/jobs-*.agc` programs. Its GOJAM sweep forces a restart at one
   cycle a run. By default it runs a smoke test: every 64th cycle, and 4 cycles either side of each
   hit of a restart-path label (`sweep::NEAR`: `RSTGO`, `SAVE`, `OWNWORD`, `SLEEPJOB`, `CHANJOB`,
   `TMRLINK`, `T3RUPT`, `TASKOVER`, `ENDOFJOB`) in an undisturbed run. Set `MOONSHOT_SWEEP=full` to run every cycle; CI does. The harness's

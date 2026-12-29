@@ -212,6 +212,9 @@ codes! {
     // E0815 and E0816 were `goto … after d` and `goto … at t`.
     /// A job with more restart points than its resume word numbers below `JSNEW`: 8191.
     TooManyRestartPoints = "E0817",
+    /// A program whose workspaces, with the jobs' and the test words, take more unswitched
+    /// erasable than the runtime leaves it.
+    ErasableFull = "E0818",
 
     // Jobs (proposal jobs-and-scheduler, 2.2 and 2.6).
     /// An item in a job's block that isn't a state or a sub, or a state or sub there that takes a
