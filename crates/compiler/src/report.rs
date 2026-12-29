@@ -4,7 +4,7 @@
 //! Today it has the checks: each one range analysis couldn't remove, where it is, and why it
 //! stays (semantics 3.2), and the returns: what each `goto … then` saves with its target
 //! (proposal state-exits, 5), and the program's erasable: its workspaces, the jobs' words and the
-//! test words. The rest of memory, timing, capacity and what the build trusts are later phases'.
+//! test words, and the loops that don't yield (W0008, proposal jobs-and-scheduler 2.4). The rest of memory, timing, capacity and what the build trusts are later phases'.
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -12,7 +12,11 @@ use syntax::{SourceMap, Span};
 
 use crate::{
     alarm::Check,
-    analysis::ranges::{CheckRecord, Doubt, Facts, Outcome, Values},
+    analysis::{
+        ranges::{CheckRecord, Doubt, Facts, Outcome, Values},
+        roots::Roots,
+        yields::Yields,
+    },
     exits::Returns,
     hir::{Guard, Hir},
     layout::Erasable,
@@ -32,6 +36,41 @@ pub struct Report {
     pub returns: Vec<ReturnArea>,
     /// The program's unswitched erasable, which the runtime's own words aren't part of.
     pub erasable: Erasable,
+    /// The loops that don't yield, by job, in source order in each.
+    pub quiet_loops: Vec<QuietLoopLine>,
+}
+
+/// A loop with no yield (W0008): while it runs, no job of lower priority does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuietLoopLine {
+    pub at: Location,
+    /// The job whose copy of the loop it is.
+    pub job: String,
+    /// The state or sub it's in.
+    pub body: String,
+}
+
+/// The loops of a program that don't yield, by job.
+#[must_use]
+pub fn quiet_loops(mir: &Mir, roots: &Roots, yields: &Yields, interner: &Interner, sources: &SourceMap) -> Vec<QuietLoopLine> {
+    let mut lines = Vec::new();
+    for (root, loops) in yields.quiet_loops.iter().enumerate() {
+        let job = interner.get(mir.jobs[roots.jobs[root]].name);
+        let mut these: Vec<(Span, QuietLoopLine)> = loops
+            .iter()
+            .map(|l| {
+                let line = QuietLoopLine {
+                    at: location(sources, l.span),
+                    job: job.to_string(),
+                    body: interner.get(mir.bodies[l.body].name).to_string(),
+                };
+                (l.span, line)
+            })
+            .collect();
+        these.sort_by_key(|(span, _)| (span.file, span.lo));
+        lines.extend(these.into_iter().map(|(_, line)| line));
+    }
+    lines
 }
 
 /// A state with exits and its callers. A pending return to it is one word, the site's number,
@@ -139,6 +178,7 @@ impl Report {
         mir: &Mir,
         returns: Vec<ReturnArea>,
         erasable: Erasable,
+        quiet_loops: Vec<QuietLoopLine>,
         interner: &Interner,
         sources: &SourceMap,
     ) -> Report {
@@ -183,6 +223,7 @@ impl Report {
             removed,
             returns,
             erasable,
+            quiet_loops,
         }
     }
 
@@ -272,6 +313,16 @@ impl Report {
                 );
             }
         }
+        if !self.quiet_loops.is_empty() {
+            let _ = writeln!(
+                out,
+                "Loops without a yield: {}; no job of lower priority runs while one does",
+                self.quiet_loops.len()
+            );
+        }
+        for l in &self.quiet_loops {
+            let _ = writeln!(out, "  {}:{}:{} in {} ({})", l.at.file, l.at.line, l.at.column, l.body, l.job);
+        }
         let e = &self.erasable;
         let _ = writeln!(
             out,
@@ -342,6 +393,22 @@ impl Report {
             );
         }
         if !self.returns.is_empty() {
+            out.push_str("\n  ");
+        }
+        out.push_str("],\n  \"quiet_loops\": [");
+        for (i, l) in self.quiet_loops.iter().enumerate() {
+            let _ = write!(
+                out,
+                "{}\n    {{\"file\": {}, \"line\": {}, \"column\": {}, \"body\": {}, \"job\": {}}}",
+                if i == 0 { "" } else { "," },
+                string(&l.at.file),
+                l.at.line,
+                l.at.column,
+                string(&l.body),
+                string(&l.job),
+            );
+        }
+        if !self.quiet_loops.is_empty() {
             out.push_str("\n  ");
         }
         let e = &self.erasable;

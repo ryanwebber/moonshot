@@ -79,6 +79,9 @@ pub struct Body {
     pub name: Symbol,
     /// The job whose block it's in, if it's in one.
     pub owner: Option<hir::JobId>,
+    /// For an arm, the state or arm whose `goto … then` it's an arm of: an `exit` reaches it only
+    /// in a root that reaches that `goto`.
+    pub arm_of: Option<FnId>,
     /// What it declares (semantics 6.4): `once` only for a sub written `sub f(…) once`.
     pub effect: Effect,
     /// `Unit` when it returns nothing.
@@ -568,7 +571,9 @@ impl Block {
             }
         }
         match &self.term {
-            Terminator::Branch { cond: Cond::Test(op), .. } => out.push(*op),
+            Terminator::Branch {
+                cond: Cond::Test(op), ..
+            } => out.push(*op),
             Terminator::Branch {
                 cond: Cond::Compare { l, r, .. },
                 ..
@@ -722,7 +727,10 @@ impl Mir {
     pub fn verify(&self, types: &Types) -> Vec<VerifyError> {
         let mut errors = Vec::new();
         if !self.jobs.contains(self.main) {
-            errors.push(VerifyError::new(Where::Mir(None), format!("MAIN, {}, isn't a job", self.main)));
+            errors.push(VerifyError::new(
+                Where::Mir(None),
+                format!("MAIN, {}, isn't a job", self.main),
+            ));
         }
         for job in self.jobs.iter() {
             let start = self.bodies.get(job.start);

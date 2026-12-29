@@ -289,7 +289,7 @@ with it.
 
 | From | Call | What it does |
 |---|---|---|
-| a job | `CCS NEWJOB` / `TC CHANG1` | Yield to a job that outranks it. Loses A, L and Q. |
+| a job | `CCS NEWJOB` / `TC CHANG1` | Yield to a job that outranks it. Loses A, L and Q. Compiled code yields at each state's entry and loop head (semantics 8.1). |
 | a job | `TC OWNWORD` / `DEC N` | The test at a save's call site, before and after `SAVE`: a word of 0 ends the job, `JSNEW` sends it to its start, anything else returns, still inhibited. |
 | a job | `DCA` due / `TC SLEEPJOB` | Sleep until the due time, then go on at the return. Tests the word as `OWNWORD` does. |
 | a job | `TC JOBSLEEP` | Sleep until a `JOBWAKE`. |

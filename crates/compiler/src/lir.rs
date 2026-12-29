@@ -285,7 +285,11 @@ pub enum Operand {
     /// Word `word` of the requests of a kind that the job of `row` has made since its state's
     /// entry, a bit for each row (see [`request_bit`]). The state's entry clears them, its code
     /// sets bits, and its save routines apply them.
-    Request { row: Row, request: Request, word: u8 },
+    Request {
+        row: Row,
+        request: Request,
+        word: u8,
+    },
 }
 
 /// What a body's static workspace holds, and how big each part is. Layout turns it into offsets.

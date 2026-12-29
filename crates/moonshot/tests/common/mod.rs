@@ -122,14 +122,7 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
     // Verification mode (architecture 10): the checks range analysis removed are compiled as
     // traps, and the program must still do what its header says. A trap raises its own alarm,
     // which no header expects.
-    let verified = moonshot::compile_source(
-        relative,
-        source,
-        moonshot::Options {
-            verify_analyses: true,
-            ..options
-        },
-    );
+    let verified = moonshot::compile_source(relative, source, moonshot::Options { verify_analyses: true });
     let verified = verified
         .assembly()
         .ok_or_else(|| format!("didn't compile with --verify-analyses:\n{}", verified.render_diagnostics()))?;

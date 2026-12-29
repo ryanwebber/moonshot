@@ -1466,8 +1466,13 @@ impl Checker<'_> {
             _ if [&lhs, &rhs].iter().any(|side| side.ty == TyId::JOB) => {
                 let side = if lhs.ty == TyId::JOB { &lhs } else { &rhs };
                 let reported = self.error(
-                    Diagnostic::error(Code::JobHandle, format!("`{symbol}` can't compare `Job`s"), side.span, "a `Job`")
-                        .with_note("a handle has no `==`: which jobs code may name is what the compiler finds, not a value it tests"),
+                    Diagnostic::error(
+                        Code::JobHandle,
+                        format!("`{symbol}` can't compare `Job`s"),
+                        side.span,
+                        "a `Job`",
+                    )
+                    .with_note("a handle has no `==`: which jobs code may name is what the compiler finds, not a value it tests"),
                 );
                 return error_expr(reported, span);
             }

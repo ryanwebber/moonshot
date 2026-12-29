@@ -75,15 +75,19 @@ pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner
         );
         // The save routines that enter this state are in the bodies of the states that go to it.
         // The same state's copy in another job has its own.
-        let mut saves = lir.instances.iter().filter(|source| source.row == body.row).flat_map(|source| {
-            source.items.iter().filter_map(move |item| match item {
-                Item::Label(label @ Label::Save(_, block)) => match mir.bodies[source.body].blocks[*block].term {
-                    Terminator::GotoState { state, .. } if state == body.body => Some(*label),
+        let mut saves = lir
+            .instances
+            .iter()
+            .filter(|source| source.row == body.row)
+            .flat_map(|source| {
+                source.items.iter().filter_map(move |item| match item {
+                    Item::Label(label @ Label::Save(_, block)) => match mir.bodies[source.body].blocks[*block].term {
+                        Terminator::GotoState { state, .. } if state == body.body => Some(*label),
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
-            })
-        });
+                })
+            });
         point(format!("{state}.save"), &mut saves);
     }
     points
@@ -175,5 +179,36 @@ mod tests {
         assert_eq!(point("shared.save").len(), 1);
         assert_eq!(point("ROD::shared.save").len(), 1);
         assert_ne!(point("shared.save"), point("ROD::shared.save"));
+    }
+    /// An arm is copied only into the job whose `goto … then` it's an arm of, though the
+    /// `wait` it follows is shared and dispatches to every arm.
+    #[test]
+    fn an_arm_is_only_in_its_caller_s_job() {
+        let mut sources = SourceMap::new();
+        let entry = sources.add(
+            "main.moon",
+            "job NAP (priority: 10) {
+                state start () { goto wait(for: 3cs) then goto rested; }
+                state rested () { done; }
+            }
+            state main () {
+                $core::start(NAP);
+                goto wait(for: 6cs) then goto woke;
+            }
+            state woke () { done; }",
+        );
+        let c = compile(sources, entry, Options::default());
+        assert!(!c.has_errors(), "{}", c.render_diagnostics());
+        let names: Vec<&str> = c.restart_points().iter().map(|p| p.name.as_str()).collect();
+        for name in ["main.then.elapsed.entry", "NAP.start.then.elapsed.entry", "NAP::wait.entry"] {
+            assert!(names.contains(&name), "no {name} in {names:?}");
+        }
+        // One copy of each arm: MAIN's isn't in NAP, nor NAP's in MAIN.
+        assert!(!names.iter().any(|n| n.starts_with("NAP::main.then")), "{names:?}");
+        assert!(
+            !names.iter().any(|n| n.starts_with("MAIN::") || n.contains("::NAP.")),
+            "{names:?}"
+        );
+        assert_eq!(names.iter().filter(|n| n.ends_with("then.elapsed.entry")).count(), 2);
     }
 }

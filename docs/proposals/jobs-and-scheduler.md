@@ -521,10 +521,43 @@ These are semantics 8's checks, now applied per root:
   in some program; a root in none overlays nothing. A job's own three words are never overlaid
   (4.2). So `MAIN`, in no program, has a 16-word slot that overlays nothing; a `<stdlib>` program
   of its own could overlay it later.
-- **Yield points and the load check**: the compiler places `CCS NEWJOB / TC CHANG1` at every
-  loop back-edge and segment boundary, and **none from a state's first action to its save** (3.4).
-  That rule is structural: a sub reached in that stretch gets no yield in that root's copy, and
-  interpretive code there is an error, since the interpreter yields at `DANZIG`. Phase 4 does
+- **Yield points and the load check**: the compiler places `CCS NEWJOB / TC CHANG1` at each
+  state's entry and at the head of each loop, and, in a job that another job can restart, **none
+  from a state's first action to its save** (3.4). Every restart, a software one too, resumes
+  every job from its own last save (4.4), not only the one that failed. So a yield in that
+  stretch lets a job of higher priority run there, and its `goto restart`, or a check it fails
+  under `OnError::Restart`, runs this job's state again from its entry, action and all: the once
+  rule (semantics 6.4) broken across jobs. Without the yield the other job can't run there: jobs
+  switch only at yields, and the save runs under `INHINT` into `CHANJOB`.
+
+  ```moonshot
+  job FIRE (priority: 5) {
+      state start () {
+          commit pulse();            // the action
+          var n: int = 0;
+          for i in 1..10 {           // a yield here would let RETRY run
+              n = wrap(n + i);
+          }
+          done;                      // FIRE's save
+      }
+  }
+
+  job RETRY (priority: 9, on_error: OnError::Restart) {
+      state start () {
+          done;                      // a check failing here restarts the computer, and FIRE
+      }                              // resumes at start's entry: pulse() again
+  }
+  ```
+
+  The rule is structural: a loop in that stretch has no yield, nor has any loop in a sub called
+  there, in that job's copy of the sub, and interpretive code there is an error, since the
+  interpreter yields at `DANZIG`. A loop with no yield keeps every lower-priority job waiting
+  while it runs, so each gets W0008, naming the job, and the build report lists them. The
+  compiler drops the yields only where it must: a job whose stretch no other job can restart (no
+  other's `on_error` is `Restart` and none reaches `goto restart`) keeps them, since a yield
+  there can't replay the action. It doesn't look further: a sub copy called after an action is
+  quiet even if only some of its calls are, and `goto restart` counts if a job's code reaches it
+  at all. A program with one job has no yields, since there's no one to yield to. Step 2 does
   this much. Phase 5's timing analysis adds the rest: `priority`, `period`, `deadline`, `every`,
   `@budget`, `load_limit` and `background` feed semantics 12's analysis, yields move so no stretch
   exceeds 0.64 s, and a post-commit stretch over it becomes an error. There's no run-time alarm
@@ -806,10 +839,12 @@ sends one whose word is `JSNEW` to `start`, saving nothing (3.2, 4.2).
   next. The output keeps what the action left, and its writer in the new program, or the abort
   program's job, commands it from there. Running the save instead of dropping it would break one
   writer per program: its working copies would land after the new program's writer started.
-- **No yield point between an action and its save.** Semantics 6.4 accepts that a GOJAM between
-  the two repeats the action. A yield there would let every higher-priority job run inside the
-  window, and a GOJAM while they run resumes this job at its state's entry, repeating the action.
-  So the compiler places none from a state's first action to its save (2.4), and phase 5 makes a
+- **No yield point between an action and its save**, in a job another job can restart. Semantics
+  6.4 accepts that a GOJAM between the two repeats the action. A yield there would let every
+  higher-priority job run inside the window, and a restart that one of them makes, by `goto
+  restart` or a failed check under `OnError::Restart`, resumes this job at its state's entry,
+  repeating the action for a fault in the program. So the compiler places none from a state's
+  first action to its save (2.4, which has an example), and phase 5 makes a
   stretch there over the 0.64 s limit a compile error whose help says to move work before the
   `commit`. Interrupts stay enabled, so every interrupt (T3RUPT's tasks, T4, T5, the DSKY's and
   the downlink's) can still run in the window, which is as long as the code after the `commit`,

@@ -97,6 +97,8 @@ pub struct Compilation {
     returns: Option<exits::Returns>,
     mir: Option<Mir>,
     facts: Option<analysis::ranges::Facts>,
+    roots: Option<analysis::roots::Roots>,
+    yields: Option<analysis::yields::Yields>,
     lir: Option<Lir>,
     assembly: Option<String>,
     points: Vec<points::RestartPoint>,
@@ -161,6 +163,13 @@ impl Compilation {
             mir,
             returns,
             erasable,
+            report::quiet_loops(
+                mir,
+                self.roots.as_ref()?,
+                self.yields.as_ref()?,
+                &self.interner,
+                &self.sources,
+            ),
             &self.interner,
             &self.sources,
         ))
@@ -190,6 +199,8 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         returns: None,
         mir: None,
         facts: None,
+        roots: None,
+        yields: None,
         lir: None,
         assembly: None,
         points: Vec::new(),
@@ -289,16 +300,22 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
 
     // The backend.
     let roots = analysis::roots::Roots::find(mir, &facts);
+    let yields = analysis::yields::Yields::find(mir, &facts, &roots, &c.interner, &mut c.diagnostics);
     let lowered = lower::lower(
         mir,
         &c.types,
-        &facts,
-        &roots,
+        lower::Analyses {
+            facts: &facts,
+            roots: &roots,
+            yields: &yields,
+        },
         options.verify_analyses,
         &c.interner,
         &mut c.diagnostics,
     );
     c.facts = Some(facts);
+    c.roots = Some(roots);
+    c.yields = Some(yields);
     let Ok(lir) = lowered else { return };
     verified(|| lir.verify());
     if let Some(past) = Erasable::first_past_the_end(&lir) {

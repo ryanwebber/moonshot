@@ -72,33 +72,51 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
         named: BTreeSet::new(),
         requests: Requests::default(),
     };
+    // An `exit` goes to the arm of every site of its state, but in this root only to those of
+    // the `goto … then`s its code reaches: an arm waits here until its caller is reached.
+    let mut arms: Vec<BodyId> = Vec::new();
     let mut stack = vec![start];
-    while let Some(id) = stack.pop() {
-        if !r.bodies.insert(id) {
-            continue;
-        }
-        for (block, b) in mir.bodies[id].blocks.iter_enumerated() {
-            if !facts.live(id, block) {
+    loop {
+        while let Some(id) = stack.pop() {
+            if let Some(caller) = mir.bodies[id].arm_of
+                && !r.bodies.contains(&mir.body_of[caller])
+            {
+                arms.push(id);
                 continue;
             }
-            for stmt in &b.stmts {
-                match stmt {
-                    Stmt::Call { callee, .. } => stack.push(*callee),
-                    Stmt::Request { request, .. } => *r.requests.of(*request) = true,
-                    _ => {}
+            if !r.bodies.insert(id) {
+                continue;
+            }
+            for (block, b) in mir.bodies[id].blocks.iter_enumerated() {
+                if !facts.live(id, block) {
+                    continue;
                 }
-            }
-            if let Terminator::GotoState { state, .. } = b.term {
-                stack.push(state);
-            }
-            for op in b.operands() {
-                if let Operand::Const(Const::Job(job)) = op {
-                    r.named.insert(job);
+                for stmt in &b.stmts {
+                    match stmt {
+                        Stmt::Call { callee, .. } => stack.push(*callee),
+                        Stmt::Request { request, .. } => *r.requests.of(*request) = true,
+                        _ => {}
+                    }
+                }
+                if let Terminator::GotoState { state, .. } = b.term {
+                    stack.push(state);
+                }
+                for op in b.operands() {
+                    if let Operand::Const(Const::Job(job)) = op {
+                        r.named.insert(job);
+                    }
                 }
             }
         }
+        let (ready, waiting): (Vec<BodyId>, Vec<BodyId>) = arms
+            .drain(..)
+            .partition(|&arm| mir.bodies[arm].arm_of.is_some_and(|c| r.bodies.contains(&mir.body_of[c])));
+        arms = waiting;
+        if ready.is_empty() {
+            return r;
+        }
+        stack = ready;
     }
-    r
 }
 
 impl Roots {

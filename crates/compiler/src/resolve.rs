@@ -3967,11 +3967,7 @@ fn deadline(arg: &ast::Arg, d: Expr) -> Expr {
 
 /// E0903: a `Job` handle in `place`, which can't hold one.
 pub(crate) fn handle_held(span: Span, place: &str) -> Diagnostic {
-    Diagnostic::error(
-        Code::JobHandle,
-        format!("{place} can't hold a `Job`"),
-        span,
-        "a `Job` here",
+    Diagnostic::error(Code::JobHandle, format!("{place} can't hold a `Job`"), span, "a `Job` here").with_note(
+        "a handle is a constant, a `let`, a parameter or an argument, so the jobs code can name are known when it's compiled",
     )
-    .with_note("a handle is a constant, a `let`, a parameter or an argument, so the jobs code can name are known when it's compiled")
 }

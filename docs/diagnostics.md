@@ -121,6 +121,7 @@ the analyses.
 | W0005 | `commit` around a repeatable call, or a `commit { … }` block with nothing `once` in it, isn't needed | `warn_unneeded_commit` |
 | W0006 | A state's `requires` is always false, so no `goto` can enter it (semantics 6.5) | `warn_requires_never_holds` |
 | W0007 | The `else` of a `goto … else` never runs: range analysis or an `if` around it proves the arguments meet the `requires` (semantics 6.5) | `warn_else_never_runs` |
+| W0008 | A loop with no yield: no job of lower priority runs while it does. In a job that another job can restart (`goto restart`, or a failed check under `OnError::Restart`), a loop that may run after a committed action, before the state saves, or in a sub called there, gets none, since that job's restart would resume this one from its last save and run the action again (jobs proposal, 2.4) | `warn_loop_without_yield` |
 
 The tests are in `tests/programs/`. `err_several` checks that errors in several functions are
 all reported in one run, and `crates/compiler/tests/diagnostics.rs` checks how errors render.

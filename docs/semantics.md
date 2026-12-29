@@ -1048,10 +1048,17 @@ job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
   A fresh start starts `MAIN` and nothing else.
 - **What step 2 adds.** `$core::start(J)` and `$core::stop(J)` make their requests in the body
   and take effect in the next save, with the state's own (proposal, 3.2). Starting a job that's
-  running does nothing. A job yields to a higher-priority one only at the yield points the
-  compiler places (`CCS NEWJOB` / `TC CHANG1`), whose spacing the timing analysis checks against
-  the Night Watchman's 0.64 s, and the TC Trap and Rupt Lock limits; scratch words don't survive
-  a yield. A module-level state or sub reached from two jobs gets a copy per job.
+  running does nothing. A module-level state or sub reached from two jobs gets a copy per job.
+- **Yields.** A job gives way to a higher-priority one only where the compiler yields (`CCS
+  NEWJOB` / `TC CHANG1`): at each state's entry and the head of each loop. Phase 5's timing
+  analysis checks their spacing against the Night Watchman's 0.64 s, and the TC Trap and Rupt
+  Lock limits; scratch words don't survive a yield. A program with one job has none. In a job
+  that another job can restart (its `on_error` is `Restart`, or its code reaches `goto
+  restart`), no loop yields from a state's first committed action to its save, nor does any loop
+  in a sub called there. Every restart resumes every job from its own last save, so a job that
+  ran inside that stretch and restarted would run the action again: 6.4's once rule, across
+  jobs. Each loop left without a yield gets W0008, since no job of lower priority runs while it
+  does, and the build report lists them. The proposal's 2.4 has an example.
 
 ### 8.2 Tasks
 

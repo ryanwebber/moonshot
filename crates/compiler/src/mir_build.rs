@@ -184,6 +184,7 @@ fn build_body(
         origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
         owner: f.owner,
+        arm_of: f.arm.as_ref().map(|arm| arm.caller),
         effect: f.effect,
         ret: f.ret,
         param_count: u32::try_from(b.param_count).expect("a few parameters"),

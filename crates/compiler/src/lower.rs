@@ -35,6 +35,7 @@ use crate::{
     analysis::{
         ranges::{Facts, Point},
         roots::Roots,
+        yields::Yields,
     },
     hir::{ArithOp, CmpOp, Guard, JobId, Request, RuntimeState},
     lir::{
@@ -60,12 +61,12 @@ use crate::{
 pub fn lower(
     mir: &Mir,
     types: &Types,
-    facts: &Facts,
-    roots: &Roots,
+    analyses: Analyses<'_>,
     verify: bool,
     interner: &Interner,
     diagnostics: &mut Diagnostics,
 ) -> Result<Lir, ErrorReported> {
+    let Analyses { facts, roots, yields } = analyses;
     let mut pool = Pool::default();
     let instance_of = Instances::new(roots);
     let mut jobs = Vec::new();
@@ -111,9 +112,16 @@ pub fn lower(
         });
     }
     let program = Program {
+        verify,
         instance_of: &instance_of,
         roots,
-        rows: roots.jobs.iter().enumerate().map(|(root, &job)| (job, Row::of(root))).collect(),
+        yields,
+        rows: roots
+            .jobs
+            .iter()
+            .enumerate()
+            .map(|(root, &job)| (job, Row::of(root)))
+            .collect(),
         points,
     };
     let instances = instance_of
@@ -121,7 +129,7 @@ pub fn lower(
         .iter()
         .map(|&(root, id)| {
             let body = &mir.bodies[id];
-            let (items, scratch) = lower_body(mir, types, facts, verify, &program, root, id, &mut pool);
+            let (items, scratch) = lower_body(mir, types, facts, &program, root, id, &mut pool);
             LirBody {
                 body: id,
                 row: Row::of(root),
@@ -182,12 +190,28 @@ impl Instances {
     fn of(&self, root: usize, body: BodyId) -> InstanceId {
         self.1[&(root, body)]
     }
+
+    /// Whether root `root`'s code reaches `body`.
+    fn has(&self, root: usize, body: BodyId) -> bool {
+        self.1.contains_key(&(root, body))
+    }
 }
 
 /// What lowering a body needs to know of the others.
+/// What the analyses found that lowering reads.
+#[derive(Clone, Copy)]
+pub struct Analyses<'a> {
+    pub facts: &'a Facts,
+    pub roots: &'a Roots,
+    pub yields: &'a Yields,
+}
+
 struct Program<'a> {
+    /// Whether to compile what range analysis removed anyway, to check it (`--verify-analyses`).
+    verify: bool,
     instance_of: &'a Instances,
     roots: &'a Roots,
+    yields: &'a Yields,
     /// Each root's row, the value of its job's name.
     rows: HashMap<JobId, Row>,
     /// Each state entry's restart point, which a save routine into it writes.
@@ -290,7 +314,6 @@ fn lower_body(
     mir: &Mir,
     types: &Types,
     facts: &Facts,
-    verify: bool,
     program: &Program<'_>,
     root: usize,
     id: BodyId,
@@ -303,7 +326,7 @@ fn lower_body(
         mir,
         types,
         facts,
-        verify,
+        verify: program.verify,
         claimed: Vec::new(),
         decided: None,
         traps: Vec::new(),
@@ -332,6 +355,9 @@ fn lower_body(
             l.emit(Op::Caf, zero, body.span);
             l.emit(Op::Ts, word, body.span);
         }
+        if program.yields.at_entry() {
+            l.yield_here(body.span);
+        }
     }
 
     let order: Vec<BlockId> = body.blocks.ids().filter(|&b| facts.live(id, b)).collect();
@@ -339,12 +365,15 @@ fn lower_body(
         let next = order.get(i + 1).copied();
         l.block = block;
         l.items.push(Item::Label(l.block_label(block)));
+        if program.yields.at_head(root, id, block) {
+            l.yield_here(body.blocks[block].term.span());
+        }
         let b = &body.blocks[block];
         for (s, stmt) in b.stmts.iter().enumerate() {
             l.stmt(stmt, Point { block, stmt: s });
         }
         match facts.decided(id, block) {
-            Some(target) if !verify => l.jump(target, next, b.term.span()),
+            Some(target) if !program.verify => l.jump(target, next, b.term.span()),
             decided => {
                 l.decided = decided;
                 l.term(&b.term, next);
@@ -1319,6 +1348,12 @@ impl Lowerer<'_> {
         }
     }
 
+    /// A yield point: `CHANG1` when a job of higher priority is ready, which loses A, L and Q.
+    fn yield_here(&mut self, span: Span) {
+        self.emit(Op::Ccs, Operand::Runtime(Symbol::Newjob), span);
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Chang1), span);
+    }
+
     fn jump(&mut self, target: BlockId, next: Option<BlockId>, span: Span) {
         self.goto(self.block_label(target), next, span);
     }
@@ -1377,6 +1412,13 @@ impl Lowerer<'_> {
             Terminator::Done { span } => {
                 // The job ends: `ENDOFJOB` writes 0 in its word, so a restart leaves it ended.
                 self.place(Label::Checkpoint(self.instance, self.block));
+                self.emit(Op::Tcf, Operand::Runtime(Symbol::Endofjob), *span);
+            }
+            Terminator::GotoState { state, span, .. } if !self.instance_of.has(self.root, *state) => {
+                // An `exit` into the arm of a `goto … then` another root makes: this root's
+                // pending return never names its site.
+                self.emit(Op::Tc, Operand::Runtime(Symbol::Chkfail), *span);
+                self.items.push(Item::Data(Word::from_bits(ANALYSIS_WRONG)));
                 self.emit(Op::Tcf, Operand::Runtime(Symbol::Endofjob), *span);
             }
             Terminator::GotoState { state, span, .. } => {
@@ -1557,10 +1599,7 @@ mod tests {
     fn codes_raised(text: &str, verify_analyses: bool) -> Vec<u16> {
         let mut sources = SourceMap::new();
         let entry = sources.add("main.moon", text);
-        let options = Options {
-            verify_analyses,
-            ..Options::default()
-        };
+        let options = Options { verify_analyses };
         let c = compile(sources, entry, options);
         assert!(!c.has_errors(), "{}", c.render_diagnostics());
         let lir = c.lir.as_ref().expect("it lowers");

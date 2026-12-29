@@ -155,6 +155,7 @@ fn json() {
           ],
           "removed": 5,
           "returns": [],
+          "quiet_loops": [],
           "erasable": {"workspaces": 23, "jobs": 20, "tests": 19, "available": 633}
         }
         "#}
@@ -176,7 +177,7 @@ fn example_16_1() {
         Checks remaining: 1 (2 removed)
           time_to_ground.moon:21:12 in time_to_ground: quotient in `saturate(h / -hdot)` (saturates)
             it can be -536870910..536870910, and `int` holds -16383..16383
-        Erasable: 66 of 633 words: 27 in workspaces, 20 for jobs, 19 for tests
+        Erasable: 58 of 633 words: 19 in workspaces, 20 for jobs, 19 for tests
         "}
     );
 }
@@ -211,4 +212,63 @@ fn an_arm_knows_its_captures_as_the_caller_did() {
         .map(|c| c.source.as_str())
         .collect();
     assert_eq!(in_arm, ["m - 1"]);
+}
+
+/// A loop after a committed action in a job that another job can restart has no yield, and the
+/// report lists it with its job; a loop before the action yields and isn't listed.
+#[test]
+fn lists_each_loop_without_a_yield() {
+    const JOBS: &str = indoc! {"
+        job FIRE (priority: 5) {
+            state start () {
+                var n: int = 0;
+                for i in 1..3 {
+                    n = wrap(n + i);
+                }
+                commit pulse();
+                for i in 1..3 {
+                    n = wrap(n + i);
+                }
+                done;
+            }
+        }
+
+        job RETRY (priority: 9, on_error: OnError::Restart) {
+            state start () {
+                done;
+            }
+        }
+
+        state main () {
+            $core::start(FIRE);
+            $core::start(RETRY);
+            done;
+        }
+
+        sub pulse () once {
+            var x: int = 0;
+            commit {
+                @asm CA (x);
+                @asm TS (x);
+            }
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", JOBS);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let report = c.report().expect("the analyses ran");
+    let quiet: Vec<(usize, &str, &str)> = report
+        .quiet_loops
+        .iter()
+        .map(|l| (l.at.line, l.body.as_str(), l.job.as_str()))
+        .collect();
+    assert_eq!(quiet, [(8, "FIRE.start", "FIRE")]);
+    assert!(
+        report.text().contains(
+            "Loops without a yield: 1; no job of lower priority runs while one does\n  main.moon:8:9 in FIRE.start (FIRE)\n"
+        ),
+        "{}",
+        report.text()
+    );
 }

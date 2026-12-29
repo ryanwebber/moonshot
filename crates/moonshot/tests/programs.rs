@@ -564,7 +564,10 @@ fn check_costs_match_yaagc() {
             .assembly()
             .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
         let dir = WorkDir::new(name).unwrap();
-        let point = compilation.restart_points().iter().find(|point| point.name == "CHECKS.start.entry");
+        let point = compilation
+            .restart_points()
+            .iter()
+            .find(|point| point.name == "CHECKS.start.entry");
         let entry = point.expect("CHECKS has an entry").labels[0].clone();
         let script = Script::for_seconds(0.1).point(&entry).point(agc::runtime::ENDOFJOB);
         let observation = toolchain
@@ -573,7 +576,12 @@ fn check_costs_match_yaagc() {
             .unwrap_or_else(|e| panic!("{e:#}"));
         observation
             .code_cycles_between(&entry, agc::runtime::ENDOFJOB)
-            .unwrap_or_else(|| panic!("{name} didn't go from CHECKS's entry to ENDOFJOB:\n{}", observation.transcript))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name} didn't go from CHECKS's entry to ENDOFJOB:\n{}",
+                    observation.transcript
+                )
+            })
     };
     let mut wrong = Vec::new();
     for (table, prelude, setup, cases) in [("check_cost", "", SETUP, CASES), ("proven_cost", TYPES, RANGED, PROVEN)] {

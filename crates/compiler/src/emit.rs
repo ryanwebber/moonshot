@@ -7,8 +7,8 @@ use agc::{Op, arith::Words};
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
-    layout::{CADRS, CONSTS, Layout, SLOT_WORDS},
     hir::Request,
+    layout::{CADRS, CONSTS, Layout, SLOT_WORDS},
     lir::{self, FrameSlot, Item, Label, Lir, Operand, Row, SlotUse, words_text},
     mir::BodyKind,
     symbol::Interner,
@@ -152,7 +152,12 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
         line(
             &mut job_tables,
             first,
-            &format!("DEC\t{}\t\t# ROW {}: {}", job.on_error.jobpol(), job.row.number(), job.on_error.name().to_uppercase()),
+            &format!(
+                "DEC\t{}\t\t# ROW {}: {}",
+                job.on_error.jobpol(),
+                job.row.number(),
+                job.on_error.name().to_uppercase()
+            ),
         );
     }
     line(&mut job_tables, None, "EBANK=\tLST1");
@@ -368,8 +373,7 @@ mod tests {
         for (other, word) in [("Continue", 1), ("Restart", 2)] {
             let other_text = assembly(other);
             assert_eq!(abort.lines().count(), other_text.lines().count());
-            let differ: Vec<(&str, &str)> =
-                abort.lines().zip(other_text.lines()).filter(|(a, b)| a != b).collect();
+            let differ: Vec<(&str, &str)> = abort.lines().zip(other_text.lines()).filter(|(a, b)| a != b).collect();
             let [(a, b)] = differ[..] else {
                 panic!("{} lines differ: {differ:#?}", differ.len())
             };

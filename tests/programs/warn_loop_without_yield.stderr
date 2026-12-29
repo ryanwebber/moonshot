@@ -1,0 +1,18 @@
+warning[W0008]: this loop doesn't yield in `FIRE`
+  --> tests/programs/warn_loop_without_yield.moon:16:9
+   |
+16 |         for i in 1..10 {
+   |         ^^^^^^^^^^^^^^^^ no job of lower priority runs while it does
+   |
+   = note: it may run after a committed action, before the state saves: a restart another job made there would run the action again
+   = help: move the loop before the action, or into the next state
+
+warning[W0008]: this loop doesn't yield in `FIRE`
+  --> tests/programs/warn_loop_without_yield.moon:26:9
+   |
+26 |         for i in 1..4 {
+   |         ^^^^^^^^^^^^^^^ no job of lower priority runs while it does
+   |
+   = note: `FIRE.settle` is called after a committed action, before the state saves: a restart another job made there would run the action again
+   = help: move the loop before the action, or into the next state
+
