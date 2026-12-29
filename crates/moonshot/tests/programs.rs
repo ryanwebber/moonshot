@@ -117,21 +117,27 @@ fn the_sweep_fails_a_task_whose_end_save_is_not_redone() {
     let Some(swept) = sweep_on(&runtime, "broken-task-save-sweep", relative) else {
         return;
     };
-    let failed: Vec<&str> = swept
+    // Each `restart-at` line that failed, and how.
+    let failed: Vec<(&str, &str)> = swept
         .restart_at
         .iter()
-        .filter(|(_, cycle)| swept.failures.iter().any(|(failed, _)| failed == cycle))
-        .map(|(line, _)| line.as_str())
+        .filter_map(|(line, cycle)| {
+            let (_, why) = swept.failures.iter().find(|(failed, _)| failed == cycle)?;
+            Some((line.as_str(), why.as_str()))
+        })
         .collect();
     eprintln!(
         "{} of {} GOJAMs failed, as they should, among them {failed:?}",
         swept.failures.len(),
         swept.sweep.cycles.len()
     );
+    // Code 1 is WATCH seeing the three `var`s disagree: a torn publish, not some other failure.
+    let torn = "ended in `goto $tests::fail(code: 1)`";
     assert!(
-        failed.iter().any(|line| line.starts_with("restart-at: PAIR.run.save")),
-        "no restart-at line in PAIR's end save failed without the save-pending check: {:?}",
-        swept.restart_at
+        failed
+            .iter()
+            .any(|(line, why)| line.starts_with("restart-at: PAIR.run.save") && why.starts_with(torn)),
+        "no restart-at line in PAIR's end save left the `var`s torn without the save-pending check: {failed:?}"
     );
 }
 

@@ -7,7 +7,9 @@
 // agree each time it runs: tasks don't interrupt each other, so it reads all three between two of
 // PAIR's runs. (A job couldn't: PAIR can run between two of its reads, as semantics 8.3 says.)
 // MAIN checks that nothing disagreed and that PAIR ran three times (a run a restart made count
-// twice would leave four), and disarms WATCH, since the run ends only when nothing is left armed. The sweep GOJAMs at every instruction of PAIR's run and save.
+// twice would leave four), and disarms WATCH, since the run ends only when nothing is left armed.
+// The sweep GOJAMs at each address of PAIR's run and save at least once (every instruction under
+// MOONSHOT_SWEEP=full), and at each `restart-at` line below.
 // restart-at: PAIR.run.entry, hit 2    # due, copies loaded
 // restart-at: PAIR.run.body, hit 2    # all three stored, not yet saved
 // restart-at: PAIR.run.save, hit 1, after 4 cycles    # mid end save, stamp crossing the word
