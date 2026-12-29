@@ -215,12 +215,15 @@ and their resumes land in other banks.
 Every word the compiler allocates is in one of five classes, by what it must survive:
 
 - **Permanent**: never overlaid. A job's resume, save-pending and count words, and its wake entry
-  (the runtime writes it in ended rows, 4.3). Task timer entries. `JSAVE`. Each `var`. The test
+  (4 words: its due time, armed word and link, which the runtime writes in ended rows and through
+  its neighbours' links, 4.3). Task timer entries. `JSAVE`. Each `var`. The test
   words.
 - **Restart-live**: read after a GOJAM. A state's saved parameters, from the save that enters the
   state until the next save commits. The staging words, from their first write to the end of the
-  save that reads them. An arm's in-place captures, from the `goto … then` save until the arm's
-  last read of them.
+  save that reads them. An arm's in-place captures, from their write, since the `goto … then`
+  counts as a read of every capture of its site, until the save that leaves the last arm reading
+  them (the last arm of a hand-on chain): a GOJAM inside an arm reruns it from its entry, and it
+  reads them again.
 - **Save input**: a word a save routine reads, such as a goto argument's source in the old state
   (lower.rs copies each argument straight from it). `REDOSAVS` reruns the save from the top after
   a GOJAM, so the word is live from its last write through the end of the save.
@@ -255,8 +258,8 @@ Two words may share an address unless they interfere. They interfere when:
    another's, except where a save reads one and writes the other (save inputs against the
    target's parameters, so `goto t(a: 7, b: y)` never gives `t.a` the word of the old state's
    `y`), and except captures: an arm's captures interfere with every body of the job that can run
-   between the `goto … then` and the arm's last read (the wait or target state and every sub they
-   call). The jobs proposal's "one union across a job's states" is this, with those exceptions.
+   while they are live (4.1): the wait or target state, the states it reaches through its own
+   nested `then`s, the arm itself, and every sub any of them calls. The jobs proposal's "one union across a job's states" is this, with those exceptions.
 2. **Sub workspaces along the call graph**, within a context: a sub interferes with every body on
    a call chain through it, and with every capture live while it runs (rule 1). Recursion is
    already an error, so the graph is a DAG and the workspaces stack: a sub goes above the highest
@@ -267,8 +270,9 @@ Two words may share an address unless they interfere. They interfere when:
    stretches never overlap, and a GOJAM in one drops it.
 4. **The interrupt context against any job:** everything interferes: a task can pre-empt a job at
    any instruction with interrupts on. Within the interrupt context, tasks run one at a time to
-   their end, so every task's workspace words are transient (a task reloads what it needs at each
-   run) and overlay along the call graph, as one context. Task timer entries are permanent.
+   their end, so a task's workspace words are transient (a task reloads what it needs at each
+   run) and overlay along the call graph, as one context, except its working copies: the task's
+   end save reads them, so they are save inputs. Task timer entries are permanent.
 5. **Two job contexts no program lists together** (each in some program, their programs
    disjoint): their slots' core words, staging and workspaces don't interfere. Their permanent
    words stay their own, the wake entry included. `MAIN`, and any job in no program, runs beside
@@ -297,10 +301,20 @@ The compiler **assumes**, and says so in the report's trusted list (semantics 12
   - a row whose resume word is 0 is never dispatched;
   - `SELECTP` and the abort path stop a row before any row they start can run, and starts write
     only the started row's resume word and `NEWJOB`;
+  - when a GOJAM drops a pending save (`ABTFIN`, the abort path after a restart limit), every row
+    outside the selected program has been stopped before any job runs. Today it isn't: `SELECTP`
+    starts the new program's rows before it stops the old one's, a GOJAM mid-walk with `MAIN` at
+    its restart limit drops the save, and if `SELPROG` is now an abort program `ABTFIN` calls no
+    `SELECTP`, so an old row and a new one both run on overlaid words. 4m-3 makes `ABTFIN`
+    re-apply `SELPROG` (call `SELECTP`) whenever it drops a save, with a runtime test of exactly
+    that GOJAM;
   - the runtime writes a slot only here: `JOBIN`/`JOBOUT` the running job's core set; `ENDROW`
     (from `SELECTP`, `JOBSTOP` and the abort path) an ended row's `JWORD`, `JCOUNT`, `SLARMED`,
-    and its wake entry's link through `TMRUNLK`; `RSTEMPTY`, on every restart, `SLARMED` and
-    `SLLINK` in every row; the restart walk the resumed jobs' `LOC` and `BANKSET`.
+    and its wake entry's link through `TMRUNLK`; `JOBSLEEP`/`SLEEPJOB` the sleeping row's wake
+    entry; `TMRLINK` and `TMRUNLK` the links of the wake entries either side; `JOBWAKE` and timer
+    expiry the woken row's `SLARMED` and link; `RSTEMPTY`, on every restart, `SLARMED` and
+    `SLLINK` in every row; the restart walk (`FRSJLOOP`) the resumed jobs' `LOC` and `BANKSET`,
+    stepping by `SLSIZE`, so it moves to per-row slot sizes when slots shrink (4.5).
 - **an `@asm` block** reads and writes only the operands it declares;
 - **the Luminary code** in runtime/ touches only the runtime's words.
 
@@ -385,7 +399,7 @@ tests/programs/restart/; those not there today move or get a swept twin.
 | captures (rule 1, 2) | verifier | exits_hand_on with a target that calls a sub with temporaries, swept |
 | subs along the call graph (rule 2) | verifier; call graph acyclic | call_chain, and a chain whose callee could take a caller's live temporary, swept |
 | transients across jobs (rule 3) | verifier | two jobs calling one yield-free sub, each holding a yield-live temporary across a loop-head yield, swept |
-| interrupt context (rule 4) | verifier | a task pre-empting a job inside a sub with temporaries, swept |
+| interrupt context (rule 4) | verifier | a task pre-empting a job inside a sub with temporaries, swept; a task writing a var, its working copy a save input, swept; task_check_abort moved to restart/, an abort from the interrupt context, swept |
 | across programs (rule 5) | verifier; runtime contract | select_once, abort_once, and select_stops moved to restart/: a select and an abort between overlaid jobs, one asleep |
 | slot size (4.5) | LIR verifier: nothing live in A, L, Q or `MPAC` at a basic-code switch | a multi-job program whose jobs use `MPAC`-based intrinsics either side of a yield |
 | save routines set `EBANK` (4.6) | LIR verifier | a job outside E3, swept |
@@ -409,7 +423,10 @@ with tests of their own.
 **The runtime contract** gets runtime tests (hand-written `tests/runtime/*.agc`), each with a
 mutation that must fail: a `JOBSTART` that ignores membership; a `SELECTP` that starts a row
 before stopping its overlay partner; an ended row sharing core words with an armed row, then
-`JOBSTOP` and `SELECTP` on the ended row, after which the armed row must still wake.
+`JOBSTOP` and `SELECTP` on the ended row, after which the armed row must still wake; a row whose
+resume word is 0, with `NEWJOB` set for it, which must not run; and the GOJAM inside `SELECTP`
+of 4.3, with `MAIN` at its restart limit and an abort program selected, after which no row of the
+old program may run.
 
 ## 6. The memory report
 
@@ -464,7 +481,7 @@ Decided 29 Dec, as recommended:
 1. **Erasable overlay is step 4m, right after 4b**, not phase 8a.
 2. **Hot-path scheduler code may leave fixed-fixed for bank 01 behind stubs**, as Luminary's did,
    to make room for the interpreter's 937 words. In 6a, not 4b; 4b only reports the free words.
-3. **Jobs overlay across programs** (rule 5), with each row's wake entry permanent and the
+3. **Jobs overlay across programs** (rule 5), with each row's 4-word wake entry permanent and the
    runtime's slot writes in its contract (4.3).
 4. **The overlay verifier runs in release builds too**, unlike the other verifiers (verify.rs
    62-72): the saving rests on it, and it costs compile time only.
