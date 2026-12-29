@@ -35,7 +35,7 @@ use syntax::{Code, Diagnostic, Diagnostics, FileId, SourceMap, diagnostic::rende
 
 use crate::{
     hir::Hir,
-    layout::{Erasable, Layout},
+    layout::{Erasable, Frames, Layout},
     lir::Lir,
     mir::Mir,
     resolve::ParsedFile,
@@ -74,6 +74,10 @@ pub struct Options {
     /// with room after the last one's, so that nearly every goto and call is far. For tests: a
     /// program that fits fits this way too.
     pub spread_banks: bool,
+    /// Poisons the workspaces (`verify::overlay::poison`): each body's entry writes a poison
+    /// value over the words of its workspace that aren't live there. For tests: a broken overlay
+    /// then reads poison at once. The test suite runs every program this way.
+    pub poison: bool,
 }
 
 /// A layer `--dump` can print.
@@ -111,6 +115,7 @@ pub struct Compilation {
     yields: Option<analysis::yields::Yields>,
     lir: Option<Lir>,
     placement: Option<banks::Placement>,
+    frames: Option<Frames>,
     assembly: Option<String>,
     points: Vec<points::RestartPoint>,
 }
@@ -172,6 +177,12 @@ impl Compilation {
         usage
     }
 
+    /// Where each workspace is in `FRAMES`, if the program compiled.
+    #[must_use]
+    pub fn frames(&self) -> Option<&Frames> {
+        self.frames.as_ref()
+    }
+
     /// The LIR, if the compiler got as far as building it.
     #[must_use]
     pub fn lir(&self) -> Option<&Lir> {
@@ -197,6 +208,7 @@ impl Compilation {
             mir,
             returns,
             lir,
+            self.frames.as_ref()?,
             report::quiet_loops(
                 mir,
                 self.roots.as_ref()?,
@@ -238,6 +250,7 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         yields: None,
         lir: None,
         placement: None,
+        frames: None,
         assembly: None,
         points: Vec::new(),
     };
@@ -364,6 +377,10 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     c.yields = Some(yields);
     let Ok(mut lir) = lowered else { return };
     verified(|| lir.verify());
+    if options.poison {
+        verify::overlay::poison(&mut lir);
+        verified(|| lir.verify());
+    }
     let mut placement = match banks::place(&lir, options.spread_banks) {
         Ok(placement) => placement,
         Err(full) => {
@@ -375,8 +392,9 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     placement.apply(&mut lir);
     verified(|| lir.verify());
     verified(|| placement.verify(&lir));
-    if let Some(past) = Erasable::first_past_the_end(&lir) {
-        let erasable = Erasable::of(&lir);
+    let frames = Frames::sequential(&lir);
+    if let Some(past) = Erasable::first_past_the_end(&lir, &frames) {
+        let erasable = Erasable::of(&lir, &frames);
         let body = &lir.instances[past];
         c.diagnostics.emit(
             Diagnostic::error(
@@ -395,7 +413,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
             ))
             .with_note(format!(
                 "by root: {}",
-                Erasable::by_root(&lir)
+                Erasable::by_root(&lir, &frames)
                     .iter()
                     .map(|e| format!("{} {} words", report::root_name(&e.root, &c.interner, "`"), e.total()))
                     .collect::<Vec<_>>()
@@ -405,11 +423,17 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         c.lir = Some(lir);
         return;
     }
-    let layout = Layout::new(&lir, &placement);
+    // Unlike the other verifiers, this one runs in every build: the overlay rests on it.
+    if let Err(errors) = verify::overlay::check(&lir, &frames) {
+        let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        panic!("compiler bug: the overlay is wrong:\n  {}", list.join("\n  "));
+    }
+    let layout = Layout::new(&lir, &placement, frames.clone());
     c.assembly = Some(emit::emit(&lir, &layout, &placement, &c.sources, &c.interner));
     c.points = points::restart_points(mir, &lir, &layout, &c.interner);
     c.lir = Some(lir);
     c.placement = Some(placement);
+    c.frames = Some(frames);
 }
 
 /// E0819: the program's code doesn't fit in fixed memory.

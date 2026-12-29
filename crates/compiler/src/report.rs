@@ -21,7 +21,7 @@ use crate::{
     },
     exits::Returns,
     hir::{Guard, Hir},
-    layout::{Erasable, RootErasable, RootName},
+    layout::{Erasable, Frames, RootErasable, RootName},
     lir::Lir,
     mir::{BodyId, Mir},
     symbol::Interner,
@@ -268,6 +268,7 @@ impl Report {
         mir: &Mir,
         returns: Vec<ReturnArea>,
         lir: &Lir,
+        frames: &Frames,
         quiet_loops: Vec<QuietLoopLine>,
         fixed: Fixed,
         interner: &Interner,
@@ -313,8 +314,8 @@ impl Report {
             checks: checks.into_iter().map(|(_, line)| line).collect(),
             removed,
             returns,
-            erasable: Erasable::of(lir),
-            by_root: Erasable::by_root(lir)
+            erasable: Erasable::of(lir, frames),
+            by_root: Erasable::by_root(lir, frames)
                 .iter()
                 .map(|e| RootErasableLine::of(e, interner))
                 .collect(),

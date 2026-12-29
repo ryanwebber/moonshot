@@ -82,12 +82,17 @@ fn generated_programs_match_the_model() {
 
 /// The program from `seed`: with fewer cases, if that's what it takes to fit in fixed memory. Its
 /// cases are one state, which goes in one bank, and a seed with many guarded divisions can be
-/// bigger than that (E0819).
+/// bigger than that (E0819). It must fit as the largest build `common::check_program` makes of it,
+/// poisoned and in verification mode.
 fn program(seed: u64) -> String {
     let mut shape = SHAPE;
     loop {
         let source = Program::generate(seed, shape).test_program(|fault| compiler::alarm::Check::from(fault).code());
-        let options = moonshot::Options::default();
+        let options = moonshot::Options {
+            verify_analyses: true,
+            spread_banks: true,
+            poison: true,
+        };
         let compilation = moonshot::compile_source("generated.moon", &source, options);
         let fits = !compilation.diagnostics().iter().any(|d| d.code == syntax::Code::FixedFull);
         if fits || shape.cases == 1 {

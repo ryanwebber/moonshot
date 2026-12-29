@@ -9,7 +9,7 @@ use syntax::{SourceMap, Span, index::Idx};
 use crate::{
     banks::{Bank, Placement, Unit},
     hir::GlobalId,
-    layout::{Layout, SLOT_WORDS, TASK_WORDS, pool_label},
+    layout::{FRAMES, Layout, SLOT_WORDS, TASK_WORDS, pool_label},
     lir::{self, Context, FrameSlot, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer, words_text},
     mir::BodyKind,
     symbol::Interner,
@@ -23,8 +23,19 @@ pub fn emit(lir: &Lir, layout: &Layout, placement: &Placement, sources: &SourceM
         sources,
         bank: 0o03,
     };
+    // Every workspace's words are in one pool: each part's comment says where.
     let mut data = String::new();
-
+    let words = layout.frames.words as usize;
+    data.push('\n');
+    if words == 0 {
+        line(&mut data, Some(FRAMES), "EQUALS\t\t# EVERY WORKSPACE: NONE");
+    } else {
+        line(
+            &mut data,
+            Some(FRAMES),
+            &format!("{}\t\t# EVERY WORKSPACE: {words} WORDS", erase(words)),
+        );
+    }
     for (id, body) in lir.instances.iter_enumerated() {
         let what = match body.kind {
             BodyKind::State => "STATE",
@@ -37,41 +48,22 @@ pub fn emit(lir: &Lir, layout: &Layout, placement: &Placement, sources: &SourceM
         let start = data.len();
         let _ = write!(data, "# WORKSPACE :: {what} {} ({place})", interner.get(body.name));
         end_line(&mut data, start);
-        let ws = &layout.workspaces[id];
-        // Each part of the frame, with how many words it takes.
-        let mut parts = Vec::new();
-        if let Some(header) = body.frame.header {
-            parts.push((
-                FrameSlot::ReturnAddress,
-                header.ret_address_words(),
-                if header.far {
-                    "RETURN BANK AND ADDRESS"
-                } else {
-                    "RETURN ADDRESS"
-                }
-                .to_string(),
-            ));
-            if header.ret_words > 0 {
-                parts.push((FrameSlot::ReturnValue, header.ret_words, "RETURN VALUE".to_string()));
-            }
-        }
-        for (slot, info) in body.frame.slots.iter_enumerated() {
-            parts.push((FrameSlot::Mir(slot), info.words, slot_text(info.what, interner)));
-        }
-        if body.frame.scratch > 0 {
-            parts.push((FrameSlot::Scratch, body.frame.scratch, "SCRATCH".to_string()));
-        }
-        // The label goes on the first word; a part of no words (an arm's parameter read in place,
-        // from its caller's workspace) is only a comment.
-        let mut label = Some(ws.label.as_str());
-        for (slot, words, what) in &parts {
-            if *words == 0 {
-                line(&mut data, None, &format!("# {what}, READ IN PLACE"));
-                continue;
-            }
-            let label = label.take();
-            let erase = erase(usize::from(*words));
-            line(&mut data, label, &format!("{erase}\t\t# {what} (+{})", ws.offset(*slot)));
+        let ws = &layout.frames.workspaces[id];
+        for &(slot, at, words) in &ws.parts {
+            let what = match slot {
+                FrameSlot::ReturnAddress if body.frame.header.is_some_and(|h| h.far) => "RETURN BANK AND ADDRESS".to_string(),
+                FrameSlot::ReturnAddress => "RETURN ADDRESS".to_string(),
+                FrameSlot::ReturnValue => "RETURN VALUE".to_string(),
+                FrameSlot::Mir(s) => slot_text(body.frame.slots[s].what, interner),
+                FrameSlot::Scratch => "SCRATCH".to_string(),
+            };
+            // A part of no words is an arm's parameter, read in place from its caller's workspace.
+            let text = match words {
+                0 => format!("# {what}, READ IN PLACE"),
+                1 => format!("# {what}: {}", address(FRAMES, at as usize)),
+                n => format!("# {what}: {}, {n} WORDS", address(FRAMES, at as usize)),
+            };
+            line(&mut data, None, &text);
         }
     }
 
@@ -586,10 +578,7 @@ impl Emitter<'_> {
     fn operand(&self, operand: &Operand) -> String {
         match operand {
             Operand::None => String::new(),
-            Operand::Slot(slot) => {
-                let (label, offset) = self.layout.place(*slot);
-                address(label, offset as usize)
-            }
+            Operand::Slot(slot) => address(FRAMES, self.layout.place(*slot) as usize),
             Operand::Label(label) => self.label(label),
             Operand::Const(k) => address(&pool_label("CONSTS", self.bank), self.pools().consts[k] as usize),
             Operand::L => "L".to_string(),

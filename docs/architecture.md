@@ -618,7 +618,7 @@ removes something or claims something has a dynamic counterpart that the test su
 | range analysis removed a check | **verification mode** (`--verify-analyses`): removed checks are compiled as traps that raise a distinctive alarm. Every test runs in this mode too; a trap firing is a compiler bug. |
 | WCET bound | the harness measures each segment on yaAGC; measured > static fails the test |
 | one writer, contexts | in verification mode, writes to shared data and outputs go through a tagged path that records the context; the harness checks the log against the writer table |
-| overlay is safe | verification mode fills each overlaid region with a pattern on entry; reading the pattern traps |
+| overlay is safe | the overlay verifier proves it in every build; tests also run poisoned (`--poison`): each body's entry writes a poison value over the workspace words not live there, so a word wrongly shared reads as poison |
 | a save is atomic | the restart sweep (section 11) |
 | a runtime cost declaration | measured on yaAGC by a harness test |
 
@@ -631,6 +631,15 @@ whole, and its other edge goes through a trap that raises 03077, then goes on wh
 (or to `EXIT`, if the analysis found no path to that block, which isn't compiled). The programs
 test runs every program that runs a second time in this mode, against the same header, and so
 does the differential test.
+
+*As built (step 4m-1):* the overlay verifier (`verify::overlay`, memory.md 4.3) runs in every
+build, release too, after the workspaces get their offsets in `FRAMES`: it works out from the
+final LIR alone which workspace words are live where, counting what a restart, a save routine or
+a yield reads, and refuses two words at one offset that are live at once, or in different
+contexts. `Options::poison` (`--poison`) writes `52525` at each body's entry over each word of its
+workspace not live there; it runs before placement, which counts its code. The programs test runs
+every program poisoned, and its restart sweeps too; under `MOONSHOT_SWEEP=full` it also runs each
+program unpoisoned.
 
 **3. Differential testing against the reference model.** `agc::arith` is a precise Rust model of
 ones'-complement `sp`/`dp` arithmetic, scaling, saturation, −0, and the interpreter's operations.

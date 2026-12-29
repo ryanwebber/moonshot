@@ -5,7 +5,7 @@
 //   - drops `@budget`, `@deadline`, `@load_limit` and `@background` (timing is phase 5).
 //   - reads the radar, the ROD switch and the throttle through test subs, where 16.5 has
 //     `$lr::velocity_z`, `$lm::rod_clicks` and `$dps::set_thrust` (bindings to hardware come
-//     later): `velocity_z` has no data for its first 25 samples, then 0.75 m/s; `rod_clicks`
+//     later): `velocity_z` has no data for its first 35 samples, then 0.75 m/s; `rod_clicks`
 //     reads a total that the task CREW counts up to 10, one click every 3 cs; `set_thrust` keeps
 //     the command in `thrust`, and `safe_thrust`, P66_SAFING's, in `safe`, since a `var` has one
 //     writer.
@@ -26,7 +26,7 @@ type Rate   = sp<B9, m/s>;
 type Cmd    = Rate in -10.0m/s .. 1.0m/s;
 type Accel  = sp<B4, m/s2>;
 type Thrust = sp<B16, N> in 4_500.0N .. 27_000.0N;
-type Count  = int in 0 .. 25;
+type Count  = int in 0 .. 35;
 
 const CLICK:   sp<B0, m/s> = ~0.3048m/s;
 const INV_TAU: sp<B0, Hz>  = ~0.6667Hz;
@@ -42,7 +42,7 @@ var thrust: Thrust = 4_500.0N;    // ROD_GUIDANCE's, through set_thrust
 var safe: Thrust = 27_000.0N;     // P66_SAFING's, through safe_thrust
 
 sub velocity_z() -> Option<Rate> {
-    if samples < 25 {
+    if samples < 35 {
         samples = saturate((samples + 1) as Count);
         return None;
     }

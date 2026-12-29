@@ -40,7 +40,7 @@ cargo test
   named after the job, `ROD.hold.entry`, and a module-level state reached from a job other than
   `MAIN` is that job's copy, `ROD::shared.entry`; arms are `caller.then.exit`.
   Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
-  also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run many times from power-up to `EXIT`, each
+  also swept, poisoned (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run many times from power-up to `EXIT`, each
   with a GOJAM at one instruction, it must still meet its `expect:` lines (or end in `$tests::pass`). Which instructions
   is below ([Restart sweeps](#restart-sweeps)); the GOJAM of each `restart-at:` line is always one of them, so the
   hand-picked lines can't drift out of the sweep when codegen moves them. Keep restart programs short in cycles: a
@@ -63,9 +63,12 @@ cargo test
   Each run prints the cycle at which it reached `EXIT` and writes it to
   `target/tmp/cycles/<name>.txt`. On failure the program's directory (assembly, listing, rope,
   I/O log) is kept and its path printed, with the debugger transcript. Each program is also
-  compiled twice, and the two outputs must be identical. A program that runs is run a second
-  time compiled with `--verify-analyses` (architecture 10), and must meet its header the same
-  way: alarm 03077 there means range analysis removed a check, or decided a branch, wrongly.
+  compiled twice, and the two outputs must be identical. Its runs are compiled with `--poison`
+  (architecture 10): each body's entry writes `52525` over the workspace words not live there,
+  so a word the overlay shared wrongly reads as poison; under `MOONSHOT_SWEEP=full` it's run
+  unpoisoned too. A program that runs is run a second time compiled with `--verify-analyses`
+  (architecture 10) as well, and must meet its header the same way: alarm 03077 there means
+  range analysis removed a check, or decided a branch, wrongly.
 - **`crates/harness/tests/yaagc_patches.rs`**: one or more tests per yaAGC patch, on small
   hand-written programs in `crates/harness/tests/agc/`. Each fails on an unpatched yaAGC.
 - **`crates/harness/tests/arith_machine.rs`**: `agc::arith::machine` against yaAGC. One program

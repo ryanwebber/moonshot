@@ -459,6 +459,11 @@ value is outside every ranged type where one exists (not `37777`, which is `int`
 Words the runtime writes aren't poisoned; that is why the runtime's slot writes are a contract
 with tests of their own.
 
+*As built (4m-1):* poisoning is an option of its own, `--poison` (`Options::poison`), not part of
+`--verify-analyses`, so that the swept code has no traps in it; the programs test turns it on for
+every run and sweep. It poisons every word of a workspace not live at the body's entry, shared or
+not, which costs two instructions a word: the differential test sizes its programs poisoned.
+
 **The runtime contract** gets runtime tests (hand-written `tests/runtime/*.agc`), each with a
 mutation that must fail: a `JOBSTART` that ignores membership; a `SELECTP` that starts a row
 before stopping its overlay partner; an ended row sharing core words with an armed row, then

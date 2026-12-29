@@ -4,13 +4,16 @@
 //!
 //! A sub's workspace is its return address, its return value (if it has one), then its MIR slots
 //! in order, parameters first, then the scratch words lowering uses. A state's is just its slots and
-//! scratch, since it's never called. Each part takes as many words as its type needs. There's no
-//! overlay yet: every workspace is its own.
+//! scratch, since it's never called. Each part takes as many words as its type needs.
+//!
+//! Every workspace's parts are in one pool, `FRAMES`, each at its own offset there ([`Frames`]),
+//! so that parts that never hold a value at once can share words. Nothing shares yet: each part
+//! has words of its own. The overlay verifier (crate::verify::overlay) checks the offsets.
 //!
 //! All of it goes in the program's unswitched erasable, after the template's test words and the
 //! scheduler's words: [`Erasable`] counts it, and more than fits is an error (E0818).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use agc::arith::Words;
 use syntax::index::{Idx, IndexVec};
@@ -39,7 +42,7 @@ pub struct Erasable {
     /// staged requests, each task's timer entry, the tasks' staged requests, and the interrupt
     /// context's save-pending word.
     pub scheduler: u32,
-    /// Every state's and sub's workspace, arms' and waits' too.
+    /// Every state's and sub's workspace, arms' and waits' too: the words of `FRAMES`.
     pub workspaces: u32,
     /// Each module-level `var`, and its writer's working copy of it.
     pub vars: u32,
@@ -59,7 +62,7 @@ pub enum RootName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootErasable {
     pub root: RootName,
-    /// The workspaces of its copies of states and subs.
+    /// The words of `FRAMES` its copies of states and subs take.
     pub workspaces: u32,
     /// A job's resume word, save-pending word, restart count, slot and staged requests; the
     /// tasks' timer entries and staged requests.
@@ -82,11 +85,11 @@ impl Erasable {
     pub const AVAILABLE: u32 = (agc::runtime::PROGRAM_ERASABLE.end - agc::runtime::PROGRAM_ERASABLE.start) as u32;
 
     #[must_use]
-    pub fn of(lir: &Lir) -> Self {
+    pub fn of(lir: &Lir, frames: &Frames) -> Self {
         Erasable {
             tests: Self::TESTS,
-            scheduler: 1 + Self::by_root(lir).iter().map(|root| root.scheduler).sum::<u32>(),
-            workspaces: lir.instances.iter().map(|body| body.frame.words()).sum(),
+            scheduler: 1 + Self::by_root(lir, frames).iter().map(|root| root.scheduler).sum::<u32>(),
+            workspaces: frames.words,
             vars: lir
                 .globals
                 .iter()
@@ -102,13 +105,15 @@ impl Erasable {
 
     /// Each job's part, in job table order, then the tasks', if there are tasks.
     #[must_use]
-    pub fn by_root(lir: &Lir) -> Vec<RootErasable> {
+    pub fn by_root(lir: &Lir, frames: &Frames) -> Vec<RootErasable> {
         let workspaces = |context| {
-            lir.instances
-                .iter()
-                .filter(|body| body.context == context)
-                .map(|body| body.frame.words())
-                .sum()
+            let words: BTreeSet<u32> = lir
+                .instances
+                .iter_enumerated()
+                .filter(|(_, body)| body.context == context)
+                .flat_map(|(id, _)| frames.workspaces[id].words())
+                .collect();
+            u32::try_from(words.len()).expect("a pool's worth")
         };
         let copies = |of: &dyn Fn(Writer) -> bool| {
             lir.globals
@@ -132,16 +137,18 @@ impl Erasable {
         jobs.chain(tasks).collect()
     }
 
-    /// The first instance whose workspace doesn't fit, if one doesn't: workspaces go in instance
-    /// order after the rest.
+    /// The instance whose workspace is the first not to fit, if one doesn't: the one with the
+    /// lowest word past the end. `FRAMES` goes after the rest.
     #[must_use]
-    pub fn first_past_the_end(lir: &Lir) -> Option<InstanceId> {
-        let before = Self::of(lir);
-        let mut used = before.tests + before.scheduler + before.vars;
-        lir.instances.iter_enumerated().find_map(|(id, body)| {
-            used += body.frame.words();
-            (used > Self::AVAILABLE).then_some(id)
-        })
+    pub fn first_past_the_end(lir: &Lir, frames: &Frames) -> Option<InstanceId> {
+        let before = Self::of(lir, frames);
+        let room = Self::AVAILABLE.saturating_sub(before.tests + before.scheduler + before.vars);
+        frames
+            .workspaces
+            .iter_enumerated()
+            .filter_map(|(id, ws)| ws.words().filter(|&w| w >= room).min().map(|w| (w, id)))
+            .min()
+            .map(|(_, id)| id)
     }
 }
 
@@ -167,14 +174,42 @@ pub struct Layout {
     /// The name of each block and local label something jumps to, numbered through the program.
     /// Labels at one place share a name.
     pub labels: HashMap<Label, String>,
-    pub workspaces: IndexVec<InstanceId, Workspace>,
+    pub frames: Frames,
     /// Each bank's pools, by the bank's number.
     pub pools: HashMap<Bank, Pools>,
 }
 
+/// The label of the pool of every workspace's words.
+pub const FRAMES: &str = "FRAMES";
+
+/// Where each instance's workspace is in `FRAMES`, and how many words that takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frames {
+    pub workspaces: IndexVec<InstanceId, Workspace>,
+    pub words: u32,
+}
+
+impl Frames {
+    /// Each workspace after the last, in instance order: nothing shares a word.
+    #[must_use]
+    pub fn sequential(lir: &Lir) -> Self {
+        let mut words = 0;
+        let workspaces = lir
+            .instances
+            .iter()
+            .map(|body| {
+                let ws = Workspace::new(words, &body.frame);
+                words += body.frame.words();
+                ws
+            })
+            .collect();
+        Frames { workspaces, words }
+    }
+}
+
+/// A workspace: the offset in `FRAMES` of each part of a frame, and the frame's sizes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
-    pub label: String,
     /// The return address's offset, for a sub.
     pub ret_address: Option<u32>,
     /// The return value's offset, for a sub that returns one.
@@ -183,14 +218,15 @@ pub struct Workspace {
     pub slots: IndexVec<SlotId, u32>,
     /// The scratch words' offset, if the frame has any.
     pub scratch: Option<u32>,
-    pub words: u32,
+    /// Each part's offset, as in [`Workspace::offset`], and its words.
+    pub parts: Vec<(FrameSlot, u32, u8)>,
 }
 
 impl Workspace {
-    /// Offsets as a running sum of the frame's parts.
+    /// Offsets as a running sum of the frame's parts, from `base`.
     #[must_use]
-    pub fn new(label: String, frame: &Frame) -> Self {
-        let mut next = 0;
+    pub fn new(base: u32, frame: &Frame) -> Self {
+        let mut next = base;
         let mut place = |words: u32| {
             let at = next;
             next += words;
@@ -206,14 +242,37 @@ impl Workspace {
         };
         let slots = frame.slots.iter().map(|s| place(u32::from(s.words))).collect();
         let scratch = (frame.scratch > 0).then(|| place(u32::from(frame.scratch)));
-        Workspace {
-            label,
+        let mut ws = Workspace {
             ret_address,
             ret_value,
             slots,
             scratch,
-            words: next,
+            parts: Vec::new(),
+        };
+        ws.parts = frame_parts(frame)
+            .map(|(slot, words)| (slot, ws.offset(slot), words))
+            .collect();
+        ws
+    }
+
+    /// Gives `slot` the words from `offset` on.
+    pub fn move_part(&mut self, slot: FrameSlot, offset: u32) {
+        match slot {
+            FrameSlot::ReturnAddress => self.ret_address = Some(offset),
+            FrameSlot::ReturnValue => self.ret_value = Some(offset),
+            FrameSlot::Mir(s) => self.slots[s] = offset,
+            FrameSlot::Scratch => self.scratch = Some(offset),
         }
+        for part in &mut self.parts {
+            if part.0 == slot {
+                part.1 = offset;
+            }
+        }
+    }
+
+    /// The words of `FRAMES` it takes.
+    pub fn words(&self) -> impl Iterator<Item = u32> + '_ {
+        self.parts.iter().flat_map(|&(_, at, words)| at..at + u32::from(words))
     }
 
     /// A slot's offset. The LIR verifier has checked the slot is in the frame.
@@ -225,15 +284,28 @@ impl Workspace {
             FrameSlot::Mir(s) => self.slots.get(s).copied(),
             FrameSlot::Scratch => self.scratch,
         };
-        offset.unwrap_or_else(|| panic!("compiler bug: {slot:?} isn't in {}", self.label))
+        offset.unwrap_or_else(|| panic!("compiler bug: {slot:?} isn't in the frame"))
     }
+}
+
+/// A frame's parts in order, with their words: the return address and value, the MIR slots
+/// (those of no words too: an arm's parameters read in place), the scratch words.
+pub fn frame_parts(frame: &Frame) -> impl Iterator<Item = (FrameSlot, u8)> + '_ {
+    let header = frame.header.into_iter().flat_map(|h| {
+        let rv = (h.ret_words > 0).then_some((FrameSlot::ReturnValue, h.ret_words));
+        [Some((FrameSlot::ReturnAddress, h.ret_address_words())), rv]
+            .into_iter()
+            .flatten()
+    });
+    let slots = frame.slots.iter_enumerated().map(|(s, info)| (FrameSlot::Mir(s), info.words));
+    let scratch = (frame.scratch > 0).then_some((FrameSlot::Scratch, frame.scratch));
+    header.chain(slots).chain(scratch)
 }
 
 impl Layout {
     #[must_use]
-    pub fn new(lir: &Lir, placement: &Placement) -> Self {
+    pub fn new(lir: &Lir, placement: &Placement, frames: Frames) -> Self {
         let mut entries = IndexVec::new();
-        let mut workspaces = IndexVec::new();
         let mut labels = HashMap::new();
         let mut named = 0;
         let mut checkpoints = 0;
@@ -246,7 +318,6 @@ impl Layout {
                 BodyKind::Run => 'R',
             };
             entries.push(format!("{prefix}{:07X}", id.index()));
-            workspaces.push(Workspace::new(format!("W{:07X}", id.index()), &body.frame));
             // Labels with no instruction between them mark one place, so they share a name:
             // yaYUL takes one label a line.
             let mut here: Option<String> = None;
@@ -305,7 +376,7 @@ impl Layout {
         Layout {
             entries,
             labels,
-            workspaces,
+            frames,
             pools,
         }
     }
@@ -319,11 +390,10 @@ impl Layout {
         }
     }
 
-    /// Where a word of a frame is: its workspace's label and its offset there.
+    /// Where a word of a frame is: its offset in `FRAMES`.
     #[must_use]
-    pub fn place(&self, slot: SlotRef) -> (&str, u32) {
-        let ws = &self.workspaces[slot.instance];
-        (&ws.label, ws.offset(slot.slot) + u32::from(slot.word))
+    pub fn place(&self, slot: SlotRef) -> u32 {
+        self.frames.workspaces[slot.instance].offset(slot.slot) + u32::from(slot.word)
     }
 }
 
@@ -353,7 +423,7 @@ mod tests {
     #[test]
     fn a_sub_has_its_return_address_and_value_first() {
         let ws = Workspace::new(
-            "W".into(),
+            0,
             &frame(
                 Some(CallHeader {
                     ret_words: 1,
@@ -365,13 +435,13 @@ mod tests {
         assert_eq!(ws.offset(FrameSlot::ReturnAddress), 0);
         assert_eq!(ws.offset(FrameSlot::ReturnValue), 1);
         assert_eq!((ws.offset(slot(0)), ws.offset(slot(1))), (2, 3));
-        assert_eq!(ws.words, 4);
+        assert_eq!(ws.words().count(), 4);
     }
 
     #[test]
     fn a_sub_with_no_value_has_no_return_value_word() {
         let ws = Workspace::new(
-            "W".into(),
+            0,
             &frame(
                 Some(CallHeader {
                     ret_words: 0,
@@ -382,21 +452,21 @@ mod tests {
         );
         assert_eq!(ws.ret_value, None);
         assert_eq!(ws.offset(slot(0)), 1);
-        assert_eq!(ws.words, 2);
+        assert_eq!(ws.words().count(), 2);
     }
 
     #[test]
     fn a_state_has_no_header() {
-        let ws = Workspace::new("W".into(), &frame(None, &[1, 1]));
+        let ws = Workspace::new(0, &frame(None, &[1, 1]));
         assert_eq!(ws.ret_address, None);
         assert_eq!(ws.offset(slot(0)), 0);
-        assert_eq!(ws.words, 2);
+        assert_eq!(ws.words().count(), 2);
     }
 
     #[test]
     fn offsets_are_a_running_sum_of_sizes() {
         let ws = Workspace::new(
-            "W".into(),
+            0,
             &frame(
                 Some(CallHeader {
                     ret_words: 2,
@@ -407,12 +477,12 @@ mod tests {
         );
         assert_eq!(ws.offset(FrameSlot::ReturnValue), 1);
         assert_eq!((ws.offset(slot(0)), ws.offset(slot(1)), ws.offset(slot(2))), (3, 5, 6));
-        assert_eq!(ws.words, 8);
+        assert_eq!(ws.words().count(), 8);
     }
 
     #[test]
     #[should_panic(expected = "isn't in")]
     fn a_state_has_no_return_address() {
-        let _ = Workspace::new("W".into(), &frame(None, &[1])).offset(FrameSlot::ReturnAddress);
+        let _ = Workspace::new(0, &frame(None, &[1])).offset(FrameSlot::ReturnAddress);
     }
 }

@@ -71,5 +71,7 @@ pub fn verified(check: impl FnOnce() -> Vec<VerifyError>) {
     }
 }
 
+pub mod overlay;
+
 #[cfg(test)]
 mod tests;

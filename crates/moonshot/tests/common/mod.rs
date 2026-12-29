@@ -92,7 +92,6 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
     };
 
     let script = plan.script().expect("a program that compiles has a script");
-    let usage = compilation.fixed_usage();
     let run_checked =
         |name: &str, assembly: &str, script: &Script, usage: &[(u8, u32)], check: &dyn Fn(&Observation) -> Result<(), String>| {
             let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
@@ -123,6 +122,23 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
                 })
                 .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
         };
+    // The runs are poisoned (memory.md 5): a word the overlay gave two owners that one still
+    // needed reads as poison. Unpoisoned code lays out its own way, so under `MOONSHOT_SWEEP=full`
+    // the program runs unpoisoned too.
+    if std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full") {
+        run_checked(
+            &format!("{name}-unpoisoned"),
+            assembly,
+            &script,
+            &compilation.fixed_usage(),
+            &|o| plan.check_run(o),
+        )?;
+    }
+    let poisoned = moonshot::compile_source(relative, source, moonshot::Options { poison: true, ..options });
+    let usage = poisoned.fixed_usage();
+    let assembly = poisoned
+        .assembly()
+        .ok_or_else(|| format!("didn't compile with --poison:\n{}", poisoned.render_diagnostics()))?;
     let run_with = |name: &str, assembly: &str, script: &Script, check: &dyn Fn(&Observation) -> Result<(), String>| {
         run_checked(name, assembly, script, &usage, check)
     };
@@ -130,10 +146,10 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
     let observation = run(name, assembly)?;
 
     // Restart tests (semantics 16.6): a run for each `restart-at:`, with its GOJAM.
-    let CompileOutcome::Compiled { points, .. } = &compiled else {
+    let CompileOutcome::Compiled { points, .. } = outcome(&poisoned) else {
         unreachable!("it compiled")
     };
-    let restarts = plan.restart_scripts(points).map_err(|e| format!("{relative}: {e}"))?;
+    let restarts = plan.restart_scripts(&points).map_err(|e| format!("{relative}: {e}"))?;
     for (i, (restart, script)) in restarts.iter().enumerate() {
         run_with(&format!("{name}-restart{i}"), assembly, script, &|o| {
             plan.check_restart(restart, o)
@@ -148,12 +164,16 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
     let options = moonshot::Options {
         verify_analyses: true,
         spread_banks: true,
+        poison: true,
     };
     let verified = moonshot::compile_source(relative, source, options);
     let verified_usage = verified.fixed_usage();
-    let verified = verified
-        .assembly()
-        .ok_or_else(|| format!("didn't compile with --verify-analyses:\n{}", verified.render_diagnostics()))?;
+    let verified = verified.assembly().ok_or_else(|| {
+        format!(
+            "didn't compile with --verify-analyses --poison:\n{}",
+            verified.render_diagnostics()
+        )
+    })?;
     run_checked(&format!("{name}-verified"), verified, &script, &verified_usage, &|o| {
         plan.check_run(o)
     })
