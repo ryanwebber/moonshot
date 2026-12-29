@@ -69,6 +69,9 @@ if ! make -C "$src" yaYUL yaAGC > "$dest/build.log" 2>&1; then
     exit 1
 fi
 
+# Remove the old binaries before copying: macOS caches a binary's code signature by file, so
+# overwriting one in place gets the new one killed (SIGKILL) the first time it runs.
+rm -f "$dest/bin/yaYUL" "$dest/bin/yaAGC"
 cp "$src/yaYUL/yaYUL" "$src/yaAGC/yaAGC" "$dest/bin/"
 echo "$version" > "$stamp"
 echo "Installed yaYUL and yaAGC into $dest/bin"

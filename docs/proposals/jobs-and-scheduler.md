@@ -1435,6 +1435,10 @@ What Luminary's code gave us, and must now be tested instead:
 16. **The harness's `--on-error` and `// on-error:` go** when jobs carry their own `on_error`
     (step 2): a test that needs `Continue` declares a job with `on_error: OnError::Continue` and
     starts it from `main` (2.2).
+17. **A periodic task's next point is the first not before now** (found in step 3, agreed with
+    the effort coordinator 29 Dec; was "after now", 4.3). T3 and the clock count whole centiseconds, so a run on time can read a
+    centisecond or two past its due, and with a short `every` the next point of the grid is now:
+    "after now" skipped it, losing a run of a 2 cs task armed at now.
 
 **`on_error`, deferred.** A state-level handler (state-exits, option F) would be a header clause,
 `} on_error { … } {`, after `requires` and `exits`, refining the job's `on_error`, which stays the
