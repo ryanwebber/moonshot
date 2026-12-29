@@ -198,7 +198,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
 pub const MAX_VALUE_WORDS: u32 = 255;
 
 /// Reports each module-level `var`, local, parameter and return value longer than
-/// [`MAX_VALUE_WORDS`] (E0136). Every other value is a part of one of these.
+/// [`MAX_VALUE_WORDS`] (E0136). `Checker::expr` reports any other value.
 fn check_sizes(hir: &Hir, interner: &Interner, types: &Types, diagnostics: &mut Diagnostics) {
     let globals = hir.globals.iter().map(|g| (g.name, "is", g.ty, g.span));
     let locals = hir
@@ -698,7 +698,30 @@ impl Checker<'_> {
         error_expr(self.error(d), value.span)
     }
 
+    /// Checks an expression, and that its value fits in [`MAX_VALUE_WORDS`] (E0136): the MIR
+    /// keeps every value in a slot, an unnamed one too. A read of a `var`, local or parameter
+    /// and a call are left to `check_sizes`, which reports where each is declared, and so is a
+    /// `None`, which takes the size of the place it goes to.
     fn expr(&mut self, e: Expr, hint: Hint) -> Expr {
+        let e = self.expr_of(e, hint);
+        let words = self.types.words(e.ty);
+        let named = matches!(
+            e.kind,
+            ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Call { .. } | ExprKind::None
+        );
+        if words > MAX_VALUE_WORDS && !named {
+            let d = Diagnostic::error(
+                Code::ValueTooLong,
+                format!("this is a `{}`, which is {words} words", self.types.display(e.ty)),
+                e.span,
+                format!("more than {MAX_VALUE_WORDS} words"),
+            );
+            return error_expr(self.error(d), e.span);
+        }
+        e
+    }
+
+    fn expr_of(&mut self, e: Expr, hint: Hint) -> Expr {
         let span = e.span;
         match e.kind {
             ExprKind::Literal(literal) => self.literal(literal, span, hint),

@@ -54,7 +54,7 @@ the analyses.
 | E0133 | A `vec`'s index is a constant 0, 1 or 2 (a variable index waits for ranged types) | `err_vec_index` |
 | E0134 | Only a `vec` is indexed | `err_vec_index` |
 | E0135 | A vector literal has three components | `err_vec_literal` |
-| E0136 | A value is at most 255 words: each module-level `var`, local, parameter and return value. The MIR and LIR address a word of a value with a byte | `err_value_too_long` |
+| E0136 | A value is at most 255 words: each module-level `var`, local, parameter and return value, and every value an expression makes, such as a record only a field of is read. The MIR and LIR address a word of a value with a byte | `err_value_too_long` |
 | E0140 | `as` between two units of one dimension whose factor isn't 1 (`m` to `ft`) isn't supported yet (ir.md, deferrals). Attaching a unit, dropping one, and a factor of 1 (`m*rad` to `m`) are | `err_unit_conversion` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee, and a job's header a field of a job | `err_unknown_argument`, `err_clamp_and_check_arguments`, `err_job_header` |
