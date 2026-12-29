@@ -629,7 +629,7 @@ lifetime is "between two saves of one job". This proposal assumes, and docs/prop
 4. `vec` and `mat` values outside it are ordinary erasable, overlaid like any other.
 
 The stand-in sample (section 15) shows what is at stake, with a caveat. With each operation a
-sub, its parameters get a workspace of their own, and SERVICER's workspaces come to 370 of the
+sub, its parameters get a workspace of their own, and SERVICER's workspaces come to 374 of the
 program's 626 words of erasable. That is a stand-in's cost: real intrinsics take no workspace,
 and only real user subs called from a region pay for theirs. The interpretive form keeps those
 values in MPAC and the push-down list instead.
@@ -1106,7 +1106,7 @@ with `state main () { $core::start(SERVICER); done; }` added, which a program ne
 | Sample | Today |
 |---|---|
 | 3.3's SERVICER step (`servicer.moon`) | 7 errors, all E0004 (`vec<dp>` `+` and `/`, `dp` times `dp`) or E0105 (`dot`, `unit`): exactly the operations this proposal adds |
-| The same with each such operation as a stand-in sub of the proposed type (`servicer_standins.moon`) | **compiles**: the types, units, literals, job and states check. Its workspaces are 370 words, a stand-in's cost (7.3) |
+| The same with each such operation as a stand-in sub of the proposed type (`servicer_standins.moon`) | **compiles**: the types, units, literals, job and states check. Its workspaces are 374 words, a stand-in's cost (7.3) |
 | 6's LANDISP task (`landisp_task.moon`) | 2 errors: E0105 for `dot` and `sin` |
 | The same with `dot` written out and `sin` dropped (`landisp_task_today.moon`) | **compiles**, as a task, with the narrowing `as` |
 | 5.3's header (`header.moon`, with a state and a `main`) | 1 error: E0201, "a job has no field maths" |
