@@ -1,9 +1,9 @@
 # Proposal: vectors and guidance maths, on Luminary's interpreter and beside it
 
-Status: **draft, revised after review (29 Dec 2026)**, design step 5d of the toolchain effort.
+Status: **draft, revision 2, questions decided (29 Dec 2026)**, design step 5d of the toolchain effort.
 Phases 5 (timing) and 6 (the interpreter) build on it. It refines semantics 3.1, 3.4 and 5.2, and
 proposes different scales for `cross` and `m * v` in 3.1 (section 11). None of that is edited
-until Ryan approves. Section 13 lists the questions for him.
+until Ryan approves the proposal. Section 13 records the decisions on its questions.
 
 Revision 2 folds in the end-to-end review (t:5d-review-vectors-maths-proposal, of 6d5fbb7). The
 main changes: a job switch must carry the interpreter's state, which today's runtime doesn't
@@ -45,7 +45,7 @@ statement in the source. Phase 6 measures them on yaAGC.
 10. Facilities and policies: intrinsics, runtime and stdlib
 11. Changes to semantics and the other documents
 12. Testing, the model and the cost table
-13. Open questions for Ryan
+13. Questions and decisions
 14. What changes in the repo
 15. The samples, and how they were checked
 
@@ -189,8 +189,8 @@ What the developer says, and where:
   and `ACOS` clamp silently up to about 1+2⁻¹², then `ALARM` 1301 and return (INTERP:2806-2816).
   None of it reaches `BOV`. So the compiler tests the argument itself before `SQRT`, `ASIN` and
   `ACOS` (a `BMN`, or a `DSU` and `BPL`), and the runtime's copy of the interpreter is patched so
-  `SQRTABRT` and `ACOSABRT` can't be reached. A failed test is a failed check. Whether it should
-  instead saturate as Luminary does is question 15.
+  `SQRTABRT` and `ACOSABRT` can't be reached. A failed test is a failed check, and
+  `saturate(e)` opts in to Luminary's clamp instead (question 15).
 - **`sp` arcsine is ±5 bits only for |x| ≤ 0.94** (FINDCDUW_-_GUIDAP_INTERFACE.agc:637-640). Its
   error is 0.69° at 0.97, 2.6° at 0.99 and 7.76° at 0.9999, and `SPARCSIN` of −1 clamps silently.
   The trusted list states both bounds, and the compiler warns (a new W code) when range analysis
@@ -640,7 +640,7 @@ FIXLOC-relative addressing makes interpretive code independent of which job runs
 interpretive sub whose operands are all in the interpreter area, in its parameters, or read-only
 could have **one copy for all the jobs that reach it**, instead of one per context. That would
 save fixed memory. It needs parameters passed in the area, and it changes semantics 5.1's
-copy-per-context rule. Question 6 recommends measuring it in phase 6 before deciding. FIXLOC is,
+copy-per-context rule. Question 6 decides to measure it in phase 6 first. FIXLOC is,
 in effect, the base register memory.md says the AGC lacks, so 4m's layout should leave room for
 it rather than rule it out.
 
@@ -725,7 +725,7 @@ as its labels. The fixes are:
 
 A non-yielding interpreter entry, one that reads NEWJOB without switching, would lift the rule. It
 would also make the Night Watchman's view of the job wrong, and change imported code. Question 12
-recommends not doing it.
+decides against it for now, until phase 5 bounds region WCET.
 
 **Yields mid-state.** An interpretive job can be switched out between op pairs, where today only
 state entries and loop heads are yields. `DANZIG` tests `NEWJOB` only when the pair's second op
@@ -808,7 +808,8 @@ moonshot-language-design-lives-in-docs): the flight software's maths is the prog
 - automatic choice of lowering by budget (5.3);
 - reassociating expressions to save push-down (7.2);
 - a rounding mode of its own: each op rounds or truncates exactly as the interpreter does
-  (`VXSC` and `VSRn` round, `DMP` and `DDV` truncate), and a `round()` intrinsic is question 8.
+  (`VXSC` and `VSRn` round, `DMP` and `DDV` truncate), and a `round()` intrinsic waits for a
+  program that needs it (question 8).
 
 ## 11. Changes to semantics and the other documents
 
@@ -864,7 +865,7 @@ interpretive ops don't fit the exact model:
 - `SIN`, `COS`, `ASIN`, `ACOS` and `SQRT` are polynomial and iterative approximations (POLY,
   INTERP:1031-1070; INTERP:2644-2710).
 
-**Recommendation (question 3): the interpreter's bits are the meaning.** A new module,
+**Decision (question 3): the interpreter's bits are the meaning.** A new module,
 `agc::interp`, ports each op from INTERPRETER.agc: DMPSUB, DOTSUB, VXV, VXSC with VROUND, the
 rounding shifts, UNIT, DDV with its normalisation, SQRT and POLY with Luminary's coefficients.
 Its state is MPAC with its third word, MODE and OVFIND, so a sequence of ops is modelled as the
@@ -933,10 +934,12 @@ Phase 5 then needs five things from this proposal:
 - **Capacity.** Each job that reaches interpretive code costs 53 words of erasable (7.1).
   `Maths::Basic` gives back 47 of them, less the workspace temporaries its basic code needs.
 
-## 13. Open questions for Ryan
+## 13. Questions and decisions
 
 Questions 1-12 are the first draft's, with the review's corrections to their premises; 13-16
-are new from the review. The recommendations are the author's; none is settled here.
+are new from the review. All are decided as recommended (29 Dec 2026). Ryan decided 12, 13 and
+15; the rest follow the review's recommendation, which the coordinator accepted for him. The
+options not taken stay, for the record.
 
 1. **How fine is the lowering switch?**
    - (a) A job's header, `maths: Maths::Basic`.
@@ -945,7 +948,7 @@ are new from the review. The recommendations are the author's; none is settled h
    - (d) A third header value: basic code wherever a basic form exists, with the area kept for
      the rest.
 
-   **Recommend (a)**, deferring (b) and (d) until a program needs them. Luminary's own split
+   **Decided: (a)**, deferring (b) and (d) until a program needs them. Luminary's own split
    follows precision (section 1). The draft argued that precision is already a per-expression
    knob; that is weaker than it looked, since changing precision changes results and the header
    doesn't (section 6).
@@ -953,7 +956,7 @@ are new from the review. The recommendations are the author's; none is settled h
    - (a) an error, E0920;
    - (b) silently interpretive.
 
-   **Recommend (a).** The point of `Basic` is no interpreter area and no yields, and (b) would
+   **Decided: (a).** The point of `Basic` is no interpreter area and no yields, and (b) would
    quietly break both.
 3. **What do D×D, `dot`, `cross` and `m * v` mean?**
    - (a) The interpreter's bits, modelled exactly in `agc::interp`, within a stated bound of the
@@ -962,7 +965,7 @@ are new from the review. The recommendations are the author's; none is settled h
      `sqrt` (12.1, 7.2).
    - (b) The exact product truncated, which the interpretive code can't give.
 
-   **Recommend (a).**
+   **Decided: (a).**
 4. **Scales of `cross` and `m * v`.** This is a choice between two sound rules:
    - (a) B(a+b), checked, as the interpreter gives them: a bit or two more precision, and a check
      that stays unless the operands are under about 2/3 of their scales (as `REFSMMAT * unit(v)`
@@ -970,62 +973,62 @@ are new from the review. The recommendations are the author's; none is settled h
    - (b) B(a+b+1) and B(a+b+2), as semantics says: never overflows, at the cost of a shift and a
      bit or two on every use.
 
-   **Recommend (a)**, and change semantics 3.1 (section 11).
+   **Decided: (a)**, and change semantics 3.1 (section 11).
 5. **Interpretive `let`s in the interpreter area** (7.3):
    - (a) yes, placed by the allocator as part of the job's area, except `let`s an arm reads;
    - (b) no, all `let`s in workspaces.
 
-   **Recommend (a).** It is Luminary's practice and costs no erasable. It needs the job switch to
+   **Decided: (a).** It is Luminary's practice and costs no erasable. It needs the job switch to
    carry FIXLOC first (section 8). Linking the interpreter reserves about 937 words of fixed-fixed,
    all of bank 00 and 157 words of bank 01 (5.1).
-6. **One copy of an interpretive sub for several jobs** (7.4). **Recommend: not now.** Measure in
+6. **One copy of an interpretive sub for several jobs** (7.4). **Decided: not now.** Measure in
    phase 6 how much fixed memory per-context copies of interpretive code cost, then decide.
    FIXLOC is in effect a base register, so 4m's layout should leave the option open.
 7. **Matrices:**
    - (a) rows as `m[i]`, and `transpose(m) * v` folded to `VXM`;
    - (b) a separate `v * m`.
 
-   **Recommend (a)**: it reads as the maths does.
+   **Decided: (a)**: it reads as the maths does.
 8. **Rounding.** The draft's premise, that everything truncates, was wrong: `VXSC` and `VSRn`
    already round, and the model follows the interpreter (question 3). What is left to decide:
    - (a) the interpreter's bits only, rounding where its ops round;
    - (b) also a `round(e)` intrinsic, like `saturate(e)`, lowering to `DMPR`/`ROUND`.
 
-   **Recommend (a) now**, and (b) when a program needs it.
+   **Decided: (a) now**, and (b) when a program needs it.
 9. **Range analysis for vectors:**
    - (a) intervals per component, plus "x·x and dot(v,v) ≥ 0" and "unit and sin/cos in [-1, 1]";
    - (b) a norm domain, so `cross(unit(a), unit(b))` fits B1 with no check.
 
-   **Recommend (a)**, with sound facts: `dot` and `VSQ` checked at the x+y partial sum as well as
+   **Decided: (a)**, with sound facts: `dot` and `VSQ` checked at the x+y partial sum as well as
    the total, `unit` at |v|² as well as v ≠ 0, and "≥ 0" only where the place is read once
    (`DSQ`, `VSQ`; section 3.2). The leftover checks are where Luminary shifted by hand too.
-10. **Vector and matrix constants and `var` initialisers** (section 4). **Recommend: yes, in
-    phase 6.** Constant arithmetic (`MU * DT`) is a separate general feature; recommend a
+10. **Vector and matrix constants and `var` initialisers** (section 4). **Decided: yes, in
+    phase 6.** Constant arithmetic (`MU * DT`) is a separate general feature, and needs a
     proposal of its own if a program needs it.
 11. **Basic forms in tasks:**
     - (a) the inline ones only: `sp`, `vec<sp>`, D×S, `vec<dp>` adds, `sp` sine and cosine;
     - (b) also an inline D×D with the task's own temporaries.
 
-    **Recommend (a).** Luminary's tasks did no more, and (b) is about 20 words a product. A task
+    **Decided: (a).** Luminary's tasks did no more, and (b) is about 20 words a product. A task
     that writes a `vec` `var` brings section 9's torn-read rule with it.
 12. **The stretch after a commit, and whether a program's jobs share one area.** This is a
     memory/time trade:
     - (a) interpretive code after a commit is an error, E0922, and each job has its own area;
     - (b) a non-yielding interpreter entry for regions: a program's interpretive jobs could
-      share one area, and their slots shrink to 6 words, saving (n−1)·43 + 10n words for n jobs (116 for
-      three, about 19% of the pool), and E0922 would lift. Other jobs would then wait up to a
-      whole region's WCET, tens of ms, and `DANZIG` (imported code) changes.
+      share one area, and their slots shrink to 6 words, saving (n−1)·43 + 10n words for n jobs
+      (116 for three, about 19% of the pool), and E0922 would lift. Other jobs would then wait
+      up to a whole region's WCET, tens of ms, and `DANZIG` (imported code) changes.
 
-    **Recommend (a) now**, and reconsider a per-job non-yielding option once phase 5 bounds
-    region WCET.
+    **Decided by Ryan, 29 Dec: (a) now**, and reconsider a per-job non-yielding option once
+    phase 5 bounds region WCET.
 13. **Does "precision chooses the interpreter by default" still hold, now that its cost is
     clear?** Each interpretive job costs 53 words of the 626-word erasable pool, and the
     interpreter takes fixed-fixed, all of bank 00 and part of bank 01 (5.1).
     - (a) Keep the default (section 5.2).
     - (b) Default to basic code, with the interpreter opted into.
 
-    **Recommend (a).** Luminary's guidance doesn't fit in basic code, and the report's per-job
-    erasable (5.4) lets a developer choose `Basic` knowingly.
+    **Decided by Ryan, 29 Dec: (a).** Luminary's guidance doesn't fit in basic code, and the
+    report's per-job erasable (5.4) lets a developer choose `Basic` knowingly.
 14. **Overflow policies on vector checks.** `VAD` and `VSU` wrap each component and set one OVFIND
     that doesn't say which (INTERP:784-850), so `continue`, `saturate` and `wrap` have no
     obvious meaning on a vector.
@@ -1033,20 +1036,20 @@ are new from the review. The recommendations are the author's; none is settled h
       which the compiler finds by testing the components on the failure path; `wrap` is an error.
     - (b) Define a substitute value for each op and policy.
 
-    **Recommend (a).**
+    **Decided: (a).**
 15. **Domain errors** (`sqrt` of a negative, `asin`/`acos` past ±1). Luminary clamps silently, or
     aborts in ways that skip `on_error` (3.2).
     - (a) Fail the check, through the compiler's own test before the op, with `saturate(e)` to
       opt in to Luminary's clamp.
     - (b) Clamp silently, as Luminary does.
 
-    **Recommend (a).**
+    **Decided by Ryan, 29 Dec: (a).**
 16. **A warning for low-precision products.** When a `dp` product's scale leaves its lsb coarser
     than the target's (as `v * dt` at B35 did in the first draft's sample, 3.3):
     - (a) a warning, naming the operand to narrow first;
     - (b) nothing.
 
-    **Recommend (a)**: the first draft shows how easy the mistake is.
+    **Decided: (a)**: the first draft shows how easy the mistake is.
 
 ## 14. What changes in the repo
 
