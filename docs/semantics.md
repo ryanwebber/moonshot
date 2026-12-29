@@ -448,13 +448,14 @@ sub clamp_rate(r: Rate, limit: Rate) -> Rate {
   call. That's already true today.
 - A `sub` runs to completion. It can't `goto` or `start`.
 - A `sub`'s workspace (return address, parameters, locals and temporaries) is static erasable.
-  **The compiler makes one copy per context that can reach the sub** (section 8.4). A sub called
-  from two jobs, or from a job and a task, therefore can't corrupt itself, even if a job switch
-  happens in the middle of a call. Copies that can never be live together share memory (section
-  11). The AGC has no base register, so a sub's instructions name its workspace's addresses
-  directly, and each copy of the workspace needs its own copy of the code. That costs fixed
-  memory, which the memory report shows per sub. Most subs are reached from one context and cost
-  nothing extra.
+  **The compiler makes one copy per context that can reach the sub** (section 8.4), unless the
+  sub is yield-free: neither it nor anything it calls can yield or switch jobs. A sub called from
+  two jobs, or from a job and a task, therefore can't corrupt itself, even if a job switch
+  happens in the middle of a call. A yield-free sub's workspace is only live between its call and
+  its return, with no job switch between, so every job context shares one copy of it; the
+  interrupt context keeps its own (section 11). The AGC's basic instructions have no base
+  register, so they name a workspace's addresses directly, and each copy of the workspace needs
+  its own copy of the code. That costs fixed memory, which the memory report shows per sub.
 - A sub's effect (section 6.4) is inferred from what it calls.
 
 ### 5.2 Intrinsics
@@ -1218,8 +1219,10 @@ The contexts are:
   program (section 10.2).
 
 For every `sub`, the compiler works out which contexts can reach it and gives it one workspace copy
-for each (section 5.1). That's what makes static workspaces safe with concurrency. It holds even
-when a job switch happens in the middle of a call, because the other job has its own copy.
+for each, except that job contexts share one copy of a yield-free sub (section 5.1). That's what
+makes static workspaces safe with concurrency. It holds even when a job switch happens in the
+middle of a call: a sub that can be switched out of has a copy for each job, and one that can't
+is never in two jobs' calls at once.
 
 ## 9. Programs, nouns and verbs (the DSKY)
 
@@ -1472,12 +1475,13 @@ same way, before any root's count, and past `RSTLIMIT` aborts the whole program 
 | The job's staging area | erasable | during a `goto` or `start` | shared by all the job's states |
 | Working copies (`shared` data that a body assigns) | erasable | during one run of a body | can share with the staging area when they're never needed at the same time |
 | Resume and save-pending words | erasable | forever | none (one of each per job) |
-| `sub` workspaces | erasable, one copy per context | during a call | **overlaid by call graph** |
+| `sub` workspaces | erasable, one copy per context; one for all jobs if yield-free | during a call | **overlaid by call graph** |
 | Runtime (job slots, the timer list, restart counts, pinball) | the runtime's erasable layout (docs/runtime.md, section 2) | forever | none |
 
-- A job's states are never live together, so they share one region, sized for the largest state.
-  The staging area is what makes this safe: the new state's arguments are computed before the old
-  parameters are overwritten.
+- A job's states are never live together, so they share one region, sized for the largest state,
+  except where a save reads one state's word and writes another's. A save copies each `goto`
+  argument straight from the old state's word into the target's parameter, and after a restart it
+  runs again from the top, so a word it reads can't share an address with a word it writes.
 - Two `sub` workspace copies can share memory when the call graph shows they're never active
   together in the same context.
 - Code placement, cross-bank calls (`BANKCALL`/`POSTJUMP`) and `EBANK=` are entirely the compiler's
