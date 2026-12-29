@@ -1,6 +1,6 @@
 # Proposal: jobs, tasks and programs as declarations, on a scheduler of our own
 
-Status: **accepted (Ryan, 28 Dec); phase 4 step 1a (the runtime, runtime/sched/) built, the compiler not yet on it.** It settles semantics 8 (jobs, tasks, shared data)
+Status: **accepted (Ryan, 28 Dec); steps 1 (the runtime, runtime/sched/, and the compiler on it) and 2 (several jobs) built.** It settles semantics 8 (jobs, tasks, shared data)
 and 9's programs and abort, which are marked unsettled, before phase 4 starts. Nouns, verbs and
 crew dialogue are phase 7's (5.2). It replaces docs/proposals/programs-and-jobs.md, which assumed
 Luminary's Executive, Waitlist and restart groups would stay. It builds on restart-model.md (a
@@ -1324,6 +1324,11 @@ built-in it makes, and each header argument with its declaration.
    interrupt-level writer yet, so no `INHINT` reads until step 3), `OnError::Restart` and per-root
    `on_error` through the running-root word, with `--on-error` and `// on-error:` removed (2.2),
    `examples/jobs.moon`.
+
+   As built, step 2 differs from 3.2 and 3.3 in two ways: a request word holds 14 jobs, not 15,
+   so it is never negative; and every start or stop sets its bit and is applied by the save
+   routine, with no inlined form. The bits are cleared at each state entry of a root that makes
+   requests.
 3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks and the
    error for a task's `Restart` (2.4), and staged task stores (4.3).
 4. **Programs and abort**: `program`, `Program`, the program table, `$core::select` with `SELECTP`,

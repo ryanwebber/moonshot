@@ -578,9 +578,8 @@ the usual missing-argument error (E0203), whose help says to write them in paren
   Waiting is always between runs of a state.
 - `done` ends the job (`ENDOFJOB`), which writes 0 in its resume word with one `TS`, under
   `INHINT`, so a restart sees either the job still in its last state or the job gone, never a
-  finished job that runs again. The memory of its parameters can then be reused. (Until step 2
-  of docs/proposals/jobs-and-scheduler.md there's one job, and its end is the program's: the
-  runtime ends the program when no job is left. docs/ir.md, `Done`.)
+  finished job that runs again. The memory of its parameters can then be reused. The runtime
+  ends the program when no job is left (docs/ir.md, `Done`).
 - `$program::change(to: P)` also ends a state (section 9.1).
 - A path through a state body that reaches the end with no `goto`, `done` or program change is a
   compile error.
@@ -1046,7 +1045,7 @@ job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
 - **`MAIN`** is every program's first job, declared in the prelude (`<stdlib>/job.moon`) at
   priority 20. Its `start` goes to `main`, so a program's `state main` is where it runs (E0109).
   A fresh start starts `MAIN` and nothing else.
-- **What step 2 adds.** `$core::start(J)` and `$core::stop(J)` make their requests in the body
+- **Starting and stopping.** `$core::start(J)` and `$core::stop(J)` make their requests in the body
   and take effect in the next save, with the state's own (proposal, 3.2). Starting a job that's
   running does nothing. A module-level state or sub reached from two jobs gets a copy per job.
 - **Yields.** A job gives way to a higher-priority one only where the compiler yields (`CCS
@@ -1611,8 +1610,9 @@ Today the compiler has:
   conversions between units by a factor other than 1.
 
 It also has states with parameters, `goto`, waits, `done`, the journaled save and restarts
-(phase 3), and the scheduler runtime with `job` declarations, where `MAIN` is the only job that
-runs (phase 4 step 1).
+(phase 3), and the scheduler runtime with several jobs: `job` declarations, `$core::start` and
+`$core::stop`, yields, per-job `on_error`, and module-level `var` with one writer (phase 4 steps 1
+and 2).
 
 The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
 
@@ -2030,7 +2030,7 @@ workspace: nothing writes it while the job waits (6.7). The second `goto`, in th
 below, in generated assembly: what the compiler makes of tests/programs/restart/ex16_2.moon,
 16.2's form under one job (which adds 2 cs, not 1 s), with readable labels in place of its
 generated ones (a test checks the two match, but for the labels). The job is `MAIN`, row 1 of the
-job table, the only job until phase 4 step 2. The
+job table, and the program's only job. The
 `CA`/`TS` pair that copies `display_value` is 16.2's shared data, which ex16_2 doesn't have; the
 test leaves those two lines out, by name.
 

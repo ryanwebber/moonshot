@@ -36,7 +36,9 @@ cargo test
   together, once the `goto`'s arguments are worked out: the body's work is done
   and none of it saved) and `s.save` (the save routines that enter `s`, from any state, the save
   pending). `after N cycles` from a `save` hit
-  lands inside the routine, which copies the arguments in order.
+  lands inside the routine, which copies the arguments in order. A state in a job's block is
+  named after the job, `ROD.hold.entry`, and a module-level state reached from a job other than
+  `MAIN` is that job's copy, `ROD::shared.entry`; arms are `caller.then.exit`.
   Restart programs go in `tests/programs/restart/`, tests named `restart::<file>`. Each one is
   also swept (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run once for each cycle from power-up to `EXIT` with a
   GOJAM at that cycle, it must still meet its `expect:` lines (or end in `$tests::pass`). By default the sweep is a smoke

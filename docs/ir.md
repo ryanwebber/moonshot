@@ -9,7 +9,8 @@ simplifications to accept, or not, at checkpoint A.
 ```
 source ─► tokens ─► AST ─► HIR ─► HIR ─► MIR ─► LIR ─► Layout ─► yaYUL text
           lexer    parser  resolve typeck mir_build  lower   layout   emit
-                                            analysis (recursion)
+                                            analyses (recursion, ranges, once,
+                                            requests, roots, writers, yields)
 ```
 
 `compiler::compile()` in `crates/compiler/src/lib.rs` runs the whole pipeline, top to bottom,
@@ -18,7 +19,8 @@ returns a new value, and reports diagnostics into the `Diagnostics` sink as it g
 
 - **Errors stop at phase boundaries.** Every file is parsed, and the build stops if any of them
   had errors. Then everything is resolved and type-checked, and the build stops if that found errors. Then the
-  analyses run over MIR, and the backend runs only if they found nothing. Diagnostics are sorted
+  analyses run over MIR, and the backend runs only if they found nothing: the roots are found
+  first, and a `var` with two writers (E0905) stops the build before yields and lowering. Diagnostics are sorted
   by file and position before they're printed.
 - **Each layer is verified as it's built**, in debug builds and so in every test; release builds
   skip it. A verifier returns every broken invariant it finds, each a `VerifyError` naming the
@@ -36,10 +38,11 @@ The conventions are the ones in architecture.md section 5.1:
   `Ty::Num` (`sp<Bk>` and `dp<Bk>`; `int` is `sp<B14>`) and `Ty::Enum(EnumId)`, whose
   `EnumDef` (its name and variants, `IndexVec<VariantIdx, Symbol>`) is in `Types`, plus `Ty::Record(RecordId)`,
   `Ty::Option(TyId)` of its payload (see "Options" under MIR), `Ty::Vec(TyId)` of three
-  numbers of its component type (`Component` is 0, 1 or 2), `Unit` (a call that returns
+  numbers of its component type (`Component` is 0, 1 or 2), `Ty::Job` (a job's handle, one word,
+  its row in the job table), `Unit` (a call that returns
   nothing), `Error` (an expression that failed to resolve, whose error is already reported) and
-  `Unknown` (not type-checked yet). Five have fixed ids: `TyId::UNIT`, `TyId::ERROR`,
-  `TyId::INT`, `TyId::BOOL` and `TyId::UNKNOWN`.
+  `Unknown` (not type-checked yet). Six have fixed ids: `TyId::UNIT`, `TyId::ERROR`,
+  `TyId::INT`, `TyId::BOOL`, `TyId::UNKNOWN` and `TyId::JOB`.
 - Every HIR node, MIR statement and terminator has a `Span { file, lo, hi }`. A MIR block has
   none of its own: its statements and terminator carry them, and so does every LIR instruction.
 
@@ -69,11 +72,15 @@ expression has its type. HIR keeps the shape of the source, with nested expressi
 statements, so an error about the program can point at what the programmer wrote.
 
 ```rust
-struct Hir { modules: IndexVec<ModuleId, Module>, fns: IndexVec<FnId, Function>, consts: IndexVec<ConstDefId, ConstDef>, jobs: IndexVec<JobId, Job>, root: JobId }
+struct Hir { modules: IndexVec<ModuleId, Module>, fns: IndexVec<FnId, Function>, consts: IndexVec<ConstDefId, ConstDef>,
+             globals: IndexVec<GlobalId, Global>, jobs: IndexVec<JobId, Job>, main: JobId }
 struct Job { name: Symbol, module: ModuleId, start: FnId, priority: HeaderValue, on_error: Option<HeaderValue>, span: Span }
-                                                  // `root` is MAIN, from the prelude (<stdlib>/job.moon); HeaderValue { ty, value: Expr },
-                                                  // which typeck checks against the field's type (`int in 1 .. 31`, `OnError`)
+                                                  // `main` is MAIN, from the prelude (<stdlib>/job.moon), the job a fresh start
+                                                  // starts; HeaderValue { ty, value: Expr },
+                                                  // which typeck checks against the field's type (`int in 1 .. 31`, `OnError`);
+                                                  // Job::on_error() is Abort when the header leaves it out
 struct ConstDef { name: Symbol, ty: TyId, value: Expr, span: Span } // each after the ones it names; typeck folds value to a Num or Bool
+struct Global { name: Symbol, ty: TyId, value: Expr, span: Span }  // a module-level `var`: value as a const's, folded the same way
 struct Module { name: ModuleName, file: FileId }   // ModuleName: Entry (at ModuleId::ENTRY) | Named(`$tests`)
 struct Function {
     kind: FnKind,                         // State | Sub
@@ -89,7 +96,8 @@ struct Function {
 }
 enum StmtKind {
     Let { local, init }, Expr(Expr),
-    Assign { target: Expr, value },                                // target a `var`, or a field of one, however deep
+    Assign { target: Expr, value },                                // target a `var`, or a field of one, however deep;
+                                                                   // or a module-level `var` (a Global), whole
     If { cond, then: Block, else_: Option<Block> },
     For { local, lo: i16, hi: i16, body: Block },                 // both ends included, lo <= hi
     While { cond, bound: u16, body: Block, else_: Option<Block> }, // else_ runs if the bound runs out
@@ -106,6 +114,9 @@ enum StmtKind {
 struct Expr { kind: ExprKind, ty: TyId, span: Span }   // Unit for a call with no value; UNKNOWN until typeck
 enum ExprKind {
     Num(Fixed), Bool(bool), Local(LocalId),         // Num: a literal rounded to its type
+    Global(GlobalId),                               // a module-level `var`'s value, or as an assignment's target the variable
+    Job(JobId),                                     // a job's name as a value: its handle, a `Job`
+    Request { request: Start | Stop, job },         // `$core::start(J)`, `$core::stop(J)`: Unit; the caller's next save applies it
     Variant { of: EnumId, variant: VariantIdx },     // `Phase::Braking`
     Field { base, field: FieldIdx },              // `a.f`: base a record
     Record { of: RecordId, fields: Vec<FieldValue> }, // `R { f: e, … }`: FieldValue { field, value }, each field once, in source order
@@ -192,6 +203,15 @@ enum ExprKind {
   on one number; both sides of `+` and `-` are vecs or neither is (E0110). Not yet: `abs`, `==`,
   a vec times a vec, dividing by a vec, arithmetic on a `vec<dp>` (E0004 or E0110), and an
   index that isn't a constant, which waits for ranged types.
+- A job's name, where a value is wanted, is `ExprKind::Job`, of type `Job`. Only a `const`, a
+  `let`, a parameter or an argument holds one: a `var`, a record field, an `Option`'s payload or a
+  comparison of handles is E0903. `$core::start(J)` and `$core::stop(J)` are `ExprKind::Request`,
+  a `Unit` expression.
+- A module-level `var` is a `Global`, resolved after the `const`s: its first value is what a
+  `const`'s may be (E0125), so its type is a number or a `bool`, and `typeck` folds it the same
+  way. A name in a body that isn't a local and names one is `ExprKind::Global`, which an
+  assignment can target as a whole. A state's `requires` can't read one or make a request,
+  itself or through a sub it calls (E0810).
 
 Everything wrong with a program's names and types is reported by these two, as many errors as
 there are in one run: `typeck` runs on HIR whose names failed too, passing over the `Error`
@@ -218,14 +238,17 @@ The codes are in [diagnostics.md](diagnostics.md).
 
 **The verifier** runs only on HIR with no errors, so it rejects any `Error` node left behind. It
 checks:
-- the main function exists;
+- the main function exists, and `MAIN` is a job in the entry module;
+- each `const`'s and module-level `var`'s value is folded to a `Num` or `Bool` of its type;
 - parameter *i* is local *i*, of kind `Param`, and no other local is;
 - every use of a local has the local's type; a `let` names a `Let` or `Var` local and matches
   its initialiser, an assignment names a `Var`, and a `for` names a `For`;
 - a field is one its base's record has, with that field's type, and a record literal gives each
   field of its record once, with its type; a component is of a vec of its type, and a vec
   literal has the vec's component type; an assignment's target is a `Var` or a field or
-  component of one, with the value's type;
+  component of one, or a module-level `var` as a whole, with the value's type;
+- a use of a module-level `var` has its type, a job's handle is a `Job`, and a request's operand
+  is one;
 - calls have the callee's arity, no duplicate arguments, and argument types that match;
 - operands have the types their operator takes, component by component for a vec, and
   conditions are `bool`s;
@@ -266,14 +289,18 @@ constants, and arguments are in parameter order. Every analysis is a graph probl
 struct Mir {
     bodies: IndexVec<BodyId, Body>,
     body_of: IndexVec<FnId, BodyId>,                  // the body of each HIR function
-    jobs: Vec<Job>,                                   // Job { id: JobId, name, priority: u16, start: BodyId }: MAIN only, the one root
+    jobs: IndexVec<JobId, Job>,                       // every job, as HIR numbers them: Job { name, priority: u16,
+                                                      // on_error: OnError, start: BodyId }; analysis::roots picks those that run
+    main: JobId,                                      // MAIN, the job a fresh start starts
     requires_checks: Vec<RequiresCheck>,
+    globals: IndexVec<GlobalId, Global>,              // Global { name, ty, init: Const, span }: the module-level `var`s
 }
 struct Body {
     kind: BodyKind,                                   // State | Sub; tasks and verbs later
     origin: Option<FnId>,                             // the HIR function it is the code of; None for bodies the compiler makes
     name: Symbol, ret: TyId,                          // name interned once, as `$module::name`; ret Unit when it returns nothing
     owner: Option<JobId>,                             // the job whose block it's in, if it's in one
+    arm_of: Option<FnId>,                             // for an arm, the state or arm whose `goto … then` it's an arm of
     effect: Effect,                                   // what the signature declares: Once for `sub f(…) once`
     param_count: u32,                                 // they are the first slots; a state's are what a restart keeps
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Var(name) | Temp, span }
@@ -289,6 +316,9 @@ enum Stmt {
     Fail   { check: Check, span },                    // a check failed: record its alarm (compiler::alarm)
     Alarm  { code: AlarmCode, span },                 // alarm(code): record it and go on, whatever the policy
     TestEnd { end: TestEnd, span },                   // $tests::pass or fail: into TESTEND; a `done` follows
+    StoreGlobal { global: GlobalId, value: Operand, span },  // `G = value`: into the writer's working copy, which its saves publish
+    Request { request: Start | Stop, job: Operand, span },   // into the root's request words, which its next save applies;
+                                                      // not an action: a restart drops it, and the body's next run makes it again
 }
 enum Rvalue {
     Use(Operand), Neg(Operand), Abs(Operand),
@@ -297,14 +327,15 @@ enum Rvalue {
     Div { l: Operand, r: Operand, guard: Guard },     // an sp at the destination's scale; the divisor an sp
     Convert { value: Operand, guard: Option<Guard> }, // to the destination's type, towards zero; None widens
     Now,                                              // $clock::now(): the mission clock, a `time`
+    Global(GlobalId),                                 // a module-level `var`'s value
 }
 enum ArithMode { Checked, Saturate, Wrap }            // what + and - do when the result doesn't fit
 enum Guard { Checked, Saturate }                      // the same for a quotient or a narrowing; nothing wraps them
 enum Operand { Slot(SlotId), Part(Part), Const(Const) }
 enum Place { Slot(SlotId), Part(Part) }              // what an assignment writes
 struct Part { slot: SlotId, word: u8, ty: TyId }      // a field, an Option's payload or tag, or one of those of one, `word` words into its slot
-enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx), None(TyId) }  // a number is exact; a variant is its index;
-                                                      // None(payload) only for an Option with a niche
+enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx), None(TyId), Job(JobId) }  // a number is exact; a variant is its index;
+                                                      // None(payload) only for an Option with a niche; a job its row, which lowering numbers
 enum Cond {
     Test(Operand),                                    // a bool: true is +1, false +0
     Compare { op: CmpOp, l: Operand, r: Operand },    // two numbers of one type, or two bools, enums or niche Options for == and !=
@@ -316,7 +347,7 @@ enum Terminator {
     GotoState { state: BodyId, args: Vec<Operand>, span },  // states only: save args into `state`'s
                                                       // parameters and enter it
     GotoRuntime { state: RuntimeState, alarm: AlarmCode, span },  // states only: abort (a save into the abort state) or restart (BAILOUT)
-    Done { span },                                    // states only: the job ends, and today the program
+    Done { span },                                    // states only: the job ends
     Unreachable { span },                             // no path gets here; span is where it would fall through
 }
 ```
@@ -416,6 +447,12 @@ reports is about paths.
   parameter it gives is left as itself, and lowering doesn't copy it. Any other argument that reads a parameter the save changes is first copied into a temp of its own, so
   the second run reads what the first did (tests/programs/restart/goto_swaps.moon). The verifier
   checks both.
+- **Jobs and module-level `var`s** (semantics 8). Every HIR job becomes a `mir::Job`, with its
+  `on_error`, and `Mir.main` is `MAIN`; which of them run is for `analysis::roots`. A job's name
+  is the constant `Const::Job`, and `$core::start(J)`/`stop(J)` a `Stmt::Request` on its operand.
+  A read of a module-level `var` is `Rvalue::Global` into a slot, and an assignment to one a
+  `Stmt::StoreGlobal`: MIR doesn't say which words they touch, since only lowering knows which
+  root writes it. Its first value is `Global.init`, a constant.
 - A `return` or `done` ends its block. The code after it goes into a new block that nothing
   reaches. That keeps the CFG well formed without a special case for dead code.
 - Falling off the end of a body is a block ending in `Unreachable` at the closing brace. If
@@ -423,8 +460,8 @@ reports is about paths.
   `done` (E0503): `Body::reachable` decides, on the graph alone: a constant condition doesn't
   make either side dead. A sub that returns nothing returns there instead.
 
-**The analyses** read MIR and return diagnostics or facts, and never change it. There are three
-today. `analysis::check_recursion` builds the call graph and reports a cycle for each back edge
+**The analyses** read MIR and return diagnostics or facts, and never change it.
+`analysis::check_recursion` builds the call graph and reports a cycle for each back edge
 of a depth-first search (E0401). Each cycle has a label at every call in it, on the first call
 from each caller to each callee.
 
@@ -433,7 +470,7 @@ the `Effect` its signature declares (`Body::effect`, from `hir::Function::effect
 repeatable), and an `Asm` the one it declares. `resolve` has already checked the call sites, on
 HIR (E0410 for a missing `commit`, E0411 for a sub that commits but isn't `once`, W0004 and W0005);
 `commit` itself leaves nothing in HIR or MIR. An *action* is an `Asm` that is `Once`, or a `Call`
-to a `Once` body. `check_once` runs after range analysis and walks forward from each action in a
+to a `Once` body; a `StoreGlobal` or a `Request` isn't one, since the save commits it. `check_once` runs after range analysis and walks forward from each action in a
 live block, over the live successors (a branch range analysis decided goes one way only), to the
 end of the body: `Done` and `GotoState` in a state, `Return` in a sub. The first thing on the way
 that can fail is E0412, at the action and at the failure. What can fail: a check range analysis
@@ -459,7 +496,32 @@ returns `Facts`, a side table that lowering reads:
 
 What it proves holds whatever the error policy: it assumes a failed check goes on with the
 saturated value, and knows parameters, call results and `var`s only by their types' ranges, so a
-loop over a plain `int` `var` proves nothing, and one over a ranged `var` can.
+loop over a plain `int` `var` proves nothing, and one over a ranged `var` can. A read of a
+module-level `var` is known only by its type's range too, since another job may have stored any
+value of it.
+
+`analysis::roots::check_requests` runs with the once rule, and walks each state from its entry,
+collecting the requests with a constant operand that may have been made, a call counting as every
+request its sub may make. A save that a stop and a start of the same job may both reach is E0904:
+it applies stops before starts, so it would do only one.
+
+`analysis::roots::Roots::find` finds the *roots* (proposal jobs-and-scheduler, 2.3), the jobs
+that run, once the analyses above found nothing: `MAIN`, and each job a root's code names
+(a `Const::Job` in a live block), whether or not the code gets to `$core::start`. `Roots.jobs`
+lists them, `MAIN` first and the rest in declaration order: root *i* has row *i* + 1. For each
+root it keeps the bodies its code reaches from its job's start, through calls and `goto`s in live
+blocks (an arm only once the root reaches the `goto … then` it's an arm of), the roots it names,
+which requests it makes, and the module-level `var`s it stores to. `check_writers` reports a `var`
+two roots store to (E0905): each has one writer, `Roots::writer`.
+
+`analysis::yields::Yields::find` places the *yield points* (proposal jobs-and-scheduler, 2.4),
+where a job gives way to a ready job of higher priority: each state's entry and each loop's head,
+a block a back edge goes to in a depth-first walk of the live blocks. A program with one root has none. A root that
+another root can restart (its `on_error` is `Restart`, or its code reaches a `goto restart`) has
+no yield in a loop reached after an action before its save, nor in any loop of a sub called
+there: a restart resumes every root from its last save, so a yield there would let the other root
+run the action again. That's the once rule across roots. Each loop left without a yield is
+W0008, and `Yields.quiet_loops` lists them for the build report.
 
 **The verifier** checks:
 - every slot and block an operand or terminator names exists;
@@ -479,7 +541,8 @@ loop over a plain `int` `var` proves nothing, and one over a ranged `var` can.
 - each `return` matches the body's return type;
 - a `goto` goes to a state, with an argument of each parameter's type; in a `goto` of a state
   to itself, no argument reads another parameter;
-
+- `MAIN` is a job; a `Request`'s operand is a `Job`, and a `StoreGlobal`'s value and a
+  `Global` read have the `var`'s type;
 - only subs `return`, and only states are `Done` or `goto`;
 - no reachable block ends in `Unreachable`.
 
@@ -510,7 +573,8 @@ sketches. The shape stays the same: new statements, rvalues and terminators, not
   ends the job. A state's parameters are what a restart keeps, and a wait is a state of its own
   (docs/proposals/restart-model.md, docs/proposals/state-exits.md), so a body has no restart
   point but its entry.
-- **Phase 4:** `Start`, `Schedule`, `Output`, and `Shared` slots.
+- **Phase 4:** `Request` and `StoreGlobal`, and `Mir.globals` for module-level `var`s (in place
+  of a `Shared` slot kind); then `Schedule` for tasks and `Output`.
 - **Phase 6:** `Intrinsic`, which lowers to the interpreter.
 - **Phase 7:** `ProgramChange`, and the DSKY's flashing wait (semantics 9.4, open).
 
@@ -524,18 +588,23 @@ Lowering (`compiler::lower`) is the only pass that knows which instructions the 
 becomes.
 
 ```rust
-struct Lir { instances: IndexVec<InstanceId, LirBody>, jobs: Vec<Job>, consts: IndexVec<ConstId, agc::arith::Words> }
-struct Job { name: Symbol, row: Row, priority: u16, resume: ResumeTable }   // jobs in row order, MAIN's (Row::MAIN) first
+struct Lir { instances: IndexVec<InstanceId, LirBody>, jobs: Vec<Job>, consts: IndexVec<ConstId, agc::arith::Words>,
+             globals: IndexVec<GlobalId, Global> }
+struct Job { name: Symbol, row: Row, priority: u16, on_error: hir::OnError,   // jobs in row order, MAIN's (Row::MAIN) first
+             requests: Requests, resume: ResumeTable }                       // requests: which kinds (start, stop) its code makes
+struct Global { name: Symbol, words: u8, init: ConstId, writer: Option<Row> } // a module-level var; init is PROGINIT's
 struct ResumeTable(Vec<Label>);   // point 1 (Point::START) the job's start, then each state's entry; at most Point::MAX
-struct LirBody { body: BodyId, kind: BodyKind, name: Symbol, frame: Frame, items: Vec<Item>, span: Span }
+struct LirBody { body: BodyId, row: Row, kind: BodyKind, name: Symbol, frame: Frame, items: Vec<Item>, span: Span }
+                                                            // row: the job whose copy of the body it is
 struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo>, scratch: u8 }   // header in subs only
 struct CallHeader { ret_words: u8 }                         // 0 for a sub that returns nothing
 struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(name) | Local(name) | Temp
 enum Item {
     Label(Label),
     Insn { op: agc::Op, operand: Operand, span: Span },
-    Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL`, `TC ALARM`
-                                                                  // or `TC ABTSTAGE`, the job's row after `TC SAVE` or `TC OWNWORD`
+    Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL`, `TC ALARM`,
+                                                                  // `TC ABTSTAGE` or `TC BAILOUT`, a row after `TC SAVE`, `TC OWNWORD`,
+                                                                  // `TC JOBSTART` or `TC JOBSTOP`
 }
 enum Label {
     Entry(InstanceId), Block(InstanceId, BlockId),
@@ -555,15 +624,21 @@ enum Operand {
     Runtime(agc::runtime::Symbol),   // a runtime symbol named by @asm: ASSRTVAL, EXIT; each is code or erasable
     Cadr(Label),            // CADR of a save routine, a fixed word in the CADRS pool, for `CAF` before `TC SAVE`
     ResumeWord(Row),        // a job's resume word, which only a save routine's `TS` writes
+    Global { global: GlobalId, word: u8 },        // a var's word as its writer's saves committed it; what other jobs read
+    WorkingCopy { global: GlobalId, word: u8 },   // the writer's working copy, which its code reads and writes
+    Request { row: Row, request: Request, word: u8 },   // a job's request word of one kind: a bit a row, 14 a word
 }
 enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId), Scratch }   // the first two need a call header
 
 ```
 
-**Bodies and instances.** A MIR body is the code of one function, or later of a task or verb. An LIR instance is a body's code for one context: from phase 4, a sub called from a
-job and from an interrupt has two instances, each with its own workspace. Today there's one
-body per function and one instance per body, and `Mir.body_of` and the lowering map between
-them, so nothing else assumes the ids are equal.
+**Bodies and instances.** A MIR body is the code of one function, or later of a task or verb. An LIR instance is a body's code for one context. Each root (above: `MAIN` and
+each job its code names) gets its own instance of each body in its `Roots.bodies`, each with its
+own workspace and `LirBody.row`, by root and then by body, so a state or sub two jobs reach is
+compiled twice and its code runs only in its own job. A restart test names a job's copy of a
+module's state by the job, `ROD::shared.entry`; `MAIN`'s keeps the plain name. Later, a sub called
+from an interrupt gets an instance for that context too. `Mir.body_of` and the lowering map
+between bodies and instances, so nothing else assumes the ids are equal.
 
 **The calling convention** has no stack, since the AGC has none. Each body has one static
 workspace in erasable memory, which is why recursion is an error. For a sub, that's its call
@@ -595,25 +670,42 @@ layout, never MIR.
   ```
 
   (docs/proposals/jobs-and-scheduler.md, 3.3; docs/runtime.md, section 7.) `S.bbN.save`, a
-  `Label::Save` after the body's code, copies each argument into its parameter, then
-  `CAF point; TS resume word; TCF SWRETURN`, the point being `S`'s entry's in the job's resume
-  table. An argument that is the parameter it gives, in a `goto` of a state to itself, isn't
+  `Label::Save` after the body's code, copies each argument into its parameter, copies the
+  job's working copies into their `var`s, then `CAF point; TS resume word`, the point being `S`'s
+  entry's in the job's resume table, then applies the requests and does `TCF SWRETURN`.
+  Applying is each stop and then each start of the rows the root names: `CAE` the request word,
+  `MASK` the row's bit, `BZF` past, else `TC JOBSTOP` or `TC JOBSTART` and the row as `Data`. It
+  comes after the resume word, so a job that stops itself stays stopped. An argument that is the parameter it gives, in a `goto` of a state to itself, isn't
   copied. The routine reads only words the save doesn't write (MIR saw to it for a state's
   `goto` to itself), so it is idempotent: a restart during the save runs it again from the top,
   and the new state starts from the same parameters. A restart before `TC SAVE` runs the old
   state again, which never saw the staging. The verifier allows a write of the resume word only
   as a save routine's `TS`, and `CADR` only of a save routine.
-- **A state's entry** is its only restart point. A wait's entry sleeps (`wait`, `wait_until`,
-  above); the normal path and a restart both run it.
-- **The resume table.** Each job has one (`Job.resume`): point 1 is its start, then each state's
-  entry, in body order (`points::Program` numbers them). A job's start is the state its
+- **A state's entry** is its only restart point. In a root that makes requests it clears them
+  (`CAF` zero, `TS` each request word); in the writer of a `var` it loads the working copy from
+  the `var`, so a restart drops what the body stored since; and with more than one root it yields,
+  `CCS NEWJOB; TC CHANG1`, as does each loop head `Yields` names. A wait's entry sleeps
+  (`wait`, `wait_until`, above); the normal path and a restart both run it.
+- **Module-level `var`s and requests.** A `StoreGlobal` writes the working copy (`GWnnnn`), and a
+  `Global` read in the writer reads it too; other jobs read the `var` (`GVnnnn`). A `Request` sets
+  its row's bit in the job's request word of its kind: a constant handle sets that row's, and a
+  handle in a slot is compared with each row the root names (`CS`, `AD` the row, `BZF`).
+- **The resume table.** Each job has one (`Job.resume`): point 1 is its start, then the entry of
+  each state among its root's bodies, in body order (`points::Program` numbers them). Rows are
+  `MAIN`'s, then the other roots' in declaration order. A job's start is the state its
   declaration names; `MAIN`'s, from the prelude (`<stdlib>/job.moon`), is `MAIN.start`, a state
   that only does `goto main`, so `main` is point 2 and has no parameters (E0109). Emit makes the
   job's `JOBTAB` row (priority, slot, point count, the table's address) and the table, one
   `2CADR` a point. More points than the resume word numbers below `JSNEW`, 8191, is E0817; the
   bank the code goes in fills long before (docs/runtime.md, section 3).
 - **`Done`** is `TCF ENDOFJOB`, which writes 0 in the job's resume word and ends it, so a
-  restart leaves it ended. With one job, that leaves the run nothing to do: the program's end.
+  restart leaves it ended. In a root that makes requests or writes a `var`, it's a save instead,
+  with `ENDOFJOB` where a `goto` has the new state: its routine publishes the working copies, does
+  `TC JOBSTOP` of its own row, applies the requests and does `TCF SWRETURN`, so the job's end, its
+  stores and its requests happen all or none. When no job is ready and no task waits, the run
+  ends at `EXIT`.
+- **A `goto` into another root's arm** (an `exit` into the arm of a `goto … then` another root
+  makes, which this root's code never reaches) is `TC CHKFAIL; OCT 03077; TCF ENDOFJOB`.
 - **`GotoRuntime` abort** is `INHINT; TC ABTSTAGE; OCT code` (stage what `FAILREG` will hold),
   then `TCF ABTGO`, which sets `ABTALL` and restarts; the restart path records the alarm once,
   lights PROG, runs `PROGSAFE` and ends every job and task (docs/runtime.md, section 7).
@@ -718,11 +810,15 @@ with `CAF` from the pool, and erasable with `CAE`.
 - each body starts with its entry label, and can't run off its end: its last instruction is a
   `TCF` or a `RETURN`;
 - every instruction in a body has a span;
-- `Data` only follows a call that reads it: `TC CHKFAIL`, `TC ALARM`, `TC ABTSTAGE`, `TC SAVE`
-  or `TC OWNWORD`;
+- `Data` only follows a call that reads it: `TC CHKFAIL`, `TC ALARM`, `TC ABTSTAGE`, `TC BAILOUT`,
+  `TC SAVE`, `TC OWNWORD`, `TC JOBSTART` or `TC JOBSTOP`;
 - only a save routine's `TS` touches a resume word, `CADR` names only a save routine, every
   point of a resume table resumes at a state's entry, `MAIN` is the first job's row and each job
-  is in its own row, and only a state has checkpoints and save routines.
+  is in its own row, and only a state has checkpoints and save routines;
+- a body touches only its own job's request words, of a kind the job makes and a word below
+  `request_words`; only a `var`'s writer has a working copy and touches it; a `var` is written
+  only in its writer's save routines; a `var`'s first value is a constant of its words, and its
+  writer is a job.
 
 **Dump** of `main`. Each body's header gives its frame size in words, and the sum of its
 instructions' costs. `EXTEND` is shown with the instruction it prefixes, and counted in its
@@ -755,7 +851,8 @@ less the MCTs the timers' ticks took (yaAGC patch 8).
 **How it grows.** Following architecture.md 5.7, in phase order:
 - **Phase 2:** operands for channels and registers from the runtime interface.
 - **Phase 3:** `CheckpointMark`.
-- **Phase 4:** `InhibitBegin`/`InhibitEnd`. A body gets one instance per context it runs in.
+- **Phase 4:** `InhibitBegin`/`InhibitEnd`, and an instance for the interrupt context of the
+  bodies a task calls (each root's already has its own).
 - **Phase 5:** WCET, as a pass over the CFG, rebuilt from the labels and jumps (or kept per
   block, if checkpoint A settles on that), built on the same per-instruction costs.
 - **Phase 6:** `Interp`, for interpretive regions.
@@ -770,7 +867,11 @@ frame slot in its workspace, a running sum of the words before it. Each block la
 something jumps to gets a name too (`L` and seven hex digits), and so does each local label. A
 constant has its offset in the pool, one word or two. yaYUL takes one label a line, so
 labels with no instruction between them (an empty block, or a block at a body's entry) share
-one name. There's no overlay: every workspace has its own erasable words. Later phases add,
+one name. There's no overlay: every workspace has its own erasable words. `Erasable` counts what
+the program takes of its unswitched erasable (the test words, the jobs' scheduler words, the
+workspaces, the `var`s and working copies), and `Erasable::by_job` splits it by job
+(`JobErasable`: its copies' workspaces, its scheduler words, its working copies), for E0818's
+notes and the build report. Later phases add,
 following architecture.md 5.8:
 - simple bank placement in phase 2;
 - restart tables in phase 3 (done: `CADRS`, the pool of save routine addresses, and a name,
@@ -784,8 +885,12 @@ following architecture.md 5.8:
 **Emit** prints yaYUL text into the program template (`crates/compiler/src/program.agc.in`) with
 `format!`. The template includes the runtime (`$runtime/runtime.agc`) and supplies what a
 program must (docs/runtime.md section 3); emit fills in:
-- Each job's words (its resume word `Jnnnn`, `JSAVE`, `JCOUNT`, its slot), its `JOBTAB` row
-  and its resume table (`Rnnnn`, a `2CADR` a point).
+- Each job's words (its resume word `Jnnnn`, `JSAVE`, `JCOUNT`, its slot, and its request words
+  `RQSnnnn` for starts and `RQTnnnn` for stops, if it makes them), its `JOBTAB` row, its word of
+  `JOBPOL` (its `on_error`), and its resume table (`Rnnnn`, a `2CADR` a point).
+- Each module-level `var` (`GVnnnn`) and its writer's working copy (`GWnnnn`), and `PROGINIT`,
+  which the fresh start runs: it gives each `var` its first value (`CAF`/`TS`, or `DCA`/`DXCH`)
+  and does `TCF SWRETURN`.
 - The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.
@@ -810,9 +915,9 @@ are fixed there.
 
 | architecture.md | Today | Becomes the sketch when |
 |---|---|---|
-| `ProgramModel` (5.4) | None. `Hir.jobs` holds the jobs, and `Hir.root`, `MAIN`, stands in for the one program and its one root | Step 2 of docs/proposals/jobs-and-scheduler.md |
+| `ProgramModel` (5.4) | None. `Hir.jobs` holds the jobs and `Hir.main` is `MAIN`; `analysis::roots` finds the roots (`MAIN` and each job its code names), and they're the one program's. No tasks or programs | Steps 3 and 4 of docs/proposals/jobs-and-scheduler.md |
 | `main` is found through the program model | `main` must be a state with no parameters (E0109), and it's the program | Phase 3 |
-| States end in `GotoState` or `Done`, and are entered by the scheduler | States end in `GotoState` or `Done` and are entered through a save; the scheduler enters a job at its start or, after a restart, at its resume word's point. There's one job, `MAIN`: a program's own `job` declarations are checked but not lowered, and there are no `shared` or nouns | Step 2 of docs/proposals/jobs-and-scheduler.md |
+| States end in `GotoState` or `Done`, and are entered by the scheduler | States end in `GotoState` or `Done` and are entered through a save; the scheduler enters a job at its start or, after a restart, at its resume word's point. Every root is lowered, with its own row, resume table and copies of its bodies; a job no root's code names is checked but not lowered. Module-level `var`s stand for `shared`, each with at most one writer. No tasks, programs, outputs or nouns | Steps 3 and 4 of docs/proposals/jobs-and-scheduler.md; nouns in phase 7 |
 | `LabelId` | A `Label` enum: entries, MIR blocks (`Block(instance, block)`), local labels, save routines and checkpoints | — |
 | LIR items are one flat list (5.7) | The same, with a label at each block. The phase-0 draft of this doc proposed keeping MIR's blocks in LIR; that's left for checkpoint A to decide, since WCET and peephole can rebuild the CFG from labels and jumps | Checkpoint A |
 | `Branch { cond: Operand }` (5.6) | `cond: Cond`, either `Test(Operand)` on a `bool` or `Compare { op, l, r }`. A comparison that only decides a branch never becomes a `bool`, and lowering picks one subtraction and one `BZF`/`BZMF` for it | — (proposed as the design) |
@@ -833,7 +938,7 @@ are fixed there.
 
 | The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `GotoState`, `Done` and `Unreachable`. A wait is a state, `wait` or `wait_until` (docs/proposals/state-exits.md, 8) | Phases 4 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |
-| Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` exists only for the alarm code after `TC CHKFAIL` or `TC ALARM` | Phase 2's bank placement |
+| Constants are `Item::Data` in fixed memory (5.7) | A separate pool, `Lir.consts`, emitted as `CONSTS`. `Item::Data` is only the word after a runtime call that reads it: an alarm code, or a row after `TC SAVE`, `TC OWNWORD`, `TC JOBSTART` or `TC JOBSTOP` | Phase 2's bank placement |
 | Layout: `IndexVec<SlotRef, Address>` (5.8) | Per instance, a workspace name and each slot's offset in it | Phase 8's overlay |
 | `typecheck` turns HIR into MIR (section 4) | `typeck` fills in HIR in place, between `resolve` and `mir_build`: `resolve` leaves the types `UNKNOWN`, the literals as written and `as` unchecked. One HIR type, not an untyped and a typed one | — |
 | Each job and program has an `on_error` (semantics 10.2; architecture 5.4's `Program` and `Job`) | Each job's, a word of `JOBPOL` a row, which `CHKFAIL` reads through `RUNROOT`. No tasks or programs yet, so nothing has a program's `on_error`; a failed check with no job running aborts | Steps 3 and 4 of docs/proposals/jobs-and-scheduler.md |

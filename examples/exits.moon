@@ -28,21 +28,22 @@
 // all the program's workspaces take:
 //
 //     Checks remaining: 4 (0 removed)
-//       examples/exits.moon:57:12 in radar_altitude: overflow in `1200 - polls` (alarm 03001)
+//       examples/exits.moon:58:12 in radar_altitude: overflow in `1200 - polls` (alarm 03001)
 //         it can be -15183..17583, and `int` holds -16383..16383
-//       examples/exits.moon:62:16 in main: overflow in `$clock::now() + 1s` (alarm 03001)
+//       examples/exits.moon:63:16 in main: overflow in `$clock::now() + 1s` (alarm 03001)
 //         it can be 100..268435555, and `dp<B28>` holds -268435455..268435455
-//       examples/exits.moon:77:28 in descent: overflow in `$clock::now() + 5cs` (alarm 03001)
+//       examples/exits.moon:78:28 in descent: overflow in `$clock::now() + 5cs` (alarm 03001)
 //         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
-//       examples/exits.moon:104:36 in await_lock.then.elapsed: overflow in `polls + 1` (alarm 03001)
+//       examples/exits.moon:105:36 in await_lock.then.elapsed: overflow in `polls + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
 //     Returns: 2 states with exits; a `goto … then` saves only its site, 1 word
 //       await_lock:
-//         examples/exits.moon:61:5 in main
-//         examples/exits.moon:77:5 in descent, reads `alt` in place
+//         examples/exits.moon:62:5 in main
+//         examples/exits.moon:78:5 in descent, reads `alt` in place
 //       wait:
-//         examples/exits.moon:99:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
+//         examples/exits.moon:100:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
 //     Erasable: 76 of 633 words: 37 in workspaces, 20 for jobs, 0 for vars, 19 for tests
+//       MAIN: 56 words: 37 in workspaces, 19 for the scheduler, 0 for working copies
 //
 // The examples test checks this report is still what the compiler says.
 

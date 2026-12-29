@@ -42,6 +42,9 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   wait with a timeout, called from two places, that waits and comes back to itself with its exits
   pending or exits from the wait's arm, and the build report's table of what each `goto … then`
   saves.
+- [jobs.moon](jobs.moon): several jobs at different priorities, started from `main` with
+  `$core::start`, each ending with `done`; yields and waits between them, a module-level `var`
+  with one writer, `on_error: OnError::Continue`, and the build report's erasable by job.
 - [testing.moon](testing.moon): how a program test ends: `goto $tests::pass` and
   `goto $tests::fail(code: n)`, which the run reports, and what `// expect:` lines add.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above

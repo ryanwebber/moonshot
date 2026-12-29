@@ -349,6 +349,12 @@ the operations still `Checked`. Checks that aren't one operation (`while` bounds
 (`wait`, `wait_until`; docs/proposals/state-exits.md, 8), so a state's only restart point is
 its entry and nothing is live across a checkpoint (docs/proposals/restart-model.md).
 
+*As built (phase 4):* there's no `ProgramModel` yet: MIR has `jobs` (name, priority, `on_error`,
+start state) and `main`, `MAIN`. `Start` is `Stmt::Request { request: Start | Stop, job }`, which
+takes a job handle (`Const::Job` or a slot) and no arguments, and the next save applies. `shared`
+is a module-level `var`, not a slot kind: `Mir.globals` holds each with its first value,
+`Stmt::StoreGlobal` writes one and `Rvalue::Global` reads one. [ir.md](ir.md) has the details.
+
 ### 5.6 Facts (`compiler::analysis`)
 
 Analyses return facts, keyed by ids, and never rewrite MIR themselves. The passes after them
@@ -370,8 +376,14 @@ enum Context { Job(JobId), Interrupt, Pinball, RestartPath }
 sketch: no per-slot `Range`s, only what lowering and the report read. Those are the checks
 proven unnecessary, keyed by `(BodyId, Point, Check)` where a `Point` is a block and a statement
 index; the blocks no path reaches; the branches that always go one way; and a `CheckRecord` for
-every check, with its outcome and the values that decided it. `lower` takes `&Facts`. ir.md has
-the details.
+every check, with its outcome and the values that decided it. ir.md has the details.
+
+*As built (phase 4):* the contexts are roots, and there's no interrupt context yet.
+`analysis::roots::Roots` is `MAIN` and each job a root's code names, each with its row, the bodies
+it reaches, the jobs it names, the kinds of request it makes and the `var`s it stores to;
+`Roots::check_writers` holds each `var` to one writer (E0905). `analysis::yields::Yields` is
+where each root yields (state entries and loop heads) and the loops it mustn't (W0008). `lower`
+takes all three as `lower::Analyses { facts, roots, yields }`.
 
 ### 5.7 LIR (`compiler::lir`)
 
@@ -392,6 +404,10 @@ enum Operand { None, Slot(SlotRef), Label(LabelId), Const(ConstId), Channel(u16)
 ```
 
 LIR is still symbolic: slots, not addresses; labels, not banks. Layout makes it concrete.
+
+*As built (phase 4):* an instance is a (root, body) pair: each root gets its own copy of every
+body it reaches, and `LirBody.row` says whose it is. There's no interrupt context yet, so no
+`InhibitBegin`/`InhibitEnd`, `Interp` or `CheckpointMark`. ir.md has the rest.
 
 ### 5.8 Layout (`compiler::layout`)
 
@@ -437,6 +453,10 @@ program has no errors, and tests read the struct, with one snapshot per renderin
 (`crates/compiler/tests/report.rs`). `moonshot report [--json]` prints it, and `moonshot build` prints
 `Report::summary` on stderr: the counts by kind, and each check that fails every time.
 
+Beside those, `returns` lists each state with exits; `erasable` is the program's unswitched
+erasable by part (test words, the jobs' scheduler words, workspaces, `var`s and working copies),
+and `by_job` each job's share of it; `quiet_loops` lists the loops that don't yield (W0008), by job.
+
 ---
 
 ## 6. The analyses
@@ -464,6 +484,13 @@ path conditions, nothing relational. WCET is the longest path over a DAG, with l
 their bounds; no cache, and no pipeline to model on the AGC. Response time is the textbook
 fixed-priority recurrence. If a programmer can't predict an analysis, they can't fix what it
 reports.
+
+*As built (phase 4):* Contexts is `analysis::roots`, roots only (no interrupt context), which
+gives each root its own instances. Writers is `Roots::check_writers`: one writer per module-level
+`var` (E0905), with no programs or outputs yet. `analysis::roots::check_requests` holds each
+state to no conflicting requests before a save (E0904). Effects' once rule reaches across roots
+through `analysis::yields`, which leaves out the yields that would let a restarting root's action
+run twice (W0008).
 
 ---
 

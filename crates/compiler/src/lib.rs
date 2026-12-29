@@ -156,13 +156,12 @@ impl Compilation {
     #[must_use]
     pub fn report(&self) -> Option<report::Report> {
         let (mir, facts, lir) = (self.mir.as_ref()?, self.facts.as_ref()?, self.lir.as_ref()?);
-        let erasable = Erasable::of(lir);
         let returns = report::returns(self.hir.as_ref()?, self.returns.as_ref()?, &self.interner, &self.sources);
         Some(report::Report::new(
             facts,
             mir,
             returns,
-            erasable,
+            lir,
             report::quiet_loops(
                 mir,
                 self.roots.as_ref()?,
@@ -341,6 +340,14 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
             .with_note(format!(
                 "{} words in workspaces, {} for jobs, {} for `var`s, {} for tests; nothing overlays workspaces yet",
                 erasable.workspaces, erasable.jobs, erasable.vars, erasable.tests
+            ))
+            .with_note(format!(
+                "by job: {}",
+                Erasable::by_job(&lir)
+                    .iter()
+                    .map(|e| format!("`{}` {} words", c.interner.get(e.job), e.total()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )),
         );
         c.lir = Some(lir);

@@ -19,7 +19,8 @@ use crate::{
     },
     exits::Returns,
     hir::{Guard, Hir},
-    layout::Erasable,
+    layout::{Erasable, JobErasable},
+    lir::Lir,
     mir::{BodyId, Mir},
     symbol::Interner,
     types::Num,
@@ -36,8 +37,35 @@ pub struct Report {
     pub returns: Vec<ReturnArea>,
     /// The program's unswitched erasable, which the runtime's own words aren't part of.
     pub erasable: Erasable,
+    /// Each job's part of it, in job table order.
+    pub by_job: Vec<JobErasableLine>,
     /// The loops that don't yield, by job, in source order in each.
     pub quiet_loops: Vec<QuietLoopLine>,
+}
+
+/// One job's part of the program's erasable (see [`JobErasable`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobErasableLine {
+    pub job: String,
+    pub workspaces: u32,
+    pub scheduler: u32,
+    pub copies: u32,
+}
+
+impl JobErasableLine {
+    #[must_use]
+    pub fn of(e: &JobErasable, interner: &Interner) -> Self {
+        JobErasableLine {
+            job: interner.get(e.job).to_string(),
+            workspaces: e.workspaces,
+            scheduler: e.scheduler,
+            copies: e.copies,
+        }
+    }
+
+    fn total(&self) -> u32 {
+        self.workspaces + self.scheduler + self.copies
+    }
 }
 
 /// A loop with no yield (W0008): while it runs, no job of lower priority does.
@@ -168,7 +196,8 @@ pub enum Fails {
 }
 
 impl Report {
-    /// The report for a program whose MIR is `mir` and whose range analysis found `facts`.
+    /// The report for a program whose MIR is `mir`, whose range analysis found `facts`, and whose
+    /// LIR, `lir`, says what erasable it takes.
     ///
     /// A check whose test is made of several (both ends of a range) is one line: it's removed
     /// when every part is, and always fails when some part does.
@@ -177,7 +206,7 @@ impl Report {
         facts: &Facts,
         mir: &Mir,
         returns: Vec<ReturnArea>,
-        erasable: Erasable,
+        lir: &Lir,
         quiet_loops: Vec<QuietLoopLine>,
         interner: &Interner,
         sources: &SourceMap,
@@ -222,7 +251,11 @@ impl Report {
             checks: checks.into_iter().map(|(_, line)| line).collect(),
             removed,
             returns,
-            erasable,
+            erasable: Erasable::of(lir),
+            by_job: Erasable::by_job(lir)
+                .iter()
+                .map(|e| JobErasableLine::of(e, interner))
+                .collect(),
             quiet_loops,
         }
     }
@@ -334,6 +367,17 @@ impl Report {
             e.vars,
             e.tests
         );
+        for j in &self.by_job {
+            let _ = writeln!(
+                out,
+                "  {}: {} words: {} in workspaces, {} for the scheduler, {} for working copies",
+                j.job,
+                j.total(),
+                j.workspaces,
+                j.scheduler,
+                j.copies
+            );
+        }
         out
     }
 
@@ -415,13 +459,25 @@ impl Report {
         let e = &self.erasable;
         let _ = write!(
             out,
-            "],\n  \"erasable\": {{\"workspaces\": {}, \"jobs\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}}}\n}}\n",
+            "],\n  \"erasable\": {{\"workspaces\": {}, \"jobs\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}, \"by_job\": [",
             e.workspaces,
             e.jobs,
             e.vars,
             e.tests,
             Erasable::AVAILABLE
         );
+        for (i, j) in self.by_job.iter().enumerate() {
+            let _ = write!(
+                out,
+                "{}{{\"job\": {}, \"workspaces\": {}, \"scheduler\": {}, \"copies\": {}}}",
+                if i == 0 { "" } else { ", " },
+                string(&j.job),
+                j.workspaces,
+                j.scheduler,
+                j.copies
+            );
+        }
+        out.push_str("]}\n}\n");
         out
     }
 }

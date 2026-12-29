@@ -98,7 +98,8 @@ The tables must be in fixed-fixed because the dispatch and the restart path read
 A compiled program gets these from the compiler's template, `crates/compiler/src/program.agc.in`:
 `RSTLIMIT` 3, a job row for each root (`MAIN`, row 1, then each job a `$core::start` reaches,
 semantics 8) at the priority its declaration gives, with its `on_error` in `JOBPOL`, and no tasks,
-a `PROGINIT` and a `PROGSAFE` that do nothing, and each row's resume table: point 1 its start,
+a `PROGINIT` that gives each module-level `var` its first value and a `PROGSAFE` that does
+nothing, and each row's resume table: point 1 its start,
 then each state's entry (arms' and waits' too) in the order the compiler numbers them, a job
 having its own copy of every state it reaches. Each `goto`'s save routine writes the new state's
 point in its job's resume word, and `done` ends the job (`ENDOFJOB`); once every job has ended the

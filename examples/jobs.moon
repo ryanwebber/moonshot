@@ -1,0 +1,90 @@
+// expect-alarm: 01406
+// expect: TESTW0 = 1100
+// expect: TESTW1 = 4
+//
+// Jobs: several state machines, each with a priority, that the scheduler runs one at a time.
+//
+// `job NAME (priority: p) { … }` declares one, with its own states and subs, and enters it at its
+// `state start ()`. Every program starts in `MAIN`, at priority 20, which runs `state main`;
+// `$core::start(J)` and `$core::stop(J)` ask for another job to start or stop, and the request
+// takes effect with the state's save, like its `goto`. Each job ends with `done`.
+//
+// A job runs until it yields, at a state's entry or a loop's head, and then the highest-priority
+// job that's ready runs: there's no pre-emption between jobs. A job that waits sleeps, and lets
+// lower-priority jobs run until it wakes. Each job resumes from its own last save after a
+// restart, and its `on_error` says what a failed check in its code does: here `DISPLAY` goes on
+// with `OnError::Continue`, where the default, `Abort`, would end the program.
+//
+// A module-level `var` is how jobs share data. It has one writer (a second is an error), which
+// works on a copy of its own: every reader sees what the writer's last save committed, and a
+// restart drops what the writer stored since. A `requires` can't read one.
+//
+// Here `GUIDANCE` brings the altitude down in four steps, one every 2 cs, and `DISPLAY`, at a
+// lower priority, polls it until it reaches 1100. The last reading is below the low-altitude
+// limit, so `DISPLAY`'s check raises 01406, and the job goes on to report it.
+//
+// `moonshot report examples/jobs.moon` shows each job's part of erasable: its workspaces, its
+// scheduler words (resume word, save-pending word, restart count, slot, and the words its requests
+// take), and its working copies:
+//
+//     Checks remaining: 2 (1 removed)
+//       examples/jobs.moon:52:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
+//         range analysis can't prove the condition holds
+//       examples/jobs.moon:61:20 in GUIDANCE.descend: overflow in `altitude - 100` (alarm 03001)
+//         it can be -16483..16283, and `int` holds -16383..16383
+//     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
+//       wait:
+//         examples/jobs.moon:63:13 in GUIDANCE.descend, reads `step` in place
+//         examples/jobs.moon:78:13 in DISPLAY.show
+//     Erasable: 101 of 633 words: 21 in workspaces, 59 for jobs, 2 for vars, 19 for tests
+//       MAIN: 20 words: 0 in workspaces, 20 for the scheduler, 0 for working copies
+//       GUIDANCE: 31 words: 11 in workspaces, 19 for the scheduler, 1 for working copies
+//       DISPLAY: 29 words: 10 in workspaces, 19 for the scheduler, 0 for working copies
+//
+// The examples test checks this report is still what the compiler says.
+
+const ALM_LOW_ALTITUDE: int = 0o1406;
+
+var altitude: int = 1500;           // written by GUIDANCE
+
+// The low-altitude advisory: an alarm, which the job's `on_error` decides about.
+sub advise(h: int) {
+    check(h >= 1200, alarm: ALM_LOW_ALTITUDE);
+}
+
+job GUIDANCE (priority: 25) {
+    state start () {
+        goto descend(step: 1);
+    }
+
+    state descend (step: int) {
+        altitude = altitude - 100;
+        if step < 4 {
+            goto wait(for: 2cs) then goto descend(step: step + 1);
+        }
+        $tests::set_raw(slot: 1, value: step);
+        done;
+    }
+}
+
+job DISPLAY (priority: 10, on_error: OnError::Continue) {
+    state start () {
+        goto show;
+    }
+
+    state show () {
+        let h = altitude;
+        if h > 1100 {
+            goto wait(for: 1cs) then goto show;
+        }
+        advise(h: h);
+        $tests::set_raw(slot: 0, value: h);
+        done;
+    }
+}
+
+state main () {
+    $core::start(GUIDANCE);
+    $core::start(DISPLAY);
+    done;
+}

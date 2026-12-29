@@ -17,6 +17,7 @@ use syntax::index::{Idx, IndexVec};
 use crate::{
     lir::{ConstId, Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef},
     mir::{BodyKind, SlotId},
+    symbol::Symbol,
 };
 
 /// A job's slot: its core set, 16 words (docs/runtime.md section 2).
@@ -36,6 +37,26 @@ pub struct Erasable {
     pub workspaces: u32,
     /// Each module-level `var`, and its writer's working copy of it.
     pub vars: u32,
+}
+
+/// One job's part of [`Erasable`]: what its row and its code take. The rest is the program's:
+/// the test words, the interrupt context's save-pending word and the `var`s themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobErasable {
+    pub job: Symbol,
+    /// The workspaces of its copies of states and subs.
+    pub workspaces: u32,
+    /// Its resume word, save-pending word, restart count, slot and request words.
+    pub scheduler: u32,
+    /// Its working copies of the `var`s it writes.
+    pub copies: u32,
+}
+
+impl JobErasable {
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.workspaces + self.scheduler + self.copies
+    }
 }
 
 impl Erasable {
@@ -62,6 +83,30 @@ impl Erasable {
     #[must_use]
     pub fn total(&self) -> u32 {
         self.tests + self.jobs + self.vars + self.workspaces
+    }
+
+    /// Each job's part, in job table order.
+    #[must_use]
+    pub fn by_job(lir: &Lir) -> Vec<JobErasable> {
+        lir.jobs
+            .iter()
+            .map(|job| JobErasable {
+                job: job.name,
+                workspaces: lir
+                    .instances
+                    .iter()
+                    .filter(|body| body.row == job.row)
+                    .map(|body| body.frame.words())
+                    .sum(),
+                scheduler: 3 + SLOT_WORDS + lir.requests_of(job),
+                copies: lir
+                    .globals
+                    .iter()
+                    .filter(|g| g.writer == Some(job.row))
+                    .map(|g| u32::from(g.words))
+                    .sum(),
+            })
+            .collect()
     }
 
     /// The first instance whose workspace doesn't fit, if one doesn't: workspaces go in instance
