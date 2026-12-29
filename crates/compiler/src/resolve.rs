@@ -680,14 +680,9 @@ impl<'ast> Resolver<'_, 'ast> {
             ast::ExprKind::Call {
                 callee: ast::Path { module: None, name, .. },
                 args,
-            } if name.name == "Some" => match &args[..] {
-                [ast::Arg { name: None, value, .. }] => expr(ExprKind::Some(Box::new(self.global_value(module, value)))),
-                _ => expr(ExprKind::Error(self.error(Diagnostic::error(
-                    Code::BadConstValue,
-                    "`Some` takes one value, with no name",
-                    e.span,
-                    "expected `Some(x)`",
-                )))),
+            } if name.name == "Some" => match self.only_arg_by("Some", "e", args, e.span, &mut |r, e| r.global_value(module, e)) {
+                Ok(value) => expr(ExprKind::Some(Box::new(value))),
+                Err(reported) => expr(ExprKind::Error(reported)),
             },
             ast::ExprKind::Name(ast::Path { module: None, name, .. }) if name.name == "None" => expr(ExprKind::None),
             _ => self
@@ -4338,25 +4333,38 @@ impl<'ast> Resolver<'_, 'ast> {
     /// The one unnamed argument of the intrinsic `name`, resolved: `name(x)`, with `x` its
     /// argument's name in the message.
     fn only_arg(&mut self, scope: &Scope, name: &str, x: &str, args: &[ast::Arg], span: Span) -> Result<Expr, ErrorReported> {
-        let [arg] = args else {
-            self.resolve_args_for_errors(scope, args);
-            return Err(self.error(Diagnostic::error(
-                Code::MissingArgument,
-                format!("`{name}` takes one argument, but this gives it {}", args.len()),
-                span,
-                format!("expected `{name}({x})`"),
-            )));
-        };
-        if let Some(param) = &arg.name {
-            self.resolve_args_for_errors(scope, args);
-            return Err(self.error(Diagnostic::error(
+        self.only_arg_by(name, x, args, span, &mut |r, e| r.resolve_expr(scope, e))
+    }
+
+    /// As [`Self::only_arg`], with an argument resolved by `value`. When there isn't one
+    /// unnamed argument, every argument is resolved, to report what's wrong in it too.
+    fn only_arg_by(
+        &mut self,
+        name: &str,
+        x: &str,
+        args: &[ast::Arg],
+        span: Span,
+        value: &mut impl FnMut(&mut Self, &ast::Expr) -> Expr,
+    ) -> Result<Expr, ErrorReported> {
+        let wrong = match args {
+            [ast::Arg { name: None, value: arg, .. }] => return Ok(value(self, arg)),
+            [ast::Arg { name: Some(param), .. }] => Diagnostic::error(
                 Code::UnknownArgument,
                 format!("`{name}` has no parameter `{}`", param.name),
                 param.span,
                 format!("write `{name}({x})`, with no name"),
-            )));
+            ),
+            _ => Diagnostic::error(
+                Code::MissingArgument,
+                format!("`{name}` takes one argument, but this gives it {}", args.len()),
+                span,
+                format!("expected `{name}({x})`"),
+            ),
+        };
+        for arg in args {
+            value(self, &arg.value);
         }
-        Ok(self.resolve_expr(scope, &arg.value))
+        Err(self.error(wrong))
     }
 
     /// The arguments of an intrinsic written `name(x, p: a, q: b)`, as `usage` shows: `x`
