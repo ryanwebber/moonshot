@@ -1,12 +1,13 @@
-// A restart while the job waits in `wait(for: 10cs)` arms the wait again against the deadline the
-// goto saved, now + 10 cs, not from the restart: the job still gets to `woke` 10 cs after the goto
+// A restart while the job waits in `wait(for: 6cs)` arms the wait again against the deadline the
+// goto saved, now + 6 cs, not from the restart: the job still gets to `woke` 6 cs after the goto
 // (two centiseconds late at most: a GOJAM between the wake and the arm's save comes up to 300
 // cycles after the T3 tick that woke the job, and the restart takes 600 more to sleep it again,
 // past the next tick, so it wakes on the one after), where a wait armed afresh would wake about
-// 15 cs after. The same when the restart comes as the wait ends, with the wake due and the
+// 9 cs after. The same when the restart comes as the wait ends, with the wake due and the
 // job not yet run, and when it comes after: then the arm runs and doesn't wait again. The wait is
-// short so that the sweep, a run for every cycle, stays quick.
-// restart-at: wait.entry, hit 1, after 4000 cycles    # asleep, about half way
+// short so that the sweep, a run for every cycle, stays quick, and long enough that a wait
+// armed afresh half way through is later than the 2 cs a restart may cost.
+// restart-at: wait.entry, hit 1, after 2500 cycles    # asleep, about half way
 // restart-at: T3WAKE, hit 1    # the wake is due
 // restart-at: wait.body, hit 1    # woken, its exit not yet saved: the latest wake
 // restart-at: main.then.elapsed.entry, hit 1    # the wait over, its arm entered
@@ -14,12 +15,12 @@
 
 state main () {
     let start: time = $clock::now();
-    goto wait(for: 10cs) then goto woke(start: start);
+    goto wait(for: 6cs) then goto woke(start: start);
 }
 
 state woke (start: time) {
     let now: time = $clock::now();
-    if now - start < 10cs or now - start > 12cs {
+    if now - start < 6cs or now - start > 8cs {
         goto $tests::fail(code: 1);
     }
     goto $tests::pass;

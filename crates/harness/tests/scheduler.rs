@@ -324,7 +324,7 @@ fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u
     }
     let read = |symbol: &str| observation.value(symbol).map_or(u16::MAX, |word| word.bits());
     let values = SWEEP_COUNTERS.map(read);
-    if !boots.contains(&values[0]) || values[1..] != [5, 5, 1] || read("FAILREG") != 0 {
+    if !boots.contains(&values[0]) || values[1..] != [3, 3, 1] || read("FAILREG") != 0 {
         return Err(format!("{SWEEP_COUNTERS:?} are {values:?}, FAILREG {:o}", read("FAILREG")));
     }
     Ok(())

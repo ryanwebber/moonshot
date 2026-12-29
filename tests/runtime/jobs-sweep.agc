@@ -1,12 +1,12 @@
 # Two jobs and a task survive a GOJAM anywhere, through the scheduler's restart walk. PROGINIT
 # starts JOBA and arms TASKC for 2 cs on.
-#	JOBA counts COUNTA to 5 and MAIN counts COUNTB to 5, one save a step: stage the next
+#	JOBA counts COUNTA to 3 and MAIN counts COUNTB to 3, one save a step: stage the next
 #	value, then SAVE a routine that copies it. A restart resumes each job at its start, which
 #	carries on from the last saved value. JOBA yields between steps; MAIN sleeps 1 cs.
 #	TASKC sets TDONE and disarms itself, in its end save.
 #	Each job ends when done, and with nothing left the run ends at EXIT.
-# Every step is idempotent or saved, so with one GOJAM anywhere the run ends with COUNTA 5,
-# COUNTB 5, TDONE 1 and one fresh start (BOOTS 1), or two if the GOJAM came during the first.
+# Every step is idempotent or saved, so with one GOJAM anywhere the run ends with COUNTA 3,
+# COUNTB 3, TDONE 1 and one fresh start (BOOTS 1), or two if the GOJAM came during the first.
 
 $runtime/runtime.agc
 
@@ -78,8 +78,8 @@ PROGINIT	INCR	BOOTS
 
 PROGSAFE	TC	Q
 
-JOBA		CS	COUNTA		# DONE AT 5.
-		AD	FIVE
+JOBA		CS	COUNTA		# DONE AT 3.
+		AD	THREE
 		EXTEND
 		BZF	ADONE
 		CA	COUNTA
@@ -100,7 +100,7 @@ JOBA		CS	COUNTA		# DONE AT 5.
 ADONE		TC	ENDOFJOB
 
 MAIN		CS	COUNTB
-		AD	FIVE
+		AD	THREE
 		EXTEND
 		BZF	BDONE
 		CA	COUNTB

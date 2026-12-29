@@ -1,7 +1,7 @@
 // A state with exits hands its pending return on across waits: `poll` goes to `wait`, whose one
 // arm comes back with `..` and no `then`, so `poll`'s return stays in `poll`, where the arm reads it.
 // A restart while `wait` sleeps, in the arm's goto back to `poll`, or in `poll`'s exit, keeps it.
-// expect: TESTW0 = 3
+// expect: TESTW0 = 2
 // expect: TESTW1 = 7
 // restart-at: wait.entry, hit 2
 // restart-at: poll.then.elapsed.entry, hit 1
@@ -20,8 +20,8 @@ state main () {
 }
 
 state poll (n: int) exits { ready(count: int), } {
-    if n >= 3 {
+    if n >= 2 {
         exit ready(count: n);
     }
-    goto wait(for: 2cs) then goto poll(n: n + 1, ..);
+    goto wait(for: 1cs) then goto poll(n: n + 1, ..);
 }

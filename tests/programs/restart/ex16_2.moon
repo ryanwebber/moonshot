@@ -6,17 +6,18 @@
 //   - drops `noun N91 { … }` and `$dsky::show(verb: 16, noun: N91);` (pinball is phase 7).
 //   - drops `job COUNTER(priority: 10) { … }`: its `start` is `main` instead, which MAIN's
 //     start goes to.
-//   - ticks every 2 cs, not every second (`+ 2cs` for `+ 1s`), so that the sweep, a run for every
-//     cycle, stays short.
+//   - counts down from 3, not 10, and ticks every 2 cs, not every second (`+ 2cs` for `+ 1s`), so
+//     that the sweep, a run for every cycle, stays short. Three ticks are a first, a middle and a
+//     last one: the others run the same code.
 // Phase 4 step 2 (starting jobs, shared data) and phase 7 (nouns, the DSKY) restore the rest
 // line for line.
 // expect: TESTW0 = 0
-// restart-at: wait_until.entry, hit 4, after 1000 cycles    # waiting to enter
-// restart-at: countdown.body, hit 6    # the goto's arguments worked out, not yet saved
-// restart-at: countdown.save, hit 8, after 6 cycles    # during the save
+// restart-at: wait_until.entry, hit 2, after 1000 cycles    # waiting to enter
+// restart-at: countdown.body, hit 3    # the goto's arguments worked out, not yet saved
+// restart-at: countdown.save, hit 3, after 6 cycles    # during the save
 
 state main () {
-    goto countdown(remaining: 10, tick_at: $clock::now() + 2cs);
+    goto countdown(remaining: 3, tick_at: $clock::now() + 2cs);
 }
 
 state countdown (remaining: int, tick_at: time) {
