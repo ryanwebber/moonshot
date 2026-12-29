@@ -25,7 +25,8 @@ const PORTS_PER_YAAGC: u16 = 10;
 
 pub struct Debugger {
     child: Child,
-    stdin: ChildStdin,
+    /// `None` once `quit` has closed it.
+    stdin: Option<ChildStdin>,
     output: Receiver<Vec<u8>>,
     pending: Vec<u8>,
     deadline: Instant,
@@ -70,7 +71,7 @@ impl Debugger {
 
         let mut debugger = Self {
             child,
-            stdin,
+            stdin: Some(stdin),
             output,
             pending: Vec::new(),
             deadline: Instant::now() + wall_limit,
@@ -86,10 +87,11 @@ impl Debugger {
         self.transcript.push('\n');
         // One write: yaAGC's reader sometimes returns a line split where two writes met, and the
         // lone newline then runs as an empty command, which answers with just a prompt.
-        self.stdin
+        let stdin = self.stdin.as_mut().expect("only `quit` closes stdin");
+        stdin
             .write_all(format!("{command}\n").as_bytes())
             .context("writing to yaAGC")?;
-        self.stdin.flush()?;
+        stdin.flush()?;
         self.read_answer()
             .with_context(|| format!("waiting for yaAGC to answer `{command}`"))
     }
@@ -131,10 +133,29 @@ impl Debugger {
         &self.transcript
     }
 
-    /// Quits yaAGC and waits for it to exit.
+    /// Quits yaAGC and waits for it to exit, as long as the wall-clock limit allows.
     pub fn quit(mut self) -> anyhow::Result<String> {
-        self.stdin.write_all(b"quit\n")?;
-        self.stdin.flush()?;
+        let mut stdin = self.stdin.take().expect("only `quit` closes stdin");
+        stdin.write_all(b"quit\n")?;
+        // Closing stdin lets yaAGC's reader thread out of `fgets`. glibc's `exit` locks every
+        // stream to flush it, so a reader blocked in `fgets(stdin)` would hang the exit for good.
+        drop(stdin);
+        loop {
+            match self
+                .output
+                .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    _ = self.child.kill();
+                    bail!(
+                        "yaAGC did not exit after `quit` (wall-clock limit). Transcript:\n{}",
+                        self.transcript
+                    );
+                }
+            }
+        }
         self.child.wait()?;
         Ok(std::mem::take(&mut self.transcript))
     }

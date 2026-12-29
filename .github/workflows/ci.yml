@@ -22,6 +22,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # A hung yaAGC fails its test within a minute; this only stops a runaway job.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
