@@ -263,6 +263,8 @@ codes! {
     OutputOutsidePrograms = "E0917",
     /// A start or arm of a root that the selected program never lists while its caller runs.
     AlwaysRefused = "E0918",
+    /// A module-level `var` over two words that a task stores to: a job's read of it could tear.
+    TaskVarTooLong = "E0919",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

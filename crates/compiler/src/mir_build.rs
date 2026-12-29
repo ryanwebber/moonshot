@@ -100,10 +100,10 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
         .map(|g| mir::Global {
             name: g.name,
             ty: g.ty,
-            init: match g.value.kind {
-                ExprKind::Num(n) => Const::Num(n),
-                ExprKind::Bool(b) => Const::Bool(b),
-                _ => unreachable!("HIR checked that a global's value is folded"),
+            init: {
+                let mut parts = Vec::new();
+                init_parts(&g.value, 0, types, &mut parts);
+                parts
             },
             span: g.span,
         })
@@ -118,6 +118,44 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
         idle: hir.idle,
         requires_checks,
         globals,
+    }
+}
+
+/// The constants a module-level `var`'s folded first value `e` stores, at `word` on, in `parts`.
+fn init_parts(e: &hir::Expr, word: u32, types: &Types, parts: &mut Vec<(u32, Const)>) {
+    match &e.kind {
+        ExprKind::Num(n) => parts.push((word, Const::Num(*n))),
+        ExprKind::Bool(b) => parts.push((word, Const::Bool(*b))),
+        ExprKind::Vector(components) => {
+            let lane = types.words(components[0].ty);
+            for (c, i) in components.iter().zip(0..) {
+                init_parts(c, word + i * lane, types, parts);
+            }
+        }
+        ExprKind::Record { of, fields } => {
+            let def = types.record_def(*of);
+            let mut fields: Vec<_> = fields.iter().map(|f| (def.fields[f.field].offset, &f.value)).collect();
+            fields.sort_by_key(|&(offset, _)| offset);
+            for (offset, value) in fields {
+                init_parts(value, word + offset, types, parts);
+            }
+        }
+        ExprKind::None | ExprKind::Some(_) => {
+            let Ty::Option(payload) = types.get(e.ty) else {
+                unreachable!("`None` and `Some` are `Option`s");
+            };
+            match (types.option_layout(payload), &e.kind) {
+                (OptionLayout::Niche { .. }, ExprKind::None) => parts.push((word, Const::None(payload))),
+                (OptionLayout::Niche { .. }, ExprKind::Some(v)) => init_parts(v, word, types, parts),
+                (OptionLayout::Tagged { tag }, ExprKind::None) => parts.push((word + tag, Const::Bool(false))),
+                (OptionLayout::Tagged { tag }, ExprKind::Some(v)) => {
+                    init_parts(v, word, types, parts);
+                    parts.push((word + tag, Const::Bool(true)));
+                }
+                _ => unreachable!(),
+            }
+        }
+        _ => unreachable!("HIR checked that a global's value is folded"),
     }
 }
 

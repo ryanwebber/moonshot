@@ -239,19 +239,27 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
 
     // The fresh start gives each `var` its first value, under `INHINT`, before `MAIN` starts.
     let mut proginit = String::new();
+    let mut first = Some("PROGINIT");
     for (g, global) in lir.globals.iter_enumerated() {
-        let first = (g.index() == 0).then_some("PROGINIT");
-        let value = address(CONSTS, layout.consts[global.init] as usize);
-        if global.words == 2 {
-            line(&mut proginit, first, "EXTEND");
-            line(&mut proginit, None, &format!("DCA\t{value}"));
-            line(&mut proginit, None, &format!("DXCH\t{}", global_words(g)));
-        } else {
-            line(&mut proginit, first, &format!("CAF\t{value}"));
-            line(&mut proginit, None, &format!("TS\t{}", global_words(g)));
+        let mut word = 0;
+        for &k in &global.init {
+            let value = address(CONSTS, layout.consts[k] as usize);
+            let to = match word {
+                0 => global_words(g),
+                word => address(&global_words(g), word),
+            };
+            if let Some(Words::Double(_)) = lir.consts.get(k) {
+                line(&mut proginit, first.take(), "EXTEND");
+                line(&mut proginit, None, &format!("DCA\t{value}"));
+                line(&mut proginit, None, &format!("DXCH\t{to}"));
+                word += 2;
+            } else {
+                line(&mut proginit, first.take(), &format!("CAF\t{value}"));
+                line(&mut proginit, None, &format!("TS\t{to}"));
+                word += 1;
+            }
         }
     }
-    let first = lir.globals.is_empty().then_some("PROGINIT");
     line(&mut proginit, first, "TCF\tSWRETURN");
 
     format!(

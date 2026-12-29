@@ -46,6 +46,7 @@ use crate::{
     hir::{GlobalId, JobId, ProgramId, Request, TaskId},
     mir::{AsmOperand, BlockId, Body, BodyId, BodyKind, Const, Mir, Operand, Rvalue, Stmt, Terminator},
     symbol::Interner,
+    types::Types,
 };
 
 /// Whose copy of a body some code is: a job's, by its index into [`Roots::jobs`], or the one copy
@@ -459,9 +460,31 @@ impl Roots {
         !self.stores(writer).is_empty()
     }
 
-    /// Reports each module-level `var` that two roots' code stores to (E0905).
-    pub fn check_writers(&self, mir: &Mir, interner: &Interner, diagnostics: &mut Diagnostics) {
+    /// Reports each module-level `var` that two roots' code stores to (E0905), and each over two
+    /// words that a task's does (E0919).
+    pub fn check_writers(&self, mir: &Mir, types: &Types, interner: &Interner, diagnostics: &mut Diagnostics) {
         for (g, global) in mir.globals.iter_enumerated() {
+            let words = types.words(global.ty);
+            if let Some((Writer::Task(i), &at)) = self.writers().find_map(|w| Some((w, self.stores(w).get(&g)?)))
+                && words > 2
+            {
+                let name = interner.get(global.name);
+                let task = interner.get(mir.tasks[self.tasks[i]].name);
+                diagnostics.emit(
+                    Diagnostic::error(
+                        Code::TaskVarTooLong,
+                        format!("task `{task}` stores to `{name}`, which is {words} words"),
+                        at,
+                        format!("`{task}` stores to it here"),
+                    )
+                    .with_secondary(global.span, format!("`{name}` is declared here"))
+                    .with_note(
+                        "a job reads a task's `var` with one `DCA`, which a task's save can't come between: \
+                         two words at most",
+                    )
+                    .with_help("store it in a job, or split it into `var`s of a word or two"),
+                );
+            }
             let mut writers = self.writers().filter_map(|w| Some((w, *self.stores(w).get(&g)?)));
             let (Some((first, at)), Some((second, again))) = (writers.next(), writers.next()) else {
                 continue;

@@ -1,8 +1,8 @@
-error[E0125]: a module-level `var`'s first value must be a literal, a `const`, or minus either
- --> tests/programs/err_var_value.moon:4:19
+error[E0125]: a module-level `var`'s first value must be a literal, a `const`, minus either, or a record, `vec`, `Some` or `None` of them
+ --> tests/programs/err_var_value.moon:4:26
   |
-4 | var v: vec<int> = [1, 2, 3];
-  |                   ^^^^^^^^^ not a literal or a `const`
+4 | var v: vec<int> = [1, 2, 1 + 2];
+  |                          ^^^^^ not a literal or a `const`
   |
   = help: arithmetic on constants isn't supported yet: write the value out
 

@@ -1016,9 +1016,22 @@ impl Checker<'_> {
         self.fold(value)
     }
 
-    /// `e`, a `const`'s checked value, as one number: the minus and the widening done.
+    /// `e`, a `const`'s or a `var`'s checked value, with the minus and the widening done: one
+    /// number, or for a `var` a record, `vec` or `Option` of them.
     fn fold(&self, e: Expr) -> Expr {
         let kind = match e.kind {
+            ExprKind::Vector(components) => ExprKind::Vector(Box::new(components.map(|c| self.fold(c)))),
+            ExprKind::Record { of, fields } => ExprKind::Record {
+                of,
+                fields: fields
+                    .into_iter()
+                    .map(|f| FieldValue {
+                        value: self.fold(f.value),
+                        ..f
+                    })
+                    .collect(),
+            },
+            ExprKind::Some(payload) => ExprKind::Some(Box::new(self.fold(*payload))),
             ExprKind::Unary { op: UnOp::Neg, operand } => match self.fold(*operand).kind {
                 ExprKind::Num(n) => ExprKind::Num(-n),
                 kind => kind,

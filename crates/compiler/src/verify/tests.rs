@@ -614,7 +614,7 @@ fn add_global(m: &mut Mir, ty: TyId) {
     m.globals.push(mir::Global {
         name: Symbol::new(0),
         ty,
-        init: mir::Const::Bool(false),
+        init: vec![(0, mir::Const::Bool(false))],
         span,
     });
 }
@@ -1056,7 +1056,7 @@ fn add_lir_global(l: &mut Lir, writer: Option<lir::Writer>) {
     l.globals.push(lir::Global {
         name: Symbol::new(0),
         words: 1,
-        init: ConstId::new(0),
+        init: vec![ConstId::new(0)],
         writer,
     });
 }

@@ -1,0 +1,13 @@
+error[E0919]: task `SAMPLER` stores to `fix`, which is 3 words
+  --> tests/programs/err_task_var_too_long.moon:12:9
+   |
+ 7 | var fix: Fix = Fix { at: 0cs, ok: false };
+   |     --- `fix` is declared here
+...
+12 |         fix = Fix { at: $clock::now(), ok: true };
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `SAMPLER` stores to it here
+   |
+   = note: a job reads a task's `var` with one `DCA`, which a task's save can't come between: two words at most
+   = help: store it in a job, or split it into `var`s of a word or two
+
+error: could not compile: 1 error

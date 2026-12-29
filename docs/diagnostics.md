@@ -43,7 +43,7 @@ the analyses.
 | E0122 | `Enum::Name` names a variant the enum has | `err_enum_items` |
 | E0123 | An `enum`'s variants have different names | `err_enum_items` |
 | E0124 | A `const` isn't defined in terms of itself, directly or through other `const`s | `err_const_cycle` |
-| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals). A module-level `var`'s first value is one too. A job's `on_error` is an `OnError::` variant | `err_const_value`, `err_job_header`, `err_var_value` |
+| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals). A module-level `var`'s first value is one too, or a record, `vec`, `Some` or `None` of them. A job's `on_error` is an `OnError::` variant | `err_const_value`, `err_job_header`, `err_var_value` |
 | E0126 | A record's fields have different names | `err_record_items` |
 | E0127 | `r.f` and `R { f: … }` name a field the record has | `err_record_fields` |
 | E0128 | A record literal gives every field | `err_record_fields` |
@@ -128,6 +128,7 @@ the analyses.
 | E0916 | An abort program's job doesn't wait, commit an action (a `once` call or a plain `@asm`) or reach a check range analysis leaves in: it runs in one stretch, a restart redoes it from its last save, and an abort while an abort program is selected keeps the selection. An abort program's task isn't held to it: it can't command an output (E0909), and an abort in it ends that task alone, so what the job made safe stays safe (jobs proposal, 2.4) | `err_abort_code` |
 | E0917 | Only a root some program lists commands an output: no abort program would make it safe, and an abort doesn't stop a root in no program (jobs proposal, 2.4) | `err_output_outside_programs` |
 | E0918 | A job or task some program lists doesn't start or arm, by name, a root that only programs it never runs in list: such a request takes only while one of the root's programs is selected, so it's refused every time. The caller runs in the programs that list it and those its own code selects; one in no program may run in any (jobs proposal, 3.2 and decision 5) | `err_always_refused` |
+| E0919 | A module-level `var` a task stores to is at most two words: a job reads it with one `DCA`, which the task's end save can't come between. A job's `var` may be any length, since its saves publish it under `INHINT` and jobs don't interrupt each other (semantics 8.3) | `err_task_var_too_long` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

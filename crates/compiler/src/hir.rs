@@ -1603,9 +1603,18 @@ impl Hir {
             }
         }
         for (id, g) in self.globals.iter_enumerated() {
-            let folded = matches!(g.value.kind, ExprKind::Num(_) | ExprKind::Bool(_));
-            if !folded || g.value.ty != g.ty {
+            if !folded(&g.value) || g.value.ty != g.ty {
                 program_wide(&mut errors, format!("{id}'s value isn't one of its type"));
+            }
+        }
+        // A `var`'s first value is constants, or a record, `vec` or `Option` of them.
+        fn folded(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Num(_) | ExprKind::Bool(_) | ExprKind::None => true,
+                ExprKind::Some(payload) => folded(payload),
+                ExprKind::Vector(components) => components.iter().all(folded),
+                ExprKind::Record { fields, .. } => fields.iter().all(|f| folded(&f.value)),
+                _ => false,
             }
         }
         let v = Verifier { hir: self, types };

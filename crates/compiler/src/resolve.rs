@@ -652,27 +652,52 @@ impl<'ast> Resolver<'_, 'ast> {
         self.define(module, name, Def::Global(id));
     }
 
-    /// Each module-level `var`'s type, and its first value: what a `const`'s may be, so that it's
-    /// set when the program starts.
+    /// Each module-level `var`'s type, and its first value, so that it's set when the program
+    /// starts: what a `const`'s may be, or a record, a `vec`, `Some` or `None` of those.
     fn resolve_globals(&mut self) {
         for (id, module, ty, value) in std::mem::take(&mut self.global_decls) {
             let ty = self.resolve_type(module, ty);
-            let value = self
-                .const_value(
-                    module,
-                    value,
-                    "a module-level `var`'s first value must be a literal, a `const`, or minus either",
-                )
-                .map_or_else(
-                    |reported| Expr {
-                        kind: ExprKind::Error(reported),
-                        ty: TyId::UNKNOWN,
-                        span: value.span,
-                    },
-                    |(value, _)| value,
-                );
+            let value = self.global_value(module, value);
             self.globals[id].ty = ty;
             self.globals[id].value = value;
+        }
+    }
+
+    /// A module-level `var`'s first value, or a part of it.
+    fn global_value(&mut self, module: ModuleId, e: &ast::Expr) -> Expr {
+        let expr = |kind| Expr {
+            kind,
+            ty: TyId::UNKNOWN,
+            span: e.span,
+        };
+        match &e.kind {
+            ast::ExprKind::Record { ty, fields } => {
+                expr(self.resolve_record(module, ty, fields, &mut |r, e| r.global_value(module, e)))
+            }
+            ast::ExprKind::Vector(components) => {
+                expr(self.resolve_vector(components, e.span, &mut |r, e| r.global_value(module, e)))
+            }
+            ast::ExprKind::Call {
+                callee: ast::Path { module: None, name, .. },
+                args,
+            } if name.name == "Some" => match &args[..] {
+                [ast::Arg { name: None, value, .. }] => expr(ExprKind::Some(Box::new(self.global_value(module, value)))),
+                _ => expr(ExprKind::Error(self.error(Diagnostic::error(
+                    Code::BadConstValue,
+                    "`Some` takes one value, with no name",
+                    e.span,
+                    "expected `Some(x)`",
+                )))),
+            },
+            ast::ExprKind::Name(ast::Path { module: None, name, .. }) if name.name == "None" => expr(ExprKind::None),
+            _ => self
+                .const_value(
+                    module,
+                    e,
+                    "a module-level `var`'s first value must be a literal, a `const`, minus either, \
+                     or a record, `vec`, `Some` or `None` of them",
+                )
+                .map_or_else(|reported| expr(ExprKind::Error(reported)), |(value, _)| value),
         }
     }
 
@@ -2851,12 +2876,12 @@ impl<'ast> Resolver<'_, 'ast> {
                     name: self.interner.intern(&field.name),
                     span: field.span,
                 },
-                ast::ExprKind::Record { ty, fields } => self.resolve_record(scope, ty, fields),
+                ast::ExprKind::Record { ty, fields } => self.resolve_record(scope.module, ty, fields, &mut |r, e| r.resolve_expr(scope, e)),
                 ast::ExprKind::Index { base, index } => ExprKind::Index {
                     base: Box::new(self.resolve_expr(scope, base)),
                     index: Box::new(self.resolve_expr(scope, index)),
                 },
-                ast::ExprKind::Vector(components) => self.resolve_vector(scope, components, span),
+                ast::ExprKind::Vector(components) => self.resolve_vector(components, span, &mut |r, e| r.resolve_expr(scope, e)),
                 ast::ExprKind::Unary { op, operand } => {
                     let op = match op {
                         ast::UnOp::Neg => UnOp::Neg,
@@ -3900,11 +3925,9 @@ impl<'ast> Resolver<'_, 'ast> {
         }
     }
 
-    /// `R { f: e, … }`: every field of the record type `R`, each once, in any order. The values
-    /// are resolved whatever is wrong with the fields, for the errors in them.
-    /// `[x, y, z]`: a `vec` has exactly three components.
-    fn resolve_vector(&mut self, scope: &Scope, components: &[ast::Expr], span: Span) -> ExprKind {
-        let resolved: Vec<Expr> = components.iter().map(|c| self.resolve_expr(scope, c)).collect();
+    /// `[x, y, z]`: a `vec` has exactly three components, each resolved by `value`.
+    fn resolve_vector(&mut self, components: &[ast::Expr], span: Span, value: &mut impl FnMut(&mut Self, &ast::Expr) -> Expr) -> ExprKind {
+        let resolved: Vec<Expr> = components.iter().map(|c| value(self, c)).collect();
         match <Box<[Expr; 3]>>::try_from(resolved.into_boxed_slice()) {
             Ok(components) => ExprKind::Vector(components),
             Err(_) => ExprKind::Error(self.error(Diagnostic::error(
@@ -3916,9 +3939,12 @@ impl<'ast> Resolver<'_, 'ast> {
         }
     }
 
-    fn resolve_record(&mut self, scope: &Scope, name: &ast::Ident, inits: &[ast::FieldInit]) -> ExprKind {
+    /// `R { f: e, … }`: every field of the record type `R`, each once, in any order, each value
+    /// resolved by `value`. The values are resolved whatever is wrong with the fields, for the
+    /// errors in them.
+    fn resolve_record(&mut self, module: ModuleId, name: &ast::Ident, inits: &[ast::FieldInit], value: &mut impl FnMut(&mut Self, &ast::Expr) -> Expr) -> ExprKind {
         let ty = self.resolve_type(
-            scope.module,
+            module,
             &ast::TypeRef {
                 name: name.clone(),
                 args: Vec::new(),
@@ -3938,7 +3964,7 @@ impl<'ast> Resolver<'_, 'ast> {
         };
         let Ok(of) = of else {
             for init in inits {
-                self.resolve_expr(scope, &init.value);
+                value(self, &init.value);
             }
             return ExprKind::Error(self.reported());
         };
@@ -3947,7 +3973,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let mut fields = Vec::with_capacity(inits.len());
         let mut reported = None;
         for init in inits {
-            let value = self.resolve_expr(scope, &init.value);
+            let value = value(self, &init.value);
             let symbol = self.interner.intern(&init.name.name);
             let Some(field) = self.types.record_def(of).field(symbol) else {
                 reported = Some(self.error(Diagnostic::error(

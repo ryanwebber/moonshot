@@ -55,13 +55,14 @@ pub struct Mir {
     pub globals: IndexVec<hir::GlobalId, Global>,
 }
 
-/// A module-level `var`: a word or two the jobs share, which one root writes (proposal
+/// A module-level `var`: words the jobs share, which one root writes (proposal
 /// jobs-and-scheduler, 4.1).
 pub struct Global {
     pub name: Symbol,
     pub ty: TyId,
-    /// Its value when the program starts.
-    pub init: Const,
+    /// Its value when the program starts: each part's word offset and constant, in order. A word
+    /// no part covers, a tagged `None`'s payload, is +0.
+    pub init: Vec<(u32, Const)>,
     pub span: Span,
 }
 
@@ -680,7 +681,14 @@ impl Mir {
         let names = Names { interner, types };
         let mut out = String::new();
         for (id, g) in self.globals.iter_enumerated() {
-            let init = operand_text(&Operand::Const(g.init), Some(names));
+            let init = match &g.init[..] {
+                [(0, c)] => operand_text(&Operand::Const(*c), Some(names)),
+                parts => parts
+                    .iter()
+                    .map(|(word, c)| format!("+{word} {}", operand_text(&Operand::Const(*c), Some(names))))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
             let _ = writeln!(out, "{id}: var {}: {} = {init}", interner.get(g.name), types.display(g.ty));
         }
         for (id, body) in self.bodies.iter_enumerated() {

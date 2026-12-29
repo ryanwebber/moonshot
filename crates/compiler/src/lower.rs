@@ -164,11 +164,21 @@ pub fn lower(
         .iter_enumerated()
         .map(|(g, global)| lir::Global {
             name: global.name,
-            words: u8::try_from(types.words(global.ty)).expect("a number or a `bool`"),
-            init: match pool.get(const_words(global.init, types, &program.rows)) {
-                Operand::Const(k) => k,
-                _ => unreachable!("the pool gives a constant"),
-            },
+            words: u8::try_from(types.words(global.ty)).expect("a `var` is a few words"),
+            init: init_words(global, types, &program.rows)
+                .chunks(2)
+                .map(|chunk| {
+                    let words = match *chunk {
+                        [hi, lo] => Words::Double(DoubleWord { hi, lo }),
+                        [word] => Words::Single(word),
+                        _ => unreachable!("chunks of 2"),
+                    };
+                    match pool.get(words) {
+                        Operand::Const(k) => k,
+                        _ => unreachable!("the pool gives a constant"),
+                    }
+                })
+                .collect(),
             writer: roots.writer(g).map(|w| match w {
                 Writer::Job(i) => lir::Writer::Job(Row::of(i)),
                 Writer::Task(i) => lir::Writer::Task(TaskRow::of(i)),
@@ -626,6 +636,22 @@ fn at(operand: &Operand, word: u8) -> Operand {
         },
         _ => unreachable!("only memory has a next word"),
     }
+}
+
+/// A module-level `var`'s first value, word by word.
+fn init_words(global: &mir::Global, types: &Types, rows: &Rows) -> Vec<Word> {
+    let mut words = vec![Word::from_bits(0); types.words(global.ty) as usize];
+    for &(at, c) in &global.init {
+        let at = at as usize;
+        match const_words(c, types, rows) {
+            Words::Single(word) => words[at] = word,
+            Words::Double(DoubleWord { hi, lo }) => {
+                words[at] = hi;
+                words[at + 1] = lo;
+            }
+        }
+    }
+    words
 }
 
 /// A constant's words: `false` is +0 and `true` is +1, `None` the word its payload doesn't use,
@@ -1177,9 +1203,10 @@ impl<'a> Lowerer<'a> {
         let proven = |check| !verify && removed(check);
         match rv {
             Rvalue::Use(value) => self.copy(value, to, span),
-            // The writer reads its working copy, the others what its saves committed. A `var`'s
-            // first value is a literal, so it's at most two words: one `DCA`, which no task's end
-            // save can interrupt halfway.
+            // The writer reads its working copy, the others what its saves committed. A job's
+            // saves publish under `INHINT` and jobs don't interrupt each other, so a read of a
+            // job's `var` is whole however long it is. A task's is at most two words (E0919): one
+            // `DCA`, which no task's end save can interrupt halfway.
             Rvalue::Global(g) => {
                 let from = if self.has_copy(*g) {
                     Operand::WorkingCopy { global: *g, word: 0 }
@@ -1187,7 +1214,10 @@ impl<'a> Lowerer<'a> {
                     Operand::Global { global: *g, word: 0 }
                 };
                 let words = self.global_words(*g);
-                debug_assert!(words <= 2, "a module-level `var` is at most two words");
+                debug_assert!(
+                    words <= 2 || !matches!(self.program.roots.writer(*g), Some(Writer::Task(_))),
+                    "a task's `var` is at most two words"
+                );
                 self.move_words(&from, &to, words, span);
             }
             Rvalue::Now => {

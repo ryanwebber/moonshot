@@ -48,8 +48,9 @@ pub struct Lir {
 pub struct Global {
     pub name: Symbol,
     pub words: u8,
-    /// Its first value, which the fresh start (`PROGINIT`) gives it.
-    pub init: ConstId,
+    /// Its first value, which the fresh start (`PROGINIT`) gives it: constants of a word or two,
+    /// in order.
+    pub init: Vec<ConstId>,
     /// The job or task that stores to it, which has a working copy, if one does.
     pub writer: Option<Writer>,
 }
@@ -823,7 +824,7 @@ impl Lir {
                 "  {g} {}: {} words = {}{writer}",
                 interner.get(global.name),
                 global.words,
-                global.init
+                global.init.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
             );
         }
         out.push_str("consts:\n");
@@ -848,11 +849,12 @@ impl Lir {
             }
         }
         for (g, global) in self.globals.iter_enumerated() {
-            let fits = match self.consts.get(global.init) {
-                Some(Words::Single(_)) => global.words == 1,
-                Some(Words::Double(_)) => global.words == 2,
-                None => false,
-            };
+            let words = global.init.iter().map(|&k| match self.consts.get(k) {
+                Some(Words::Single(_)) => Some(1),
+                Some(Words::Double(_)) => Some(2),
+                None => None,
+            });
+            let fits = words.sum::<Option<u8>>() == Some(global.words);
             if !fits {
                 errors.push(program_wide(format!("{g}'s first value isn't a constant of its words")));
             }
