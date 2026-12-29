@@ -279,6 +279,13 @@ where its yields are, so it can keep that to the jobs that do.
 
 Slots also overlay across programs (rule 5): a slot is dead once its row has ended.
 
+The interpreter area (44 words, the maths proposal) is a separate region that only jobs reaching
+interpretive code get. Nothing in it is live across a save, and if interpretive regions never
+contain a yield, nothing in it is live across a yield either. All of it is then transient, so by
+rule 3 the jobs of one program can share **one** area (each job sets `FIXLOC` to it on entering
+interpretive code), not one area each. The overlay verifier counts the words it addresses
+relative to `FIXLOC` as the area's words.
+
 ### 4.6 Switched erasable
 
 E3 to E7 give 1279 more words (E3 after `LST1`), through `EBANK`. Nothing uses them yet. When
