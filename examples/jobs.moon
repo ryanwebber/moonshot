@@ -29,18 +29,19 @@
 // take), and its working copies:
 //
 //     Checks remaining: 2 (1 removed)
-//       examples/jobs.moon:55:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
+//       examples/jobs.moon:56:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
 //         range analysis can't prove the condition holds
-//       examples/jobs.moon:65:39 in GUIDANCE.descend: overflow in `d.altitude + d.rate` (alarm 03001)
+//       examples/jobs.moon:66:39 in GUIDANCE.descend: overflow in `d.altitude + d.rate` (alarm 03001)
 //         it can be -32766..32766, and `int` holds -16383..16383
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/jobs.moon:67:13 in GUIDANCE.descend, reads `step` in place
-//         examples/jobs.moon:82:13 in DISPLAY.show
+//         examples/jobs.moon:68:13 in GUIDANCE.descend, reads `step` in place
+//         examples/jobs.moon:83:13 in DISPLAY.show
 //     Erasable: 108 of 626 words: 26 in workspaces, 59 for the scheduler, 4 for vars and their working copies, 19 for tests
 //       MAIN: 20 words: 0 in workspaces, 20 for the scheduler, 0 for working copies
 //       GUIDANCE: 35 words: 14 in workspaces, 19 for the scheduler, 2 for working copies
 //       DISPLAY: 31 words: 12 in workspaces, 19 for the scheduler, 0 for working copies
+//     Fixed: 387 of 29058 words of code, in 1 bank (05 387); 21 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 

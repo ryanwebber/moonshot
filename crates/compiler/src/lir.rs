@@ -55,48 +55,6 @@ pub struct Global {
     pub writer: Option<Writer>,
 }
 
-impl Lir {
-    /// The words of fixed memory the compiled code and its constants take, which for now must
-    /// fit in one bank beside the template's (docs/runtime.md). The job table and the resume
-    /// tables are in fixed-fixed, apart from them.
-    #[must_use]
-    pub fn fixed_words(&self) -> u32 {
-        let items = self.instances.iter().flat_map(|body| &body.items);
-        let code: u32 = items
-            .map(|item| match item {
-                Item::Insn { op, .. } => 1 + u32::from(op.is_extended()),
-                Item::Data(_) => 1,
-                Item::Label(_) => 0,
-            })
-            .sum();
-        // A CADR word for each save routine.
-        let cadrs = u32::try_from(self.cadrs().len()).expect("a few save routines");
-        let consts: u32 = self
-            .consts
-            .iter()
-            .map(|k| if matches!(k, Words::Double(_)) { 2 } else { 1 })
-            .sum();
-        code + consts + cadrs
-    }
-
-    /// The save routines `CAF` loads the CADR of, each once, in the order first named.
-    #[must_use]
-    pub fn cadrs(&self) -> Vec<Label> {
-        let mut seen = Vec::new();
-        for item in self.instances.iter().flat_map(|body| &body.items) {
-            if let Item::Insn {
-                operand: Operand::Cadr(label),
-                ..
-            } = item
-                && !seen.contains(label)
-            {
-                seen.push(*label);
-            }
-        }
-        seen
-    }
-}
-
 /// A job's row in the job table, from 1: `JOBTAB +4(N-1)`. It numbers the job's words too: its
 /// resume word, `JWORD +N-1`, and its save-pending word, `JSAVE +N`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -407,16 +365,18 @@ pub fn request_bit(row: u16) -> (u8, Word) {
 }
 
 /// A restart point of a job: what the job's resume word holds once a save has entered it, from
-/// 1 to [`Point::MAX`]. Only [`ResumeTable`] makes one, so a point never reaches `JSNEW`, bit 14,
-/// the word of a job that must begin again at its start.
+/// 1 to [`Point::MAX`]. Only [`ResumeTable`] makes one, so a point stays far below `JSNEW`,
+/// bit 14, the word of a job that must begin again at its start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Point(u16);
 
 impl Point {
     /// The job's start, where the scheduler enters a job whose word is `JSNEW`, writing 1.
     pub const START: Point = Point(1);
-    /// The last point below `JSNEW`.
-    pub const MAX: Point = Point(0o17777);
+    /// The last point a resume table has room for: a table is in one bank, so that the
+    /// scheduler reads it through one CADR (runtime/sched/sched.agc, `RESUMEAT`), and its 2CADRs
+    /// take 1022 words, all bank 37 has.
+    pub const MAX: Point = Point(511);
 
     #[must_use]
     pub fn number(self) -> u16 {
@@ -436,14 +396,14 @@ impl Point {
 #[derive(Debug, Clone)]
 pub struct ResumeTable(Vec<Label>);
 
-/// More restart points than a resume word can number below `JSNEW` (E0817).
+/// More restart points than a resume table has room for (E0817).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooManyPoints {
     pub points: usize,
 }
 
 impl ResumeTable {
-    /// The table of `points`, the start first, if each has a number below `JSNEW`.
+    /// The table of `points`, the start first, if there are at most [`Point::MAX`].
     pub fn new(points: Vec<Label>) -> Result<ResumeTable, TooManyPoints> {
         assert!(!points.is_empty(), "a job has a start");
         if points.len() > usize::from(Point::MAX.0) {
@@ -537,8 +497,13 @@ pub enum Operand {
     L,
     /// A test word, `TESTW0` to `TESTW15`, which `$tests::set_raw` writes.
     TestWord(u8),
-    /// A word in fixed memory holding the CADR of a save routine, for `CAF` before `TC SAVE`.
+    /// A word in fixed memory holding the CADR of a save routine, for `CAF` before `TC SAVE`: in
+    /// the pool of the bank the code is in.
     Cadr(Label),
+    /// Two words in fixed memory holding a body's entry as a bank and an address in the
+    /// switched window, for `DCA` before `DXCH FBANK`, a transfer to another bank: in the pool
+    /// of the bank the code is in. Only banking makes it (crate::banks).
+    Far(InstanceId),
     /// A job's resume word, which only a save routine writes.
     ResumeWord(Row),
     /// Word `word` of a module-level `var`: what its writer's saves have committed, which the
@@ -586,8 +551,20 @@ pub struct Frame {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallHeader {
-    /// The return value's size: 0 for a sub that returns nothing. The return address is a word.
+    /// The return value's size: 0 for a sub that returns nothing.
     pub ret_words: u8,
+    /// Whether a caller is in another bank, so every call is a transfer to its bank: then the
+    /// return address is two words, the caller's bank and address, which `DXCH FBANK` returns
+    /// to. Else it is a word, Q. Banking sets it (crate::banks).
+    pub far: bool,
+}
+
+impl CallHeader {
+    /// The return address's words.
+    #[must_use]
+    pub fn ret_address_words(self) -> u8 {
+        if self.far { 2 } else { 1 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -610,7 +587,7 @@ impl Frame {
     pub fn words_of(&self, slot: FrameSlot) -> Option<u8> {
         match slot {
             FrameSlot::Mir(s) => self.slots.get(s).map(|s| s.words),
-            FrameSlot::ReturnAddress => self.header.map(|_| 1),
+            FrameSlot::ReturnAddress => self.header.map(CallHeader::ret_address_words),
             FrameSlot::ReturnValue => self.header.map(|h| h.ret_words).filter(|&w| w > 0),
             FrameSlot::Scratch => Some(self.scratch).filter(|&w| w > 0),
         }
@@ -619,7 +596,9 @@ impl Frame {
     /// Its size in words.
     #[must_use]
     pub fn words(&self) -> u32 {
-        let header = self.header.map_or(0, |h| 1 + u32::from(h.ret_words));
+        let header = self
+            .header
+            .map_or(0, |h| u32::from(h.ret_address_words()) + u32::from(h.ret_words));
         header + self.slots.iter().map(|s| u32::from(s.words)).sum::<u32>() + u32::from(self.scratch)
     }
 }
@@ -678,6 +657,7 @@ impl fmt::Display for Operand {
             Operand::L => f.write_str("L"),
             Operand::TestWord(n) => write!(f, "TESTW{n}"),
             Operand::Cadr(label) => write!(f, "CADR({label})"),
+            Operand::Far(instance) => write!(f, "FAR({instance})"),
             Operand::ResumeWord(row) => write!(f, "JWORD({})", row.number()),
             Operand::Global { global, word } => write!(f, "{global}+{word}"),
             Operand::WorkingCopy { global, word } => write!(f, "COPY({global})+{word}"),
@@ -1046,7 +1026,7 @@ impl Lir {
             // doesn't return past its code.
             let mut code = body.items.iter().rev().filter(|item| !matches!(item, Item::Label(_)));
             let ends = match (code.next(), code.next()) {
-                (Some(Item::Insn { op, .. }), _) => matches!(op, Op::Tcf | Op::Return),
+                (Some(Item::Insn { op, operand, .. }), _) => leaves(*op, operand),
                 (Some(Item::Data(_)), Some(Item::Insn { op, operand, .. })) => {
                     *op == Op::Tc && *operand == Operand::Runtime(agc::runtime::Symbol::Bailout)
                 }
@@ -1098,9 +1078,19 @@ impl Lir {
             }),
             (OperandKind::Code, Operand::Label(label)) => defined.contains(label),
             (OperandKind::Fixed, Operand::Cadr(label)) => defined.contains(label),
+            (OperandKind::Fixed | OperandKind::Memory, Operand::Far(instance)) => {
+                words == 2 && defined.contains(&Label::Entry(*instance))
+            }
             _ => false,
         }
     }
+}
+
+/// Whether `op operand` leaves the code that runs into it: a jump, a return, or a transfer to
+/// another bank.
+#[must_use]
+pub fn leaves(op: Op, operand: &Operand) -> bool {
+    matches!(op, Op::Tcf | Op::Return) || (op == Op::Dxch && *operand == Operand::Runtime(agc::runtime::Symbol::Fbank))
 }
 
 /// Whether the code before `items`'s end is a save routine: its last label is one, and nothing
@@ -1109,10 +1099,7 @@ fn in_save(items: &[Item]) -> bool {
     for item in items.iter().rev() {
         match item {
             Item::Label(label) => return matches!(label, Label::Save(..)),
-            Item::Insn {
-                op: Op::Tcf | Op::Return,
-                ..
-            } => return false,
+            Item::Insn { op, operand, .. } if leaves(*op, operand) => return false,
             Item::Insn { .. } | Item::Data(_) => {}
         }
     }
@@ -1142,21 +1129,20 @@ mod tests {
     }
 
     #[test]
-    fn the_last_point_is_just_below_jsnew() {
-        let table = ResumeTable::new(points(8191)).unwrap();
+    fn the_last_point_fills_a_bank() {
+        let table = ResumeTable::new(points(511)).unwrap();
         let numbers: Vec<u16> = table.iter().map(|(point, _)| point.number()).collect();
         assert_eq!(numbers.first(), Some(&1));
-        assert_eq!(numbers.last(), Some(&0o17777));
+        assert_eq!(numbers.last(), Some(&511));
         assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1));
-        assert_eq!(table.count(), 8191);
-        // `JSNEW` is bit 14, `OCT 20000`.
-        let (last, _) = table.iter().last().unwrap();
-        assert_eq!(last.word().bits() + 1, 0o20000);
+        assert_eq!(table.count(), 511);
+        // Two words a point: all of bank 37, the smallest.
+        assert_eq!(2 * u32::from(table.count()), agc::runtime::bank_words(0o37));
     }
 
     #[test]
-    fn a_point_at_jsnew_is_refused() {
-        let err = ResumeTable::new(points(8192)).unwrap_err();
-        assert_eq!(err, TooManyPoints { points: 8192 });
+    fn a_point_past_a_bank_is_refused() {
+        let err = ResumeTable::new(points(512)).unwrap_err();
+        assert_eq!(err, TooManyPoints { points: 512 });
     }
 }

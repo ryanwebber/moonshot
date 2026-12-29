@@ -251,7 +251,7 @@ fn assembly() {
             		DEC	20		# ROW 1: MAIN
             		ADRES	SLOT0001
             		DEC	2
-            		GENADR	R0001
+            		CADR	R0001
             JOBPOL		DEC	0		# ROW 1: ABORT
             TASKTAB		EQUALS
             TASKPOL		EQUALS
@@ -261,19 +261,23 @@ fn assembly() {
             JOBPRGS		OCT	00000		# ROW 1
             TASKPRGS	EQUALS
             TASKPER		EQUALS
-            		EBANK=	LST1
-            R0001		2CADR	S0000003	# POINT 1
-            		2CADR	S0000000	# POINT 2
 
             # ...
 
+            		BANK	05
+            		COUNT*	$$/PROG
+
+            # THE FRESH START: EACH MODULE-LEVEL VAR TAKES ITS FIRST VALUE. THE RUNTIME STARTS MAIN AFTER
+            # THIS.
+            PROGINIT	TCF	SWRETURN
+
             # STATE main (main.moon:1:7)
             		# let a: int = 1;
-            S0000000	CAF	CONSTS + 0
+            S0000000	CAF	CONSTS05 + 0
             		XCH	W0000000 + 0
             		# $tests::exit_with(value: twice(n: a + 2));
             		CAE	W0000000 + 0
-            		AD	CONSTS + 1
+            		AD	CONSTS05 + 1
             		TS	W0000000 + 2
             		CAE	W0000000 + 2
             		XCH	W0000001 + 2
@@ -285,6 +289,27 @@ fn assembly() {
             		TC	F0000002
             		# done;
             P0000000	TCF	ENDOFJOB
+
+            # STATE MAIN.start (<stdlib>/job.moon:8:11)
+            		# goto main;
+            S0000003	INHINT
+            		TC	OWNWORD
+            		OCT	00001
+            		CAF	CADRS05 + 0
+            		TC	SAVE
+            		OCT	00001
+            		TC	OWNWORD
+            		OCT	00001
+            		RELINT
+            		TCF	S0000000
+            V0000000	CAF	CONSTS05 + 1
+            		TS	J0001
+            		TCF	SWRETURN
+
+            # MAIN'S RESUME TABLE: WHERE EACH RESTART POINT RESUMES IT
+            		EBANK=	LST1
+            R0001		2CADR	S0000003	# POINT 1
+            		2CADR	S0000000	# POINT 2
 
             # SUB twice (main.moon:7:5)
             		# sub twice(n: int) -> int {
@@ -320,28 +345,12 @@ fn assembly() {
             		QXCH	W0000002 + 0
             		RETURN
 
-            # STATE MAIN.start (<stdlib>/job.moon:8:11)
-            		# goto main;
-            S0000003	INHINT
-            		TC	OWNWORD
-            		OCT	00001
-            		CAF	CADRS + 0
-            		TC	SAVE
-            		OCT	00001
-            		TC	OWNWORD
-            		OCT	00001
-            		RELINT
-            		TCF	S0000000
-            V0000000	CAF	CONSTS + 1
-            		TS	J0001
-            		TCF	SWRETURN
-
             # CONSTANT POOL
-            CONSTS		OCT	00001		# 1
+            CONSTS05	OCT	00001		# 1
             		OCT	00002		# 2
 
             # THE SAVE ROUTINES, FOR SAVE
-            CADRS		CADR	V0000000
+            CADRS05		CADR	V0000000
         "}
     );
 }

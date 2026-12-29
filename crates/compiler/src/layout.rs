@@ -1,5 +1,6 @@
 //! Layout: where everything goes. Each body instance gets an entry label and a static workspace in
-//! erasable memory; constants go in one pool in fixed memory.
+//! erasable memory; each bank of fixed memory a program's code is in gets its pools, of the
+//! constants, save routines' CADRs and far pairs its code names (crate::banks).
 //!
 //! A sub's workspace is its return address, its return value (if it has one), then its MIR slots
 //! in order, parameters first, then the scratch words lowering uses. A state's is just its slots and
@@ -15,6 +16,7 @@ use agc::arith::Words;
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
+    banks::{Bank, Placement},
     lir::{ConstId, Context, Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef, Writer},
     mir::{BodyKind, SlotId},
     symbol::Symbol,
@@ -143,10 +145,22 @@ impl Erasable {
     }
 }
 
-/// The label of the constant pool.
-pub const CONSTS: &str = "CONSTS";
-/// The label of the save routines' CADRs.
-pub const CADRS: &str = "CADRS";
+/// A bank's pools, after its code: what each entry's offset is from the pool's label.
+#[derive(Debug, Clone, Default)]
+pub struct Pools {
+    /// Each constant's offset from `CONSTSnn`: a pair takes two words.
+    pub consts: HashMap<ConstId, u32>,
+    /// Each save routine's CADR's offset from `CADRSnn`.
+    pub cadrs: HashMap<Label, u32>,
+    /// Each far pair's offset from `FARSnn`, two words a pair.
+    pub fars: HashMap<InstanceId, u32>,
+}
+
+/// The label of bank `bank`'s pool `pool` (`CONSTS`, `CADRS` or `FARS`): `CONSTS05`.
+#[must_use]
+pub fn pool_label(pool: &str, bank: Bank) -> String {
+    format!("{pool}{bank:02o}")
+}
 
 pub struct Layout {
     pub entries: IndexVec<InstanceId, String>,
@@ -154,10 +168,8 @@ pub struct Layout {
     /// Labels at one place share a name.
     pub labels: HashMap<Label, String>,
     pub workspaces: IndexVec<InstanceId, Workspace>,
-    /// Each constant's offset in the pool: a pair takes two words.
-    pub consts: IndexVec<ConstId, u32>,
-    /// Each save routine's CADR's offset from `CADRS`.
-    pub cadrs: HashMap<Label, u32>,
+    /// Each bank's pools, by the bank's number.
+    pub pools: HashMap<Bank, Pools>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,7 +198,7 @@ impl Workspace {
         };
         let (ret_address, ret_value) = match frame.header {
             Some(header) => {
-                let ra = place(1);
+                let ra = place(u32::from(header.ret_address_words()));
                 let rv = (header.ret_words > 0).then(|| place(u32::from(header.ret_words)));
                 (Some(ra), rv)
             }
@@ -219,7 +231,7 @@ impl Workspace {
 
 impl Layout {
     #[must_use]
-    pub fn new(lir: &Lir) -> Self {
+    pub fn new(lir: &Lir, placement: &Placement) -> Self {
         let mut entries = IndexVec::new();
         let mut workspaces = IndexVec::new();
         let mut labels = HashMap::new();
@@ -268,26 +280,33 @@ impl Layout {
                 }
             }
         }
-        let mut next = 0;
-        let consts = lir
-            .consts
+        let pools = placement
+            .banks
             .iter()
-            .map(|words| {
-                let at = next;
-                next += match words {
-                    Words::Single(_) => 1,
-                    Words::Double(_) => 2,
-                };
-                at
+            .map(|code| {
+                let mut next = 0;
+                let consts = code
+                    .consts
+                    .iter()
+                    .map(|&k| {
+                        let at = next;
+                        next += match lir.consts[k] {
+                            Words::Single(_) => 1,
+                            Words::Double(_) => 2,
+                        };
+                        (k, at)
+                    })
+                    .collect();
+                let cadrs = code.cadrs.iter().copied().zip(0..).collect();
+                let fars = code.fars.iter().copied().zip((0..).step_by(2)).collect();
+                (code.bank, Pools { consts, cadrs, fars })
             })
             .collect();
-        let cadrs = lir.cadrs().into_iter().zip(0..).collect();
         Layout {
             entries,
             labels,
             workspaces,
-            consts,
-            cadrs,
+            pools,
         }
     }
 
@@ -333,7 +352,16 @@ mod tests {
 
     #[test]
     fn a_sub_has_its_return_address_and_value_first() {
-        let ws = Workspace::new("W".into(), &frame(Some(CallHeader { ret_words: 1 }), &[1, 1]));
+        let ws = Workspace::new(
+            "W".into(),
+            &frame(
+                Some(CallHeader {
+                    ret_words: 1,
+                    far: false,
+                }),
+                &[1, 1],
+            ),
+        );
         assert_eq!(ws.offset(FrameSlot::ReturnAddress), 0);
         assert_eq!(ws.offset(FrameSlot::ReturnValue), 1);
         assert_eq!((ws.offset(slot(0)), ws.offset(slot(1))), (2, 3));
@@ -342,7 +370,16 @@ mod tests {
 
     #[test]
     fn a_sub_with_no_value_has_no_return_value_word() {
-        let ws = Workspace::new("W".into(), &frame(Some(CallHeader { ret_words: 0 }), &[1]));
+        let ws = Workspace::new(
+            "W".into(),
+            &frame(
+                Some(CallHeader {
+                    ret_words: 0,
+                    far: false,
+                }),
+                &[1],
+            ),
+        );
         assert_eq!(ws.ret_value, None);
         assert_eq!(ws.offset(slot(0)), 1);
         assert_eq!(ws.words, 2);
@@ -358,7 +395,16 @@ mod tests {
 
     #[test]
     fn offsets_are_a_running_sum_of_sizes() {
-        let ws = Workspace::new("W".into(), &frame(Some(CallHeader { ret_words: 2 }), &[2, 1, 2]));
+        let ws = Workspace::new(
+            "W".into(),
+            &frame(
+                Some(CallHeader {
+                    ret_words: 2,
+                    far: false,
+                }),
+                &[2, 1, 2],
+            ),
+        );
         assert_eq!(ws.offset(FrameSlot::ReturnValue), 1);
         assert_eq!((ws.offset(slot(0)), ws.offset(slot(1)), ws.offset(slot(2))), (3, 5, 6));
         assert_eq!(ws.words, 8);

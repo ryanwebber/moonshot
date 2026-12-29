@@ -80,19 +80,16 @@ fn generated_programs_match_the_model() {
     }
 }
 
-/// Fixed memory a generated program's code may take. A compiled program must fit in bank 05 with
-/// the template's routines (docs/runtime.md), and a seed with many guarded divisions can be
-/// bigger than that.
-const FIXED_BUDGET: u32 = 900;
-
-/// The program from `seed`: with fewer cases, if that's what it takes to fit [`FIXED_BUDGET`].
+/// The program from `seed`: with fewer cases, if that's what it takes to fit in fixed memory. Its
+/// cases are one state, which goes in one bank, and a seed with many guarded divisions can be
+/// bigger than that (E0819).
 fn program(seed: u64) -> String {
     let mut shape = SHAPE;
     loop {
         let source = Program::generate(seed, shape).test_program(|fault| compiler::alarm::Check::from(fault).code());
         let options = moonshot::Options::default();
         let compilation = moonshot::compile_source("generated.moon", &source, options);
-        let fits = compilation.lir().is_none_or(|lir| lir.fixed_words() <= FIXED_BUDGET);
+        let fits = !compilation.diagnostics().iter().any(|d| d.code == syntax::Code::FixedFull);
         if fits || shape.cases == 1 {
             return source;
         }

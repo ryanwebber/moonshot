@@ -425,13 +425,14 @@ fn instructions(listing: &str) -> Vec<(Option<String>, String, String)> {
         .collect()
 }
 
-/// The label a `CADRS + n` constant names.
+/// The label a `CADRSnn + n` constant names, `nn` the bank's pool.
 fn cadr_target(assembly: &str, constant: &str) -> String {
-    let n: usize = constant
-        .strip_prefix("CADRS+")
-        .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("the save's CADR is {constant}, not one of CADRS"));
-    let table = &assembly[assembly.find("\nCADRS\t").expect("the assembly has CADRS") + 1..];
+    let (pool, n) = constant
+        .split_once('+')
+        .filter(|(pool, _)| pool.starts_with("CADRS"))
+        .and_then(|(pool, n)| Some((pool, n.parse::<usize>().ok()?)))
+        .unwrap_or_else(|| panic!("the save's CADR is {constant}, not one of a CADRS pool"));
+    let table = &assembly[assembly.find(&format!("\n{pool}\t")).expect("the assembly has the pool") + 1..];
     let line = table.lines().nth(n).expect("CADRS has the entry");
     line.split_whitespace().last().unwrap().to_owned()
 }

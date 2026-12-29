@@ -118,7 +118,7 @@ pub fn lower(
                         state.span,
                         format!("`{}` is the first state past them", interner.get(state.name)),
                     )
-                    .with_note("a restart point is each state's entry, arms and waits too: its number is the job's resume word, which stays below `JSNEW`, 8192"),
+                    .with_note("a restart point is each state's entry, arms and waits too: the job's resume table, a 2CADR each, is in one bank of 1023 words"),
                 )
             })?;
         points.extend(resume.iter().map(|(point, label)| (label, point)));
@@ -354,6 +354,7 @@ fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
     let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a value is at most 255 words (E0136)");
     let header = (body.kind == BodyKind::Sub).then(|| CallHeader {
         ret_words: words(body.ret),
+        far: false,
     });
     let slots = body
         .slots
@@ -2036,7 +2037,10 @@ mod tests {
     fn codes_raised(text: &str, verify_analyses: bool) -> Vec<u16> {
         let mut sources = SourceMap::new();
         let entry = sources.add("main.moon", text);
-        let options = Options { verify_analyses };
+        let options = Options {
+            verify_analyses,
+            ..Options::default()
+        };
         let c = compile(sources, entry, options);
         assert!(!c.has_errors(), "{}", c.render_diagnostics());
         let lir = c.lir.as_ref().expect("it lowers");
@@ -2092,8 +2096,20 @@ mod tests {
              sub nothing() {}\n\
              sub one() -> int { return 1; }\n",
         );
-        assert_eq!(frame_of(&c, "nothing").0, Some(CallHeader { ret_words: 0 }));
-        assert_eq!(frame_of(&c, "one").0, Some(CallHeader { ret_words: 1 }));
+        assert_eq!(
+            frame_of(&c, "nothing").0,
+            Some(CallHeader {
+                ret_words: 0,
+                far: false
+            })
+        );
+        assert_eq!(
+            frame_of(&c, "one").0,
+            Some(CallHeader {
+                ret_words: 1,
+                far: false
+            })
+        );
     }
 
     #[test]

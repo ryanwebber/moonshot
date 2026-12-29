@@ -99,23 +99,75 @@ fn chain(states: usize) -> String {
     text
 }
 
-/// A job's resume word holds its restart point's number, which stays below `JSNEW`: 8191 points
-/// compile, `MAIN.start` and `main` among them, and the 8192nd is an error at the state that has
-/// it, never a word that wraps.
+/// A job's resume table, two words a point, is in one bank: 511 points compile, `MAIN.start` and
+/// `main` among them, and the 512th is an error at the state that has it, never a table that runs
+/// into the next bank.
 #[test]
-fn a_job_has_at_most_8191_restart_points() {
-    assert_eq!(render(&chain(8189)), "");
-    let rendered = render(&chain(8190));
+fn a_job_has_at_most_511_restart_points() {
+    assert_eq!(render(&chain(509)), "");
+    let rendered = render(&chain(510));
     assert_eq!(
         rendered,
         indoc! {"
-            error[E0817]: the job `MAIN` has 8192 restart points, and a job has at most 8191
-                --> main.moon:8191:7
+            error[E0817]: the job `MAIN` has 512 restart points, and a job has at most 511
+               --> main.moon:511:7
+                |
+            511 | state s510 () { done; }
+                |       ^^^^ `s510` is the first state past them
+                |
+                = note: a restart point is each state's entry, arms and waits too: the job's resume table, a 2CADR each, is in one bank of 1023 words
+
+            error: could not compile: 1 error
+        "}
+    );
+}
+
+/// `states` states in a chain, state `i` with `adds(i)` checked additions, about 9 words of code
+/// each.
+fn heavy_chain(states: usize, adds: impl Fn(usize) -> usize) -> String {
+    let mut text = String::from("state main () { goto s1(a: 0); }\n");
+    for i in 1..=states {
+        text.push_str(&format!("state s{i} (a: int) {{\n    var b: int = a;\n"));
+        for _ in 0..adds(i) {
+            text.push_str("    b = b + 1;\n");
+        }
+        if i < states {
+            text.push_str(&format!("    goto s{}(a: b);\n}}\n", i + 1));
+        } else {
+            text.push_str("    done;\n}\n");
+        }
+    }
+    text
+}
+
+/// A state's code goes in one bank, and the program's in the banks the runtime leaves: E0819
+/// says which part didn't fit, and for a program too big, which parts are the largest.
+#[test]
+fn the_program_must_fit_in_fixed_memory() {
+    assert_eq!(
+        render(&heavy_chain(1, |_| 130)),
+        indoc! {"
+            error[E0819]: `s1` takes 1044 words of fixed memory, more than a bank holds
+             --> main.moon:2:7
+              |
+            2 | state s1 (a: int) {
+              |       ^^ a state's, sub's or `run`'s code, with its constants, goes in one bank
+              |
+              = note: a bank has room for 1023 words; split it into states or subs
+
+            error: could not compile: 1 error
+        "}
+    );
+    assert_eq!(
+        render(&heavy_chain(110, |i| 24 + (i * 5) % 17)),
+        indoc! {"
+            error[E0819]: the program's code needs at least 30469 words of fixed memory, and it has 29058
+                --> main.moon:3062:7
                  |
-            8191 | state s8190 () { done; }
-                 |       ^^^^^ `s8190` is the first state past them
+            3062 | state s86 (a: int) {
+                 |       ^^^ `s86` is the first part that doesn't fit
                  |
-                 = note: a restart point is each state's entry, arms and waits too: its number is the job's resume word, which stays below `JSNEW`, 8192
+                 = note: the largest parts: `s10` 337 words, `s27` 337 words, `s44` 337 words, `s61` 337 words, `s78` 337 words, `s95` 337 words, `s3` 329 words, `s20` 329 words, `s37` 329 words, `s54` 329 words
 
             error: could not compile: 1 error
         "}

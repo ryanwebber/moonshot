@@ -135,6 +135,26 @@ pub struct Rope {
     pub listing: String,
 }
 
+impl Rope {
+    /// The words of each fixed bank in use, from the listing's "Usage Table for Fixed-Memory
+    /// Banks": every bank, in order, the bugger word yaYUL adds after a bank's last word counted.
+    #[must_use]
+    pub fn fixed_usage(&self) -> Vec<(u8, u32)> {
+        let Some(at) = self.listing.find("Usage Table for Fixed-Memory Banks") else {
+            return Vec::new();
+        };
+        self.listing[at..]
+            .lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix("Bank ")?;
+                let (bank, rest) = rest.split_once(':')?;
+                let (used, _) = rest.trim().split_once('/')?;
+                Some((u8::from_str_radix(bank, 8).ok()?, u32::from_str_radix(used, 8).ok()?))
+            })
+            .collect()
+    }
+}
+
 /// A fresh scratch directory for one assemble-and-run. Deleted on drop unless `keep` was called,
 /// so a failing run leaves its source, listing and rope behind for inspection.
 #[derive(Debug)]

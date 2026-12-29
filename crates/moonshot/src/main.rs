@@ -20,6 +20,8 @@ Usage:
                                         remain, where they are and why. --json for the same as JSON
 
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
+--spread-banks (build, run) spreads the code over the banks, a part a bank in turn, so nearly every
+goto and call is far: for testing banking.
 --verify-analyses (build, run, report) compiles the checks range analysis removed anyway, and the
 branches it decided, raising alarm 03077 if the analysis was wrong: a compiler bug.
 
@@ -69,6 +71,7 @@ fn build(args: &[String]) -> anyhow::Result<()> {
                 dump = Some(Stage::from_name(stage).with_context(|| format!("--dump takes hir, mir or lir, not `{stage}`"))?);
             }
             "--verify-analyses" => options.verify_analyses = true,
+            "--spread-banks" => options.spread_banks = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
@@ -124,6 +127,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             }
             "--keep" => keep = true,
             "--verify-analyses" => options.verify_analyses = true,
+            "--spread-banks" => options.spread_banks = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
@@ -177,6 +181,7 @@ fn report(args: &[String]) -> anyhow::Result<()> {
         match arg.as_str() {
             "--json" => json = true,
             "--verify-analyses" => options.verify_analyses = true,
+            "--spread-banks" => options.spread_banks = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
