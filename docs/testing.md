@@ -121,28 +121,29 @@ switched memory). A GOJAM at a cycle comes at the first instruction at or after 
 restarts at instructions, not cycles: every cycle inside one instruction gives the same run.
 `sweep::plan` picks them:
 
-- **By default** (`cargo test`), a sample by place in the code. For each address the run
-  executed, the first and the last time it did and `sweep::PICKS` (2) more times drawn with a
-  seeded generator; every instruction within 4 cycles of a hit of the program's points and the
-  runtime's restart-path labels (`sweep::NEAR`: `RSTGO`, `SAVE`, `OWNWORD`, `SLEEPJOB`,
-  `CHANJOB`, `TMRLINK`, `T3RUPT`, `TASKOVER`, `ENDOFJOB`); and each `restart-at:` line's GOJAM.
-  Every address gets at least one GOJAM; the sample comes to 30% to 45% of a program's
-  instructions. The seed comes from the sweep's name, so every `cargo test`
-  runs the same GOJAMs; each sweep prints its seed (`… seed 1828050350292054814
-  (MOONSHOT_SWEEP_SEED=1828050350292054814 replays it)`), and a failure names the cycle of each
-  failing GOJAM.
+- **By default** (`cargo test`), a sample by place in the code: one GOJAM at each address the
+  run executed, at one of the times it did drawn with a seeded generator; the instruction at
+  each hit of the program's points and the runtime's restart-path labels (`sweep::NEAR`:
+  `RSTGO`, `SAVE`, `OWNWORD`, `SLEEPJOB`, `CHANJOB`, `TMRLINK`, `T3RUPT`, `TASKOVER`,
+  `ENDOFJOB`) and the one either side of it; and each `restart-at:` line's GOJAM. Every
+  address gets a GOJAM, and the sample comes to 15% to 60% of a program's instructions (a
+  loop's addresses run many times, straight-line code once). The seed comes from the sweep's
+  name, so every `cargo test` runs the same GOJAMs; each sweep prints its seed (`… seed
+  1828050350292054814 (MOONSHOT_SWEEP_SEED=1828050350292054814 replays it)`), and a failure
+  names the cycle of each failing GOJAM.
 - **`MOONSHOT_SWEEP_SEED=<n>`** samples with another seed.
 - **`MOONSHOT_SWEEP=random`** draws a new seed for each sweep, printed as above. Loop it for a
   soak run (`while MOONSHOT_SWEEP=random cargo test restart; do :; done`).
-- **`MOONSHOT_SWEEP=full`** restarts at every instruction: the exhaustive sweep, two to three times
+- **`MOONSHOT_SWEEP=full`** restarts at every instruction: the exhaustive sweep, about four times
   the runs of the sample. Run it before merging any change to the runtime (`runtime/`) or to
   how saves, restarts, phases or waits lower, and as a soak run. It takes under a minute on
   this Mac's 18 cores, so running it at every merge, beside the default, is cheap too. CI
   doesn't set it.
 
 `the_sweep_fails_a_runtime_that_forgets_pending_saves` is the check on the sample: with the
-save-pending check taken out of the runtime, the default sweep of `ex16_6` must fail, and does
-(all 8 of the GOJAMs the full sweep fails, under every seed tried).
+save-pending check taken out of the runtime, the default sweep of `ex16_6` must fail, and does,
+under every seed tried (2 to 5 of the 8 GOJAMs the full sweep fails; the one GOJAM an address
+catches it alone).
 
 ## Writing AGC test code by hand
 

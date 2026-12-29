@@ -698,9 +698,10 @@ trusted. They're listed in every report, and kept small.
 
 **The restart sweep.** For a program with a `sweep:` header:
 1. Run it once to record every instruction it executes, with its cycle and address.
-2. Then run it again with a GOJAM at each of a sample of them: for each address, the first and
-   last times it runs there and two more drawn with a seed made from the program's name, and
-   every instruction near the restart path's labels. `MOONSHOT_SWEEP=full` takes every one.
+2. Then run it again with a GOJAM at each of a sample of them: one at each address, at one of
+   the times it runs there drawn with a seed made from the program's name, and the
+   instructions at and either side of the restart path's labels. `MOONSHOT_SWEEP=full` takes
+   every one.
 3. Check the final result every time.
 
 This is the strongest test of the save protocol, and it's embarrassingly parallel.

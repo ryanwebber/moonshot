@@ -398,8 +398,8 @@ every run, restarts that make progress, a fresh start that never finishes and a 
 cycle of its abort, a GOJAM at every cycle of `V37KLEAN` after a `POODOO`, and Checkpoint C's
 sweep: two jobs and a task (`jobs-sweep.agc`), once for each instruction from power-up to `EXIT`
 with a GOJAM there, checking every run ends as an undisturbed one does. By default the sweeps
-take a sample by place in the code, every address at least once; `MOONSHOT_SWEEP=full` takes
-every instruction ([testing.md](testing.md#restart-sweeps)).
+take a sample by place in the code: one GOJAM at each address, and a few around the restart
+path. `MOONSHOT_SWEEP=full` takes every instruction ([testing.md](testing.md#restart-sweeps)).
 
 Compiled programs run on the same runtime, so every program test in `tests/programs/` and the
 restart sweep of `tests/programs/restart/` test it too.

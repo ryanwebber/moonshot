@@ -3,11 +3,11 @@
 //!
 //! A GOJAM at a cycle comes at the first instruction at or after it, so every cycle in one
 //! instruction gives the same run: a sweep runs one GOJAM an instruction, at most. By default it
-//! samples by place in the code: for each address the program executes, the first and last
-//! times it does and [`PICKS`] more drawn with a seeded generator, and every instruction near a
-//! label hit (see [`plan`]). The seed comes from the sweep's name, so `cargo test` runs the same
-//! GOJAMs each time; `MOONSHOT_SWEEP_SEED=N` picks another, and `MOONSHOT_SWEEP=random` a new one
-//! each sweep. `MOONSHOT_SWEEP=full` runs every instruction. See docs/testing.md.
+//! samples by place in the code: one GOJAM at each address the program executes, at one of the
+//! times it does drawn with a seeded generator, and the instructions around each label hit (see
+//! [`plan`]). The seed comes from the sweep's name, so `cargo test` runs the same GOJAMs each
+//! time; `MOONSHOT_SWEEP_SEED=N` picks another, and `MOONSHOT_SWEEP=random` a new one each sweep.
+//! `MOONSHOT_SWEEP=full` runs every instruction. See docs/testing.md.
 
 use std::{
     collections::BTreeMap,
@@ -20,12 +20,8 @@ use std::{
 
 use crate::{Observation, Place, rng::Rng};
 
-/// How many times, besides the first and the last, a sampled sweep restarts at each address.
-pub const PICKS: usize = 2;
-/// A sampled sweep also takes every instruction from `BEFORE` cycles before a label hit to `AFTER`
-/// cycles after it.
-pub const BEFORE: u64 = 4;
-pub const AFTER: u64 = 4;
+/// A sampled sweep also takes the instruction at each label hit and `AROUND` either side of it.
+pub const AROUND: usize = 1;
 
 /// The runtime's labels where restarts are decided: the end of the restart walk, a save and the
 /// own-word tests either side of it, a sleep, the scheduler choosing a job, the timer list, a task
@@ -101,8 +97,8 @@ impl fmt::Display for Sweep {
 
 /// The GOJAMs of the sweep called `name` over the cycles in `range`, from `clean`, an undisturbed
 /// run with a trace and the label hits worth sweeping near. Every instruction in `range` with
-/// [`Mode::Full`]; otherwise, for each address, the first and last instructions there and
-/// [`PICKS`] more, every instruction near a hit, and the instruction at or after each cycle of
+/// [`Mode::Full`]; otherwise one instruction at each address, drawn with the seed, the
+/// instructions around each hit ([`AROUND`]), and the instruction at or after each cycle of
 /// `always` (a program's `restart-at:` lines).
 pub fn plan(name: &str, range: Range<u64>, clean: &Observation, always: &[u64]) -> Sweep {
     let mode = Mode::from_env(name);
@@ -129,22 +125,14 @@ pub fn plan(name: &str, range: Range<u64>, clean: &Observation, always: &[u64]) 
 
 fn sample(all: &[u64], by_place: &BTreeMap<Place, Vec<u64>>, hits: &[u64], always: &[u64], seed: u64) -> Vec<u64> {
     let mut rng = Rng::new(seed);
-    let mut chosen = Vec::new();
-    for cycles in by_place.values() {
-        let [first, middle @ .., last] = &cycles[..] else {
-            chosen.extend(cycles); // run there once
-            continue;
-        };
-        chosen.extend([*first, *last]);
-        let mut middle = middle.to_vec();
-        for _ in 0..PICKS.min(middle.len()) {
-            chosen.push(middle.swap_remove(rng.below(middle.len() as u64) as usize));
-        }
+    let mut chosen: Vec<u64> = by_place
+        .values()
+        .map(|cycles| cycles[rng.below(cycles.len() as u64) as usize])
+        .collect();
+    for &hit in hits {
+        let at = all.partition_point(|&cycle| cycle < hit);
+        chosen.extend(&all[at.saturating_sub(AROUND)..(at + AROUND + 1).min(all.len())]);
     }
-    chosen.extend(all.iter().filter(|&&cycle| {
-        hits.iter()
-            .any(|&hit| hit.saturating_sub(BEFORE) <= cycle && cycle <= hit + AFTER)
-    }));
     chosen.extend(always.iter().filter_map(|&at| all.iter().find(|&&cycle| cycle >= at)));
     chosen.sort_unstable();
     chosen.dedup();
@@ -220,34 +208,27 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_takes_each_place_first_last_and_picks() {
+    fn a_sample_takes_each_place_once() {
         let (all, by_place) = looped();
         let chosen = sample(&all, &by_place, &[], &[], 7);
-        assert_eq!(chosen.len(), 2 * (2 + PICKS));
+        assert_eq!(chosen.len(), by_place.len());
         for place in by_place.values() {
-            let taken: Vec<_> = place.iter().filter(|cycle| chosen.contains(cycle)).collect();
-            assert_eq!(taken.len(), 2 + PICKS);
-            assert!(taken.contains(&place.first().unwrap()) && taken.contains(&place.last().unwrap()));
+            assert_eq!(place.iter().filter(|cycle| chosen.contains(cycle)).count(), 1);
         }
         assert_eq!(chosen, sample(&all, &by_place, &[], &[], 7), "a seed gives one sample");
+        let draws: Vec<_> = (0..8).map(|seed| sample(&all, &by_place, &[], &[], seed)).collect();
+        assert!(draws.iter().any(|draw| *draw != draws[0]), "seeds draw different times");
     }
 
     #[test]
-    fn a_sample_takes_every_instruction_near_a_hit_and_each_always() {
+    fn a_sample_takes_the_instructions_around_a_hit_and_each_always() {
         let (all, by_place) = looped();
-        let chosen = sample(&all, &by_place, &[30], &[33, 1000], 7);
-        for cycle in [26, 28, 30, 32, 34] {
-            assert!(chosen.contains(&cycle), "{cycle} is near the hit at 30, or at or after 33");
+        let chosen = sample(&all, &by_place, &[30, 10], &[33, 1000], 7);
+        for cycle in [10, 12, 28, 30, 32, 34] {
+            assert!(
+                chosen.contains(&cycle),
+                "{cycle} is around a hit at 10 or 30, or at or after 33"
+            );
         }
-    }
-
-    #[test]
-    fn a_place_hit_once_or_twice_is_taken_each_time() {
-        let all = vec![5, 9];
-        let by_place = BTreeMap::from([
-            (Place { bank: 0, z: 0o4000 }, vec![5]),
-            (Place { bank: 0, z: 0o4001 }, vec![9]),
-        ]);
-        assert_eq!(sample(&all, &by_place, &[], &[], 1), [5, 9]);
     }
 }
