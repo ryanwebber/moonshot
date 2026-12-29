@@ -1,6 +1,7 @@
 # Proposal: memory — code over all the banks, and erasable reuse with proof
 
-Status: **proposal, for Ryan's review.** Nothing here is built. It settles how semantics 11 and
+Status: **version 2, decisions taken (29 Dec, by the toolchain effort's coordinator for Ryan,
+under his "minimize memory with proven correctness"); nothing built yet.** Section 8 records them. It settles how semantics 11 and
 architecture 5.8 get built: fixed memory over all the banks (step 4b on the effort board), then
 erasable overlay (a new step, 4m), then switched erasable (8a). It builds on the jobs proposal
 ([jobs-and-scheduler.md](jobs-and-scheduler.md)): roots, contexts, saves and programs. A
@@ -107,7 +108,7 @@ LATCH and T5 are further candidates. Every bank-03 routine the restart path call
 dispatch, timers or saves, so moving "restart-only" code frees nothing. The rest can only come
 from moving hot-path code (the dispatch and T3 interrupt bodies) to bank 01 behind stubs, as
 Luminary did (280 words of EXEC and 189 of WAITLIST in its bank 01). A stub must keep A and L
-(`SELECTP` takes its row set in A). How far to go, and when, is open question 8. 4b doesn't need
+(`SELECTP` takes its row set in A). Decided (8.2): in 6a, hot-path code moves to bank 01. 4b doesn't need
 the room: it adds a harness test that reports fixed-fixed's free words, which phase 6 turns into
 a check for the interpreter's 937.
 
@@ -323,7 +324,7 @@ nothing in each other. So they can be **one instance**, one copy of the code and
 for every job that calls it, provided the copies' code is identical (the range analysis may have
 removed a check in one root's copy and not another's: then they stay separate, or share the copy
 that keeps the check). The interrupt context keeps its own copy (rule 4). Other subs stay one
-copy per job. This reverses semantics' "one copy per context" (open question 4).
+copy per job (decision 8.7).
 
 States are never shared: their parameters are restart-live per job.
 
@@ -347,7 +348,7 @@ job can run between any two interpretive ops, and enter interpretive code of its
 that reaches interpretive code has an area of its own, overlaid only across programs (rule 5). The
 overlay verifier counts the words a job addresses relative to `FIXLOC` as its area's words. That
 needs the job switch to set `FIXLOC` and `OVFIND` per job, as Luminary's does (EXECUTIVE.agc
-258-260); today `JOBIN`/`JOBOUT` don't, and the maths proposal must add it.
+258-260); today `JOBIN`/`JOBOUT` don't. Step 6a adds it with the area (vectors-and-maths.md).
 
 ### 4.6 Switched erasable
 
@@ -436,16 +437,19 @@ Step labels are the effort board's; implementation-plan.md's phase 8 items move 
 
 | Step | What | Gives |
 |---|---|---|
-| **4b** (this task) | Banks 01, 04-37 (3.1); placement (3.3); `DTCF` gotos and calls (3.2); resume tables in switched banks with `RESUMEAT` (3.4); per-bank constants, runtime constants by name, per-bank CADRs (3.5); `AGREE`/`LIMIT` to bank 02; E0819 with the fixed-fixed table check and the per-bank report (3.7, 6); the yaYUL count test; the small-bank test option | no 64-state or 110-point limit |
-| **4m** (new, before the interpreter area) | The classes and the overlay verifier on today's layout first (5), then the runtime contract and its tests, rules 1, 2 and 4, the slot (4.5), shared yield-free subs (4.4), across programs (rule 5), poisoning and mutation tests, the erasable report | erasable that scales with jobs |
-| **phase 6** | the interpreter: interpretive ops as yields, `FIXLOC`/`OVFIND` per job, its fixed-fixed room (question 8) | |
+| **4b-1** (this task) | Banks 01, 04-37 (3.1); placement (3.3); near and far (`DTCF`) gotos and calls (3.2); `AGREE`/`LIMIT` to bank 02; E0819 and the per-bank report (3.7, 6); the yaYUL count test; the small-bank test option; the fixed-fixed free-words test | no 64-state limit |
+| **4b-2** | Per-bank constants, runtime constants by name, per-bank CADRs (3.5); resume tables in switched banks with `RESUMEAT` and the `JOBTAB` FBANK word (3.4); the fixed-fixed table check | no 110-point limit |
+| **4m-1** | The classes and the overlay verifier on today's layout, which overlays nothing yet; its negative unit tests; poisoning in verification mode (5) | the proof, before any saving rests on it |
+| **4m-2** | Rules 1 and 2 (state unions with save inputs and captures, subs along the call graph) and rule 4, with their swept tests and mutation tests; the erasable report | most of the workspace saving |
+| **4m-3** | The runtime contract and its tests (4.3); rule 3 and shared yield-free subs (4.4); rule 5 across programs; the slot shrink (4.5) | erasable that scales with jobs |
+| **6a** | The interpreter: interpretive ops as yields, its per-job area, `FIXLOC`/`OVFIND` at each switch, its fixed-fixed room (3.1, with hot-path code moving to bank 01) | |
 | **8a** | Switched erasable (4.6), superbanks if ever needed | 1279 more words |
 
-4m comes before the interpreter area because the interpreter's work areas are workspaces: they
+4m comes before 6a because the interpreter's work areas are workspaces: they
 should be laid out by these rules from the start, not retrofitted.
 
 **Docs that change with it**, as each step lands:
-- semantics.md: 451-455 and 1222 (one copy per context, reversed by 4.4); 1469 (36 banks); 1475,
+- semantics.md (5.1, 8.4, the sub row of 11 and its staging bullet already match): 1469 (36 banks); 1475,
   1483 and 1642 (`BANKCALL`/`POSTJUMP`, now `DTCF`); 1478-1480 (staging: saves read the old
   state's words; the save-input class); 1545-1546 (306 words).
 - architecture.md: 390, 419 and 514 (layout, placement, bank 05).
@@ -454,38 +458,30 @@ should be laid out by these rules from the start, not retrofitted.
 - examples/jobs.moon 39, examples/ranged_types.moon 17 and examples/README.md 47 quote the
   report's "Erasable: N of 626" line; they change with the report.
 
-## 8. Open questions for Ryan
+## 8. Decisions, and what is still open
 
-1. **Move erasable overlay from phase 8a to a step 4m, right after 4b?** Recommend **yes**:
-   memory is the hard constraint, the slot alone is 47% of today's erasable, and the interpreter
-   area and phase 6 add workspaces that should be laid out by these rules from the start.
-2. **Shrink the job slot from 16 words to 6 for jobs without interpretive code** (4.5), with a
-   size per job? Recommend **yes**, in 4m: the largest single saving, for about 13 changes in the
-   scheduler.
-3. **Overlay jobs across programs** (rule 5)? Recommend **yes**, after rules 1 to 4, with the wake
-   entry kept permanent (2-4 words a row) and the runtime's slot writes in the contract (4.3). The
-   alternative, never overlaying across jobs, is simpler and costs a program's every job in full.
-4. **Share yield-free subs between jobs** (4.4)? This reverses semantics' "one copy per context"
-   (451-455, 1222). Recommend **yes**, with the semantics edits of 7: it saves code and workspace
-   together, and its proof is short (jobs switch only at yields).
-5. **Placement hints** (`@bank`, `@near`) for the developer? Recommend **no**: placement is the
-   compiler's, the report shows far edges, and nothing measured asks for hints yet.
-6. **Run the overlay verifier in release builds?** Verifiers run only in debug builds today
-   (verify.rs 62-72). Recommend **yes** for this one: it is the proof the saving rests on, and it
-   costs compile time only.
-7. **Run every yaAGC program both poisoned and unpoisoned?** That doubles their test time.
-   Recommend poisoned in the default run, and unpoisoned too only under `MOONSHOT_SWEEP=full`.
-8. **Fixed-fixed for the interpreter** (3.1): the named moves free about 104 words of the 244-276
-   needed. Allow hot-path code (dispatch, the T3 interrupt body) to leave fixed-fixed behind
-   stubs, as Luminary did, at a few MCT more on each dispatch and timer interrupt? Recommend
-   **yes, in phase 6 with the interpreter, not in 4b**: 4b doesn't need the room, and phase 6 can
-   measure the cost on real code.
-9. **A shadow-memory harness** (a yaAGC patch logging reads and writes, to catch a read of a word
-   another owner wrote)? Recommend **not now**; revisit after 4m if the verifier or the sweep lets
-   an overlap bug through.
-10. **Banks 40-43?** Recommend leaving them out until a program needs more than 27 banks; using
+Decided 29 Dec, as recommended (the review's questions Q-A to Q-G, and the ones they settle):
+
+1. **Erasable overlay is step 4m, right after 4b**, not phase 8a.
+2. **Hot-path scheduler code may leave fixed-fixed for bank 01 behind stubs**, as Luminary's did,
+   to make room for the interpreter's 937 words. In 6a, not 4b; 4b only reports the free words.
+3. **Jobs overlay across programs** (rule 5), with each row's wake entry permanent and the
+   runtime's slot writes in its contract (4.3).
+4. **The overlay verifier runs in release builds too**, unlike the other verifiers (verify.rs
+   62-72): the saving rests on it, and it costs compile time only.
+5. **yaAGC programs run poisoned by default**, and also unpoisoned under `MOONSHOT_SWEEP=full`.
+6. **No shadow-memory harness for now**; revisit if the verifier or the sweep lets an overlap bug
+   through.
+7. **Yield-free subs are shared between jobs** (4.4): semantics 5.1, 8.4 and 11 say so now.
+8. **The interpreter area and `FIXLOC` at each switch go in 6a**, with vectors-and-maths.md, and
+   4b and 4m are split into the steps of section 7.
+
+Still open, with a recommendation, to settle in the step that needs them:
+
+9. **Shrink the job slot from 16 words to 6 for jobs without interpretive code** (4.5), with a
+   size per job? Recommend **yes**, in 4m-3: the largest single saving, for about 13 changes in
+   the scheduler.
+10. **Placement hints** (`@bank`, `@near`) for the developer? Recommend **no**: placement is the
+    compiler's, the report shows far edges, and nothing measured asks for hints yet.
+11. **Banks 40-43?** Recommend leaving them out until a program needs more than 27 banks; using
     them needs the superbank bit saved in every interrupt lead-in.
-11. **Plan scope:** fold the board's interpreter-area step into phase 6a, and split 4b and 4m into
-    smaller steps, each with its own test (for example 4b-1 near/far and `DTCF`, 4b-2 per-bank
-    pools and resume tables, 4m-1 the verifier on today's layout, 4m-2 rules 1-2, 4m-3 rules 3-5
-    and the slot)? Recommend **yes to both**.
