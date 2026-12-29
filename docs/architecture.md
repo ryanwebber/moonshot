@@ -784,7 +784,10 @@ command takes; each patch's header has its measurements:
 - `0009-debugger-answers-at-once.patch`: the debugger slept 10 ms whenever no command was waiting,
   and the stdin reader, on a non-blocking stdin, slept as long again, so each command took 10 to
   25 ms. Now the debugger polls every 0.1 ms and stdin blocks. `the_debugger_answers_at_once` fails
-  without it.
+  without it. Because stdin blocks, whatever drives yaAGC must close its stdin after `quit`: the
+  reader waits in `fgets` holding stdin's lock, and glibc 2.39's `exit` takes every stream's lock
+  to flush it, so on Linux the exit hangs until stdin reaches EOF. `Debugger::quit` closes it, and
+  waits for the exit no longer than the run's wall-clock limit.
 - `0010-no-host-name-lookup.patch`: each of the ten DSKY sockets looked up the host's own name, only
   to take the address family. On macOS that goes through mDNSResponder one process at a time, about
   70 ms a start with a yaAGC on every core.

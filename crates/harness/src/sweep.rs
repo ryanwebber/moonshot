@@ -41,20 +41,24 @@ pub enum Mode {
 
 impl Mode {
     /// The mode for the sweep called `name`: by default a sample with a seed made from the name.
+    /// Panics on a `MOONSHOT_SWEEP` other than `full` or `random`, or a seed that isn't a number,
+    /// so a mistyped replay can't pass by running another sample.
     pub fn from_env(name: &str) -> Self {
-        let sweep = std::env::var("MOONSHOT_SWEEP").unwrap_or_default();
-        if sweep == "full" {
-            return Self::Full;
+        let sweep = std::env::var("MOONSHOT_SWEEP").ok();
+        let seed = std::env::var("MOONSHOT_SWEEP_SEED").ok().map(|seed| {
+            seed.parse()
+                .unwrap_or_else(|_| panic!("MOONSHOT_SWEEP_SEED={seed} isn't a number from 0 to 2^64-1"))
+        });
+        match (sweep.as_deref(), seed) {
+            (Some("full"), _) => Self::Full,
+            (None, Some(seed)) => Self::Sample(seed),
+            (None, None) => Self::Sample(fnv1a(name)),
+            (Some("random"), _) => {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+                Self::Sample(fnv1a(name) ^ Rng::new(now.as_nanos() as u64).next_u64())
+            }
+            (Some(other), _) => panic!("MOONSHOT_SWEEP={other}: it takes `full` or `random`, or unset"),
         }
-        if let Some(seed) = std::env::var("MOONSHOT_SWEEP_SEED").ok().and_then(|seed| seed.parse().ok()) {
-            return Self::Sample(seed);
-        }
-        let mut seed = fnv1a(name);
-        if sweep == "random" {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-            seed ^= Rng::new(now.as_nanos() as u64).next_u64();
-        }
-        Self::Sample(seed)
     }
 }
 
@@ -70,8 +74,9 @@ pub struct Sweep {
     pub mode: Mode,
     /// The cycles to force them at, in order: each one an instruction's.
     pub cycles: Vec<u64>,
-    /// The instructions the undisturbed run began in the swept range, and at how many addresses.
+    /// How many instructions the undisturbed run began in the swept range.
     pub instructions: usize,
+    /// How many addresses those instructions were at.
     pub places: usize,
     pub range: Range<u64>,
 }
@@ -95,13 +100,12 @@ impl fmt::Display for Sweep {
     }
 }
 
-/// The GOJAMs of the sweep called `name` over the cycles in `range`, from `clean`, an undisturbed
-/// run with a trace and the label hits worth sweeping near. Every instruction in `range` with
+/// The GOJAMs of a sweep in `mode` over the cycles in `range`, from `clean`, an undisturbed run
+/// with a trace and the label hits worth sweeping near. Every instruction in `range` with
 /// [`Mode::Full`]; otherwise one instruction at each address, drawn with the seed, the
 /// instructions around each hit ([`AROUND`]), and the instruction at or after each cycle of
 /// `always` (a program's `restart-at:` lines).
-pub fn plan(name: &str, range: Range<u64>, clean: &Observation, always: &[u64]) -> Sweep {
-    let mode = Mode::from_env(name);
+pub fn plan(mode: Mode, range: Range<u64>, clean: &Observation, always: &[u64]) -> Sweep {
     let mut steps: Vec<_> = clean.trace.iter().filter(|step| range.contains(&step.cycle)).collect();
     steps.dedup_by_key(|step| step.cycle);
     let mut by_place: BTreeMap<Place, Vec<u64>> = BTreeMap::new();
@@ -139,12 +143,6 @@ fn sample(all: &[u64], by_place: &BTreeMap<Place, Vec<u64>>, hits: &[u64], alway
     chosen
 }
 
-/// Calls `run` once for each cycle in `cycles`, on one thread per core, and returns the results in
-/// cycle order.
-pub fn each_cycle<T: Send>(cycles: Range<u64>, run: impl Fn(u64) -> T + Sync) -> Vec<(u64, T)> {
-    each(&cycles.collect::<Vec<_>>(), run)
-}
-
 /// Calls `run` once for each of `cycles`, on one thread per core, and returns the results in cycle
 /// order.
 pub fn each<T: Send>(cycles: &[u64], run: impl Fn(u64) -> T + Sync) -> Vec<(u64, T)> {
@@ -174,10 +172,12 @@ pub fn each<T: Send>(cycles: &[u64], run: impl Fn(u64) -> T + Sync) -> Vec<(u64,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Step;
 
     #[test]
-    fn runs_every_cycle_once_in_order() {
-        let results = each_cycle(10..1010, |cycle| cycle * 2);
+    fn runs_each_cycle_once_in_order() {
+        let cycles: Vec<u64> = (10..1010).rev().collect();
+        let results = each(&cycles, |cycle| cycle * 2);
         assert_eq!(results.len(), 1000);
         assert!(
             results
@@ -188,8 +188,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_range_runs_nothing() {
-        assert!(each_cycle(5..5, |_| -> u64 { unreachable!() }).is_empty());
+    fn no_cycles_run_nothing() {
+        assert!(each(&[], |_| -> u64 { unreachable!() }).is_empty());
     }
 
     /// A loop of two instructions, at 0o2000 and 0o2001, run ten times from cycle 10, two cycles
@@ -230,5 +230,43 @@ mod tests {
                 "{cycle} is around a hit at 10 or 30, or at or after 33"
             );
         }
+    }
+
+    /// The `looped` program as an undisturbed run: its trace, with the first instruction logged
+    /// twice as a breakpoint's resume does, and a hit at cycle 30.
+    fn clean() -> Observation {
+        let (_, by_place) = looped();
+        let mut trace: Vec<Step> = by_place
+            .iter()
+            .flat_map(|(&place, cycles)| cycles.iter().map(move |&cycle| Step { cycle, place }))
+            .collect();
+        trace.sort_by_key(|step| step.cycle);
+        trace.insert(0, trace[0]);
+        Observation {
+            trace,
+            hits: vec![crate::oracle::Hit {
+                label: "RSTGO".into(),
+                cycle: 30,
+                timers: 0,
+            }],
+            ..Observation::default()
+        }
+    }
+
+    #[test]
+    fn a_full_plan_takes_every_instruction_in_the_range_once() {
+        let sweep = plan(Mode::Full, 12..40, &clean(), &[]);
+        assert_eq!(sweep.cycles, (12..40).step_by(2).collect::<Vec<_>>());
+        assert_eq!((sweep.instructions, sweep.places), (14, 2));
+        let sweep = plan(Mode::Full, 0..100, &clean(), &[]);
+        assert_eq!(sweep.cycles.len(), 20, "the repeated first instruction counts once");
+    }
+
+    #[test]
+    fn a_sampled_plan_takes_each_place_the_hit_and_each_always() {
+        let sweep = plan(Mode::Sample(3), 0..100, &clean(), &[45]);
+        let (all, by_place) = looped();
+        assert_eq!(sweep.cycles, sample(&all, &by_place, &[30], &[45], 3));
+        assert_eq!((sweep.instructions, sweep.places), (20, 2));
     }
 }

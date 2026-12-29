@@ -108,7 +108,7 @@ pub fn sweep_program(name: &str, relative: &str, source: &str, runtime: Option<&
         .collect::<Result<_, String>>()?;
 
     let always: Vec<u64> = restart_at.iter().map(|(_, cycle)| *cycle).collect();
-    let sweep = sweep::plan(name, 1..end, &clean, &always);
+    let sweep = sweep::plan(sweep::Mode::from_env(name), 1..end, &clean, &always);
     eprintln!("{name}: {sweep}");
     let failures: Vec<(u64, String)> = sweep::each(&sweep.cycles, |cycle| {
         let script = script.clone().at(When::Cycle(cycle), Action::Gojam);

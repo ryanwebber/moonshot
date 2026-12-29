@@ -203,7 +203,8 @@ fn timing_code_leaves_out_the_timers() {
 }
 
 /// Patch 9: the debugger answers a command as soon as it reads it. yaAGC slept 10 ms each time it
-/// found no line waiting, and its stdin reader as long again, so 200 commands took over 2 s.
+/// found no line waiting, and its stdin reader as long again, so 500 commands took over 5 s. They
+/// take about 50 ms now; the limit leaves room for a slow CI runner.
 #[test]
 fn the_debugger_answers_at_once() {
     let Some((toolchain, rope, _dir)) = assemble("spin") else {
@@ -211,12 +212,12 @@ fn the_debugger_answers_at_once() {
     };
     let mut debugger = Debugger::start(&toolchain.yaagc, &rope.path, None, Duration::from_secs(30)).unwrap();
     let start = Instant::now();
-    for _ in 0..200 {
+    for _ in 0..500 {
         debugger.command("info cycles").unwrap();
     }
     let elapsed = start.elapsed();
     debugger.quit().unwrap();
-    assert!(elapsed < Duration::from_secs(1), "200 commands took {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(2500), "500 commands took {elapsed:?}");
 }
 
 /// Patch 12, `trace`: a traced run lists each instruction as it is about to run, with its cycle

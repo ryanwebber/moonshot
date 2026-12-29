@@ -128,17 +128,19 @@ restarts at instructions, not cycles: every cycle inside one instruction gives t
   `ENDOFJOB`) and the one either side of it; and each `restart-at:` line's GOJAM. Every
   address gets a GOJAM, and the sample comes to 15% to 60% of a program's instructions (a
   loop's addresses run many times, straight-line code once). The seed comes from the sweep's
-  name, so every `cargo test` runs the same GOJAMs; each sweep prints its seed (`… seed
-  1828050350292054814 (MOONSHOT_SWEEP_SEED=1828050350292054814 replays it)`), and a failure
-  names the cycle of each failing GOJAM.
-- **`MOONSHOT_SWEEP_SEED=<n>`** samples with another seed.
+  name, so every `cargo test` runs the same GOJAMs. A failing sweep's message names its seed
+  (`… seed 1828050350292054814 (MOONSHOT_SWEEP_SEED=1828050350292054814 replays it)`) and the
+  cycle of each failing GOJAM; a passing one shows its seed only with `-- --nocapture`.
+- **`MOONSHOT_SWEEP_SEED=<n>`** samples with another seed. A seed that isn't a number, or a
+  `MOONSHOT_SWEEP` other than `full` or `random`, panics rather than run the default sample.
 - **`MOONSHOT_SWEEP=random`** draws a new seed for each sweep, printed as above. Loop it for a
   soak run (`while MOONSHOT_SWEEP=random cargo test restart; do :; done`).
 - **`MOONSHOT_SWEEP=full`** restarts at every instruction: the exhaustive sweep, about four times
   the runs of the sample. Run it before merging any change to the runtime (`runtime/`) or to
-  how saves, restarts, phases or waits lower, and as a soak run. It takes under a minute on
-  this Mac's 18 cores, so running it at every merge, beside the default, is cheap too. CI
-  doesn't set it.
+  how saves, restarts, phases or waits lower, and as a soak run. It takes about a minute on
+  this Mac's 18 cores. CI runs it on every push, in its own Ubuntu job (`full-sweep`), beside
+  the default run on Ubuntu and macOS: the default seed is fixed, so only this run reaches the
+  visits the sample skips.
 
 `the_sweep_fails_a_runtime_that_forgets_pending_saves` is the check on the sample: with the
 save-pending check taken out of the runtime, the default sweep of `ex16_6` must fail, and does,

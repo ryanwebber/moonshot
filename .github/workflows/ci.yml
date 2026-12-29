@@ -50,3 +50,33 @@ jobs:
             grep -E "FAILED|panicked|^[a-z_]+: |expected|got:|error" test.log | head -40 | sed "s/^/::error::/"
             exit 1
           }
+
+  # The exhaustive restart sweep: every instruction of every swept program (docs/testing.md,
+  # Restart sweeps). The default run's sample has a fixed seed, so only this run reaches the rest.
+  full-sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MOONSHOT_SWEEP: full
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: .agc-tools
+          key: agc-tools-${{ runner.os }}-${{ hashFiles('scripts/virtualagc.env', 'scripts/install-agc-tools.sh', 'scripts/yaagc-patches/*') }}
+      - run: scripts/install-agc-tools.sh
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: cargo test (MOONSHOT_SWEEP=full)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee test.log || {
+            grep -E "FAILED|panicked|^[a-z_]+: |expected|got:|error" test.log | head -40 | sed "s/^/::error::/"
+            exit 1
+          }

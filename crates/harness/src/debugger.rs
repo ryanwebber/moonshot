@@ -135,28 +135,39 @@ impl Debugger {
 
     /// Quits yaAGC and waits for it to exit, as long as the wall-clock limit allows.
     pub fn quit(mut self) -> anyhow::Result<String> {
+        self.transcript.push_str("quit\n");
         let mut stdin = self.stdin.take().expect("only `quit` closes stdin");
         stdin.write_all(b"quit\n")?;
         // Closing stdin lets yaAGC's reader thread out of `fgets`. glibc's `exit` locks every
         // stream to flush it, so a reader blocked in `fgets(stdin)` would hang the exit for good.
         drop(stdin);
-        loop {
+        let exited = loop {
             match self
                 .output
                 .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
             {
-                Ok(_) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    _ = self.child.kill();
-                    bail!(
-                        "yaAGC did not exit after `quit` (wall-clock limit). Transcript:\n{}",
-                        self.transcript
-                    );
+                Ok(chunk) => self.pending.extend(chunk),
+                // Stdout closes as yaAGC exits, so this wait is at most a moment.
+                Err(RecvTimeoutError::Disconnected) => {
+                    break loop {
+                        match self.child.try_wait()? {
+                            Some(_) => break true,
+                            None if Instant::now() >= self.deadline => break false,
+                            None => std::thread::sleep(Duration::from_millis(1)),
+                        }
+                    };
                 }
+                Err(RecvTimeoutError::Timeout) => break false,
             }
+        };
+        self.flush_pending();
+        if !exited {
+            _ = self.child.kill();
+            bail!(
+                "yaAGC did not exit after `quit` (wall-clock limit). Transcript:\n{}",
+                self.transcript
+            );
         }
-        self.child.wait()?;
         Ok(std::mem::take(&mut self.transcript))
     }
 }

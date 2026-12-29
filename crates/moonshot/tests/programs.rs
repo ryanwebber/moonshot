@@ -30,7 +30,7 @@ fn run_program(name: &str) {
 }
 
 /// Checks `tests/programs/restart/<name>.moon`, a program about restarts, and sweeps it: it must
-/// survive a GOJAM at every cycle (see [`sweep::sweep_program`]). build.rs generates one test per
+/// survive a GOJAM at every instruction (see [`sweep::sweep_program`]). build.rs generates one test per
 /// program there that calls this.
 fn run_restart_program(file: &str) {
     let name = format!("restart_{file}");

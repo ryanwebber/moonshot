@@ -11,6 +11,12 @@ cost 10 to 25 ms of wall time, and a swept run of 17 commands about
 0.1 ms. A command takes about 0.1 ms, and the swept run about 20 ms.
 At the prompt, yaAGC now uses about 4% of a core while it waits.
 
+A driver must close yaAGC's stdin after `quit`. The reader thread now
+waits in fgets(stdin) holding stdin's lock, and glibc 2.39's exit()
+takes every stream's lock to flush it, so on Linux a `quit` with stdin
+still open hangs for good (macOS's libc doesn't lock there). EOF lets
+fgets return and the exit go on. The harness's Debugger::quit does so.
+
 A speed fix, not one of the features in docs/architecture.md 11.4.
 
 diff --git a/yaAGC/agc_debugger.c b/yaAGC/agc_debugger.c

@@ -331,11 +331,11 @@ fn check_sweep(observation: &Observation, gojams: usize, boots: RangeInclusive<u
 }
 
 /// Two jobs and a task, restarted through the scheduler's restart walk, survive a GOJAM at every
-/// cycle from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A GOJAM
+/// instruction from power-up to EXIT, one GOJAM a run, and end as an undisturbed run does. A GOJAM
 /// before the fresh start is done (the first RSTGO) may run PROGINIT a second time. Every
 /// instruction with `MOONSHOT_SWEEP=full`; otherwise the sample [`sweep::plan`] takes.
 #[test]
-fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
+fn two_jobs_and_a_task_survive_a_gojam_at_every_instruction() {
     let Some(program) = Program::assemble("jobs-sweep") else {
         return;
     };
@@ -350,7 +350,7 @@ fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     let fresh_start_done = clean.hits.iter().find(|hit| hit.label == "RSTGO").unwrap().cycle;
     let end = clean.exit.unwrap();
 
-    let sweep = sweep::plan("jobs-sweep", 1..end, &clean, &[]);
+    let sweep = sweep::plan(sweep::Mode::from_env("jobs-sweep"), 1..end, &clean, &[]);
     eprintln!("jobs-sweep: {sweep}");
     let failures: Vec<String> = sweep::each(&sweep.cycles, |cycle| {
         let script = sweep_script().at(When::Cycle(cycle), Action::Gojam);
@@ -373,7 +373,7 @@ fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
     );
 }
 
-/// Runs `program` with a GOJAM at each cycle from the `hit`th hit of `from` to EXIT, one a run
+/// Runs `program` with a GOJAM at each instruction from the `hit`th hit of `from` to EXIT, one a run
 /// (every instruction with `MOONSHOT_SWEEP=full`, else the sample [`sweep::plan`] takes), and checks
 /// each run with `check`, given the GOJAMs forced: 0 for the undisturbed run, then 1.
 fn sweep_from(
@@ -392,7 +392,7 @@ fn sweep_from(
     check(&clean, 0).map_err(|e| format!("undisturbed: {e}")).unwrap();
     let start = clean.hits.iter().filter(|h| h.label == from).nth(hit - 1).expect(from).cycle;
     let end = clean.exit.unwrap();
-    let sweep = sweep::plan(name, start..end, &clean, &[]);
+    let sweep = sweep::plan(sweep::Mode::from_env(name), start..end, &clean, &[]);
     eprintln!("{name}: {sweep}");
     let failures: Vec<String> = sweep::each(&sweep.cycles, |cycle| {
         program
