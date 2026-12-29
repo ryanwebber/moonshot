@@ -1,0 +1,18 @@
+error[E0913]: `P1` aborts into itself
+  --> tests/programs/err_program_abort.moon:18:30
+   |
+18 | program P1(number: 1, abort: P1) {}
+   |                              ^^ its own name
+   |
+   = note: an abort selects another program, one that makes the program's work safe
+   = help: leave `abort` out to abort into `P00`
+
+error[E0913]: a program's `abort` must name a program of its module
+  --> tests/programs/err_program_abort.moon:20:30
+   |
+20 | program P2(number: 2, abort: B) {}
+   |                              ^ not a program
+   |
+   = help: name the program an abort selects: `abort: SAFING`
+
+error: could not compile: 2 errors

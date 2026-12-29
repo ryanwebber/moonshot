@@ -226,11 +226,11 @@ fn corruption_is_alarm_1107_and_a_fresh_start() {
     assert_eq!(values(&observation, FAILREGS), [0o1107; 3]);
 }
 
-const ESCALATE: [&str; 4] = ["BOOTS", "RUNS", "J2RUN", "SAFES"];
+const ESCALATE: [&str; 3] = ["BOOTS", "RUNS", "J2RUN"];
 
 /// Runs `jobs-escalate` with `script`'s GOJAMs too, and checks what every run of it ends with:
-/// MAIN ran 4 times and was ended with one 1110 (PROGSAFE is for aborts of the program, not of a
-/// job), and J2 ran after it.
+/// MAIN ran 4 times and was ended with one 1110, and J2 ran after it: the abort ends the failing
+/// root alone.
 fn check_escalation(script: Script, gojams: usize) {
     let Some(observation) = run(
         "jobs-escalate",
@@ -240,7 +240,7 @@ fn check_escalation(script: Script, gojams: usize) {
     };
     assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
     assert_eq!(observation.restarts.len(), 4 + gojams, "{:?}", observation.restarts);
-    assert_eq!(values(&observation, ESCALATE), [1, 4, 1, 0], "{ESCALATE:?}");
+    assert_eq!(values(&observation, ESCALATE), [1, 4, 1], "{ESCALATE:?}");
     assert_eq!(values(&observation, FAILREGS), [0o1110, 0, 0]);
 }
 
@@ -290,17 +290,17 @@ fn restarts_with_progress_never_escalate() {
 }
 
 /// A restart in the middle of PROGINIT makes the fresh start again, and one that never finishes
-/// aborts after RSTLIMIT (3) more tries, with alarm 1110: PROGSAFE, then every job ended.
+/// aborts after RSTLIMIT (3) more tries, with alarm 1110: every job ended, P00 selected.
 #[test]
 fn a_fresh_start_that_never_finishes_aborts() {
-    let counters = ["BOOTS", "SAFES", "MAINRUN"];
+    let counters = ["BOOTS", "MAINRUN"];
     let script = read_all(read_all(Script::to_exit().max_seconds(0.5), &counters), &FAILREGS);
     let Some(observation) = run("jobs-fsloop", &script) else {
         return;
     };
     assert!(observation.exit.is_some(), "never reached EXIT: {:?}", observation.restarts);
     assert_eq!(observation.restarts.len(), 4, "{:?}", observation.restarts);
-    assert_eq!(values(&observation, counters), [4, 1, 0], "{counters:?}");
+    assert_eq!(values(&observation, counters), [4, 0], "{counters:?}");
     assert_eq!(values(&observation, FAILREGS), [0o1110, 0, 0]);
 }
 
@@ -441,17 +441,17 @@ fn ended_with(
 }
 
 /// A GOJAM anywhere in the abort of a fresh start that never finishes, from the restart that
-/// decides it (the 5th GOPROG, power-up the 1st) to EXIT, finishes the abort: no job runs, and 1110 is recorded once. PROGSAFE may
-/// run again.
+/// decides it (the 5th GOPROG, power-up the 1st) to EXIT, finishes the abort: no job runs, and
+/// 1110 is recorded once.
 #[test]
 fn a_gojam_in_the_fresh_start_abort_finishes_it_once() {
     fn script() -> Script {
         read_all(
             Script::to_exit().max_seconds(0.5),
-            &[&["BOOTS", "SAFES", "MAINRUN"][..], &FAILREGS].concat(),
+            &[&["BOOTS", "MAINRUN"][..], &FAILREGS].concat(),
         )
     }
-    let counters = [("BOOTS", 4..=4), ("SAFES", 1..=2), ("MAINRUN", 0..=0)];
+    let counters = [("BOOTS", 4..=4), ("MAINRUN", 0..=0)];
     sweep_from("jobs-fsloop", script, ("GOPROG", 5), |observation, forced| {
         ended_with(observation, 4 + forced, &counters, [0o1110, 0, 0])
     });
@@ -466,10 +466,10 @@ fn a_gojam_inside_v37klean_finishes_the_abort() {
     fn script() -> Script {
         read_all(
             Script::to_exit().max_seconds(1.0),
-            &[&["MAINRUN", "J2RUN", "TSKRUN", "SAFES"][..], &FAILREGS].concat(),
+            &[&["MAINRUN", "J2RUN", "TSKRUN"][..], &FAILREGS].concat(),
         )
     }
-    let counters = [("MAINRUN", 1..=1), ("J2RUN", 0..=0), ("TSKRUN", 0..=0), ("SAFES", 1..=2)];
+    let counters = [("MAINRUN", 1..=1), ("J2RUN", 0..=0), ("TSKRUN", 0..=0)];
     sweep_from("jobs-poodoo", script, ("V37ALL", 1), |observation, forced| {
         ended_with(observation, forced, &counters, [0o1234, 0, 0])
     });
@@ -526,4 +526,46 @@ fn an_interrupt_in_bankcall_or_a_check_can_stop_the_job() {
     assert!(tallies.iter().all(|(_, count)| *count > 0), "{tallies:?}");
     let expected = [("TRUNS", 128..=128), ("MAINRUN", 1..=1), ("STARTS", 64..=64)];
     ended_with(&observation, 0, &expected, [0o3001, 0o3001, 0o43001]).unwrap();
+}
+
+const TASK_ABORT: [&str; 5] = ["MAINRUN", "TRUNS", "SAFRUN", "SELPROG", "MODREG"];
+
+fn task_abort_script() -> Script {
+    read_all(read_all(Script::to_exit().max_seconds(1.0), &TASK_ABORT), &FAILREGS)
+}
+
+/// A task in a program that crashes every run escalates through the abort path into the
+/// program's abort program: past RSTLIMIT (3) restarts it is disarmed with alarm 1110, and SAFE,
+/// P1's abort program, is selected and starts its job; MAIN, in no program, isn't touched.
+#[test]
+fn a_task_in_a_program_escalates_into_its_abort_program() {
+    let Some(observation) = run("jobs-taskabort", &task_abort_script()) else {
+        return;
+    };
+    let expected = [
+        ("MAINRUN", 1..=1),
+        ("TRUNS", 4..=4),
+        ("SAFRUN", 1..=1),
+        ("SELPROG", 2..=2),
+        ("MODREG", 70..=70),
+    ];
+    ended_with(&observation, 4, &expected, [0o1110, 0, 0]).unwrap();
+}
+
+/// A GOJAM anywhere from the restart that decides the escalation (the 5th GOPROG, power-up the
+/// 1st) to EXIT, the abort path's SELECTP among them, finishes the abort once: SELECTP is
+/// repeatable, so SAFE is selected and SAFING started however often it's redone. SAFING itself
+/// may run twice, as a GOJAM before it ends runs it again from its start.
+#[test]
+fn a_gojam_in_a_task_escalation_selects_the_abort_program_once() {
+    let counters = [
+        ("MAINRUN", 1..=1),
+        ("TRUNS", 4..=4),
+        ("SAFRUN", 1..=2),
+        ("SELPROG", 2..=2),
+        ("MODREG", 70..=70),
+    ];
+    sweep_from("jobs-taskabort", task_abort_script, ("GOPROG", 5), |observation, forced| {
+        ended_with(observation, 4 + forced, &counters, [0o1110, 0, 0])
+    });
 }

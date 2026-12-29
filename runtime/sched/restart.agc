@@ -13,11 +13,13 @@
 #			2. finishes a whole-program abort under way (ABTALL);
 #			3. goes on with a fresh start already under way (FSTRTPND),
 #			   up to RSTLIMIT times, then aborts the program with 1110;
-#			4. finishes the abort path if it was under way (ABTPND);
-#			   else, after a GOJAM or at RSTCHK, counts one against the
-#			   running root, a job or task not ended, and past RSTLIMIT since its last
-#			   save (a job) or run (a task), ends it through the abort
-#			   path with alarm 1110, its pending save with it;
+#			4. checks the selected program's row (SELPROG), which it
+#			   keeps, and shows its number (MODREG); finishes the abort
+#			   path if it was under way (ABTPND); else, after a GOJAM or
+#			   at RSTCHK, counts one against the running root, a job or
+#			   task not ended, and past RSTLIMIT since its last save (a
+#			   job) or run (a task), ends it through the abort path with
+#			   alarm 1110, its pending save with it;
 #			5. redoes the pending save (save.agc);
 #			6. walks the jobs: a word of 1 to the job's number of points
 #			   resumes it at that point, JSNEW at its start, 0 leaves it
@@ -30,15 +32,16 @@
 #		power-up: a fresh start with no alarm.
 #
 #		A FRESH START zeroes every word, slot and entry the scheduler
-#		keeps, calls the program's PROGINIT, which may start jobs and arm
-#		tasks as a save routine does, and starts MAIN, row 1.
+#		keeps, selects P00, calls the program's PROGINIT, which may start
+#		jobs and arm tasks as a save routine does, and starts MAIN, row 1.
 #
-#		The abort path, which escalation takes, stages the alarm, sets
-#		ABTPND to the root it ends, records the alarm, ends the root and
-#		clears ABTPND, so a GOJAM anywhere in it neither loses the abort
-#		nor records it twice. A
-#		whole-program abort sets ABTALL instead and ends everything in
-#		V37KLEAN, which clears it last.
+#		The abort path (abort.agc), which escalation takes, stages the
+#		alarm and the program it selects, sets ABTPND to the root it ends,
+#		records the alarm, ends the root, selects the program (SELECTP,
+#		select.agc) and clears ABTPND, so a GOJAM anywhere in it neither
+#		loses the abort nor records it twice. A whole-program abort sets
+#		ABTALL instead and ends everything in V37KLEAN, which selects P00
+#		and clears ABTALL last.
 
 		BANK	01
 		SETLOC	RESTART
@@ -51,6 +54,7 @@
 OCT30001	OCT	30001
 STARTEB		EQUALS	EBANK3
 RSTLIMW		GENADR	RSTLIMIT
+RSTNPRGS	GENADR	NPROGS
 
 GOPROG		CA	REDOCTR		# GOJAM, FROM 4000.
 		EXTEND
@@ -100,12 +104,25 @@ RSTCOMN		CA	ABTALL		# A WHOLE-PROGRAM ABORT UNDER WAY: FINISH IT.
 ABTPROG		TC	ABTCOMIT	# THE SAME STAGE EVERY TIME: RECORDED ONCE.
 		CAF	ZERO
 		TS	FSTRTPND
-		TC	BANKCALL
-		CADR	PROGSAFE
 		TC	V37KLEAN	# CLEARS ABTALL LAST.
 		TCF	RSTGO
 
-RSTSAVES	CA	ABTPND		# THE ABORT PATH UNDER WAY: FINISH IT, COUNTING
+RSTSAVES	CCS	SELPROG		# THE SELECTED PROGRAM, KEPT: A ROW, 0 TO NPROGS - 1?
+		TCF	+4
+		TCF	RSTSELOK
+		TCF	RSTBAD
+		TCF	RSTBAD
+		CS	RSTNPRGS
+		AD	SELPROG
+		AD	ONE		# ITS ROW - NPROGS + 1: NOT ABOVE 0.
+		EXTEND
+		BZMF	RSTSELOK
+		TCF	RSTBAD
+RSTSELOK	INDEX	SELPROG		# WHAT PROG SHOWS, FROM IT.
+		CA	PROGNUM
+		TS	MODREG
+
+		CA	ABTPND		# THE ABORT PATH UNDER WAY: FINISH IT, COUNTING
 		EXTEND			# NOTHING AGAIN.
 		BZF	+2
 		TCF	RSTABT
@@ -265,6 +282,9 @@ FRESH2		CA	ZERO
 		TS	RUNROOT
 		TS	ABTPND
 		TS	JSAVE		# THE INTERRUPT CONTEXT'S.
+		TS	SELPROG		# P00 SELECTED.
+		TS	MODREG
+		TS	ABTSEL
 
 		CAF	SCHNJOBS	# EVERY JOB'S WORDS AND SLOT.
 FRSJLOOP	TS	SCHCNT
@@ -397,7 +417,8 @@ RSTZERO		TS	SCHBEST
 
 # ABTFIN, UNDER INHINT: THE ABORT PATH AFTER ITS STAGE, WITH ABTPND SET TO THE ROOT IT ENDS, JOB
 # ROW N OR TASK -M. RECORDS THE STAGED ALARM AND ENDS THE ROOT WITH ITS PENDING SAVE, WHICH MAY BE
-# WHAT CRASHES: A JOB'S ROW IS ENDED, A TASK DISARMED. REPEATABLE: ABTCOMIT COPIES THE SAME STAGE,
+# WHAT CRASHES: A JOB'S ROW IS ENDED, A TASK DISARMED; THEN SELECTS THE STAGED PROGRAM (ABTSEL).
+# REPEATABLE: ABTCOMIT COPIES THE SAME STAGE, SELECTP SELECTS THE SAME PROGRAM,
 # AND ENDING AN ENDED ROOT CHANGES NOTHING.
 
 ABTFIN		CA	Q
@@ -425,16 +446,28 @@ ABTFTSK		AD	ONE		# M.
 		TS	4		# ITS COUNT ZEROED,
 		CA	TMRENT
 		TC	TMRUNLK		# AND OFF THE LIST.
-ABTFDONE	CAF	ZERO
+ABTFDONE	CCS	ABTSEL		# THE PROGRAM IT SELECTS, ROW + 1, OR +0 TO KEEP
+		TC	SELECTP		# THE SELECTION.
+		CAF	ZERO
 		TS	ABTPND
 		TC	RSTRET
 
+# ABTRUN, UNDER INHINT, FROM ABTGO: THE ABORT PATH, FROM THE ROOT IT ENDS, WHICH THE PATH LEAVES
+# FOR THE SCHEDULER: A JOB'S FOR CHANJOB, A TASK'S FOR T3RUPT'S NEXT ENTRY.
+
+ABTRUN		TC	ABTFIN
+		CCS	RUNROOT
+		TCF	OWNEND		# JOB ROW N.
+		TCF	OWNEND		# +0: NONE (ABTGO HAS ONE).
+		TCF	TASKOVER	# TASK -M.
+		TCF	OWNEND
+
 # V37KLEAN AND MR.KLEAN: GOPOODOO'S, THROUGH BANKCALL, AND V37KLEAN THE END OF RSTCOMN'S ABORT.
-# V37KLEAN ENDS EVERY JOB, DISARMS EVERY TASK AND DROPS EVERY PENDING SAVE, SO THE ABORT'S RESTART
-# (WHIMPER, TO ENEMA) FINDS NOTHING TO RUN. ABTALL KEEPS A WHOLE-PROGRAM ABORT UNDER WAY UNTIL IT
-# IS DONE: A GOJAM IN IT, OR ANYWHERE BEFORE ITS END, FINISHES IT (RSTCOMN) RATHER THAN RESUMING
-# THE ROWS NOT YET ENDED. FROM GOPOODOO, ALARM HAS RECORDED THE CODE ALREADY, SO THE STAGE THAT
-# RSTCOMN COMMITS IS FAILREG AS IT IS.
+# V37KLEAN ENDS EVERY JOB, DISARMS EVERY TASK, DROPS EVERY PENDING SAVE AND SELECTS P00, SO THE
+# ABORT'S RESTART (WHIMPER, TO ENEMA) FINDS NOTHING TO RUN. ABTALL KEEPS A WHOLE-PROGRAM ABORT
+# UNDER WAY UNTIL IT IS DONE: A GOJAM IN IT, OR ANYWHERE BEFORE ITS END, FINISHES IT (RSTCOMN)
+# RATHER THAN RESUMING THE ROWS NOT YET ENDED. FROM GOPOODOO, ALARM HAS RECORDED THE CODE
+# ALREADY, SO THE STAGE THAT RSTCOMN COMMITS IS FAILREG AS IT IS.
 
 V37KLEAN	CA	Q
 		TS	RSTRET
@@ -453,6 +486,10 @@ V37ALL		CAF	ZERO
 		TS	ABTPND
 		TS	RUNROOT
 		TS	JSAVE		# THE INTERRUPT CONTEXT'S.
+		TS	SELPROG		# P00 SELECTED.
+		TS	ABTSEL
+		CA	PROGNUM
+		TS	MODREG
 		CAF	SCHNJOBS
 V37JLOOP	TS	SCHCNT
 		CAF	ZERO

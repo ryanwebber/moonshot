@@ -23,10 +23,15 @@
 //! [`Roots::check_writers`]): it works on a copy of the `var`, and its saves publish the copy, so
 //! the others see only what a save has committed (proposal jobs-and-scheduler, 4.1 and 4.3). Each
 //! task is a writer of its own, though tasks share a context.
+//!
+//! An output has one writer in each program, and only a root some program lists commands one
+//! ([`Roots::check_outputs`], E0905 and E0917): an abort stops what its abort program doesn't list,
+//! so the abort program's job makes the output safe with nothing else commanding it, and a root in
+//! no program would go on commanding it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use agc::Op;
+use agc::{Op, runtime::Symbol};
 use syntax::{
     Code, Diagnostic, Diagnostics, Span,
     index::{Idx, IndexVec},
@@ -34,8 +39,8 @@ use syntax::{
 
 use crate::{
     analysis::ranges::Facts,
-    hir::{GlobalId, JobId, Request, TaskId},
-    mir::{BlockId, Body, BodyId, BodyKind, Const, Mir, Operand, Rvalue, Stmt, Terminator},
+    hir::{GlobalId, JobId, ProgramId, Request, TaskId},
+    mir::{AsmOperand, BlockId, Body, BodyId, BodyKind, Const, Mir, Operand, Rvalue, Stmt, Terminator},
     symbol::Interner,
 };
 
@@ -55,12 +60,54 @@ pub enum Writer {
     Task(usize),
 }
 
-/// The roots of a program, `MAIN` first.
+/// An output the runtime latches and re-issues on restart (semantics 13): the routines that
+/// command it name one latch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Output {
+    /// The descent engine: `ENGINEON` and `ENGINOFF`, latched in `ENGONFLG`.
+    Engine,
+}
+
+impl Output {
+    /// The output the runtime routine `symbol` commands, if it commands one.
+    #[must_use]
+    pub fn of(symbol: Symbol) -> Option<Output> {
+        match symbol {
+            Symbol::Engineon | Symbol::Enginoff => Some(Output::Engine),
+            _ => None,
+        }
+    }
+
+    /// The output `stmt` commands, if it's a call of a routine that commands one.
+    fn commanded(stmt: &Stmt) -> Option<Output> {
+        match stmt {
+            Stmt::Asm {
+                op: Op::Tc,
+                operand: AsmOperand::Runtime(symbol),
+                ..
+            } => Output::of(*symbol),
+            _ => None,
+        }
+    }
+
+    /// How a diagnostic names it.
+    #[must_use]
+    pub fn describe(self) -> &'static str {
+        match self {
+            Output::Engine => "the engine (`$dps::engine_on` and `engine_off`)",
+        }
+    }
+}
+
+/// The roots of a program, `MAIN` first, and the programs that can be selected, `P00` first.
 pub struct Roots {
     /// `MAIN`, then the other jobs in the order they're declared: job `i` has row `i + 1`.
     pub jobs: Vec<JobId>,
     /// The tasks in the order they're declared: task `i` has row `i + 1` of the task table.
     pub tasks: Vec<TaskId>,
+    /// `P00`, then the other programs code names, or a named program names as its `abort`, in
+    /// the order they're declared: program `i` has row `i` of the program table.
+    pub programs: Vec<ProgramId>,
     /// What each job's code reaches, then what the tasks' code does, if there are tasks.
     contexts: Vec<Reached>,
     /// The module-level `var`s each job's code stores to, then each task's, each with its first
@@ -68,6 +115,8 @@ pub struct Roots {
     stores: Vec<BTreeMap<GlobalId, Span>>,
     /// The module-level `var`s each job's code reads, then each task's, in the same order.
     reads: Vec<BTreeSet<GlobalId>>,
+    /// The outputs each job's code commands, then each task's, each with its first command.
+    outputs: Vec<BTreeMap<Output, Span>>,
 }
 
 /// What a context's code reaches.
@@ -90,12 +139,13 @@ pub struct Requests {
     pub stop: bool,
     pub arm: bool,
     pub disarm: bool,
+    pub select: bool,
 }
 
 impl Requests {
     #[must_use]
     pub fn any(self) -> bool {
-        self.start || self.stop || self.arm || self.disarm
+        self.start || self.stop || self.arm || self.disarm || self.select
     }
 
     fn of(&mut self, request: Request) -> &mut bool {
@@ -103,6 +153,7 @@ impl Requests {
             Request::Start => &mut self.start,
             Request::Stop => &mut self.stop,
             Request::Disarm => &mut self.disarm,
+            Request::Select => &mut self.select,
         }
     }
 
@@ -112,6 +163,7 @@ impl Requests {
             stop: self.stop || other.stop,
             arm: self.arm || other.arm,
             disarm: self.disarm || other.disarm,
+            select: self.select || other.select,
         }
     }
 }
@@ -121,9 +173,11 @@ struct Reach {
     bodies: BTreeSet<BodyId>,
     jobs: BTreeSet<JobId>,
     tasks: BTreeSet<TaskId>,
+    programs: BTreeSet<ProgramId>,
     requests: Requests,
     stores: BTreeMap<GlobalId, Span>,
     reads: BTreeSet<GlobalId>,
+    outputs: BTreeMap<Output, Span>,
 }
 
 fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
@@ -131,9 +185,11 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
         bodies: BTreeSet::new(),
         jobs: BTreeSet::new(),
         tasks: BTreeSet::new(),
+        programs: BTreeSet::new(),
         requests: Requests::default(),
         stores: BTreeMap::new(),
         reads: BTreeSet::new(),
+        outputs: BTreeMap::new(),
     };
     // An `exit` goes to the arm of every site of its state, but in this root only to those of
     // the `goto … then`s its code reaches: an arm waits here until its caller is reached.
@@ -156,7 +212,20 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
                 }
                 for stmt in &b.stmts {
                     match stmt {
-                        Stmt::Call { callee, .. } => stack.push(*callee),
+                        // A command is reported at the call of the sub that makes it, such
+                        // as `$dps::engine_on`, which the walk reaches next.
+                        Stmt::Call { callee, .. } => {
+                            let commands = mir.bodies[*callee].blocks.iter().flat_map(|b| &b.stmts);
+                            for output in commands.filter_map(Output::commanded) {
+                                r.outputs.entry(output).or_insert(stmt.span());
+                            }
+                            stack.push(*callee);
+                        }
+                        Stmt::Asm { .. } => {
+                            if let Some(output) = Output::commanded(stmt) {
+                                r.outputs.entry(output).or_insert(stmt.span());
+                            }
+                        }
                         Stmt::Request { request, .. } => *r.requests.of(*request) = true,
                         Stmt::Arm { .. } => r.requests.arm = true,
                         Stmt::StoreGlobal { global, span, .. } => {
@@ -181,6 +250,9 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
                         }
                         Operand::Const(Const::Task(task)) => {
                             r.tasks.insert(task);
+                        }
+                        Operand::Const(Const::Program(program)) => {
+                            r.programs.insert(program);
                         }
                         _ => {}
                     }
@@ -209,8 +281,22 @@ impl Roots {
     #[must_use]
     pub fn find(mir: &Mir, facts: &Facts) -> Roots {
         let mut reached: HashMap<Root, Reach> = HashMap::new();
+        let mut selectable: BTreeSet<ProgramId> = BTreeSet::new();
         let mut work = vec![Root::Job(mir.main)];
-        while let Some(root) = work.pop() {
+        // A named program's roots are roots, and so is its `abort` and what that lists.
+        let mut named = vec![mir.idle];
+        loop {
+            while let Some(program) = named.pop() {
+                if selectable.insert(program) {
+                    let p = &mir.programs[program];
+                    work.extend(p.jobs.iter().map(|&j| Root::Job(j)));
+                    work.extend(p.tasks.iter().map(|&t| Root::Task(t)));
+                    named.push(p.abort);
+                }
+            }
+            let Some(root) = work.pop() else {
+                break;
+            };
             if reached.contains_key(&root) {
                 continue;
             }
@@ -221,8 +307,11 @@ impl Roots {
             let r = reach(mir, facts, start);
             work.extend(r.jobs.iter().map(|&j| Root::Job(j)));
             work.extend(r.tasks.iter().map(|&t| Root::Task(t)));
+            named.extend(r.programs.iter().copied());
             reached.insert(root, r);
         }
+        selectable.remove(&mir.idle);
+        let programs: Vec<ProgramId> = std::iter::once(mir.idle).chain(selectable).collect();
         let mut others: Vec<JobId> = reached
             .keys()
             .filter_map(|&r| match r {
@@ -272,9 +361,11 @@ impl Roots {
         Roots {
             stores: job_reach.iter().chain(&task_reach).map(|r| r.stores.clone()).collect(),
             reads: job_reach.iter().chain(&task_reach).map(|r| r.reads.clone()).collect(),
+            outputs: job_reach.iter().chain(&task_reach).map(|r| r.outputs.clone()).collect(),
             contexts,
             jobs,
             tasks,
+            programs,
         }
     }
 
@@ -363,6 +454,77 @@ impl Roots {
         }
     }
 
+    /// Whether program `p` lists `writer`.
+    fn lists(&self, mir: &Mir, p: ProgramId, writer: Writer) -> bool {
+        match writer {
+            Writer::Job(i) => mir.programs[p].jobs.contains(&self.jobs[i]),
+            Writer::Task(i) => mir.programs[p].tasks.contains(&self.tasks[i]),
+        }
+    }
+
+    /// Reports each output two roots of one program command (E0905), and each a root in no
+    /// program commands (E0917).
+    pub fn check_outputs(&self, mir: &Mir, interner: &Interner, diagnostics: &mut Diagnostics) {
+        let root = |w: Writer| match w {
+            Writer::Job(i) => interner.get(mir.jobs[self.jobs[i]].name),
+            Writer::Task(i) => interner.get(mir.tasks[self.tasks[i]].name),
+        };
+        let commands = |w: Writer| match w {
+            Writer::Job(i) => &self.outputs[i],
+            Writer::Task(i) => &self.outputs[self.jobs.len() + i],
+        };
+        for w in self.writers() {
+            if self.programs.iter().any(|&p| self.lists(mir, p, w)) {
+                continue;
+            }
+            for (output, &at) in commands(w) {
+                diagnostics.emit(
+                    Diagnostic::error(
+                        Code::OutputOutsidePrograms,
+                        format!("`{}` commands {}, but no program lists it", root(w), output.describe()),
+                        at,
+                        format!("`{}` commands it here", root(w)),
+                    )
+                    .with_note("no abort program would make the output safe, and an abort doesn't stop a root in no program")
+                    .with_help("command it from a job or task that a program lists"),
+                );
+            }
+        }
+        for &p in &self.programs {
+            let mut reported: BTreeSet<Output> = BTreeSet::new();
+            let listed: Vec<Writer> = self.writers().filter(|&w| self.lists(mir, p, w)).collect();
+            for (i, &first) in listed.iter().enumerate() {
+                for &second in &listed[i + 1..] {
+                    for (&output, &at) in commands(first) {
+                        let Some(&again) = commands(second).get(&output) else {
+                            continue;
+                        };
+                        if !reported.insert(output) {
+                            continue;
+                        }
+                        let program = interner.get(mir.programs[p].name);
+                        diagnostics.emit(
+                            Diagnostic::error(
+                                Code::TwoWriters,
+                                format!(
+                                    "{} is commanded by both `{}` and `{}`, which `{program}` lists",
+                                    output.describe(),
+                                    root(first),
+                                    root(second)
+                                ),
+                                again,
+                                format!("`{}` commands it here", root(second)),
+                            )
+                            .with_secondary(at, format!("`{}` commands it here", root(first)))
+                            .with_note("an output has one writer in each program, so its abort program's job is the only one making it safe")
+                            .with_help(format!("let one of them command it, or take one out of `{program}`")),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Reports each `@asm RELINT` that a task's code reaches (E0909).
     pub fn check_interrupt_code(&self, mir: &Mir, interner: &Interner, diagnostics: &mut Diagnostics) {
         if self.tasks.is_empty() {
@@ -395,6 +557,12 @@ impl Roots {
     #[must_use]
     pub fn index(&self, job: JobId) -> Option<usize> {
         self.jobs.iter().position(|&j| j == job)
+    }
+
+    /// The row of the program table `program` has, if it can be selected.
+    #[must_use]
+    pub fn program_index(&self, program: ProgramId) -> Option<usize> {
+        self.programs.iter().position(|&p| p == program)
     }
 
     /// The task root `task` is, if it's one.

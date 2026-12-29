@@ -4,9 +4,9 @@
 #		alarms and bank calls, cut down from the flown source in luminary/,
 #		with the scheduler in sched/. A program includes this file first,
 #		from a directory that has runtime/ in it, then supplies the tables
-#		and routines docs/runtime.md lists: JOBTAB, TASKTAB, the resume
-#		tables, the per-job words, slots and entries, PROGINIT, PROGSAFE
-#		and EXIT.
+#		and routines docs/runtime.md lists: JOBTAB, TASKTAB, the program
+#		tables, the resume tables, the per-job words, slots and entries,
+#		PROGINIT and EXIT.
 
 $runtime/luminary/TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS.agc
 $runtime/erasable.agc
@@ -25,5 +25,6 @@ $runtime/check.agc
 $runtime/abort.agc
 $runtime/sched/sched.agc
 $runtime/sched/timers.agc
+$runtime/sched/select.agc
 $runtime/sched/save.agc
 $runtime/sched/restart.agc

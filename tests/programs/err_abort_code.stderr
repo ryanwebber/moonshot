@@ -1,0 +1,37 @@
+error[E0916]: a check that can fail in an abort program's job
+  --> tests/programs/err_abort_code.moon:22:13
+   |
+22 |         n = n + 1000;
+   |             ^^^^^^^^ this can fail
+   |
+   = note: `SAFING` is in `SAFE`, an abort program: an abort while an abort program is selected keeps the selection, so the failure would leave the outputs unsafe
+   = help: use wrapping or saturating arithmetic, or types range analysis can prove
+
+error[E0916]: an action in an abort program's job
+  --> tests/programs/err_abort_code.moon:23:9
+   |
+23 |         commit fire(n: n);
+   |         ^^^^^^^^^^^^^^^^^ committed here
+   |
+   = note: `SAFING` is in `SAFE`, an abort program: a restart runs it again from its last save, so it may only repeat what's harmless to repeat
+   = help: make the outputs safe with absolute writes and repeatable outputs, which a restart can redo
+
+error[E0916]: an action in an abort program's job
+  --> tests/programs/err_abort_code.moon:25:13
+   |
+25 |             @asm CA (n);
+   |             ^^^^^^^^^^^ committed here
+   |
+   = note: `SAFING` is in `SAFE`, an abort program: a restart runs it again from its last save, so it may only repeat what's harmless to repeat
+   = help: make the outputs safe with absolute writes and repeatable outputs, which a restart can redo
+
+error[E0916]: a wait in an abort program's job
+  --> tests/programs/err_abort_code.moon:31:9
+   |
+31 |         goto wait(for: 1cs) then goto start;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this sleeps
+   |
+   = note: `SAFING` is in `SAFE`, an abort program: it runs in one stretch, so it never sleeps while the outputs are unsafe
+   = help: make the outputs safe at once, and wait after selecting the next program
+
+error: could not compile: 4 errors

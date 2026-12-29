@@ -204,6 +204,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_programs() {
+        let (module, errors) = parse_text(indoc::indoc! {"
+            program P63(number: 63, abort: SAFE) { SERVICER, BRAKING, }
+            program P00(number: 0) {}
+        "});
+        assert!(errors.is_empty(), "{errors:?}");
+        let [p63, p00] = &module.items[..] else {
+            panic!("not two items")
+        };
+        let ast::ItemKind::Program { header, roots, .. } = &p63.kind else {
+            panic!("not a program")
+        };
+        let roots: Vec<_> = roots.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!((header.len(), roots), (2, vec!["SERVICER", "BRAKING"]));
+        let ast::ItemKind::Program { header, roots, .. } = &p00.kind else {
+            panic!("not a program")
+        };
+        assert_eq!((header.len(), roots.len()), (1, 0));
+    }
+
+    #[test]
     fn parses_gotos() {
         let (module, errors) = parse_text(indoc::indoc! {"
             state main () {

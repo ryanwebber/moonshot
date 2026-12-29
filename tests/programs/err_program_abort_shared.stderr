@@ -1,0 +1,13 @@
+error[E0913]: `P3` aborts into `SAFE`, which lists `A` as `P3` does
+  --> tests/programs/err_program_abort_shared.moon:16:1
+   |
+16 | program P3(number: 3, abort: SAFE) { A }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `P3` lists `A`
+...
+18 | program SAFE(number: 70) { A, SAFING }
+   | -------------------------------------- `SAFE` lists it too
+   |
+   = note: an abort ends the root that failed, and its abort program would start it again
+   = help: take `A` out of one of them
+
+error: could not compile: 1 error

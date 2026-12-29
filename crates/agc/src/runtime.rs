@@ -78,8 +78,8 @@ pub enum Symbol {
     /// recording the staged code once.
     Abtstage,
     Abtgo,
-    /// The program's safe state, which an abort runs (semantics 10.2). The program defines it.
-    Progsafe,
+    /// Selects the program of the row in A (runtime/sched/select.agc): a save routine's select.
+    Selectp,
     Testend,
 }
 
@@ -125,7 +125,7 @@ impl Symbol {
         Symbol::Chkfail,
         Symbol::Abtstage,
         Symbol::Abtgo,
-        Symbol::Progsafe,
+        Symbol::Selectp,
         Symbol::Testend,
     ];
 
@@ -166,7 +166,7 @@ impl Symbol {
             Symbol::Chkfail => "CHKFAIL",
             Symbol::Abtstage => "ABTSTAGE",
             Symbol::Abtgo => "ABTGO",
-            Symbol::Progsafe => "PROGSAFE",
+            Symbol::Selectp => "SELECTP",
             Symbol::Testend => "TESTEND",
         }
     }
@@ -189,7 +189,7 @@ impl Symbol {
     pub const fn is_the_programs(self) -> bool {
         matches!(
             self,
-            Symbol::Exit | Symbol::Assrtval | Symbol::Agree | Symbol::Limit | Symbol::Progsafe | Symbol::Testend
+            Symbol::Exit | Symbol::Assrtval | Symbol::Agree | Symbol::Limit | Symbol::Testend
         )
     }
 }
@@ -210,7 +210,7 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
-pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o211..0o1400;
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o216..0o1400;
 
 /// `FAILREG`'s three words: the first code, the second, the most recent. yaAGC's debugger prints a
 /// word by a label, not as `FAILREG +1`, so the program's template names the other two.

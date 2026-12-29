@@ -32,6 +32,7 @@ define_id!(pub struct ParamIdx, "p");
 define_id!(pub struct ConstDefId, "const");
 define_id!(pub struct JobId, "job");
 define_id!(pub struct TaskId, "task");
+define_id!(pub struct ProgramId, "program");
 define_id!(pub struct GlobalId, "global");
 define_id!(pub struct ExitIdx, "exit");
 define_id!(pub struct SiteIdx, "site");
@@ -56,6 +57,10 @@ pub struct Hir {
     pub main: JobId,
     /// Every `task`.
     pub tasks: IndexVec<TaskId, Task>,
+    /// Every `program`, `<stdlib>`'s `P00` among them.
+    pub programs: IndexVec<ProgramId, Program>,
+    /// `P00`, the idle program a fresh start selects, and every program's `abort` by default.
+    pub idle: ProgramId,
 }
 
 /// The block a function is in: a job's or a task's. Nothing outside the block can name it.
@@ -80,18 +85,20 @@ pub struct Job {
     pub span: Span,
 }
 
-/// A value in a job's or a task's header, and its field's type.
+/// A value in a job's, a task's or a program's header, and its field's type.
 pub struct HeaderValue {
     pub ty: TyId,
     pub value: Expr,
 }
 
-/// A field of a job or a task that its header gives a value for.
+/// A field of a job, a task or a program that its header gives a value for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Priority,
     OnError,
     Every,
+    Number,
+    Abort,
 }
 
 impl Field {
@@ -99,8 +106,10 @@ impl Field {
     pub const JOB: [Field; 2] = [Field::Priority, Field::OnError];
     /// A task's fields.
     pub const TASK: [Field; 2] = [Field::Every, Field::OnError];
+    /// A program's fields.
+    pub const PROGRAM: [Field; 2] = [Field::Number, Field::Abort];
     /// Every field, each at its index.
-    pub const ALL: [Field; 3] = [Field::Priority, Field::OnError, Field::Every];
+    pub const ALL: [Field; 5] = [Field::Priority, Field::OnError, Field::Every, Field::Number, Field::Abort];
 
     /// Its name, as a header writes it.
     #[must_use]
@@ -109,6 +118,42 @@ impl Field {
             Field::Priority => "priority",
             Field::OnError => "on_error",
             Field::Every => "every",
+            Field::Number => "number",
+            Field::Abort => "abort",
+        }
+    }
+}
+
+/// `program NAME(number: n, abort: P) { J, T }`: a set of jobs and tasks that run together, one
+/// program selected at a time (proposal jobs-and-scheduler, 2.2 and 3.2). A select stops what
+/// some program lists and the new one doesn't, then starts the new one's jobs and arms its
+/// periodic tasks; an abort selects the selected program's `abort`.
+pub struct Program {
+    pub name: Symbol,
+    pub module: ModuleId,
+    /// An `int in 0 .. 99`, unique among the programs: what PROG shows, in `MODREG`.
+    pub number: HeaderValue,
+    /// The program an abort in this one selects: `P00` when the header leaves it out.
+    pub abort: ProgramId,
+    /// What its block lists, each once.
+    pub jobs: Vec<JobId>,
+    pub tasks: Vec<TaskId>,
+    pub span: Span,
+}
+
+impl Program {
+    /// The numbers a program may have: two digits of the DSKY's PROG.
+    pub const NUMBERS: std::ops::RangeInclusive<i32> = 0..=99;
+    /// How many programs there may be, `P00` among them: the runtime keeps the programs that
+    /// list a root in a word, with a bit for each but `P00`.
+    pub const MAX: usize = 15;
+
+    /// Its number, once `typeck` has checked it.
+    #[must_use]
+    pub fn number(&self) -> u16 {
+        match self.number.value.kind {
+            ExprKind::Num(n) => u16::try_from(n.units()).expect("typeck checked it's 0 to 99"),
+            _ => unreachable!("typeck folds a program's number to a number"),
         }
     }
 }
@@ -656,9 +701,11 @@ pub enum ExprKind {
     Job(JobId),
     /// A task's name used as a value: its handle, a `Task`.
     Task(TaskId),
-    /// `$core::start(J)`, `$core::stop(J)` or `$core::disarm(T)`, with `target` the request's
-    /// handle: the request the caller's next save applies (proposal jobs-and-scheduler, 3.2). A
-    /// `Unit` expression.
+    /// A program's name used as a value: its handle, a `Program`.
+    Program(ProgramId),
+    /// `$core::start(J)`, `$core::stop(J)`, `$core::disarm(T)` or `$core::select(P)`, with
+    /// `target` the request's handle: the request the caller's next save applies (proposal
+    /// jobs-and-scheduler, 3.2). A `Unit` expression.
     Request {
         request: Request,
         target: Box<Expr>,
@@ -722,6 +769,9 @@ pub enum Request {
     Stop,
     /// `$core::disarm(T)`: T's entry is disarmed, so it doesn't run until it's armed again.
     Disarm,
+    /// `$core::select(P)`: P becomes the selected program. What some program lists and P
+    /// doesn't is stopped or disarmed, then P's jobs are started and its periodic tasks armed.
+    Select,
 }
 
 impl Request {
@@ -732,13 +782,18 @@ impl Request {
             Request::Start => "$core::start",
             Request::Stop => "$core::stop",
             Request::Disarm => "$core::disarm",
+            Request::Select => "$core::select",
         }
     }
 
-    /// Whether its handle is a `Task`, not a `Job`.
+    /// The type of its handle: a `Job`, a `Task` or a `Program`.
     #[must_use]
-    pub const fn of_task(self) -> bool {
-        matches!(self, Request::Disarm)
+    pub const fn handle(self) -> TyId {
+        match self {
+            Request::Start | Request::Stop => TyId::JOB,
+            Request::Disarm => TyId::TASK,
+            Request::Select => TyId::PROGRAM,
+        }
     }
 }
 
@@ -1382,6 +1437,9 @@ impl Dumper<'_> {
             ExprKind::Task(task) => {
                 let _ = write!(self.out, "{task}");
             }
+            ExprKind::Program(program) => {
+                let _ = write!(self.out, "{program}");
+            }
             ExprKind::Request { request, target } => {
                 let _ = write!(self.out, "{}(", request.written());
                 self.expr(target);
@@ -2003,7 +2061,15 @@ impl Verifier<'_> {
                 let comparable = match self.types.get(lhs.ty) {
                     Ty::Num(_) => true,
                     Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
-                    Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Option(_) | Ty::Vec(_) | Ty::Job | Ty::Task => false,
+                    Ty::Unit
+                    | Ty::Error
+                    | Ty::Unknown
+                    | Ty::Record(_)
+                    | Ty::Option(_)
+                    | Ty::Vec(_)
+                    | Ty::Job
+                    | Ty::Task
+                    | Ty::Program => false,
                 };
                 if !comparable || lhs.ty != rhs.ty || e.ty != TyId::BOOL {
                     return Err(format!("`{}` compares the wrong types", op.symbol()));
@@ -2047,9 +2113,14 @@ impl Verifier<'_> {
                 }
                 Ok(())
             }
+            ExprKind::Program(_) => {
+                if e.ty != TyId::PROGRAM {
+                    return Err("a program's handle isn't a `Program`".to_string());
+                }
+                Ok(())
+            }
             ExprKind::Request { request, target } => {
-                let handle = if request.of_task() { TyId::TASK } else { TyId::JOB };
-                if target.ty != handle || e.ty != TyId::UNIT {
+                if target.ty != request.handle() || e.ty != TyId::UNIT {
                     return Err(format!("`{}` has the wrong types", request.written()));
                 }
                 self.expr(f, target)

@@ -3,8 +3,9 @@
 //! Every function has a single static workspace, so a call cycle would overwrite a frame that's
 //! still in use: recursion, direct or not, is an error. [`ranges`] finds the checks that can't
 //! fail, and those that always do. [`effects`] infers what each body does to the world outside
-//! erasable memory, and checks where `once` calls are.
+//! erasable memory, and checks where `once` calls are. [`aborts`] checks the abort programs' jobs.
 
+pub mod aborts;
 pub mod effects;
 pub mod ranges;
 pub mod roots;

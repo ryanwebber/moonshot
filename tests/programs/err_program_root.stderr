@@ -1,0 +1,24 @@
+error[E0912]: `P1` lists `A` twice
+  --> tests/programs/err_program_root.moon:13:28
+   |
+13 | program P1(number: 1) { A, A, B, C }
+   |                            ^ listed again here
+   |                         - first listed here
+
+error[E0912]: `P1` lists `B`, which isn't a job or a task
+  --> tests/programs/err_program_root.moon:13:31
+   |
+13 | program P1(number: 1) { A, A, B, C }
+   |                               ^ not a job or a task
+   |
+   = help: a program lists the jobs and tasks of its module that run while it's selected
+
+error[E0912]: `P1` lists `C`, which isn't a job or a task
+  --> tests/programs/err_program_root.moon:13:34
+   |
+13 | program P1(number: 1) { A, A, B, C }
+   |                                  ^ not defined in this module
+   |
+   = help: a program lists the jobs and tasks of its module that run while it's selected
+
+error: could not compile: 3 errors

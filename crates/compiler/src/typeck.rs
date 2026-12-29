@@ -8,7 +8,7 @@
 //! sides, and `*` and `/` combine them. Every error is reported, and an expression that fails
 //! becomes `ExprKind::Error`, so one mistake doesn't cause others.
 
-use std::{cmp::Ordering, mem};
+use std::{cmp::Ordering, collections::HashMap, mem};
 
 use agc::arith::{self, Fixed, Precision, fixed::decimal};
 use syntax::{
@@ -91,7 +91,8 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         .const_value(value, name, ty);
         hir.globals[id].value = value;
     }
-    // The jobs' and tasks' headers, which name only `const`s.
+    // The jobs', tasks' and programs' headers, which name only `const`s (a program's `abort` is
+    // resolved already).
     let jobs = hir.jobs.iter_mut().map(|job| {
         let fields = [
             (Field::Priority, Some(&mut job.priority)),
@@ -105,7 +106,13 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             [(Field::Every, task.every.as_mut()), (Field::OnError, task.on_error.as_mut())],
         )
     });
-    for (name, fields) in jobs.chain(tasks) {
+    let programs = hir.programs.iter_mut().map(|program| {
+        (
+            program.name,
+            [(Field::Number, Some(&mut program.number)), (Field::Abort, None)],
+        )
+    });
+    for (name, fields) in jobs.chain(tasks).chain(programs) {
         for (field, header) in fields {
             let Some(header) = header else { continue };
             let placeholder = Expr {
@@ -126,6 +133,26 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
                 locals: &mut IndexVec::new(),
             }
             .header_value(value, name, field, header.ty);
+        }
+    }
+    // Each program's number is its own: PROG shows it, and nothing else tells two apart.
+    let mut numbered: HashMap<u16, &crate::hir::Program> = HashMap::new();
+    for program in hir.programs.iter() {
+        let ExprKind::Num(_) = program.number.value.kind else {
+            continue;
+        };
+        if let Some(first) = numbered.insert(program.number(), program) {
+            let (name, first_name) = (interner.get(program.name), interner.get(first.name));
+            diagnostics.emit(
+                Diagnostic::error(
+                    Code::ProgramNumber,
+                    format!("`{name}` and `{first_name}` have the same number, {}", program.number()),
+                    program.number.value.span,
+                    "the same number again",
+                )
+                .with_secondary(first.number.value.span, format!("`{first_name}`'s number"))
+                .with_note("PROG shows the selected program's number, so each program needs its own"),
+            );
         }
     }
     for id in hir.fns.ids() {
@@ -702,12 +729,14 @@ impl Checker<'_> {
             }
             ExprKind::Job(job) => self.typed(ExprKind::Job(job), TyId::JOB, span),
             ExprKind::Task(task) => self.typed(ExprKind::Task(task), TyId::TASK, span),
+            ExprKind::Program(program) => self.typed(ExprKind::Program(program), TyId::PROGRAM, span),
             ExprKind::Request { request, target } => {
                 let target = self.value(*target, Hint::None);
-                let (handle, takes) = if request.of_task() {
-                    (TyId::TASK, "a task")
-                } else {
-                    (TyId::JOB, "a job")
+                let handle = request.handle();
+                let takes = match handle {
+                    TyId::TASK => "a task",
+                    TyId::PROGRAM => "a program",
+                    _ => "a job",
                 };
                 let target = self.expect(target, handle, format!("`{}` takes {takes}", request.written()));
                 if let ExprKind::Error(reported) = target.kind {

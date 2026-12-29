@@ -1,7 +1,7 @@
-// A program's erasable is the 631 words between the runtime's END-UE and LST1 at 01400, and nothing
+// A program's erasable is the 626 words between the runtime's END-UE and LST1 at 01400, and nothing
 // overlays workspaces yet: a state with 300 double-precision parameters needs more. yaYUL would
 // only warn and put every word past 01377 at 01377, so the compiler refuses it.
-// expect-error: error[E0818]: the program needs 641 words of erasable, and it has 631
+// expect-error: error[E0818]: the program needs 641 words of erasable, and it has 626
 state main () {
     goto s(
         p1: 0.5,

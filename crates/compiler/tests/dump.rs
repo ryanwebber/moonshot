@@ -30,7 +30,7 @@ fn hir() {
     assert_eq!(
         dump(Stage::Hir),
         indoc! {"
-            job0: job MAIN(priority: 20) start fn4  // a fresh start starts it
+            job0: job MAIN(priority: 20) start fn7  // a fresh start starts it
             fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
@@ -44,7 +44,18 @@ fn hir() {
             fn3: sub $task::schedule_at(l0 which: Task, l1 time: dp<B28, cs>)
                 $core::disarm(l0)
                 $core::arm(l0, at: l1)
-            fn4: state MAIN.start()
+            fn4: state $program::select(l0 next: Program)
+                $core::select(l0)
+                done
+            fn5: sub $dps::engine_on()
+                @asm(effect: repeatable) INHINT
+                @asm(effect: repeatable) TC ENGINEON
+                @asm(effect: repeatable) RELINT
+            fn6: sub $dps::engine_off()
+                @asm(effect: repeatable) INHINT
+                @asm(effect: repeatable) TC ENGINOFF
+                @asm(effect: repeatable) RELINT
+            fn7: state MAIN.start()
                 goto fn0 main()
         "}
     );
@@ -89,7 +100,26 @@ fn mir() {
                 $core::disarm(s0)
                 $core::arm(s0, at: s1)
                 return
-            body4: state MAIN.start()  // start of job MAIN
+            body4: state $program::select(s0)
+                s0: Program  // param next
+              bb0:
+                $core::select(s0)
+                done
+              bb1:
+                unreachable
+            body5: sub $dps::engine_on()
+              bb0:
+                asm(repeatable) INHINT
+                asm(repeatable) TC ENGINEON
+                asm(repeatable) RELINT
+                return
+            body6: sub $dps::engine_off()
+              bb0:
+                asm(repeatable) INHINT
+                asm(repeatable) TC ENGINOFF
+                asm(repeatable) RELINT
+                return
+            body7: state MAIN.start()  // start of job MAIN
               bb0:
                 goto state body0()
               bb1:
@@ -144,7 +174,7 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
-            i3: state MAIN.start  // body4, frame: 0 words, every instruction once: 13 MCT
+            i3: state MAIN.start  // body7, frame: 0 words, every instruction once: 13 MCT
               i3:
               i3.bb0.checkpoint:
                 INHINT
@@ -213,7 +243,7 @@ fn assembly() {
             W0000002	ERASE		# RETURN ADDRESS (+0)
             		ERASE		# PARAMETER 'value' (+1)
 
-            # WORKSPACE :: STATE MAIN.start (<stdlib>/job.moon:7:11)
+            # WORKSPACE :: STATE MAIN.start (<stdlib>/job.moon:8:11)
 
             # ...
 
@@ -225,6 +255,12 @@ fn assembly() {
             JOBPOL		DEC	0		# ROW 1: ABORT
             TASKTAB		EQUALS
             TASKPOL		EQUALS
+            PROGNUM		DEC	0		# PROGRAM ROW 0: P00
+            PROGBIT		OCT	00000		# PROGRAM ROW 0: P00
+            PROGABT		DEC	0		# PROGRAM ROW 0: P00
+            JOBPRGS		OCT	00000		# ROW 1
+            TASKPRGS	EQUALS
+            TASKPER		EQUALS
             		EBANK=	LST1
             R0001		2CADR	S0000003	# POINT 1
             		2CADR	S0000000	# POINT 2
@@ -284,7 +320,7 @@ fn assembly() {
             		QXCH	W0000002 + 0
             		RETURN
 
-            # STATE MAIN.start (<stdlib>/job.moon:7:11)
+            # STATE MAIN.start (<stdlib>/job.moon:8:11)
             		# goto main;
             S0000003	INHINT
             		TC	OWNWORD

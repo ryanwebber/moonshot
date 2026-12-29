@@ -47,6 +47,8 @@ use crate::{
 const STDLIB: &[(&str, &str, &str)] = &[
     ("$tests", "<stdlib>/tests.moon", include_str!("stdlib/tests.moon")),
     ("$task", "<stdlib>/task.moon", include_str!("stdlib/task.moon")),
+    ("$program", "<stdlib>/program.moon", include_str!("stdlib/program.moon")),
+    ("$dps", "<stdlib>/dps.moon", include_str!("stdlib/dps.moon")),
 ];
 
 /// The runtime library's waits, `wait` and `wait_until`: states named alone, as the entry file's
@@ -303,7 +305,9 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     // The backend.
     let roots = analysis::roots::Roots::find(mir, &facts);
     roots.check_writers(mir, &c.interner, &mut c.diagnostics);
+    roots.check_outputs(mir, &c.interner, &mut c.diagnostics);
     roots.check_interrupt_code(mir, &c.interner, &mut c.diagnostics);
+    analysis::aborts::check_abort_jobs(mir, hir, &facts, &roots, &c.interner, &mut c.diagnostics);
     if c.has_errors() {
         c.facts = Some(facts);
         c.roots = Some(roots);

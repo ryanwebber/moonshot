@@ -1,9 +1,10 @@
 // A failed check in a task follows the task's `on_error`, not the job's it interrupted: under
-// `OnError::Abort`, the default, it ends the program, though `WATCH`, which it interrupts, would
-// carry on. So nothing after the check runs, in the task or in `WATCH`.
+// `OnError::Abort`, the default, it aborts the task, though `WATCH`, which it interrupts, would
+// carry on. The abort ends the failing root only, here with nothing to select, so nothing after
+// the check runs in the task, and `WATCH`, in no program, goes on to the end.
 // expect-alarm: 05001
 // expect: TESTW0 = 0
-// expect: TESTW1 = 0
+// expect: TESTW1 = 2
 task CHECK {
     sub run() {
         let a: int = 3;

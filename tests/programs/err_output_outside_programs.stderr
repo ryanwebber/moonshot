@@ -1,0 +1,10 @@
+error[E0917]: `MAIN` commands the engine (`$dps::engine_on` and `engine_off`), but no program lists it
+ --> tests/programs/err_output_outside_programs.moon:5:5
+  |
+5 |     $dps::engine_on();
+  |     ^^^^^^^^^^^^^^^^^ `MAIN` commands it here
+  |
+  = note: no abort program would make the output safe, and an abort doesn't stop a root in no program
+  = help: command it from a job or task that a program lists
+
+error: could not compile: 1 error

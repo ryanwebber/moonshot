@@ -223,6 +223,7 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
         line(&mut task_tables, Some("TASKPOL"), "EQUALS");
     }
     job_tables.push_str(&task_tables);
+    program_tables(&mut job_tables, lir, interner);
     line(&mut job_tables, None, "EBANK=\tLST1");
     for job in &lir.jobs {
         let row = job.row.number();
@@ -257,12 +258,64 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
         include_str!("program.agc.in"),
         njobs = n,
         ntasks = lir.tasks.len(),
+        nprogs = lir.programs.len(),
         proginit = proginit,
         job_words = job_words,
         data = data,
         job_tables = job_tables,
         code = code,
     )
+}
+
+/// The program table, which `SELECTP` and the abort read (runtime/sched/select.agc), a word a
+/// program row from `P00`'s: `PROGNUM` what PROG shows, `PROGBIT` its bit of the membership masks,
+/// `PROGABT` the row an abort selects plus one, or 0 to keep the selection. Then a membership mask
+/// a job row, `JOBPRGS`, and a task row, `TASKPRGS`, 0 for one in no program; and whether each task
+/// is periodic, `TASKPER`, which a select arms.
+fn program_tables(out: &mut String, lir: &Lir, interner: &Interner) {
+    let mut jobs = vec![0u16; lir.jobs.len()];
+    let mut tasks = vec![0u16; lir.tasks.len()];
+    for program in &lir.programs {
+        for row in &program.jobs {
+            jobs[row.number() as usize - 1] |= program.row.bit();
+        }
+        for row in &program.tasks {
+            tasks[row.number() as usize - 1] |= program.row.bit();
+        }
+    }
+    for (column, label) in ["PROGNUM", "PROGBIT", "PROGABT"].into_iter().enumerate() {
+        for program in &lir.programs {
+            let first = (program.row == lir::ProgramRow::IDLE).then_some(label);
+            let word = match column {
+                0 => format!("DEC\t{}", program.number),
+                1 => format!("OCT\t{:05o}", program.row.bit()),
+                _ if program.is_abort => "DEC\t0".to_string(),
+                _ => format!("DEC\t{}", program.abort.number() + 1),
+            };
+            let name = interner.get(program.name);
+            line(
+                out,
+                first,
+                &format!("{word}\t\t# {}: {name}", program.row.to_string().to_uppercase()),
+            );
+        }
+    }
+    for (label, masks) in [("JOBPRGS", &jobs), ("TASKPRGS", &tasks)] {
+        if masks.is_empty() {
+            line(out, Some(label), "EQUALS");
+        }
+        for (i, mask) in masks.iter().enumerate() {
+            line(out, (i == 0).then_some(label), &format!("OCT\t{mask:05o}\t\t# ROW {}", i + 1));
+        }
+    }
+    if lir.tasks.is_empty() {
+        line(out, Some("TASKPER"), "EQUALS");
+    }
+    for task in &lir.tasks {
+        let first = (task.row.number() == 1).then_some("TASKPER");
+        let periodic = u16::from(task.every.is_some());
+        line(out, first, &format!("DEC\t{periodic}\t\t# TASK ROW {}", task.row.number()));
+    }
 }
 
 /// `ERASE` for `words` words: `ERASE +N` reserves N + 1.
@@ -292,6 +345,7 @@ fn working_copy(g: GlobalId) -> String {
 /// it may arm, each comment opening with `whose`, its owner's possessive.
 fn staging_words(out: &mut String, lir: &Lir, context: Context, staging: &Staging, whose: &str) {
     for (request, what) in [
+        (Requested::Select, "SELECT"),
         (Requested::Start, "STARTS"),
         (Requested::Stop, "STOPS"),
         (Requested::Arm, "ARMS"),
@@ -324,9 +378,10 @@ fn context_name(context: Context) -> String {
 }
 
 /// The name of a context's request words of a kind: `RQS` for its starts, `RQT` its stops,
-/// `RQA` its arms, `RQD` its disarms, then the context.
+/// `RQA` its arms, `RQD` its disarms, `RQP` its select, then the context.
 fn request_words(context: Context, request: Requested) -> String {
     let kind = match request {
+        Requested::Select => 'P',
         Requested::Start => 'S',
         Requested::Stop => 'T',
         Requested::Arm => 'A',

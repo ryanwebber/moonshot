@@ -82,6 +82,18 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
             run: body_of[task.run],
         })
         .collect();
+    let programs = hir
+        .programs
+        .iter()
+        .map(|program| mir::Program {
+            name: program.name,
+            number: program.number(),
+            abort: program.abort,
+            jobs: program.jobs.clone(),
+            tasks: program.tasks.clone(),
+            span: program.span,
+        })
+        .collect();
     let globals = hir
         .globals
         .iter()
@@ -102,6 +114,8 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
         jobs,
         main: hir.main,
         tasks,
+        programs,
+        idle: hir.idle,
         requires_checks,
         globals,
     }
@@ -1094,6 +1108,7 @@ impl Builder<'_> {
             ExprKind::Variant { of, variant } => Some(Operand::Const(Const::Enum(*of, *variant))),
             ExprKind::Job(job) => Some(Operand::Const(Const::Job(*job))),
             ExprKind::Task(task) => Some(Operand::Const(Const::Task(*task))),
+            ExprKind::Program(program) => Some(Operand::Const(Const::Program(*program))),
             ExprKind::Request { request, target } => {
                 let target = self.value(target);
                 self.push(Stmt::Request {
@@ -1179,6 +1194,7 @@ impl Builder<'_> {
             | ExprKind::Variant { .. }
             | ExprKind::Job(_)
             | ExprKind::Task(_)
+            | ExprKind::Program(_)
             | ExprKind::Local(_)
             | ExprKind::Field { .. }
             | ExprKind::Component { .. } => Rvalue::Use(self.value(e)),

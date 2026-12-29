@@ -1,12 +1,14 @@
-# CHKFAIL in a job whose on_error is Abort (JOBPOL 0): a failed check aborts the program, without
-# running what follows the check. The abort records the code in FAILREG, runs PROGSAFE and ends
-# every job, so the idle loop ends the run at EXIT.
+# CHKFAIL in a job whose on_error is Abort (JOBPOL 0): a failed check aborts, without running what
+# follows the check. The abort records the code in FAILREG and ends MAIN, the failing root; P00 is
+# selected and is itself an abort program, so nothing is selected, and the idle loop ends the run at
+# EXIT, with no restart.
 
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1
 NTASKS		EQUALS	0
+NPROGS		EQUALS	1
 
 		SETLOC	END-UE
 JWORD		ERASE
@@ -14,7 +16,6 @@ JSAVE		ERASE	+1
 JCOUNT		ERASE
 SLOT1		ERASE	+15D
 PASSED		ERASE
-SAFES		ERASE
 
 		BLOCK	03
 		SETLOC	FFTAG6
@@ -33,13 +34,18 @@ RT1		2CADR	MAIN
 TASKTAB		EQUALS
 TASKPOL		EQUALS
 
+# THE PROGRAM TABLE: P00 ONLY, SO NO ROW IS IN A PROGRAM (SCHED/SELECT.AGC).
+PROGNUM		DEC	0
+PROGBIT		OCT	0
+PROGABT		DEC	0
+JOBPRGS		OCT	0
+TASKPRGS	EQUALS
+TASKPER		EQUALS
+
 		BANK	05
 		COUNT*	$$/TEST
 
 PROGINIT	TCF	SWRETURN
-
-PROGSAFE	INCR	SAFES
-		TC	Q
 
 MAIN		TC	CHKFAIL
 		OCT	03005

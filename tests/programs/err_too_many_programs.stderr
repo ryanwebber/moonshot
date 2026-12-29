@@ -1,0 +1,9 @@
+error[E0914]: the program has 16 programs, with `P00`, but at most 15
+ --> tests/programs/err_too_many_programs.moon:4:1
+  |
+4 | program Q1(number: 1) {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: the runtime keeps which programs list a job or task in one word, a bit for each but `P00`
+
+error: could not compile: 1 error

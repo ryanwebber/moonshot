@@ -64,6 +64,13 @@ pub enum ItemKind {
         header: Vec<Arg>,
         items: Vec<Item>,
     },
+    /// `program NAME(number: 63) { A, B }`: a program, its header the values of its fields and
+    /// its body the jobs and tasks it lists, which resolve looks up.
+    Program {
+        name: Ident,
+        header: Vec<Arg>,
+        roots: Vec<Ident>,
+    },
 }
 
 impl Item {
@@ -76,7 +83,8 @@ impl Item {
             | ItemKind::Const { name, .. }
             | ItemKind::Var { name, .. }
             | ItemKind::Job { name, .. }
-            | ItemKind::Task { name, .. } => name,
+            | ItemKind::Task { name, .. }
+            | ItemKind::Program { name, .. } => name,
         }
     }
 }

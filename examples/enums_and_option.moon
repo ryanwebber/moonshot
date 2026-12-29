@@ -44,7 +44,7 @@ sub best_altitude(inertial: Altitude, radar: Option<Altitude>) -> Altitude {
 }
 
 // The P-number of the program that flies each phase.
-sub program(p: Phase) -> int {
+sub p_number(p: Phase) -> int {
     return match p {
         Phase::Braking => 63,
         Phase::Approach => 64,
@@ -73,6 +73,6 @@ state main () {
         alarm(0o3);
     }
     // 6401: P64 is flying, and the high altitude was in braking.
-    $tests::exit_with(value: (program(p: p) * 100) as int + flags);
+    $tests::exit_with(value: (p_number(p: p) * 100) as int + flags);
     done;
 }

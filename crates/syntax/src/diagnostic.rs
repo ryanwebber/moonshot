@@ -228,7 +228,8 @@ codes! {
     Handle = "E0903",
     /// A start and a stop of the same job, with constant operands, on a path to the same save.
     StartAndStop = "E0904",
-    /// A module-level `var` that two roots write: each has one writer.
+    /// A module-level `var` that two roots write, or an output two roots of one program command:
+    /// each has one writer.
     TwoWriters = "E0905",
     /// A task without a good `sub run()` in its block: one with no parameters, no return, not
     /// `once`, and called by nothing but T3RUPT.
@@ -243,6 +244,23 @@ codes! {
     /// A disarm after an arm of the same task, on a path to the same save: the save would apply
     /// the arm.
     ArmAndDisarm = "E0910",
+
+    // Programs (proposal jobs-and-scheduler, 2.2 and 2.4).
+    /// A program without a `number`, or with one another program has.
+    ProgramNumber = "E0911",
+    /// A name in a program's block that isn't a job or task in its module, or one listed twice.
+    ProgramRoot = "E0912",
+    /// A program's `abort` that is the program itself or lists one of its roots.
+    ProgramAbort = "E0913",
+    /// More programs than the runtime's membership masks hold.
+    TooManyPrograms = "E0914",
+    /// A job in an abort program that doesn't outrank every job in no abort program.
+    AbortPriority = "E0915",
+    /// Code in an abort program's job that may not be there: a wait, an action (a `once` call or
+    /// a plain `@asm`), or a check that can fail.
+    AbortCode = "E0916",
+    /// An output commanded by a root no program lists: no abort program would make it safe.
+    OutputOutsidePrograms = "E0917",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

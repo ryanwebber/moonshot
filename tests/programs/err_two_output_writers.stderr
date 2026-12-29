@@ -1,0 +1,13 @@
+error[E0905]: the engine (`$dps::engine_on` and `engine_off`) is commanded by both `WORK` and `TRIM`, which `P1` lists
+  --> tests/programs/err_two_output_writers.moon:13:9
+   |
+ 6 |         $dps::engine_on();
+   |         ----------------- `WORK` commands it here
+...
+13 |         $dps::engine_off();
+   |         ^^^^^^^^^^^^^^^^^^ `TRIM` commands it here
+   |
+   = note: an output has one writer in each program, so its abort program's job is the only one making it safe
+   = help: let one of them command it, or take one out of `P1`
+
+error: could not compile: 1 error

@@ -43,6 +43,11 @@ pub struct Mir {
     pub main: hir::JobId,
     /// Every task, as HIR numbers them. Lowering runs those reachable code arms.
     pub tasks: IndexVec<hir::TaskId, Task>,
+    /// Every program, as HIR numbers them. Lowering tables those reachable code names, and
+    /// their aborts.
+    pub programs: IndexVec<hir::ProgramId, Program>,
+    /// `P00`, the program a fresh start selects.
+    pub idle: hir::ProgramId,
     /// Each `goto` that checks its state's `requires`, for the check after range analysis that
     /// a plain one can't fail (E0811) and that an `else` can run (W0007).
     pub requires_checks: Vec<RequiresCheck>,
@@ -79,6 +84,18 @@ pub struct Task {
     pub on_error: hir::OnError,
     /// A `BodyKind::Run`.
     pub run: BodyId,
+}
+
+/// A program: the jobs a select starts and the tasks it arms, the number `MODREG` shows, and the
+/// program an abort in it selects.
+pub struct Program {
+    pub name: Symbol,
+    /// In `hir::Program::NUMBERS`.
+    pub number: u16,
+    pub abort: hir::ProgramId,
+    pub jobs: Vec<hir::JobId>,
+    pub tasks: Vec<hir::TaskId>,
+    pub span: Span,
 }
 
 /// Where a `goto` checks its state's `requires`: the clauses it checks branch in turn to the
@@ -485,6 +502,8 @@ pub enum Const {
     Job(hir::JobId),
     /// A task's handle, whose word is its row in the task table.
     Task(hir::TaskId),
+    /// A program's handle, whose word is its row in the program table.
+    Program(hir::ProgramId),
 }
 
 impl Operand {
@@ -509,6 +528,7 @@ impl Const {
             Const::None(payload) => Ty::Option(payload),
             Const::Job(_) => Ty::Job,
             Const::Task(_) => Ty::Task,
+            Const::Program(_) => Ty::Program,
         }
     }
 }
@@ -559,9 +579,9 @@ pub enum Terminator {
         span: Span,
     },
     /// `goto abort(alarm: code)` or `goto restart(alarm: code)`, into a state the runtime
-    /// provides. An abort is a save, like `GotoState`'s, into the runtime's abort state: the save
-    /// records `alarm` and lights PROG, and the abort state runs the program's safe state, so a
-    /// restart after the save records nothing again. A restart is `BAILOUT`: it records `alarm`
+    /// provides. An abort is the runtime's abort path, a save of its own: it records `alarm`,
+    /// lights PROG, ends the root and selects the abort program, so a restart after the path
+    /// begins only finishes it and records nothing again. A restart is `BAILOUT`: it records `alarm`
     /// and restarts the job in the state it's in, which runs again from its entry.
     GotoRuntime {
         state: RuntimeState,
@@ -1044,10 +1064,18 @@ impl BodyVerifier<'_> {
                 ..
             } if !(1..=TestEnd::MAX_CODE).contains(code) => Err(format!("a test fails with code {code}")),
             Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => Ok(()),
-            Stmt::Request { request, target, .. } => match (self.operand(target)?, request.of_task()) {
-                (Ty::Job, false) | (Ty::Task, true) => Ok(()),
-                _ => Err("a request names the wrong kind of handle".to_string()),
-            },
+            Stmt::Request { request, target, .. } => {
+                let fits = match self.operand(target)? {
+                    Ty::Job => request.handle() == TyId::JOB,
+                    Ty::Task => request.handle() == TyId::TASK,
+                    Ty::Program => request.handle() == TyId::PROGRAM,
+                    _ => false,
+                };
+                if !fits {
+                    return Err("a request names the wrong kind of handle".to_string());
+                }
+                Ok(())
+            }
             Stmt::Arm { task, at, .. } => {
                 if self.operand(task)? != Ty::Task {
                     return Err("an arm names something that isn't a task".to_string());
@@ -1172,7 +1200,9 @@ impl BodyVerifier<'_> {
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
                         // Only against `None`, which is a word no payload has.
                         Ty::Option(payload) => !op.is_ordering() && self.has_niche(payload),
-                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) | Ty::Job | Ty::Task => false,
+                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) | Ty::Job | Ty::Task | Ty::Program => {
+                            false
+                        }
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));
@@ -1248,6 +1278,7 @@ fn operand_text(op: &Operand, names: Option<Names<'_>>) -> String {
         },
         Operand::Const(Const::Job(job)) => job.to_string(),
         Operand::Const(Const::Task(task)) => task.to_string(),
+        Operand::Const(Const::Program(program)) => program.to_string(),
     }
 }
 

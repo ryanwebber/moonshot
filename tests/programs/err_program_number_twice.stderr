@@ -1,0 +1,12 @@
+error[E0911]: `P3` and `P2` have the same number, 2
+  --> tests/programs/err_program_number_twice.moon:11:20
+   |
+ 9 | program P2(number: 2) { A }
+   |                    - `P2`'s number
+...
+11 | program P3(number: 2) {}
+   |                    ^ the same number again
+   |
+   = note: PROG shows the selected program's number, so each program needs its own
+
+error: could not compile: 1 error

@@ -1,14 +1,15 @@
 # A whole-program abort from inside a job: MAIN calls POODOO with alarm 1234, after PROGINIT
-# started J2, which MAIN outranks, and armed TSK1 for 50 cs on. GOPOODOO runs PROGSAFE, which
-# counts itself in SAFES, then V37KLEAN, which ends every job and disarms every task, and the
-# abort's restart finds nothing to run, so the run ends at EXIT: J2 and TSK1 never run, and 1234
-# is recorded once, however a GOJAM in V37KLEAN or after it falls.
+# started J2, which MAIN outranks, and armed TSK1 for 50 cs on. GOPOODOO runs V37KLEAN, which ends
+# every job, disarms every task and selects P00, and the abort's restart finds nothing to run, so
+# the run ends at EXIT: J2 and TSK1 never run, and 1234 is recorded once, however a GOJAM in
+# V37KLEAN or after it falls.
 
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2
 NTASKS		EQUALS	1
+NPROGS		EQUALS	1
 FAILREG1	EQUALS	FAILREG +1	# FOR THE TEST TO READ.
 FAILREG2	EQUALS	FAILREG +2
 
@@ -22,7 +23,6 @@ T1ENT		ERASE	+4
 MAINRUN		ERASE
 J2RUN		ERASE
 TSKRUN		ERASE
-SAFES		ERASE
 DUE		ERASE	+1
 
 		BLOCK	03
@@ -49,6 +49,15 @@ TASKTAB		2CADR	TSK1
 		ADRES	T1ENT
 TASKPOL		DEC	0		# EACH TASK ROW'S ON_ERROR: ABORT.
 
+# THE PROGRAM TABLE: P00 ONLY, SO NO ROW IS IN A PROGRAM (SCHED/SELECT.AGC).
+PROGNUM		DEC	0
+PROGBIT		OCT	0
+PROGABT		DEC	0
+JOBPRGS		OCT	0
+		OCT	0
+TASKPRGS	OCT	0
+TASKPER		DEC	0
+
 		BANK	05
 		COUNT*	$$/TEST
 
@@ -68,9 +77,6 @@ PROGINIT	TC	JOBSTART
 		TC	TASKARM
 		DEC	1
 		TCF	SWRETURN
-
-PROGSAFE	INCR	SAFES
-		TC	Q
 
 MAIN		INCR	MAINRUN
 		TC	POODOO

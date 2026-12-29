@@ -1,0 +1,9 @@
+error[E0911]: `P1` has no `number`
+ --> tests/programs/err_program_number.moon:9:9
+  |
+9 | program P1() { A }
+  |         ^^ a program shows its number in PROG
+  |
+  = help: give it one from 0 to 99: `program P1(number: 63) { … }`
+
+error: could not compile: 1 error

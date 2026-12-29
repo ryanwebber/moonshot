@@ -37,10 +37,10 @@ use crate::{
         roots::{Context, Reached, Roots, Writer},
         yields::Yields,
     },
-    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, RuntimeState, TaskId},
+    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, TaskId},
     lir::{
         self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Job, Label, Lir, LirBody, Operand,
-        Requested, ResumeTable, Row, SlotRef, SlotUse, Staging, TaskRow,
+        ProgramRow, Requested, ResumeTable, Row, SlotRef, SlotUse, Staging, TaskRow,
     },
     mir::{
         self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
@@ -79,7 +79,14 @@ pub fn lower(
             .enumerate()
             .map(|(i, &task)| (task, TaskRow::of(i)))
             .collect(),
+        programs: roots
+            .programs
+            .iter()
+            .enumerate()
+            .map(|(i, &program)| (program, ProgramRow::of(i)))
+            .collect(),
     };
+    let programs = program_table(mir, roots, &rows);
     let mut jobs = Vec::new();
     let mut points = HashMap::new();
     for (root, &id) in roots.jobs.iter().enumerate() {
@@ -189,10 +196,36 @@ pub fn lower(
         instances,
         jobs,
         tasks,
+        programs,
         interrupt,
         consts: pool.consts,
         globals,
     })
+}
+
+/// The program table, in row order: each program's number, its `abort`'s row, and the rows of
+/// what it lists.
+fn program_table(mir: &Mir, roots: &Roots, rows: &Rows) -> Vec<lir::Program> {
+    roots
+        .programs
+        .iter()
+        .map(|&id| {
+            let p = &mir.programs[id];
+            let mut jobs: Vec<Row> = p.jobs.iter().map(|j| rows.jobs[j]).collect();
+            let mut tasks: Vec<TaskRow> = p.tasks.iter().map(|t| rows.tasks[t]).collect();
+            jobs.sort();
+            tasks.sort();
+            lir::Program {
+                name: p.name,
+                row: rows.programs[&id],
+                number: p.number,
+                abort: rows.programs[&p.abort],
+                is_abort: roots.programs.iter().any(|&other| mir.programs[other].abort == id),
+                jobs,
+                tasks,
+            }
+        })
+        .collect()
 }
 
 /// What `context` stages for its saves: the requests it makes, and a due time for each task it
@@ -291,6 +324,7 @@ pub struct Analyses<'a> {
 struct Rows {
     jobs: HashMap<JobId, Row>,
     tasks: HashMap<TaskId, TaskRow>,
+    programs: HashMap<ProgramId, ProgramRow>,
 }
 
 /// What lowering a body needs to know of the others.
@@ -600,6 +634,7 @@ fn const_words(c: Const, types: &Types, rows: &Rows) -> Words {
     match c {
         Const::Job(job) => Words::Single(rows.jobs[&job].word()),
         Const::Task(task) => Words::Single(rows.tasks[&task].word()),
+        Const::Program(program) => Words::Single(rows.programs[&program].word()),
         Const::Bool(b) => Words::Single(Word::from_bits(u16::from(b))),
         Const::Num(n) => n.words(),
         Const::Enum(_, v) => Words::Single(Word::from_bits(
@@ -943,16 +978,8 @@ impl<'a> Lowerer<'a> {
             .into_iter()
             .filter(|kind| kind.made(self.reached().requests))
             .flat_map(|request| {
-                let rows = if request.of_tasks() {
-                    roots.tasks.len()
-                } else {
-                    roots.jobs.len()
-                };
-                (0..rows.div_ceil(usize::from(lir::REQUEST_BITS))).map(move |word| Operand::Request {
-                    context,
-                    request,
-                    word: u8::try_from(word).expect("a few rows"),
-                })
+                let words = lir::request_words(request, roots.jobs.len(), roots.tasks.len());
+                (0..words).map(move |word| Operand::Request { context, request, word })
             })
             .collect()
     }
@@ -972,6 +999,9 @@ impl<'a> Lowerer<'a> {
     /// the context's request words, and for an arm, the due time. A handle that isn't a constant
     /// is compared with each row the context names.
     fn stage(&mut self, what: Staged<'_>, target: &mir::Operand, span: Span) {
+        if what.kind() == Requested::Select {
+            return self.stage_select(target, span);
+        }
         match target {
             mir::Operand::Const(Const::Job(job)) => return self.stage_row(what, Named::Job(self.program.rows.jobs[job]), span),
             mir::Operand::Const(Const::Task(task)) => {
@@ -1003,6 +1033,25 @@ impl<'a> Lowerer<'a> {
         self.place(end);
     }
 
+    /// Stages a select of the program `target` is: its row plus one in the context's select word,
+    /// over any earlier select's.
+    fn stage_select(&mut self, target: &mir::Operand, span: Span) {
+        let w = Operand::Request {
+            context: lir_context(self.context),
+            request: Requested::Select,
+            word: 0,
+        };
+        if let mir::Operand::Const(Const::Program(program)) = target {
+            let staged = self.word_const(Word::from_bits(self.program.rows.programs[program].number() + 1));
+            self.emit(Op::Caf, staged, span);
+        } else {
+            self.load(target, span);
+            let one = self.word_const(Word::from_bits(1));
+            self.emit(Op::Ad, one, span);
+        }
+        self.emit(Op::Ts, w, span);
+    }
+
     fn stage_row(&mut self, what: Staged<'_>, row: Named, span: Span) {
         if let (Staged::Arm(at), Named::Task(task)) = (what, row) {
             let due = Operand::ArmDue {
@@ -1031,8 +1080,9 @@ impl<'a> Lowerer<'a> {
         self.emit(Op::Ts, w, span);
     }
 
-    /// In a save routine, applies the requests the context made: each stop, each disarm, then
-    /// each start and each arm, of the rows it names (proposal jobs-and-scheduler, 3.2, 4.3).
+    /// In a save routine, applies the requests the context made: the select, then each stop, each
+    /// disarm, then each start and each arm, of the rows it names (proposal jobs-and-scheduler,
+    /// 3.2, 4.3).
     /// `JOBSTART`, `JOBSTOP` and `TASKARM` test words the same routine may have written already:
     /// its own resume word, its own row after a stop of itself, a row it stopped before it starts
     /// it, an entry it disarmed or moved before it arms it. A redone save still gets the same
@@ -1043,6 +1093,19 @@ impl<'a> Lowerer<'a> {
     /// redo answer differently.
     fn apply_requests(&mut self, span: Span) {
         let made = self.reached().requests;
+        // The select first, after the own word and before the stops (3.2): `CCS` of the staged
+        // row plus one leaves the row in A, and skips the call on +0, no select. `SELECTP` writes
+        // only other roots' words, its own and the selected word, each unconditionally, so a
+        // redo selects the same.
+        if made.select {
+            let w = Operand::Request {
+                context: lir_context(self.context),
+                request: Requested::Select,
+                word: 0,
+            };
+            self.emit(Op::Ccs, w, span);
+            self.emit(Op::Tc, Operand::Runtime(Symbol::Selectp), span);
+        }
         for (request, call) in [
             (Requested::Stop, Symbol::Jobstop),
             (Requested::Disarm, Symbol::Taskdsrm),
@@ -1382,7 +1445,9 @@ impl<'a> Lowerer<'a> {
                 let bound = (!proven.fits).then(|| self.word_const(Word::from_bits(magnitude - 1)));
                 (scratch, bound)
             }
-            mir::Operand::Const(Const::Bool(_) | Const::Enum(..) | Const::None(_) | Const::Job(_) | Const::Task(_)) => {
+            mir::Operand::Const(
+                Const::Bool(_) | Const::Enum(..) | Const::None(_) | Const::Job(_) | Const::Task(_) | Const::Program(_),
+            ) => {
                 unreachable!("compiler bug: a divisor that isn't a number")
             }
             mir::Operand::Slot(_) | mir::Operand::Part(_) => {
@@ -1762,9 +1827,9 @@ impl<'a> Lowerer<'a> {
                 alarm,
                 span,
             } => {
-                // The whole program aborts (runtime/abort.agc): under `INHINT`, `ABTSTAGE` stages
-                // the alarm, and `ABTGO` sets `ABTALL` and restarts, which records it once, runs
-                // the program's safe state and ends every job and task.
+                // The abort path (runtime/abort.agc): under `INHINT`, `ABTSTAGE` stages the alarm
+                // and the program it selects, and `ABTGO` sets the path's own word and runs it,
+                // which records the alarm once, ends this root and selects the abort program.
                 self.place(Label::Checkpoint(self.instance, self.block));
                 self.emit(Op::Inhint, Operand::None, *span);
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Abtstage), *span);

@@ -1,0 +1,13 @@
+error[E0915]: `SAFING`, in the abort program `SAFE`, doesn't outrank `WORK`
+  --> tests/programs/err_abort_priority.moon:10:1
+   |
+ 4 | job WORK(priority: 25) {
+   | ------------------------ `WORK` has priority 25
+...
+10 | job SAFING(priority: 22) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ `SAFING` has priority 22
+   |
+   = note: an abort program's job makes the outputs safe, and nothing outside the abort programs may run before it
+   = help: give `SAFING` a priority above 25
+
+error: could not compile: 1 error

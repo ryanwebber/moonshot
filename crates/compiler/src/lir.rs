@@ -31,6 +31,8 @@ pub struct Lir {
     pub jobs: Vec<Job>,
     /// The tasks, in row order: the task table's rows, which T3RUPT runs.
     pub tasks: Vec<Task>,
+    /// The programs, in row order, `P00` first: the program table's rows.
+    pub programs: Vec<Program>,
     /// What the interrupt context, which all tasks share, stages for their end saves.
     pub interrupt: Staging,
     /// Constants, in fixed memory: each distinct word or pair of words once. A `dp`'s pair is
@@ -157,6 +159,62 @@ impl fmt::Display for TaskRow {
     }
 }
 
+/// A program's row in the program table, from 0, `P00`'s: the value of a `Program`, and what the
+/// selected-program word (`SELPROG`) holds. Row `p` past 0 has bit `p` of the membership masks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ProgramRow(u16);
+
+impl ProgramRow {
+    /// `P00`'s, which a fresh start selects.
+    pub const IDLE: ProgramRow = ProgramRow(0);
+
+    /// The row of the program `index` places from `P00`.
+    #[must_use]
+    pub fn of(index: usize) -> ProgramRow {
+        ProgramRow(u16::try_from(index).expect("at most hir::Program::MAX programs"))
+    }
+
+    #[must_use]
+    pub fn number(self) -> u16 {
+        self.0
+    }
+
+    /// The row, as a `Program`'s value holds it.
+    #[must_use]
+    pub fn word(self) -> Word {
+        Word::from_bits(self.0)
+    }
+
+    /// Its bit in a job's or a task's membership mask: none for `P00`, which lists nothing.
+    #[must_use]
+    pub fn bit(self) -> u16 {
+        if self.0 == 0 { 0 } else { 1 << (self.0 - 1) }
+    }
+}
+
+impl fmt::Display for ProgramRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "program row {}", self.0)
+    }
+}
+
+/// A program: a row of the program table, which `SELECTP` reads.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub name: Symbol,
+    pub row: ProgramRow,
+    /// What PROG shows while it's selected, `MODREG`: in `hir::Program::NUMBERS`.
+    pub number: u16,
+    /// The program an abort while it's selected selects.
+    pub abort: ProgramRow,
+    /// Whether some program aborts into it (`P00` does): an abort while it's selected keeps the
+    /// selection.
+    pub is_abort: bool,
+    /// The jobs and the tasks it lists, in row order.
+    pub jobs: Vec<Row>,
+    pub tasks: Vec<TaskRow>,
+}
+
 /// Whose copy of a body some code is: a job's, or the interrupt context's, which all tasks share
 /// (proposal jobs-and-scheduler, 2.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -209,10 +267,19 @@ pub enum Requested {
     Stop,
     Arm,
     Disarm,
+    /// A select: one word, the program table row of the program to select, plus one, or 0 for
+    /// none. The last select before the save wins.
+    Select,
 }
 
 impl Requested {
-    pub const ALL: [Requested; 4] = [Requested::Start, Requested::Stop, Requested::Arm, Requested::Disarm];
+    pub const ALL: [Requested; 5] = [
+        Requested::Start,
+        Requested::Stop,
+        Requested::Arm,
+        Requested::Disarm,
+        Requested::Select,
+    ];
 
     /// Whether `requests` has this kind.
     #[must_use]
@@ -222,6 +289,7 @@ impl Requested {
             Requested::Stop => requests.stop,
             Requested::Arm => requests.arm,
             Requested::Disarm => requests.disarm,
+            Requested::Select => requests.select,
         }
     }
 
@@ -238,6 +306,7 @@ impl From<hir::Request> for Requested {
             hir::Request::Start => Requested::Start,
             hir::Request::Stop => Requested::Stop,
             hir::Request::Disarm => Requested::Disarm,
+            hir::Request::Select => Requested::Select,
         }
     }
 }
@@ -281,11 +350,10 @@ pub struct Job {
 
 impl Lir {
     /// The words each kind of request takes: a bit for each row of its table, 14 to a word, so a
-    /// word is never negative.
+    /// word is never negative; a select's one word.
     #[must_use]
     pub fn request_words(&self, kind: Requested) -> u8 {
-        let rows = if kind.of_tasks() { self.tasks.len() } else { self.jobs.len() };
-        u8::try_from(rows.div_ceil(usize::from(REQUEST_BITS))).expect("a few rows")
+        request_words(kind, self.jobs.len(), self.tasks.len())
     }
 
     /// The words `staging` takes: each kind of request it makes, and its due times.
@@ -311,6 +379,17 @@ impl Lir {
 
 /// The rows a request word has a bit for.
 pub const REQUEST_BITS: u16 = 14;
+
+/// The words a kind of request takes in a program of `jobs` jobs and `tasks` tasks.
+#[must_use]
+pub fn request_words(kind: Requested, jobs: usize, tasks: usize) -> u8 {
+    let rows = match kind {
+        Requested::Select => return 1,
+        Requested::Start | Requested::Stop => jobs,
+        Requested::Arm | Requested::Disarm => tasks,
+    };
+    u8::try_from(rows.div_ceil(usize::from(REQUEST_BITS))).expect("a few rows")
+}
 
 /// Where the bit for a request of row `row` (of the job or the task table) is: its word, and the
 /// bit's value.
@@ -602,6 +681,7 @@ impl fmt::Display for Operand {
                     Requested::Stop => "STOPS",
                     Requested::Arm => "ARMS",
                     Requested::Disarm => "DISARMS",
+                    Requested::Select => "SELECT",
                 };
                 write!(f, "{kind}({context})+{word}")
             }
@@ -620,6 +700,7 @@ fn staging_text(staging: &Staging) -> String {
             Requested::Stop => "stops",
             Requested::Arm => "arms",
             Requested::Disarm => "disarms",
+            Requested::Select => "selects",
         })
         .collect();
     match kinds.split_last() {

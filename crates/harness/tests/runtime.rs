@@ -136,17 +136,17 @@ fn failed_checks_go_on_and_fill_failreg() {
     assert_eq!(["FAILREG", "FAILREG1", "FAILREG2"].map(value), [0o3001, 0o3002, 0o43004]);
 }
 
-/// Under `on_error` Abort, a failed check aborts the program: it records its code, runs the safe
-/// state once, ends every job, and the idle loop ends the run at EXIT.
+/// Under `on_error` Abort, a failed check aborts: it records its code and ends the failing job,
+/// selects nothing (P00 is the abort program), and the idle loop ends the run at EXIT.
 #[test]
 fn a_failed_check_aborts_to_exit() {
-    let script = Script::to_exit().read("PASSED").read("FAILREG").read("SAFES");
+    let script = Script::to_exit().read("PASSED").read("FAILREG").read("SELPROG");
     let Some(observation) = run("chkabort", &script) else { return };
     assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
     assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
     assert_eq!(observation.value("PASSED").unwrap().bits(), 0, "the code after the check ran");
     assert_eq!(observation.value("FAILREG").unwrap().bits(), 0o3005);
-    assert_eq!(observation.value("SAFES").unwrap().bits(), 1);
+    assert_eq!(observation.value("SELPROG").unwrap().bits(), 0);
 }
 
 /// One `extern` declaration in `runtime/interface.moon`: its label, and its cost if it declares one.
@@ -251,7 +251,7 @@ fn the_interface_matches_the_runtime() {
             .find(|(label, ..)| *label == e.label)
             .unwrap_or_else(|| panic!("{} declares a cost that costs.agc doesn't measure", e.label));
         let actual = observation
-            .cycles_between(from, to)
+            .code_cycles_between(from, to)
             .unwrap_or_else(|| panic!("{from} to {to} never ran"));
         assert_eq!(actual, cost, "{} costs {actual} mct, interface.moon says {cost}", e.label);
     }

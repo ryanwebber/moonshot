@@ -43,7 +43,9 @@ pub fn uncovered(types: &Types, interner: &Interner, ty: TyId, patterns: &[Patte
         }
         // An error was reported already.
         Ty::Error => Vec::new(),
-        Ty::Num(_) | Ty::Record(_) | Ty::Vec(_) | Ty::Job | Ty::Task | Ty::Unit | Ty::Unknown => vec!["_".to_string()],
+        Ty::Num(_) | Ty::Record(_) | Ty::Vec(_) | Ty::Job | Ty::Task | Ty::Program | Ty::Unit | Ty::Unknown => {
+            vec!["_".to_string()]
+        }
     }
 }
 

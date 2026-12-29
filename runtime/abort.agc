@@ -1,19 +1,28 @@
 # Copyright:	Public domain.
 # Filename:	abort.agc
-# Purpose:	A whole-program abort that records its alarm code exactly once
-#		however the computer restarts: a goto abort (semantics.md 6.6), a
-#		failed check under on_error Abort, and the restart path's own (the
-#		scheduler's, sched/restart.agc).
+# Purpose:	An abort that records its alarm code exactly once however the
+#		computer restarts (the jobs proposal 4.4): a goto abort
+#		(semantics.md 6.6), a failed check under on_error Abort, and the
+#		restart path's escalation (sched/restart.agc).
 #
 #		ALARM appends a code to FAILREG in place, so running it again
 #		appends the code again. An abort stages instead: ABTSTAGE works out
 #		what FAILREG will hold, with the code appended as ALARM appends it,
-#		into ABTREG. ABTGO then sets ABTALL and restarts through ENEMA; the
-#		restart path sees ABTALL, and ABTCOMIT copies ABTREG into FAILREG
-#		and lights PROG, before the program's safe state runs and every job
-#		and task ends. A restart before ABTALL is set runs the state or the
-#		check again, which stages the same words from the same FAILREG; one
-#		after it finishes the abort, which copies the same words.
+#		into ABTREG, and the program the abort selects into ABTSEL: the
+#		selected one's abort row + 1, or +0 while an abort program is
+#		selected, which keeps the selection. ABTGO then sets the abort
+#		path's save-pending word, ABTPND, to the running root and runs the
+#		path (ABTFIN): ABTCOMIT copies ABTREG into FAILREG and lights PROG,
+#		the root ends, SELECTP selects ABTSEL's program, and ABTPND is
+#		cleared. A restart before ABTPND is set runs the state or the
+#		check again, which stages the same words from the same FAILREG and
+#		the same selection; one after it finishes the path, which copies
+#		the same words and selects the same program.
+#
+#		With no root running (PROGINIT), and for the restart path's
+#		fresh-start loop, the abort is of the whole program: ABTALL, which
+#		the restart path finishes by ending every job and task and
+#		selecting P00 (V37KLEAN).
 #
 #		CALLING SEQUENCES
 #			INHINT
@@ -43,6 +52,9 @@ ABTSTAGE	INDEX	Q		# THE CODE AFTER THE CALL,
 		CA	0
 		INCR	Q		# RETURNING PAST IT.
 ABTSTGA		TS	ABTREG +2	# THE CODE IN A: KEEP IT WHILE
+		INDEX	SELPROG		# THE PROGRAM IT SELECTS IS STAGED,
+		CA	PROGABT
+		TS	ABTSEL
 		EXTEND
 		DCA	FAILREG		# FAILREG AS IT IS
 		DXCH	ABTREG
@@ -71,8 +83,15 @@ ABTMULT		CA	L		# MORE THAN THREE: THE LATEST, WITH BIT 15.
 		TS	ABTREG +2
 		TC	Q
 
-ABTGO		CAF	ONE		# THE ABORT IS UNDER WAY: A GOJAM FROM HERE ON
-		TS	ABTALL		# FINISHES IT, AND SO DOES THE RESTART.
+ABTGO		CA	RUNROOT		# THE ROOT IT ENDS: THE PATH IS UNDER WAY, AND A
+		EXTEND			# GOJAM FROM HERE ON FINISHES IT.
+		BZF	ABTGOALL
+		TS	ABTPND
+		TC	POSTJUMP
+		CADR	ABTRUN
+
+ABTGOALL	CAF	ONE		# NO ROOT: THE WHOLE PROGRAM, WHICH THE RESTART
+		TS	ABTALL		# FINISHES.
 		TC	POSTJUMP
 		CADR	ENEMA
 
