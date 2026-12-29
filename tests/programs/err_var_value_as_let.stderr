@@ -1,0 +1,144 @@
+error[E0209]: `0.1` isn't exact as an `sp<B1>`: the nearest values are 0.0999755859375 and 0.10009765625
+  --> tests/programs/err_var_value_as_let.moon:23:20
+   |
+23 | const C1: sp<B1> = 0.1;
+   |                    ^^^ not exact
+   |
+   = help: write `~0.1` to accept 0.0999755859375, or use a type with a finer scale
+
+error[E0209]: `0.1` isn't exact as an `sp<B1>`: the nearest values are 0.0999755859375 and 0.10009765625
+  --> tests/programs/err_var_value_as_let.moon:24:18
+   |
+24 | var v1: sp<B1> = 0.1;
+   |                  ^^^ not exact
+   |
+   = help: write `~0.1` to accept 0.0999755859375, or use a type with a finer scale
+
+error[E0112]: `dp<B9, m>` doesn't implicitly convert to `sp<B9, m>`
+  --> tests/programs/err_var_value_as_let.moon:25:23
+   |
+25 | const C2: sp<B9, m> = D;
+   |                       ^ this is `dp<B9, m>`
+   |
+   = note: `C2` is declared `sp<B9, m>`
+   = note: `sp<B9, m>` doesn't hold every value of `dp<B9, m>`
+   = help: convert it with `as sp<B9, m>`, which checks that the value fits
+
+error[E0112]: `dp<B9, m>` doesn't implicitly convert to `sp<B9, m>`
+  --> tests/programs/err_var_value_as_let.moon:26:21
+   |
+26 | var v2: sp<B9, m> = D;
+   |                     ^ this is `dp<B9, m>`
+   |
+   = note: `v2` is declared `sp<B9, m>`
+   = note: `sp<B9, m>` doesn't hold every value of `dp<B9, m>`
+   = help: convert it with `as sp<B9, m>`, which checks that the value fits
+
+error[E0208]: `120.0m/s` is outside `sp<B9, m/s> in -100..100`
+  --> tests/programs/err_var_value_as_let.moon:27:19
+   |
+27 | const C3: Speed = 120.0m/s;
+   |                   ^^^^^^^^ too large
+   |
+   = note: `sp<B9, m/s> in -100..100` holds -100 to 100
+
+error[E0208]: `120.0m/s` is outside `sp<B9, m/s> in -100..100`
+  --> tests/programs/err_var_value_as_let.moon:28:17
+   |
+28 | var v3: Speed = 120.0m/s;
+   |                 ^^^^^^^^ too large
+   |
+   = note: `sp<B9, m/s> in -100..100` holds -100 to 100
+
+error[E0118]: `2.0s` is in `s`, but `C4` is declared in `m`
+  --> tests/programs/err_var_value_as_let.moon:29:23
+   |
+29 | const C4: sp<B9, m> = 2.0s;
+   |                       ^^^^ this is `sp<B2, s>`
+   |
+   = note: `C4` is declared `sp<B9, m>`
+   = note: `s` is a time, and `m` is a length
+
+error[E0118]: `2.0s` is in `s`, but `v4` is declared in `m`
+  --> tests/programs/err_var_value_as_let.moon:30:21
+   |
+30 | var v4: sp<B9, m> = 2.0s;
+   |                     ^^^^ this is `sp<B2, s>`
+   |
+   = note: `v4` is declared `sp<B9, m>`
+   = note: `s` is a time, and `m` is a length
+
+error[E0112]: `vec<dp<B9, m>>` doesn't implicitly convert to `vec<sp<B9, m>>`
+  --> tests/programs/err_var_value_as_let.moon:31:26
+   |
+31 | var v5: vec<sp<B9, m>> = [D, 1.0m, 1.0m];
+   |                          ^^^^^^^^^^^^^^^ this is `vec<dp<B9, m>>`
+   |
+   = note: `v5` is declared `vec<sp<B9, m>>`
+   = note: `vec<sp<B9, m>>` doesn't hold every value of `vec<dp<B9, m>>`
+   = help: convert it with `as vec<sp<B9, m>>`, which checks that the value fits
+
+error[E0118]: `2.0s` is in `s`, but the value of `Option<sp<B9, m>>` is in `m`
+  --> tests/programs/err_var_value_as_let.moon:32:34
+   |
+32 | var v6: Option<sp<B9, m>> = Some(2.0s);
+   |                                  ^^^^ this is `sp<B2, s>`
+   |
+   = note: `Option<sp<B9, m>>` holds `sp<B9, m>`
+   = note: `s` is a time, and `m` is a length
+
+error[E0209]: `0.1` isn't exact as an `sp<B1>`: the nearest values are 0.0999755859375 and 0.10009765625
+  --> tests/programs/err_var_value_as_let.moon:35:22
+   |
+35 |     let l1: sp<B1> = 0.1;
+   |                      ^^^ not exact
+   |
+   = help: write `~0.1` to accept 0.0999755859375, or use a type with a finer scale
+
+error[E0112]: `dp<B9, m>` doesn't implicitly convert to `sp<B9, m>`
+  --> tests/programs/err_var_value_as_let.moon:36:25
+   |
+36 |     let l2: sp<B9, m> = D;
+   |                         ^ this is `dp<B9, m>`
+   |
+   = note: `l2` is declared `sp<B9, m>`
+   = note: `sp<B9, m>` doesn't hold every value of `dp<B9, m>`
+   = help: convert it with `as sp<B9, m>`, which checks that the value fits
+
+error[E0208]: `120.0m/s` is outside `sp<B9, m/s> in -100..100`
+  --> tests/programs/err_var_value_as_let.moon:37:21
+   |
+37 |     let l3: Speed = 120.0m/s;
+   |                     ^^^^^^^^ too large
+   |
+   = note: `sp<B9, m/s> in -100..100` holds -100 to 100
+
+error[E0118]: `2.0s` is in `s`, but `l4` is declared in `m`
+  --> tests/programs/err_var_value_as_let.moon:38:25
+   |
+38 |     let l4: sp<B9, m> = 2.0s;
+   |                         ^^^^ this is `sp<B2, s>`
+   |
+   = note: `l4` is declared `sp<B9, m>`
+   = note: `s` is a time, and `m` is a length
+
+error[E0112]: `vec<dp<B9, m>>` doesn't implicitly convert to `vec<sp<B9, m>>`
+  --> tests/programs/err_var_value_as_let.moon:39:30
+   |
+39 |     let l5: vec<sp<B9, m>> = [D, 1.0m, 1.0m];
+   |                              ^^^^^^^^^^^^^^^ this is `vec<dp<B9, m>>`
+   |
+   = note: `l5` is declared `vec<sp<B9, m>>`
+   = note: `vec<sp<B9, m>>` doesn't hold every value of `vec<dp<B9, m>>`
+   = help: convert it with `as vec<sp<B9, m>>`, which checks that the value fits
+
+error[E0118]: `2.0s` is in `s`, but the value of `Option<sp<B9, m>>` is in `m`
+  --> tests/programs/err_var_value_as_let.moon:40:38
+   |
+40 |     let l6: Option<sp<B9, m>> = Some(2.0s);
+   |                                      ^^^^ this is `sp<B2, s>`
+   |
+   = note: `Option<sp<B9, m>>` holds `sp<B9, m>`
+   = note: `s` is a time, and `m` is a length
+
+error: could not compile: 16 errors
