@@ -326,11 +326,12 @@ impl Report {
         let e = &self.erasable;
         let _ = writeln!(
             out,
-            "Erasable: {} of {} words: {} in workspaces, {} for jobs, {} for tests",
+            "Erasable: {} of {} words: {} in workspaces, {} for jobs, {} for vars, {} for tests",
             e.total(),
             Erasable::AVAILABLE,
             e.workspaces,
             e.jobs,
+            e.vars,
             e.tests
         );
         out
@@ -414,9 +415,10 @@ impl Report {
         let e = &self.erasable;
         let _ = write!(
             out,
-            "],\n  \"erasable\": {{\"workspaces\": {}, \"jobs\": {}, \"tests\": {}, \"available\": {}}}\n}}\n",
+            "],\n  \"erasable\": {{\"workspaces\": {}, \"jobs\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}}}\n}}\n",
             e.workspaces,
             e.jobs,
+            e.vars,
             e.tests,
             Erasable::AVAILABLE
         );

@@ -44,6 +44,18 @@ pub struct Mir {
     /// Each `goto` that checks its state's `requires`, for the check after range analysis that
     /// a plain one can't fail (E0811) and that an `else` can run (W0007).
     pub requires_checks: Vec<RequiresCheck>,
+    /// The module-level `var`s, as HIR numbers them.
+    pub globals: IndexVec<hir::GlobalId, Global>,
+}
+
+/// A module-level `var`: a word or two the jobs share, which one root writes (proposal
+/// jobs-and-scheduler, 4.1).
+pub struct Global {
+    pub name: Symbol,
+    pub ty: TyId,
+    /// Its value when the program starts.
+    pub init: Const,
+    pub span: Span,
 }
 
 /// A job: a singleton whose code starts at its `start` state, with no arguments.
@@ -150,6 +162,7 @@ impl Body {
                     | Stmt::TestEnd { .. }
                     | Stmt::Fail { .. }
                     | Stmt::Alarm { .. }
+                    | Stmt::StoreGlobal { .. }
                     | Stmt::Request { .. } => {}
                 }
             }
@@ -269,6 +282,13 @@ pub enum Stmt {
         code: AlarmCode,
         span: Span,
     },
+    /// `G = value`, `G` a module-level `var`. Lowering says where it goes: the writer's working
+    /// copy, which its next save copies to `G`.
+    StoreGlobal {
+        global: hir::GlobalId,
+        value: Operand,
+        span: Span,
+    },
     /// `$core::start(job)` or `$core::stop(job)`, `job` a `Job`: recorded in the root's request
     /// words, which its next save applies (proposal jobs-and-scheduler, 3.2). Not an action: a
     /// restart before the save drops it, and the body's next run makes it again.
@@ -290,6 +310,7 @@ impl Stmt {
             | Stmt::TestEnd { span, .. }
             | Stmt::Fail { span, .. }
             | Stmt::Alarm { span, .. }
+            | Stmt::StoreGlobal { span, .. }
             | Stmt::Request { span, .. } => *span,
         }
     }
@@ -338,6 +359,8 @@ pub enum Rvalue {
     },
     /// `$clock::now()`: the mission clock, a `time`.
     Now,
+    /// A module-level `var`'s value.
+    Global(hir::GlobalId),
 }
 
 impl Rvalue {
@@ -347,6 +370,7 @@ impl Rvalue {
         match self {
             Rvalue::Use(x) => Rvalue::Use(f(x)),
             Rvalue::Now => Rvalue::Now,
+            Rvalue::Global(g) => Rvalue::Global(g),
             Rvalue::Neg(x) => Rvalue::Neg(f(x)),
             Rvalue::Abs(x) => Rvalue::Abs(f(x)),
             Rvalue::Binary { op, mode, l, r } => Rvalue::Binary {
@@ -565,7 +589,7 @@ impl Block {
                     });
                 }
                 Stmt::Call { args, .. } => out.extend(args.iter().copied()),
-                Stmt::SetRaw { value, .. } => out.push(*value),
+                Stmt::SetRaw { value, .. } | Stmt::StoreGlobal { value, .. } => out.push(*value),
                 Stmt::Request { job, .. } => out.push(*job),
                 Stmt::Asm { .. } | Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => {}
             }
@@ -605,6 +629,10 @@ impl Mir {
     pub fn dump(&self, interner: &Interner, types: &Types) -> String {
         let names = Names { interner, types };
         let mut out = String::new();
+        for (id, g) in self.globals.iter_enumerated() {
+            let init = operand_text(&Operand::Const(g.init), Some(names));
+            let _ = writeln!(out, "{id}: var {}: {} = {init}", interner.get(g.name), types.display(g.ty));
+        }
         for (id, body) in self.bodies.iter_enumerated() {
             let params: Vec<String> = body.params().map(|p| p.to_string()).collect();
             let ret = if body.ret == TyId::UNIT {
@@ -656,6 +684,7 @@ impl Mir {
                 Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op, Some(names))),
                 Rvalue::Abs(op) => format!("{dst} = abs {}", operand_text(op, Some(names))),
                 Rvalue::Now => format!("{dst} = $clock::now"),
+                Rvalue::Global(g) => format!("{dst} = {}", interner.get(self.globals[*g].name)),
                 Rvalue::Binary { op, mode, l, r } => {
                     let op = match op {
                         ArithOp::Add => "add",
@@ -719,6 +748,13 @@ impl Mir {
             Stmt::Fail { check, .. } => format!("fail {} ({:05o})", check.name(), check.code()),
             Stmt::Alarm { code, .. } => format!("alarm ({code})"),
             Stmt::Request { request, job, .. } => format!("{}({})", request.written(), operand_text(job, Some(names))),
+            Stmt::StoreGlobal { global, value, .. } => {
+                format!(
+                    "{} = {}",
+                    interner.get(self.globals[*global].name),
+                    operand_text(value, Some(names))
+                )
+            }
         }
     }
 
@@ -829,6 +865,14 @@ struct BodyVerifier<'a> {
 }
 
 impl BodyVerifier<'_> {
+    /// A module-level `var`'s type, without its unit.
+    fn global(&self, g: hir::GlobalId) -> Result<Ty, String> {
+        match self.mir.globals.get(g) {
+            Some(global) => Ok(erased(self.types.get(global.ty))),
+            None => Err(format!("no {g}")),
+        }
+    }
+
     /// A slot's type, without its unit: see [`erased`].
     fn slot(&self, s: SlotId) -> Result<Ty, String> {
         self.body
@@ -933,6 +977,12 @@ impl BodyVerifier<'_> {
                 Ty::Job => Ok(()),
                 _ => Err("a request names something that isn't a job".to_string()),
             },
+            Stmt::StoreGlobal { global, value, .. } => {
+                if self.operand(value)? != self.global(*global)? {
+                    return Err(format!("the store to {global} has the wrong type"));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -947,6 +997,11 @@ impl BodyVerifier<'_> {
             }
             Rvalue::Now => {
                 if want.num() != Some(Num::time().repr) {
+                    return wrong();
+                }
+            }
+            Rvalue::Global(g) => {
+                if self.global(*g)? != want {
                     return wrong();
                 }
             }

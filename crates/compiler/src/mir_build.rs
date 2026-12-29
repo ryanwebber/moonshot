@@ -72,12 +72,27 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
             start: body_of[job.start],
         })
         .collect();
+    let globals = hir
+        .globals
+        .iter()
+        .map(|g| mir::Global {
+            name: g.name,
+            ty: g.ty,
+            init: match g.value.kind {
+                ExprKind::Num(n) => Const::Num(n),
+                ExprKind::Bool(b) => Const::Bool(b),
+                _ => unreachable!("HIR checked that a global's value is folded"),
+            },
+            span: g.span,
+        })
+        .collect();
     Mir {
         bodies,
         body_of,
         jobs,
         main: hir.main,
         requires_checks,
+        globals,
     }
 }
 
@@ -459,8 +474,13 @@ impl Builder<'_> {
                 self.assign(Place::Slot(slot), init);
             }
             StmtKind::Assign { target, value } => {
-                let place = self.place(target);
-                self.assign(place, value);
+                if let ExprKind::Global(global) = target.kind {
+                    let value = self.value(value);
+                    self.push(Stmt::StoreGlobal { global, value, span });
+                } else {
+                    let place = self.place(target);
+                    self.assign(place, value);
+                }
             }
             StmtKind::Expr(e) => {
                 self.expr(e);
@@ -1145,6 +1165,7 @@ impl Builder<'_> {
             ExprKind::Unary { op: UnOp::Neg, operand } => Rvalue::Neg(self.value(operand)),
             ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
             ExprKind::Now => Rvalue::Now,
+            ExprKind::Global(g) => Rvalue::Global(*g),
             ExprKind::Mul { lhs, rhs } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);

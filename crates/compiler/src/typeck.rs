@@ -20,7 +20,7 @@ use crate::{
     TEST_WORDS,
     hir::{
         Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, ExitIdx, Expr, ExprKind, FieldValue, FnId,
-        Function, Guard, Hir, JobField, Local, LocalId, LocalKind, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
+        Function, GlobalId, Guard, Hir, JobField, Local, LocalId, LocalKind, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
     },
     literal::{self, Literal},
     pattern,
@@ -39,6 +39,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         .iter()
         .map(|f| f.params().map(|p| (f.locals[p].name, f.locals[p].ty)).collect())
         .collect();
+    let globals: IndexVec<GlobalId, (Symbol, TyId)> = hir.globals.iter().map(|g| (g.name, g.ty)).collect();
     // Each `const` names only those before it (`resolve` orders them), and is folded to a value
     // that each use copies.
     for id in hir.consts.ids() {
@@ -54,6 +55,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             fns: &hir.fns,
             params: &params,
             consts: &hir.consts,
+            globals: &globals,
             interner,
             types,
             diagnostics,
@@ -65,6 +67,30 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         hir.consts[id].value = value;
     }
     let start = hir.jobs[hir.main].start;
+    // A module-level `var`'s first value is what a `const`'s may be, folded the same way.
+    for id in hir.globals.ids() {
+        let g = &mut hir.globals[id];
+        let (name, ty, span) = (g.name, g.ty, g.span);
+        let placeholder = Expr {
+            kind: ExprKind::Bool(false),
+            ty: TyId::UNKNOWN,
+            span,
+        };
+        let value = mem::replace(&mut g.value, placeholder);
+        let value = Checker {
+            fns: &hir.fns,
+            params: &params,
+            consts: &hir.consts,
+            globals: &globals,
+            interner,
+            types,
+            diagnostics,
+            f: start,
+            locals: &mut IndexVec::new(),
+        }
+        .const_value(value, name, ty);
+        hir.globals[id].value = value;
+    }
     // A job's header, which names only `const`s.
     for job in hir.jobs.iter_mut() {
         let name = job.name;
@@ -84,6 +110,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
                 fns: &hir.fns,
                 params: &params,
                 consts: &hir.consts,
+                globals: &globals,
                 interner,
                 types,
                 diagnostics,
@@ -115,6 +142,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             fns: &hir.fns,
             params: &params,
             consts: &hir.consts,
+            globals: &globals,
             interner,
             types,
             diagnostics,
@@ -137,6 +165,8 @@ struct Checker<'a> {
     params: &'a IndexVec<FnId, Vec<(Symbol, TyId)>>,
     /// The `const`s checked so far: all of them once functions are checked.
     consts: &'a IndexVec<ConstDefId, ConstDef>,
+    /// Each module-level `var`'s name and type.
+    globals: &'a IndexVec<GlobalId, (Symbol, TyId)>,
     interner: &'a Interner,
     types: &'a mut Types,
     diagnostics: &'a mut Diagnostics,
@@ -247,6 +277,7 @@ impl Checker<'_> {
                 let target = self.value(target, Hint::None);
                 let place = match &target.kind {
                     ExprKind::Local(l) => Some(Place::Assign(self.locals[*l].name)),
+                    ExprKind::Global(g) => Some(Place::Assign(self.globals[*g].0)),
                     ExprKind::Field { base, field } => match self.types.get(base.ty) {
                         Ty::Record(record) => Some(Place::Field { record, field: *field }),
                         _ => unreachable!("a field is of a record"),
@@ -621,6 +652,7 @@ impl Checker<'_> {
                 let ty = self.locals[l].ty;
                 self.typed(ExprKind::Local(l), ty, span)
             }
+            ExprKind::Global(g) => self.typed(ExprKind::Global(g), self.globals[g].1, span),
             ExprKind::Call { callee, args } => self.call(callee, args, span),
             ExprKind::Unary {
                 op: op @ (UnOp::Neg | UnOp::Abs),

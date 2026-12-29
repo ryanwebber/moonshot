@@ -47,6 +47,8 @@ pub enum ItemKind {
     Type { name: Ident, def: TypeDef },
     /// `const X: T = …;`: a named value, known at compile time.
     Const { name: Ident, ty: TypeRef, value: Expr },
+    /// `var X: T = …;` at module level: data the module's jobs share, with one writer.
+    Var { name: Ident, ty: TypeRef, value: Expr },
     /// `job NAME(priority: 20) { … }`: a job, its header the values of its fields and its block
     /// its states and subs. The parser takes any items in the block, for resolve to report.
     Job {
@@ -64,6 +66,7 @@ impl Item {
             | ItemKind::Sub { name, .. }
             | ItemKind::Type { name, .. }
             | ItemKind::Const { name, .. }
+            | ItemKind::Var { name, .. }
             | ItemKind::Job { name, .. } => name,
         }
     }

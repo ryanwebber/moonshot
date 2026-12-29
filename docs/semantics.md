@@ -764,7 +764,8 @@ state descent (alt: Altitude, rate: Rate, phase: Phase) requires { descending(ra
 ```
 
 - **Each condition is a `bool` expression over the state's parameters.** It sees nothing else,
-  and it may call only repeatable subs: no `commit`, no `once` call (E0810). `main` can't have a
+  not even a module-level `var` (8.3), which can change before the state runs, and it may call
+  only repeatable subs: no `commit`, no `once` call, no `var` read (E0810). `main` can't have a
   `requires`, since nothing goes to it (E0109). A condition that is false whatever the
   arguments, such as `false`, is a warning (W0006): no `goto` can enter the state.
 - **The conditions must all hold**, as if joined by `and`. They go in one `requires { … }`,
@@ -1001,10 +1002,9 @@ and a long computation is split into phases (6.3).
 
 [docs/proposals/jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) settles how jobs, tasks
 and programs are declared, started and scheduled, and its section 10 the order they're built in.
-A program declares jobs, and the compiler parses, resolves and type-checks them. `MAIN` is the
-only job that runs: the intrinsics that start the others, their yields and module-level `var`
-are not implemented yet. Tasks and shared data (8.2 onwards) don't follow the proposal yet: its
-steps 2 and 3 change them.
+Jobs (8.1) and the data they share (8.3) follow its steps 1 and 2. Tasks (8.2) and the parts of
+8.3 that concern tasks, programs and the pinball context don't follow the proposal yet: its steps
+3 and 4 change them.
 
 ### 8.1 Jobs
 
@@ -1139,44 +1139,54 @@ At most one task may claim T5RUPT. Guidance commands the DAP through shared data
 
 ### 8.3 Shared data
 
-Data shared between jobs and tasks is declared at module level. There's one kind:
+Data shared between jobs is a module-level `var`, which any state or sub in the module can read
+and assign:
 
 ```moonshot
-shared altitude_rate: Option<Rate> = None;           // written by a task
-shared velocity: vec<dp<B13, m/s>> = [0.0m/s, 0.0m/s, 0.0m/s];  // written by a job
+var count: int = 0;
+
+job COUNTER (priority: 5) {
+    state start () {
+        goto tally(n: 1);
+    }
+
+    state tally (n: int) {
+        count = count + 1;
+        if n < 3 {
+            goto tally(n: n + 1);
+        }
+        done;
+    }
+}
 ```
 
-- **One writer.** Within each program, every shared variable has exactly one writer context
-  (section 8.4): one job, the interrupt context, or the pinball context. A write from anywhere
-  else is a compile error. Different programs may give a variable different writers, such as
-  P64's and P66's guidance jobs, because a program change stops the old writer before the new one
-  runs (section 9.1). The pinball context counts as part of every program, so a variable the crew
-  loads has no other writer anywhere.
-- **Initialised once.** Shared data is initialised at a fresh start (power-up, or `V36`). After
-  that it keeps its value across restarts and program changes. A program that needs a fresh value
-  sets it itself.
-- **Data doesn't outlive its writer.** When a program change stops a variable's writer, and the
-  new program doesn't give it one, a shared `Option` is set to `None` in the same save. A reader
-  in the next program then sees "no data" rather than the last radar sample of a task that no
-  longer runs. Data that can go stale should therefore be an `Option`, so that its type makes
-  readers handle the absence. Data whose writer ended with `done` keeps its value: the job
-  finished it on purpose.
-- **Writes from a job are transactional.** They go into the job's working copy and are saved with
-  its `goto` (rule 3). Every reader sees only saved values. The pinball context works
-  the same way: an extended verb's or a load's writes are saved when it finishes.
-- **Writes from the interrupt context are all or nothing** per task run (section 8.2).
-- **Reads are never torn.** A multi-word value written at interrupt level can change halfway
-  through a job's read, leaving a `dp` with the high word old and the low word new. This was a real
-  AGC hazard. The compiler knows which reads are exposed, and reads those with interrupts
-  inhibited (`INHINT` … `RELINT`). The cost shows in the timing report. Other reads need nothing:
-  one-word reads can't tear, jobs only switch at priority checks, and saves happen with
-  interrupts inhibited.
+- **One writer.** Every store to a `var` is in one job's code, reached from its root (8.1),
+  and a second job that stores to it is an error (E0905). The others only read it.
+- **Initialised once.** Its first value is a literal, a `const`, or minus either, so for now its
+  type is a number or a `bool` (E0125 otherwise). The fresh start gives it that value
+  (`PROGINIT`, before `MAIN` starts). After that it keeps its value across
+  restarts. A program that needs a fresh value sets it itself.
+- **Writes are transactional.** The writer reads and writes a working copy of its own, which each
+  of its states' entries loads from the `var`, and each of its saves (a `goto`'s or a `done`'s)
+  copies back, as rule 3 saves parameters. So a reader sees only what a save committed, and a
+  restart, which resumes the writer at its last save, drops what the body stored since: the
+  entry loads the copy again. Each `var` costs its words in erasable, and its writer's copy as
+  many again; both count toward E0818 and show in the build report.
+- **Reads are never torn.** Jobs switch only at yields (8.1), and saves run with interrupts
+  inhibited, so a job never reads a `var` halfway through a save. Nothing at interrupt level
+  writes one yet, so no read needs `INHINT`.
+- **A `requires` doesn't read one** (E0810, section 6.5): the `var` can change between the check
+  and the state's run.
+- **Range facts are per read.** A branch on a `var` refines only the value that branch read, not
+  later reads, since another job's save can come between them at a yield. Code that needs the
+  fact reads once into a `let`.
 - **Values that must agree go in one variable.** Each read is consistent with itself, but two
-  reads of two variables can straddle a write. So a reading and its validity are one
+  reads of two variables can straddle a save. So a reading and its validity are one
   `Option<Rate>`, not a `Rate` and a `bool`, and a navigation state is one record (section 2.1.1).
-- **Stored `bool`s** are packed into flagwords, but only `bool`s with the same writer share a word.
-  Setting a bit is a read-modify-write of the whole word, so a flagword written from two contexts
-  could lose a bit.
+
+What the proposal adds in its steps 3 and 4: tasks and the pinball context as writers, whose
+multi-word values a job reads under `INHINT`; one writer per program rather than per build, with
+a select that sets a writerless `Option` to `None`; and `bool`s packed into flagwords by writer.
 
 ### 8.4 Contexts
 
@@ -1729,7 +1739,7 @@ comes with phase 4 step 2 (starting jobs, shared data) and phase 7 (nouns, the D
 //   - The state goes to itself: the arguments are worked out from the old parameters, then the
 //     save replaces them.
 
-shared display_value: int = 0;                // written only by job `COUNTER`
+var display_value: int = 0;                // written only by job `COUNTER`
 
 noun N91 { r1: display(display_value, fmt: "xxxxx") }
 
@@ -1802,7 +1812,7 @@ type NavState = {
     at:       time,
 };
 
-shared nav: NavState = NavState {             // written by SERVICER
+var nav: NavState = NavState {             // written by SERVICER
     position: [0.0m, 0.0m, 0.0m],
     velocity: [0.0m/s, 0.0m/s, 0.0m/s],
     at:       0cs,
@@ -1870,8 +1880,8 @@ const CLICK:   sp<B0, m/s> = ~0.3048m/s;     // 1 ft/s; B0 resolves it to about 
 const INV_TAU: sp<B0, Hz>  = ~0.6667Hz;      // 1 / 1.5 s response time: multiply, don't divide
 const LUNAR_G: Accel       = ~1.62m/s2;      // illustrative: the real law uses local gravity
 
-shared altitude_rate: Option<Rate> = None;    // written by the read_radar task
-shared lm_mass: sp<B15, kg> = 15_000.0kg;     // written by a mass-estimation job (not shown)
+var altitude_rate: Option<Rate> = None;    // written by the read_radar task
+var lm_mass: sp<B15, kg> = 15_000.0kg;     // written by a mass-estimation job (not shown)
 
 noun N60 {
     r2: display(altitude_rate, fmt: "xxxx.x", unit: ft/s),   // blank when None
@@ -1975,7 +1985,7 @@ yaAGC debugger, and then checks the final values:
 // restart-at: countdown.body,  hit 5    # the fifth goto's arguments worked out, not yet saved
 // restart-at: countdown.save,  hit 7, after 5 cycles      # in the middle of a save into countdown
 
-shared ticks_seen: int = 0;                    // written only by job T
+var ticks_seen: int = 0;                    // written only by job T
 
 state countdown (remaining: int) {
     ticks_seen = ticks_seen + 1;               // a working copy (rule 3); the body reads its own write

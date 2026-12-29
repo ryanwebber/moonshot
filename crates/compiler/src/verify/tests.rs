@@ -14,7 +14,7 @@ use crate::{
     hir::{
         self, AsmOperand, CmpOp, ExprKind, FnId, Hir, JobId, LocalId, LocalKind, ModuleId, ModuleName, RuntimeState, StmtKind,
     },
-    lir::{CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef},
+    lir::{self, CallHeader, ConstId, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef},
     mir::{self, BodyId, Cond, Mir, Part, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator},
     symbol::Symbol,
     types::{FieldIdx, TyId},
@@ -608,6 +608,51 @@ fn mir_a_body_has_an_entry_block() {
     });
 }
 
+/// Adds `var g0: ty` to the program.
+fn add_global(m: &mut Mir, ty: TyId) {
+    let span = m.bodies[BodyId::new(MAIN)].span;
+    m.globals.push(mir::Global {
+        name: Symbol::new(0),
+        ty,
+        init: mir::Const::Bool(false),
+        span,
+    });
+}
+
+#[test]
+fn mir_a_store_to_a_var_has_its_type() {
+    mir_breaks(Some(MAIN), "the store to global0 has the wrong type", |m| {
+        add_global(m, TyId::INT);
+        let span = m.bodies[BodyId::new(MAIN)].span;
+        let value = mir::Operand::Const(mir::Const::Bool(true));
+        body(m, MAIN).blocks[mir::BlockId::new(0)].stmts.insert(
+            0,
+            Stmt::StoreGlobal {
+                global: hir::GlobalId::new(0),
+                value,
+                span,
+            },
+        );
+    });
+}
+
+#[test]
+fn mir_a_read_of_a_var_has_its_type() {
+    mir_breaks(Some(MAIN), "assignment to s0 has the wrong type", |m| {
+        add_global(m, TyId::BOOL);
+        let Stmt::Assign { rv, .. } = stmt(m, MAIN, 0) else {
+            unreachable!()
+        };
+        *rv = Rvalue::Global(hir::GlobalId::new(0));
+    });
+    mir_breaks(Some(MAIN), "no global0", |m| {
+        let Stmt::Assign { rv, .. } = stmt(m, MAIN, 0) else {
+            unreachable!()
+        };
+        *rv = Rvalue::Global(hir::GlobalId::new(0));
+    });
+}
+
 #[test]
 fn mir_slots_exist() {
     mir_breaks(Some(MAIN), "unknown slot s9", |m| {
@@ -1006,6 +1051,48 @@ fn lir_only_a_save_routine_writes_a_resume_word() {
     lir_breaks(Some(MAIN), what, |l| insert(l, agc::Op::Ts, Operand::ResumeWord(Row::MAIN)));
 }
 
+/// Adds a one-word `var g0` to the program, written by `writer`.
+fn add_lir_global(l: &mut Lir, writer: Option<Row>) {
+    l.globals.push(lir::Global {
+        name: Symbol::new(0),
+        words: 1,
+        init: ConstId::new(0),
+        writer,
+    });
+}
+
+#[test]
+fn lir_only_the_writer_uses_a_working_copy() {
+    let what = "`CA COPY(global0)+0`, another job's working copy";
+    lir_breaks(Some(MAIN), what, |l| {
+        add_lir_global(l, Some(Row::of(2)));
+        insert(
+            l,
+            agc::Op::Ca,
+            Operand::WorkingCopy {
+                global: hir::GlobalId::new(0),
+                word: 0,
+            },
+        );
+    });
+}
+
+#[test]
+fn lir_only_a_save_routine_writes_a_var() {
+    let what = "`TS global0+0`, but only its writer's save routines write a `var`";
+    lir_breaks(Some(MAIN), what, |l| {
+        add_lir_global(l, Some(Row::MAIN));
+        insert(
+            l,
+            agc::Op::Ts,
+            Operand::Global {
+                global: hir::GlobalId::new(0),
+                word: 0,
+            },
+        );
+    });
+}
+
 #[test]
 fn lir_a_resume_word_is_a_job_s() {
     lir_breaks(Some(MAIN), "`CA JWORD(2)` is malformed", |l| {
@@ -1337,7 +1424,7 @@ fn hir_a_field_is_one_its_record_has() {
 
 #[test]
 fn hir_only_a_var_or_its_field_is_assigned() {
-    record_hir_breaks("isn't a local or a part of one", |h| {
+    record_hir_breaks("isn't a variable or a part of one", |h| {
         let StmtKind::Assign { target, .. } = &mut fun(h, MAIN).body.stmts[1].kind else {
             unreachable!()
         };

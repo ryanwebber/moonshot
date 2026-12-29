@@ -25,8 +25,8 @@ use crate::{
     effect::Effect,
     hir::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, FieldValue, FnId, FnKind,
-        Function, Guard, HeaderValue, Hir, Job, JobField, JobId, LocalId, LocalKind, LogicOp, Module, ModuleId, ModuleName,
-        ParamIdx, Request, RuntimeState, Stmt, StmtKind, TestEnd, UnOp, Wait,
+        Function, Global, GlobalId, Guard, HeaderValue, Hir, Job, JobField, JobId, LocalId, LocalKind, LogicOp, Module, ModuleId,
+        ModuleName, ParamIdx, Request, RuntimeState, Stmt, StmtKind, TestEnd, UnOp, Wait,
     },
     literal::{self, Literal},
     symbol::{Interner, Symbol},
@@ -63,6 +63,8 @@ pub fn resolve<'ast>(
         type_defs: IndexVec::new(),
         const_decls: IndexVec::new(),
         consts: IndexVec::new(),
+        globals: IndexVec::new(),
+        global_decls: Vec::new(),
         defs: HashMap::new(),
         named: HashMap::new(),
         reported: None,
@@ -72,6 +74,7 @@ pub fn resolve<'ast>(
         requests: HashMap::new(),
         calls: HashMap::new(),
         requires_calls: Vec::new(),
+        var_reads: HashMap::new(),
         frames: Vec::new(),
         sites: HashMap::new(),
         bare_gotos: HashSet::new(),
@@ -110,6 +113,7 @@ pub fn resolve<'ast>(
             match &item.kind {
                 ast::ItemKind::Type { name, def } => cx.declare_type(module, name, def),
                 ast::ItemKind::Const { name, ty, value } => cx.declare_const(module, name, ty, value),
+                ast::ItemKind::Var { name, ty, value } => cx.declare_global(module, name, ty, value),
                 ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => fns.push((cx.declare(module, item), item)),
                 ast::ItemKind::Job { .. } => cx.declare_job(module, item, &mut fns),
             }
@@ -123,6 +127,7 @@ pub fn resolve<'ast>(
         // An error is reported, and each use becomes `ExprKind::Error`.
         let _ = cx.const_of(id, None);
     }
+    cx.resolve_globals();
     let headers: Vec<_> = cx.jobs.ids().map(|id| cx.job_header(id)).collect();
     for &(id, item) in &fns {
         cx.resolve_signature(id, item);
@@ -134,7 +139,7 @@ pub fn resolve<'ast>(
     let main_symbol = cx.interner.intern("main");
     let main_is_good = match cx.defs.get(&(ModuleId::ENTRY, main_symbol)) {
         Some(&Def::Fn(f)) => cx.check_main(f),
-        Some(Def::Type(_) | Def::Const(_) | Def::Job(_)) | None => {
+        Some(Def::Type(_) | Def::Const(_) | Def::Global(_) | Def::Job(_)) | None => {
             cx.diagnostics.emit(
                 Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry.file, 0, 0))
                     .with_help("add `state main () { … }`, where the program starts"),
@@ -179,18 +184,20 @@ pub fn resolve<'ast>(
         modules: cx.modules,
         fns: cx.fns,
         consts: cx.consts,
+        globals: cx.globals,
         jobs,
         main,
     })
 }
 
-/// What a name in a module stands for. Types, constants and functions share the one namespace, so
-/// a type and a sub can't share a name.
+/// What a name in a module stands for. Types, constants, variables and functions share the one
+/// namespace, so a type and a sub can't share a name.
 #[derive(Clone, Copy)]
 enum Def {
     Fn(FnId),
     Type(TypeDefId),
     Const(ConstDeclId),
+    Global(GlobalId),
     Job(JobId),
 }
 
@@ -265,6 +272,10 @@ struct Resolver<'a, 'ast> {
     const_decls: IndexVec<ConstDeclId, ConstDecl<'ast>>,
     /// The resolved `const`s, each after those it names.
     consts: IndexVec<ConstDefId, ConstDef>,
+    /// The module-level `var`s, and the type and value each declares, resolved once every `const`
+    /// is.
+    globals: IndexVec<GlobalId, Global>,
+    global_decls: Vec<(GlobalId, ModuleId, &'ast ast::TypeRef, &'ast ast::Expr)>,
     /// Every module's definitions, by name.
     defs: HashMap<(ModuleId, Symbol), Def>,
     /// The modules a path can name: all but the entry file's.
@@ -279,10 +290,11 @@ struct Resolver<'a, 'ast> {
     /// Resolving the `requires` of this state: it runs at every `goto` into it, so it may not
     /// commit or call a `once` sub (E0810).
     in_requires: Option<FnId>,
-    /// The first `$core::start` or `$core::stop` in each function's body, the subs each body
-    /// calls, and each call in a `requires`: a `requires` may not make a request, through a sub
-    /// either (E0810).
+    /// The first `$core::start` or `$core::stop` in each function's body, its first read of a
+    /// module-level `var`, the subs each body calls, and each call in a `requires`: a `requires`
+    /// may not make a request or read a `var`, through a sub either (E0810).
     requests: HashMap<FnId, Span>,
+    var_reads: HashMap<FnId, (Span, GlobalId)>,
     calls: HashMap<FnId, Vec<FnId>>,
     requires_calls: Vec<(FnId, FnId, Span)>,
     /// The arms being resolved, innermost last: everything resolved while there is one is in
@@ -378,7 +390,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let id = self.add_fn(module, item, None);
         let name = match &item.kind {
             ast::ItemKind::State { name, .. } | ast::ItemKind::Sub { name, .. } => name,
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Job { .. } => {
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Var { .. } | ast::ItemKind::Job { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -392,7 +404,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let (kind, name, params, ret) = match &item.kind {
             ast::ItemKind::State { name, params, .. } => (FnKind::State, name, params, None),
             ast::ItemKind::Sub { name, params, ret, .. } => (FnKind::Sub, name, params, ret.as_ref()),
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Job { .. } => {
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Var { .. } | ast::ItemKind::Job { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -503,6 +515,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 Def::Fn(f) => self.fns[f].span,
                 Def::Type(t) => self.type_defs[t].name.span,
                 Def::Const(c) => self.const_decls[c].name.span,
+                Def::Global(g) => self.globals[g].span,
                 Def::Job(j) => self.jobs[j].name.span,
             };
             self.error(
@@ -551,6 +564,46 @@ impl<'ast> Resolver<'_, 'ast> {
         self.define(module, name, Def::Const(id));
     }
 
+    /// Declares a module-level `var`. Its type and value are resolved later, by `resolve_globals`.
+    fn declare_global(&mut self, module: ModuleId, name: &'ast ast::Ident, ty: &'ast ast::TypeRef, value: &'ast ast::Expr) {
+        let id = self.globals.push(Global {
+            name: self.interner.intern(&name.name),
+            ty: TyId::UNKNOWN,
+            value: Expr {
+                kind: ExprKind::Bool(false),
+                ty: TyId::UNKNOWN,
+                span: value.span,
+            },
+            span: name.span,
+        });
+        self.global_decls.push((id, module, ty, value));
+        self.define(module, name, Def::Global(id));
+    }
+
+    /// Each module-level `var`'s type, and its first value: what a `const`'s may be, so that it's
+    /// set when the program starts.
+    fn resolve_globals(&mut self) {
+        for (id, module, ty, value) in std::mem::take(&mut self.global_decls) {
+            let ty = self.resolve_type(module, ty);
+            let value = self
+                .const_value(
+                    module,
+                    value,
+                    "a module-level `var`'s first value must be a literal, a `const`, or minus either",
+                )
+                .map_or_else(
+                    |reported| Expr {
+                        kind: ExprKind::Error(reported),
+                        ty: TyId::UNKNOWN,
+                        span: value.span,
+                    },
+                    |(value, _)| value,
+                );
+            self.globals[id].ty = ty;
+            self.globals[id].value = value;
+        }
+    }
+
     /// Declares a `job` item and the states and subs in its block, which go in `fns` with the
     /// module's. Its header is resolved later, by `job_header`.
     fn declare_job(&mut self, module: ModuleId, item: &'ast ast::Item, fns: &mut Vec<(FnId, &'ast ast::Item)>) {
@@ -589,6 +642,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 }
                 ast::ItemKind::Type { .. } => "a type",
                 ast::ItemKind::Const { .. } => "a `const`",
+                ast::ItemKind::Var { .. } => "a `var`",
                 ast::ItemKind::Job { .. } => "a job",
             };
             self.error(
@@ -1020,7 +1074,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let (params, ret) = match &item.kind {
             ast::ItemKind::State { params, .. } => (params, None),
             ast::ItemKind::Sub { params, ret, .. } => (params, ret.as_ref()),
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Job { .. } => {
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Var { .. } | ast::ItemKind::Job { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -1400,6 +1454,7 @@ impl<'ast> Resolver<'_, 'ast> {
             Some(Def::Fn(f)) if self.fns[*f].kind == FnKind::State => "a state, not a type",
             Some(Def::Fn(_)) => "a sub, not a type",
             Some(Def::Const(_)) => "a `const`, not a type",
+            Some(Def::Global(_)) => "a `var`, not a type",
             Some(Def::Job(_)) => "a job, not a type",
             None => "not a type",
         };
@@ -1466,8 +1521,9 @@ impl<'ast> Resolver<'_, 'ast> {
         self.fns[id].requires = exprs;
     }
 
-    /// E0810 for each sub a `requires` calls that makes a request, itself or through the subs it
-    /// calls: the request would be the `goto`'s, applied by its save.
+    /// E0810 for each sub a `requires` calls that makes a request or reads a module-level `var`,
+    /// itself or through the subs it calls: the request would be the `goto`'s, applied by its
+    /// save, and the `var` can change before the state runs.
     fn check_requests_in_requires(&mut self) {
         for (state, callee, span) in std::mem::take(&mut self.requires_calls) {
             let mut seen = HashSet::new();
@@ -1476,14 +1532,22 @@ impl<'ast> Resolver<'_, 'ast> {
                 if !seen.insert(f) {
                     continue;
                 }
-                if let Some(&at) = self.requests.get(&f) {
+                let found = if let Some(&at) = self.requests.get(&f) {
+                    Some(("makes a request".to_string(), at, "the request"))
+                } else if let Some(&(at, global)) = self.var_reads.get(&f) {
+                    let name = self.interner.get(self.globals[global].name);
+                    Some((format!("reads `{name}`, a module-level `var`,"), at, "the read"))
+                } else {
+                    None
+                };
+                if let Some((does, at, label)) = found {
                     let (callee_name, f_name) = (self.fn_name(callee), self.fn_name(f));
                     let what = if f == callee {
-                        format!("calls `{callee_name}`, which makes a request")
+                        format!("calls `{callee_name}`, which {}", does.trim_end_matches(','))
                     } else {
-                        format!("calls `{callee_name}`, which makes a request through `{f_name}`")
+                        format!("calls `{callee_name}`, which {does} through `{f_name}`")
                     };
-                    let d = self.requires_diagnostic(state, span, what).with_secondary(at, "the request");
+                    let d = self.requires_diagnostic(state, span, what).with_secondary(at, label);
                     self.error(d);
                     break;
                 }
@@ -1513,7 +1577,7 @@ impl<'ast> Resolver<'_, 'ast> {
     fn resolve_body(&mut self, id: FnId, item: &ast::Item) {
         let body = match &item.kind {
             ast::ItemKind::State { body, .. } | ast::ItemKind::Sub { body, .. } => body,
-            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Job { .. } => {
+            ast::ItemKind::Type { .. } | ast::ItemKind::Const { .. } | ast::ItemKind::Var { .. } | ast::ItemKind::Job { .. } => {
                 unreachable!("only a function has a body")
             }
         };
@@ -1597,6 +1661,14 @@ impl<'ast> Resolver<'_, 'ast> {
                 let mut root = target;
                 while let ast::ExprKind::Field { base, .. } | ast::ExprKind::Index { base, .. } = &root.kind {
                     root = base;
+                }
+                // A module-level `var` has no parts: if a field is taken of one, typeck says so.
+                if let ast::ExprKind::Name(ast::Path { module: None, name, .. }) = &root.kind
+                    && self.global(scope, name).is_some()
+                {
+                    let value = self.resolve_expr(scope, value);
+                    let target = self.resolve_expr(scope, target);
+                    return Some(StmtKind::Assign { target, value });
                 }
                 let local = match &root.kind {
                     ast::ExprKind::Name(ast::Path { module: None, name, .. }) => {
@@ -2172,6 +2244,18 @@ impl<'ast> Resolver<'_, 'ast> {
         None
     }
 
+    /// The module-level `var` `name` names where `scope` is, unless a local shadows it.
+    fn global(&mut self, scope: &Scope, name: &ast::Ident) -> Option<GlobalId> {
+        if self.is_local(scope, name) {
+            return None;
+        }
+        let symbol = self.interner.intern(&name.name);
+        match self.lookup(scope, symbol) {
+            Some(Def::Global(global)) => Some(global),
+            _ => None,
+        }
+    }
+
     fn is_local(&mut self, scope: &Scope, name: &ast::Ident) -> bool {
         let symbol = self.interner.intern(&name.name);
         self.names_local(scope, symbol)
@@ -2400,6 +2484,16 @@ impl<'ast> Resolver<'_, 'ast> {
             && let Some(Def::Job(job)) = self.lookup(scope, symbol)
         {
             return ExprKind::Job(job);
+        }
+        if path.module.is_none()
+            && let Some(global) = self.global(scope, &path.name)
+        {
+            if let Some(state) = self.in_requires {
+                let what = format!("reads `{}`, a module-level `var`", path.name.name);
+                return ExprKind::Error(self.action_in_requires(state, path.span, what));
+            }
+            self.var_reads.entry(scope.f).or_insert((path.span, global));
+            return ExprKind::Global(global);
         }
         // `None` is a name like any other, so a local can shadow it.
         if path.module.is_none() && path.name.name == "None" && !self.is_local(scope, &path.name) {

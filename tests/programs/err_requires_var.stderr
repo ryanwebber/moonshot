@@ -1,0 +1,22 @@
+error[E0810]: the `requires` of `direct` reads `limit`, a module-level `var`
+  --> tests/programs/err_requires_var.moon:16:38
+   |
+16 | state direct (n: int) requires { n < limit } {
+   |                                      ^^^^^ not repeatable
+   |
+   = note: a `requires` is checked at every `goto` into the state, before anything is saved
+   = help: check only the parameters, with repeatable subs
+
+error[E0810]: the `requires` of `through` calls `check`, which reads `limit`, a module-level `var`, through `over`
+  --> tests/programs/err_requires_var.moon:20:35
+   |
+ 9 |     return n > limit;
+   |                ----- the read
+...
+20 | state through (n: int) requires { check(n: n) } {
+   |                                   ^^^^^^^^^^^ not repeatable
+   |
+   = note: a `requires` is checked at every `goto` into the state, before anything is saved
+   = help: check only the parameters, with repeatable subs
+
+error: could not compile: 2 errors

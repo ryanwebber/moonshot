@@ -37,7 +37,7 @@ use crate::{
         roots::Roots,
         yields::Yields,
     },
-    hir::{ArithOp, CmpOp, Guard, JobId, Request, RuntimeState},
+    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, Request, RuntimeState},
     lir::{
         self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Job, Label, Lir, LirBody, Operand,
         ResumeTable, Row, SlotRef, SlotUse,
@@ -124,6 +124,19 @@ pub fn lower(
             .collect(),
         points,
     };
+    let globals = mir
+        .globals
+        .iter_enumerated()
+        .map(|(g, global)| lir::Global {
+            name: global.name,
+            words: u8::try_from(types.words(global.ty)).expect("a number or a `bool`"),
+            init: match pool.get(const_words(global.init, types, &program.rows)) {
+                Operand::Const(k) => k,
+                _ => unreachable!("the pool gives a constant"),
+            },
+            writer: roots.writer(g).map(Row::of),
+        })
+        .collect();
     let instances = instance_of
         .0
         .iter()
@@ -145,6 +158,7 @@ pub fn lower(
         instances,
         jobs,
         consts: pool.consts,
+        globals,
     })
 }
 
@@ -355,6 +369,17 @@ fn lower_body(
             l.emit(Op::Caf, zero, body.span);
             l.emit(Op::Ts, word, body.span);
         }
+        // The working copies start as what the last save committed: a restart into the state
+        // drops what its body stored since (proposal jobs-and-scheduler, 4.1).
+        for g in l.written() {
+            let words = l.global_words(g);
+            l.move_words(
+                &Operand::Global { global: g, word: 0 },
+                &Operand::WorkingCopy { global: g, word: 0 },
+                words,
+                body.span,
+            );
+        }
         if program.yields.at_entry() {
             l.yield_here(body.span);
         }
@@ -425,6 +450,8 @@ fn at(operand: &Operand, word: u8) -> Operand {
             ..slot
         }),
         Operand::TestWord(n) => Operand::TestWord(n + word),
+        Operand::Global { global, word: w } => Operand::Global { global, word: w + word },
+        Operand::WorkingCopy { global, word: w } => Operand::WorkingCopy { global, word: w + word },
         _ => unreachable!("only memory has a next word"),
     }
 }
@@ -699,6 +726,39 @@ impl Lowerer<'_> {
                 self.items.push(Item::Data(Word::from_bits(code.get())));
             }
             Stmt::Request { request, job, span } => self.request(*request, job, *span),
+            Stmt::StoreGlobal { global, value, span } => {
+                debug_assert!(self.written().contains(global), "only a `var`'s writer stores to it");
+                self.copy(
+                    value,
+                    Operand::WorkingCopy {
+                        global: *global,
+                        word: 0,
+                    },
+                    *span,
+                );
+            }
+        }
+    }
+
+    /// The module-level `var`s this instance's root stores to, so has working copies of.
+    fn written(&self) -> Vec<GlobalId> {
+        self.program.roots.stores[self.root].keys().copied().collect()
+    }
+
+    fn global_words(&self, g: GlobalId) -> u32 {
+        self.types.words(self.mir.globals[g].ty)
+    }
+
+    /// Commits the working copies: the `var`s this root writes take what its body left in them.
+    fn publish(&mut self, span: Span) {
+        for g in self.written() {
+            let words = self.global_words(g);
+            self.move_words(
+                &Operand::WorkingCopy { global: g, word: 0 },
+                &Operand::Global { global: g, word: 0 },
+                words,
+                span,
+            );
         }
     }
 
@@ -814,6 +874,15 @@ impl Lowerer<'_> {
         let proven = |check| !verify && removed(check);
         match rv {
             Rvalue::Use(value) => self.copy(value, to, span),
+            // The writer reads its working copy, the others what its saves committed.
+            Rvalue::Global(g) => {
+                let from = if self.written().contains(g) {
+                    Operand::WorkingCopy { global: *g, word: 0 }
+                } else {
+                    Operand::Global { global: *g, word: 0 }
+                };
+                self.move_words(&from, &to, self.global_words(*g), span);
+            }
             Rvalue::Now => {
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Clocknow), span);
                 self.emit(Op::Dxch, to, span);
@@ -1398,8 +1467,9 @@ impl Lowerer<'_> {
                 self.emit(Op::Qxch, self.frame(FrameSlot::ReturnAddress), *span);
                 self.emit(Op::Return, Operand::None, *span);
             }
-            Terminator::Done { span } if self.program.roots.requests[self.root].any() => {
-                // A save that ends the job and applies its requests, both or neither.
+            Terminator::Done { span } if self.program.roots.requests[self.root].any() || self.program.roots.writes(self.root) => {
+                // A save that ends the job, commits its working copies and applies its requests,
+                // all or none.
                 self.place(Label::Checkpoint(self.instance, self.block));
                 self.gotos.push(self.block);
                 self.items.extend(save(
@@ -1468,13 +1538,16 @@ impl Lowerer<'_> {
     /// copies, from what this state's body left, which nothing changes until the new state starts:
     /// a `goto` to itself reads no parameter it writes (MIR's rule), and copies none as itself.
     ///
-    /// A `done`'s save routine, in a job that makes requests, stops the job itself: the second
-    /// `OWNWORD` then ends it. Either routine then applies the requests.
+    /// Both commit the working copies of the `var`s the job writes.
+    ///
+    /// A `done`'s save routine, in a job that makes requests or writes a `var`, stops the job
+    /// itself: the second `OWNWORD` then ends it. Either routine then applies the requests.
     fn save_routine(&mut self, block: BlockId) {
         let (state, args, span) = match &self.body.blocks[block].term {
             Terminator::GotoState { state, args, span } => (state, args, span),
             Terminator::Done { span } => {
                 self.place(Label::Save(self.instance, block));
+                self.publish(*span);
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Jobstop), *span);
                 self.items.push(Item::Data(self.row.word()));
                 self.apply_requests(*span);
@@ -1500,6 +1573,7 @@ impl Lowerer<'_> {
                 self.copy(arg, dst, span);
             }
         }
+        self.publish(span);
         let point = self.program.points[&Label::Entry(target)];
         let point = self.pool.get(Words::Single(point.word()));
         self.emit(Op::Caf, point, span);

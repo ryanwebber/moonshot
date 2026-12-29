@@ -31,6 +31,7 @@ define_id!(pub struct LocalId, "l");
 define_id!(pub struct ParamIdx, "p");
 define_id!(pub struct ConstDefId, "const");
 define_id!(pub struct JobId, "job");
+define_id!(pub struct GlobalId, "global");
 define_id!(pub struct ExitIdx, "exit");
 define_id!(pub struct SiteIdx, "site");
 
@@ -46,6 +47,8 @@ pub struct Hir {
     pub fns: IndexVec<FnId, Function>,
     /// Each `const` item, after any it names: `typeck` checks them in order.
     pub consts: IndexVec<ConstDefId, ConstDef>,
+    /// Each module-level `var`, in the order they're declared.
+    pub globals: IndexVec<GlobalId, Global>,
     /// Every `job`, `<stdlib>`'s `MAIN` among them.
     pub jobs: IndexVec<JobId, Job>,
     /// `MAIN`, the job a fresh start starts, whose `start` goes to the entry module's `main`.
@@ -159,6 +162,16 @@ impl OnError {
 /// `const NAME: T = value;`. `resolve` allows a literal, another `const`, or minus either as the
 /// value; `typeck` checks it against `ty` and puts it in place of each `ExprKind::Const`.
 pub struct ConstDef {
+    pub name: Symbol,
+    pub ty: TyId,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// `var NAME: T = value;` at module level: data the jobs share, written by one (semantics 8.3).
+/// Its value is what a `const`'s may be, and `typeck` folds it the same way: what a fresh start
+/// puts in it.
+pub struct Global {
     pub name: Symbol,
     pub ty: TyId,
     pub value: Expr,
@@ -489,6 +502,8 @@ pub enum ExprKind {
     Local(LocalId),
     /// A `const` item's value, which `typeck` puts in its place.
     Const(ConstDefId),
+    /// A module-level `var`'s value, or as an assignment's target, the variable.
+    Global(GlobalId),
     /// `Phase::Braking`.
     Variant {
         of: EnumId,
@@ -892,6 +907,11 @@ impl Hir {
             d.expr(&c.value);
             d.out.push('\n');
         }
+        for (id, g) in self.globals.iter_enumerated() {
+            let _ = write!(d.out, "{id}: var {}: {} = ", interner.get(g.name), types.display(g.ty));
+            d.expr(&g.value);
+            d.out.push('\n');
+        }
         for (id, job) in self.jobs.iter_enumerated() {
             let _ = write!(d.out, "{id}: job {}(priority: ", interner.get(job.name));
             d.expr(&job.priority.value);
@@ -1140,6 +1160,9 @@ impl Dumper<'_> {
             ExprKind::Const(c) => {
                 let _ = write!(self.out, "{c}");
             }
+            ExprKind::Global(g) => {
+                let _ = write!(self.out, "{g}");
+            }
             ExprKind::Variant { of, variant } => {
                 let _ = write!(self.out, "{}", self.variant(*of, *variant));
             }
@@ -1364,6 +1387,12 @@ impl Hir {
                 program_wide(&mut errors, format!("{id}'s value isn't one of its type"));
             }
         }
+        for (id, g) in self.globals.iter_enumerated() {
+            let folded = matches!(g.value.kind, ExprKind::Num(_) | ExprKind::Bool(_));
+            if !folded || g.value.ty != g.ty {
+                program_wide(&mut errors, format!("{id}'s value isn't one of its type"));
+            }
+        }
         let v = Verifier { hir: self, types };
         for (id, f) in self.fns.iter_enumerated() {
             let mut fail = |what: String| errors.push(VerifyError::new(Where::Hir(Some(id)), what));
@@ -1502,12 +1531,16 @@ impl Verifier<'_> {
                 while let ExprKind::Field { base, .. } | ExprKind::Component { base, .. } = &root.kind {
                     root = base;
                 }
-                let ExprKind::Local(l) = root.kind else {
-                    return Err("an assignment's target isn't a local or a part of one".to_string());
-                };
-                local(l, &[LocalKind::Var])?;
+                match root.kind {
+                    ExprKind::Local(l) => {
+                        local(l, &[LocalKind::Var])?;
+                    }
+                    // A module-level `var` is a number or a `bool`: it has no parts.
+                    ExprKind::Global(_) if std::ptr::eq(root, target) => (),
+                    _ => return Err("an assignment's target isn't a variable or a part of one".to_string()),
+                }
                 if target.ty != value.ty {
-                    return Err(format!("assignment to {l} has the wrong type"));
+                    return Err("an assignment has the wrong type".to_string());
                 }
                 self.expr(f, target)?;
                 self.expr(f, value)
@@ -1688,6 +1721,10 @@ impl Verifier<'_> {
             ExprKind::Local(l) => match f.locals.get(*l) {
                 Some(local) if local.ty == e.ty => Ok(()),
                 _ => Err(format!("bad use of {l}")),
+            },
+            ExprKind::Global(g) => match self.hir.globals.get(*g) {
+                Some(global) if global.ty == e.ty => Ok(()),
+                _ => Err(format!("bad use of {g}")),
             },
             ExprKind::Variant { of, variant } => {
                 if self.types.get(e.ty) != Ty::Enum(*of) || variant.index() >= self.types.enum_def(*of).variants.len() {

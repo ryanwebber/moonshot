@@ -438,6 +438,7 @@ impl<'a> Analysis<'a> {
             | Stmt::TestEnd { .. }
             | Stmt::Fail { .. }
             | Stmt::Alarm { .. }
+            | Stmt::StoreGlobal { .. }
             | Stmt::Request { .. } => {}
         }
     }
@@ -457,6 +458,8 @@ impl<'a> Analysis<'a> {
         let repr = || self.types.get(dst).num().expect("the MIR verifier checked this is a number");
         match *rv {
             Rvalue::Use(op) => self.operand(env, op),
+            // Another job may have stored any value of its type.
+            Rvalue::Global(_) => full,
             // TIME2 and TIME1 count up from zero, 28 bits of centiseconds.
             Rvalue::Now => Interval {
                 lo: 0,
@@ -795,7 +798,7 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
         Rvalue::Binary { mode, .. } => mode.guard().map(|g| (Check::Overflow, g)).into_iter().collect(),
         Rvalue::Div { guard, .. } => vec![(Check::DivideByZero, guard), (Check::Quotient, guard)],
         Rvalue::Convert { guard, .. } => guard.map(|g| (Check::Narrowing, g)).into_iter().collect(),
-        Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } | Rvalue::Now => Vec::new(),
+        Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } | Rvalue::Now | Rvalue::Global(_) => Vec::new(),
     }
 }
 

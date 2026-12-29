@@ -1320,7 +1320,8 @@ built-in it makes, and each header argument with its declaration.
    Every program and the full sweep stay green, which tests the new restart path against all of
    phase 3.
 2. **Several jobs**: the job intrinsics, owners and copies per root, structural yield points
-   (2.4), module-level `var` with one writer and `INHINT` reads, `OnError::Restart` and per-root
+   (2.4), module-level `var` with one writer job and its working copy (no
+   interrupt-level writer yet, so no `INHINT` reads until step 3), `OnError::Restart` and per-root
    `on_error` through the running-root word, with `--on-error` and `// on-error:` removed (2.2),
    `examples/jobs.moon`.
 3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks and the

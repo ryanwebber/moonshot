@@ -11,8 +11,12 @@
 //!
 //! [`check_requests`] is E0904: a save applies stops before starts, so starting and stopping one
 //! job before the same save would read as either order and do only one.
+//!
+//! A module-level `var` has one writer, the root whose code stores to it (E0905, [`Roots::check_writers`]):
+//! that root works on a copy of it and its saves publish the copy, so the others see only what a
+//! save has committed (proposal jobs-and-scheduler, 4.1).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use syntax::{
     Code, Diagnostic, Diagnostics, Span,
@@ -21,7 +25,7 @@ use syntax::{
 
 use crate::{
     analysis::ranges::Facts,
-    hir::{JobId, Request},
+    hir::{GlobalId, JobId, Request},
     mir::{BlockId, Body, BodyId, BodyKind, Const, Mir, Operand, Stmt, Terminator},
     symbol::Interner,
 };
@@ -36,6 +40,8 @@ pub struct Roots {
     pub named: Vec<Vec<usize>>,
     /// What each root's code requests.
     pub requests: Vec<Requests>,
+    /// The module-level `var`s each root's code stores to, each with its first store.
+    pub stores: Vec<BTreeMap<GlobalId, Span>>,
 }
 
 /// Which requests a root's code makes.
@@ -64,6 +70,7 @@ struct Reach {
     bodies: BTreeSet<BodyId>,
     named: BTreeSet<JobId>,
     requests: Requests,
+    stores: BTreeMap<GlobalId, Span>,
 }
 
 fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
@@ -71,6 +78,7 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
         bodies: BTreeSet::new(),
         named: BTreeSet::new(),
         requests: Requests::default(),
+        stores: BTreeMap::new(),
     };
     // An `exit` goes to the arm of every site of its state, but in this root only to those of
     // the `goto … then`s its code reaches: an arm waits here until its caller is reached.
@@ -95,6 +103,9 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
                     match stmt {
                         Stmt::Call { callee, .. } => stack.push(*callee),
                         Stmt::Request { request, .. } => *r.requests.of(*request) = true,
+                        Stmt::StoreGlobal { global, span, .. } => {
+                            r.stores.entry(*global).or_insert(*span);
+                        }
                         _ => {}
                     }
                 }
@@ -141,7 +152,45 @@ impl Roots {
             bodies: jobs.iter().map(|j| r(j).bodies.iter().copied().collect()).collect(),
             named: jobs.iter().map(|j| r(j).named.iter().map(|n| index[n]).collect()).collect(),
             requests: jobs.iter().map(|j| r(j).requests).collect(),
+            stores: jobs.iter().map(|j| r(j).stores.clone()).collect(),
             jobs,
+        }
+    }
+
+    /// The root that stores to `global`, if one does: [`Roots::check_writers`] has kept it to
+    /// one.
+    #[must_use]
+    pub fn writer(&self, global: GlobalId) -> Option<usize> {
+        self.stores.iter().position(|stores| stores.contains_key(&global))
+    }
+
+    /// Whether root `root` stores to any module-level `var`, so that its saves publish them.
+    #[must_use]
+    pub fn writes(&self, root: usize) -> bool {
+        !self.stores[root].is_empty()
+    }
+
+    /// Reports each module-level `var` that the code of two roots stores to (E0905).
+    pub fn check_writers(&self, mir: &Mir, interner: &Interner, diagnostics: &mut Diagnostics) {
+        for (g, global) in mir.globals.iter_enumerated() {
+            let mut writers = self.stores.iter().enumerate().filter_map(|(i, s)| Some((i, *s.get(&g)?)));
+            let (Some((first, at)), Some((second, again))) = (writers.next(), writers.next()) else {
+                continue;
+            };
+            let name = interner.get(global.name);
+            let job = |i: usize| interner.get(mir.jobs[self.jobs[i]].name);
+            diagnostics.emit(
+                Diagnostic::error(
+                    Code::TwoWriters,
+                    format!("`{name}` is stored to by both `{}` and `{}`", job(first), job(second)),
+                    again,
+                    format!("`{}` stores to it here", job(second)),
+                )
+                .with_secondary(at, format!("`{}` stores to it here", job(first)))
+                .with_secondary(global.span, format!("`{name}` is declared here"))
+                .with_note("a module-level `var` has one writer: the others read what its saves commit")
+                .with_help(format!("let one job store to `{name}`: the others can read it")),
+            );
         }
     }
 

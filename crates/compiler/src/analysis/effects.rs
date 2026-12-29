@@ -129,6 +129,7 @@ pub fn is_action(mir: &Mir, stmt: &Stmt) -> bool {
         | Stmt::TestEnd { .. }
         | Stmt::Fail { .. }
         | Stmt::Alarm { .. }
+        | Stmt::StoreGlobal { .. }
         | Stmt::Request { .. } => false,
     }
 }

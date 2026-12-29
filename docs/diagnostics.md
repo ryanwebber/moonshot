@@ -43,7 +43,7 @@ the analyses.
 | E0122 | `Enum::Name` names a variant the enum has | `err_enum_items` |
 | E0123 | An `enum`'s variants have different names | `err_enum_items` |
 | E0124 | A `const` isn't defined in terms of itself, directly or through other `const`s | `err_const_cycle` |
-| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals). A job's `on_error` is an `OnError::` variant | `err_const_value`, `err_job_header` |
+| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals). A module-level `var`'s first value is one too. A job's `on_error` is an `OnError::` variant | `err_const_value`, `err_job_header`, `err_var_value` |
 | E0126 | A record's fields have different names | `err_record_items` |
 | E0127 | `r.f` and `R { f: … }` name a field the record has | `err_record_fields` |
 | E0128 | A record literal gives every field | `err_record_fields` |
@@ -103,7 +103,7 @@ the analyses.
 | E0804 | Only a state can `goto`: a sub runs to completion (semantics 4) | `err_goto_in_sub` |
 | E0805 | `goto` names a state, of the program's: a job's own states only from its block | `err_goto_not_a_state`, `err_job_scope` |
 | E0808 | `goto S(a: x, ..)` keeps the other parameters of the state it is in, so it goes only to that state (semantics 6.2) | `err_goto_rest_other_state` |
-| E0810 | A state's `requires` is repeatable: it reads only the state's parameters and calls only repeatable subs, with no `commit`, `once` call, `$core::start`/`stop` or plain `@asm` (semantics 6.5) | `err_requires_not_repeatable`, `err_requires_request` |
+| E0810 | A state's `requires` is repeatable: it reads only the state's parameters, never a module-level `var`, and calls only repeatable subs, with no `commit`, `once` call, `$core::start`/`stop`, `var` read or plain `@asm` (semantics 6.5) | `err_requires_not_repeatable`, `err_requires_request`, `err_requires_var` |
 | E0811 | A plain `goto` into a state with a `requires` must be proven to meet it, by range analysis or by an `if` around it that tests the same thing; otherwise write `goto S(…) else { … }` (semantics 6.5) | `err_requires_unproven` |
 | E0812 | Every path through a `goto … else` block leaves the state, by `goto` (perhaps to `abort` or `restart`) or `done`. `alarm` records and goes on, so it isn't enough (semantics 6.5) | `err_goto_else_falls_through` |
 | E0813 | A `goto … else` goes to a state with a `requires`: with none, the `else` never runs | `err_goto_else_no_requires` |
@@ -114,6 +114,7 @@ the analyses.
 | E0902 | A job starts in its block's `state start ()`, a state with no parameters, `requires` or `exits`: point 1 of its resume table, which a restart before its first save resumes with nothing | `err_job_start` |
 | E0903 | A `Job` handle is a constant, a `let`, a parameter or an argument: no `var`, record field or `Option` holds one, so the jobs a root can start or stop are the ones its code names (jobs proposal, 2.3) | `err_job_handle` |
 | E0904 | A state doesn't both start and stop one job before the same save: a save applies stops before starts, so the order written isn't the one run (jobs proposal, 3.2) | `err_start_and_stop` |
+| E0905 | A module-level `var` has one writer: the stores to it are all in one job's code, and the other jobs only read what its saves commit (semantics 8.3) | `err_two_writers` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

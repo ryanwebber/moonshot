@@ -7,7 +7,7 @@ use agc::{Op, arith::Words};
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
-    hir::Request,
+    hir::{GlobalId, Request},
     layout::{CADRS, CONSTS, Layout, SLOT_WORDS},
     lir::{self, FrameSlot, Item, Label, Lir, Operand, Row, SlotUse, words_text},
     mir::BodyKind,
@@ -133,6 +133,28 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
             }
         }
     }
+    // Each module-level `var`, and its writer's working copy.
+    for (g, global) in lir.globals.iter_enumerated() {
+        let name = interner.get(global.name);
+        let words = usize::from(global.words);
+        line(
+            &mut job_words,
+            Some(&global_words(g)),
+            &format!("{}\t\t# VAR {name}", erase(words)),
+        );
+        if let Some(row) = global.writer {
+            let writer = lir
+                .jobs
+                .iter()
+                .find(|job| job.row == row)
+                .map_or("", |job| interner.get(job.name));
+            line(
+                &mut job_words,
+                Some(&working_copy(g)),
+                &format!("{}\t\t# {writer}'S COPY OF {name}", erase(words)),
+            );
+        }
+    }
     line(&mut job_tables, Some("JOBTAB"), "EQUALS");
     for job in &lir.jobs {
         let row = job.row.number();
@@ -173,9 +195,27 @@ pub fn emit(lir: &Lir, layout: &Layout, sources: &SourceMap, interner: &Interner
         }
     }
 
+    // The fresh start gives each `var` its first value, under `INHINT`, before `MAIN` starts.
+    let mut proginit = String::new();
+    for (g, global) in lir.globals.iter_enumerated() {
+        let first = (g.index() == 0).then_some("PROGINIT");
+        let value = address(CONSTS, layout.consts[global.init] as usize);
+        if global.words == 2 {
+            line(&mut proginit, first, "EXTEND");
+            line(&mut proginit, None, &format!("DCA\t{value}"));
+            line(&mut proginit, None, &format!("DXCH\t{}", global_words(g)));
+        } else {
+            line(&mut proginit, first, &format!("CAF\t{value}"));
+            line(&mut proginit, None, &format!("TS\t{}", global_words(g)));
+        }
+    }
+    let first = lir.globals.is_empty().then_some("PROGINIT");
+    line(&mut proginit, first, "TCF\tSWRETURN");
+
     format!(
         include_str!("program.agc.in"),
         njobs = n,
+        proginit = proginit,
         job_words = job_words,
         data = data,
         job_tables = job_tables,
@@ -194,6 +234,16 @@ fn erase(words: usize) -> String {
 /// The name of a job's resume word: `Jnnnn` for row nnnn.
 fn resume_word(row: Row) -> String {
     format!("J{:04}", row.number())
+}
+
+/// The name of a module-level `var`'s words: `GVnnnn` for the nnnn-th.
+fn global_words(g: GlobalId) -> String {
+    format!("GV{:04}", g.index() + 1)
+}
+
+/// The name of the writer's working copy of a `var`: `GWnnnn`.
+fn working_copy(g: GlobalId) -> String {
+    format!("GW{:04}", g.index() + 1)
 }
 
 /// The name of a job's request words of a kind: `RQSnnnn` for its starts, `RQTnnnn` its stops.
@@ -317,6 +367,8 @@ impl Emitter<'_> {
             Operand::Cadr(label) => address(CADRS, self.layout.cadrs[label] as usize),
             Operand::ResumeWord(row) => resume_word(*row),
             Operand::Request { row, request, word } => address(&request_words(*row, *request), usize::from(*word)),
+            Operand::Global { global, word } => address(&global_words(*global), usize::from(*word)),
+            Operand::WorkingCopy { global, word } => address(&working_copy(*global), usize::from(*word)),
         }
     }
 }

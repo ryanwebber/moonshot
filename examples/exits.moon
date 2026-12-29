@@ -42,7 +42,7 @@
 //         examples/exits.moon:77:5 in descent, reads `alt` in place
 //       wait:
 //         examples/exits.moon:99:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
-//     Erasable: 76 of 633 words: 37 in workspaces, 20 for jobs, 19 for tests
+//     Erasable: 76 of 633 words: 37 in workspaces, 20 for jobs, 0 for vars, 19 for tests
 //
 // The examples test checks this report is still what the compiler says.
 

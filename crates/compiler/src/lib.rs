@@ -300,6 +300,12 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
 
     // The backend.
     let roots = analysis::roots::Roots::find(mir, &facts);
+    roots.check_writers(mir, &c.interner, &mut c.diagnostics);
+    if c.has_errors() {
+        c.facts = Some(facts);
+        c.roots = Some(roots);
+        return;
+    }
     let yields = analysis::yields::Yields::find(mir, &facts, &roots, &c.interner, &mut c.diagnostics);
     let lowered = lower::lower(
         mir,
@@ -333,8 +339,8 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
                 format!("`{}`'s workspace is the first that doesn't fit", c.interner.get(body.name)),
             )
             .with_note(format!(
-                "{} words in workspaces, {} for jobs, {} for tests; nothing overlays workspaces yet",
-                erasable.workspaces, erasable.jobs, erasable.tests
+                "{} words in workspaces, {} for jobs, {} for `var`s, {} for tests; nothing overlays workspaces yet",
+                erasable.workspaces, erasable.jobs, erasable.vars, erasable.tests
             )),
         );
         c.lir = Some(lir);

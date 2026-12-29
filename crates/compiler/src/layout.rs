@@ -34,6 +34,8 @@ pub struct Erasable {
     pub jobs: u32,
     /// Every state's and sub's workspace, arms' and waits' too.
     pub workspaces: u32,
+    /// Each module-level `var`, and its writer's working copy of it.
+    pub vars: u32,
 }
 
 impl Erasable {
@@ -49,12 +51,17 @@ impl Erasable {
             tests: Self::TESTS,
             jobs: jobs * (3 + SLOT_WORDS) + 1 + lir.jobs.iter().map(|job| lir.requests_of(job)).sum::<u32>(),
             workspaces: lir.instances.iter().map(|body| body.frame.words()).sum(),
+            vars: lir
+                .globals
+                .iter()
+                .map(|g| u32::from(g.words) * (1 + u32::from(g.writer.is_some())))
+                .sum(),
         }
     }
 
     #[must_use]
     pub fn total(&self) -> u32 {
-        self.tests + self.jobs + self.workspaces
+        self.tests + self.jobs + self.vars + self.workspaces
     }
 
     /// The first instance whose workspace doesn't fit, if one doesn't: workspaces go in instance
@@ -62,7 +69,7 @@ impl Erasable {
     #[must_use]
     pub fn first_past_the_end(lir: &Lir) -> Option<InstanceId> {
         let before = Self::of(lir);
-        let mut used = before.tests + before.jobs;
+        let mut used = before.tests + before.jobs + before.vars;
         lir.instances.iter_enumerated().find_map(|(id, body)| {
             used += body.frame.words();
             (used > Self::AVAILABLE).then_some(id)

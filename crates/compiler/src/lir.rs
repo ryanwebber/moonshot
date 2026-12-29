@@ -13,7 +13,7 @@ use syntax::{Span, define_id, index::IndexVec};
 use crate::{
     TEST_WORDS,
     analysis::roots::Requests,
-    hir::{self, Request},
+    hir::{self, GlobalId, Request},
     mir::BodyKind,
     mir::{BlockId, BodyId, SlotId},
     symbol::{Interner, Symbol},
@@ -32,6 +32,20 @@ pub struct Lir {
     /// Constants, in fixed memory: each distinct word or pair of words once. A `dp`'s pair is
     /// one constant, for the double-word instructions; a single word of it is another.
     pub consts: IndexVec<ConstId, Words>,
+    /// The module-level `var`s, as HIR numbers them.
+    pub globals: IndexVec<GlobalId, Global>,
+}
+
+/// A module-level `var`'s words, and its writer's working copy of them (proposal
+/// jobs-and-scheduler, 4.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Global {
+    pub name: Symbol,
+    pub words: u8,
+    /// Its first value, which the fresh start (`PROGINIT`) gives it.
+    pub init: ConstId,
+    /// The row of the job that stores to it, which has a working copy, if one does.
+    pub writer: Option<Row>,
 }
 
 impl Lir {
@@ -282,6 +296,19 @@ pub enum Operand {
     Cadr(Label),
     /// A job's resume word, which only a save routine writes.
     ResumeWord(Row),
+    /// Word `word` of a module-level `var`: what its writer's saves have committed, which the
+    /// other jobs read. Only its writer's save routines write it.
+    Global {
+        global: GlobalId,
+        word: u8,
+    },
+    /// Word `word` of the writer's working copy of a module-level `var`, which its code reads and
+    /// writes. Each of its states' entries loads it from the `var`, so a restart drops what the
+    /// body stored since.
+    WorkingCopy {
+        global: GlobalId,
+        word: u8,
+    },
     /// Word `word` of the requests of a kind that the job of `row` has made since its state's
     /// entry, a bit for each row (see [`request_bit`]). The state's entry clears them, its code
     /// sets bits, and its save routines apply them.
@@ -399,6 +426,8 @@ impl fmt::Display for Operand {
             Operand::TestWord(n) => write!(f, "TESTW{n}"),
             Operand::Cadr(label) => write!(f, "CADR({label})"),
             Operand::ResumeWord(row) => write!(f, "JWORD({})", row.number()),
+            Operand::Global { global, word } => write!(f, "{global}+{word}"),
+            Operand::WorkingCopy { global, word } => write!(f, "COPY({global})+{word}"),
             Operand::Request { row, request, word } => {
                 let kind = match request {
                     Request::Start => "STARTS",
@@ -490,6 +519,22 @@ impl Lir {
                 let _ = writeln!(out, "    {} -> {label}", point.number());
             }
         }
+        if !self.globals.is_empty() {
+            out.push_str("globals:\n");
+        }
+        for (g, global) in self.globals.iter_enumerated() {
+            let writer = match global.writer {
+                Some(row) => format!(", written by {row}"),
+                None => String::new(),
+            };
+            let _ = writeln!(
+                out,
+                "  {g} {}: {} words = {}{writer}",
+                interner.get(global.name),
+                global.words,
+                global.init
+            );
+        }
         out.push_str("consts:\n");
         for (k, value) in self.consts.iter_enumerated() {
             let _ = writeln!(out, "  {k} = {}", words_text(*value));
@@ -509,6 +554,19 @@ impl Lir {
         for (job, row) in self.jobs.iter().zip(1..) {
             if job.row != Row(row) {
                 errors.push(program_wide(format!("{} is in the job table's row {row}", job.row)));
+            }
+        }
+        for (g, global) in self.globals.iter_enumerated() {
+            let fits = match self.consts.get(global.init) {
+                Some(Words::Single(_)) => global.words == 1,
+                Some(Words::Double(_)) => global.words == 2,
+                None => false,
+            };
+            if !fits {
+                errors.push(program_wide(format!("{g}'s first value isn't a constant of its words")));
+            }
+            if global.writer.is_some_and(|row| !self.jobs.iter().any(|job| job.row == row)) {
+                errors.push(program_wide(format!("{g}'s writer isn't a job")));
             }
         }
         // Each label is defined once, in the body it belongs to.
@@ -578,6 +636,22 @@ impl Lir {
                             && *row != body.row
                         {
                             errors.push(fail(format!("`{op} {operand}`, another job's requests")));
+                        }
+                        // A `var` changes only at its writer's saves, from the working copy only
+                        // its writer has.
+                        let writer = |g: &GlobalId| self.globals.get(*g).and_then(|g| g.writer);
+                        if let Operand::WorkingCopy { global, .. } = operand
+                            && writer(global) != Some(body.row)
+                        {
+                            errors.push(fail(format!("`{op} {operand}`, another job's working copy")));
+                        }
+                        if let Operand::Global { global, .. } = operand
+                            && op.writes_operand()
+                            && (writer(global) != Some(body.row) || !in_save(&items[..i]))
+                        {
+                            errors.push(fail(format!(
+                                "`{op} {operand}`, but only its writer's save routines write a `var`"
+                            )));
                         }
                         if let Operand::Cadr(label) = operand
                             && !matches!(label, Label::Save(..))
@@ -650,6 +724,13 @@ impl Lir {
             (OperandKind::Erasable | OperandKind::Memory, Operand::ResumeWord(row)) => {
                 words == 1 && self.jobs.iter().any(|job| job.row == *row)
             }
+            (OperandKind::Erasable | OperandKind::Memory, Operand::Global { global, word }) => {
+                self.globals.get(*global).is_some_and(|g| word + words <= g.words)
+            }
+            (OperandKind::Erasable | OperandKind::Memory, Operand::WorkingCopy { global, word }) => self
+                .globals
+                .get(*global)
+                .is_some_and(|g| g.writer.is_some() && word + words <= g.words),
             (OperandKind::Erasable | OperandKind::Memory, Operand::Request { row, request, word }) => {
                 let makes = |job: &Job| match request {
                     Request::Start => job.requests.start,

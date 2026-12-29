@@ -115,6 +115,10 @@ Item: Item = {
         kind: ItemKind::Const { name, ty, value },
         span: Span::new(file, lo, hi),
     },
+    <lo:@L> "var" <name:Ident> ":" <ty:TypeRef> "=" <value:Expr> ";" <hi:@R> => Item {
+        kind: ItemKind::Var { name, ty, value },
+        span: Span::new(file, lo, hi),
+    },
     <lo:@L> "enum" <name:Ident> "{" <first:Ident> <mut variants:("," <Ident>)*> ","? "}" <hi:@R> => Item {
         kind: ItemKind::Type { name, def: TypeDef::Enum({ variants.insert(0, first); variants }) },
         span: Span::new(file, lo, hi),
