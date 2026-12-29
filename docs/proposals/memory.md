@@ -281,24 +281,21 @@ States are never shared: their parameters are restart-live per job.
 
 A job's 16-word slot is 47% of today's program erasable. Its core set (12 words: `MPAC` to
 `MPAC+7`, `LOC`, `BANKSET` and the `PUSHLOC` pair) is Luminary's, which pre-empted jobs inside
-interpretive code. Here a job yields only at state entries and loop heads, where compiled code
-holds nothing in A, L, Q or `MPAC` (`CHANG1` already loses A, L and Q). So a compiled job needs
-`LOC` and `BANKSET` (2 words) and its wake entry (4): **6 words**, saving 10 a job (1780 words over
-today's programs, 30% of all program erasable). `JOBTAB` gives each row's slot size, and
-`JOBIN`/`JOBOUT` copy the core set only for a job that needs it. Step 4.5 (interpreter work areas)
-decides whether a job running interpretive code needs `MPAC` across a yield; the compiler knows
-where its yields are, so it can keep that to the jobs that do.
+interpretive code. Compiled code yields only at state entries and loop heads, where it holds
+nothing in A, L, Q or `MPAC` (`CHANG1` already loses A, L and Q). So a job that never reaches
+interpretive code needs `LOC` and `BANKSET` (2 words) and its wake entry (4): **6 words**, saving
+10 a job (1780 words over today's programs, 30% of all program erasable). A job that reaches
+interpretive code keeps the full 16: the interpreter can switch jobs between any two ops (`DANZIG`
+tests `NEWJOB`), with a value in `MPAC` and `MODE`. `JOBTAB` gives each row's slot size, and
+`JOBIN`/`JOBOUT` copy the core set only for the jobs that have it.
 
 Slots also overlay across programs (rule 5): a slot is dead once its row has ended.
 
 The interpreter area (44 words, the maths proposal) is a separate region that only jobs reaching
-interpretive code get. Nothing in it is live across a save, and if interpretive regions never
-contain a yield, nothing in it is live across a yield either. All of it is then transient, so by
-rule 3 the jobs of one program can share **one** area (each job sets `FIXLOC` to it on entering
-interpretive code), not one area each. The overlay verifier counts the words it addresses
-relative to `FIXLOC` as the area's words. A job whose interpretive code can yield (yields.rs
-finds a yield inside a region) keeps an area of its own, yield-live, which still overlays across
-programs by rule 5.
+interpretive code get. Nothing in it is live across a save, but all of it is yield-live: another
+job can run between any two interpretive ops, and enter interpretive code of its own. So each job
+that reaches interpretive code has an area of its own, overlaid only across programs (rule 5). The
+overlay verifier counts the words a job addresses relative to `FIXLOC` as its area's words.
 
 ### 4.6 Switched erasable
 
