@@ -1,5 +1,4 @@
-//! The overlay verifier on one program: the classes it finds, sharing it allows, and sharing it
-//! refuses, each case a word moved onto another's.
+//! The overlay verifier on one program: sharing it allows, and sharing it refuses, each case a word moved onto another's.
 
 use syntax::{SourceMap, index::Idx};
 
@@ -62,7 +61,7 @@ fn slot(n: usize) -> FrameSlot {
 }
 
 /// Moves `what`'s part to the offset of `onto`'s, then checks.
-fn shared(c: &Compilation, what: (&str, FrameSlot), onto: (&str, FrameSlot)) -> Result<Classes, Vec<VerifyError>> {
+fn shared(c: &Compilation, what: (&str, FrameSlot), onto: (&str, FrameSlot)) -> Result<(), Vec<VerifyError>> {
     let mut frames = c.frames().unwrap().clone();
     let to = frames.workspaces[instance(c, onto.0)].offset(onto.1);
     frames.workspaces[instance(c, what.0)].move_part(what.1, to);
@@ -70,56 +69,12 @@ fn shared(c: &Compilation, what: (&str, FrameSlot), onto: (&str, FrameSlot)) -> 
 }
 
 #[track_caller]
-fn assert_refused(result: Result<Classes, Vec<VerifyError>>, what: &str) {
+fn assert_refused(result: Result<(), Vec<VerifyError>>, what: &str) {
     let errors = result.expect_err("the sharing is refused");
     assert!(
         errors.iter().any(|e| e.what.contains(what)),
         "expected {what:?}, got {errors:#?}"
     );
-}
-
-#[test]
-fn the_classes() {
-    let c = compiled(PROGRAM);
-    let classes = check(c.lir().unwrap(), c.frames().unwrap()).unwrap();
-    let class = |name, s| classes.get(instance(&c, name), s);
-    // Parameters a restart resumes with, and a capture an arm reads after one.
-    assert_eq!(class("settle", slot(0)), Some(Class::RestartLive));
-    assert_eq!(class("main.then.settled", slot(0)), Some(Class::RestartLive));
-    assert_eq!(class("main", slot(0)), Some(Class::RestartLive));
-    // What main's save copies into settle's `n`, which a restart in the save copies again.
-    assert_eq!(class("main", slot(2)), Some(Class::SaveInput));
-    // Gone by the next checkpoint.
-    assert_eq!(class("main", slot(1)), Some(Class::Transient));
-    assert_eq!(class("twice", slot(1)), Some(Class::Transient));
-    assert_eq!(class("twice", FrameSlot::ReturnAddress), Some(Class::Transient));
-}
-
-#[test]
-fn a_yield_makes_a_word_yield_live() {
-    // With another job, the loop's head yields, and `a` is live there.
-    let c = compiled(
-        "
-job OTHER (priority: 10) {
-    state start () {
-        done;
-    }
-}
-
-state main () {
-    let a: int = 3;
-    var i: int = 0;
-    while i < 2 bound 2 {
-        i = i + 1;
-    }
-    $core::start(OTHER);
-    $tests::set_raw(slot: 0, value: a + i);
-    done;
-}
-",
-    );
-    let classes = check(c.lir().unwrap(), c.frames().unwrap()).unwrap();
-    assert_eq!(classes.get(instance(&c, "main"), slot(0)), Some(Class::YieldLive));
 }
 
 #[test]

@@ -42,6 +42,33 @@ fn run_restart_program(file: &str) {
     if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
         swept.check().unwrap_or_else(|e| panic!("{relative}: {e}"));
     }
+    // Where poisoning moved the overlay, the layout that ships is swept too.
+    if !poisoned_layout_ships(&relative, &source) {
+        let swept = sweep::sweep_program(
+            &format!("{name}-sweep-unpoisoned"),
+            &relative,
+            &source,
+            None,
+            Default::default(),
+        );
+        if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
+            swept.check().unwrap_or_else(|e| panic!("{relative} unpoisoned: {e}"));
+        }
+    }
+}
+
+/// Whether `--poison` lays out `source`'s overlay as an unpoisoned build does.
+fn poisoned_layout_ships(relative: &str, source: &str) -> bool {
+    let plain = moonshot::compile_source(relative, source, moonshot::Options::default());
+    let poisoned = moonshot::compile_source(
+        relative,
+        source,
+        moonshot::Options {
+            poison: true,
+            ..moonshot::Options::default()
+        },
+    );
+    plain.frames() == poisoned.frames()
 }
 
 /// Checks `<dir>/<file>.moon`, as `name` in failure messages and the cycles it records.

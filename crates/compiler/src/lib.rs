@@ -405,6 +405,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     placement.apply(&mut lir);
     verified(|| lir.verify());
     verified(|| placement.verify(&lir));
+    // After placement: a far call's return address is two words.
     let frames = Frames::overlaid(&lir, &layout::overlay::captures(mir), options.mutation);
     if let Some(past) = Erasable::first_past_the_end(&lir, &frames) {
         let erasable = Erasable::of(&lir, &frames);

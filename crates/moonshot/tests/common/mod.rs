@@ -138,9 +138,12 @@ pub fn check_program_with(
                 .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
         };
     // The runs are poisoned (memory.md 5): a word the overlay gave two owners that one still
-    // needed reads as poison. Unpoisoned code lays out its own way, so under `MOONSHOT_SWEEP=full`
-    // the program runs unpoisoned too.
-    if std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full") {
+    // needed reads as poison. Poisoning adds code, so placement can make a different call far,
+    // which gives its return address two words and lays the overlay out another way: then the
+    // program runs unpoisoned too, so that the layout that ships is run. Under
+    // `MOONSHOT_SWEEP=full` it always does.
+    let poisoned = moonshot::compile_source(relative, source, moonshot::Options { poison: true, ..options });
+    if poisoned.frames() != compilation.frames() || std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full") {
         run_checked(
             &format!("{name}-unpoisoned"),
             assembly,
@@ -149,7 +152,6 @@ pub fn check_program_with(
             &|o| plan.check_run(o),
         )?;
     }
-    let poisoned = moonshot::compile_source(relative, source, moonshot::Options { poison: true, ..options });
     let usage = poisoned.fixed_usage();
     let assembly = poisoned
         .assembly()

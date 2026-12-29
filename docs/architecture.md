@@ -650,8 +650,9 @@ build, release too, after the workspaces get their offsets in `FRAMES`: it works
 final LIR alone which workspace words are live where, counting what a restart, a save routine or
 a yield reads, and refuses two words at one offset that are live at once, or in different
 contexts. `Options::poison` (`--poison`) writes `52525` at each body's entry over each word of its
-workspace not live there; it runs before placement, which counts its code. The programs test runs
-every program poisoned, and its restart sweeps too; under `MOONSHOT_SWEEP=full` it also runs each
+workspace not live there; it runs before placement, which counts its code, so it can move the
+overlay: where it does, the programs test runs, and sweeps, the unpoisoned build as well. The programs test runs
+every program poisoned, and its restart sweeps too; under `MOONSHOT_SWEEP=full` it also runs every
 program unpoisoned.
 
 **3. Differential testing against the reference model.** `agc::arith` is a precise Rust model of

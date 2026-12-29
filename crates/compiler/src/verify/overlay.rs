@@ -23,10 +23,7 @@
 //! What a call into the runtime reads, writes and whether it returns is the runtime's contract
 //! ([`call`]), from runtime/interface.moon and the code in runtime/.
 
-use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    fmt,
-};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use agc::{Word, arith::Words, isa::Op, runtime::Symbol};
 use syntax::index::IndexVec;
@@ -38,55 +35,18 @@ use crate::{
     mir::BodyKind,
 };
 
-/// What a workspace word holds across, from least to most: the classes of memory.md 4.1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Class {
-    /// Live only between instructions with no yield, restart or save between.
-    Transient,
-    /// Live across a yield: another job runs while it holds its value.
-    YieldLive,
-    /// Live at a save routine's entry: what the routine copies, which a restart in it reads again.
-    SaveInput,
-    /// Live at a state's entry or a task's start, where a restart resumes.
-    RestartLive,
-}
-
-impl fmt::Display for Class {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Class::Transient => "transient",
-            Class::YieldLive => "yield-live",
-            Class::SaveInput => "save input",
-            Class::RestartLive => "restart-live",
-        })
-    }
-}
-
-/// Each workspace part's class: the most any of its words needs. A part no code reaches has none.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Classes {
-    pub of: HashMap<(InstanceId, FrameSlot), Class>,
-}
-
-impl Classes {
-    #[must_use]
-    pub fn get(&self, instance: InstanceId, slot: FrameSlot) -> Option<Class> {
-        self.of.get(&(instance, slot)).copied()
-    }
-}
-
-/// Checks `frames` against `lir`'s code; on success, what each part holds across.
-pub fn check(lir: &Lir, frames: &Frames) -> Result<Classes, Vec<VerifyError>> {
+/// Checks `frames` against `lir`'s code.
+pub fn check(lir: &Lir, frames: &Frames) -> Result<(), Vec<VerifyError>> {
     let owners = Owners::new(lir, frames);
     let graph = Graph::build(lir, &owners)?;
     let restarts = restarts(lir, &graph);
     let live = liveness(&graph, &owners, &restarts);
     let errors = interference(lir, &graph, &owners, &live);
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-    Ok(classes(&graph, &owners, &live))
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
+
+/// A request mask's bits are below the sign bit, so a mask is never negative.
+const _: () = assert!(crate::lir::REQUEST_BITS < 15);
 
 /// The value [`poison`] writes: `52525`, outside every ranged type's range (`int`'s maximum is
 /// `37777`), with its bits alternating so that a word read as half of a pair shows too.
@@ -262,13 +222,6 @@ impl Set {
             *a |= if i == 0 { b & !((1 << REGISTERS) - 1) } else { *b };
         }
     }
-
-    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0
-            .iter()
-            .enumerate()
-            .flat_map(|(i, &bits)| (0..64).filter(move |b| bits & (1 << b) != 0).map(move |b| i * 64 + b))
-    }
 }
 
 /// What a call into the runtime does, as far as the code around it can tell (memory.md 4.3,
@@ -409,8 +362,6 @@ struct Graph {
     nodes: Vec<Node>,
     /// Each state's and `run`'s entry.
     roots: HashMap<InstanceId, NodeId>,
-    /// Each save routine's entry, in each copy that calls it.
-    routines: BTreeSet<NodeId>,
 }
 
 impl Graph {
@@ -425,7 +376,6 @@ impl Graph {
             nodes: Vec::new(),
             work: Vec::new(),
             saves: HashMap::new(),
-            routines: BTreeSet::new(),
             roots: HashMap::new(),
             errors: Vec::new(),
         };
@@ -448,7 +398,6 @@ impl Graph {
         Ok(Graph {
             nodes: b.nodes.into_iter().map(|(_, n)| n).collect(),
             roots: b.roots,
-            routines: b.routines,
         })
     }
 }
@@ -464,7 +413,6 @@ struct Builder<'a> {
     work: Vec<NodeId>,
     /// Each save routine's return, by its label, in the copy of the body that has it.
     saves: HashMap<(usize, Label), NodeId>,
-    routines: BTreeSet<NodeId>,
     /// Each state's and `run`'s entry, made before any edge.
     roots: HashMap<InstanceId, NodeId>,
     errors: Vec<VerifyError>,
@@ -508,23 +456,38 @@ impl Builder<'_> {
 
     fn at(&mut self, copy: usize, label: Label) -> Option<NodeId> {
         let instance = self.copies[copy].instance;
-        let item = *self.codes[instance].labels.get(&label)?;
+        let Some(&item) = self.codes[instance].labels.get(&label) else {
+            self.fail(instance, format!("goes to {label:?}, which isn't in it"));
+            return None;
+        };
         Some(self.node(copy, item))
     }
 
-    /// The instruction after item `item`, past any labels and data.
+    /// The instruction after item `item`, past any labels and data: code that goes on past its
+    /// body's last instruction is refused.
     fn next(&mut self, copy: usize, item: usize) -> Option<NodeId> {
-        let items = &self.lir.instances[self.copies[copy].instance].items;
-        let next = (item + 1..items.len()).find(|&i| matches!(items[i], Item::Insn { .. }))?;
+        let instance = self.copies[copy].instance;
+        let items = &self.lir.instances[instance].items;
+        let Some(next) = (item + 1..items.len()).find(|&i| matches!(items[i], Item::Insn { .. })) else {
+            self.fail(instance, format!("item {item} goes on past the body's end"));
+            return None;
+        };
         Some(self.node(copy, next))
     }
 
     /// The instruction `words` words past the start of item `item`. A skip into the middle of an
-    /// extended instruction would run its second word as another instruction; lowering never
-    /// lets one happen (a skip that can happen lands on a `TCF` or a call), so there is none.
+    /// extended instruction would run its second word as another instruction, and one into data
+    /// or past the body would run what isn't code: each is refused.
     fn skip(&mut self, copy: usize, item: usize, words: u32) -> Option<NodeId> {
-        let code = &self.codes[self.copies[copy].instance];
-        let target = *code.by_word.get(&(code.at[item] + words))?;
+        let instance = self.copies[copy].instance;
+        let code = &self.codes[instance];
+        let Some(&target) = code.by_word.get(&(code.at[item] + words)) else {
+            self.fail(
+                instance,
+                format!("item {item} can skip {words} words, which isn't to an instruction"),
+            );
+            return None;
+        };
         Some(self.node(copy, target))
     }
 
@@ -579,6 +542,12 @@ impl Builder<'_> {
         };
         let (op, operand) = (*op, operand.clone());
         let [m, m2] = self.owners.of(op, &operand);
+        if op.is_double() && m.is_some() && m2.is_none() {
+            self.fail(
+                instance,
+                format!("`{op:?} {operand}` names a workspace word with no second word"),
+            );
+        }
         let mut node = Node {
             instance,
             item,
@@ -720,7 +689,6 @@ impl Builder<'_> {
                             self.fail(instance, format!("two saves call {routine}"));
                         }
                         if let Some(entry) = self.at(copy, routine) {
-                            self.routines.insert(entry);
                             node.succ.push((entry, Edge::Save));
                         }
                     }
@@ -784,8 +752,10 @@ impl Builder<'_> {
                 ),
             },
             (Op::Ccs, operand) => {
-                // A request word and `NEWJOB` are never negative: `CCS` goes on to the next word
-                // or skips one.
+                // A request word and `NEWJOB` are never negative, so `CCS` goes on to the next
+                // word or skips one: a request mask has bits only below the sign
+                // (asserted at the top), a select's word is a row plus one, and
+                // `NEWJOB` is the runtime's, a job's address or zero (memory.md 4.3's contract).
                 let words: &[u32] = if matches!(operand, Operand::Request { .. } | Operand::Runtime(Symbol::Newjob)) {
                     &[1, 2]
                 } else {
@@ -799,7 +769,10 @@ impl Builder<'_> {
             (Op::Ts, operand) => {
                 // On overflow `TS` skips the next word. A that the instruction just before (with
                 // no label between, where another path could come in) loaded from memory holds
-                // 15 bits, so can't have overflowed.
+                // 15 bits, so can't have overflowed. Otherwise the skip is followed where it lands
+                // on code. Where it doesn't (past the body, or into a check's code word), range
+                // analysis removed the overflow guard: that the sum fits is its claim, which this
+                // pass doesn't repeat; `--verify-analyses` keeps the guard and tests it.
                 let to = next(self);
                 flow(&mut node, to);
                 let loaded = matches!(
@@ -810,8 +783,11 @@ impl Builder<'_> {
                     })
                 );
                 if !loaded {
-                    let to = self.skip(copy, item, 2);
-                    flow(&mut node, to);
+                    let code = &self.codes[instance];
+                    if code.by_word.contains_key(&(code.at[item] + 2)) {
+                        let to = self.skip(copy, item, 2);
+                        flow(&mut node, to);
+                    }
                 }
                 if let Operand::ResumeWord(row) = operand {
                     node.commits = Some(self.commits(instance, item, *row));
@@ -836,8 +812,9 @@ impl Builder<'_> {
 
     /// The restart points `TS` of `row`'s resume word at `item` commits: the entry of the point
     /// the `CAF` before it loads, none for 0, or any of the job's if it isn't a constant.
-    fn commits(&self, instance: InstanceId, item: usize, row: Row) -> BTreeSet<NodeId> {
+    fn commits(&mut self, instance: InstanceId, item: usize, row: Row) -> BTreeSet<NodeId> {
         let Some(job) = self.lir.jobs.iter().find(|job| job.row == row) else {
+            self.fail(instance, format!("writes the resume word of {row:?}, which is no job's"));
             return BTreeSet::new();
         };
         let point = match self.prev(instance, item) {
@@ -852,10 +829,22 @@ impl Builder<'_> {
             Some(k) => job.resume.iter().filter(|(p, _)| p.number() == k).map(|(_, l)| l).collect(),
             None => job.resume.iter().map(|(_, l)| l).collect(),
         };
-        entries
-            .into_iter()
-            .filter_map(|l| self.roots.get(&entry_of(l)).copied())
-            .collect()
+        if let Some(k) = point.filter(|&k| k != 0 && entries.is_empty()) {
+            self.fail(instance, format!("commits point {k}, which isn't one of its job's"));
+        }
+        let mut commits = BTreeSet::new();
+        for label in entries {
+            match self.roots.get(&entry_of(label)) {
+                Some(&n) => {
+                    commits.insert(n);
+                }
+                None => self.fail(
+                    instance,
+                    format!("commits a point that resumes at {label:?}, which has no code"),
+                ),
+            }
+        }
+        commits
     }
 }
 
@@ -1060,40 +1049,6 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live) -> Vec<V
         }
     }
     errors
-}
-
-fn classes(graph: &Graph, owners: &Owners, live: &Live) -> Classes {
-    let mut class = vec![Class::Transient; owners.len()];
-    let mut seen = vec![false; owners.len()];
-    let raise = |set: &Set, to: Class, class: &mut Vec<Class>| {
-        for o in set.iter().filter(|&o| o >= REGISTERS) {
-            class[o] = class[o].max(to);
-        }
-    };
-    for (i, node) in graph.nodes.iter().enumerate() {
-        for o in node.reads.iter().chain(&node.writes).chain(node.swaps.iter().map(|(_, m)| m)) {
-            seen[*o] = true;
-        }
-        if node.yields {
-            raise(&live.outs[i], Class::YieldLive, &mut class);
-        }
-    }
-    for &r in &graph.routines {
-        raise(&live.ins[r], Class::SaveInput, &mut class);
-    }
-    for &r in graph.roots.values() {
-        raise(&live.ins[r], Class::RestartLive, &mut class);
-    }
-    let mut classes = Classes::default();
-    for o in REGISTERS..owners.len() {
-        let (instance, slot, _, _) = owners.words[o - REGISTERS];
-        let held = class[o] > Class::Transient;
-        if seen[o] || held {
-            let c = classes.of.entry((instance, slot)).or_insert(class[o]);
-            *c = (*c).max(class[o]);
-        }
-    }
-    classes
 }
 
 #[cfg(test)]

@@ -326,7 +326,25 @@ bodies' parts interfere when a chain joins them or one names the other's part, w
 keeps its inputs from the target's parameters. A capture, a slot in any body's `in_place` list
 (arm captures, the handed-on `$site`), interferes with everything in its context rather than only
 with what can run while it's live. Rules 3 and 5 are 4m-3: each job context has a region of its
-own. One fix the verifier forced: a tagged `None` now writes its payload's words as zero, since a
+own, and the verifier refuses any word shared across contexts, since it doesn't yet model a job
+switch; it computes no classes either, only liveness, which is all rules 1, 2 and 4 need. 4m-3
+adds both, with the yield-live mutation.
+
+Only workspaces, the parts in `FRAMES`, are overlaid, and only they are verified. Everything else
+the compiler allocates has words of its own that nothing shares: module-level `var`s and their
+working copies (a task's copies are save inputs), the staging words (`Request`, `ArmDue`), `JWORD`
+and the rest of a job's row, the test words, and the scheduler's and runtime's words. There is no
+interpretive or `FIXLOC` area yet. Moving any of these into `FRAMES` means the verifier covering it
+first. An arm's parameters read in place are the caller's `FRAMES` words, through the caller's
+`SlotRef`: they are captures, so the allocator pins them and the verifier sees their reads.
+
+The overlay is laid out after placement, since a far call's return address takes two words, so
+poisoning's extra code can lay a program out another way. The verifier checks every build, so the
+shipped layout is always proved; where poisoning moved the overlay (ex16_4, ex16_5 and
+fixed_compare today), the programs test also runs, and for a restart program sweeps, the
+unpoisoned build, so the layout that ships is run too.
+
+One fix the verifier forced: a tagged `None` now writes its payload's words as zero, since a
 whole-`Option` copy reads them.
 
 ### 4.3 What the allocator uses, what the verifier checks, what is assumed
@@ -365,6 +383,15 @@ The compiler **assumes**, and says so in the report's trusted list (semantics 12
     stepping by `SLSIZE`, so it moves to per-row slot sizes when slots shrink (4.5).
 - **an `@asm` block** reads and writes only the operands it declares;
 - **the Luminary code** in runtime/ touches only the runtime's words.
+
+*As built (4m-2):* the verifier fails closed on code it can't follow (a transfer to a label not in
+the body, a skip that doesn't land on an instruction, a commit no point of its job's resumes at, a
+double-word op on a workspace's last word). It assumes three things about values it doesn't
+track, each stated beside its code: a request word and `NEWJOB` are never negative, so `CCS` on
+one skips at most one word (a request mask is asserted below the sign; `NEWJOB` is the runtime's
+contract); a `TS` right after a load can't overflow; and a `TS` whose overflow skip wouldn't land
+on code is one whose guard range analysis removed, so it trusts that analysis there, which
+`--verify-analyses` tests.
 
 Those slot writes are why the wake entry is permanent, not overlaid across programs: `ENDROW` on
 an ended row whose wake entry overlays a running row's would unlink the running row's wake, and it
