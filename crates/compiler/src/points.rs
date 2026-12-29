@@ -14,10 +14,12 @@
 //! A job's own states are named for it already (`ROD.hold`). Each job other than `MAIN` has its
 //! own copy of a module's state, named for the job: `ROD::shared.entry`, `ROD::wait.entry`.
 
+use std::collections::HashMap;
+
 use crate::{
     layout::Layout,
     lir::{Item, Label, Lir, Row},
-    mir::{BodyKind, Mir, Terminator},
+    mir::{BodyId, BodyKind, Mir, Terminator},
     symbol::Interner,
 };
 
@@ -30,6 +32,18 @@ pub struct RestartPoint {
 
 #[must_use]
 pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner) -> Vec<RestartPoint> {
+    // The save routines that enter each state are in the bodies of the states that go to it, in
+    // the same job: the same state's copy in another job has its own.
+    let mut saves: HashMap<(Row, BodyId), Vec<Label>> = HashMap::new();
+    for source in lir.instances.iter() {
+        for item in &source.items {
+            if let &Item::Label(label @ Label::Save(_, block)) = item
+                && let Terminator::GotoState { state, .. } = mir.bodies[source.body].blocks[block].term
+            {
+                saves.entry((source.row, state)).or_default().push(label);
+            }
+        }
+    }
     let mut points = Vec::new();
     for (instance, body) in lir.instances.iter_enumerated() {
         if body.kind != BodyKind::State {
@@ -73,22 +87,10 @@ pub fn restart_points(mir: &Mir, lir: &Lir, layout: &Layout, interner: &Interner
             format!("{state}.body"),
             &mut labels.iter().copied().filter(|l| matches!(l, Label::Checkpoint(..))),
         );
-        // The save routines that enter this state are in the bodies of the states that go to it.
-        // The same state's copy in another job has its own.
-        let mut saves = lir
-            .instances
-            .iter()
-            .filter(|source| source.row == body.row)
-            .flat_map(|source| {
-                source.items.iter().filter_map(move |item| match item {
-                    Item::Label(label @ Label::Save(_, block)) => match mir.bodies[source.body].blocks[*block].term {
-                        Terminator::GotoState { state, .. } if state == body.body => Some(*label),
-                        _ => None,
-                    },
-                    _ => None,
-                })
-            });
-        point(format!("{state}.save"), &mut saves);
+        point(
+            format!("{state}.save"),
+            &mut saves.get(&(body.row, body.body)).into_iter().flatten().copied(),
+        );
     }
     points
 }
