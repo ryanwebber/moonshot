@@ -1,25 +1,37 @@
 error[E0136]: `log` is a `Option<Log>`, which is 289 words
- --> tests/programs/err_value_too_long.moon:9:5
-  |
-9 | var log: Option<Log> = None;
-  |     ^^^ more than 255 words
+  --> tests/programs/err_value_too_long.moon:12:5
+   |
+12 | var log: Option<Log> = None;
+   |     ^^^ more than 255 words
 
 error[E0136]: `l` is a `Log`, which is 288 words
-  --> tests/programs/err_value_too_long.moon:11:10
+  --> tests/programs/err_value_too_long.moon:14:10
    |
-11 | sub keep(l: Log) {
+14 | sub keep(l: Log) {
    |          ^ more than 255 words
 
 error[E0136]: `nothing` returns a `Option<Log>`, which is 289 words
-  --> tests/programs/err_value_too_long.moon:14:5
+  --> tests/programs/err_value_too_long.moon:17:5
    |
-14 | sub nothing() -> Option<Log> {
+17 | sub nothing() -> Option<Log> {
    |     ^^^^^^^ more than 255 words
 
-error[E0136]: `copy` is a `Option<Log>`, which is 289 words
-  --> tests/programs/err_value_too_long.moon:19:9
+error[E0136]: this is a `Log`, which is 288 words
+  --> tests/programs/err_value_too_long.moon:22:12
    |
-19 |     let copy = log;
+22 |     return Log { a: b, b: b, c: b, d: b, e: b, f: b }.f.h[2];
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ more than 255 words
+
+error[E0136]: `copy` is a `Option<Log>`, which is 289 words
+  --> tests/programs/err_value_too_long.moon:26:9
+   |
+26 |     let copy = log;
    |         ^^^^ more than 255 words
 
-error: could not compile: 4 errors
+error[E0136]: this is a `Log`, which is 288 words
+  --> tests/programs/err_value_too_long.moon:29:17
+   |
+29 |     let first = Log { a: b, b: b, c: b, d: b, e: b, f: b }.a;
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ more than 255 words
+
+error: could not compile: 6 errors
