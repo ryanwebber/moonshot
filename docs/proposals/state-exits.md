@@ -322,7 +322,7 @@ goto $tests::fail(code: 2);     // e.g. wake_kept.moon's "woke late", instead of
 - `$tests::fail(code:)` ends it as failed, with the code in the run output. A program test fails
   on it whatever its `expect:` lines say.
 - `$tests::set_raw` and `expect:` lines stay, for values the test checks from outside.
-- The harness lines (`restart-at:`, `expect-error:`, `expect-alarm:`, `on-error:`) stay comments,
+- The harness lines (`restart-at:`, `expect-error:`, `expect-alarm:`) stay comments,
   because they tell the harness what to do to the program, which states can't.
 - A program test that ends in `done` stays valid: that's a pass if its `expect:` lines hold.
 

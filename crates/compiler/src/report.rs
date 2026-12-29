@@ -359,7 +359,7 @@ impl Report {
         let e = &self.erasable;
         let _ = writeln!(
             out,
-            "Erasable: {} of {} words: {} in workspaces, {} for jobs, {} for vars, {} for tests",
+            "Erasable: {} of {} words: {} in workspaces, {} for jobs, {} for vars and their working copies, {} for tests",
             e.total(),
             Erasable::AVAILABLE,
             e.workspaces,

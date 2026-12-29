@@ -130,7 +130,7 @@ fn text() {
             it can be 0..32766, and `int` holds -16383..16383
           main.moon:12:12 in f: overflow in `x + y + q + r + w + n` (alarm 03001)
             it can be 0..16483, and `int` holds -16383..16383
-        Erasable: 62 of 633 words: 23 in workspaces, 20 for jobs, 0 for vars, 19 for tests
+        Erasable: 62 of 633 words: 23 in workspaces, 20 for jobs, 0 for vars and their working copies, 19 for tests
           MAIN: 42 words: 23 in workspaces, 19 for the scheduler, 0 for working copies
         "#}
     );
@@ -178,7 +178,7 @@ fn example_16_1() {
         Checks remaining: 1 (2 removed)
           time_to_ground.moon:21:12 in time_to_ground: quotient in `saturate(h / -hdot)` (saturates)
             it can be -536870910..536870910, and `int` holds -16383..16383
-        Erasable: 58 of 633 words: 19 in workspaces, 20 for jobs, 0 for vars, 19 for tests
+        Erasable: 58 of 633 words: 19 in workspaces, 20 for jobs, 0 for vars and their working copies, 19 for tests
           MAIN: 38 words: 19 in workspaces, 19 for the scheduler, 0 for working copies
         "}
     );

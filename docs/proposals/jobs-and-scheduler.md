@@ -710,7 +710,7 @@ semantics 17.3.
   `None`s, since only a program change changes who the writers are.
 - **Requests in the body, effects in the save.** Each root that may make a request has request
   words in its staging area: a start word and a stop word, a bit per row of the job table (one
-  word per 15 jobs); an arm word, a bit per row of the task table, and a due time per task it may
+  word per 14 jobs, leaving the sign bit unused: a choice, so each word is a plain positive mask); an arm word, a bit per row of the task table, and a due time per task it may
   arm; and the program it may select. Which jobs, tasks and programs it may name is the union the
   analysis finds, which sizes the due times and the select word and feeds the checks. Each body
   that can request clears them at its entry, so a restart that runs it again starts clean. A later
@@ -751,9 +751,18 @@ semantics 17.3.
 
 ### 3.3 The lowered save
 
-`COUNTER`'s `start` in 1.3 does `$core::start(CHECKER); goto count;`. The start is on every path
-to the `goto`, with a constant operand, so it needs no request bit and is inlined. The call site
-tests the job's own word, saves, and tests it again:
+`COUNTER`'s `start` in 1.3 does `$core::start(CHECKER); goto count;`. Every start sets its bit in
+the root's start word, which the state's entry cleared, and the save applies it; none is inlined,
+even with a constant operand on every path. The body sets the bit:
+
+```
+        CS      RQS0003         # $core::start(CHECKER): CHECKER's bit into COUNTER's start word
+        MASK    BIT4            # (row 4's bit)
+        AD      RQS0003
+        TS      RQS0003
+```
+
+The call site tests the job's own word, saves, and tests it again:
 
 ```
         INHINT
@@ -768,27 +777,28 @@ tests the job's own word, saves, and tests it again:
         TCF     COUNT           # count's entry
 ```
 
-The routine is straight-line and reads no word it writes, so `REDOSAVS` can run it again from
-the top after a GOJAM, as it runs today's:
+The routine is straight-line, and it tests a word it writes only after an unconditional write of
+it, never before one, so `REDOSAVS` can run it again from the top after a GOJAM, as it runs
+today's:
 
 ```
 SAV3    CAF     TWO             # count's entry, COUNTER's restart point 2
         TS      J0003           # COUNTER's word
-        CA      J0004           # $core::start(CHECKER): JSNEW over a 0
+        CAE     RQS0003         # a start of CHECKER requested?
+        MASK    BIT4
         EXTEND
-        BZF     +2
-        TCF     SWRETURN        # running: it goes on
-        CAF     BIT14           # JSNEW
-        TS      J0004           # CHECKER's word
-        CAF     ONE
-        TS      NEWJOB          # a job started: the next yield looks
+        BZF     +3
+        TC      JOBSTART        # JSNEW over a 0, else nothing; NEWJOB set
+        DEC     4               # CHECKER's row
         TCF     SWRETURN
 ```
 
 A redo that finds CHECKER's word `JSNEW` leaves it: the first pass wrote it, and CHECKER can't
-have run since, so the answer is the same. The runtime's `TC JOBSTART / DEC 4` does the same in
-two words, for a start that isn't inlined. Labels are the compiler's, at most 8 characters
-(yaYUL's limit, layout.rs): `Jnnnn` is row nnnn's resume word, `GnnnnS` a root's staged select.
+have run since, so the answer is the same. Stops go before starts, each through `JOBSTOP`, so a
+row stopped and started in one save, or a job's own row, is tested only after its unconditional
+write. Labels are the compiler's, at most 8 characters
+(yaYUL's limit, layout.rs): `Jnnnn` is row nnnn's resume word, `RQSnnnn` and `RQTnnnn` a root's start and stop words,
+`GnnnnS` a root's staged select.
 
 `CHECKER` is in no program, so there's no program test. `select`'s save, in `BRAKING`'s copy,
 hands the staged program to `SELECTP`, which the compiler emits once from its program table:
@@ -1139,7 +1149,7 @@ the running-root word join them; `NOVAC`, `FINDVAC`, `SPVAC` and `PRIOCHNG` go. 
 adapted/phschngx, RESTARTS_ROUTINE and RESTART_TABLES (360) **go**. FRESH_START_AND_RESTART is
 **rewritten in part**: hardware set-up, `GOJAM`, `ENEMA` and V36 stay; `STARTSUB`'s wiping and
 `GOPROG` are replaced by 4.4's walk. The three abort paths of today, runtime/abort.agc's
-`ABTSTAGE`/`ABTCOMIT`, runtime/check.agc's `CHKFAIL`/`CHKPOL`, and ALARM_AND_ABORT's `POODOO`,
+`ABTSTAGE`/`ABTCOMIT`, runtime/check.agc's `CHKFAIL`, and ALARM_AND_ABORT's `POODOO`,
 are **rewritten** as 4.4's one path. adapted/save and adapted/escalate are kept, per job;
 everything else stays.
 
@@ -1325,10 +1335,9 @@ built-in it makes, and each header argument with its declaration.
    `on_error` through the running-root word, with `--on-error` and `// on-error:` removed (2.2),
    `examples/jobs.moon`.
 
-   As built, step 2 differs from 3.2 and 3.3 in two ways: a request word holds 14 jobs, not 15,
-   so it is never negative; and every start or stop sets its bit and is applied by the save
-   routine, with no inlined form. The bits are cleared at each state entry of a root that makes
-   requests.
+   As built, a request word holds 14 jobs (3.2), and every start or stop sets its bit and is
+   applied by the save routine, with no inlined form (3.3). The bits are cleared at each state
+   entry of a root that makes requests.
 3. **Tasks**: `task`, `Task`, the task intrinsics, `schedule_at`, the interrupt checks and the
    error for a task's `Restart` (2.4), and staged task stores (4.3).
 4. **Programs and abort**: `program`, `Program`, the program table, `$core::select` with `SELECTP`,

@@ -202,7 +202,7 @@ impl Roots {
 }
 
 /// The requests of named jobs a body may make, each with where it's made first.
-type Made = HashMap<(Request, JobId), Span>;
+type Made = BTreeMap<(Request, JobId), Span>;
 
 /// Reports each job that a state may both start and stop by name before one save (E0904). A
 /// call counts as every request its sub may make.

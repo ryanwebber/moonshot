@@ -406,8 +406,8 @@ fn lower_body(
             }
         }
     }
-    // A trap records the analysis's mistake, then goes where the edge went: under `continue` the
-    // program goes on as it would without the analysis. A block the analysis found no path to
+    // A trap records the analysis's mistake, then goes where the edge went: in a job whose
+    // `on_error` is `Continue` the program goes on as it would without the analysis. A block the analysis found no path to
     // isn't compiled, so an edge to one ends the job instead.
     for (label, target, span) in std::mem::take(&mut l.traps) {
         l.place(label);
@@ -831,8 +831,13 @@ impl Lowerer<'_> {
     }
 
     /// In a save routine, applies the requests the state made: each stop, then each start, of the
-    /// rows the root names (proposal jobs-and-scheduler, 3.2). It reads only the request words,
-    /// which no save writes, so a redone save applies the same ones.
+    /// rows the root names (proposal jobs-and-scheduler, 3.2). `JOBSTART` and `JOBSTOP` test job
+    /// words the same routine may have written already: its own resume word, its own row after
+    /// a stop of itself, a row it stopped before it starts it. A redone save still gets the same
+    /// answer, because each such write comes before the test and is unconditional (it depends on
+    /// nothing the routine tests), and a call's own write leaves what a second call would write
+    /// (JSNEW stays JSNEW, 0 stays 0). Keep that order: a write that came after a test of its
+    /// word, or that depended on one, would make a redo answer differently.
     fn apply_requests(&mut self, span: Span) {
         let made = self.program.roots.requests[self.root];
         for (request, makes, call) in [

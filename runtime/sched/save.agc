@@ -6,8 +6,9 @@
 #		shares, as interrupts don't nest.
 #
 #		The save routine is the program's: straight-line, entered through
-#		SWCALL under INHINT, ending at SWRETURN, and reading no word it
-#		writes, so REDOSAVS can run it again from the top after a GOJAM
+#		SWCALL under INHINT, ending at SWRETURN. It tests a word it
+#		writes only after an unconditional write of it, never before
+#		one, so REDOSAVS can run it again from the top after a GOJAM
 #		and get the same answer. It may call JOBSTART, JOBSTOP, JOBWAKE
 #		(sched.agc), TASKARM, TASKAT and TASKDSRM (timers.agc). A job's save that
 #		completes zeroes its restart count: it is progress. A save REDOSAVS

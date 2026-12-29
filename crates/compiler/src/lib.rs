@@ -338,7 +338,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
                 format!("`{}`'s workspace is the first that doesn't fit", c.interner.get(body.name)),
             )
             .with_note(format!(
-                "{} words in workspaces, {} for jobs, {} for `var`s, {} for tests; nothing overlays workspaces yet",
+                "{} words in workspaces, {} for jobs, {} for `var`s and their working copies, {} for tests; nothing overlays workspaces yet",
                 erasable.workspaces, erasable.jobs, erasable.vars, erasable.tests
             ))
             .with_note(format!(

@@ -645,7 +645,7 @@ pub enum ExprKind {
 }
 
 /// What a `$core::` request asks of a job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Request {
     /// `$core::start(J)`: J begins at its `start` unless it's running.
     Start,

@@ -4,7 +4,7 @@ error[E0818]: the program needs 641 words of erasable, and it has 633
 310 | state s (
     |       ^ `s`'s workspace is the first that doesn't fit
     |
-    = note: 602 words in workspaces, 20 for jobs, 0 for `var`s, 19 for tests; nothing overlays workspaces yet
+    = note: 602 words in workspaces, 20 for jobs, 0 for `var`s and their working copies, 19 for tests; nothing overlays workspaces yet
     = note: by job: `MAIN` 621 words
 
 error: could not compile: 1 error
