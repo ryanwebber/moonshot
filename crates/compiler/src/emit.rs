@@ -27,7 +27,10 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
         };
         let place = sources.location(body.span);
 
-        let _ = writeln!(data, "\n# WORKSPACE :: {what} {} ({place})", interner.get(body.name));
+        data.push('\n');
+        let start = data.len();
+        let _ = write!(data, "# WORKSPACE :: {what} {} ({place})", interner.get(body.name));
+        end_line(&mut data, start);
         let ws = &layout.workspaces[id];
         // Each part of the frame, with how many words it takes.
         let mut parts = Vec::new();
@@ -56,7 +59,10 @@ pub fn emit(lir: &Lir, layout: &Layout, on_error: OnError, sources: &SourceMap, 
             line(&mut data, label, &format!("{erase}\t\t# {what} (+{})", ws.offset(*slot)));
         }
 
-        let _ = writeln!(code, "\n# {what} {} ({place})", interner.get(body.name));
+        code.push('\n');
+        let start = code.len();
+        let _ = write!(code, "# {what} {} ({place})", interner.get(body.name));
+        end_line(&mut code, start);
         e.items(&mut code, &body.items);
     }
 
@@ -184,12 +190,36 @@ struct Emitter<'a> {
 
 /// One line of assembly: the label column, then the rest.
 fn line(out: &mut String, label: Option<&str>, text: &str) {
+    let start = out.len();
     match label {
         Some(label) if label.len() < 8 => out.push_str(&format!("{label}\t\t")),
         Some(label) => out.push_str(&format!("{label}\t")),
         None => out.push_str("\t\t"),
     }
     out.push_str(text);
+    end_line(out, start);
+}
+
+/// The longest line yaYUL reads whole, in bytes and without its newline. It reads a line with
+/// `fgets(s, sizeof s - 1, …)` into a buffer of `MAX_LINE_LENGTH + 1` = 257 bytes (yaYUL.h,
+/// Pass.c, SymbolPass.c): 255 bytes, newline included. The rest of a longer line comes back as
+/// the next line, parsed as code from column 1, so its first word is a label.
+const MAX_LINE: usize = 254;
+
+/// Ends the line that starts at `out[start..]`, cutting it to [`MAX_LINE`] bytes. Only a comment
+/// may be cut: yaYUL ignores everything from the first `#`. Every line with a name or source text
+/// in it ends here.
+fn end_line(out: &mut String, start: usize) {
+    let text = &out[start..];
+    debug_assert!(!text.contains('\n'), "one line at a time: {text:?}");
+    if text.len() > MAX_LINE {
+        let mut end = MAX_LINE;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        assert!(text[..end].contains('#'), "a line of code longer than yaYUL reads: {text:?}");
+        out.truncate(start + end);
+    }
     out.push('\n');
 }
 
@@ -232,7 +262,9 @@ impl Emitter<'_> {
             return;
         }
         *last = Some((span.file, line_index));
-        let _ = writeln!(out, "\t\t# {}", file.line(line_index).trim());
+        let start = out.len();
+        let _ = write!(out, "\t\t# {}", file.line(line_index).trim());
+        end_line(out, start);
     }
 
     fn label(&self, label: &Label) -> String {
@@ -315,6 +347,37 @@ mod tests {
         assert!(a.starts_with("CHKPOL\t\tEQUALS\t0\t"), "{a}");
         assert!(b.starts_with("CHKPOL\t\tEQUALS\t1\t"), "{b}");
     }
+    /// A long comment is cut to what yaYUL reads, between characters; a short line is kept.
+    #[test]
+    fn a_long_comment_is_cut_to_maxline() {
+        let mut out = String::from("before\n");
+        let start = out.len();
+        out.push_str("\t# ");
+        out.push_str(&"é".repeat(200));
+        super::end_line(&mut out, start);
+        let cut = out.lines().nth(1).unwrap();
+        assert_eq!(cut.len(), super::MAX_LINE - 1, "the cut falls before the é it would split");
+        assert!(out.ends_with("é\n"));
+
+        let mut out = String::new();
+        super::line(&mut out, Some("LABEL"), "TC\tL");
+        assert_eq!(out, "LABEL\t\tTC\tL\n");
+    }
+
+    #[test]
+    #[should_panic(expected = "a line of code longer than yaYUL reads")]
+    fn a_long_line_of_code_is_a_bug() {
+        super::line(&mut String::new(), None, &"X".repeat(super::MAX_LINE));
+    }
+
+    /// The template's lines don't go through `end_line`, so they're checked here.
+    #[test]
+    fn the_templates_lines_fit() {
+        for line in TEMPLATE.lines() {
+            assert!(line.len() <= super::MAX_LINE, "{line}");
+        }
+    }
+
     #[test]
     fn an_offset_past_seven_is_decimal() {
         assert_eq!(super::address("CONSTS", 7), "CONSTS + 7");
