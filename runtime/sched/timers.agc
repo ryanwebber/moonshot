@@ -11,6 +11,9 @@
 #			+3	LINK: +0 OFF THE LIST, ELSE THE NEXT ENTRY,
 #				OR NIL (-1) AT THE END
 #
+#		A task's entry has a fifth word, +4, its restart count: GOJAMs
+#		while it was the running root since its last run ended (restart.agc).
+#
 #		Armed entries are on the list, sorted by due time, then by armed
 #		word, highest first: entries due together are job wakes, then
 #		tasks in row order, whatever order they were armed in, so a
@@ -157,7 +160,7 @@ TMRLINKN	CA	TMRNODE
 TMRLINK3	CA	TMRNODE
 		INDEX	TMRENT
 		TS	3
-		CA	TMRENT
+TMRLINK4	CA	TMRENT		# HALF LINKED: ITS OWN LINK SET, NOT YET THE PREVIOUS.
 		INDEX	TMRPREV
 		TS	0
 		TC	TMRQ
@@ -405,6 +408,9 @@ T3TASK		AD	ONE		# M.
 
 TASKOVER	CA	CURJOB		# THE JOB IT INTERRUPTED, OR +0, RUNS AGAIN.
 		TS	RUNROOT
+		CAF	ZERO
+		INDEX	T3ENTRY
+		TS	4		# A RUN THAT ENDS IS PROGRESS: ITS RESTART COUNT.
 		INDEX	T3ENTRY
 		CA	2
 		EXTEND

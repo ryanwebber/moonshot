@@ -55,7 +55,7 @@ switched code: Luminary spread it over banks 06, 10, 13, 14, 16 and 25. The prog
 banks 05 to 43.
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0752 today): the hardware registers, the interrupt
+- unswitched erasable from 0 up to `END-UE` (0753 today): the hardware registers, the interrupt
   temporaries, the core sets, the VAC areas, the phase tables, the save-pending words and
   restart counts, and the scheduler's words (section 7);
 - the self-check words at 1357-1377, which Luminary puts there;
@@ -272,14 +272,14 @@ Instead of section 3's `PROGSTRT` and `SIZETAB`, a program on the scheduler defi
 |---|---|
 | `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
 | `RSTLIMIT`, `CHKPOL` | As in section 3. |
-| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, higher runs first), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
+| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 0 to 16383, higher runs first; `CHANJOB` never picks a negative one, so 1b must reject it), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`GENADR`). |
 | resume tables | In fixed-fixed: one per job, a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. |
 | `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
 | `JWORD` | `NJOBS` words of unswitched erasable: each job's resume word. |
 | `JSAVE` | `NJOBS +1` words: the save-pending words. `JSAVE` is the interrupt context's, shared by every task's end save; `JSAVE +N` is job row N's. |
-| `JCOUNT` | `NJOBS` words: each job's restarts since its last save. |
+| `JCOUNT` | `NJOBS` words: each job's GOJAMs, as the running root, since its last save. |
 | slots | 16 words of unswitched erasable per job, which `JOBTAB` names. |
-| task entries | 4 words of unswitched erasable per task, which `TASKTAB` names. |
+| task entries | 5 words of unswitched erasable per task, which `TASKTAB` names. |
 | `PROGINIT` | The fresh start's set-up, after the scheduler's words are zeroed: it may start jobs and arm tasks as a save routine does. Entered through `BANKCALL` under `INHINT`, it leaves interrupts inhibited and ends with `TCF SWRETURN`. `MAIN` starts after it. |
 | `PROGSAFE`, `EXIT` | As in section 3. |
 
@@ -292,8 +292,8 @@ The tables must be in fixed-fixed because the dispatch and the restart path read
 |---|---|
 | resume word (`JWORD +N-1`) | 0: ended or never started. 1 to the job's number of points: resume there after a restart. `JSNEW` (`BIT14`): started, not yet entered; `CHANJOB` enters it at point 1, writing 1 first. |
 | save-pending word | 0, or the CADR of the save routine under way. |
-| slot | +0 to +13: the core set (`LOC` at +10, `BANKSET` at +11). +12 to +15: the job's wake entry. |
-| timer entry | +0, +1: the due time, absolute, as `TIME2`, `TIME1`. +2, armed: 0 disarmed, N a job row's wake, -M task row M's. +3, link: 0 off the list, else the next entry, or -1 at the end. |
+| slot | +0 to +11D: the core set (`LOC` at +8D, `BANKSET` at +9D). +12D to +15D: the job's wake entry, the first 4 words of a timer entry. |
+| timer entry | +0, +1: the due time, absolute, as `TIME2`, `TIME1`. +2, armed: 0 disarmed, N a job row's wake, -M task row M's. +3, link: 0 off the list, else the next entry, or -1 at the end. A task's entry only: +4, its GOJAMs as the running root since its last run ended. |
 
 A save routine sets a job's restart point by writing its resume word (`CAF TWO` / `TS JWORD +N-1`).
 A job's wake entry is armed only while the job sleeps; a task's entry is armed while the task is
@@ -325,7 +325,8 @@ same answer. Every request above keeps to that, so a save may make any number of
 save is wrapped in `OWNWORD`, because another save, a task's, may have stopped or restarted the
 job in the meantime; and an interrupt that zeroes the running job's word, or sets it to `JSNEW`,
 returns the job to `OWNEND` instead of the interrupted instruction (`RESUME`). Code that runs with
-interrupts on holds none of the scheduler's words, so that is safe anywhere.
+interrupts on holds none of the scheduler's words, so that is safe anywhere. 1b's code must keep
+that invariant; `jobs-rupt.agc` fails if `SAVE` stops keeping `BUF2` or `RESUME` stops redirecting.
 
 ### The timer list
 
@@ -340,38 +341,58 @@ compare modulo 2^28, so any two may be up to half the clock's range apart.
 A GOJAM enters `GOPROG`; `BAILOUT` and an abort's restart enter `ENEMA`. The restart:
 1. re-initialises the counters, T5 and the latched outputs, empties the timer list (every link 0)
    and disarms every job's wake;
-2. goes on with a fresh start already under way (`FSTRTPND`), up to `RSTLIMIT` times, then
-   aborts with 1110;
-3. redoes the pending save, then the abort path's;
-4. after a GOJAM, counts one against the running job if it hasn't ended, and if it has had more
-   than `RSTLIMIT` since its last save, ends it through the abort path with 1110;
-5. walks the jobs: a word of 1 to the number of points puts that point's 2CADR in the slot; `JSNEW`
+2. finishes a whole-program abort under way (`ABTALL`, below);
+3. goes on with a fresh start already under way (`FSTRTPND`), up to `RSTLIMIT` times, then
+   aborts the program with 1110;
+4. finishes the abort path if it was under way (`ABTPND`); otherwise, after a GOJAM, counts one
+   against the running root (`RUNROOT`) unless it has ended with no save pending, and past
+   `RSTLIMIT` ends it through the abort path with 1110. A job's count is `JCOUNT`, zeroed by each
+   save of its own that completes; a task's is its entry's +4, zeroed when a run of it ends. The
+   count comes before the save is redone, and `RUNROOT` is cleared only after, so a save that
+   crashes every time is counted too;
+5. redoes the pending save;
+6. walks the jobs: a word of 1 to the number of points puts that point's 2CADR in the slot; `JSNEW`
    and 0 are left as they are;
-6. walks the tasks, relinking each armed entry;
-7. sets T3 and dispatches.
+7. walks the tasks, relinking each armed entry;
+8. sets T3 and dispatches.
 
 A word out of range, an entry armed as another's, or more than one pending save is corruption:
-alarm 1107 and a fresh start. The first GOJAM after erasable was all zero is power-up, a fresh
-start with no alarm. A fresh start zeroes every word, slot and entry, calls `PROGINIT` and starts
-`MAIN`. A job that sleeps when a restart comes resumes at its restart point with its wake
-disarmed: the point's code sleeps again if it must.
+alarm 1107 and a fresh start, counted in `FSTRTPND` before the alarm, so a GOJAM in it makes the
+fresh start again without recording 1107 twice. The first GOJAM after erasable was all zero is
+power-up, a fresh start with no alarm. A fresh start zeroes every word, slot and entry, calls
+`PROGINIT` and starts `MAIN`. A job that sleeps when a restart comes resumes at its restart point
+with its wake disarmed: the point's code sleeps again if it must.
 
-**The abort path.** 1a's, for escalation, stages the alarm, sets `ABTPND` to the row it ends,
-records the alarm, ends the row and clears `ABTPND`, so a GOJAM anywhere in it finishes it once.
-It doesn't run `PROGSAFE`: only the job ends. `POODOO` runs `PROGSAFE`, ends every job and
-disarms every task (`V37KLEAN`), as section 6 says.
+**The abort path.** 1a's, for escalation, stages the alarm, sets `ABTPND` to the root it ends (job
+row N, or task -M), records the alarm, ends the root with its pending save, which may be what
+crashes, and clears `ABTPND`, so a GOJAM anywhere in it finishes it once. A job is ended, a task
+disarmed. It doesn't run `PROGSAFE`: only the root ends.
+
+**Aborting the program.** `POODOO` runs `PROGSAFE`, then `V37KLEAN`, which ends every job, disarms
+every task and drops every pending save, as section 6 says; the restart that follows finds nothing
+to run. `ABTALL` keeps such an abort under way until `V37KLEAN` is done: set, a restart skips
+everything else, records the staged alarm, runs `PROGSAFE` and `V37KLEAN` again and dispatches to
+the idle loop, so a GOJAM partway never resumes the rows not yet ended. `V37KLEAN` sets it on entry
+from `POODOO`, staging `FAILREG` as it is, since `ALARM` has recorded the code already, and clears
+it last. A fresh start that never finishes stages 1110 and sets it itself. From `POODOO`'s `ALARM`
+to the moment `V37KLEAN` sets `ABTALL` a GOJAM is still an ordinary restart: the job that called
+`POODOO` resumes, meets its fault again and records the alarm a second time. A whole-program
+abort that 1b lowers must stage its alarm and set `ABTALL` before anything else, leaving the gap
+to `POODOO`. `PROGSAFE` may run more than once, so it must be repeatable.
 
 **What it costs.** The relinks are the restart's main cost, each a walk of the list: with seven
 tasks armed, a GOJAM to dispatch is about 1440 MCT, 17 ms, and a task due in that time runs that
 late.
 
-**Not yet.** Tasks have no restart count, so a task that crashes every time it runs loops.
-Escalation counts only GOJAMs, against job roots.
+**Not yet.** The idle loop ends the run at `EXIT` when no job is ready and the timer list is
+empty, without looking at the T5RUPT task (`T5PROG`): nothing arms one until the DAP does, in
+phase 9, which must add it to the test. Escalation counts only GOJAMs; a software restart
+(`ENEMA`) counts nothing.
 
 ### Memory
 
-The scheduler adds 23 words of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`, `TMRHEAD`,
-`ABTPND` and temporaries), so `END-UE` is 0752 for both runtimes. The words above are the
+The scheduler adds 24 words of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`, `TMRHEAD`,
+`ABTPND`, `ABTALL` and temporaries), so `END-UE` is 0753 for both runtimes. The words above are the
 program's, from `SETLOC END-UE` on.
 
 ## 8. Tests
@@ -388,10 +409,13 @@ label, in a few seconds; `MOONSHOT_SWEEP=full` runs every cycle, in about a minu
 The scheduler's programs are `tests/runtime/jobs-*.agc`, run by
 `crates/harness/tests/scheduler.rs`: booting and ending, priorities and yields, the timer list's
 order and times (and after a GOJAM in the middle of an insert), `OWNWORD` at each place a job
-meets its own word, a save redone after a GOJAM with its word already written, corruption,
-escalation and the abort path under GOJAM, restarts that make progress, a fresh start that never
-finishes, and a sweep of two jobs and a task (`jobs-sweep.agc`) with a GOJAM at every cycle under
-`MOONSHOT_SWEEP=full`. A test here assembles with `runtime-jobs.agc`, not `runtime.agc`.
+meets its own word, a task interrupting a job in `BANKCALL`, a far bank or `CHKFAIL` and
+leaving it or stopping it there, a save redone after a GOJAM with its word already written, corruption,
+escalation and the abort path under GOJAM, a save that crashes every time and a task that crashes
+every run, restarts that make progress, a fresh start that never finishes and a GOJAM at every
+cycle of its abort, a GOJAM at every cycle of `V37KLEAN` after a `POODOO`, and a sweep of two
+jobs and a task (`jobs-sweep.agc`) with a GOJAM at every cycle under `MOONSHOT_SWEEP=full`.
+A test here assembles with `runtime-jobs.agc`, not `runtime.agc`.
 
 Writing one of these by hand: [testing.md](testing.md) lists the yaAGC and yaYUL traps that
 catch hand-written programs out.

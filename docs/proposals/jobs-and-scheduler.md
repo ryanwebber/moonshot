@@ -944,9 +944,10 @@ and `$runtime::t5_start`, dormant until phase 9's DAP gives a task a `timer:` ar
 10). `TIME6` stays unused.
 
 - **Every user of T3 has an entry of its own**: its due time (absolute, two words), an armed flag
-  and a link, four words allocated with the `Task` or the job's slot. So no timer runs out, and
-  1203 and 1104 go. Armed entries form a list sorted by due time, and entries due together by
-  armed word, highest first: job wakes, then tasks in row order. The restart path relinks every
+  and a link, four words allocated with the `Task` or the job's slot, and a task's a fifth, its
+  restart count (4.4). So no timer runs out, and 1203 and 1104 go. Armed entries form a list
+  sorted by due time, and entries due together by armed word, highest first: job wakes, then
+  tasks in row order. The restart path relinks every
   armed entry (4.4), so an order that depended on when each was armed would change across a
   GOJAM; this one doesn't. T3 is set for the head, or for
   16000 cs if it's further off, so a due time can be any distance away, and `LONGCALL`,
@@ -992,11 +993,12 @@ The selected-program word names a row of the program table; `MODREG` is only wha
 
 A **restart** (GOJAM, or `goto restart`, which is `BAILOUT`): (0) empty the timer list, every
 link and the head, and disarm every job's wake entry, before anything can link an entry, since a
-GOJAM in the middle of an insert leaves the links half-written; (1) redo every pending save, the
-jobs' and the interrupt context's, then the abort path's, so no redone save can undo an abort;
-(2) escalation, per root (`RSTLIMIT`, 1110), which aborts; (3) make ready each job with a word in
-range, at that point's `2CADR` (`JSNEW` at its `start`'s),
-with its interpreter area set; (4) sort the armed task entries into the list; (5) re-issue the
+GOJAM in the middle of an insert leaves the links half-written; (1) finish the abort path if its
+word is set, else escalation, per root (`RSTLIMIT`, 1110), which aborts, ending the root with its
+pending save; (2) redo every pending save, the jobs' and the interrupt context's. Escalation comes
+first so that a save which crashes every time is counted against its root, and so no redone save
+can undo an abort; (3) make ready each job with a word in range, at that point's `2CADR`
+(`JSNEW` at its `start`'s), with its interpreter area set; (4) sort the armed task entries into the list; (5) re-issue the
 engine latch and the DSKY output; (6) dispatch. Steps 3 and 4 replace `RESTARTS`, its tables,
 phase types A/B/C, `TBASE` and `PHSPRDT`. A word is **in range** when it's 1 to its job's number
 of restart points, or `JSNEW`; anything else, negative and −0 included, is corruption and gives a
@@ -1005,14 +1007,16 @@ more restart points is a compile error, so the two never meet.
 
 **Restart counts.** A GOJAM adds one to the count of the root in the running-root word (4.2),
 and to no other; a GOJAM with no root running counts against none. A save the root makes zeroes
-its count, and so does ending it. A save the restart path redoes doesn't: it isn't progress
-(semantics 10.3). Only a GOJAM counts: `BAILOUT` and an abort's own restart have no running root
-to blame.
+its count, and so does ending it; for a task, a run that ends does. A save the restart path
+redoes doesn't: it isn't progress (semantics 10.3). The running-root word is cleared only after
+the redo, so a GOJAM in a redone save counts too. Only a GOJAM counts: `BAILOUT` and an abort's
+own restart have no running root to blame.
 
-A task has no count (decision 15), so a task whose every run ends in a GOJAM (a TC trap, a
-parity fail) is run again by every restart, since its entry is still armed and due, and the
-program loops in restarts. Step 1a leaves that open: counting it would need an interrupt-context
-count, or a restart that disarms the running task's entry after `RSTLIMIT` GOJAMs in it.
+A task's count is a fifth word of its entry. Without it, a task whose every run ends in a GOJAM
+(a TC trap, a parity fail) would run again on every restart, its entry still armed and due, and
+the program would loop in restarts. Past `RSTLIMIT` the abort path disarms it with 1110. That is
+a count of hardware traps, not `OnError::Restart`, so decision 15 holds: a task's `on_error` still
+chooses only between `Abort` and `Continue` for a failed check.
 
 An **abort** is a program change, and one runtime path makes it: `goto abort(alarm: code)`, a
 failed check under `OnError::Abort` and escalation all take it. A failed check finds its policy
@@ -1042,12 +1046,13 @@ stopped stops them from the abort program's job.
 A **fresh start** (power-up, V36, a corrupt word) zeroes every resume word, save-pending word,
 restart count, staging area, slot and entry, initialises shared data, selects P00 and writes
 `JSNEW` into `MAIN`'s word. `FSTRTPND` stays: a fresh start that keeps failing aborts with 1110, as
-today. At power-up `FSTRTPND` is counted before anything else, `REDOCTR` included, so a second
-GOJAM in the power-up path finds a fresh start under way rather than a restart with nothing to
-resume. `SYSMAIN` and `SYSEXIT` go as start labels (lir.rs): `main` is a job like any other. A run
-ends at `EXIT`, which `$tests::pass` and `$tests::fail` reach directly after writing `TESTEND`,
-whatever else is running or armed; a program that calls neither ends when no job runs and no
-entry is armed.
+today, under a word of its own (`ABTALL`) that a restart finishes before anything else, so a GOJAM
+in the middle of ending every root never resumes the ones not yet ended. At power-up `FSTRTPND`
+is counted before anything else, `REDOCTR` included, so a second GOJAM in the power-up path finds
+a fresh start under way rather than a restart with nothing to resume. `SYSMAIN` and `SYSEXIT` go
+as start labels (lir.rs): `main` is a job like any other. A run ends at `EXIT`, which
+`$tests::pass` and `$tests::fail` reach directly after writing `TESTEND`, whatever else is running
+or armed; a program that calls neither ends when no job runs and no entry is armed.
 
 **With state exits.** A pending return lives in its job's frames, which a stop leaves dead and a
 select keeps: 3.4 says why that is sound, and what a stop, a select or a GOJAM does to an arm.
@@ -1253,9 +1258,9 @@ Estimates; the build report gives real numbers.
   main cost, each a walk of the list: step 1a measured about 1440 MCT (17 ms) from GOJAM to
   dispatch with seven tasks armed, and a task due meanwhile runs that late. An insert that
   doesn't rewalk the list would cut it, if a program's task count makes it matter.
-- **Erasable, measured.** Step 1a's scheduler state is 23 words of unswitched erasable: the
-  running job, the running root, the list head, the abort path's save-pending word, and
-  temporaries for the code that runs under `INHINT`.
+- **Erasable, measured.** Step 1a's scheduler state is 24 words of unswitched erasable: the
+  running job, the running root, the list head, the abort path's save-pending word, the
+  whole-program abort's word, and temporaries for the code that runs under `INHINT`.
 - **Work.** About what 6a00b67's would be, spent differently: no annotations to design, parse and
   check; instead three declarations and the types they make, header checks and the intrinsics'
   lowering. The scheduler is small but flight-critical, so its tests are the work.

@@ -62,25 +62,26 @@ fn hits_after(observation: &Observation, from: &str, label: &str) -> Vec<u64> {
         .collect()
 }
 
-/// Tasks run in order of due time, those due together in the order they were armed, each at its
-/// time; a periodic task's end save moves its entry on from its nominal time, so it doesn't
-/// drift; a task disarmed by one before it in the same T3RUPT doesn't run.
+/// Tasks run in order of due time, those due together in row order, whatever order they were
+/// armed in, each at its time; a periodic task's end save moves its entry on from its nominal
+/// time, so it doesn't drift; a task disarmed by one before it in the same T3RUPT doesn't run.
 #[test]
 fn the_timer_list_runs_tasks_in_order_at_their_times() {
     check_timers(Script::to_exit(), 0);
 }
 
 /// A GOJAM in the middle of an insert into the timer list, the end saves' among them, leaves the
-/// list as if it had none: the restart empties it, redoes the pending save and links every armed
-/// entry again. PROGINIT makes the first 7 inserts, and TASK5's 3 end saves that
-/// move it on the 8th to the 10th.
+/// list as if it had none, even with the entry half linked (TMRLINK4: its own link written, not
+/// yet the previous word's): the restart empties it, redoes the pending save and links every
+/// armed entry again. PROGINIT makes the first 7 inserts, and TASK5's 3 end saves that move it
+/// on the 8th to the 10th.
 #[test]
 fn the_timer_list_survives_a_gojam_mid_insert() {
     for hit in 8..=10 {
         check_timers(
             Script::to_exit().at(
                 When::Point {
-                    label: "TMRLINK3".into(),
+                    label: "TMRLINK4".into(),
                     hit,
                 },
                 Action::Gojam,
@@ -111,7 +112,7 @@ fn check_timers(script: Script, gojams: usize) {
         .hits
         .iter()
         .map(|hit| hit.label.as_str())
-        .filter(|label| !["PROGINIT", "TMRLINK3", "GOPROG", "RSTGO"].contains(label))
+        .filter(|label| !["PROGINIT", "TMRLINK4", "GOPROG", "RSTGO"].contains(label))
         .collect();
     let expected = [
         "TASK5", "TASK2", "TASK4", "TASK5", "TASK5", "TASK3", "TASK5", "TASK1", "TASK6", "EXIT",
@@ -373,4 +374,159 @@ fn two_jobs_and_a_task_survive_a_gojam_at_every_cycle() {
         cycles.len(),
         shown.join("\n")
     );
+}
+
+/// Runs `program` with a GOJAM at each cycle from the `hit`th hit of `from` to EXIT, one a run
+/// (every cycle with `MOONSHOT_SWEEP=full`, else a sample near the scheduler's labels), and checks
+/// each run with `check`, given the GOJAMs forced: 0 for the undisturbed run, then 1.
+fn sweep_from(
+    name: &str,
+    script: fn() -> Script,
+    (from, hit): (&str, usize),
+    check: impl Fn(&Observation, usize) -> Result<(), String> + Sync,
+) {
+    let Some(program) = Program::assemble(name) else {
+        return;
+    };
+    let labels = [&SWEEP_NEAR[..], &[from]].concat();
+    let clean = program
+        .run(&labels.iter().fold(script(), |script, label| script.point(*label)))
+        .unwrap();
+    check(&clean, 0).map_err(|e| format!("undisturbed: {e}")).unwrap();
+    let start = clean.hits.iter().filter(|h| h.label == from).nth(hit - 1).expect(from).cycle;
+    let end = clean.exit.unwrap();
+    let hits: Vec<u64> = clean.hits.iter().map(|hit| hit.cycle).collect();
+    let cycles = sweep::cycles(start..end, &hits);
+    let failures: Vec<String> = sweep::each(&cycles, |cycle| {
+        program
+            .run(&script().at(When::Cycle(cycle), Action::Gojam))
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|observation| check(&observation, 1))
+    })
+    .into_iter()
+    .filter_map(|(cycle, result)| result.err().map(|e| format!("GOJAM at cycle {cycle}: {e}")))
+    .collect();
+    let shown: Vec<&str> = failures.iter().take(10).map(String::as_str).collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} GOJAMs in {start}..{end} failed, first:\n{}",
+        failures.len(),
+        cycles.len(),
+        shown.join("\n")
+    );
+}
+
+/// What a run ended with: EXIT reached, `restarts` GOJAMs, each counter in its range and FAILREG
+/// as given.
+fn ended_with(
+    observation: &Observation,
+    restarts: usize,
+    counters: &[(&str, RangeInclusive<u16>)],
+    failreg: [u16; 3],
+) -> Result<(), String> {
+    if observation.exit.is_none() {
+        return Err(format!("never reached EXIT; restarts {:?}", observation.restarts));
+    }
+    if observation.restarts.len() != restarts {
+        return Err(format!("restarts {:?}", observation.restarts));
+    }
+    let read = |symbol: &str| observation.value(symbol).map_or(u16::MAX, |word| word.bits());
+    for (counter, range) in counters {
+        if !range.contains(&read(counter)) {
+            return Err(format!("{counter} is {}, not in {range:?}", read(counter)));
+        }
+    }
+    let failregs = FAILREGS.map(read);
+    if failregs != failreg {
+        return Err(format!("FAILREG is {failregs:?}"));
+    }
+    Ok(())
+}
+
+/// A GOJAM anywhere in the abort of a fresh start that never finishes, from the restart that
+/// decides it (the 5th GOPROG, power-up the 1st) to EXIT, finishes the abort: no job runs, and 1110 is recorded once. PROGSAFE may
+/// run again.
+#[test]
+fn a_gojam_in_the_fresh_start_abort_finishes_it_once() {
+    fn script() -> Script {
+        read_all(
+            Script::to_exit().max_seconds(0.5),
+            &[&["BOOTS", "SAFES", "MAINRUN"][..], &FAILREGS].concat(),
+        )
+    }
+    let counters = [("BOOTS", 4..=4), ("SAFES", 1..=2), ("MAINRUN", 0..=0)];
+    sweep_from("jobs-fsloop", script, ("GOPROG", 5), |observation, forced| {
+        ended_with(observation, 4 + forced, &counters, [0o1110, 0, 0])
+    });
+}
+
+/// A POODOO from a job ends every job and task through V37KLEAN, and a GOJAM anywhere from the
+/// point V37KLEAN marks the abort under way (V37ALL) to EXIT finishes it, rather than resuming
+/// the rows not yet ended: neither the job that called POODOO nor the job and task it outranked
+/// run again, and its alarm is recorded once.
+#[test]
+fn a_gojam_inside_v37klean_finishes_the_abort() {
+    fn script() -> Script {
+        read_all(
+            Script::to_exit().max_seconds(1.0),
+            &[&["MAINRUN", "J2RUN", "TSKRUN", "SAFES"][..], &FAILREGS].concat(),
+        )
+    }
+    let counters = [("MAINRUN", 1..=1), ("J2RUN", 0..=0), ("TSKRUN", 0..=0), ("SAFES", 1..=2)];
+    sweep_from("jobs-poodoo", script, ("V37ALL", 1), |observation, forced| {
+        ended_with(observation, forced, &counters, [0o1234, 0, 0])
+    });
+}
+
+/// A save routine that crashes every time is counted against its job before it is redone, so
+/// the job escalates after RSTLIMIT (3) restarts: it ends with its save dropped and alarm 1110,
+/// and the job it outranked runs.
+#[test]
+fn a_save_that_crashes_every_time_escalates() {
+    let counters = ["RUNS", "SAVES", "J2RUN"];
+    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &counters), &FAILREGS);
+    let Some(observation) = run("jobs-savecrash", &script) else {
+        return;
+    };
+    let expected = [("RUNS", 1..=1), ("SAVES", 4..=4), ("J2RUN", 1..=1)];
+    ended_with(&observation, 4, &expected, [0o1110, 0, 0]).unwrap();
+}
+
+/// A task that crashes every run is counted against its entry, so it escalates after RSTLIMIT
+/// (3) restarts: it is disarmed with alarm 1110, and the run ends.
+#[test]
+fn a_task_that_crashes_every_run_escalates() {
+    let counters = ["MAINRUN", "TRUNS"];
+    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &counters), &FAILREGS);
+    let Some(observation) = run("jobs-taskcrash", &script) else {
+        return;
+    };
+    let expected = [("MAINRUN", 1..=1), ("TRUNS", 4..=4)];
+    ended_with(&observation, 4, &expected, [0o1110, 0, 0]).unwrap();
+}
+
+/// A task's interrupt can land while the running job is in runtime code that runs with
+/// interrupts on: BANKCALL and SWRETURN, a routine in another bank, CHKFAIL and ALARM's exit.
+/// When its save leaves the job alone, the job goes on there, its BANKCALL returning to it
+/// (SAVE keeps BUF2); when its save stops the job, the interrupt's exit drops the job there and
+/// the next one starts clean. `jobs-rupt` tallies where each of its 128 interrupts landed, and
+/// each place must be met both ways.
+#[test]
+fn an_interrupt_in_bankcall_or_a_check_can_stop_the_job() {
+    let places = ["PBC", "PFAR", "PCHK", "SBC", "SFAR", "SCHK"];
+    let script = read_all(
+        Script::to_exit().max_seconds(4.0).point("BADRET"),
+        &[&places[..], &["TRUNS", "MAINRUN", "STARTS"], &FAILREGS].concat(),
+    );
+    let Some(observation) = run("jobs-rupt", &script) else {
+        return;
+    };
+    assert!(
+        observation.hits.iter().all(|hit| hit.label != "BADRET"),
+        "a BANKCALL returned out of step"
+    );
+    let tallies = places.map(|place| (place, observation.value(place).unwrap().bits()));
+    assert!(tallies.iter().all(|(_, count)| *count > 0), "{tallies:?}");
+    let expected = [("TRUNS", 128..=128), ("MAINRUN", 1..=1), ("STARTS", 64..=64)];
+    ended_with(&observation, 0, &expected, [0o3001, 0o3001, 0o43001]).unwrap();
 }

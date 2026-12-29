@@ -1,0 +1,84 @@
+# A whole-program abort from inside a job: MAIN calls POODOO with alarm 1234, after PROGINIT
+# started J2, which MAIN outranks, and armed TSK1 for 50 cs on. GOPOODOO runs PROGSAFE, which
+# counts itself in SAFES, then V37KLEAN, which ends every job and disarms every task, and the
+# abort's restart finds nothing to run, so the run ends at EXIT: J2 and TSK1 never run, and 1234
+# is recorded once, however a GOJAM in V37KLEAN or after it falls.
+
+$runtime/runtime-jobs.agc
+
+RSTLIMIT	EQUALS	3
+CHKPOL		EQUALS	0
+NJOBS		EQUALS	2
+NTASKS		EQUALS	1
+FAILREG1	EQUALS	FAILREG +1	# FOR THE TEST TO READ.
+FAILREG2	EQUALS	FAILREG +2
+
+		SETLOC	END-UE
+JWORD		ERASE	+1
+JSAVE		ERASE	+2
+JCOUNT		ERASE	+1
+SLOT1		ERASE	+15D
+SLOT2		ERASE	+15D
+T1ENT		ERASE	+4
+MAINRUN		ERASE
+J2RUN		ERASE
+TSKRUN		ERASE
+SAFES		ERASE
+DUE		ERASE	+1
+
+		BLOCK	03
+		SETLOC	FFTAG6
+		BANK
+		COUNT*	$$/TEST
+
+JOBTAB		DEC	20
+		ADRES	SLOT1
+		DEC	1
+		GENADR	RT1
+		DEC	10
+		ADRES	SLOT2
+		DEC	1
+		GENADR	RT2
+
+		EBANK=	LST1
+RT1		2CADR	MAIN
+RT2		2CADR	J2
+
+TASKTAB		2CADR	TSK1
+		ADRES	T1ENT
+
+		BANK	05
+		COUNT*	$$/TEST
+
+TEN50		DEC	50
+
+PROGINIT	TC	JOBSTART
+		DEC	2
+		EXTEND
+		DCA	TIME2
+		DXCH	DUE
+		CAF	TEN50
+		TS	L
+		CAF	ZERO
+		DAS	DUE
+		EXTEND
+		DCA	DUE
+		TC	TASKARM
+		DEC	1
+		TCF	SWRETURN
+
+PROGSAFE	INCR	SAFES
+		TC	Q
+
+MAIN		INCR	MAINRUN
+		TC	POODOO
+		OCT	01234
+
+J2		INCR	J2RUN
+		TC	ENDOFJOB
+
+TSK1		INCR	TSKRUN
+		TCF	TASKOVER
+
+EXIT		CA	NEWJOB
+		TCF	EXIT
