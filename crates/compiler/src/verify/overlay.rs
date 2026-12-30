@@ -18,7 +18,14 @@
 //! Liveness then runs backwards over the A, L and Q registers and every workspace word, with
 //! exchanges as copies: `XCH x` needs what x held only if A is read after it. Two words that share
 //! an offset interfere if both are live at one instruction, or one is written where the other is
-//! live after.
+//! live after. That is within one context; across two, the pieces of the graph run interleaved:
+//! - a task can interrupt a job anywhere, so a task's word and a job's never share;
+//! - two jobs both in programs, which no program lists both of, never run together; their words
+//!   may share if neither is live at its job's start, the only place a job can begin;
+//! - two other jobs switch only where one yields (`CHANG1`, `SLEEPJOB`) or restarts, so their
+//!   words may share if neither is live across a switch: after a yield, or where a restart
+//!   resumes. A job whose words another context's code touches is never let share with another
+//!   job.
 //!
 //! What a call into the runtime reads, writes and whether it returns is the runtime's contract
 //! ([`call`]), from runtime/interface.moon and the code in runtime/.
@@ -31,7 +38,7 @@ use syntax::index::IndexVec;
 use super::{VerifyError, Where};
 use crate::{
     layout::{Frames, frame_parts},
-    lir::{FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef},
+    lir::{Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef},
     mir::BodyKind,
 };
 
@@ -41,7 +48,7 @@ pub fn check(lir: &Lir, frames: &Frames) -> Result<(), Vec<VerifyError>> {
     let graph = Graph::build(lir, &owners)?;
     let restarts = restarts(lir, &graph);
     let live = liveness(&graph, &owners, &restarts);
-    let errors = interference(lir, &graph, &owners, &live);
+    let errors = interference(lir, &graph, &owners, &live, &restarts);
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
@@ -971,7 +978,36 @@ fn liveness(graph: &Graph, owners: &Owners, restarts: &[BTreeSet<NodeId>]) -> Li
     live
 }
 
-fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live) -> Vec<VerifyError> {
+/// Whether two jobs never run at once: both are in programs, no program lists both, and no code
+/// of either touches a word of another context or has its own touched from one.
+fn apart<'a>(lir: &'a Lir, graph: &Graph, owners: &Owners) -> (impl Fn(Row, Row) -> bool + 'a, HashSet<Context>) {
+    let mut crossing = HashSet::new();
+    for node in &graph.nodes {
+        let here = lir.instances[node.instance].context;
+        let swapped = node.swaps.iter().flat_map(|&(x, y)| [x, y]);
+        for owner in node.reads.iter().chain(&node.writes).copied().chain(swapped) {
+            if let Some(&there) = owner.checked_sub(REGISTERS).and_then(|w| owners.contexts.get(w))
+                && there != here
+            {
+                crossing.insert(here);
+                crossing.insert(there);
+            }
+        }
+    }
+    let crossed = crossing.clone();
+    let apart = move |a: Row, b: Row| {
+        let listing = |row: Row| lir.programs.iter().filter(move |p| p.jobs.contains(&row)).map(|p| p.row);
+        a != b
+            && listing(a).next().is_some()
+            && listing(b).next().is_some()
+            && !listing(a).any(|p| listing(b).any(|q| q == p))
+            && !crossed.contains(&Context::Job(a))
+            && !crossed.contains(&Context::Job(b))
+    };
+    (apart, crossing)
+}
+
+fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts: &[BTreeSet<NodeId>]) -> Vec<VerifyError> {
     let mut sharing: HashMap<u32, Vec<usize>> = HashMap::new();
     for owner in REGISTERS..owners.len() {
         sharing.entry(owners.address(owner).expect("a word")).or_default().push(owner);
@@ -979,17 +1015,59 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live) -> Vec<V
     sharing.retain(|_, owners| owners.len() > 1);
     let mut errors = Vec::new();
     let mut reported = HashSet::new();
-    // Words of different contexts never share: an interrupt or another job can run between any
-    // two instructions.
+    // Words of different contexts share only if they're two jobs', and either the jobs never run
+    // together and neither word is live at its job's start, or neither word holds a value while
+    // another job can run. An interrupt can come between any two instructions, but jobs switch
+    // only at yields; a select stops the jobs the program it selects doesn't list, and a job that
+    // starts again begins at its start.
+    let (apart, crossing) = apart(lir, graph, owners);
+    let at_start = |owner: usize, row: Row| {
+        let job = lir.jobs.iter().find(|job| job.row == row).expect("a job's row");
+        graph
+            .roots
+            .get(&entry_of(job.resume.start()))
+            .is_some_and(|&n| live.ins[n].has(owner))
+    };
+    // What's live where a job switch leaves its job, past a yield or at a restart point.
+    let mut switch_live = Set::new(owners.len());
+    for (i, node) in graph.nodes.iter().enumerate() {
+        if node.yields {
+            switch_live.union(&live.outs[i]);
+        }
+        for &r in restarts[i].iter().chain(&node.to_start) {
+            switch_live.union(&live.ins[r]);
+        }
+    }
     for group in sharing.values() {
         for (i, &a) in group.iter().enumerate() {
             for &b in &group[i + 1..] {
-                if owners.contexts[a - REGISTERS] != owners.contexts[b - REGISTERS] && reported.insert((a, b)) {
-                    let (ia, ib) = (owners.words[a - REGISTERS].0, owners.words[b - REGISTERS].0);
+                let (ca, cb) = (owners.contexts[a - REGISTERS], owners.contexts[b - REGISTERS]);
+                if ca == cb {
+                    continue;
+                }
+                let why = match (ca, cb) {
+                    (Context::Job(ra), Context::Job(rb)) if apart(ra, rb) => {
+                        match [(a, ra), (b, rb)].into_iter().find(|&(w, row)| at_start(w, row)) {
+                            Some((w, row)) => format!("{} is live at {row}'s start", owners.name(w)),
+                            None => continue,
+                        }
+                    }
+                    (Context::Job(_), Context::Job(_)) if !crossing.contains(&ca) && !crossing.contains(&cb) => {
+                        match [a, b].into_iter().find(|&w| switch_live.has(w)) {
+                            Some(w) => format!(
+                                "{ca} and {cb} can run at once, and {} is live across a switch",
+                                owners.name(w)
+                            ),
+                            None => continue,
+                        }
+                    }
+                    _ => format!("{ca} and {cb} can run at once"),
+                };
+                if reported.insert((a, b)) {
                     errors.push(VerifyError::new(
-                        Where::Lir(Some(ia)),
+                        Where::Lir(Some(owners.words[a - REGISTERS].0)),
                         format!(
-                            "{} and {} share FRAMES + {}, but {ia} and {ib} run in different contexts",
+                            "{} and {} share FRAMES + {}, but {why}",
                             owners.name(a),
                             owners.name(b),
                             owners.address(a).expect("a word")

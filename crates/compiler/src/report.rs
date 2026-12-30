@@ -21,7 +21,7 @@ use crate::{
     },
     exits::Returns,
     hir::{Guard, Hir},
-    layout::{Erasable, Frames, RootErasable, RootName},
+    layout::{Erasable, Frames, ProgramErasable, RootErasable, RootName},
     lir::Lir,
     mir::{BodyId, Mir},
     symbol::Interner,
@@ -41,6 +41,8 @@ pub struct Report {
     pub erasable: Erasable,
     /// Each job's part of it, in job table order, then the tasks'.
     pub by_root: Vec<RootErasableLine>,
+    /// Each program that lists a job, in row order: its jobs' workspaces, and what it shares.
+    pub by_program: Vec<ProgramErasableLine>,
     /// The program's fixed memory, the runtime's not part of it.
     pub fixed: Fixed,
     /// The loops that don't yield, by job, in source order in each.
@@ -97,6 +99,28 @@ pub struct RootErasableLine {
     pub subs: (u32, u32),
     pub scheduler: u32,
     pub copies: u32,
+}
+
+/// One program's jobs' part of `FRAMES` (see [`ProgramErasable`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramErasableLine {
+    pub program: String,
+    pub jobs: Vec<String>,
+    pub workspaces: u32,
+    /// The words of those the jobs it doesn't list take too.
+    pub shared: u32,
+}
+
+impl ProgramErasableLine {
+    #[must_use]
+    pub fn of(e: &ProgramErasable, interner: &Interner) -> Self {
+        ProgramErasableLine {
+            program: interner.get(e.program).to_string(),
+            jobs: e.jobs.iter().map(|&j| interner.get(j).to_string()).collect(),
+            workspaces: e.workspaces,
+            shared: e.shared,
+        }
+    }
 }
 
 /// A root's name: a job's, or for the tasks, which share the interrupt context, `tasks (A, B)`;
@@ -340,6 +364,10 @@ impl Report {
                 .iter()
                 .map(|e| RootErasableLine::of(e, interner))
                 .collect(),
+            by_program: Erasable::by_program(lir, frames)
+                .iter()
+                .map(|e| ProgramErasableLine::of(e, interner))
+                .collect(),
             fixed,
             quiet_loops,
         }
@@ -466,6 +494,16 @@ impl Report {
                 j.copies
             );
         }
+        for p in &self.by_program {
+            let _ = writeln!(
+                out,
+                "  program {} ({}): {} words in workspaces, {} of them shared with jobs it doesn't list",
+                p.program,
+                p.jobs.join(", "),
+                p.workspaces,
+                p.shared
+            );
+        }
         let f = &self.fixed;
         let banks: Vec<String> = f.banks.iter().map(|&(bank, words)| format!("{bank:02o} {words}")).collect();
         let _ = writeln!(
@@ -581,6 +619,19 @@ impl Report {
                 j.subs.1,
                 j.scheduler,
                 j.copies
+            );
+        }
+        out.push_str("], \"by_program\": [");
+        for (i, p) in self.by_program.iter().enumerate() {
+            let jobs: Vec<String> = p.jobs.iter().map(|j| string(j)).collect();
+            let _ = write!(
+                out,
+                "{}{{\"program\": {}, \"jobs\": [{}], \"workspaces\": {}, \"shared\": {}}}",
+                if i == 0 { "" } else { ", " },
+                string(&p.program),
+                jobs.join(", "),
+                p.workspaces,
+                p.shared
             );
         }
         let f = &self.fixed;

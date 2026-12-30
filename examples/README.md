@@ -52,7 +52,8 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
   words a task's `var` can be, and the tasks' part of erasable.
 - [programs.moon](programs.moon): programs, which jobs run together: P63 and P64 with a select
   between them, the engine as an output with one writer in each, and an abort into a `SAFE`
-  program whose job shuts the engine down and selects `P00`.
+  program whose job shuts the engine down and selects `P00`; jobs of programs that never run
+  together sharing erasable, and the build report's words by program.
 - [banks.moon](banks.moon): fixed memory: how the compiler places code in banks, far gotos and
   calls between them, the build report's words by bank, and erasable: states' workspaces
   overlaid, and what that saves.
