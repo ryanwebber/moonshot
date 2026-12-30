@@ -230,13 +230,19 @@ Step 4b built 3.1 to 3.4 and 3.7 in one step (4b-1 and 4b-2 together), with thes
   necessarily in the first state's bank.
 - **Placement is next-fit** (the open bank or the next), not first-fit: simpler, and the order
   already keeps a context together. Banks are 05 to 37, then 04 and 01 (less 157 words of bank 01
-  for the interpreter). Units are sized as if every jump out were far.
+  for the interpreter). Units are sized with their jumps near, except those a far set names: a
+  placement that makes a jump far the set lacks adds it and places again, until none does. (As
+  first built, every jump out was sized far, which refused programs that fit: 400 calls to a sub
+  in the same bank took 1208 words, not 431.)
 - **Spread mode instead of a small bank.** `--spread-banks` (`Options::spread_banks`) puts each
   unit in the next bank in turn, so nearly every goto and call is far and every resume table is in
-  a bank of its own; the program tests run every program that way too, with the usage check. A
+  a bank of its own; the program tests run every program that way too, with the usage check, and
+  the restart programs' `restart-at:` runs and GOJAM sweep. A
   small capacity would have tested less: a unit bigger than it couldn't be placed at all.
 - **E0817 is 511 points a job**; E0819 names a part bigger than a bank, or the first part left over
-  with the ten largest, or tables over bank 03's room (216 words, 6 a job, 6 a task, 3 a program).
+  with the ten largest, or the fresh start's var values over a bank (at the first var past it),
+  or tables over bank 03's room (216 words, 6 a job, 6 a task, 3 a program; at the first job,
+  program or task past it).
 - **The report's Fixed line** gives the words of each bank and the tables'; the per-unit lines and
   the far edges of section 6 aren't built.
 - **Not built:** runtime constants by name (3.5's first rule); constants and CADRs are per bank,

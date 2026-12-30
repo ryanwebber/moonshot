@@ -897,8 +897,11 @@ jumps to (`FARSnn`, a `2FCADR` each), each pool once a bank. The units go in ord
 context: its states and runs, then the job's resume table, then the subs they call, depth first,
 so callers and callees tend to share a bank. Each unit goes in the open bank or, if it doesn't fit,
 the next: banks 05 to 37, then 04 and 01 (`agc::runtime::PROGRAM_BANKS`), with the room
-`agc::runtime::program_words` leaves. A unit's size is worked out as if every `goto` and call to
-another body were far, so the worst case always fits. `Placement::apply` rewrites the LIR: a jump
+`agc::runtime::program_words` leaves. A unit's size counts its `goto`s and calls near, except
+those a far set names: each placement's far jumps and far subs that the set lacked join it, and
+the units are placed again, until a placement makes nothing far its sizes took as near, so every
+bank fits. E0819's sizes, and its list of the largest parts, count every jump near.
+`Placement::apply` rewrites the LIR: a jump
 or call to a body in another bank becomes `EXTEND; DCA (Far); DXCH FBANK`, and a sub any caller
 reaches from another bank gets a 2-word return address with a `DXCH` prologue and a far return.
 `Placement::verify` checks that code reaches another bank only that way and that each bank fits;

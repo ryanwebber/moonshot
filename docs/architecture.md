@@ -445,8 +445,9 @@ layout. Its units are `PROGINIT`, each body instance and each job's resume table
 one bank with the constants, save routine CADRs and far targets it uses (a pool of each per bank).
 It takes them context by context, a job's states, then its resume table, then its subs depth
 first, and fills banks 05 to 37, then 04 and 01, each unit in the open bank or the next. A unit is
-sized as if every jump out of it were far, so the count is an upper bound and placement never
-has to undo a choice. Then `Placement::apply` turns each jump to another bank into a far transfer,
+sized with its jumps near, except those a far set names; a placement that makes a jump far that
+the set didn't name adds it, and places again, until none does (the set only grows, so that
+ends, and a jump sized far that ends up near only leaves words over). Then `Placement::apply` turns each jump to another bank into a far transfer,
 `EXTEND; DCA FARSnn +k; DXCH FBANK` (no `BANKCALL`/`POSTJUMP`: `DXCH FBANK` sets the bank and
 jumps in one instruction, 3 words and 4 MCT), and gives a sub any caller reaches from another bank
 a 2-word return (`DXCH` in, `DXCH FBANK` out). The job table holds each resume table's `CADR`,
@@ -454,8 +455,9 @@ and the scheduler's `RESUMEAT` reads a point from any bank. yaYUL refuses a CADR
 so what all banks reach, `EXIT`, `AGREE` and `LIMIT`, is in bank 02 and reached with `TC`/`TCF`.
 A program that doesn't fit is E0819, with the first part left over and the ten largest.
 `Options::spread_banks` (`--spread-banks`) puts each unit in the next bank in turn, so nearly
-every jump is far: the program tests run each program that way as well, and check every bank's
-count against yaYUL's usage table.
+every jump is far: the program tests run each program that way as well, with its `restart-at:`
+runs and, for a restart program, the GOJAM sweep, and check every bank's count against yaYUL's
+usage table. `@asm` can't name `FBANK` (E0303): only the compiler's far transfers write it.
 
 ### 5.9 The report (`compiler::report`)
 

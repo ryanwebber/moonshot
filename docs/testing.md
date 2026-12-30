@@ -43,8 +43,9 @@ cargo test
   also swept, poisoned (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run many times from power-up to `EXIT`, each
   with a GOJAM at one instruction, it must still meet its `expect:` lines (or end in `$tests::pass`). Which instructions
   is below ([Restart sweeps](#restart-sweeps)); the GOJAM of each `restart-at:` line is always one of them, so the
-  hand-picked lines can't drift out of the sweep when codegen moves them. Keep restart programs short in cycles: a
-  full sweep is a run per instruction. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
+  hand-picked lines can't drift out of the sweep when codegen moves them. Each is swept twice, placed as it is
+  and spread over the banks (`--spread-banks`), so GOJAMs land in far transfers and far returns. Keep restart
+  programs short in cycles: a full sweep is a run per instruction. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
   `ex16_6` against a runtime without the save-pending check, and must see it fail, its own
   mid-save `restart-at:` line included (Checkpoint D).
 
@@ -69,7 +70,8 @@ cargo test
   unpoisoned too. `the_overlay_s_rules_each_fail_a_program_broken` compiles one restart program
   per overlay rule with `Options::mutation` breaking that rule, and checks that the overlay
   verifier refuses it and that the program then fails at run time (memory.md 5). A program that runs is run a second time compiled with `--verify-analyses`
-  (architecture 10) as well, and must meet its header the same way: alarm 03077 there means
+  (architecture 10) and spread over the banks, and must meet its header the same way, its
+  `restart-at:` lines too: alarm 03077 there means
   range analysis removed a check, or decided a branch, wrongly.
 - **`crates/harness/tests/yaagc_patches.rs`**: one or more tests per yaAGC patch, on small
   hand-written programs in `crates/harness/tests/agc/`. Each fails on an unpatched yaAGC.
