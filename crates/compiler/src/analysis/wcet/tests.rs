@@ -376,3 +376,94 @@ fn a_counter_written_in_the_loop_is_a_compiler_bug() {
         ["LIR i0: the loop at i0.bb1: its counter is written at item 8 inside it"]
     );
 }
+
+/// The marks in the instance `name`, in the order of its code, with their kinds.
+fn marks_in(c: &Compilation, name: &str) -> Vec<(MarkId, Vec<MarkKind>)> {
+    let i = instance(c, name);
+    let timing = c.timing().unwrap();
+    timing
+        .marks
+        .iter_enumerated()
+        .filter(|(_, m)| m.at.instance == i)
+        .map(|(id, m)| (id, m.kinds.clone()))
+        .collect()
+}
+
+fn piece(c: &Compilation, from: MarkId, to: MarkId) -> Option<u64> {
+    c.timing().unwrap().pieces.get(&(from, to)).map(|m| m.get())
+}
+
+/// `main`'s goto, cut at its marks: the start, each runtime call and where each comes back. The
+/// pieces are its segment's path, counted as in the test above, without the dispatch: `CAF; XCH;
+/// INHINT` 5, `OWNWORD` 21, `CAF` 2, `SAVE` and its routine 47 + 8, `SWRETURN` 37 back to the
+/// second `OWNWORD`, 21, then `RELINT; TCF` 2 to `second`'s start.
+#[test]
+fn marks_cut_a_goto_into_pieces() {
+    use MarkKind::{Call, Return, Start};
+    let c = compiled(SUB);
+    let marks = marks_in(&c, "main");
+    let kinds: Vec<_> = marks.iter().map(|(_, k)| k.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            vec![Start],
+            vec![Call(Symbol::Ownword)],
+            vec![Return(Symbol::Ownword)],
+            vec![Call(Symbol::Save)],
+            vec![Call(Symbol::Ownword)],
+            vec![Return(Symbol::Ownword)],
+            vec![Call(Symbol::Swreturn)],
+        ]
+    );
+    let m: Vec<MarkId> = marks.iter().map(|(id, _)| *id).collect();
+    let second = marks_in(&c, "second")[0].0;
+    let chain = [
+        (m[0], m[1], 5),
+        (m[1], m[2], 21),
+        (m[2], m[3], 2),
+        (m[3], m[6], 47 + 8),
+        (m[6], m[4], 37),
+        (m[4], m[5], 21),
+        (m[5], second, 2),
+    ];
+    for (from, to, mct) in chain {
+        assert_eq!(piece(&c, from, to), Some(mct), "{from:?} to {to:?}");
+    }
+    let total: u64 = chain.iter().map(|(_, _, mct)| mct).sum();
+    assert_eq!(segment(&c, "main").wcet, Mct::new(158 + total));
+    // Each piece is between neighbours: none passes a mark.
+    let pieces = &c.timing().unwrap().pieces;
+    assert_eq!(pieces.keys().filter(|(from, _)| m.contains(from)).count(), chain.len());
+}
+
+/// A loop's head is a mark, so a round is a piece from it to itself: `while`'s 24, after 8 from
+/// the start, and 12 from the head to `CHKFAIL` when the bound runs out.
+#[test]
+fn a_loop_s_head_is_a_mark_and_its_round_a_piece() {
+    let c = compiled(WHILE);
+    let marks = marks_in(&c, "main");
+    let at = |kind: MarkKind| marks.iter().find(|(_, k)| k.contains(&kind)).unwrap().0;
+    let (start, head, chkfail) = (at(MarkKind::Start), at(MarkKind::Head), at(MarkKind::Call(Symbol::Chkfail)));
+    assert_eq!(piece(&c, start, head), Some(8));
+    assert_eq!(piece(&c, head, head), Some(24));
+    assert_eq!(piece(&c, head, chkfail), Some(12));
+    assert_eq!(piece(&c, chkfail, at(MarkKind::Return(Symbol::Chkfail))), Some(60));
+}
+
+/// Each mark is an `EQUALS` in the assembly, named as in the mark file, before the instruction
+/// and its `EXTEND`, if it has one.
+#[test]
+fn each_mark_is_an_equals_before_its_instruction() {
+    let c = compiled(WHILE);
+    let assembly = c.assembly().unwrap();
+    let file = c.mark_file();
+    assert_eq!(file.lines().count(), c.timing().unwrap().marks.len());
+    for line in file.lines() {
+        let (label, _) = line.split_once(' ').unwrap();
+        let at = assembly
+            .find(&format!("\n{label}\tEQUALS\n"))
+            .unwrap_or_else(|| panic!("no {label}"));
+        let next = assembly[at + 1..].lines().nth(1).unwrap();
+        assert!(!next.contains("EQUALS"), "{label} is before {next}");
+    }
+}

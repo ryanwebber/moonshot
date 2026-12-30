@@ -277,6 +277,7 @@ fn assembly() {
 
             # STATE main (main.moon:1:7)
             		# let a: int = 1;
+            M0000000	EQUALS
             S0000000	CAF	CONSTS05 +0
             		XCH	FRAMES +0
             		# $tests::exit_with(value: twice(n: a + 2));
@@ -292,22 +293,30 @@ fn assembly() {
             		XCH	FRAMES +4
             		TC	F0000002
             		# done;
+            M0000001	EQUALS
             P0000000	TCF	ENDOFJOB
 
             # STATE MAIN.start (<stdlib>/job.moon:8:11)
             		# goto main;
+            M0000007	EQUALS
             S0000003	INHINT
+            M0000008	EQUALS
             		TC	OWNWORD
             		OCT	00001
+            M0000009	EQUALS
             		CAF	CADRS05 +0
+            M000000A	EQUALS
             		TC	SAVE
             		OCT	00001
+            M000000B	EQUALS
             		TC	OWNWORD
             		OCT	00001
+            M000000C	EQUALS
             		RELINT
             		TCF	S0000000
             V0000000	CAF	CONSTS05 +1
             		TS	J0001
+            M000000D	EQUALS
             		TCF	SWRETURN
 
             # MAIN'S RESUME TABLE: WHERE EACH RESTART POINT RESUMES IT
@@ -324,10 +333,14 @@ fn assembly() {
             		AD	FRAMES +5
             		TS	FRAMES +6
             		TCF	L0000000
+            M0000002	EQUALS
             		TC	LIMIT
+            M0000003	EQUALS
             		XCH	FRAMES +6
+            M0000004	EQUALS
             		TC	CHKFAIL
             		OCT	03001
+            M0000005	EQUALS
             L0000000	CAE	FRAMES +6
             		XCH	FRAMES +4
             		EXTEND
@@ -343,6 +356,7 @@ fn assembly() {
             		# @asm(effect: repeatable) XCH ASSRTVAL;
             		XCH	ASSRTVAL
             		# @asm(effect: repeatable) TC EXIT;
+            M0000006	EQUALS
             		TC	EXIT
             		# }
             		EXTEND

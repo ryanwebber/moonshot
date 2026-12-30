@@ -1,26 +1,44 @@
 //! Emit: prints LIR, placed by the layout, as yaYUL assembly inside the program template, which
 //! includes the runtime.
 
-use std::fmt::Write;
+use std::{collections::HashMap, fmt::Write};
 
 use agc::{Op, arith::Words};
 use syntax::{SourceMap, Span, index::Idx};
 
 use crate::{
+    analysis::wcet::{At, MarkId, Timing},
     banks::{Bank, Placement, Unit},
     hir::GlobalId,
     layout::{FRAMES, Layout, SLOT_WORDS, TASK_WORDS, pool_label},
-    lir::{self, Context, FrameSlot, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer, words_text},
+    lir::{
+        self, Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer,
+        words_text,
+    },
     mir::BodyKind,
     symbol::Interner,
 };
 
+/// Each of `timing`'s marks is an `EQUALS` of its instruction's place, which takes no words.
 #[must_use]
-pub fn emit(lir: &Lir, layout: &Layout, placement: &Placement, sources: &SourceMap, interner: &Interner) -> String {
+pub fn emit(
+    lir: &Lir,
+    layout: &Layout,
+    placement: &Placement,
+    sources: &SourceMap,
+    interner: &Interner,
+    timing: Option<&Timing>,
+) -> String {
+    let marks: HashMap<At, MarkId> = timing
+        .iter()
+        .flat_map(|t| t.marks.iter_enumerated())
+        .map(|(id, m)| (m.at, id))
+        .collect();
     let e = Emitter {
         lir,
         layout,
         sources,
+        marks: &marks,
         bank: 0o03,
     };
     // Every workspace's words are in one pool: each part's comment says where.
@@ -373,6 +391,7 @@ struct Emitter<'a> {
     lir: &'a Lir,
     layout: &'a Layout,
     sources: &'a SourceMap,
+    marks: &'a HashMap<At, MarkId>,
     /// The bank the code is in, whose pools its operands name.
     bank: Bank,
 }
@@ -466,7 +485,7 @@ impl Emitter<'_> {
                     self.sources.location(body.span)
                 );
                 end_line(out, start);
-                self.items(out, &body.items);
+                self.items(out, id, &body.items);
             }
             Unit::Resume(job) => {
                 let job = &lir.jobs[job];
@@ -530,15 +549,19 @@ impl Emitter<'_> {
         }
     }
 
-    fn items(&self, out: &mut String, items: &[Item]) {
+    fn items(&self, out: &mut String, instance: InstanceId, items: &[Item]) {
         let mut label = None;
         let mut last_line: Option<(syntax::FileId, usize)> = None;
-        for item in items {
+        for (item, at) in items.iter().zip(0..) {
             match item {
                 Item::Label(l) => label = Some(self.label(l)),
                 Item::Fits => {}
                 Item::Insn { op, operand, span } => {
                     self.source_comment(out, *span, &mut last_line);
+                    // Before an `EXTEND`, the mark is the instruction's: one between them would part it.
+                    if let Some(mark) = self.marks.get(&At { instance, item: at }) {
+                        line(out, Some(&mark.label()), "EQUALS");
+                    }
                     let operand = self.operand(operand);
                     let text = if operand.is_empty() {
                         op.mnemonic().to_string()

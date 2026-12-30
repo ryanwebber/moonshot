@@ -215,6 +215,15 @@ impl Compilation {
         self.timing.as_ref()
     }
 
+    /// The marks for yaAGC's `mark-file`: a `LABEL INDEX` line for each, its index its
+    /// [`analysis::wcet::MarkId`]. Empty unless the program compiled.
+    #[must_use]
+    pub fn mark_file(&self) -> String {
+        use syntax::index::Idx;
+        let ids = self.timing.iter().flat_map(|t| t.marks.iter_enumerated());
+        ids.map(|(id, _)| format!("{} {}\n", id.label(), id.index())).collect()
+    }
+
     /// Why WCET couldn't bound the program, under [`Options::mutation`]: empty otherwise, since
     /// any error is a compiler bug.
     #[must_use]
@@ -501,7 +510,14 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         }
     }
     let layout = Layout::new(&lir, &placement, frames.clone());
-    c.assembly = Some(emit::emit(&lir, &layout, &placement, &c.sources, &c.interner));
+    c.assembly = Some(emit::emit(
+        &lir,
+        &layout,
+        &placement,
+        &c.sources,
+        &c.interner,
+        c.timing.as_ref(),
+    ));
     c.points = points::restart_points(mir, &lir, &layout, &c.interner);
     c.lir = Some(lir);
     c.placement = Some(placement);

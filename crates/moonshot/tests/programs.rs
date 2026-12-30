@@ -590,6 +590,8 @@ fn instructions(listing: &str) -> Vec<(Option<String>, String, String)> {
             let op = words.next().unwrap_or_default().to_owned();
             (label, op, words.collect())
         })
+        // A mark (proposal timing, 5.1) is an EQUALS, which takes no word.
+        .filter(|(_, op, _)| op != "EQUALS")
         .collect()
 }
 

@@ -16,10 +16,13 @@
 //! whose code allows more back edges than its bound, or one with two ways in can't be bounded, and
 //! that is a compiler bug.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use agc::{arith::Words, isa::Op, runtime::Symbol};
-use syntax::{define_id, index::IndexVec};
+use syntax::{
+    define_id,
+    index::{Idx, IndexVec},
+};
 
 use crate::{
     hir::OnError,
@@ -33,6 +36,7 @@ use crate::{
 };
 
 define_id!(pub struct SegmentId, "seg");
+define_id!(pub struct MarkId, "mark");
 
 /// An instruction of the LIR: item `item` of instance `instance`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -112,6 +116,37 @@ pub struct CallCost {
     pub leave: Option<(Cost, Mct)>,
 }
 
+/// A place the harness times the code at (proposal timing, 5.1): yaAGC logs each arrival at one.
+/// Between two marks, no other, is a piece of code with a bound of its own; every loop's head,
+/// segment's start and runtime call is a mark, so every way between two is bounded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub at: At,
+    /// Why it's here: one or more.
+    pub kinds: Vec<MarkKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MarkKind {
+    /// A job segment's or task run's start.
+    Start,
+    /// A loop's head.
+    Head,
+    /// A call into the runtime: its `TC` or `TCF`.
+    Call(Symbol),
+    /// Where a call into the runtime comes back.
+    Return(Symbol),
+}
+
+impl MarkId {
+    /// The mark's name in the assembly, an `EQUALS` of the instruction's place, and in yaAGC's
+    /// mark file: `M` and seven hex digits.
+    #[must_use]
+    pub fn label(self) -> String {
+        format!("M{:07X}", self.index())
+    }
+}
+
 /// What WCET found for one build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Timing {
@@ -122,6 +157,13 @@ pub struct Timing {
     pub stretches: Vec<Stretch>,
     /// The runtime's calls the code makes, in the order of `Symbol::ALL`.
     pub calls: Vec<CallCost>,
+    /// Every mark, in the order of the places they mark.
+    pub marks: IndexVec<MarkId, Mark>,
+    /// The longest way from each mark to each next one it reaches before any other: from its
+    /// instruction, which it counts, to the next one's, which it doesn't. A runtime call that
+    /// returns is the piece from its mark to the one it returns to, its declared cost; one that
+    /// sleeps has none.
+    pub pieces: BTreeMap<(MarkId, MarkId), Mct>,
     /// The dispatch, at this program's jobs.
     pub dispatch: (Cost, Mct),
     pub jobs: usize,
@@ -371,14 +413,137 @@ impl<'a> Analysis<'a> {
         }
         let stretches = self.stretches();
         let calls = self.calls();
+        let marks = self.marks(&segments);
+        let pieces = self.pieces(&marks);
         Timing {
             segments: segments.into_iter().collect(),
             stretches,
             calls,
+            marks,
+            pieces,
             dispatch: self.dispatch.clone(),
             jobs: self.lir.jobs.len(),
             tasks: self.lir.tasks.len(),
         }
+    }
+
+    /// The marks: each segment's start but a sub's, each loop's head, each runtime call and
+    /// where it comes back.
+    fn marks(&self, segments: &[Segment]) -> IndexVec<MarkId, Mark> {
+        let mut kinds: BTreeMap<At, Vec<MarkKind>> = BTreeMap::new();
+        let mut add = |at: At, kind: MarkKind| {
+            let kinds = kinds.entry(at).or_default();
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        };
+        for s in segments.iter().filter(|s| s.kind != SegmentKind::Sub) {
+            add(s.start, MarkKind::Start);
+        }
+        for &at in self.heads.keys() {
+            add(at, MarkKind::Head);
+        }
+        for (n, node) in self.graph.nodes.iter().enumerate() {
+            if let Some((s, _)) = self.call(n) {
+                add(self.place(n), MarkKind::Call(s));
+            }
+            for &(v, e) in &node.succ {
+                if let Edge::Call(s) = e {
+                    add(self.place(v), MarkKind::Return(s));
+                }
+            }
+        }
+        kinds.into_iter().map(|(at, kinds)| Mark { at, kinds }).collect()
+    }
+
+    fn place(&self, n: NodeId) -> At {
+        let node = &self.graph.nodes[n];
+        At {
+            instance: node.instance,
+            item: node.item,
+        }
+    }
+
+    /// The longest way from each mark to each next one, over every copy of its code. A sleep
+    /// ends the way: the time asleep isn't the code's.
+    fn pieces(&mut self, marks: &IndexVec<MarkId, Mark>) -> BTreeMap<(MarkId, MarkId), Mct> {
+        let index: HashMap<At, MarkId> = marks.iter_enumerated().map(|(id, m)| (m.at, id)).collect();
+        let nodes = self.graph.nodes.len();
+        let mark_of: Vec<Option<MarkId>> = (0..nodes).map(|n| index.get(&self.place(n)).copied()).collect();
+        // From arriving at each node, its code counted, the longest way to each next mark.
+        let mut ahead: Vec<Option<BTreeMap<MarkId, Mct>>> = vec![None; nodes];
+        let mut on_stack = vec![false; nodes];
+        let mut unmarked = HashSet::new();
+        for root in (0..nodes).filter(|&n| mark_of[n].is_some()) {
+            if ahead[root].is_some() {
+                continue;
+            }
+            // Depth first, without recursion: a node is done once every node after it is.
+            let mut stack = vec![(root, false)];
+            while let Some((n, after)) = stack.pop() {
+                if after {
+                    on_stack[n] = false;
+                    let mut best: BTreeMap<MarkId, Mct> = BTreeMap::new();
+                    let mut reach = |m: MarkId, mct: Mct| {
+                        let b = best.entry(m).or_insert(mct);
+                        *b = (*b).max(mct);
+                    };
+                    for (v, cost) in self.ways(n) {
+                        match mark_of[v] {
+                            Some(m) => reach(m, cost),
+                            None => {
+                                for (&m, &rest) in ahead[v].as_ref().into_iter().flatten() {
+                                    reach(m, cost + rest);
+                                }
+                            }
+                        }
+                    }
+                    ahead[n] = Some(best);
+                    continue;
+                }
+                if ahead[n].is_some() {
+                    continue;
+                }
+                on_stack[n] = true;
+                stack.push((n, true));
+                for (v, _) in self.ways(n) {
+                    if mark_of[v].is_some() || ahead[v].is_some() {
+                        continue;
+                    }
+                    if on_stack[v] {
+                        unmarked.insert(self.graph.nodes[v].instance);
+                        continue;
+                    }
+                    stack.push((v, false));
+                }
+            }
+        }
+        for instance in unmarked {
+            self.fail(instance, "has a loop with no mark: its pieces can't be bounded".to_string());
+        }
+        let mut pieces = BTreeMap::new();
+        for (n, from) in mark_of.iter().enumerate() {
+            let Some(from) = *from else { continue };
+            for (&to, &mct) in ahead[n].iter().flatten() {
+                let p = pieces.entry((from, to)).or_insert(mct);
+                *p = (*p).max(mct);
+            }
+        }
+        pieces
+    }
+
+    /// The ways on from node `n`, each with what taking it costs from `n`'s start, but a call's
+    /// that sleeps.
+    fn ways(&self, n: NodeId) -> Vec<(NodeId, Mct)> {
+        let base = self.code(n);
+        self.graph.nodes[n]
+            .succ
+            .iter()
+            .filter(|&&(_, e)| {
+                !matches!(e, Edge::Call(s) if self.interface.call(s).is_some_and(|c| c.behaviour == Behaviour::Sleeps))
+            })
+            .map(|&(v, e)| (v, base.clone().then(&self.edge(e, Part::Path)).mct))
+            .collect()
     }
 
     /// The segment that starts at `start`, and where the sleeps in it wake.
