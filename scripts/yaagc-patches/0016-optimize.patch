@@ -1,9 +1,16 @@
-yaAGC: build with -O2.
+yaAGC: build with -O1.
 
 The Makefile builds yaAGC without optimisation, and a restart sweep spends
-most of its time emulating: thousands of runs of the same rope. With -O2
-the many_states sweep on one thread took 17.6 s of user time, against
-34.3 s.
+most of its time emulating: thousands of runs of the same rope. -O2 halved
+it (the many_states sweep on one thread: 17.6 s of user time against
+34.3 s), and -O1 does as well: the full sweep takes 58.5 s with -O1 and
+58.7 s with -O2 on the Mac.
+
+Not -O2: built by gcc at -O2 (Ubuntu CI, also with -fno-strict-aliasing,
+-fwrapv and -fno-delete-null-pointer-checks), some breakpoints on labels
+print no "Breakpoint N at" line, and a stop is reported under another
+label at the same address, so the harness misses hits. clang at -O2 and
+gcc at -O1 are fine; the cause in yaAGC was not found.
 
 A speed feature for the harness: see docs/architecture.md 11.4.
 
@@ -14,7 +21,7 @@ A speed feature for the harness: see docs/architecture.md 11.4.
  
  %.o:	%.c agc_engine.h
 -	${cc} ${CFLAGS0} ${CFLAGS2} -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
-+	${cc} -O2 ${CFLAGS0} ${CFLAGS2} -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
++	${cc} -O1 ${CFLAGS0} ${CFLAGS2} -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
  
  #----------------------------------------------------------------------------------
  # Building for multiple architectures, using IMCROSS. 

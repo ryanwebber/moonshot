@@ -864,8 +864,8 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   fail if `reset` leaves the AGC's state or the timer cycles uncleared. The engine statics it also
   clears (the CDU FIFOs and drive counts, the gyro and IMU timers) have no test: no test program
   drives the IMU.
-- `0016-optimize.patch`: the Makefile built yaAGC without optimisation; `-O2` halves the time a
-  run spends emulating.
+- `0016-optimize.patch`: the Makefile built yaAGC without optimisation; `-O1` halves the time a
+  run spends emulating. Not `-O2`: gcc at `-O2` builds a yaAGC that loses some breakpoints.
 - `0017-no-source-at-a-stop.patch`: with `--fast`, a stop prints its breakpoint line and not the
   source line after it, which yaAGC found by reading the source again from the top whenever the
   PC had gone back up the file.
