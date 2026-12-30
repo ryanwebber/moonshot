@@ -232,8 +232,8 @@ to the caller.
 
 Types the language doesn't have are the interface's own: `Cadr` (a save routine). The `Task` of
 the dormant `$runtime::t5_start` is a T5RUPT task's `2CADR`, not the language's `Task`, until
-phase 9 gives a task a `timer:`. The compiler has the real parser; the test reads just the
-labels and costs.
+phase 9 gives a task a `timer:`. Nothing parses the file yet: the compiler's contract is in
+`agc::runtime::Symbol` and the overlay verifier, and the test reads just the labels and costs.
 
 ## 6. Departures from Luminary
 

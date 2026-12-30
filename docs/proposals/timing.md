@@ -1,458 +1,557 @@
 # Proposal: worst-case execution time on LIR, checked on yaAGC
 
-Status: **draft 2, 30 Dec 2026, for re-review** (t:5a-wcet-per-task-job). Draft 1 (7d524e8) had a
-three-agent review; section 10 lists what changed. Phase 5, step 5a (docs/implementation-plan.md):
-WCET per task, job segment and runtime routine, and the harness check that measured ≤ static.
-`@budget`, `@period`, `@deadline`, the load check and response time are 5b; the full timing report
-is 5c. Semantics 12.1 and 12.5 say what it's for.
+Status: **draft 3, 30 Dec 2026, for a focused check** (t:5a-wcet-per-task-job). Draft 1 (7d524e8)
+had a full review (B1–B8), and draft 2 (1f7ef44) a re-review (C1–C8). Section 11 maps each item to
+where this draft handles it.
+
+Scope: Phase 5, step 5a (docs/implementation-plan.md): WCET per task, job segment and runtime
+routine, and the harness check that measured ≤ static. `@budget`, `@period`, `@deadline`, the load
+check and response time are 5b; the full timing report is 5c. Semantics 12.1 and 12.5 say what
+it's for.
 
 ## 1. What 5a computes
 
-Everything is in MCT, on the LIR the build emits: after banking, in the build mode the harness
-runs, so far transfers are instructions like any other.
+Everything is in MCT, on the LIR of each `Compilation` (2.6).
 
 | Measure | From | To |
 |---|---|---|
-| **job segment**, per job's copy of each state | the state's entry, or the return of a routine that left the job (2.5) | a mark that ends it: the next state's entry, a routine that leaves the job, an abort |
+| **job segment**, per job's copy of each state | a start (2.5): the state's entry, arrived at or dispatched into, or the return of a routine that left the job | an end (2.5) |
 | **task run**, per task | its entry, from T3RUPT | `TASKOVER` or `TASKEND`, through its end save |
 | **sub**, per instance | entry | `RETURN` (report only: a sub is part of its callers) |
-| **inhibited stretch**, per `INHINT` in compiled code | the `INHINT` | the first instruction where an interrupt can be taken again (2.5) |
-| **runtime routine** and **interrupt**, per interface entry | declared (section 3) | declared |
+| **inhibited stretch**, per `INHINT` in compiled code | the `INHINT` | the latest instruction where an interrupt can be taken again (2.5) |
+| **runtime call, path and interrupt** | declared in the interface (section 3) | |
 
-A job segment is CPU time charged to the job. That includes the scheduler's work on its behalf: a
-yield's way out and way back in, and the dispatch that starts or resumes it. Other jobs aren't in
-it, and neither are interrupts: 5b adds those as interference.
+A job segment is CPU time charged to the job, including the scheduler's work for it:
+- a yield's way out and back in;
+- the dispatch that starts or resumes the job;
+- the way out of a routine that leaves.
 
-There is **one cost model, the hardware's**:
-- `Op::cost` charges a `BZF` or `BZMF` 2 MCT when it branches and 3 when it falls through, each
-  with its `EXTEND`.
-- yaAGC is patched (5.1) to charge the extra MCT on the path that falls through.
-- Runtime costs are measured under that patch.
-- The existing cost tests, and the five declared costs, move up to match.
+Other jobs and interrupts aren't in it: 5b adds those as interference.
+
+**One cost model, the hardware's:**
+- `Op::cost` stays the cost of a `BZF`/`BZMF` that branches (2 MCT with its `EXTEND`), and so do
+  `lir::cost` and `straight_line_cost`;
+- the extra MCT of one that falls through belongs to `Edge::NotTaken` (2.1);
+- yaAGC is patched to charge it (5.1), and runtime costs are measured under that patch.
 
 ## 2. The model
 
 ### 2.1 The graph
 
-The graph is one instruction graph per program, built by `lir::flow`. That module is the overlay
-verifier's graph builder (verify/overlay.rs `Graph::build`, `Builder::edges`, `skips`), moved out
-in a refactor commit of its own before any WCET code, with typed edges:
+`lir::flow` builds one instruction graph per program. It is the overlay verifier's builder, moved
+out of verify/overlay.rs in a pure refactor: `Graph::build`, `Builder::edges`, `skips`, `Landing`,
+`stray_skips` (which lib.rs's `asm_skips` uses) and `may_overflow`. Nothing the verifier uses is
+lost: the `Save`/`Saved` edges, `to_start`, and each node's reads and writes stay, as side tables
+the verifier owns. WCET adds its own reading of the same edges:
 
 ```rust
 enum Edge {
-    Next,                     // fall through
-    Jump,                     // TCF, BZF/BZMF taken, an exit table's INDEX
-    Skip(u8),                 // TS's overflow skip (none if Fits), CCS's 1..4
+    Next, Jump,               // fall through; TCF, BZF/BZMF taken, an exit table's INDEX
+    Skip(u8),                 // TS's overflow skip (none if Fits); CCS's 1..4
     NotTaken,                 // BZF/BZMF falling through: +1 MCT
-    Call(rt::Symbol),         // into the runtime: weighted by the interface (section 3)
-    Restart,                  // OWNWORD's to_start: kept for the overlay verifier, ignored by WCET
+    Save, Saved,              // TC SAVE into a routine; SWRETURN back past the call
+    Call(rt::Symbol),         // a runtime call: weighted by the interface (section 3)
+    Leave(rt::Symbol),        // a call's way out of the job (OWNWORD, SLEEPJOB, …): to a sink
+    Restart,                  // to_start: the overlay verifier's, ignored by WCET
 }
 ```
 
-These rules are the verifier's today:
+The rules are the verifier's:
 - a sub gets a copy per call;
-- `TC SAVE` after `CAF` of a CADR enters its routine, and `TCF SWRETURN` returns;
 - an exit's `INDEX`ed table enters each routine in its own copy;
 - a stray skip, a missing label or a jump into data is refused.
 
-WCET reads the same graph, with its edge weights.
-
 ### 2.2 Marks
 
-A **mark** is a place in compiled code that the harness logs and the analysis names. Static bounds
-aren't built from marks: they're longest paths on the instruction graph (2.3). Marks exist so that
-a run can be cut into intervals and each interval checked (section 5).
+A **mark** is where the harness logs a run. Static bounds aren't built from marks: they're longest
+paths on the graph (2.3). Marks only let a run be cut into intervals that can each be checked
+(section 5).
 
 ```rust
 enum MarkKind {
-    Entry,                    // a state's, an arm's, a task's or a sub's first instruction
+    Entry(EntryKind),         // State, Arm, Wait, Task, Sub
     Call(rt::Symbol),         // the TC or TCF into the runtime
-    Return(rt::Symbol),       // the instruction after the calling sequence (if the routine returns)
-    SaveEntry,                // a save routine's first instruction
-    SaveReturn,               // its TCF SWRETURN
-    Inhibit,                  // an INHINT
-    Release,                  // the first instruction that can take an interrupt after a RELINT
+    Return(rt::Symbol),       // the instruction after the calling sequence, when it returns
+    SaveEntry, SaveReturn,    // a save routine's first instruction; its TCF SWRETURN
+    Inhibit, Relint,          // an INHINT; a RELINT
 }
-struct Mark { segment: SegmentId, item: usize, kind: MarkKind }
+struct Mark { kind: MarkKind, place: Place, item: (InstanceId, usize), segments: SegmentSet }
 ```
 
-Conventions:
-- **A mark fires on arrival.** It's logged when its instruction runs, before that instruction's
-  cycles are charged.
-- **A piece**, `piece(p, q)`, is the longest path from mark `p` to mark `q` that passes through no
-  other mark. It counts `p`'s instruction and leaves out `q`'s.
-- **An interface cost includes its calling `TC`.** A piece that ends at a `Call` mark doesn't
-  count that `TC`; a piece that starts at a `Return` mark starts after the calling sequence.
+**One place can hold several marks**, so the harness maps a place to a set of marks:
+- MAIN's entry is also its checkpoint's `INHINT`;
+- in `TC X; TC CHKFAIL`, the second `TC` is a `Return` and a `Call`;
+- `CCS NEWJOB`'s +0 skip lands on `Return(CHANG1)`;
+- sub copies and an exit table's routine copies share code.
 
-A hand-counted test puts a `DV` (6 MCT) at `q` to show it's excluded. Pieces are derived after
-the bounds, from the same graph, for the harness's table only.
+A mark also belongs to a *set* of measures: an `INHINT` inside a state is in the job segment and in
+its own stretch.
+
+Conventions:
+- **A mark fires on arrival**, before its instruction's cycles are charged.
+- **`piece(p, q)`** is the longest path from mark `p` to mark `q` that passes through no other
+  mark. It counts `p`'s instruction and leaves out `q`'s.
+- **An interface cost includes its calling `TC`.** A piece that ends at a `Call` doesn't count the
+  `TC`. A piece that starts at a `Return` starts after the calling sequence.
+
+0019's hand-written test (5.1) puts a `DV` (6 MCT) at `q` to show it's excluded.
 
 ### 2.3 Loops
 
-Every loop in compiled code is a MIR `for` or `while … bound N`, and each has a constant bound. MIR
-building records it, and lowering carries it to LIR as data:
+Every loop in compiled code is a MIR `for` or `while … bound N`. MIR building records each:
 
 ```rust
-struct LoopBound { head: BlockId, back_edges: u32 }   // mir::Body.loops: hi − lo for a for, N for a while
+struct LoopBound { head: BlockId, back_edges: u32 }   // mir::Body.loops
 ```
 
-`mir::Body.loops` is the one record. `yields.rs` reads it to place its loop-head yields, and
-lowering turns it into `LirBody.loops` (by `Label::Block`).
+`mir::Body.loops` is the one record. yields.rs reads it to place loop-head yields, and lowering
+carries it to `LirBody.loops`, keyed by `Label::Block`. `--dump=mir` and `--dump=lir` print it, with
+a snapshot test.
 
-Verifier rules check each bound against the loop's shape, in MIR and again in LIR:
-- the head dominates the body;
-- there is one back edge;
-- a top-tested `for` from lo to hi has exactly hi − lo back edges, and claiming hi − lo + 1 fails;
-- a `while` has at most N.
+**The shapes.** A bound is checked against the exact shape MIR builds (mir_build.rs 573–680), and
+anything else fails:
+- **`for i in lo..=hi`** is bottom-tested and inclusive. The head is the body's entry, and the
+  bound is hi − lo back edges, so the head runs hi − lo + 1 times. The slot starts at the constant
+  lo, is stepped +1 once on the way to the latch, has no other write, and the latch compares it
+  with the constant hi.
+- **`while c bound N`**: the `left` counter starts at N and is decremented on every path to the back
+  edge. Running out takes the ran-out exit. So there are at most N back edges.
 
-`--dump=mir` and `--dump=lir` print the bounds, with a snapshot test.
+The LIR check is the same shape, read from instructions, and is ≤ the bound: range pruning and
+`--verify-analyses` traps may remove a back edge, never add one.
 
-WCET finds back edges itself, by dominators from each segment's start, with two exceptions:
-- **an `Entry` is a sink.** A state's `goto` to itself ends the segment there, so it isn't a loop.
-- **`Restart` edges are ignored.**
+**Back edges.** WCET finds them by dominators from each segment's start:
+- **an `Entry` of a state, arm, wait or task is a sink**, so a state's `goto` to itself isn't a
+  loop;
+- **a sub's `Entry` isn't a sink**: the `TC` into its copy goes on through it;
+- **`Restart` edges are ignored, and `Leave` edges go to a sink.**
 
-Each back edge's head must have a `LoopBound`. A back edge without one, or an irreducible loop, is
-a verifier error (an internal error, no build).
+A back edge whose head has no `LoopBound`, or a bound that fails its shape, or an irreducible loop,
+is a verifier error: an internal error, so no build.
 
-Loops are collapsed on the instruction graph, innermost first:
-- **Runtime calls inside a loop are weighted edges.** Examples: the yield `CCS NEWJOB; TC CHANG1`
-  that yields.rs puts at a loop head when there's more than one job, `CHKFAIL`, `AGREE`, `LIMIT`,
-  `CLOCKNOW`.
-- **`INHINT`/`RELINT` and subs inside a loop collapse like any other code.**
-- **The head and the loop's cost.** A loop with head `h` and bound `n` is entered once per
-  arrival at `h`. Its head runs `n + 1` times, and its body `n` times. With `iter` the longest
-  path `h → h` (inner loops already collapsed), leaving at `x` costs
-  `n × iter + path(h → x)`, where `path(h → x)` includes the head's final visit.
-- **A yield at the head is paid `n + 1` times.** Nested loops multiply.
+**Collapsing.** Loops collapse on the instruction graph, innermost first:
+- calls inside a loop are weighted edges: the loop-head yield, `CHKFAIL`, `AGREE`, `LIMIT`,
+  `CLOCKNOW`;
+- `INHINT`/`RELINT` and subs inside a loop collapse like other code;
+- a loop with head `h` and n back edges, entered at `h`, costs `n × iter + path(h → x)` to leave at
+  `x`. Here `iter` is the longest `h → h` cycle (inner loops already collapsed), and `path` includes
+  the head's last run;
+- the head runs n + 1 times, so a yield there is paid n + 1 times, and nested loops multiply.
 
-The worst path is explained in the report as data, not prose. A `WorstStep` is a run of
-instructions, or a loop with its count and `iter`, or a call with its cost. The report renders it
-as "8 × 41 + 12, with CHANG1 9 times".
+The worst path is data, `Vec<WorstStep>`: a run of instructions, a loop (count and `iter`), or a
+call (its cost). The report renders it as "8 × 41 + 12, CHANG1 9 times".
 
 ### 2.4 Saves, exits and banks
 
-- **A save** is `INHINT; TC OWNWORD; DEC N; CAF CADR; TC SAVE; DEC N; …; RELINT`. In the graph:
-  - `OWNWORD` is a `Call` edge at its declared cost;
-  - `SAVE` is two weighted edges: `in`, from the `TC` to the routine's entry, and `out`, from
-    `SWRETURN` to the instruction after the calling sequence;
-  - the routine's own code is graph code;
-  - its requests (`JOBSTART`, `TASKARM`, …) are `Call` edges.
-- **An exit through a table** enters every routine of the table, one copy each, so its cost is the
-  worst site's. `TCF RESUMEGO` is a `Call` edge for RESUMEGO's full path into the arm's entry,
-  where the segment ends (the arm's entry is an `Entry`, so a sink).
-- **Banked calls**: banking puts the far transfer (`DCA` pair, `DXCH FBANK`, the return's
-  `DXCH`) into the LIR, so it's counted as written. The report shows a body placement's bank.
+**A save** lowers to `INHINT; TC OWNWORD; DEC N; CAF CADR; TC SAVE; DEC N; TC OWNWORD; DEC N;
+RELINT; TCF next`. Its parts:
+- **`OWNWORD` both returns and leaves** (C3):
+  - it returns when the job goes on;
+  - it leaves through `BZF OWNEND` → `CHANJOB` when the job's word is 0 or JSNEW;
+  - the first `OWNWORD` leaves when a select or an abort stopped the job;
+  - the second always leaves after a `done` that makes requests or writes a var, which lowers to a
+    save with `then: ENDOFJOB` (lower.rs 2113–2124);
+  - in the graph it's a `Call` edge at `ret` and a `Leave` edge at `leave` (up to `CHANJOB`);
+  - a stretch through the leave is charged `leave.inhibited + dispatch.inhibited`.
+- **`SAVE`** is two weighted edges: `in`, from the `TC` to the routine, and `out`, from `SWRETURN`
+  past the call. The routine's code is graph code, and its requests (`JOBSTART`, `TASKARM`, …) are
+  `Call` edges.
+
+**An exit** comes in two forms:
+- **with several sites**, it saves through an `INDEX`ed table, then `TC OWNWORD; DEC N;
+  TCF RESUMEGO` (lower.rs 2211–2221). It enters each routine in its own copy, so it costs the worst
+  site's. `RESUMEGO` is a call edge that runs into the arm's entry, where the segment ends;
+- **with a single site** (goto_waits' `wait`), it has no table and no `RESUMEGO`: a plain save,
+  `RELINT; TCF arm`.
+
+**Banked calls**: banking puts the far transfer into the LIR, so it's counted as written. The
+report shows a placement's bank.
 
 ### 2.5 Where segments start and end
 
-The interface says how each routine behaves (section 3). The compiler reads that, not a list of
-symbols:
-- **`yields`** (`CHANG1`): the routine comes back. Its edge weight is the routine's `path` plus
-  `$runtime::dispatch`, and the segment goes on through it.
-- **`leaves`** (`SLEEPJOB`, `ENDOFJOB`, `TASKOVER`, `TASKEND`, `BAILOUT`, `ABTGO`): the segment ends
-  at the call, charged the routine's `path` up to where the job is off the CPU. If the routine
-  returns (`SLEEPJOB`), its `Return` mark **starts a segment**, charged `dispatch` plus the
-  longest path from there to its end. That segment is the code after a wait wakes:
-  `INHINT; TC OWNWORD; INDEX; CAF; TC SAVE`, the worst save routine, `TCF RESUMEGO`, to the arm's
-  entry.
-- **`continues_to_entry`** (`RESUMEGO`): a call edge whose cost runs into the arm's entry; the
-  segment ends there.
-- `CHKFAIL` leaves the job when its `on_error` doesn't continue, and is an ordinary call when it
-  does.
+Behaviour comes from interface fields (3.1), not from a list of symbols in the compiler.
 
-The measures, built from these rules:
-- **A job segment** of state `S` is the longest path from its start to an end, with yields taken
-  on whichever path costs more.
-- **A task run** goes from its entry to `TCF TASKOVER` / `TCF TASKEND`, with `TASKNEXT` and its end
-  save as calls. T3RUPT's way in and `RESUME` are an interrupt cost of their own (section 3).
-- **An inhibited stretch** starts at an `INHINT` and ends at its `Release`.
-  - `Release` isn't the instruction after `RELINT`. yaAGC takes no interrupt while A holds an
-    overflow, so `Release` is the first instruction after `RELINT` where A can't overflow.
-    `may_overflow` decides this, and moves to `lir::flow`.
-  - A call can release instead: `SLEEPJOB`, `ALARM`, `CHKFAIL`, `RESUMEGO`, `CHANG1` (it releases
-    only in dispatch), `ENDOFJOB`. Such a call is charged its declared `inhibited` cost, plus
-    `dispatch.inhibited` when it goes through dispatch.
-  - A task's whole run is inhibited, with T3RUPT's way in and out.
-- **Too long for the hardware.** The report warns when a task run or a stretch exceeds the
-  hardware's rupt lock (about 140 ms), which would cause a GOJAM.
+**Ends of a job segment:**
+- a state, arm or wait `Entry` (the next state; `RESUMEGO`'s arm);
+- a `Leave` edge (`OWNWORD`'s, `SLEEPJOB`, `ENDOFJOB`, `BAILOUT`, `ABTGO`, `EXIT`);
+- `CHKFAIL` where it `DependsOnError` and the root's `on_error` doesn't continue. A root that
+  continues makes it an ordinary call. Tasks call it too.
+
+**Starts of a job segment**, each with a `Start`:
+- `Start::Arrived`: a state Entry reached by a `TCF` from the state before it. Bound: the path.
+- `Start::Dispatched` (C5): an Entry that is a restart point (a state, arm or wait entry, and
+  point 1 at JSNEW), or the `Return` of a routine that left the job. Bound: `dispatch` plus the
+  path. These cover:
+  - every job's first run (`CHJSTART` to point 1);
+  - a job resumed after a restart (`RSTJLOOP` fills its slot, and `CHANJOB` dispatches it through
+    `JOBIN` into the Entry);
+  - `OWNWORD`'s JSNEW case;
+  - the code after a wait wakes, from `Return(SLEEPJOB)` to the arm's entry.
+
+**Yields.** `CHANG1` is a weighted edge, its `path` (Call to its first `CHANJOB`) plus `dispatch`,
+and the segment goes on through it.
+
+**Task runs and stretches:**
+- **A task run** goes from its Entry to `TCF TASKOVER`/`TCF TASKEND`, with `TASKNEXT` and its end
+  save as calls. T3RUPT's own cost is the interrupt's (3.2).
+- **An inhibited stretch** (C8) starts at an `INHINT` and is bounded at the *latest* instruction
+  after its `RELINT` where yaAGC could take an interrupt. yaAGC takes one only when
+  `!ExtraCode && !PendFlag && !Overflow` and the instruction isn't `EXTEND`, `INHINT` or `RELINT`.
+  So the walk goes forward from `RELINT`:
+  - it skips those instructions and any where A may overflow;
+  - "A may overflow" uses `may_overflow`, extended with a per-call interface fact,
+    `a_clean_on_return`, so a `TC OWNWORD` doesn't count as overflowing;
+  - the walk crosses Entry sinks.
+
+  A call that releases instead (`SLEEPJOB`, `ALARM`, `CHKFAIL`, `RESUMEGO`, `CHANG1` and `OWNWORD`'s
+  leave, which release only in dispatch) is charged its `inhibited` cost, plus
+  `dispatch.inhibited` when it goes through dispatch. A task's whole run is inhibited, with
+  T3RUPT's way in and out.
+- **The rupt lock.** The report warns when a task run or a stretch is over the hardware's rupt lock
+  (about 140 ms), which would GOJAM.
+
+### 2.6 Which build
+
+`analysis::wcet::analyse` runs on every `Compilation`: the default build, `--poison`, verify with
+spread and poison, and the restart runs' builds. The harness checks each run against the `Timing`
+of the `Compilation` it assembled. `--verify-analyses` is a lowering flag, not a pass: it changes
+the LIR that WCET reads.
 
 ## 3. The runtime's costs
 
-### 3.1 A typed interface
+### 3.1 A typed interface (C1)
 
-The compiler parses `runtime/interface.moon` into a typed `Interface`, keyed by
-`agc::runtime::Symbol`:
-- this is in 5a's scope;
-- it replaces the overlay verifier's `call(symbol)` table and the harness test's own reader;
-- a symbol the compiler emits with no entry, or an entry with no `cost`, is an interface error, so
-  there's no build.
+Nothing parses `runtime/interface.moon` today. The contract is hard-coded in three places:
+- `agc::runtime::Symbol`;
+- verify/overlay.rs `call()`, with reads and writes the file can't express (`CHANG1` writes A and
+  L; `AGREE`, `LIMIT`);
+- resolve.rs's `$clock::now`.
+
+docs/runtime.md said "the compiler has the real parser"; this draft corrects it, and step 2
+rewrites it once the parser exists.
+
+5a adds the parser as its own commit. It's a small recursive-descent parser over the syntax crate's
+lexer, in crates/compiler/src/interface.rs, because programs can't write `extern`. It produces:
 
 ```rust
-struct Interface { entries: HashMap<rt::Symbol, Entry> }
-struct Entry { label: rt::Symbol, behaviour: Behaviour, cost: RuntimeCost, /* contexts, pass, … */ }
-enum Behaviour { Returns, Yields, Leaves { returns: bool }, ContinuesToEntry }
+struct Interface {
+    calls: HashMap<rt::Symbol, Call>,
+    paths: EnumMap<PathId, Path>,          // no rt::Symbol: compiled code never names them
+    interrupts: EnumMap<Rupt, Interrupt>,
+}
+struct Call {
+    behaviour: Behaviour, cost: CostShape,
+    reads: Regs, writes: Regs, a_clean_on_return: bool,
+    contexts: Contexts, interrupts: Interrupts, pass: Pass,
+}
+enum Behaviour { Returns, Yields, Leaves, ReturnsOrLeaves, ContinuesToEntry, DependsOnError }
+enum CostShape {
+    Call(RuntimeCost),
+    Save { in_: Cost, out: Cost, inhibited: Cost },
+    ReturnsOrLeaves { ret: RuntimeCost, leave: RuntimeCost },   // OWNWORD
+}
 struct RuntimeCost { path: Cost, inhibited: Cost }             // inhibited ≤ path
 struct Cost { base: Mct, terms: Vec<(Quantity, Mct)>, square: Option<(Quantity, Mct)> }
-enum Quantity { Jobs, Tasks, Timers /* entries on the list: jobs + tasks */ }
+enum Quantity { Jobs, Tasks, Timers }                          // Timers: entries on the list
+enum PathId { Dispatch, Idle, Restart, Abort }
+enum Rupt { T3, T4, T5, T6, Stub }
 pub struct Mct(u64);                                           // checked Add, Mul<u64>
 ```
 
-`square` exists for the restart, which walks the timer list once per entry.
+What the parser feeds:
+- **the overlay verifier**: `Interface` replaces `call()`, through `reads`, `writes` and
+  `Behaviour`;
+- **resolve**: `$clock::now` resolves through it;
+- **the harness test**: it reads `Interface` through `compiler`.
+
+A symbol the compiler emits with no entry, or an entry with no cost, is an interface error, so
+there is no build.
+
+**The template's routines.** `AGREE`, `LIMIT` and `EXIT` are code in the program template
+(program.agc.in), not LIR. They get interface entries like the runtime's, and
+`the_interface_matches_the_runtime` measures them in an assembled program. So the rule above holds
+for every build.
+
+**Tracker labels.** The labels the harness's tracker marks are a separate `rt::Breaker` enum:
+`CHANJOB`, `DUMMYJOB`, `IDLEGO`, `OWNEND`, `GOPROG`, `ENEMA`, `ABTRUN`. Keeping them out of
+`rt::Symbol` keeps "`@asm` may name these and nothing else" true.
 
 ### 3.2 What the file declares (numbers illustrative)
 
 ```moonshot
-extern fn $runtime::task_arm(t: time, task: int) {
-    label: "TASKARM", contexts: [job, interrupt], interrupts: inhibited,
-    cost: { path: 38mct + 11mct * timers, inhibited: path },
+extern fn $runtime::own_word(row: int) {
+    label: "OWNWORD", contexts: [job], interrupts: inhibited, pass: { row: inline },
+    returns_or_leaves, a_clean_on_return,
+    cost: { ret: 11mct, leave: { path: 17mct, inhibited: path } },   // leave: to CHANJOB
 }
 
 extern fn $runtime::yield() {
-    label: "CHANG1", contexts: [job], yields,
-    cost: { path: 23mct, inhibited: 21mct },       // the TC to the first arrival at CHANJOB
+    label: "CHANG1", contexts: [job], yields, writes: [A, L],
+    cost: { path: 23mct, inhibited: 21mct },                          // to the first CHANJOB
 }
 
-extern path $runtime::dispatch {
-    from: "CHANJOB", to: "the dispatched job's next instruction",
+extern path dispatch {
+    from: "CHANJOB", to: next_job_instruction,                       // from its last arrival
     cost: { path: 31mct + 24mct * jobs, inhibited: 28mct + 24mct * jobs },
 }
 
-extern interrupt T3RUPT { cost: …, per_task: "TASKOVER" }
+extern path idle { cost: { inhibited: 9mct + 20mct * jobs } }        // CHANJOB → DUMMYJOB's RELINT, ADVAN's walk, IDLEGO → CHANJOB
+
+extern interrupt T3RUPT {
+    cost: 30mct,                                                     // way in, T3DONE, RESUME
+    per_due: { wake: 14mct, disarmed: 10mct, task: 22mct + 11mct * timers },   // task: T3TASK and TASKOVER's TMRLINK
+    exit_to_ownend: 9mct,                                            // RSMEND → OWNENDTC → OWNEND → CHANJOB
+}
 ```
 
-`extern path` and `extern interrupt` are the new forms:
-- **`extern path`** names a stretch of runtime code that no instruction calls: dispatch, the
-  restart (`GOPROG` to the first job's instruction, with its quadratic term), the abort's run
-  (`ABTGO` to `ABTRUN`).
-- **`extern interrupt`** declares an interrupt handler: from the RUPT sequence through `RESUME`.
+**Paths and interrupts.**
+- **Paths** (`extern path`) are runtime code no instruction calls: dispatch, idle, the restart
+  (`GOPROG` to the first job's instruction, with its square term), the abort's run (`ABTGO` to
+  `ABTRUN`).
+- **Interrupts** (`extern interrupt`) are the handlers semantics 12.1 asks for:
+  - T3RUPT, with a term for each due entry by kind, since every entry can be due at once;
+  - T4RUPT, which is cut to its clock (T4RUPT_PROGRAM.agc), so fixed;
+  - T5RUPT;
+  - T6RUPT's stub;
+  - `Stub`, the one handler `KEYRUPT1`, `UPRUPT`, `MARKRUPT`, `DODOWNTM` and `RADAREAD` all go to
+    (stubs.agc).
 
-Semantics 12.1 asks for every interrupt handler in the runtime, so 5a declares T3RUPT (the way in
-and out; each task's run is its own measure), T4RUPT, T5RUPT, KEYRUPT1/2 and UPRUPT. T4RUPT is
-Luminary's DSKY driver; its worst branch is chosen by hand and named in its test.
+  Each interrupt's cost includes `RESUME`, and its `exit_to_ownend` (`RSMEND` → `OWNENDTC` →
+  `OWNEND` → `CHANJOB`) when it dropped the job (C4).
 
-`JOBSLEEP` and `JOBWAKE` aren't called by compiled code, so they get no entries.
+**Not declared.** `JOBSLEEP` and `JOBWAKE` aren't called by compiled code, so they get no entries.
 
 ### 3.3 Where the scheduler's time goes
 
-The cut is at `CHANJOB`, which isn't a loop head. Every MCT from one job's last instruction to the
-next job's first falls in exactly one declared cost:
-- **The leaving routine** (`CHANG1`, `SLEEPJOB`, `ENDOFJOB`/`OWNEND`) runs from its calling `TC`
-  to its first arrival at `CHANJOB`.
-- **`dispatch`** runs from `CHANJOB` to the dispatched job's first instruction. It covers:
+The cut is at `CHANJOB`. Every MCT from one job's last instruction to the next job's first falls in
+exactly one declared cost:
+- **a leaving routine** (`CHANG1`, `SLEEPJOB`, `ENDOFJOB`, `OWNWORD`'s leave) is charged from its
+  `TC` to its first arrival at `CHANJOB`;
+- **`dispatch`** runs from the *last* arrival at `CHANJOB` to the job's first instruction. `IDLEGO`
+  and `RSTGO` both `TCF CHANJOB`, so `CHANJOB` can be reached more than once. Dispatch covers:
   - `CHJLOOP`'s walk, a term per job;
-  - one of the two ways out: `CHJSTART` (`RESUMEAT`, `RELINT`, `SUPDXCHZ`), or the way back in
-    (`JOBIN`, `RELINT`, `DXCH LOC`, `SUPDXCHZ`).
-- **`RESUMEGO`** never reaches `CHANJOB`. It's a call from its `TCF` to the arm's entry, through
-  `RESUMEAT` and `SUPDXCHZ`.
-- **Idle time** (`DUMMYJOB` through `IDLEGO`) is charged to nobody: it runs only when no job is
-  ready.
+  - one way out: `CHJSTART` (`RESUMEAT`, `RELINT`, `SUPDXCHZ`), or `JOBIN`, `RELINT`, `DXCH LOC`,
+    `SUPDXCHZ`;
+- **`idle`**: from `CHANJOB` to `DUMMYJOB`, the idle loop and `IDLEGO`, charged to nobody but
+  inhibited in parts. 5b gets its inhibited cost;
+- **`RESUMEGO`** is a call from its `TCF` to the arm's entry, through `RESUMEAT` and `SUPDXCHZ`.
 
 ### 3.4 Trusted, and tested
 
-Interface costs are **trusted**, as are the range analysis's claims that prune edges: a `Fits` on
-a `TS`, and a skip that's never taken. All of them go in `Report.trusted`, which the report lists.
+**Trusted.** These go in `Report.trusted`, and the report lists them:
+- interface costs;
+- the range analysis's claims that prune edges (a `Fits` on a `TS`, a skip never taken).
 
-Two tests keep the costs honest:
-- **`the_interface_matches_the_runtime`** measures each entry at three sizes of each quantity,
-  with worst-case inputs built on purpose:
-  - `TASKARM` linking at the list's tail;
-  - `TMRFOLD`'s longer branch;
-  - `CHJLOOP` with every row ready and each one better than the last;
-  - `dispatch` both ways out;
-  - `SLEEPJOB` linking at the tail.
+**`the_interface_matches_the_runtime`** measures every call, path and interrupt at three sizes of
+each quantity, with worst-case inputs built on purpose:
+- `TASKARM` and `SLEEPJOB` linking at the list's tail;
+- `TMRFOLD`'s longer branch;
+- `CHJLOOP` with every row ready and each one better than the last;
+- dispatch both ways out;
+- T3RUPT with every kind of entry due.
 
-  At every size measured ≤ declared, and at the worst inputs they're equal, so an overestimate
-  fails too.
-- **Every program run checks every call it makes** (5.4).
+At each size measured ≤ declared. At the worst inputs they're equal, so an overestimate fails too.
+
+**Every program run** also checks every call, path and interrupt it reaches (5.4).
 
 ## 4. What it can't bound
 
 | Case | What happens |
 |---|---|
-| a back edge with no `LoopBound`, or a bound that doesn't match the loop's shape | verifier error (internal): no build |
-| an irreducible loop | the same |
-| a compiled-code call to a symbol with no interface entry or no cost | interface error: no build |
-| `@asm` | single instructions only, so no loops; when blocks come, a loop in one needs `@budget` (trusted, semantics 13) |
-| interpretive code | none yet; phase 6 adds the interpreter's cost table |
-| other jobs' and interrupts' time; counter increments | not WCET: 5b's response time (increments are fixed interference, and those under `INHINT` go in the blocking term) |
-| the restart, an abort's run | declared `extern path`s, listed; the harness doesn't check them per run (5.3) |
-| a stretch that never releases (`TCF EXIT` at the program's end) | reported as "no release", not bounded |
+| a back edge with no `LoopBound`, or one whose shape fails 2.3; an irreducible loop | verifier error (internal): no build |
+| an emitted symbol with no interface entry or cost | interface error: no build |
+| `@asm` | single instructions only, so no loops; when blocks come, a loop needs `@budget` (trusted, semantics 13) |
+| interpretive code | none yet; phase 6 adds the interpreter's table |
+| other jobs, interrupts, counter increments | not WCET: 5b (increments are fixed interference; those under `INHINT` go in the blocking term) |
+| the restart, an abort's run | declared paths, listed; not checked per run (5.3) |
+| a stretch that never releases (`TC EXIT`) | reported "no release", not bounded |
 
-Nothing else is unbounded: there's no recursion (E0105) and no unbounded loop in the language, and
-a cycle between states goes through an `Entry`.
+Nothing else is unbounded: there's no recursion (E0105) and no unbounded loop, and a cycle between
+states goes through an Entry.
 
 ## 5. What the harness measures
 
 ### 5.1 The yaAGC patches
 
-**0018: the not-taken `BZF`/`BZMF`.** An extra MCT goes on the falling-through path
-(`ExtraDelay++`):
-- it doesn't touch 0008's timer delta;
-- the existing cost tests and the five declared costs move up to match;
-- a unit test checks each instruction both ways.
+**0018: the not-taken `BZF`/`BZMF`.**
+- `ExtracodeTiming` is 0 for those quarters, so the patch adds `else State->ExtraDelay++;` to cases
+  0112–0117 and 0162–0167, and fixes the stale "extra cycle is added AFTER" comment.
+- 0008's timer delta is untouched.
+- A unit test checks each instruction both ways.
 
 **0019: marks.**
-- **Commands.** `mark LABEL` takes a label from the listing's symbol table, as `break` does.
-  `mark-file PATH` reads one label a line, because a verified build has a thousand or more marks
-  (every `TC CHKFAIL` is a `Call`). Every command stays under 128 bytes.
-- **Labels.** yaAGC can't break on an `EQUALS`, so emit writes a label at every mark
-  (`M` and its id, up to 8 characters). The harness passes names, and doesn't parse the symbol
-  table.
-- **The table.** 64K flags, indexed as a `Place` is: one load an instruction.
-- **The log line.** Arriving at a marked instruction appends one line to the I/O log and goes on,
+- **Commands**, each under 128 bytes:
+  - `mark-file PATH`: one `LABEL INDEX` a line, where INDEX is a u16 into the build's mark places;
+  - `mark-word LABEL`: an erasable to log with each mark (CURJOB, a rope erasable, not a
+    register);
+  - `marks on|off|clear`.
+- **Labels.** yaAGC can't break on an `EQUALS`, so emit writes one label per mark place (`M` and
+  the index), and the harness passes names.
+- **The table**: 64K u16 entries, indexed by place.
+- **The log line**: arriving at a marked instruction appends one line to the I/O log and goes on,
   with no stop:
 
   ```
-  M <cycle> <stolen> <isr> <Z> <BB> <InIsr> <AllowInterrupt> <rupt> <CURJOB> <SUPERBNK>
+  M <index> <cycle> <stolen> <isr> <InIsr> <AllowInterrupt> <rupt> <word> <BB> <SUPERBNK>
   ```
 
-  `parse_io_log` and `parse_cycles` change with this format.
-- **When a mark is logged.** In `agc_engine`, *after* the interrupt decision, so a mark is logged
-  once for each time its instruction really runs:
-  - **an interrupt taken at a marked instruction** logs nothing then. `RESUME` re-runs the
-    instruction from BRUPT, and that run is the one logged. If BRUPT holds a substitute
-    (`OWNENDTC`, from `RSMEND`), that run still counts as the instruction's, and the `OWNEND`
-    mark after it breaks the context (5.3);
-  - **a breakpoint stop and `cont`** don't log twice. The patch keeps its own flag, "logged since
-    this instruction started", set when a mark logs and cleared when the next instruction starts.
-    0007's `InstructionStarted` serves another purpose.
-- **`stolen`** counts every counter increment: TIME1–6, PIPA, CDU, radar, gyro and
-  `ServiceCduFifo`.
+  `parse_io_log` and `parse_cycles` change with it.
+- **When a mark is logged.**
+  - **One frame.** yaAGC does `CycleCounter++` at the top of each call, before the interrupt
+    decision. The mark is logged after the decision, with `cycle`, `isr` and `stolen` read in that
+    one frame.
+  - **An interrupt taken at a marked instruction** logs nothing then. `RESUME`'s re-run logs
+    ZRUPT's place, not Z. A substitute in BRUPT (`OWNENDTC`) still counts as that run.
+  - **A breakpoint stop and `cont`** don't log twice: the patch's own "logged since this
+    instruction started" flag stops it. The flag clears on the next instruction and in
+    `agc_gojam`.
+- **`stolen`** counts every counter increment: TIME1–6, PIPA, CDU, radar, gyro, `ServiceCduFifo`.
 - **`isr`** is the cycles from each RUPT decision to the end of its `RESUME`, less the stolen
-  cycles in that span. The patch's first test pins how yaAGC charges the RUPT sequence itself,
-  before the counter depends on it.
-- **`reset`** clears the marks, `isr`, `stolen` and the flag. `reset_matches_a_fresh_yaagc` grows
-  to check this.
-- **Its tests:**
-  - a marked job loop, with KEYRUPT1 injected at every instruction of the loop in turn: every
-    interval is identical to the run without interrupts;
-  - T3RUPT and T5RUPT firing through the same loop change nothing;
-  - a KEYRUPT1 injected inside a stretch is held to its `Release`;
-  - a breakpoint at a mark, then `cont`, logs one line.
+  cycles in that span. The patch's first test pins how yaAGC charges the RUPT sequence.
+- **`reset`** clears `isr`, `stolen` and the flag, and keeps the table: it's the same rope, and the
+  harness resets between runs of one build. `reset_matches_a_fresh_yaagc` checks this.
+- **Tests**, in hand-written tests/runtime/marks.agc:
+  - a marked job loop with KEYRUPT1 injected at each of its instructions in turn: every interval is
+    identical;
+  - T3RUPT and T5RUPT through the same loop change nothing;
+  - a KEYRUPT1 inside a stretch is held to after its `RELINT`;
+  - a breakpoint at a mark, then `cont`, logs one line;
+  - a `DV` at `q` is outside the interval `p → q`.
 
 ### 5.2 The timing map
 
-The compiler hands the harness a `Timing` (section 6) with the build. It holds, for each mark, its
-label, kind and `SegmentId`, plus the pieces, segments and interface costs. The harness gets it
-from `Compilation`, never by name. After each `reset` it sends `mark-file` with the build's marks,
-and the runtime labels of 5.3.
+`Timing` (section 6) comes with each `Compilation`. It holds:
+- every mark with its `Place`;
+- the index table, from index to `Vec<MarkId>`;
+- the pieces and measures;
+- the interface's calls, paths and interrupts at the program's quantities.
+
+The harness takes it from the `Compilation`, never by name. It sends `mark-file` and
+`mark-word CURJOB` once per yaAGC process.
 
 ### 5.3 Cutting a run into intervals
 
-The harness's interval tracker is a state machine over M lines. It keeps the last mark per
-context:
-- **a job's context** is keyed by CURJOB and needs `InIsr = 0`;
-- **an interrupt's context** is keyed by `InIsr` and its `rupt` number.
+The tracker is a state machine over M lines:
+- **a job's context** is keyed by the logged CURJOB, with `InIsr = 0`;
+- **an interrupt's context** is keyed by its `rupt`.
+
+It keeps the last mark per context, and an explicit **`PendingDispatch`** state. sched.agc:187
+sets the new CURJOB before the job's first mark, so dispatch has to be tracked on its own.
 
 The time of an interval:
-- **a job's interval** `p → q` is `Δcycle − Δstolen − Δisr`, even when an interrupt came between
-  `p` and `q`. This is exact at every phase of the interrupt, which 0019's test shows;
-- **an interrupt's interval** is `Δcycle − Δstolen`.
-
-Runtime labels are marked as context breakers, and each one has an explicit rule:
+- **a job's interval** `p → q` is `Δcycle − Δstolen − Δisr`, even when interrupted, and is exact at
+  every interrupt phase (0019's test);
+- **an interrupt's** is `Δcycle − Δstolen`.
 
 | Label | Rule |
 |---|---|
-| `CHANJOB` | closes the leaving routine's interval (charged to that routine); opens dispatch |
-| the dispatched job's first mark | closes dispatch, charged to that job's segment |
-| `DUMMYJOB`, `IDLEGO` | the CPU goes off a job, and comes back on; nobody is charged in between (`ADVAN` is never marked: it would flood the log) |
-| `OWNEND` | the job is dropped (its word was 0 or JSNEW, or an interrupt's `RSMEND` substituted `OWNENDTC`); its open interval and segment are truncated |
-| `GOPROG` (4000), `ENEMA` | a restart: every open interval is truncated |
-| `ABTGO`, `ABTRUN`, `BAILOUT`, `CHKFAIL` without continue | the job's segment ends (2.5); the abort's run up to the restart is excluded |
-| `EXIT` | the program's end |
+| `CHANJOB` | closes the open leaving `Call` (charged to that routine); enters `PendingDispatch` (or stays in it) |
+| first job mark in `PendingDispatch` | closes dispatch, from the last `CHANJOB`, charged as `Start::Dispatched` to that job |
+| `DUMMYJOB`, `IDLEGO` | idle: nobody is charged; `ADVAN` is never marked |
+| `OWNEND` after an open `Call(OWNWORD \| ENDOFJOB \| SLEEPJOB)` | closes that call's leave interval, which is checked (C4) |
+| `OWNEND` otherwise | the job was dropped (a stopped job's `OWNWORD`, `RSMEND`'s `OWNENDTC` in an interrupt's exit, which is charged to the interrupt): its open interval and segment are truncated |
+| `GOPROG` (4000), `ENEMA` | a restart: everything open is truncated, and checking stops |
+| `ABTRUN` | an abort's run, excluded |
 
-A truncated interval or segment is dropped and reported in the coverage file. It isn't failed,
-because a partial run says nothing about a bound.
+A truncated interval or segment is dropped and listed in the coverage file, not failed.
 
-Restart sweeps work like this:
-- a run that restarts at a label is marked up to its GOJAM;
-- the harness cuts at the restart's entries;
-- the restart's own path and the stretches that don't return are excluded and listed;
-- a plain run that restarts (an abort, `goto restart`) keeps checking from the first mark after.
+**Restarts.** The rule is one rule:
+- every run is checked up to its first GOJAM, and nothing after it;
+- the GOJAM sweep's disturbed runs send `marks off`, since their prefix is the undisturbed run's;
+- segments reached only after a restart are their own coverage category.
 
 ### 5.4 The checks
 
-Each run makes three checks:
-1. **Pieces.** Every closed interval from mark `p` to mark `q` in compiled code must be a pair the
-   analysis has, and take at most `piece(p, q)`. An unknown pair means the graph missed a path, and
-   fails like an overrun. This check catches one-MCT undercounts and missing edges.
-2. **Runtime calls.** Each `Call` to its `Return`, or to `CHANJOB` for a leaving routine, and each
-   dispatch, must take at most the declared `path` with the program's quantities.
-3. **Measures.** A context's intervals, summed from a segment's start to its end, or a task's, or a
-   stretch's, must take at most the static bound. A stretch in job context must also show
-   `Δisr = 0`, and `AllowInterrupt = 0` at every mark inside it. (A task runs inside T3RUPT, so its
-   `isr` moves.)
+Three checks run per run:
+1. **Pieces.** Each closed interval in compiled code, from index `i` to index `j`, is checked
+   against the candidate pairs `(p, q)` with p in marks(i) and q in marks(j) that the analysis has.
+   It must take at most the largest of their `piece(p, q)`. No candidate pair means the graph missed
+   a path, which fails like an overrun.
+2. **Runtime.** Each call (`Call` to `Return`, or to `CHANJOB` or `OWNEND` when it leaves), each
+   dispatch and each interrupt must take at most its declared cost, at the program's quantities.
+3. **Measures.** A context's intervals, summed from a measure's start to its end, must take at most
+   the static bound. A job-context stretch also needs `Δisr = 0` and `AllowInterrupt = 0` at every
+   mark from its `INHINT` up to its `Relint` mark. (A task runs inside T3RUPT, so its `isr`
+   moves.)
 
-Each failure names the measure, the two marks with their source spans, and the measured and static
-times.
-
-The harness also keeps, per piece and per measure, the largest time measured. A piece where that
-equals the static bound is **tight**. Tight pieces are what the undercount mutation targets.
+Each failure names the measure, the two marks with their source spans, and measured and static.
+The harness keeps the largest measured time per piece and measure. A piece where that equals the
+static bound is **tight**.
 
 ### 5.5 Coverage
 
-Each program run writes `target/tmp/timing/<name>.json`:
-- its contents: the static list of segments, pieces and stretches, from the same `Compilation`,
-  keyed by stable source names (`job ROD_GUIDANCE / state rod_hold`), with each one's largest
-  measured time, or "not reached";
-- the truncated intervals, and a category for segments reached only through a restart;
-- the file is stamped with the build and rewritten each run;
-- mutated runs don't write one.
+Each run writes `target/tmp/timing/<name>.json`:
+- the `Compilation`'s static list (segments with their starts, pieces, stretches, runtime entries),
+  keyed by stable source names (`job LOW / state start / dispatched`);
+- each item's largest measured time, or "not reached";
+- the truncated intervals;
+- a "restart only" category.
 
-`scripts/timing-coverage.sh` lists, with `jq`, every segment that no run reached. The report shows
-only the static side, because reaching a segment is a property of the tests, not the build.
+It's stamped with the build and rewritten each run, and mutated runs don't write one.
+`scripts/timing-coverage.sh` lists, with `jq`, what no run reached.
 
-### 5.6 What it costs
+### 5.6 The commit plan, and what each step costs
 
-There are thousands of M lines per run, not hundreds. I'll measure each of these separately:
-- the analysis, over 3–5 compiles of each program;
-- the `mark-file` setup per reset;
-- the parse and the checks;
-- the mutation runs.
+| Step | Commit |
+|---|---|
+| 1 | `lir::flow`, a pure refactor |
+| 2 | the interface parser and typed `Interface`; overlay, resolve and the harness test read it; runtime.md corrected |
+| 3 | 0018 (BZF); the cost tests and declared costs move up; `Edge::NotTaken`; the ir.md table. This shifts measured costs, so it goes early |
+| 4 | `LoopBound` in MIR and LIR, with the shape rules and dump snapshot; yields reads it |
+| 5 | `analysis::wcet`, the report section, the hand counts |
+| 6 | 0019 marks, the timing map and the tracker |
+| 7 | the checks, the mutations, coverage, examples/ |
 
-Each goes against the default run (~24 s) and the full sweep (~2 min). If the hot path grows by
-more than a few percent, the parse moves into yaAGC's log format or the checks batch per build.
+I'll measure each step's test cost against the default run (~24 s) and the full sweep (~2 min),
+and give it in that commit. Steps 5 and 6 get the analysis over 3–5 compiles a program, the
+mark-file setup and the parse, each on its own. There are thousands of M lines a run. If the hot
+path grows by more than a few percent, the parse moves into yaAGC or the checks batch per build.
 
 ## 6. The types
 
 ```rust
-pub struct Mct(u64);                      // agc; checked arithmetic; Display "41 mct (0.48 ms)"
 pub struct MarkId(u32);
-pub struct SegmentId(u32);                // also indexes instances: one per (root, body) segment owner
-pub enum SegmentKind { State { root: Row, start: Start }, Task(TaskRow), Sub, Inhibited }
-pub enum Start { Entry, AfterLeave(rt::Symbol) }
-pub struct Segment { kind: SegmentKind, start: MarkId, ends: Vec<MarkId>, wcet: Mct, worst: Vec<WorstStep> }
+pub struct SegmentId(u32);
+pub enum SegmentKind { State { root: Row }, Task(TaskRow), Sub, Inhibited }
+pub enum Start { Arrived, Dispatched }
+pub struct Segment {
+    kind: SegmentKind, start: MarkId, how: Start,
+    ends: Vec<MarkId>, wcet: Mct, worst: Vec<WorstStep>,
+}
 pub struct Piece { from: MarkId, to: MarkId, wcet: Mct }
 pub struct Timing {
     marks: IndexVec<MarkId, Mark>,
+    places: Vec<Vec<MarkId>>,                       // a mark index → its marks
     segments: IndexVec<SegmentId, Segment>,
-    pieces: Vec<Piece>,
-    interface: Vec<(rt::Symbol, RuntimeCost, Mct /* at this program's quantities */)>,
+    by_instance: IndexVec<InstanceId, Vec<SegmentId>>,
+    pieces: HashMap<(MarkId, MarkId), Mct>,
+    calls: Vec<(rt::Symbol, CostShape, Mct)>,       // at this program's quantities
+    paths: EnumMap<PathId, (Path, Mct)>,
+    interrupts: EnumMap<Rupt, (Interrupt, Mct)>,
 }
 ```
 
-`analysis::wcet::analyse(&Lir, &Interface) -> Result<Timing, Vec<VerifyError>>` runs on every
-build's emitted LIR. `--verify-analyses` changes LIR, so WCET runs after it, in the mode the
-harness builds in.
+`analysis::wcet::analyse(&Lir, &Interface) -> Result<Timing, Vec<VerifyError>>`.
 
-Docs that change with the code: the architecture diagram and §6 analyses table, and the ir.md
-table of differences (loop bounds in MIR and LIR).
+Docs that change with the code: the architecture diagram and §6's analyses table, the ir.md table
+of differences, and runtime.md §5.
 
 ## 7. The report
 
-`moonshot report` gains a timing section. The numbers here are illustrative:
+`moonshot report` gains a timing section (numbers illustrative):
 
 ```
 timing (MCT; 1 MCT = 11.72 µs):
-  job ROD_GUIDANCE
-    state rod_hold              412 mct  (4.83 ms)   entry → 3 × 96 + 64 (CHANG1 4 times) → save → wait
-    state wait, after SLEEPJOB   88 mct  (1.03 ms)   dispatch 55 + exit → arm
-  task READ_RADAR               188 mct  (2.20 ms)   TASKNEXT 49, end save 61
-  longest inhibited             203 mct  (2.38 ms)   READ_RADAR's run
-  interrupts: T3RUPT 41 + tasks · T5RUPT 37 · KEYRUPT1 12
-  subs: velocity_z 31, set_thrust 44
+  job LOW
+    state start, dispatched     9,071 mct  (106 ms)   dispatch 79 + 3000 × 3 + 12 (CHANG1 3001 times)
+  job HIGH
+    state start, dispatched        96 mct  (1.13 ms)
+    state wait, after SLEEPJOB     88 mct  (1.03 ms)   dispatch 79 + save → stop_low
+  task READ_RADAR                 188 mct  (2.20 ms)   TASKNEXT 49, end save 61
+  longest inhibited               203 mct  (2.38 ms)   READ_RADAR's run
+  interrupts: T3RUPT 30 + per due entry · T4RUPT 41 · T5RUPT 37 · stub 12
   trusted:
-    runtime: CHANG1 23 · dispatch 31 + 24 × 4 jobs · SAVE 22 in, 11 out · TASKARM 38 + 11 × 7 timers · …
+    runtime: CHANG1 23 · dispatch 31 + 24 × 3 jobs · OWNWORD 11, leaves 17 · SAVE 22 in, 11 out · …
     ranges: 3 TS skips pruned (Fits), 1 CCS arm never taken
 ```
 
@@ -460,68 +559,69 @@ timing (MCT; 1 MCT = 11.72 µs):
 
 ## 8. Tests
 
-**Hand counts.** Three programs get a `.wcet` listing beside them, counted by hand from
-`--dump=lir`. The report must match every number:
-- `addition.moon`: straight line, with the `DV` at a mark;
-- `for_loop.moon`: a `for` and a sub, plus a `while … bound`;
+**Hand counts**, as `.wcet` listings counted from `--dump=lir`. The report must match each number:
+- `addition.moon`: straight line, a sub copy, MAIN's start with its save;
+- `for_loop.moon`: a `for` and a sub;
+- `goto_waits.moon`'s `wait`: a single-site wait, entry → `SLEEPJOB`, then dispatched from
+  `Return(SLEEPJOB)` through the save to the arm's entry;
 - `restart/ex16_5.moon`: Checkpoint F's.
 
 **Unit tests** in `lir::flow` and `wcet`:
 - `BZF`/`BZMF` both ways;
-- a loop's `n + 1` head visits;
-- nested loops;
-- a yield at a head;
-- a self-`goto`, which isn't a loop.
+- a `for`'s hi − lo + 1 head runs;
+- a `while`'s N;
+- nested loops, and a yield at a head;
+- a self-`goto`;
+- `OWNWORD`'s leave;
+- a sub Entry that isn't a sink;
+- the shape rules failing on a hand-built loop that claims one more back edge.
 
-**Mutations** (`Options::wcet_mutation`, as the overlay's are). Each mutation is pinned to a
-program and the first failure line it must produce. A test asserts both, so a mutation that stops
+**Mutations** (`Options::wcet_mutation`, as the overlay's). Each is pinned to a program and its
+first failure, from the programs' `--dump=lir`. A test asserts both, so a mutation that stops
 failing fails the test.
 
-| Mutation | Program | First failure |
+| Mutation | Program, where | First failure |
 |---|---|---|
-| undercount one instruction (`CA` as 1) | `addition.moon`, a tight piece | `piece main.entry → ENDOFJOB call: measured N > static N−1` |
-| drop a loop's multiplier | `for_loop.moon` | `segment main: measured … > static …` |
-| leave out a sub's cost | `function_call.moon` | `piece … call → … return: measured … > static …` |
-| no extra MCT on a falling-through `BZF` | `if_else.moon` (its tested path falls through) | `piece …: measured N > static N−1` |
-| ignore `TS`'s skip | `saturate_and_wrap.moon` | `unknown piece …` |
-| charge a yield nothing | `jobs_preempt.moon` | `segment …: measured … > static …` |
-| lower `CLOCKNOW`'s cost by one | `goto_waits.moon`, and `the_interface_matches_the_runtime` | `CLOCKNOW: measured 7 > declared 6` |
+| undercount one instruction (`CA` as 1) | `addition.moon`: `main`'s entry to `exit_with`'s entry, straight line, tight | `piece main.entry → $tests::exit_with.entry: measured N > static N−1` |
+| drop a loop's multiplier | `for_loop.moon`: `main` | `segment main: measured … > static …` |
+| leave out a sub's own cost | `function_call.moon`: `test`'s entry through its return to `exit_with`'s entry | `piece test.entry → $tests::exit_with.entry: measured 20 > static 9` |
+| no extra MCT on a falling-through `BZF` | `saturate_and_wrap.moon`: the `EXTEND BZF` before `TC LIMIT` in `saturate(d + d)` (TESTW8), which falls through | `piece … → LIMIT call: measured N > static N−1` |
+| ignore `TS`'s skip | `saturate_and_wrap.moon`: `saturate(a + b)`'s `TS` skips its `TCF` into the first `TC LIMIT` | `unknown piece main.entry → LIMIT call` |
+| charge a yield nothing | `jobs_wait_their_turn.moon`: LOW yields at its loop head when HIGH wakes, is dispatched again, and finishes | `segment LOW.start: measured … > static …` |
+| lower `CLOCKNOW`'s cost by one in the compiler's `Interface` | `goto_waits.moon`: `main`'s first `TC CLOCKNOW` | `call CLOCKNOW: measured N > declared N−1` |
 
-**The interface.** Section 3.4's worst-case programs are in tests/runtime/.
+The mutation can't fail `the_interface_matches_the_runtime`, which measures the file. Lowering the
+*file's* cost is caught by that test's equality at the worst case.
 
-**examples/.** `control_flow.moon` gets a `moonshot report` excerpt in its header comment, showing
-its loop's bound and count. The README says how to see it.
+**The interface**: 3.4's worst-case programs live in tests/runtime/.
+
+**examples/**: `control_flow.moon` gets a `moonshot report` excerpt in its header comment showing
+its loop's bound and count, and the README says how to see it.
 
 ## 9. Answers settled in review
 
-1. **Pieces.** The harness checks every piece, because that catches 1-MCT undercounts and missing
-   edges, and records which ones are tight. Bounds are computed on the instruction graph, not from
-   pieces.
-2. **Costs.** There's one model, the hardware's, with yaAGC patched to match it.
-3. **The scheduler.** Its costs move into `interface.moon`, which the compiler parses into a typed
-   `Interface`. Behaviour comes from fields there, and the declared costs cover the scheduler's
-   time completely (3.3).
+1. **Pieces**: the harness checks every piece and records which are tight. Bounds come from the
+   instruction graph.
+2. **Costs**: one model, the hardware's; yaAGC is patched by 0018.
+3. **The scheduler**: it moves into `interface.moon`, parsed into a typed `Interface`, with
+   behaviour from fields, and costs that cover its time completely (3.3).
 
-## 10. Changes from draft 1
+## 10. Not in 5a
 
-- Bounds come from longest paths on the instruction graph, with calls as weighted edges and loops
-  holding yields and calls (B1). Pieces exist for the harness only.
-- `RuntimeCost { path, inhibited }`, `extern path` and `extern interrupt` are new, and costs can
-  have a square term; the cut is at `CHANJOB` (B2).
-- Leaving routines, dispatch and `RESUMEGO` now cover the scheduler's time completely (B3).
-- A segment starts at the return of a leaving routine (B4).
-- Marks are logged after the interrupt decision, with their own flag against logging twice (B5).
-- Intervals are attributed by context, using CURJOB, `InIsr` and `isr` (B6).
-- Context-breaking labels are explicit, and truncated intervals are dropped, not failed (B7).
-- Each mutation is pinned to a program and a first failure (B8).
-- The non-blocking items are folded in:
-  - the mark conventions, labels and `mark-file`;
-  - what `reset` clears, and every counter increment as stolen;
-  - `Release` placed after overflow can clear, and the stretch checks;
-  - `lir::flow` as a refactor commit first;
-  - renames (`Mark`, `Mct(u64)`, `SegmentId`), with the worst path as data;
-  - `LoopBound` in MIR, with its shape checks;
-  - `Report.trusted`, and WCET on the emitted LIR;
-  - the interrupts declared;
-  - coverage as JSON, and the cost measurements split out;
-  - the rupt-lock warning.
+- `@budget`, `@period`, `@deadline`, load and response time (5b);
+- the full timing report (5c);
+- an `@asm` block's own loops (no blocks yet).
+
+## 11. Review items
+
+| Item | Where |
+|---|---|
+| C1 parser, template routines, runtime.md | 3.1, step 2 of 5.6 |
+| C2 data model (CostShape, paths, interrupts, DependsOnError, Breaker, T3RUPT terms, InstanceId) | 3.1, 3.2, 6 |
+| C3 OWNWORD returns or leaves | 2.1 `Leave`, 2.4, 3.2 |
+| C4 OWNEND closes a call; the interrupt's exit to OWNEND | 3.2, 5.3 |
+| C5 `Start::Dispatched`; dispatch from the last `CHANJOB`; idle | 2.5, 3.3 |
+| C6 several marks a place; CURJOB by `mark-word`; `PendingDispatch` | 2.2, 5.1, 5.3, 5.4 |
+| C7 mutations pinned from `--dump=lir` | 8 |
+| C8 the latest release; checks up to `RELINT` | 2.5, 5.4 |
+| Entry sinks, loop shapes, which build, the logging frame, restarts, yields, the pure refactor, `Op::cost`, T4RUPT/UPRUPT, exit sequences, the commit plan | 2.3, 2.6, 5.1, 5.3, 2.5, 2.1, 1, 3.2, 2.4, 5.6 |
