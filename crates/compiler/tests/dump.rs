@@ -139,6 +139,7 @@ fn lir() {
                 XCH i0.s0
                 CAE i0.s0
                 AD k1
+                ; fits
                 TS i0.s2
                 CAE i0.s2
                 XCH i1.s0

@@ -462,6 +462,11 @@ pub enum Item {
     /// or `TC BAILOUT`, the job's row after `TC OWNWORD` or `TC SAVE` (0 for a task's), the task's
     /// row after `TC TASKARM`, `TC TASKAT` or `TC TASKDSRM`.
     Data(agc::Word),
+    /// Before a `TS`: the value it stores fits in a word, so it never takes its overflow skip.
+    /// Range analysis proved it (an overflow guard it removed), or the code before can't
+    /// overflow there, on any path into it. It takes no words; the overlay verifier trusts it
+    /// (memory.md 4.3).
+    Fits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -733,6 +738,9 @@ impl Lir {
                     Item::Data(word) => {
                         let _ = writeln!(out, "    OCT {:05o}", word.bits());
                     }
+                    Item::Fits => {
+                        let _ = writeln!(out, "    ; fits");
+                    }
                 }
             }
         };
@@ -908,6 +916,11 @@ impl Lir {
                 let fail = |what: String| VerifyError::new(Where::Lir(Some(whose)), what);
                 match item {
                     Item::Label(_) => {}
+                    Item::Fits => {
+                        if !matches!(items.get(i + 1), Some(Item::Insn { op: Op::Ts, .. })) {
+                            errors.push(fail("a claim that a sum fits, not before a `TS`".to_string()));
+                        }
+                    }
                     Item::Data(_) => {
                         // Data is only the word after a call that reads it and returns past it.
                         let after_call = i.checked_sub(1).and_then(|p| items.get(p)).is_some_and(|prev| {
@@ -1100,7 +1113,7 @@ fn in_save(items: &[Item]) -> bool {
         match item {
             Item::Label(label) => return matches!(label, Label::Save(..)),
             Item::Insn { op, operand, .. } if leaves(*op, operand) => return false,
-            Item::Insn { .. } | Item::Data(_) => {}
+            Item::Insn { .. } | Item::Data(_) | Item::Fits => {}
         }
     }
     false
@@ -1114,7 +1127,7 @@ pub fn cost(items: &[Item]) -> u32 {
         .iter()
         .map(|item| match item {
             Item::Insn { op, .. } => op.cost(),
-            Item::Label(_) | Item::Data(_) => 0,
+            Item::Label(_) | Item::Data(_) | Item::Fits => 0,
         })
         .sum()
 }

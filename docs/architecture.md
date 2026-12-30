@@ -438,8 +438,8 @@ Across contexts, a task's part interferes with every job's (rule 4); two jobs' p
 the jobs can run together (rule 5: unless both are in programs and no program lists both), and
 then not if both are yield-free subs' (rule 3). The report's erasable line gives the words before
 overlay, each root its states' and subs' words before and after, and each program the words its
-jobs take and how many of them it shares with jobs it doesn't list. `Options::mutation`, for tests
-only, lays the overlay out wrong in one way, and then the verifier's refusal is collected
+jobs take and how many of them it shares with jobs other programs list. `Options::mutation`, only in
+the compiler's tests and under its `mutation` feature (which the moonshot crate's tests turn on), lays the overlay out wrong in one way, and then the verifier's refusal is collected
 (`Compilation::overlay_errors`) instead of failing the build.
 
 *As built (phase 4b):* placement is a pass of its own, `compiler::banks`, between lowering and

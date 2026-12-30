@@ -679,6 +679,13 @@ impl<'a> Lowerer<'a> {
         self.items.push(insn(op, operand, span));
     }
 
+    /// `TS dst` of a sum that fits, so it never skips: range analysis proved it, or the code
+    /// before can't overflow ([`Item::Fits`]).
+    fn store_fitting(&mut self, dst: Operand, span: Span) {
+        self.items.push(Item::Fits);
+        self.emit(Op::Ts, dst, span);
+    }
+
     fn frame(&self, slot: FrameSlot) -> Operand {
         Operand::Slot(SlotRef {
             instance: self.instance,
@@ -1076,7 +1083,8 @@ impl<'a> Lowerer<'a> {
             let one = self.word_const(Word::from_bits(1));
             self.emit(Op::Ad, one, span);
         }
-        self.emit(Op::Ts, w, span);
+        // A row plus one.
+        self.store_fitting(w, span);
     }
 
     fn stage_row(&mut self, what: Staged<'_>, row: Named, span: Span) {
@@ -1104,7 +1112,8 @@ impl<'a> Lowerer<'a> {
         self.emit(Op::Cs, w.clone(), span);
         self.emit(Op::Mask, bit, span);
         self.emit(Op::Ad, w.clone(), span);
-        self.emit(Op::Ts, w, span);
+        // The word with the bit set: below the sign.
+        self.store_fitting(w, span);
     }
 
     /// In a save routine, applies the requests the context made: the select, then each stop, each
@@ -1310,7 +1319,7 @@ impl<'a> Lowerer<'a> {
             ArithOp::Add => self.emit(Op::Ad, r, span),
             ArithOp::Sub => self.subtract_word(r, span),
         }
-        self.emit(Op::Ts, dst.clone(), span);
+        self.store_fitting(dst.clone(), span);
     }
 
     /// `dst = l + r` or `dst = l - r`, one word each, wrapping. `ADS` adds A into memory, so one
@@ -1499,7 +1508,8 @@ impl<'a> Lowerer<'a> {
                 }
                 let bound = (!proven.fits).then(|| self.scratch(BOUND, BOUND + 1));
                 if let Some(bound) = &bound {
-                    self.emit(Op::Ts, bound.clone(), span);
+                    // What `CCS` left: it fits.
+                    self.store_fitting(bound.clone(), span);
                 }
                 (divisor, bound)
             }
@@ -1626,7 +1636,8 @@ impl<'a> Lowerer<'a> {
                     self.load_word(lo, span);
                     self.emit(Op::Mp, k, span);
                     self.emit(Op::Ad, dst1(), span);
-                    self.emit(Op::Ts, dst1(), span);
+                    // The lower word's shifted bits and the upper word's dropped ones don't overlap.
+                    self.store_fitting(dst1(), span);
                 }
             }
             // Right by 14 to 27: the upper word, shifted, is the lower word.
@@ -1656,7 +1667,8 @@ impl<'a> Lowerer<'a> {
                         self.lost_if_nonzero(lost, span);
                         self.emit(Op::Xch, Operand::L, span);
                         self.emit(Op::Ad, dst.clone(), span);
-                        self.emit(Op::Ts, dst.clone(), span);
+                        // Likewise: the two products' bits don't overlap.
+                        self.store_fitting(dst.clone(), span);
                     }
                     None => {
                         self.load_word(hi, span);

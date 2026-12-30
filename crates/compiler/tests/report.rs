@@ -330,8 +330,8 @@ fn shows_what_each_program_shares() {
     assert_eq!(
         programs,
         [
-            "  program P63 (A, B): 16 words in workspaces, 8 of them shared with jobs it doesn't list",
-            "  program P64 (C): 8 words in workspaces, 8 of them shared with jobs it doesn't list",
+            "  program P63 (A, B): 16 words in workspaces, 8 of them shared with other programs' jobs",
+            "  program P64 (C): 8 words in workspaces, 8 of them shared with other programs' jobs",
         ],
         "{text}"
     );
