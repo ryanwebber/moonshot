@@ -39,6 +39,9 @@ pub enum Symbol {
     Swreturn,
     /// The running job's test of its own resume word, before and after a save, under `INHINT`.
     Ownword,
+    /// After an `exit`'s save, under `INHINT`: allows interrupts and goes to the restart point the
+    /// save committed, as a restart would, `TCF RESUMEGO`.
+    Resumego,
     /// The scheduler's yield, `CHANG1`: the job gives way to one of higher priority, after
     /// `CCS NEWJOB`.
     Chang1,
@@ -95,7 +98,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 36] = [
+    pub const ALL: [Symbol; 37] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -109,6 +112,7 @@ impl Symbol {
         Symbol::Save,
         Symbol::Swreturn,
         Symbol::Ownword,
+        Symbol::Resumego,
         Symbol::Chang1,
         Symbol::Newjob,
         Symbol::Sleepjob,
@@ -151,6 +155,7 @@ impl Symbol {
             Symbol::Save => "SAVE",
             Symbol::Swreturn => "SWRETURN",
             Symbol::Ownword => "OWNWORD",
+            Symbol::Resumego => "RESUMEGO",
             Symbol::Chang1 => "CHANG1",
             Symbol::Newjob => "NEWJOB",
             Symbol::Sleepjob => "SLEEPJOB",
@@ -184,9 +189,10 @@ impl Symbol {
 
     /// Whether `@asm` may name it. Not `FBANK`: the compiler places the code in banks, and makes
     /// each transfer between them far itself; a write to it from `@asm` would jump into another.
+    /// Not `RESUMEGO`, which only an `exit`'s dispatch may end in.
     #[must_use]
     pub const fn in_asm(self) -> bool {
-        !matches!(self, Symbol::Fbank)
+        !matches!(self, Symbol::Fbank | Symbol::Resumego)
     }
 
     #[must_use]
@@ -238,7 +244,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// The words of each of banks 00 to 04 the runtime takes, as yaYUL's usage table counts them (not
 /// the bugger word after a bank's last): it fills each from the bank's start. Every program test
 /// checks a compiled program's banks against the table, these included.
-pub const RUNTIME_FIXED: [u32; 5] = [0, 446, 464, 823, 13];
+pub const RUNTIME_FIXED: [u32; 5] = [0, 446, 464, 831, 13];
 
 /// The words of bank 01 kept for the interpreter, which sets `FBANK` to bank 00 and 01 itself:
 /// Luminary has 157 of it there (proposal memory, 3.1).

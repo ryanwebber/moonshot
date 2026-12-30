@@ -25,26 +25,28 @@
 // `moonshot report examples/exits.moon` ends with the returns: for each state with exits, each
 // `goto … then` into it. That saves only its site: the arms read the caller's values, and the
 // return `wait`'s site hands on, in place, from the caller's workspace. Then the erasable words
-// all the program's workspaces take:
+// all the program's workspaces take. An `exit` jumps on that site through a table, one word a
+// site, so `await_lock` and `wait`, each with two callers here, pay a word for each, not a copy
+// of the jump:
 //
 //     Checks remaining: 4 (0 removed)
-//       examples/exits.moon:59:12 in radar_altitude: overflow in `1200 - polls` (alarm 03001)
+//       examples/exits.moon:61:12 in radar_altitude: overflow in `1200 - polls` (alarm 03001)
 //         it can be -15183..17583, and `int` holds -16383..16383
-//       examples/exits.moon:64:16 in main: overflow in `$clock::now() + 1s` (alarm 03001)
+//       examples/exits.moon:66:16 in main: overflow in `$clock::now() + 1s` (alarm 03001)
 //         it can be 100..268435555, and `dp<B28>` holds -268435455..268435455
-//       examples/exits.moon:79:28 in descent: overflow in `$clock::now() + 5cs` (alarm 03001)
+//       examples/exits.moon:81:28 in descent: overflow in `$clock::now() + 5cs` (alarm 03001)
 //         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
-//       examples/exits.moon:106:36 in await_lock.then.elapsed: overflow in `polls + 1` (alarm 03001)
+//       examples/exits.moon:108:36 in await_lock.then.elapsed: overflow in `polls + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
 //     Returns: 2 states with exits; a `goto … then` saves only its site, 1 word
 //       await_lock:
-//         examples/exits.moon:63:5 in main
-//         examples/exits.moon:79:5 in descent, reads `alt` in place
+//         examples/exits.moon:65:5 in main
+//         examples/exits.moon:81:5 in descent, reads `alt` in place
 //       wait:
-//         examples/exits.moon:101:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
+//         examples/exits.moon:103:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
 //     Erasable: 44 of 626 words, 66 before overlay (−33%): 15 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
 //       MAIN: 24 words: 15 in workspaces (states 14 of 27, subs 6 of 10), 9 for the scheduler, 0 for working copies
-//     Fixed: 369 of 29050 words of code, in 1 bank (05 369); 10 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 341 of 29050 words of code, in 1 bank (05 341); 10 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 

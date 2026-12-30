@@ -462,6 +462,9 @@ pub enum Item {
     /// or `TC BAILOUT`, the job's row after `TC OWNWORD` or `TC SAVE` (0 for a task's), the task's
     /// row after `TC TASKARM`, `TC TASKAT` or `TC TASKDSRM`.
     Data(agc::Word),
+    /// A word of an exit's table: the CADR of one of its save routines, which the `INDEX`ed
+    /// `CAF` of the table's label loads for `TC SAVE`. The tables go after the code.
+    Cadr(Label),
     /// Before a `TS`: the value it stores fits in a word, so it never takes its overflow skip.
     /// Range analysis proved it (an overflow guard it removed), or the code before can't
     /// overflow there, on any path into it. It takes no words; the overlay verifier trusts it
@@ -738,6 +741,9 @@ impl Lir {
                     Item::Data(word) => {
                         let _ = writeln!(out, "    OCT {:05o}", word.bits());
                     }
+                    Item::Cadr(routine) => {
+                        let _ = writeln!(out, "    CADR {routine}");
+                    }
                     Item::Fits => {
                         let _ = writeln!(out, "    ; fits");
                     }
@@ -952,6 +958,16 @@ impl Lir {
                             ));
                         }
                     }
+                    Item::Cadr(label) => {
+                        // A table's word: after its label or another, only the CADR of a save
+                        // routine the body has.
+                        if !matches!(label, Label::Save(..)) || !items.contains(&Item::Label(*label)) {
+                            errors.push(fail(format!("a table word of {label}, which isn't one of its save routines")));
+                        }
+                        if !matches!(i.checked_sub(1).map(|p| &items[p]), Some(Item::Label(_) | Item::Cadr(_))) {
+                            errors.push(fail("a table word that isn't in a table".to_string()));
+                        }
+                    }
                     Item::Insn { op, operand, .. } => {
                         if !self.fits(*op, operand, &defined) {
                             errors.push(fail(format!("`{op} {operand}` is malformed")));
@@ -982,6 +998,40 @@ impl Lir {
                             && !matches!(label, Label::Save(..))
                         {
                             errors.push(fail(format!("the CADR of {label}, which isn't a save routine")));
+                        }
+                        // An exit's dispatch, `INDEX site`, `CAF table`, `TC SAVE`, is the only
+                        // `INDEX` and the only `CAF` of a label, and the label is a table.
+                        let caf_table = |item: Option<&Item>| match item {
+                            Some(Item::Insn {
+                                op: Op::Caf,
+                                operand: Operand::Label(table),
+                                ..
+                            }) => {
+                                let at = items.iter().position(|item| *item == Item::Label(*table));
+                                at.is_some_and(|at| matches!(items.get(at + 1), Some(Item::Cadr(_))))
+                            }
+                            _ => false,
+                        };
+                        let dispatch = match (op, operand) {
+                            (Op::Index, _) => Some(caf_table(items.get(i + 1))),
+                            (Op::Caf, Operand::Label(_)) => Some(
+                                matches!(i.checked_sub(1).map(|p| &items[p]), Some(Item::Insn { op: Op::Index, .. }))
+                                    && matches!(
+                                        items.get(i + 1),
+                                        Some(Item::Insn {
+                                            op: Op::Tc,
+                                            operand: Operand::Runtime(agc::runtime::Symbol::Save),
+                                            ..
+                                        })
+                                    )
+                                    && caf_table(Some(item)),
+                            ),
+                            _ => None,
+                        };
+                        if dispatch == Some(false) {
+                            errors.push(fail(format!(
+                                "`{op} {operand}` outside an exit's dispatch: `INDEX`, `CAF` of its table, `TC SAVE`"
+                            )));
                         }
                         // A restart resumes a job at the point its word holds, so the word
                         // changes only in a save, which the restart path finishes (docs/runtime.md,
@@ -1093,7 +1143,7 @@ impl Lir {
                 Words::Double(_) => words == 2,
             }),
             (OperandKind::Code, Operand::Label(label)) => defined.contains(label),
-            (OperandKind::Fixed, Operand::Cadr(label)) => defined.contains(label),
+            (OperandKind::Fixed, Operand::Cadr(label) | Operand::Label(label)) => defined.contains(label),
             (OperandKind::Fixed | OperandKind::Memory, Operand::Far(instance)) => {
                 words == 2 && defined.contains(&Label::Entry(*instance))
             }
@@ -1116,7 +1166,7 @@ fn in_save(items: &[Item]) -> bool {
         match item {
             Item::Label(label) => return matches!(label, Label::Save(..)),
             Item::Insn { op, operand, .. } if leaves(*op, operand) => return false,
-            Item::Insn { .. } | Item::Data(_) | Item::Fits => {}
+            Item::Insn { .. } | Item::Data(_) | Item::Cadr(_) | Item::Fits => {}
         }
     }
     false
@@ -1130,7 +1180,7 @@ pub fn cost(items: &[Item]) -> u32 {
         .iter()
         .map(|item| match item {
             Item::Insn { op, .. } => op.cost(),
-            Item::Label(_) | Item::Data(_) | Item::Fits => 0,
+            Item::Label(_) | Item::Data(_) | Item::Cadr(_) | Item::Fits => 0,
         })
         .sum()
 }

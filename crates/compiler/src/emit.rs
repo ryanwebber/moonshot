@@ -548,6 +548,10 @@ impl Emitter<'_> {
                 Item::Data(word) => {
                     line(out, label.take().as_deref(), &format!("OCT\t{:05o}", word.bits()));
                 }
+                Item::Cadr(routine) => {
+                    let text = format!("CADR\t{}", self.label(routine));
+                    line(out, label.take().as_deref(), &text);
+                }
             }
         }
         if let Some(label) = label {
@@ -605,13 +609,14 @@ impl Emitter<'_> {
     }
 }
 
-/// `base + offset`. yaYUL reads a bare number in an address as octal when its digits allow, so
-/// `+ 10` would be eight: past 7, the offset says it's decimal.
+/// `base +offset`. yaYUL reads a bare number in an address as octal when its digits allow, so
+/// `+10` would be eight: past 7, the offset says it's decimal. The sign hugs the number: yaYUL
+/// drops a spaced `+ 3` on INDEX (it indexes `base` itself) though other opcodes take it.
 fn address(base: &str, offset: usize) -> String {
     if offset < 8 {
-        format!("{base} + {offset}")
+        format!("{base} +{offset}")
     } else {
-        format!("{base} + {offset}D")
+        format!("{base} +{offset}D")
     }
 }
 
@@ -698,8 +703,8 @@ mod tests {
 
     #[test]
     fn an_offset_past_seven_is_decimal() {
-        assert_eq!(super::address("CONSTS", 7), "CONSTS + 7");
-        assert_eq!(super::address("CONSTS", 10), "CONSTS + 10D");
+        assert_eq!(super::address("CONSTS", 7), "CONSTS +7");
+        assert_eq!(super::address("CONSTS", 10), "CONSTS +10D");
     }
 
     /// `Erasable::TESTS` is what the template reserves itself: every `ERASE` in it, `ERASE +N`

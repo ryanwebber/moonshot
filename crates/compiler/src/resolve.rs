@@ -2395,8 +2395,8 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     fn resolve_asm(&mut self, scope: &Scope, asm: &ast::Asm, span: Span) -> Option<StmtKind> {
-        let Some(op) = Op::from_mnemonic(&asm.op.name) else {
-            let known: Vec<&str> = Op::ALL.iter().map(|op| op.mnemonic()).collect();
+        let Some(op) = Op::from_mnemonic(&asm.op.name).filter(|op| op.in_asm()) else {
+            let known: Vec<&str> = Op::ALL.iter().filter(|op| op.in_asm()).map(|op| op.mnemonic()).collect();
             self.error(
                 Diagnostic::error(
                     Code::UnknownInstruction,

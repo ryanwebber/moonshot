@@ -253,6 +253,11 @@ points, takes 5582 words in six banks. A state with exits returns by comparing i
 with each call site's, about 22 words a site, so a state called from about 45 places no longer
 fits in a bank; the stdlib waits will reach that first. That dispatch should become a table.
 
+It did (4x): an exit with more than one site indexes a table of the sites' save routines, one
+`CADR` a site, and the runtime's `RESUMEGO` goes on at the point the save committed. A site costs
+about 5 words, so `wait` with 71 callers takes 297 words where it took 1486 (and didn't fit),
+and with 200 it still fits a bank. many_states.moon takes 4297 words in five banks.
+
 ## 4. Erasable memory: reuse with proof
 
 ### 4.1 Lifetimes, and the restart rule

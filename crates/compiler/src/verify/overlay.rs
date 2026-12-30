@@ -264,8 +264,9 @@ fn call(symbol: Symbol) -> Option<Call> {
         // The test template's end, the restarts and aborts, and the ends of a job or task.
         Symbol::Exit | Symbol::Bailout | Symbol::Poodoo | Symbol::Gojam | Symbol::Abtgo => ends,
         Symbol::Endofjob | Symbol::Taskover | Symbol::Taskend => ends,
-        // Its return is the save's: [`Graph::build`] follows it.
-        Symbol::Swreturn => ends,
+        // Its return is the save's, and an exit's dispatch goes on to the point its save
+        // committed: [`Graph::build`] follows them.
+        Symbol::Swreturn | Symbol::Resumego => ends,
         // Calls whose arguments are the data after them.
         Symbol::Ownword | Symbol::Jobstart | Symbol::Jobstop | Symbol::Taskdsrm => returns(&[], &[]),
         Symbol::Chkfail | Symbol::Alarm | Symbol::Abtstage => returns(&[], &[]),
@@ -359,7 +360,7 @@ impl Code {
                     by_word.insert(word, i);
                     word += if op.is_extended() { 2 } else { 1 };
                 }
-                Item::Data(_) => word += 1,
+                Item::Data(_) | Item::Cadr(_) => word += 1,
                 Item::Fits => {}
             }
             if !matches!(item, Item::Label(_) | Item::Fits) {
@@ -479,6 +480,10 @@ struct Copy {
     /// Where a sub's return goes.
     ret: Option<NodeId>,
     depth: usize,
+    /// In a copy for one save routine of an exit's table: that routine. An exit's dispatch
+    /// enters each routine in a copy of its own, so that what follows the save goes only to the
+    /// arm that routine commits.
+    choice: Option<Label>,
 }
 
 struct Graph {
@@ -543,7 +548,12 @@ struct Builder<'a> {
 
 impl<'a> Builder<'a> {
     fn copy(&mut self, instance: InstanceId, ret: Option<NodeId>, depth: usize) -> usize {
-        self.copies.push(Copy { instance, ret, depth });
+        self.copies.push(Copy {
+            instance,
+            ret,
+            depth,
+            choice: None,
+        });
         self.copies.len() - 1
     }
 
@@ -726,6 +736,8 @@ impl<'a> Builder<'a> {
                 node.writes = vec![A, L];
             }
             Op::Bzf | Op::Bzmf => node.reads = vec![A],
+            // It changes only the address of the instruction after it.
+            Op::Index => node.reads = both(m, None),
             Op::Noop | Op::Inhint | Op::Relint => {}
             Op::Xch | Op::Lxch | Op::Qxch => {
                 let r = match op {
@@ -781,6 +793,15 @@ impl<'a> Builder<'a> {
                     flow(&mut node, to);
                 }
             }
+            (Op::Tcf, Operand::Runtime(Symbol::Resumego)) => match self.copies[copy].choice {
+                // The arm's entry, which the routine committed.
+                Some(routine) => {
+                    for to in self.committed(instance, routine) {
+                        flow(&mut node, Some(to));
+                    }
+                }
+                None => self.fail(instance, "`TCF RESUMEGO` after no save through an exit's table".to_string()),
+            },
             (Op::Tcf, Operand::Runtime(Symbol::Swreturn)) => {
                 // The routine this is the end of: the last before it.
                 let routine = self.lir.instances[instance].items[..item].iter().rev().find_map(|i| match i {
@@ -809,23 +830,27 @@ impl<'a> Builder<'a> {
             (Op::Tc, Operand::Runtime(Symbol::Save)) => {
                 node.reads.push(A);
                 node.writes.push(Q);
-                let routine = match self.prev(instance, item) {
-                    Some((Op::Caf, Operand::Cadr(label))) => Some(*label),
-                    _ => None,
-                };
-                let ret = next(self);
-                match (routine, ret) {
-                    (Some(routine), Some(ret)) => {
-                        if self.saves.insert((copy, routine), ret).is_some_and(|r| r != ret) {
-                            self.fail(instance, format!("two saves call {routine}"));
+                match self.prev(instance, item) {
+                    Some((Op::Caf, Operand::Cadr(label))) => {
+                        let label = *label;
+                        self.save(&mut node, copy, item, label);
+                    }
+                    Some((Op::Caf, Operand::Label(table))) => {
+                        // An exit's dispatch: each routine of the table, in its own copy.
+                        let table = self.table(instance, *table);
+                        if table.is_empty() {
+                            self.fail(instance, "`TC SAVE` of a table with no routines".to_string());
                         }
-                        if let Some(entry) = self.at(copy, routine) {
-                            node.succ.push((entry, Edge::Save));
+                        for routine in table {
+                            let Copy { ret, depth, .. } = self.copies[copy];
+                            let choice = self.copy(instance, ret, depth);
+                            self.copies[choice].choice = Some(routine);
+                            self.save(&mut node, choice, item, routine);
                         }
                     }
                     _ => self.fail(
                         instance,
-                        "`TC SAVE` that doesn't follow `CAF` of a routine's CADR".to_string(),
+                        "`TC SAVE` that doesn't follow `CAF` of a routine's CADR or of a table".to_string(),
                     ),
                 }
             }
@@ -917,6 +942,63 @@ impl<'a> Builder<'a> {
         self.nodes[n].1 = node;
     }
 
+    /// `TC SAVE` at `item` into `routine`, in copy `copy`: the routine returns past the call.
+    fn save(&mut self, node: &mut Node, copy: usize, item: usize, routine: Label) {
+        let instance = self.copies[copy].instance;
+        let Some(ret) = self.next(copy, item) else { return };
+        if self.saves.insert((copy, routine), ret).is_some_and(|r| r != ret) {
+            self.fail(instance, format!("two saves call {routine}"));
+        }
+        if let Some(entry) = self.at(copy, routine) {
+            node.succ.push((entry, Edge::Save));
+        }
+    }
+
+    /// The routines of the exit's table at `table`.
+    fn table(&self, instance: InstanceId, table: Label) -> Vec<Label> {
+        let items = &self.lir.instances[instance].items;
+        let Some(at) = items.iter().position(|item| *item == Item::Label(table)) else {
+            return Vec::new();
+        };
+        items[at + 1..]
+            .iter()
+            .map_while(|item| match item {
+                Item::Cadr(routine) => Some(*routine),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The restart points `routine`, a save routine of an exit's table, commits: those of its
+    /// `TS` of the resume word.
+    fn committed(&mut self, instance: InstanceId, routine: Label) -> BTreeSet<NodeId> {
+        let items = &self.lir.instances[instance].items;
+        let start = self.codes[instance].labels.get(&routine).copied().unwrap_or(items.len());
+        // Up to the routine's end, `TCF SWRETURN`.
+        let mut ts = None;
+        for (at, item) in items.iter().enumerate().skip(start) {
+            match item {
+                Item::Insn {
+                    op: Op::Ts,
+                    operand: Operand::ResumeWord(row),
+                    ..
+                } => {
+                    ts = Some((at, *row));
+                    break;
+                }
+                Item::Insn { op, operand, .. } if crate::lir::leaves(*op, operand) => break,
+                _ => {}
+            }
+        }
+        match ts {
+            Some((at, row)) => self.commits(instance, at, row),
+            None => {
+                self.fail(instance, format!("{routine}, in an exit's table, commits no point"));
+                BTreeSet::new()
+            }
+        }
+    }
+
     /// The job whose row follows `TC OWNWORD` at `item`.
     fn job(&self, instance: InstanceId, item: usize) -> Option<&'a crate::lir::Job> {
         let lir = self.lir;
@@ -981,12 +1063,12 @@ fn may_overflow(before: &[Item]) -> bool {
                 Op::Ca | Op::Cae | Op::Caf | Op::Cs | Op::Dca | Op::Dcs | Op::Xch | Op::Dxch => return false,
                 Op::Mp | Op::Dv | Op::Das | Op::Ccs | Op::Ts => return false,
                 // These leave an overflow in A as it is.
-                Op::Mask | Op::Lxch | Op::Qxch | Op::Bzf | Op::Bzmf | Op::Noop | Op::Inhint | Op::Relint => {}
+                Op::Mask | Op::Lxch | Op::Qxch | Op::Bzf | Op::Bzmf | Op::Noop | Op::Inhint | Op::Relint | Op::Index => {}
                 // What a call leaves in A is the callee's.
                 Op::Tc | Op::Tcf | Op::Return => return true,
             },
             Item::Fits => {}
-            Item::Label(_) | Item::Data(_) => return true,
+            Item::Label(_) | Item::Data(_) | Item::Cadr(_) => return true,
         }
     }
     true

@@ -207,12 +207,12 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         (
             Mutation::JobOverJob,
             "overlay_programs",
-            "TESTW0 = 0 (octal 00000), expected 3",
+            "ended in `goto $tests::fail(code: 2)`",
         ),
         (
             Mutation::YieldLiveOverJob,
             "overlay_transients",
-            "TESTW0 = 0 (octal 00000), expected 3",
+            "ended in `goto $tests::fail(code: 1)`",
         ),
         (
             Mutation::CalleeOverCaller,

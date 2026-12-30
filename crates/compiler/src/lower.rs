@@ -37,7 +37,7 @@ use crate::{
         roots::{Context, Reached, Roots, Writer},
         yields::Yields,
     },
-    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, TaskId},
+    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, SiteIdx, TaskId},
     lir::{
         self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Job, Label, Lir, LirBody, Operand,
         ProgramRow, Requested, ResumeTable, Row, SlotRef, SlotUse, Staging, TaskRow,
@@ -158,6 +158,7 @@ pub fn lower(
         yields,
         rows,
         points,
+        sites: site_numbers(mir, facts, &instance_of),
     };
     let globals = mir
         .globals
@@ -211,6 +212,33 @@ pub fn lower(
         consts: pool.consts,
         globals,
     })
+}
+
+/// Numbers the sites each context's code makes ([`Program::sites`]): those its live blocks save.
+fn site_numbers(mir: &Mir, facts: &Facts, instance_of: &Instances) -> HashMap<(Context, BodyId, SiteIdx), u16> {
+    let mut made: Vec<(Context, BodyId, SiteIdx)> = Vec::new();
+    for &(context, id) in instance_of.0.iter() {
+        for (block, b) in mir.bodies[id].blocks.iter_enumerated() {
+            if !facts.live(id, block) {
+                continue;
+            }
+            for op in b.operands() {
+                if let mir::Operand::Const(Const::Site(state, site)) = op {
+                    made.push((context, state, site));
+                }
+            }
+        }
+    }
+    made.sort();
+    made.dedup();
+    let mut numbers = HashMap::new();
+    let mut next: HashMap<(Context, BodyId), u16> = HashMap::new();
+    for key @ (context, state, _) in made {
+        let n = next.entry((context, state)).or_default();
+        numbers.insert(key, *n);
+        *n += 1;
+    }
+    numbers
 }
 
 /// The program table, in row order: each program's number, its `abort`'s row, and the rows of
@@ -347,6 +375,10 @@ struct Program<'a> {
     rows: Rows,
     /// Each state entry's restart point, which a save routine into it writes.
     points: HashMap<Label, lir::Point>,
+    /// The number of each `goto … then` in each context, by its target and its site: from 0,
+    /// in site order, only those the context's code makes, so that an `exit` dispatches through
+    /// a table with no holes.
+    sites: HashMap<(Context, BodyId, SiteIdx), u16>,
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
@@ -419,6 +451,8 @@ struct Lowerer<'a> {
     block: BlockId,
     /// The blocks lowered so far that end in a `goto`, whose save routines go after the code.
     gotos: Vec<BlockId>,
+    /// The exits' tables of save routines, which go after the code.
+    tables: Vec<Item>,
 }
 
 /// The scratch words a division uses: the dividend's two, then the divisor's, then
@@ -513,6 +547,7 @@ fn lower_body(
         scratch: 0,
         block: BlockId::new(0),
         gotos: Vec::new(),
+        tables: Vec::new(),
     };
     // A sub's prologue keeps its return address. A state is never called, so has none.
     if body.kind == BodyKind::Sub {
@@ -562,7 +597,20 @@ fn lower_body(
         l.emit(Op::Tc, Operand::Runtime(Symbol::Tasknext), body.span);
     }
 
-    let order: Vec<BlockId> = body.blocks.ids().filter(|&b| facts.live(id, b)).collect();
+    // An exit's gotos are only their save routines when it dispatches through a table, and
+    // those into arms this context doesn't reach aren't compiled at all.
+    let mut dispatched: HashSet<BlockId> = HashSet::new();
+    for b in body.blocks.ids().filter(|&b| facts.live(id, b)) {
+        if let Terminator::Exit { blocks, .. } = &body.blocks[b].term {
+            let sites = l.exit_sites(blocks);
+            dispatched.extend(blocks.iter().filter(|t| sites.len() > 1 || !sites.contains(t)));
+        }
+    }
+    let order: Vec<BlockId> = body
+        .blocks
+        .ids()
+        .filter(|&b| facts.live(id, b) && !dispatched.contains(&b))
+        .collect();
     for (i, &block) in order.iter().enumerate() {
         let next = order.get(i + 1).copied();
         l.block = block;
@@ -599,6 +647,8 @@ fn lower_body(
         }
     }
 
+    let tables = std::mem::take(&mut l.tables);
+    l.items.extend(tables);
     for block in std::mem::take(&mut l.gotos) {
         l.save_routine(block);
     }
@@ -671,10 +721,19 @@ fn const_words(c: Const, types: &Types, rows: &Rows) -> Words {
             OptionLayout::Niche { none } => Words::Single(Word::from_bits(none)),
             OptionLayout::Tagged { .. } => unreachable!("compiler bug: a tagged `None` constant"),
         },
+        Const::Site(..) => unreachable!("compiler bug: a site number outside a body, which numbers it"),
     }
 }
 
 impl<'a> Lowerer<'a> {
+    /// A constant's words, with a site's number the one this context gives it.
+    fn const_words(&self, c: Const) -> Words {
+        match c {
+            Const::Site(state, site) => Words::Single(Word::from_bits(self.program.sites[&(self.context, state, site)])),
+            _ => const_words(c, self.types, &self.program.rows),
+        }
+    }
+
     fn emit(&mut self, op: Op, operand: Operand, span: Span) {
         self.items.push(insn(op, operand, span));
     }
@@ -787,7 +846,7 @@ impl<'a> Lowerer<'a> {
     fn word(&mut self, op: &mir::Operand, word: u8) -> Operand {
         match op {
             mir::Operand::Slot(_) | mir::Operand::Part(_) => at(&self.memory(op), word),
-            mir::Operand::Const(c) => match (const_words(*c, self.types, &self.program.rows), word) {
+            mir::Operand::Const(c) => match (self.const_words(*c), word) {
                 (Words::Single(w), 0) => self.word_const(w),
                 (Words::Double(d), 0) => self.word_const(d.hi),
                 (Words::Double(d), 1) => self.word_const(d.lo),
@@ -800,7 +859,7 @@ impl<'a> Lowerer<'a> {
     fn pair(&mut self, op: &mir::Operand) -> Operand {
         match op {
             mir::Operand::Slot(_) | mir::Operand::Part(_) => self.memory(op),
-            mir::Operand::Const(c) => self.pool.get(const_words(*c, self.types, &self.program.rows)),
+            mir::Operand::Const(c) => self.pool.get(self.const_words(*c)),
         }
     }
 
@@ -820,7 +879,7 @@ impl<'a> Lowerer<'a> {
     fn load_negated(&mut self, op: &mir::Operand, span: Span) {
         match op {
             mir::Operand::Const(c) => {
-                let Words::Single(w) = const_words(*c, self.types, &self.program.rows) else {
+                let Words::Single(w) = self.const_words(*c) else {
                     unreachable!("compiler bug: {c:?} isn't one word")
                 };
                 let k = self.word_const(negate(w));
@@ -1481,7 +1540,13 @@ impl<'a> Lowerer<'a> {
                 (scratch, bound)
             }
             mir::Operand::Const(
-                Const::Bool(_) | Const::Enum(..) | Const::None(_) | Const::Job(_) | Const::Task(_) | Const::Program(_),
+                Const::Bool(_)
+                | Const::Enum(..)
+                | Const::None(_)
+                | Const::Job(_)
+                | Const::Task(_)
+                | Const::Program(_)
+                | Const::Site(..),
             ) => {
                 unreachable!("compiler bug: a divisor that isn't a number")
             }
@@ -1840,13 +1905,6 @@ impl<'a> Lowerer<'a> {
                 self.place(Label::Checkpoint(self.instance, self.block));
                 self.emit(Op::Tcf, Operand::Runtime(Symbol::Endofjob), *span);
             }
-            Terminator::GotoState { state, span, .. } if !self.instance_of.has(self.context, *state) => {
-                // An `exit` into the arm of a `goto … then` another root makes: this root's
-                // pending return never names its site.
-                self.emit(Op::Tc, Operand::Runtime(Symbol::Chkfail), *span);
-                self.items.push(Item::Data(Word::from_bits(ANALYSIS_WRONG)));
-                self.end_root(*span);
-            }
             Terminator::GotoState { state, span, .. } => {
                 // A checkpoint: the save writes the new state's parameters and makes its entry
                 // the job's restart point; then the new state starts.
@@ -1884,7 +1942,64 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Bailout), *span);
                 self.items.push(Item::Data(Word::from_bits(alarm.get())));
             }
+            Terminator::Exit { site, blocks, span } => self.exit(site, blocks, next, *span),
             Terminator::Unreachable { .. } => unreachable!("only reachable blocks are lowered"),
+        }
+    }
+
+    /// The blocks of `exit`'s sites this context's code makes, in their numbers' order
+    /// ([`Program::sites`]): those whose arms it reaches.
+    fn exit_sites(&self, blocks: &[BlockId]) -> Vec<BlockId> {
+        blocks
+            .iter()
+            .copied()
+            .filter(|&b| match self.body.blocks[b].term {
+                Terminator::GotoState { state, .. } => self.instance_of.has(self.context, state),
+                _ => unreachable!("the MIR verifier checked an exit goes to gotos"),
+            })
+            .collect()
+    }
+
+    /// `exit`: the `goto` into the arm of the site the pending return `site` names. With one site
+    /// in this context, that site's `goto`. With more, one save through a table of the sites'
+    /// save routines, `INDEX`ed by the site's number: the routine copies the exit's values into
+    /// its arm and commits the arm's entry, and `RESUMEGO` goes to the point it committed. That
+    /// costs a word and the routine a site, where a test of the number and a whole checkpoint
+    /// each would cost some 20.
+    fn exit(&mut self, site: &mir::Operand, blocks: &[BlockId], next: Option<BlockId>, span: Span) {
+        let sites = self.exit_sites(blocks);
+        match sites[..] {
+            [] => {
+                // No `goto … then` this root makes enters the state, so its pending return never
+                // names a site.
+                self.emit(Op::Tc, Operand::Runtime(Symbol::Chkfail), span);
+                self.items.push(Item::Data(Word::from_bits(ANALYSIS_WRONG)));
+                self.end_root(span);
+            }
+            [only] => self.jump(only, next, span),
+            _ => {
+                self.place(Label::Checkpoint(self.instance, self.block));
+                let table = self.local();
+                let row = self.row();
+                let site = self.memory(site);
+                self.items.extend([
+                    insn(Op::Inhint, Operand::None, span),
+                    insn(Op::Tc, Operand::Runtime(Symbol::Ownword), span),
+                    Item::Data(row.word()),
+                    insn(Op::Index, site, span),
+                    insn(Op::Caf, Operand::Label(table), span),
+                    insn(Op::Tc, Operand::Runtime(Symbol::Save), span),
+                    Item::Data(row.word()),
+                    insn(Op::Tc, Operand::Runtime(Symbol::Ownword), span),
+                    Item::Data(row.word()),
+                    insn(Op::Tcf, Operand::Runtime(Symbol::Resumego), span),
+                ]);
+                self.tables.push(Item::Label(table));
+                for b in sites {
+                    self.tables.push(Item::Cadr(Label::Save(self.instance, b)));
+                    self.gotos.push(b);
+                }
+            }
         }
     }
 

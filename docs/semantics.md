@@ -955,9 +955,14 @@ state main() {
   tests/programs/restart/exits_*.moon and exit_from_arm.moon force a GOJAM at each.
 
 Lowering: arms are HIR states pushed after the declared ones; in MIR a state with exits takes a
-hidden parameter after its own, `$site`, and `exit` is a chain of `$site == i` branches, each a
-`goto` to that site's arm. An arm's parameters are the exit's values, then what it captures and
-the `$site` it keeps, read in place (`Body.in_place`): each names the slot of the state the arm
+hidden parameter after its own, `$site`, and `exit` is one `Exit` terminator on it, with a block
+for each site, the `goto` to that site's arm. Lowering numbers the sites of each state in each
+job or task that makes them, from 0, and an `exit` with more than one jumps through a table: it
+indexes the `CADR`s of the sites' save routines by the site word, saves through the one it picks,
+and goes on at the point that save committed (the runtime's `RESUMEGO`). So a site costs its table
+word, its save routine and the constant of its point, five words, so stdlib `wait` with 200
+callers fits a bank. An arm's parameters are the exit's values, then what it captures and the
+`$site` it keeps, read in place (`Body.in_place`): each names the slot of the state the arm
 is written in (or that state's own home, for a nested arm), no `goto` writes it, and it takes no
 words of the arm's workspace.
 

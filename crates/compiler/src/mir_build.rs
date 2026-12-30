@@ -449,9 +449,8 @@ impl Builder<'_> {
 
     /// What a `goto … then` saves besides the arguments: the site's number. Its arms read the
     /// rest in place.
-    fn site_args(at: hir::SiteIdx) -> Vec<Operand> {
-        let site_number = i16::try_from(at.index()).expect("fewer than 2^14 sites");
-        vec![int(site_number)]
+    fn site_args(&self, target: FnId, at: hir::SiteIdx) -> Vec<Operand> {
+        vec![Operand::Const(Const::Site(self.body_of[target], at))]
     }
 
     /// `exit k(values)`: a `goto` into the arm for `k` of the site the pending return names.
@@ -472,29 +471,21 @@ impl Builder<'_> {
             self.end_path(Terminator::Done { span });
             return;
         }
-        for (at, site) in sites.iter_enumerated() {
-            let arm = site.arms[exit];
-            if at.index() + 1 < sites.len() {
-                let this = self.new_block(span);
-                let next = self.new_block(span);
-                let number = i16::try_from(at.index()).expect("fewer than 2^14 sites");
-                self.terminate(Terminator::Branch {
-                    cond: Cond::Compare {
-                        op: CmpOp::Eq,
-                        l: Operand::Slot(site_word),
-                        r: int(number),
-                    },
-                    then: this,
-                    else_: next,
-                    span,
-                });
-                self.current = this;
-                self.exit_to(arm, &values, span);
-                self.current = next;
-            } else {
-                self.exit_to(arm, &values, span);
-            }
-        }
+        let from = self.current;
+        let blocks: Vec<BlockId> = sites
+            .iter()
+            .map(|site| {
+                self.current = self.new_block(span);
+                self.exit_to(site.arms[exit], &values, span);
+                self.current
+            })
+            .collect();
+        self.current = from;
+        self.terminate(Terminator::Exit {
+            site: Operand::Slot(site_word),
+            blocks,
+            span,
+        });
         self.current = self.new_block(span);
     }
 
@@ -722,7 +713,7 @@ impl Builder<'_> {
                     hir::Then::None => {}
                     hir::Then::Pass => args.extend(self.ret_args()),
                     hir::Then::Arms { site, .. } => {
-                        args.extend(Self::site_args(*site));
+                        args.extend(self.site_args(*state, *site));
                     }
                 }
                 let target = *state;
