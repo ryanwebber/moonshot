@@ -1406,36 +1406,96 @@ fn mir_an_exits_blocks_are_its_sites_in_order() {
     );
 }
 
-/// Breaks `TWO_SITES`'s LIR for [`crate::lower::verify_exits`]: `f` gets hold's items and the
-/// indices of its table's rows in them.
-fn exit_rows_break(what: &str, f: impl FnOnce(&mut Vec<Item>, &[usize])) {
+/// Breaks `TWO_SITES`'s LIR for [`crate::lower::verify_exits`], which must then report `what`:
+/// `f` gets the LIR, hold (the instance with the table), the indices of its table's rows in its
+/// items, and each `CAF` of a site's number before the store into hold's `$site` (its instance
+/// and index).
+fn exits_break(what: &str, f: impl FnOnce(&mut Lir, InstanceId, &[usize], &[(InstanceId, usize)])) {
     let mut c = two_sites();
     let mut lir = c.lir.take().unwrap();
-    let (mir, facts) = (c.mir.as_ref().unwrap(), c.facts.as_ref().unwrap());
-    assert_eq!(crate::lower::verify_exits(&lir, mir, facts), []);
+    let mir = c.mir.as_ref().unwrap();
+    assert_eq!(crate::lower::verify_exits(&lir, mir), []);
     let hold = lir
         .instances
         .iter_enumerated()
         .find_map(|(id, i)| i.items.iter().any(|item| matches!(item, Item::Cadr(_))).then_some(id))
         .expect("hold has a table");
-    let items = &mut lir.instances[hold].items;
-    let rows: Vec<usize> = items
+    let rows: Vec<usize> = lir.instances[hold]
+        .items
         .iter()
         .enumerate()
         .filter_map(|(i, item)| matches!(item, Item::Cadr(_)).then_some(i))
         .collect();
     assert_eq!(rows.len(), 2, "a row a site");
-    f(items, &rows);
-    assert_reports(&crate::lower::verify_exits(&lir, mir, facts), Where::Lir(Some(hold)), what);
+    let site = mir.bodies[lir.instances[hold].body]
+        .saved_params()
+        .last()
+        .expect("hold has $site");
+    let into = Operand::Slot(SlotRef {
+        instance: hold,
+        slot: FrameSlot::Mir(site),
+        word: 0,
+    });
+    let into = &into;
+    let writes: Vec<(InstanceId, usize)> = lir
+        .instances
+        .iter_enumerated()
+        .flat_map(|(id, body)| {
+            body.items.windows(2).enumerate().filter_map(move |(i, pair)| match pair {
+                [
+                    Item::Insn {
+                        op: agc::Op::Caf,
+                        operand: Operand::Const(_),
+                        ..
+                    },
+                    Item::Insn { operand, .. },
+                ] if operand == into => Some((id, i)),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(writes.len(), 2, "a number a site");
+    f(&mut lir, hold, &rows, &writes);
+    let errors = crate::lower::verify_exits(&lir, mir);
+    assert!(
+        errors.iter().any(|e| e.what.contains(what)),
+        "expected {what}, got {errors:#?}"
+    );
 }
 
 #[test]
 fn lir_an_exits_rows_are_its_numbered_sites() {
-    exit_rows_break("row 0 of the exit", |items, rows| items.swap(rows[0], rows[1]));
+    exits_break("row 0 of the exit", |lir, hold, rows, _| {
+        lir.instances[hold].items.swap(rows[0], rows[1])
+    });
     // What a dead `goto … then` did: a row for a site nothing numbers.
-    exit_rows_break("has 3 rows, but 2 sites", |items, rows| {
+    exits_break("has 3 rows, but 2 sites", |lir, hold, rows, _| {
+        let items = &mut lir.instances[hold].items;
         let row = items[rows[1]].clone();
         items.insert(rows[1], row);
+    });
+    // An exit of 2 sites that doesn't dispatch on them.
+    exits_break("has no table, but 2 sites", |lir, hold, _, _| {
+        let items = &mut lir.instances[hold].items;
+        let at = items
+            .iter()
+            .position(|item| matches!(item, Item::Insn { op: agc::Op::Index, .. }))
+            .unwrap();
+        items.remove(at);
+    });
+}
+
+#[test]
+fn lir_each_site_has_its_own_number() {
+    // Both sites saved as the first's number.
+    exits_break("not 0 up, one each", |lir, _, _, writes| {
+        let [(a, i), (b, j)] = writes[..] else { unreachable!() };
+        lir.instances[b].items[j] = lir.instances[a].items[i].clone();
+    });
+    // A site's save that doesn't write its number.
+    exits_break("writes no number into", |lir, _, _, writes| {
+        let (id, i) = writes[0];
+        lir.instances[id].items.remove(i + 1);
     });
 }
 

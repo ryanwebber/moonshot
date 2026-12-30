@@ -239,59 +239,159 @@ fn exit_tables(mir: &Mir, facts: &Facts, instance_of: &Instances) -> HashMap<(Co
     tables
 }
 
-/// Checks each exit's table against the sites the code numbers, from the LIR: for each context,
-/// the sites its live blocks save, by state, in site order, are the numbers; each table's row
-/// `n` must be the save routine of the `goto` into an arm of the site numbered `n`, and have one
-/// row for each. A site a context saves has its arm in that context. A failure is a compiler
-/// bug.
-pub(crate) fn verify_exits(lir: &Lir, mir: &Mir, facts: &Facts) -> Vec<VerifyError> {
+/// Checks each exit's dispatch against the numbers the emitted code writes, from the LIR alone
+/// and not from [`exit_tables`]: a `goto … then`'s save routine writes its site's number into
+/// the state's `$site` (a `CAF` of the constant, then an `XCH` or `TS` of the slot). In each
+/// context, each site of a state must get one number and the numbers must be 0 up; an exit of
+/// the state with 2 or more numbered sites dispatches through a table with a row for each, row
+/// `n` the save routine of the `goto` into the arm of the site numbered `n`, and one with fewer
+/// has no table. Each arm a context compiles is of a site it numbers. (A state that never takes
+/// its exit numbers sites with no arm: no exit dispatches on them.) A failure is a compiler bug.
+pub(crate) fn verify_exits(lir: &Lir, mir: &Mir) -> Vec<VerifyError> {
     let mut errors = Vec::new();
-    let mut numbered: HashMap<(lir::Context, BodyId), Vec<SiteIdx>> = HashMap::new();
-    let mut arms: HashSet<(lir::Context, BodyId, SiteIdx)> = HashSet::new();
-    for body in lir.instances.iter() {
-        if let Some(of) = mir.bodies[body.body].arm_of {
-            arms.insert((body.context, of.state, of.site));
-        }
-        for (block, b) in mir.bodies[body.body].blocks.iter_enumerated() {
-            if !facts.live(body.body, block) {
+    // The number each site's saves write, by context and state.
+    let mut numbers: HashMap<(lir::Context, BodyId), HashMap<SiteIdx, u16>> = HashMap::new();
+    for (whose, body) in lir.instances.iter_enumerated() {
+        let mir_body = &mir.bodies[body.body];
+        for (i, item) in body.items.iter().enumerate() {
+            let Item::Label(Label::Save(owner, block)) = *item else {
+                continue;
+            };
+            if owner != whose {
                 continue;
             }
-            for op in b.operands() {
-                if let mir::Operand::Const(Const::Site(state, site)) = op {
-                    numbered.entry((body.context, state)).or_default().push(site);
+            let Terminator::GotoState { state, ref args, .. } = mir_body.blocks[block].term else {
+                continue;
+            };
+            let Some((site, param)) = args
+                .iter()
+                .zip(mir.bodies[state].saved_params())
+                .find_map(|(arg, param)| match arg {
+                    mir::Operand::Const(Const::Site(of, site)) if *of == state => Some((*site, param)),
+                    _ => None,
+                })
+            else {
+                continue;
+            };
+            let fail = |what: String| VerifyError::new(Where::Lir(Some(whose)), what);
+            let routine = body.items[i..].iter().take_while(|item| {
+                !matches!(
+                    item,
+                    Item::Insn {
+                        op: Op::Tcf,
+                        operand: Operand::Runtime(Symbol::Swreturn),
+                        ..
+                    }
+                )
+            });
+            let mut written = None;
+            let mut loaded = None;
+            for item in routine {
+                match item {
+                    Item::Insn {
+                        op: Op::Caf,
+                        operand: Operand::Const(k),
+                        ..
+                    } => loaded = Some(*k),
+                    Item::Insn {
+                        op: Op::Xch | Op::Ts,
+                        operand:
+                            Operand::Slot(SlotRef {
+                                instance,
+                                slot: FrameSlot::Mir(slot),
+                                word: 0,
+                            }),
+                        ..
+                    } if lir.instances[*instance].body == state && *slot == param => {
+                        written = loaded.map(|k| (lir.instances[*instance].context, k));
+                    }
+                    Item::Insn { .. } => loaded = None,
+                    _ => {}
                 }
             }
-        }
-    }
-    for sites in numbered.values_mut() {
-        sites.sort();
-        sites.dedup();
-    }
-    for (&(context, state), sites) in &numbered {
-        for &site in sites {
-            if !arms.contains(&(context, state, site)) {
-                errors.push(VerifyError::new(
-                    Where::Lir(None),
-                    format!("{context} saves {site} of {state}, but has no arm of it"),
-                ));
+            let Some((context, k)) = written else {
+                errors.push(fail(format!("the save of {block} writes no number into {state}'s $site")));
+                continue;
+            };
+            let Words::Single(word) = lir.consts[k] else {
+                errors.push(fail(format!("the save of {block} writes a double word into {state}'s $site")));
+                continue;
+            };
+            let n = word.bits();
+            match numbers.entry((context, state)).or_default().insert(site, n) {
+                Some(other) if other != n => {
+                    errors.push(fail(format!(
+                        "the save of {block} numbers {site} of {state} {n}, another save {other}"
+                    )));
+                }
+                _ => {}
             }
         }
+    }
+    // Site by number, for each state that has its numbers 0 up, one each.
+    let mut by_number: HashMap<(lir::Context, BodyId), Vec<SiteIdx>> = HashMap::new();
+    for (&(context, state), sites) in &numbers {
+        let mut order: Vec<(u16, SiteIdx)> = sites.iter().map(|(&site, &n)| (n, site)).collect();
+        order.sort();
+        if order.iter().enumerate().any(|(i, &(n, _))| usize::from(n) != i) {
+            let listed: Vec<String> = order.iter().map(|(n, site)| format!("{site} {n}")).collect();
+            errors.push(VerifyError::new(
+                Where::Lir(None),
+                format!(
+                    "{context} numbers the sites of {state} {}, not 0 up, one each",
+                    listed.join(", ")
+                ),
+            ));
+            continue;
+        }
+        by_number.insert((context, state), order.into_iter().map(|(_, site)| site).collect());
     }
     for (whose, body) in lir.instances.iter_enumerated() {
         let fail = |what: String| VerifyError::new(Where::Lir(Some(whose)), what);
         let mir_body = &mir.bodies[body.body];
+        if let Some(of) = mir_body.arm_of
+            && numbers
+                .get(&(body.context, of.state))
+                .is_none_or(|sites| !sites.contains_key(&of.site))
+        {
+            errors.push(fail(format!("an arm of {} of {}, which no save numbers", of.site, of.state)));
+        }
+        // An exit's code starts at its block's label, or at its checkpoint when it dispatches
+        // through a table. One with a single site may have neither, but then has no table.
         for (block, b) in mir_body.blocks.iter_enumerated() {
             let Terminator::Exit { state, .. } = b.term else { continue };
-            if !facts.live(body.body, block) {
+            let emitted = [Label::Block(whose, block), Label::Checkpoint(whose, block)];
+            if !body
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Label(label) if emitted.contains(label)))
+            {
                 continue;
             }
-            let sites = numbered.get(&(body.context, state)).map_or(&[][..], Vec::as_slice);
-            if sites.len() < 2 {
+            let Some(sites) = by_number.get(&(body.context, state)) else {
+                if numbers.contains_key(&(body.context, state)) {
+                    continue; // reported above
+                }
+                if exit_rows(&body.items, Label::Checkpoint(whose, block)).is_some() {
+                    errors.push(fail(format!("the exit of {block} has a table, but no site is numbered")));
+                }
                 continue;
-            }
-            let Some(rows) = exit_rows(&body.items, Label::Checkpoint(whose, block)) else {
-                errors.push(fail(format!("the exit of {block} has no table, but {} sites", sites.len())));
-                continue;
+            };
+            let rows = exit_rows(&body.items, Label::Checkpoint(whose, block));
+            let rows = match (rows, sites.len()) {
+                (None, 0 | 1) => continue,
+                (Some(_), 0 | 1) => {
+                    errors.push(fail(format!(
+                        "the exit of {block} has a table, but {} site is numbered",
+                        sites.len()
+                    )));
+                    continue;
+                }
+                (None, n) => {
+                    errors.push(fail(format!("the exit of {block} has no table, but {n} sites are numbered")));
+                    continue;
+                }
+                (Some(rows), _) => rows,
             };
             if rows.len() != sites.len() {
                 errors.push(fail(format!(
@@ -319,18 +419,29 @@ pub(crate) fn verify_exits(lir: &Lir, mir: &Mir, facts: &Facts) -> Vec<VerifyErr
     errors
 }
 
-/// The rows of the table the exit whose checkpoint is `at` dispatches through: after its
-/// `CAF` of the table's label, the `CADR`s at that label.
+/// The rows of the table the exit whose checkpoint is `at` dispatches through, if it has one:
+/// the checkpoint's `INHINT`, `TC OWNWORD` and row, then `INDEX` of the site and `CAF` of the
+/// table's label, and the `CADR`s at that label.
 fn exit_rows(items: &[Item], at: Label) -> Option<Vec<Label>> {
     let start = items.iter().position(|item| *item == Item::Label(at))?;
-    let table = items[start..].iter().find_map(|item| match item {
-        Item::Insn {
-            op: Op::Caf,
-            operand: Operand::Label(table),
-            ..
-        } => Some(*table),
-        _ => None,
-    })?;
+    let table = match items.get(start + 1..start + 6)? {
+        [
+            Item::Insn { op: Op::Inhint, .. },
+            Item::Insn {
+                op: Op::Tc,
+                operand: Operand::Runtime(Symbol::Ownword),
+                ..
+            },
+            Item::Data(_),
+            Item::Insn { op: Op::Index, .. },
+            Item::Insn {
+                op: Op::Caf,
+                operand: Operand::Label(table),
+                ..
+            },
+        ] => *table,
+        _ => return None,
+    };
     let rows = items.iter().position(|item| *item == Item::Label(table))? + 1;
     Some(
         items[rows..]
