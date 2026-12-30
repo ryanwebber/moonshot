@@ -125,7 +125,7 @@ codes! {
     // `@asm`.
     UnknownInstruction = "E0301",
     AsmOperand = "E0302",
-    /// `@asm` names a symbol the runtime doesn't define.
+    /// `@asm` names a symbol the runtime doesn't define, or `FBANK`, which only the compiler writes.
     UnknownRuntimeSymbol = "E0303",
     /// An `@asm` declaration that isn't `effect: repeatable` or `effect: once`, or one given twice.
     AsmDeclaration = "E0304",
@@ -212,7 +212,7 @@ codes! {
     /// clause: a state has one of each, `requires { a, b }`.
     RequiresClause = "E0814",
     // E0815 and E0816 were `goto … after d` and `goto … at t`.
-    /// A job with more restart points than its resume word numbers below `JSNEW`: 8191.
+    /// A job with more restart points than its resume table holds in its one bank: 511.
     TooManyRestartPoints = "E0817",
     /// A program whose workspaces, with the jobs' and the test words, take more unswitched
     /// erasable than the runtime leaves it.

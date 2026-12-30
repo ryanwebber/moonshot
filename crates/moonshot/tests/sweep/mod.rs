@@ -51,8 +51,9 @@ impl Swept {
 /// expects values: one run for each instruction [`sweep::plan`] picks from power-up to `EXIT` (every
 /// one with `MOONSHOT_SWEEP=full`, see [`harness::sweep`]), each with a GOJAM there, must leave what
 /// the header expects. `runtime` replaces `runtime/`, for the test that a broken runtime fails. It's
-/// compiled with `options`: the program tests sweep it poisoned ([`poisoned`]), and the tests that a
-/// broken overlay fails lay it out wrong (memory.md 5). `None` when it's skipped for want of yaAGC.
+/// compiled with `options`: the program tests sweep it poisoned ([`poisoned`]), and spread over the
+/// banks, so that GOJAMs come in far transfers and returns too; the tests that a broken overlay
+/// fails lay it out wrong (memory.md 5). `None` when it's skipped for want of yaAGC.
 pub fn sweep_program(
     name: &str,
     relative: &str,

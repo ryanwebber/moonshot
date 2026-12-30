@@ -182,6 +182,13 @@ impl Symbol {
         Symbol::ALL.into_iter().find(|s| s.name() == name)
     }
 
+    /// Whether `@asm` may name it. Not `FBANK`: the compiler places the code in banks, and makes
+    /// each transfer between them far itself; a write to it from `@asm` would jump into another.
+    #[must_use]
+    pub const fn in_asm(self) -> bool {
+        !matches!(self, Symbol::Fbank)
+    }
+
     #[must_use]
     pub const fn kind(self) -> SymbolKind {
         match self {

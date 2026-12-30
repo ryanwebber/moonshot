@@ -5,8 +5,13 @@
 //! instance's code, and each job's resume table. They go in order: the fresh start, then for each
 //! context its states (or the tasks' `run`s), its job's resume table, and its subs depth first
 //! along the calls, so that most gotos and calls stay in one bank. Each goes in the open bank if
-//! it fits, else it opens the next one ([`runtime::PROGRAM_BANKS`]). A unit is sized as it would
-//! be with every goto and call to another instance far, which a unit never outgrows.
+//! it fits, else it opens the next one ([`runtime::PROGRAM_BANKS`]).
+//!
+//! A unit is sized with its gotos and calls near, except those a [`Far`] set says are far. The
+//! first placement's set is empty; after each, the transfers it made far that the set didn't
+//! have join it, and the units are placed again, until a placement makes no transfer far that
+//! its sizes took as near. The set only grows, so that ends, and every bank then has room for
+//! what it holds: a transfer sized far that the last placement left near only leaves room over.
 //!
 //! A goto to a state in another bank, and a call to a sub any of whose callers is in another
 //! bank, is far: `EXTEND`/`DCA K`/`DXCH FBANK` (`DTCF`), where `K` is the target's bank and
@@ -27,6 +32,7 @@ use agc::{
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
+    hir::GlobalId,
     lir::{ConstId, Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotRef},
     mir::BodyKind,
     symbol::Interner,
@@ -100,8 +106,8 @@ pub enum Full {
     Tables { words: u32 },
 }
 
-/// What a unit needs of a bank: its code's words, sized with every transfer to another body far,
-/// and the pool entries it names.
+/// What a unit needs of a bank: its code's words, with the transfers [`Far`] says are far sized
+/// so, and the pool entries it names.
 struct Needs {
     unit: Unit,
     code: u32,
@@ -173,12 +179,79 @@ fn const_words(lir: &Lir, k: ConstId) -> u32 {
 
 /// The fresh start's code but its `TCF SWRETURN`: per constant of each `var`'s first value,
 /// `CAF`/`TS`, or `EXTEND`/`DCA`/`DXCH`.
+/// The words the fresh start takes to set a constant.
+fn init_const_words(lir: &Lir, k: ConstId) -> u32 {
+    if const_words(lir, k) == 2 { 3 } else { 2 }
+}
+
+/// The first var whose first value takes the fresh start past a bank: its code, from `PROGINIT`
+/// to the `TCF`, and the constants it names.
+#[must_use]
+pub fn init_overflow(lir: &Lir) -> GlobalId {
+    let mut consts = HashSet::new();
+    let mut words = 1;
+    lir.globals
+        .iter_enumerated()
+        .find(|(_, g)| {
+            for &k in &g.init {
+                words += init_const_words(lir, k);
+                if consts.insert(k) {
+                    words += const_words(lir, k);
+                }
+            }
+            words > bank_room()
+        })
+        .map_or(GlobalId::new(0), |(g, _)| g)
+}
+
 fn init_words(lir: &Lir) -> u32 {
     lir.globals
         .iter()
         .flat_map(|g| &g.init)
-        .map(|&k| if const_words(lir, k) == 2 { 3 } else { 2 })
+        .map(|&k| init_const_words(lir, k))
         .sum()
+}
+
+/// The transfers a placement's sizes take as far: gotos and calls from one body to another's
+/// entry that cross banks, and the subs some caller reaches from another bank, which every call
+/// reaches far, and which return far.
+#[derive(Default)]
+struct Far {
+    edges: HashSet<(InstanceId, InstanceId)>,
+    subs: HashSet<InstanceId>,
+}
+
+impl Far {
+    /// Whether the `op` from `from` to `to`'s entry is far.
+    fn transfer(&self, from: InstanceId, op: Op, to: InstanceId) -> bool {
+        (op == Op::Tc && self.subs.contains(&to)) || self.edges.contains(&(from, to))
+    }
+
+    /// What `banks` makes far, as [`Placement::apply`] does.
+    fn of(lir: &Lir, bank: &IndexVec<InstanceId, Bank>) -> Far {
+        let mut far = Far::default();
+        for (id, body) in lir.instances.iter_enumerated() {
+            for item in &body.items {
+                if let Some((op, t)) = transfer(item)
+                    && bank[t] != bank[id]
+                {
+                    far.edges.insert((id, t));
+                    if op == Op::Tc {
+                        far.subs.insert(t);
+                    }
+                }
+            }
+        }
+        far
+    }
+
+    /// Adds `other`'s; whether that added any.
+    fn grow(&mut self, other: Far) -> bool {
+        let before = self.edges.len() + self.subs.len();
+        self.edges.extend(other.edges);
+        self.subs.extend(other.subs);
+        self.edges.len() + self.subs.len() > before
+    }
 }
 
 fn insn_words(op: Op) -> u32 {
@@ -190,8 +263,17 @@ fn insn_words(op: Op) -> u32 {
 /// `PROGNUM`, `PROGBIT` and `PROGABT`.
 #[must_use]
 pub fn table_words(lir: &Lir) -> u32 {
-    7 * count(lir.jobs.len()) + 6 * count(lir.tasks.len()) + 3 * count(lir.programs.len())
+    JOB_TABLE_WORDS * count(lir.jobs.len())
+        + TASK_TABLE_WORDS * count(lir.tasks.len())
+        + PROGRAM_TABLE_WORDS * count(lir.programs.len())
 }
+
+/// The words of bank 03's tables a job takes ([`table_words`]).
+pub const JOB_TABLE_WORDS: u32 = 7;
+/// The words of bank 03's tables a task takes.
+pub const TASK_TABLE_WORDS: u32 = 6;
+/// The words of bank 03's tables a program takes.
+pub const PROGRAM_TABLE_WORDS: u32 = 3;
 
 /// The most words a bank has room for, of the program's.
 #[must_use]
@@ -242,7 +324,7 @@ fn order(lir: &Lir) -> Vec<Unit> {
                 units.push(Unit::Instance(id));
             }
             // Its callees next, the first called first.
-            let callees: Vec<InstanceId> = callees(lir, id).filter(|t| !placed[*t]).collect();
+            let callees: Vec<InstanceId> = callees(&lir.instances[id].items).filter(|t| !placed[*t]).collect();
             for &callee in callees.iter().rev() {
                 stack.push(callee);
             }
@@ -251,31 +333,27 @@ fn order(lir: &Lir) -> Vec<Unit> {
     units
 }
 
-/// The subs `id` calls, in the order of the calls.
-fn callees(lir: &Lir, id: InstanceId) -> impl Iterator<Item = InstanceId> + '_ {
-    lir.instances[id].items.iter().filter_map(|item| match item {
-        Item::Insn {
-            op: Op::Tc,
-            operand: Operand::Label(Label::Entry(t)),
-            ..
-        } => Some(*t),
+/// The subs `items` call, in the order of the calls.
+fn callees(items: &[Item]) -> impl Iterator<Item = InstanceId> + '_ {
+    items.iter().filter_map(|item| match transfer(item) {
+        Some((Op::Tc, t)) => Some(t),
         _ => None,
     })
 }
 
-/// The bodies an instance's code goes to: the subs it calls and the states it goes to.
-fn targets(item: &Item) -> Option<InstanceId> {
+/// A goto or call to a body's entry: `TCF` to a state or `TC` to a sub, and the body.
+fn transfer(item: &Item) -> Option<(Op, InstanceId)> {
     match item {
         Item::Insn {
-            op: Op::Tc | Op::Tcf,
+            op: op @ (Op::Tc | Op::Tcf),
             operand: Operand::Label(Label::Entry(t)),
             ..
-        } => Some(*t),
+        } => Some((*op, *t)),
         _ => None,
     }
 }
 
-fn needs(lir: &Lir, unit: Unit) -> Needs {
+fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
     let mut needs = Needs {
         unit,
         code: 0,
@@ -295,18 +373,27 @@ fn needs(lir: &Lir, unit: Unit) -> Needs {
         }
         Unit::Resume(job) => needs.code = 2 * u32::from(lir.jobs[job].resume.count()),
         Unit::Instance(id) => {
-            for item in &lir.instances[id].items {
+            let items = &lir.instances[id].items;
+            let returns_far = far.subs.contains(&id);
+            for (at, item) in items.iter().enumerate() {
                 match item {
                     Item::Label(_) => {}
                     Item::Data(_) => needs.code += 1,
                     Item::Insn { op, operand, .. } => {
-                        match targets(item) {
-                            // Far, at worst: `EXTEND`/`DCA`/`DXCH FBANK`, and the pair.
-                            Some(t) if t != id => {
+                        match transfer(item) {
+                            // `EXTEND`/`DCA`/`DXCH FBANK`, and the pair.
+                            Some((op, t)) if far.transfer(id, op, t) => {
                                 needs.code += 3;
                                 if !needs.fars.contains(&t) {
                                     needs.fars.push(t);
                                 }
+                            }
+                            // A far sub's return, `QXCH` and `RETURN`: `EXTEND`/`DCA`/`DXCH FBANK`.
+                            _ if returns_far
+                                && *op == Op::Qxch
+                                && matches!(items.get(at + 1), Some(Item::Insn { op: Op::Return, .. })) =>
+                            {
+                                needs.code += 2;
                             }
                             _ => needs.code += insn_words(*op),
                         }
@@ -332,20 +419,29 @@ pub fn place(lir: &Lir, spread: bool) -> Result<Placement, Full> {
     if words > table_room() {
         return Err(Full::Tables { words });
     }
-    let units: Vec<Needs> = order(lir).into_iter().map(|unit| needs(lir, unit)).collect();
-    for needs in &units {
-        let alone = Open::new(0o05).cost(lir, needs);
-        if alone > bank_room() {
-            return Err(Full::Unit {
-                unit: needs.unit,
-                words: alone,
-            });
+    let order = order(lir);
+    for &unit in &order {
+        let words = unit_size(lir, unit);
+        if words > bank_room() {
+            return Err(Full::Unit { unit, words });
         }
     }
+    let mut far = Far::default();
+    loop {
+        let units: Vec<Needs> = order.iter().map(|&unit| needs(lir, unit, &far)).collect();
+        let placement = fill(lir, &units, spread)?;
+        if !far.grow(Far::of(lir, &placement.instances)) {
+            return Ok(placement);
+        }
+    }
+}
+
+/// Puts `units` in banks, sized as they are.
+fn fill(lir: &Lir, units: &[Needs], spread: bool) -> Result<Placement, Full> {
     let banks: Vec<Open> = if spread {
         let mut open: Vec<Open> = SPREAD_BANKS.iter().map(|&b| Open::new(b)).collect();
         let mut next = 0;
-        for needs in &units {
+        for needs in units {
             let at = (0..open.len())
                 .map(|k| (next + k) % open.len())
                 .find(|&at| open[at].fits(lir, needs))
@@ -358,7 +454,7 @@ pub fn place(lir: &Lir, spread: bool) -> Result<Placement, Full> {
         let mut order = runtime::PROGRAM_BANKS.iter();
         let mut done = Vec::new();
         let mut open = Open::new(*order.next().expect("banks"));
-        for needs in &units {
+        for needs in units {
             while !open.fits(lir, needs) {
                 let bank = *order.next().ok_or(Full::Banks { unit: needs.unit })?;
                 done.push(std::mem::replace(&mut open, Open::new(bank)));
@@ -414,7 +510,7 @@ impl Placement {
         let bank = |id: InstanceId| self.instances[id];
         let mut far: IndexVec<InstanceId, bool> = lir.instances.iter().map(|_| false).collect();
         for (id, body) in lir.instances.iter_enumerated() {
-            for t in callees_of(&body.items) {
+            for t in callees(&body.items) {
                 if bank(t) != bank(id) {
                     far[t] = true;
                 }
@@ -622,17 +718,6 @@ impl Placement {
     }
 }
 
-fn callees_of(items: &[Item]) -> impl Iterator<Item = InstanceId> + '_ {
-    items.iter().filter_map(|item| match item {
-        Item::Insn {
-            op: Op::Tc,
-            operand: Operand::Label(Label::Entry(t)),
-            ..
-        } => Some(*t),
-        _ => None,
-    })
-}
-
 fn code_words(items: &[Item]) -> u32 {
     items
         .iter()
@@ -692,10 +777,17 @@ pub fn available() -> u32 {
     runtime::PROGRAM_BANKS.iter().map(|&b| runtime::program_words(b)).sum()
 }
 
-/// The largest units, at most `n`, largest first, with their words as they are now.
+/// A unit's words alone in a bank, with its pools and its gotos and calls near, as E0819 gives
+/// them: no placement makes it smaller.
+#[must_use]
+pub fn unit_size(lir: &Lir, unit: Unit) -> u32 {
+    Open::new(0o05).cost(lir, &needs(lir, unit, &Far::default()))
+}
+
+/// The largest units, at most `n`, largest first, with their [`unit_size`].
 #[must_use]
 pub fn largest(lir: &Lir, n: usize) -> Vec<(Unit, u32)> {
-    let mut units: Vec<(Unit, u32)> = order(lir).into_iter().map(|u| (u, Placement::unit_words(lir, u))).collect();
+    let mut units: Vec<(Unit, u32)> = order(lir).into_iter().map(|u| (u, unit_size(lir, u))).collect();
     units.sort_by_key(|&(_, words)| std::cmp::Reverse(words));
     units.truncate(n);
     units

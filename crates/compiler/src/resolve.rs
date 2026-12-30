@@ -2433,8 +2433,22 @@ impl<'ast> Resolver<'_, 'ast> {
                 return None;
             }
             (Some(ast::AsmOperand::Label(label)), kind) => {
+                if let Some(symbol) = runtime::Symbol::from_name(&label.name)
+                    && !symbol.in_asm()
+                {
+                    self.error(
+                        Diagnostic::error(
+                            Code::UnknownRuntimeSymbol,
+                            format!("@asm can't name `{symbol}`"),
+                            label.span,
+                            "the compiler's: it switches the bank the code runs in",
+                        )
+                        .with_note("the compiler places the code in banks, and makes the jumps and calls between them itself"),
+                    );
+                    return None;
+                }
                 let Some(symbol) = runtime::Symbol::from_name(&label.name) else {
-                    let known: Vec<&str> = runtime::Symbol::ALL.iter().map(|s| s.name()).collect();
+                    let known: Vec<&str> = runtime::Symbol::ALL.iter().filter(|s| s.in_asm()).map(|s| s.name()).collect();
                     self.error(
                         Diagnostic::error(
                             Code::UnknownRuntimeSymbol,

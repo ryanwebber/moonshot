@@ -31,16 +31,22 @@ fn run_program(name: &str) {
 }
 
 /// Checks `tests/programs/restart/<name>.moon`, a program about restarts, and sweeps it: it must
-/// survive a GOJAM at every instruction (see [`sweep::sweep_program`]). build.rs generates one test per
-/// program there that calls this.
+/// survive a GOJAM at every instruction (see [`sweep::sweep_program`]), placed as it is and spread
+/// over the banks. build.rs generates one test per program there that calls this.
 fn run_restart_program(file: &str) {
     let name = format!("restart_{file}");
     check_program_in("tests/programs/restart", file, &name);
     let relative = format!("tests/programs/restart/{file}.moon");
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
-    let swept = sweep::sweep_program(&format!("{name}-sweep"), &relative, &source, None, sweep::poisoned());
-    if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
-        swept.check().unwrap_or_else(|e| panic!("{relative}: {e}"));
+    let spread = moonshot::Options {
+        spread_banks: true,
+        ..sweep::poisoned()
+    };
+    for (suffix, options) in [("sweep", sweep::poisoned()), ("spread-sweep", spread)] {
+        let swept = sweep::sweep_program(&format!("{name}-{suffix}"), &relative, &source, None, options);
+        if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
+            swept.check().unwrap_or_else(|e| panic!("{relative} ({suffix}): {e}"));
+        }
     }
     // Where poisoning moved the overlay, the layout that ships is swept too.
     if !poisoned_layout_ships(&relative, &source) {

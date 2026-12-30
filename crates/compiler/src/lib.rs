@@ -455,6 +455,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
 
 /// E0819: the program's code doesn't fit in fixed memory.
 fn fixed_full(c: &mut Compilation, lir: &Lir, full: banks::Full) {
+    let mir = c.mir.as_ref().expect("lowered from MIR");
     let name = |unit| banks::unit_name(lir, unit, &c.interner, "`");
     let span = |unit| lir.instances[banks::unit_instance(lir, unit)].span;
     let largest = || {
@@ -468,6 +469,25 @@ fn fixed_full(c: &mut Compilation, lir: &Lir, full: banks::Full) {
         )
     };
     let diagnostic = match full {
+        banks::Full::Unit {
+            unit: banks::Unit::Init,
+            words,
+        } => {
+            let var = banks::init_overflow(lir);
+            Diagnostic::error(
+                Code::FixedFull,
+                format!("the vars' first values take {words} words of fixed memory to set, more than a bank holds"),
+                mir.globals[var].span,
+                format!(
+                    "`{}` is the first var whose value doesn't fit",
+                    c.interner.get(mir.globals[var].name)
+                ),
+            )
+            .with_note(format!(
+                "the fresh start sets every var to its first value, in one bank of {} words",
+                banks::bank_room()
+            ))
+        }
         banks::Full::Unit { unit, words } => Diagnostic::error(
             Code::FixedFull,
             format!("{} takes {words} words of fixed memory, more than a bank holds", name(unit)),
@@ -495,15 +515,45 @@ fn fixed_full(c: &mut Compilation, lir: &Lir, full: banks::Full) {
             )
             .with_note(largest())
         }
-        banks::Full::Tables { words } => Diagnostic::error(
-            Code::FixedFull,
-            format!(
-                "the job, task and program tables take {words} words of fixed-fixed memory, and there are {}",
-                banks::table_room()
-            ),
-            lir.instances[banks::unit_instance(lir, banks::Unit::Init)].span,
-            "six words a job and a task, three a program",
-        ),
+        banks::Full::Tables { words } => {
+            // Jobs, then programs, then tasks: the first that takes the tables past their room.
+            let mut rows = mir
+                .jobs
+                .iter()
+                .map(|job| (banks::JOB_TABLE_WORDS, job.name, mir.bodies[job.start].span))
+                .chain(
+                    mir.programs
+                        .iter()
+                        .map(|program| (banks::PROGRAM_TABLE_WORDS, program.name, program.span)),
+                )
+                .chain(
+                    mir.tasks
+                        .iter()
+                        .map(|task| (banks::TASK_TABLE_WORDS, task.name, mir.bodies[task.run].span)),
+                );
+            let mut used = 0;
+            let (_, first, span) = rows
+                .find(|&(words, ..)| {
+                    used += words;
+                    used > banks::table_room()
+                })
+                .expect("the tables are past their room");
+            Diagnostic::error(
+                Code::FixedFull,
+                format!(
+                    "too many jobs, tasks and programs: their tables take {words} words of fixed-fixed memory, and there are {}",
+                    banks::table_room()
+                ),
+                span,
+                format!("`{}` is the first that doesn't fit", c.interner.get(first)),
+            )
+            .with_note(format!(
+                "a job takes {} words of the tables, a task {} and a program {}",
+                banks::JOB_TABLE_WORDS,
+                banks::TASK_TABLE_WORDS,
+                banks::PROGRAM_TABLE_WORDS
+            ))
+        }
     };
     c.diagnostics.emit(diagnostic);
 }

@@ -1,0 +1,9 @@
+error[E0303]: @asm can't name `FBANK`
+ --> tests/programs/err_asm_fbank.moon:3:35
+  |
+3 |     @asm(effect: repeatable) DXCH FBANK;
+  |                                   ^^^^^ the compiler's: it switches the bank the code runs in
+  |
+  = note: the compiler places the code in banks, and makes the jumps and calls between them itself
+
+error: could not compile: 1 error

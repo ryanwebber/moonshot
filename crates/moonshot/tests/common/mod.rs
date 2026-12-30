@@ -184,22 +184,41 @@ pub fn check_program_with(
         poison: true,
         mutation,
     };
+    // Its restart tests run spread too: a GOJAM between banks, and the resume tables and save
+    // routines away from the code they go to.
     let verified = moonshot::compile_source(relative, source, options);
     let verified_usage = verified.fixed_usage();
-    let verified = verified.assembly().ok_or_else(|| {
-        format!(
+    let CompileOutcome::Compiled {
+        assembly: verified,
+        points,
+        ..
+    } = outcome(&verified)
+    else {
+        return Err(format!(
             "didn't compile with --verify-analyses --poison:\n{}",
             verified.render_diagnostics()
-        )
-    })?;
-    run_checked(&format!("{name}-verified"), verified, &script, &verified_usage, &|o| {
-        plan.check_run(o)
-    })
-    .map_err(|e| {
+        ));
+    };
+    let wrong = |e: String| {
         format!(
             "with --verify-analyses (alarm {:05o} means range analysis was wrong): {e}",
             compiler::alarm::ANALYSIS_WRONG
         )
-    })?;
+    };
+    run_checked(&format!("{name}-verified"), &verified, &script, &verified_usage, &|o| {
+        plan.check_run(o)
+    })
+    .map_err(wrong)?;
+    let restarts = plan.restart_scripts(&points).map_err(|e| format!("{relative}: {e}"))?;
+    for (i, (restart, script)) in restarts.iter().enumerate() {
+        run_checked(
+            &format!("{name}-verified-restart{i}"),
+            &verified,
+            script,
+            &verified_usage,
+            &|o| plan.check_restart(restart, o),
+        )
+        .map_err(wrong)?;
+    }
     Ok(Some(observation))
 }

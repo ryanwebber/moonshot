@@ -162,12 +162,66 @@ fn the_program_must_fit_in_fixed_memory() {
         render(&heavy_chain(110, |i| 24 + (i * 5) % 17)),
         indoc! {"
             error[E0819]: the program's code needs at least 30469 words of fixed memory, and it has 29050
-                --> main.moon:3062:7
+                --> main.moon:3133:7
                  |
-            3062 | state s86 (a: int) {
-                 |       ^^^ `s86` is the first part that doesn't fit
+            3133 | state s88 (a: int) {
+                 |       ^^^ `s88` is the first part that doesn't fit
                  |
-                 = note: the largest parts: `s10` 337 words, `s27` 337 words, `s44` 337 words, `s61` 337 words, `s78` 337 words, `s95` 337 words, `s3` 329 words, `s20` 329 words, `s37` 329 words, `s54` 329 words
+                 = note: the largest parts: `s10` 340 words, `s27` 340 words, `s44` 340 words, `s61` 340 words, `s78` 340 words, `s95` 340 words, `s3` 332 words, `s20` 332 words, `s37` 332 words, `s54` 332 words
+
+            error: could not compile: 1 error
+        "}
+    );
+}
+
+/// A goto or call to a body in the same bank is near, a word: a state can call a sub in its bank
+/// more times than it could if every call were far, three words each.
+#[test]
+fn calls_in_one_bank_are_near() {
+    let calls = "    f();\n".repeat(400);
+    let text = format!("sub f() {{ }}\nstate main () {{\n{calls}    done;\n}}\n");
+    assert_eq!(render(&text), "");
+}
+
+/// The fresh start sets every var in one bank: E0819 points at the first var past it.
+#[test]
+fn the_vars_first_values_must_fit_in_a_bank() {
+    let vars: String = (1..=400).map(|i| format!("var g{i}: int = {i};\n")).collect();
+    let text = format!("{vars}state main () {{ done; }}\n");
+    assert_eq!(
+        render(&text),
+        indoc! {"
+            error[E0819]: the vars' first values take 1201 words of fixed memory to set, more than a bank holds
+               --> main.moon:341:5
+                |
+            341 | var g341: int = 341;
+                |     ^^^^ `g341` is the first var whose value doesn't fit
+                |
+                = note: the fresh start sets every var to its first value, in one bank of 1023 words
+
+            error: could not compile: 1 error
+        "}
+    );
+}
+
+/// The job, task and program tables are in fixed-fixed: E0819 points at the first past them.
+#[test]
+fn the_tables_must_fit_in_fixed_fixed() {
+    let tasks: String = (1..=35).map(|i| format!("task T{i} {{ sub run() {{ }} }}\n")).collect();
+    let arms: String = (1..=35)
+        .map(|i| format!("    $task::schedule_at(which: T{i}, time: $clock::now() + 5cs);\n"))
+        .collect();
+    let text = format!("{tasks}state main () {{\n{arms}    done;\n}}\n");
+    assert_eq!(
+        render(&text),
+        indoc! {"
+            error[E0819]: too many jobs, tasks and programs: their tables take 220 words of fixed-fixed memory, and there are 200
+              --> main.moon:32:16
+               |
+            32 | task T32 { sub run() { } }
+               |                ^^^ `T32` is the first that doesn't fit
+               |
+               = note: a job takes 7 words of the tables, a task 6 and a program 3
 
             error: could not compile: 1 error
         "}

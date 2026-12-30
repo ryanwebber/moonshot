@@ -16,22 +16,22 @@
 // and the tests run every program that way too. A program too big for the banks, or a state too big
 // for one, is an error (E0819) that names the largest parts.
 //
-// Here fourteen checks before launch, alike on purpose, take one bank and part of the next: the
-// first thirteen are in bank 05, and the last, the resume table and `in_limits` in 06, so the
-// goto to the last check is far, and so are the calls to `in_limits` from 05. `moonshot report examples/banks.moon` shows the words each bank has,
+// Here sixteen checks before launch, alike on purpose, take one bank and part of the next: the
+// first fourteen are in bank 05, and the last two, the resume table and `in_limits` in 06, so the
+// goto to the fifteenth check is far, and so are the calls to `in_limits` from 05. `moonshot report examples/banks.moon` shows the words each bank has,
 // and bank 03's, which holds the job, task and program tables.
 //
 // Erasable memory is shared out too. A job runs one state at a time, so its states' workspaces
-// overlay: the fourteen checks' 42 words of workspace take 3, the largest one's. Subs overlay
+// overlay: the sixteen checks' 48 words of workspace take 3, the largest one's. Subs overlay
 // along the call graph, each above whatever calls it. The overlay verifier checks every build's
 // overlay from its code alone: a word two parts share must never hold both their values at once,
 // and a restart, which reruns a state from its entry, must find its parameters as they were. The
 // report gives what the overlay saved:
 //
 //     Checks remaining: 0 (0 removed)
-//     Erasable: 39 of 626 words, 78 before overlay (−50%): 10 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
-//       MAIN: 19 words: 10 in workspaces (states 3 of 42, subs 7 of 7), 9 for the scheduler, 0 for working copies
-//     Fixed: 1060 of 29050 words of code, in 2 banks (05 919, 06 141); 10 in bank 03 for the tables, 38 in bank 02
+//     Erasable: 39 of 626 words, 84 before overlay (−54%): 10 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
+//       MAIN: 19 words: 10 in workspaces (states 3 of 48, subs 7 of 7), 9 for the scheduler, 0 for working copies
+//     Fixed: 1203 of 29050 words of code, in 2 banks (05 985, 06 218); 10 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 
@@ -166,6 +166,24 @@ state gyro () {
         and in_limits(reading: 101, lo: 98, hi: 107)
         and in_limits(reading: 130, lo: 120, hi: 140)) {
         goto abort(alarm: 0o1516);
+    }
+    goto thrusters;
+}
+
+state thrusters () {
+    if not (in_limits(reading: 175, lo: 150, hi: 200)
+        and in_limits(reading: 108, lo: 105, hi: 114)
+        and in_limits(reading: 125, lo: 115, hi: 135)) {
+        goto abort(alarm: 0o1517);
+    }
+    goto rcs;
+}
+
+state rcs () {
+    if not (in_limits(reading: 185, lo: 160, hi: 210)
+        and in_limits(reading: 115, lo: 112, hi: 121)
+        and in_limits(reading: 120, lo: 110, hi: 130)) {
+        goto abort(alarm: 0o1520);
     }
     goto $tests::pass;
 }
