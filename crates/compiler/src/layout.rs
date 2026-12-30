@@ -90,6 +90,16 @@ impl RootErasable {
     }
 }
 
+/// What a program's jobs take of `FRAMES` (rule 5): the words their workspaces cover, and how
+/// many of those the jobs it doesn't list also take, which programs that never run together save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramErasable {
+    pub program: Symbol,
+    pub jobs: Vec<Symbol>,
+    pub workspaces: u32,
+    pub shared: u32,
+}
+
 impl Erasable {
     /// The template's test words (program.agc.in; a test below checks the count).
     pub const TESTS: u32 = 19;
@@ -159,6 +169,36 @@ impl Erasable {
             copies: copies(&|w| matches!(w, Writer::Task(_))),
         });
         jobs.chain(tasks).collect()
+    }
+
+    /// Each program that lists a job, in row order.
+    #[must_use]
+    pub fn by_program(lir: &Lir, frames: &Frames) -> Vec<ProgramErasable> {
+        let words = |jobs: &dyn Fn(crate::lir::Row) -> bool| -> BTreeSet<u32> {
+            lir.instances
+                .iter_enumerated()
+                .filter(|(_, body)| matches!(body.context, Context::Job(row) if jobs(row)))
+                .flat_map(|(id, _)| frames.workspaces[id].words())
+                .collect()
+        };
+        lir.programs
+            .iter()
+            .filter(|p| !p.jobs.is_empty())
+            .map(|p| {
+                let own = words(&|row| p.jobs.contains(&row));
+                let others = words(&|row| !p.jobs.contains(&row));
+                ProgramErasable {
+                    program: p.name,
+                    jobs: p
+                        .jobs
+                        .iter()
+                        .map(|&row| lir.jobs.iter().find(|job| job.row == row).expect("a job's row").name)
+                        .collect(),
+                    workspaces: u32::try_from(own.len()).expect("a pool's worth"),
+                    shared: u32::try_from(own.intersection(&others).count()).expect("a pool's worth"),
+                }
+            })
+            .collect()
     }
 
     /// The instance whose workspace is the first not to fit, if one doesn't: the one with the

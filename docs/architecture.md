@@ -427,17 +427,19 @@ one program. Sub workspaces interfere along the call graph, within one context. 
 then assigned greedily, largest first. That's simple and predictable, and the report shows the
 result.
 
-*As built (step 4m-2):* the overlay allocator, `layout::overlay`, gives each workspace part (a MIR
-slot, a sub's return address and value, scratch) its offset in `FRAMES`. Each context gets a region
-of its own, the jobs' rows in order and then the interrupt context. Within a context, two parts
-interfere when they're of one body, when their bodies are on one call chain, when one body's code
-names the other's part (a save writing the target's parameters reads the old state's words), or
-when one is a capture (a slot an arm reads in place, or a pending return handed on), which
-interferes with everything in its context. That's body granularity: a body's own parts never share
-with each other, though liveness would let some. Jobs against jobs (memory.md rules 3 and 5) are
-4m-3, so each job has its region. The report's erasable line gives the words before overlay, and
-each root its states' and subs' words before and after. `Options::mutation`, for tests only, lays
-the overlay out wrong in one way, and then the verifier's refusal is collected
+*As built (steps 4m-2, 4m-3):* the overlay allocator, `layout::overlay`, gives each workspace part
+(a MIR slot, a sub's return address and value, scratch) its offset in `FRAMES`, in one greedy pass
+over every context. Within a context, two parts interfere when they're of one body, when their
+bodies are on one call chain, when one body's code names the other's part (a save writing the
+target's parameters reads the old state's words), or when one is a capture (a slot an arm reads in
+place, or a pending return handed on), which interferes with everything in its context. That's
+body granularity: a body's own parts never share with each other, though liveness would let some.
+Across contexts, a task's part interferes with every job's (rule 4); two jobs' parts interfere if
+the jobs can run together (rule 5: unless both are in programs and no program lists both), and
+then not if both are yield-free subs' (rule 3). The report's erasable line gives the words before
+overlay, each root its states' and subs' words before and after, and each program the words its
+jobs take and how many of them it shares with jobs it doesn't list. `Options::mutation`, for tests
+only, lays the overlay out wrong in one way, and then the verifier's refusal is collected
 (`Compilation::overlay_errors`) instead of failing the build.
 
 *As built (phase 4b):* placement is a pass of its own, `compiler::banks`, between lowering and

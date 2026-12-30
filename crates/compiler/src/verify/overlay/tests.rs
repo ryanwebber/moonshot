@@ -124,7 +124,7 @@ fn a_capture_is_live_through_the_target() {
 }
 
 #[test]
-fn contexts_never_share() {
+fn tasks_never_share_with_jobs() {
     let c = compiled(
         "
 task TICK (every: 1cs) {
@@ -144,8 +144,50 @@ state main () {
     );
     assert_refused(
         shared(&c, ("TICK.run", slot(0)), ("main", slot(0))),
-        "run in different contexts",
+        "and interrupt can run at once",
     );
+}
+
+#[test]
+fn jobs_share_only_with_jobs_they_never_run_with() {
+    let c = compiled(
+        "
+job A(priority: 12) {
+    state start () {
+        goto hold(t: 1);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto $program::select(next: P64);
+    }
+}
+
+job B(priority: 12) {
+    state start () {
+        goto hold(t: 2);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
+    }
+}
+
+program P63(number: 63) { A }
+
+program P64(number: 64) { B }
+
+state main () {
+    let a: int = 3;
+    $tests::set_raw(slot: 0, value: a);
+    goto $program::select(next: P63);
+}
+",
+    );
+    // A and B are in programs that never run together. MAIN is in none, so it runs with both,
+    // and B's `t` holds a value across its wait.
+    let apart = shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0)));
+    assert!(apart.is_ok(), "{apart:#?}");
+    assert_refused(shared(&c, ("B.hold", slot(0)), ("main", slot(0))), "can run at once");
 }
 
 /// The words each `TS` of the poison writes in `name`'s code, in order.

@@ -158,7 +158,7 @@ fn json() {
           "removed": 5,
           "returns": [],
           "quiet_loops": [],
-          "erasable": {"workspaces": 21, "before_overlay": 23, "scheduler": 10, "vars": 0, "tests": 19, "available": 626, "by_root": [{"root": "MAIN", "workspaces": 21, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 20, "before_overlay": 22}, "scheduler": 9, "copies": 0}]},
+          "erasable": {"workspaces": 21, "before_overlay": 23, "scheduler": 10, "vars": 0, "tests": 19, "available": 626, "by_root": [{"root": "MAIN", "workspaces": 21, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 20, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
           "fixed": {"banks": [{"bank": "05", "words": 173}], "tables": 10, "bank02": 38, "available": 29050}
         }
         "#}
@@ -275,5 +275,64 @@ fn lists_each_loop_without_a_yield() {
         ),
         "{}",
         report.text()
+    );
+}
+
+/// P63's two jobs run together and P64's one never runs with them, so it takes their words:
+/// the report says, for each program, how many of its jobs' words the others take too.
+#[test]
+fn shows_what_each_program_shares() {
+    const PROGRAMS: &str = indoc! {"
+        job A (priority: 12) {
+            state start () {
+                goto hold(t: 1);
+            }
+
+            state hold (t: int) {
+                goto wait(for: 1cs) then goto $program::select(next: P64);
+            }
+        }
+
+        job B (priority: 12) {
+            state start () {
+                goto hold(t: 2);
+            }
+
+            state hold (t: int) {
+                goto wait(for: 1cs) then goto hold(t: t);
+            }
+        }
+
+        job C (priority: 12) {
+            state start () {
+                goto hold(t: 3);
+            }
+
+            state hold (t: int) {
+                goto wait(for: 1cs) then goto hold(t: t);
+            }
+        }
+
+        program P63(number: 63) { A, B }
+
+        program P64(number: 64) { C }
+
+        state main () {
+            goto $program::select(next: P63);
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", PROGRAMS);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let text = c.report().expect("the analyses ran").text();
+    let programs: Vec<&str> = text.lines().filter(|l| l.starts_with("  program")).collect();
+    assert_eq!(
+        programs,
+        [
+            "  program P63 (A, B): 16 words in workspaces, 8 of them shared with jobs it doesn't list",
+            "  program P64 (C): 8 words in workspaces, 8 of them shared with jobs it doesn't list",
+        ],
+        "{text}"
     );
 }

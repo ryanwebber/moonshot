@@ -187,6 +187,8 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         (Mutation::SaveInputToTarget, "overlay_save_inputs"),
         (Mutation::CaptureToSub, "overlay_captures"),
         (Mutation::TaskOverJob, "overlay_task_in_sub"),
+        (Mutation::JobOverJob, "overlay_programs"),
+        (Mutation::YieldLiveOverJob, "overlay_transients"),
     ];
     for (mutation, file) in cases {
         let relative = format!("tests/programs/restart/{file}.moon");

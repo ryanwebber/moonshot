@@ -144,7 +144,7 @@ sub twice(n: int) -> int {
 }
 
 #[test]
-fn contexts_have_regions_of_their_own() {
+fn tasks_never_share_with_jobs() {
     let c = compiled(
         "
 task tick (every: 10cs) {
@@ -171,6 +171,144 @@ state finish (k: int) {
     );
     let run = words(&c, "tick.run");
     assert!(run.is_disjoint(&words(&c, "main")) && run.is_disjoint(&words(&c, "finish")));
+}
+
+/// P63 lists A and B, P64 lists C; D is in no program.
+const PROGRAMS: &str = "
+job A(priority: 12) {
+    state start () {
+        goto hold(t: 1);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto $program::select(next: P64);
+    }
+}
+
+job B(priority: 12) {
+    state start () {
+        goto hold(t: 2);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto hold(t: t);
+    }
+}
+
+job C(priority: 12) {
+    state start () {
+        goto hold(t: 3);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto hold(t: t);
+    }
+}
+
+job D(priority: 12) {
+    state start () {
+        goto hold(t: 4);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto hold(t: t);
+    }
+}
+
+program P63(number: 63) { A, B }
+
+program P64(number: 64) { C }
+
+state main () {
+    $core::start(D);
+    goto $program::select(next: P63);
+}
+";
+
+#[test]
+fn jobs_share_words_only_with_jobs_they_never_run_with() {
+    let c = compiled(PROGRAMS, None);
+    let job = |name: &str| -> BTreeSet<u32> {
+        let row = c
+            .lir()
+            .unwrap()
+            .jobs
+            .iter()
+            .find(|job| c.interner.get(job.name) == name)
+            .unwrap()
+            .row;
+        c.frames()
+            .unwrap()
+            .workspaces
+            .iter_enumerated()
+            .filter(|&(id, _)| c.lir().unwrap().instances[id].context == Context::Job(row))
+            .flat_map(|(_, ws)| ws.words())
+            .collect()
+    };
+    let (a, b, cj, d) = (job("A"), job("B"), job("C"), job("D"));
+    assert!(a.is_disjoint(&b), "A and B, one program's, share words");
+    assert!(
+        !cj.is_disjoint(&a.union(&b).copied().collect()),
+        "C shares none of P63's words"
+    );
+    for (name, other) in [("A", &a), ("B", &b), ("C", &cj)] {
+        assert!(d.is_disjoint(other), "D, in no program, shares {name}'s words");
+    }
+}
+
+/// A and B run together; each calls `twice`, which never yields, and holds `t` across a wait.
+const TRANSIENTS: &str = "
+sub twice(x: int) -> int {
+    let y = wrap(x + x);
+    return y;
+}
+
+job A(priority: 12) {
+    state start () {
+        goto hold(t: 1);
+    }
+
+    state hold (t: int) {
+        $tests::set_raw(slot: 0, value: twice(x: t));
+        goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
+    }
+}
+
+job B(priority: 12) {
+    state start () {
+        goto hold(t: 2);
+    }
+
+    state hold (t: int) {
+        $tests::set_raw(slot: 1, value: twice(x: t));
+        goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
+    }
+}
+
+state main () {
+    $core::start(A);
+    $core::start(B);
+    done;
+}
+";
+
+#[test]
+fn jobs_that_run_together_share_only_what_no_switch_keeps() {
+    let c = compiled(TRANSIENTS, None);
+    let lir = c.lir().unwrap();
+    let ws = &c.frames().unwrap().workspaces;
+    let twice: Vec<BTreeSet<u32>> = lir
+        .instances
+        .iter_enumerated()
+        .filter(|(_, body)| c.interner.get(body.name) == "twice")
+        .map(|(id, _)| ws[id].words().collect())
+        .collect();
+    assert_eq!(twice.len(), 2, "a `twice` for each job");
+    assert!(!twice[0].is_disjoint(&twice[1]), "A's and B's `twice` share no word");
+    assert!(
+        words(&c, "A.hold").is_disjoint(&words(&c, "B.hold")),
+        "A's and B's `t` share a word"
+    );
 }
 
 /// Each mutation's layout, which the verifier must refuse.
@@ -239,4 +377,6 @@ state main () {
 ",
         Mutation::TaskOverJob,
     );
+    refused(PROGRAMS, Mutation::JobOverJob);
+    refused(TRANSIENTS, Mutation::YieldLiveOverJob);
 }
