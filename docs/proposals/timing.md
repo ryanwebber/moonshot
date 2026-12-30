@@ -41,10 +41,10 @@ Other jobs and interrupts aren't in it: 5b adds those as interference.
 `lir::flow` builds one instruction graph per program. It is the overlay verifier's builder, moved
 out of verify/overlay.rs in a pure refactor: `Graph::build`, `Builder::edges`, `skips`, `Landing`,
 `stray_skips` (which lib.rs's `asm_skips` uses) and `may_overflow`. Nothing the verifier uses is
+lost: the `Save`/`Saved` edges and `to_start` (a node field, not an edge, since a restart there is
 no path WCET weighs) stay, and each node's reads and writes are a side table the verifier owns.
 WCET adds its own reading of the same edges. Commit 1 has all but `Leave`, which needs the
 interface's behaviours (commit 2):
-the verifier owns. WCET adds its own reading of the same edges:
 
 ```rust
 enum Edge {
