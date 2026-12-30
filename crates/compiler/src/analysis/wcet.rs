@@ -1,0 +1,1282 @@
+//! Worst-case execution time (proposal timing): in MCT, the longest path through each job
+//! segment, task run and sub, and through each stretch with interrupts inhibited, on the
+//! instruction graph of the LIR ([`lir::flow`]) as the build lays it out.
+//!
+//! An instruction costs [`Op::cost`]; a `BZF` or `BZMF` that falls through one more. A call into
+//! the runtime costs what the interface declares at the program's jobs, tasks and timers, from its
+//! calling `TC`, so the `TC` itself is in that cost. A job segment starts at a state's entry, or
+//! where a sleeping job wakes, and ends at the next state's entry, or where the job leaves: a
+//! yield is a cost on the way, the dispatch that brings the job back included. A segment that
+//! starts at a restart point, or after a sleep, starts in the scheduler, so the dispatch is part
+//! of it.
+//!
+//! Every loop in compiled code has a bound from MIR, `LirBody.loops`. The back edges are found by
+//! dominators in each segment, and each is checked against the code its bound was made from: the
+//! counter's start, its test and its step, which every way round passes. A loop with no bound, one
+//! whose code allows more back edges than its bound, or one with two ways in can't be bounded, and
+//! that is a compiler bug.
+
+use std::collections::{HashMap, HashSet};
+
+use agc::{arith::Words, isa::Op, runtime::Symbol};
+use syntax::{define_id, index::IndexVec};
+
+use crate::{
+    hir::OnError,
+    interface::{Behaviour, Call, Cost, CostShape, Interface, Interrupts, Mct, Quantity, RuntimeCost},
+    lir::{
+        Context, FrameSlot, InstanceId, Item, Label, Lir, LoopBound, Operand, Row, SlotRef, TaskRow,
+        flow::{self, Edge, Graph, NodeId},
+    },
+    mir::BodyKind,
+    verify::{VerifyError, Where},
+};
+
+define_id!(pub struct SegmentId, "seg");
+
+/// An instruction of the LIR: item `item` of instance `instance`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct At {
+    pub instance: InstanceId,
+    pub item: usize,
+}
+
+/// How a job segment starts (proposal timing, 2.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Start {
+    /// At a state's entry, from the state before it: the path is all of it.
+    Arrived,
+    /// In the scheduler, at a restart point, which every start and resume of the job goes
+    /// through. The dispatch is part of it.
+    Dispatched,
+    /// Where a sleep wakes, after the call that slept: the dispatch is part of it.
+    Woken(Symbol),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SegmentKind {
+    State {
+        job: Row,
+        how: Start,
+    },
+    /// A task's run, from its entry to its end.
+    Task(TaskRow),
+    /// A sub, from its entry to its return: part of its callers' segments, and on its own in the
+    /// report only.
+    Sub,
+}
+
+/// One step of a worst path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorstStep {
+    /// Compiled code, this many MCT of it.
+    Code(Mct),
+    /// A call into the runtime, as the interface declares it: `SAVE`'s and `SWRETURN`'s too.
+    Call(Symbol, Mct),
+    /// The scheduler's way into the job.
+    Dispatch(Mct),
+    /// A loop's way round, `back_edges` times, `each` MCT a time along `round`. The steps after it
+    /// are the head's last run, and the way out.
+    Loop {
+        back_edges: u32,
+        each: Mct,
+        round: Vec<WorstStep>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub kind: SegmentKind,
+    pub start: At,
+    pub wcet: Mct,
+    pub worst: Vec<WorstStep>,
+}
+
+/// From an `INHINT` in a job's code to the latest instruction after its `RELINT` where an
+/// interrupt can come in: `None` when some way from it never lets one in (a restart, the exit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stretch {
+    pub start: At,
+    pub wcet: Option<Mct>,
+    pub worst: Vec<WorstStep>,
+}
+
+/// A runtime call the program's code makes, at the program's quantities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallCost {
+    pub symbol: Symbol,
+    pub cost: Cost,
+    /// At this program's jobs, tasks and timers.
+    pub at: Mct,
+    /// `OWNWORD`'s way out of the job.
+    pub leave: Option<(Cost, Mct)>,
+}
+
+/// What WCET found for one build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Timing {
+    /// Each state's segments, in instance order, each where it can start; then each task's run,
+    /// then each sub.
+    pub segments: IndexVec<SegmentId, Segment>,
+    /// Each `INHINT` in a job's code, in instance order.
+    pub stretches: Vec<Stretch>,
+    /// The runtime's calls the code makes, in the order of `Symbol::ALL`.
+    pub calls: Vec<CallCost>,
+    /// The dispatch, at this program's jobs.
+    pub dispatch: (Cost, Mct),
+    pub jobs: usize,
+    pub tasks: usize,
+}
+
+impl Timing {
+    /// The segment that starts at `start`, of a state or a task's run.
+    #[must_use]
+    pub fn segment(&self, start: At) -> Option<&Segment> {
+        self.segments.iter().find(|s| s.start == start && s.kind != SegmentKind::Sub)
+    }
+}
+
+/// The time of each job segment, task run, sub and inhibited stretch of `lir`, with the runtime's
+/// costs `interface` declares, or why some loop can't be bounded.
+pub fn analyse(lir: &Lir, interface: &Interface) -> Result<Timing, Vec<VerifyError>> {
+    let graph = Graph::build(lir)?;
+    let mut a = Analysis::new(lir, interface, &graph);
+    let timing = a.run();
+    if a.errors.is_empty() { Ok(timing) } else { Err(a.errors) }
+}
+
+/// Which part of a runtime cost: the whole, or the part with interrupts inhibited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Path,
+    Inhibited,
+}
+
+impl Part {
+    fn of(self, cost: &RuntimeCost) -> &Cost {
+        match self {
+            Part::Path => &cost.path,
+            Part::Inhibited => &cost.inhibited,
+        }
+    }
+}
+
+/// A path's cost, and its steps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Path {
+    mct: Mct,
+    steps: Vec<WorstStep>,
+}
+
+impl Path {
+    fn code(mct: u32) -> Path {
+        Path::default().with(WorstStep::Code(Mct::new(u64::from(mct))))
+    }
+
+    fn with(mut self, step: WorstStep) -> Path {
+        let mct = match &step {
+            WorstStep::Code(m) | WorstStep::Call(_, m) | WorstStep::Dispatch(m) => *m,
+            WorstStep::Loop { back_edges, each, .. } => *each * u64::from(*back_edges),
+        };
+        if mct == Mct::new(0) && matches!(step, WorstStep::Code(_)) {
+            return self;
+        }
+        self.mct = self.mct + mct;
+        match (self.steps.last_mut(), step) {
+            (Some(WorstStep::Code(m)), WorstStep::Code(more)) => *m = *m + more,
+            (_, step) => self.steps.push(step),
+        }
+        self
+    }
+
+    fn then(self, other: &Path) -> Path {
+        other.steps.iter().cloned().fold(self, Path::with)
+    }
+}
+
+/// Whose segment a region is: what decides whether `CHKFAIL` comes back, and where a sub ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Root {
+    Job(Row),
+    Task(TaskRow),
+    Sub(InstanceId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum To {
+    Node(usize),
+    End,
+}
+
+#[derive(Debug, Clone)]
+struct Arc {
+    to: To,
+    path: Path,
+}
+
+/// The code of one segment: every node from its start up to its ends, numbered from 0, the start.
+struct Region {
+    nodes: Vec<NodeId>,
+    arcs: Vec<Vec<Arc>>,
+    /// Where a sleep in it wakes: each starts a segment of its own.
+    woken: Vec<(NodeId, Symbol)>,
+}
+
+/// A loop of a region: its head, the nodes it goes round, its bound.
+struct Loop {
+    head: usize,
+    sources: Vec<usize>,
+    body: Vec<bool>,
+    size: usize,
+    bound: LoopBound,
+}
+
+/// Before or after the `RELINT` of a stretch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Phase {
+    Inhibited,
+    Released,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Release {
+    At(Path),
+    Never,
+}
+
+impl Release {
+    fn max(self, other: Release) -> Release {
+        match (self, other) {
+            (Release::Never, _) | (_, Release::Never) => Release::Never,
+            (Release::At(a), Release::At(b)) => Release::At(if b.mct > a.mct { b } else { a }),
+        }
+    }
+}
+
+struct Analysis<'a> {
+    lir: &'a Lir,
+    interface: &'a Interface,
+    graph: &'a Graph,
+    /// Every state's and `run`'s entry: a segment ends on arriving at one.
+    sinks: HashSet<NodeId>,
+    /// Each loop's head, by where it is.
+    heads: HashMap<At, LoopBound>,
+    /// The loops whose shape has been checked.
+    checked: HashSet<At>,
+    dispatch: (Cost, Mct),
+    errors: Vec<VerifyError>,
+}
+
+impl<'a> Analysis<'a> {
+    fn new(lir: &'a Lir, interface: &'a Interface, graph: &'a Graph) -> Self {
+        let mut heads = HashMap::new();
+        for (instance, body) in lir.instances.iter_enumerated() {
+            for bound in &body.loops {
+                if let Some(item) = item_of(&body.items, bound.head) {
+                    heads.insert(At { instance, item }, *bound);
+                }
+            }
+        }
+        let mut a = Analysis {
+            lir,
+            interface,
+            graph,
+            sinks: graph.roots.values().copied().collect(),
+            heads,
+            checked: HashSet::new(),
+            dispatch: (Cost::fixed(Mct::new(0)), Mct::new(0)),
+            errors: Vec::new(),
+        };
+        let cost = interface.dispatch().path.clone();
+        let at = a.at(&cost);
+        a.dispatch = (cost, at);
+        a
+    }
+
+    fn fail(&mut self, instance: InstanceId, what: String) {
+        self.errors.push(VerifyError::new(Where::Lir(Some(instance)), what));
+    }
+
+    /// A cost at the program's jobs, tasks and timers (each job's wake and each task on the
+    /// timer list).
+    fn at(&self, cost: &Cost) -> Mct {
+        let (jobs, tasks) = (self.lir.jobs.len() as u64, self.lir.tasks.len() as u64);
+        cost.at(|q| match q {
+            Quantity::Jobs => jobs,
+            Quantity::Tasks => tasks,
+            Quantity::Timers => jobs + tasks,
+        })
+    }
+
+    fn run(&mut self) -> Timing {
+        let mut segments: Vec<Segment> = Vec::new();
+        let mut woken: Vec<(NodeId, Symbol, Row)> = Vec::new();
+        for (instance, body) in self.lir.instances.iter_enumerated() {
+            let (BodyKind::State, Context::Job(row)) = (body.kind, body.context) else {
+                continue;
+            };
+            let Some(&start) = self.graph.roots.get(&instance) else {
+                continue;
+            };
+            let job = self.lir.jobs.iter().find(|j| j.row == row);
+            let point = job.is_some_and(|j| j.resume.iter().any(|(_, label)| flow::entry_of(label) == instance));
+            let how = if point { Start::Dispatched } else { Start::Arrived };
+            let (segment, wakes) = self.segment(start, Root::Job(row), SegmentKind::State { job: row, how });
+            woken.extend(wakes.into_iter().map(|(n, s)| (n, s, row)));
+            segments.extend(segment);
+        }
+        let mut seen = HashSet::new();
+        while let Some((n, sleep, row)) = woken.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            let kind = SegmentKind::State {
+                job: row,
+                how: Start::Woken(sleep),
+            };
+            let (segment, wakes) = self.segment(n, Root::Job(row), kind);
+            woken.extend(wakes.into_iter().map(|(n, s)| (n, s, row)));
+            if let Some(segment) = segment {
+                // Each copy of the code a sleep wakes in is one place: the worst of them.
+                match segments
+                    .iter_mut()
+                    .find(|s| s.start == segment.start && s.kind == segment.kind)
+                {
+                    Some(s) if s.wcet >= segment.wcet => {}
+                    Some(s) => *s = segment,
+                    None => segments.push(segment),
+                }
+            }
+        }
+        for task in &self.lir.tasks {
+            let Some(&start) = self.graph.roots.get(&task.run) else {
+                continue;
+            };
+            let (segment, _) = self.segment(start, Root::Task(task.row), SegmentKind::Task(task.row));
+            segments.extend(segment);
+        }
+        for (instance, body) in self.lir.instances.iter_enumerated() {
+            if body.kind != BodyKind::Sub {
+                continue;
+            }
+            let Some(item) = item_of(&body.items, Label::Entry(instance)) else {
+                continue;
+            };
+            // Every copy of a sub is the same code: the first is as long as any.
+            let Some(start) = self.graph.nodes.iter().position(|n| n.instance == instance && n.item == item) else {
+                continue;
+            };
+            let (segment, _) = self.segment(start, Root::Sub(instance), SegmentKind::Sub);
+            segments.extend(segment);
+        }
+        let stretches = self.stretches();
+        let calls = self.calls();
+        Timing {
+            segments: segments.into_iter().collect(),
+            stretches,
+            calls,
+            dispatch: self.dispatch.clone(),
+            jobs: self.lir.jobs.len(),
+            tasks: self.lir.tasks.len(),
+        }
+    }
+
+    /// The segment that starts at `start`, and where the sleeps in it wake.
+    fn segment(&mut self, start: NodeId, root: Root, kind: SegmentKind) -> (Option<Segment>, Vec<(NodeId, Symbol)>) {
+        let region = self.region(start, root);
+        let Some(mut path) = self.solve(&region) else {
+            return (None, region.woken);
+        };
+        if let SegmentKind::State {
+            how: Start::Dispatched | Start::Woken(_),
+            ..
+        } = kind
+        {
+            path = Path::default().with(WorstStep::Dispatch(self.dispatch.1)).then(&path);
+        }
+        let node = &self.graph.nodes[start];
+        let segment = Segment {
+            kind,
+            start: At {
+                instance: node.instance,
+                item: node.item,
+            },
+            wcet: path.mct,
+            worst: path.steps,
+        };
+        (Some(segment), region.woken)
+    }
+
+    fn insn(&self, n: NodeId) -> (Op, &'a Operand) {
+        let node = &self.graph.nodes[n];
+        match &self.lir.instances[node.instance].items[node.item] {
+            Item::Insn { op, operand, .. } => (*op, operand),
+            _ => unreachable!("only instructions are nodes"),
+        }
+    }
+
+    /// The runtime call node `n` makes, if it's a `TC` or `TCF` of one.
+    fn call(&self, n: NodeId) -> Option<(Symbol, &'a Call)> {
+        match self.insn(n) {
+            (Op::Tc | Op::Tcf, Operand::Runtime(s)) => self.interface.call(*s).map(|c| (*s, c)),
+            _ => None,
+        }
+    }
+
+    /// What node `n` costs itself: nothing for a call with a cost, which counts its `TC`.
+    fn code(&self, n: NodeId) -> Path {
+        match self.call(n) {
+            Some((_, c)) if c.cost.is_some() => Path::default(),
+            _ => Path::code(self.insn(n).0.cost()),
+        }
+    }
+
+    /// What call `s` costs when it comes back, or for one that leaves, to the scheduler.
+    fn cost(&self, s: Symbol, part: Part) -> Mct {
+        match self.interface.call(s).and_then(|c| c.cost.as_ref()) {
+            Some(CostShape::Call(cost) | CostShape::ReturnsOrLeaves { ret: cost, .. }) => self.at(part.of(cost)),
+            None => Mct::new(0),
+        }
+    }
+
+    fn leave_cost(&self, s: Symbol, part: Part) -> Mct {
+        match self.interface.call(s).and_then(|c| c.cost.as_ref()) {
+            Some(CostShape::ReturnsOrLeaves { leave, .. }) => self.at(part.of(leave)),
+            _ => self.cost(s, part),
+        }
+    }
+
+    fn dispatch(&self, part: Part) -> Mct {
+        self.at(Part::of(part, self.interface.dispatch()))
+    }
+
+    /// What taking edge `e` costs beyond its instruction.
+    fn edge(&self, e: Edge, part: Part) -> Path {
+        let call = |s| Path::default().with(WorstStep::Call(s, self.cost(s, part)));
+        match e {
+            Edge::Next | Edge::Jump | Edge::Skip(_) => Path::default(),
+            Edge::NotTaken => Path::code(1),
+            Edge::Save => call(Symbol::Save),
+            Edge::Saved => call(Symbol::Swreturn),
+            Edge::Call(s) => match self.interface.call(s).map(|c| c.behaviour) {
+                Some(Behaviour::Yields) => call(s).with(WorstStep::Dispatch(self.dispatch(part))),
+                _ => call(s),
+            },
+        }
+    }
+
+    /// Whether `CHKFAIL` comes back for `root`: only when it continues on error.
+    fn continues(&self, root: Root) -> bool {
+        let on_error = match root {
+            Root::Job(row) => self.lir.jobs.iter().find(|j| j.row == row).map(|j| j.on_error),
+            Root::Task(row) => self.lir.tasks.iter().find(|t| t.row == row).map(|t| t.on_error),
+            Root::Sub(_) => return true,
+        };
+        on_error == Some(OnError::Continue)
+    }
+
+    /// Whether node `n` is `root`'s return, when it's a sub.
+    fn returns_from(&self, root: Root, n: NodeId) -> bool {
+        let Root::Sub(sub) = root else { return false };
+        let node = &self.graph.nodes[n];
+        if node.instance != sub {
+            return false;
+        }
+        match self.insn(n) {
+            (Op::Return, _) => true,
+            (Op::Dxch, Operand::Runtime(Symbol::Fbank)) => matches!(
+                flow::prev(&self.lir.instances[sub].items, node.item),
+                Some((
+                    Op::Dca,
+                    Operand::Slot(SlotRef {
+                        slot: FrameSlot::ReturnAddress,
+                        ..
+                    })
+                ))
+            ),
+            _ => false,
+        }
+    }
+
+    /// The code from `start` up to the ends of its segment.
+    fn region(&self, start: NodeId, root: Root) -> Region {
+        let mut nodes = vec![start];
+        let mut local = HashMap::from([(start, 0)]);
+        let mut arcs = Vec::new();
+        let mut woken = Vec::new();
+        let mut i = 0;
+        while i < nodes.len() {
+            let n = nodes[i];
+            let mut out = Vec::new();
+            for (to, path) in self.arcs(n, root, &mut woken) {
+                let to = match to {
+                    None => To::End,
+                    Some(v) => To::Node(*local.entry(v).or_insert_with(|| {
+                        nodes.push(v);
+                        nodes.len() - 1
+                    })),
+                };
+                out.push(Arc { to, path });
+            }
+            arcs.push(out);
+            i += 1;
+        }
+        Region { nodes, arcs, woken }
+    }
+
+    /// The ways on from node `n` in `root`'s segment: to a node, or `None` to the segment's end.
+    fn arcs(&self, n: NodeId, root: Root, woken: &mut Vec<(NodeId, Symbol)>) -> Vec<(Option<NodeId>, Path)> {
+        let base = self.code(n);
+        let mut out = Vec::new();
+        let call = self.call(n);
+        let mut ends_here = |s: Symbol, cost: Mct| out.push((None, base.clone().with(WorstStep::Call(s, cost))));
+        if let Some((s, c)) = call {
+            match c.behaviour {
+                Behaviour::Leaves if c.cost.is_some() => ends_here(s, self.cost(s, Part::Path)),
+                Behaviour::Leaves => out.push((None, base.clone())),
+                Behaviour::ReturnsOrLeaves => ends_here(s, self.leave_cost(s, Part::Path)),
+                Behaviour::Sleeps => ends_here(s, self.cost(s, Part::Path)),
+                Behaviour::DependsOnError if !self.continues(root) => ends_here(s, self.cost(s, Part::Path)),
+                _ => {}
+            }
+        }
+        for &(v, e) in &self.graph.nodes[n].succ {
+            if let Edge::Call(s) = e {
+                match self.interface.call(s).map(|c| c.behaviour) {
+                    Some(Behaviour::Sleeps) => {
+                        woken.push((v, s));
+                        continue;
+                    }
+                    Some(Behaviour::DependsOnError) if !self.continues(root) => continue,
+                    _ => {}
+                }
+            }
+            let path = base.clone().then(&self.edge(e, Part::Path));
+            let to = (!self.returns_from(root, n) && !self.sinks.contains(&v)).then_some(v);
+            out.push((to, path));
+        }
+        out
+    }
+
+    /// The longest way through `region`, loops collapsed by their bounds: `None` if some loop
+    /// can't be bounded.
+    fn solve(&mut self, r: &Region) -> Option<Path> {
+        let n = r.nodes.len();
+        let mut preds = vec![Vec::new(); n];
+        for (u, arcs) in r.arcs.iter().enumerate() {
+            for a in arcs {
+                if let To::Node(v) = a.to {
+                    preds[v].push(u);
+                }
+            }
+        }
+        let rpo = reverse_postorder(r);
+        let idom = dominators(&rpo, &preds);
+        let dominates = |a: usize, b: usize| {
+            let mut x = b;
+            loop {
+                if x == a {
+                    return true;
+                }
+                if x == 0 {
+                    return false;
+                }
+                x = idom[x];
+            }
+        };
+        // Back edges, by their heads.
+        let mut back: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (u, arcs) in r.arcs.iter().enumerate() {
+            for a in arcs {
+                if let To::Node(v) = a.to
+                    && dominates(v, u)
+                {
+                    back.entry(v).or_default().push(u);
+                }
+            }
+        }
+        let start = self.graph.nodes[r.nodes[0]].instance;
+        let Some(order) = topological(r, &back) else {
+            self.fail(start, "has a loop with two ways in, which WCET can't bound".to_string());
+            return None;
+        };
+        let mut loops = Vec::new();
+        let mut heads: Vec<usize> = back.keys().copied().collect();
+        heads.sort_unstable();
+        for head in heads {
+            let sources = back[&head].clone();
+            let node = &self.graph.nodes[r.nodes[head]];
+            let at = At {
+                instance: node.instance,
+                item: node.item,
+            };
+            let Some(&bound) = self.heads.get(&at) else {
+                self.fail(
+                    node.instance,
+                    format!("goes back to item {}, which no loop's bound is for", node.item),
+                );
+                return None;
+            };
+            let mut body = vec![false; n];
+            body[head] = true;
+            let mut stack = sources.clone();
+            while let Some(u) = stack.pop() {
+                if !body[u] {
+                    body[u] = true;
+                    stack.extend(preds[u].iter().copied());
+                }
+            }
+            let size = body.iter().filter(|&&b| b).count();
+            loops.push(Loop {
+                head,
+                sources,
+                body,
+                size,
+                bound,
+            });
+        }
+        for l in &loops {
+            let node = &self.graph.nodes[r.nodes[l.head]];
+            let at = At {
+                instance: node.instance,
+                item: node.item,
+            };
+            if self.checked.insert(at)
+                && let Err(what) = self.check_shape(r, l, &idom, &dominates)
+            {
+                self.fail(node.instance, format!("the loop at {}: {what}", l.bound.head));
+            }
+        }
+        if !self.errors.is_empty() {
+            return None;
+        }
+        // Innermost first: each loop's parent is the smallest that holds its head.
+        let mut by_size: Vec<usize> = (0..loops.len()).collect();
+        by_size.sort_by_key(|&l| loops[l].size);
+        let mut parent = vec![None; loops.len()];
+        let mut loop_of = vec![None; n];
+        for (i, &l) in by_size.iter().enumerate() {
+            parent[l] = by_size[i + 1..].iter().copied().find(|&p| loops[p].body[loops[l].head]);
+        }
+        for &l in by_size.iter().rev() {
+            for (u, &inside) in loops[l].body.iter().enumerate() {
+                if inside {
+                    loop_of[u] = Some(l);
+                }
+            }
+        }
+        let scopes = Scopes {
+            region: r,
+            loops: &loops,
+            parent: &parent,
+            loop_of: &loop_of,
+            order: &order,
+        };
+        let mut outs: Vec<Vec<Arc>> = vec![Vec::new(); loops.len()];
+        for &l in &by_size {
+            match scopes.summarise(Some(l), &outs) {
+                Ok(arcs) => outs[l] = arcs,
+                Err(what) => {
+                    self.fail(start, what);
+                    return None;
+                }
+            }
+        }
+        match scopes.summarise(None, &outs) {
+            Ok(arcs) => arcs.into_iter().find(|a| a.to == To::End).map(|a| a.path).or_else(|| {
+                self.fail(start, "has a segment with no end".to_string());
+                None
+            }),
+            Err(what) => {
+                self.fail(start, what);
+                None
+            }
+        }
+    }
+
+    /// Checks loop `l`'s bound against its code: it goes round only by `TCF` to its head, and
+    /// every way round passes its counter's step, which is right after the test that leaves it. A
+    /// `for` counter steps by 1 from a constant start and leaves at a constant end, a `while`
+    /// counter by −1 from its bound and leaves at 0; nothing else writes it. So the code allows
+    /// the end less the start back edges, or the bound, and the bound must allow at least that.
+    fn check_shape(&self, r: &Region, l: &Loop, idom: &[usize], dominates: &dyn Fn(usize, usize) -> bool) -> Result<(), String> {
+        let head = &self.graph.nodes[r.nodes[l.head]];
+        let instance = head.instance;
+        let items = &self.lir.instances[instance].items;
+        for &u in &l.sources {
+            let ok = self.graph.nodes[r.nodes[u]].instance == instance
+                && self.insn(r.nodes[u]) == (Op::Tcf, &Operand::Label(l.bound.head));
+            if !ok {
+                return Err(format!("goes round other than by `TCF {}`", l.bound.head));
+            }
+        }
+        let inside: Vec<usize> = (0..r.nodes.len())
+            .filter(|&u| l.body[u] && self.graph.nodes[r.nodes[u]].instance == instance)
+            .collect();
+        let step = inside.iter().find_map(|&u| {
+            let step = step_at(self.lir, items, self.graph.nodes[r.nodes[u]].item)?;
+            // The test leaves the loop when it jumps.
+            let test = inside
+                .iter()
+                .copied()
+                .find(|&t| self.graph.nodes[r.nodes[t]].item == step.test)?;
+            let leaves = r.arcs[test].iter().any(|a| match a.to {
+                To::Node(v) => !l.body[v] && self.insn(r.nodes[test]).0 == Op::Bzf,
+                To::End => true,
+            });
+            (leaves && l.sources.iter().all(|&s| dominates(u, s))).then_some(step)
+        });
+        let Some(step) = step else {
+            return Err("no counter's step that every way round passes".to_string());
+        };
+        // The counter's start is the nearest write of it that every way in passes, and no other
+        // write may come between it and the loop, nor any but the step inside it. (A build with
+        // `--poison` writes each frame word at entry too, before the start.)
+        let writes_at = |u: usize| {
+            let node = &self.graph.nodes[r.nodes[u]];
+            writes(&self.lir.instances[node.instance].items[node.item], step.slot)
+        };
+        let mut w = idom[l.head];
+        while !writes_at(w) {
+            if w == 0 {
+                return Err("its counter has no start that every way in passes".to_string());
+            }
+            w = idom[w];
+        }
+        if let Some(&u) = inside
+            .iter()
+            .find(|&&u| writes_at(u) && self.graph.nodes[r.nodes[u]].item != step.item)
+        {
+            return Err(format!(
+                "its counter is written at item {} inside it",
+                self.graph.nodes[r.nodes[u]].item
+            ));
+        }
+        // Every way in from the start: back from the head's entries to the start, which they all
+        // reach, as it dominates the head.
+        let mut preds = vec![Vec::new(); r.nodes.len()];
+        for (u, arcs) in r.arcs.iter().enumerate() {
+            for a in arcs {
+                if let To::Node(v) = a.to {
+                    preds[v].push(u);
+                }
+            }
+        }
+        let mut seen = vec![false; r.nodes.len()];
+        seen[w] = true;
+        let mut stack: Vec<usize> = preds[l.head].iter().copied().filter(|&p| !l.body[p]).collect();
+        while let Some(u) = stack.pop() {
+            if std::mem::replace(&mut seen[u], true) {
+                continue;
+            }
+            if writes_at(u) {
+                let item = self.graph.nodes[r.nodes[u]].item;
+                return Err(format!("its counter is written at item {item} after its start"));
+            }
+            stack.extend(preds[u].iter().copied());
+        }
+        let start = self.graph.nodes[r.nodes[w]].item;
+        let first = match (&items[start], flow::prev(items, start)) {
+            (
+                Item::Insn {
+                    op: Op::Xch | Op::Ts, ..
+                },
+                Some((Op::Caf, Operand::Const(k))),
+            ) => constant(self.lir, *k),
+            _ => None,
+        };
+        let Some(first) = first else {
+            return Err("its counter doesn't start at a constant".to_string());
+        };
+        let allowed = match step.end {
+            Some(end) => i32::from(end) - i32::from(first),
+            None => i32::from(first),
+        };
+        if allowed < 0 || allowed as u32 > l.bound.back_edges {
+            return Err(format!(
+                "its code allows {allowed} back edges, and its bound {}",
+                l.bound.back_edges
+            ));
+        }
+        Ok(())
+    }
+
+    /// Every inhibited stretch in jobs' code. A task runs inhibited from its entry to its end,
+    /// so its run is its stretch.
+    fn stretches(&mut self) -> Vec<Stretch> {
+        let mut found: Vec<Stretch> = Vec::new();
+        let mut memo = HashMap::new();
+        for n in 0..self.graph.nodes.len() {
+            let node = &self.graph.nodes[n];
+            if self.insn(n).0 != Op::Inhint || !matches!(self.lir.instances[node.instance].context, Context::Job(_)) {
+                continue;
+            }
+            let start = At {
+                instance: node.instance,
+                item: node.item,
+            };
+            let release = self.walk(n, Phase::Inhibited, false, &mut memo, &mut HashSet::new());
+            let stretch = match release {
+                Release::At(path) => Stretch {
+                    start,
+                    wcet: Some(path.mct),
+                    worst: path.steps,
+                },
+                Release::Never => Stretch {
+                    start,
+                    wcet: None,
+                    worst: Vec::new(),
+                },
+            };
+            match found.iter_mut().find(|s| s.start == start) {
+                Some(s) => {
+                    if stretch.wcet.is_none() || s.wcet.is_some_and(|w| stretch.wcet.is_some_and(|x| x > w)) {
+                        *s = stretch;
+                    }
+                }
+                None => found.push(stretch),
+            }
+        }
+        found.sort_by_key(|s| s.start);
+        found
+    }
+
+    /// The longest way from arriving at node `n` in `phase`, with A free of overflow if `clean`, to
+    /// where an interrupt can come in: after an instruction that runs once `RELINT` has, other than
+    /// `INHINT` or `RELINT`, that leaves no overflow in A; or in a call that releases. The walk
+    /// goes on across entries, and a call that goes on inhibited is its cost.
+    fn walk(
+        &self,
+        n: NodeId,
+        phase: Phase,
+        clean: bool,
+        memo: &mut HashMap<(NodeId, Phase, bool), Release>,
+        stack: &mut HashSet<(NodeId, Phase, bool)>,
+    ) -> Release {
+        let key = (n, phase, clean);
+        if let Some(r) = memo.get(&key) {
+            return r.clone();
+        }
+        if !stack.insert(key) {
+            // Round a loop with interrupts off: nothing bounds it.
+            return Release::Never;
+        }
+        let (op, _) = self.insn(n);
+        let base = self.code(n);
+        let call = self.call(n);
+        let release_in = |s: Symbol, cost: Mct, dispatch: bool| {
+            let path = base.clone().with(WorstStep::Call(s, cost));
+            Release::At(if dispatch {
+                path.with(WorstStep::Dispatch(self.dispatch(Part::Inhibited)))
+            } else {
+                path
+            })
+        };
+        let mut best: Option<Release> = None;
+        let mut goes_on = true;
+        if let Some((s, c)) = call {
+            let ends = match c.behaviour {
+                Behaviour::Leaves if c.cost.is_none() => Some(Release::Never),
+                Behaviour::Leaves | Behaviour::Yields | Behaviour::Sleeps => {
+                    Some(release_in(s, self.cost(s, Part::Inhibited), true))
+                }
+                _ if c.interrupts == Some(Interrupts::Releases) => Some(release_in(s, self.cost(s, Part::Inhibited), false)),
+                _ => None,
+            };
+            if let Some(end) = ends {
+                best = Some(end);
+                goes_on = false;
+            } else if c.behaviour == Behaviour::ReturnsOrLeaves {
+                best = Some(release_in(s, self.leave_cost(s, Part::Inhibited), true));
+            }
+        }
+        if goes_on {
+            let after = match op {
+                Op::Relint => Phase::Released,
+                Op::Inhint => Phase::Inhibited,
+                _ => phase,
+            };
+            let clean_after = match call {
+                Some((_, c)) => c.a_clean_on_return,
+                None => clean_after(op, clean),
+            };
+            // Where a returning call may take an interrupt itself, it is the end.
+            let lets_in = call.is_some_and(|(_, c)| c.interrupts == Some(Interrupts::Any));
+            for &(v, e) in &self.graph.nodes[n].succ {
+                let here = base.clone().then(&self.edge(e, Part::Inhibited));
+                let release = if phase == Phase::Released && !matches!(op, Op::Inhint | Op::Relint) && (clean_after || lets_in) {
+                    Release::At(here)
+                } else {
+                    match self.walk(v, after, clean_after, memo, stack) {
+                        Release::At(rest) => Release::At(here.then(&rest)),
+                        Release::Never => Release::Never,
+                    }
+                };
+                best = Some(match best {
+                    Some(b) => b.max(release),
+                    None => release,
+                });
+            }
+        }
+        stack.remove(&key);
+        let release = best.unwrap_or(Release::Never);
+        memo.insert(key, release.clone());
+        release
+    }
+
+    /// Each runtime call the code makes, in the order of `Symbol::ALL`, at the program's quantities.
+    fn calls(&self) -> Vec<CallCost> {
+        let mut used: HashSet<Symbol> = HashSet::new();
+        for body in self.lir.instances.iter() {
+            for item in &body.items {
+                if let Item::Insn {
+                    op: Op::Tc | Op::Tcf,
+                    operand: Operand::Runtime(s),
+                    ..
+                } = item
+                {
+                    used.insert(*s);
+                }
+            }
+        }
+        if used.contains(&Symbol::Save) {
+            used.insert(Symbol::Swreturn);
+        }
+        self.interface
+            .calls()
+            .filter(|c| used.contains(&c.symbol))
+            .filter_map(|c| {
+                let (cost, leave) = match c.cost.as_ref()? {
+                    CostShape::Call(cost) => (cost.path.clone(), None),
+                    CostShape::ReturnsOrLeaves { ret, leave } => {
+                        (ret.path.clone(), Some((leave.path.clone(), self.at(&leave.path))))
+                    }
+                };
+                Some(CallCost {
+                    symbol: c.symbol,
+                    at: self.at(&cost),
+                    cost,
+                    leave,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Whether A may hold no overflow after `op` runs, when before it `clean` said so.
+fn clean_after(op: Op, clean: bool) -> bool {
+    match op {
+        Op::Ad | Op::Su | Op::Ads => false,
+        Op::Ca
+        | Op::Cae
+        | Op::Caf
+        | Op::Cs
+        | Op::Dca
+        | Op::Dcs
+        | Op::Xch
+        | Op::Dxch
+        | Op::Mp
+        | Op::Dv
+        | Op::Das
+        | Op::Ccs
+        | Op::Ts => true,
+        // A transfer leaves A as it is; the code it goes to is walked.
+        Op::Mask
+        | Op::Lxch
+        | Op::Qxch
+        | Op::Bzf
+        | Op::Bzmf
+        | Op::Noop
+        | Op::Inhint
+        | Op::Relint
+        | Op::Index
+        | Op::Tc
+        | Op::Tcf
+        | Op::Return => clean,
+    }
+}
+
+/// The item a label is on: the first instruction after it.
+fn item_of(items: &[Item], label: Label) -> Option<usize> {
+    let at = items.iter().position(|item| *item == Item::Label(label))?;
+    (at..items.len()).find(|&i| matches!(items[i], Item::Insn { .. }))
+}
+
+fn constant(lir: &Lir, k: crate::lir::ConstId) -> Option<i16> {
+    match lir.consts.get(k)? {
+        Words::Single(w) => Some(w.as_i16()),
+        Words::Double(_) => None,
+    }
+}
+
+/// A loop counter's step: `CAF ±1; ADS s` right after its test, `EXTEND BZF` of the way out, which
+/// for a `for` follows `CAE s; AD −end`, and for a `while` `CAE s`.
+struct Step {
+    item: usize,
+    slot: SlotRef,
+    test: usize,
+    /// A `for`'s end; a `while` ends at 0, stepping by −1.
+    end: Option<i16>,
+}
+
+fn step_at(lir: &Lir, items: &[Item], item: usize) -> Option<Step> {
+    let insn = |i: usize| match items.get(i)? {
+        Item::Insn { op, operand, .. } => Some((*op, operand)),
+        _ => None,
+    };
+    let (Op::Ads, Operand::Slot(slot)) = insn(item)? else {
+        return None;
+    };
+    let (Op::Caf, Operand::Const(by)) = insn(item.checked_sub(1)?)? else {
+        return None;
+    };
+    let (Op::Bzf, Operand::Label(_)) = insn(item.checked_sub(2)?)? else {
+        return None;
+    };
+    let loads = |i: usize| matches!(insn(i), Some((Op::Cae, Operand::Slot(s))) if s == slot);
+    let end = match constant(lir, *by)? {
+        1 => {
+            let (Op::Ad, Operand::Const(end)) = insn(item.checked_sub(3)?)? else {
+                return None;
+            };
+            if !loads(item.checked_sub(4)?) {
+                return None;
+            }
+            Some(constant(lir, *end)?.checked_neg()?)
+        }
+        -1 if loads(item.checked_sub(3)?) => None,
+        _ => return None,
+    };
+    Some(Step {
+        item,
+        slot: *slot,
+        test: item - 2,
+        end,
+    })
+}
+
+/// Whether `item` writes the word `slot`.
+fn writes(item: &Item, slot: SlotRef) -> bool {
+    let Item::Insn {
+        op,
+        operand: Operand::Slot(s),
+        ..
+    } = item
+    else {
+        return false;
+    };
+    if s.instance != slot.instance || s.slot != slot.slot {
+        return false;
+    }
+    let words: u8 = match op {
+        Op::Xch | Op::Ts | Op::Ads | Op::Lxch | Op::Qxch => 1,
+        Op::Dxch | Op::Das => 2,
+        _ => return false,
+    };
+    (s.word..s.word + words).contains(&slot.word)
+}
+
+fn reverse_postorder(r: &Region) -> Vec<usize> {
+    let n = r.nodes.len();
+    let mut seen = vec![false; n];
+    let mut post = Vec::with_capacity(n);
+    let mut stack = vec![(0, 0)];
+    seen[0] = true;
+    while let Some(&mut (u, ref mut next)) = stack.last_mut() {
+        let arcs = &r.arcs[u];
+        if let Some(a) = arcs.get(*next) {
+            *next += 1;
+            if let To::Node(v) = a.to
+                && !seen[v]
+            {
+                seen[v] = true;
+                stack.push((v, 0));
+            }
+        } else {
+            post.push(u);
+            stack.pop();
+        }
+    }
+    post.reverse();
+    post
+}
+
+/// Each node's immediate dominator, the start's its own (Cooper, Harvey and Kennedy).
+fn dominators(rpo: &[usize], preds: &[Vec<usize>]) -> Vec<usize> {
+    const NONE: usize = usize::MAX;
+    let mut order = vec![NONE; preds.len()];
+    for (i, &v) in rpo.iter().enumerate() {
+        order[v] = i;
+    }
+    let mut idom = vec![NONE; preds.len()];
+    idom[rpo[0]] = rpo[0];
+    let intersect = |idom: &[usize], mut a: usize, mut b: usize| {
+        while a != b {
+            while order[a] > order[b] {
+                a = idom[a];
+            }
+            while order[b] > order[a] {
+                b = idom[b];
+            }
+        }
+        a
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &rpo[1..] {
+            let mut new = NONE;
+            for &p in &preds[b] {
+                if idom[p] != NONE {
+                    new = if new == NONE { p } else { intersect(&idom, p, new) };
+                }
+            }
+            if idom[b] != new {
+                idom[b] = new;
+                changed = true;
+            }
+        }
+    }
+    idom
+}
+
+/// The region's nodes in an order where every arc but a back edge goes forward: `None` if the
+/// rest still go round, a loop with two ways in.
+fn topological(r: &Region, back: &HashMap<usize, Vec<usize>>) -> Option<Vec<usize>> {
+    let n = r.nodes.len();
+    let is_back = |u: usize, v: usize| back.get(&v).is_some_and(|s| s.contains(&u));
+    let mut ins = vec![0usize; n];
+    for (u, arcs) in r.arcs.iter().enumerate() {
+        for a in arcs {
+            if let To::Node(v) = a.to
+                && !is_back(u, v)
+            {
+                ins[v] += 1;
+            }
+        }
+    }
+    let mut ready: Vec<usize> = (0..n).filter(|&u| ins[u] == 0).collect();
+    let mut order = Vec::with_capacity(n);
+    while let Some(u) = ready.pop() {
+        order.push(u);
+        for a in &r.arcs[u] {
+            if let To::Node(v) = a.to
+                && !is_back(u, v)
+            {
+                ins[v] -= 1;
+                if ins[v] == 0 {
+                    ready.push(v);
+                }
+            }
+        }
+    }
+    (order.len() == n).then_some(order)
+}
+
+/// A region's loops, nested, for collapsing innermost first.
+struct Scopes<'r> {
+    region: &'r Region,
+    loops: &'r [Loop],
+    parent: &'r [Option<usize>],
+    loop_of: &'r [Option<usize>],
+    order: &'r [usize],
+}
+
+impl Scopes<'_> {
+    fn inside(&self, scope: Option<usize>, u: usize) -> bool {
+        scope.is_none_or(|l| self.loops[l].body[u])
+    }
+
+    /// What node `u` of `scope` is there: itself, or the loop directly inside `scope` that holds
+    /// it, by its head.
+    fn rep(&self, scope: Option<usize>, u: usize) -> (usize, Option<usize>) {
+        let mut l = self.loop_of[u];
+        let mut child = None;
+        while l != scope {
+            child = l;
+            l = self.parent[l.expect("a node of a scope is in it")];
+        }
+        match child {
+            None => (u, None),
+            Some(c) => (self.loops[c].head, Some(c)),
+        }
+    }
+
+    /// The ways out of `scope`, a loop or the whole region, from arriving at its entry: for a
+    /// loop, its bound times the longest way round, then the longest way from its head to each
+    /// way out. A loop is one node of the scope that holds it, with `outs` its ways out.
+    fn summarise(&self, scope: Option<usize>, outs: &[Vec<Arc>]) -> Result<Vec<Arc>, String> {
+        let entry = scope.map_or(0, |l| self.loops[l].head);
+        let head = scope.map(|l| self.loops[l].head);
+        let arcs_of = |u: usize| -> &[Arc] {
+            match self.rep(scope, u) {
+                (_, Some(c)) => &outs[c],
+                (_, None) => &self.region.arcs[u],
+            }
+        };
+        // The longest way to each node, and the arc it came by.
+        let mut dist: HashMap<usize, (Mct, Option<(usize, usize)>)> = HashMap::from([(entry, (Mct::new(0), None))]);
+        let mut round: Option<(Mct, usize, usize)> = None;
+        let mut exits: Vec<(To, Mct, usize, usize)> = Vec::new();
+        for &u in self.order {
+            if !self.inside(scope, u) || self.rep(scope, u).0 != u {
+                continue;
+            }
+            let Some(&(d, _)) = dist.get(&u) else { continue };
+            for (i, a) in arcs_of(u).iter().enumerate() {
+                let total = d + a.path.mct;
+                match a.to {
+                    To::Node(v) if Some(v) == head => {
+                        if round.is_none_or(|(m, ..)| total > m) {
+                            round = Some((total, u, i));
+                        }
+                    }
+                    To::Node(v) if self.inside(scope, v) => {
+                        let (k, _) = self.rep(scope, v);
+                        if dist.get(&k).is_none_or(|&(m, _)| total > m) {
+                            dist.insert(k, (total, Some((u, i))));
+                        }
+                    }
+                    to => match exits.iter_mut().find(|e| e.0 == to) {
+                        Some(e) if e.1 >= total => {}
+                        Some(e) => *e = (to, total, u, i),
+                        None => exits.push((to, total, u, i)),
+                    },
+                }
+            }
+        }
+        let trace = |mut u: usize, i: usize| -> Path {
+            let mut arcs = vec![&arcs_of(u)[i]];
+            while let Some(&(_, Some((p, j)))) = dist.get(&u) {
+                arcs.push(&arcs_of(p)[j]);
+                u = p;
+            }
+            arcs.iter().rev().fold(Path::default(), |path, a| path.then(&a.path))
+        };
+        let lead = match scope {
+            None => Path::default(),
+            Some(l) => {
+                let Some((_, u, i)) = round else {
+                    return Err(format!("the loop at {} has no way round", self.loops[l].bound.head));
+                };
+                let each = trace(u, i);
+                let back_edges = self.loops[l].bound.back_edges;
+                Path::default().with(WorstStep::Loop {
+                    back_edges,
+                    each: each.mct,
+                    round: each.steps,
+                })
+            }
+        };
+        Ok(exits
+            .into_iter()
+            .map(|(to, _, u, i)| Arc {
+                to,
+                path: lead.clone().then(&trace(u, i)),
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -61,7 +61,8 @@ extern fn $runtime::save_return() {
 
 // The end of an exit's dispatch, `TCF RESUMEGO`: to the arm's entry its save committed.
 extern fn $runtime::resume_go() {
-    label: RESUMEGO, cost: 72mct, contexts: [job], continues_to_entry,
+    label: RESUMEGO, cost: 72mct, contexts: [job],
+    interrupts: releases, continues_to_entry,
 }
 
 // The yield, after `CCS NEWJOB`: the job goes on when the scheduler next picks it.

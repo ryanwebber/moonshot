@@ -93,6 +93,30 @@ impl Cost {
     }
 }
 
+impl fmt::Display for Quantity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Quantity::Jobs => "jobs",
+            Quantity::Tasks => "tasks",
+            Quantity::Timers => "timers",
+        })
+    }
+}
+
+/// As the interface file writes it, in MCT: `98 + 60 × jobs`.
+impl fmt::Display for Cost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.base.get())?;
+        for (q, per) in &self.terms {
+            write!(f, " + {} × {q}", per.get())?;
+        }
+        if let Some((q, per)) = self.square {
+            write!(f, " + {} × {q}²", per.get())?;
+        }
+        Ok(())
+    }
+}
+
 /// A call's cost: the whole of it, and the part with interrupts inhibited, which is no more. The
 /// file gives one cost, so they are the same until 5b needs them apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,8 +296,9 @@ impl Interface {
         self.calls.get(self.by_name.get(&name)?)
     }
 
+    /// Every entry, in the order of [`Symbol::ALL`].
     pub fn calls(&self) -> impl Iterator<Item = &Call> {
-        self.calls.values()
+        Symbol::ALL.into_iter().filter_map(|s| self.calls.get(&s))
     }
 
     /// The scheduler's way into a job, from its last arrival at `CHANJOB` to the job's next

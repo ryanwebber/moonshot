@@ -895,8 +895,9 @@ less the MCTs the timers' ticks took (yaAGC patch 8).
 - **Phase 3:** `CheckpointMark`.
 - **Phase 4:** `InhibitBegin`/`InhibitEnd`, and an instance for the interrupt context of the
   bodies a task calls (each root's already has its own).
-- **Phase 5:** WCET, as a pass over the CFG, rebuilt from the labels and jumps (or kept per
-  block, if checkpoint A settles on that), built on the same per-instruction costs.
+- **Phase 5:** WCET (`analysis::wcet`, built in 5a), over the instruction graph `lir::flow`
+  rebuilds from the labels and jumps, with the same per-instruction costs and each loop's
+  `LoopBound`.
 - **Phase 6:** `Interp`, for interpretive regions.
 
 ---

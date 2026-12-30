@@ -8,6 +8,7 @@ it ended in `goto $tests::pass`. To run one yourself:
 ```bash
 cargo run -- run examples/units.moon             # prints ASSRTVAL, the result
 cargo run -- report examples/ranged_types.moon   # the checks that remain, and why
+cargo run -- report examples/control_flow.moon   # each state's and sub's worst-case time, too
 ```
 
 [docs/semantics.md](../docs/semantics.md) is the language's design; section 15 says what's built.
@@ -17,7 +18,8 @@ cargo run -- report examples/ranged_types.moon   # the checks that remain, and w
 - [units.moon](units.moon): units on types and literals, how they combine, and `as` to drop or
   attach one.
 - [literals.moon](literals.moon): exact literals, `~` to accept rounding, octal alarm codes.
-- [control_flow.moon](control_flow.moon): `if`, `for`, and `while` with its `bound` and `else`.
+- [control_flow.moon](control_flow.moon): `if`, `for`, and `while` with its `bound` and `else`,
+  and the build report's timing: each loop charged its bound.
 - [subs_and_consts.moon](subs_and_consts.moon): subs with named arguments, and `const`s.
 - [records.moon](records.moon): records, nested, copied and written a field at a time.
 - [enums_and_option.moon](enums_and_option.moon): `enum`, `Option` and `match`.

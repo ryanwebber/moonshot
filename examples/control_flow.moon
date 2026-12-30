@@ -10,6 +10,25 @@
 // `continue`, and no recursion.
 //
 // `match` is also an expression (examples/enums_and_option.moon); `if` is a statement.
+//
+// Every loop's bound is what WCET charges it: `moonshot report examples/control_flow.moon` shows
+// each state's and sub's worst-case time, in MCT, along its longest path. Here `isqrt`'s `while`
+// goes round at most its bound, 16 times, and `main`'s `for` 9 (`9 × 19`: 10 values, 9 back edges):
+//
+//     Timing (MCT; 1 MCT = 11.72 µs):
+//       job MAIN
+//         state main, dispatched          3127 mct (36.6 ms)  dispatch 158 + 8 + 9 × 19 + 140 + ALARM 49 + 40 + AGREE 20 + 33 + AGREE 20 + 25 + 16 × 144 + 49 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
+//         state MAIN.start, dispatched     293 mct (3.43 ms)  dispatch 158 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
+//       sub isqrt                         4410 mct (51.7 ms)  26 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 25 + 16 × 256 + 12 + ALARM 49 + 8 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
+//       sub newton_step                    221 mct (2.59 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 17
+//       sub rate_limit                      24 mct (0.281 ms)  24
+//       sub $tests::exit_with                8 mct (0.094 ms)  8
+//       longest inhibited                  292 mct (3.42 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 158
+//       trusted:
+//         runtime: dispatch 98 + 60 × jobs = 158 · AGREE 20 · LIMIT 13 · ALARM 49 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 22 · ENDOFJOB 76 · CHKFAIL 60
+//         ranges: 0 TS skips pruned (Fits)
+//
+// The examples test checks this report is still what the compiler says.
 
 type Altitude = sp<B14, m>;
 

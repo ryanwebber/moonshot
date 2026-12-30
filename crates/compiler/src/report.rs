@@ -5,8 +5,11 @@
 //! stays (semantics 3.2), and the returns: what each `goto … then` saves with its target
 //! (proposal state-exits, 5), and the program's erasable: its workspaces, the jobs' words and the
 //! test words, the program's fixed memory: its code by bank and its tables, and the loops that
-//! don't yield (W0008, proposal jobs-and-scheduler 2.4). Timing, capacity and what the build
-//! trusts are later phases'.
+//! don't yield (W0008, proposal jobs-and-scheduler 2.4), and each segment's WCET with what it
+//! trusts (proposal timing, 7). Response times, capacity and the full timing report are later
+//! phases'.
+
+mod timing;
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -28,6 +31,8 @@ use crate::{
     types::Num,
 };
 
+pub use timing::{JobTiming, RUPT_LOCK, SegmentLine, TimingSection, worst};
+
 /// What one build of a program found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
@@ -47,6 +52,8 @@ pub struct Report {
     pub fixed: Fixed,
     /// The loops that don't yield, by job, in source order in each.
     pub quiet_loops: Vec<QuietLoopLine>,
+    /// Each segment's WCET, and what the bounds trust.
+    pub timing: TimingSection,
 }
 
 /// The program's fixed memory: its code in the switched banks placement filled (docs/runtime.md
@@ -316,6 +323,7 @@ impl Report {
         frames: &Frames,
         quiet_loops: Vec<QuietLoopLine>,
         fixed: Fixed,
+        timing: TimingSection,
         interner: &Interner,
         sources: &SourceMap,
     ) -> Report {
@@ -370,6 +378,7 @@ impl Report {
                 .collect(),
             fixed,
             quiet_loops,
+            timing,
         }
     }
 
@@ -517,6 +526,7 @@ impl Report {
             f.tables,
             f.bank02
         );
+        self.timing.text(&mut out);
         out
     }
 
@@ -642,12 +652,14 @@ impl Report {
             .collect();
         let _ = write!(
             out,
-            "]}},\n  \"fixed\": {{\"banks\": [{}], \"tables\": {}, \"bank02\": {}, \"available\": {}}}\n}}\n",
+            "]}},\n  \"fixed\": {{\"banks\": [{}], \"tables\": {}, \"bank02\": {}, \"available\": {}}},\n  ",
             banks.join(", "),
             f.tables,
             f.bank02,
             f.available
         );
+        self.timing.json(&mut out);
+        out.push_str("\n}\n");
         out
     }
 }

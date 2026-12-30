@@ -1,14 +1,18 @@
-//! Whole-program analyses over MIR. They return facts or diagnostics and never change MIR.
+//! Whole-program analyses, over MIR but for [`wcet`]'s on LIR. They return facts or diagnostics
+//! and never change the IR.
 //!
 //! Every function has a single static workspace, so a call cycle would overwrite a frame that's
 //! still in use: recursion, direct or not, is an error. [`ranges`] finds the checks that can't
 //! fail, and those that always do. [`effects`] infers what each body does to the world outside
 //! erasable memory, and checks where `once` calls are. [`aborts`] checks the abort programs' jobs.
+//! [`wcet`] bounds the time of each segment of code between yields, each task and each inhibited
+//! stretch, from the instructions' and the runtime's costs.
 
 pub mod aborts;
 pub mod effects;
 pub mod ranges;
 pub mod roots;
+pub mod wcet;
 pub mod yields;
 
 use std::collections::HashSet;

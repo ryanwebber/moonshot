@@ -133,6 +133,8 @@ pub struct Compilation {
     placement: Option<banks::Placement>,
     frames: Option<Frames>,
     overlay_errors: Vec<String>,
+    timing: Option<analysis::wcet::Timing>,
+    timing_errors: Vec<String>,
     assembly: Option<String>,
     points: Vec<points::RestartPoint>,
 }
@@ -207,6 +209,19 @@ impl Compilation {
         &self.overlay_errors
     }
 
+    /// Each segment's, task's and inhibited stretch's WCET, if the program compiled.
+    #[must_use]
+    pub fn timing(&self) -> Option<&analysis::wcet::Timing> {
+        self.timing.as_ref()
+    }
+
+    /// Why WCET couldn't bound the program, under [`Options::mutation`]: empty otherwise, since
+    /// any error is a compiler bug.
+    #[must_use]
+    pub fn timing_errors(&self) -> &[String] {
+        &self.timing_errors
+    }
+
     /// The LIR, if the compiler got as far as building it.
     #[must_use]
     pub fn lir(&self) -> Option<&Lir> {
@@ -227,6 +242,7 @@ impl Compilation {
         let (mir, facts, lir) = (self.mir.as_ref()?, self.facts.as_ref()?, self.lir.as_ref()?);
         let returns = report::returns(self.hir.as_ref()?, self.returns.as_ref()?, &self.interner, &self.sources);
         let fixed = report::Fixed::of(&self.placement.as_ref()?.used(lir));
+        let timing = report::TimingSection::of(self.timing.as_ref()?, lir, &self.interner);
         Some(report::Report::new(
             facts,
             mir,
@@ -241,6 +257,7 @@ impl Compilation {
                 &self.sources,
             ),
             fixed,
+            timing,
             &self.interner,
             &self.sources,
         ))
@@ -276,6 +293,8 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         placement: None,
         frames: None,
         overlay_errors: Vec::new(),
+        timing: None,
+        timing_errors: Vec::new(),
         assembly: None,
         points: Vec::new(),
     };
@@ -469,6 +488,17 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
             panic!("compiler bug: the overlay is wrong:\n  {}", list.join("\n  "));
         }
         c.overlay_errors = list;
+    }
+    // So does WCET: a loop it can't bound is a compiler bug too.
+    match analysis::wcet::analyse(&lir, interface::interface()) {
+        Ok(timing) => c.timing = Some(timing),
+        Err(errors) => {
+            let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            if options.mutation().is_none() {
+                panic!("compiler bug: WCET can't bound the program:\n  {}", list.join("\n  "));
+            }
+            c.timing_errors = list;
+        }
     }
     let layout = Layout::new(&lir, &placement, frames.clone());
     c.assembly = Some(emit::emit(&lir, &layout, &placement, &c.sources, &c.interner));

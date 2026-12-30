@@ -695,3 +695,21 @@ Found while building it, in the commit that made each change.
 - An interrupt inside a measured span counts its handler's cycles too. T4RUPT comes every 120 ms,
   and T5's idle task every 100 ms. Each case with interrupts on starts by bringing both in and
   waiting for them, and a span that an interrupt's exit (`NOQRSM`) falls in fails the test.
+
+**`analysis::wcet` and the report (step 5).**
+- There's no `Leave` edge. A call's way out of the job is read from its behaviour in the
+  `Interface`, so `OWNWORD`'s `leave` cost is part of its `CallCost`, and the graph keeps one
+  `Call` edge a call.
+- `Segment.start` is an `At` (an instance and item) until the marks come in step 6. Inhibited
+  stretches are a list of their own (`Stretch`), not a `SegmentKind`: they cross segments.
+- A sleep's return starts a segment of its own, `Start::Woken(SLEEPJOB)`, as the dispatch back
+  into a job is part of it.
+- `RESUMEGO` releases interrupts (`interrupts: releases` in `interface.moon`), so a stretch
+  ends at it.
+- A loop counter's start is the nearest write of it that every way in passes (its dominator),
+  with no other write on the way from it to the loop. "The one other write" wasn't enough:
+  `--poison`, which every program test builds with, writes each frame word at the entry too.
+- The hand counts are unit tests on small programs in `analysis/wcet/tests.rs`, each number
+  counted from `--dump=lir`, rather than `.wcet` listings beside the programs.
+- `control_flow.moon` quotes its report's timing section in step 5, not 7. The examples test
+  checks that each section an example quotes is, in order, what `moonshot report` prints.

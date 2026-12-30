@@ -528,6 +528,12 @@ state to no conflicting requests before a save (E0904). Effects' once rule reach
 through `analysis::yields`, which leaves out the yields that would let a restarting root's action
 run twice (W0008).
 
+*As built (phase 5a):* WCET and inhibited stretches are one analysis, `analysis::wcet`, on LIR.
+It bounds each segment of a job's code between yields (a state's copy in its job, arrived at,
+dispatched into or woken from a sleep), each task's run, each sub on its own and each inhibited
+stretch, with every loop charged its `LoopBound` once its shape proves the bound. A program it
+can't bound is a compiler bug, not a diagnostic: lowering makes every loop it bounds.
+
 ---
 
 ## 7. The backend
