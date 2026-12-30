@@ -883,6 +883,17 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   AGC, one more than one that jumps, and yaAGC charged both 1. The WCET bounds count the extra
   cycle (`Edge::NotTaken`), and `a_branch_that_falls_through_takes_one_more` measures each both
   ways.
+- `0019-marks.patch`: marks, for the timing checks (docs/proposals/timing.md 5.1). `mark-file`
+  reads `LABEL INDEX` lines, and each arrival at a marked instruction then appends
+  `M index cycle stolen isr InIsr AllowInterrupt rupt word` to the I/O log, with no stop: the
+  cycle, the MCTs that counter increments took, those that interrupts took (each from its RUPT
+  to the end of its RESUME), whether it is in an interrupt and which, and the `mark-word`'s
+  value. A label can be an `EQUALS`, so a mark takes no words of code; one must not come between
+  an `EXTEND` and its instruction, where yaYUL then loses the `EXTEND`. An interrupted
+  instruction logs when it runs again, after the RESUME. A `reset` forgets the marks. The tests
+  run `tests/agc/marks.agc`: each step between marks costs its hand count less the time taken
+  out, through T3RUPT and T5RUPT and with KEYRUPT1 raised at each instruction of one pass, and
+  a breakpoint at a mark logs it once.
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 

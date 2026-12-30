@@ -1,0 +1,116 @@
+# Marks (patch 0019): a loop in bank 04 runs 40 times with marks M0 to M6 at its instruction
+# boundaries, some of them EQUALS that take no words. TIME3 and TIME5 start a tick short of
+# overflowing, so T3RUPT and T5RUPT come in the first 10 ms; KEYRUPT1 counts itself in KEYVAL.
+L		=	1
+ARUPT		=	10
+FB		=	4
+NEWJOB		=	67
+TIME3		=	26
+TIME5		=	30
+		SETLOC	68
+KEYVAL		ERASE
+COUNT		ERASE
+CURWORD		ERASE
+DVSR		ERASE
+TEMP		ERASE
+
+		SETLOC	4000
+GOJAM		INHINT		# 4000, then one vector of four words per interrupt
+		TCF	START
+		NOOP
+		NOOP
+		RESUME		# T6RUPT
+		NOOP
+		NOOP
+		NOOP
+T5V		RESUME		# T5RUPT
+		NOOP
+		NOOP
+		NOOP
+T3V		RESUME		# T3RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# T4RUPT
+		NOOP
+		NOOP
+		NOOP
+KEYRUPT		XCH	ARUPT	# KEYRUPT1, M7
+		INCR	KEYVAL
+		XCH	ARUPT
+		RESUME
+		RESUME		# KEYRUPT2
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# UPRUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# DOWNRUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# RADARUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# RUPT10
+		NOOP
+		NOOP
+		NOOP
+
+START		CAF	ALMOST
+		TS	TIME3
+		TS	TIME5
+		CAF	FORTY
+		TS	COUNT
+		CAF	DIVISOR
+		TS	DVSR
+		CAF	BANK4
+		TS	FB
+		RELINT
+		TCF	TOP
+
+EXIT		CA	NEWJOB
+		TCF	EXIT
+
+ONE		OCT	1
+ZERO		OCT	0
+FORTY		DEC	40
+ALMOST		OCT	37777
+DIVIDEND	OCT	1000
+DIVISOR		OCT	4000
+BANK4		OCT	10000
+
+		BANK	04
+TOP		CCS	COUNT	# M0
+		TCF	MORE
+		TCF	EXIT
+		TCF	EXIT
+		TCF	EXIT
+MORE		TS	COUNT
+		TS	CURWORD
+M1		EQUALS
+		CA	ZERO
+		TS	L
+		CAF	DIVIDEND
+M2		EQUALS		# an EQUALS between EXTEND and DV loses the EXTEND
+		EXTEND
+		DV	DVSR	# 6 MCT
+M3		EQUALS
+		CA	ZERO
+		EXTEND
+		BZF	JUMPED	# jumps: 1 MCT
+JUMPED		CA	ONE
+		EXTEND
+		BZF	TOP	# falls through: 2 MCT
+M4		EQUALS		# interrupts inhibited from here
+		INHINT
+		CA	ONE
+		AD	ONE
+		TS	TEMP
+M5		EQUALS		# to the RELINT
+		RELINT
+M6		EQUALS
+		TCF	TOP

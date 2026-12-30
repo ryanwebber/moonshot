@@ -492,3 +492,148 @@ fn a_branch_that_falls_through_takes_one_more() {
     }
     assert!(observation.exit.is_some(), "{observation:#?}");
 }
+
+/// The marks in `marks.agc`: M0 to M6 in its loop, and M7 in KEYRUPT1, T3V and T5V in the timer
+/// vectors.
+const MARKS: [&str; 10] = ["TOP", "M1", "M2", "M3", "M4", "M5", "M6", "KEYRUPT", "T3V", "T5V"];
+
+/// MCTs from each loop mark to the next, counted by hand from `marks.agc`.
+const LOOP: [(u32, u32, u64); 7] = [(0, 1, 7), (1, 2, 6), (2, 3, 7), (3, 4, 9), (4, 5, 7), (5, 6, 1), (6, 0, 1)];
+
+/// Runs `marks.agc` with its marks and `script`.
+fn run_marked(script: Script) -> Option<Observation> {
+    let (toolchain, rope, mut dir) = assemble("marks")?;
+    let file = rope.path.with_file_name("marks.txt");
+    let text: String = MARKS.iter().enumerate().map(|(i, label)| format!("{label} {i}\n")).collect();
+    std::fs::write(&file, text).unwrap();
+    let script = script.marked(harness::Marks {
+        file,
+        word: Some("CURWORD".to_string()),
+    });
+    match YaAgc::new(toolchain).run(&rope, &script) {
+        Ok(observation) => Some(observation),
+        Err(e) => panic!("{e:#}\n(files kept in {})", dir.keep().display()),
+    }
+}
+
+/// Each step from one loop mark to the next, outside interrupts: its marks and its MCTs less
+/// those counter increments and interrupts took.
+fn loop_steps(marks: &[harness::Mark]) -> Vec<(u32, u32, u64)> {
+    let marks: Vec<_> = marks.iter().filter(|mark| mark.rupt.is_none()).collect();
+    marks
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            (
+                a.index,
+                b.index,
+                (b.cycle - a.cycle) - (b.stolen - a.stolen) - (b.isr - a.isr),
+            )
+        })
+        .collect()
+}
+
+/// The loop's steps, 40 times, then M0 once more, where its CCS leaves.
+fn expected_steps() -> Vec<(u32, u32, u64)> {
+    let mut steps: Vec<_> = (0..40).flat_map(|_| LOOP).collect();
+    steps.pop();
+    steps.push((6, 0, 1));
+    steps
+}
+
+/// Patch 19: each arrival at a mark logs once, with the word, and with the time counter
+/// increments and interrupts took; less those, each step costs what it does by hand, even across
+/// the T3RUPT and T5RUPT the program asks for.
+#[test]
+fn marks_log_each_arrival_with_the_time_taken_from_it() {
+    let Some(observation) = run_marked(Script::to_exit()) else {
+        return;
+    };
+    let marks = &observation.marks;
+    assert_eq!(loop_steps(marks), expected_steps(), "{marks:#?}");
+    let words: Vec<_> = marks.iter().filter(|mark| mark.index == 1).map(|mark| mark.word).collect();
+    assert_eq!(words, (0..40).rev().collect::<Vec<u16>>());
+    for (index, rupt) in [(8, 3), (9, 2)] {
+        let at: Vec<_> = marks.iter().filter(|mark| mark.index == index).collect();
+        assert_eq!(at.len(), 1, "{marks:#?}");
+        assert_eq!(at[0].rupt, Some(rupt));
+    }
+    let last = marks.last().unwrap();
+    assert!(last.stolen > 0 && last.isr > 0, "{last:?}");
+    assert!(
+        marks
+            .iter()
+            .filter(|mark| mark.index == 5)
+            .all(|mark| !mark.interrupts_allowed)
+    );
+    assert!(
+        marks
+            .iter()
+            .filter(|mark| mark.index == 6)
+            .all(|mark| mark.interrupts_allowed)
+    );
+}
+
+/// Patch 19: KEYRUPT1 at each instruction boundary of one pass of the loop leaves every step the
+/// same, once its time is taken out. Raised in the INHINT stretch, it waits for the RELINT, so
+/// M4 to M5 sees none of it.
+#[test]
+fn an_interrupt_anywhere_leaves_every_step_the_same() {
+    let Some(observation) = run_marked(Script::to_exit()) else {
+        return;
+    };
+    let passes: Vec<_> = observation
+        .marks
+        .iter()
+        .filter(|mark| mark.index == 0)
+        .map(|mark| mark.cycle)
+        .collect();
+    for cycle in passes[20]..passes[21] {
+        let script = Script::to_exit()
+            .read("KEYVAL")
+            .at(When::Cycle(cycle), Action::Inject { channel: 0o15, value: 1 });
+        let Some(observation) = run_marked(script) else { return };
+        let marks = &observation.marks;
+        assert_eq!(observation.value("KEYVAL").unwrap().bits(), 1, "at {cycle}");
+        assert_eq!(loop_steps(marks), expected_steps(), "KEYRUPT1 at {cycle}");
+        let keyrupt = marks.iter().position(|mark| mark.index == 7).expect("KEYRUPT1 ran");
+        assert_eq!(marks[keyrupt].rupt, Some(5));
+        assert_ne!(marks[keyrupt - 1].index, 4, "at {cycle}: KEYRUPT1 came inside the INHINT");
+        let isr = |index| {
+            marks
+                .iter()
+                .filter(|mark| mark.index == index)
+                .map(|mark| mark.isr)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(isr(4), isr(5), "at {cycle}");
+    }
+}
+
+/// Patch 19: a breakpoint at a mark stops there, and its `cont` doesn't log the mark again; a
+/// reset forgets the marks.
+#[test]
+fn a_breakpoint_at_a_mark_logs_it_once() {
+    let Some((toolchain, rope, mut dir)) = assemble("marks") else {
+        return;
+    };
+    let file = rope.path.with_file_name("marks.txt");
+    std::fs::write(&file, "TOP 0\n").unwrap();
+    let yaagc = YaAgc::new(toolchain);
+    let script = Script::to_exit().point("TOP").marked(harness::Marks { file, word: None });
+    let observation = yaagc
+        .run(&rope, &script)
+        .unwrap_or_else(|e| panic!("{e:#}\n({})", dir.keep().display()));
+    let hits: Vec<_> = observation
+        .hits
+        .iter()
+        .filter(|hit| hit.label == "TOP")
+        .map(|hit| hit.cycle)
+        .collect();
+    let marks: Vec<_> = observation.marks.iter().map(|mark| mark.cycle).collect();
+    assert_eq!(hits.len(), 41);
+    assert_eq!(marks, hits);
+    // The same yaAGC, reset, runs the next.
+    let observation = yaagc.run(&rope, &Script::to_exit()).unwrap();
+    assert!(observation.marks.is_empty(), "{:?}", observation.marks);
+}

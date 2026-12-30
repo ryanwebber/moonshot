@@ -1,0 +1,299 @@
+yaAGC: marks, logged as code arrives at them, with the time interrupts took.
+
+The harness checks each measured stretch of code against its static bound
+(docs/proposals/timing.md 5.3). Breakpoints can't do it: one stop and
+round trip per place is far too slow, and a stop can't say how much of the
+time since the last place went to interrupts or to counter increments.
+
+`mark-file PATH` reads `LABEL INDEX` lines and marks the instruction at each
+label (an EQUALS of a fixed-memory place will do, so marks take no words of
+code). `mark-word LABEL` names an erasable word to log with each mark, and
+`marks on|off|clear` starts, stops and forgets them. With marks on, each
+arrival at a marked instruction, when it begins and once however many MCTs
+it takes, appends to the --io-log:
+
+  M index cycle stolen isr InIsr AllowInterrupt rupt word
+
+stolen counts the MCTs that counter increments took (the timers, the CDUs,
+every unprogrammed sequence); isr counts, for each interrupt, the MCTs from
+the decision to take it to the end of its RESUME, less those stolen in
+between. An interrupted instruction runs again from the start after the
+RESUME, so it arrives, and logs, only then. A GOJAM ends the open interrupt
+without counting it, and a reset clears the marks with the counts:
+like breakpoints, they are a run's.
+
+A timing aid: see docs/proposals/timing.md 5.1.
+
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -1,3 +1,4 @@
++  // The cycle a breakpoint here reports: this call already counted the MCT it begins.
+ /*
+  Copyright 2003-2005,2009,2016,2019 Ronald S. Burkey <info@sandroid.org>
+  
+@@ -523,7 +524,46 @@
+ // moonshot: the MCTs taken by incrementing the timers (TIME1 to TIME6), which CycleCounter
+ // includes. `info cycles` reports both, so a test can time code without the timers' ticks.
+ uint64_t TimerCycles = 0;
++
++// moonshot: marks (see `mark-file`). MarkTable maps a fixed-memory instruction's linear address
++// (DbgLinearAddr's) to its mark index plus 1, or 0 for none. Arriving at a marked instruction,
++// with MarksOn, logs an M line to IoLog and goes on. StolenCycles counts the MCTs counter
++// increments took (the timers, the CDUs, every unprogrammed sequence), and IsrCycles the MCTs
++// from each interrupt's RUPT decision to the end of its RESUME, less those stolen meanwhile.
++// MarkWord is the linear erasable address logged with each mark, or -1.
++uint16_t MarkTable[0200000];
++int MarksOn = 0;
++int MarkWord = -1;
++uint64_t StolenCycles = 0;
++uint64_t IsrCycles = 0;
++static int IsrOpen = 0;
++static uint64_t IsrStart, IsrStolenStart;
++
++static void
++LogMark (agc_t * State, int Z, int BB)
++{
++  int FB = (BB >> 10) & 037, Super = (State->OutputChannel7 & 0100) ? 1 : 0;
++  unsigned Linear;
++  int Word = 0;
+ 
++  if (Z < 02000 || Z > 07777)
++    return;
++  if (Z >= 04000)
++    Linear = Z;
++  else if (FB < 030)
++    Linear = 06000 + FB * 02000 + Z;
++  else
++    Linear = 06000 + (FB + Super * 010) * 02000 + Z;
++  if (Linear >= 0200000 || MarkTable[Linear] == 0)
++    return;
++  if (MarkWord >= 0)
++    Word = State->Erasable[MarkWord / 0400][MarkWord % 0400] & 077777;
++  fprintf (IoLog, "M %u " FORMAT_64U " " FORMAT_64U " " FORMAT_64U " %d %d %o %o\n",
++	   MarkTable[Linear] - 1u, (unsigned long long) State->CycleCounter - 1,
++	   (unsigned long long) StolenCycles, (unsigned long long) IsrCycles, State->InIsr,
++	   State->AllowInterrupt, State->InIsr ? State->InterruptRequests[0] : 0, Word);
++}
++
+ //-----------------------------------------------------------------------------
+ // DSKY handling constants and variables.
+ #define DSKY_OVERFLOW 81920
+@@ -1881,6 +1921,7 @@
+   State->InIsr = 0;
+   State->AllowInterrupt = 1;
+   State->ParityFail = 0;
++  IsrOpen = 0;	// moonshot: no RESUME ends the interrupt it was in
+   InstructionStarted = 1;
+ 
+   // GOJAM also drops whatever the instruction sequencer was carrying into the
+@@ -2008,7 +2049,10 @@
+   // Get data from input channels.  Return immediately if a unprogrammed 
+   // counter-increment was performed.
+   if (ChannelInput (State))
+-    return (0);
++    {
++      StolenCycles++;	// moonshot
++      return (0);
++    }
+ 
+   // If in --debug-dsky mode, don't want to take the chance of executing
+   // any AGC code, since there isn't any loaded anyway.
+@@ -2041,6 +2085,7 @@
+   // FIFOs.
+   if (ServiceCduFifo (State))
+     {
++      StolenCycles++;	// moonshot
+       // A CDU counter was serviced, so a cycle was used up, and we must
+       // return.  
+       return (0);
+@@ -2243,6 +2288,7 @@
+             }
+ 
+           TimerCycles += State->ExtraDelay - TimerDelayBefore;
++          StolenCycles += State->ExtraDelay - TimerDelayBefore;
+ 
+           // Check for HANDRUPT conditions (the actually timing is very slightly off
+           // from this, but not enough to matter). The traps are reset upon triggering.
+@@ -2517,11 +2563,20 @@
+           State->SubstituteInstruction = 0;
+           // Vector to the interrupt.
+           State->InIsr = 1;
++          // moonshot: the interrupt's time runs from this decision to its RESUME.
++          IsrOpen = 1;
++          IsrStart = State->CycleCounter;
++          IsrStolenStart = StolenCycles;
+           State->ExtraDelay++;
+           goto AllDone;
+         }
+     }
+ 
++  // moonshot: a marked instruction logs its mark as it arrives, when it begins: an interrupt
++  // taken here returns above, and a multi-MCT instruction comes here again with PendFlag set.
++  if (MarksOn && IoLog != NULL && !State->PendFlag)
++    LogMark (State, ProgramCounter, CurrentBB);
++
+   // Add delay for multi-MCT instructions.  Works for all instructions 
+   // except EDRUPT, BZF, and BZMF.  A BZF or BZMF that falls through adds its
+   // extra cycle when it executes (moonshot). EDRUPT's timing is handled with
+@@ -2851,6 +2906,12 @@
+       if (Address12 == 017 << 1)
+ 	{
+ 	  Resume:
++	  // moonshot: the interrupt ends with this, its last MCT.
++	  if (IsrOpen)
++	    {
++	      IsrCycles += State->CycleCounter + 1 - IsrStart - (StolenCycles - IsrStolenStart);
++	      IsrOpen = 0;
++	    }
+ 	  if (State->InIsr)
+ 	  BacktraceAdd (State, 255);
+ 	  else
+@@ -3530,4 +3591,6 @@
+   ImuChannel14 = 0;
+   InstructionStarted = 1;
+   TimerCycles = 0;
++  StolenCycles = IsrCycles = 0;	// moonshot: marks
++  IsrOpen = 0;
+ }
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -550,6 +550,9 @@
+ extern FILE *IoLog;               /* moonshot: --io-log */
+ extern int InstructionStarted;     /* moonshot: an instruction began since the last breakpoint */
+ extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments took */
++extern uint16_t MarkTable[0200000]; /* moonshot: marks, see `mark-file` */
++extern int MarksOn, MarkWord;
++extern uint64_t StolenCycles, IsrCycles;
+ int agc_engine_init (agc_t * State, const char *RomImage,
+ 		     const char *CoreDump, int AllOrErasable);
+ int agc_load_binfile(agc_t *Stage, const char *RomImage);
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2160,14 +2160,116 @@
+   gdbmi_break_id = 0;
+   DbgStopCycle = 0;
+   DbgTrace = 0;
++  MarksOn = 0;	// moonshot: marks are a run's, like its breakpoints
++  MarkWord = -1;
++  memset (MarkTable, 0, sizeof (MarkTable));
+   printf ("Reset.\n");
+   return (GdbmiCmdDone);
+ }
+ 
+ /**
++ * moonshot: mark-file PATH. Reads the marks, one `LABEL INDEX` a line, where INDEX (decimal) is
++ * what the M line logs. They replace any read before. A label may be an EQUALS of a place in
++ * fixed memory, so a mark can be anywhere without a label of its own in the code.
++ */
++static GdbmiResult
++GdbmiHandleMarkFile (int i)
++{
++  FILE *File;
++  char Line[256], Name[129];
++  unsigned Index, Count = 0;
++
++  GdbmiAdjustCmdPtr (i);
++  GdbmiSkipSpace ();
++  File = fopen (sraw, "r");
++  if (File == NULL)
++    {
++      printf ("Cannot read the mark file \"%s\".\n", sraw);
++      return (GdbmiCmdDone);
++    }
++  memset (MarkTable, 0, sizeof (MarkTable));
++  while (fgets (Line, sizeof (Line), File) != NULL)
++    {
++      Symbol_t *Symbol;
++      unsigned Linear;
++
++      if (2 != sscanf (Line, "%128s %u", Name, &Index) || Index >= 0177777)
++	{
++	  printf ("Bad mark line \"%s\".\n", Line);
++	  memset (MarkTable, 0, sizeof (MarkTable));
++	  break;
++	}
++      Symbol = ResolveSymbol (Name, SYMBOL_LABEL | SYMBOL_CONSTANT);
++      Linear = Symbol ? DbgLinearAddr (&Symbol->Value) : ~0u;
++      if (Linear < 02000 || Linear >= 0200000)
++	{
++	  printf ("Unknown mark label %s.\n", Name);
++	  memset (MarkTable, 0, sizeof (MarkTable));
++	  break;
++	}
++      MarkTable[Linear] = Index + 1;
++      Count++;
++    }
++  if (feof (File))
++    printf ("Marks: %u.\n", Count);
++  fclose (File);
++  return (GdbmiCmdDone);
++}
++
++/**
++ * moonshot: mark-word LABEL. Each M line logs this erasable word (CURJOB, say), in octal.
++ */
++static GdbmiResult
++GdbmiHandleMarkWord (int i)
++{
++  Symbol_t *Symbol;
++  unsigned Linear;
++
++  GdbmiAdjustCmdPtr (i);
++  GdbmiSkipSpace ();
++  Symbol = ResolveSymbol (sraw, SYMBOL_VARIABLE | SYMBOL_CONSTANT | SYMBOL_LABEL);
++  Linear = Symbol ? DbgLinearAddr (&Symbol->Value) : ~0u;
++  if (Linear >= 04000)
++    printf ("Unknown erasable %s.\n", sraw);
++  else
++    {
++      MarkWord = Linear;
++      printf ("Mark word %s at %o.\n", sraw, Linear);
++    }
++  return (GdbmiCmdDone);
++}
++
++/**
++ * moonshot: marks on|off|clear. Starts or stops the M lines; clear forgets the mark file.
++ */
++static GdbmiResult
++GdbmiHandleMarks (int i)
++{
++  GdbmiAdjustCmdPtr (i);
++  GdbmiSkipSpace ();
++  if (!strcmp (s, "ON"))
++    MarksOn = 1;
++  else if (!strcmp (s, "OFF"))
++    MarksOn = 0;
++  else if (!strcmp (s, "CLEAR"))
++    {
++      MarksOn = 0;
++      MarkWord = -1;
++      memset (MarkTable, 0, sizeof (MarkTable));
++    }
++  else
++    {
++      printf ("Usage: marks on|off|clear\n");
++      return (GdbmiCmdDone);
++    }
++  printf ("Marks %s.\n", MarksOn ? "on" : "off");
++  return (GdbmiCmdDone);
++}
++
++/**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[38] =
++GdbmiCommands_t GdbmiConsoleRootCommands[41] =
+   {
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
+@@ -2175,6 +2277,9 @@
+     { "GOJAM", GdbmiHandleGojam },
+     { "INJECT", GdbmiHandleInject },
+     { "RESET", GdbmiHandleReset },
++    { "MARK-FILE ", GdbmiHandleMarkFile },
++    { "MARK-WORD ", GdbmiHandleMarkWord },
++    { "MARKS ", GdbmiHandleMarks },
+     { "SET ", GdbmiHandleSet },
+     { "START", GdbmiHandleStart },
+     { "SHOW", GdbmiHandleShow },

@@ -16,7 +16,7 @@ pub mod plan;
 pub mod rng;
 pub mod sweep;
 
-pub use oracle::{Action, Observation, Oracle, Place, Script, Step, When, YaAgc};
+pub use oracle::{Action, Mark, Marks, Observation, Oracle, Place, Script, Step, When, YaAgc};
 pub use plan::{CompileOutcome, Diagnostic, RestartAt, Severity, TestPlan};
 
 use std::{

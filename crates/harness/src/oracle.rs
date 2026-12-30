@@ -2,7 +2,7 @@
 //!
 //! [`YaAgc`] is the only [`Oracle`] today. It drives yaAGC's debugger with the patches in
 //! `scripts/yaagc-patches/`: `info cycles`, `until-cycle`, `--fast`, `gojam`, `inject`,
-//! `--io-log` and `reset`.
+//! `--io-log`, `reset` and marks.
 
 use std::{
     path::{Path, PathBuf},
@@ -52,6 +52,9 @@ pub struct Script {
     /// Whether to record every instruction the run executes, in [`Observation::trace`]: for a
     /// sweep's undisturbed run.
     pub trace: bool,
+    /// Marks to log as the run arrives at them, in [`Observation::marks`]: for the timing checks
+    /// (docs/proposals/timing.md 5.3).
+    pub marks: Option<Marks>,
 }
 
 impl Script {
@@ -72,6 +75,7 @@ impl Script {
             symbols: Vec::new(),
             events: Vec::new(),
             trace: false,
+            marks: None,
         }
     }
 
@@ -87,6 +91,11 @@ impl Script {
 
     pub fn traced(mut self) -> Self {
         self.trace = true;
+        self
+    }
+
+    pub fn marked(mut self, marks: Marks) -> Self {
+        self.marks = Some(marks);
         self
     }
 
@@ -109,6 +118,14 @@ impl Script {
         self.events.push(Event { when, action });
         self
     }
+}
+
+/// A mark file, `LABEL INDEX` a line, and the erasable word each mark reads (`CURJOB`, say).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marks {
+    /// Beside the rope, so its name is short enough for a debugger command.
+    pub file: PathBuf,
+    pub word: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +171,8 @@ pub struct Observation {
     pub io: Vec<IoWrite>,
     /// With [`Script::trace`], every instruction the run began, in order.
     pub trace: Vec<Step>,
+    /// With [`Script::marks`], every arrival at a mark, in order.
+    pub marks: Vec<Mark>,
     /// The debugger conversation, for failure messages.
     pub transcript: String,
 }
@@ -204,6 +223,27 @@ impl Place {
         };
         Self { bank, z }
     }
+}
+
+/// An arrival at a mark, as patch 0019 logs it: the times are MCTs since power-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    /// The mark's index in the mark file.
+    pub index: u32,
+    /// As a breakpoint at the mark would report it.
+    pub cycle: u64,
+    /// The MCTs counter increments took: the timers, the CDUs, every unprogrammed sequence.
+    pub stolen: u64,
+    /// The MCTs interrupts took, each from the decision to take it to the end of its RESUME,
+    /// less those stolen meanwhile. An interrupt's own marks see it grow only at its RESUME.
+    pub isr: u64,
+    /// The interrupt the mark is in (KEYRUPT1 is 5), or `None` outside one.
+    pub rupt: Option<u8>,
+    /// Whether interrupts were allowed: false from an INHINT to its RELINT. Taking an interrupt
+    /// leaves it as it was: `rupt` says the mark is in one.
+    pub interrupts_allowed: bool,
+    /// The script's mark word, or 0 without one.
+    pub word: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +311,15 @@ impl YaAgc {
 
 impl Oracle for YaAgc {
     fn run(&self, rope: &Rope, script: &Script) -> anyhow::Result<Observation> {
+        if let Some(marks) = &script.marks
+            && marks.file.parent() != rope.path.parent()
+        {
+            bail!(
+                "the mark file {} isn't beside the rope {}",
+                marks.file.display(),
+                rope.path.display()
+            );
+        }
         let (mut debugger, [io_log, next_log]) = match rope.idle.take(&self.toolchain.yaagc) {
             Some(idle) => idle,
             None => {
@@ -300,7 +349,7 @@ impl Oracle for YaAgc {
         // The two logs take turns, which costs less than making and deleting a file a run. They
         // go with the rope's work directory.
         rope.idle.put(&self.toolchain.yaagc, debugger, [next_log, io_log]);
-        let (io, trace) = parse_io_log(&log)?;
+        let Log { io, trace, marks } = parse_io_log(&log)?;
         // A hardware alarm logs channel 077 at the cycle of its GOJAM, just before the restart.
         for restart in &mut observation.restarts {
             restart.alarm = io
@@ -312,6 +361,7 @@ impl Oracle for YaAgc {
         }
         observation.io = io;
         observation.trace = trace;
+        observation.marks = marks;
         Ok(observation)
     }
 }
@@ -361,6 +411,19 @@ fn run_script(debugger: &mut Debugger, script: &Script, last: &str) -> anyhow::R
 
     if script.trace {
         batch.push("trace".to_string(), "Tracing");
+    }
+    if let Some(marks) = &script.marks {
+        // yaAGC runs beside the rope, and reads at most 128 bytes of a command.
+        let name = marks
+            .file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a mark file has a name");
+        batch.push(format!("mark-file {name}"), "Marks: ");
+        if let Some(word) = &marks.word {
+            batch.push(format!("mark-word {word}"), "Mark word ");
+        }
+        batch.push("marks on".to_string(), "Marks on.");
     }
     let stop = script.stop.as_deref();
     let mut labels: Vec<&str> = std::iter::once(GOJAM).chain(stop).collect();
@@ -533,23 +596,50 @@ fn breakpoint_label(answer: &str) -> Option<&str> {
     rest.split_whitespace().next()
 }
 
-/// Reads `--io-log` output: the writes, `cycle channel value`, and with `trace` the steps,
-/// `cycle @ Z BB channel7`; the cycle in decimal and the others in octal.
-fn parse_io_log(log: &str) -> anyhow::Result<(Vec<IoWrite>, Vec<Step>)> {
-    let (mut writes, mut steps) = (Vec::new(), Vec::new());
+/// What a run's `--io-log` holds.
+#[derive(Debug, Default)]
+struct Log {
+    io: Vec<IoWrite>,
+    trace: Vec<Step>,
+    marks: Vec<Mark>,
+}
+
+/// Reads `--io-log` output: the writes, `cycle channel value`; with `trace` the steps,
+/// `cycle @ Z BB channel7`; and with marks the arrivals,
+/// `M index cycle stolen isr InIsr AllowInterrupt rupt word`. Counts are in decimal and the
+/// channels, values, addresses, interrupt and word in octal.
+fn parse_io_log(log: &str) -> anyhow::Result<Log> {
+    let mut parsed = Log::default();
     for line in log.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let octal = |field: &str| u16::from_str_radix(field, 8).ok();
-        let parsed = match fields[..] {
+        let flag = |field: &str| match field {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        };
+        let ok = match fields[..] {
+            ["M", index, cycle, stolen, isr, in_isr, allowed, rupt, word] => (|| {
+                parsed.marks.push(Mark {
+                    index: index.parse().ok()?,
+                    cycle: cycle.parse().ok()?,
+                    stolen: stolen.parse().ok()?,
+                    isr: isr.parse().ok()?,
+                    rupt: flag(in_isr)?.then(|| u8::from_str_radix(rupt, 8).ok()).flatten(),
+                    interrupts_allowed: flag(allowed)?,
+                    word: octal(word)?,
+                });
+                Some(())
+            })(),
             [cycle, "@", z, bb, channel7] => (|| {
-                steps.push(Step {
+                parsed.trace.push(Step {
                     cycle: cycle.parse().ok()?,
                     place: Place::new(octal(z)?, octal(bb)?, octal(channel7)?),
                 });
                 Some(())
             })(),
             [cycle, channel, value] => (|| {
-                writes.push(IoWrite {
+                parsed.io.push(IoWrite {
                     cycle: cycle.parse().ok()?,
                     channel: octal(channel)?,
                     value: octal(value)?,
@@ -558,9 +648,9 @@ fn parse_io_log(log: &str) -> anyhow::Result<(Vec<IoWrite>, Vec<Step>)> {
             })(),
             _ => None,
         };
-        parsed.with_context(|| format!("bad --io-log line {line:?}"))?;
+        ok.with_context(|| format!("bad --io-log line {line:?}"))?;
     }
-    Ok((writes, steps))
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -577,7 +667,11 @@ mod tests {
 
     #[test]
     fn reads_io_log() {
-        let (writes, steps) = parse_io_log("36 5 00000\n40 @ 2050 24003 0\n120 10 12345\n").unwrap();
+        let Log {
+            io: writes,
+            trace: steps,
+            marks,
+        } = parse_io_log("36 5 00000\n40 @ 2050 24003 0\nM 3 100 4 20 1 0 5 7\n120 10 12345\n").unwrap();
         assert_eq!(
             writes[1],
             IoWrite {
@@ -593,7 +687,20 @@ mod tests {
                 place: Place { bank: 0o12, z: 0o2050 }
             }]
         );
+        assert_eq!(
+            marks,
+            [Mark {
+                index: 3,
+                cycle: 100,
+                stolen: 4,
+                isr: 20,
+                rupt: Some(5),
+                interrupts_allowed: false,
+                word: 7
+            }]
+        );
         assert!(parse_io_log("36 5\n").is_err());
+        assert!(parse_io_log("M 3 100 4 20 2 0 5 7\n").is_err());
     }
 
     #[test]
