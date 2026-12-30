@@ -25,7 +25,7 @@ GOJAM		INHINT		# 4000, then one vector of four words per interrupt
 		NOOP
 		NOOP
 		NOOP
-		EXTEND		# KEYRUPT1
+KEYRUPT		EXTEND		# KEYRUPT1
 		READ	15
 		TS	KEYVAL
 		RESUME

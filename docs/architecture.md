@@ -857,13 +857,15 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
 - `0015-reset.patch`: `reset [IOLOG]` puts the AGC back as yaAGC loaded it, deletes the
   breakpoints and clears `until-cycle` and `trace`; with IOLOG it closes the I/O log and opens
   IOLOG. A `Rope` keeps the yaAGCs that ran it, reset, for its next runs: starting a yaAGC cost
-  more than most runs. Each keeps two I/O logs that take turns. `reset_restores_the_power_on_state`
-  checks that after runs ending in an alarm, a GOJAM or a key press, erasable, the channels, the
-  interrupts, the registers and the cycle counts read as a fresh yaAGC's; `reset_starts_the_run_again`
-  checks that the traced run that follows is a fresh yaAGC's, instruction for instruction. Both
-  fail if `reset` leaves the AGC's state or the timer cycles uncleared. The engine statics it also
-  clears (the CDU FIFOs and drive counts, the gyro and IMU timers) have no test: no test program
-  drives the IMU.
+  more than most runs. Each keeps two I/O logs that take turns. `reset_matches_a_fresh_yaagc`
+  dirties a yaAGC with trace on (a run ending in an alarm, a GOJAM or a key press, or stopped with
+  an interrupt pending, inside an interrupt or partway), resets it, and checks it against a fresh
+  yaAGC: erasable, the channels, the interrupts, the registers and the cycle counts at cycle 0,
+  then the answers, that state again and the I/O log of a traced run. `reset_starts_the_run_again`
+  checks the same through the harness: the Observation of the run after a reused yaAGC is reset.
+  Both fail if `reset` leaves the AGC's state or the timer cycles uncleared. Two things it clears
+  have no test that fails without them: the engine statics (the CDU FIFOs and drive counts, the
+  gyro and IMU timers), as no test program drives the IMU, and `InstructionStarted`.
 - `0016-optimize.patch`: the Makefile built yaAGC without optimisation; `-O1` halves the time a
   run spends emulating. Not `-O2`: gcc at `-O2` builds a yaAGC that loses some breakpoints.
 - `0017-no-source-at-a-stop.patch`: with `--fast`, a stop prints its breakpoint line and not the

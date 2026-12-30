@@ -5,7 +5,7 @@
 //! `--io-log` and `reset`.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -271,7 +271,7 @@ impl YaAgc {
 
 impl Oracle for YaAgc {
     fn run(&self, rope: &Rope, script: &Script) -> anyhow::Result<Observation> {
-        let (mut debugger, [io_log, next_log]) = match rope.idle.take() {
+        let (mut debugger, [io_log, next_log]) = match rope.idle.take(&self.toolchain.yaagc) {
             Some(idle) => idle,
             None => {
                 let logs = [io_log_path(rope), io_log_path(rope)];
@@ -299,7 +299,7 @@ impl Oracle for YaAgc {
         let log = std::fs::read_to_string(&io_log).with_context(|| format!("reading {}", io_log.display()))?;
         // The two logs take turns, which costs less than making and deleting a file a run. They
         // go with the rope's work directory.
-        rope.idle.put(debugger, [next_log, io_log]);
+        rope.idle.put(&self.toolchain.yaagc, debugger, [next_log, io_log]);
         let (io, trace) = parse_io_log(&log)?;
         // A hardware alarm logs channel 077 at the cycle of its GOJAM, just before the restart.
         for restart in &mut observation.restarts {
@@ -324,21 +324,24 @@ fn io_log_path(rope: &Rope) -> PathBuf {
         .with_file_name(format!("io-{}.log", RUNS.fetch_add(1, Ordering::Relaxed)))
 }
 
-/// The yaAGCs that have run a rope and wait at their prompt, reset. Clones share them; dropping
-/// the last stops them.
+/// The yaAGCs that have run a rope and wait at their prompt, reset, each with its binary: a run
+/// takes one of the yaAGC it asks for. Clones share them; dropping the last stops them.
 #[derive(Clone, Default)]
 pub(crate) struct Idle(Arc<Mutex<Vec<Waiting>>>);
 
-/// A yaAGC at its prompt, with the I/O log its next run writes and the one after.
-type Waiting = (Debugger, [PathBuf; 2]);
+/// A yaAGC at its prompt: its binary, and the I/O log its next run writes and the one after.
+type Waiting = (PathBuf, Debugger, [PathBuf; 2]);
 
 impl Idle {
-    fn take(&self) -> Option<Waiting> {
-        self.0.lock().unwrap().pop()
+    fn take(&self, yaagc: &Path) -> Option<(Debugger, [PathBuf; 2])> {
+        let mut idle = self.0.lock().unwrap();
+        let at = idle.iter().rposition(|(binary, ..)| binary == yaagc)?;
+        let (_, debugger, logs) = idle.swap_remove(at);
+        Some((debugger, logs))
     }
 
-    fn put(&self, debugger: Debugger, logs: [PathBuf; 2]) {
-        self.0.lock().unwrap().push((debugger, logs));
+    fn put(&self, yaagc: &Path, debugger: Debugger, logs: [PathBuf; 2]) {
+        self.0.lock().unwrap().push((yaagc.to_owned(), debugger, logs));
     }
 }
 
