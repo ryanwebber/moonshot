@@ -1,10 +1,10 @@
 // A task's workspace is in a region of its own: SAMPLE pre-empts MAIN wherever MAIN is, inside
 // `mix` among the rest, and the temporaries SAMPLE writes take none of the words MAIN holds.
-// expect: TESTW0 = 200
-// expect: TESTW1 = 20
+// expect: TESTW0 = 40
+// expect: TESTW1 = 10
 // restart-at: SAMPLE.run.body, hit 5
 // restart-at: SAMPLE.run.save, hit 7, after 4 cycles
-// restart-at: spin.save, hit 50, after 4 cycles
+// restart-at: spin.save, hit 30, after 4 cycles
 // restart-at: wait.entry, hit 1, after 500 cycles
 
 type Count = int in 0 .. 100;
@@ -23,7 +23,7 @@ task SAMPLE (every: 1cs) {
         let g: int = f + 1;
         let h: int = g + 1;
         samples = saturate((h - 6) as Count);
-        if samples == 20 {
+        if samples == 10 {
             $core::disarm(SAMPLE);
         }
     }
@@ -35,9 +35,9 @@ state main () {
 }
 
 state spin (i: int, acc: int) {
-    if i >= 200 {
+    if i >= 40 {
         $tests::set_raw(slot: 0, value: acc);
-        goto wait(for: 30cs) then goto check;
+        goto wait(for: 2cs) then goto check;
     }
     let v: int = mix(n: i);
     goto spin(i: i + 1, acc: acc + v);

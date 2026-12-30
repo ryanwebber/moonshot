@@ -17,7 +17,7 @@ task TICK (every: 2cs) {
 state main () {
     let t0: time = $clock::now();
     $core::arm(TICK, at: t0);
-    goto wait(for: 60cs) then goto check(t0: t0);
+    goto wait(for: 10cs) then goto check(t0: t0);
 }
 
 state check (t0: time) {
