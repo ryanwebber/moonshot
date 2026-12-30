@@ -231,7 +231,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// The words of each of banks 00 to 04 the runtime takes, as yaYUL's usage table counts them (not
 /// the bugger word after a bank's last): it fills each from the bank's start. Every program test
 /// checks a compiled program's banks against the table, these included.
-pub const RUNTIME_FIXED: [u32; 5] = [0, 438, 464, 807, 13];
+pub const RUNTIME_FIXED: [u32; 5] = [0, 446, 464, 823, 13];
 
 /// The words of bank 01 kept for the interpreter, which sets `FBANK` to bank 00 and 01 itself:
 /// Luminary has 157 of it there (proposal memory, 3.1).

@@ -55,7 +55,7 @@ pub struct Global {
     pub writer: Option<Writer>,
 }
 
-/// A job's row in the job table, from 1: `JOBTAB +4(N-1)`. It numbers the job's words too: its
+/// A job's row in the job table, from 1: `JOBTAB +5(N-1)`. It numbers the job's words too: its
 /// resume word, `JWORD +N-1`, and its save-pending word, `JSAVE +N`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Row(u16);

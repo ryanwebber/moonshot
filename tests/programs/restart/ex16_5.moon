@@ -6,7 +6,7 @@
 //   - reads the radar, the ROD switch and the throttle through test subs, where 16.5 has
 //     `$lr::velocity_z`, `$lm::rod_clicks` and `$dps::set_thrust` (bindings to hardware come
 //     later): `velocity_z` has no data for its first 35 samples, then 0.75 m/s; `rod_clicks`
-//     reads a total that the task CREW counts up to 10, one click every 3 cs; `set_thrust` keeps
+//     reads a total that the task CREW counts up to 14, one click every 3 cs; `set_thrust` keeps
 //     the command in `thrust`, and `safe_thrust`, P66_SAFING's, in `safe`, since a `var` has one
 //     writer.
 //   - writes the no-data case as a statement `match` on a `var`: a block has no value.
@@ -15,7 +15,9 @@
 //     sweep stays short, and adds the job CHECK, which after 1 s stops P66's roots and passes.
 // The first cycles have no radar data, so each records ALM_RADAR_DATA_BAD: more than three, so
 // FAILREG's third code carries the 0o40000 bit. Then the clicks saturate the command at 1 m/s, and
-// the throttle settles where the law puts it for a 0.25 m/s error.
+// the throttle settles where the law puts it for a 0.25 m/s error. Saturating takes 7 clicks after
+// `start` reads the total; a restart during start-up delays that read by a few clicks, so CREW
+// clicks 14 times.
 // expect-alarm: 01520 01520 41520
 // restart-at: ROD_GUIDANCE::rod_hold.body, hit 3    # the command worked out, the thrust set
 // restart-at: ROD_GUIDANCE::rod_hold.save, hit 4, after 3 cycles    # mid save: the next cycle
@@ -55,7 +57,7 @@ sub safe_thrust(value: Thrust) { safe = value; }
 
 task CREW (every: 3cs) {
     sub run() {
-        if clicks_total < 10 {
+        if clicks_total < 14 {
             clicks_total = saturate((clicks_total + 1) as Count);
         }
     }

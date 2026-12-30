@@ -701,7 +701,7 @@ layout, never MIR.
   `MAIN`'s, then the other roots' in declaration order. A job's start is the state its
   declaration names; `MAIN`'s, from the prelude (`<stdlib>/job.moon`), is `MAIN.start`, a state
   that only does `goto main`, so `main` is point 2 and has no parameters (E0109). Emit makes the
-  job's `JOBTAB` row (priority, slot, point count, the table's address) and the table, one
+  job's `JOBTAB` row (priority, slot, point count, the table's address, slot size) and the table, one
   `2CADR` a point, in a bank placement picks. More points than one bank of `2CADR`s holds, 511,
   is E0817.
 - **`Done`** is `TCF ENDOFJOB`, which writes 0 in the job's resume word and ends it, so a

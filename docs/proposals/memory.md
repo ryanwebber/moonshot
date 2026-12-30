@@ -373,14 +373,18 @@ The compiler **assumes**, and says so in the report's trusted list (semantics 12
     its restart limit drops the save, and if `SELPROG` is now an abort program `ABTFIN` calls no
     `SELECTP`, so an old row and a new one both run on overlaid words. 4m-3 makes `ABTFIN`
     re-apply `SELPROG` (call `SELECTP`) whenever it drops a save, with a runtime test of exactly
-    that GOJAM;
+    that GOJAM. *As built (4m-3):* `ABTFIN` re-applies it only when a select was under way,
+    which `SELRET` (`SELECTP`'s return) says: set before `SELPROG` is written, cleared when the
+    walk ends. Re-applying with no select under way would start the selected program's ended
+    rows, the aborting root among them if it's listed. tests/runtime/jobs-selabort.agc is that
+    GOJAM, with a sweep from the escalation on;
   - the runtime writes a slot only here: `JOBIN`/`JOBOUT` the running job's core set; `ENDROW`
     (from `SELECTP`, `JOBSTOP` and the abort path) an ended row's `JWORD`, `JCOUNT`, `SLARMED`,
     and its wake entry's link through `TMRUNLK`; `JOBSLEEP`/`SLEEPJOB` the sleeping row's wake
     entry; `TMRLINK` and `TMRUNLK` the links of the wake entries either side; `JOBWAKE` and timer
     expiry the woken row's `SLARMED` and link; `RSTEMPTY`, on every restart, `SLARMED` and
-    `SLLINK` in every row; the restart walk (`FRSJLOOP`) the resumed jobs' `LOC` and `BANKSET`,
-    stepping by `SLSIZE`, so it moves to per-row slot sizes when slots shrink (4.5).
+    `SLLINK` in every row; the restart walk the resumed jobs' `LOC` and `BANKSET`, and
+    (`FRSJLOOP`) a fresh start's whole slot, by its row's size (4.5).
 - **an `@asm` block** reads and writes only the operands it declares;
 - **the Luminary code** in runtime/ touches only the runtime's words.
 
@@ -430,6 +434,16 @@ value in `MPAC` and `MODE`. `JOBTAB` gives each row's slot size, and `JOBIN`/`JO
 core set only for the jobs that have it (about 13 places in runtime/sched change).
 
 The core words overlay across programs (rule 5); the wake entry is permanent (4.3).
+
+*As built (4m-3):* a slot is `LOC`, `BANKSET`, then the wake entry (`SLDUE` at 2, `SLARMED` 4,
+`SLLINK` 5), and in a 16-word slot `MPAC` to `MPAC+7` and the `PUSHLOC` pair after it. A
+`JOBTAB` row is 5 words, its last the slot's size, so `SLOTOF`'s stride is 5. `JOBIN` and `JOBOUT`
+always copy `LOC` and `BANKSET` and the rest only for a 16-word slot; the restart walk zeroes a
+fresh start's slot by its row's size. The compiler gives every job 6 words, since it emits no
+interpretive code; the 16-word path stays for step 6a, and tests/runtime/jobs-core.agc keeps it
+honest: a 16-word job keeps `MPAC` and `PUSHLOC` across a switch to a 6-word one. Fixed-fixed
+grew 16 words for it, and each job's table row a word. There's no LIR verifier rule yet that
+nothing is live in `MPAC` at a switch: no moon code or runtime routine a job calls names `MPAC`.
 
 The interpreter area (43 words; with the 16-word slot it needs where a basic-code job has 6, 53 a job: the maths proposal) is a separate region that only jobs reaching
 interpretive code get. Nothing in it is live across a save, but all of it is yield-live: another

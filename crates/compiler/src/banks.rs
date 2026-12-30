@@ -185,12 +185,12 @@ fn insn_words(op: Op) -> u32 {
     1 + u32::from(op.is_extended())
 }
 
-/// The words the tables in bank 03 take (emit.rs): per job its row of `JOBTAB` (4), `JOBPOL` and
+/// The words the tables in bank 03 take (emit.rs): per job its row of `JOBTAB` (5), `JOBPOL` and
 /// `JOBPRGS`; per task its row of `TASKTAB` (3), `TASKPOL`, `TASKPRGS` and `TASKPER`; per program
 /// `PROGNUM`, `PROGBIT` and `PROGABT`.
 #[must_use]
 pub fn table_words(lir: &Lir) -> u32 {
-    6 * count(lir.jobs.len()) + 6 * count(lir.tasks.len()) + 3 * count(lir.programs.len())
+    7 * count(lir.jobs.len()) + 6 * count(lir.tasks.len()) + 3 * count(lir.programs.len())
 }
 
 /// The most words a bank has room for, of the program's.

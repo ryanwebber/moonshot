@@ -1,10 +1,10 @@
-error[E0818]: the program needs 641 words of erasable, and it has 626
+error[E0818]: the program needs 631 words of erasable, and it has 626
    --> tests/programs/err_erasable_full.moon:310:7
     |
 310 | state s (
     |       ^ `s`'s workspace is the first that doesn't fit
     |
-    = note: 602 words in workspaces (602 before overlay), 20 for the scheduler, 0 for `var`s and their working copies, 19 for tests
-    = note: by root: `MAIN` 621 words
+    = note: 602 words in workspaces (602 before overlay), 10 for the scheduler, 0 for `var`s and their working copies, 19 for tests
+    = note: by root: `MAIN` 611 words
 
 error: could not compile: 1 error

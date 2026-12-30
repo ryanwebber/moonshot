@@ -143,6 +143,7 @@ pub fn emit(lir: &Lir, layout: &Layout, placement: &Placement, sources: &SourceM
         line(&mut job_tables, None, &format!("ADRES\tSLOT{row:04}"));
         line(&mut job_tables, None, &format!("DEC\t{}", job.resume.count()));
         line(&mut job_tables, None, &format!("CADR\tR{row:04}"));
+        line(&mut job_tables, None, &format!("DEC\t{SLOT_WORDS}"));
     }
     // Each row's `on_error`, for CHKFAIL: 0 abort, 1 continue, 2 restart.
     for job in &lir.jobs {

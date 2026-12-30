@@ -226,7 +226,7 @@ fn assembly() {
             J0001		EQUALS	JWORD
             JSAVE		ERASE	+1D
             JCOUNT		ERASE
-            SLOT0001	ERASE	+15D		# MAIN'S SLOT
+            SLOT0001	ERASE	+5D		# MAIN'S SLOT
 
             FRAMES		ERASE	+6D		# EVERY WORKSPACE: 7 WORDS
 
@@ -254,6 +254,7 @@ fn assembly() {
             		ADRES	SLOT0001
             		DEC	2
             		CADR	R0001
+            		DEC	6
             JOBPOL		DEC	0		# ROW 1: ABORT
             TASKTAB		EQUALS
             TASKPOL		EQUALS

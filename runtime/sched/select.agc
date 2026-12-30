@@ -24,6 +24,11 @@
 #		It is repeatable, so a save routine or the abort path may call it
 #		and be redone: it writes SELPROG before anything tests it, and each
 #		row's request leaves what a second one would (sched.agc, JOBSTART).
+#		SELRET is nonzero while a select is under way, from before SELPROG
+#		is written until the walk ends: when the abort path drops a save
+#		that a GOJAM caught in its select, it calls SELECTP on SELPROG to
+#		finish the walk (restart.agc, ABTFIN), so that no row outside the
+#		selected program runs.
 #
 #		CALLING SEQUENCE (UNDER INHINT)
 #			CA	ROW
@@ -36,9 +41,11 @@
 
 		COUNT*	$$/SELECT
 
-SELECTP		TS	SELPROG
-		CA	Q
-		TS	SELRET
+SELECTP		TS	SELCNT
+		CA	Q		# SELRET IS NONZERO FROM BEFORE SELPROG IS WRITTEN
+		TS	SELRET		# UNTIL THE WALK IS DONE: A SELECT UNDER WAY,
+		CA	SELCNT		# WHICH ABTFIN FINISHES IF IT DROPS ITS SAVE.
+		TS	SELPROG
 		INDEX	SELPROG
 		CA	PROGNUM
 		TS	MODREG
@@ -69,7 +76,10 @@ SELJNEXT	CA	SELCNT
 SELTASKS	CAF	SCHNTSKS	# THE TASKS, NTASKS DOWN TO 1.
 SELTTOP		CCS	A
 		TCF	SELTROW
-		TC	SELRET
+		CAF	ZERO		# DONE: RETURN, CLEARING SELRET.
+		XCH	SELRET
+		TS	Q
+		TC	Q
 SELTROW		TS	SELCNT		# THE ROW - 1.
 		INDEX	A
 		CA	TASKPRGS

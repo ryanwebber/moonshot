@@ -29,9 +29,9 @@
 // report gives what the overlay saved:
 //
 //     Checks remaining: 0 (0 removed)
-//     Erasable: 49 of 626 words, 88 before overlay (−44%): 10 in workspaces, 20 for the scheduler, 0 for vars and their working copies, 19 for tests
-//       MAIN: 29 words: 10 in workspaces (states 3 of 42, subs 7 of 7), 19 for the scheduler, 0 for working copies
-//     Fixed: 1060 of 29058 words of code, in 2 banks (05 919, 06 141); 9 in bank 03 for the tables, 38 in bank 02
+//     Erasable: 39 of 626 words, 78 before overlay (−50%): 10 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
+//       MAIN: 19 words: 10 in workspaces (states 3 of 42, subs 7 of 7), 9 for the scheduler, 0 for working copies
+//     Fixed: 1060 of 29050 words of code, in 2 banks (05 919, 06 141); 10 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 

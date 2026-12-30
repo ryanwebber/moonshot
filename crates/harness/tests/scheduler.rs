@@ -581,3 +581,67 @@ fn a_gojam_in_a_task_escalation_selects_the_abort_program_once() {
         ended_with(observation, 4 + forced, &counters, [0o1110, 0, 0])
     });
 }
+
+fn select_abort_script() -> Script {
+    let counters = ["MAINRUN", "SAVES", "OLDRUN", "NEWRUN", "SELPROG", "MODREG"];
+    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &counters), &FAILREGS);
+    [5, 7, 9, 11].into_iter().fold(script, |script, hit| {
+        script.at(
+            When::Point {
+                label: "SELJROW".into(),
+                hit,
+            },
+            Action::Gojam,
+        )
+    })
+}
+
+/// A save that a GOJAM catches in its select and that then escalates leaves no row of the old
+/// program running: the abort path drops the save, and finishes the select SELPROG names before
+/// it selects the staged program (here none, as SAFE is an abort program). Each select's walk
+/// hits SELJROW three times, rows 3 to 1; PROGINIT's are hits 1-3, and the GOJAMs land at row 2,
+/// after the save's select has started NEW and before it stops OLD.
+#[test]
+fn an_escalation_in_a_select_finishes_the_select() {
+    let Some(observation) = run("jobs-selabort", &select_abort_script()) else {
+        return;
+    };
+    let expected = [
+        ("MAINRUN", 1..=1),
+        ("SAVES", 4..=4),
+        ("OLDRUN", 0..=0),
+        ("NEWRUN", 1..=1),
+        ("SELPROG", 2..=2),
+        ("MODREG", 70..=70),
+    ];
+    ended_with(&observation, 4, &expected, [0o1110, 0, 0]).unwrap();
+}
+
+/// A GOJAM anywhere from the restart that decides that escalation (the 5th GOPROG) to EXIT, the
+/// abort path's finishing select among them, still stops OLD before it runs: ABTFIN reruns, and
+/// SELRET stays set until a walk ends. NEW may run twice, as a GOJAM before it ends reruns it.
+#[test]
+fn a_gojam_in_an_escalation_in_a_select_still_stops_the_old_rows() {
+    let counters = [
+        ("MAINRUN", 1..=1),
+        ("SAVES", 4..=4),
+        ("OLDRUN", 0..=0),
+        ("NEWRUN", 1..=2),
+        ("SELPROG", 2..=2),
+        ("MODREG", 70..=70),
+    ];
+    sweep_from("jobs-selabort", select_abort_script, ("GOPROG", 5), |observation, forced| {
+        ended_with(observation, 4 + forced, &counters, [0o1110, 0, 0])
+    });
+}
+
+/// A job's slot size is its row's: a 16-word slot keeps the whole core set across a switch, so
+/// MAIN reads back its own 5s after JOB2, with a 6-word slot, wrote 7s over them.
+#[test]
+fn a_16_word_slot_keeps_the_core_set_across_a_switch() {
+    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &["SUM", "RAN2"]), &FAILREGS);
+    let Some(observation) = run("jobs-core", &script) else {
+        return;
+    };
+    ended_with(&observation, 0, &[("RAN2", 1..=1), ("SUM", 50..=50)], [0, 0, 0]).unwrap();
+}

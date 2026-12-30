@@ -1,10 +1,10 @@
-error[E0818]: the program needs 645 words of erasable, and it has 626
-   --> tests/programs/err_erasable_jobs.moon:310:7
+error[E0818]: the program needs 635 words of erasable, and it has 626
+   --> tests/programs/err_erasable_jobs.moon:315:7
     |
-310 | state s (
+315 | state s (
     |       ^ `s`'s workspace is the first that doesn't fit
     |
-    = note: 582 words in workspaces (582 before overlay), 40 for the scheduler, 4 for `var`s and their working copies, 19 for tests
-    = note: by root: `MAIN` 602 words, `HELPER` 21 words
+    = note: 592 words in workspaces (592 before overlay), 20 for the scheduler, 4 for `var`s and their working copies, 19 for tests
+    = note: by root: `MAIN` 602 words, `HELPER` 11 words
 
 error: could not compile: 1 error

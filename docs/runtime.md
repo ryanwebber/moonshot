@@ -89,7 +89,7 @@ and then defines:
 |---|---|
 | `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
 | `RSTLIMIT` | An `EQUALS`: how many GOJAMs a root (a job or a task) may have with no save of its own in between before it is ended with alarm 1110 (semantics 10.3). 3 unless the program says otherwise. |
-| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), and the resume table (`CADR`), which can be in any bank. |
+| `JOBTAB` | The job table, in fixed-fixed: 5 words a row, row N at `JOBTAB +5(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), the resume table (`CADR`), which can be in any bank, and the slot's size (`DEC`, 6 or 16). |
 | `JOBPOL` | In fixed-fixed: a word a job row, row N at `JOBPOL +(N-1)`: what `CHKFAIL` does with a failed check's code in that job, its `on_error`. 0 (`Abort`) aborts the root, as `goto abort` does; 1 (`Continue`) records the code and returns past it; 2 (`Restart`) records the code and restarts as a GOJAM in the job would (`RSTCHK`, section 7). A failed check with no root running (`PROGINIT`) aborts. |
 | resume tables | One per job, in one bank, any but fixed-fixed: a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. The scheduler reads one with `RESUMEAT`, which switches to its bank and back. |
 | `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
@@ -97,7 +97,7 @@ and then defines:
 | `JWORD` | `NJOBS` words of unswitched erasable: each job's resume word. |
 | `JSAVE` | `NJOBS +1` words: the save-pending words. `JSAVE` is the interrupt context's, shared by every task's end save; `JSAVE +N` is job row N's. |
 | `JCOUNT` | `NJOBS` words: each job's GOJAMs, as the running root, since its last save. |
-| slots | 16 words of unswitched erasable per job, which `JOBTAB` names. |
+| slots | 6 or 16 words of unswitched erasable per job, which `JOBTAB` names and sizes. A job that can switch inside interpretive code needs 16, to keep `MPAC` and the `PUSHLOC` pair; a basic-code job switches only where it holds nothing in them, and the compiler's jobs all have 6. |
 | task entries | 5 words of unswitched erasable per task, which `TASKTAB` names; the fifth is the task's GOJAMs, as the running root, since its last complete run. |
 | `PROGINIT` | The fresh start's set-up, after the scheduler's words are zeroed: it may start jobs and arm tasks as a save routine does. Entered through `BANKCALL` under `INHINT`, it leaves interrupts inhibited and ends with `TCF SWRETURN`. `MAIN` starts after it. |
 | `NPROGS` | An `EQUALS`: how many program rows. Row 0 is `P00`. At most 15 (E0914). |
@@ -298,7 +298,7 @@ calling sequences compiled code uses.
 |---|---|
 | resume word (`JWORD +N-1`) | 0: ended or never started. 1 to the job's number of points: resume there after a restart. `JSNEW` (`BIT14`): started, not yet entered; `CHANJOB` enters it at point 1, writing 1 first. |
 | save-pending word | 0, or the CADR of the save routine under way. |
-| slot | +0 to +11D: the core set (`LOC` at +8D, `BANKSET` at +9D). +12D to +15D: the job's wake entry, the first 4 words of a timer entry. |
+| slot | +0, +1: `LOC` and `BANKSET`. +2 to +5: the job's wake entry, the first 4 words of a timer entry. In a 16-word slot only, +6 to +13D: `MPAC` to `MPAC +7`, and +14D, +15D: the `PUSHLOC` pair. `JOBIN` and `JOBOUT` copy what the row's size says. |
 | timer entry | +0, +1: the due time, absolute, as `TIME2`, `TIME1`. +2, armed: 0 disarmed, N a job row's wake, -M task row M's. +3, link: 0 off the list, else the next entry, or -1 at the end. A task's entry only: +4, its GOJAMs as the running root since its last run ended. |
 
 A save routine sets a job's restart point by writing its resume word (`CAF TWO` / `TS JWORD +N-1`).
@@ -386,6 +386,10 @@ The program it selects is staged from `SELPROG` as the abort finds it. So an esc
 whose select save crashes after `SELECTP` has written `SELPROG`, which it does first, selects the
 new program's abort program: the save is dropped, and the abort's `SELECTP` sets every row for
 the abort program, so all that's left of the half-done select is which abort program it chose.
+When the new program is itself an abort program, the abort selects nothing more, so first it
+finishes the select the save had under way: `SELRET` is nonzero from before `SELECTP` writes
+`SELPROG` until its walk ends, and while it is, `ABTFIN` calls `SELECTP` on `SELPROG`. No row
+outside the selected program runs after a dropped select (tests/runtime/jobs-selabort.agc).
 An abort while an abort program is selected keeps the selection and ends only the root that failed, so a failure in
 an abort program's own job leaves PROG lit, the abort program selected and, unless another of its
 roots runs, nothing running; E0916 keeps the abort job from failing in a way the compiler can see.
