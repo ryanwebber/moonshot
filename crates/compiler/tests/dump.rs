@@ -151,7 +151,7 @@ fn lir() {
                 TC i2
               i0.bb0.checkpoint:
                 TCF ENDOFJOB
-            i1: sub twice  // body1, frame: 4 words, every instruction once: 22 MCT
+            i1: sub twice  // body1, frame: 4 words, every instruction once: 23 MCT
               i1:
                 EXTEND QXCH i1.ra
                 CAE i1.s0
@@ -167,7 +167,7 @@ fn lir() {
                 XCH i1.rv
                 EXTEND QXCH i1.ra
                 RETURN
-            i2: sub $tests::exit_with  // body2, frame: 2 words, every instruction once: 12 MCT
+            i2: sub $tests::exit_with  // body2, frame: 2 words, every instruction once: 13 MCT
               i2:
                 EXTEND QXCH i2.ra
                 CAE i2.s0

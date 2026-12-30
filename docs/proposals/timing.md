@@ -713,3 +713,52 @@ Found while building it, in the commit that made each change.
   counted from `--dump=lir`, rather than `.wcet` listings beside the programs.
 - `control_flow.moon` quotes its report's timing section in step 5, not 7. The examples test
   checks that each section an example quotes is, in order, what `moonshot report` prints.
+
+**Marks (step 6).**
+- A mark is an `EQUALS` label on its instruction's address, so the binary is unchanged. One must
+  not come between an `EXTEND` and its instruction: yaAGC would log it on the extended
+  instruction, whose address the analysis doesn't know as a mark.
+- The log line has no `BB` or `SUPERBNK`: a mark's place is its index, so the bank isn't needed.
+  It's `M index cycle stolen isr InIsr AllowInterrupt rupt word`.
+- Each arrival logs a line. There's no table of the timing map in the harness: `Mark`s go to the
+  observation in the order logged, and the checker in `moonshot::timing` reads them with the
+  `Compilation`.
+- `reset` clears the marks too, and the harness sends `mark-file` again for each run.
+- The hand-counted program is crates/harness/tests/agc/marks.agc, beside the other patches' tests,
+  not tests/runtime/. Its interrupt handler saves A: one that doesn't changes the loop it
+  interrupts, and the steps then differ by the handler's effect, not its time.
+
+**The checks (step 7).**
+- **`RETURN` costs 2 MCT, not 1.** It's `TC Q`, and the AGC then runs Q, the return address, as
+  a `TC` to it. 59 programs failed the first checked run by 1 to 9 MCT, one for each `RETURN` on
+  the way. `Op::cost` is fixed, and every bound with a sub in it is that much higher.
+- There's no `PendingDispatch` state and no table of runtime labels. A runtime call is checked
+  as the piece from its `Call` mark to its `Return` mark, which the analysis bounds with the
+  interface's cost like any piece. A step between two marks of one job that the analysis doesn't
+  have fails ("unknown piece"), unless it's from a call whose behaviour isn't `Returns`: a call
+  that may leave, sleep or yield can come back at the job's next start, or not at all.
+- A job's step from a yield's `Call` mark to another job's mark is that yield, and must take at
+  most the yield's longest piece to its `Return`. `jobs_preempt` is the program whose run yields.
+- A segment's measure starts at its `Start` mark, after the dispatch that the static bound
+  starts with, so it's checked against the WCET less that leading dispatch.
+- Restarts: a run's marks are checked up to its first restart, and the restart runs and the
+  verified runs are checked the same way. The GOJAM sweep's runs aren't marked.
+- Interrupt contexts are keyed by `rupt` and a step is consecutive only while `isr` is the same.
+- Coverage is one file a run, `target/tmp/timing/<test binary>/<program path>-<run>.json`, with
+  segments, pieces and yields, each with its static bound and what was measured (`null` if
+  nothing). The first write in a test binary empties its directory, so the files are one test
+  run's. `scripts/timing-coverage.sh` merges a program's runs: the first default run left 22
+  segments unreached, most of them arms' dispatched segments that only a restart reaches.
+- Each mutation's first failure is pinned in `each_undercount_fails_a_program_where_pinned`,
+  poisoned and (under `MOONSHOT_SWEEP=full`) unpoisoned, since the poison writes move the
+  addresses and the counts. The pins differ from 8's table:
+
+  | Mutation | Program | First failure (poisoned) |
+  |---|---|---|
+  | `CaeCostsOne` | `addition` | `piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 30 > static 27` |
+  | `NoLoopMultiplier` | `for_loop` | `segment job MAIN, state main, dispatched: measured 681 > static 363`: the loop holds no mark, so its piece is the segment |
+  | `NoSubCode` | `function_call` | `piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 37 > static 14` |
+  | `NoFallThrough` | `saturate_and_wrap` | `piece main i0.l7+3 (LIMIT return) → main i0.l9+1 (LIMIT call): measured 25 > static 24` |
+  | `NoTsSkip` | `saturate_and_wrap` | `unknown piece main i0 (start) → main i0+70 (LIMIT call) (measured 141)` |
+  | `FreeYield` | `jobs_preempt` | `yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, SLEEPJOB return): measured 263 > static 0`; `jobs_wait_their_turn`'s run never yields |
+  | `Cheaper(CLOCKNOW)` | `goto_waits` | `piece main i0+12 (CLOCKNOW call) → main i0+13 (CLOCKNOW return): measured 7 > static 6`: the call is a piece, not a check of its own |

@@ -639,7 +639,7 @@ removes something or claims something has a dynamic counterpart that the test su
 | Static claim | How tests check it |
 |---|---|
 | range analysis removed a check | **verification mode** (`--verify-analyses`): removed checks are compiled as traps that raise a distinctive alarm. Every test runs in this mode too; a trap firing is a compiler bug. |
-| WCET bound | the harness measures each segment on yaAGC; measured > static fails the test |
+| WCET bound | every program test's run logs yaAGC's arrivals at the build's marks; a step between marks, a segment or a yield over its bound fails the test (testing.md) |
 | one writer, contexts | in verification mode, writes to shared data and outputs go through a tagged path that records the context; the harness checks the log against the writer table |
 | overlay is safe | the overlay verifier proves it in every build; tests also run poisoned (`--poison`): each body's entry writes a poison value over the workspace words not live there, so a word wrongly shared reads as poison |
 | a save is atomic | the restart sweep (section 11) |

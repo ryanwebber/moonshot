@@ -75,12 +75,7 @@ impl TimingSection {
                     .iter()
                     .filter_map(|s| match s.kind {
                         SegmentKind::State { job: row, how } if row == job.row => {
-                            let how = match how {
-                                Start::Arrived => "arrived".to_string(),
-                                Start::Dispatched => "dispatched".to_string(),
-                                Start::Woken(sleep) => format!("after {sleep}"),
-                            };
-                            Some(line(format!("state {}, {how}", instance(s.start)), s))
+                            Some(line(format!("state {}, {}", instance(s.start), how_text(how)), s))
                         }
                         _ => None,
                     })
@@ -319,5 +314,14 @@ fn count(steps: &[WorstStep], times: u64, counts: &mut Vec<(Symbol, u64)>, loope
             }
             WorstStep::Code(_) | WorstStep::Dispatch(_) => {}
         }
+    }
+}
+
+/// How a segment starts, as the report says it.
+pub(crate) fn how_text(how: Start) -> String {
+    match how {
+        Start::Arrived => "arrived".to_string(),
+        Start::Dispatched => "dispatched".to_string(),
+        Start::Woken(sleep) => format!("after {sleep}"),
     }
 }

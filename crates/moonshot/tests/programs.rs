@@ -252,7 +252,7 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
             "{relative}: the overlay verifier let {mutation:?} through"
         );
         let name = format!("mutated-{file}");
-        match common::check_program_with(&name, &relative, &source, Some(mutation)) {
+        match common::check_program_with(&name, &relative, &source, options(Some(mutation))) {
             Ok(None) => return, // no yaAGC
             Ok(Some(_)) => panic!("{relative} passed with {mutation:?}"),
             Err(e) => {
@@ -806,6 +806,96 @@ fn check_costs_match_yaagc() {
             eprintln!("{name}: {measured} MCT");
             if measured != expected {
                 wrong.push(format!("{name}: {measured} MCT, the table says {expected}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Each undercount the timing checks must catch (proposal timing, 8): with the bounds wrong that
+/// way, a program whose run takes the way fails where it's pinned, its first failure line counted
+/// from its `--dump=lir`. A mutation that stops failing, or fails elsewhere, fails this test.
+#[test]
+fn each_undercount_fails_a_program_where_pinned() {
+    use compiler::analysis::wcet::Mutation as Wcet;
+    // Each with its program and the first line of its failure, which is the poisoned run's.
+    // Under `MOONSHOT_SWEEP=full` the unpoisoned run comes first, and fails as the fourth says,
+    // where that differs.
+    let cases = [
+        // `CAF; TS` ×2 (poison), `CAF; XCH; CAE; AD; TS; CAE; XCH; TC` 23, then `exit_with`'s
+        // `EXTEND QXCH; CAE; XCH` 7 to its `TC EXIT`: three `CAE`s.
+        (
+            Wcet::CaeCostsOne,
+            "addition",
+            "timing: piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 30 > static 27",
+            Some("timing: piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 22 > static 19"),
+        ),
+        // Every loop's head is a mark, so its rounds are pieces each within its bound; only the
+        // segment sums them. Its bound less the dispatch: 889 − 158, less 8 × 19, 69, 19, 5 × 19
+        // and 33 for the rounds not counted.
+        (
+            Wcet::NoLoopMultiplier,
+            "for_loop",
+            "timing: segment job MAIN, state main, dispatched: measured 681 > static 363",
+            Some("timing: segment job MAIN, state main, dispatched: measured 649 > static 331"),
+        ),
+        // `CAF; TS; TC` 5, `test`'s 16, `CAE; XCH; CAE; XCH; TC` 9 and `exit_with`'s 7: 37, less the
+        // subs' 23.
+        (
+            Wcet::NoSubCode,
+            "function_call",
+            "timing: piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 37 > static 14",
+            Some("timing: piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 29 > static 10"),
+        ),
+        // From TESTW5's `LIMIT` back, through TESTW6's `EXTEND MP k6; EXTEND BZF i0.l10`, which
+        // falls through, to the `TC LIMIT` at `i0.l9`.
+        (
+            Wcet::NoFallThrough,
+            "saturate_and_wrap",
+            "timing: piece main i0.l7+3 (LIMIT return) → main i0.l9+1 (LIMIT call): measured 25 > static 24",
+            None,
+        ),
+        // `saturate(a + b)`'s `TS` skips its `TCF` into the first `TC LIMIT`: a way the analysis
+        // never took.
+        (
+            Wcet::NoTsSkip,
+            "saturate_and_wrap",
+            "timing: unknown piece main i0 (start) → main i0+70 (LIMIT call) (measured 141)",
+            Some("timing: unknown piece main i0 (start) → main i0+14 (LIMIT call) (measured 29)"),
+        ),
+        // LOW yields at its loop's head to HIGH, which woke from its wait.
+        (
+            Wcet::FreeYield,
+            "jobs_preempt",
+            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, SLEEPJOB return): measured 263 > static 0",
+            None,
+        ),
+        // `main`'s first `TC CLOCKNOW`, which the interface says costs 7.
+        (
+            Wcet::Cheaper(agc::runtime::Symbol::Clocknow),
+            "goto_waits",
+            "timing: piece main i0+12 (CLOCKNOW call) → main i0+13 (CLOCKNOW return): measured 7 > static 6",
+            Some("timing: piece main i0 (start, CLOCKNOW call) → main i0+1 (CLOCKNOW return): measured 7 > static 6"),
+        ),
+    ];
+    let full = std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full");
+    let mut wrong = Vec::new();
+    for (mutation, file, poisoned, unpoisoned) in cases {
+        let fails = if full { unpoisoned.unwrap_or(poisoned) } else { poisoned };
+        let relative = format!("tests/programs/{file}.moon");
+        let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
+        let options = moonshot::Options {
+            wcet_mutation: Some(mutation),
+            ..moonshot::Options::default()
+        };
+        match common::check_program_with(&format!("undercount-{file}"), &relative, &source, options) {
+            Ok(None) => return, // no yaAGC
+            Ok(Some(_)) => wrong.push(format!("{relative} passed with {mutation:?}")),
+            Err(e) => {
+                let first = e.lines().next().unwrap_or("");
+                if first != fails {
+                    wrong.push(format!("{relative} with {mutation:?} failed another way: {first}"));
+                }
             }
         }
     }

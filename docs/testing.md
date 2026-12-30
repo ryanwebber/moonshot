@@ -63,7 +63,22 @@ cargo test
 
   Each run prints the cycle at which it reached `EXIT` and writes it to
   `target/tmp/cycles/<name>.txt`. On failure the program's directory (assembly, listing, rope,
-  I/O log) is kept and its path printed, with the debugger transcript. Each program is also
+  I/O log) is kept and its path printed, with the debugger transcript.
+
+  Every run is also timed (`moonshot::timing`, timing.md 5.3). yaAGC logs each arrival at one
+  of the build's marks (each segment's start, loop head, runtime call and its return), and each
+  step between two marks of a job, less what counters and interrupts took, must take at most the
+  analysis's bound for that piece. A job's steps from a segment's start must take at most the
+  segment's WCET, and a yield to another job at most the yield's piece. A step the analysis
+  doesn't have fails, but for the ways out of a call that may not return. Marks after a run's
+  first restart aren't checked. Each run writes what it measured beside each bound to
+  `target/tmp/timing/programs/`, one file a run named for the program's path
+  (`tests-programs-restart-ex16_2-verified-restart1.json`), and `scripts/timing-coverage.sh`
+  lists the segments no run reached (`--pieces` for pieces and yields too).
+  `each_undercount_fails_a_program_where_pinned` builds a program with
+  `Options::wcet_mutation` undercounting one way, and checks the timing failure it pins.
+
+  Each program is also
   compiled twice, and the two outputs must be identical. Its runs are compiled with `--poison`
   (architecture 10): each body's entry writes `52525` over the workspace words not live there,
   so a word the overlay shared wrongly reads as poison; under `MOONSHOT_SWEEP=full` it's run

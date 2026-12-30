@@ -84,9 +84,21 @@ pub struct Options {
     /// overlay fails: only a build with the `mutation` feature has it.
     #[cfg(any(test, feature = "mutation"))]
     pub mutation: Option<layout::overlay::Mutation>,
+    /// Makes WCET's bounds wrong in one way on purpose, for the tests that show an undercount
+    /// fails a run (proposal timing, 8): only a build with the `mutation` feature has it.
+    #[cfg(any(test, feature = "mutation"))]
+    pub wcet_mutation: Option<analysis::wcet::Mutation>,
 }
 
 impl Options {
+    /// [`Options::wcet_mutation`], which a build without the feature never has.
+    fn wcet_mutation(&self) -> Option<analysis::wcet::Mutation> {
+        #[cfg(any(test, feature = "mutation"))]
+        return self.wcet_mutation;
+        #[cfg(not(any(test, feature = "mutation")))]
+        None
+    }
+
     /// [`Options::mutation`], which a build without the feature never has.
     fn mutation(&self) -> Option<layout::overlay::Mutation> {
         #[cfg(any(test, feature = "mutation"))]
@@ -222,6 +234,43 @@ impl Compilation {
         use syntax::index::Idx;
         let ids = self.timing.iter().flat_map(|t| t.marks.iter_enumerated());
         ids.map(|(id, _)| format!("{} {}\n", id.label(), id.index())).collect()
+    }
+
+    /// A mark's name in a timing failure: its body, its place as `--dump=lir` shows it, and why
+    /// it's there, as `main i3.bb0+2 (LIMIT call)`.
+    #[must_use]
+    pub fn mark_name(&self, id: analysis::wcet::MarkId) -> String {
+        let (Some(timing), Some(lir)) = (&self.timing, &self.lir) else {
+            return format!("{id:?}");
+        };
+        let mark = &timing.marks[id];
+        let kinds: Vec<String> = mark.kinds.iter().map(ToString::to_string).collect();
+        let body = self.interner.get(lir.instances[mark.at.instance].name);
+        format!("{body} {} ({})", mark.place(lir), kinds.join(", "))
+    }
+
+    /// A segment's name in a timing failure and the coverage file, the same in every build of
+    /// the program: `job MAIN, state main, dispatched`, `task READ`, `sub f`.
+    #[must_use]
+    pub fn segment_name(&self, id: analysis::wcet::SegmentId) -> String {
+        use analysis::wcet::SegmentKind;
+        let (Some(timing), Some(lir)) = (&self.timing, &self.lir) else {
+            return format!("{id:?}");
+        };
+        let s = &timing.segments[id];
+        let body = self.interner.get(lir.instances[s.start.instance].name);
+        match s.kind {
+            SegmentKind::State { job, how } => {
+                let job = lir
+                    .jobs
+                    .iter()
+                    .find(|j| j.row == job)
+                    .map_or("?", |j| self.interner.get(j.name));
+                format!("job {job}, state {body}, {}", report::how_text(how))
+            }
+            SegmentKind::Task(_) => format!("task {body}"),
+            SegmentKind::Sub => format!("sub {body}"),
+        }
     }
 
     /// Why WCET couldn't bound the program, under [`Options::mutation`]: empty otherwise, since
@@ -499,11 +548,11 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         c.overlay_errors = list;
     }
     // So does WCET: a loop it can't bound is a compiler bug too.
-    match analysis::wcet::analyse(&lir, interface::interface()) {
+    match analysis::wcet::analyse(&lir, interface::interface(), options.wcet_mutation()) {
         Ok(timing) => c.timing = Some(timing),
         Err(errors) => {
             let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
-            if options.mutation().is_none() {
+            if options.mutation().is_none() && options.wcet_mutation().is_none() {
                 panic!("compiler bug: WCET can't bound the program:\n  {}", list.join("\n  "));
             }
             c.timing_errors = list;

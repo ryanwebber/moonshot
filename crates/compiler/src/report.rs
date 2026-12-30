@@ -31,6 +31,7 @@ use crate::{
     types::Num,
 };
 
+pub(crate) use timing::how_text;
 pub use timing::{JobTiming, RUPT_LOCK, SegmentLine, TimingSection, worst};
 
 /// What one build of a program found.

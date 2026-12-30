@@ -17,11 +17,11 @@
 //
 //     Timing (MCT; 1 MCT = 11.72 µs):
 //       job MAIN
-//         state main, dispatched          3127 mct (36.6 ms)  dispatch 158 + 8 + 9 × 19 + 140 + ALARM 49 + 40 + AGREE 20 + 33 + AGREE 20 + 25 + 16 × 144 + 49 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
+//         state main, dispatched          3147 mct (36.9 ms)  dispatch 158 + 8 + 9 × 19 + 143 + ALARM 49 + 40 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 145 + 49 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
 //         state MAIN.start, dispatched     293 mct (3.43 ms)  dispatch 158 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
-//       sub isqrt                         4410 mct (51.7 ms)  26 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 25 + 16 × 256 + 12 + ALARM 49 + 8 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
-//       sub newton_step                    221 mct (2.59 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 17
-//       sub rate_limit                      24 mct (0.281 ms)  24
+//       sub isqrt                         4428 mct (51.9 ms)  26 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 257 + 12 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
+//       sub newton_step                    222 mct (2.60 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 18
+//       sub rate_limit                      25 mct (0.293 ms)  25
 //       sub $tests::exit_with                8 mct (0.094 ms)  8
 //       longest inhibited                  292 mct (3.42 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 158
 //       trusted:

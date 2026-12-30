@@ -138,6 +138,34 @@ pub enum MarkKind {
     Return(Symbol),
 }
 
+impl std::fmt::Display for MarkKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MarkKind::Start => f.write_str("start"),
+            MarkKind::Head => f.write_str("loop head"),
+            MarkKind::Call(s) => write!(f, "{s} call"),
+            MarkKind::Return(s) => write!(f, "{s} return"),
+        }
+    }
+}
+
+impl Mark {
+    /// Where it is as `--dump=lir` shows it: the label before it, and how many instructions on.
+    #[must_use]
+    pub fn place(&self, lir: &Lir) -> String {
+        let items = &lir.instances[self.at.instance].items[..=self.at.item];
+        let label = items.iter().rposition(|i| matches!(i, Item::Label(_)));
+        let after = |from: usize| items[from..].iter().filter(|i| matches!(i, Item::Insn { .. })).count() - 1;
+        match label.map(|l| (&items[l], l)) {
+            Some((Item::Label(label), l)) => match after(l) {
+                0 => label.to_string(),
+                n => format!("{label}+{n}"),
+            },
+            _ => format!("{}+{}", self.at.instance, after(0)),
+        }
+    }
+}
+
 impl MarkId {
     /// The mark's name in the assembly, an `EQUALS` of the instruction's place, and in yaAGC's
     /// mark file: `M` and seven hex digits.
@@ -178,11 +206,33 @@ impl Timing {
     }
 }
 
+/// An undercount made on purpose, for tests (proposal timing, 8): the bounds are wrong in that
+/// one way, so a run that takes the way must measure more than its bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mutation {
+    /// `CAE` costs 1, not 2.
+    CaeCostsOne,
+    /// A loop's round counts once, however many times it goes round.
+    NoLoopMultiplier,
+    /// A sub's code costs nothing.
+    NoSubCode,
+    /// A `BZF` or `BZMF` that falls through costs no more than one that jumps.
+    NoFallThrough,
+    /// A `TS` never skips.
+    NoTsSkip,
+    /// A yield costs nothing: neither its call nor the dispatch back.
+    FreeYield,
+    /// A runtime call costs an MCT less than the interface declares.
+    Cheaper(Symbol),
+}
+
 /// The time of each job segment, task run, sub and inhibited stretch of `lir`, with the runtime's
 /// costs `interface` declares, or why some loop can't be bounded.
-pub fn analyse(lir: &Lir, interface: &Interface) -> Result<Timing, Vec<VerifyError>> {
+/// `mutation` makes the bounds wrong on purpose, for tests.
+pub fn analyse(lir: &Lir, interface: &Interface, mutation: Option<Mutation>) -> Result<Timing, Vec<VerifyError>> {
     let graph = Graph::build(lir)?;
     let mut a = Analysis::new(lir, interface, &graph);
+    a.mutation = mutation;
     let timing = a.run();
     if a.errors.is_empty() { Ok(timing) } else { Err(a.errors) }
 }
@@ -307,6 +357,7 @@ struct Analysis<'a> {
     checked: HashSet<At>,
     dispatch: (Cost, Mct),
     errors: Vec<VerifyError>,
+    mutation: Option<Mutation>,
 }
 
 impl<'a> Analysis<'a> {
@@ -328,6 +379,7 @@ impl<'a> Analysis<'a> {
             checked: HashSet::new(),
             dispatch: (Cost::fixed(Mct::new(0)), Mct::new(0)),
             errors: Vec::new(),
+            mutation: None,
         };
         let cost = interface.dispatch().path.clone();
         let at = a.at(&cost);
@@ -542,6 +594,9 @@ impl<'a> Analysis<'a> {
             .filter(|&&(_, e)| {
                 !matches!(e, Edge::Call(s) if self.interface.call(s).is_some_and(|c| c.behaviour == Behaviour::Sleeps))
             })
+            .filter(|&&(_, e)| {
+                !(matches!(e, Edge::Skip(_)) && self.mutation == Some(Mutation::NoTsSkip) && self.insn(n).0 == Op::Ts)
+            })
             .map(|&(v, e)| (v, base.clone().then(&self.edge(e, Part::Path)).mct))
             .collect()
     }
@@ -552,6 +607,17 @@ impl<'a> Analysis<'a> {
         let Some(mut path) = self.solve(&region) else {
             return (None, region.woken);
         };
+        if self.mutation == Some(Mutation::NoLoopMultiplier) {
+            let once = path.steps.iter().map(|step| match step {
+                WorstStep::Loop { each, round, .. } => WorstStep::Loop {
+                    back_edges: 1,
+                    each: *each,
+                    round: round.clone(),
+                },
+                step => step.clone(),
+            });
+            path = once.fold(Path::default(), Path::with);
+        }
         if let SegmentKind::State {
             how: Start::Dispatched | Start::Woken(_),
             ..
@@ -590,17 +656,26 @@ impl<'a> Analysis<'a> {
 
     /// What node `n` costs itself: nothing for a call with a cost, which counts its `TC`.
     fn code(&self, n: NodeId) -> Path {
-        match self.call(n) {
-            Some((_, c)) if c.cost.is_some() => Path::default(),
-            _ => Path::code(self.insn(n).0.cost()),
+        let (op, _) = self.insn(n);
+        match (self.call(n), self.mutation) {
+            (Some((_, c)), _) if c.cost.is_some() => Path::default(),
+            (_, Some(Mutation::CaeCostsOne)) if op == Op::Cae => Path::code(1),
+            (_, Some(Mutation::NoSubCode)) if self.lir.instances[self.graph.nodes[n].instance].kind == BodyKind::Sub => {
+                Path::default()
+            }
+            _ => Path::code(op.cost()),
         }
     }
 
     /// What call `s` costs when it comes back, or for one that leaves, to the scheduler.
     fn cost(&self, s: Symbol, part: Part) -> Mct {
-        match self.interface.call(s).and_then(|c| c.cost.as_ref()) {
+        let cost = match self.interface.call(s).and_then(|c| c.cost.as_ref()) {
             Some(CostShape::Call(cost) | CostShape::ReturnsOrLeaves { ret: cost, .. }) => self.at(part.of(cost)),
             None => Mct::new(0),
+        };
+        match self.mutation {
+            Some(Mutation::Cheaper(cheaper)) if cheaper == s => Mct::new(cost.get().saturating_sub(1)),
+            _ => cost,
         }
     }
 
@@ -620,10 +695,12 @@ impl<'a> Analysis<'a> {
         let call = |s| Path::default().with(WorstStep::Call(s, self.cost(s, part)));
         match e {
             Edge::Next | Edge::Jump | Edge::Skip(_) => Path::default(),
+            Edge::NotTaken if self.mutation == Some(Mutation::NoFallThrough) => Path::default(),
             Edge::NotTaken => Path::code(1),
             Edge::Save => call(Symbol::Save),
             Edge::Saved => call(Symbol::Swreturn),
             Edge::Call(s) => match self.interface.call(s).map(|c| c.behaviour) {
+                Some(Behaviour::Yields) if self.mutation == Some(Mutation::FreeYield) => Path::default(),
                 Some(Behaviour::Yields) => call(s).with(WorstStep::Dispatch(self.dispatch(part))),
                 _ => call(s),
             },

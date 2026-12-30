@@ -234,7 +234,7 @@ sub twice(n: int) -> int {
 
 /// `second`: `CAE; XCH; TC` 5 into `twice`'s copy, whose `EXTEND QXCH; CAE; AD; TS` 9 can
 /// overflow onto `LIMIT` and `CHKFAIL`, which ends MAIN: the sub's entry isn't the end of the
-/// segment. On its own, the sub's `CHKFAIL` comes back: `CAE; XCH; EXTEND QXCH; RETURN` 8 more.
+/// segment. On its own, the sub's `CHKFAIL` comes back: `CAE; XCH; EXTEND QXCH; RETURN` 9 more.
 #[test]
 fn a_sub_is_part_of_its_caller() {
     let c = compiled(SUB);
@@ -242,7 +242,7 @@ fn a_sub_is_part_of_its_caller() {
     assert_eq!(second.wcet, Mct::new(158 + 14 + 13 + 2 + 60));
     let twice = segment(&c, "twice");
     assert_eq!(twice.kind, SegmentKind::Sub);
-    assert_eq!(twice.wcet, Mct::new(9 + 13 + 2 + 60 + 8));
+    assert_eq!(twice.wcet, Mct::new(9 + 13 + 2 + 60 + 9));
 }
 
 /// `main`'s goto: `CAF; XCH; INHINT` 5, `OWNWORD`, `CAF` 2 and `SAVE`, its routine `CAE; XCH;
@@ -305,7 +305,7 @@ fn mutated(source: &str, change: impl FnOnce(&mut LirBody)) -> Vec<String> {
     let i = instance(&c, "main");
     let lir = c.lir.as_mut().unwrap();
     change(&mut lir.instances[i]);
-    match analyse(lir, interface()) {
+    match analyse(lir, interface(), None) {
         Ok(_) => panic!("the change wasn't caught"),
         Err(errors) => errors.iter().map(ToString::to_string).collect(),
     }

@@ -66,7 +66,8 @@ pub enum Op {
     Inhint,
     /// Allow interrupts again.
     Relint,
-    /// Return to the address in Q (`TC Q`).
+    /// Return to the address in Q (`TC Q`). It costs 2 MCT: the `TC` to Q runs Q, the return
+    /// address, as a `TC` to it.
     Return,
 }
 
@@ -219,7 +220,8 @@ impl Op {
     #[must_use]
     pub fn cost(self) -> u32 {
         let base = match self {
-            Op::Bzf | Op::Bzmf | Op::Noop | Op::Inhint | Op::Relint | Op::Return | Op::Tc | Op::Tcf => 1,
+            Op::Bzf | Op::Bzmf | Op::Noop | Op::Inhint | Op::Relint | Op::Tc | Op::Tcf => 1,
+            Op::Return => 2,
             Op::Ad
             | Op::Ads
             | Op::Ca

@@ -1,3 +1,5 @@
+pub mod timing;
+
 use std::{fmt, path::Path};
 
 use anyhow::Context;

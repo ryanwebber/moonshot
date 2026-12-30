@@ -3,8 +3,7 @@
 
 use std::{path::Path, sync::OnceLock};
 
-use compiler::layout::overlay::Mutation;
-use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
+use harness::{CompileOutcome, Diagnostic, Marks, Observation, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
 use moonshot::Compilation;
 
 pub const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -72,24 +71,20 @@ pub fn oracle() -> Option<&'static YaAgc> {
 /// On a failed run the program's directory (assembly, listing, rope, I/O log) is kept, and the
 /// error says where.
 pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<Observation>, String> {
-    check_program_with(name, relative, source, None)
+    check_program_with(name, relative, source, moonshot::Options::default())
 }
 
-/// [`check_program`], with the overlay laid out wrong in the way `mutation` says, in every build
-/// it makes (memory.md 5).
+/// [`check_program`], with `options` under every build it makes: a mutation (memory.md 5, proposal
+/// timing 8) breaks each the same way.
 pub fn check_program_with(
     name: &str,
     relative: &str,
     source: &str,
-    mutation: Option<Mutation>,
+    options: moonshot::Options,
 ) -> Result<Option<Observation>, String> {
     let path = Path::new(REPO_ROOT).join(relative);
     let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
 
-    let options = moonshot::Options {
-        mutation,
-        ..moonshot::Options::default()
-    };
     let compilation = moonshot::compile_source(relative, source, options);
     let again = moonshot::compile_source(relative, source, options);
     if compilation.assembly() != again.assembly() {
@@ -97,9 +92,9 @@ pub fn check_program_with(
     }
 
     let compiled = outcome(&compilation);
-    let Some(assembly) = plan.check_compile(&compiled)? else {
+    if plan.check_compile(&compiled)?.is_none() {
         return Ok(None);
-    };
+    }
 
     let Some(oracle) = oracle() else {
         eprintln!("{name}: skipped: {SKIP_AGC_ENV}=1 and this program runs on yaAGC");
@@ -107,36 +102,54 @@ pub fn check_program_with(
     };
 
     let script = plan.script().expect("a program that compiles has a script");
-    let run_checked =
-        |name: &str, assembly: &str, script: &Script, usage: &[(u8, u32)], check: &dyn Fn(&Observation) -> Result<(), String>| {
-            let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
-            oracle
-                .toolchain
-                .assemble(assembly, &dir, name)
-                .map_err(|e| format!("{e:#}"))
-                .and_then(|rope| {
-                    // Placement sized each bank as yaYUL fills it: a bank it got wrong could overflow
-                    // with no error from yaYUL.
-                    let assembled = rope.fixed_usage();
-                    if assembled != usage {
-                        let differ: Vec<String> = assembled
-                            .iter()
-                            .zip(usage)
-                            .filter(|(a, b)| a != b)
-                            .map(|((bank, words), (_, expected))| {
-                                format!("bank {bank:02o}: {words} words, placement said {expected}")
-                            })
-                            .collect();
-                        return Err(format!("fixed memory isn't as placement counted it: {}", differ.join("; ")));
-                    }
-                    oracle.run(&rope, script).map_err(|e| format!("{e:#}"))
-                })
-                .and_then(|observation| {
-                    check(&observation).map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))?;
-                    Ok(observation)
-                })
-                .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
-        };
+    // Every run logs its marks, and checks them against the bounds (proposal timing, 5.3).
+    // Its coverage files are named for its path: examples and tests share names.
+    let program = relative.trim_end_matches(".moon").replace('/', "-");
+    // A mutated build's bounds are wrong on purpose: its runs leave no coverage.
+    let mutated = options.mutation.is_some() || options.wcet_mutation.is_some();
+    let run_checked = |run: &str, c: &Compilation, script: &Script, check: &dyn Fn(&Observation) -> Result<(), String>| {
+        let name = &format!("{name}{run}");
+        let assembly = c.assembly().expect("a program that runs compiled");
+        let usage = c.fixed_usage();
+        let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
+        oracle
+            .toolchain
+            .assemble(assembly, &dir, name)
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|rope| {
+                let file = rope.path.with_file_name("marks.txt");
+                std::fs::write(&file, c.mark_file()).map_err(|e| format!("writing {}: {e}", file.display()))?;
+                let script = script.clone().marked(Marks {
+                    file,
+                    word: Some(moonshot::timing::MARK_WORD.to_string()),
+                });
+                // Placement sized each bank as yaYUL fills it: a bank it got wrong could overflow
+                // with no error from yaYUL.
+                let assembled = rope.fixed_usage();
+                if assembled != usage {
+                    let differ: Vec<String> = assembled
+                        .iter()
+                        .zip(&usage)
+                        .filter(|(a, b)| a != b)
+                        .map(|((bank, words), (_, expected))| {
+                            format!("bank {bank:02o}: {words} words, placement said {expected}")
+                        })
+                        .collect();
+                    return Err(format!("fixed memory isn't as placement counted it: {}", differ.join("; ")));
+                }
+                oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))
+            })
+            .and_then(|observation| {
+                check(&observation).map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))?;
+                let measured = moonshot::timing::check(c, &observation).map_err(|e| format!("timing: {e}"))?;
+                if !mutated {
+                    let run = format!("{program}{run}");
+                    coverage(&run, &moonshot::timing::coverage(c, &run, &measured))?;
+                }
+                Ok(observation)
+            })
+            .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
+    };
     // The runs are poisoned (memory.md 5): a word the overlay gave two owners that one still
     // needed reads as poison. Poisoning adds code, so placement can make a different call far,
     // which gives its return address two words and lays the overlay out another way: then the
@@ -144,23 +157,12 @@ pub fn check_program_with(
     // `MOONSHOT_SWEEP=full` it always does.
     let poisoned = moonshot::compile_source(relative, source, moonshot::Options { poison: true, ..options });
     if poisoned.frames() != compilation.frames() || std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full") {
-        run_checked(
-            &format!("{name}-unpoisoned"),
-            assembly,
-            &script,
-            &compilation.fixed_usage(),
-            &|o| plan.check_run(o),
-        )?;
+        run_checked("-unpoisoned", &compilation, &script, &|o| plan.check_run(o))?;
     }
-    let usage = poisoned.fixed_usage();
-    let assembly = poisoned
-        .assembly()
-        .ok_or_else(|| format!("didn't compile with --poison:\n{}", poisoned.render_diagnostics()))?;
-    let run_with = |name: &str, assembly: &str, script: &Script, check: &dyn Fn(&Observation) -> Result<(), String>| {
-        run_checked(name, assembly, script, &usage, check)
-    };
-    let run = |name: &str, assembly: &str| run_with(name, assembly, &script, &|o| plan.check_run(o));
-    let observation = run(name, assembly)?;
+    if poisoned.assembly().is_none() {
+        return Err(format!("didn't compile with --poison:\n{}", poisoned.render_diagnostics()));
+    }
+    let observation = run_checked("", &poisoned, &script, &|o| plan.check_run(o))?;
 
     // Restart tests (semantics 16.6): a run for each `restart-at:`, with its GOJAM.
     let CompileOutcome::Compiled { points, .. } = outcome(&poisoned) else {
@@ -168,7 +170,7 @@ pub fn check_program_with(
     };
     let restarts = plan.restart_scripts(&points).map_err(|e| format!("{relative}: {e}"))?;
     for (i, (restart, script)) in restarts.iter().enumerate() {
-        run_with(&format!("{name}-restart{i}"), assembly, script, &|o| {
+        run_checked(&format!("-restart{i}"), &poisoned, script, &|o| {
             plan.check_restart(restart, o)
         })?;
     }
@@ -182,18 +184,12 @@ pub fn check_program_with(
         verify_analyses: true,
         spread_banks: true,
         poison: true,
-        mutation,
+        ..options
     };
     // Its restart tests run spread too: a GOJAM between banks, and the resume tables and save
     // routines away from the code they go to.
     let verified = moonshot::compile_source(relative, source, options);
-    let verified_usage = verified.fixed_usage();
-    let CompileOutcome::Compiled {
-        assembly: verified,
-        points,
-        ..
-    } = outcome(&verified)
-    else {
+    let CompileOutcome::Compiled { points, .. } = outcome(&verified) else {
         return Err(format!(
             "didn't compile with --verify-analyses --poison:\n{}",
             verified.render_diagnostics()
@@ -205,20 +201,30 @@ pub fn check_program_with(
             compiler::alarm::ANALYSIS_WRONG
         )
     };
-    run_checked(&format!("{name}-verified"), &verified, &script, &verified_usage, &|o| {
-        plan.check_run(o)
-    })
-    .map_err(wrong)?;
+    run_checked("-verified", &verified, &script, &|o| plan.check_run(o)).map_err(wrong)?;
     let restarts = plan.restart_scripts(&points).map_err(|e| format!("{relative}: {e}"))?;
     for (i, (restart, script)) in restarts.iter().enumerate() {
-        run_checked(
-            &format!("{name}-verified-restart{i}"),
-            &verified,
-            script,
-            &verified_usage,
-            &|o| plan.check_restart(restart, o),
-        )
+        run_checked(&format!("-verified-restart{i}"), &verified, script, &|o| {
+            plan.check_restart(restart, o)
+        })
         .map_err(wrong)?;
     }
     Ok(Some(observation))
+}
+
+/// Where each run's timing coverage goes, a directory for each test binary (proposal timing, 5.5):
+/// `scripts/timing-coverage.sh` lists what no run reached.
+pub const COVERAGE_DIR: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/timing/", env!("CARGO_CRATE_NAME"));
+
+/// Writes run `name`'s coverage file. The first of a test binary's runs empties the directory, so
+/// it holds one test run's.
+fn coverage(name: &str, json: &str) -> Result<(), String> {
+    static EMPTIED: OnceLock<()> = OnceLock::new();
+    let dir = Path::new(COVERAGE_DIR);
+    EMPTIED.get_or_init(|| {
+        let _ = std::fs::remove_dir_all(dir);
+    });
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join(format!("{name}.json")), json))
+        .map_err(|e| format!("writing timing coverage to {}: {e}", dir.display()))
 }
