@@ -47,8 +47,14 @@ jobs:
           set -o pipefail
           cargo test --locked 2>&1 | tee test.log || {
             # Surface the failures as annotations, which are readable without log access. A step shows
-            # at most 10: the panics with their messages first, and not the passing tests whose names match.
-            { grep -A3 panicked test.log; grep -E "FAILED|^error|signal" test.log; } | grep -v -e " \.\.\. ok$" -e "^--$" | head -10 | sed "s/^/::error::/"
+            # at most 10: one for each panic, with its message and transcript, then the summary lines.
+            {
+              awk '/panicked at/ { if (b) print b; b = $0; n = 0; next }
+                   b && (/^test / || /^failures:/ || /^---- / || n == 60) { print b; b = ""; next }
+                   b { b = b "%0A" $0; n++ }
+                   END { if (b) print b }' test.log
+              grep -E "^error|signal" test.log
+            } | head -10 | sed "s/^/::error::/"
             exit 1
           }
 
@@ -78,6 +84,14 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked 2>&1 | tee test.log || {
-            { grep -A3 panicked test.log; grep -E "FAILED|^error|signal" test.log; } | grep -v -e " \.\.\. ok$" -e "^--$" | head -10 | sed "s/^/::error::/"
+            # Surface the failures as annotations, which are readable without log access. A step shows
+            # at most 10: one for each panic, with its message and transcript, then the summary lines.
+            {
+              awk '/panicked at/ { if (b) print b; b = $0; n = 0; next }
+                   b && (/^test / || /^failures:/ || /^---- / || n == 60) { print b; b = ""; next }
+                   b { b = b "%0A" $0; n++ }
+                   END { if (b) print b }' test.log
+              grep -E "^error|signal" test.log
+            } | head -10 | sed "s/^/::error::/"
             exit 1
           }
