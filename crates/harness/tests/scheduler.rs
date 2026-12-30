@@ -597,8 +597,9 @@ fn select_abort_script() -> Script {
 }
 
 /// A save that a GOJAM catches in its select and that then escalates leaves no row of the old
-/// program running: the abort path drops the save, and finishes the select SELPROG names before
-/// it selects the staged program (here none, as SAFE is an abort program). Each select's walk
+/// program running, nor the root it ends: the abort path finishes the select SELPROG names while
+/// MAIN, which both programs list, still runs, so the select doesn't start it again; then it drops
+/// the save, ends MAIN and selects the staged program (here none, as SAFE is an abort program). Each select's walk
 /// hits SELJROW three times, rows 3 to 1; PROGINIT's are hits 1-3, and the GOJAMs land at row 2,
 /// after the save's select has started NEW and before it stops OLD.
 #[test]
@@ -636,12 +637,13 @@ fn a_gojam_in_an_escalation_in_a_select_still_stops_the_old_rows() {
 }
 
 /// A job's slot size is its row's: a 16-word slot keeps the whole core set across a switch, so
-/// MAIN reads back its own 5s after JOB2, with a 6-word slot, wrote 7s over them.
+/// MAIN reads back its own 5s after JOB2, with a 6-word slot, wrote 7s over them; and JOB2's
+/// switches copy 6 words, so the 3s in the words after its slot stay.
 #[test]
 fn a_16_word_slot_keeps_the_core_set_across_a_switch() {
-    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &["SUM", "RAN2"]), &FAILREGS);
+    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &["SUM", "RAN2", "GSUM"]), &FAILREGS);
     let Some(observation) = run("jobs-core", &script) else {
         return;
     };
-    ended_with(&observation, 0, &[("RAN2", 1..=1), ("SUM", 50..=50)], [0, 0, 0]).unwrap();
+    ended_with(&observation, 0, &[("RAN2", 1..=1), ("SUM", 50..=50), ("GSUM", 30..=30)], [0, 0, 0]).unwrap();
 }

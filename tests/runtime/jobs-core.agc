@@ -2,7 +2,8 @@
 # PROGINIT starts JOB2, which outranks MAIN and sleeps 1 cs. MAIN, with a 16-word slot, writes 5
 # in each word of the core set JOBOUT copies (MPAC to MPAC +7 and the PUSHLOC pair) and yields
 # until JOB2 has run. JOB2, with a 6-word slot, wakes, writes 7 in each, and ends. MAIN resumes
-# with its own words back: SUM, their sum, is 50.
+# with its own words back: SUM, their sum, is 50. GUARD, the 10 words after JOB2's slot, holds
+# the 3s PROGINIT wrote, which a 6-word slot copied as 16 words would overwrite: GSUM is 30.
 
 $runtime/runtime.agc
 
@@ -19,6 +20,9 @@ JSAVE		ERASE	+2
 JCOUNT		ERASE	+1
 SLOT1		ERASE	+15D
 SLOT2		ERASE	+5
+GUARD		ERASE	+9D
+GIDX		ERASE
+GSUM		ERASE
 DUE		ERASE	+1
 RAN2		ERASE
 SUM		ERASE
@@ -61,7 +65,14 @@ TASKPER		EQUALS
 RT1		2CADR	MAIN
 RT2		2CADR	JOB2
 
-PROGINIT	TC	JOBSTART
+PROGINIT	CAF	NINE
+GFILL		TS	GIDX
+		CAF	THREE
+		INDEX	GIDX
+		TS	GUARD
+		CCS	GIDX
+		TCF	GFILL
+		TC	JOBSTART
 		DEC	2
 		TCF	SWRETURN
 
@@ -96,7 +107,18 @@ MAINWAIT	CCS	NEWJOB
 		AD	PUSHLOC
 		AD	PUSHLOC	+1
 		TS	SUM
+		CAF	NINE
+		TS	GIDX
+		CAF	ZERO
+GADD		INDEX	GIDX
+		AD	GUARD
+		TS	GSUM
+		CCS	GIDX
+		TCF	GNEXT
 		TC	ENDOFJOB
+GNEXT		TS	GIDX
+		CA	GSUM
+		TCF	GADD
 
 JOB2		INHINT
 		CAF	ZERO

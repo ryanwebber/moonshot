@@ -388,8 +388,10 @@ new program's abort program: the save is dropped, and the abort's `SELECTP` sets
 the abort program, so all that's left of the half-done select is which abort program it chose.
 When the new program is itself an abort program, the abort selects nothing more, so first it
 finishes the select the save had under way: `SELRET` is nonzero from before `SELECTP` writes
-`SELPROG` until its walk ends, and while it is, `ABTFIN` calls `SELECTP` on `SELPROG`. No row
-outside the selected program runs after a dropped select (tests/runtime/jobs-selabort.agc).
+`SELPROG` until its walk ends, and while it is, `ABTFIN` calls `SELECTP` on `SELPROG`. It does so
+before it ends the root, which still runs then, so a select that lists the root doesn't start it
+again. No row outside the selected program runs after a dropped select, and the root stays ended
+(tests/runtime/jobs-selabort.agc).
 An abort while an abort program is selected keeps the selection and ends only the root that failed, so a failure in
 an abort program's own job leaves PROG lit, the abort program selected and, unless another of its
 roots runs, nothing running; E0916 keeps the abort job from failing in a way the compiler can see.

@@ -376,8 +376,9 @@ The compiler **assumes**, and says so in the report's trusted list (semantics 12
     that GOJAM. *As built (4m-3):* `ABTFIN` re-applies it only when a select was under way,
     which `SELRET` (`SELECTP`'s return) says: set before `SELPROG` is written, cleared when the
     walk ends. Re-applying with no select under way would start the selected program's ended
-    rows, the aborting root among them if it's listed. tests/runtime/jobs-selabort.agc is that
-    GOJAM, with a sweep from the escalation on;
+    rows, the aborting root among them if it's listed; for the same reason it finishes the select
+    before it ends the root. tests/runtime/jobs-selabort.agc is that GOJAM, its root listed in
+    both programs, with a sweep from the escalation on;
   - the runtime writes a slot only here: `JOBIN`/`JOBOUT` the running job's core set; `ENDROW`
     (from `SELECTP`, `JOBSTOP` and the abort path) an ended row's `JWORD`, `JCOUNT`, `SLARMED`,
     and its wake entry's link through `TMRUNLK`; `JOBSLEEP`/`SLEEPJOB` the sleeping row's wake

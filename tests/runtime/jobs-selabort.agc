@@ -1,6 +1,6 @@
 # A save that a GOJAM catches in its select, and that escalates, leaves no row of the old program
-# running. PROGINIT selects P1, which starts OLD; MAIN, in no program and the highest priority,
-# selects SAFE (an abort program, so the abort selects nothing more) in its save routine. The
+# running, nor the root it ends. PROGINIT selects P1, which starts OLD; MAIN, in both programs
+# and the highest priority, selects SAFE (an abort program, so the abort selects nothing more) in its save routine. The
 # test GOJAMs each select in the save after it starts NEW and before it stops OLD; past RSTLIMIT
 # (3) restarts the abort path ends MAIN with alarm 1110, dropping the save, and finishes the
 # select SELPROG names: OLD is stopped before it runs, and NEW runs.
@@ -63,7 +63,7 @@ PROGBIT		OCT	0
 PROGABT		DEC	0
 		DEC	3		# SAFE'S ROW + 1.
 		DEC	0		# AN ABORT PROGRAM.
-JOBPRGS		OCT	0		# MAIN: NONE.
+JOBPRGS		OCT	3		# MAIN: P1 AND SAFE.
 		OCT	1		# OLD: P1.
 		OCT	2		# NEW: SAFE.
 TASKPRGS	EQUALS
