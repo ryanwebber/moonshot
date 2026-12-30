@@ -325,10 +325,20 @@ always interfere, so a body's own parameters and temporaries never share with ea
 bodies' parts interfere when a chain joins them or one names the other's part, which is how a save
 keeps its inputs from the target's parameters. A capture, a slot in any body's `in_place` list
 (arm captures, the handed-on `$site`), interferes with everything in its context rather than only
-with what can run while it's live. Rules 3 and 5 are 4m-3: each job context has a region of its
-own, and the verifier refuses any word shared across contexts, since it doesn't yet model a job
-switch; it computes no classes either, only liveness, which is all rules 1, 2 and 4 need. 4m-3
-adds both, with the yield-live mutation.
+with what can run while it's live.
+
+*As built (4m-3):* rules 3 and 5, still at body granularity, and in one greedy pass over every
+context rather than a region each. Rule 3's transient words are the parts of yield-free subs
+(4.4): a sub in a job whose body and everything it calls have no `CHANG1`, `SLEEPJOB`, save,
+restart point or capture. Two such parts of jobs that run together don't interfere; a state's
+parts, and a yielding sub's, interfere with everything in the other job, though liveness would let
+some of their temporaries share. Rule 5 overlays only workspaces: the slot's core words and the
+staging words keep words of their own (see below). A job whose workspace words another context's
+code names, as a task's `$core::*` naming a job's word does, is treated as running with every job.
+The verifier models a job switch: two jobs' shared words are refused if either is live across a
+yield (after a `CHANG1` or `SLEEPJOB`) or where a restart resumes, and, for jobs no program lists
+together, if either is live at its job's start, the only place a row a select stopped begins
+again. It still computes no classes, only liveness.
 
 Only workspaces, the parts in `FRAMES`, are overlaid, and only they are verified. Everything else
 the compiler allocates has words of its own that nothing shares: module-level `var`s and their
@@ -422,6 +432,10 @@ copy per job (decision 8.7).
 
 States are never shared: their parameters are restart-live per job.
 
+*As built (4m-3):* the copies' words are shared (rule 3), the copies aren't: each job still has its
+own copy of a yield-free sub's code, so merging them would save only fixed memory, and it waits
+until fixed memory is short.
+
 ### 4.5 The slot
 
 A job's 16-word slot is 47% of today's program erasable. Its core set (12 words: `MPAC` to
@@ -488,9 +502,9 @@ tests/programs/restart/; those not there today move or get a swept twin.
 | a job's states share a union (rule 1) | verifier | arm_swaps, ex16_6, goto_swaps, swept |
 | captures (rule 1, 2) | verifier | exits_hand_on with a target that calls a sub with temporaries, swept |
 | subs along the call graph (rule 2) | verifier; call graph acyclic | call_chain, and a chain whose callee could take a caller's live temporary, swept |
-| transients across jobs (rule 3) | verifier | two jobs calling one yield-free sub, each holding a yield-live temporary across a loop-head yield, swept |
+| transients across jobs (rule 3) | verifier | two jobs calling one yield-free sub, each holding a yield-live temporary across a loop-head yield (overlay_transients), swept |
 | interrupt context (rule 4) | verifier | a task pre-empting a job inside a sub with temporaries, swept; a task writing a var, its working copy a save input, swept; task_check_abort moved to restart/, an abort from the interrupt context, swept |
-| across programs (rule 5) | verifier; runtime contract | select_once, abort_once, and select_stops moved to restart/: a select and an abort between overlaid jobs, one asleep |
+| across programs (rule 5) | verifier; runtime contract | select_once, abort_once, and select_stops moved to restart/: a select and an abort between overlaid jobs, one asleep; overlay_programs, swept |
 | slot size (4.5) | LIR verifier: nothing live in A, L, Q or `MPAC` at a basic-code switch | a multi-job program whose jobs use `MPAC`-based intrinsics either side of a yield |
 | save routines set `EBANK` (4.6) | LIR verifier | a job outside E3, swept |
 
@@ -515,12 +529,15 @@ with tests of their own.
 every run and sweep. It poisons every word of a workspace not live at the body's entry, shared or
 not, which costs two instructions a word: the differential test sizes its programs poisoned.
 
-*As built (4m-2):* `Options::mutation` (`layout::overlay::Mutation`) has four of the mutations:
-`ParamToTemporary`, `SaveInputToTarget`, `CaptureToSub` and `TaskOverJob`; the yield-live one is
-4m-3's, with rule 3. With a mutation set the verifier still runs, and its errors go to
+*As built (4m-2, 4m-3):* `Options::mutation` (`layout::overlay::Mutation`) has six of the mutations:
+`ParamToTemporary`, `SaveInputToTarget`, `CaptureToSub`, `TaskOverJob`, `JobOverJob` (two jobs in
+programs share words as if no program listed both, rule 5) and `YieldLiveOverJob` (every job part
+counts as a yield-free sub's, rule 3). With a mutation set the verifier still runs, and its errors go to
 `Compilation::overlay_errors` instead of failing the build. The table's programs are
 `restart/overlay_restart_rule`, `overlay_save_inputs`, `overlay_captures`, `overlay_call_chain`
-and `overlay_task_in_sub`, all swept, and `the_overlay_s_rules_each_fail_a_program_broken`
+`overlay_task_in_sub`, `overlay_programs` (P63's two jobs, one asleep, as P64's job takes their
+words) and `overlay_transients` (two jobs calling one yield-free sub, each holding a tag across its
+waits), all swept, and `the_overlay_s_rules_each_fail_a_program_broken`
 (crates/moonshot/tests/programs.rs) checks each mutation against its program. Poisoned, every
 mutation fails without a GOJAM, the restart rule's too: its temporary's poison goes into the
 parameter's word. So that one is also swept unpoisoned, where its undisturbed run passes and the
@@ -564,6 +581,15 @@ Erasable: 49 of 626 words, 88 before overlay (−44%): 10 in workspaces, 20 for 
 
 The JSON has `before_overlay`, and `states` and `subs` for each root. There's no "saved by" line
 yet; E0818's note gives the workspaces' words before overlay.
+
+*As built (4m-3):* a line for each program with jobs gives its jobs' workspace words and how many
+of them it shares with jobs it doesn't list, the words the overlay across programs saves:
+
+```
+  program P63 (BRAKING): 10 words in workspaces, 8 of them shared with jobs it doesn't list
+```
+
+The JSON has the same as `by_program`, each with `program`, `jobs`, `workspaces` and `shared`.
 
 ## 7. Order, and what else changes
 

@@ -17,21 +17,36 @@
 //!
 //! So a job's states share one union (rule 1), and so do subs no chain joins. The interrupt
 //! context, which every task shares, is one context: its tasks run one at a time to their end,
-//! and overlay as a job's states do. Each context has a region of its own (rule 4; rules 3 and 5,
-//! across jobs, are step 4m-3).
+//! and overlay as a job's states do.
 //!
-//! Parts take offsets greedily, largest first, each the lowest offset clear of every part it
-//! interferes with that is placed already (architecture 5.8): deterministic, in instance order on
-//! ties.
+//! Parts of different contexts interfere unless the rules below let them share:
+//! - a task's part never shares a job's (rule 4): an interrupt can come between any two of a
+//!   job's instructions;
+//! - two jobs can share words if they never run together (rule 5): both are in programs and no
+//!   program lists both. A select stops the rows the new program doesn't list before the save
+//!   that applies it returns, and a start of a job the selected program doesn't list is refused,
+//!   while a job in no program can run in any. An ended row's workspace holds nothing a start
+//!   reads, since a job begins at its start state, which has no parameters;
+//! - two jobs that run together can share the parts of yield-free subs (rule 3): a sub that
+//!   nothing it reaches yields, saves or captures holds values only between its call and its
+//!   return, and lowering copies the arguments in right before the call and the result out right
+//!   after, so no switch to another job falls while they're held.
+//!
+//! A job whose words another context's code names (a task's `$core::*` on a job's word, say)
+//! shares nothing with other jobs.
+//!
+//! Parts take offsets greedily, largest first and yield-free subs' last, each the lowest offset
+//! clear of every part it interferes with that is placed already (architecture 5.8):
+//! deterministic, in body and instance order on ties.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use agc::isa::Op;
+use agc::{isa::Op, runtime::Symbol};
 use syntax::index::IndexVec;
 
 use super::{Frames, Workspace, frame_parts};
 use crate::{
-    lir::{Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, SlotUse},
+    lir::{Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, ProgramRow, Row, SlotUse},
     mir::{BodyId, BodyKind, Mir, SlotId},
 };
 
@@ -47,8 +62,13 @@ pub enum Mutation {
     /// Each context's first capture shares its words with the first temporary of a sub in that
     /// context (captures).
     CaptureToSub,
-    /// The interrupt context's region starts where the first job's does (rule 4).
+    /// Tasks' parts don't interfere with jobs' (rule 4).
     TaskOverJob,
+    /// Two jobs both in programs share words as if no program listed both (rule 5).
+    JobOverJob,
+    /// Every job part counts as a yield-free sub's, so jobs that run together share words their
+    /// yields hold (rule 3).
+    YieldLiveOverJob,
 }
 
 /// What the allocator needs from MIR: the slots arms read in place (crate::mir::Body::in_place).
@@ -66,6 +86,8 @@ struct Part {
     slot: FrameSlot,
     words: u32,
     pinned: bool,
+    /// A yield-free sub's: it holds a value only between a call and its return (rule 3).
+    transient: bool,
 }
 
 impl Frames {
@@ -88,6 +110,13 @@ impl Frames {
                 }
             }
         }
+        let context = |id: InstanceId| lir.instances[id].context;
+        let crossing: HashSet<InstanceId> = named
+            .iter()
+            .filter(|&&(owner, _, namer)| context(owner) != context(namer))
+            .flat_map(|&(owner, _, namer)| [owner, namer])
+            .collect();
+        let transient = transient(lir, &reach, captures, &crossing);
         let mut contexts: BTreeMap<Context, Vec<Part>> = BTreeMap::new();
         for (id, body) in lir.instances.iter_enumerated() {
             for (slot, words) in frame_parts(&body.frame).filter(|&(_, words)| words > 0) {
@@ -98,58 +127,132 @@ impl Frames {
                     slot,
                     words: u32::from(words),
                     pinned,
+                    transient: transient[id] || mutation == Some(Mutation::YieldLiveOverJob),
                 });
             }
         }
-        let interferes = |p: &Part, q: &Part| {
-            p.pinned
-                || q.pinned
-                || on_chain(p.instance, q.instance)
-                || named.contains(&(p.instance, p.slot, q.instance))
-                || named.contains(&(q.instance, q.slot, p.instance))
+        let together = together(lir, &named, mutation);
+        let interferes = |p: &Part, q: &Part| match (context(p.instance), context(q.instance)) {
+            (a, b) if a == b => {
+                p.pinned
+                    || q.pinned
+                    || on_chain(p.instance, q.instance)
+                    || named.contains(&(p.instance, p.slot, q.instance))
+                    || named.contains(&(q.instance, q.slot, p.instance))
+            }
+            (Context::Job(a), Context::Job(b)) => together(a, b) && !(p.transient && q.transient),
+            (Context::Interrupt, _) | (_, Context::Interrupt) => mutation != Some(Mutation::TaskOverJob),
         };
 
+        let mut parts: Vec<&Part> = contexts.values().flatten().collect();
+        // Biggest first, transients last, into the gaps the rest leave; each sub's copies one
+        // after another, so the copies of a yield-free sub land on the same words.
+        parts.sort_by_key(|p| {
+            (
+                p.transient,
+                std::cmp::Reverse(p.words),
+                lir.instances[p.instance].body,
+                p.instance,
+            )
+        });
         let mut workspaces: IndexVec<InstanceId, Workspace> =
             lir.instances.iter().map(|body| Workspace::new(0, &body.frame)).collect();
-        let mut base = 0;
-        let mut bases = BTreeMap::new();
-        for (&context, parts) in &mut contexts {
-            parts.sort_by_key(|p| std::cmp::Reverse(p.words));
-            let mut placed: Vec<(usize, u32)> = Vec::new();
-            let mut end = 0;
-            for (i, part) in parts.iter().enumerate() {
-                let taken: BTreeSet<(u32, u32)> = placed
+        let mut placed: Vec<(&Part, u32)> = Vec::new();
+        let mut words = 0;
+        for part in parts {
+            let at = lowest_clear(
+                part.words,
+                placed
                     .iter()
-                    .filter(|&&(j, _)| interferes(part, &parts[j]))
-                    .map(|&(j, at)| (at, at + parts[j].words))
-                    .collect();
-                let mut at = 0;
-                for &(from, to) in &taken {
-                    if from >= at + part.words {
-                        break;
-                    }
-                    at = at.max(to);
-                }
-                placed.push((i, at));
-                end = end.max(at + part.words);
-            }
-            let base_here = if mutation == Some(Mutation::TaskOverJob) && context == Context::Interrupt {
-                bases.values().copied().next().unwrap_or(base)
-            } else {
-                base
-            };
-            bases.insert(context, base_here);
-            for (i, at) in placed {
-                workspaces[parts[i].instance].move_part(parts[i].slot, base_here + at);
-            }
-            base = base.max(base_here + end);
+                    .filter(|(other, _)| interferes(part, other))
+                    .map(|&(other, at)| (at, at + other.words)),
+            );
+            workspaces[part.instance].move_part(part.slot, at);
+            placed.push((part, at));
+            words = words.max(at + part.words);
         }
-        let mut frames = Frames { workspaces, words: base };
+        let mut frames = Frames { workspaces, words };
         if let Some(mutation) = mutation {
             mutate(lir, &mut frames, &contexts, mutation);
         }
         frames
     }
+}
+
+/// The lowest offset from 0 where `words` words clear every one of the ranges `taken`.
+fn lowest_clear(words: u32, taken: impl Iterator<Item = (u32, u32)>) -> u32 {
+    let taken: BTreeSet<(u32, u32)> = taken.collect();
+    let mut at = 0;
+    for &(from, to) in &taken {
+        if from >= at + words {
+            break;
+        }
+        at = at.max(to);
+    }
+    at
+}
+
+/// Whether two job rows can run at once (rule 5): unless both are in programs and no program
+/// lists both. A job whose part another context's code names, or whose code names another's,
+/// runs with every job, whatever the programs: the other can touch the word while any job runs.
+fn together(
+    lir: &Lir,
+    named: &HashSet<(InstanceId, FrameSlot, InstanceId)>,
+    mutation: Option<Mutation>,
+) -> impl Fn(Row, Row) -> bool {
+    let programs =
+        |row: Row| -> BTreeSet<ProgramRow> { lir.programs.iter().filter(|p| p.jobs.contains(&row)).map(|p| p.row).collect() };
+    let rows: BTreeMap<Row, BTreeSet<ProgramRow>> = lir.jobs.iter().map(|job| (job.row, programs(job.row))).collect();
+    let context = |id: InstanceId| lir.instances[id].context;
+    let naming: HashSet<Context> = named
+        .iter()
+        .map(|&(owner, _, namer)| (context(owner), context(namer)))
+        .filter(|(a, b)| a != b)
+        .flat_map(|(a, b)| [a, b])
+        .collect();
+    let listed_together = mutation != Some(Mutation::JobOverJob);
+    move |a: Row, b: Row| {
+        let (pa, pb) = (&rows[&a], &rows[&b]);
+        a == b
+            || pa.is_empty()
+            || pb.is_empty()
+            || (listed_together && !pa.is_disjoint(pb))
+            || naming.contains(&Context::Job(a))
+            || naming.contains(&Context::Job(b))
+    }
+}
+
+/// The yield-free subs (rule 3, 4.4): neither a sub nor anything it calls yields, sleeps or has a
+/// restart point, and none of them has a capture or a part another context names. A caller
+/// copies the arguments in just before its `TC` and the result out just after, so every word of
+/// such a sub's workspace holds a value only while no other job can run, and a GOJAM in it
+/// resumes its job where the call is made again.
+fn transient(
+    lir: &Lir,
+    reach: &IndexVec<InstanceId, BTreeSet<InstanceId>>,
+    captures: &HashSet<(BodyId, SlotId)>,
+    crossing: &HashSet<InstanceId>,
+) -> IndexVec<InstanceId, bool> {
+    let alone = |id: InstanceId| {
+        let body = &lir.instances[id];
+        body.kind == BodyKind::Sub
+            && matches!(body.context, Context::Job(_))
+            && !crossing.contains(&id)
+            && !captures.iter().any(|&(b, _)| b == body.body)
+            && !body.items.iter().any(|item| match item {
+                Item::Label(label) => matches!(label, Label::Checkpoint(..) | Label::Save(..)),
+                Item::Insn {
+                    op: Op::Tc,
+                    operand: Operand::Runtime(symbol),
+                    ..
+                } => matches!(symbol, Symbol::Chang1 | Symbol::Sleepjob),
+                _ => false,
+            })
+    };
+    lir.instances
+        .ids()
+        .map(|id| alone(id) && reach[id].iter().all(|&callee| alone(callee)))
+        .collect()
 }
 
 /// The subs each body calls, directly or not.
@@ -267,7 +370,7 @@ fn mutate(lir: &Lir, frames: &mut Frames, contexts: &BTreeMap<Context, Vec<Part>
                 }
             }
         }
-        Mutation::TaskOverJob => {}
+        Mutation::TaskOverJob | Mutation::JobOverJob | Mutation::YieldLiveOverJob => {}
     }
 }
 
