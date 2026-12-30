@@ -20,6 +20,8 @@ use crate::{
     verify::{VerifyError, Where},
 };
 
+pub mod flow;
+
 define_id!(pub struct ConstId, "k");
 // An instance is a body's code for one context: a sub called from a job and from a task has two,
 // each with its own workspace.

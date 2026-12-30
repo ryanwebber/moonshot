@@ -483,7 +483,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
 /// whether it reported any.
 fn asm_skips(mir: &Mir, lir: &Lir, diagnostics: &mut Diagnostics) -> bool {
     use agc::isa::Op;
-    use verify::overlay::Landing;
+    use lir::flow::Landing;
     let asm: std::collections::HashSet<syntax::Span> = mir
         .bodies
         .iter()
@@ -499,7 +499,7 @@ fn asm_skips(mir: &Mir, lir: &Lir, diagnostics: &mut Diagnostics) -> bool {
         })
         .collect();
     let mut reported = std::collections::HashSet::new();
-    for stray in verify::overlay::stray_skips(lir) {
+    for stray in lir::flow::stray_skips(lir) {
         let lir::Item::Insn { op, span, .. } = lir.instances[stray.instance].items[stray.item] else {
             unreachable!("only instructions skip")
         };
