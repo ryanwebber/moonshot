@@ -1376,6 +1376,69 @@ fn lir_an_exit_dispatches_through_index_caf_save() {
     });
 }
 
+fn two_sites() -> Compilation {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", TWO_SITES);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    c
+}
+
+#[test]
+fn mir_an_exits_blocks_are_its_sites_in_order() {
+    let c = two_sites();
+    let mut mir = c.mir.unwrap();
+    assert_eq!(mir.verify(&c.types), []);
+    let (hold, at) = mir
+        .bodies
+        .iter_enumerated()
+        .find_map(|(id, b)| {
+            b.blocks
+                .iter_enumerated()
+                .find_map(|(i, b)| matches!(b.term, Terminator::Exit { .. }).then_some((id, i)))
+        })
+        .expect("hold ends in its exit");
+    exit_at(&mut mir.bodies[hold], at).1.swap(0, 1);
+    assert_reports(
+        &mir.verify(&c.types),
+        Where::Mir(Some(hold)),
+        "goes into the arm of another site",
+    );
+}
+
+/// Breaks `TWO_SITES`'s LIR for [`crate::lower::verify_exits`]: `f` gets hold's items and the
+/// indices of its table's rows in them.
+fn exit_rows_break(what: &str, f: impl FnOnce(&mut Vec<Item>, &[usize])) {
+    let mut c = two_sites();
+    let mut lir = c.lir.take().unwrap();
+    let (mir, facts) = (c.mir.as_ref().unwrap(), c.facts.as_ref().unwrap());
+    assert_eq!(crate::lower::verify_exits(&lir, mir, facts), []);
+    let hold = lir
+        .instances
+        .iter_enumerated()
+        .find_map(|(id, i)| i.items.iter().any(|item| matches!(item, Item::Cadr(_))).then_some(id))
+        .expect("hold has a table");
+    let items = &mut lir.instances[hold].items;
+    let rows: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| matches!(item, Item::Cadr(_)).then_some(i))
+        .collect();
+    assert_eq!(rows.len(), 2, "a row a site");
+    f(items, &rows);
+    assert_reports(&crate::lower::verify_exits(&lir, mir, facts), Where::Lir(Some(hold)), what);
+}
+
+#[test]
+fn lir_an_exits_rows_are_its_numbered_sites() {
+    exit_rows_break("row 0 of the exit", |items, rows| items.swap(rows[0], rows[1]));
+    // What a dead `goto … then` did: a row for a site nothing numbers.
+    exit_rows_break("has 3 rows, but 2 sites", |items, rows| {
+        let row = items[rows[1]].clone();
+        items.insert(rows[1], row);
+    });
+}
+
 #[test]
 fn mir_a_narrowing_conversion_is_guarded() {
     mir_breaks(Some(MAIN), "an unguarded conversion from dp<B14> to sp<B14>", |m| {

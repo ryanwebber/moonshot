@@ -114,6 +114,17 @@ pub struct RequiresCheck {
     pub has_else: bool,
 }
 
+/// The `goto … then` an arm is an arm of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArmOf {
+    /// The state or arm the `goto` is in.
+    pub caller: FnId,
+    /// The state it goes to, whose `exit` enters the arm.
+    pub state: BodyId,
+    /// Which of `state`'s sites it is: what the `goto` saves, `Const::Site(state, site)`.
+    pub site: hir::SiteIdx,
+}
+
 pub struct Body {
     pub kind: BodyKind,
     /// The HIR function the body is the code of, if it has one.
@@ -122,9 +133,9 @@ pub struct Body {
     pub name: Symbol,
     /// The job or task whose block it's in, if it's in one.
     pub owner: Option<hir::Owner>,
-    /// For an arm, the state or arm whose `goto … then` it's an arm of: an `exit` reaches it only
-    /// in a root that reaches that `goto`.
-    pub arm_of: Option<FnId>,
+    /// For an arm, the `goto … then` it's an arm of: an `exit` reaches it only in a root whose
+    /// live code makes that site.
+    pub arm_of: Option<ArmOf>,
     /// What it declares (semantics 6.4): `once` only for a sub written `sub f(…) once`.
     pub effect: Effect,
     /// `Unit` when it returns nothing.
@@ -594,9 +605,10 @@ pub enum Terminator {
         span: Span,
     },
     /// `exit`: goes on to `blocks[i]` for the pending return `site` that names site `i` of
-    /// the state the exit is of. Each of those blocks has no statements and ends in the `goto`
-    /// into that site's arm, with the exit's values.
+    /// `state`, the state the exit is of (its home, for an exit in an arm). Each of those blocks
+    /// has no statements and ends in the `goto` into that site's arm, with the exit's values.
     Exit {
+        state: BodyId,
         site: Operand,
         blocks: Vec<BlockId>,
         span: Span,
@@ -1301,7 +1313,7 @@ impl BodyVerifier<'_> {
                     }
                 }
             }
-            Terminator::Exit { site, blocks, .. } => {
+            Terminator::Exit { state, site, blocks, .. } => {
                 if body.kind != BodyKind::State {
                     return Err("an exit outside a state".to_string());
                 }
@@ -1321,6 +1333,16 @@ impl BodyVerifier<'_> {
                     }
                     if self.mir.bodies[state].arm_of.is_none() || !arms.insert(state) {
                         return Err(format!("an exit goes to {b}, whose goto isn't into another arm"));
+                    }
+                }
+                // Lowering numbers the sites and fills the exit's table from the same list: block
+                // `i` must be site `i`'s.
+                for (i, &b) in blocks.iter().enumerate() {
+                    if let Terminator::GotoState { state: arm, .. } = body.blocks[b].term
+                        && let Some(of) = self.mir.bodies[arm].arm_of
+                        && (of.state != *state || of.site.index() != i)
+                    {
+                        return Err(format!("an exit's block {i}, {b}, goes into the arm of another site"));
                     }
                 }
             }

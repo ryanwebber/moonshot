@@ -303,7 +303,7 @@ struct Body {
     origin: Option<FnId>,                             // the HIR function it is the code of; None for bodies the compiler makes
     name: Symbol, ret: TyId,                          // name interned once, as `$module::name`; ret Unit when it returns nothing
     owner: Option<JobId>,                             // the job whose block it's in, if it's in one
-    arm_of: Option<FnId>,                             // for an arm, the state or arm whose `goto … then` it's an arm of
+    arm_of: Option<ArmOf>,                            // for an arm, its `goto … then`: ArmOf { caller: FnId, state: BodyId, site: SiteIdx }
     effect: Effect,                                   // what the signature declares: Once for `sub f(…) once`
     param_count: u32,                                 // they are the first slots; a state's are what a restart keeps
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Var(name) | Temp, span }
@@ -341,7 +341,7 @@ enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx), None(
                                                       // a number is exact; a variant is its index; None(payload) only for
                                                       // an Option with a niche; a job its row, which lowering numbers;
                                                       // Site(state, s) what a `goto … then` saves in state's `$site`,
-                                                      // a number lowering gives each site its root makes
+                                                      // a number lowering gives each site its root's live blocks save
 enum Cond {
     Test(Operand),                                    // a bool: true is +1, false +0
     Compare { op: CmpOp, l: Operand, r: Operand },    // two numbers of one type, or two bools, enums or niche Options for == and !=
@@ -352,8 +352,8 @@ enum Terminator {
     Return { value: Option<Operand>, span },          // subs only
     GotoState { state: BodyId, args: Vec<Operand>, span },  // states only: save args into `state`'s
                                                       // parameters and enter it
-    Exit { site: Operand, blocks: Vec<BlockId>, span },  // states only: `exit`, on `$site`; a block a site,
-                                                      // each only the goto into that site's arm
+    Exit { state: BodyId, site: Operand, blocks: Vec<BlockId>, span },  // states only: `exit` of `state` (the home,
+                                                      // in an arm), on `$site`; blocks[i] only the goto into site i's arm
     GotoRuntime { state: RuntimeState, alarm: AlarmCode, span },  // states only: abort (a save into the abort state) or restart (BAILOUT)
     Done { span },                                    // states only: the job ends
     Unreachable { span },                             // no path gets here; span is where it would fall through
@@ -520,7 +520,7 @@ that run, once the analyses above found nothing: `MAIN`, and each job a root's c
 (a `Const::Job` in a live block), whether or not the code gets to `$core::start`. `Roots.jobs`
 lists them, `MAIN` first and the rest in declaration order: root *i* has row *i* + 1. For each
 root it keeps the bodies its code reaches from its job's start, through calls and `goto`s in live
-blocks (an arm only once the root reaches the `goto … then` it's an arm of), the roots it names,
+blocks (an arm only once a live block of the root saves the site of the `goto … then` it's an arm of), the roots it names,
 which requests it makes, and the module-level `var`s it stores to. `check_writers` reports a `var`
 two roots store to (E0905): each has one writer, `Roots::writer`.
 
@@ -717,8 +717,10 @@ layout, never MIR.
   `TC JOBSTOP` of its own row, applies the requests and does `TCF SWRETURN`, so the job's end, its
   stores and its requests happen all or none. When no job is ready and no task waits, the run
   ends at `EXIT`.
-- **An `exit`** (`Terminator::Exit`) goes on through the sites its root's code makes: lowering
-  numbers them, per state and root, from 0, as `Const::Site`'s words. With one, the exit is that
+- **An `exit`** (`Terminator::Exit`) goes on through the sites its root's code makes, those a
+  live block saves: per state and root, one list in site order (`lower::exit_tables`) is both the
+  table's rows and the numbers, a site's number its place in it, as `Const::Site`'s words. Roots
+  release an arm on the same rule, and `lower::verify_exits` checks each table against it. With one, the exit is that
   site's `goto`. With more, it's one dispatch, `INHINT; TC OWNWORD; INDEX $site; CAF TABLE; TC
   SAVE; TC OWNWORD; TCF RESUMEGO` (the rows after the calls are `Data`), and `TABLE` is a `Cadr`
   of each site's save routine. `INDEX` adds the site to the `CAF`, so `SAVE` runs that site's
