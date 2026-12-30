@@ -47,8 +47,8 @@ jobs:
           set -o pipefail
           cargo test --locked 2>&1 | tee test.log || {
             # Surface the failures as annotations, which are readable without log access. A step shows
-            # at most 10, so leave out the passing tests whose names match.
-            grep -E "FAILED|panicked|^error|signal|expected|got:" test.log | grep -v " \.\.\. ok$" | head -10 | sed "s/^/::error::/"
+            # at most 10: the panics with their messages first, and not the passing tests whose names match.
+            { grep -A3 panicked test.log; grep -E "FAILED|^error|signal" test.log; } | grep -v -e " \.\.\. ok$" -e "^--$" | head -10 | sed "s/^/::error::/"
             exit 1
           }
 
@@ -78,6 +78,6 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked 2>&1 | tee test.log || {
-            grep -E "FAILED|panicked|^error|signal|expected|got:" test.log | grep -v " \.\.\. ok$" | head -10 | sed "s/^/::error::/"
+            { grep -A3 panicked test.log; grep -E "FAILED|^error|signal" test.log; } | grep -v -e " \.\.\. ok$" -e "^--$" | head -10 | sed "s/^/::error::/"
             exit 1
           }
