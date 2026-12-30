@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use agc::runtime::{Symbol, SymbolKind};
-use compiler::interface::{CostShape, interface};
+use compiler::interface::interface;
 use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -164,23 +164,13 @@ fn symbols(listing: &str) -> Vec<(char, &str)> {
         .collect()
 }
 
-/// Every label `runtime/interface.moon` names is in the runtime, and every cost it declares is the
-/// one yaAGC measures, from the calling TC to the instruction after the calling sequence. The
-/// routines the program template defines (`AGREE`, `LIMIT`, `EXIT`) are the compiler's, and every
-/// compiled program assembles them.
+/// Every label `runtime/interface.moon` names is in the runtime, and every code symbol has an entry.
+/// The routines the program template defines (`AGREE`, `LIMIT`, `EXIT`) are the compiler's, and
+/// every compiled program assembles them. tests/costs.rs checks the costs.
 #[test]
 fn the_interface_matches_the_runtime() {
-    // The points in tests/runtime/costs.agc around each call.
-    let measured = [
-        (Symbol::Clocknow, "NOWCALL", "NOWBACK"),
-        (Symbol::Engineon, "NOWBACK", "ONBACK"),
-        (Symbol::Enginoff, "ONBACK", "OFFBACK"),
-        (Symbol::T5start, "T5ONCALL", "T5ONBACK"),
-        (Symbol::T5stop, "T5ONBACK", "T5OFBACK"),
-    ];
     let interface = interface();
-
-    let Some(program) = Program::assemble("costs") else { return };
+    let Some(program) = Program::assemble("latch") else { return };
     let symbols = symbols(&program.rope.listing);
     // Every symbol the runtime (not the program) defines is in the listing with the kind the
     // compiler gives it, which for each label of the interface is code.
@@ -198,41 +188,13 @@ fn the_interface_matches_the_runtime() {
         );
         assert_eq!(interface.call(symbol).is_some(), kind == 'F', "{symbol}");
     }
-
-    let script = measured
-        .iter()
-        .fold(Script::to_exit(), |script, (_, from, to)| script.point(*from).point(*to));
-    let observation = program.run(&script).unwrap();
-    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
-    for call in interface.calls() {
-        let Some(CostShape::Call(cost)) = &call.cost else { continue };
-        let declared = cost.path.at(|_| 0);
-        assert!(
-            cost.path.terms.is_empty() && cost.path.square.is_none(),
-            "{} grows",
-            call.symbol
-        );
-        let (_, from, to) = measured
-            .iter()
-            .find(|(symbol, ..)| *symbol == call.symbol)
-            .unwrap_or_else(|| panic!("{} declares a cost that costs.agc doesn't measure", call.symbol));
-        let actual = observation
-            .code_cycles_between(from, to)
-            .unwrap_or_else(|| panic!("{from} to {to} never ran"));
-        assert_eq!(
-            actual,
-            declared.get(),
-            "{} costs {actual} mct, interface.moon says {declared}",
-            call.symbol
-        );
-    }
 }
 
 /// The program's erasable the compiler counts, `agc::runtime::PROGRAM_ERASABLE`, is what the
 /// runtime leaves it: from `END-UE` up to `LST1`, the first word of E3.
 #[test]
 fn the_programs_erasable_is_what_the_runtime_leaves() {
-    let Some(program) = Program::assemble("costs") else { return };
+    let Some(program) = Program::assemble("latch") else { return };
     let listing = &program.rope.listing;
     let table = &listing[listing.find("\nSymbol Table\n").unwrap()..];
     let tokens: Vec<&str> = table.split_whitespace().collect();

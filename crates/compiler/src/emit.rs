@@ -395,6 +395,11 @@ fn line(out: &mut String, label: Option<&str>, text: &str) {
 /// the next line, parsed as code from column 1, so its first word is a label.
 const MAX_LINE: usize = 254;
 
+/// The program template [`emit`] fills: `{njobs}`, `{ntasks}`, `{nprogs}`, `{job_words}`, `{data}`,
+/// `{job_tables}` and `{code}`. The harness fills it by hand to measure the runtime's costs in the
+/// erasable and tables a compiled program has.
+pub const TEMPLATE: &str = include_str!("program.agc.in");
+
 /// Ends the line that starts at `out[start..]`, cutting it to [`MAX_LINE`] bytes. Only a comment
 /// may be cut: yaYUL ignores everything from the first `#`. Every line with a name or source text
 /// in it ends here.
@@ -624,7 +629,7 @@ fn address(base: &str, offset: usize) -> String {
 mod tests {
     use agc::runtime::{Symbol, SymbolKind};
 
-    const TEMPLATE: &str = include_str!("program.agc.in");
+    use super::TEMPLATE;
 
     /// The labels a line of yaYUL defines: the first field, when the line doesn't start blank.
     fn defined_labels(text: &str) -> Vec<&str> {

@@ -1,12 +1,15 @@
 // The runtime's interface: everything the compiler knows about the runtime it emits against.
 // docs/runtime.md describes the format. The compiler reads this file (crates/compiler/src/
 // interface.rs) and nothing else about the runtime; the harness checks it against the assembled
-// runtime (crates/harness/tests/runtime.rs, `the_interface_matches_the_runtime`): every label
-// exists, and every cost is what yaAGC measures.
+// runtime: every label exists (crates/harness/tests/runtime.rs), and every cost is what yaAGC
+// measures at its worst (crates/harness/tests/costs.rs).
 //
-// Costs count memory cycles from the calling TC through the return to the instruction after the
-// calling sequence (a return through `TC Q` is 2 of them). An entry with no cost has one that
-// depends on its arguments or on the state of the runtime; phase 5 bounds it.
+// Costs count memory cycles from the calling TC to the instruction after the calling sequence when
+// it returns (a return through `TC Q` is 2 of them), to the entry when it continues to one, and to
+// CHANJOB when it yields, sleeps or leaves the job. A cost may grow with the program's jobs, tasks
+// and timers (its jobs and tasks, each with one entry on the timer list); it bounds every case
+// with that many. Only an entry that leaves may have none: the analysis follows nothing past a
+// task's end, an abort, a restart or the exit.
 //
 // An entry declares its effect as a sub does, between `)` and `->`: `extern fn f(…) once -> T`.
 // None is `once` yet, so none writes it.
@@ -19,7 +22,7 @@ extern fn $clock::now() -> time {
 }
 
 extern fn alarm(code: int) {
-    label: ALARM, contexts: any,
+    label: ALARM, cost: 49mct, contexts: any,
     interrupts: releases, pass: { code: inline },
 }
 
@@ -41,38 +44,39 @@ extern output $dps::engine_off() {
 // OWNWORD tests the running job's own resume word: 0 ends the job and JSNEW sends it to its start,
 // so it returns only when the job goes on (docs/runtime.md section 7). It returns with A clean.
 extern fn $runtime::own_word(row: int) {
-    label: OWNWORD, contexts: [job],
+    label: OWNWORD, cost: { ret: 21mct, leave: 22mct }, contexts: [job],
     interrupts: inhibited, pass: { row: inline }, returns_or_leaves, a_clean_on_return,
 }
 
 extern fn $runtime::save(routine: Cadr, row: int) {
-    label: SAVE, contexts: [job, interrupt, pinball],
+    label: SAVE, cost: 47mct, contexts: [job, interrupt, pinball],
     interrupts: inhibited, pass: { routine: A, row: inline },
 }
 
 // The end of a save routine, `TCF SWRETURN`: back past the save's calling sequence.
 extern fn $runtime::save_return() {
-    label: SWRETURN, contexts: [job, interrupt, pinball], continues_to_entry,
+    label: SWRETURN, cost: 37mct, contexts: [job, interrupt, pinball],
+    continues_to_entry,
 }
 
 // The end of an exit's dispatch, `TCF RESUMEGO`: to the arm's entry its save committed.
 extern fn $runtime::resume_go() {
-    label: RESUMEGO, contexts: [job], continues_to_entry,
+    label: RESUMEGO, cost: 72mct, contexts: [job], continues_to_entry,
 }
 
 // The yield, after `CCS NEWJOB`: the job goes on when the scheduler next picks it.
 extern fn $runtime::yield() {
-    label: CHANG1, contexts: [job],
+    label: CHANG1, cost: 56mct, contexts: [job],
     interrupts: releases, yields, writes: [A, L],
 }
 
 extern fn $runtime::sleep_until(t: time) {
-    label: SLEEPJOB, contexts: [job],
-    interrupts: releases, pass: { t: AL }, yields, writes: [A, L],
+    label: SLEEPJOB, cost: 123mct + 67mct * timers, contexts: [job],
+    interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
 extern fn $runtime::end_job() {
-    label: ENDOFJOB, contexts: [job, pinball], leaves,
+    label: ENDOFJOB, cost: 76mct, contexts: [job, pinball], leaves,
 }
 
 extern fn $runtime::end_task() {
@@ -86,38 +90,38 @@ extern fn $runtime::end_task_disarmed() {
 
 // A save routine's requests (docs/runtime.md, the scheduler), each of the row after the call.
 extern fn $runtime::job_start(row: int) {
-    label: JOBSTART, contexts: [job, interrupt],
+    label: JOBSTART, cost: 41mct, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
 extern fn $runtime::job_stop(row: int) {
-    label: JOBSTOP, contexts: [job, interrupt],
+    label: JOBSTOP, cost: 89mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
 extern fn $runtime::task_arm(due: time, row: int) {
-    label: TASKARM, contexts: [job, interrupt],
+    label: TASKARM, cost: 177mct + 67mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { due: AL, row: inline },
 }
 
 extern fn $runtime::task_at(due: time, row: int) {
-    label: TASKAT, contexts: [job, interrupt],
+    label: TASKAT, cost: 128mct + 90mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { due: AL, row: inline },
 }
 
 extern fn $runtime::task_disarm(row: int) {
-    label: TASKDSRM, contexts: [job, interrupt],
+    label: TASKDSRM, cost: 64mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
 extern fn $runtime::select(row: int) {
-    label: SELECTP, contexts: [job, interrupt],
-    interrupts: inhibited, pass: { row: A },
+    label: SELECTP, cost: 34mct + 57mct * jobs + 192mct * tasks + 67mct * timers * timers,
+    contexts: [job, interrupt], interrupts: inhibited, pass: { row: A },
 }
 
 // A periodic task's next due time, a period on from its last, into TASKNXT.
 extern fn $runtime::task_next(period: time) {
-    label: TASKNEXT, contexts: [interrupt],
+    label: TASKNEXT, cost: 250mct, contexts: [interrupt],
     interrupts: inhibited, pass: { period: AL },
 }
 
@@ -134,7 +138,7 @@ extern fn $runtime::t5_stop() {
 // A whole-program abort: ABTSTAGE works out what FAILREG will hold with the code, and ABTGO sets
 // ABTALL and restarts, and the restart records it (docs/runtime.md section 3).
 extern fn $runtime::abort_stage(code: int) {
-    label: ABTSTAGE, contexts: [job, interrupt],
+    label: ABTSTAGE, cost: 49mct, contexts: [job, interrupt],
     interrupts: inhibited, pass: { code: inline },
 }
 
@@ -146,7 +150,7 @@ extern fn $runtime::abort() {
 // returns past the code, as the running job's on_error says (docs/runtime.md section 3), so it may
 // not return.
 extern fn $runtime::check_failed(code: int) {
-    label: CHKFAIL, contexts: any,
+    label: CHKFAIL, cost: 60mct, contexts: any,
     interrupts: releases, pass: { code: inline }, depends_on_error,
 }
 
@@ -169,17 +173,23 @@ extern fn $runtime::gojam() {
 
 // Makes the two words of a double in A and L agree in sign, keeping the value.
 extern fn $runtime::agree(value: Double) -> Double {
-    label: AGREE, contexts: any,
+    label: AGREE, cost: 20mct, contexts: any,
     interrupts: any, pass: { value: AL }, result: AL,
 }
 
 // The largest value of the sign of A (or of L when A is ±0), for a result that doesn't fit.
 extern fn $runtime::limit(value: int) -> int {
-    label: LIMIT, contexts: any,
+    label: LIMIT, cost: 13mct, contexts: any,
     interrupts: any, pass: { value: A }, result: A,
 }
 
 // Where a finished program goes: the idle loop the harness stops at.
 extern fn $runtime::exit() {
     label: EXIT, contexts: any, leaves,
+}
+
+// The scheduler's way into a job: from the job's last arrival at CHANJOB (a yield, a sleep, an end
+// or an interrupt's NOQRSM) to the job's next instruction, by its start, its resume or its wake.
+extern path dispatch {
+    cost: 98mct + 60mct * jobs,
 }

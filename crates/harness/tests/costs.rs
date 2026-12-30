@@ -1,0 +1,1102 @@
+//! The runtime's costs: every cost runtime/interface.moon declares, measured on yaAGC. The program
+//! that measures them is the compiler's own template (`compiler::emit::TEMPLATE`) with the job
+//! words, tables and code a compiled program would have, at several sizes, so a cost that grows
+//! with the jobs, tasks or timers is measured at each.
+
+use std::{collections::BTreeMap, fmt::Write, sync::OnceLock};
+
+use agc::runtime::Symbol;
+use compiler::interface::{Behaviour, Cost, CostShape, Mct, Quantity, interface};
+use harness::{Observation, Oracle, Script, Toolchain, WorkDir, YaAgc, oracle::Hit};
+
+const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
+
+/// The jobs and tasks of one measuring program. Every job's wake entry and every task's entry can
+/// be on the timer list, so the timers are their sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Size {
+    jobs: usize,
+    tasks: usize,
+}
+
+impl Size {
+    fn timers(self) -> usize {
+        self.jobs + self.tasks
+    }
+}
+
+/// Jobs and tasks vary apart, so a cost's terms in each can be told apart; at least 2 jobs, so a
+/// start has a row to start.
+const SIZES: [Size; 4] = [
+    Size { jobs: 2, tasks: 1 },
+    Size { jobs: 3, tasks: 5 },
+    Size { jobs: 4, tasks: 2 },
+    Size { jobs: 2, tasks: 4 },
+];
+
+/// What a span measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// A call, from the calling TC to the instruction after the calling sequence.
+    Call(Symbol),
+    /// A call that leaves the job, from the calling TC to the scheduler, `CHANJOB`.
+    Leave(Symbol),
+    /// A transfer to an entry (`TCF RESUMEGO`, `TCF SWRETURN`), to the entry it reaches.
+    Entry(Symbol),
+    /// The scheduler, from its last arrival at `CHANJOB` to the job's next instruction.
+    Dispatch,
+}
+
+/// A timer entry: a job's wake entry, in its slot, or a task's entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Wake(usize),
+    Task(usize),
+}
+
+impl Entry {
+    fn address(self) -> String {
+        match self {
+            Entry::Wake(row) => format!("SLOT{row:04} +2"),
+            Entry::Task(row) => format!("TSK{row:04}"),
+        }
+    }
+
+    /// The armed word the runtime writes: a job's row, or minus a task's.
+    fn armed(self) -> i32 {
+        match self {
+            Entry::Wake(row) => row as i32,
+            Entry::Task(row) => -(row as i32),
+        }
+    }
+}
+
+/// A double-length time or value: its upper and lower words.
+type Dp = (i32, i32);
+
+/// One span to measure: from the first arrival at `from` (after the first arrival at `after`, when
+/// there is one) to the first arrival at `to` after it, split at the first arrival at each of
+/// `parts` in turn.
+#[derive(Debug, Clone)]
+struct Span {
+    probe: Probe,
+    variant: &'static str,
+    after: Option<String>,
+    from: String,
+    to: String,
+    parts: &'static [&'static str],
+}
+
+/// What one span measured: each part's MCTs, which add up to the span's.
+#[derive(Debug, Clone)]
+struct Measured {
+    probe: Probe,
+    variant: &'static str,
+    parts: Vec<u64>,
+}
+
+impl Measured {
+    fn total(&self) -> u64 {
+        self.parts.iter().sum()
+    }
+}
+
+/// The MCTs from one arrival to a later one, less the timers' increments between.
+fn code_cycles(from: &Hit, to: &Hit) -> u64 {
+    (to.cycle - from.cycle) - (to.timers - from.timers)
+}
+
+impl Span {
+    fn measure(&self, hits: &[Hit]) -> Option<Measured> {
+        let find = |label: &str, after: usize| hits[after..].iter().position(|hit| hit.label == label).map(|i| i + after);
+        let start = match &self.after {
+            Some(after) => find(after, 0)? + 1,
+            None => 0,
+        };
+        let mut from = find(&self.from, start)?;
+        let to = find(&self.to, from + 1)?;
+        if self.probe == Probe::Dispatch {
+            from = (from..to).rev().find(|&i| hits[i].label == "CHANJOB")?;
+        }
+        assert!(
+            !hits[from..to].iter().any(|hit| hit.label == "NOQRSM"),
+            "{:?} {:?}: an interrupt came in, so its cycles would be counted: quiet() before it",
+            self.probe,
+            self.variant
+        );
+        let mut bounds = vec![from];
+        for part in self.parts {
+            let at = find(part, bounds.last().unwrap() + 1).filter(|&at| at < to)?;
+            bounds.push(at);
+        }
+        bounds.push(to);
+        let parts = bounds.windows(2).map(|w| code_cycles(&hits[w[0]], &hits[w[1]])).collect();
+        Some(Measured {
+            probe: self.probe,
+            variant: self.variant,
+            parts,
+        })
+    }
+}
+
+/// The code of one measuring program, in switched banks from 05, each with its own helpers and
+/// constants.
+struct Gen {
+    size: Size,
+    code: String,
+    bank: u16,
+    /// The words of code in the bank so far.
+    words: usize,
+    /// The bank's constants: their text and labels.
+    pool: Vec<(String, String)>,
+    labels: usize,
+    spans: Vec<Span>,
+}
+
+/// Where a bank's code stops and the next bank begins, to leave room for the constants.
+const BANK_CODE: usize = 760;
+
+impl Gen {
+    fn new(size: Size) -> Self {
+        let mut g = Gen {
+            size,
+            code: String::new(),
+            bank: 0o5,
+            words: 0,
+            pool: Vec::new(),
+            labels: 0,
+            spans: Vec::new(),
+        };
+        g.begin_bank();
+        g
+    }
+
+    fn line(&mut self, label: &str, op: &str, operand: &str) {
+        writeln!(self.code, "{label}\t\t{op}\t{operand}").unwrap();
+        self.words += if op == "2CADR" { 2 } else { 1 };
+    }
+
+    fn op(&mut self, op: &str, operand: &str) {
+        self.line("", op, operand);
+    }
+
+    /// Interrupts on again between scenarios, and an instruction for a pending T4RUPT to come in
+    /// before the next INHINT: the scenarios run inhibited, and with no interrupt for 140 ms the
+    /// rupt lock restarts the AGC.
+    fn relint(&mut self) {
+        self.op("RELINT", "");
+        self.op("NOOP", "");
+    }
+
+    /// With interrupts on, brings T4RUPT and T5RUPT in now and waits for them, so the next are
+    /// 100 ms or more away: the spans after this one let interrupts in (ALARM's RELINT, a
+    /// dispatch), and one in a span would be counted as its cost.
+    fn quiet(&mut self) {
+        self.room(20);
+        let early = self.dec(16383);
+        for (counter, reset) in [("TIME4", 16372), ("TIME5", 16374)] {
+            let wait = self.label();
+            let reset = self.dec(-reset);
+            self.op("CAF", &early);
+            self.op("TS", counter);
+            self.line(&wait, "CA", counter);
+            self.op("AD", &reset);
+            self.op("EXTEND", "");
+            self.op("BZF", "+2");
+            self.op("TCF", &wait);
+        }
+    }
+
+    fn label(&mut self) -> String {
+        self.labels += 1;
+        format!("V{:04}", self.labels)
+    }
+
+    /// A label for a constant word in this bank's pool.
+    fn constant(&mut self, text: String) -> String {
+        if let Some((_, label)) = self.pool.iter().find(|(t, _)| *t == text) {
+            return label.clone();
+        }
+        let label = format!("K{:02o}{:03}", self.bank, self.pool.len());
+        self.pool.push((text, label.clone()));
+        label
+    }
+
+    fn dec(&mut self, value: i32) -> String {
+        self.constant(format!("DEC\t{value}"))
+    }
+
+    fn dp(&mut self, (upper, lower): Dp) -> String {
+        self.constant(format!("DEC\t{upper}\n\t\tDEC\t{lower}"))
+    }
+
+    fn adres(&mut self, address: &str) -> String {
+        self.constant(format!("ADRES\t{address}"))
+    }
+
+    fn helper(&self, name: &str) -> String {
+        format!("{name}{:02o}", self.bank)
+    }
+
+    /// The bank's helpers: MKENT links the entry in A with the due time in WDUE and the armed word
+    /// in WARM; CLEAN takes everything off the timer list, puts the clock at (1, 100), selects
+    /// P01 and sets T3 by the empty list.
+    fn begin_bank(&mut self) {
+        writeln!(self.code, "\n\t\tBANK\t{:02o}\n\t\tCOUNT*\t$$/PROG", self.bank).unwrap();
+        self.words = 0;
+        let mkent = self.helper("MKENT");
+        self.line(&mkent, "TS", "WENT");
+        self.op("CA", "Q");
+        self.op("TS", "WQ");
+        self.op("EXTEND", "");
+        self.op("DCA", "WDUE");
+        self.op("INDEX", "WENT");
+        self.op("DXCH", "0");
+        self.op("CA", "WARM");
+        self.op("INDEX", "WENT");
+        self.op("TS", "2");
+        self.op("CA", "WENT");
+        self.op("TC", "TMRLINK");
+        self.op("TC", "WQ");
+        let clean = self.helper("CLEAN");
+        self.line(&clean, "CA", "Q");
+        self.op("TS", "CLNQ");
+        self.op("CAF", "ZERO");
+        for row in 1..=self.size.jobs {
+            self.op("TS", &format!("SLOT{row:04} +4"));
+            self.op("TS", &format!("SLOT{row:04} +5"));
+        }
+        for row in 1..=self.size.tasks {
+            self.op("TS", &format!("TSK{row:04} +2"));
+            self.op("TS", &format!("TSK{row:04} +3"));
+        }
+        self.op("CS", "ONE");
+        self.op("TS", "TMRHEAD");
+        self.op("CAF", "ONE");
+        self.op("TS", "SELPROG");
+        self.clock((1, 100));
+        self.op("TC", "SETT3");
+        self.op("TC", "CLNQ");
+    }
+
+    /// Ends the bank with its constants if `words` more wouldn't fit, and goes on in the next.
+    fn room(&mut self, words: usize) {
+        if self.words + words <= BANK_CODE {
+            return;
+        }
+        let next = format!("NEXT{:02o}", self.bank + 1);
+        self.op("TC", "POSTJUMP");
+        self.op("CADR", &next);
+        self.end_bank();
+        self.bank += 1;
+        self.begin_bank();
+        self.line(&next, "NOOP", "");
+    }
+
+    fn end_bank(&mut self) {
+        for (text, label) in std::mem::take(&mut self.pool) {
+            writeln!(self.code, "{label}\t\t{text}").unwrap();
+        }
+    }
+
+    fn clean(&mut self) {
+        let clean = self.helper("CLEAN");
+        self.op("TC", &clean);
+    }
+
+    fn clock(&mut self, now: Dp) {
+        let k = self.dp(now);
+        self.op("EXTEND", "");
+        self.op("DCA", &k);
+        self.op("DXCH", "TIME2");
+    }
+
+    fn al(&mut self, value: Dp) {
+        let k = self.dp(value);
+        self.op("EXTEND", "");
+        self.op("DCA", &k);
+    }
+
+    fn set(&mut self, word: &str, value: i32) {
+        match value {
+            0 => self.op("CAF", "ZERO"),
+            1 => self.op("CAF", "ONE"),
+            _ => {
+                let k = self.dec(value);
+                self.op("CAF", &k);
+            }
+        }
+        self.op("TS", word);
+    }
+
+    /// Puts `entry` on the timer list, due at `due`.
+    fn link(&mut self, entry: Entry, due: Dp) {
+        let k = self.dp(due);
+        self.op("EXTEND", "");
+        self.op("DCA", &k);
+        self.op("DXCH", "WDUE");
+        let armed = entry.armed();
+        self.set("WARM", armed);
+        let address = self.adres(&entry.address());
+        self.op("CAF", &address);
+        let mkent = self.helper("MKENT");
+        self.op("TC", &mkent);
+    }
+
+    /// Every entry but `but`, the job wakes before the tasks.
+    fn others(&self, but: &[Entry]) -> Vec<Entry> {
+        (1..=self.size.jobs)
+            .map(Entry::Wake)
+            .chain((1..=self.size.tasks).map(Entry::Task))
+            .filter(|e| !but.contains(e))
+            .collect()
+    }
+
+    /// A span from a fresh label `from` at the next instruction, to a label the caller places.
+    fn span(&mut self, probe: Probe, variant: &'static str, to: &str, parts: &'static [&'static str]) -> String {
+        let from = self.label();
+        self.spans.push(Span {
+            probe,
+            variant,
+            after: None,
+            from: from.clone(),
+            to: to.to_owned(),
+            parts,
+        });
+        from
+    }
+
+    /// The dispatch after the call at `from`: from the last arrival at `CHANJOB` before `to`.
+    fn dispatch(&mut self, from: &str, variant: &'static str, to: &str) {
+        self.spans.push(Span {
+            probe: Probe::Dispatch,
+            variant,
+            after: None,
+            from: from.to_owned(),
+            to: to.to_owned(),
+            parts: &[],
+        });
+    }
+
+    /// A call measured from its TC to the instruction after `data`, its inline words.
+    fn call(&mut self, symbol: Symbol, variant: &'static str, data: &[String], parts: &'static [&'static str]) {
+        let back = self.label();
+        let from = self.span(Probe::Call(symbol), variant, &back, parts);
+        self.line(&from, "TC", symbol.name());
+        for word in data {
+            self.op("", word);
+        }
+        self.line(&back, "NOOP", "");
+    }
+
+    fn jobs_ready(&mut self, word: &str) {
+        for row in 2..=self.size.jobs {
+            self.op("CAF", word);
+            self.op("TS", &format!("J{row:04}"));
+        }
+    }
+}
+
+/// The scenarios, in MAIN's code. Each timer scenario runs under INHINT from a clean list.
+fn scenarios(g: &mut Gen) {
+    let size = g.size;
+    g.line("MAIN", "CA", "STEP");
+    g.op("EXTEND", "");
+    g.op("BZF", "+3");
+    g.op("TC", "POSTJUMP");
+    g.op("CADR", "PHASE2");
+    g.clean();
+
+    // Fixed costs.
+    g.op("INHINT", "");
+    g.call(Symbol::Clocknow, "", &[], &[]);
+    g.call(Symbol::Engineon, "", &[], &[]);
+    g.call(Symbol::Enginoff, "", &[], &[]);
+    let period = g.constant("OCT\t37776".into());
+    g.op("CAF", &period);
+    g.call(Symbol::T5start, "", &["2CADR\tT5TASK".into()], &[]);
+    g.call(Symbol::T5stop, "", &[], &[]);
+    for (variant, value) in [
+        ("+ +", (5, 7)),
+        ("+ -", (5, -7)),
+        ("- +", (-5, 7)),
+        ("- -", (-5, -7)),
+        ("0 +", (0, 7)),
+        ("max -", (16383, -16383)),
+        ("min +", (-16383, 16383)),
+    ] {
+        g.al(value);
+        g.call(Symbol::Agree, variant, &[], &[]);
+    }
+    for (variant, value) in [
+        ("+", (5, 0)),
+        ("-", (-5, 0)),
+        ("0 +", (0, 5)),
+        ("0 -", (0, -5)),
+        ("0 0", (0, 0)),
+    ] {
+        g.al(value);
+        g.call(Symbol::Limit, variant, &[], &[]);
+    }
+    g.relint();
+
+    // The alarm, with 0 to 3 of FAILREG's words full.
+    g.quiet();
+    for (full, variant) in ["0 full", "1 full", "2 full", "3 full"].into_iter().enumerate() {
+        let fill = |g: &mut Gen| {
+            for word in 0..3 {
+                g.set(&format!("FAILREG +{word}"), i32::from(word < full));
+            }
+        };
+        fill(g);
+        g.call(Symbol::Alarm, variant, &["OCT\t1234".into()], &[]);
+        fill(g);
+        g.call(Symbol::Chkfail, variant, &["OCT\t1234".into()], &[]);
+        fill(g);
+        g.op("INHINT", "");
+        g.call(Symbol::Abtstage, variant, &["OCT\t1234".into()], &[]);
+        g.relint();
+    }
+    for word in 0..3 {
+        g.set(&format!("FAILREG +{word}"), 0);
+    }
+
+    // A save: SAVE to the routine, SWRETURN from its end back past the calling sequence.
+    let routine = g.constant("CADR\tSAVRTN".into());
+    for (variant, row) in [("job", "DEC\t1"), ("interrupt", "DEC\t0")] {
+        g.op("INHINT", "");
+        g.op("CAF", &routine);
+        let back = g.label();
+        let from = g.span(Probe::Call(Symbol::Save), variant, "SAVRTN", &[]);
+        g.spans.push(Span {
+            probe: Probe::Entry(Symbol::Swreturn),
+            variant,
+            after: Some(from.clone()),
+            from: "SAVRTN".into(),
+            to: back.clone(),
+            parts: &[],
+        });
+        g.line(&from, "TC", "SAVE");
+        g.op("", row);
+        g.line(&back, "RELINT", "");
+        g.op("NOOP", "");
+    }
+    g.op("INHINT", "");
+    g.call(Symbol::Ownword, "returns", &["DEC\t1".into()], &[]);
+    g.relint();
+
+    // A start of row 2, which P02 lists.
+    g.op("INHINT", "");
+    g.set("SELPROG", 2);
+    g.set("J0002", 0);
+    g.call(Symbol::Jobstart, "", &["DEC\t2".into()], &[]);
+    g.set("J0002", 0);
+    g.set("NEWJOB", 0);
+    g.clean();
+    g.relint();
+
+    // Arming the last task, with the others before it on the list: due earlier (N), earlier
+    // across the clock's wrap (F), or due at the same time with an armed word at least its (E).
+    let target = Entry::Task(size.tasks);
+    let row = format!("DEC\t{}", size.tasks);
+    let others = g.others(&[target]);
+    type Arm = (&'static str, Dp, Dp, Option<Dp>);
+    let arms: [Arm; 11] = [
+        ("E list", (1, 100), (1, 1100), Some((1, 1100))),
+        ("N list", (1, 100), (1, 1100), Some((1, 1000))),
+        ("F list", (0, 50), (0, 1000), Some((16383, 16000))),
+        ("later node", (1, 100), (1, 1100), None),
+        ("clamp", (1, 100), (1, 90), None),
+        ("clamp, folded", (0, 50), (16383, 16000), None),
+        ("T3 in 2^14 - 600, folded", (16383, 1000), (0, 400), None),
+        ("T3 in 2^14 - 600", (5, 1000), (6, 400), None),
+        ("T3 far", (1, 100), (3, 100), None),
+        ("T3 soon", (1, 100), (1, 200), None),
+        ("T3 at 2^14 - 1", (1, 100), (2, 99), None),
+    ];
+    // TASKAT arms it armed or not, so each again with it on the list, at the end: off it first.
+    let at: Vec<_> = arms
+        .iter()
+        .flat_map(|&(variant, now, due, before)| {
+            let on: &'static str = Box::leak(format!("{variant}, on").into_boxed_str());
+            [(variant, now, due, before, false), (on, now, due, before, true)]
+        })
+        .collect();
+    let arm: Vec<_> = arms
+        .iter()
+        .map(|&(variant, now, due, before)| (variant, now, due, before, false))
+        .collect();
+    for (symbol, list, parts) in [
+        (Symbol::Taskarm, &arm, &["TMRLINK", "SETT3"][..]),
+        (Symbol::Taskat, &at, &["TMRUNLK", "TMRLINK", "SETT3"][..]),
+    ] {
+        for &(variant, now, due, before, on) in list {
+            g.room(23 + 9 * others.len());
+            g.op("INHINT", "");
+            g.clean();
+            g.clock(now);
+            match (variant, before) {
+                (_, Some(node)) => {
+                    for &entry in &others {
+                        g.link(entry, node);
+                    }
+                }
+                ("later node", None) => {
+                    let (last, rest) = others.split_last().unwrap();
+                    for &entry in rest {
+                        g.link(entry, (1, 1000));
+                    }
+                    g.link(*last, (1, 1200));
+                }
+                _ => {}
+            }
+            if on {
+                g.link(target, (1, 1300));
+            }
+            g.al(due);
+            g.call(symbol, variant, std::slice::from_ref(&row), parts);
+            g.clean();
+            g.relint();
+        }
+    }
+
+    // Taking an entry off the list, at its end.
+    for (symbol, target) in [(Symbol::Jobstop, Entry::Wake(2)), (Symbol::Taskdsrm, Entry::Task(size.tasks))] {
+        let row = match target {
+            Entry::Wake(row) | Entry::Task(row) => format!("DEC\t{row}"),
+        };
+        let others = g.others(&[target]);
+        for (variant, n, on) in [("at the end", others.len(), true), ("alone", 0, true), ("off", 0, false)] {
+            g.room(14 + 9 * n);
+            g.op("INHINT", "");
+            g.clean();
+            for &entry in &others[..n] {
+                g.link(entry, (1, 1000));
+            }
+            if on {
+                g.link(target, (1, 1100));
+            }
+            g.call(symbol, variant, std::slice::from_ref(&row), &["TMRUNLK"]);
+            g.clean();
+            g.relint();
+        }
+    }
+
+    // A periodic task's next due time: up to 4 periods on, then now.
+    let entry = g.adres("TSK0001");
+    for (variant, now, due, period) in [
+        ("4 periods, folded", (0, 50), (16383, 16000), (0, 1)),
+        ("4 periods", (100, 50), (90, 0), (0, 1)),
+        ("1 period", (1, 100), (1, 50), (0, 100)),
+    ] {
+        g.room(20);
+        g.op("INHINT", "");
+        g.clean();
+        g.clock(now);
+        g.op("CAF", &entry);
+        g.op("TS", "T3ENTRY");
+        g.al(due);
+        g.op("DXCH", "TSK0001");
+        g.al(period);
+        g.call(Symbol::Tasknext, variant, &[], &[]);
+        g.clean();
+        g.relint();
+    }
+
+    // A select of P00, which lists nothing: each job stops and each task is disarmed. Of P01, which
+    // lists every task and no job: each job stops and each task is armed. Of P02, which lists every
+    // job and no task: each job starts and each task is disarmed. With the jobs' wakes or the
+    // tasks' entries on the list, a stop or a disarm unlinks them.
+    let wakes: Vec<Entry> = (1..=size.jobs).map(Entry::Wake).collect();
+    let tasks: Vec<Entry> = (1..=size.tasks).map(Entry::Task).collect();
+    for (variant, program, on) in [
+        ("P00", 0, &[][..]),
+        ("P00, wakes on", 0, &wakes[..]),
+        ("P00, tasks on", 0, &tasks[..]),
+        ("P01", 1, &[][..]),
+        ("P01, wakes on", 1, &wakes[..]),
+        ("P02", 2, &[][..]),
+        ("P02, tasks on", 2, &tasks[..]),
+    ] {
+        g.room(20 + 9 * on.len() + 2 * size.jobs);
+        g.op("INHINT", "");
+        g.clean();
+        for &entry in on {
+            g.link(entry, (1, 1000));
+        }
+        g.set("A", program);
+        g.call(Symbol::Selectp, variant, &[], &[]);
+        g.set("J0001", 1);
+        g.jobs_ready("ZERO");
+        g.set("MODREG", 0);
+        g.set("NEWJOB", 0);
+        g.clean();
+        g.relint();
+    }
+
+    // The yield, with every row ready at the same priority: MAIN, the first row, wins.
+    g.quiet();
+    g.room(40);
+    g.jobs_ready("BIT14");
+    let back = g.label();
+    let from = g.span(Probe::Leave(Symbol::Chang1), "all ready", "CHANJOB", &[]);
+    g.dispatch(&from, "resumed, all ready", &back);
+    g.line(&from, "TC", "CHANG1");
+    g.line(&back, "NOOP", "");
+    g.jobs_ready("ZERO");
+
+    // An exit's dispatch to point 2.
+    g.op("INHINT", "");
+    g.set("J0001", 2);
+    let from = g.span(Probe::Entry(Symbol::Resumego), "", "RGARM", &[]);
+    g.line(&from, "TCF", "RESUMEGO");
+    g.line("RGARM", "CAF", "ONE");
+    g.op("TS", "J0001");
+
+    // OWNWORD of a job a select sent to its start, with every row ready: it begins again at MAIN.
+    g.jobs_ready("BIT14");
+    g.set("STEP", 1);
+    g.op("INHINT", "");
+    g.op("CAF", "BIT14");
+    g.op("TS", "J0001");
+    let from = g.span(Probe::Leave(Symbol::Ownword), "to its start", "CHANJOB", &[]);
+    g.dispatch(&from, "started, all ready", "MAIN");
+    g.line(&from, "TC", "OWNWORD");
+    g.op("DEC", "1");
+    g.op("TC", "POSTJUMP");
+    g.op("CADR", "PHASE2");
+
+    g.end_bank();
+    g.bank += 1;
+    g.begin_bank();
+    g.line("PHASE2", "NOOP", "");
+    g.jobs_ready("ZERO");
+
+    // A sleep of MAIN, its wake entry after the others: due just before (N), across the clock's
+    // wrap (F), or at the same time from a higher row (E: the other jobs').
+    let target = Entry::Wake(1);
+    let others = g.others(&[target]);
+    for (variant, now, due, before) in [
+        ("E list", (1, 100), (1, 103), (1, 103)),
+        ("N list", (1, 100), (1, 103), (1, 102)),
+        ("F list", (0, 50), (0, 53), (16383, 16000)),
+    ] {
+        g.quiet();
+        g.room(16 + 9 * others.len());
+        g.op("INHINT", "");
+        g.clean();
+        g.clock(now);
+        for &entry in &others {
+            let node = match (variant, entry) {
+                ("E list", Entry::Task(_)) => (1, 102),
+                _ => before,
+            };
+            g.link(entry, node);
+        }
+        g.al(due);
+        let back = g.label();
+        let from = g.span(Probe::Leave(Symbol::Sleepjob), variant, "CHANJOB", &["TMRLINK", "SETT3"]);
+        g.dispatch(&from, "woken", &back);
+        g.line(&from, "TC", "SLEEPJOB");
+        g.line(&back, "INHINT", "");
+        g.clean();
+        g.relint();
+    }
+
+    // The end, with the list empty: the program ends.
+    g.op("INHINT", "");
+    g.clean();
+    g.relint();
+    g.quiet();
+    let from = g.span(Probe::Leave(Symbol::Endofjob), "", "CHANJOB", &[]);
+    g.line(&from, "TC", "ENDOFJOB");
+    g.end_bank();
+}
+
+/// The measuring program at `size`: the template, filled as `compiler::emit` fills it.
+fn program(size: Size) -> (String, Vec<Span>) {
+    let Size { jobs, tasks } = size;
+    let erase = |words: usize| match words {
+        1 => "ERASE".to_string(),
+        n => format!("ERASE\t+{}D", n - 1),
+    };
+    let mut words = String::new();
+    writeln!(words, "JWORD\t\t{}", erase(jobs)).unwrap();
+    for row in 1..=jobs {
+        writeln!(words, "J{row:04}\t\tEQUALS\tJWORD +{}D", row - 1).unwrap();
+    }
+    writeln!(words, "JSAVE\t\t{}", erase(jobs + 1)).unwrap();
+    writeln!(words, "JCOUNT\t\t{}", erase(jobs)).unwrap();
+    for row in 1..=jobs {
+        writeln!(words, "SLOT{row:04}\t{}", erase(6)).unwrap();
+    }
+    for row in 1..=tasks {
+        writeln!(words, "TSK{row:04}\t\t{}", erase(5)).unwrap();
+    }
+    for (name, n) in [("STEP", 1), ("WDUE", 2), ("WARM", 1), ("WENT", 1), ("WQ", 1), ("CLNQ", 1)] {
+        writeln!(words, "{name}\t\t{}", erase(n)).unwrap();
+    }
+
+    let mut tables = String::from("JOBTAB\t\tEQUALS\n");
+    for row in 1..=jobs {
+        let (points, table) = if row == 1 { (2, "R0001") } else { (1, "ROTHER") };
+        writeln!(
+            tables,
+            "\t\tDEC\t20\n\t\tADRES\tSLOT{row:04}\n\t\tDEC\t{points}\n\t\tCADR\t{table}\n\t\tDEC\t6"
+        )
+        .unwrap();
+    }
+    let column = |out: &mut String, label: &str, rows: usize, word: &str| {
+        for row in 1..=rows {
+            let label = if row == 1 { label } else { "" };
+            writeln!(out, "{label}\t\t{word}").unwrap();
+        }
+    };
+    // Every row continues on an error, so CHKFAIL returns.
+    column(&mut tables, "JOBPOL", jobs, "DEC\t1");
+    for row in 1..=tasks {
+        let label = if row == 1 { "TASKTAB" } else { "" };
+        writeln!(tables, "{label}\t\t2CADR\tTASKX\n\t\tADRES\tTSK{row:04}").unwrap();
+    }
+    column(&mut tables, "TASKPOL", tasks, "DEC\t1");
+    // P00, P01 with every task and P02 with every job.
+    tables.push_str("PROGNUM\t\tDEC\t0\n\t\tDEC\t1\n\t\tDEC\t2\n");
+    tables.push_str("PROGBIT\t\tOCT\t0\n\t\tOCT\t1\n\t\tOCT\t2\n");
+    tables.push_str("PROGABT\t\tDEC\t0\n\t\tDEC\t0\n\t\tDEC\t0\n");
+    column(&mut tables, "JOBPRGS", jobs, "OCT\t2");
+    column(&mut tables, "TASKPRGS", tasks, "OCT\t1");
+    column(&mut tables, "TASKPER", tasks, "DEC\t1");
+
+    let mut g = Gen::new(size);
+    g.code.push_str("\t\tEBANK=\tLST1\n");
+    g.line("R0001", "2CADR", "MAIN");
+    g.op("2CADR", "RGARM");
+    g.line("ROTHER", "2CADR", "OTHER");
+    g.line("PROGINIT", "CAF", "ZERO");
+    g.op("TS", "STEP");
+    g.op("TCF", "SWRETURN");
+    g.line("OTHER", "TC", "ENDOFJOB");
+    g.line("TASKX", "TCF", "TASKEND");
+    g.line("T5TASK", "TCF", "RESUME");
+    g.line("SAVRTN", "TCF", "SWRETURN");
+    scenarios(&mut g);
+
+    let source = compiler::emit::TEMPLATE
+        .replace("{njobs}", &jobs.to_string())
+        .replace("{ntasks}", &tasks.to_string())
+        .replace("{nprogs}", "3")
+        .replace("{job_words}", &words)
+        .replace("{data}", "")
+        .replace("{job_tables}", &tables)
+        .replace("{code}", &g.code);
+    (source, g.spans)
+}
+
+/// Every span of every size, measured: `None` when the tools are missing and
+/// `MOONSHOT_SKIP_AGC=1` is set.
+fn measure() -> Option<BTreeMap<Size, Vec<Measured>>> {
+    let toolchain = match Toolchain::locate() {
+        Ok(toolchain) => toolchain,
+        Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => return None,
+        Err(e) => panic!("{e:#}\n\nTo skip the tests that need yaAGC, set {SKIP_AGC_ENV}=1."),
+    };
+    let oracle = YaAgc::new(toolchain.clone());
+    let mut all = BTreeMap::new();
+    for size in SIZES {
+        let name = format!("costs-{}-{}", size.jobs, size.tasks);
+        let (source, spans) = program(size);
+        let mut dir = WorkDir::new(&name).unwrap();
+        let rope = toolchain
+            .assemble(&source, &dir, &name)
+            .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
+        let mut labels: Vec<&str> = vec!["CHANJOB", "NOQRSM"];
+        for span in &spans {
+            labels.extend([span.from.as_str(), span.to.as_str()]);
+            labels.extend(span.parts.iter().copied());
+        }
+        labels.sort_unstable();
+        labels.dedup();
+        let script = labels.iter().fold(Script::to_exit(), |script, label| script.point(*label));
+        let observation: Observation = oracle
+            .run(&rope, &script)
+            .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
+        assert!(
+            observation.restarts.is_empty(),
+            "{size:?}: {:?}\n(files kept in {})",
+            observation.restarts,
+            dir.keep().display()
+        );
+        let measured = spans
+            .iter()
+            .map(|span| {
+                span.measure(&observation.hits)
+                    .unwrap_or_else(|| panic!("{size:?}: {span:?} never ran\n(files kept in {})", dir.keep().display()))
+            })
+            .collect();
+        all.insert(size, measured);
+    }
+    Some(all)
+}
+
+/// How a probe's declared cost follows from what it measured.
+#[derive(Debug, Clone, Copy)]
+enum Model {
+    /// The worst case, the same at every size.
+    Fixed,
+    /// A line in a quantity through the worst case at each size.
+    Line(Quantity),
+    /// Each part's worst, the same at every size, but for the parts that walk the timer list: for
+    /// each, a line in the timers through its worst at each size.
+    Walk { parts: &'static [usize] },
+    /// No model: the declared cost is a bound the test checks only against every case measured.
+    /// SELECTP's is a sum of its rows' worst cases (docs/proposals/timing.md, the deviations).
+    Bound,
+}
+
+fn model(probe: Probe) -> Model {
+    match probe {
+        Probe::Dispatch => Model::Line(Quantity::Jobs),
+        Probe::Call(Symbol::Taskat) => Model::Walk { parts: &[1, 2] },
+        Probe::Call(Symbol::Taskarm | Symbol::Jobstop | Symbol::Taskdsrm) | Probe::Leave(Symbol::Sleepjob) => {
+            Model::Walk { parts: &[1] }
+        }
+        Probe::Call(Symbol::Selectp) => Model::Bound,
+        _ => Model::Fixed,
+    }
+}
+
+fn count(size: Size, q: Quantity) -> u64 {
+    let n = match q {
+        Quantity::Jobs => size.jobs,
+        Quantity::Tasks => size.tasks,
+        Quantity::Timers => size.timers(),
+    };
+    n as u64
+}
+
+/// The one line `base + per × x` through every point, which must have two values of x at least:
+/// `(base, per)`.
+fn line(q: Quantity, points: &[(u64, u64)], what: &str) -> (i64, i64) {
+    let (x0, y0) = points[0];
+    let &(x1, y1) = points
+        .iter()
+        .find(|p| p.0 != x0)
+        .unwrap_or_else(|| panic!("{what}: one {q:?} count"));
+    let (x0, y0, x1, y1) = (x0 as i64, y0 as i64, x1 as i64, y1 as i64);
+    assert_eq!(
+        (y1 - y0) % (x1 - x0),
+        0,
+        "{what}: {points:?} rise by a fraction of an mct a {q:?}"
+    );
+    let per = (y1 - y0) / (x1 - x0);
+    let base = y0 - per * x0;
+    for &(x, y) in points {
+        assert_eq!(
+            base + per * x as i64,
+            y as i64,
+            "{what}: {points:?} aren't on a line in {q:?}"
+        );
+    }
+    (base, per)
+}
+
+/// `base + per × q`, as the interface writes it.
+fn grows(base: i64, q: Quantity, per: i64, what: &str) -> Cost {
+    let mct = |n: i64| {
+        Mct::new(
+            n.try_into()
+                .unwrap_or_else(|_| panic!("{what}: {base} + {per} × {q:?} has a term below 0")),
+        )
+    };
+    Cost {
+        base: mct(base),
+        terms: vec![(q, mct(per))],
+        square: None,
+    }
+}
+
+/// The cost `model` gives a probe from every size's cases of it, or `None` for a bound.
+fn derive(probe: Probe, all: &BTreeMap<Size, Vec<Measured>>) -> Option<Cost> {
+    let what = format!("{probe:?}");
+    let cases = |size: &Size| all[size].iter().filter(move |m| m.probe == probe);
+    let worst = |size: &Size| {
+        cases(size)
+            .map(Measured::total)
+            .max()
+            .unwrap_or_else(|| panic!("{what} at {size:?}: no case"))
+    };
+    // Each part's worst at each size.
+    let parts = |size: &Size| {
+        cases(size).fold(Vec::new(), |worst: Vec<u64>, m| {
+            assert!(
+                worst.is_empty() || worst.len() == m.parts.len(),
+                "{what}: cases split differently"
+            );
+            m.parts
+                .iter()
+                .enumerate()
+                .map(|(i, &p)| p.max(worst.get(i).copied().unwrap_or(0)))
+                .collect()
+        })
+    };
+    let same = |values: Vec<u64>, of: &str| {
+        assert!(
+            values.windows(2).all(|w| w[0] == w[1]),
+            "{what}: {of} differs with the size: {values:?}"
+        );
+        values[0]
+    };
+    match model(probe) {
+        Model::Fixed => Some(Cost::fixed(Mct::new(same(all.keys().map(worst).collect(), "the worst")))),
+        Model::Line(q) => {
+            let points: Vec<_> = all.keys().map(|size| (count(*size, q), worst(size))).collect();
+            let (base, per) = line(q, &points, &what);
+            Some(grows(base, q, per, &what))
+        }
+        Model::Walk { parts: walks } => {
+            let per_size: Vec<Vec<u64>> = all.keys().map(parts).collect();
+            let fixed: u64 = (0..per_size[0].len())
+                .filter(|i| !walks.contains(i))
+                .map(|i| same(per_size.iter().map(|p| p[i]).collect(), &format!("part {i}")))
+                .sum();
+            let (base, per) = walks.iter().fold((fixed as i64, 0), |(base, per), &walk| {
+                let points: Vec<_> = all
+                    .keys()
+                    .zip(&per_size)
+                    .map(|(size, p)| (count(*size, Quantity::Timers), p[walk]))
+                    .collect();
+                let (b, p) = line(Quantity::Timers, &points, &format!("{what} part {walk}"));
+                (base + b, per + p)
+            });
+            Some(grows(base, Quantity::Timers, per, &what))
+        }
+        Model::Bound => None,
+    }
+}
+
+/// What the interface declares a probe costs.
+fn declared(probe: Probe) -> Cost {
+    let interface = interface();
+    if probe == Probe::Dispatch {
+        return interface.dispatch().path.clone();
+    }
+    let (Probe::Call(symbol) | Probe::Leave(symbol) | Probe::Entry(symbol)) = probe else {
+        unreachable!()
+    };
+    let call = interface.call(symbol).unwrap_or_else(|| panic!("{symbol} has no entry"));
+    match (&call.cost, probe) {
+        (Some(CostShape::Call(cost)), _) => cost.path.clone(),
+        (Some(CostShape::ReturnsOrLeaves { ret, .. }), Probe::Call(_)) => ret.path.clone(),
+        (Some(CostShape::ReturnsOrLeaves { leave, .. }), Probe::Leave(_)) => leave.path.clone(),
+        _ => panic!("{probe:?} is measured, but interface.moon declares no cost for it"),
+    }
+}
+
+/// Every probe measured, in the order they first ran.
+fn probes(all: &BTreeMap<Size, Vec<Measured>>) -> Vec<Probe> {
+    let mut probes: Vec<Probe> = Vec::new();
+    for m in all.values().flatten() {
+        if !probes.contains(&m.probe) {
+            probes.push(m.probe);
+        }
+    }
+    probes
+}
+
+/// Where the costs `declared` gives disagree with what was measured, a line each: a cost that
+/// isn't its model's, and a case that costs more than its probe's.
+fn disagreements(all: &BTreeMap<Size, Vec<Measured>>, declared: impl Fn(Probe) -> Cost) -> String {
+    let mut wrong = String::new();
+    for probe in probes(all) {
+        let declared = declared(probe);
+        if let Some(derived) = derive(probe, all)
+            && derived != declared
+        {
+            writeln!(wrong, "{probe:?}: measured {derived:?}, declared {declared:?}").unwrap();
+        }
+        for (size, measured) in all {
+            let bound = declared.at(|q| count(*size, q)).get();
+            for m in measured.iter().filter(|m| m.probe == probe && m.total() > bound) {
+                writeln!(
+                    wrong,
+                    "{probe:?} {:?} at {size:?}: {} mct, declared {bound}",
+                    m.variant,
+                    m.total()
+                )
+                .unwrap();
+            }
+        }
+    }
+    wrong
+}
+
+/// The measurements, made once for every test here.
+fn measured() -> Option<&'static BTreeMap<Size, Vec<Measured>>> {
+    static MEASURED: OnceLock<Option<BTreeMap<Size, Vec<Measured>>>> = OnceLock::new();
+    MEASURED.get_or_init(measure).as_ref()
+}
+
+/// Every cost runtime/interface.moon declares is the worst yaAGC measures, or for SELECTP a bound
+/// on it, and every one is measured; no case at any size costs more than it declares.
+#[test]
+fn the_runtime_costs_what_the_interface_declares() {
+    let Some(all) = measured() else { return };
+    let wrong = disagreements(all, declared);
+    assert!(wrong.is_empty(), "runtime/interface.moon's costs are wrong:\n{wrong}");
+    let probes = probes(all);
+    assert!(probes.contains(&Probe::Dispatch));
+    for call in interface().calls() {
+        let measured = |probe| probes.contains(&probe);
+        let symbol = call.symbol;
+        let ok = match (&call.cost, call.behaviour) {
+            (None, _) => true,
+            (Some(CostShape::ReturnsOrLeaves { .. }), _) => measured(Probe::Call(symbol)) && measured(Probe::Leave(symbol)),
+            (Some(_), Behaviour::Yields | Behaviour::Sleeps | Behaviour::Leaves) => measured(Probe::Leave(symbol)),
+            (Some(_), Behaviour::ContinuesToEntry) => measured(Probe::Entry(symbol)),
+            (Some(_), _) => measured(Probe::Call(symbol)),
+        };
+        assert!(ok, "{symbol} declares a cost, and nothing here measures it");
+    }
+}
+
+/// An undercount fails, of each kind of model: a cost an mct under its worst case, or one that
+/// grows an mct slower than it. SELECTP's bound, too, fails when it's under a case measured.
+#[test]
+fn an_undercount_fails() {
+    let Some(all) = measured() else { return };
+    // Less `base`, less `per` on each term, and without its square unless `square`.
+    let under = |base: u64, per: u64, square: bool| {
+        move |cost: Cost| Cost {
+            base: Mct::new(cost.base.get() - base),
+            terms: cost.terms.iter().map(|&(q, m)| (q, Mct::new(m.get() - per))).collect(),
+            square: cost.square.filter(|_| square),
+        }
+    };
+    let cases = [
+        (Probe::Call(Symbol::Clocknow), under(1, 0, true), "Call(Clocknow): measured"),
+        (Probe::Call(Symbol::Jobstop), under(1, 0, true), "Call(Jobstop): measured"),
+        (Probe::Call(Symbol::Taskarm), under(0, 1, true), "Call(Taskarm): measured"),
+        (
+            Probe::Leave(Symbol::Sleepjob),
+            under(0, 1, true),
+            "Leave(Sleepjob) \"F list\" at",
+        ),
+        (Probe::Dispatch, under(1, 0, true), "Dispatch \"started, all ready\" at"),
+        (
+            Probe::Call(Symbol::Selectp),
+            under(0, 0, false),
+            "Call(Selectp) \"P01, wakes on\" at",
+        ),
+    ];
+    for (undercounted, under, message) in cases {
+        let wrong = disagreements(all, |probe| {
+            let cost = declared(probe);
+            if probe == undercounted { under(cost) } else { cost }
+        });
+        assert!(wrong.contains(message), "{undercounted:?}, undercounted, gave:\n{wrong}");
+        assert!(
+            wrong.lines().all(|line| line.starts_with(&format!("{undercounted:?}"))),
+            "{wrong}"
+        );
+    }
+}

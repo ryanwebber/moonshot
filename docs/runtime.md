@@ -179,7 +179,7 @@ together. Every restart re-issues the latch.
 ## 5. The interface file
 
 `runtime/interface.moon` is the only description of the runtime the compiler uses
-(architecture.md section 8). It's Moonshot syntax with two extra forms, accepted only in this file.
+(architecture.md section 8). It's Moonshot syntax with three extra forms, accepted only in this file.
 
 ```moonshot
 extern fn $clock::now() -> time {
@@ -193,8 +193,12 @@ extern output $dps::engine_on() {
 }
 
 extern fn $runtime::save(routine: Cadr, row: int) {
-    label: SAVE, contexts: [job, interrupt, pinball],
+    label: SAVE, cost: 47mct, contexts: [job, interrupt, pinball],
     interrupts: inhibited, pass: { routine: A, row: inline },
+}
+
+extern path dispatch {
+    cost: 98mct + 60mct * jobs,
 }
 ```
 
@@ -207,6 +211,10 @@ extern fn $runtime::save(routine: Cadr, row: int) {
 - **`extern output name(params) { fields }`** declares an output (semantics 13): like a function,
   but a program may command it from one context only, and the runtime re-issues it on restart.
   Declarations that name the same `latch` are one output.
+- **`extern path dispatch { cost: … }`** declares what the runtime costs between routines: the
+  scheduler's way into a job, from the job's last arrival at `CHANJOB` (a yield, a sleep, an end,
+  an interrupt's exit) to its next instruction, by its start, its resume or its wake. It's the one
+  path, and it is required.
 - **`$runtime::`** names the calling sequences that lowering emits for `goto`, `done`,
   saves, waits and aborts. A program can't write them.
 
@@ -215,21 +223,29 @@ The fields, each given at most once:
 | Field | Values | Required | Meaning |
 |---|---|---|---|
 | `label` | a name | always | The routine's label, an `agc::runtime::Symbol` of code. Every such symbol has exactly one entry. |
-| `cost` | `Nmct`, or a sum of terms such as `31mct + 24mct * jobs` | no | The cost in memory cycles from the calling `TC` through the return to the instruction after the calling sequence. A term may grow with `jobs`, `tasks` or `timers` (entries on the timer list), and one may be a square (`2mct * jobs * jobs`). Given only where it's known; phase 5 bounds the rest. |
+| `cost` | `Nmct`, or a sum of terms such as `31mct + 24mct * jobs`; `{ ret: Nmct, leave: Nmct }` for one that returns or leaves | unless it leaves | The worst cost in memory cycles from the calling `TC`: to the instruction after the calling sequence when it returns, to the entry when it continues to one, to `CHANJOB` when it yields, sleeps or leaves the job. A term may grow with `jobs`, `tasks` or `timers` (entries on the timer list, each job's wake and each task's entry), and one may be a square (`2mct * jobs * jobs`). `OWNWORD` has one of each way on. An entry that leaves to a task's end, an abort, a restart or the exit has none: the timing analysis follows nothing past it. |
 | `contexts` | `any`, or a list of `job`, `interrupt`, `pinball`, `restart` | always | Semantics 8.4: where it may be called. |
 | `interp` | no value | no | It uses the interpreter, and so needs a VAC area. None does yet. |
 | `interrupts` | `any`, `inhibited`, `inhibits`, `releases` | if it returns | Section 4: `inhibited` means the caller must hold `INHINT` and gets it back; `inhibits`, that it returns inhibited however it was called; `releases`, that it returns with interrupts enabled. |
 | `pass` | `{ param: place, … }` | if it has parameters | Where each argument goes: `A`, `L`, `AL` (a double in A and L), `inline` (one word after the `TC`) or `inline2` (two, a `2CADR`). Inline words follow the `TC` in the order the parameters are written. |
 | `result` | `A`, `AL` | if it returns a value | Where the result comes back. |
 | `writes` | a list of `A`, `L` | no | Registers it loses besides its result (a yield's). With `pass` and `result`, what the overlay verifier knows it reads and writes; every call writes Q. |
-| `yields`, `leaves`, `returns_or_leaves`, `continues_to_entry`, `depends_on_error` | no value | no, at most one | How it goes on, if not by returning: the job gives way first and comes back (`CHANG1`, `SLEEPJOB`); it never returns (`ENDOFJOB`, `TASKOVER`, `POODOO`); it returns or ends the job (`OWNWORD`); it goes to an entry the code before it chose (`SWRETURN`, `RESUMEGO`); it returns unless the root's `on_error` stops it (`CHKFAIL`). |
+| `yields`, `sleeps`, `leaves`, `returns_or_leaves`, `continues_to_entry`, `depends_on_error` | no value | no, at most one | How it goes on, if not by returning: the job gives way first and comes back (`CHANG1`); it is out until a time and comes back when its wake is due (`SLEEPJOB`); it never returns (`ENDOFJOB`, `TASKOVER`, `POODOO`); it returns or ends the job (`OWNWORD`); it goes to an entry the code before it chose (`SWRETURN`, `RESUMEGO`); it returns unless the root's `on_error` stops it (`CHKFAIL`). |
 | `a_clean_on_return` | no value | no | A holds no overflow when it returns, so an interrupt can be taken after it. |
 | `latch` | a name | outputs only | The erasable word or flag that holds the commanded value. |
 
-Every `cost` is trusted, so the report lists it, and a harness test
-(`the_interface_matches_the_runtime`) measures each on yaAGC so a declaration can't drift from the
-code. The same test checks that every symbol of `agc::runtime::Symbol` the runtime defines is in
-the assembled runtime, and that the symbols of code are the ones with entries. A routine that
+Every `cost` is trusted, so the report lists it, and crates/harness/tests/costs.rs measures each
+on yaAGC so a declaration can't drift from the code. Its program is the compiler's own template
+with the tables a compiled program has, at four sizes of jobs and tasks; at each it runs every
+routine through the cases that cost most (where an entry is on the timer list, which way the
+clock wraps, how far off T3 is), and each cost must be the model of what it measured: the same
+worst at every size, or a line through the worst at each size in the quantity it grows with. A
+cost made of parts, such as a walk of the timer list between fixed work, is each part's worst
+summed, so it bounds every case without being one. `SELECTP`'s is a bound the test checks against
+every case (docs/proposals/timing.md, the deviations). Another test
+(`the_interface_matches_the_runtime`) checks that every symbol of `agc::runtime::Symbol` the
+runtime defines is in the assembled runtime, and that the symbols of code are the ones with
+entries. A routine that
 returns with `TC Q` pays 2 MCT for it: `TC Q` jumps to Q, location 2, whose contents run as a `TC`
 back to the caller.
 

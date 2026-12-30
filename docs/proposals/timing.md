@@ -1,8 +1,9 @@
 # Proposal: worst-case execution time on LIR, checked on yaAGC
 
-Status: **draft 4, 30 Dec 2026** (t:5a-wcet-per-task-job). Draft 1 (7d524e8) had a full review
-(B1–B8), draft 2 (1f7ef44) a re-review (C1–C8), and draft 3 (e8264a4) a focused check (C7, C8,
-N1, N2 and five text fixes). Section 11 maps each item to where this draft handles it.
+Status: **draft 4, 30 Dec 2026** (t:5a-wcet-per-task-job); section 12 records where the
+implementation differs. Draft 1 (7d524e8) had a full review (B1–B8), draft 2 (1f7ef44) a
+re-review (C1–C8), and draft 3 (e8264a4) a focused check (C7, C8, N1, N2 and five text fixes).
+Section 11 maps each item to where this draft handles it.
 
 Scope: Phase 5, step 5a (docs/implementation-plan.md): WCET per task, job segment and runtime
 routine, and the harness check that measured ≤ static. `@budget`, `@period`, `@deadline`, the load
@@ -646,3 +647,51 @@ its loop's bound and count, and the README says how to see it.
 | N2 `AllowInterrupt` checked after the `Inhibit` mark | 5.4 |
 | the `for` shape; OWNEND rows and what is unmeasured; the harness comment and dependency | 2.3, 5.3, 3.1 |
 | Entry sinks, loop shapes, which build, the logging frame, restarts, yields, the pure refactor, `Op::cost`, T4RUPT/UPRUPT, exit sequences, the commit plan | 2.3, 2.6, 5.1, 5.3, 2.5, 2.1, 1, 3.2, 2.4, 5.6 |
+
+## 12. Where the implementation differs
+
+Found while building it, in the commit that made each change.
+
+**The runtime's costs (step 3's tests, moved after `LoopBound`).**
+- `interface.moon` had costs for five routines, so the costs come before `analysis::wcet`, which
+  needs them all.
+- The cost tests are crates/harness/tests/costs.rs, not `the_interface_matches_the_runtime`. That
+  test keeps the symbol checks. The measuring program is the compiler's template
+  (`compiler::emit::TEMPLATE`) with a compiled program's tables, so `AGREE` and `LIMIT` are
+  measured in the code programs run. It runs at four sizes, (jobs, tasks) = (2, 1), (3, 5),
+  (4, 2) and (2, 4), so that the jobs, the tasks and the timers (3, 6, 8) each take three values.
+- Each declared cost is its model of what was measured, and the test checks that exactly:
+  - a fixed cost is the worst case, the same at every size;
+  - `dispatch` is a line in the jobs through the worst case at each size;
+  - a routine that walks the timer list between fixed work (`TASKARM`, `TASKAT`, `SLEEPJOB`,
+    `JOBSTOP`, `TASKDSRM`) is each fixed part's worst plus a line in the timers through each
+    walk's worst. The parts' worst cases may come from different inputs. So `TASKARM` (177 + 67 ×
+    timers, 538 measured at its worst against 579 at 6 timers) and `TASKAT` aren't tight;
+    `SLEEPJOB`, `JOBSTOP` and `TASKDSRM` are.
+  - `SELECTP`'s is a bound, 34 + 57 × jobs + 192 × tasks + 67 × timers², checked only against
+    every case. A job's row is at most a start or an `ENDROW` with its wake at the end of the
+    list, 124 + 23 × (timers − 1). A task's row is at most a `TASKNOW` linking at the end with
+    `SETT3`'s longest tail, 259 + 67 × (timers − 1). Both are under 67 × timers more than a
+    constant, and jobs + tasks = timers gives the square. It's 2–3× the worst select measured at each size.
+    5b can tighten it by costing each program's rows.
+- An undercount of each kind fails (`an_undercount_fails`): a fixed cost an MCT under, a line an
+  MCT a timer slower, and `SELECTP` without its square.
+- `TASKAT` arms a task armed or not, so its walks are two, an unlink and a link. The first count
+  had it with the entry off the list, at 117 + 67 × timers. That was 130 MCT under the worst case
+  at 6 timers. It is 128 + 90 × timers.
+- `RuntimeCost.inhibited` equals `path` until 5b, which needs them apart. The file gives one cost.
+- `SLEEPJOB` is `Behaviour::Sleeps`, not `Yields`: the job is out until its wake, so its way back
+  is a dispatch that starts a segment.
+- The only path is `dispatch`. `idle`, the restart and the abort's run come with 5b, which is
+  what reads them.
+- A cost is required unless the entry leaves. One that leaves to a task's end, an abort, a
+  restart or the exit has none, because nothing after it is followed. `ENDOFJOB`'s ends at
+  `CHANJOB`, so it has one.
+
+**Measuring on yaAGC.** These are traps that a measuring program meets:
+- Interrupts must come in. A program that runs its cases under `INHINT`, with `RELINT` and
+  `INHINT` back to back, takes no interrupt for 140 ms, and the rupt lock restarts it. A `NOOP`
+  after each `RELINT` lets a pending one in.
+- An interrupt inside a measured span counts its handler's cycles too. T4RUPT comes every 120 ms,
+  and T5's idle task every 100 ms. Each case with interrupts on starts by bringing both in and
+  waiting for them, and a span that an interrupt's exit (`NOQRSM`) falls in fails the test.

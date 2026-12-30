@@ -398,7 +398,7 @@ fn effects(lir: &Lir, owners: &Owners, node: &mut Node, errors: &mut Vec<VerifyE
             if let Some(c) = interface().call(*s) {
                 node.reads.extend(c.reads.iter().map(|&r| reg(r)));
                 node.writes.extend(c.writes.iter().map(|&r| reg(r)));
-                node.yields = c.behaviour == Behaviour::Yields;
+                node.yields = matches!(c.behaviour, Behaviour::Yields | Behaviour::Sleeps);
             }
         }
         (Op::Return, _) => node.reads.push(Q),
