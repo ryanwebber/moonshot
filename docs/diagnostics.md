@@ -72,6 +72,7 @@ the analyses.
 | E0303 | `@asm` names only symbols the runtime defines (`agc::runtime::Symbol`), and not `FBANK`, which the compiler's far transfers write | `err_asm_unknown_symbol`, `err_asm_fbank` |
 | E0304 | An `@asm` declaration is `effect: repeatable` or `effect: once`, given at most once | `err_asm_declaration` |
 | E0305 | An `@asm` `TS` that can overflow (after an add, a call or a label), or a `CCS`, has an instruction to skip onto: what follows is the compiler's code, so the skip can land on data or inside a two-word instruction | `err_asm_skip` |
+| E0306 | WCET bounds every way through code an `@asm` is in: a call into the runtime goes on only by the way the interface declares for it, so a `TC SWRETURN`, which only `SAVE` comes back through, leaves the code with no end | `err_asm_unbounded` |
 | **Analyses** | | |
 | E0401 | No recursion, direct or mutual: each sub has one static workspace | `err_recursion`, `err_mutual_recursion` |
 | **Effects and `commit`** | | |

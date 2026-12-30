@@ -299,6 +299,41 @@ fn a_goto_to_its_own_state_ends_the_segment() {
     assert!(count.worst.contains(&call(Symbol::Save, 47)));
 }
 
+/// A sleep in a loop wakes inside it. From the wake, the rest of the round to the head: `CAE; AD`
+/// 4, `EXTEND BZF` falling through 3, `CAF; ADS; TCF` 5. Then the loop from its head, which goes
+/// round only by sleeping, so its worst is the body's `CAE; AD; TS; TCF` 7 to the sleep again.
+#[test]
+fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
+    let c = compiled(
+        "
+        state main () {
+            var sum: int = 0;
+            for i in 2..5 {
+                sum = sum + i;
+                @asm(effect: repeatable) TC SLEEPJOB;
+            }
+            $tests::exit_with(value: sum);
+            done;
+        }
+        ",
+    );
+    let woken = c
+        .timing()
+        .unwrap()
+        .segments
+        .iter()
+        .find(|s| {
+            s.kind
+                == SegmentKind::State {
+                    job: c.lir().unwrap().jobs[0].row,
+                    how: Start::Woken(Symbol::Sleepjob),
+                }
+        })
+        .unwrap();
+    assert_eq!(woken.worst, [DISPATCH, code(12 + 7), call(Symbol::Sleepjob, 190)]);
+    assert_eq!(woken.wcet, Mct::new(158 + 19 + 190));
+}
+
 /// The LIR of `source`, with `change` made to `main`, analysed again.
 fn mutated(source: &str, change: impl FnOnce(&mut LirBody)) -> Vec<String> {
     let mut c = compiled(source);

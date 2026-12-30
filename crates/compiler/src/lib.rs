@@ -547,12 +547,16 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         }
         c.overlay_errors = list;
     }
-    // So does WCET: a loop it can't bound is a compiler bug too.
+    // So does WCET: code it can't bound is a compiler bug too, unless an `@asm` made it.
     match analysis::wcet::analyse(&lir, interface::interface(), options.wcet_mutation()) {
         Ok(timing) => c.timing = Some(timing),
         Err(errors) => {
             let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
             if options.mutation().is_none() && options.wcet_mutation().is_none() {
+                if asm_unbounded(mir, &lir, &errors, &mut c.diagnostics) {
+                    c.lir = Some(lir);
+                    return;
+                }
                 panic!("compiler bug: WCET can't bound the program:\n  {}", list.join("\n  "));
             }
             c.timing_errors = list;
@@ -571,6 +575,47 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     c.lir = Some(lir);
     c.placement = Some(placement);
     c.frames = Some(frames);
+}
+
+/// E0306: WCET can't bound code that has an `@asm` in it. The `@asm` in the code it names, or
+/// failing that any in the program, is the one to blame: without one, it is a compiler bug.
+/// Returns whether it reported any.
+fn asm_unbounded(mir: &Mir, lir: &Lir, errors: &[verify::VerifyError], diagnostics: &mut Diagnostics) -> bool {
+    let asm: std::collections::HashSet<syntax::Span> = mir
+        .bodies
+        .iter()
+        .flat_map(|body| body.blocks.iter())
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            mir::Stmt::Asm { span, .. } => Some(*span),
+            _ => None,
+        })
+        .collect();
+    let asm_in = |instance: lir::InstanceId| {
+        lir.instances[instance].items.iter().find_map(|item| match item {
+            lir::Item::Insn { span, .. } if asm.contains(span) => Some(*span),
+            _ => None,
+        })
+    };
+    let first = lir.instances.iter_enumerated().find_map(|(instance, _)| asm_in(instance));
+    let Some(first) = first else { return false };
+    for error in errors {
+        let span = match error.body {
+            verify::Where::Lir(Some(instance)) => asm_in(instance).unwrap_or(first),
+            _ => first,
+        };
+        diagnostics.emit(
+            Diagnostic::error(
+                Code::AsmUnbounded,
+                "WCET can't bound the code this `@asm` is in",
+                span,
+                "in this code",
+            )
+            .with_note(format!("the analysis found that it {}", error.what))
+            .with_help("WCET follows a call into the runtime only by the way on the interface declares for it"),
+        );
+    }
+    true
 }
 
 /// E0305: an `@asm` `TS` that may overflow, or `CCS`, can skip onto what isn't an instruction.

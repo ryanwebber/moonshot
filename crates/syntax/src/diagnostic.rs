@@ -131,6 +131,9 @@ codes! {
     AsmDeclaration = "E0304",
     /// An `@asm` `TS` that may overflow, or a `CCS`, whose skip doesn't land on an instruction.
     AsmSkip = "E0305",
+    /// WCET can't bound the code an `@asm` is in: a call into the runtime whose way on
+    /// isn't the one the interface declares, say.
+    AsmUnbounded = "E0306",
 
     // The analyses, and `once` and `commit`.
     // E0402-E0404 were an earlier once rule.

@@ -603,9 +603,9 @@ impl<'a> Analysis<'a> {
 
     /// The segment that starts at `start`, and where the sleeps in it wake.
     fn segment(&mut self, start: NodeId, root: Root, kind: SegmentKind) -> (Option<Segment>, Vec<(NodeId, Symbol)>) {
-        let region = self.region(start, root);
-        let Some(mut path) = self.solve(&region) else {
-            return (None, region.woken);
+        let mut woken = Vec::new();
+        let Some(mut path) = self.bound_from(start, root, &mut woken) else {
+            return (None, woken);
         };
         if self.mutation == Some(Mutation::NoLoopMultiplier) {
             let once = path.steps.iter().map(|step| match step {
@@ -635,7 +635,83 @@ impl<'a> Analysis<'a> {
             wcet: path.mct,
             worst: path.steps,
         };
-        (Some(segment), region.woken)
+        (Some(segment), woken)
+    }
+
+    /// The longest way from `start` to its segment's end. A segment can start inside loops, where
+    /// a sleep in one wakes: its way is then the rest of the round to the innermost head, then
+    /// the loop from its head with its whole bound, which is more than the rounds left.
+    fn bound_from(&mut self, start: NodeId, root: Root, woken: &mut Vec<(NodeId, Symbol)>) -> Option<Path> {
+        self.bound_inside(start, root, woken, &mut Vec::new())
+    }
+
+    /// [`Analysis::bound_from`], for a start inside the loops whose heads are `outer`.
+    fn bound_inside(
+        &mut self,
+        start: NodeId,
+        root: Root,
+        woken: &mut Vec<(NodeId, Symbol)>,
+        outer: &mut Vec<NodeId>,
+    ) -> Option<Path> {
+        let region = self.region(start, root, &HashMap::new());
+        woken.extend(region.woken.iter().copied());
+        let around = self.loops_around(&region);
+        if around.is_empty() {
+            return self.solve(&region);
+        }
+        let mut heads = HashMap::new();
+        for h in around {
+            if outer.contains(&h) {
+                let node = &self.graph.nodes[h];
+                self.fail(
+                    node.instance,
+                    format!("has two loops each inside the other, at item {}", node.item),
+                );
+                return None;
+            }
+            outer.push(h);
+            let from_head = self.bound_inside(h, root, woken, outer);
+            outer.pop();
+            heads.insert(h, from_head?);
+        }
+        let region = self.region(start, root, &heads);
+        self.solve(&region)
+    }
+
+    /// The heads of the loops `region`'s start is inside: those it can go round to by the loop's
+    /// `TCF` to its head, without passing the head. The `TCF` that goes round is laid out after
+    /// the head, which [`Analysis::check_shape`] checks; one before it is the way in.
+    fn loops_around(&self, r: &Region) -> Vec<NodeId> {
+        let mut around = Vec::new();
+        for (h, &node) in r.nodes.iter().enumerate().skip(1) {
+            let Some(bound) = self.heads.get(&self.place(node)) else {
+                continue;
+            };
+            let mut seen = vec![false; r.nodes.len()];
+            seen[h] = true;
+            let mut stack = vec![0];
+            let mut round = false;
+            while let Some(u) = stack.pop() {
+                if std::mem::replace(&mut seen[u], true) {
+                    continue;
+                }
+                let back = |a: &Arc| a.to == To::Node(h);
+                let (from, to) = (self.place(r.nodes[u]), self.place(node));
+                let later = from.instance == to.instance && from.item > to.item;
+                if later && r.arcs[u].iter().any(back) && self.insn(r.nodes[u]) == (Op::Tcf, &Operand::Label(bound.head)) {
+                    round = true;
+                    break;
+                }
+                stack.extend(r.arcs[u].iter().filter_map(|a| match a.to {
+                    To::Node(v) => Some(v),
+                    To::End => None,
+                }));
+            }
+            if round {
+                around.push(node);
+            }
+        }
+        around
     }
 
     fn insn(&self, n: NodeId) -> (Op, &'a Operand) {
@@ -740,8 +816,9 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// The code from `start` up to the ends of its segment.
-    fn region(&self, start: NodeId, root: Root) -> Region {
+    /// The code from `start` up to the ends of its segment, or up to one of `heads`, which then
+    /// costs its way on.
+    fn region(&self, start: NodeId, root: Root, heads: &HashMap<NodeId, Path>) -> Region {
         let mut nodes = vec![start];
         let mut local = HashMap::from([(start, 0)]);
         let mut arcs = Vec::new();
@@ -751,12 +828,16 @@ impl<'a> Analysis<'a> {
             let n = nodes[i];
             let mut out = Vec::new();
             for (to, path) in self.arcs(n, root, &mut woken) {
-                let to = match to {
-                    None => To::End,
-                    Some(v) => To::Node(*local.entry(v).or_insert_with(|| {
-                        nodes.push(v);
-                        nodes.len() - 1
-                    })),
+                let (to, path) = match to {
+                    None => (To::End, path),
+                    Some(v) if heads.contains_key(&v) => (To::End, path.then(&heads[&v])),
+                    Some(v) => (
+                        To::Node(*local.entry(v).or_insert_with(|| {
+                            nodes.push(v);
+                            nodes.len() - 1
+                        })),
+                        path,
+                    ),
                 };
                 out.push(Arc { to, path });
             }
@@ -946,10 +1027,13 @@ impl<'a> Analysis<'a> {
         let instance = head.instance;
         let items = &self.lir.instances[instance].items;
         for &u in &l.sources {
-            let ok = self.graph.nodes[r.nodes[u]].instance == instance
-                && self.insn(r.nodes[u]) == (Op::Tcf, &Operand::Label(l.bound.head));
+            let source = &self.graph.nodes[r.nodes[u]];
+            let ok = source.instance == instance && self.insn(r.nodes[u]) == (Op::Tcf, &Operand::Label(l.bound.head));
             if !ok {
                 return Err(format!("goes round other than by `TCF {}`", l.bound.head));
+            }
+            if source.item < head.item {
+                return Err(format!("goes round from item {}, before its head", source.item));
             }
         }
         let inside: Vec<usize> = (0..r.nodes.len())

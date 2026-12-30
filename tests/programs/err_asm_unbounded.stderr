@@ -1,0 +1,10 @@
+error[E0306]: WCET can't bound the code this `@asm` is in
+ --> tests/programs/err_asm_unbounded.moon:7:9
+  |
+7 |         @asm(effect: repeatable) TC SWRETURN;
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this code
+  |
+  = note: the analysis found that it has a segment with no end
+  = help: WCET follows a call into the runtime only by the way on the interface declares for it
+
+error: could not compile: 1 error
