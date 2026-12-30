@@ -190,7 +190,8 @@ pub fn lower(
     let instances = instance_of
         .0
         .iter()
-        .map(|&(context, id)| {
+        .enumerate()
+        .map(|(i, &(context, id))| {
             let body = &mir.bodies[id];
             let (items, scratch) = lower_body(mir, types, facts, &program, context, id, &mut pool);
             LirBody {
@@ -200,6 +201,15 @@ pub fn lower(
                 name: body.name,
                 frame: frame(body, types, scratch),
                 items,
+                loops: body
+                    .loops
+                    .iter()
+                    .filter(|l| facts.live(id, l.back))
+                    .map(|l| lir::LoopBound {
+                        head: Label::Block(InstanceId::new(i), l.head),
+                        back_edges: l.back_edges,
+                    })
+                    .collect(),
                 span: body.span,
             }
         })

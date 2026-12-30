@@ -447,3 +447,39 @@ fn a_task_never_yields() {
     assert!(!sum.contains("CHANG1"), "a task's sub yields:\n{sum}");
     assert_eq!(instance("sub sum", "row 2").matches("TC CHANG1").count(), 1, "{lir}");
 }
+
+/// Each loop's bound (proposal timing, 2.3): MIR building records it, innermost first, and
+/// lowering carries it to the loop's head label.
+#[test]
+fn loops() {
+    let source = indoc! {"
+        state main () {
+            var total: int = 0;
+            for i in 0..3 {
+                var n: int = 0;
+                while n < i bound 4 {
+                    n = n + 1;
+                }
+                total = total + n;
+            }
+            $tests::exit_with(value: total);
+            done;
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", source);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let loops = |stage| {
+        let dump = c.dump(stage).expect("every layer is built");
+        dump.lines()
+            .filter(|line| line.starts_with("  loop "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        loops(Stage::Mir),
+        "  loop bb5: while, s3 from 4, 4 back edges from bb7\n  loop bb1: for s1 in 0..3, 3 back edges from bb3"
+    );
+    assert_eq!(loops(Stage::Lir), "  loop i0.bb5: 4 back edges\n  loop i0.bb1: 3 back edges");
+}

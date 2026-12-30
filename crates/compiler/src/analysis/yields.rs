@@ -14,10 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use syntax::{
-    Code, Diagnostic, Diagnostics, Span,
-    index::{Idx, IndexVec},
-};
+use syntax::{Code, Diagnostic, Diagnostics, Span, index::IndexVec};
 
 use crate::{
     analysis::{
@@ -191,43 +188,13 @@ fn quiet_subs(
     quiet
 }
 
-/// The heads of `body`'s loops, each block a back-edge goes to in a depth-first walk from the
-/// entry, with the span of the jump into the loop: its statement.
+/// The heads of the loops in `body` that some path goes round, each with the loop statement.
 fn loop_heads(facts: &Facts, id: BodyId, body: &Body) -> BTreeMap<BlockId, Span> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Mark {
-        New,
-        OnPath,
-        Done,
-    }
-    let mut mark: IndexVec<BlockId, Mark> = body.blocks.iter().map(|_| Mark::New).collect();
-    let mut entered: IndexVec<BlockId, Span> = body.blocks.iter().map(|b| b.term.span()).collect();
-    let mut heads = BTreeMap::new();
-    let entry = BlockId::new(0);
-    // Each frame is a block and the successors it has yet to visit.
-    let mut path = vec![(entry, successors(facts, id, body, entry))];
-    mark[entry] = Mark::OnPath;
-    while let Some((block, next)) = path.last_mut() {
-        let from = *block;
-        match next.pop() {
-            Some(to) => match mark[to] {
-                Mark::New => {
-                    mark[to] = Mark::OnPath;
-                    entered[to] = body.blocks[from].term.span();
-                    path.push((to, successors(facts, id, body, to)));
-                }
-                Mark::OnPath => {
-                    heads.insert(to, entered[to]);
-                }
-                Mark::Done => {}
-            },
-            None => {
-                mark[from] = Mark::Done;
-                path.pop();
-            }
-        }
-    }
-    heads
+    body.loops
+        .iter()
+        .filter(|l| facts.live(id, l.back))
+        .map(|l| (l.head, l.span))
+        .collect()
 }
 
 /// W0008, for a loop in root `root`'s code after an action, or in `in_sub`, a sub called there.

@@ -7,7 +7,7 @@ use std::{
     mem,
 };
 
-use agc::arith::{self, Fixed};
+use agc::arith::Fixed;
 use syntax::{
     Code, Diagnostic, Diagnostics, Span,
     index::{Idx, IndexVec},
@@ -22,8 +22,8 @@ use crate::{
         PatternKind, StmtKind, UnOp,
     },
     mir::{
-        self, ArmOf, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, InPlace, Mir, Operand, Part, Place, RequiresCheck,
-        Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator,
+        self, ArmOf, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, InPlace, LoopBound, LoopKind, Mir, Operand, Part,
+        Place, RequiresCheck, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types, VariantIdx},
@@ -207,6 +207,8 @@ struct Builder<'a> {
     else_ends: Vec<(BlockId, Span)>,
     /// The `goto … else`s whose `if` proves the check, so that their `else` never runs (W0007).
     guarded_else: Vec<(FnId, Span)>,
+    /// Each loop built, as `Body.loops`.
+    loops: Vec<LoopBound>,
 }
 
 #[expect(clippy::too_many_arguments, reason = "what one body is built from")]
@@ -240,6 +242,7 @@ fn build_body(
         checks: Vec::new(),
         else_ends: Vec::new(),
         guarded_else: Vec::new(),
+        loops: Vec::new(),
     };
     b.current = b.blocks.push(Block::new(f.body.end));
 
@@ -253,7 +256,7 @@ fn build_body(
         b.terminate(Terminator::Return { value: None, span: end });
     }
     let fall_off = b.current;
-    let (checks, else_ends, guarded_else) = (b.checks, b.else_ends, b.guarded_else);
+    let (checks, else_ends, guarded_else, loops) = (b.checks, b.else_ends, b.guarded_else, b.loops);
     let built = Built {
         locals: b.locals,
         site: b.ret,
@@ -278,6 +281,7 @@ fn build_body(
         in_place: Vec::new(),
         slots: b.slots,
         blocks: b.blocks,
+        loops,
         span: f.span,
     };
     let reachable = body.reachable();
@@ -610,6 +614,18 @@ impl Builder<'_> {
                     },
                     span: body.end,
                 });
+                let back = self.current;
+                self.loops.push(LoopBound {
+                    kind: LoopKind::For {
+                        counter: i,
+                        lo: *lo,
+                        hi: *hi,
+                    },
+                    head: body_bb,
+                    back,
+                    back_edges: u32::from(hi.abs_diff(*lo)),
+                    span,
+                });
                 self.goto(body_bb, body.end);
                 self.current = exit;
             }
@@ -660,6 +676,13 @@ impl Builder<'_> {
                 });
                 self.block(body);
                 self.goto(header, body.end);
+                self.loops.push(LoopBound {
+                    kind: LoopKind::While { left, bound },
+                    head: header,
+                    back: self.current,
+                    back_edges: u32::from(bound.unsigned_abs()),
+                    span,
+                });
                 // Running out without an `else` is a failed check. Under `OnError::Continue`
                 // the loop is left, as with an `else`.
                 self.current = ran_out;
@@ -1543,8 +1566,7 @@ impl Builder<'_> {
 
 /// The `int` constant `n`.
 fn int(n: i16) -> Operand {
-    let n = Fixed::from_units(arith::Ty::INT, i32::from(n)).expect("an `i16` in a loop is a word");
-    Operand::Const(Const::Num(n))
+    Operand::int(n)
 }
 
 /// Where `what`, kept by `caller`, is first kept: an arm's capture, or a return it hands on, is

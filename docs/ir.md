@@ -308,9 +308,13 @@ struct Body {
     param_count: u32,                                 // they are the first slots; a state's are what a restart keeps
     slots: IndexVec<SlotId, SlotDecl>,                // SlotDecl { ty, kind: Param(name) | Local(name) | Var(name) | Temp, span }
     blocks: IndexVec<BlockId, Block>,                 // bb0 is the entry
+    loops: Vec<LoopBound>,                            // each for and while, innermost first (below)
     span: Span,
 }
 struct Block { stmts: Vec<Stmt>, term: Terminator }  // no span of its own
+struct LoopBound { kind: LoopKind, head: BlockId, back: BlockId, back_edges: u32, span }   // back: the block whose goto head is
+                                                      // the back edge; the head runs back_edges + 1 times each time the loop is entered
+enum LoopKind { For { counter: SlotId, lo: i16, hi: i16 }, While { left: SlotId, bound: i16 } }   // hi - lo back edges; at most bound
 enum Stmt {
     Assign { dst: Place, rv: Rvalue, span },       // a Use copies every word of a value, a record too
     Call   { dst: Option<SlotId>, callee: BodyId, args: Vec<Operand>, span },   // args in parameter order
@@ -526,7 +530,7 @@ two roots store to (E0905): each has one writer, `Roots::writer`.
 
 `analysis::yields::Yields::find` places the *yield points* (proposal jobs-and-scheduler, 2.4),
 where a job gives way to a ready job of higher priority: each state's entry and each loop's head,
-a block a back edge goes to in a depth-first walk of the live blocks. A program with one root has none. A root that
+the head of each `Body.loops` entry whose back edge is in a live block. A program with one root has none. A root that
 another root can restart (its `on_error` is `Restart`, or its code reaches a `goto restart`) has
 no yield in a loop reached after an action before its save, nor in any loop of a sub called
 there: a restart resumes every root from its last save, so a yield there would let the other root
@@ -556,8 +560,14 @@ W0008, and `Yields.quiet_loops` lists them for the build report.
 - only subs `return`, and only states are `Done`, `goto` or `exit`; an `exit` dispatches on an
   `int`, to blocks that are each only a `goto`, into a different arm;
 - no reachable block ends in `Unreachable`.
+- each loop is the shape MIR building gives it, which its bound rests on (`Body::check_loop`):
+  its back edge goes to its head; its counter, a local or a temporary, is written only by its
+  start, outside the loop, and its step of 1, inside; the step's one way in is the test that
+  leaves the loop when the counter is done, and every way round passes it; and the back edges are
+  `hi - lo` for a `for` (with `lo <= hi`), the bound for a `while`.
 
-**Dump** of `main`, showing a call. bb1 is where `main` would fall off its end: nothing
+**Dump** of `main`, showing a call. A body with loops lists them after its blocks, innermost first:
+`loop bb5: while, s3 from 4, 4 back edges from bb7`. bb1 is where `main` would fall off its end: nothing
 reaches it.
 ```
 body0: state main()  // main
@@ -606,8 +616,10 @@ struct Job { name: Symbol, row: Row, priority: u16, on_error: hir::OnError,   //
              requests: Requests, resume: ResumeTable }                       // requests: which kinds (start, stop) its code makes
 struct Global { name: Symbol, words: u8, init: ConstId, writer: Option<Row> } // a module-level var; init is PROGINIT's
 struct ResumeTable(Vec<Label>);   // point 1 (Point::START) the job's start, then each state's entry; at most Point::MAX
-struct LirBody { body: BodyId, row: Row, kind: BodyKind, name: Symbol, frame: Frame, items: Vec<Item>, span: Span }
+struct LirBody { body: BodyId, row: Row, kind: BodyKind, name: Symbol, frame: Frame, items: Vec<Item>,
+                 loops: Vec<LoopBound>, span: Span }
                                                             // row: the job whose copy of the body it is
+struct LoopBound { head: Label, back_edges: u32 }             // MIR's, for each loop a live block goes round; head a Label::Block
 struct Frame { header: Option<CallHeader>, slots: IndexVec<SlotId, FrameSlotInfo>, scratch: u8 }   // header in subs only
 struct CallHeader { ret_words: u8 }                         // 0 for a sub that returns nothing
 struct FrameSlotInfo { words: u8, what: SlotUse }           // SlotUse: Param(name) | Local(name) | Temp
@@ -834,6 +846,7 @@ with `CAF` from the pool, and erasable with `CAE`.
   `rv` exists only when the sub returns a value; an operand has as many words there as its op
   reads or writes: two for `DCA`, `DCS`, `DAS` and `DXCH`, one for the rest;
 - every label and constant exists; a body defines only its own labels, each once;
+- each loop's head is one of its own block labels;
 - each body starts with its entry label, and can't run off its end: its last instruction is a
   `TCF` or a `RETURN`;
 - every instruction in a body has a span;
@@ -850,8 +863,8 @@ with `CAF` from the pool, and erasable with `CAE`.
   and its writer is a job.
 
 **Dump** of `main`. Each body's header gives its frame size in words, and the sum of its
-instructions' costs. `EXTEND` is shown with the instruction it prefixes, and counted in its
-cost.
+instructions' costs, and after its code a line for each loop, `loop i0.bb1: 3 back edges`. `EXTEND`
+is shown with the instruction it prefixes, and counted in its cost.
 ```
 i0: state main  // body0, frame: 3 words, every instruction once: 25 MCT
   i0:

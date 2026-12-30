@@ -99,6 +99,32 @@ pub struct Program {
     pub span: Span,
 }
 
+/// A loop MIR building made, and how often it can go round: the record that yields and WCET read
+/// (proposal timing, 2.3). The verifier checks it against the blocks it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopBound {
+    pub kind: LoopKind,
+    /// Where each time round starts.
+    pub head: BlockId,
+    /// The block whose `goto head` is the loop's one back edge.
+    pub back: BlockId,
+    /// How many times the back edge can be taken each time the loop is entered: the head runs
+    /// once more than that.
+    pub back_edges: u32,
+    /// The loop statement.
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopKind {
+    /// `for i in lo..=hi`: the counter starts at `lo`, and after the body the loop is left when
+    /// it's `hi`, and otherwise it's stepped on by 1, so there are `hi - lo` back edges.
+    For { counter: SlotId, lo: i16, hi: i16 },
+    /// `while c bound n`: the counter starts at `n`, and each time round the loop is left when
+    /// it's 0, and otherwise it's 1 less, so there are at most `n` back edges.
+    While { left: SlotId, bound: i16 },
+}
+
 /// Where a `goto` checks its state's `requires`: the clauses it checks branch in turn to the
 /// next, or each to a failing block of its own, and the last one to `pass`, which saves. A
 /// failing block goes to the `else` block, or for a plain `goto` to the same save, and then
@@ -150,6 +176,8 @@ pub struct Body {
     pub slots: IndexVec<SlotId, SlotDecl>,
     /// `bb0` is the entry.
     pub blocks: IndexVec<BlockId, Block>,
+    /// Each `for` and `while` in the body, which are its only loops (proposal timing, 2.3).
+    pub loops: Vec<LoopBound>,
     pub span: Span,
 }
 
@@ -181,36 +209,107 @@ impl Body {
 
     /// The slots some statement writes.
     pub fn written(&self) -> HashSet<SlotId> {
-        let mut written = HashSet::new();
-        for block in self.blocks.iter() {
-            for stmt in &block.stmts {
-                match stmt {
-                    Stmt::Assign { dst, .. } => {
-                        written.insert(dst.slot());
-                    }
-                    Stmt::Call { dst: Some(dst), .. } => {
-                        written.insert(*dst);
-                    }
-                    Stmt::Asm {
-                        op,
-                        operand: AsmOperand::Slot(s),
-                        ..
-                    } if op.writes_operand() => {
-                        written.insert(*s);
-                    }
-                    Stmt::Call { dst: None, .. }
-                    | Stmt::Asm { .. }
-                    | Stmt::SetRaw { .. }
-                    | Stmt::TestEnd { .. }
-                    | Stmt::Fail { .. }
-                    | Stmt::Alarm { .. }
-                    | Stmt::StoreGlobal { .. }
-                    | Stmt::Request { .. }
-                    | Stmt::Arm { .. } => {}
+        self.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(Stmt::written)
+            .collect()
+    }
+
+    /// Whether `l` is the shape MIR building gives a loop, the shape its bound rests on (proposal
+    /// timing, 2.3), and if not, how it isn't.
+    pub fn check_loop(&self, l: &LoopBound) -> Result<(), String> {
+        let block = |b: BlockId| self.blocks.get(b).ok_or_else(|| format!("{b} isn't a block"));
+        block(l.head)?;
+        if !matches!(block(l.back)?.term, Terminator::Goto { target, .. } if target == l.head) {
+            return Err(format!("{} doesn't go to the head", l.back));
+        }
+        // The blocks round the loop: those from which `back` is reached without passing the head.
+        let mut preds: IndexVec<BlockId, Vec<BlockId>> = self.blocks.iter().map(|_| Vec::new()).collect();
+        for (from, b) in self.blocks.iter_enumerated() {
+            for to in b.term.successors() {
+                if preds.contains(to) {
+                    preds[to].push(from);
                 }
             }
         }
-        written
+        let mut inside: IndexVec<BlockId, bool> = self.blocks.iter().map(|_| false).collect();
+        inside[l.head] = true;
+        let mut work = vec![l.back];
+        while let Some(b) = work.pop() {
+            if !inside[b] {
+                inside[b] = true;
+                work.extend(&preds[b]);
+            }
+        }
+        let (counter, start, step, leave_at, back_edges) = match l.kind {
+            LoopKind::For { counter, lo, hi } if lo <= hi => (counter, lo, ArithOp::Add, hi, u32::from(hi.abs_diff(lo))),
+            LoopKind::For { lo, hi, .. } => return Err(format!("its range {lo}..{hi} is empty")),
+            LoopKind::While { left, bound } => (left, bound, ArithOp::Sub, 0, u32::from(bound.unsigned_abs())),
+        };
+        if l.back_edges != back_edges {
+            return Err(format!("{} back edges, where its shape allows {back_edges}", l.back_edges));
+        }
+        if self.slots.get(counter).is_none_or(|d| matches!(d.kind, SlotKind::Param(_))) {
+            return Err(format!("its counter {counter} isn't a local or a temporary"));
+        }
+        // The counter has two writes: its start, outside the loop, and its step, inside.
+        let writes: Vec<(BlockId, &Stmt)> = self
+            .blocks
+            .iter_enumerated()
+            .flat_map(|(b, block)| block.stmts.iter().map(move |s| (b, s)))
+            .filter(|(_, s)| s.written() == Some(counter))
+            .collect();
+        let is_start =
+            |s: &Stmt| matches!(s, Stmt::Assign { dst: Place::Slot(_), rv: Rvalue::Use(k), .. } if *k == Operand::int(start));
+        let is_step = |s: &Stmt| {
+            matches!(s, Stmt::Assign {
+                dst: Place::Slot(_),
+                rv: Rvalue::Binary { op, mode: ArithMode::Wrap, l: Operand::Slot(c), r },
+                ..
+            } if *op == step && *c == counter && *r == Operand::int(1))
+        };
+        let [(start_at, first), (step_at, second)] = writes[..] else {
+            return Err(format!("its counter {counter} has {} writes, not 2", writes.len()));
+        };
+        let ((start_at, _), (step_at, _)) = match (is_start(first), is_step(second), is_start(second), is_step(first)) {
+            (true, true, ..) => ((start_at, first), (step_at, second)),
+            (.., true, true) => ((step_at, second), (start_at, first)),
+            _ => return Err(format!("its counter {counter} isn't started at {start} and stepped by 1")),
+        };
+        if inside[start_at] || !inside[step_at] {
+            return Err(format!(
+                "its counter {counter} is started inside the loop or stepped outside it"
+            ));
+        }
+        // The step's one way in is the test that leaves the loop when the counter is done.
+        let [test] = preds[step_at][..] else {
+            return Err(format!("{step_at}, the step, has another way in than the test"));
+        };
+        let leaves = matches!(block(test)?.term, Terminator::Branch {
+            cond: Cond::Compare { op: CmpOp::Eq, l: Operand::Slot(c), r },
+            then,
+            else_,
+            ..
+        } if c == counter && r == Operand::int(leave_at) && inside.get(then) == Some(&false) && else_ == step_at);
+        if !leaves {
+            return Err(format!(
+                "{test} doesn't leave the loop when {counter} is {leave_at}, and step it otherwise"
+            ));
+        }
+        // And every way round passes the step.
+        let mut seen: IndexVec<BlockId, bool> = self.blocks.iter().map(|_| false).collect();
+        let mut work = vec![l.head];
+        while let Some(b) = work.pop() {
+            if b == l.back && b != step_at {
+                return Err(format!("{} is reached from the head without passing the step", l.back));
+            }
+            if b != step_at && seen.get(b) == Some(&false) && inside[b] {
+                seen[b] = true;
+                work.extend(self.blocks[b].term.successors());
+            }
+        }
+        Ok(())
     }
 
     /// Which blocks a path from `bb0` reaches.
@@ -354,6 +453,29 @@ pub enum Stmt {
 }
 
 impl Stmt {
+    /// The slot it writes, if it writes one.
+    #[must_use]
+    pub fn written(&self) -> Option<SlotId> {
+        match self {
+            Stmt::Assign { dst, .. } => Some(dst.slot()),
+            Stmt::Call { dst: Some(dst), .. } => Some(*dst),
+            Stmt::Asm {
+                op,
+                operand: AsmOperand::Slot(s),
+                ..
+            } if op.writes_operand() => Some(*s),
+            Stmt::Call { dst: None, .. }
+            | Stmt::Asm { .. }
+            | Stmt::SetRaw { .. }
+            | Stmt::TestEnd { .. }
+            | Stmt::Fail { .. }
+            | Stmt::Alarm { .. }
+            | Stmt::StoreGlobal { .. }
+            | Stmt::Request { .. }
+            | Stmt::Arm { .. } => None,
+        }
+    }
+
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
@@ -522,6 +644,13 @@ pub enum Const {
 }
 
 impl Operand {
+    /// The `int` constant `n`.
+    #[must_use]
+    pub fn int(n: i16) -> Operand {
+        let n = Fixed::from_units(agc::arith::Ty::INT, i32::from(n)).expect("an `i16` is a word");
+        Operand::Const(Const::Num(n))
+    }
+
     /// The slot it reads, if it reads one.
     #[must_use]
     pub fn slot(self) -> Option<SlotId> {
@@ -756,6 +885,13 @@ impl Mir {
                 }
                 let _ = writeln!(out, "    {}", term_text(&b.term, names));
             }
+            for l in &body.loops {
+                let shape = match l.kind {
+                    LoopKind::For { counter, lo, hi } => format!("for {counter} in {lo}..{hi}"),
+                    LoopKind::While { left, bound } => format!("while, {left} from {bound}"),
+                };
+                let _ = writeln!(out, "  loop {}: {shape}, {} back edges from {}", l.head, l.back_edges, l.back);
+            }
         }
         out
     }
@@ -959,6 +1095,11 @@ impl Mir {
                         "{s} is read in place from {}'s {}, which isn't kept there",
                         at.body, at.slot
                     ))),
+                }
+            }
+            for l in &body.loops {
+                if let Err(what) = body.check_loop(l) {
+                    errors.push(fail(format!("the loop at {}: {what}", l.head)));
                 }
             }
             let reachable = body.reachable();

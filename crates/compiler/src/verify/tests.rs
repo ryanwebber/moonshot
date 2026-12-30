@@ -1074,6 +1074,129 @@ fn mir_an_exit_goes_only_to_its_arms_gotos() {
         blocks.push(blocks[0]);
     });
 }
+// MIR and LIR: the loops' bounds, on a `for` round a `while`.
+const LOOPS: &str = "
+state main () {
+    var total: int = 0;
+    for i in 0..3 {
+        var n: int = 0;
+        while n < i bound 4 {
+            n = n + 1;
+        }
+        total = total + n;
+    }
+    $tests::exit_with(value: total);
+    done;
+}
+";
+
+fn loops_compiled() -> Compilation {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", LOOPS);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    c
+}
+
+/// Breaks `main`'s MIR: `f` gets the body and its loops' indices, the `while` then the `for`.
+fn loop_breaks(what: &str, f: impl FnOnce(&mut mir::Body)) {
+    let c = loops_compiled();
+    let mut mir = c.mir.unwrap();
+    assert_eq!(mir.verify(&c.types), []);
+    let main = body(&mut mir, 0);
+    assert!(matches!(
+        main.loops[..],
+        [
+            mir::LoopBound {
+                kind: mir::LoopKind::While { .. },
+                ..
+            },
+            mir::LoopBound {
+                kind: mir::LoopKind::For { .. },
+                ..
+            }
+        ]
+    ));
+    f(main);
+    assert_reports(&mir.verify(&c.types), Where::Mir(Some(BodyId::new(0))), what);
+}
+
+#[test]
+fn mir_a_loop_has_the_back_edges_its_shape_allows() {
+    loop_breaks("4 back edges, where its shape allows 3", |main| main.loops[1].back_edges += 1);
+    loop_breaks("5 back edges, where its shape allows 4", |main| main.loops[0].back_edges += 1);
+}
+
+#[test]
+fn mir_a_for_counts_up_to_its_end() {
+    loop_breaks("its range 3..0 is empty", |main| {
+        main.loops[1].kind = mir::LoopKind::For {
+            counter: SlotId::new(1),
+            lo: 3,
+            hi: 0,
+        };
+    });
+    loop_breaks("isn't started at 1 and stepped by 1", |main| {
+        main.loops[1].kind = mir::LoopKind::For {
+            counter: SlotId::new(1),
+            lo: 1,
+            hi: 4,
+        };
+        main.loops[1].back_edges = 3;
+    });
+}
+
+#[test]
+fn mir_a_loops_back_edge_goes_to_its_head() {
+    loop_breaks("doesn't go to the head", |main| main.loops[0].back = main.loops[1].back);
+}
+
+#[test]
+fn mir_a_loops_counter_is_written_only_by_its_start_and_step() {
+    loop_breaks("has 3 writes, not 2", |main| {
+        let back = main.loops[0].back;
+        let span = main.blocks[back].stmts[0].span();
+        main.blocks[back].stmts.push(Stmt::Assign {
+            dst: Place::Slot(SlotId::new(3)),
+            rv: Rvalue::Use(mir::Operand::int(4)),
+            span,
+        });
+    });
+}
+
+#[test]
+fn mir_a_loops_step_is_only_after_its_test() {
+    // The `while`'s test leaves when the counter is 0; testing for 1 lets it go round once more.
+    loop_breaks("doesn't leave the loop when s3 is 0", |main| {
+        let test = main
+            .blocks
+            .iter_mut()
+            .find(|b| matches!(b.term, Terminator::Branch { cond: Cond::Compare { r, .. }, .. } if r == mir::Operand::int(0)))
+            .expect("the `while`'s test");
+        let Terminator::Branch {
+            cond: Cond::Compare { r, .. },
+            ..
+        } = &mut test.term
+        else {
+            unreachable!()
+        };
+        *r = mir::Operand::int(1);
+    });
+}
+
+#[test]
+fn lir_a_loops_head_is_one_of_its_labels() {
+    let mut lir = loops_compiled().lir.unwrap();
+    assert_eq!(lir.verify(), []);
+    let main = &mut lir.instances[InstanceId::new(0)];
+    main.loops[0].head = Label::Block(InstanceId::new(0), mir::BlockId::new(6));
+    assert_reports(
+        &lir.verify(),
+        Where::Lir(Some(InstanceId::new(0))),
+        "a loop's head isn't one of its block labels",
+    );
+}
+
 // LIR
 
 fn lir_breaks(instance: Option<usize>, what: &str, f: impl FnOnce(&mut Lir)) {

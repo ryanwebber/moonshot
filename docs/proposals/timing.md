@@ -102,7 +102,8 @@ Conventions:
 Every loop in compiled code is a MIR `for` or `while … bound N`. MIR building records each:
 
 ```rust
-struct LoopBound { head: BlockId, back_edges: u32 }   // mir::Body.loops
+struct LoopBound { kind: LoopKind, head: BlockId, back: BlockId, back_edges: u32, span: Span }  // mir::Body.loops
+enum LoopKind { For { counter: SlotId, lo: i16, hi: i16 }, While { left: SlotId, bound: i16 } }
 ```
 
 `mir::Body.loops` is the one record. yields.rs reads it to place loop-head yields, and lowering

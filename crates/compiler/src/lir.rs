@@ -448,7 +448,18 @@ pub struct LirBody {
     pub name: Symbol,
     pub frame: Frame,
     pub items: Vec<Item>,
+    /// The bound of each loop in the code.
+    pub loops: Vec<LoopBound>,
     pub span: Span,
+}
+
+/// A loop's bound, carried from MIR (`mir::LoopBound`): at most `back_edges` jumps back to `head`
+/// each time it's entered. Only a loop some path goes round is carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopBound {
+    /// A `Label::Block` of the instance.
+    pub head: Label,
+    pub back_edges: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -768,6 +779,9 @@ impl Lir {
                 cost(&body.items)
             );
             items(&mut out, &body.items);
+            for l in &body.loops {
+                let _ = writeln!(out, "  loop {}: {} back edges", l.head, l.back_edges);
+            }
         }
         out.push_str("jobs:\n");
         for job in &self.jobs {
@@ -1086,6 +1100,12 @@ impl Lir {
                 errors.push(fail(
                     "interrupt code yields: it reads `NEWJOB` or goes to `CHANG1`, `SLEEPJOB` or `ENDOFJOB`",
                 ));
+            }
+            for l in &body.loops {
+                let heads = body.items.iter().filter(|item| **item == Item::Label(l.head)).count();
+                if !matches!(l.head, Label::Block(of, _) if of == id) || heads != 1 {
+                    errors.push(fail("a loop's head isn't one of its block labels"));
+                }
             }
             if body.items.first() != Some(&Item::Label(Label::Entry(id))) {
                 errors.push(fail("doesn't start with its entry label"));
