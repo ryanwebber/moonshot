@@ -91,7 +91,7 @@ impl RootErasable {
 }
 
 /// What a program's jobs take of `FRAMES` (rule 5): the words their workspaces cover, and how
-/// many of those the jobs it doesn't list also take, which programs that never run together save.
+/// many of those other programs' jobs also take, which programs that never run together save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramErasable {
     pub program: Symbol,
@@ -185,14 +185,21 @@ impl Erasable {
             .iter()
             .filter(|p| !p.jobs.is_empty())
             .map(|p| {
+                // Words shared with other programs' jobs, the overlay across programs (rule 5);
+                // what it shares with a job in no program, `MAIN`, is rule 3's.
+                let listed = |row| lir.programs.iter().any(|q| q.jobs.contains(&row));
                 let own = words(&|row| p.jobs.contains(&row));
-                let others = words(&|row| !p.jobs.contains(&row));
+                let others = words(&|row| !p.jobs.contains(&row) && listed(row));
                 ProgramErasable {
                     program: p.name,
                     jobs: p
                         .jobs
                         .iter()
-                        .map(|&row| lir.jobs.iter().find(|job| job.row == row).expect("a job's row").name)
+                        .map(|&row| {
+                            let job = lir.jobs.iter().find(|job| job.row == row);
+                            job.expect("a job's row: the overlay verifier refuses a program listing another")
+                                .name
+                        })
                         .collect(),
                     workspaces: u32::try_from(own.len()).expect("a pool's worth"),
                     shared: u32::try_from(own.intersection(&others).count()).expect("a pool's worth"),
@@ -412,6 +419,7 @@ impl Layout {
                         labels.insert(*label, name.clone());
                     }
                     Item::Insn { .. } | Item::Data(_) => here = None,
+                    Item::Fits => {}
                 }
             }
         }

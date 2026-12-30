@@ -69,6 +69,10 @@ pub enum Mutation {
     /// Every job part counts as a yield-free sub's, so jobs that run together share words their
     /// yields hold (rule 3).
     YieldLiveOverJob,
+    /// Bodies on one call chain don't interfere, so a sub takes its caller's words (rule 2).
+    CalleeOverCaller,
+    /// One body's parts don't interfere with each other, so its temporaries share (rule 1).
+    TemporaryOverTemporary,
 }
 
 /// What the allocator needs from MIR: the slots arms read in place (crate::mir::Body::in_place).
@@ -95,7 +99,11 @@ impl Frames {
     #[must_use]
     pub fn overlaid(lir: &Lir, captures: &HashSet<(BodyId, SlotId)>, mutation: Option<Mutation>) -> Self {
         let reach = reach(lir);
-        let on_chain = |a: InstanceId, b: InstanceId| a == b || reach[a].contains(&b) || reach[b].contains(&a);
+        let on_chain = |a: InstanceId, b: InstanceId| match mutation {
+            Some(Mutation::TemporaryOverTemporary) if a == b => false,
+            Some(Mutation::CalleeOverCaller) if a != b => false,
+            _ => a == b || reach[a].contains(&b) || reach[b].contains(&a),
+        };
         // (part, the body naming it) for each part another body's code names.
         let mut named: HashSet<(InstanceId, FrameSlot, InstanceId)> = HashSet::new();
         for (id, body) in lir.instances.iter_enumerated() {
@@ -370,7 +378,11 @@ fn mutate(lir: &Lir, frames: &mut Frames, contexts: &BTreeMap<Context, Vec<Part>
                 }
             }
         }
-        Mutation::TaskOverJob | Mutation::JobOverJob | Mutation::YieldLiveOverJob => {}
+        Mutation::TaskOverJob
+        | Mutation::JobOverJob
+        | Mutation::YieldLiveOverJob
+        | Mutation::CalleeOverCaller
+        | Mutation::TemporaryOverTemporary => {}
     }
 }
 

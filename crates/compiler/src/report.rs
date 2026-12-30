@@ -107,7 +107,7 @@ pub struct ProgramErasableLine {
     pub program: String,
     pub jobs: Vec<String>,
     pub workspaces: u32,
-    /// The words of those the jobs it doesn't list take too.
+    /// The words of those other programs' jobs take too.
     pub shared: u32,
 }
 
@@ -497,7 +497,7 @@ impl Report {
         for p in &self.by_program {
             let _ = writeln!(
                 out,
-                "  program {} ({}): {} words in workspaces, {} of them shared with jobs it doesn't list",
+                "  program {} ({}): {} words in workspaces, {} of them shared with other programs' jobs",
                 p.program,
                 p.jobs.join(", "),
                 p.workspaces,

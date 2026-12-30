@@ -182,15 +182,50 @@ fn the_sweep_fails_a_task_whose_end_save_is_not_redone() {
 /// under the sweep.
 #[test]
 fn the_overlay_s_rules_each_fail_a_program_broken() {
+    // Each with how its run fails: the first line of the failure.
     let cases = [
-        (Mutation::ParamToTemporary, "overlay_restart_rule"),
-        (Mutation::SaveInputToTarget, "overlay_save_inputs"),
-        (Mutation::CaptureToSub, "overlay_captures"),
-        (Mutation::TaskOverJob, "overlay_task_in_sub"),
-        (Mutation::JobOverJob, "overlay_programs"),
-        (Mutation::YieldLiveOverJob, "overlay_transients"),
+        (
+            Mutation::ParamToTemporary,
+            "overlay_restart_rule",
+            "TESTW0 = 0 (octal 00000), expected 12",
+        ),
+        (
+            Mutation::SaveInputToTarget,
+            "overlay_save_inputs",
+            "TESTW1 = 7 (octal 00007), expected 4",
+        ),
+        (
+            Mutation::CaptureToSub,
+            "overlay_captures",
+            "TESTW1 = 6 (octal 00006), expected 7",
+        ),
+        (
+            Mutation::TaskOverJob,
+            "overlay_task_in_sub",
+            "TESTW0 = 201 (octal 00311), expected 200",
+        ),
+        (
+            Mutation::JobOverJob,
+            "overlay_programs",
+            "TESTW0 = 0 (octal 00000), expected 3",
+        ),
+        (
+            Mutation::YieldLiveOverJob,
+            "overlay_transients",
+            "TESTW0 = 0 (octal 00000), expected 3",
+        ),
+        (
+            Mutation::CalleeOverCaller,
+            "overlay_call_chain",
+            "ASSRTVAL = 0 (octal 00000), expected 10",
+        ),
+        (
+            Mutation::TemporaryOverTemporary,
+            "overlay_temporaries",
+            "TESTW0 = 56 (octal 00070), expected 20",
+        ),
     ];
-    for (mutation, file) in cases {
+    for (mutation, file, fails) in cases {
         let relative = format!("tests/programs/restart/{file}.moon");
         let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
         let options = |mutation| moonshot::Options {
@@ -212,10 +247,10 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         match common::check_program_with(&name, &relative, &source, Some(mutation)) {
             Ok(None) => return, // no yaAGC
             Ok(Some(_)) => panic!("{relative} passed with {mutation:?}"),
-            Err(e) => eprintln!(
-                "{relative} with {mutation:?} failed, as it should: {}",
-                e.lines().next().unwrap_or("")
-            ),
+            Err(e) => {
+                let first = e.lines().next().unwrap_or("");
+                assert!(first.contains(fails), "{relative} with {mutation:?} failed another way: {e}");
+            }
         }
     }
 

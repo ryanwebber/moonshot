@@ -376,7 +376,7 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
             let items = &lir.instances[id].items;
             for item in items {
                 match item {
-                    Item::Label(_) => {}
+                    Item::Label(_) | Item::Fits => {}
                     Item::Data(_) => needs.code += 1,
                     Item::Insn { op, operand, .. } => {
                         match transfer(item) {
@@ -724,7 +724,7 @@ fn code_words(items: &[Item]) -> u32 {
         .map(|item| match item {
             Item::Insn { op, .. } => insn_words(*op),
             Item::Data(_) => 1,
-            Item::Label(_) => 0,
+            Item::Label(_) | Item::Fits => 0,
         })
         .sum::<u32>()
         + trailing_label(items)

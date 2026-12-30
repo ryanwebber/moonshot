@@ -313,15 +313,19 @@ fn jobs_that_run_together_share_only_what_no_switch_keeps() {
 
 /// Each mutation's layout, which the verifier must refuse.
 #[track_caller]
-fn refused(source: &str, mutation: Mutation) {
+fn refused(source: &str, mutation: Mutation, expected: &str) {
     let c = compiled(source, Some(mutation));
-    assert!(!c.overlay_errors().is_empty(), "the verifier accepts {mutation:?}");
+    let errors = c.overlay_errors();
+    assert!(
+        errors.iter().any(|e| e.contains(expected)),
+        "{mutation:?}: expected {expected:?}, got {errors:#?}"
+    );
     assert!(compiled(source, None).overlay_errors().is_empty());
 }
 
 #[test]
 fn the_verifier_refuses_each_mutation() {
-    refused(CHAIN, Mutation::ParamToTemporary);
+    refused(CHAIN, Mutation::ParamToTemporary, "i1.s1 is written while i1.s0 is live");
     refused(
         "
 state main () {
@@ -335,6 +339,7 @@ state t (a: int, b: int) {
 }
 ",
         Mutation::SaveInputToTarget,
+        "i1.s0 is written while i0.s1 is live",
     );
     refused(
         "
@@ -358,6 +363,7 @@ sub twice(n: int) -> int {
 }
 ",
         Mutation::CaptureToSub,
+        "i2.s1 is written while i0.s0 is live",
     );
     refused(
         "
@@ -376,7 +382,42 @@ state main () {
 }
 ",
         Mutation::TaskOverJob,
+        "row 1 and interrupt can run at once",
     );
-    refused(PROGRAMS, Mutation::JobOverJob);
-    refused(TRANSIENTS, Mutation::YieldLiveOverJob);
+    refused(PROGRAMS, Mutation::JobOverJob, "row 2 and row 3 can run at once, and");
+    refused(TRANSIENTS, Mutation::YieldLiveOverJob, "row 2 and row 3 can run at once, and");
+    refused(
+        "
+state main () {
+    let x: int = first(n: 1);
+    $tests::set_raw(slot: 0, value: x);
+    done;
+}
+
+sub first(n: int) -> int {
+    let a: int = n + n;
+    let m: int = second(n: n + 1);
+    return m + a;
+}
+
+sub second(n: int) -> int {
+    let b: int = n + n;
+    return b;
+}
+",
+        Mutation::CalleeOverCaller,
+        "i2.ra is written while i1.ra is live",
+    );
+    refused(
+        "
+state main () {
+    let a: int = 3;
+    let b: int = a + 4;
+    $tests::set_raw(slot: 0, value: a + b);
+    done;
+}
+",
+        Mutation::TemporaryOverTemporary,
+        "i0.s1 is written while i0.s0 is live",
+    );
 }

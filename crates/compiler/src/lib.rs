@@ -80,8 +80,19 @@ pub struct Options {
     pub poison: bool,
     /// Breaks one rule of the overlay on purpose, and makes the overlay verifier's errors
     /// [`Compilation::overlay_errors`] instead of a panic. For the tests that show a broken
-    /// overlay fails.
+    /// overlay fails: only a build with the `mutation` feature has it.
+    #[cfg(any(test, feature = "mutation"))]
     pub mutation: Option<layout::overlay::Mutation>,
+}
+
+impl Options {
+    /// [`Options::mutation`], which a build without the feature never has.
+    fn mutation(&self) -> Option<layout::overlay::Mutation> {
+        #[cfg(any(test, feature = "mutation"))]
+        return self.mutation;
+        #[cfg(not(any(test, feature = "mutation")))]
+        None
+    }
 }
 
 /// A layer `--dump` can print.
@@ -413,7 +424,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         overflows.join("\n  ")
     );
     // After placement: a far call's return address is two words.
-    let frames = Frames::overlaid(&lir, &layout::overlay::captures(mir), options.mutation);
+    let frames = Frames::overlaid(&lir, &layout::overlay::captures(mir), options.mutation());
     if let Some(past) = Erasable::first_past_the_end(&lir, &frames) {
         let erasable = Erasable::of(&lir, &frames);
         let body = &lir.instances[past];
@@ -447,7 +458,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     // Unlike the other verifiers, this one runs in every build: the overlay rests on it.
     if let Err(errors) = verify::overlay::check(&lir, &frames) {
         let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        if options.mutation.is_none() {
+        if options.mutation().is_none() {
             panic!("compiler bug: the overlay is wrong:\n  {}", list.join("\n  "));
         }
         c.overlay_errors = list;

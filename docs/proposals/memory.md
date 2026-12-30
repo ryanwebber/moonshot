@@ -346,6 +346,12 @@ yield (after a `CHANG1` or `SLEEPJOB`) or where a restart resumes, and, for jobs
 together, if either is live at its job's start, the only place a row a select stopped begins
 again. It still computes no classes, only liveness.
 
+Rule 5 rests on the runtime's contract as well as on membership: a job that selects a program not
+listing it has its word zeroed by `SELECTP` but goes on running, to its next `TC OWNWORD`, which
+ends it. It doesn't yield before then; `CHANJOB` never picks a row whose word is 0, and an
+interrupt's exit sends it to `OWNEND` instead of back. So no job of the new program runs while it
+still holds words they share.
+
 Only workspaces, the parts in `FRAMES`, are overlaid, and only they are verified. Everything else
 the compiler allocates has words of its own that nothing shares: module-level `var`s and their
 working copies (a task's copies are save inputs), the staging words (`Request`, `ArmDue`), `JWORD`
@@ -413,6 +419,18 @@ one skips at most one word (a request mask is asserted below the sign; `NEWJOB` 
 contract); a `TS` right after a load can't overflow; and a `TS` whose overflow skip wouldn't land
 on code is one whose guard range analysis removed, so it trusts that analysis there, which
 `--verify-analyses` tests.
+
+*As built (4m-3):* the verifier fails closed on more: an operand naming no word of a workspace
+(past its part, or a part the frame hasn't), a `TC SAVE` not right after the `CAF` of a routine's
+CADR, a `DXCH FBANK` not right after its far pair or its return address (a label between counts),
+a `TC OWNWORD` not followed by a job's row or whose job's start has no code, a job whose start
+has no code, and a program listing a row that's no job's. The `TS` guess is gone: lowering marks
+a `TS` that can't overflow with `Item::Fits` (no words), where range analysis removed the guard or
+the code before it leaves at most 15 bits. Without the mark, the verifier gives the `TS` its skip
+edge whenever an `AD`, `SU` or `ADS`, a call's return, a label or the body's start can come
+before it with nothing in between that leaves 15 bits (a load, `MP`, `DV`, `DAS`, `CCS`, `XCH`,
+`TS`), and refuses the skip if it lands on anything but an instruction. The marks are trusted,
+and `--verify-analyses` checks the range analysis behind them.
 
 Those slot writes are why the wake entry is permanent, not overlaid across programs: `ENDROW` on
 an ended row whose wake entry overlays a running row's would unlink the running row's wake, and it
@@ -535,16 +553,20 @@ with tests of their own.
 every run and sweep. It poisons every word of a workspace not live at the body's entry, shared or
 not, which costs two instructions a word: the differential test sizes its programs poisoned.
 
-*As built (4m-2, 4m-3):* `Options::mutation` (`layout::overlay::Mutation`) has six of the mutations:
+*As built (4m-2, 4m-3):* `Options::mutation` (`layout::overlay::Mutation`) has eight mutations:
 `ParamToTemporary`, `SaveInputToTarget`, `CaptureToSub`, `TaskOverJob`, `JobOverJob` (two jobs in
-programs share words as if no program listed both, rule 5) and `YieldLiveOverJob` (every job part
-counts as a yield-free sub's, rule 3). With a mutation set the verifier still runs, and its errors go to
+programs share words as if no program listed both, rule 5), `YieldLiveOverJob` (every job part
+counts as a yield-free sub's, rule 3), `CalleeOverCaller` (bodies on one call chain don't
+interfere, rule 2) and `TemporaryOverTemporary` (one body's parts don't interfere, rule 1). The
+option exists only in the compiler's own tests and under its `mutation` feature, which only the
+moonshot crate's tests turn on, so no shipped build can lay an overlay out wrong. With a mutation set the verifier still runs, and its errors go to
 `Compilation::overlay_errors` instead of failing the build. The table's programs are
-`restart/overlay_restart_rule`, `overlay_save_inputs`, `overlay_captures`, `overlay_call_chain`
-`overlay_task_in_sub`, `overlay_programs` (P63's two jobs, one asleep, as P64's job takes their
+`restart/overlay_restart_rule`, `overlay_save_inputs`, `overlay_captures`, `overlay_call_chain`,
+`overlay_temporaries`, `overlay_task_in_sub`, `overlay_programs` (P63's two jobs, one asleep, as P64's job takes their
 words) and `overlay_transients` (two jobs calling one yield-free sub, each holding a tag across its
 waits), all swept, and `the_overlay_s_rules_each_fail_a_program_broken`
-(crates/moonshot/tests/programs.rs) checks each mutation against its program. Poisoned, every
+(crates/moonshot/tests/programs.rs) checks each mutation against its program and the way its run
+fails; layout/overlay/tests.rs checks the error the verifier gives each. Poisoned, every
 mutation fails without a GOJAM, the restart rule's too: its temporary's poison goes into the
 parameter's word. So that one is also swept unpoisoned, where its undisturbed run passes and the
 sweep fails it. The allocator's own unit tests are layout/overlay/tests.rs.
@@ -589,10 +611,11 @@ The JSON has `before_overlay`, and `states` and `subs` for each root. There's no
 yet; E0818's note gives the workspaces' words before overlay.
 
 *As built (4m-3):* a line for each program with jobs gives its jobs' workspace words and how many
-of them it shares with jobs it doesn't list, the words the overlay across programs saves:
+of them it shares with jobs other programs list, the words the overlay across programs saves
+(what it shares with `MAIN` or a job in no program is rule 3's, and isn't counted):
 
 ```
-  program P63 (BRAKING): 10 words in workspaces, 8 of them shared with jobs it doesn't list
+  program P63 (BRAKING): 10 words in workspaces, 8 of them shared with other programs' jobs
 ```
 
 The JSON has the same as `by_program`, each with `program`, `jobs`, `workspaces` and `shared`.
