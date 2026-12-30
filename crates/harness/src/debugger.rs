@@ -1,8 +1,8 @@
 //! One yaAGC process, driven through its debugger on stdin and stdout.
 //!
-//! yaAGC reads stdin on a background thread and keeps only the latest line, so a command sent
-//! before the previous one has been read is lost. [`Debugger::command`] therefore sends one
-//! command, then waits for the `(agc) ` prompt that ends its answer.
+//! yaAGC reads stdin on a background thread that hands the main thread one line at a time, so
+//! commands can be sent before earlier ones have answered. Each answer ends with the `(agc) `
+//! prompt; [`Debugger::commands`] sends a batch in one write and splits the answers at the prompts.
 
 use std::{
     io::{Read, Write},
@@ -83,25 +83,42 @@ impl Debugger {
 
     /// Sends one command and returns what yaAGC printed before its next prompt.
     pub fn command(&mut self, command: &str) -> anyhow::Result<String> {
-        self.transcript.push_str(command);
-        self.transcript.push('\n');
-        // One write: yaAGC's reader sometimes returns a line split where two writes met, and the
-        // lone newline then runs as an empty command, which answers with just a prompt.
+        let mut answers = self.commands(&[command])?;
+        Ok(answers.pop().expect("one answer a command"))
+    }
+
+    /// Sends commands in one write and returns each one's answer: what yaAGC printed before the
+    /// prompt that ended it. yaAGC runs them in turn, as if each had waited for its prompt, but
+    /// the harness and yaAGC wait for each other once, not once a command.
+    pub fn commands<S: AsRef<str>>(&mut self, commands: &[S]) -> anyhow::Result<Vec<String>> {
+        // One write: a line written in two pieces can arrive as two commands (docs/architecture.md 11.4).
+        let mut lines = String::new();
+        for command in commands {
+            lines.push_str(command.as_ref());
+            lines.push('\n');
+        }
         let stdin = self.stdin.as_mut().expect("only `quit` closes stdin");
-        stdin
-            .write_all(format!("{command}\n").as_bytes())
-            .context("writing to yaAGC")?;
+        stdin.write_all(lines.as_bytes()).context("writing to yaAGC")?;
         stdin.flush()?;
-        self.read_answer()
-            .with_context(|| format!("waiting for yaAGC to answer `{command}`"))
+        commands
+            .iter()
+            .map(|command| {
+                let command = command.as_ref();
+                self.transcript.push_str(command);
+                self.transcript.push('\n');
+                self.read_answer()
+                    .with_context(|| format!("waiting for yaAGC to answer `{command}`"))
+            })
+            .collect()
     }
 
     fn read_answer(&mut self) -> anyhow::Result<String> {
         loop {
-            if self.pending.ends_with(PROMPT.as_bytes()) {
-                let answer = String::from_utf8_lossy(&self.pending[..self.pending.len() - PROMPT.len()]).into_owned();
+            if let Some(end) = self.pending.windows(PROMPT.len()).position(|w| w == PROMPT.as_bytes()) {
+                let answer = String::from_utf8_lossy(&self.pending[..end]).into_owned();
+                let rest = self.pending.split_off(end + PROMPT.len());
                 self.transcript.push_str(&String::from_utf8_lossy(&self.pending));
-                self.pending.clear();
+                self.pending = rest;
                 return Ok(answer);
             }
             match self
@@ -125,6 +142,16 @@ impl Debugger {
     fn flush_pending(&mut self) {
         self.transcript.push_str(&String::from_utf8_lossy(&self.pending));
         self.pending.clear();
+    }
+
+    /// Gives every command from now on `wall_limit` to answer, counted from now.
+    pub fn restart_clock(&mut self, wall_limit: Duration) {
+        self.deadline = Instant::now() + wall_limit;
+    }
+
+    /// Everything sent and received since the start or the last call.
+    pub fn take_transcript(&mut self) -> String {
+        std::mem::take(&mut self.transcript)
     }
 
     /// Everything sent and received so far.

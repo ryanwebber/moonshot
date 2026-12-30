@@ -1,0 +1,153 @@
+yaAGC: add `reset [IOLOG]`, which starts the AGC again without a new yaAGC.
+
+A restart sweep runs a rope thousands of times, and starting a yaAGC for
+each run cost more than the run: about 8 ms to spawn it, load the rope and
+the symbol table and open its sockets, against about 5 ms of emulation and
+debugger commands. `reset` puts the AGC back in the state yaAGC started it
+in, a copy taken after loading the rope, and clears the engine's statics
+(the CDU FIFOs and drive counts, the gyro and IMU CDU timers, TimerCycles,
+InstructionStarted), so the run that follows is the run a fresh yaAGC would
+make. It also deletes every breakpoint and clears `until-cycle` and `trace`.
+With IOLOG it closes the I/O log, so the driver can read the run just
+ended, and opens a new one at IOLOG: a path relative to yaAGC's directory,
+since the debugger reads at most 128 bytes of a command.
+
+CountCDUX, CountCDUY and CountCDUZ move out of BurstOutput to file scope, so
+agc_power_on can clear them.
+
+A speed feature for the harness: see docs/architecture.md 11.4.
+
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -417,6 +417,7 @@
+ //#include <errno.h>
+ //#include <stdlib.h>
+ #include <stdio.h>
++#include <string.h>	// moonshot: memset in agc_power_on
+ #ifdef WIN32
+ typedef unsigned short uint16_t;
+ typedef int int32_t;
+@@ -1616,11 +1617,12 @@
+ //----------------------------------------------------------------------------
+ // Function handles the coarse-alignment output pulses for one IMU CDU drive axis.  
+ // It returns non-0 if a non-zero count remains on the axis, 0 otherwise.
++
++static int CountCDUX = 0, CountCDUY = 0, CountCDUZ = 0; // In target CPU format. moonshot: out of BurstOutput, for agc_power_on.
+ 
+ static int
+ BurstOutput (agc_t *State, int DriveBitMask, int CounterRegister, int Channel)
+ {
+-  static int CountCDUX = 0, CountCDUY = 0, CountCDUZ = 0; // In target CPU format.
+   int DriveCount = 0, DriveBit, Direction = 0, Delta, DriveCountSaved;
+   if (CounterRegister == RegCDUXCMD)
+     DriveCountSaved = CountCDUX;
+@@ -3494,4 +3496,33 @@
+     }
+   return (0);
+ }
++
++
++//-----------------------------------------------------------------------------
++// moonshot: the state the AGC starts in, so the debugger's `reset` can start it
++// again without a new yaAGC. agc_power_on also clears this file's statics, so the
++// AGC runs from there exactly as it did when yaAGC started.
+ 
++static agc_t PowerOnState;
++
++void
++agc_save_power_on (const agc_t * State)
++{
++  PowerOnState = *State;
++}
++
++void
++agc_power_on (agc_t * State)
++{
++  *State = PowerOnState;
++  TrapPIPA = 0;
++  memset (CduFifos, 0, sizeof (CduFifos));
++  CduChecker = 0;
++  CountCDUX = CountCDUY = CountCDUZ = 0;
++  GyroCount = 0;
++  OldChannel14 = GyroTimer = 0;
++  ImuCduCount = 0;
++  ImuChannel14 = 0;
++  InstructionStarted = 1;
++  TimerCycles = 0;
++}
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -545,6 +545,8 @@
+ void nbfgets_wait (long Nanoseconds);	// moonshot
+ int agc_engine (agc_t * State);
+ void agc_gojam (agc_t * State);   /* moonshot */
++void agc_save_power_on (const agc_t * State);  /* moonshot: see `reset` */
++void agc_power_on (agc_t * State);             /* moonshot: see `reset` */
+ extern FILE *IoLog;               /* moonshot: --io-log */
+ extern int InstructionStarted;     /* moonshot: an instruction began since the last breakpoint */
+ extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments took */
+--- a/yaAGC/agc_simulator.c
++++ b/yaAGC/agc_simulator.c
+@@ -157,6 +157,7 @@
+ 
+ 	/* Initialize the AGC Engine */
+ 	result = SimInitializeEngine();
++	agc_save_power_on (&Simulator.State);	/* moonshot: see `reset` */
+ 
+ 	/* moonshot: --io-log */
+ 	if (Options->io_log)
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2130,19 +2130,51 @@
+       State->InterruptRequests[7] = 1;	// UPRUPT
+     }
+   printf ("Injected %o = %05o\n", Channel, Value);
++  return (GdbmiCmdDone);
++}
++
++/**
++ * moonshot: reset [IOLOG]. Starts the AGC again as yaAGC started it: the rope's
++ * power-on state, with no breakpoints, stop cycle or trace. With IOLOG, closes
++ * the I/O log (so it can be read) and starts a new one there. A driver can run
++ * the rope again this way without starting another yaAGC.
++ */
++static GdbmiResult
++GdbmiHandleReset (int i)
++{
++  GdbmiAdjustCmdPtr (i);
++  GdbmiSkipSpace ();
++  if (*sraw != 0)
++    {
++      if (IoLog != NULL)
++	fclose (IoLog);
++      IoLog = fopen (sraw, "w");
++      if (IoLog == NULL)
++	{
++	  printf ("Cannot create the I/O log \"%s\".\n", sraw);
++	  return (GdbmiCmdDone);
++	}
++    }
++  agc_power_on (State);
++  NumBreakpoints = 0;
++  gdbmi_break_id = 0;
++  DbgStopCycle = 0;
++  DbgTrace = 0;
++  printf ("Reset.\n");
+   return (GdbmiCmdDone);
+ }
+ 
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[37] =
++GdbmiCommands_t GdbmiConsoleRootCommands[38] =
+   {
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
+     { "TRACE", GdbmiHandleTrace },
+     { "GOJAM", GdbmiHandleGojam },
+     { "INJECT", GdbmiHandleInject },
++    { "RESET", GdbmiHandleReset },
+     { "SET ", GdbmiHandleSet },
+     { "START", GdbmiHandleStart },
+     { "SHOW", GdbmiHandleShow },

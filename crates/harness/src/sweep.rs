@@ -13,7 +13,10 @@ use std::{
     collections::BTreeMap,
     fmt,
     ops::Range,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -144,9 +147,10 @@ fn sample(all: &[u64], by_place: &BTreeMap<Place, Vec<u64>>, hits: &[u64], alway
 }
 
 /// Calls `run` once for each of `cycles`, on one thread per core, and returns the results in cycle
-/// order.
+/// order. Runs across every sweep in the process share the cores: tests run in parallel, and more
+/// yaAGCs running than cores cost more in switching between them than they gain.
 pub fn each<T: Send>(cycles: &[u64], run: impl Fn(u64) -> T + Sync) -> Vec<(u64, T)> {
-    let threads = thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = cores().min(cycles.len());
     let next = AtomicUsize::new(0);
     let mut results: Vec<(u64, T)> = thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
@@ -154,6 +158,7 @@ pub fn each<T: Send>(cycles: &[u64], run: impl Fn(u64) -> T + Sync) -> Vec<(u64,
                 scope.spawn(|| {
                     let mut done = Vec::new();
                     while let Some(&cycle) = cycles.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let _slot = Slot::take();
                         done.push((cycle, run(cycle)));
                     }
                     done
@@ -167,6 +172,38 @@ pub fn each<T: Send>(cycles: &[u64], run: impl Fn(u64) -> T + Sync) -> Vec<(u64,
     });
     results.sort_by_key(|(cycle, _)| *cycle);
     results
+}
+
+fn cores() -> usize {
+    thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// One of the process's [`cores`] runs at once, held while the run lasts.
+struct Slot;
+
+static FREE: (Mutex<Option<usize>>, Condvar) = (Mutex::new(None), Condvar::new());
+
+impl Slot {
+    fn take() -> Self {
+        let (free, freed) = &FREE;
+        let mut free = free.lock().unwrap();
+        loop {
+            let left = free.get_or_insert_with(cores);
+            if *left > 0 {
+                *left -= 1;
+                return Slot;
+            }
+            free = freed.wait(free).unwrap();
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let (free, freed) = &FREE;
+        *free.lock().unwrap().as_mut().expect("a slot was taken") += 1;
+        freed.notify_one();
+    }
 }
 
 #[cfg(test)]

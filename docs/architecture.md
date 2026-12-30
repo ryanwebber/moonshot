@@ -797,14 +797,16 @@ Each patch is a few lines, and each has a harness test that would fail without i
 Tests also pass a distinct `--port` to every yaAGC, so a stray yaDSKY or a parallel test can't
 connect to it.
 
-**Driving the debugger: one command per prompt.** yaAGC reads stdin on a background thread
-(`nbfgets`) and keeps only the latest line. If a second line arrives before the first is
-consumed, the first is lost. That was the cause of the occasional "lost debugger commands" in CI.
-The harness waits for the `(agc) ` prompt before it sends each command.
+**Driving the debugger: a batch of commands a stop.** yaAGC reads stdin on a background thread
+(`nbfgets`) that reads a line, hands it to the debugger and waits for the debugger to take it
+before it reads the next, so a driver can send several commands at once. A round trip to yaAGC
+costs more than most commands, so the harness sends a run's setup in one batch and each stop's
+commands in another (the actions there, the next `until-cycle`, `cont` and `info cycles`), and
+splits the answers at the `(agc) ` prompts.
 
-The same reader had two more faults, each seen about once in a few hundred runs:
+The reader had two faults, each seen about once in a few hundred runs:
 - A line written in two pieces could arrive as two commands, the second an empty line. The
-  harness writes each command in one `write`.
+  harness writes each batch in one `write`.
 - Its condition-variable wait had no predicate. When both wakeups came before it started waiting,
   the reader slept for good and the next command was never read. `0005-stdin-reader.patch` fixes
   this. It is a bug fix, not one of the numbered features above, and no test can force the race.
@@ -847,6 +849,23 @@ And one lets a sweep choose its GOJAMs:
   `until-cycle` can stop. A sweep traces its undisturbed run only, to restart once an instruction
   instead of once a cycle (every cycle inside an instruction gives the same run) and to sample by
   address (section 11.2). The other runs don't trace.
+
+Four more make a sweep's thousands of runs fast, again changing nothing a test can see:
+- `0014-prompt-sleeps-until-a-command.patch`: the 0.1 ms poll at the prompt also polled the ten
+  DSKY sockets, about 100,000 system calls a second for each waiting yaAGC. The prompt now waits
+  on the stdin reader's condition variable, a second at most.
+- `0015-reset.patch`: `reset [IOLOG]` puts the AGC back as yaAGC loaded it, deletes the
+  breakpoints and clears `until-cycle` and `trace`; with IOLOG it closes the I/O log and opens
+  IOLOG. A `Rope` keeps the yaAGCs that ran it, reset, for its next runs: starting a yaAGC cost
+  more than most runs. Each keeps two I/O logs that take turns. `reset_starts_the_run_again`
+  fails without it.
+- `0016-optimize.patch`: the Makefile built yaAGC without optimisation; `-O2` halves the time a
+  run spends emulating.
+- `0017-no-source-at-a-stop.patch`: with `--fast`, a stop prints its breakpoint line and not the
+  source line after it, which yaAGC found by reading the source again from the top whenever the
+  PC had gone back up the file.
+
+The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 
 With patch 2, the in-process simulator in section 14 is much less likely to be needed.
 

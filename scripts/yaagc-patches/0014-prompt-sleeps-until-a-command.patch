@@ -1,0 +1,90 @@
+yaAGC: at the debugger prompt, sleep until a command comes, not 0.1 ms at a time.
+
+Patch 0009 made the prompt loop poll every 0.1 ms, so a command was run at
+once. But each poll also ran ChannelRoutine, ten accept() calls on the
+socket servers, so a yaAGC waiting at its prompt made about 100,000 system
+calls a second. A sweep runs one yaAGC per core, each waiting at its prompt
+while the harness reads its answer; under load the harness answers late and
+the waiting yaAGCs spun, and system time came to more than the emulation.
+Now the loop waits on nbfgets' condition variable for the next line, a second
+at most, so a command still runs at once and an idle prompt costs nothing.
+
+A speed fix, not one of the features in docs/architecture.md 11.4.
+
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -145,10 +145,17 @@
+ #ifdef WIN32
+ 	      Sleep (10);
+ #else
+-	      struct timespec req, rem;
+-	      req.tv_sec = 0;
+-	      req.tv_nsec = 100000;	// moonshot: 0.1 ms, not 10 ms: each command waited out this poll
+-	      nanosleep (&req, &rem);
++	      // moonshot: sleep until the next line comes, or a second at most, instead
++	      // of polling stdin and the sockets every 0.1 ms.
++	      if (fp == stdin)
++		nbfgets_wait (1000000000);
++	      else
++		{
++		  struct timespec req, rem;
++		  req.tv_sec = 0;
++		  req.tv_nsec = 10000000;
++		  nanosleep (&req, &rem);
++		}
+ #endif // WIN32
+ 	    }
+ 
+--- a/yaAGC/nbfgets.c
++++ b/yaAGC/nbfgets.c
+@@ -62,6 +62,7 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <time.h>	// moonshot: nbfgets_wait
+ 
+ #ifdef WIN32
+ #include <windows.h>
+@@ -270,6 +271,7 @@
+       // sleeps for good with the next command unread.
+       pthread_mutex_lock(&nbfgetsMutex);
+       nbfgetsReady = 1;
++      pthread_cond_broadcast (&nbfgetsCond);	// moonshot: wakes nbfgets_wait
+       while (nbfgetsReady)
+         {
+           if (pthread_cond_wait (&nbfgetsCond, &nbfgetsMutex) != 0)
+@@ -292,6 +294,24 @@
+    pthread_mutex_lock(&nbfgetsMutex);
+    pthread_cond_broadcast (&nbfgetsCond);
+    pthread_mutex_unlock(&nbfgetsMutex);
++}
++
++// moonshot: waits until a string is ready or Nanoseconds have passed, whichever
++// comes first, so a caller polling nbfgets can sleep without delaying a command.
++void nbfgets_wait (long Nanoseconds)
++{
++  struct timespec until;
++  if (!nbfgetsInitialized)
++    return;
++  clock_gettime (CLOCK_REALTIME, &until);
++  until.tv_nsec += Nanoseconds;
++  until.tv_sec += until.tv_nsec / 1000000000;
++  until.tv_nsec %= 1000000000;
++  pthread_mutex_lock(&nbfgetsMutex);
++  while (!nbfgetsReady)
++    if (pthread_cond_timedwait (&nbfgetsCond, &nbfgetsMutex, &until) != 0)
++      break;
++  pthread_mutex_unlock(&nbfgetsMutex);
+ }
+ 
+ // Returns NULL until a string is ready.  The string is always fetched from
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -542,6 +542,7 @@
+ 
+ char *nbfgets (char *Buffer, int Length);
+ void nbfgets_ready (const char *);
++void nbfgets_wait (long Nanoseconds);	// moonshot
+ int agc_engine (agc_t * State);
+ void agc_gojam (agc_t * State);   /* moonshot */
+ extern FILE *IoLog;               /* moonshot: --io-log */

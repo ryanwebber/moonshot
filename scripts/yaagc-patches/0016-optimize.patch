@@ -1,0 +1,20 @@
+yaAGC: build with -O2.
+
+The Makefile builds yaAGC without optimisation, and a restart sweep spends
+most of its time emulating: thousands of runs of the same rope. With -O2
+the many_states sweep on one thread took 17.6 s of user time, against
+34.3 s.
+
+A speed feature for the harness: see docs/architecture.md 11.4.
+
+--- a/yaAGC/Makefile
++++ b/yaAGC/Makefile
+@@ -205,7 +205,7 @@
+ 	${cc} ${CFLAGS} ${CFLAGS2} -O0 -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
+ 
+ %.o:	%.c agc_engine.h
+-	${cc} ${CFLAGS0} ${CFLAGS2} -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
++	${cc} -O2 ${CFLAGS0} ${CFLAGS2} -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
+ 
+ #----------------------------------------------------------------------------------
+ # Building for multiple architectures, using IMCROSS. 

@@ -1,12 +1,15 @@
 //! The oracle: runs an assembled program and reports what happened, as plain data.
 //!
 //! [`YaAgc`] is the only [`Oracle`] today. It drives yaAGC's debugger with the patches in
-//! `scripts/yaagc-patches/`: `info cycles`, `until-cycle`, `--fast`, `gojam`, `inject` and
-//! `--io-log`.
+//! `scripts/yaagc-patches/`: `info cycles`, `until-cycle`, `--fast`, `gojam`, `inject`,
+//! `--io-log` and `reset`.
 
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -268,14 +271,35 @@ impl YaAgc {
 
 impl Oracle for YaAgc {
     fn run(&self, rope: &Rope, script: &Script) -> anyhow::Result<Observation> {
-        let io_log = io_log_path(rope);
-        let mut debugger = Debugger::start(&self.toolchain.yaagc, &rope.path, Some(&io_log), self.wall_limit)?;
-        let mut observation =
-            run_script(&mut debugger, script).map_err(|e| anyhow::anyhow!("{e:#}\nTranscript:\n{}", debugger.transcript()))?;
-        observation.transcript = debugger.quit()?;
-
+        let (mut debugger, [io_log, next_log]) = match rope.idle.take() {
+            Some(idle) => idle,
+            None => {
+                let logs = [io_log_path(rope), io_log_path(rope)];
+                let debugger = Debugger::start(&self.toolchain.yaagc, &rope.path, Some(&logs[0]), self.wall_limit)?;
+                (debugger, logs)
+            }
+        };
+        debugger.restart_clock(self.wall_limit);
+        // The run ends with `reset`, which closes this run's I/O log and opens the next run's;
+        // the yaAGC then waits with the rope for that run: starting a yaAGC costs more than most
+        // runs. On an error the debugger is dropped, which stops its yaAGC.
+        let name = next_log
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("an I/O log has a name");
+        let (mut observation, answer) = run_script(&mut debugger, script, &format!("reset {name}"))
+            .map_err(|e| anyhow::anyhow!("{e:#}\nTranscript:\n{}", debugger.transcript()))?;
+        observation.transcript = debugger.take_transcript();
+        if !answer.contains("Reset.") {
+            bail!(
+                "`reset` failed: {} (is .agc-tools stale? rerun scripts/install-agc-tools.sh)",
+                answer.trim()
+            );
+        }
         let log = std::fs::read_to_string(&io_log).with_context(|| format!("reading {}", io_log.display()))?;
-        std::fs::remove_file(&io_log).with_context(|| format!("removing {}", io_log.display()))?;
+        // The two logs take turns, which costs less than making and deleting a file a run. They
+        // go with the rope's work directory.
+        rope.idle.put(debugger, [next_log, io_log]);
         let (io, trace) = parse_io_log(&log)?;
         // A hardware alarm logs channel 077 at the cycle of its GOJAM, just before the restart.
         for restart in &mut observation.restarts {
@@ -292,26 +316,49 @@ impl Oracle for YaAgc {
     }
 }
 
-/// A fresh I/O log beside the rope for each run, so runs of one rope can go in parallel.
+/// An I/O log beside the rope that no other yaAGC writes, so runs of one rope can go in parallel. The name
+/// is short: `reset` names it in a debugger command, and yaAGC reads at most 128 bytes of one.
 fn io_log_path(rope: &Rope) -> PathBuf {
     static RUNS: AtomicUsize = AtomicUsize::new(0);
     rope.path
-        .with_extension(format!("{}.io.log", RUNS.fetch_add(1, Ordering::Relaxed)))
+        .with_file_name(format!("io-{}.log", RUNS.fetch_add(1, Ordering::Relaxed)))
 }
 
-fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observation> {
-    let mut observation = Observation::default();
+/// The yaAGCs that have run a rope and wait at their prompt, reset. Clones share them; dropping
+/// the last stops them.
+#[derive(Clone, Default)]
+pub(crate) struct Idle(Arc<Mutex<Vec<Waiting>>>);
 
-    if script.trace {
-        let answer = debugger.command("trace")?;
-        if !answer.contains("Tracing") {
-            bail!(
-                "`trace` failed: {} (is .agc-tools stale? rerun scripts/install-agc-tools.sh)",
-                answer.trim()
-            );
-        }
+/// A yaAGC at its prompt, with the I/O log its next run writes and the one after.
+type Waiting = (Debugger, [PathBuf; 2]);
+
+impl Idle {
+    fn take(&self) -> Option<Waiting> {
+        self.0.lock().unwrap().pop()
     }
 
+    fn put(&self, debugger: Debugger, logs: [PathBuf; 2]) {
+        self.0.lock().unwrap().push((debugger, logs));
+    }
+}
+
+impl std::fmt::Debug for Idle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} idle yaAGCs", self.0.lock().map_or(0, |idle| idle.len()))
+    }
+}
+
+/// Runs `script`, then sends `last`, and returns its answer with the observation.
+///
+/// Commands go in batches, one a stop: what to do at it, the next stop cycle, `cont` and
+/// `info cycles`. A round trip to yaAGC costs more than most of the commands in it.
+fn run_script(debugger: &mut Debugger, script: &Script, last: &str) -> anyhow::Result<(Observation, String)> {
+    let mut observation = Observation::default();
+    let mut batch = Batch::default();
+
+    if script.trace {
+        batch.push("trace".to_string(), "Tracing");
+    }
     let stop = script.stop.as_deref();
     let mut labels: Vec<&str> = std::iter::once(GOJAM).chain(stop).collect();
     for point in &script.points {
@@ -320,10 +367,7 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
         }
     }
     for label in &labels {
-        let answer = debugger.command(&format!("break {label}"))?;
-        if !answer.contains("Breakpoint ") {
-            bail!("can't set a breakpoint at {label}: {}", answer.trim());
-        }
+        batch.push(format!("break {label}"), "Breakpoint ");
     }
 
     // The timed events still to come, the next last. A `Reached` event with an `after` adds one
@@ -340,15 +384,24 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
     sort(&mut cycle_events);
 
     // yaAGC keeps one stop cycle: the next timed event, or the end of the run.
-    let stop_at_next = |debugger: &mut Debugger, next_event: Option<u64>| {
+    let stop_at_next = |batch: &mut Batch, next_event: Option<u64>| {
         let target = next_event.map_or(script.max_cycles, |cycle| cycle.min(script.max_cycles));
-        debugger.command(&format!("until-cycle {target}")).map(drop)
+        batch.push(format!("until-cycle {target}"), "");
     };
-    stop_at_next(debugger, cycle_events.last().map(|(cycle, _)| *cycle))?;
+    stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle));
+    batch.push("run".to_string(), "");
 
-    let mut answer = debugger.command("run")?;
-    loop {
-        let (cycle, timers) = read_cycles(debugger)?;
+    let finish = loop {
+        batch.push("info cycles".to_string(), "");
+        let mut answers = batch.send(debugger)?;
+        let cycles = answers.pop().expect("info cycles answers");
+        let answer = answers.pop().expect("run or cont answers");
+        let (cycle, timers) = parse_cycles(cycles.trim()).with_context(|| {
+            format!(
+                "`info cycles` answered {:?} (is .agc-tools stale? rerun scripts/install-agc-tools.sh)",
+                cycles.trim()
+            )
+        })?;
         observation.cycles = cycle;
 
         // A breakpoint and the stop cycle can fall on the same instruction: yaAGC reports both.
@@ -370,7 +423,7 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
             }
             if Some(label) == stop {
                 observation.exit = Some(cycle);
-                break;
+                break batch;
             }
             let hits = |labels: &[String]| observation.hits.iter().filter(|h| labels.contains(&h.label)).count();
             let mut scheduled = false;
@@ -379,13 +432,13 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
                     When::Cycle(_) => {}
                     When::Point { label: at, hit } => {
                         if at == label && hits(std::slice::from_ref(at)) == *hit {
-                            act(debugger, event.action)?;
+                            batch.act(event.action);
                         }
                     }
                     When::Reached { labels, hit, after } => {
                         if labels.iter().any(|l| l == label) && hits(labels) == *hit {
                             if *after == 0 {
-                                act(debugger, event.action)?;
+                                batch.act(event.action);
                             } else {
                                 cycle_events.push((cycle + after, event.action));
                                 scheduled = true;
@@ -396,53 +449,73 @@ fn run_script(debugger: &mut Debugger, script: &Script) -> anyhow::Result<Observ
             }
             if scheduled {
                 sort(&mut cycle_events);
-                stop_at_next(debugger, cycle_events.last().map(|(cycle, _)| *cycle))?;
+                stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle));
             }
         }
         if stopped {
             if cycle >= script.max_cycles {
-                break;
+                break batch;
             }
             while cycle_events.last().is_some_and(|(at, _)| *at <= cycle) {
                 let (_, action) = cycle_events.pop().expect("just looked");
-                act(debugger, action)?;
+                batch.act(action);
             }
-            stop_at_next(debugger, cycle_events.last().map(|(cycle, _)| *cycle))?;
+            stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle));
         }
-        answer = debugger.command("cont")?;
-    }
+        batch.push("cont".to_string(), "");
+    };
 
+    // What the last stop did, then the reads and `last`, in one batch.
+    let mut batch = finish;
+    let reads = batch.commands.len();
     for symbol in &script.symbols {
-        let answer = debugger.command(&format!("print {symbol}"))?;
+        batch.push(format!("print {symbol}"), "");
+    }
+    batch.push(last.to_string(), "");
+    let mut answers = batch.send(debugger)?;
+    let last = answers.pop().expect("the last command answers");
+    for (symbol, answer) in script.symbols.iter().zip(&answers[reads..]) {
         let text = answer.trim().strip_prefix("$1 = ").unwrap_or("");
         let word =
             Word::parse_octal(text).map_err(|_| anyhow::anyhow!("can't read {symbol}: yaAGC answered {:?}", answer.trim()))?;
         observation.symbols.push((symbol.clone(), word));
     }
-    Ok(observation)
+    Ok((observation, last))
 }
 
-fn act(debugger: &mut Debugger, action: Action) -> anyhow::Result<()> {
-    let (command, expected) = match action {
-        Action::Gojam => ("gojam".to_string(), "GOJAM"),
-        Action::Inject { channel, value } => (format!("inject {channel:o} {value:o}"), "Injected"),
-    };
-    let answer = debugger.command(&command)?;
-    if !answer.contains(expected) {
-        bail!("`{command}` failed: {}", answer.trim());
+/// Commands to send in one write, each with text its answer must contain (`""` for any).
+#[derive(Default)]
+struct Batch {
+    commands: Vec<String>,
+    expected: Vec<&'static str>,
+}
+
+impl Batch {
+    fn push(&mut self, command: String, expected: &'static str) {
+        self.commands.push(command);
+        self.expected.push(expected);
     }
-    Ok(())
-}
 
-/// The cycle count, and how much of it the timers took: `cycles = N timers = M`.
-fn read_cycles(debugger: &mut Debugger) -> anyhow::Result<(u64, u64)> {
-    let answer = debugger.command("info cycles")?;
-    parse_cycles(answer.trim()).with_context(|| {
-        format!(
-            "`info cycles` answered {:?} (is .agc-tools stale? rerun scripts/install-agc-tools.sh)",
-            answer.trim()
-        )
-    })
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Gojam => self.push("gojam".to_string(), "GOJAM"),
+            Action::Inject { channel, value } => self.push(format!("inject {channel:o} {value:o}"), "Injected"),
+        }
+    }
+
+    /// Sends the commands, empties the batch and returns their answers, once each answer has
+    /// what it must.
+    fn send(&mut self, debugger: &mut Debugger) -> anyhow::Result<Vec<String>> {
+        let answers = debugger.commands(&self.commands)?;
+        for ((command, expected), answer) in self.commands.iter().zip(&self.expected).zip(&answers) {
+            if !answer.contains(expected) {
+                bail!("`{command}` failed: {}", answer.trim());
+            }
+        }
+        self.commands.clear();
+        self.expected.clear();
+        Ok(answers)
+    }
 }
 
 fn parse_cycles(answer: &str) -> Option<(u64, u64)> {

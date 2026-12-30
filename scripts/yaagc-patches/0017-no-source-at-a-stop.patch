@@ -1,0 +1,25 @@
+yaAGC: with --fast, list no source at a stop.
+
+At each stop the debugger printed the breakpoint line and then the source
+line, which it found by reopening the source and reading it from the top
+whenever the PC had gone back up the file: at every GOJAM and every loop.
+The harness reads only the breakpoint line. With --fast, which only the
+harness uses, the source line is left out: the many_states sweep on one
+thread took 15.8 s of user time, against 17.6 s.
+
+A speed feature for the harness: see docs/architecture.md 11.4.
+
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -825,6 +825,11 @@
+ void
+ DbgDisplayInnerFrame (void)
+ {
++  // moonshot: with --fast the driver is a program, which reads the
++  // breakpoint line and not the source.
++  if (Debugger.Options->fast)
++    return;
++
+   // If we have the symbol table, then print out the actual source,
+   // rather than just a disassembly
+   if (Debugger.Options->symtab && Debugger.HaveSymbols)

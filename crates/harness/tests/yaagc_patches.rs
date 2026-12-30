@@ -250,3 +250,46 @@ fn trace_lists_each_instruction() {
     let Some(stopped) = run("timing", &inside) else { return };
     assert_eq!(stopped.cycles, from + 2, "a stop inside an instruction comes at the next one");
 }
+
+/// Patch 15, `reset`: a rope's runs after the first reuse its yaAGC, reset, and a run after one
+/// that pressed a key sees the program as a fresh yaAGC would.
+#[test]
+fn reset_starts_the_run_again() {
+    let Some((toolchain, rope, _dir)) = assemble("keys") else {
+        return;
+    };
+    let yaagc = YaAgc::new(toolchain);
+    let plain = Script::to_exit().read("KEYVAL").point("WROTE");
+    let pressed = plain.clone().at(
+        When::Point {
+            label: "WAIT".into(),
+            hit: 1,
+        },
+        Action::Inject {
+            channel: 0o15,
+            value: 0o21,
+        },
+    );
+    let seen = |observation: &Observation| {
+        format!(
+            "{:?}",
+            (
+                observation.exit,
+                observation.cycles,
+                &observation.hits,
+                &observation.io,
+                &observation.symbols
+            )
+        )
+    };
+    let first = yaagc.run(&rope, &plain).unwrap();
+    let key = yaagc.run(&rope, &pressed).unwrap();
+    let again = yaagc.run(&rope, &plain).unwrap();
+    assert_eq!(
+        format!("{rope:?}").matches("1 idle yaAGCs").count(),
+        1,
+        "the runs share one yaAGC"
+    );
+    assert_ne!(seen(&key), seen(&first), "the key press shows");
+    assert_eq!(seen(&again), seen(&first));
+}

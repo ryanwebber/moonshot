@@ -95,7 +95,11 @@ impl Toolchain {
 
         let path = dir.path().join(format!("{source_name}.bin"));
         anyhow::ensure!(path.exists(), "yaYUL succeeded but wrote no rope at {}", path.display());
-        Ok(Rope { path, listing })
+        Ok(Rope {
+            path,
+            listing,
+            idle: oracle::Idle::default(),
+        })
     }
 }
 
@@ -133,6 +137,9 @@ fn locate_tool(name: &str, env: &str) -> anyhow::Result<PathBuf> {
 pub struct Rope {
     pub path: PathBuf,
     pub listing: String,
+    /// yaAGCs that have run this rope and wait, reset, for the next run. Dropping the last
+    /// clone of the rope stops them.
+    idle: oracle::Idle,
 }
 
 impl Rope {
