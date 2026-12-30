@@ -48,7 +48,7 @@
 //       program P63 (BRAKING): 10 words in workspaces, 8 of them shared with other programs' jobs
 //       program P64 (APPROACH): 8 words in workspaces, 8 of them shared with other programs' jobs
 //       program SAFE (SAFING): 2 words in workspaces, 2 of them shared with other programs' jobs
-//     Fixed: 476 of 29050 words of code, in 1 bank (05 476); 40 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 462 of 29050 words of code, in 1 bank (05 462); 40 in bank 03 for the tables, 38 in bank 02
 
 var altitude: int = 3000;               // BRAKING's
 

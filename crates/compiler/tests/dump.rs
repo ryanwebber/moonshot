@@ -232,19 +232,19 @@ fn assembly() {
             FRAMES		ERASE	+6D		# EVERY WORKSPACE: 7 WORDS
 
             # WORKSPACE :: STATE main (main.moon:1:7)
-            		# LOCAL 'a': FRAMES + 0
-            		# TEMPORARY: FRAMES + 1
-            		# TEMPORARY: FRAMES + 2
+            		# LOCAL 'a': FRAMES +0
+            		# TEMPORARY: FRAMES +1
+            		# TEMPORARY: FRAMES +2
 
             # WORKSPACE :: SUB twice (main.moon:7:5)
-            		# RETURN ADDRESS: FRAMES + 3
-            		# RETURN VALUE: FRAMES + 4
-            		# PARAMETER 'n': FRAMES + 5
-            		# TEMPORARY: FRAMES + 6
+            		# RETURN ADDRESS: FRAMES +3
+            		# RETURN VALUE: FRAMES +4
+            		# PARAMETER 'n': FRAMES +5
+            		# TEMPORARY: FRAMES +6
 
             # WORKSPACE :: SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
-            		# RETURN ADDRESS: FRAMES + 3
-            		# PARAMETER 'value': FRAMES + 4
+            		# RETURN ADDRESS: FRAMES +3
+            		# PARAMETER 'value': FRAMES +4
 
             # WORKSPACE :: STATE MAIN.start (<stdlib>/job.moon:8:11)
 
@@ -277,19 +277,19 @@ fn assembly() {
 
             # STATE main (main.moon:1:7)
             		# let a: int = 1;
-            S0000000	CAF	CONSTS05 + 0
-            		XCH	FRAMES + 0
+            S0000000	CAF	CONSTS05 +0
+            		XCH	FRAMES +0
             		# $tests::exit_with(value: twice(n: a + 2));
-            		CAE	FRAMES + 0
-            		AD	CONSTS05 + 1
-            		TS	FRAMES + 2
-            		CAE	FRAMES + 2
-            		XCH	FRAMES + 5
+            		CAE	FRAMES +0
+            		AD	CONSTS05 +1
+            		TS	FRAMES +2
+            		CAE	FRAMES +2
+            		XCH	FRAMES +5
             		TC	F0000001
-            		CAE	FRAMES + 4
-            		XCH	FRAMES + 1
-            		CAE	FRAMES + 1
-            		XCH	FRAMES + 4
+            		CAE	FRAMES +4
+            		XCH	FRAMES +1
+            		CAE	FRAMES +1
+            		XCH	FRAMES +4
             		TC	F0000002
             		# done;
             P0000000	TCF	ENDOFJOB
@@ -299,14 +299,14 @@ fn assembly() {
             S0000003	INHINT
             		TC	OWNWORD
             		OCT	00001
-            		CAF	CADRS05 + 0
+            		CAF	CADRS05 +0
             		TC	SAVE
             		OCT	00001
             		TC	OWNWORD
             		OCT	00001
             		RELINT
             		TCF	S0000000
-            V0000000	CAF	CONSTS05 + 1
+            V0000000	CAF	CONSTS05 +1
             		TS	J0001
             		TCF	SWRETURN
 
@@ -318,35 +318,35 @@ fn assembly() {
             # SUB twice (main.moon:7:5)
             		# sub twice(n: int) -> int {
             F0000001	EXTEND
-            		QXCH	FRAMES + 3
+            		QXCH	FRAMES +3
             		# return n + n;
-            		CAE	FRAMES + 5
-            		AD	FRAMES + 5
-            		TS	FRAMES + 6
+            		CAE	FRAMES +5
+            		AD	FRAMES +5
+            		TS	FRAMES +6
             		TCF	L0000000
             		TC	LIMIT
-            		XCH	FRAMES + 6
+            		XCH	FRAMES +6
             		TC	CHKFAIL
             		OCT	03001
-            L0000000	CAE	FRAMES + 6
-            		XCH	FRAMES + 4
+            L0000000	CAE	FRAMES +6
+            		XCH	FRAMES +4
             		EXTEND
-            		QXCH	FRAMES + 3
+            		QXCH	FRAMES +3
             		RETURN
 
             # SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
             		# sub exit_with (value: int) {
             F0000002	EXTEND
-            		QXCH	FRAMES + 3
+            		QXCH	FRAMES +3
             		# @asm(effect: repeatable) CAE (value);
-            		CAE	FRAMES + 4
+            		CAE	FRAMES +4
             		# @asm(effect: repeatable) XCH ASSRTVAL;
             		XCH	ASSRTVAL
             		# @asm(effect: repeatable) TC EXIT;
             		TC	EXIT
             		# }
             		EXTEND
-            		QXCH	FRAMES + 3
+            		QXCH	FRAMES +3
             		RETURN
 
             # CONSTANT POOL

@@ -1027,6 +1027,53 @@ fn mir_bools_have_no_order() {
         );
     });
 }
+
+/// Breaks `EXITS`'s MIR: `f` gets hold and the block that ends in its `exit`.
+fn exit_breaks(what: &str, f: impl FnOnce(&mut mir::Body, mir::BlockId)) {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", EXITS);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let mut mir = c.mir.unwrap();
+    assert_eq!(mir.verify(&c.types), []);
+    let hold = body(&mut mir, WAIT);
+    let at = hold
+        .blocks
+        .iter_enumerated()
+        .find_map(|(i, b)| matches!(b.term, Terminator::Exit { .. }).then_some(i))
+        .expect("hold ends in its exit");
+    f(hold, at);
+    assert_reports(&mir.verify(&c.types), Where::Mir(Some(BodyId::new(WAIT))), what);
+}
+
+/// The site and blocks of the `exit` that ends `at`.
+fn exit_at(hold: &mut mir::Body, at: mir::BlockId) -> (&mut mir::Operand, &mut Vec<mir::BlockId>) {
+    match &mut hold.blocks[at].term {
+        Terminator::Exit { site, blocks, .. } => (site, blocks),
+        _ => unreachable!("`at` ends in the exit"),
+    }
+}
+
+#[test]
+fn mir_an_exit_dispatches_on_an_int() {
+    exit_breaks("an exit dispatches on something that isn't an int", |hold, at| {
+        *exit_at(hold, at).0 = mir::Operand::Const(mir::Const::Bool(true));
+    });
+}
+
+#[test]
+fn mir_an_exit_goes_only_to_its_arms_gotos() {
+    exit_breaks("which has statements", |hold, at| {
+        let first = exit_at(hold, at).1[0];
+        let span = hold.span;
+        let value = mir::Operand::Const(mir::Const::Bool(true));
+        hold.blocks[first].stmts.push(Stmt::SetRaw { slot: 0, value, span });
+    });
+    exit_breaks("whose goto isn't into another arm", |hold, at| {
+        let blocks = exit_at(hold, at).1;
+        blocks.push(blocks[0]);
+    });
+}
 // LIR
 
 fn lir_breaks(instance: Option<usize>, what: &str, f: impl FnOnce(&mut Lir)) {
@@ -1251,6 +1298,81 @@ fn lir_only_a_state_has_checkpoints() {
 fn lir_a_body_never_runs_off_its_end() {
     lir_breaks(Some(TWICE), "can run off its end", |l| {
         items(l, TWICE).pop();
+    });
+}
+
+// LIR: an exit with two sites, which dispatches through a table.
+const TWO_SITES: &str = "
+state main () {
+    goto hold(n: 1) then {
+        elapsed(k) => {
+            goto again(k: k);
+        },
+    }
+}
+
+state again (k: int) {
+    goto hold(n: k) then {
+        elapsed(j) => {
+            $tests::exit_with(value: j);
+            done;
+        },
+    }
+}
+
+state hold (n: int) exits { elapsed(k: int), } {
+    exit elapsed(k: n);
+}
+";
+
+/// Breaks `TWO_SITES`'s LIR: `f` gets the items of hold, the instance with the table.
+fn table_breaks(what: &str, f: impl FnOnce(&mut Vec<Item>)) {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", TWO_SITES);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let mut lir = c.lir.unwrap();
+    assert_eq!(lir.verify(), []);
+    let hold = lir
+        .instances
+        .iter_enumerated()
+        .find_map(|(id, i)| i.items.iter().any(|item| matches!(item, Item::Cadr(_))).then_some(id))
+        .expect("hold has a table");
+    f(&mut lir.instances[hold].items);
+    assert_reports(&lir.verify(), Where::Lir(Some(hold)), what);
+}
+
+#[test]
+fn lir_a_table_holds_save_routines() {
+    table_breaks("which isn't one of its save routines", |items| {
+        let Some(Item::Cadr(label)) = items.iter_mut().find(|item| matches!(item, Item::Cadr(_))) else {
+            unreachable!()
+        };
+        *label = Label::Entry(InstanceId::new(0));
+    });
+    table_breaks("a table word that isn't in a table", |items| {
+        let at = items.iter().position(|item| matches!(item, Item::Cadr(_))).unwrap();
+        items.insert(at, Item::Fits);
+    });
+}
+
+#[test]
+fn lir_an_exit_dispatches_through_index_caf_save() {
+    let what = "outside an exit's dispatch: `INDEX`, `CAF` of its table, `TC SAVE`";
+    let index = |items: &[Item]| {
+        items
+            .iter()
+            .position(|item| matches!(item, Item::Insn { op: agc::Op::Index, .. }))
+            .unwrap()
+    };
+    // The CAF of the table, with no INDEX before it.
+    table_breaks(what, |items| {
+        items.remove(index(items));
+    });
+    // An INDEX before something else.
+    table_breaks(what, |items| {
+        let at = index(items);
+        items.swap(at, at + 1);
     });
 }
 

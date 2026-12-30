@@ -337,8 +337,11 @@ enum Guard { Checked, Saturate }                      // the same for a quotient
 enum Operand { Slot(SlotId), Part(Part), Const(Const) }
 enum Place { Slot(SlotId), Part(Part) }              // what an assignment writes
 struct Part { slot: SlotId, word: u8, ty: TyId }      // a field, an Option's payload or tag, or one of those of one, `word` words into its slot
-enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx), None(TyId), Job(JobId) }  // a number is exact; a variant is its index;
-                                                      // None(payload) only for an Option with a niche; a job its row, which lowering numbers
+enum Const { Bool(bool), Num(agc::arith::Fixed), Enum(EnumId, VariantIdx), None(TyId), Job(JobId), Site(BodyId, SiteIdx) }
+                                                      // a number is exact; a variant is its index; None(payload) only for
+                                                      // an Option with a niche; a job its row, which lowering numbers;
+                                                      // Site(state, s) what a `goto … then` saves in state's `$site`,
+                                                      // a number lowering gives each site its root makes
 enum Cond {
     Test(Operand),                                    // a bool: true is +1, false +0
     Compare { op: CmpOp, l: Operand, r: Operand },    // two numbers of one type, or two bools, enums or niche Options for == and !=
@@ -349,6 +352,8 @@ enum Terminator {
     Return { value: Option<Operand>, span },          // subs only
     GotoState { state: BodyId, args: Vec<Operand>, span },  // states only: save args into `state`'s
                                                       // parameters and enter it
+    Exit { site: Operand, blocks: Vec<BlockId>, span },  // states only: `exit`, on `$site`; a block a site,
+                                                      // each only the goto into that site's arm
     GotoRuntime { state: RuntimeState, alarm: AlarmCode, span },  // states only: abort (a save into the abort state) or restart (BAILOUT)
     Done { span },                                    // states only: the job ends
     Unreachable { span },                             // no path gets here; span is where it would fall through
@@ -548,7 +553,8 @@ W0008, and `Yields.quiet_loops` lists them for the build report.
   to itself, no argument reads another parameter;
 - `MAIN` is a job; a `Request`'s operand is a `Job`, and a `StoreGlobal`'s value and a
   `Global` read have the `var`'s type;
-- only subs `return`, and only states are `Done` or `goto`;
+- only subs `return`, and only states are `Done`, `goto` or `exit`; an `exit` dispatches on an
+  `int`, to blocks that are each only a `goto`, into a different arm;
 - no reachable block ends in `Unreachable`.
 
 **Dump** of `main`, showing a call. bb1 is where `main` would fall off its end: nothing
@@ -611,6 +617,7 @@ enum Item {
     Data(agc::Word),                                              // a word in the code: the alarm code after `TC CHKFAIL`, `TC ALARM`,
                                                                   // `TC ABTSTAGE` or `TC BAILOUT`, a row after `TC SAVE`, `TC OWNWORD`,
                                                                   // `TC JOBSTART` or `TC JOBSTOP`
+    Cadr(Label),                                                  // a word of an exit's table: the CADR of one site's save routine
 }
 enum Label {
     Entry(InstanceId), Block(InstanceId, BlockId),
@@ -710,8 +717,15 @@ layout, never MIR.
   `TC JOBSTOP` of its own row, applies the requests and does `TCF SWRETURN`, so the job's end, its
   stores and its requests happen all or none. When no job is ready and no task waits, the run
   ends at `EXIT`.
-- **A `goto` into another root's arm** (an `exit` into the arm of a `goto … then` another root
-  makes, which this root's code never reaches) is `TC CHKFAIL; OCT 03077; TCF ENDOFJOB`.
+- **An `exit`** (`Terminator::Exit`) goes on through the sites its root's code makes: lowering
+  numbers them, per state and root, from 0, as `Const::Site`'s words. With one, the exit is that
+  site's `goto`. With more, it's one dispatch, `INHINT; TC OWNWORD; INDEX $site; CAF TABLE; TC
+  SAVE; TC OWNWORD; TCF RESUMEGO` (the rows after the calls are `Data`), and `TABLE` is a `Cadr`
+  of each site's save routine. `INDEX` adds the site to the `CAF`, so `SAVE` runs that site's
+  routine, and the runtime's `RESUMEGO` relints and goes on at the point the save committed. A
+  site costs its table word and its routine, not a copy of the checkpoint. A root whose code
+  makes no site of the state (so analysis says nothing reaches the exit) gets `TC CHKFAIL; OCT
+  03077` and ends the root.
 - **`GotoRuntime` abort** is `INHINT; TC ABTSTAGE; OCT code` (stage what `FAILREG` will hold),
   then `TCF ABTGO`, which runs the abort path: it records the alarm once, lights PROG, ends the
   root and selects the abort program, and a restart partway finishes it (docs/runtime.md, section
@@ -819,7 +833,9 @@ with `CAF` from the pool, and erasable with `CAE`.
 - every instruction in a body has a span;
 - `Data` only follows a call that reads it: `TC CHKFAIL`, `TC ALARM`, `TC ABTSTAGE`, `TC BAILOUT`,
   `TC SAVE`, `TC OWNWORD`, `TC JOBSTART` or `TC JOBSTOP`;
-- only a save routine's `TS` touches a resume word, `CADR` names only a save routine, every
+- only a save routine's `TS` touches a resume word, `CADR` names only a save routine, and so does
+  a table word, after its table's label or another table word; an `INDEX` is an exit's, before
+  the `CAF` of its table and `TC SAVE`, and only there is a `CAF` of a label; every
   point of a resume table resumes at a state's entry, `MAIN` is the first job's row and each job
   is in its own row, and only a state has checkpoints and save routines;
 - a body touches only its own job's request words, of a kind the job makes and a word below

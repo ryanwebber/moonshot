@@ -38,6 +38,9 @@ pub enum Op {
     Dv,
     /// Double exchange: (A, L) ↔ (K, K+1).
     Dxch,
+    /// Index: adds K to the next instruction's address, so that it reads or jumps to the
+    /// K-th word past the one it names. Only the compiler's exit dispatch uses it, not `@asm`.
+    Index,
     /// Exchange L and K.
     Lxch,
     /// Logical and: A & K → A.
@@ -83,7 +86,7 @@ pub enum OperandKind {
 }
 
 impl Op {
-    pub const ALL: [Op; 27] = [
+    pub const ALL: [Op; 28] = [
         Op::Ad,
         Op::Ads,
         Op::Bzf,
@@ -98,6 +101,7 @@ impl Op {
         Op::Dcs,
         Op::Dv,
         Op::Dxch,
+        Op::Index,
         Op::Lxch,
         Op::Mask,
         Op::Mp,
@@ -130,6 +134,7 @@ impl Op {
             Op::Dcs => "DCS",
             Op::Dv => "DV",
             Op::Dxch => "DXCH",
+            Op::Index => "INDEX",
             Op::Lxch => "LXCH",
             Op::Mask => "MASK",
             Op::Mp => "MP",
@@ -154,14 +159,30 @@ impl Op {
     #[must_use]
     pub fn operand(self) -> OperandKind {
         match self {
-            Op::Ads | Op::Cae | Op::Ccs | Op::Das | Op::Dv | Op::Dxch | Op::Lxch | Op::Qxch | Op::Su | Op::Ts | Op::Xch => {
-                OperandKind::Erasable
-            }
+            Op::Ads
+            | Op::Cae
+            | Op::Ccs
+            | Op::Das
+            | Op::Dv
+            | Op::Dxch
+            | Op::Index
+            | Op::Lxch
+            | Op::Qxch
+            | Op::Su
+            | Op::Ts
+            | Op::Xch => OperandKind::Erasable,
             Op::Ad | Op::Ca | Op::Cs | Op::Dca | Op::Dcs | Op::Mask | Op::Mp => OperandKind::Memory,
             Op::Caf => OperandKind::Fixed,
             Op::Bzf | Op::Bzmf | Op::Tc | Op::Tcf => OperandKind::Code,
             Op::Noop | Op::Inhint | Op::Relint | Op::Return => OperandKind::None,
         }
+    }
+
+    /// Whether `@asm` may write it. `INDEX` changes the instruction after it, which the analyses
+    /// of `@asm` code don't follow.
+    #[must_use]
+    pub fn in_asm(self) -> bool {
+        self != Op::Index
     }
 
     /// Needs an `EXTEND` in front of it.
@@ -206,6 +227,7 @@ impl Op {
             | Op::Caf
             | Op::Ccs
             | Op::Cs
+            | Op::Index
             | Op::Lxch
             | Op::Mask
             | Op::Qxch

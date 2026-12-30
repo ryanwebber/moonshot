@@ -317,6 +317,7 @@ impl<'a> Analysis<'a> {
             Operand::Slot(s) => self.ty(s),
             Operand::Part(p) => p.ty,
             Operand::Const(Const::Num(n)) => return n.ty(),
+            Operand::Const(Const::Site(..)) => return arith::Ty::INT,
             Operand::Const(
                 Const::Bool(_) | Const::Enum(..) | Const::None(_) | Const::Job(_) | Const::Task(_) | Const::Program(_),
             ) => {
@@ -415,7 +416,9 @@ impl<'a> Analysis<'a> {
             Operand::Part(p) => declared(self.types.get(p.ty)),
             Operand::Const(Const::Num(n)) => Interval::point(n.units().into()),
             Operand::Const(Const::Bool(b)) => Interval::point(i64::from(b)),
-            Operand::Const(Const::Enum(..) | Const::None(_) | Const::Job(_) | Const::Task(_) | Const::Program(_)) => ANY,
+            Operand::Const(
+                Const::Enum(..) | Const::None(_) | Const::Job(_) | Const::Task(_) | Const::Program(_) | Const::Site(..),
+            ) => ANY,
         }
     }
 
@@ -596,6 +599,7 @@ impl<'a> Analysis<'a> {
                     (*else_, self.refine(env, *cond, false)),
                 ]
             }
+            Terminator::Exit { blocks, .. } => blocks.iter().map(|&b| (b, Some(env.clone()))).collect(),
             Terminator::Return { .. }
             | Terminator::Done { .. }
             | Terminator::GotoState { .. }

@@ -319,6 +319,7 @@ with it.
 | a job | `TC JOBSLEEP` | Sleep until a `JOBWAKE`. |
 | a job | `TC ENDOFJOB` | Done: word 0. |
 | a job | `CAF` cadr / `TC SAVE` / `DEC N` | A save (section 4). |
+| a job | `TC SAVE` / `DEC N` / `TC OWNWORD` / `DEC N` / `TCF RESUMEGO` | After a save whose routine the code doesn't know, an exit's through its table (`INDEX` site / `CAF` table): `RELINT`, then go on at the point the save committed, as a restart would. |
 | a periodic task | `EXTEND` / `DCA` period / `TC TASKNEXT` | At the top of its run: its next due time into `TASKNXT`, its entry's due time a period on, or as many periods as it takes not to be before now, up to 4. So the grid is kept, a run missed beyond one is lost, and a run again after a restart works out the same time. A task more than 4 periods late (a long restart, since `TASKARM` never arms in the past) starts its grid again at now: a bounded loop, not a `DV`, since a 1 cs task armed far back would otherwise step in T3RUPT long enough to be restarted there until alarm 1110. |
 | a task | `CAF` cadr / `TC SAVE` / `DEC 0` | Its end save, then `TCF TASKOVER`. |
 | a task | `TCF TASKEND` | End with no end save, disarmed: where a program built with `--verify-analyses` finds a check that can't fail failing. |

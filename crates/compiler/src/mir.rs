@@ -505,6 +505,9 @@ pub enum Const {
     Task(hir::TaskId),
     /// A program's handle, whose word is its row in the program table.
     Program(hir::ProgramId),
+    /// The number of a `goto … then` into `state`, which its `exit` dispatches on: lowering
+    /// numbers, in each context, only the sites the context's code makes, from 0.
+    Site(BodyId, hir::SiteIdx),
 }
 
 impl Operand {
@@ -530,6 +533,7 @@ impl Const {
             Const::Job(_) => Ty::Job,
             Const::Task(_) => Ty::Task,
             Const::Program(_) => Ty::Program,
+            Const::Site(..) => Ty::INT,
         }
     }
 }
@@ -589,6 +593,14 @@ pub enum Terminator {
         alarm: AlarmCode,
         span: Span,
     },
+    /// `exit`: goes on to `blocks[i]` for the pending return `site` that names site `i` of
+    /// the state the exit is of. Each of those blocks has no statements and ends in the `goto`
+    /// into that site's arm, with the exit's values.
+    Exit {
+        site: Operand,
+        blocks: Vec<BlockId>,
+        span: Span,
+    },
     /// No path reaches here. `span` is where the code would fall through: the end of the
     /// body, for a block after the last `return`.
     Unreachable {
@@ -603,6 +615,7 @@ impl Terminator {
         match self {
             Terminator::Goto { target, .. } => vec![*target],
             Terminator::Branch { then, else_, .. } => vec![*then, *else_],
+            Terminator::Exit { blocks, .. } => blocks.clone(),
             Terminator::Return { .. }
             | Terminator::Done { .. }
             | Terminator::GotoState { .. }
@@ -616,6 +629,7 @@ impl Terminator {
         match self {
             Terminator::Goto { span, .. }
             | Terminator::Branch { span, .. }
+            | Terminator::Exit { span, .. }
             | Terminator::Return { span, .. }
             | Terminator::Done { span }
             | Terminator::GotoState { span, .. }
@@ -653,7 +667,7 @@ impl Block {
                 cond: Cond::Compare { l, r, .. },
                 ..
             } => out.extend([*l, *r]),
-            Terminator::Return { value: Some(op), .. } => out.push(*op),
+            Terminator::Return { value: Some(op), .. } | Terminator::Exit { site: op, .. } => out.push(*op),
             Terminator::GotoState { args, .. } => out.extend(args.iter().copied()),
             Terminator::Goto { .. }
             | Terminator::Return { value: None, .. }
@@ -1287,6 +1301,29 @@ impl BodyVerifier<'_> {
                     }
                 }
             }
+            Terminator::Exit { site, blocks, .. } => {
+                if body.kind != BodyKind::State {
+                    return Err("an exit outside a state".to_string());
+                }
+                if self.operand(site)? != Ty::INT {
+                    return Err("an exit dispatches on something that isn't an int".to_string());
+                }
+                // Lowering dispatches to each block's save through a table, so each is only its
+                // `goto`, into a different arm.
+                let mut arms = HashSet::new();
+                for &b in blocks {
+                    let target = &body.blocks[b];
+                    let Terminator::GotoState { state, .. } = target.term else {
+                        return Err(format!("an exit goes to {b}, which doesn't end in a goto"));
+                    };
+                    if !target.stmts.is_empty() {
+                        return Err(format!("an exit goes to {b}, which has statements"));
+                    }
+                    if self.mir.bodies[state].arm_of.is_none() || !arms.insert(state) {
+                        return Err(format!("an exit goes to {b}, whose goto isn't into another arm"));
+                    }
+                }
+            }
             Terminator::Goto { .. }
             | Terminator::Done { .. }
             | Terminator::GotoRuntime { .. }
@@ -1328,6 +1365,7 @@ fn operand_text(op: &Operand, names: Option<Names<'_>>) -> String {
         Operand::Const(Const::Job(job)) => job.to_string(),
         Operand::Const(Const::Task(task)) => task.to_string(),
         Operand::Const(Const::Program(program)) => program.to_string(),
+        Operand::Const(Const::Site(state, site)) => format!("{state} {site}"),
     }
 }
 
@@ -1357,6 +1395,10 @@ fn term_text(term: &Terminator, names: Names<'_>) -> String {
             format!("goto state {state}({})", args.join(", "))
         }
         Terminator::GotoRuntime { state, alarm, .. } => format!("goto {}(alarm: {alarm})", state.name()),
+        Terminator::Exit { site, blocks, .. } => {
+            let blocks: Vec<String> = blocks.iter().map(ToString::to_string).collect();
+            format!("exit on {} [{}]", operand_text(site, Some(names)), blocks.join(", "))
+        }
         Terminator::Unreachable { .. } => "unreachable".to_string(),
     }
 }

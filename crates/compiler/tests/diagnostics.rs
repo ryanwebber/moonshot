@@ -218,11 +218,11 @@ fn the_tables_must_fit_in_fixed_fixed() {
     assert_eq!(
         render(&text),
         indoc! {"
-            error[E0819]: too many jobs, tasks and programs: their tables take 220 words of fixed-fixed memory, and there are 200
-              --> main.moon:33:16
+            error[E0819]: too many jobs, tasks and programs: their tables take 220 words of fixed-fixed memory, and there are 192
+              --> main.moon:32:16
                |
-            33 | task T32 { sub run() { } }
-               |                ^^^ `T32` is the first that doesn't fit
+            32 | task T31 { sub run() { } }
+               |                ^^^ `T31` is the first that doesn't fit
                |
                = note: a job takes 7 words of the tables, a task 6 and a program 3
 

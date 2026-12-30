@@ -418,7 +418,7 @@ impl Layout {
                         });
                         labels.insert(*label, name.clone());
                     }
-                    Item::Insn { .. } | Item::Data(_) => here = None,
+                    Item::Insn { .. } | Item::Data(_) | Item::Cadr(_) => here = None,
                     Item::Fits => {}
                 }
             }
