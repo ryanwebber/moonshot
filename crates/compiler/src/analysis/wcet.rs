@@ -1079,20 +1079,12 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .copied()
                 .find(|&t| self.graph.nodes[r.nodes[t]].item == step.test)?;
-            // Its `BZF`'s two ways: on to the step, and out of the loop.
-            let arcs = &r.arcs[test];
-            let on = |a: &Arc| {
-                matches!(a.to, To::Node(v) if l.body[v] && self.graph.nodes[r.nodes[v]].instance == instance
-                    && self.graph.nodes[r.nodes[v]].item == step.item - 1)
-            };
-            let out = |a: &Arc| match a.to {
+            // The test is the step's own `BZF` ([`step_at`]), which falls through to the step's
+            // `CAF`, in the loop: its jump must go out of it.
+            let leaves = r.arcs[test].iter().any(|a| match a.to {
                 To::Node(v) => !l.body[v],
                 To::End => true,
-            };
-            let leaves = self.insn(r.nodes[test]).0 == Op::Bzf
-                && arcs.len() == 2
-                && arcs.iter().filter(|a| on(a)).count() == 1
-                && arcs.iter().filter(|a| out(a)).count() == 1;
+            });
             (leaves && l.sources.iter().all(|&s| dominates(u, s))).then_some(step)
         });
         let Some(step) = step else {

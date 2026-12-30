@@ -1,0 +1,10 @@
+error[E0307]: the overlay can't be checked through the code this `@asm` is in
+ --> tests/programs/err_asm_unchecked.moon:5:5
+  |
+5 |     @asm(effect: repeatable) TC SAVE;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this code
+  |
+  = note: the overlay verifier found `TC SAVE` that doesn't follow `CAF` of a routine's CADR or of a table
+  = help: a call into the runtime from an `@asm` needs the calling sequence the compiler lowers it with
+
+error: could not compile: 1 error

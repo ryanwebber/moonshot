@@ -450,6 +450,24 @@ fn a_counter_that_doesnt_step_is_a_compiler_bug() {
     );
 }
 
+/// A loop whose test isn't its step's own `BZF`: a `BZMF` leaves it on a negative count too.
+#[test]
+fn a_test_that_isn_t_the_step_s_bzf_is_a_compiler_bug() {
+    let errors = mutated(FOR, |main| {
+        for item in &mut main.items {
+            if let Item::Insn { op, .. } = item
+                && *op == Op::Bzf
+            {
+                *op = Op::Bzmf;
+            }
+        }
+    });
+    assert_eq!(
+        errors,
+        ["LIR i0: the loop at i0.bb1: no counter's step that every way round passes"]
+    );
+}
+
 #[test]
 fn a_counter_written_in_the_loop_is_a_compiler_bug() {
     let errors = mutated(FOR, |main| {
@@ -573,4 +591,29 @@ fn each_mark_is_an_equals_before_its_instruction() {
         let next = assembly[at + 1..].lines().nth(1).unwrap();
         assert!(!next.contains("EQUALS"), "{label} is before {next}");
     }
+}
+
+/// An analysis error is an `@asm`'s (E0306) only in code that has the `@asm` in it: one in
+/// other code is the compiler's, however many `@asm`s the program has.
+#[test]
+fn only_code_with_an_asm_in_it_blames_the_asm() {
+    let c = compiled(
+        "
+state main () {
+    $tests::exit_with(value: noted());
+    done;
+}
+
+sub noted() -> int {
+    @asm(effect: repeatable) CA FAILREG;
+    return 1;
+}
+",
+    );
+    let (mir, lir) = (c.mir.as_ref().unwrap(), c.lir().unwrap());
+    let error = |name: &str| crate::verify::VerifyError::new(crate::verify::Where::Lir(Some(instance(&c, name))), "fails");
+    let noted = [error("noted")];
+    assert_eq!(crate::asm_blamed(mir, lir, &noted).map(|b| b.len()), Some(1));
+    assert!(crate::asm_blamed(mir, lir, &[error("main")]).is_none());
+    assert!(crate::asm_blamed(mir, lir, &[error("noted"), error("main")]).is_none());
 }

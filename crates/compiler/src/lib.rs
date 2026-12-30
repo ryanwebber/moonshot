@@ -540,24 +540,53 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         return;
     }
     // Unlike the other verifiers, this one runs in every build: the overlay rests on it.
+    // A failure in code an `@asm` is in is the `@asm`'s (E0307); any other is a compiler bug.
     if let Err(errors) = verify::overlay::check(&lir, &frames) {
         let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
         if options.mutation().is_none() {
-            panic!("compiler bug: the overlay is wrong:\n  {}", list.join("\n  "));
+            let Some(blamed) = asm_blamed(mir, &lir, &errors) else {
+                panic!("compiler bug: the overlay is wrong:\n  {}", list.join("\n  "));
+            };
+            for (span, error) in blamed {
+                c.diagnostics.emit(
+                    Diagnostic::error(
+                        Code::AsmUnchecked,
+                        "the overlay can't be checked through the code this `@asm` is in",
+                        span,
+                        "in this code",
+                    )
+                    .with_note(format!("the overlay verifier found {}", error.what))
+                    .with_help("a call into the runtime from an `@asm` needs the calling sequence the compiler lowers it with"),
+                );
+            }
+            c.lir = Some(lir);
+            return;
         }
         c.overlay_errors = list;
     }
-    // So does WCET: code it can't bound is a compiler bug too, unless an `@asm` made it.
+    // So does WCET: code it can't bound is the `@asm`'s it's in (E0306), or a compiler bug.
     match analysis::wcet::analyse(&lir, interface::interface(), options.wcet_mutation()) {
         Ok(timing) => c.timing = Some(timing),
         Err(errors) => {
             let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
             if options.mutation().is_none() && options.wcet_mutation().is_none() {
-                if asm_unbounded(mir, &lir, &errors, &mut c.diagnostics) {
-                    c.lir = Some(lir);
-                    return;
+                let Some(blamed) = asm_blamed(mir, &lir, &errors) else {
+                    panic!("compiler bug: WCET can't bound the program:\n  {}", list.join("\n  "));
+                };
+                for (span, error) in blamed {
+                    c.diagnostics.emit(
+                        Diagnostic::error(
+                            Code::AsmUnbounded,
+                            "WCET can't bound the code this `@asm` is in",
+                            span,
+                            "in this code",
+                        )
+                        .with_note(format!("the analysis found that it {}", error.what))
+                        .with_help("WCET follows a call into the runtime only by the way on the interface declares for it"),
+                    );
                 }
-                panic!("compiler bug: WCET can't bound the program:\n  {}", list.join("\n  "));
+                c.lir = Some(lir);
+                return;
             }
             c.timing_errors = list;
         }
@@ -577,10 +606,13 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     c.frames = Some(frames);
 }
 
-/// E0306: WCET can't bound code that has an `@asm` in it. The `@asm` in the code it names, or
-/// failing that any in the program, is the one to blame: without one, it is a compiler bug.
-/// Returns whether it reported any.
-fn asm_unbounded(mir: &Mir, lir: &Lir, errors: &[verify::VerifyError], diagnostics: &mut Diagnostics) -> bool {
+/// Each of `errors` with the `@asm` in the code it names, if every one names code with an
+/// `@asm` in it: otherwise the compiler, not an `@asm`, made one of them.
+pub(crate) fn asm_blamed<'e>(
+    mir: &Mir,
+    lir: &Lir,
+    errors: &'e [verify::VerifyError],
+) -> Option<Vec<(syntax::Span, &'e verify::VerifyError)>> {
     let asm: std::collections::HashSet<syntax::Span> = mir
         .bodies
         .iter()
@@ -597,25 +629,16 @@ fn asm_unbounded(mir: &Mir, lir: &Lir, errors: &[verify::VerifyError], diagnosti
             _ => None,
         })
     };
-    let first = lir.instances.iter_enumerated().find_map(|(instance, _)| asm_in(instance));
-    let Some(first) = first else { return false };
-    for error in errors {
-        let span = match error.body {
-            verify::Where::Lir(Some(instance)) => asm_in(instance).unwrap_or(first),
-            _ => first,
-        };
-        diagnostics.emit(
-            Diagnostic::error(
-                Code::AsmUnbounded,
-                "WCET can't bound the code this `@asm` is in",
-                span,
-                "in this code",
-            )
-            .with_note(format!("the analysis found that it {}", error.what))
-            .with_help("WCET follows a call into the runtime only by the way on the interface declares for it"),
-        );
+    if errors.is_empty() {
+        return None;
     }
-    true
+    errors
+        .iter()
+        .map(|error| match error.body {
+            verify::Where::Lir(Some(instance)) => Some((asm_in(instance)?, error)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// E0305: an `@asm` `TS` that may overflow, or `CCS`, can skip onto what isn't an instruction.

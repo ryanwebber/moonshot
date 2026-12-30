@@ -134,6 +134,9 @@ codes! {
     /// WCET can't bound the code an `@asm` is in: a call into the runtime whose way on
     /// isn't the one the interface declares, say.
     AsmUnbounded = "E0306",
+    /// The overlay verifier can't follow the code an `@asm` is in: a `TC SAVE` with no `CAF`
+    /// of what it saves before it, say.
+    AsmUnchecked = "E0307",
 
     // The analyses, and `once` and `commit`.
     // E0402-E0404 were an earlier once rule.

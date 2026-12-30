@@ -229,12 +229,13 @@ impl Checker<'_> {
         Ok(calls)
     }
 
-    /// Whether mark `a` is a runtime call that may not come back to the code after it.
+    /// Whether mark `a` is a runtime call that may not come back to the code after it. A yield
+    /// comes back, to its return: the segment goes on past it.
     fn goes_out(&self, a: MarkId) -> Result<bool, String> {
         Ok(self
             .calls(a)?
             .iter()
-            .any(|(_, c)| !matches!(c.behaviour, Behaviour::Returns(_))))
+            .any(|(_, c)| !matches!(c.behaviour, Behaviour::Returns(_) | Behaviour::Yields(_))))
     }
 
     /// The interval from mark `a` in context `from` to mark `b` in `to`, which took `time`, with
@@ -682,6 +683,26 @@ sub test() -> int {
             )
         );
         assert!(check(&c, &run(vec![at(start, 100, 0, 0), Mark { isr: 5, ..other }])).is_ok());
+    }
+
+    /// A yield comes back to its return: a run that ends there cut its segment short, and a
+    /// start straight after it is a way the analysis doesn't have.
+    #[test]
+    fn a_segment_goes_on_past_a_yield() {
+        let c = crate::compile_source(
+            "jobs_preempt.moon",
+            include_str!("../../../tests/programs/jobs_preempt.moon"),
+            crate::Options::default(),
+        );
+        let (start, yields) = (mark(&c, "LOW.start i2 (start)"), mark(&c, "LOW.start i2+1 (CHANG1 call)"));
+        let piece = c.timing().unwrap().pieces[&(MarkId::new(start as usize), MarkId::new(yields as usize))].get();
+        let measured = check(&c, &run(vec![at(start, 100, 0, 0), at(yields, 100 + piece, 0, 0)])).unwrap();
+        assert!(measured.segments.is_empty());
+        assert_eq!(measured.cut_short.values().copied().collect::<Vec<_>>(), [piece]);
+        assert_eq!(
+            check(&c, &run(vec![at(yields, 100, 0, 0), at(start, 110, 0, 0)])),
+            Err("unknown piece LOW.start i2+1 (CHANG1 call) → LOW.start i2 (start) (measured 10)".to_string())
+        );
     }
 
     #[test]

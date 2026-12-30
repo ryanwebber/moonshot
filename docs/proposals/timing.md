@@ -713,8 +713,10 @@ Found while building it, in the commit that made each change.
   the job's.
 - A sleep inside a loop wakes inside it, so the woken segment's bound is the loop's from the
   wake on: the rest of the round, then the rounds left. An `@asm` whose code WCET can't bound
-  (a `TC` into the runtime that goes on another way than the interface says) is E0306, not a
-  compiler bug.
+  (a `TC` into the runtime that goes on another way than the interface says) is E0306, and one
+  the overlay verifier can't follow (a `TC SAVE` with no `CAF` before it) E0307, not a compiler
+  bug. Either is the `@asm`'s only when every failure is in code the `@asm` is in: one in other
+  code is the compiler's.
 - `INDEX` and `EXTEND` (checked against yaAGC, agc_engine.c 2513–2562). yaAGC takes an
   interrupt only when the instruction about to run isn't `RELINT`, `INHINT` or `EXTEND`, so an
   `EXTEND` holds one off through its instruction; in LIR the two are one node, and a stretch's
@@ -722,8 +724,8 @@ Found while building it, in the commit that made each change.
   instruction's effect is saved in `BRUPT` and run after the `RESUME`, so a release after an
   `INDEX` is right too. yaAGC may also take an interrupt just before the instruction after a
   `RELINT`; the walk counts through that instruction, which is one more than needed.
-- A loop's test is its counter step's `BZF`, and its two ways are on to the step and out of the
-  loop. Two loops with one head are a compiler bug.
+- A loop's test is its counter step's own `BZF` (a `BZMF` there is a compiler bug), which falls
+  through to the step and must jump out of the loop. Two loops with one head are a compiler bug.
 - A loop counter's start is the nearest write of it that every way in passes (its dominator),
   with no other write on the way from it to the loop. "The one other write" wasn't enough:
   `--poison`, which every program test builds with, writes each frame word at the entry too.
@@ -756,9 +758,10 @@ Found while building it, in the commit that made each change.
 - There's no `PendingDispatch` state and no table of runtime labels. A runtime call is checked
   as the piece from its `Call` mark to its `Return` mark, which the analysis bounds with the
   interface's cost like any piece. A step between two marks of one job that the analysis doesn't
-  have fails ("unknown piece"), unless it's from a call whose behaviour isn't `Returns` to a
-  `Start` mark: a call that may leave, sleep or yield comes back at the job's next start, or not
-  at all. A call the interface doesn't have fails.
+  have fails ("unknown piece"), unless it's from a call that may leave or sleep to a `Start`
+  mark: such a call comes back at the job's next start, or not at all. A yield comes back to its
+  `Return` mark, so the segment goes on past it, and a run that ends at one cut it short. A call
+  the interface doesn't have fails.
 - A job's step from a yield's `Call` mark to another job's mark is that yield, and must take at
   most the yield's longest piece to its `Return`. `jobs_preempt` is the program whose run yields.
   Any other switch to another job must follow a call that may leave or sleep, or an interrupt
