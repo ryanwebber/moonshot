@@ -405,6 +405,13 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     placement.apply(&mut lir);
     verified(|| lir.verify());
     verified(|| placement.verify(&lir));
+    // Like the overlay check below, in every build: near-first sizing rests on it.
+    let overflows = placement.overflows(&lir);
+    assert!(
+        overflows.is_empty(),
+        "compiler bug: placement overfills a bank:\n  {}",
+        overflows.join("\n  ")
+    );
     // After placement: a far call's return address is two words.
     let frames = Frames::overlaid(&lir, &layout::overlay::captures(mir), options.mutation);
     if let Some(past) = Erasable::first_past_the_end(&lir, &frames) {
@@ -517,19 +524,32 @@ fn fixed_full(c: &mut Compilation, lir: &Lir, full: banks::Full) {
         }
         banks::Full::Tables { words } => {
             // Jobs, then programs, then tasks: the first that takes the tables past their room.
-            let mut rows = mir
+            // The rows LIR has, as [`banks::table_words`] counts them: a job, task or program that
+            // nothing starts or selects has none.
+            let job_span = |name| {
+                let job = mir.jobs.iter().find(|job| job.name == name).expect("each row is a MIR job");
+                mir.bodies[job.start].span
+            };
+            let program_span = |name| {
+                mir.programs
+                    .iter()
+                    .find(|program| program.name == name)
+                    .expect("each row is a MIR program")
+                    .span
+            };
+            let mut rows = lir
                 .jobs
                 .iter()
-                .map(|job| (banks::JOB_TABLE_WORDS, job.name, mir.bodies[job.start].span))
+                .map(|job| (banks::JOB_TABLE_WORDS, job.name, job_span(job.name)))
                 .chain(
-                    mir.programs
+                    lir.programs
                         .iter()
-                        .map(|program| (banks::PROGRAM_TABLE_WORDS, program.name, program.span)),
+                        .map(|program| (banks::PROGRAM_TABLE_WORDS, program.name, program_span(program.name))),
                 )
                 .chain(
-                    mir.tasks
+                    lir.tasks
                         .iter()
-                        .map(|task| (banks::TASK_TABLE_WORDS, task.name, mir.bodies[task.run].span)),
+                        .map(|task| (banks::TASK_TABLE_WORDS, task.name, lir.instances[task.run].span)),
                 );
             let mut used = 0;
             let (_, first, span) = rows

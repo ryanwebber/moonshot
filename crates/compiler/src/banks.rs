@@ -374,8 +374,7 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
         Unit::Resume(job) => needs.code = 2 * u32::from(lir.jobs[job].resume.count()),
         Unit::Instance(id) => {
             let items = &lir.instances[id].items;
-            let returns_far = far.subs.contains(&id);
-            for (at, item) in items.iter().enumerate() {
+            for item in items {
                 match item {
                     Item::Label(_) => {}
                     Item::Data(_) => needs.code += 1,
@@ -388,13 +387,8 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
                                     needs.fars.push(t);
                                 }
                             }
-                            // A far sub's return, `QXCH` and `RETURN`: `EXTEND`/`DCA`/`DXCH FBANK`.
-                            _ if returns_far
-                                && *op == Op::Qxch
-                                && matches!(items.get(at + 1), Some(Item::Insn { op: Op::Return, .. })) =>
-                            {
-                                needs.code += 2;
-                            }
+                            // A far sub's return, `EXTEND`/`QXCH ra` and `RETURN`, becomes `EXTEND`/`DCA ra`
+                            // and `DXCH FBANK` (`apply`): three words either way, so it costs as written.
                             _ => needs.code += insn_words(*op),
                         }
                         match operand {
@@ -651,7 +645,8 @@ impl Placement {
     }
 
     /// Checks what emit relies on, once [`Placement::apply`] has run: code reaches another bank
-    /// only through a far transfer, a far sub is entered only that way, and every bank fits.
+    /// only through a far transfer, and a far sub is entered only that way. Whether every bank fits
+    /// is [`Placement::overflows`].
     #[must_use]
     pub fn verify(&self, lir: &Lir) -> Vec<VerifyError> {
         let mut errors = Vec::new();
@@ -705,16 +700,21 @@ impl Placement {
                 }
             }
         }
-        for code in &self.banks {
-            let words = Self::bank_words(lir, code);
-            if words > runtime::program_words(code.bank) {
-                errors.push(VerifyError::new(
-                    Where::Lir(None),
-                    format!("bank {:02o} has {words} words, more than its room", code.bank),
-                ));
-            }
-        }
         errors
+    }
+
+    /// The banks that hold more words than their room: none, if [`place`] sized every unit right.
+    /// Run in every build, since the far set [`place`] grows is the only thing that keeps them in.
+    #[must_use]
+    pub fn overflows(&self, lir: &Lir) -> Vec<String> {
+        self.banks
+            .iter()
+            .filter_map(|code| {
+                let words = Self::bank_words(lir, code);
+                (words > runtime::program_words(code.bank))
+                    .then(|| format!("bank {:02o} has {words} words, more than its room", code.bank))
+            })
+            .collect()
     }
 }
 

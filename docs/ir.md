@@ -904,8 +904,10 @@ bank fits. E0819's sizes, and its list of the largest parts, count every jump ne
 `Placement::apply` rewrites the LIR: a jump
 or call to a body in another bank becomes `EXTEND; DCA (Far); DXCH FBANK`, and a sub any caller
 reaches from another bank gets a 2-word return address with a `DXCH` prologue and a far return.
-`Placement::verify` checks that code reaches another bank only that way and that each bank fits;
-its count of each bank is checked against yaYUL's usage table in every program test. Too big is
+`Placement::verify` checks that code reaches another bank only that way, in debug builds like
+the other verifiers. `Placement::overflows` checks that each bank fits, in every build, as the
+overlay check does: near-first sizing rests on it. Its count of each bank is checked against
+yaYUL's usage table in every program test. Too big is
 E0819. `Options::spread_banks` places each unit in the next bank in turn instead, so that nearly
 every jump is far, for tests.
 

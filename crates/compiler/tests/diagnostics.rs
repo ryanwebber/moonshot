@@ -207,7 +207,10 @@ fn the_vars_first_values_must_fit_in_a_bank() {
 /// The job, task and program tables are in fixed-fixed: E0819 points at the first past them.
 #[test]
 fn the_tables_must_fit_in_fixed_fixed() {
-    let tasks: String = (1..=35).map(|i| format!("task T{i} {{ sub run() {{ }} }}\n")).collect();
+    // `U`, which nothing schedules, has no row, so it doesn't move the first that doesn't fit.
+    let tasks: String = std::iter::once("task U { sub run() { } }\n".to_string())
+        .chain((1..=35).map(|i| format!("task T{i} {{ sub run() {{ }} }}\n")))
+        .collect();
     let arms: String = (1..=35)
         .map(|i| format!("    $task::schedule_at(which: T{i}, time: $clock::now() + 5cs);\n"))
         .collect();
@@ -216,9 +219,9 @@ fn the_tables_must_fit_in_fixed_fixed() {
         render(&text),
         indoc! {"
             error[E0819]: too many jobs, tasks and programs: their tables take 220 words of fixed-fixed memory, and there are 200
-              --> main.moon:32:16
+              --> main.moon:33:16
                |
-            32 | task T32 { sub run() { } }
+            33 | task T32 { sub run() { } }
                |                ^^^ `T32` is the first that doesn't fit
                |
                = note: a job takes 7 words of the tables, a task 6 and a program 3
