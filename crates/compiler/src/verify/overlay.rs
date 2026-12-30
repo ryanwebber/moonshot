@@ -328,6 +328,20 @@ struct Code {
     at: Vec<u32>,
     by_word: HashMap<u32, usize>,
     labels: HashMap<Label, usize>,
+    /// The body's length in words.
+    end: u32,
+}
+
+/// Where a skip lands, in the items of its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// On the start of this item, an instruction.
+    Insn(usize),
+    /// On this item, a word of data.
+    Data(usize),
+    /// On the second word of this item, an extended instruction.
+    Inside(usize),
+    PastEnd,
 }
 
 impl Code {
@@ -354,7 +368,108 @@ impl Code {
                 }
             }
         }
-        Code { at, by_word, labels }
+        Code {
+            at,
+            by_word,
+            labels,
+            end: word,
+        }
+    }
+
+    /// Where a skip of `words` words from the start of item `item` lands.
+    fn landing(&self, items: &[Item], item: usize, words: u32) -> Landing {
+        let target = self.at[item] + words;
+        if let Some(&i) = self.by_word.get(&target) {
+            return Landing::Insn(i);
+        }
+        if target >= self.end {
+            return Landing::PastEnd;
+        }
+        // Not an instruction's start, so in a word of data or an extended instruction's second.
+        let i = (0..items.len())
+            .rev()
+            .find(|&i| self.at[i] <= target && matches!(items[i], Item::Insn { .. } | Item::Data(_)))
+            .expect("a word inside the body is some item's");
+        if self.at[i] == target {
+            Landing::Data(i)
+        } else {
+            Landing::Inside(i)
+        }
+    }
+}
+
+/// Where a `TS` or `CCS` at `item` of `items` can skip to, in words past its start: 2 for a `TS`
+/// that may overflow (it skips the next word); 1 to 4 for a `CCS`, or 1 and 2 on a word that is
+/// never negative; none for anything else.
+fn skips(items: &[Item], item: usize) -> &'static [u32] {
+    match &items[item] {
+        Item::Insn { op: Op::Ts, .. } if !matches!(items[..item].last(), Some(Item::Fits)) && may_overflow(&items[..item]) => {
+            &[2]
+        }
+        // A request word and `NEWJOB` are never negative, so `CCS` goes on to the next word or
+        // skips one: a request mask has bits only below the sign (asserted at the top), a
+        // select's word is a row plus one, and `NEWJOB` is the runtime's, a job's address or zero
+        // (memory.md 4.3's contract).
+        Item::Insn {
+            op: Op::Ccs,
+            operand: Operand::Request { .. } | Operand::Runtime(Symbol::Newjob),
+            ..
+        } => &[1, 2],
+        Item::Insn { op: Op::Ccs, .. } => &[1, 2, 3, 4],
+        _ => &[],
+    }
+}
+
+/// A skip that doesn't land on an instruction: a `TS` that may overflow or a `CCS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StraySkip {
+    pub instance: InstanceId,
+    pub item: usize,
+    pub words: u32,
+    pub landing: Landing,
+}
+
+/// Every skip in `lir` that doesn't land on an instruction, reached or not. [`check`] refuses
+/// the ones it reaches; the compiler reports an `@asm` one to its user (E0305) before that.
+pub fn stray_skips(lir: &Lir) -> Vec<StraySkip> {
+    let mut stray = Vec::new();
+    for (instance, body) in lir.instances.iter_enumerated() {
+        let code = Code::new(&body.items);
+        for item in 0..body.items.len() {
+            for &words in skips(&body.items, item) {
+                let landing = code.landing(&body.items, item, words);
+                if !matches!(landing, Landing::Insn(_)) {
+                    stray.push(StraySkip {
+                        instance,
+                        item,
+                        words,
+                        landing,
+                    });
+                }
+            }
+        }
+    }
+    stray
+}
+
+/// `item`, an instruction, as the assembly shows it.
+fn shown(item: &Item) -> String {
+    match item {
+        Item::Insn { op, operand, .. } => format!("{op} {operand}"),
+        Item::Data(word) => format!("{word:?}"),
+        _ => unreachable!("only instructions and data take words"),
+    }
+}
+
+impl Landing {
+    /// Where it lands, for an error: "onto data", "into `DCA x`", "past the body's end".
+    pub fn describe(self, items: &[Item]) -> String {
+        match self {
+            Landing::Insn(i) => format!("onto `{}`", shown(&items[i])),
+            Landing::Data(_) => "onto data".to_string(),
+            Landing::Inside(i) => format!("into the middle of `{}`", shown(&items[i])),
+            Landing::PastEnd => "past the body's end".to_string(),
+        }
     }
 }
 
@@ -488,19 +603,19 @@ impl<'a> Builder<'a> {
     /// or past the body would run what isn't code: each is refused.
     fn skip(&mut self, copy: usize, item: usize, words: u32) -> Option<NodeId> {
         let instance = self.copies[copy].instance;
-        let code = &self.codes[instance];
-        let Some(&target) = code.by_word.get(&(code.at[item] + words)) else {
-            let insn = match &self.lir.instances[instance].items[item] {
-                Item::Insn { op, operand, .. } => format!("{op} {operand}"),
-                _ => unreachable!("only instructions skip"),
-            };
-            self.fail(
-                instance,
-                format!("`{insn}` (item {item}) can skip {words} words, which isn't to an instruction"),
-            );
-            return None;
-        };
-        Some(self.node(copy, target))
+        let items = &self.lir.instances[instance].items;
+        match self.codes[instance].landing(items, item, words) {
+            Landing::Insn(target) => Some(self.node(copy, target)),
+            landing => {
+                let what = format!(
+                    "`{}` (item {item}) can skip {words} words, {}",
+                    shown(&items[item]),
+                    landing.describe(items)
+                );
+                self.fail(instance, what);
+                None
+            }
+        }
     }
 
     /// The instruction just before item `item`, if nothing is between: a label is where another
@@ -772,17 +887,8 @@ impl<'a> Builder<'a> {
                     "`DXCH FBANK` after neither a far pair nor its own return address".to_string(),
                 ),
             },
-            (Op::Ccs, operand) => {
-                // A request word and `NEWJOB` are never negative, so `CCS` goes on to the next
-                // word or skips one: a request mask has bits only below the sign
-                // (asserted at the top), a select's word is a row plus one, and
-                // `NEWJOB` is the runtime's, a job's address or zero (memory.md 4.3's contract).
-                let words: &[u32] = if matches!(operand, Operand::Request { .. } | Operand::Runtime(Symbol::Newjob)) {
-                    &[1, 2]
-                } else {
-                    &[1, 2, 3, 4]
-                };
-                for &w in words {
+            (Op::Ccs, _) => {
+                for &w in skips(&self.lir.instances[instance].items, item) {
                     let to = self.skip(copy, item, w);
                     flow(&mut node, to);
                 }
@@ -794,9 +900,8 @@ impl<'a> Builder<'a> {
                 // the guard and tests it), or the arithmetic before can't overflow.
                 let to = next(self);
                 flow(&mut node, to);
-                let items = &self.lir.instances[instance].items;
-                if !matches!(items[..item].last(), Some(Item::Fits)) && may_overflow(&items[..item]) {
-                    let to = self.skip(copy, item, 2);
+                for &w in skips(&self.lir.instances[instance].items, item) {
+                    let to = self.skip(copy, item, w);
                     flow(&mut node, to);
                 }
                 if let Operand::ResumeWord(row) = operand {
@@ -862,6 +967,11 @@ impl<'a> Builder<'a> {
 /// Whether A can hold an overflow after `before`, the code before a `TS`: whether the last
 /// instruction to set A, with no label between, is an add, or there is none. A load, a product, a
 /// quotient or an exchange leaves 15 bits in A, and so does a `TS`, which leaves ±1 if it skips.
+///
+/// Only a label is taken as a join, where a path the code before doesn't show comes in. A skip's
+/// target is one too, with no label, but the path a skip brings never holds an overflow: `CCS`
+/// leaves 15 bits in A (|x| − 1 of a word) and a `TS` that skips leaves ±1. So what the code
+/// before the target says of A holds for the skipping path as well.
 fn may_overflow(before: &[Item]) -> bool {
     for item in before.iter().rev() {
         match item {

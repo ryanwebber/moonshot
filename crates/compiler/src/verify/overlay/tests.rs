@@ -68,6 +68,21 @@ fn shared(c: &Compilation, what: (&str, FrameSlot), onto: (&str, FrameSlot)) -> 
     check(c.lir().unwrap(), &frames)
 }
 
+/// Like [`assert_refused`], for two words refused a share: `why` is the whole reason, so that
+/// "row 2 and row 3 can run at once" doesn't also match the error that goes on to name a word live
+/// across a switch.
+#[track_caller]
+fn assert_refused_because(result: Result<(), Vec<VerifyError>>, why: &str) {
+    let errors = result.expect_err("the sharing is refused");
+    let why = format!("but {why}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.what.ends_with(&why) || e.what.contains(&format!("{why} at `"))),
+        "expected {why:?}, got {errors:#?}"
+    );
+}
+
 #[track_caller]
 fn assert_refused(result: Result<(), Vec<VerifyError>>, what: &str) {
     let errors = result.expect_err("the sharing is refused");
@@ -142,9 +157,9 @@ state main () {
 }
 ",
     );
-    assert_refused(
+    assert_refused_because(
         shared(&c, ("TICK.run", slot(0)), ("main", slot(0))),
-        "and interrupt can run at once",
+        "row 1 and interrupt can run at once",
     );
 }
 
@@ -187,7 +202,10 @@ state main () {
     // and B's `t` holds a value across its wait.
     let apart = shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0)));
     assert!(apart.is_ok(), "{apart:#?}");
-    assert_refused(shared(&c, ("B.hold", slot(0)), ("main", slot(0))), "can run at once");
+    assert_refused_because(
+        shared(&c, ("B.hold", slot(0)), ("main", slot(0))),
+        "row 1 and row 3 can run at once, and i9.s0 is live across a switch",
+    );
 }
 
 /// The words each `TS` of the poison writes in `name`'s code, in order.
@@ -325,7 +343,120 @@ state main () {
         items.remove(at);
         items.insert(at + 2, Item::Data(Word::from_bits(0)));
     });
-    assert_refused(refused, "which isn't to an instruction");
+    assert_refused(refused, "can skip 2 words, onto data");
+}
+
+#[test]
+fn an_overflow_skip_past_the_body_s_end_is_refused() {
+    // Without its mark, the `TS` after `AD` can skip the next instruction, here the body's last.
+    let source = "
+state main () {
+    let a: int = 3;
+    $tests::set_raw(slot: 0, value: a + 1);
+    done;
+}
+";
+    let refused = changed(source, Options::default(), |c, _| {
+        let items = items(c, "main");
+        let at = items.iter().position(|item| matches!(item, Item::Fits)).expect("a mark");
+        items.remove(at);
+        let Item::Insn { span, .. } = items[at] else { unreachable!() };
+        items.truncate(at + 1);
+        items.push(Item::Insn {
+            op: Op::Tcf,
+            operand: Operand::Runtime(Symbol::Endofjob),
+            span,
+        });
+    });
+    assert_refused(refused, "can skip 2 words, past the body's end");
+}
+
+#[test]
+fn a_double_word_op_on_a_part_s_last_word_is_refused() {
+    // `finish`'s `k` is one word, so a `DCA` of it reads past its part.
+    let refused = changed(PROGRAM, Options::default(), |c, _| {
+        let items = items(c, "finish");
+        let at = find(items, |_, operand| matches!(operand, Operand::Slot(_)));
+        let Item::Insn { op, .. } = &mut items[at] else {
+            unreachable!()
+        };
+        *op = Op::Dca;
+    });
+    assert_refused(refused, "names a workspace word with no second word");
+}
+
+/// Points `row`'s start, its resume table's point 1, at the sub `sub`, which no job starts in.
+fn start_at_a_sub(c: &mut Compilation, row: u16, sub: &str) {
+    let sub = instance(c, sub);
+    let job = c
+        .lir
+        .as_mut()
+        .unwrap()
+        .jobs
+        .iter_mut()
+        .find(|job| job.row.number() == row)
+        .expect("the job");
+    job.resume.labels_mut()[0] = Label::Entry(sub);
+}
+
+#[test]
+fn an_ownword_of_a_job_whose_start_has_no_code_is_refused() {
+    // MAIN's saves test its own word, which can send it to its start.
+    let refused = changed(PROGRAM, Options::default(), |c, _| start_at_a_sub(c, 1, "twice"));
+    assert_refused(refused, "`TC OWNWORD` of row 1, whose start has no code");
+}
+
+// Two jobs in programs that never run together. B has no save, so no `TC OWNWORD` of its goes
+// to its start.
+const APART: &str = "
+job A(priority: 12) {
+    state start () {
+        let t: int = 1;
+        $tests::set_raw(slot: 1, value: t);
+        goto $program::select(next: P64);
+    }
+}
+
+job B(priority: 12) {
+    state start () {
+        let t: int = 2;
+        $tests::set_raw(slot: 1, value: t);
+        goto $tests::pass;
+    }
+}
+
+sub idle() {
+}
+
+program P63(number: 63) { A }
+
+program P64(number: 64) { B }
+
+state main () {
+    idle();
+    goto $program::select(next: P63);
+}
+";
+
+#[test]
+fn a_job_whose_start_has_no_code_is_refused() {
+    let refused = changed(APART, Options::default(), |c, _| start_at_a_sub(c, 3, "idle"));
+    assert_refused(refused, "row 3's start has no code");
+}
+
+#[test]
+fn jobs_apart_share_only_with_a_start_to_check() {
+    let share = |c: &Compilation, frames: &mut Frames| {
+        let to = frames.workspaces[instance(c, "A.start")].offset(slot(0));
+        frames.workspaces[instance(c, "B.start")].move_part(slot(0), to);
+    };
+    let shared = changed(APART, Options::default(), |c, frames| share(c, frames));
+    assert!(shared.is_ok(), "{shared:#?}");
+    let refused = changed(APART, Options::default(), |c, frames| {
+        share(c, frames);
+        start_at_a_sub(c, 3, "idle");
+    });
+    assert_refused_because(refused, "row 3 has no start");
 }
 
 #[test]
@@ -404,7 +535,7 @@ fn a_word_another_context_touches_makes_its_job_run_with_any() {
         let to = frames.workspaces[a].offset(slot(0));
         frames.workspaces[b].move_part(slot(0), to);
     });
-    assert_refused(refused, "row 2 and row 3 can run at once");
+    assert_refused_because(refused, "row 2 and row 3 can run at once");
 }
 
 #[test]
@@ -438,8 +569,8 @@ state main () {
 }
 ",
     );
-    assert_refused(
+    assert_refused_because(
         shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0))),
-        "is live across a switch",
+        "row 2 and row 3 can run at once, and i3.s0 is live across a switch",
     );
 }

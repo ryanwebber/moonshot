@@ -312,12 +312,18 @@ fn jobs_that_run_together_share_only_what_no_switch_keeps() {
 }
 
 /// Each mutation's layout, which the verifier must refuse.
+/// Checks that `mutation` breaks `source`'s overlay with an error that gives `expected` as the reason
+/// two words can't share, whole: "row 2 and row 3 can run at once" isn't matched by the error that goes on
+/// ", and i5.s0 is live across a switch".
 #[track_caller]
 fn refused(source: &str, mutation: Mutation, expected: &str) {
     let c = compiled(source, Some(mutation));
     let errors = c.overlay_errors();
+    let reason = format!("but {expected}");
     assert!(
-        errors.iter().any(|e| e.contains(expected)),
+        errors
+            .iter()
+            .any(|e| e.ends_with(&reason) || e.contains(&format!("{reason} at `"))),
         "{mutation:?}: expected {expected:?}, got {errors:#?}"
     );
     assert!(compiled(source, None).overlay_errors().is_empty());
@@ -384,8 +390,16 @@ state main () {
         Mutation::TaskOverJob,
         "row 1 and interrupt can run at once",
     );
-    refused(PROGRAMS, Mutation::JobOverJob, "row 2 and row 3 can run at once, and");
-    refused(TRANSIENTS, Mutation::YieldLiveOverJob, "row 2 and row 3 can run at once, and");
+    refused(
+        PROGRAMS,
+        Mutation::JobOverJob,
+        "row 2 and row 3 can run at once, and i4.s1 is live across a switch",
+    );
+    refused(
+        TRANSIENTS,
+        Mutation::YieldLiveOverJob,
+        "row 2 and row 3 can run at once, and i5.s0 is live across a switch",
+    );
     refused(
         "
 state main () {

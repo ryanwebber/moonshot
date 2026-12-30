@@ -129,6 +129,8 @@ codes! {
     UnknownRuntimeSymbol = "E0303",
     /// An `@asm` declaration that isn't `effect: repeatable` or `effect: once`, or one given twice.
     AsmDeclaration = "E0304",
+    /// An `@asm` `TS` that may overflow, or a `CCS`, whose skip doesn't land on an instruction.
+    AsmSkip = "E0305",
 
     // The analyses, and `once` and `commit`.
     // E0402-E0404 were an earlier once rule.

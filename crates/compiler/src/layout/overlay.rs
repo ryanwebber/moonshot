@@ -69,7 +69,8 @@ pub enum Mutation {
     /// Every job part counts as a yield-free sub's, so jobs that run together share words their
     /// yields hold (rule 3).
     YieldLiveOverJob,
-    /// Bodies on one call chain don't interfere, so a sub takes its caller's words (rule 2).
+    /// No call chain makes two bodies interfere, so each sub can take its callers' words, on every
+    /// chain at once (rule 2).
     CalleeOverCaller,
     /// One body's parts don't interfere with each other, so its temporaries share (rule 1).
     TemporaryOverTemporary,
@@ -101,7 +102,7 @@ impl Frames {
         let reach = reach(lir);
         let on_chain = |a: InstanceId, b: InstanceId| match mutation {
             Some(Mutation::TemporaryOverTemporary) if a == b => false,
-            Some(Mutation::CalleeOverCaller) if a != b => false,
+            Some(Mutation::CalleeOverCaller) => a == b,
             _ => a == b || reach[a].contains(&b) || reach[b].contains(&a),
         };
         // (part, the body naming it) for each part another body's code names.

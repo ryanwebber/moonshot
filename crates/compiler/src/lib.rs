@@ -423,6 +423,11 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         "compiler bug: placement overfills a bank:\n  {}",
         overflows.join("\n  ")
     );
+    // After placement, which settles what comes after each instruction.
+    if asm_skips(mir, &lir, &mut c.diagnostics) {
+        c.lir = Some(lir);
+        return;
+    }
     // After placement: a far call's return address is two words.
     let frames = Frames::overlaid(&lir, &layout::overlay::captures(mir), options.mutation());
     if let Some(past) = Erasable::first_past_the_end(&lir, &frames) {
@@ -469,6 +474,68 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     c.lir = Some(lir);
     c.placement = Some(placement);
     c.frames = Some(frames);
+}
+
+/// E0305: an `@asm` `TS` that may overflow, or `CCS`, can skip onto what isn't an instruction.
+/// What follows the `@asm` is the compiler's code, laid out by now; a skip the compiler's own
+/// code makes that doesn't land is the overlay verifier's to refuse, as a compiler bug. Returns
+/// whether it reported any.
+fn asm_skips(mir: &Mir, lir: &Lir, diagnostics: &mut Diagnostics) -> bool {
+    use agc::isa::Op;
+    use verify::overlay::Landing;
+    let asm: std::collections::HashSet<syntax::Span> = mir
+        .bodies
+        .iter()
+        .flat_map(|body| body.blocks.iter())
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            mir::Stmt::Asm {
+                op: Op::Ts | Op::Ccs,
+                span,
+                ..
+            } => Some(*span),
+            _ => None,
+        })
+        .collect();
+    let mut reported = std::collections::HashSet::new();
+    for stray in verify::overlay::stray_skips(lir) {
+        let lir::Item::Insn { op, span, .. } = lir.instances[stray.instance].items[stray.item] else {
+            unreachable!("only instructions skip")
+        };
+        if !asm.contains(&span) || !reported.insert(span) {
+            continue;
+        }
+        let onto = match stray.landing {
+            Landing::Data(_) => "onto data",
+            Landing::Inside(_) => "into the middle of an instruction",
+            Landing::PastEnd => "past the end of the code",
+            Landing::Insn(_) => unreachable!("a stray skip doesn't land on an instruction"),
+        };
+        let diagnostic = if op == Op::Ts {
+            Diagnostic::error(
+                Code::AsmSkip,
+                format!("this `TS` can overflow, and its skip goes {onto}"),
+                span,
+                "A may hold an overflow here",
+            )
+            .with_note("on an overflow, `TS` skips the next word, so the word after that must start an instruction")
+            .with_help("load A so that it can't overflow, or follow the `TS` with `@asm(effect: repeatable) NOOP;` for the skip to pass over")
+        } else {
+            Diagnostic::error(
+                Code::AsmSkip,
+                format!(
+                    "this `CCS` can skip {} word{}, {onto}",
+                    stray.words - 1,
+                    if stray.words == 2 { "" } else { "s" }
+                ),
+                span,
+                "goes to one of the next four words, by the sign of its operand",
+            )
+            .with_help("follow the `CCS` with the four one-word instructions it chooses between")
+        };
+        diagnostics.emit(diagnostic);
+    }
+    !reported.is_empty()
 }
 
 /// E0819: the program's code doesn't fit in fixed memory.

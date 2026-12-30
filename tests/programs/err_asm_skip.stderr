@@ -1,0 +1,18 @@
+error[E0305]: this `TS` can overflow, and its skip goes into the middle of an instruction
+  --> tests/programs/err_asm_skip.moon:10:5
+   |
+10 |     @asm(effect: repeatable) TS (x);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ A may hold an overflow here
+   |
+   = note: on an overflow, `TS` skips the next word, so the word after that must start an instruction
+   = help: load A so that it can't overflow, or follow the `TS` with `@asm(effect: repeatable) NOOP;` for the skip to pass over
+
+error[E0305]: this `CCS` can skip 1 word, into the middle of an instruction
+  --> tests/programs/err_asm_skip.moon:16:5
+   |
+16 |     @asm(effect: repeatable) CCS (y);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ goes to one of the next four words, by the sign of its operand
+   |
+   = help: follow the `CCS` with the four one-word instructions it chooses between
+
+error: could not compile: 2 errors

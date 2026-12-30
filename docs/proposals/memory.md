@@ -429,8 +429,15 @@ a `TS` that can't overflow with `Item::Fits` (no words), where range analysis re
 the code before it leaves at most 15 bits. Without the mark, the verifier gives the `TS` its skip
 edge whenever an `AD`, `SU` or `ADS`, a call's return, a label or the body's start can come
 before it with nothing in between that leaves 15 bits (a load, `MP`, `DV`, `DAS`, `CCS`, `XCH`,
-`TS`), and refuses the skip if it lands on anything but an instruction. The marks are trusted,
-and `--verify-analyses` checks the range analysis behind them.
+`TS`), and refuses the skip if it lands on anything but an instruction. The marks are trusted.
+Only the mark on a one-word sum range analysis proved (`add_fitting`) rests on an analysis, and
+`--verify-analyses` tests it: that build keeps the guard, so its `TS` has no mark and the sum is
+checked at run time. The other marks rest on what lowering knows of the values, stated beside
+each in lower.rs, and no build checks them: a select's word is a program's row plus one, a request
+word with one more bit set stays below the sign, a `CCS` leaves 15 bits, and the two products of a
+shift of a double word by 1 to 13 bits have no bit in common. An `@asm` `TS` is never marked: one
+that can overflow and whose skip wouldn't land on an instruction is the user's error, E0305, not
+the verifier's.
 
 Those slot writes are why the wake entry is permanent, not overlaid across programs: `ENDROW` on
 an ended row whose wake entry overlays a running row's would unlink the running row's wake, and it
@@ -556,7 +563,7 @@ not, which costs two instructions a word: the differential test sizes its progra
 *As built (4m-2, 4m-3):* `Options::mutation` (`layout::overlay::Mutation`) has eight mutations:
 `ParamToTemporary`, `SaveInputToTarget`, `CaptureToSub`, `TaskOverJob`, `JobOverJob` (two jobs in
 programs share words as if no program listed both, rule 5), `YieldLiveOverJob` (every job part
-counts as a yield-free sub's, rule 3), `CalleeOverCaller` (bodies on one call chain don't
+counts as a yield-free sub's, rule 3), `CalleeOverCaller` (no call chain makes two bodies
 interfere, rule 2) and `TemporaryOverTemporary` (one body's parts don't interfere, rule 1). The
 option exists only in the compiler's own tests and under its `mutation` feature, which only the
 moonshot crate's tests turn on, so no shipped build can lay an overlay out wrong. With a mutation set the verifier still runs, and its errors go to
