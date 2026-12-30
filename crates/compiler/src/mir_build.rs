@@ -22,8 +22,8 @@ use crate::{
         PatternKind, StmtKind, UnOp,
     },
     mir::{
-        self, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, InPlace, Mir, Operand, Part, Place, RequiresCheck, Rvalue,
-        SlotDecl, SlotId, SlotKind, Stmt, Terminator,
+        self, ArmOf, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, InPlace, Mir, Operand, Part, Place, RequiresCheck,
+        Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types, VariantIdx},
@@ -266,7 +266,11 @@ fn build_body(
         origin: Some(id),
         name: interner.intern(&hir.qualified_name(id, interner)),
         owner: f.owner,
-        arm_of: f.arm.as_ref().map(|arm| arm.caller),
+        arm_of: f.arm.as_ref().map(|arm| ArmOf {
+            caller: arm.caller,
+            state: body_of[arm.target],
+            site: arm.site,
+        }),
         effect: f.effect,
         ret: f.ret,
         param_count: u32::try_from(b.param_count).expect("a few parameters"),
@@ -482,6 +486,7 @@ impl Builder<'_> {
             .collect();
         self.current = from;
         self.terminate(Terminator::Exit {
+            state: self.body_of[home],
             site: Operand::Slot(site_word),
             blocks,
             span,

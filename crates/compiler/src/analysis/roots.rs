@@ -43,7 +43,7 @@ use syntax::{
 
 use crate::{
     analysis::ranges::Facts,
-    hir::{GlobalId, JobId, ProgramId, Request, TaskId},
+    hir::{GlobalId, JobId, ProgramId, Request, SiteIdx, TaskId},
     mir::{AsmOperand, BlockId, Body, BodyId, BodyKind, Const, Mir, Operand, Rvalue, Stmt, Terminator},
     symbol::Interner,
     types::Types,
@@ -205,13 +205,15 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
         outputs: BTreeMap::new(),
     };
     // An `exit` goes to the arm of every site of its state, but in this root only to those of
-    // the `goto … then`s its code reaches: an arm waits here until its caller is reached.
+    // the `goto … then`s its live code makes: an arm waits here until a live block saves its
+    // site. Lowering numbers the same sites (lower::exit_tables).
     let mut arms: Vec<BodyId> = Vec::new();
+    let mut made: BTreeSet<(BodyId, SiteIdx)> = BTreeSet::new();
     let mut stack = vec![start];
     loop {
         while let Some(id) = stack.pop() {
-            if let Some(caller) = mir.bodies[id].arm_of
-                && !r.bodies.contains(&mir.body_of[caller])
+            if let Some(of) = mir.bodies[id].arm_of
+                && !made.contains(&(of.state, of.site))
             {
                 arms.push(id);
                 continue;
@@ -222,6 +224,11 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
             for (block, b) in mir.bodies[id].blocks.iter_enumerated() {
                 if !facts.live(id, block) {
                     continue;
+                }
+                for op in b.operands() {
+                    if let Operand::Const(Const::Site(state, site)) = op {
+                        made.insert((state, site));
+                    }
                 }
                 for stmt in &b.stmts {
                     match stmt {
@@ -284,7 +291,7 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
         }
         let (ready, waiting): (Vec<BodyId>, Vec<BodyId>) = arms
             .drain(..)
-            .partition(|&arm| mir.bodies[arm].arm_of.is_some_and(|c| r.bodies.contains(&mir.body_of[c])));
+            .partition(|&arm| mir.bodies[arm].arm_of.is_some_and(|of| made.contains(&(of.state, of.site))));
         arms = waiting;
         if ready.is_empty() {
             return r;

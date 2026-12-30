@@ -47,6 +47,7 @@ use crate::{
     },
     symbol::Interner,
     types::{OptionLayout, Ty, TyId, Types},
+    verify::{VerifyError, Where},
 };
 
 /// With `verify`, what range analysis removed is compiled anyway, raising
@@ -158,7 +159,7 @@ pub fn lower(
         yields,
         rows,
         points,
-        sites: site_numbers(mir, facts, &instance_of),
+        sites: exit_tables(mir, facts, &instance_of),
     };
     let globals = mir
         .globals
@@ -214,9 +215,11 @@ pub fn lower(
     })
 }
 
-/// Numbers the sites each context's code makes ([`Program::sites`]): those its live blocks save.
-fn site_numbers(mir: &Mir, facts: &Facts, instance_of: &Instances) -> HashMap<(Context, BodyId, SiteIdx), u16> {
-    let mut made: Vec<(Context, BodyId, SiteIdx)> = Vec::new();
+/// Each exit's table in each context: the sites of its state that the context's live blocks
+/// save, in site order. A site's number is its place in its state's table, so the numbers a
+/// `goto … then` writes and the rows an `exit` dispatches through are the one list.
+fn exit_tables(mir: &Mir, facts: &Facts, instance_of: &Instances) -> HashMap<(Context, BodyId), Vec<SiteIdx>> {
+    let mut tables: HashMap<(Context, BodyId), Vec<SiteIdx>> = HashMap::new();
     for &(context, id) in instance_of.0.iter() {
         for (block, b) in mir.bodies[id].blocks.iter_enumerated() {
             if !facts.live(id, block) {
@@ -224,21 +227,120 @@ fn site_numbers(mir: &Mir, facts: &Facts, instance_of: &Instances) -> HashMap<(C
             }
             for op in b.operands() {
                 if let mir::Operand::Const(Const::Site(state, site)) = op {
-                    made.push((context, state, site));
+                    tables.entry((context, state)).or_default().push(site);
                 }
             }
         }
     }
-    made.sort();
-    made.dedup();
-    let mut numbers = HashMap::new();
-    let mut next: HashMap<(Context, BodyId), u16> = HashMap::new();
-    for key @ (context, state, _) in made {
-        let n = next.entry((context, state)).or_default();
-        numbers.insert(key, *n);
-        *n += 1;
+    for sites in tables.values_mut() {
+        sites.sort();
+        sites.dedup();
     }
-    numbers
+    tables
+}
+
+/// Checks each exit's table against the sites the code numbers, from the LIR: for each context,
+/// the sites its live blocks save, by state, in site order, are the numbers; each table's row
+/// `n` must be the save routine of the `goto` into an arm of the site numbered `n`, and have one
+/// row for each. A site a context saves has its arm in that context. A failure is a compiler
+/// bug.
+pub(crate) fn verify_exits(lir: &Lir, mir: &Mir, facts: &Facts) -> Vec<VerifyError> {
+    let mut errors = Vec::new();
+    let mut numbered: HashMap<(lir::Context, BodyId), Vec<SiteIdx>> = HashMap::new();
+    let mut arms: HashSet<(lir::Context, BodyId, SiteIdx)> = HashSet::new();
+    for body in lir.instances.iter() {
+        if let Some(of) = mir.bodies[body.body].arm_of {
+            arms.insert((body.context, of.state, of.site));
+        }
+        for (block, b) in mir.bodies[body.body].blocks.iter_enumerated() {
+            if !facts.live(body.body, block) {
+                continue;
+            }
+            for op in b.operands() {
+                if let mir::Operand::Const(Const::Site(state, site)) = op {
+                    numbered.entry((body.context, state)).or_default().push(site);
+                }
+            }
+        }
+    }
+    for sites in numbered.values_mut() {
+        sites.sort();
+        sites.dedup();
+    }
+    for (&(context, state), sites) in &numbered {
+        for &site in sites {
+            if !arms.contains(&(context, state, site)) {
+                errors.push(VerifyError::new(
+                    Where::Lir(None),
+                    format!("{context} saves {site} of {state}, but has no arm of it"),
+                ));
+            }
+        }
+    }
+    for (whose, body) in lir.instances.iter_enumerated() {
+        let fail = |what: String| VerifyError::new(Where::Lir(Some(whose)), what);
+        let mir_body = &mir.bodies[body.body];
+        for (block, b) in mir_body.blocks.iter_enumerated() {
+            let Terminator::Exit { state, .. } = b.term else { continue };
+            if !facts.live(body.body, block) {
+                continue;
+            }
+            let sites = numbered.get(&(body.context, state)).map_or(&[][..], Vec::as_slice);
+            if sites.len() < 2 {
+                continue;
+            }
+            let Some(rows) = exit_rows(&body.items, Label::Checkpoint(whose, block)) else {
+                errors.push(fail(format!("the exit of {block} has no table, but {} sites", sites.len())));
+                continue;
+            };
+            if rows.len() != sites.len() {
+                errors.push(fail(format!(
+                    "the exit of {block} has {} rows, but {} sites are numbered",
+                    rows.len(),
+                    sites.len()
+                )));
+            }
+            for (n, (row, &site)) in rows.iter().zip(sites).enumerate() {
+                let into = match row {
+                    Label::Save(owner, b) if *owner == whose => match mir_body.blocks[*b].term {
+                        Terminator::GotoState { state: arm, .. } => mir.bodies[arm].arm_of,
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if into.is_none_or(|of| of.state != state || of.site != site) {
+                    errors.push(fail(format!(
+                        "row {n} of the exit of {block} isn't the goto into the arm of {site}, numbered {n}"
+                    )));
+                }
+            }
+        }
+    }
+    errors
+}
+
+/// The rows of the table the exit whose checkpoint is `at` dispatches through: after its
+/// `CAF` of the table's label, the `CADR`s at that label.
+fn exit_rows(items: &[Item], at: Label) -> Option<Vec<Label>> {
+    let start = items.iter().position(|item| *item == Item::Label(at))?;
+    let table = items[start..].iter().find_map(|item| match item {
+        Item::Insn {
+            op: Op::Caf,
+            operand: Operand::Label(table),
+            ..
+        } => Some(*table),
+        _ => None,
+    })?;
+    let rows = items.iter().position(|item| *item == Item::Label(table))? + 1;
+    Some(
+        items[rows..]
+            .iter()
+            .map_while(|item| match item {
+                Item::Cadr(row) => Some(*row),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 /// The program table, in row order: each program's number, its `abort`'s row, and the rows of
@@ -343,11 +445,6 @@ impl Instances {
     fn of(&self, context: Context, body: BodyId) -> InstanceId {
         self.1[&(context, body)]
     }
-
-    /// Whether `context`'s code reaches `body`.
-    fn has(&self, context: Context, body: BodyId) -> bool {
-        self.1.contains_key(&(context, body))
-    }
 }
 
 /// What the analyses found that lowering reads.
@@ -375,10 +472,26 @@ struct Program<'a> {
     rows: Rows,
     /// Each state entry's restart point, which a save routine into it writes.
     points: HashMap<Label, lir::Point>,
-    /// The number of each `goto … then` in each context, by its target and its site: from 0,
-    /// in site order, only those the context's code makes, so that an `exit` dispatches through
-    /// a table with no holes.
-    sites: HashMap<(Context, BodyId, SiteIdx), u16>,
+    /// Each state's exit table in each context ([`exit_tables`]): the sites the context's code
+    /// makes, whose places in it are their numbers.
+    sites: HashMap<(Context, BodyId), Vec<SiteIdx>>,
+}
+
+impl Program<'_> {
+    /// The sites of `state` that `context`'s code makes, in their numbers' order.
+    fn sites(&self, context: Context, state: BodyId) -> &[SiteIdx] {
+        self.sites.get(&(context, state)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The number a `goto … then` in `context` saves for `site` of `state`: its place in the
+    /// state's table.
+    fn site_number(&self, context: Context, state: BodyId, site: SiteIdx) -> u16 {
+        let n = self
+            .sites(context, state)
+            .binary_search(&site)
+            .expect("compiler bug: a site saved by a block the table doesn't count");
+        u16::try_from(n).expect("a state has fewer than 2^15 sites")
+    }
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
@@ -601,8 +714,8 @@ fn lower_body(
     // those into arms this context doesn't reach aren't compiled at all.
     let mut dispatched: HashSet<BlockId> = HashSet::new();
     for b in body.blocks.ids().filter(|&b| facts.live(id, b)) {
-        if let Terminator::Exit { blocks, .. } = &body.blocks[b].term {
-            let sites = l.exit_sites(blocks);
+        if let Terminator::Exit { state, blocks, .. } = &body.blocks[b].term {
+            let sites = l.exit_sites(*state, blocks);
             dispatched.extend(blocks.iter().filter(|t| sites.len() > 1 || !sites.contains(t)));
         }
     }
@@ -729,7 +842,7 @@ impl<'a> Lowerer<'a> {
     /// A constant's words, with a site's number the one this context gives it.
     fn const_words(&self, c: Const) -> Words {
         match c {
-            Const::Site(state, site) => Words::Single(Word::from_bits(self.program.sites[&(self.context, state, site)])),
+            Const::Site(state, site) => Words::Single(Word::from_bits(self.program.site_number(self.context, state, site))),
             _ => const_words(c, self.types, &self.program.rows),
         }
     }
@@ -1942,21 +2055,23 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Bailout), *span);
                 self.items.push(Item::Data(Word::from_bits(alarm.get())));
             }
-            Terminator::Exit { site, blocks, span } => self.exit(site, blocks, next, *span),
+            Terminator::Exit {
+                state,
+                site,
+                blocks,
+                span,
+            } => self.exit(*state, site, blocks, next, *span),
             Terminator::Unreachable { .. } => unreachable!("only reachable blocks are lowered"),
         }
     }
 
-    /// The blocks of `exit`'s sites this context's code makes, in their numbers' order
-    /// ([`Program::sites`]): those whose arms it reaches.
-    fn exit_sites(&self, blocks: &[BlockId]) -> Vec<BlockId> {
-        blocks
+    /// The blocks of the sites of `state`'s exit that this context's code makes, in their
+    /// numbers' order: the rows of its table ([`Program::sites`]).
+    fn exit_sites(&self, state: BodyId, blocks: &[BlockId]) -> Vec<BlockId> {
+        self.program
+            .sites(self.context, state)
             .iter()
-            .copied()
-            .filter(|&b| match self.body.blocks[b].term {
-                Terminator::GotoState { state, .. } => self.instance_of.has(self.context, state),
-                _ => unreachable!("the MIR verifier checked an exit goes to gotos"),
-            })
+            .map(|site| blocks[site.index()])
             .collect()
     }
 
@@ -1966,8 +2081,8 @@ impl<'a> Lowerer<'a> {
     /// its arm and commits the arm's entry, and `RESUMEGO` goes to the point it committed. That
     /// costs a word and the routine a site, where a test of the number and a whole checkpoint
     /// each would cost some 20.
-    fn exit(&mut self, site: &mir::Operand, blocks: &[BlockId], next: Option<BlockId>, span: Span) {
-        let sites = self.exit_sites(blocks);
+    fn exit(&mut self, state: BodyId, site: &mir::Operand, blocks: &[BlockId], next: Option<BlockId>, span: Span) {
+        let sites = self.exit_sites(state, blocks);
         match sites[..] {
             [] => {
                 // No `goto … then` this root makes enters the state, so its pending return never

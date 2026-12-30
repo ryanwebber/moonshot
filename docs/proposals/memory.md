@@ -241,7 +241,7 @@ Step 4b built 3.1 to 3.4 and 3.7 in one step (4b-1 and 4b-2 together), with thes
   small capacity would have tested less: a unit bigger than it couldn't be placed at all.
 - **E0817 is 511 points a job**; E0819 names a part bigger than a bank, or the first part left over
   with the ten largest, or the fresh start's var values over a bank (at the first var past it),
-  or tables over bank 03's room (200 words, 7 a job, 6 a task, 3 a program; at the first job,
+  or tables over bank 03's room (192 words, 7 a job, 6 a task, 3 a program; at the first job,
   program or task past it).
 - **The report's Fixed line** gives the words of each bank and the tables'; the per-unit lines and
   the far edges of section 6 aren't built.
