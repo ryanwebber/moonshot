@@ -235,3 +235,211 @@ fn poison_writes_the_words_dead_at_entry() {
     // It still passes.
     check(c.lir().unwrap(), c.frames().unwrap()).unwrap();
 }
+
+/// Compiles `source`, changes its LIR or its frames with `change`, then checks.
+fn changed(source: &str, options: Options, change: impl FnOnce(&mut Compilation, &mut Frames)) -> Result<(), Vec<VerifyError>> {
+    let mut c = compiled_with(source, options);
+    let mut frames = c.frames().unwrap().clone();
+    change(&mut c, &mut frames);
+    check(c.lir().unwrap(), &frames)
+}
+
+/// `name`'s items, to change.
+fn items<'c>(c: &'c mut Compilation, name: &str) -> &'c mut Vec<Item> {
+    let i = instance(c, name);
+    &mut c.lir.as_mut().unwrap().instances[i].items
+}
+
+/// Where the first instruction in `items` that `is` picks is.
+fn find(items: &[Item], is: impl Fn(Op, &Operand) -> bool) -> usize {
+    items
+        .iter()
+        .position(|item| matches!(item, Item::Insn { op, operand, .. } if is(*op, operand)))
+        .expect("the instruction")
+}
+
+fn label(c: &Compilation, name: &str) -> Item {
+    Item::Label(Label::Local(instance(c, name), 9999))
+}
+
+#[test]
+fn an_operand_past_its_part_is_refused() {
+    let refused = changed(PROGRAM, Options::default(), |c, _| {
+        let items = items(c, "settle");
+        let at = find(items, |_, operand| matches!(operand, Operand::Slot(_)));
+        let Item::Insn {
+            operand: Operand::Slot(slot),
+            ..
+        } = &mut items[at]
+        else {
+            unreachable!()
+        };
+        slot.word = 9;
+    });
+    assert_refused(refused, "names no word of a workspace");
+}
+
+#[test]
+fn a_label_between_the_cadr_and_its_save_is_refused() {
+    let refused = changed(PROGRAM, Options::default(), |c, _| {
+        let label = label(c, "main");
+        let items = items(c, "main");
+        let at = find(items, |op, operand| {
+            op == Op::Tc && *operand == Operand::Runtime(Symbol::Save)
+        });
+        items.insert(at, label);
+    });
+    assert_refused(refused, "`TC SAVE` that doesn't follow `CAF`");
+}
+
+#[test]
+fn a_label_before_a_far_transfer_is_refused() {
+    let options = Options {
+        spread_banks: true,
+        ..Options::default()
+    };
+    let refused = changed(PROGRAM, options, |c, _| {
+        let label = label(c, "main");
+        let items = items(c, "main");
+        let at = find(items, |op, operand| {
+            op == Op::Dxch && *operand == Operand::Runtime(Symbol::Fbank)
+        });
+        items.insert(at, label);
+    });
+    assert_refused(refused, "`DXCH FBANK` after neither");
+}
+
+#[test]
+fn an_overflow_skip_onto_data_is_refused() {
+    // Without its mark, the `TS` after `AD` can skip the next instruction, onto the data put after it.
+    let source = "
+state main () {
+    let a: int = 3;
+    $tests::set_raw(slot: 0, value: a + 1);
+    done;
+}
+";
+    let refused = changed(source, Options::default(), |c, _| {
+        let items = items(c, "main");
+        let at = items.iter().position(|item| matches!(item, Item::Fits)).expect("a mark");
+        items.remove(at);
+        items.insert(at + 2, Item::Data(Word::from_bits(0)));
+    });
+    assert_refused(refused, "which isn't to an instruction");
+}
+
+#[test]
+fn an_ownword_without_a_job_s_row_is_refused() {
+    let refused = changed(PROGRAM, Options::default(), |c, _| {
+        let items = items(c, "settle");
+        let at = find(items, |op, operand| {
+            op == Op::Tc && *operand == Operand::Runtime(Symbol::Ownword)
+        });
+        items[at + 1] = Item::Data(Word::from_bits(0o7777));
+    });
+    assert_refused(refused, "`TC OWNWORD` that isn't followed by a job's row");
+}
+
+const TWO_PROGRAMS: &str = "
+task TICK (every: 1cs) {
+    sub run() {
+        let t: int = 1;
+        $tests::set_raw(slot: 1, value: t);
+    }
+}
+
+job A(priority: 12) {
+    state start () {
+        goto hold(t: 1);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto $program::select(next: P64);
+    }
+}
+
+job B(priority: 12) {
+    state start () {
+        goto hold(t: 2);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
+    }
+}
+
+program P63(number: 63) { A }
+
+program P64(number: 64) { B }
+
+state main () {
+    $core::arm(TICK, at: $clock::now());
+    goto $program::select(next: P63);
+}
+";
+
+#[test]
+fn a_program_listing_no_job_s_row_is_refused() {
+    let refused = changed(TWO_PROGRAMS, Options::default(), |c, _| {
+        c.lir.as_mut().unwrap().programs[0].jobs.push(Row::of(40));
+    });
+    assert_refused(refused, "which is no job's");
+}
+
+#[test]
+fn a_word_another_context_touches_makes_its_job_run_with_any() {
+    // A and B are apart, until the task reads A's `t`.
+    let refused = changed(TWO_PROGRAMS, Options::default(), |c, frames| {
+        let (a, b) = (instance(c, "A.hold"), instance(c, "B.hold"));
+        let items = items(c, "TICK.run");
+        let at = find(items, |_, operand| matches!(operand, Operand::Slot(_)));
+        let Item::Insn { operand, .. } = &mut items[at] else {
+            unreachable!()
+        };
+        *operand = Operand::Slot(SlotRef {
+            instance: a,
+            slot: slot(0),
+            word: 0,
+        });
+        let to = frames.workspaces[a].offset(slot(0));
+        frames.workspaces[b].move_part(slot(0), to);
+    });
+    assert_refused(refused, "row 2 and row 3 can run at once");
+}
+
+#[test]
+fn jobs_that_run_together_share_no_word_live_across_a_switch() {
+    let c = compiled(
+        "
+job A(priority: 12) {
+    state start () {
+        goto hold(t: 1);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
+    }
+}
+
+job B(priority: 12) {
+    state start () {
+        goto hold(t: 2);
+    }
+
+    state hold (t: int) {
+        goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
+    }
+}
+
+state main () {
+    $core::start(A);
+    $core::start(B);
+    done;
+}
+",
+    );
+    assert_refused(
+        shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0))),
+        "is live across a switch",
+    );
+}

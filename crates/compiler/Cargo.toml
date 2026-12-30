@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# `Options::mutation`, for the tests that break the overlay on purpose: a build without it can't
+# emit a program the overlay verifier refused.
+mutation = []
+
 [dependencies]
 agc.workspace = true
 syntax.workspace = true

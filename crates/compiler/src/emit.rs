@@ -531,6 +531,7 @@ impl Emitter<'_> {
         for item in items {
             match item {
                 Item::Label(l) => label = Some(self.label(l)),
+                Item::Fits => {}
                 Item::Insn { op, operand, span } => {
                     self.source_comment(out, *span, &mut last_line);
                     let operand = self.operand(operand);

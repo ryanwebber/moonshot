@@ -346,8 +346,9 @@ impl Code {
                     word += if op.is_extended() { 2 } else { 1 };
                 }
                 Item::Data(_) => word += 1,
+                Item::Fits => {}
             }
-            if !matches!(item, Item::Label(_)) {
+            if !matches!(item, Item::Label(_) | Item::Fits) {
                 for label in pending.drain(..) {
                     labels.insert(label, i);
                 }
@@ -425,7 +426,7 @@ struct Builder<'a> {
     errors: Vec<VerifyError>,
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     fn copy(&mut self, instance: InstanceId, ret: Option<NodeId>, depth: usize) -> usize {
         self.copies.push(Copy { instance, ret, depth });
         self.copies.len() - 1
@@ -489,23 +490,26 @@ impl Builder<'_> {
         let instance = self.copies[copy].instance;
         let code = &self.codes[instance];
         let Some(&target) = code.by_word.get(&(code.at[item] + words)) else {
+            let insn = match &self.lir.instances[instance].items[item] {
+                Item::Insn { op, operand, .. } => format!("{op} {operand}"),
+                _ => unreachable!("only instructions skip"),
+            };
             self.fail(
                 instance,
-                format!("item {item} can skip {words} words, which isn't to an instruction"),
+                format!("`{insn}` (item {item}) can skip {words} words, which isn't to an instruction"),
             );
             return None;
         };
         Some(self.node(copy, target))
     }
 
-    /// The instruction before item `item`, if nothing but labels is between.
+    /// The instruction just before item `item`, if nothing is between: a label is where another
+    /// path can come in, so what comes before one says nothing of the registers there.
     fn prev(&self, instance: InstanceId, item: usize) -> Option<(Op, &Operand)> {
-        let items = &self.lir.instances[instance].items;
-        items[..item].iter().rev().find_map(|i| match i {
-            Item::Label(_) => None,
-            Item::Insn { op, operand, .. } => Some(Some((*op, operand))),
-            Item::Data(_) => Some(None),
-        })?
+        match self.lir.instances[instance].items[..item].last()? {
+            Item::Insn { op, operand, .. } => Some((*op, operand)),
+            _ => None,
+        }
     }
 
     /// Enters `callee`: a sub gets a copy for this call, which returns to `ret`; a state or `run`
@@ -549,11 +553,16 @@ impl Builder<'_> {
         };
         let (op, operand) = (*op, operand.clone());
         let [m, m2] = self.owners.of(op, &operand);
-        if op.is_double() && m.is_some() && m2.is_none() {
-            self.fail(
-                instance,
-                format!("`{op:?} {operand}` names a workspace word with no second word"),
-            );
+        // A workspace word with no owner would be one liveness doesn't track: refused.
+        if let Operand::Slot(_) = operand {
+            if m.is_none() {
+                self.fail(instance, format!("`{op:?} {operand}` names no word of a workspace"));
+            } else if op.is_double() && m2.is_none() {
+                self.fail(
+                    instance,
+                    format!("`{op:?} {operand}` names a workspace word with no second word"),
+                );
+            }
         }
         let mut node = Node {
             instance,
@@ -720,8 +729,13 @@ impl Builder<'_> {
                     None => self.fail(instance, format!("`TC {s}`, which isn't code")),
                 }
                 if *s == Symbol::Ownword {
-                    let job = self.job(instance, item);
-                    node.to_start = job.and_then(|job| self.roots.get(&entry_of(job.resume.start())).copied());
+                    match self.job(instance, item) {
+                        Some(job) => match self.roots.get(&entry_of(job.resume.start())) {
+                            Some(&start) => node.to_start = Some(start),
+                            None => self.fail(instance, format!("`TC OWNWORD` of {}, whose start has no code", job.row)),
+                        },
+                        None => self.fail(instance, "`TC OWNWORD` that isn't followed by a job's row".to_string()),
+                    }
                 }
             }
             (Op::Tc, _) => self.fail(instance, format!("`TC {operand}`, which is neither a sub nor the runtime")),
@@ -774,27 +788,16 @@ impl Builder<'_> {
                 }
             }
             (Op::Ts, operand) => {
-                // On overflow `TS` skips the next word. A that the instruction just before (with
-                // no label between, where another path could come in) loaded from memory holds
-                // 15 bits, so can't have overflowed. Otherwise the skip is followed where it lands
-                // on code. Where it doesn't (past the body, or into a check's code word), range
-                // analysis removed the overflow guard: that the sum fits is its claim, which this
-                // pass doesn't repeat; `--verify-analyses` keeps the guard and tests it.
+                // On overflow `TS` skips the next word, which must be an instruction's start. A
+                // `TS` the lowering marks [`Item::Fits`] never skips: range analysis proved the
+                // sum fits (its claim, which this pass doesn't repeat; `--verify-analyses` keeps
+                // the guard and tests it), or the arithmetic before can't overflow.
                 let to = next(self);
                 flow(&mut node, to);
-                let loaded = matches!(
-                    item.checked_sub(1).map(|i| &self.lir.instances[instance].items[i]),
-                    Some(Item::Insn {
-                        op: Op::Ca | Op::Cae | Op::Caf | Op::Cs | Op::Dca | Op::Dcs | Op::Xch | Op::Dxch,
-                        ..
-                    })
-                );
-                if !loaded {
-                    let code = &self.codes[instance];
-                    if code.by_word.contains_key(&(code.at[item] + 2)) {
-                        let to = self.skip(copy, item, 2);
-                        flow(&mut node, to);
-                    }
+                let items = &self.lir.instances[instance].items;
+                if !matches!(items[..item].last(), Some(Item::Fits)) && may_overflow(&items[..item]) {
+                    let to = self.skip(copy, item, 2);
+                    flow(&mut node, to);
                 }
                 if let Operand::ResumeWord(row) = operand {
                     node.commits = Some(self.commits(instance, item, *row));
@@ -810,11 +813,12 @@ impl Builder<'_> {
     }
 
     /// The job whose row follows `TC OWNWORD` at `item`.
-    fn job(&self, instance: InstanceId, item: usize) -> Option<&crate::lir::Job> {
-        let Some(Item::Data(row)) = self.lir.instances[instance].items.get(item + 1) else {
+    fn job(&self, instance: InstanceId, item: usize) -> Option<&'a crate::lir::Job> {
+        let lir = self.lir;
+        let Some(Item::Data(row)) = lir.instances[instance].items.get(item + 1) else {
             return None;
         };
-        self.lir.jobs.iter().find(|job| job.row.word() == *row)
+        lir.jobs.iter().find(|job| job.row.word() == *row)
     }
 
     /// The restart points `TS` of `row`'s resume word at `item` commits: the entry of the point
@@ -853,6 +857,29 @@ impl Builder<'_> {
         }
         commits
     }
+}
+
+/// Whether A can hold an overflow after `before`, the code before a `TS`: whether the last
+/// instruction to set A, with no label between, is an add, or there is none. A load, a product, a
+/// quotient or an exchange leaves 15 bits in A, and so does a `TS`, which leaves ±1 if it skips.
+fn may_overflow(before: &[Item]) -> bool {
+    for item in before.iter().rev() {
+        match item {
+            Item::Insn { op, operand, .. } => match op {
+                Op::Ad | Op::Su | Op::Ads => return true,
+                Op::Dxch if *operand == Operand::Runtime(Symbol::Fbank) => return true,
+                Op::Ca | Op::Cae | Op::Caf | Op::Cs | Op::Dca | Op::Dcs | Op::Xch | Op::Dxch => return false,
+                Op::Mp | Op::Dv | Op::Das | Op::Ccs | Op::Ts => return false,
+                // These leave an overflow in A as it is.
+                Op::Mask | Op::Lxch | Op::Qxch | Op::Bzf | Op::Bzmf | Op::Noop | Op::Inhint | Op::Relint => {}
+                // What a call leaves in A is the callee's.
+                Op::Tc | Op::Tcf | Op::Return => return true,
+            },
+            Item::Fits => {}
+            Item::Label(_) | Item::Data(_) => return true,
+        }
+    }
+    true
 }
 
 fn entry_of(label: Label) -> InstanceId {
@@ -1021,13 +1048,26 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts
     // only at yields; a select stops the jobs the program it selects doesn't list, and a job that
     // starts again begins at its start.
     let (apart, crossing) = apart(lir, graph, owners);
-    let at_start = |owner: usize, row: Row| {
-        let job = lir.jobs.iter().find(|job| job.row == row).expect("a job's row");
-        graph
-            .roots
-            .get(&entry_of(job.resume.start()))
-            .is_some_and(|&n| live.ins[n].has(owner))
-    };
+    // Each job's start, where a job a select stopped begins again: one whose start can't be found
+    // is refused, as is a program listing a row that's no job's.
+    let mut starts = HashMap::new();
+    for job in &lir.jobs {
+        match graph.roots.get(&entry_of(job.resume.start())) {
+            Some(&n) => {
+                starts.insert(job.row, n);
+            }
+            None => errors.push(VerifyError::new(Where::Lir(None), format!("{}'s start has no code", job.row))),
+        }
+    }
+    for program in &lir.programs {
+        for row in program.jobs.iter().filter(|row| !lir.jobs.iter().any(|job| job.row == **row)) {
+            errors.push(VerifyError::new(
+                Where::Lir(None),
+                format!("{} lists {row}, which is no job's", program.row),
+            ));
+        }
+    }
+    let at_start = |owner: usize, row: Row| starts.get(&row).map(|&n| live.ins[n].has(owner));
     // What's live where a job switch leaves its job, past a yield or at a restart point.
     let mut switch_live = Set::new(owners.len());
     for (i, node) in graph.nodes.iter().enumerate() {
@@ -1047,8 +1087,14 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts
                 }
                 let why = match (ca, cb) {
                     (Context::Job(ra), Context::Job(rb)) if apart(ra, rb) => {
-                        match [(a, ra), (b, rb)].into_iter().find(|&(w, row)| at_start(w, row)) {
-                            Some((w, row)) => format!("{} is live at {row}'s start", owners.name(w)),
+                        match [(a, ra), (b, rb)]
+                            .into_iter()
+                            .find(|&(w, row)| at_start(w, row) != Some(false))
+                        {
+                            Some((w, row)) if at_start(w, row).is_some() => {
+                                format!("{} is live at {row}'s start", owners.name(w))
+                            }
+                            Some((_, row)) => format!("{row} has no start"),
                             None => continue,
                         }
                     }
