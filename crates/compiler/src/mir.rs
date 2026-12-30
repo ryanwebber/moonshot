@@ -245,7 +245,8 @@ impl Body {
         let (counter, start, step, leave_at, back_edges) = match l.kind {
             LoopKind::For { counter, lo, hi } if lo <= hi => (counter, lo, ArithOp::Add, hi, u32::from(hi.abs_diff(lo))),
             LoopKind::For { lo, hi, .. } => return Err(format!("its range {lo}..{hi} is empty")),
-            LoopKind::While { left, bound } => (left, bound, ArithOp::Sub, 0, u32::from(bound.unsigned_abs())),
+            LoopKind::While { left, bound } if bound >= 1 => (left, bound, ArithOp::Sub, 0, u32::from(bound.unsigned_abs())),
+            LoopKind::While { bound, .. } => return Err(format!("its bound {bound} is under 1")),
         };
         if l.back_edges != back_edges {
             return Err(format!("{} back edges, where its shape allows {back_edges}", l.back_edges));

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Lists what no run of the program tests reached (proposal timing, 5.5): each program's segments
-# and, with --pieces, its pieces and yields that switched jobs, that every one of its runs left
-# unmeasured. Each run of `cargo test -p moonshot --test programs` writes its coverage to
+# and, with --pieces, its pieces, yields that switched jobs and inhibited stretches, that every one
+# of its runs left unmeasured. A segment some run reached only cut short (by the run's first
+# restart or its end), or only after a restart, says so. Each run of `cargo test -p moonshot --test programs` writes its coverage to
 # target/tmp/timing/programs, which each test run empties first.
 #
 # Usage: scripts/timing-coverage.sh [--pieces] [DIR]
@@ -25,11 +26,15 @@ fi
 jq -rs --argjson pieces "$pieces" '
   def program: sub("-(unpoisoned|restart[0-9]+|verified(-restart[0-9]+)?)$"; "");
   def items:
-    (.segments[] | {what: "segment \(.segment)", measured})
-    , (if $pieces then (.pieces[] | {what: "piece \(.from) → \(.to)", measured}), (.yields[] | {what: "yield \(.yield)", measured})
+    (.segments[] | {what: "segment \(.segment)", measured, cut: (.cut_short != null), restart: .restart_only})
+    , (if $pieces then (.pieces[] | {what: "piece \(.from) → \(.to)", measured}), (.yields[] | {what: "yield \(.yield)", measured}),
+         ((.stretches // [])[] | {what: "stretch \(.stretch)", measured})
        else empty end);
+  def why: [(if any(.[]; .cut == true) then "cut short" else empty end),
+            (if any(.[]; .restart == true) then "restart only" else empty end)]
+    | if length > 0 then " (\(join(", ")))" else "" end;
   [.[] | (.run | program) as $p | items | . + {program: $p}]
   | group_by([.program, .what])
-  | map(select(all(.[]; .measured == null)) | "\(.[0].program): \(.[0].what)")
+  | map(select(all(.[]; .measured == null)) | "\(.[0].program): \(.[0].what)\(why)")
   | .[]
 ' "$dir"/*.json

@@ -136,6 +136,10 @@ pub enum MarkKind {
     Call(Symbol),
     /// Where a call into the runtime comes back.
     Return(Symbol),
+    /// An `INHINT` in a job's code: an inhibited stretch's start.
+    Inhibit,
+    /// A `RELINT` in a job's code.
+    Relint,
 }
 
 impl std::fmt::Display for MarkKind {
@@ -145,6 +149,8 @@ impl std::fmt::Display for MarkKind {
             MarkKind::Head => f.write_str("loop head"),
             MarkKind::Call(s) => write!(f, "{s} call"),
             MarkKind::Return(s) => write!(f, "{s} return"),
+            MarkKind::Inhibit => f.write_str("INHINT"),
+            MarkKind::Relint => f.write_str("RELINT"),
         }
     }
 }
@@ -224,6 +230,12 @@ pub enum Mutation {
     FreeYield,
     /// A runtime call costs an MCT less than the interface declares.
     Cheaper(Symbol),
+    /// A runtime call, and the dispatch after one, cost nothing in an inhibited stretch: its
+    /// pieces still count them.
+    FreeInhibitedCalls,
+    /// The mark where call `s` comes back is a word early, on its inline data, as when the
+    /// interface sizes the data wrong: the runtime comes back past it, so it never logs.
+    EarlyReturnMark(Symbol),
 }
 
 /// The time of each job segment, task run, sub and inhibited stretch of `lir`, with the runtime's
@@ -347,10 +359,14 @@ struct Analysis<'a> {
 impl<'a> Analysis<'a> {
     fn new(lir: &'a Lir, interface: &'a Interface, graph: &'a Graph) -> Self {
         let mut heads = HashMap::new();
+        let mut errors = Vec::new();
         for (instance, body) in lir.instances.iter_enumerated() {
             for bound in &body.loops {
-                if let Some(item) = item_of(&body.items, bound.head) {
-                    heads.insert(At { instance, item }, *bound);
+                if let Some(item) = item_of(&body.items, bound.head)
+                    && heads.insert(At { instance, item }, *bound).is_some()
+                {
+                    let what = format!("two loops have their head at {}", bound.head);
+                    errors.push(VerifyError::new(Where::Lir(Some(instance)), what));
                 }
             }
         }
@@ -362,7 +378,7 @@ impl<'a> Analysis<'a> {
             heads,
             checked: HashSet::new(),
             dispatch: (Cost::fixed(Mct::new(0)), Mct::new(0)),
-            errors: Vec::new(),
+            errors,
             mutation: None,
         };
         let cost = interface.dispatch().clone();
@@ -449,8 +465,11 @@ impl<'a> Analysis<'a> {
         }
         let stretches = self.stretches();
         let calls = self.calls();
-        let marks = self.marks(&segments);
+        let mut marks = self.marks(&segments, &stretches);
         let pieces = self.pieces(&marks);
+        if let Some(Mutation::EarlyReturnMark(s)) = self.mutation {
+            self.move_return_marks(&mut marks, s);
+        }
         Timing {
             segments: segments.into_iter().collect(),
             stretches,
@@ -464,8 +483,8 @@ impl<'a> Analysis<'a> {
     }
 
     /// The marks: each segment's start but a sub's, each loop's head, each runtime call and
-    /// where it comes back.
-    fn marks(&self, segments: &[Segment]) -> IndexVec<MarkId, Mark> {
+    /// where it comes back, and each stretch's `INHINT` and each `RELINT` in a job's code.
+    fn marks(&self, segments: &[Segment], stretches: &[Stretch]) -> IndexVec<MarkId, Mark> {
         let mut kinds: BTreeMap<At, Vec<MarkKind>> = BTreeMap::new();
         let mut add = |at: At, kind: MarkKind| {
             let kinds = kinds.entry(at).or_default();
@@ -479,9 +498,15 @@ impl<'a> Analysis<'a> {
         for &at in self.heads.keys() {
             add(at, MarkKind::Head);
         }
+        for s in stretches {
+            add(s.start, MarkKind::Inhibit);
+        }
         for (n, node) in self.graph.nodes.iter().enumerate() {
             if let Some((s, _)) = self.call(n) {
                 add(self.place(n), MarkKind::Call(s));
+            }
+            if self.insn(n).0 == Op::Relint && matches!(self.lir.instances[node.instance].context, Context::Job(_)) {
+                add(self.place(n), MarkKind::Relint);
             }
             for &(v, e) in &node.succ {
                 if let Edge::Call(s) = e {
@@ -490,6 +515,19 @@ impl<'a> Analysis<'a> {
             }
         }
         kinds.into_iter().map(|(at, kinds)| Mark { at, kinds }).collect()
+    }
+
+    /// [`Mutation::EarlyReturnMark`]: each mark where `s` comes back moves to the word before.
+    fn move_return_marks(&self, marks: &mut IndexVec<MarkId, Mark>, s: Symbol) {
+        for mark in marks.iter_mut().filter(|m| m.kinds.contains(&MarkKind::Return(s))) {
+            let items = &self.lir.instances[mark.at.instance].items;
+            if let Some(item) = (0..mark.at.item)
+                .rev()
+                .find(|&i| !matches!(items[i], Item::Label(_) | Item::Fits))
+            {
+                mark.at.item = item;
+            }
+        }
     }
 
     fn place(&self, n: NodeId) -> At {
@@ -1041,10 +1079,20 @@ impl<'a> Analysis<'a> {
                 .iter()
                 .copied()
                 .find(|&t| self.graph.nodes[r.nodes[t]].item == step.test)?;
-            let leaves = r.arcs[test].iter().any(|a| match a.to {
-                To::Node(v) => !l.body[v] && self.insn(r.nodes[test]).0 == Op::Bzf,
+            // Its `BZF`'s two ways: on to the step, and out of the loop.
+            let arcs = &r.arcs[test];
+            let on = |a: &Arc| {
+                matches!(a.to, To::Node(v) if l.body[v] && self.graph.nodes[r.nodes[v]].instance == instance
+                    && self.graph.nodes[r.nodes[v]].item == step.item - 1)
+            };
+            let out = |a: &Arc| match a.to {
+                To::Node(v) => !l.body[v],
                 To::End => true,
-            });
+            };
+            let leaves = self.insn(r.nodes[test]).0 == Op::Bzf
+                && arcs.len() == 2
+                && arcs.iter().filter(|a| on(a)).count() == 1
+                && arcs.iter().filter(|a| out(a)).count() == 1;
             (leaves && l.sources.iter().all(|&s| dominates(u, s))).then_some(step)
         });
         let Some(step) = step else {
@@ -1186,6 +1234,9 @@ impl<'a> Analysis<'a> {
         let base = self.code(n);
         let call = self.call(n);
         let release_in = |s: Symbol, cost: Mct, dispatch: bool| {
+            if self.mutation == Some(Mutation::FreeInhibitedCalls) {
+                return Release::At(base.clone());
+            }
             let path = base.clone().with(WorstStep::Call(s, cost));
             Release::At(if dispatch {
                 path.with(WorstStep::Dispatch(self.dispatch()))
@@ -1225,7 +1276,12 @@ impl<'a> Analysis<'a> {
             // Where a returning call may take an interrupt itself, it is the end.
             let lets_in = call.is_some_and(|(_, c)| c.interrupts == Some(Interrupts::Any));
             for &(v, e) in &self.graph.nodes[n].succ {
-                let here = base.clone().then(&self.edge(e));
+                let here = match e {
+                    Edge::Call(_) | Edge::Save | Edge::Saved if self.mutation == Some(Mutation::FreeInhibitedCalls) => {
+                        base.clone()
+                    }
+                    _ => base.clone().then(&self.edge(e)),
+                };
                 let release = if phase == Phase::Released && !matches!(op, Op::Inhint | Op::Relint) && (clean_after || lets_in) {
                     Release::At(here)
                 } else {

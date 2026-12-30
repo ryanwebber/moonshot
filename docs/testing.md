@@ -70,8 +70,10 @@ cargo test
   step between two marks of a job, less what counters and interrupts took, must take at most the
   analysis's bound for that piece. A job's steps from a segment's start must take at most the
   segment's WCET, and a yield to another job at most the yield's piece. A step the analysis
-  doesn't have fails, but for the ways out of a call that may not return. Marks after a run's
-  first restart aren't checked. Each run writes what it measured beside each bound to
+  doesn't have fails, but for a call that may not return to a job's next start. Each inhibited
+  stretch must hold interrupts off, run no interrupt, and take at most its bound. Marks after a
+  run's first restart aren't checked: a segment they cut short, or one reached only after it,
+  is marked so. Each run writes what it measured beside each bound to
   `target/tmp/timing/programs/`, one file a run named for the program's path
   (`tests-programs-restart-ex16_2-verified-restart1.json`), and `scripts/timing-coverage.sh`
   lists the segments no run reached (`--pieces` for pieces and yields too).

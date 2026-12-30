@@ -1147,6 +1147,26 @@ fn mir_a_for_counts_up_to_its_end() {
 }
 
 #[test]
+fn mir_a_while_counts_down_from_at_least_1() {
+    // Counting down from −4, the counter wraps before it reaches 0: the body runs some 32000
+    // times, not 4.
+    loop_breaks("its bound -4 is under 1", |main| {
+        let mir::LoopKind::While { left, .. } = main.loops[0].kind else {
+            unreachable!()
+        };
+        main.loops[0].kind = mir::LoopKind::While { left, bound: -4 };
+        let start = main
+            .blocks
+            .iter_mut()
+            .flat_map(|b| b.stmts.iter_mut())
+            .find(|s| matches!(s, Stmt::Assign { dst: Place::Slot(d), rv: Rvalue::Use(k), .. } if *d == left && *k == mir::Operand::int(4)))
+            .expect("the `while`'s start");
+        let Stmt::Assign { rv, .. } = start else { unreachable!() };
+        *rv = Rvalue::Use(mir::Operand::int(-4));
+    });
+}
+
+#[test]
 fn mir_a_loops_back_edge_goes_to_its_head() {
     loop_breaks("doesn't go to the head", |main| main.loops[0].back = main.loops[1].back);
 }

@@ -679,7 +679,11 @@ Found while building it, in the commit that made each change.
 - `TASKAT` arms a task armed or not, so its walks are two, an unlink and a link. The first count
   had it with the entry off the list, at 117 + 67 × timers. That was 130 MCT under the worst case
   at 6 timers. It is 128 + 90 × timers.
-- `RuntimeCost.inhibited` equals `path` until 5b, which needs them apart. The file gives one cost.
+- There's no `CostShape` or `RuntimeCost`. Each `Behaviour` carries its own cost
+  (`Returns(Cost)`, `ReturnsOrLeaves { ret, leave }`, `Leaves(Option<Cost>)`, …), so a behaviour
+  can't be given the wrong costs. The inhibited cost equals the path cost until 5b, which needs
+  them apart, so it isn't kept. The flow graph and the analysis read the one `&Interface` they're
+  given.
 - `SLEEPJOB` is `Behaviour::Sleeps`, not `Yields`: the job is out until its wake, so its way back
   is a dispatch that starts a segment.
 - The only path is `dispatch`. `idle`, the restart and the abort's run come with 5b, which is
@@ -705,7 +709,21 @@ Found while building it, in the commit that made each change.
 - A sleep's return starts a segment of its own, `Start::Woken(SLEEPJOB)`, as the dispatch back
   into a job is part of it.
 - `RESUMEGO` releases interrupts (`interrupts: releases` in `interface.moon`), so a stretch
-  ends at it.
+  ends at it. A leave with no cost (`ABTGO`) ends a stretch at its `TC`: nothing after it is
+  the job's.
+- A sleep inside a loop wakes inside it, so the woken segment's bound is the loop's from the
+  wake on: the rest of the round, then the rounds left. An `@asm` whose code WCET can't bound
+  (a `TC` into the runtime that goes on another way than the interface says) is E0306, not a
+  compiler bug.
+- `INDEX` and `EXTEND` (checked against yaAGC, agc_engine.c 2513–2562). yaAGC takes an
+  interrupt only when the instruction about to run isn't `RELINT`, `INHINT` or `EXTEND`, so an
+  `EXTEND` holds one off through its instruction; in LIR the two are one node, and a stretch's
+  walk ends after the node, which is right. `INDEX` doesn't hold one off: the indexed
+  instruction's effect is saved in `BRUPT` and run after the `RESUME`, so a release after an
+  `INDEX` is right too. yaAGC may also take an interrupt just before the instruction after a
+  `RELINT`; the walk counts through that instruction, which is one more than needed.
+- A loop's test is its counter step's `BZF`, and its two ways are on to the step and out of the
+  loop. Two loops with one head are a compiler bug.
 - A loop counter's start is the nearest write of it that every way in passes (its dominator),
   with no other write on the way from it to the loop. "The one other write" wasn't enough:
   `--poison`, which every program test builds with, writes each frame word at the entry too.
@@ -724,6 +742,9 @@ Found while building it, in the commit that made each change.
   observation in the order logged, and the checker in `moonshot::timing` reads them with the
   `Compilation`.
 - `reset` clears the marks too, and the harness sends `mark-file` again for each run.
+  `reset_matches_a_fresh_yaagc` turns marks on in both runs, and its dirty run stops inside an
+  interrupt with marks on, so a reset that kept `StolenCycles`, `IsrCycles` or the open
+  interrupt shows in the first mark.
 - The hand-counted program is crates/harness/tests/agc/marks.agc, beside the other patches' tests,
   not tests/runtime/. Its interrupt handler saves A: one that doesn't changes the loop it
   interrupts, and the steps then differ by the handler's effect, not its time.
@@ -735,18 +756,38 @@ Found while building it, in the commit that made each change.
 - There's no `PendingDispatch` state and no table of runtime labels. A runtime call is checked
   as the piece from its `Call` mark to its `Return` mark, which the analysis bounds with the
   interface's cost like any piece. A step between two marks of one job that the analysis doesn't
-  have fails ("unknown piece"), unless it's from a call whose behaviour isn't `Returns`: a call
-  that may leave, sleep or yield can come back at the job's next start, or not at all.
+  have fails ("unknown piece"), unless it's from a call whose behaviour isn't `Returns` to a
+  `Start` mark: a call that may leave, sleep or yield comes back at the job's next start, or not
+  at all. A call the interface doesn't have fails.
 - A job's step from a yield's `Call` mark to another job's mark is that yield, and must take at
   most the yield's longest piece to its `Return`. `jobs_preempt` is the program whose run yields.
+  Any other switch to another job must follow a call that may leave or sleep, or an interrupt
+  (`isr` moved): one that doesn't fails ("switch").
+- **Leave and dispatch costs are checked only in costs.rs.** A program run checks a call from
+  its `Call` mark to its `Return` mark, and a yield to the next job's first mark. Where a call
+  leaves, or a dispatch runs before a segment's `Start` mark, the run's marks don't bound that
+  runtime code: crates/harness/tests/costs.rs measures it against the declared costs.
+- Each inhibited stretch is checked (5.4, check 3). It opens at its `INHINT`'s mark, in a job.
+  Every mark of the job up to its `RELINT`'s mark must log interrupts held off with the same
+  `isr`, and the stretch, `Δcycle − Δstolen`, must take at most its bound. A mark with interrupts
+  allowed, or another context's, may come only after a call that releases, or one that may go to
+  another job (a leave, sleep or yield, `OWNWORD`'s leave), as the walk has it. A stretch that
+  ends where a releasing call comes back is timed to that mark; one the job leaves or sleeps in
+  isn't timed.
+- Measuring counters only go up: one that goes back between two marks fails, rather than
+  wrapping.
 - A segment's measure starts at its `Start` mark, after the dispatch that the static bound
   starts with, so it's checked against the WCET less that leading dispatch.
 - Restarts: a run's marks are checked up to its first restart, and the restart runs and the
   verified runs are checked the same way. The GOJAM sweep's runs aren't marked.
 - Interrupt contexts are keyed by `rupt` and a step is consecutive only while `isr` is the same.
 - Coverage is one file a run, `target/tmp/timing/<test binary>/<program path>-<run>.json`, with
-  segments, pieces and yields, each with its static bound and what was measured (`null` if
-  nothing). The first write in a test binary empties its directory, so the files are one test
+  segments, pieces, yields and stretches, each with its static bound and what was measured
+  (`null` if nothing). A segment's measure ends at the next start, a switch to another job, or a
+  call that may not come back; one the run's first restart or its end cuts short isn't a measure,
+  and is the segment's `cut_short` (still checked against its bound). A segment whose start the
+  run reached only after its first restart is `restart_only`. The script says so beside each
+  segment it lists. The first write in a test binary empties its directory, so the files are one test
   run's. `scripts/timing-coverage.sh` merges a program's runs: the first default run left 22
   segments unreached, most of them arms' dispatched segments that only a restart reaches.
 - Each mutation's first failure is pinned in `each_undercount_fails_a_program_where_pinned`,
@@ -760,5 +801,7 @@ Found while building it, in the commit that made each change.
   | `NoSubCode` | `function_call` | `piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 37 > static 14` |
   | `NoFallThrough` | `saturate_and_wrap` | `piece main i0.l7+3 (LIMIT return) → main i0.l9+1 (LIMIT call): measured 25 > static 24` |
   | `NoTsSkip` | `saturate_and_wrap` | `unknown piece main i0 (start) → main i0+70 (LIMIT call) (measured 141)` |
-  | `FreeYield` | `jobs_preempt` | `yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, SLEEPJOB return): measured 263 > static 0`; `jobs_wait_their_turn`'s run never yields |
+  | `FreeYield` | `jobs_preempt` | `yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 263 > static 0`; `jobs_wait_their_turn`'s run never yields |
+  | `FreeInhibitedCalls` | `goto_states` | `stretch from MAIN.start i3.bb0.checkpoint (start, INHINT): measured 133 > static 9`: the pieces still count the calls, so only the stretch fails |
+  | `EarlyReturnMark(OWNWORD)` | `goto_states` | `unknown piece MAIN.start i3.bb0.checkpoint+1 (OWNWORD call) → MAIN.start i3.bb0.checkpoint+3 (SAVE call) (measured 23)`: the mark on the call's inline data never logs |
   | `Cheaper(CLOCKNOW)` | `goto_waits` | `piece main i0+12 (CLOCKNOW call) → main i0+13 (CLOCKNOW return): measured 7 > static 6`: the call is a piece, not a check of its own |

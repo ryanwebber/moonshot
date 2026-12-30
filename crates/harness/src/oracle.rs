@@ -625,7 +625,11 @@ fn parse_io_log(log: &str) -> anyhow::Result<Log> {
                     cycle: cycle.parse().ok()?,
                     stolen: stolen.parse().ok()?,
                     isr: isr.parse().ok()?,
-                    rupt: flag(in_isr)?.then(|| u8::from_str_radix(rupt, 8).ok()).flatten(),
+                    rupt: if flag(in_isr)? {
+                        Some(u8::from_str_radix(rupt, 8).ok()?)
+                    } else {
+                        None
+                    },
                     interrupts_allowed: flag(allowed)?,
                     word: octal(word)?,
                 });
@@ -701,6 +705,9 @@ mod tests {
         );
         assert!(parse_io_log("36 5\n").is_err());
         assert!(parse_io_log("M 3 100 4 20 2 0 5 7\n").is_err());
+        // In an interrupt, the interrupt must be one.
+        assert!(parse_io_log("M 3 100 4 20 1 0 9 7\n").is_err());
+        assert_eq!(parse_io_log("M 3 100 4 20 0 1 9 7\n").unwrap().marks[0].rupt, None);
     }
 
     #[test]

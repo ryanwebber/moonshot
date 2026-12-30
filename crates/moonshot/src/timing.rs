@@ -1,5 +1,6 @@
 //! A run's marks against the compiler's bounds (proposal timing, 5.3–5.5): every interval
-//! between two marks must take at most its piece's bound, and every segment at most its WCET.
+//! between two marks must take at most its piece's bound, every segment at most its WCET, and
+//! every inhibited stretch at most its bound, with no interrupt inside it.
 //!
 //! yaAGC logs each arrival at a mark ([`harness::Mark`]). The marks are cut into contexts: the
 //! jobs, whose marks come outside interrupts, each logging `CURJOB`, and each interrupt's run. A
@@ -8,21 +9,28 @@
 //!
 //! - Two marks of the same job in a row are a piece, which must take at most its bound. One the
 //!   analysis has no piece for fails, unless the first mark is a runtime call that may not come
-//!   back (a sleep, a leave, an abort): the runtime ran after it, and nothing bounds that here.
+//!   back (a sleep, a leave) and the second a segment's start: the job went out and came back in.
 //! - A yield that switches jobs runs from the yielding job's call to the next job's first mark:
-//!   it must take at most what the yield costs to its own return, the dispatch included.
-//! - A segment's measure is the sum of its job's intervals from its start to the next start, or
-//!   until a mark nothing bounds. It must take at most the segment's WCET.
+//!   it must take at most what the yield costs to its own return, the dispatch included. Another
+//!   switch must follow a call that may leave or sleep, or an interrupt.
+//! - A segment's measure is the sum of its job's intervals from its start to where it ends: the
+//!   next start, or a switch to another job. It must take at most the segment's WCET. One the run's
+//!   first restart or its end cuts short is listed apart, and isn't measured.
+//! - An inhibited stretch runs from its `INHINT`'s mark to its `RELINT`'s, or to the return of a
+//!   call that lets interrupts in. It must take at most its bound, every mark in it must log
+//!   interrupts held off, and no interrupt may run in it. One that ends in the runtime, where the
+//!   job leaves or sleeps, is checked for interrupts up to its call, and isn't timed.
 //!
 //! Checking stops at the run's first restart. The runtime's code between marks is checked only as
 //! a call's piece, from the call to its return.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use agc::runtime::Symbol;
 use compiler::{
     Compilation,
     analysis::wcet::{MarkId, MarkKind, Segment, SegmentId, SegmentKind, Timing, WorstStep},
-    interface::{Behaviour, interface},
+    interface::{Behaviour, Call, Interrupts, interface},
 };
 use harness::{Mark, Observation};
 use syntax::index::Idx;
@@ -39,6 +47,12 @@ pub struct Measured {
     pub segments: BTreeMap<SegmentId, u64>,
     /// Each yield that switched jobs, by its call's mark: from the call to the next job's first mark.
     pub yields: BTreeMap<MarkId, u64>,
+    /// Each inhibited stretch that was timed, by its `INHINT`'s mark.
+    pub stretches: BTreeMap<MarkId, u64>,
+    /// Each measure the run's first restart or its end cut short, with what it had summed.
+    pub cut_short: BTreeMap<SegmentId, u64>,
+    /// The segments whose start the run reached only after its first restart.
+    pub restart_only: BTreeSet<SegmentId>,
 }
 
 /// A measure under way: from a segment's start, the time of its job's intervals so far.
@@ -48,12 +62,24 @@ struct Open {
     sum: u64,
 }
 
+/// An inhibited stretch under way, from its `INHINT`'s mark.
+struct Inhibited {
+    start: Mark,
+    id: MarkId,
+    bound: Option<u64>,
+    /// The stretch's last mark so far.
+    last: MarkId,
+}
+
 struct Checker<'a> {
     c: &'a Compilation,
     timing: &'a Timing,
     /// The segments that start at each mark: the worst one bounds the measure.
     starts: HashMap<MarkId, SegmentId>,
+    /// Each stretch's `INHINT` mark, with the stretch's bound.
+    inhibits: HashMap<MarkId, Option<u64>>,
     open: HashMap<Context, Open>,
+    stretch: Option<Inhibited>,
     measured: Measured,
 }
 
@@ -64,8 +90,29 @@ enum Context {
     Interrupt(u8),
 }
 
+/// `later − earlier` of one of a mark's counters, which only go up.
+fn delta(later: u64, earlier: u64, what: &str) -> Result<u64, String> {
+    later
+        .checked_sub(earlier)
+        .ok_or_else(|| format!("yaAGC's {what} went back from {earlier} to {later} between two marks"))
+}
+
+/// A job's time from mark `a` to mark `b`: cycles, less those stolen and those interrupts took.
+fn job_time(a: &Mark, b: &Mark) -> Result<u64, String> {
+    let busy = delta(b.cycle, a.cycle, "cycle count")? - delta(b.stolen, a.stolen, "stolen count")?;
+    busy.checked_sub(delta(b.isr, a.isr, "interrupt count")?)
+        .ok_or_else(|| format!("yaAGC's counts between two marks are more than their cycles ({a:?}, {b:?})"))
+}
+
+/// An interrupt's time from mark `a` to mark `b`: cycles, less those stolen.
+fn interrupt_time(a: &Mark, b: &Mark) -> Result<u64, String> {
+    delta(b.cycle, a.cycle, "cycle count")?
+        .checked_sub(delta(b.stolen, a.stolen, "stolen count")?)
+        .ok_or_else(|| format!("yaAGC's stolen count between two marks is more than their cycles ({a:?}, {b:?})"))
+}
+
 /// Checks `observation`'s marks against `c`'s bounds, and says what it measured, or the first
-/// interval or measure over its bound.
+/// interval, measure or stretch over its bound.
 pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, String> {
     let Some(timing) = c.timing() else {
         return Ok(Measured::default());
@@ -84,27 +131,37 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
             }
         }
     }
+    let inhibits = timing
+        .stretches
+        .iter()
+        .filter_map(|s| Some((*mark_at.get(&s.start)?, s.wcet.map(|w| w.get()))))
+        .collect();
     let mut checker = Checker {
         c,
         timing,
         starts,
+        inhibits,
         open: HashMap::new(),
+        stretch: None,
         measured: Measured::default(),
     };
     let end = observation.restarts.first().map_or(u64::MAX, |r| r.cycle);
     let mut job: Option<&Mark> = None;
     let mut interrupt: HashMap<u8, &Mark> = HashMap::new();
+    let mut last: HashMap<Context, MarkId> = HashMap::new();
     for mark in observation.marks.iter().take_while(|m| m.cycle < end) {
         let id = checker.id(mark)?;
+        checker.inhibited(mark, id)?;
         match mark.rupt {
             None => {
                 let at = Context::Job(mark.word);
                 if let Some(last) = job {
-                    let time = (mark.cycle - last.cycle) - (mark.stolen - last.stolen) - (mark.isr - last.isr);
+                    let time = job_time(last, mark)?;
                     let from = Context::Job(last.word);
-                    checker.interval(from, checker.id(last)?, at, id, time)?;
+                    checker.interval(from, checker.id(last)?, at, id, time, mark.isr != last.isr)?;
                 }
                 checker.arrive(at, id)?;
+                last.insert(at, id);
                 job = Some(mark);
             }
             Some(rupt) => {
@@ -112,19 +169,34 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
                 // An interrupt's run is the marks with its `isr`, which only its `RESUME` moves.
                 match interrupt.get(&rupt) {
                     Some(last) if last.isr == mark.isr => {
-                        let time = (mark.cycle - last.cycle) - (mark.stolen - last.stolen);
-                        checker.interval(at, checker.id(last)?, at, id, time)?;
+                        let time = interrupt_time(last, mark)?;
+                        checker.interval(at, checker.id(last)?, at, id, time, false)?;
                     }
                     _ => checker.close(at)?,
                 }
                 checker.arrive(at, id)?;
+                last.insert(at, id);
                 interrupt.insert(rupt, mark);
             }
         }
     }
+    // A measure whose last mark went out of its code ended there; any other the run cut short.
     let open: Vec<Context> = checker.open.keys().copied().collect();
     for context in open {
-        checker.close(context)?;
+        if checker.goes_out(last[&context])? {
+            checker.close(context)?;
+        } else {
+            checker.cut_short(context)?;
+        }
+    }
+    for mark in observation.marks.iter().skip_while(|m| m.cycle < end) {
+        let Ok(id) = checker.id(mark) else { continue };
+        if let Some(&segment) = checker.starts.get(&id)
+            && !checker.measured.segments.contains_key(&segment)
+            && !checker.measured.cut_short.contains_key(&segment)
+        {
+            checker.measured.restart_only.insert(segment);
+        }
     }
     Ok(checker.measured)
 }
@@ -143,8 +215,31 @@ impl Checker<'_> {
         &self.timing.marks[id].kinds
     }
 
-    /// The interval from mark `a` in context `from` to mark `b` in `to`, which took `time`.
-    fn interval(&mut self, from: Context, a: MarkId, to: Context, b: MarkId, time: u64) -> Result<(), String> {
+    /// The runtime calls mark `id` makes, with their entries.
+    fn calls(&self, id: MarkId) -> Result<Vec<(Symbol, &'static Call)>, String> {
+        let mut calls = Vec::new();
+        for kind in self.kinds(id) {
+            if let MarkKind::Call(s) = kind {
+                let call = interface()
+                    .call(*s)
+                    .ok_or_else(|| format!("{} calls {s}, which the interface hasn't", self.c.mark_name(id)))?;
+                calls.push((*s, call));
+            }
+        }
+        Ok(calls)
+    }
+
+    /// Whether mark `a` is a runtime call that may not come back to the code after it.
+    fn goes_out(&self, a: MarkId) -> Result<bool, String> {
+        Ok(self
+            .calls(a)?
+            .iter()
+            .any(|(_, c)| !matches!(c.behaviour, Behaviour::Returns(_))))
+    }
+
+    /// The interval from mark `a` in context `from` to mark `b` in `to`, which took `time`, with
+    /// an interrupt between them if `interrupted`.
+    fn interval(&mut self, from: Context, a: MarkId, to: Context, b: MarkId, time: u64, interrupted: bool) -> Result<(), String> {
         let name = |id| self.c.mark_name(id);
         if from == to {
             if let Some(&bound) = self.timing.pieces.get(&(a, b)) {
@@ -159,14 +254,31 @@ impl Checker<'_> {
                 }
                 return Ok(());
             }
-            if self.may_not_return(a) {
+            // The job went out at a call that may not come back, and came back in at a start.
+            if self.goes_out(a)? && self.kinds(b).contains(&MarkKind::Start) {
                 return self.close(from);
             }
             return Err(format!("unknown piece {} → {} (measured {time})", name(a), name(b)));
         }
         // Another job's mark: a yield that switched, or the last job left.
         let Some(bound) = yield_bound(self.timing, a) else {
-            return self.close(from);
+            let leaves = self.calls(a)?.iter().any(|(_, c)| {
+                matches!(
+                    c.behaviour,
+                    Behaviour::Leaves(_)
+                        | Behaviour::Sleeps(_)
+                        | Behaviour::ReturnsOrLeaves { .. }
+                        | Behaviour::DependsOnError(_)
+                )
+            });
+            if leaves || interrupted {
+                return self.close(from);
+            }
+            return Err(format!(
+                "switch {} → {}: another job ran, though the first neither leaves, sleeps nor yields and no interrupt came",
+                name(a),
+                name(b)
+            ));
         };
         let most = self.measured.yields.entry(a).or_default();
         *most = (*most).max(time);
@@ -179,14 +291,95 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Whether mark `a` is a runtime call that may not come back to the code after it.
-    fn may_not_return(&self, a: MarkId) -> bool {
-        self.kinds(a).iter().any(|k| match k {
-            MarkKind::Call(s) => interface()
-                .call(*s)
-                .is_none_or(|c| !matches!(c.behaviour, Behaviour::Returns(_))),
-            _ => false,
-        })
+    /// Arriving at `mark` (`id`): the stretch under way goes on, ends or fails, and a stretch's
+    /// `INHINT` in a job opens one.
+    fn inhibited(&mut self, mark: &Mark, id: MarkId) -> Result<(), String> {
+        if let Some(open) = self.stretch.take() {
+            let name = |id| self.c.mark_name(id);
+            let same = mark.rupt.is_none() && mark.word == open.start.word;
+            if same && !mark.interrupts_allowed {
+                if mark.isr != open.start.isr {
+                    return Err(format!(
+                        "stretch from {}: an interrupt ran inside it, before {}",
+                        name(open.id),
+                        name(id)
+                    ));
+                }
+                if self.kinds(id).contains(&MarkKind::Relint) {
+                    self.stretch_time(&open, interrupt_time(&open.start, mark)?)?;
+                } else {
+                    self.stretch = Some(Inhibited { last: id, ..open });
+                }
+            } else {
+                // Interrupts let in, or another context ran: only a call into the runtime may have,
+                // as the analysis's walk has it. Back at its return, one that releases; elsewhere,
+                // one that releases or may go to another job.
+                let calls = self.calls(open.last)?;
+                let back: Vec<&Call> = calls
+                    .iter()
+                    .filter(|(s, _)| same && self.kinds(id).contains(&MarkKind::Return(*s)))
+                    .map(|(_, c)| *c)
+                    .collect();
+                let releases = |c: &Call| c.interrupts == Some(Interrupts::Releases);
+                let lets_in = if back.is_empty() {
+                    calls.iter().any(|(_, c)| {
+                        releases(c)
+                            || matches!(
+                                c.behaviour,
+                                Behaviour::Leaves(_)
+                                    | Behaviour::Yields(_)
+                                    | Behaviour::Sleeps(_)
+                                    | Behaviour::ReturnsOrLeaves { .. }
+                            )
+                    })
+                } else {
+                    back.iter().any(|c| releases(c))
+                };
+                if !lets_in {
+                    let what = if same { "interrupts allowed" } else { "another context ran" };
+                    return Err(format!(
+                        "stretch from {}: {what} at {}, after {}, before its RELINT",
+                        name(open.id),
+                        name(id),
+                        name(open.last)
+                    ));
+                }
+                // Timed where a call came back to the job; after a sleep or a yield other code
+                // may have run between, which the stretch doesn't bound.
+                let timed = back
+                    .iter()
+                    .any(|c| releases(c) && !matches!(c.behaviour, Behaviour::Yields(_) | Behaviour::Sleeps(_)));
+                if timed {
+                    self.stretch_time(&open, job_time(&open.start, mark)?)?;
+                }
+            }
+        }
+        if self.stretch.is_none()
+            && mark.rupt.is_none()
+            && let Some(&bound) = self.inhibits.get(&id)
+        {
+            self.stretch = Some(Inhibited {
+                start: *mark,
+                id,
+                bound,
+                last: id,
+            });
+        }
+        Ok(())
+    }
+
+    fn stretch_time(&mut self, open: &Inhibited, time: u64) -> Result<(), String> {
+        if let Some(bound) = open.bound
+            && time > bound
+        {
+            return Err(format!(
+                "stretch from {}: measured {time} > static {bound}",
+                self.c.mark_name(open.id)
+            ));
+        }
+        let most = self.measured.stretches.entry(open.id).or_default();
+        *most = (*most).max(time);
+        Ok(())
     }
 
     /// Arriving at mark `id` in `context`: a segment's start ends the measure before it and opens
@@ -201,9 +394,29 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// The measure in `context` ends: it must be within its bound.
     fn close(&mut self, context: Context) -> Result<(), String> {
-        let Some(open) = self.open.remove(&context) else {
+        let Some(open) = self.within(context)? else {
             return Ok(());
+        };
+        let most = self.measured.segments.entry(open.segment).or_default();
+        *most = (*most).max(open.sum);
+        Ok(())
+    }
+
+    /// The measure in `context` is cut short: still within its bound, but not a measure.
+    fn cut_short(&mut self, context: Context) -> Result<(), String> {
+        let Some(open) = self.within(context)? else {
+            return Ok(());
+        };
+        let most = self.measured.cut_short.entry(open.segment).or_default();
+        *most = (*most).max(open.sum);
+        Ok(())
+    }
+
+    fn within(&mut self, context: Context) -> Result<Option<Open>, String> {
+        let Some(open) = self.open.remove(&context) else {
+            return Ok(None);
         };
         if open.sum > open.bound {
             return Err(format!(
@@ -213,9 +426,7 @@ impl Checker<'_> {
                 open.bound
             ));
         }
-        let most = self.measured.segments.entry(open.segment).or_default();
-        *most = (*most).max(open.sum);
-        Ok(())
+        Ok(Some(open))
     }
 }
 
@@ -249,13 +460,14 @@ fn yield_bound(timing: &Timing, a: MarkId) -> Option<u64> {
         .max()
 }
 
-/// The coverage file of one run (proposal timing, 5.5): each segment, piece and switching yield
-/// with its bound and the most it measured, `null` where the run never reached it.
+/// The coverage file of one run (proposal timing, 5.5): each segment, piece, switching yield and
+/// inhibited stretch with its bound and the most it measured, `null` where the run never reached
+/// it. A segment the run reached only cut short, or only after its first restart, says so.
 #[must_use]
 pub fn coverage(c: &Compilation, run: &str, measured: &Measured) -> String {
     let Some(timing) = c.timing() else {
         return format!(
-            "{{\"run\": {}, \"segments\": [], \"pieces\": [], \"yields\": []}}\n",
+            "{{\"run\": {}, \"segments\": [], \"pieces\": [], \"yields\": [], \"stretches\": []}}\n",
             json(run)
         );
     };
@@ -266,10 +478,12 @@ pub fn coverage(c: &Compilation, run: &str, measured: &Measured) -> String {
         .filter(|(_, s)| s.kind != SegmentKind::Sub)
         .map(|(id, s)| {
             format!(
-                "    {{\"segment\": {}, \"static\": {}, \"measured\": {}}}",
+                "    {{\"segment\": {}, \"static\": {}, \"measured\": {}, \"cut_short\": {}, \"restart_only\": {}}}",
                 json(&c.segment_name(id)),
                 s.wcet.get(),
-                most(measured.segments.get(&id))
+                most(measured.segments.get(&id)),
+                most(measured.cut_short.get(&id)),
+                measured.restart_only.contains(&id)
             )
         })
         .collect();
@@ -298,12 +512,27 @@ pub fn coverage(c: &Compilation, run: &str, measured: &Measured) -> String {
             ))
         })
         .collect();
+    let mark_at: HashMap<_, _> = timing.marks.iter_enumerated().map(|(id, m)| (m.at, id)).collect();
+    let stretches: Vec<String> = timing
+        .stretches
+        .iter()
+        .filter_map(|s| {
+            let a = *mark_at.get(&s.start)?;
+            Some(format!(
+                "    {{\"stretch\": {}, \"static\": {}, \"measured\": {}}}",
+                json(&c.mark_name(a)),
+                most(s.wcet.map(|w| w.get()).as_ref()),
+                most(measured.stretches.get(&a))
+            ))
+        })
+        .collect();
     format!(
-        "{{\n  \"run\": {},\n  \"segments\": [\n{}\n  ],\n  \"pieces\": [\n{}\n  ],\n  \"yields\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"run\": {},\n  \"segments\": [\n{}\n  ],\n  \"pieces\": [\n{}\n  ],\n  \"yields\": [\n{}\n  ],\n  \"stretches\": [\n{}\n  ]\n}}\n",
         json(run),
         segments.join(",\n"),
         pieces.join(",\n"),
-        yields.join(",\n")
+        yields.join(",\n"),
+        stretches.join(",\n")
     )
 }
 
@@ -424,11 +653,189 @@ sub test() -> int {
     }
 
     #[test]
+    fn a_way_out_must_come_back_in_at_a_start() {
+        let c = compiled();
+        let exit = mark(&c, "$tests::exit_with");
+        assert_eq!(
+            check(&c, &run(vec![at(exit, 100, 0, 0), at(exit, 110, 0, 0)])),
+            Err(format!(
+                "unknown piece {0} → {0} (measured 10)",
+                "$tests::exit_with i2+3 (EXIT call)"
+            ))
+        );
+    }
+
+    #[test]
+    fn another_job_runs_only_after_a_way_out_or_an_interrupt() {
+        let c = compiled();
+        let start = mark(&c, "main i0 (start)");
+        let other = Mark {
+            word: 2,
+            ..at(start, 110, 0, 0)
+        };
+        assert_eq!(
+            check(&c, &run(vec![at(start, 100, 0, 0), other])),
+            Err(
+                "switch main i0 (start) → main i0 (start): another job ran, though the first neither leaves, \
+                 sleeps nor yields and no interrupt came"
+                    .to_string()
+            )
+        );
+        assert!(check(&c, &run(vec![at(start, 100, 0, 0), Mark { isr: 5, ..other }])).is_ok());
+    }
+
+    #[test]
+    fn counters_that_go_back_fail() {
+        let c = compiled();
+        let (start, exit) = (mark(&c, "main i0 (start)"), mark(&c, "$tests::exit_with"));
+        assert_eq!(
+            check(&c, &run(vec![at(start, 100, 0, 9), at(exit, 100 + PIECE, 0, 3)])),
+            Err("yaAGC's interrupt count went back from 9 to 3 between two marks".to_string())
+        );
+        assert!(check(&c, &run(vec![at(start, 100, 0, 0), at(exit, 100 + PIECE, 0, 200)])).is_err());
+    }
+
+    #[test]
     fn marks_after_a_restart_are_not_checked() {
         let c = compiled();
         let (start, exit) = (mark(&c, "main i0 (start)"), mark(&c, "$tests::exit_with"));
         let mut observation = run(vec![at(start, 100, 0, 0), at(exit, 200 + PIECE, 0, 0)]);
         observation.restarts.push(Restart { cycle: 150, alarm: None });
-        assert!(check(&c, &observation).is_ok());
+        let measured = check(&c, &observation).unwrap();
+        // Cut short by the restart: within its bound, but no measure.
+        assert!(measured.segments.is_empty());
+        assert_eq!(measured.cut_short.values().copied().collect::<Vec<_>>(), [0]);
+        assert!(measured.restart_only.is_empty());
+    }
+
+    #[test]
+    fn a_start_reached_only_after_a_restart_is_listed() {
+        let c = compiled();
+        let start = mark(&c, "main i0 (start)");
+        let mut observation = run(vec![at(start, 200, 0, 0)]);
+        observation.restarts.push(Restart { cycle: 150, alarm: None });
+        let measured = check(&c, &observation).unwrap();
+        assert!(measured.segments.is_empty() && measured.cut_short.is_empty());
+        assert_eq!(measured.restart_only.len(), 1);
+    }
+
+    /// A goto's stretch: `INHINT`, `OWNWORD` (21), `SAVE` (47 and the code to `SWRETURN`),
+    /// `SWRETURN` (37) to the entry's `OWNWORD` (21) and `RELINT`.
+    const GOTO: &str = "
+state main () {
+    goto other(x: 3);
+}
+
+state other (x: int) {
+    $tests::exit_with(value: x);
+    done;
+}
+";
+
+    /// Each mark of `GOTO`'s stretch in the order a run reaches them, with each piece's bound,
+    /// and `other`'s start.
+    fn stretch(c: &Compilation) -> Vec<(u32, u64)> {
+        let names = [
+            "main i0.bb0.checkpoint (start, INHINT)",
+            "main i0.bb0.checkpoint+1 (OWNWORD call)",
+            "main i0.bb0.checkpoint+2 (OWNWORD return)",
+            "main i0.bb0.checkpoint+3 (SAVE call)",
+            "main i0.bb0.save+4 (SWRETURN call)",
+            "main i0.bb0.checkpoint+4 (OWNWORD call)",
+            "main i0.bb0.checkpoint+5 (OWNWORD return, RELINT)",
+            "other i1 (start)",
+        ];
+        let ids: Vec<u32> = names.iter().map(|n| mark(c, n)).collect();
+        let pieces = &c.timing().unwrap().pieces;
+        let mut out = vec![(ids[0], 0)];
+        for w in ids.windows(2) {
+            let key = (MarkId::new(w[0] as usize), MarkId::new(w[1] as usize));
+            out.push((w[1], pieces[&key].get()));
+        }
+        out
+    }
+
+    /// A run through `stretch`, each piece at its bound, interrupts allowed outside the stretch,
+    /// with `change` made to the `i`th mark.
+    fn through(c: &Compilation, i: usize, change: impl Fn(Mark) -> Mark) -> Observation {
+        let marks = stretch(c);
+        let mut cycle = 100;
+        let mut out = Vec::new();
+        for (k, &(id, piece)) in marks.iter().enumerate() {
+            cycle += piece;
+            let mark = Mark {
+                interrupts_allowed: k == 0 || k == marks.len() - 1,
+                ..at(id, cycle, 0, 0)
+            };
+            out.push(if k == i { change(mark) } else { mark });
+        }
+        run(out)
+    }
+
+    fn goto(wcet_mutation: Option<compiler::analysis::wcet::Mutation>) -> Compilation {
+        crate::compile_source(
+            "main.moon",
+            GOTO,
+            crate::Options {
+                poison: true,
+                wcet_mutation,
+                ..crate::Options::default()
+            },
+        )
+    }
+
+    #[test]
+    fn a_stretch_is_timed_from_its_inhint_to_its_relint() {
+        let c = goto(None);
+        let marks = stretch(&c);
+        let time: u64 = marks[1..marks.len() - 1].iter().map(|(_, p)| p).sum();
+        let measured = check(&c, &through(&c, usize::MAX, |m| m)).unwrap();
+        assert_eq!(measured.stretches.values().copied().collect::<Vec<_>>(), [time]);
+        // With its calls free the bound is under the pieces' sum, which the stretch's time is.
+        let free = goto(Some(compiler::analysis::wcet::Mutation::FreeInhibitedCalls));
+        let err = check(&free, &through(&free, usize::MAX, |m| m)).unwrap_err();
+        assert!(
+            err.starts_with(&format!(
+                "stretch from main i0.bb0.checkpoint (start, INHINT): measured {time} > static "
+            )),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_stretch_holds_interrupts_off_and_none_runs_in_it() {
+        let c = goto(None);
+        assert_eq!(
+            check(
+                &c,
+                &through(&c, 2, |m| Mark {
+                    interrupts_allowed: true,
+                    ..m
+                })
+            ),
+            Err(
+                "stretch from main i0.bb0.checkpoint (start, INHINT): interrupts allowed at main \
+                 i0.bb0.checkpoint+2 (OWNWORD return), after main i0.bb0.checkpoint+1 (OWNWORD call), \
+                 before its RELINT"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            check(&c, &through(&c, 3, |m| Mark { isr: 4, ..m })),
+            Err(
+                "stretch from main i0.bb0.checkpoint (start, INHINT): an interrupt ran inside it, before main \
+                 i0.bb0.checkpoint+3 (SAVE call)"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            check(&c, &through(&c, 3, |m| Mark { rupt: Some(5), ..m })),
+            Err(
+                "stretch from main i0.bb0.checkpoint (start, INHINT): another context ran at main \
+                 i0.bb0.checkpoint+3 (SAVE call), after main i0.bb0.checkpoint+2 (OWNWORD return), before \
+                 its RELINT"
+                    .to_string()
+            )
+        );
     }
 }

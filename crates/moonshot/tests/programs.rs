@@ -203,8 +203,8 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         (
             Mutation::TaskOverJob,
             "overlay_task_in_sub",
-            // Poisoned, SAMPLE's temporaries clobber MAIN's words and MAIN never ends.
-            "didn't reach EXIT",
+            // Poisoned, SAMPLE's temporaries and MAIN's share words: the count MAIN reports is wrong.
+            "TESTW1 = 0 (octal 00000), expected 20",
         ),
         (
             Mutation::JobOverJob,
@@ -867,7 +867,25 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeYield,
             "jobs_preempt",
-            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, SLEEPJOB return): measured 263 > static 0",
+            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 263 > static 0",
+            None,
+        ),
+        // The prelude's `MAIN.start`, which starts `main`: `INHINT`, then `OWNWORD`, `SAVE`,
+        // `SWRETURN` and `OWNWORD` to `RELINT`, free; only its 9 of code is left of the stretch's
+        // bound. Its pieces still count the calls, so only the stretch fails.
+        (
+            Wcet::FreeInhibitedCalls,
+            "goto_states",
+            "timing: stretch from MAIN.start i3.bb0.checkpoint (start, INHINT): measured 133 > static 9",
+            None,
+        ),
+        // `OWNWORD`'s return mark on its inline row data: the job comes back past it, to the next
+        // mark, a way the analysis never took that doesn't come in at a start.
+        (
+            Wcet::EarlyReturnMark(agc::runtime::Symbol::Ownword),
+            "goto_states",
+            "timing: unknown piece MAIN.start i3.bb0.checkpoint+1 (OWNWORD call) → MAIN.start i3.bb0.checkpoint+3 (SAVE call) \
+             (measured 23)",
             None,
         ),
         // `main`'s first `TC CLOCKNOW`, which the interface says costs 7.

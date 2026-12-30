@@ -310,12 +310,44 @@ const DIRTY: &[(&str, &str, &[&str])] = &[
         "hang",
         &["trace", "until-cycle 5000", "run"],
     ),
+    (
+        "a stop inside an interrupt with marks on",
+        "marks",
+        &[
+            "trace",
+            "mark-file marks.txt",
+            "mark-word CURWORD",
+            "marks on",
+            "break TOP",
+            "run",
+            "inject 15 21",
+            "delete",
+            "break KEYRUPT",
+            "cont",
+        ],
+    ),
 ];
 
-/// The run each yaAGC makes after the dirty one: traced, stopping at the first instruction and
-/// at every restart, to EXIT or 30000 MCTs.
+/// The marks each rope's runs log, in `marks.txt` beside it: where it starts, its `EXIT` and
+/// its `KEYRUPT` if it has one, and, in `marks.agc`, its loop's.
+fn mark_file(name: &str, dir: &Path) {
+    let mut labels = vec!["GOJAM", "EXIT"];
+    if matches!(name, "keys" | "marks") {
+        labels.push("KEYRUPT");
+    }
+    if name == "marks" {
+        labels.extend(["TOP", "M4", "M5", "M6"]);
+    }
+    let text: String = labels.iter().enumerate().map(|(i, label)| format!("{label} {i}\n")).collect();
+    std::fs::write(dir.join("marks.txt"), text).unwrap();
+}
+
+/// The run each yaAGC makes after the dirty one: traced and marked, stopping at the first
+/// instruction and at every restart, to EXIT or 30000 MCTs.
 const CLEAN: &[&str] = &[
     "trace",
+    "mark-file marks.txt",
+    "marks on",
     "break GOJAM",
     "break EXIT",
     "until-cycle 30000",
@@ -338,10 +370,11 @@ fn assert_same(what: &str, reused: &[String], fresh: &[String]) {
 }
 
 /// Patch 15, `reset`: after a run that ended in an alarm, a GOJAM, a key press, an interrupt
-/// pending, a stop inside an interrupt or a stop partway, with trace on, `reset` puts erasable,
-/// the channels, the interrupts, the registers and the cycle counts back exactly as a fresh yaAGC
-/// has them; and the traced run after it is the fresh yaAGC's: the same answers, the same state
-/// at its end and the same I/O log, instruction for instruction.
+/// pending, a stop inside an interrupt or a stop partway, with trace on, or inside an interrupt
+/// with marks on, `reset` puts erasable, the channels, the interrupts, the registers, the cycle
+/// counts and patch 19's marks and counts back exactly as a fresh yaAGC has them; and the traced,
+/// marked run after it is the fresh yaAGC's: the same answers, the same state at its end and the
+/// same I/O log, instruction for instruction and mark for mark.
 #[test]
 fn reset_matches_a_fresh_yaagc() {
     for (dirt, name, commands) in DIRTY {
@@ -351,6 +384,7 @@ fn reset_matches_a_fresh_yaagc() {
         let what = |when: &str| format!("{name}, reset after {dirt}: {when}");
         let dir = rope.path.parent().unwrap();
         let log = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        mark_file(name, dir);
         let start = |io_log: &str| {
             Debugger::start(&toolchain.yaagc, &rope.path, Some(&dir.join(io_log)), Duration::from_secs(30)).unwrap()
         };
@@ -371,6 +405,11 @@ fn reset_matches_a_fresh_yaagc() {
         reused.command("reset reused-after.log").unwrap();
         let (reused_log, fresh_log) = (log("reused.log"), log("fresh.log"));
         assert!(reused_log.contains(" @ "), "{}", what("the run is traced"));
+        assert!(
+            reused_log.lines().any(|l| l.starts_with("M ")),
+            "{}",
+            what("the run is marked")
+        );
         assert_same(&what("the I/O log"), &[reused_log], &[fresh_log]);
     }
 }

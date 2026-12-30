@@ -26,12 +26,7 @@ A timing aid: see docs/proposals/timing.md 5.1.
 
 --- a/yaAGC/agc_engine.c
 +++ b/yaAGC/agc_engine.c
-@@ -1,3 +1,4 @@
-+  // The cycle a breakpoint here reports: this call already counted the MCT it begins.
- /*
-  Copyright 2003-2005,2009,2016,2019 Ronald S. Burkey <info@sandroid.org>
-  
-@@ -523,7 +524,46 @@
+@@ -523,7 +523,47 @@
  // moonshot: the MCTs taken by incrementing the timers (TIME1 to TIME6), which CycleCounter
  // includes. `info cycles` reports both, so a test can time code without the timers' ticks.
  uint64_t TimerCycles = 0;
@@ -69,6 +64,7 @@ A timing aid: see docs/proposals/timing.md 5.1.
 +    return;
 +  if (MarkWord >= 0)
 +    Word = State->Erasable[MarkWord / 0400][MarkWord % 0400] & 077777;
++  // The cycle a breakpoint here reports: this call already counted the MCT it begins.
 +  fprintf (IoLog, "M %u " FORMAT_64U " " FORMAT_64U " " FORMAT_64U " %d %d %o %o\n",
 +	   MarkTable[Linear] - 1u, (unsigned long long) State->CycleCounter - 1,
 +	   (unsigned long long) StolenCycles, (unsigned long long) IsrCycles, State->InIsr,

@@ -44,7 +44,7 @@ state spin (i: int, sound: int, inside: int) {
             goto $tests::fail(code: 1);
         }
         $tests::set_raw(slot: 0, value: i - sound);
-        goto wait(for: 1cs) then goto check;
+        goto wait(for: 1cs) then goto check(polls: 1);
     }
     let ran: int = mix(n: i);
     var held: int = 0;
@@ -58,10 +58,14 @@ state spin (i: int, sound: int, inside: int) {
     goto spin(i: i + 1, sound: sound + held, inside: inside + seen);
 }
 
-// Polls until SAMPLE has disarmed, however late a restart has made it.
-state check () {
+// Polls until SAMPLE has disarmed, however late a restart has made it, and fails if it hasn't
+// in a second: SAMPLE's count went wrong.
+state check (polls: int) {
     if samples < 20 {
-        goto wait(for: 1cs) then goto check;
+        if polls >= 100 {
+            goto $tests::fail(code: 2);
+        }
+        goto wait(for: 1cs) then goto check(polls: polls + 1);
     }
     $tests::set_raw(slot: 1, value: samples as int);
     done;

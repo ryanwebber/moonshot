@@ -421,6 +421,12 @@ fn a_bound_one_short_of_the_code_is_a_compiler_bug() {
 }
 
 #[test]
+fn two_bounds_for_one_loop_is_a_compiler_bug() {
+    let errors = mutated(FOR, |main| main.loops.push(main.loops[0]));
+    assert_eq!(errors, ["LIR i0: two loops have their head at i0.bb1"]);
+}
+
+#[test]
 fn a_back_edge_with_no_bound_is_a_compiler_bug() {
     let errors = mutated(FOR, |main| main.loops.clear());
     assert_eq!(errors.len(), 1);
@@ -491,13 +497,14 @@ fn piece(c: &Compilation, from: MarkId, to: MarkId) -> Option<u64> {
     c.timing().unwrap().pieces.get(&(from, to)).map(|m| m.get())
 }
 
-/// `main`'s goto, cut at its marks: the start, each runtime call and where each comes back. The
-/// pieces are its segment's path, counted as in the test above, without the dispatch: `CAF; XCH;
-/// INHINT` 5, `OWNWORD` 21, `CAF` 2, `SAVE` and its routine 47 + 8, `SWRETURN` 37 back to the
-/// second `OWNWORD`, 21, then `RELINT; TCF` 2 to `second`'s start.
+/// `main`'s goto, cut at its marks: the start, its stretch's `INHINT` and `RELINT`, each runtime
+/// call and where each comes back. The pieces are its segment's path, counted as in the test
+/// above, without the dispatch: `CAF; XCH` 4, `INHINT` 1, `OWNWORD` 21, `CAF` 2, `SAVE` and its
+/// routine 47 + 8, `SWRETURN` 37 back to the second `OWNWORD`, 21, then `RELINT; TCF` 2 to
+/// `second`'s start.
 #[test]
 fn marks_cut_a_goto_into_pieces() {
-    use MarkKind::{Call, Return, Start};
+    use MarkKind::{Call, Inhibit, Relint, Return, Start};
     let c = compiled(SUB);
     let marks = marks_in(&c, "main");
     let kinds: Vec<_> = marks.iter().map(|(_, k)| k.clone()).collect();
@@ -505,24 +512,26 @@ fn marks_cut_a_goto_into_pieces() {
         kinds,
         [
             vec![Start],
+            vec![Inhibit],
             vec![Call(Symbol::Ownword)],
             vec![Return(Symbol::Ownword)],
             vec![Call(Symbol::Save)],
             vec![Call(Symbol::Ownword)],
-            vec![Return(Symbol::Ownword)],
+            vec![Return(Symbol::Ownword), Relint],
             vec![Call(Symbol::Swreturn)],
         ]
     );
     let m: Vec<MarkId> = marks.iter().map(|(id, _)| *id).collect();
     let second = marks_in(&c, "second")[0].0;
     let chain = [
-        (m[0], m[1], 5),
-        (m[1], m[2], 21),
-        (m[2], m[3], 2),
-        (m[3], m[6], 47 + 8),
-        (m[6], m[4], 37),
-        (m[4], m[5], 21),
-        (m[5], second, 2),
+        (m[0], m[1], 4),
+        (m[1], m[2], 1),
+        (m[2], m[3], 21),
+        (m[3], m[4], 2),
+        (m[4], m[7], 47 + 8),
+        (m[7], m[5], 37),
+        (m[5], m[6], 21),
+        (m[6], second, 2),
     ];
     for (from, to, mct) in chain {
         assert_eq!(piece(&c, from, to), Some(mct), "{from:?} to {to:?}");

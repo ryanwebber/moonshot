@@ -574,9 +574,11 @@ impl Emitter<'_> {
                     line(out, label.take().as_deref(), &text);
                 }
                 Item::Data(word) => {
+                    self.data_mark(out, instance, at);
                     line(out, label.take().as_deref(), &format!("OCT\t{:05o}", word.bits()));
                 }
                 Item::Cadr(routine) => {
+                    self.data_mark(out, instance, at);
                     let text = format!("CADR\t{}", self.label(routine));
                     line(out, label.take().as_deref(), &text);
                 }
@@ -585,6 +587,14 @@ impl Emitter<'_> {
         if let Some(label) = label {
             // A label with nothing after it still has to mark the place.
             line(out, Some(&label), Op::Noop.mnemonic());
+        }
+    }
+
+    /// A mark on a data word, which only [`Mutation::EarlyReturnMark`](crate::analysis::wcet::Mutation)
+    /// puts there: nothing runs it, so yaAGC never logs it.
+    fn data_mark(&self, out: &mut String, instance: InstanceId, item: usize) {
+        if let Some(mark) = self.marks.get(&At { instance, item }) {
+            line(out, Some(&mark.label()), "EQUALS");
         }
     }
 
