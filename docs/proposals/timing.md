@@ -1,8 +1,8 @@
 # Proposal: worst-case execution time on LIR, checked on yaAGC
 
-Status: **draft 3, 30 Dec 2026, for a focused check** (t:5a-wcet-per-task-job). Draft 1
-(7d524e8) had a full review (B1–B8), and draft 2 (1f7ef44) a re-review (C1–C8). Section 11 maps
-each item to where this draft handles it.
+Status: **draft 4, 30 Dec 2026** (t:5a-wcet-per-task-job). Draft 1 (7d524e8) had a full review
+(B1–B8), draft 2 (1f7ef44) a re-review (C1–C8), and draft 3 (e8264a4) a focused check (C7, C8,
+N1, N2 and five text fixes). Section 11 maps each item to where this draft handles it.
 
 Scope: Phase 5, step 5a (docs/implementation-plan.md): WCET per task, job segment and runtime
 routine, and the harness check that measured ≤ static. `@budget`, `@period`, `@deadline`, the load
@@ -110,10 +110,12 @@ a snapshot test.
 
 **The shapes.** A bound is checked against the exact shape MIR builds (mir_build.rs 573–680), and
 anything else fails:
-- **`for i in lo..=hi`** is bottom-tested and inclusive. The head is the body's entry, and the
-  bound is hi − lo back edges, so the head runs hi − lo + 1 times. The slot starts at the
-  constant lo, is stepped +1 once on the way to the latch, has no other write, and the latch
-  compares it with the constant hi.
+- **`for i in lo..=hi`** is bottom-tested and inclusive (mir_build.rs 573–614). The head is the
+  body's entry, and the order is body → latch → step → head: the latch compares the slot with
+  the constant hi and leaves when they're equal, and only then is the slot stepped +1 and the
+  back edge taken. In LIR that is `CAE s; AD −hi; EXTEND BZF exit; CAF 1; ADS s; TCF head`. The
+  slot starts at the constant lo and has no other write. So the bound is hi − lo back edges, and
+  the head runs hi − lo + 1 times.
 - **`while c bound N`**: the `left` counter starts at N and is decremented on every path to the back
   edge. Running out takes the ran-out exit. So there are at most N back edges.
 
@@ -200,7 +202,9 @@ and the segment goes on through it.
   So the walk goes forward from `RELINT`:
   - it skips those instructions and any where A may overflow;
   - "A may overflow" uses `may_overflow`, extended with a per-call interface fact,
-    `a_clean_on_return`, so a `TC OWNWORD` doesn't count as overflowing;
+    `a_clean_on_return`, so a `TC OWNWORD` doesn't count as overflowing. `may_overflow` is true at
+    every `Item::Data`, and every `TC OWNWORD` is followed by its inline `OCT N`, so the walk
+    skips a call's inline data words (it returns past them) rather than stopping at them;
   - the walk crosses Entry sinks.
 
   A call that releases instead (`SLEEPJOB`, `ALARM`, `CHKFAIL`, `RESUMEGO`, `CHANG1` and `OWNWORD`'s
@@ -228,7 +232,8 @@ Nothing parses `runtime/interface.moon` today. The contract is hard-coded in thr
 - resolve.rs's `$clock::now`.
 
 docs/runtime.md said "the compiler has the real parser"; this draft corrects it, and step 2
-rewrites it once the parser exists.
+rewrites it once the parser exists, with the same comment at crates/harness/tests/runtime.rs:159.
+The harness gains a dependency on the compiler crate to read the typed `Interface`.
 
 5a adds the parser as its own commit. It's a small recursive-descent parser over the syntax crate's
 lexer, in crates/compiler/src/interface.rs, because programs can't write `extern`. It produces:
@@ -451,14 +456,20 @@ The time of an interval:
 | first job mark in `PendingDispatch` | closes dispatch, from the last `CHANJOB`, charged as `Start::Dispatched` to that job |
 | `DUMMYJOB`, `IDLEGO` | idle: nobody is charged; `ADVAN` is never marked |
 | `OWNEND` after an open `Call(OWNWORD \| ENDOFJOB \| SLEEPJOB)` | closes that call's leave interval, which is checked (C4) |
-| `OWNEND` otherwise | the job was dropped (a stopped job's `OWNWORD`, `RSMEND`'s `OWNENDTC` in an interrupt's exit, which is charged to the interrupt): its open interval and segment are truncated |
-| `GOPROG` (4000), `ENEMA` | a restart: everything open is truncated, and checking stops |
+| `OWNEND` otherwise | the job was dropped (`RSMEND`'s `OWNENDTC` in an interrupt's exit, which is charged to the interrupt): its open interval and segment are truncated |
+| the run's first `GOPROG` | the power-up pass (GOJAM at 4000 → `GOPROG` → `POWERUP`): the run's start, not a restart. Tracking starts here |
+| a later `GOPROG`, or `ENEMA` | a restart: everything open is truncated, and checking stops |
 | `ABTRUN` | an abort's run, excluded |
 
 A truncated interval or segment is dropped and listed in the coverage file, not failed.
 
+**Unmeasured.** Two stretches of runtime code are counted in the static costs but never checked
+against a measurement: `OWNEND` → `CHANJOB` after a call's leave closes at `OWNEND` (about 6 MCT,
+inside the declared leave cost), and an interrupt's `exit_to_ownend` after `RESUME`. Both are
+listed as unmeasured in `Report.trusted`, with the interface's other trusted costs.
+
 **Restarts.** The rule is one rule:
-- every run is checked up to its first GOJAM, and nothing after it;
+- every run is checked up to its first GOJAM after power-up, and nothing after it;
 - the GOJAM sweep's disturbed runs send `marks off`, since their prefix is the undisturbed run's;
 - segments reached only after a restart are their own coverage category.
 
@@ -472,9 +483,11 @@ Three checks run per run:
 2. **Runtime.** Each call (`Call` to `Return`, or to `CHANJOB` or `OWNEND` when it leaves), each
    dispatch and each interrupt must take at most its declared cost, at the program's quantities.
 3. **Measures.** A context's intervals, summed from a measure's start to its end, must take at most
-   the static bound. A job-context stretch also needs `Δisr = 0` and `AllowInterrupt = 0` at every
-   mark from its `INHINT` up to its `Relint` mark. (A task runs inside T3RUPT, so its `isr`
-   moves.)
+   the static bound. A job-context stretch also needs `Δisr = 0` from its `Inhibit` mark to its
+   `Relint` mark, and `AllowInterrupt = 0` at every mark after the `Inhibit` mark, through the
+   `Relint` mark. Marks fire before their instruction runs, so the `Inhibit` mark itself still
+   logs `AllowInterrupt = 1` (yaAGC clears it when `INHINT` executes, agc_engine.c 2545). (A task
+   runs inside T3RUPT, so its `isr` moves.)
 
 Each failure names the measure, the two marks with their source spans, and measured and static.
 The harness keeps the largest measured time per piece and measure. A piece where that equals the
@@ -585,12 +598,12 @@ failing fails the test.
 
 | Mutation | Program, where | First failure |
 |---|---|---|
-| undercount one instruction (`CA` as 1) | `addition.moon`: `main`'s entry to `exit_with`'s entry, straight line, tight | `piece main.entry → $tests::exit_with.entry: measured N > static N−1` |
-| drop a loop's multiplier | `for_loop.moon`: `main` | `segment main: measured … > static …` |
+| undercount one instruction (`CAE` as 1) | `addition.moon`: `main`'s entry to `exit_with`'s entry, straight line, tight | `piece main.entry → $tests::exit_with.entry: measured 15 > static 13` |
+| drop a loop's multiplier | `for_loop.moon`: `main`, whose loops hold no marks | `piece main.entry → $tests::exit_with.entry: measured … > static …` |
 | leave out a sub's own cost | `function_call.moon`: `test`'s entry through its return to `exit_with`'s entry | `piece test.entry → $tests::exit_with.entry: measured 20 > static 9` |
-| no extra MCT on a falling-through `BZF` | `saturate_and_wrap.moon`: the `EXTEND BZF` before `TC LIMIT` in `saturate(d + d)` (TESTW8), which falls through | `piece … → LIMIT call: measured N > static N−1` |
+| no extra MCT on a falling-through `BZF` | `saturate_and_wrap.moon`: TESTW6's `EXTEND MP k6; EXTEND BZF i0.l10`, the first `BZF` that falls through | `piece Return(LIMIT) → Call(LIMIT)`: from the return after TESTW5 on the `l7` path to the `TC LIMIT` at `i0.l9`, measured N > static N−1 |
 | ignore `TS`'s skip | `saturate_and_wrap.moon`: `saturate(a + b)`'s `TS` skips its `TCF` into the first `TC LIMIT` | `unknown piece main.entry → LIMIT call` |
-| charge a yield nothing | `jobs_wait_their_turn.moon`: LOW yields at its loop head when HIGH wakes, is dispatched again, and finishes | `segment LOW.start: measured … > static …` |
+| charge a yield nothing | `jobs_wait_their_turn.moon`: the run's one yield, `main`'s `CCS NEWJOB; TC CHANG1` after MAIN.start's `JOBSTART`s (LOW outranks HIGH, so LOW never yields); the program's stale header is fixed with it | `segment main: measured … > static …` |
 | lower `CLOCKNOW`'s cost by one in the compiler's `Interface` | `goto_waits.moon`: `main`'s first `TC CLOCKNOW` | `call CLOCKNOW: measured N > declared N−1` |
 
 The mutation can't fail `the_interface_matches_the_runtime`, which measures the file. Lowering the
@@ -626,5 +639,8 @@ its loop's bound and count, and the README says how to see it.
 | C5 `Start::Dispatched`; dispatch from the last `CHANJOB`; idle | 2.5, 3.3 |
 | C6 several marks a place; CURJOB by `mark-word`; `PendingDispatch` | 2.2, 5.1, 5.3, 5.4 |
 | C7 mutations pinned from `--dump=lir` | 8 |
-| C8 the latest release; checks up to `RELINT` | 2.5, 5.4 |
+| C8 the latest release; checks up to `RELINT`; inline data after a call | 2.5, 5.4 |
+| N1 the power-up `GOPROG` starts a run | 5.3 |
+| N2 `AllowInterrupt` checked after the `Inhibit` mark | 5.4 |
+| the `for` shape; OWNEND rows and what is unmeasured; the harness comment and dependency | 2.3, 5.3, 3.1 |
 | Entry sinks, loop shapes, which build, the logging frame, restarts, yields, the pure refactor, `Op::cost`, T4RUPT/UPRUPT, exit sequences, the commit plan | 2.3, 2.6, 5.1, 5.3, 2.5, 2.1, 1, 3.2, 2.4, 5.6 |
