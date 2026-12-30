@@ -334,6 +334,69 @@ fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
     assert_eq!(woken.wcet, Mct::new(158 + 19 + 190));
 }
 
+/// `goto abort`: `INHINT` 1, `ABTSTAGE` 49 with its code word, `TCF ABTGO` 1. `ABTGO` leaves with no
+/// cost, so the stretch ends at its `TCF`, and counts.
+#[test]
+fn a_leave_with_no_cost_ends_its_stretch() {
+    let c = compiled(
+        "
+        state main () {
+            goto abort(alarm: 0o4001);
+        }
+        ",
+    );
+    let i = instance(&c, "main");
+    let stretch = c.timing().unwrap().stretches.iter().find(|s| s.start.instance == i).unwrap();
+    assert_eq!(stretch.wcet, Some(Mct::new(1 + 49 + 1)));
+    assert_eq!(stretch.worst, [code(1), call(Symbol::Abtstage, 49), code(1)]);
+}
+
+/// The graph is built with the interface the analysis is given: with `SLEEPJOB` one that leaves,
+/// main's segment ends there, and nothing wakes past it.
+#[test]
+fn the_graph_follows_the_interface_it_is_given() {
+    let c = compiled(
+        "
+        state main () {
+            @asm(effect: repeatable) TC SLEEPJOB;
+            $tests::exit_with(value: 1);
+            done;
+        }
+        ",
+    );
+    let sleeps = "interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],";
+    assert!(crate::interface::SOURCE.contains(sleeps));
+    let leaving = crate::interface::parse(&crate::interface::SOURCE.replace(sleeps, "pass: { t: AL }, leaves,")).unwrap();
+    let woken = |timing: &Timing| {
+        timing
+            .segments
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.kind,
+                    SegmentKind::State {
+                        how: Start::Woken(_),
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(woken(c.timing().unwrap()), 1);
+    let timing = analyse(c.lir().unwrap(), &leaving, None).unwrap();
+    assert_eq!(woken(&timing), 0);
+    let main = timing
+        .segments
+        .iter()
+        .find(|s| s.start.instance == instance(&c, "main"))
+        .unwrap();
+    assert!(
+        matches!(main.worst.last(), Some(WorstStep::Call(Symbol::Sleepjob, _))),
+        "{:?}",
+        main.worst
+    );
+}
+
 /// The LIR of `source`, with `change` made to `main`, analysed again.
 fn mutated(source: &str, change: impl FnOnce(&mut LirBody)) -> Vec<String> {
     let mut c = compiled(source);

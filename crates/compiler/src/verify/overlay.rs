@@ -260,7 +260,7 @@ struct Graph {
 impl Graph {
     /// [`flow::Graph`]'s, with each instruction's reads, writes and exchanges.
     fn build(lir: &Lir, owners: &Owners) -> Result<Graph, Vec<VerifyError>> {
-        let flow = flow::Graph::build(lir)?;
+        let flow = flow::Graph::build(lir, interface())?;
         let mut errors = Vec::new();
         let nodes = flow
             .nodes
@@ -398,7 +398,7 @@ fn effects(lir: &Lir, owners: &Owners, node: &mut Node, errors: &mut Vec<VerifyE
             if let Some(c) = interface().call(*s) {
                 node.reads.extend(c.reads.iter().map(|&r| reg(r)));
                 node.writes.extend(c.writes.iter().map(|&r| reg(r)));
-                node.yields = matches!(c.behaviour, Behaviour::Yields | Behaviour::Sleeps);
+                node.yields = matches!(c.behaviour, Behaviour::Yields(_) | Behaviour::Sleeps(_));
             }
         }
         (Op::Return, _) => node.reads.push(Q),

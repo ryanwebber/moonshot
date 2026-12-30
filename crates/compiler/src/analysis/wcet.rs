@@ -26,7 +26,7 @@ use syntax::{
 
 use crate::{
     hir::OnError,
-    interface::{Behaviour, Call, Cost, CostShape, Interface, Interrupts, Mct, Quantity, RuntimeCost},
+    interface::{Behaviour, Call, Cost, Interface, Interrupts, Mct, Quantity},
     lir::{
         Context, FrameSlot, InstanceId, Item, Label, Lir, LoopBound, Operand, Row, SlotRef, TaskRow,
         flow::{self, Edge, Graph, NodeId},
@@ -230,27 +230,11 @@ pub enum Mutation {
 /// costs `interface` declares, or why some loop can't be bounded.
 /// `mutation` makes the bounds wrong on purpose, for tests.
 pub fn analyse(lir: &Lir, interface: &Interface, mutation: Option<Mutation>) -> Result<Timing, Vec<VerifyError>> {
-    let graph = Graph::build(lir)?;
+    let graph = Graph::build(lir, interface)?;
     let mut a = Analysis::new(lir, interface, &graph);
     a.mutation = mutation;
     let timing = a.run();
     if a.errors.is_empty() { Ok(timing) } else { Err(a.errors) }
-}
-
-/// Which part of a runtime cost: the whole, or the part with interrupts inhibited.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Part {
-    Path,
-    Inhibited,
-}
-
-impl Part {
-    fn of(self, cost: &RuntimeCost) -> &Cost {
-        match self {
-            Part::Path => &cost.path,
-            Part::Inhibited => &cost.inhibited,
-        }
-    }
 }
 
 /// A path's cost, and its steps.
@@ -381,7 +365,7 @@ impl<'a> Analysis<'a> {
             errors: Vec::new(),
             mutation: None,
         };
-        let cost = interface.dispatch().path.clone();
+        let cost = interface.dispatch().clone();
         let at = a.at(&cost);
         a.dispatch = (cost, at);
         a
@@ -592,12 +576,12 @@ impl<'a> Analysis<'a> {
             .succ
             .iter()
             .filter(|&&(_, e)| {
-                !matches!(e, Edge::Call(s) if self.interface.call(s).is_some_and(|c| c.behaviour == Behaviour::Sleeps))
+                !matches!(e, Edge::Call(s) if self.interface.call(s).is_some_and(|c| matches!(c.behaviour, Behaviour::Sleeps(_))))
             })
             .filter(|&&(_, e)| {
                 !(matches!(e, Edge::Skip(_)) && self.mutation == Some(Mutation::NoTsSkip) && self.insn(n).0 == Op::Ts)
             })
-            .map(|&(v, e)| (v, base.clone().then(&self.edge(e, Part::Path)).mct))
+            .map(|&(v, e)| (v, base.clone().then(&self.edge(e)).mct))
             .collect()
     }
 
@@ -734,7 +718,7 @@ impl<'a> Analysis<'a> {
     fn code(&self, n: NodeId) -> Path {
         let (op, _) = self.insn(n);
         match (self.call(n), self.mutation) {
-            (Some((_, c)), _) if c.cost.is_some() => Path::default(),
+            (Some((_, c)), _) if c.behaviour.cost().is_some() => Path::default(),
             (_, Some(Mutation::CaeCostsOne)) if op == Op::Cae => Path::code(1),
             (_, Some(Mutation::NoSubCode)) if self.lir.instances[self.graph.nodes[n].instance].kind == BodyKind::Sub => {
                 Path::default()
@@ -743,41 +727,52 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// What call `s` costs when it comes back, or for one that leaves, to the scheduler.
-    fn cost(&self, s: Symbol, part: Part) -> Mct {
-        let cost = match self.interface.call(s).and_then(|c| c.cost.as_ref()) {
-            Some(CostShape::Call(cost) | CostShape::ReturnsOrLeaves { ret: cost, .. }) => self.at(part.of(cost)),
-            None => Mct::new(0),
-        };
+    /// The interface's entry for runtime routine `s`: every one has one.
+    fn entry(&self, s: Symbol) -> &'a Call {
+        self.interface
+            .call(s)
+            .unwrap_or_else(|| panic!("compiler bug: {s:?} has no entry in the interface"))
+    }
+
+    /// What call `s` costs when it comes back, or for one that leaves, to the scheduler. One that
+    /// leaves with no cost costs nothing past its `TC`, which `code` charges.
+    fn cost(&self, s: Symbol) -> Mct {
+        let cost = self.entry(s).behaviour.cost().map_or(Mct::new(0), |c| self.at(c));
+        self.cheapened(s, cost)
+    }
+
+    /// What call `s` costs to the scheduler when it leaves: for one that returns or leaves, its
+    /// leave; for any other, its cost.
+    fn leave_cost(&self, s: Symbol) -> Mct {
+        match &self.entry(s).behaviour {
+            Behaviour::ReturnsOrLeaves { leave, .. } => self.cheapened(s, self.at(leave)),
+            _ => self.cost(s),
+        }
+    }
+
+    fn cheapened(&self, s: Symbol, cost: Mct) -> Mct {
         match self.mutation {
             Some(Mutation::Cheaper(cheaper)) if cheaper == s => Mct::new(cost.get().saturating_sub(1)),
             _ => cost,
         }
     }
 
-    fn leave_cost(&self, s: Symbol, part: Part) -> Mct {
-        match self.interface.call(s).and_then(|c| c.cost.as_ref()) {
-            Some(CostShape::ReturnsOrLeaves { leave, .. }) => self.at(part.of(leave)),
-            _ => self.cost(s, part),
-        }
-    }
-
-    fn dispatch(&self, part: Part) -> Mct {
-        self.at(Part::of(part, self.interface.dispatch()))
+    fn dispatch(&self) -> Mct {
+        self.dispatch.1
     }
 
     /// What taking edge `e` costs beyond its instruction.
-    fn edge(&self, e: Edge, part: Part) -> Path {
-        let call = |s| Path::default().with(WorstStep::Call(s, self.cost(s, part)));
+    fn edge(&self, e: Edge) -> Path {
+        let call = |s| Path::default().with(WorstStep::Call(s, self.cost(s)));
         match e {
             Edge::Next | Edge::Jump | Edge::Skip(_) => Path::default(),
             Edge::NotTaken if self.mutation == Some(Mutation::NoFallThrough) => Path::default(),
             Edge::NotTaken => Path::code(1),
             Edge::Save => call(Symbol::Save),
             Edge::Saved => call(Symbol::Swreturn),
-            Edge::Call(s) => match self.interface.call(s).map(|c| c.behaviour) {
-                Some(Behaviour::Yields) if self.mutation == Some(Mutation::FreeYield) => Path::default(),
-                Some(Behaviour::Yields) => call(s).with(WorstStep::Dispatch(self.dispatch(part))),
+            Edge::Call(s) => match self.interface.call(s).map(|c| &c.behaviour) {
+                Some(Behaviour::Yields(_)) if self.mutation == Some(Mutation::FreeYield) => Path::default(),
+                Some(Behaviour::Yields(_)) => call(s).with(WorstStep::Dispatch(self.dispatch())),
                 _ => call(s),
             },
         }
@@ -854,27 +849,27 @@ impl<'a> Analysis<'a> {
         let call = self.call(n);
         let mut ends_here = |s: Symbol, cost: Mct| out.push((None, base.clone().with(WorstStep::Call(s, cost))));
         if let Some((s, c)) = call {
-            match c.behaviour {
-                Behaviour::Leaves if c.cost.is_some() => ends_here(s, self.cost(s, Part::Path)),
-                Behaviour::Leaves => out.push((None, base.clone())),
-                Behaviour::ReturnsOrLeaves => ends_here(s, self.leave_cost(s, Part::Path)),
-                Behaviour::Sleeps => ends_here(s, self.cost(s, Part::Path)),
-                Behaviour::DependsOnError if !self.continues(root) => ends_here(s, self.cost(s, Part::Path)),
+            match &c.behaviour {
+                Behaviour::Leaves(Some(_)) => ends_here(s, self.cost(s)),
+                Behaviour::Leaves(None) => out.push((None, base.clone())),
+                Behaviour::ReturnsOrLeaves { .. } => ends_here(s, self.leave_cost(s)),
+                Behaviour::Sleeps(_) => ends_here(s, self.cost(s)),
+                Behaviour::DependsOnError(_) if !self.continues(root) => ends_here(s, self.cost(s)),
                 _ => {}
             }
         }
         for &(v, e) in &self.graph.nodes[n].succ {
             if let Edge::Call(s) = e {
-                match self.interface.call(s).map(|c| c.behaviour) {
-                    Some(Behaviour::Sleeps) => {
+                match self.interface.call(s).map(|c| &c.behaviour) {
+                    Some(Behaviour::Sleeps(_)) => {
                         woken.push((v, s));
                         continue;
                     }
-                    Some(Behaviour::DependsOnError) if !self.continues(root) => continue,
+                    Some(Behaviour::DependsOnError(_)) if !self.continues(root) => continue,
                     _ => {}
                 }
             }
-            let path = base.clone().then(&self.edge(e, Part::Path));
+            let path = base.clone().then(&self.edge(e));
             let to = (!self.returns_from(root, n) && !self.sinks.contains(&v)).then_some(v);
             out.push((to, path));
         }
@@ -1193,7 +1188,7 @@ impl<'a> Analysis<'a> {
         let release_in = |s: Symbol, cost: Mct, dispatch: bool| {
             let path = base.clone().with(WorstStep::Call(s, cost));
             Release::At(if dispatch {
-                path.with(WorstStep::Dispatch(self.dispatch(Part::Inhibited)))
+                path.with(WorstStep::Dispatch(self.dispatch()))
             } else {
                 path
             })
@@ -1201,19 +1196,20 @@ impl<'a> Analysis<'a> {
         let mut best: Option<Release> = None;
         let mut goes_on = true;
         if let Some((s, c)) = call {
-            let ends = match c.behaviour {
-                Behaviour::Leaves if c.cost.is_none() => Some(Release::Never),
-                Behaviour::Leaves | Behaviour::Yields | Behaviour::Sleeps => {
-                    Some(release_in(s, self.cost(s, Part::Inhibited), true))
+            let ends = match &c.behaviour {
+                // Past a leave with no cost nothing is a job's: the stretch ends at its `TC`.
+                Behaviour::Leaves(None) => Some(Release::At(base.clone())),
+                Behaviour::Leaves(Some(_)) | Behaviour::Yields(_) | Behaviour::Sleeps(_) => {
+                    Some(release_in(s, self.cost(s), true))
                 }
-                _ if c.interrupts == Some(Interrupts::Releases) => Some(release_in(s, self.cost(s, Part::Inhibited), false)),
+                _ if c.interrupts == Some(Interrupts::Releases) => Some(release_in(s, self.cost(s), false)),
                 _ => None,
             };
             if let Some(end) = ends {
                 best = Some(end);
                 goes_on = false;
-            } else if c.behaviour == Behaviour::ReturnsOrLeaves {
-                best = Some(release_in(s, self.leave_cost(s, Part::Inhibited), true));
+            } else if matches!(c.behaviour, Behaviour::ReturnsOrLeaves { .. }) {
+                best = Some(release_in(s, self.leave_cost(s), true));
             }
         }
         if goes_on {
@@ -1229,7 +1225,7 @@ impl<'a> Analysis<'a> {
             // Where a returning call may take an interrupt itself, it is the end.
             let lets_in = call.is_some_and(|(_, c)| c.interrupts == Some(Interrupts::Any));
             for &(v, e) in &self.graph.nodes[n].succ {
-                let here = base.clone().then(&self.edge(e, Part::Inhibited));
+                let here = base.clone().then(&self.edge(e));
                 let release = if phase == Phase::Released && !matches!(op, Op::Inhint | Op::Relint) && (clean_after || lets_in) {
                     Release::At(here)
                 } else {
@@ -1272,11 +1268,10 @@ impl<'a> Analysis<'a> {
             .calls()
             .filter(|c| used.contains(&c.symbol))
             .filter_map(|c| {
-                let (cost, leave) = match c.cost.as_ref()? {
-                    CostShape::Call(cost) => (cost.path.clone(), None),
-                    CostShape::ReturnsOrLeaves { ret, leave } => {
-                        (ret.path.clone(), Some((leave.path.clone(), self.at(&leave.path))))
-                    }
+                let cost = c.behaviour.cost()?.clone();
+                let leave = match &c.behaviour {
+                    Behaviour::ReturnsOrLeaves { leave, .. } => Some((leave.clone(), self.at(leave))),
+                    _ => None,
                 };
                 Some(CallCost {
                     symbol: c.symbol,

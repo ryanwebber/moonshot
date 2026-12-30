@@ -6,7 +6,7 @@
 use std::{collections::BTreeMap, fmt::Write, sync::OnceLock};
 
 use agc::runtime::Symbol;
-use compiler::interface::{Behaviour, Cost, CostShape, Mct, Quantity, interface};
+use compiler::interface::{Behaviour, Cost, Mct, Quantity, interface};
 use harness::{Observation, Oracle, Script, Toolchain, WorkDir, YaAgc, oracle::Hit};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -978,16 +978,15 @@ fn derive(probe: Probe, all: &BTreeMap<Size, Vec<Measured>>) -> Option<Cost> {
 fn declared(probe: Probe) -> Cost {
     let interface = interface();
     if probe == Probe::Dispatch {
-        return interface.dispatch().path.clone();
+        return interface.dispatch().clone();
     }
     let (Probe::Call(symbol) | Probe::Leave(symbol) | Probe::Entry(symbol)) = probe else {
         unreachable!()
     };
     let call = interface.call(symbol).unwrap_or_else(|| panic!("{symbol} has no entry"));
-    match (&call.cost, probe) {
-        (Some(CostShape::Call(cost)), _) => cost.path.clone(),
-        (Some(CostShape::ReturnsOrLeaves { ret, .. }), Probe::Call(_)) => ret.path.clone(),
-        (Some(CostShape::ReturnsOrLeaves { leave, .. }), Probe::Leave(_)) => leave.path.clone(),
+    match (&call.behaviour, probe) {
+        (Behaviour::ReturnsOrLeaves { leave, .. }, Probe::Leave(_)) => leave.clone(),
+        (b, _) if let Some(cost) = b.cost() => cost.clone(),
         _ => panic!("{probe:?} is measured, but interface.moon declares no cost for it"),
     }
 }
@@ -1048,12 +1047,12 @@ fn the_runtime_costs_what_the_interface_declares() {
     for call in interface().calls() {
         let measured = |probe| probes.contains(&probe);
         let symbol = call.symbol;
-        let ok = match (&call.cost, call.behaviour) {
-            (None, _) => true,
-            (Some(CostShape::ReturnsOrLeaves { .. }), _) => measured(Probe::Call(symbol)) && measured(Probe::Leave(symbol)),
-            (Some(_), Behaviour::Yields | Behaviour::Sleeps | Behaviour::Leaves) => measured(Probe::Leave(symbol)),
-            (Some(_), Behaviour::ContinuesToEntry) => measured(Probe::Entry(symbol)),
-            (Some(_), _) => measured(Probe::Call(symbol)),
+        let ok = match &call.behaviour {
+            Behaviour::Leaves(None) => true,
+            Behaviour::ReturnsOrLeaves { .. } => measured(Probe::Call(symbol)) && measured(Probe::Leave(symbol)),
+            Behaviour::Yields(_) | Behaviour::Sleeps(_) | Behaviour::Leaves(Some(_)) => measured(Probe::Leave(symbol)),
+            Behaviour::ContinuesToEntry(_) => measured(Probe::Entry(symbol)),
+            Behaviour::Returns(_) | Behaviour::DependsOnError(_) => measured(Probe::Call(symbol)),
         };
         assert!(ok, "{symbol} declares a cost, and nothing here measures it");
     }

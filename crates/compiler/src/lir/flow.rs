@@ -14,7 +14,7 @@ use agc::{arith::Words, isa::Op, runtime::Symbol};
 use syntax::index::IndexVec;
 
 use crate::{
-    interface::interface,
+    interface::Interface,
     lir::{FrameSlot, InstanceId, Item, Job, Label, Lir, Operand, Row, SlotRef},
     mir::BodyKind,
     verify::{VerifyError, Where},
@@ -226,11 +226,13 @@ struct Copy {
 
 impl Graph {
     /// The graph of `lir`'s code, or why it can't be followed: a jump to a label the body hasn't,
-    /// a skip into data or past the end, a call the runtime doesn't have.
-    pub fn build(lir: &Lir) -> Result<Graph, Vec<VerifyError>> {
+    /// a skip into data or past the end, a call the runtime doesn't have. Calls go on as `interface`
+    /// says.
+    pub fn build(lir: &Lir, interface: &Interface) -> Result<Graph, Vec<VerifyError>> {
         let codes: IndexVec<InstanceId, Code> = lir.instances.iter().map(|b| Code::new(&b.items)).collect();
         let mut b = Builder {
             lir,
+            interface,
             codes: &codes,
             copies: Vec::new(),
             ids: HashMap::new(),
@@ -266,6 +268,7 @@ impl Graph {
 
 struct Builder<'a> {
     lir: &'a Lir,
+    interface: &'a Interface,
     codes: &'a IndexVec<InstanceId, Code>,
     copies: Vec<Copy>,
     ids: HashMap<(usize, usize), NodeId>,
@@ -449,7 +452,7 @@ impl<'a> Builder<'a> {
                 }
             }
             (Op::Tcf, Operand::Runtime(s)) => {
-                if interface().call(*s).is_none_or(|c| c.behaviour.returns()) {
+                if self.interface.call(*s).is_none_or(|c| c.behaviour.returns()) {
                     self.fail(instance, format!("`TCF {s}`, which isn't an end"));
                 }
             }
@@ -482,7 +485,7 @@ impl<'a> Builder<'a> {
                 ),
             },
             (Op::Tc, Operand::Runtime(s)) => {
-                match interface().call(*s) {
+                match self.interface.call(*s) {
                     Some(c) => {
                         if c.behaviour.returns() {
                             let to = next(self);

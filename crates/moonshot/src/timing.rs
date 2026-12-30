@@ -182,7 +182,9 @@ impl Checker<'_> {
     /// Whether mark `a` is a runtime call that may not come back to the code after it.
     fn may_not_return(&self, a: MarkId) -> bool {
         self.kinds(a).iter().any(|k| match k {
-            MarkKind::Call(s) => interface().call(*s).is_none_or(|c| c.behaviour != Behaviour::Returns),
+            MarkKind::Call(s) => interface()
+                .call(*s)
+                .is_none_or(|c| !matches!(c.behaviour, Behaviour::Returns(_))),
             _ => false,
         })
     }
@@ -230,7 +232,13 @@ fn from_start(s: &Segment) -> u64 {
 fn yield_bound(timing: &Timing, a: MarkId) -> Option<u64> {
     let kinds = |id: MarkId| &timing.marks[id].kinds;
     let s = kinds(a).iter().find_map(|k| match k {
-        MarkKind::Call(s) if interface().call(*s).is_some_and(|c| c.behaviour == Behaviour::Yields) => Some(*s),
+        MarkKind::Call(s)
+            if interface()
+                .call(*s)
+                .is_some_and(|c| matches!(c.behaviour, Behaviour::Yields(_))) =>
+        {
+            Some(*s)
+        }
         _ => None,
     })?;
     timing

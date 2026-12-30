@@ -117,64 +117,50 @@ impl fmt::Display for Cost {
     }
 }
 
-/// A call's cost: the whole of it, and the part with interrupts inhibited, which is no more. The
-/// file gives one cost, so they are the same until 5b needs them apart.
+/// How control goes on after the call, and what getting there costs, from its calling `TC`: to the
+/// instruction after the calling sequence when it comes back, to the entry it reaches when it
+/// continues to one, or to the scheduler (`CHANJOB`) when it leaves the job or sleeps. A yield's
+/// cost is to its return, and the dispatch that brings the job back is the dispatch's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeCost {
-    pub path: Cost,
-    pub inhibited: Cost,
-}
-
-impl RuntimeCost {
-    fn of(cost: Cost) -> Self {
-        RuntimeCost {
-            inhibited: cost.clone(),
-            path: cost,
-        }
-    }
-}
-
-/// What a call costs, from its calling `TC`: to the instruction after the calling sequence when it
-/// returns, to the entry it reaches when it continues to one, or to the scheduler (`CHANJOB`) when
-/// it leaves the job or yields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CostShape {
-    Call(RuntimeCost),
-    /// `OWNWORD`'s: back past the calling sequence, or out of the job to the scheduler.
-    ReturnsOrLeaves {
-        ret: RuntimeCost,
-        leave: RuntimeCost,
-    },
-}
-
-/// How control goes on after the call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Behaviour {
     /// To the instruction after the calling sequence.
-    Returns,
+    Returns(Cost),
     /// There too, but the job gives way first and goes on when the scheduler picks it again.
-    Yields,
+    Yields(Cost),
     /// There too, but the job is out until a time: it goes on when its wake is due and the
     /// scheduler picks it (`SLEEPJOB`). The way back in is a dispatch, so it starts a segment.
-    Sleeps,
-    /// Never back: the job, the task or the program ends, or the computer restarts.
-    Leaves,
+    Sleeps(Cost),
+    /// Never back: the job, the task or the program ends, or the computer restarts. No cost where
+    /// nothing after it is a job's: a restart, or the end of the run.
+    Leaves(Option<Cost>),
     /// Back, or out of the job (`OWNWORD`).
-    ReturnsOrLeaves,
+    ReturnsOrLeaves { ret: Cost, leave: Cost },
     /// To an entry the compiler knows from what came before: a save's return, an exit's arm.
-    ContinuesToEntry,
+    ContinuesToEntry(Cost),
     /// Back, unless the running root's `on_error` says to stop (`CHKFAIL`).
-    DependsOnError,
+    DependsOnError(Cost),
 }
 
 impl Behaviour {
     /// Whether the call may come back past its calling sequence.
     #[must_use]
-    pub fn returns(self) -> bool {
-        matches!(
-            self,
-            Behaviour::Returns | Behaviour::Yields | Behaviour::Sleeps | Behaviour::ReturnsOrLeaves | Behaviour::DependsOnError
-        )
+    pub fn returns(&self) -> bool {
+        !matches!(self, Behaviour::Leaves(_) | Behaviour::ContinuesToEntry(_))
+    }
+
+    /// What the call costs to where it goes on: back past it, at an entry, or for one that
+    /// leaves, at the scheduler. `None` for one that leaves with no cost.
+    #[must_use]
+    pub fn cost(&self) -> Option<&Cost> {
+        match self {
+            Behaviour::Returns(cost)
+            | Behaviour::Yields(cost)
+            | Behaviour::Sleeps(cost)
+            | Behaviour::ContinuesToEntry(cost)
+            | Behaviour::DependsOnError(cost)
+            | Behaviour::ReturnsOrLeaves { ret: cost, .. } => Some(cost),
+            Behaviour::Leaves(cost) => cost.as_ref(),
+        }
     }
 }
 
@@ -257,8 +243,6 @@ pub struct Call {
     /// For an output, the erasable word or flag that holds the commanded value.
     pub latch: Option<String>,
     pub behaviour: Behaviour,
-    /// `None` only for one that leaves.
-    pub cost: Option<CostShape>,
     /// The registers it reads (its arguments) and writes (its result and what it loses), besides
     /// the Q every `TC` writes.
     pub reads: Vec<Reg>,
@@ -276,7 +260,7 @@ pub struct Call {
 pub struct Interface {
     calls: HashMap<Symbol, Call>,
     by_name: HashMap<Name, Symbol>,
-    dispatch: RuntimeCost,
+    dispatch: Cost,
 }
 
 impl Interface {
@@ -304,7 +288,7 @@ impl Interface {
     /// The scheduler's way into a job, from its last arrival at `CHANJOB` to the job's next
     /// instruction: `extern path dispatch`.
     #[must_use]
-    pub fn dispatch(&self) -> &RuntimeCost {
+    pub fn dispatch(&self) -> &Cost {
         &self.dispatch
     }
 }
@@ -472,7 +456,7 @@ impl<'t> Parser<'t> {
 
     /// `extern path dispatch { cost: … }`, runtime code no instruction calls, or `None` with nothing
     /// read when the next entry is another kind.
-    fn path(&mut self) -> Result<Option<RuntimeCost>, Error> {
+    fn path(&mut self) -> Result<Option<Cost>, Error> {
         let start = self.pos;
         if self.word() != Ok("extern") || self.word() != Ok("path") {
             self.pos = start;
@@ -486,7 +470,7 @@ impl<'t> Parser<'t> {
         let mut cost = None;
         for (field, value) in self.map()? {
             match (field, value) {
-                ("cost", Some(Value::Cost(c))) if cost.is_none() => cost = Some(RuntimeCost::of(c)),
+                ("cost", Some(Value::Cost(c))) if cost.is_none() => cost = Some(c),
                 ("cost", _) => return self.fail("`dispatch` takes one `cost`, `Nmct + …`"),
                 (field, _) => return self.fail(format!("`dispatch` has no field `{field}`")),
             }
@@ -570,7 +554,6 @@ impl<'t> Parser<'t> {
             symbol,
             latch: entry.latch.map(str::to_owned),
             behaviour: entry.behaviour,
-            cost: entry.cost,
             reads,
             writes,
             a_clean_on_return: entry.a_clean_on_return,
@@ -672,8 +655,8 @@ impl<'t> Parser<'t> {
 struct Entry<'t> {
     label: &'t str,
     latch: Option<&'t str>,
+    /// Set last, from how it goes on and its cost.
     behaviour: Behaviour,
-    cost: Option<CostShape>,
     writes: Vec<Reg>,
     a_clean_on_return: bool,
     contexts: Contexts,
@@ -688,8 +671,7 @@ impl<'t> Entry<'t> {
         let mut entry = Entry {
             label: "",
             latch: None,
-            behaviour: Behaviour::Returns,
-            cost: None,
+            behaviour: Behaviour::Leaves(None),
             writes: Vec::new(),
             a_clean_on_return: false,
             contexts: Some(Vec::new()),
@@ -700,6 +682,8 @@ impl<'t> Entry<'t> {
         };
         let mut seen = Vec::new();
         let mut contexts = false;
+        let mut how = None;
+        let mut cost = None;
         for (field, value) in fields {
             if seen.contains(&field) {
                 return Err(format!("`{field}` is given twice"));
@@ -717,23 +701,22 @@ impl<'t> Entry<'t> {
                 "inline2" => Ok(Place::Inline2),
                 _ => Err(format!("`{w}` isn't A, L, AL, inline or inline2")),
             };
-            let behaviour = match field {
-                "yields" => Some(Behaviour::Yields),
-                "sleeps" => Some(Behaviour::Sleeps),
-                "leaves" => Some(Behaviour::Leaves),
-                "returns_or_leaves" => Some(Behaviour::ReturnsOrLeaves),
-                "continues_to_entry" => Some(Behaviour::ContinuesToEntry),
-                "depends_on_error" => Some(Behaviour::DependsOnError),
-                _ => None,
-            };
-            if let Some(behaviour) = behaviour {
+            if [
+                "yields",
+                "sleeps",
+                "leaves",
+                "returns_or_leaves",
+                "continues_to_entry",
+                "depends_on_error",
+            ]
+            .contains(&field)
+            {
                 if value.is_some() {
                     return Err(format!("`{field}` takes no value"));
                 }
-                if entry.behaviour != Behaviour::Returns {
+                if how.replace(field).is_some() {
                     return Err(format!("`{field}` and another of how it goes on"));
                 }
-                entry.behaviour = behaviour;
                 continue;
             }
             match field {
@@ -742,13 +725,10 @@ impl<'t> Entry<'t> {
                 "a_clean_on_return" if value.is_none() => entry.a_clean_on_return = true,
                 "interp" if value.is_none() => entry.interp = true,
                 "cost" => {
-                    entry.cost = Some(match value {
-                        Some(Value::Cost(cost)) => CostShape::Call(RuntimeCost::of(cost)),
+                    cost = Some(match value {
+                        Some(Value::Cost(cost)) => (cost, None),
                         Some(Value::Map(map)) => match &map[..] {
-                            [("ret", Value::Cost(ret)), ("leave", Value::Cost(leave))] => CostShape::ReturnsOrLeaves {
-                                ret: RuntimeCost::of(ret.clone()),
-                                leave: RuntimeCost::of(leave.clone()),
-                            },
+                            [("ret", Value::Cost(ret)), ("leave", Value::Cost(leave))] => (ret.clone(), Some(leave.clone())),
                             _ => return Err("`cost` takes `{ ret: Nmct, leave: Nmct }`".to_string()),
                         },
                         _ => return Err("`cost` takes a cost, `Nmct`".to_string()),
@@ -815,18 +795,23 @@ impl<'t> Entry<'t> {
         if !contexts {
             return Err("it has no contexts".to_string());
         }
-        match (&entry.cost, entry.behaviour) {
-            (None, Behaviour::Leaves) => {}
-            (None, _) => return Err("it has no cost: only an entry that leaves may have none".to_string()),
-            (Some(CostShape::ReturnsOrLeaves { .. }), Behaviour::ReturnsOrLeaves) => {}
-            (Some(CostShape::ReturnsOrLeaves { .. }), _) => {
-                return Err("`{ ret, leave }` is the cost of one that returns or leaves".to_string());
-            }
-            (Some(CostShape::Call(_)), Behaviour::ReturnsOrLeaves) => {
+        entry.behaviour = match (how, cost) {
+            (Some("leaves"), None) => Behaviour::Leaves(None),
+            (_, None) => return Err("it has no cost: only an entry that leaves may have none".to_string()),
+            (Some("returns_or_leaves"), Some((ret, Some(leave)))) => Behaviour::ReturnsOrLeaves { ret, leave },
+            (Some("returns_or_leaves"), Some((_, None))) => {
                 return Err("one that returns or leaves costs `{ ret: Nmct, leave: Nmct }`".to_string());
             }
-            (Some(CostShape::Call(_)), _) => {}
-        }
+            (_, Some((_, Some(_)))) => {
+                return Err("`{ ret, leave }` is the cost of one that returns or leaves".to_string());
+            }
+            (None, Some((cost, None))) => Behaviour::Returns(cost),
+            (Some("yields"), Some((cost, None))) => Behaviour::Yields(cost),
+            (Some("sleeps"), Some((cost, None))) => Behaviour::Sleeps(cost),
+            (Some("leaves"), Some((cost, None))) => Behaviour::Leaves(Some(cost)),
+            (Some("continues_to_entry"), Some((cost, None))) => Behaviour::ContinuesToEntry(cost),
+            (Some(_), Some((cost, None))) => Behaviour::DependsOnError(cost),
+        };
         Ok(entry)
     }
 }
@@ -841,19 +826,20 @@ mod tests {
         let now = interface.named(Some("$clock"), "now").unwrap();
         assert_eq!(now.symbol, Symbol::Clocknow);
         assert_eq!(now.writes, [Reg::A, Reg::L]);
-        assert_eq!(
-            now.cost,
-            Some(CostShape::Call(RuntimeCost {
-                path: Cost::fixed(Mct(7)),
-                inhibited: Cost::fixed(Mct(7)),
-            }))
-        );
+        assert_eq!(now.behaviour, Behaviour::Returns(Cost::fixed(Mct(7))));
         let sleep = interface.call(Symbol::Sleepjob).unwrap();
         assert_eq!(
-            (sleep.behaviour, &sleep.reads[..], &sleep.writes[..]),
-            (Behaviour::Sleeps, &[Reg::A, Reg::L][..], &[Reg::A, Reg::L][..])
+            (
+                matches!(sleep.behaviour, Behaviour::Sleeps(_)),
+                &sleep.reads[..],
+                &sleep.writes[..]
+            ),
+            (true, &[Reg::A, Reg::L][..], &[Reg::A, Reg::L][..])
         );
-        assert_eq!(interface.call(Symbol::Ownword).unwrap().behaviour, Behaviour::ReturnsOrLeaves);
+        assert!(matches!(
+            interface.call(Symbol::Ownword).unwrap().behaviour,
+            Behaviour::ReturnsOrLeaves { .. }
+        ));
         assert!(interface.call(Symbol::Ownword).unwrap().a_clean_on_return);
         assert_eq!(interface.call(Symbol::Failreg).map(|c| c.symbol), None);
     }
@@ -868,18 +854,18 @@ mod tests {
         let interface =
             one("label: T5STOP, cost: 31mct + 24mct * jobs + 2mct * timers * timers + 1mct, contexts: any, interrupts: any,")
                 .unwrap();
-        let Some(CostShape::Call(cost)) = &interface.call(Symbol::T5stop).unwrap().cost else {
+        let Behaviour::Returns(cost) = &interface.call(Symbol::T5stop).unwrap().behaviour else {
             panic!()
         };
         assert_eq!(
-            cost.path,
+            *cost,
             Cost {
                 base: Mct(32),
                 terms: vec![(Quantity::Jobs, Mct(24))],
                 square: Some((Quantity::Timers, Mct(2))),
             }
         );
-        assert_eq!(cost.path.at(|q| if q == Quantity::Jobs { 2 } else { 3 }), Mct(32 + 48 + 18));
+        assert_eq!(cost.at(|q| if q == Quantity::Jobs { 2 } else { 3 }), Mct(32 + 48 + 18));
     }
 
     #[test]
@@ -960,6 +946,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text} was accepted"));
             assert!(error.message.contains(message), "{text}: {error}");
         }
-        assert_eq!(parse(SOURCE).unwrap().dispatch().path.at(|_| 3), Mct(98 + 180));
+        assert_eq!(parse(SOURCE).unwrap().dispatch().at(|_| 3), Mct(98 + 180));
     }
 }
