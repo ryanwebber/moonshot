@@ -202,7 +202,7 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         (
             Mutation::TaskOverJob,
             "overlay_task_in_sub",
-            "TESTW0 = 201 (octal 00311), expected 200",
+            "TESTW0 = -1 (octal 77776), expected 0",
         ),
         (
             Mutation::JobOverJob,
