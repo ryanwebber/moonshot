@@ -427,7 +427,10 @@ fn reset_starts_the_run_again() {
         };
         let (_, fresh_rope, _fresh_dir) = assemble(name).unwrap();
         let yaagc = YaAgc::new(toolchain);
-        let clean = Script::to_exit().point("EXIT").traced();
+        let clean = Script {
+            max_cycles: 30000,
+            ..Script::to_exit().point("EXIT").traced()
+        };
         let seen = |mut observation: Observation| {
             observation.transcript.clear();
             format!("{observation:#?}")

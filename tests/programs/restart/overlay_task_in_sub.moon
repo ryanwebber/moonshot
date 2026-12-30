@@ -1,7 +1,9 @@
 // A task's workspace is in a region of its own: SAMPLE pre-empts MAIN wherever MAIN is, inside
 // `mix` among the rest, and the temporaries SAMPLE writes take none of the words MAIN holds.
-// expect: TESTW0 = 40
-// expect: TESTW1 = 10
+// `mix` counts the samples taken while it ran, and `spin` fails unless that happened at least
+// once: each restart below shifts when SAMPLE runs, so each run checks it again.
+// expect: TESTW0 = 0
+// expect: TESTW1 = 20
 // restart-at: SAMPLE.run.body, hit 5
 // restart-at: SAMPLE.run.save, hit 7, after 4 cycles
 // restart-at: spin.save, hit 30, after 4 cycles
@@ -23,7 +25,7 @@ task SAMPLE (every: 1cs) {
         let g: int = f + 1;
         let h: int = g + 1;
         samples = saturate((h - 6) as Count);
-        if samples == 10 {
+        if samples == 20 {
             $core::disarm(SAMPLE);
         }
     }
@@ -31,26 +33,51 @@ task SAMPLE (every: 1cs) {
 
 state main () {
     $core::arm(SAMPLE, at: $clock::now());
-    goto spin(i: 0, acc: 0);
+    goto spin(i: 0, sound: 0, inside: 0);
 }
 
-state spin (i: int, acc: int) {
-    if i >= 40 {
-        $tests::set_raw(slot: 0, value: acc);
-        goto wait(for: 2cs) then goto check;
+// At least 40 calls, and on until SAMPLE has pre-empted one or disarmed. `sound` counts the calls
+// whose temporaries held, `inside` those SAMPLE pre-empted.
+state spin (i: int, sound: int, inside: int) {
+    if i >= 40 and (inside > 0 or samples == 20) {
+        if inside == 0 {
+            goto $tests::fail(code: 1);
+        }
+        $tests::set_raw(slot: 0, value: i - sound);
+        goto wait(for: 1cs) then goto check;
     }
-    let v: int = mix(n: i);
-    goto spin(i: i + 1, acc: acc + v);
+    let ran: int = mix(n: i);
+    var held: int = 0;
+    if ran >= 0 and ran <= 20 {
+        held = 1;
+    }
+    var seen: int = 0;
+    if ran > 0 {
+        seen = 1;
+    }
+    goto spin(i: i + 1, sound: sound + held, inside: inside + seen);
 }
 
+// Polls until SAMPLE has disarmed, however late a restart has made it.
 state check () {
+    if samples < 20 {
+        goto wait(for: 1cs) then goto check;
+    }
     $tests::set_raw(slot: 1, value: samples as int);
     done;
 }
 
-// 1, by way of two temporaries.
+// How many samples SAMPLE took while it ran, by way of temporaries that add up to nothing.
 sub mix(n: int) -> int {
-    let a: int = n + n + n;
-    let b: int = a - n - n;
-    return b - n + 1;
+    let before: int = samples as int;
+    let t0: int = n + n;
+    let t1: int = t0 + n - n;
+    let t2: int = t1 + n - n;
+    let t3: int = t2 + n - n;
+    let t4: int = t3 + n - n;
+    let t5: int = t4 + n - n;
+    let t6: int = t5 + n - n;
+    let t7: int = t6 + n - n;
+    let t8: int = t7 + n - n;
+    return t8 - n - n + (samples as int) - before;
 }

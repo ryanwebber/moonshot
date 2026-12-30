@@ -5,15 +5,15 @@
 //   - drops `@budget`, `@deadline`, `@load_limit` and `@background` (timing is phase 5).
 //   - reads the radar, the ROD switch and the throttle through test subs, where 16.5 has
 //     `$lr::velocity_z`, `$lm::rod_clicks` and `$dps::set_thrust` (bindings to hardware come
-//     later): `velocity_z` has no data for its first 8 samples, then 0.75 m/s; `rod_clicks`
+//     later): `velocity_z` has no data for its first 12 samples, then 0.75 m/s; `rod_clicks`
 //     reads a total that the task CREW counts up to 14, one click every 3 cs; `set_thrust` keeps
 //     the command in `thrust`, and `safe_thrust`, P66_SAFING's, in `safe`, since a `var` has one
 //     writer.
 //   - writes the no-data case as a statement `match` on a `var`: a block has no value.
 //   - declares ALM_RADAR_DATA_BAD.
-//   - runs READ_RADAR every 4 cs and `rod_hold` every 2 cs, not every 10 cs and 200 ms, so the
-//     sweep stays short, and adds the job CHECK, which stops P66's roots and passes once the
-//     throttle settles, so a run takes no longer than it must.
+//   - runs READ_RADAR every 4 cs and `rod_hold` every 8 cs, not every 10 cs and 200 ms, so the
+//     sweep stays short, and adds the job CHECK, which watches the throttle settle and stay through
+//     `rod_hold`'s next run, then stops P66's roots and passes.
 // The first cycles have no radar data, so each records ALM_RADAR_DATA_BAD: more than three, so
 // FAILREG's third code carries the 0o40000 bit. Then the clicks saturate the command at 1 m/s, and
 // the throttle settles where the law puts it for a 0.25 m/s error. Saturating takes 7 clicks after
@@ -30,7 +30,7 @@ type Cmd    = Rate in -10.0m/s .. 1.0m/s;
 type Accel  = sp<B4, m/s2>;
 type Thrust = sp<B16, N> in 4_500.0N .. 27_000.0N;
 type Count  = int in 0 .. 35;
-type Polls  = int in 0 .. 50;
+type Polls  = int in 0 .. 30;
 
 const CLICK:   sp<B0, m/s> = ~0.3048m/s;
 const INV_TAU: sp<B0, Hz>  = ~0.6667Hz;
@@ -46,7 +46,7 @@ var thrust: Thrust = 4_500.0N;    // ROD_GUIDANCE's, through set_thrust
 var safe: Thrust = 27_000.0N;     // P66_SAFING's, through safe_thrust
 
 sub velocity_z() -> Option<Rate> {
-    if samples < 8 {
+    if samples < 12 {
         samples = saturate((samples + 1) as Count);
         return None;
     }
@@ -90,26 +90,34 @@ state rod_hold (commanded: Cmd, clicks_seen: int) {
     let a   = saturate((err * INV_TAU) as Accel) + LUNAR_G;
     let thr = saturate((lm_mass * a) as Thrust);
     set_thrust(value: thr);
-    goto wait(for: 2cs) then goto rod_hold(commanded: cmd, clicks_seen: clicks);
+    goto wait(for: 8cs) then goto rod_hold(commanded: cmd, clicks_seen: clicks);
 }
 
 job CHECK(priority: 10) {
     state start () {
-        goto watch(polls: 0);
+        goto watch(polls: 0, steady: 0);
     }
 }
 
-// Every 2 cs, until the throttle settles where the law puts it: then P66's roots stop and the
-// test passes. It fails if that takes more than 50 polls, 1 s or more.
-state watch (polls: Polls) {
+// Every 3 cs, from before the radar has data: the throttle must settle where the law puts it,
+// within 30 polls, then stay there for 3 more: 9 cs, past `rod_hold`'s next run.
+state watch (polls: Polls, steady: Polls) {
     let a = saturate(((1.0m/s - 0.75m/s) * INV_TAU) as Accel) + LUNAR_G;
-    if thrust == saturate((lm_mass * a) as Thrust) {
+    let at_law = thrust == saturate((lm_mass * a) as Thrust);
+    if steady > 0 and not at_law {
+        goto $tests::fail(code: 2);
+    }
+    if steady == 4 {
         goto finish;
     }
-    if polls == 50 {
+    if polls == 30 {
         goto $tests::fail(code: 1);
     }
-    goto wait(for: 2cs) then goto watch(polls: saturate((polls + 1) as Polls));
+    var next: Polls = 0;
+    if at_law {
+        next = saturate((steady + 1) as Polls);
+    }
+    goto wait(for: 3cs) then goto watch(polls: saturate((polls + 1) as Polls), steady: next);
 }
 
 state finish () {
