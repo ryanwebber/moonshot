@@ -1,8 +1,8 @@
 # Proposal: worst-case execution time on LIR, checked on yaAGC
 
-Status: **draft 3, 30 Dec 2026, for a focused check** (t:5a-wcet-per-task-job). Draft 1 (7d524e8)
-had a full review (B1–B8), and draft 2 (1f7ef44) a re-review (C1–C8). Section 11 maps each item to
-where this draft handles it.
+Status: **draft 3, 30 Dec 2026, for a focused check** (t:5a-wcet-per-task-job). Draft 1
+(7d524e8) had a full review (B1–B8), and draft 2 (1f7ef44) a re-review (C1–C8). Section 11 maps
+each item to where this draft handles it.
 
 Scope: Phase 5, step 5a (docs/implementation-plan.md): WCET per task, job segment and runtime
 routine, and the harness check that measured ≤ static. `@budget`, `@period`, `@deadline`, the load
@@ -111,9 +111,9 @@ a snapshot test.
 **The shapes.** A bound is checked against the exact shape MIR builds (mir_build.rs 573–680), and
 anything else fails:
 - **`for i in lo..=hi`** is bottom-tested and inclusive. The head is the body's entry, and the
-  bound is hi − lo back edges, so the head runs hi − lo + 1 times. The slot starts at the constant
-  lo, is stepped +1 once on the way to the latch, has no other write, and the latch compares it
-  with the constant hi.
+  bound is hi − lo back edges, so the head runs hi − lo + 1 times. The slot starts at the
+  constant lo, is stepped +1 once on the way to the latch, has no other write, and the latch
+  compares it with the constant hi.
 - **`while c bound N`**: the `left` counter starts at N and is decremented on every path to the back
   edge. Running out takes the ran-out exit. So there are at most N back edges.
 
@@ -133,9 +133,9 @@ is a verifier error: an internal error, so no build.
 - calls inside a loop are weighted edges: the loop-head yield, `CHKFAIL`, `AGREE`, `LIMIT`,
   `CLOCKNOW`;
 - `INHINT`/`RELINT` and subs inside a loop collapse like other code;
-- a loop with head `h` and n back edges, entered at `h`, costs `n × iter + path(h → x)` to leave at
-  `x`. Here `iter` is the longest `h → h` cycle (inner loops already collapsed), and `path` includes
-  the head's last run;
+- a loop with head `h` and n back edges, entered at `h`, costs `n × iter + path(h → x)` to leave
+  at `x`. Here `iter` is the longest `h → h` cycle (inner loops already collapsed), and `path`
+  includes the head's last run;
 - the head runs n + 1 times, so a yield there is paid n + 1 times, and nested loops multiply.
 
 The worst path is data, `Vec<WorstStep>`: a run of instructions, a loop (count and `iter`), or a
@@ -159,8 +159,8 @@ RELINT; TCF next`. Its parts:
 
 **An exit** comes in two forms:
 - **with several sites**, it saves through an `INDEX`ed table, then `TC OWNWORD; DEC N;
-  TCF RESUMEGO` (lower.rs 2211–2221). It enters each routine in its own copy, so it costs the worst
-  site's. `RESUMEGO` is a call edge that runs into the arm's entry, where the segment ends;
+  TCF RESUMEGO` (lower.rs 2211–2221). It enters each routine in its own copy, so it costs the
+  worst site's. `RESUMEGO` is a call edge that runs into the arm's entry, where the segment ends;
 - **with a single site** (goto_waits' `wait`), it has no table and no `RESUMEGO`: a plain save,
   `RELINT; TCF arm`.
 
@@ -295,12 +295,14 @@ extern path dispatch {
     cost: { path: 31mct + 24mct * jobs, inhibited: 28mct + 24mct * jobs },
 }
 
-extern path idle { cost: { inhibited: 9mct + 20mct * jobs } }        // CHANJOB → DUMMYJOB's RELINT, ADVAN's walk, IDLEGO → CHANJOB
+// CHANJOB → DUMMYJOB's RELINT, ADVAN's walk, IDLEGO → CHANJOB
+extern path idle { cost: { inhibited: 9mct + 20mct * jobs } }
 
 extern interrupt T3RUPT {
     cost: 30mct,                                                     // way in, T3DONE, RESUME
-    per_due: { wake: 14mct, disarmed: 10mct, task: 22mct + 11mct * timers },   // task: T3TASK and TASKOVER's TMRLINK
-    exit_to_ownend: 9mct,                                            // RSMEND → OWNENDTC → OWNEND → CHANJOB
+    // task: T3TASK and TASKOVER's TMRLINK
+    per_due: { wake: 14mct, disarmed: 10mct, task: 22mct + 11mct * timers },
+    exit_to_ownend: 9mct,                              // RSMEND → OWNENDTC → OWNEND → CHANJOB
 }
 ```
 
@@ -439,8 +441,8 @@ It keeps the last mark per context, and an explicit **`PendingDispatch`** state.
 sets the new CURJOB before the job's first mark, so dispatch has to be tracked on its own.
 
 The time of an interval:
-- **a job's interval** `p → q` is `Δcycle − Δstolen − Δisr`, even when interrupted, and is exact at
-  every interrupt phase (0019's test);
+- **a job's interval** `p → q` is `Δcycle − Δstolen − Δisr`, even when interrupted, and is exact
+  at every interrupt phase (0019's test);
 - **an interrupt's** is `Δcycle − Δstolen`.
 
 | Label | Rule |
@@ -543,7 +545,7 @@ of differences, and runtime.md §5.
 ```
 timing (MCT; 1 MCT = 11.72 µs):
   job LOW
-    state start, dispatched     9,071 mct  (106 ms)   dispatch 79 + 3000 × 3 + 12 (CHANG1 3001 times)
+    state start, dispatched     9,071 mct  (106 ms)   dispatch 79 + 3000 × 3 + 12 (3001 CHANG1)
   job HIGH
     state start, dispatched        96 mct  (1.13 ms)
     state wait, after SLEEPJOB     88 mct  (1.03 ms)   dispatch 79 + save → stop_low
@@ -551,7 +553,8 @@ timing (MCT; 1 MCT = 11.72 µs):
   longest inhibited               203 mct  (2.38 ms)   READ_RADAR's run
   interrupts: T3RUPT 30 + per due entry · T4RUPT 41 · T5RUPT 37 · stub 12
   trusted:
-    runtime: CHANG1 23 · dispatch 31 + 24 × 3 jobs · OWNWORD 11, leaves 17 · SAVE 22 in, 11 out · …
+    runtime: CHANG1 23 · dispatch 31 + 24 × 3 jobs · OWNWORD 11, leaves 17
+             SAVE 22 in, 11 out · …
     ranges: 3 TS skips pruned (Fits), 1 CCS arm never taken
 ```
 
