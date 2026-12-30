@@ -251,45 +251,105 @@ fn trace_lists_each_instruction() {
     assert_eq!(stopped.cycles, from + 2, "a stop inside an instruction comes at the next one");
 }
 
-/// Patch 15, `reset`: a rope's runs after the first reuse its yaAGC, reset, and a run after one
-/// that pressed a key sees the program as a fresh yaAGC would.
-#[test]
-fn reset_starts_the_run_again() {
-    let Some((toolchain, rope, _dir)) = assemble("keys") else {
-        return;
-    };
-    let yaagc = YaAgc::new(toolchain);
-    let plain = Script::to_exit().read("KEYVAL").point("WROTE");
-    let pressed = plain.clone().at(
-        When::Point {
-            label: "WAIT".into(),
-            hit: 1,
-        },
-        Action::Inject {
-            channel: 0o15,
-            value: 0o21,
-        },
-    );
-    let seen = |observation: &Observation| {
-        format!(
-            "{:?}",
-            (
-                observation.exit,
-                observation.cycles,
-                &observation.hits,
-                &observation.io,
-                &observation.symbols
-            )
+/// What the debugger can show of the AGC: all of erasable (every bank, so the timers and
+/// counters), the I/O channels, the interrupt requests, the registers and the cycle counts.
+fn agc_state(debugger: &mut Debugger) -> Vec<String> {
+    debugger
+        .commands(&[
+            "x/2048xh 0",
+            "info channels",
+            "info interrupts",
+            "info all-registers",
+            "info cycles",
+        ])
+        .unwrap()
+}
+
+/// Runs that dirty what a reset must clear: one ends past a rupt lock alarm, one past a forced
+/// GOJAM, one past a key press. Each is (program, its debugger commands, the script that does
+/// the same through the harness).
+fn dirty_runs() -> Vec<(&'static str, Vec<&'static str>, Script)> {
+    let at = |label: &str, action| {
+        Script::to_exit().at(
+            When::Point {
+                label: label.into(),
+                hit: 1,
+            },
+            action,
         )
     };
-    let first = yaagc.run(&rope, &plain).unwrap();
-    let key = yaagc.run(&rope, &pressed).unwrap();
-    let again = yaagc.run(&rope, &plain).unwrap();
-    assert_eq!(
-        format!("{rope:?}").matches("1 idle yaAGCs").count(),
-        1,
-        "the runs share one yaAGC"
-    );
-    assert_ne!(seen(&key), seen(&first), "the key press shows");
-    assert_eq!(seen(&again), seen(&first));
+    vec![
+        ("hang", vec!["until-cycle 30000", "run"], Script::to_exit()),
+        (
+            "restart",
+            vec!["break READY", "run", "gojam", "delete", "until-cycle 3000", "cont"],
+            at("READY", Action::Gojam),
+        ),
+        (
+            "keys",
+            vec!["break WAIT", "run", "inject 15 21", "delete", "until-cycle 3000", "cont"],
+            at(
+                "WAIT",
+                Action::Inject {
+                    channel: 0o15,
+                    value: 0o21,
+                },
+            ),
+        ),
+    ]
+}
+
+/// Patch 15, `reset`: after a run that ended in an alarm, a GOJAM or a key press, `reset` puts
+/// erasable, the channels, the interrupts, the registers and the cycle counts back exactly as a
+/// fresh yaAGC has them.
+#[test]
+fn reset_restores_the_power_on_state() {
+    for (name, commands, _) in dirty_runs() {
+        let Some((toolchain, rope, _dir)) = assemble(name) else {
+            return;
+        };
+        let start = || Debugger::start(&toolchain.yaagc, &rope.path, None, Duration::from_secs(30)).unwrap();
+        let fresh = agc_state(&mut start());
+        let mut debugger = start();
+        debugger.commands(&commands).unwrap();
+        let dirty = agc_state(&mut debugger);
+        assert_ne!(dirty, fresh, "{name}: the run changed the AGC");
+        assert!(debugger.command("reset").unwrap().contains("Reset."));
+        let reset = agc_state(&mut debugger);
+        let lines = |answers: &[String]| answers.iter().flat_map(|a| a.lines()).map(str::to_owned).collect::<Vec<_>>();
+        let (reset, fresh) = (lines(&reset), lines(&fresh));
+        assert_eq!(reset.len(), fresh.len(), "{name}: after reset");
+        for (reset, fresh) in reset.iter().zip(&fresh) {
+            assert_eq!(reset, fresh, "{name}: after reset");
+        }
+    }
+}
+
+/// Patch 15, `reset`: a rope's runs after the first reuse its yaAGC, and a traced run after one
+/// that ended in an alarm, a GOJAM or a key press is the run a fresh yaAGC makes, instruction for
+/// instruction, with the same I/O, restarts, breakpoint hits and timer cycles.
+#[test]
+fn reset_starts_the_run_again() {
+    for (name, _, dirty) in dirty_runs() {
+        let Some((toolchain, rope, _dir)) = assemble(name) else {
+            return;
+        };
+        let (_, fresh_rope, _fresh_dir) = assemble(name).unwrap();
+        let yaagc = YaAgc::new(toolchain);
+        let clean = Script::to_exit().point("EXIT").traced();
+        let seen = |mut observation: Observation| {
+            observation.transcript.clear();
+            format!("{observation:?}")
+        };
+        let dirtied = seen(yaagc.run(&rope, &dirty).unwrap());
+        let reused = seen(yaagc.run(&rope, &clean).unwrap());
+        assert_eq!(
+            format!("{rope:?}").matches("1 idle yaAGCs").count(),
+            1,
+            "{name}: the runs share one yaAGC"
+        );
+        let fresh = seen(yaagc.run(&fresh_rope, &clean).unwrap());
+        assert_ne!(dirtied, fresh, "{name}: the first run differs");
+        assert_eq!(reused, fresh, "{name}: after reset");
+    }
 }
