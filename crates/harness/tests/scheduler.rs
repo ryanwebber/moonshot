@@ -641,9 +641,18 @@ fn a_gojam_in_an_escalation_in_a_select_still_stops_the_old_rows() {
 /// switches copy 6 words, so the 3s in the words after its slot stay.
 #[test]
 fn a_16_word_slot_keeps_the_core_set_across_a_switch() {
-    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &["SUM", "RAN2", "GSUM"]), &FAILREGS);
+    let script = read_all(
+        read_all(Script::to_exit().max_seconds(1.0), &["SUM", "RAN2", "GSUM"]),
+        &FAILREGS,
+    );
     let Some(observation) = run("jobs-core", &script) else {
         return;
     };
-    ended_with(&observation, 0, &[("RAN2", 1..=1), ("SUM", 50..=50), ("GSUM", 30..=30)], [0, 0, 0]).unwrap();
+    ended_with(
+        &observation,
+        0,
+        &[("RAN2", 1..=1), ("SUM", 50..=50), ("GSUM", 30..=30)],
+        [0, 0, 0],
+    )
+    .unwrap();
 }
