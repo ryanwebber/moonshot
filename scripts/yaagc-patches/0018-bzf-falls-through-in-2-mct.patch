@@ -1,0 +1,48 @@
+yaAGC: a BZF or BZMF that falls through takes 2 MCT.
+
+On the AGC a BZF or BZMF that jumps takes 1 MCT and one that falls
+through takes 2. yaAGC's ExtracodeTiming has 0 extra for both, and the
+comment that says the extra cycle is added after the instruction is
+stale: nothing adds it. So every fall-through ran a cycle short, and the
+costs the harness measured were short by one for each.
+
+This adds the cycle where the instruction falls through, as ExtraDelay,
+which the next call of agc_engine spends. The timers' own MCTs (0008's
+TimerCycles) are counted as before, so code cycles include it.
+
+A timing fix: see docs/proposals/timing.md 5.1.
+
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -2523,9 +2523,8 @@
+     }
+ 
+   // Add delay for multi-MCT instructions.  Works for all instructions 
+-  // except EDRUPT, BZF, and BZMF.  For BZF and BZMF, an extra cycle is added
+-  // AFTER executing the instruction -- not because it's more logically
+-  // correct, just because it's easier. EDRUPT's timing is handled with
++  // except EDRUPT, BZF, and BZMF.  A BZF or BZMF that falls through adds its
++  // extra cycle when it executes (moonshot). EDRUPT's timing is handled with
+   // the interrupt logic.
+   if (!State->PendFlag)
+     {
+@@ -3197,6 +3196,9 @@
+ 	  State->NextZ = Address12;
+           JustTookBZF = 1;
+ 	}
++      else
++        // moonshot: one that falls through takes 2 MCT, one more than a jump.
++        State->ExtraDelay++;
+       break;
+       case 0120:			// MSU
+       case 0121:
+@@ -3396,6 +3398,9 @@
+ 	  State->NextZ = Address12;
+           JustTookBZMF = 1;
+ 	}
++      else
++        // moonshot: one that falls through takes 2 MCT, one more than a jump.
++        State->ExtraDelay++;
+       break;
+       case 0170:			// MP
+       case 0171:

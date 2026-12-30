@@ -470,3 +470,25 @@ fn a_run_reuses_only_its_own_yaagc() {
     YaAgc::new(toolchain).run(&rope, &Script::to_exit()).unwrap();
     assert!(idle().contains("2 idle yaAGCs"), "{}", idle());
 }
+
+/// Patch 18: a `BZF` or `BZMF` that jumps takes 1 MCT, and one that falls through 2. With its
+/// `EXTEND`, 2 and 3.
+#[test]
+fn a_branch_that_falls_through_takes_one_more() {
+    let labels = ["BZFJ", "BZFJT", "BZFF", "BZFFT", "BZMFJ", "BZMFJT", "BZMFF", "BZMFFT"];
+    let script = labels.iter().fold(Script::to_exit(), |script, label| script.point(*label));
+    let Some(observation) = run("branches", &script) else { return };
+    for (from, to, mct) in [
+        ("BZFJ", "BZFJT", 2),
+        ("BZFF", "BZFFT", 3),
+        ("BZMFJ", "BZMFJT", 2),
+        ("BZMFF", "BZMFFT", 3),
+    ] {
+        assert_eq!(
+            observation.cycles_between(from, to),
+            Some(mct),
+            "{from} to {to}: {observation:#?}"
+        );
+    }
+    assert!(observation.exit.is_some(), "{observation:#?}");
+}

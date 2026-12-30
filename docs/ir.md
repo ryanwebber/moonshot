@@ -807,9 +807,9 @@ recording the code.
 | Operation | `wrap` | fits (checked or `saturate`) | fails, `saturate` | fails, checked |
 |---|---|---|---|---|
 | `sp` `+` | 8 | 7 | 18 | 69 |
-| `dp` `+` | 39 | 41 | 54 | 105 |
+| `dp` `+` | 39 | 41 | 55 | 106 |
 | `/` (to `sp<B3>`) | — | 43 | 20 (by zero) | 71 (by zero), 120 (quotient) |
-| narrowing `as` | — | 11 | 21 | 72 |
+| narrowing `as` | — | 11 | 22 | 73 |
 
 With the check proven unnecessary (the `PROVEN` table, on ranged operands such as
 `Tiny = int in 0..7`): an `sp` `+` costs 6, a `dp` `+` 39 (the `wrap` cost), a narrowing `as` 8,
@@ -817,7 +817,7 @@ and a `/` to `sp<B3>` 27. An `int / int` quotient always fits, so `(a / b) as in
 zero test, at 30.
 
 The intrinsics, measured the same way: `clamp` on `int`s costs 18 MCT when the value is between
-its ends, 19 below and 22 above. A `check` that holds costs 8, one that fails 58 (with
+its ends, 20 below and 23 above. A `check` that holds costs 9, one that fails 58 (with
 `CHKFAIL`), and an `alarm` 40.
 
 A checked `sp` sum is a cycle cheaper than a wrapping one: `TS` stores and tests at once, while

@@ -182,7 +182,8 @@ fn the_sweep_fails_a_task_whose_end_save_is_not_redone() {
 /// under the sweep.
 #[test]
 fn the_overlay_s_rules_each_fail_a_program_broken() {
-    // Each with how its run fails: the first line of the failure.
+    // Each with how its run fails: the first line of the failure, which is the poisoned run's, or
+    // under `MOONSHOT_SWEEP=full` the unpoisoned run's before it (`unpoisoned` below).
     let cases = [
         (
             Mutation::ParamToTemporary,
@@ -202,7 +203,8 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         (
             Mutation::TaskOverJob,
             "overlay_task_in_sub",
-            "TESTW0 = -1 (octal 77776), expected 0",
+            // Poisoned, SAMPLE's temporaries clobber MAIN's words and MAIN never ends.
+            "didn't reach EXIT",
         ),
         (
             Mutation::JobOverJob,
@@ -225,6 +227,12 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
             "TESTW0 = 56 (octal 00070), expected 20",
         ),
     ];
+    // Where the unpoisoned run fails another way: TaskOverJob's clobbered word reads -1, not poison.
+    let full = std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full");
+    let unpoisoned = |mutation, fails| match mutation {
+        Mutation::TaskOverJob if full => "TESTW0 = -1 (octal 77776), expected 0",
+        _ => fails,
+    };
     for (mutation, file, fails) in cases {
         let relative = format!("tests/programs/restart/{file}.moon");
         let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
@@ -249,6 +257,7 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
             Ok(Some(_)) => panic!("{relative} passed with {mutation:?}"),
             Err(e) => {
                 let first = e.lines().next().unwrap_or("");
+                let fails = unpoisoned(mutation, fails);
                 assert!(first.contains(fails), "{relative} with {mutation:?} failed another way: {e}");
             }
         }
@@ -707,20 +716,20 @@ fn check_costs_match_yaagc() {
         ("sp_saturate_overflow", "let r: int = saturate(big + k);", 18),
         ("dp_wrap", "let r: dp<B14> = wrap(x + x);", 39),
         ("dp_checked", "let r: dp<B14> = x + x;", 41),
-        ("dp_checked_overflow", "let r: dp<B14> = y + y;", 105),
-        ("dp_saturate_overflow", "let r: dp<B14> = saturate(y + y);", 54),
+        ("dp_checked_overflow", "let r: dp<B14> = y + y;", 106),
+        ("dp_saturate_overflow", "let r: dp<B14> = saturate(y + y);", 55),
         // At `sp<B3>`, as `int`'s quotient of two `int`s always fits.
         ("div_checked", "let r: sp<B3> = (a / b) as sp<B3>;", 43),
         ("div_by_zero", "let r: int = (a / z) as int;", 71),
         ("div_saturate_by_zero", "let r: int = saturate((a / z) as int);", 20),
         ("div_quotient_too_large", "let r: sp<B1> = (big / b) as sp<B1>;", 120),
         ("narrow_checked", "let r: sp<B3> = a as sp<B3>;", 11),
-        ("narrow_checked_lost", "let r: sp<B3> = big as sp<B3>;", 72),
-        ("narrow_saturate_lost", "let r: sp<B3> = saturate(big as sp<B3>);", 21),
+        ("narrow_checked_lost", "let r: sp<B3> = big as sp<B3>;", 73),
+        ("narrow_saturate_lost", "let r: sp<B3> = saturate(big as sp<B3>);", 22),
         ("clamp_inside", "let r: int = clamp(a, lo: z, hi: b);", 18),
-        ("clamp_below", "let r: int = clamp(z, lo: a, hi: b);", 19),
-        ("clamp_above", "let r: int = clamp(big, lo: a, hi: b);", 22),
-        ("check_holds", "check(a < b, alarm: 0o4001);", 8),
+        ("clamp_below", "let r: int = clamp(z, lo: a, hi: b);", 20),
+        ("clamp_above", "let r: int = clamp(big, lo: a, hi: b);", 23),
+        ("check_holds", "check(a < b, alarm: 0o4001);", 9),
         ("check_fails", "check(a > b, alarm: 0o4001);", 58),
         ("alarm", "alarm(0o4001);", 40),
     ];

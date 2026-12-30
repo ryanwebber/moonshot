@@ -873,6 +873,10 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
 - `0017-no-source-at-a-stop.patch`: with `--fast`, a stop prints its breakpoint line and not the
   source line after it, which yaAGC found by reading the source again from the top whenever the
   PC had gone back up the file.
+- `0018-bzf-falls-through-in-2-mct.patch`: a `BZF` or `BZMF` that falls through takes 2 MCT on the
+  AGC, one more than one that jumps, and yaAGC charged both 1. The WCET bounds count the extra
+  cycle (`Edge::NotTaken`), and `a_branch_that_falls_through_takes_one_more` measures each both
+  ways.
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 
