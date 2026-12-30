@@ -29,6 +29,7 @@ use crate::{
         ModuleName, OnError, Owner, ParamIdx, Program, ProgramId, Request, RuntimeState, Stmt, StmtKind, Task, TaskId, TestEnd,
         UnOp, Wait,
     },
+    interface::interface,
     literal::{self, Literal},
     symbol::{Interner, Symbol},
     typeck::scale_out_of_range,
@@ -3164,9 +3165,17 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     fn resolve_call(&mut self, scope: &Scope, path: &ast::Path, args: &[ast::Arg], span: Span) -> ExprKind {
-        // `$clock` is the runtime's, not a module of moonshot.
-        if path.module.as_ref().is_some_and(|m| m.name == "$clock") && path.name.name == "now" {
-            return self.intrinsic(scope, Intrinsic::Now, args, span);
+        // `$clock` is the runtime's, not a module of moonshot: runtime/interface.moon declares
+        // what it has.
+        if let Some(m) = &path.module
+            && m.name == "$clock"
+            && let Some(call) = interface().named(Some(&m.name), &path.name.name)
+        {
+            let intrinsic = match call.symbol {
+                runtime::Symbol::Clocknow => Intrinsic::Now,
+                s => unreachable!("{s} is in `$clock` but isn't an intrinsic"),
+            };
+            return self.intrinsic(scope, intrinsic, args, span);
         }
         // So is `$core`: its intrinsics make requests the caller's next save applies.
         if path.module.as_ref().is_some_and(|m| m.name == "$core") {

@@ -183,17 +183,17 @@ together. Every restart re-issues the latch.
 
 ```moonshot
 extern fn $clock::now() -> time {
-    label: "CLOCKNOW", cost: 7mct, contexts: any,
+    label: CLOCKNOW, cost: 7mct, contexts: any,
     interrupts: any, result: AL,
 }
 
 extern output $dps::engine_on() {
-    label: "ENGINEON", cost: 21mct, contexts: [job, interrupt],
-    interrupts: inhibited, latch: "ENGONFLG",
+    label: ENGINEON, cost: 21mct, contexts: [job, interrupt],
+    interrupts: inhibited, latch: ENGONFLG,
 }
 
 extern fn $runtime::save(routine: Cadr, row: int) {
-    label: "SAVE", contexts: [job, interrupt, pinball],
+    label: SAVE, contexts: [job, interrupt, pinball],
     interrupts: inhibited, pass: { routine: A, row: inline },
 }
 ```
@@ -210,30 +210,37 @@ extern fn $runtime::save(routine: Cadr, row: int) {
 - **`$runtime::`** names the calling sequences that lowering emits for `goto`, `done`,
   saves, waits and aborts. A program can't write them.
 
-The fields, in this order:
+The fields, each given at most once:
 
 | Field | Values | Required | Meaning |
 |---|---|---|---|
-| `label` | a string | always | The routine's label in the runtime. |
-| `cost` | `Nmct` | no | The cost in memory cycles from the calling `TC` through the return to the instruction after the calling sequence. Given only where it's fixed; phase 5 bounds the rest. |
+| `label` | a name | always | The routine's label, an `agc::runtime::Symbol` of code. Every such symbol has exactly one entry. |
+| `cost` | `Nmct`, or a sum of terms such as `31mct + 24mct * jobs` | no | The cost in memory cycles from the calling `TC` through the return to the instruction after the calling sequence. A term may grow with `jobs`, `tasks` or `timers` (entries on the timer list), and one may be a square (`2mct * jobs * jobs`). Given only where it's known; phase 5 bounds the rest. |
 | `contexts` | `any`, or a list of `job`, `interrupt`, `pinball`, `restart` | always | Semantics 8.4: where it may be called. |
-| `interp` | `true` | no | It uses the interpreter, and so needs a VAC area. Written only when true; none does yet. |
+| `interp` | no value | no | It uses the interpreter, and so needs a VAC area. None does yet. |
 | `interrupts` | `any`, `inhibited`, `inhibits`, `releases` | if it returns | Section 4: `inhibited` means the caller must hold `INHINT` and gets it back; `inhibits`, that it returns inhibited however it was called; `releases`, that it returns with interrupts enabled. |
 | `pass` | `{ param: place, … }` | if it has parameters | Where each argument goes: `A`, `L`, `AL` (a double in A and L), `inline` (one word after the `TC`) or `inline2` (two, a `2CADR`). Inline words follow the `TC` in the order the parameters are written. |
 | `result` | `A`, `AL` | if it returns a value | Where the result comes back. |
-| `returns` | `false` | no | It never returns (`ENDOFJOB`, `TASKOVER`, `POODOO`). |
-| `latch` | a string | outputs only | The erasable word or flag that holds the commanded value. |
+| `writes` | a list of `A`, `L` | no | Registers it loses besides its result (a yield's). With `pass` and `result`, what the overlay verifier knows it reads and writes; every call writes Q. |
+| `yields`, `leaves`, `returns_or_leaves`, `continues_to_entry`, `depends_on_error` | no value | no, at most one | How it goes on, if not by returning: the job gives way first and comes back (`CHANG1`, `SLEEPJOB`); it never returns (`ENDOFJOB`, `TASKOVER`, `POODOO`); it returns or ends the job (`OWNWORD`); it goes to an entry the code before it chose (`SWRETURN`, `RESUMEGO`); it returns unless the root's `on_error` stops it (`CHKFAIL`). |
+| `a_clean_on_return` | no value | no | A holds no overflow when it returns, so an interrupt can be taken after it. |
+| `latch` | a name | outputs only | The erasable word or flag that holds the commanded value. |
 
 Every `cost` is trusted, so the report lists it, and a harness test
 (`the_interface_matches_the_runtime`) measures each on yaAGC so a declaration can't drift from the
-code. The same test checks that every `label` is in the assembled runtime. A routine that returns
-with `TC Q` pays 2 MCT for it: `TC Q` jumps to Q, location 2, whose contents run as a `TC` back
-to the caller.
+code. The same test checks that every symbol of `agc::runtime::Symbol` the runtime defines is in
+the assembled runtime, and that the symbols of code are the ones with entries. A routine that
+returns with `TC Q` pays 2 MCT for it: `TC Q` jumps to Q, location 2, whose contents run as a `TC`
+back to the caller.
 
-Types the language doesn't have are the interface's own: `Cadr` (a save routine). The `Task` of
-the dormant `$runtime::t5_start` is a T5RUPT task's `2CADR`, not the language's `Task`, until
-phase 9 gives a task a `timer:`. Nothing parses the file yet: the compiler's contract is in
-`agc::runtime::Symbol` and the overlay verifier, and the test reads just the labels and costs.
+`AGREE`, `LIMIT` and `EXIT` are code in the program template (crates/compiler/src/program.agc.in),
+not the runtime, and get entries all the same.
+
+Types the language doesn't have are the interface's own: `Cadr` (a save routine), `Double`. The
+`Task` of the dormant `$runtime::t5_start` is a T5RUPT task's `2CADR`, not the language's `Task`,
+until phase 9 gives a task a `timer:`. The compiler reads the file with a parser of its own
+(crates/compiler/src/interface.rs), since programs can't write `extern`; the overlay verifier, the
+instruction graph and `$clock::now` go through it.
 
 ## 6. Departures from Luminary
 

@@ -575,16 +575,16 @@ no backward jumps.
 
   ```moonshot
   extern fn $clock::now() -> time {
-      label: "CLOCKNOW", effect: repeatable, cost: 7mct, contexts: any,
+      label: CLOCKNOW, cost: 7mct, contexts: any,
       interrupts: any, result: AL,
   }
   extern output $dps::engine_on() {
-      label: "ENGINEON", effect: repeatable, cost: 21mct, contexts: [job, interrupt],
-      interrupts: inhibited, latch: "ENGONFLG",
+      label: ENGINEON, cost: 21mct, contexts: [job, interrupt],
+      interrupts: inhibited, latch: ENGONFLG,
   }
   ```
 
-  Besides the effect, cost, contexts and interpreter use, each declaration says how its arguments
+  Besides the cost, contexts and interpreter use, each declaration says how its arguments
   and result are passed and what it does to interrupts, and `$runtime::` declarations give
   lowering its calling sequences (save, start, schedule, sleep, end, abort). docs/runtime.md
   section 5 has the format.

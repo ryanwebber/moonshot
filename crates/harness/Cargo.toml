@@ -9,3 +9,6 @@ repository.workspace = true
 [dependencies]
 agc.workspace = true
 anyhow.workspace = true
+
+[dev-dependencies]
+compiler.workspace = true

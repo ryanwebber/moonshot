@@ -1,10 +1,11 @@
-//! Assembly tests of the runtime (`runtime/`), one program each in `tests/runtime/`. They don't
-//! depend on the compiler.
+//! Assembly tests of the runtime (`runtime/`), one program each in `tests/runtime/`. They use the
+//! compiler only for its reading of runtime/interface.moon.
 
 use std::path::Path;
 
 use agc::runtime::{Symbol, SymbolKind};
-use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles, runtime_dir};
+use compiler::interface::{CostShape, interface};
+use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
 
@@ -149,36 +150,6 @@ fn a_failed_check_aborts_to_exit() {
     assert_eq!(observation.value("SELPROG").unwrap().bits(), 0);
 }
 
-/// One `extern` declaration in `runtime/interface.moon`: its label, and its cost if it declares one.
-#[derive(Debug)]
-struct Extern {
-    label: String,
-    cost: Option<u64>,
-}
-
-/// The declarations in `runtime/interface.moon`, read just far enough to check them. The compiler
-/// has the real parser.
-fn interface() -> Vec<Extern> {
-    let path = runtime_dir().join("interface.moon");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let field = |body: &str, name: &str| -> Option<String> {
-        let start = body.find(&format!("{name}: "))? + name.len() + 2;
-        let value = &body[start..];
-        Some(value[..value.find([',', '\n', '}']).unwrap_or(value.len())].trim().to_owned())
-    };
-    text.split("\nextern ")
-        .skip(1)
-        .map(|declaration| {
-            let body = &declaration[declaration.find('{').unwrap()..];
-            let label = field(body, "label").expect("every extern has a label");
-            Extern {
-                label: label.trim_matches('"').to_owned(),
-                cost: field(body, "cost").map(|cost| cost.strip_suffix("mct").unwrap().parse().unwrap()),
-            }
-        })
-        .collect()
-}
-
 /// The names in a yaYUL listing's symbol table, whose entries read `12,F:   NAME   05,2000`, each
 /// with its kind: `E` erasable, `F` fixed, `C` a constant.
 fn symbols(listing: &str) -> Vec<(char, &str)> {
@@ -194,39 +165,25 @@ fn symbols(listing: &str) -> Vec<(char, &str)> {
 }
 
 /// Every label `runtime/interface.moon` names is in the runtime, and every cost it declares is the
-/// one yaAGC measures, from the calling TC to the instruction after the calling sequence.
+/// one yaAGC measures, from the calling TC to the instruction after the calling sequence. The
+/// routines the program template defines (`AGREE`, `LIMIT`, `EXIT`) are the compiler's, and every
+/// compiled program assembles them.
 #[test]
 fn the_interface_matches_the_runtime() {
     // The points in tests/runtime/costs.agc around each call.
     let measured = [
-        ("CLOCKNOW", "NOWCALL", "NOWBACK"),
-        ("ENGINEON", "NOWBACK", "ONBACK"),
-        ("ENGINOFF", "ONBACK", "OFFBACK"),
-        ("T5START", "T5ONCALL", "T5ONBACK"),
-        ("T5STOP", "T5ONBACK", "T5OFBACK"),
+        (Symbol::Clocknow, "NOWCALL", "NOWBACK"),
+        (Symbol::Engineon, "NOWBACK", "ONBACK"),
+        (Symbol::Enginoff, "ONBACK", "OFFBACK"),
+        (Symbol::T5start, "T5ONCALL", "T5ONBACK"),
+        (Symbol::T5stop, "T5ONBACK", "T5OFBACK"),
     ];
-    let externs = interface();
-    assert!(!externs.is_empty(), "no extern declarations read");
+    let interface = interface();
 
     let Some(program) = Program::assemble("costs") else { return };
     let symbols = symbols(&program.rope.listing);
-    let missing: Vec<&str> = externs
-        .iter()
-        .map(|e| e.label.as_str())
-        .filter(|label| !symbols.iter().any(|(kind, name)| *kind == 'F' && name == label))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "labels interface.moon names that the runtime doesn't have in fixed memory: {missing:?}"
-    );
-
-    // The compiler's symbols: every label the interface names is one, as code, and every one the
-    // runtime (not the program) defines is in the listing with the kind the compiler gives it.
-    for e in &externs {
-        let symbol = Symbol::from_name(&e.label)
-            .unwrap_or_else(|| panic!("{} is in interface.moon but not agc::runtime::Symbol", e.label));
-        assert_eq!(symbol.kind(), SymbolKind::Code, "{}", e.label);
-    }
+    // Every symbol the runtime (not the program) defines is in the listing with the kind the
+    // compiler gives it, which for each label of the interface is code.
     for symbol in Symbol::ALL.into_iter().filter(|s| !s.is_the_programs()) {
         let kind = match symbol.kind() {
             SymbolKind::Code => 'F',
@@ -239,6 +196,7 @@ fn the_interface_matches_the_runtime() {
             "the runtime has no {kind} symbol {}",
             symbol.name()
         );
+        assert_eq!(interface.call(symbol).is_some(), kind == 'F', "{symbol}");
     }
 
     let script = measured
@@ -246,16 +204,27 @@ fn the_interface_matches_the_runtime() {
         .fold(Script::to_exit(), |script, (_, from, to)| script.point(*from).point(*to));
     let observation = program.run(&script).unwrap();
     assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
-    for e in &externs {
-        let Some(cost) = e.cost else { continue };
+    for call in interface.calls() {
+        let Some(CostShape::Call(cost)) = &call.cost else { continue };
+        let declared = cost.path.at(|_| 0);
+        assert!(
+            cost.path.terms.is_empty() && cost.path.square.is_none(),
+            "{} grows",
+            call.symbol
+        );
         let (_, from, to) = measured
             .iter()
-            .find(|(label, ..)| *label == e.label)
-            .unwrap_or_else(|| panic!("{} declares a cost that costs.agc doesn't measure", e.label));
+            .find(|(symbol, ..)| *symbol == call.symbol)
+            .unwrap_or_else(|| panic!("{} declares a cost that costs.agc doesn't measure", call.symbol));
         let actual = observation
             .code_cycles_between(from, to)
             .unwrap_or_else(|| panic!("{from} to {to} never ran"));
-        assert_eq!(actual, cost, "{} costs {actual} mct, interface.moon says {cost}", e.label);
+        assert_eq!(
+            actual,
+            declared.get(),
+            "{} costs {actual} mct, interface.moon says {declared}",
+            call.symbol
+        );
     }
 }
 

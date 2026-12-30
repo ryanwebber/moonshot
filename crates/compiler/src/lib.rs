@@ -15,6 +15,7 @@ pub mod emit;
 pub mod exits;
 pub mod guard;
 pub mod hir;
+pub mod interface;
 pub mod layout;
 pub mod lir;
 pub mod literal;

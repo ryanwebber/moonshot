@@ -27,8 +27,8 @@
 //!   resumes. A job whose words another context's code touches is never let share with another
 //!   job.
 //!
-//! What a call into the runtime reads, writes and whether it returns is the runtime's contract
-//! ([`flow::call`]), from runtime/interface.moon and the code in runtime/.
+//! What a call into the runtime reads and writes, and whether it returns, is in
+//! runtime/interface.moon ([`interface()`](crate::interface::interface)).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -37,6 +37,7 @@ use syntax::index::IndexVec;
 
 use super::{VerifyError, Where};
 use crate::{
+    interface::{Behaviour, Reg, interface},
     layout::{Frames, frame_parts},
     lir::{
         Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef,
@@ -290,11 +291,10 @@ impl Graph {
     }
 }
 
-fn reg(r: flow::Reg) -> usize {
+fn reg(r: Reg) -> usize {
     match r {
-        flow::Reg::A => A,
-        flow::Reg::L => L,
-        flow::Reg::Q => Q,
+        Reg::A => A,
+        Reg::L => L,
     }
 }
 
@@ -395,10 +395,10 @@ fn effects(lir: &Lir, owners: &Owners, node: &mut Node, errors: &mut Vec<VerifyE
         }
         (Op::Tc, Operand::Runtime(s)) => {
             node.writes.push(Q);
-            if let Some(c) = flow::call(*s) {
+            if let Some(c) = interface().call(*s) {
                 node.reads.extend(c.reads.iter().map(|&r| reg(r)));
                 node.writes.extend(c.writes.iter().map(|&r| reg(r)));
-                node.yields = c.yields;
+                node.yields = c.behaviour == Behaviour::Yields;
             }
         }
         (Op::Return, _) => node.reads.push(Q),

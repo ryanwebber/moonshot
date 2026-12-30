@@ -14,84 +14,11 @@ use agc::{arith::Words, isa::Op, runtime::Symbol};
 use syntax::index::IndexVec;
 
 use crate::{
+    interface::interface,
     lir::{FrameSlot, InstanceId, Item, Job, Label, Lir, Operand, Row, SlotRef},
     mir::BodyKind,
     verify::{VerifyError, Where},
 };
-
-/// A register a runtime call reads or writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reg {
-    A,
-    L,
-    Q,
-}
-
-/// What a call into the runtime does, as the code that calls it needs to know.
-pub struct Call {
-    /// Whether it returns, past the data that follows the call.
-    pub returns: bool,
-    /// The registers it reads.
-    pub reads: &'static [Reg],
-    /// The registers it always writes, so what they held before is dead.
-    pub writes: &'static [Reg],
-    /// Whether another job may run before it returns.
-    pub yields: bool,
-}
-
-/// The contract of `TC symbol`, from runtime/interface.moon and the code in runtime/. `None` for a
-/// symbol that isn't code.
-#[must_use]
-pub fn call(symbol: Symbol) -> Option<Call> {
-    use Reg::{A, L};
-    let returns = |reads, writes| {
-        Some(Call {
-            returns: true,
-            reads,
-            writes,
-            yields: false,
-        })
-    };
-    let ends = Some(Call {
-        returns: false,
-        reads: &[],
-        writes: &[],
-        yields: false,
-    });
-    match symbol {
-        // The test template's end, the restarts and aborts, and the ends of a job or task.
-        Symbol::Exit | Symbol::Bailout | Symbol::Poodoo | Symbol::Gojam | Symbol::Abtgo => ends,
-        Symbol::Endofjob | Symbol::Taskover | Symbol::Taskend => ends,
-        // Its return is the save's, and an exit's dispatch goes on to the point its save
-        // committed: [`Graph::build`] follows them.
-        Symbol::Swreturn | Symbol::Resumego => ends,
-        // Calls whose arguments are the data after them.
-        Symbol::Ownword | Symbol::Jobstart | Symbol::Jobstop | Symbol::Taskdsrm => returns(&[], &[]),
-        Symbol::Chkfail | Symbol::Alarm | Symbol::Abtstage => returns(&[], &[]),
-        Symbol::Engineon | Symbol::Enginoff | Symbol::T5stop => returns(&[], &[]),
-        // A due time or a period in A and L.
-        Symbol::Taskarm | Symbol::Taskat | Symbol::Tasknext => returns(&[A, L], &[]),
-        // A yield loses A and L (and Q, as every call does).
-        Symbol::Sleepjob => Some(Call {
-            returns: true,
-            reads: &[A, L],
-            writes: &[A, L],
-            yields: true,
-        }),
-        Symbol::Chang1 => Some(Call {
-            returns: true,
-            reads: &[],
-            writes: &[A, L],
-            yields: true,
-        }),
-        // The routine's CADR, the selected row, the period.
-        Symbol::Save | Symbol::Selectp | Symbol::T5start => returns(&[A], &[]),
-        Symbol::Agree => returns(&[A, L], &[A, L]),
-        Symbol::Limit => returns(&[A], &[A]),
-        Symbol::Clocknow => returns(&[], &[A, L]),
-        Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob | Symbol::Tasknxt | Symbol::Testend | Symbol::Fbank => None,
-    }
-}
 
 pub type NodeId = usize;
 
@@ -522,7 +449,7 @@ impl<'a> Builder<'a> {
                 }
             }
             (Op::Tcf, Operand::Runtime(s)) => {
-                if call(*s).is_none_or(|c| c.returns) {
+                if interface().call(*s).is_none_or(|c| c.behaviour.returns()) {
                     self.fail(instance, format!("`TCF {s}`, which isn't an end"));
                 }
             }
@@ -555,9 +482,9 @@ impl<'a> Builder<'a> {
                 ),
             },
             (Op::Tc, Operand::Runtime(s)) => {
-                match call(*s) {
+                match interface().call(*s) {
                     Some(c) => {
-                        if c.returns {
+                        if c.behaviour.returns() {
                             let to = next(self);
                             go(&mut node, to, Edge::Call(*s));
                         }
