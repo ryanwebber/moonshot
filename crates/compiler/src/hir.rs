@@ -2164,6 +2164,14 @@ impl Verifier<'_> {
                 }
                 self.args(f, "call", *callee, args)
             }
+            // `abs` of a `vec<dp>` is its length, a `dp` at its scale.
+            ExprKind::Unary { op: UnOp::Abs, operand } if matches!(self.lanes(operand.ty), Some((_, true))) => {
+                let (lane, _) = lanes(operand)?;
+                if lane.precision != Precision::Double || self.lanes(e.ty) != Some((lane, false)) {
+                    return Err("`abs` of a `vec` has the wrong types".to_string());
+                }
+                self.expr(f, operand)
+            }
             ExprKind::Unary { op, operand } => {
                 let fits = match op {
                     UnOp::Neg => self.lanes(operand.ty).is_some(),

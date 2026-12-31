@@ -52,6 +52,10 @@ pub mod cost {
     /// component's words both negative (costs.rs). The `RTB` starts its own op word, as the
     /// compiler emits it after an op pair; as a pair's second op it costs about 25 less.
     pub const VAGREE: u64 = 164;
+    /// The dearest measured, 556 (costs.rs: the smallest vectors whose squares don't drop to
+    /// zero, 2^-21 or so, which take SQRT's longest normalizing and GENSCR's shifts), and 2 for
+    /// OVERFLOW's two `CAF ZERO`s, which no measured case may take.
+    pub const ABVAL: u64 = 556 + 2;
 }
 
 /// MPAC's first three words. A `dp` in MPAC is the first two; the third is what lies below it.
@@ -396,7 +400,8 @@ pub fn vsq(m: [DoubleWord; 3]) -> Dot {
 
 /// `ABVAL` (INTERP:2372-2378, then SQRT): the length of the vector `m`, `SQRT` of `VSQSUB`'s
 /// triple. OVFIND is `VSQSUB`'s: set when the square of the length overflows, as `DOT`'s is,
-/// and then the length is of what that left.
+/// and then the length is of what that left. Each component's words must agree, zeros too
+/// (`abval_needs_agreeing_zeros`), which `VAGREE` makes them.
 #[must_use]
 pub fn abval(m: [DoubleWord; 3]) -> Dot {
     let square = vsq(m);
@@ -487,7 +492,10 @@ impl Sqrt {
     fn sub(&mut self) -> Result<(), SqrtAbort> {
         let (a, branch) = ccs(self.mpac[0]);
         match branch {
-            0 => return Ok(self.positive(a)),
+            0 => {
+                self.positive(a);
+                return Ok(());
+            }
             2 => return self.negative(a),
             _ => {}
         }
@@ -498,9 +506,12 @@ impl Sqrt {
         self.mptemp = 7;
         let (a, branch) = ccs(self.mpac[0]);
         match branch {
-            0 => return Ok(self.positive(a)),
-            2 => return Ok(self.fix(Word::PLUS_ZERO)),
+            0 => self.positive(a),
+            2 => self.fix(Word::PLUS_ZERO),
             _ => {}
+        }
+        if matches!(branch, 0 | 2) {
+            return Ok(());
         }
         // Zero again: XCH MPAC+1; TS MPAC; CAF SEVEN; ADS MPTEMP.
         let a = xch(a, &mut self.mpac[1]);
@@ -627,7 +638,13 @@ impl Sqrt {
         // DV BUF; TS BUF+1; CAF ZERO; XCH L; DV BUF; TS L; CA BUF+1; DAS MPAC.
         let q = machine::dv(arg, buf);
         let major = machine::ts(q.a).stored;
-        let r = machine::dv(Pair { a: q.l, l: Register::ZERO }, buf);
+        let r = machine::dv(
+            Pair {
+                a: q.l,
+                l: Register::ZERO,
+            },
+            buf,
+        );
         let a = das(
             Pair {
                 a: Register::load(major),
@@ -1055,6 +1072,22 @@ mod tests {
 
     fn value(words: DoubleWord) -> i64 {
         i64::from(words.hi.as_i16()) * (1 << 14) + i64::from(words.lo.as_i16())
+    }
+
+    /// Why the compiler runs `VAGREE` before `ABVAL`: a lower word of the other sign's zero
+    /// under a negative upper word (a widened `sp`'s +0) puts -0 in the middle of the sum of the
+    /// squares, and SQRT's root is then thousands of units off. The agreeing -0 gives the exact
+    /// length, 6.5 at 2^-23: 3328 and 0.
+    #[test]
+    fn abval_needs_agreeing_zeros() {
+        let u = 1 << 23;
+        let length = |lo| {
+            let z = DoubleWord { hi: dp(-6 * u).hi, lo };
+            value(abval([dp(3 * u / 2), dp(2 * u), z]).mpac.double())
+        };
+        assert_eq!(length(Word::MINUS_ZERO), 3328 << 14);
+        let wrong = (length(Word::PLUS_ZERO) - (3328 << 14)).abs();
+        assert!(wrong > 1000, "{wrong}");
     }
 
     #[test]

@@ -447,7 +447,7 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
                     Item::Interp(region) => {
                         needs.code += region.words();
                         for op in &region.ops {
-                            if let Operand::Const(k) = op.operand()
+                            if let Some(Operand::Const(k)) = op.operand()
                                 && !needs.consts.contains(k)
                                 && runtime_constant(lir, *k).is_none()
                             {

@@ -219,6 +219,9 @@ impl Body {
                 rv: Rvalue::VecArith { op: VecArith::Scale, .. },
                 ..
             } => Some("`dp * dp`"),
+            Stmt::Assign {
+                rv: Rvalue::Length(_), ..
+            } => Some("`abs` of a `vec`"),
             _ => None,
         }
     }
@@ -612,6 +615,10 @@ pub enum Rvalue {
         l: Operand,
         r: Operand,
     },
+    /// `abs(v)`, the length of a `vec<dp>`: a `dp` at its scale, on the interpreter's `ABVAL`
+    /// (`agc::interp::abval`), within `agc::interp::ABS_ERROR` of the exact length. It overflows
+    /// if the sum of the components' squares does.
+    Length(Operand),
     /// A whole `vec<dp>` on the interpreter. `Add` and `Sub` are a checked sum or difference
     /// of two `vec<dp>`s of the result's type, whose lanes have no declared range: `VAD` or
     /// `VSU`, overflowing if a component does, and leaving that component wrapped (`DAS`'s).
@@ -691,6 +698,7 @@ impl Rvalue {
             Rvalue::Mul { l, r } => Rvalue::Mul { l: f(l), r: f(r) },
             Rvalue::VecProduct { op, l, r } => Rvalue::VecProduct { op, l: f(l), r: f(r) },
             Rvalue::VecArith { op, l, r } => Rvalue::VecArith { op, l: f(l), r: f(r) },
+            Rvalue::Length(v) => Rvalue::Length(f(v)),
             Rvalue::Div { l, r, guard } => Rvalue::Div { l: f(l), r: f(r), guard },
             Rvalue::Convert { value, guard } => Rvalue::Convert { value: f(value), guard },
         }
@@ -1158,6 +1166,7 @@ impl Mir {
                 Rvalue::Use(op) => format!("{dst} = {}", operand_text(op, Some(names))),
                 Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op, Some(names))),
                 Rvalue::Abs(op) => format!("{dst} = abs {}", operand_text(op, Some(names))),
+                Rvalue::Length(op) => format!("{dst} = length {}", operand_text(op, Some(names))),
                 Rvalue::Now => format!("{dst} = $clock::now"),
                 Rvalue::Global(g) => format!("{dst} = {}", interner.get(self.globals[*g].name)),
                 Rvalue::Binary { op, mode, l, r } => {
@@ -1633,6 +1642,15 @@ impl BodyVerifier<'_> {
                 };
                 if result.is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale) {
                     return Err(format!("the {} product into {dst} has the wrong type", op.name()));
+                }
+            }
+            Rvalue::Length(v) => {
+                let lane = match self.operand(v)? {
+                    Ty::Vec(lane) => self.types.get(lane).num().filter(|t| t.precision == Precision::Double),
+                    _ => None,
+                };
+                if lane.is_none() || want.num() != lane {
+                    return Err(format!("the length into {dst} has the wrong type"));
                 }
             }
             Rvalue::VecArith { op, l, r } => {

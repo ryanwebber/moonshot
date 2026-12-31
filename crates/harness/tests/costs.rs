@@ -1592,6 +1592,59 @@ fn interpretive(g: &mut Gen) {
             ],
         );
     }
+    // ABVAL's paths: SQRT's for each size of the sum of the squares, by its leading bit, so that
+    // each number of normalizing shifts, of zero words (one or two) and of GENSCR's shifts is
+    // taken; a zero vector; FIXROOT's, a root rounding past the largest `dp`; and an overflow.
+    // The vector's place changes only VLOAD's cost, so each case reads it from switched erasable,
+    // the dearest, and only the first two from the others too: the debugger has room for only so
+    // many breakpoints.
+    let dp = |units: i64| ((units >> 14) as i32, (units & 0o37777) as i32);
+    let mut lengths: Vec<(String, [Dp; 3])> = vec![
+        ("zero".into(), [(0, 0); 3]),
+        ("fixroot".into(), [(16383, 16383), (0, 0), (0, 0)]),
+        ("over".into(), [(12000, 0), (12000, 0), (0, 0)]),
+        ("over -".into(), [(-16000, -5), (-16000, -5), (-16000, -5)]),
+    ];
+    for bit in 0..28 {
+        let units = 1i64 << bit;
+        lengths.push((format!("2^{bit}"), [dp(units), (0, 0), (0, 0)]));
+        let (hi, lo) = dp(units | ((units - 1) / 3));
+        lengths.push((format!("-2^{bit} 3"), [(-hi, -lo), dp(units / 2), (hi, lo)]));
+    }
+    // Around the dearest, the smallest vectors whose squares don't drop to zero: other low bits.
+    for (k, units) in [0o200, 0o277, 0o377, 0o252, 0o525, 0o777, 0o1777].into_iter().enumerate() {
+        lengths.push((format!("small {k}"), [dp(units), dp(units / 3), dp(units / 5)]));
+        lengths.push((format!("small {k} -"), [dp(-units), (0, 0), dp(units / 7)]));
+    }
+    for (i, (case, v)) in lengths.into_iter().enumerate() {
+        g.room(40);
+        for (k, value) in v.into_iter().enumerate() {
+            g.al(value);
+            g.op("DXCH", &format!("IVX +{}D", 2 * k));
+        }
+        g.op("TC", Symbol::Intpret.name());
+        for line in ["VLOAD", "IVX", "STORE\tISVX", "EXIT"] {
+            g.op("", line);
+        }
+        let words: Vec<String> = v.iter().map(|(hi, lo)| format!("DEC\t{hi}\n\t\tDEC\t{lo}")).collect();
+        let constant = g.constant(words.join("\n\t\t"));
+        let places: &[&str] = if i < 2 { &["e", "s", "f"] } else { &["s"] };
+        for &place in places {
+            g.quiet();
+            g.room(40);
+            let (x, out) = match place {
+                "e" => ("IVX".to_string(), "IOUT"),
+                "s" => ("ISVX".to_string(), "ISOUT"),
+                _ => (constant.clone(), "ISOUT"),
+            };
+            let variant: &'static str = Box::leak(format!("{case}, {place}").into_boxed_str());
+            g.region(
+                &["VLOAD", "ABVAL", "STORE"],
+                variant,
+                &["VLOAD\tABVAL".into(), x, format!("STORE\t{out}"), "EXIT".into()],
+            );
+        }
+    }
 }
 
 /// When MAIN, the first row, interprets, its slot has the interpreter's work area; the others' are
@@ -1831,6 +1884,8 @@ fn model(probe: Probe) -> Model {
         Probe::Region(ops) if ops.contains(&"VXV") => Model::Bound,
         // VAD's and VSU's likewise, through OVERFLOW.
         Probe::Region(ops) if ops.contains(&"VAD") || ops.contains(&"VSU") => Model::Bound,
+        // ABVAL's likewise, through SQRT's loops.
+        Probe::Region(ops) if ops.contains(&"ABVAL") => Model::Bound,
         _ => Model::Fixed,
     }
 }
@@ -2040,6 +2095,7 @@ fn declared(probe: Probe) -> Cost {
                 "VAD" => agc::interp::cost::VAD,
                 "VSU" => agc::interp::cost::VSU,
                 "VXSC" => agc::interp::cost::VXSC,
+                "ABVAL" => agc::interp::cost::ABVAL,
                 "RTB" => agc::interp::cost::VAGREE,
                 _ => unreachable!("{op}"),
             })

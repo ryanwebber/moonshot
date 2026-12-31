@@ -1401,23 +1401,29 @@ impl Checker<'_> {
         }
     }
 
-    /// `-x` or `abs(x)`: a number of the same type, less its range (semantics 2.5). `-v` negates each component of a `vec<sp>`.
+    /// `-x` or `abs(x)`: a number of the same type, less its range (semantics 2.5). `-v` negates each component of a `vec<sp>`;
+    /// `abs(v)` is the length of a `vec`, a `dp` at its scale in its unit.
     fn number_op(&mut self, op: UnOp, operand: Expr, span: Span) -> Expr {
         let (num, vector) = match self.operand_lanes(&operand, op.symbol().trim()) {
             Ok(lanes) => lanes,
             Err(reported) => return error_expr(reported, span),
         };
         if vector && op == UnOp::Abs {
-            let reported = self.error(
-                Diagnostic::error(
-                    Code::Unsupported,
-                    "`abs` of a `vec` is its length, which isn't supported yet",
-                    span,
-                    "not supported yet",
-                )
-                .with_note("it's the interpreter's `ABVAL` (semantics 3.4)"),
-            );
-            return error_expr(reported, span);
+            // The interpreter's `ABVAL` takes a `vec<dp>`: a `vec<sp>` is widened to one.
+            let to = self.lanes_ty(Num::new(arith::Ty::dp(num.repr.scale), num.unit), true);
+            let operand = if operand.ty == to {
+                operand
+            } else {
+                self.widened(operand, to)
+            };
+            return Expr {
+                kind: ExprKind::Unary {
+                    op,
+                    operand: Box::new(operand),
+                },
+                ty: self.lanes_ty(Num::new(arith::Ty::dp(num.repr.scale), num.unit), false),
+                span,
+            };
         }
         let ty = self.lanes_ty(num.base(), vector);
         let operand = Box::new(operand);

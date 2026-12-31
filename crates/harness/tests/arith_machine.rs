@@ -621,7 +621,10 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
                 );
                 // OVERFLOW's table: POSMAX, LIMITS and BIT15, the start of the bit table that
                 // SQRT's shifts index; and SQRT's constants.
-                let bits: String = (1..=15).rev().map(|n| format!("BIT{n}\t\tOCT\t{:05o}\n", 1 << (n - 1))).collect();
+                let bits: String = (1..=15)
+                    .rev()
+                    .map(|n| format!("BIT{n}\t\tOCT\t{:05o}\n", 1 << (n - 1)))
+                    .collect();
                 program.constants.insert_str(
                     0,
                     &format!(

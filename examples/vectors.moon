@@ -13,8 +13,9 @@
 // the interpreter's `VAD` or `VSU` on the whole vector, and a `vec<dp>` times a `dp` its `VXSC`,
 // which rounds each component. `dot(a, b)` is the dot product, a `dp` at the sum of their scales, from the
 // interpreter's `DOT`, and `cross(a, b)` the cross product, a `vec<dp>` at the same scale, from
-// its `VXV`. Both are checked: an overflow fails (`saturate` doesn't apply to them). Lengths
-// come with a later step.
+// its `VXV`. `abs(v)` of a vector is its length, a `dp` at the vector's scale, from the
+// interpreter's `ABVAL`, the square root of the sum of the squares. All three are checked: an
+// overflow fails (`saturate` doesn't apply to them).
 
 type Position = vec<sp<B14, m>>;        // each component SCALED AT B14: +-16 km in whole metres
 type Velocity = vec<sp<B9, m/s>>;       // each SCALED AT B9
@@ -60,6 +61,12 @@ state main () {
     let across = cross(diagonal, v);        // [-1.25, -10, 1.25] m/s
     if across[0] != -1.25m/s or across[1] != -10.0m/s or across[2] != 1.25m/s {
         alarm(0o5);
+    }
+
+    // How fast, whatever the direction: 13 m/s, a `dp` at B9.
+    let climb: Velocity = [-12.0m/s, 4.0m/s, -3.0m/s];
+    if abs(climb) != 13.0m/s {
+        alarm(0o6);
     }
 
     // A vector divided by a number, component by component.

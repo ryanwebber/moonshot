@@ -1299,6 +1299,9 @@ impl Builder<'_> {
             | ExprKind::Field { .. }
             | ExprKind::Component { .. } => Rvalue::Use(self.value(e)),
             ExprKind::Unary { op: UnOp::Neg, operand } => Rvalue::Neg(self.value(operand)),
+            ExprKind::Unary { op: UnOp::Abs, operand } if matches!(self.types.get(operand.ty), Ty::Vec(_)) => {
+                Rvalue::Length(self.value(operand))
+            }
             ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
             ExprKind::Now => Rvalue::Now,
             ExprKind::Global(g) => Rvalue::Global(*g),

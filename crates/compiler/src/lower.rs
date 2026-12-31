@@ -1891,6 +1891,7 @@ impl<'a> Lowerer<'a> {
                 l,
                 r,
             } => self.dot(l, r, proven(Check::Overflow), &to, span),
+            Rvalue::Length(v) => self.length(v, proven(Check::Overflow), &to, span),
             Rvalue::VecProduct {
                 op: VecProduct::Cross,
                 l,
@@ -2139,12 +2140,31 @@ impl<'a> Lowerer<'a> {
     fn dot(&mut self, l: &mir::Operand, r: &mir::Operand, proven: bool, dst: &Operand, span: Span) {
         let l = self.interpretive_vec(l, 0, span);
         let r = self.interpretive_vec(r, 6, span);
+        self.dp_region(vec![Interpretive::Vload(l), Interpretive::Dot(r)], proven, dst, span);
+    }
+
+    /// `abs(v)`, the length of a `vec<dp>`, on the interpreter: `VLOAD v`, `RTB VAGREE`, `ABVAL`,
+    /// `STORE`, then `AGREE`. `ABVAL` needs each component's words to agree, zeros too: a lower
+    /// word of the other sign's zero, such as a widened negative `sp`'s +0, gives a middle word
+    /// of -0 in the sum of the squares, and SQRT a root thousands of units off. `VAGREE` makes
+    /// them agree (`AGREE` gives a ±0 lower word the upper word's sign). `ABVAL` sets OVFIND,
+    /// positive, when the sum of the squares overflows: the check, unless `proven`, saturates to
+    /// the largest `dp` and fails.
+    fn length(&mut self, v: &mir::Operand, proven: bool, dst: &Operand, span: Span) {
+        let v = self.interpretive_vec(v, 0, span);
+        let agree = Interpretive::Rtb(Operand::Runtime(Symbol::Vagree));
+        self.dp_region(vec![Interpretive::Vload(v), agree, Interpretive::Abval], proven, dst, span);
+    }
+
+    /// `ops`, which leave a `dp` in MPAC and set OVFIND, with the overflow's sign, when it
+    /// overflows; then `STORE`, and `AGREE`, as the words need not agree. Unless `proven`, the
+    /// check saturates to OVFIND's sign and fails.
+    fn dp_region(&mut self, mut ops: Vec<Interpretive>, proven: bool, dst: &Operand, span: Span) {
         let own = matches!(dst, Operand::Slot(at) if at.instance == self.instance);
         let to = if own { dst.clone() } else { self.scratch(12, 14) };
         self.emit(Op::Tc, Operand::Runtime(Symbol::Intpret), span);
-        self.items.push(Item::Interp(Region {
-            ops: vec![Interpretive::Vload(l), Interpretive::Dot(r), Interpretive::Store(to.clone())],
-        }));
+        ops.push(Interpretive::Store(to.clone()));
+        self.items.push(Item::Interp(Region { ops }));
         self.emit(Op::Dca, to, span);
         self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
         self.emit(Op::Dxch, dst.clone(), span);

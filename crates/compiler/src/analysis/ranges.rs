@@ -567,6 +567,27 @@ impl<'a> Analysis<'a> {
                 }
                 .clamped(full)
             }
+            // ABVAL overflows if the sum of the squares does, so if the length does: three
+            // components each as far from zero as the lane's range allows bound it.
+            Rvalue::Length(v) => {
+                let ty = match v {
+                    Operand::Slot(s) => self.ty(s),
+                    Operand::Part(p) => p.ty,
+                    Operand::Const(_) => unreachable!("the MIR verifier checked this is a vec"),
+                };
+                let Ty::Vec(lane) = self.types.get(ty) else {
+                    unreachable!("the MIR verifier checked this is a vec")
+                };
+                let bounds = declared(self.types.get(lane));
+                let far = u128::from(bounds.lo.unsigned_abs().max(bounds.hi.unsigned_abs()));
+                let length = i64::try_from((3 * far * far).isqrt() + 1).expect("a dp's length fits");
+                found(Check::Overflow, Guard::Checked, fits(Interval { lo: 0, hi: length }, repr()));
+                Interval {
+                    lo: 0,
+                    hi: length + agc::interp::ABS_ERROR,
+                }
+                .clamped(full)
+            }
             // VAD and VSU overflow if a component does, which each lane's declared range bounds.
             // VXSC's products at the sum of the scales never do.
             Rvalue::VecArith { op, l, r } => {
@@ -891,6 +912,7 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
         Rvalue::Binary { mode, .. } => mode.guard().map(|g| (Check::Overflow, g)).into_iter().collect(),
         Rvalue::Div { guard, .. } => vec![(Check::DivideByZero, guard), (Check::Quotient, guard)],
         Rvalue::VecProduct { .. }
+        | Rvalue::Length(_)
         | Rvalue::VecArith {
             op: VecArith::Add | VecArith::Sub,
             ..

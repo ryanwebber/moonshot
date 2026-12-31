@@ -15,7 +15,7 @@ the analyses.
 | **Front end** | | |
 | E0001 | A character that isn't part of any token | `err_invalid_character` |
 | E0002 | A syntax error | `err_syntax` |
-| E0004 | A form that parses but has no meaning yet (`abs` of a `vec`, its length, which is the interpreter's `ABVAL`) | `err_vec_ops` |
+| E0004 | A form that parses but has no meaning yet (a pattern inside `Some` other than a name or `_`) | `err_option_patterns` |
 | E0005 | A number literal has more digits than any value could need (at most 38) | `err_number_too_long` |
 | E0006 | A `0o` number with a digit that isn't octal, or none | `err_bad_octal` |
 | **Names and types** | | |

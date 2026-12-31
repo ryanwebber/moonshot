@@ -31,77 +31,77 @@ error[E0110]: `==` can't compare `vec`s
    |
    = help: compare their components, as in `a[0] == b[0]`
 
-error[E0004]: `abs` of a `vec` is its length, which isn't supported yet
+error[E0114]: `as` can't convert `vec<sp<B3>>` to `int`
   --> tests/programs/err_vec_ops.moon:22:13
    |
-22 |     let e = abs(v);
-   |             ^^^^^^ not supported yet
-   |
-   = note: it's the interpreter's `ABVAL` (semantics 3.4)
-
-error[E0114]: `as` can't convert `vec<sp<B3>>` to `int`
-  --> tests/programs/err_vec_ops.moon:23:13
-   |
-23 |     let h = v as int;
+22 |     let h = v as int;
    |             ^^^^^^^^ `as` converts a `vec` to a `vec`
    |
    = help: convert one component, as in `v[0] as T`
 
 error[E0110]: expected `vec<sp<B5>>`, found `sp<B3>`
-  --> tests/programs/err_vec_ops.moon:24:26
+  --> tests/programs/err_vec_ops.moon:23:26
    |
-24 |     let i: vec<sp<B5>> = s;
+23 |     let i: vec<sp<B5>> = s;
    |                          ^ this is `sp<B3>`
    |
    = note: `i` is declared `vec<sp<B5>>`
 
 error[E0110]: `dot` takes two `vec`s
-  --> tests/programs/err_vec_ops.moon:25:20
+  --> tests/programs/err_vec_ops.moon:24:20
    |
-25 |     let f = dot(v, s);
+24 |     let f = dot(v, s);
    |                    ^ a number
    |
    = help: multiply a `vec` by a number with `*`
 
 error[E0203]: `dot` takes two arguments, but this gives it 1
-  --> tests/programs/err_vec_ops.moon:26:13
+  --> tests/programs/err_vec_ops.moon:25:13
    |
-26 |     let g = dot(v);
+25 |     let g = dot(v);
    |             ^^^^^^ expected `dot(a, b)`
 
 error[E0201]: `dot` has no parameter `b`
-  --> tests/programs/err_vec_ops.moon:27:20
+  --> tests/programs/err_vec_ops.moon:26:20
    |
-27 |     let j = dot(v, b: v);
+26 |     let j = dot(v, b: v);
    |                    ^ write `dot(a, b)`, with no names
 
 error[E0110]: `cross` takes two `vec`s
-  --> tests/programs/err_vec_ops.moon:28:19
+  --> tests/programs/err_vec_ops.moon:27:19
    |
-28 |     let k = cross(s, v);
+27 |     let k = cross(s, v);
    |                   ^ a number
    |
    = help: multiply a `vec` by a number with `*`
 
 error[E0203]: `cross` takes two arguments, but this gives it 3
-  --> tests/programs/err_vec_ops.moon:29:13
+  --> tests/programs/err_vec_ops.moon:28:13
    |
-29 |     let l = cross(v, v, v);
+28 |     let l = cross(v, v, v);
    |             ^^^^^^^^^^^^^^ expected `cross(a, b)`
+
+error[E0601]: `saturate` has nothing to saturate: its argument's outermost operation isn't a `+`, `-`, `*`, `/` or `as`
+  --> tests/programs/err_vec_ops.moon:29:22
+   |
+29 |     let m = saturate(dot(v, v));
+   |                      ^^^^^^^^^ `dot` and `cross` can fail, but don't saturate
+   |
+   = note: only the outermost operation saturates or wraps: `saturate(a + b + c)` still checks `a + b`
 
 error[E0601]: `saturate` has nothing to saturate: its argument's outermost operation isn't a `+`, `-`, `*`, `/` or `as`
   --> tests/programs/err_vec_ops.moon:30:22
    |
-30 |     let m = saturate(dot(v, v));
-   |                      ^^^^^^^^^ `dot` and `cross` can fail, but don't saturate
+30 |     let n = saturate(cross(v, v));
+   |                      ^^^^^^^^^^^ `dot` and `cross` can fail, but don't saturate
    |
    = note: only the outermost operation saturates or wraps: `saturate(a + b + c)` still checks `a + b`
 
 error[E0601]: `saturate` has nothing to saturate: its argument's outermost operation isn't a `+`, `-`, `*`, `/` or `as`
   --> tests/programs/err_vec_ops.moon:31:22
    |
-31 |     let n = saturate(cross(v, v));
-   |                      ^^^^^^^^^^^ `dot` and `cross` can fail, but don't saturate
+31 |     let o = saturate(abs(v));
+   |                      ^^^^^^ not an operation that can fail
    |
    = note: only the outermost operation saturates or wraps: `saturate(a + b + c)` still checks `a + b`
 

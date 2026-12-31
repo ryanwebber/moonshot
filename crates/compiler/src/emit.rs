@@ -683,14 +683,15 @@ impl Emitter<'_> {
             }
             let ops: Vec<&str> = pending.iter().map(|op| name(op)).collect();
             line(out, None, &ops.join("\t"));
-            for op in pending.drain(..) {
-                line(out, None, &format!("\t{}", self.operand(op.operand())));
+            for x in pending.drain(..).filter_map(Interpretive::operand) {
+                line(out, None, &format!("\t{}", self.operand(x)));
             }
         };
         for op in &region.ops {
             if op.stores() {
                 flush(out, &mut pending);
-                line(out, None, &format!("{}\t{}", name(op), self.operand(op.operand())));
+                let x = op.operand().expect("a store has an address");
+                line(out, None, &format!("{}\t{}", name(op), self.operand(x)));
             } else {
                 pending.push(op);
                 if pending.len() == 2 {

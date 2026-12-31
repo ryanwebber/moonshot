@@ -525,8 +525,9 @@ fn effects(lir: &Lir, owners: &Owners, node: &mut Node, errors: &mut Vec<VerifyE
                 unreachable!("the LIR verifier puts a region after each `TC INTPRET`")
             };
             for i in &region.ops {
-                let [w, w2] = owners.of(Op::Dca, i.operand());
-                if let Operand::Slot(_) = i.operand()
+                let Some(x) = i.operand() else { continue };
+                let [w, w2] = owners.of(Op::Dca, x);
+                if let Operand::Slot(_) = x
                     && (w.is_none() || w2.is_none())
                 {
                     fail(format!("`{i}` names no pair of a workspace"));

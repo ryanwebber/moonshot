@@ -10,8 +10,9 @@
 //! (E0412) across roots. A loop left without a yield keeps every lower-priority job waiting
 //! while it runs, so each gets W0008, and the build report lists them.
 //!
-//! The interpreter may yield between any two of its ops, so interpretive code (`dp * dp`, `/` by a `dp`, `dot`, `cross`) can't
-//! be left without one as a loop can: in such a root it's an error there (E0922).
+//! The interpreter may yield between any two of its ops, so interpretive code (`dp * dp`, `/` by
+//! a `dp`, `dot`, `cross`, `abs` of a `vec`) can't be left without one as a loop can: in such a
+//! root it's an error there (E0922).
 //!
 //! When no other root can restart, a yield can't replay an action, and every loop has one.
 //!

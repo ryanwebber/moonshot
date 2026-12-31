@@ -624,6 +624,9 @@ pub enum Interpretive {
     Vsu(Operand),
     /// `VXSC`: the vector in MPAC times a `dp` (`agc::interp::vxsc`), each component rounded.
     Vxsc(Operand),
+    /// `ABVAL`: the length of the vector in MPAC (`agc::interp::abval`), `dp` mode. It takes no
+    /// operand. A sum of squares that overflows sets OVFIND.
+    Abval,
     /// `RTB`: a basic routine of the program's, which returns to the next op. Only `VAGREE`,
     /// which makes the words of each of MPAC's three `dp`s agree in sign.
     Rtb(Operand),
@@ -634,9 +637,10 @@ pub enum Interpretive {
 }
 
 impl Interpretive {
+    /// The op's address, if it takes one.
     #[must_use]
-    pub fn operand(&self) -> &Operand {
-        match self {
+    pub fn operand(&self) -> Option<&Operand> {
+        Some(match self {
             Interpretive::Dload(x)
             | Interpretive::Dmp(x)
             | Interpretive::Ddv(x)
@@ -649,7 +653,8 @@ impl Interpretive {
             | Interpretive::Rtb(x)
             | Interpretive::Store(x)
             | Interpretive::Vstore(x) => x,
-        }
+            Interpretive::Abval => return None,
+        })
     }
 
     /// Whether the op writes its operand rather than reading it.
@@ -671,6 +676,7 @@ impl Interpretive {
             Interpretive::Vad(_) => "VAD",
             Interpretive::Vsu(_) => "VSU",
             Interpretive::Vxsc(_) => "VXSC",
+            Interpretive::Abval => "ABVAL",
             Interpretive::Rtb(_) => "RTB",
             Interpretive::Store(_) | Interpretive::Vstore(_) => "STORE",
         }
@@ -690,6 +696,7 @@ impl Interpretive {
             Interpretive::Vad(_) => cost::VAD,
             Interpretive::Vsu(_) => cost::VSU,
             Interpretive::Vxsc(_) => cost::VXSC,
+            Interpretive::Abval => cost::ABVAL,
             Interpretive::Rtb(Operand::Runtime(agc::runtime::Symbol::Vagree)) => cost::VAGREE,
             Interpretive::Rtb(x) => unreachable!("an `RTB` to {x}, which isn't VAGREE"),
             Interpretive::Store(_) => cost::STORE,
@@ -700,7 +707,10 @@ impl Interpretive {
 
 impl fmt::Display for Interpretive {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.mnemonic(), self.operand())
+        match self.operand() {
+            Some(x) => write!(f, "{} {x}", self.mnemonic()),
+            None => f.write_str(self.mnemonic()),
+        }
     }
 }
 
@@ -713,7 +723,7 @@ impl Region {
     }
 
     /// The region's words: an op-pair word for each two ops that aren't stores, a word for
-    /// each store and each other operand, and the `EXIT`. `EXIT` is op code 0, which in a pair's
+    /// each store and each other op's operand, and the `EXIT`. `EXIT` is op code 0, which in a pair's
     /// right half means no op, so it takes a pair word of its own.
     #[must_use]
     pub fn words(&self) -> u32 {
@@ -724,7 +734,7 @@ impl Region {
                 words += 1;
                 half = false;
             } else {
-                words += 1 + u32::from(!half);
+                words += u32::from(op.operand().is_some()) + u32::from(!half);
                 half = !half;
             }
         }
@@ -1219,9 +1229,12 @@ impl Lir {
                         }
                         for op in &region.ops {
                             let fits = match op.operand() {
-                                Operand::Slot(at) => at.instance == whose,
-                                Operand::Const(_) => !op.stores(),
-                                Operand::Runtime(agc::runtime::Symbol::Vagree) => matches!(op, Interpretive::Rtb(_)),
+                                None => true,
+                                Some(Operand::Slot(at)) => at.instance == whose,
+                                Some(Operand::Const(_)) => !op.stores(),
+                                Some(Operand::Runtime(agc::runtime::Symbol::Vagree)) => {
+                                    matches!(op, Interpretive::Rtb(_))
+                                }
                                 _ => false,
                             };
                             if !fits {

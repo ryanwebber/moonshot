@@ -25,7 +25,7 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
 - [subs_and_consts.moon](subs_and_consts.moon): subs with named arguments, and `const`s.
 - [records.moon](records.moon): records, nested, copied and written a field at a time.
 - [enums_and_option.moon](enums_and_option.moon): `enum`, `Option` and `match`.
-- [vectors.moon](vectors.moon): `vec` arithmetic, components, literals, `dot` and `cross`, on `vec<sp>` and `vec<dp>`.
+- [vectors.moon](vectors.moon): `vec` arithmetic, components, literals, `dot`, `cross` and `abs`, on `vec<sp>` and `vec<dp>`.
 - [checks_and_alarms.moon](checks_and_alarms.moon): checked arithmetic, `saturate`, `wrap`,
   `check`, `alarm`, and a job with `on_error: OnError::Continue`.
 - [ranged_types.moon](ranged_types.moon): ranged types, `clamp`, and the checks range analysis

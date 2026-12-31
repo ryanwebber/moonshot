@@ -203,8 +203,8 @@ enum ExprKind {
   dividing by a number and `as` work component by component, with the same rules as on one
   number; both sides of `+` and `-` are vecs or neither is (E0110). MIR splits them into one
   statement a component, so a `vec<dp>` product or quotient by a `dp` is three interpretive
-  regions. Not yet: `abs`, `==`, a vec times a vec, dividing by a vec (E0004 or E0110), and an
-  index that isn't a constant, which waits for ranged types.
+  regions. `abs` of a vec is its length (`Rvalue::Length`). Not yet: `==`, a vec times a vec,
+  dividing by a vec (E0110), and an index that isn't a constant, which waits for ranged types.
 - A job's name, where a value is wanted, is `ExprKind::Job`, of type `Job`. Only a `const`, a
   `let`, a parameter or an argument holds one: a `var`, a record field, an `Option`'s payload or a
   comparison of handles is E0903. `$core::start(J)`, `$core::stop(J)`, `$core::disarm(T)` and `$core::select(P)` are
@@ -814,6 +814,10 @@ word of ±0 takes the lower one's sign); dividing, comparing and narrowing rely 
   into the frame's scratch words first.
 - **`cross`** is `VLOAD`, `VXV`, `STORE` (vector mode's `STORE`, which costs more than a `dp`
   one), then `AGREE` on each component, read in place or copied as for `dot`.
+- **`Length`**, `abs` of a `vec`, is `VLOAD`, `RTB VAGREE`, `ABVAL`, `STORE`, then `AGREE`, read
+  in place or copied as for `dot`. `ABVAL` needs each component's words to agree, zeros too: a
+  lower word of the other sign's zero (a widened negative `sp`'s +0) leaves -0 in the middle of
+  the squares' sum, and SQRT's root is then thousands of units off.
 - **`VecArith`** is a whole-vector op: `Add` and `Sub` are `VLOAD`, `VAD` or `VSU`, `STORE`, and
   `Scale` is `VLOAD`, `VXSC`, `STORE`. Each region ends `RTB VAGREE` before the `STORE` when its
   result's words may disagree (a sum, `cross`): the template's VAGREE, in bank 02 only in a
@@ -842,6 +846,8 @@ when A is ±0) in both words, and the store takes what it needs.
   its sign and sets OVFIND, which the code clears and, when checked, fails on (03002).
 - **`dot`** fails on OVFIND, which `DOT` sets with the sign of an overflow of the first two
   products' sum or of the whole (03001): the code clears it and saturates by its sign.
+- **`Length`** fails on OVFIND, which `ABVAL` sets when the squares' sum overflows (03001): the
+  code clears it and saturates to the largest `dp`.
 - **`cross`** fails on OVFIND, which `VXV` sets when a component overflows (03001): the code
   clears it and keeps what `VXV` left.
 - **A `vec<dp>` `+` or `-`** fails on OVFIND the same way, keeping what `VAD` or `VSU` left;
