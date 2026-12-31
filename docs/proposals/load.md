@@ -1,9 +1,9 @@
 # Proposal: budgets, periods, deadlines, the load check and response times
 
-Status: **draft 3, 30 Dec 2026** (t:5b-budget-period-deadline-load). Draft 1 (`5a0a2f1`) and draft 2
-(`b5d0f81`) were reviewed. This draft answers round 2, whose items are cited as N1-N4 (new
-blocking), B2/B3/B6 (draft 1's blocking items still open) and by topic. The table at the end of
-this preface says where each one is answered.
+Status: **draft 4, 30 Dec 2026** (t:5b-budget-period-deadline-load). Drafts 1-3 (`5a0a2f1`,
+`b5d0f81`, `0acf66b`) were reviewed. Round 3 approved the structure. This draft answers its two
+reviews: the select review's B1-B4, should-fix 1-10 and nits, and the load review's B-1 to B-4, S-1
+to S-15 and nits. The table below says where each one is answered.
 
 Scope: Phase 5, step 5b (docs/implementation-plan.md): `@budget`, a job's `period` and
 `deadline`, a program's `load_limit` and `background`; the load check; response times, with
@@ -18,22 +18,33 @@ the load check · 8 response times · 9 hardware alarms · 10 the report · 11 d
 tests · 12 the tests and examples · 13 Checkpoint F · 14 capacity · 15 what is trusted · 16 docs
 to change · 17 commits.
 
-| Round 2 item | Where |
+| Round 3 item | Where |
 |---|---|
-| N1 restart and stop edges | 6.6, 7.1, unit tests in 11 |
-| N2 switches in the load | 3 (`switch`), 6.2, 7.1 |
-| N3 the select stretches; a bounded save | 5, 9.1 |
-| N4 commits that each pass | 12, 17 |
-| B2 rest: G, restarts, inside interrupts, the bound | 9.1 |
-| B3 rest: the watchman | 9.2 |
-| B6 rest: restart edges, request cycles, self-arms, Slack requesters, H's wakes | 6.1, 6.5, 6.6, 8.3 |
-| TC trap | 9.3 |
-| `TASKNEXT` steps | 4.2, 8.4 |
-| the jitter fixpoint, `Rates`, `ProgramIdx` | 2, 8.5 |
-| samples | 1, 10 |
-| `deadline` → `due` | 16.1 |
-| Checkpoint F | 13 |
-| nits: DOWNRUPT, TIME2, E1005's burst, "strictly lowest", T3 latency, `per_due.wake` | 3, 6.5, 8.1, 8.3, 11 |
+| select B1: a select at interrupt level leaves the interrupted job running | 5.1 (the select steps CURJOB's row) |
+| select B2: a select from a task while idle | 5.1 (NEWJOB, IDLELOOP) |
+| select B3: a second select mid-walk | 5.1 (`SELSTOP`), 5.3 |
+| select B4: escalation under an abort program loses the walk | 5.1 (ABTFIN always writes the mask) |
+| select should-fix 1: RUNROOT during steps | 5.1 (steps clear RUNROOT and CURJOB) |
+| select should-fix 2, 3: stretch and catch-up costs | 3 (`select_step`, `catch_up`), 5.4, 8.1, 9.1 |
+| select should-fix 4: starvation | 5.5, E1005 |
+| select should-fix 5: a pending walk in responses | 8.3 (`walk` term) |
+| select should-fix 6: the exception's premise | 5.3, 16 (kb text) |
+| select should-fix 7, 8: `SELTODO`'s lifecycle, T3RUPT's catch-up | 5.1 |
+| select should-fix 9: semantics | 16 |
+| select should-fix 10: tests | 5.6, 11 |
+| select nits | 5.2, 5.4, 9.1 |
+| load B-1: check 3 and the 1 cs stress tests | 6.1 (self-disarming tasks), 9.1 (check 3 needs < 100%), 12 |
+| load B-2: wakes in a prefix | 8.3 (`rel_H`) |
+| load B-3: stretches into a restart | 9.1 (check 4) |
+| load B-4: selects stop jobs | 6.6, 15 |
+| S-1 equal priority, S-2 bounded cyclic jobs, S-13 prefix requesters | 6.2, 8.3, 6.7 |
+| S-3 `W_s`, S-4 0.21, S-11 `Rates` | 6.6, 11, 2 |
+| S-5 `restart.rest`, S-6 restarts and `TASKNEXT`, S-7 fixpoints | 8.1, 8.4, 8.7 |
+| S-8 T5, S-9 margins, S-15 BZF | 9.1, 9.3 |
+| S-10 watchman | 9.2 |
+| S-12 commits | 12, 17 |
+| S-14 Checkpoint F | 13 |
+| load nits | 1, 3, 4, 10, 11, 16.1 |
 
 ## 1. What is declared, and where
 
@@ -52,6 +63,10 @@ parentheses, as `priority:` and `every:` are, so only annotations change the gra
 | `background: p` | program header | `int in 0 .. 99` | 0 | load the compiler can't see, in percent: counter cycle stealing beyond the clocks, downlink, DSKY, radar (7) |
 
 ```moonshot
+type Rate = int in -500 .. 500;
+var altitude_rate: Rate = 0;      // READ_RADAR's
+var commanded: Rate = 0;          // ROD_GUIDANCE's
+
 task READ_RADAR (every: 10cs) {
     @budget(10ms)
     sub run() { altitude_rate = saturate((altitude_rate - 1) as Rate); }
@@ -71,7 +86,7 @@ program P66 (number: 66, load_limit: 85, background: 15) { ROD_GUIDANCE, READ_RA
 ```
 
 This sample, without its annotation and the new header arguments, compiles today
-(notes/samples/p66.moon in the task): `READ_RADAR`'s run is 790 mct (9.26 ms), under its 10 ms
+(notes/samples/p66.moon in this proposal's task, t:5b-budget-period-deadline-load): `READ_RADAR`'s run is 790 mct (9.26 ms), under its 10 ms
 (853 mct) budget, and 4's fixes only lower it. Commit 1 adds it as `budget_fits`, and every sample
 in this document is compiled against `moonshot report` before it's quoted (16).
 
@@ -100,8 +115,9 @@ duration, or on a state of `<stdlib>`.
   90 × timers, and so on. So adding an unrelated job or task can break a budget that held. E1002's
   message lists the runtime calls in the segment with their costs, so this shows.
 - **A `run` without `@budget` has no budget.** The jobs proposal gave it a 1 ms default, but a
-  minimal periodic task's run is 700-790 mct (8.2-9.3 ms) today: it pays `TASKNEXT` and its end
-  save. 4's fixes shrink that, but not to 85 mct. A default would also be policy. The load check
+  minimal periodic task's run is 677 mct (7.9 ms) today, armed by MAIN and alone in its
+  program, and 767 mct beside a second such task (the round-3 review's one_task.moon and
+  two_tasks.moon); READ_RADAR above is 790. It pays `TASKNEXT` and its end save. 4's fixes shrink that, but not to 85 mct. A default would also be policy. The load check
   and the task's response time bound every run, budget or not. This is a dated amendment to
   jobs-and-scheduler.md 2.2 (16).
 
@@ -124,9 +140,12 @@ have MAIN start it. examples/testing.moon, restart/ex16_2.moon, restart/wake_kep
 ## 2. The data model
 
 A new pass, `analysis::load`, runs on each `Compilation`, after WCET. It has two halves.
-- **Rates** (6) need only MIR (the state graphs, the `for:` gaps the `goto`s record) and `Roots`
-  (who requests whom). E1003-E1005 come from this half, and it runs even when WCET fails.
-- **Load, responses and alarms** (7, 8, 9) need `Timing`, and run only if WCET succeeded.
+- **Rates** (6) hold structure and gaps only: the activation graphs, their cycles and which are
+  sleepless, the `for:` gaps the `goto`s record, `G_min`, and the request curves from `Roots` (who
+  requests, stops or selects whom). They need only MIR and `Roots`. E1003-E1005 come from this
+  half, and it runs even when WCET fails.
+- **Load, responses and alarms** (7, 8, 9) need `Timing`: ρ and `W_s` (6.6) are work, so they're
+  computed here, with everything else. This half runs only if WCET succeeded.
 
 ```rust
 /// Time in thirds of an MCT: 1 mct = 3, 1 ms = 256, 1 cs = 2560. Every duration the language
@@ -134,7 +153,8 @@ A new pass, `analysis::load`, runs on each `Compilation`, after WCET. It has two
 pub struct Thirds(u64);
 
 pub struct Load {
-    pub rates: Rates,                  // 6: MIR and Roots only, no jitter
+    pub rates: Rates,                  // 6: MIR and Roots only, no work, no jitter
+    pub utilisation: Vec<JobLoad>,     // 6.6: ρ and W_s per job, from Timing
     pub programs: Vec<ProgramLoad>,    // one per Roots::programs entry, in that order
     pub unlisted: ProgramLoad,         // the roots in no program, checked as P00
     pub responses: Responses,          // 8.5: the joint fixpoint over every root
@@ -147,12 +167,14 @@ pub struct Rates {
 }
 pub struct JobRate {
     pub graph: ActivationGraph,        // 6.2: without restart or stop edges
-    pub loops: Loops,                  // Ratio(ρ) (6.6), None (no cycle), Sleepless(Cycle) (6.5)
+    pub sccs: Vec<Scc>,                // its condensation; each SCC timed, untimed or sleepless (6.5)
     pub slack: bool,                   // the strictly lowest job's sleepless cycle (6.5)
-    pub prefix: PrefixWork,            // W_s and G_min (6.6), as segment sums
+    pub g_min: Option<Thirds>,         // the least gap sum from the start to an end (6.6)
+    pub d_min: Option<Thirds>,         // the least gap of any sleep in the graph (8.3)
     pub starts: Starts,                // 6.7
 }
-pub struct Starts { pub sources: Vec<(Writer, Curve)>, pub stoppable: bool }
+pub struct JobLoad { pub rho: Ratio, pub w_s: Thirds }
+pub struct Starts { pub sources: Vec<(Writer, Curve)>, pub stoppers: Vec<Writer> } // 6.6: stops and selects
 pub enum Curve {                       // how many releases in a window: the jitter is in Responses
     Periodic { gap: Thirds, burst: u32 },
     Bounded(u32),                      // at most n, ever
@@ -166,7 +188,8 @@ pub struct LoadTerm { pub of: LoadSource, pub rate: Ratio, pub note: Option<Cycl
 pub struct Responses {
     pub jitter: Vec<Thirds>,           // per root, roots.rs order (Writer's index)
     pub of: Vec<Response>,             // per root and release
-    pub busy: Bound,                   // the interrupt-level busy period (8.1)
+    pub busy: Bound,                   // the interrupt-level busy period (8.1), in 8.7's loop
+    pub walk: Bound,                   // a select's walk, with interference (5.5, 8.3)
 }
 pub struct Response { pub of: Writer, pub release: At, pub bound: Bound, pub terms: Vec<RtaTerm> }
 pub enum Bound { Met(Thirds), Over(Thirds), Unbounded }
@@ -203,7 +226,8 @@ extern interrupt stub   { cost: … }                // T6RUPT, KEYRUPT1/2, MARK
 extern path idle        { cost: … + … * jobs }      // CHANJOB → DUMMYJOB: inhibited
 extern path switch      { cost: … + … * jobs }      // a yield that switches (below)
 extern path restart     { to_window: …, rest: … }  // 5.2: GOJAM to the window, the window to CHANJOB
-extern path select_step { cost: … + … * timers }    // 5.1: one row of a select
+extern path select_step { cost: … + … * timers + … * words }  // 5.1: one row, with the scan
+extern path catch_up    { test: …, step: select_step }        // 5.1: the bit test, and a step if set
 extern counters         { cost: 1mct, every: 1cs, clocks: 4, overflow: 16384cs }
 ```
 
@@ -226,6 +250,12 @@ The values are placeholders until commit 2 measures them. Notes:
 - **The counters.** TIME1, TIME3, TIME4 and TIME5 each take one MCT every 1 cs, and TIME1's
   overflow into TIME2 takes one more every 16384 cs. `counters(w)` is
   `4 × ⌈w / 1cs⌉ + ⌈w / 16384cs⌉` MCT.
+- **`select_step`** is one row's step: finding the next set bit (`O(words + 14)`), the row's
+  stop if its `SELSTOP` bit is set, its action, and clearing both bits. Its worst case is a task
+  row's `TASKDSRA` then `TASKNOW`, about 177 + 67 × timers for the arm. Commit 2 measures one formula
+  and 5.4 uses only it. **`catch_up`** is the 10-15 mct bit test (an `INDEX` into a row-to-word
+  table and a bit table) on every routine that changes a row, plus a whole `select_step` when the
+  bit is set. Both are charged only in programs with a select or an abort program (14).
 - **Handlers include their exit.** Each handler's cost runs to its `RESUME`, and includes its
   `exit_to_ownend` where it drops the job.
 - **`inhibited` costs** stay equal to path costs (timing 12). That overstates a stretch that
@@ -244,28 +274,30 @@ against a test:
 2. **`TASKNEXT` is charged for 4 steps (250 mct).** Its interface cost becomes
    `cost: a + b * steps`, a parameter like `timers`. `Timing` keeps each task's run as a sum with
    `TASKNEXT`'s `steps` term left open (`Cost::linear`, as `timers` is today), and evaluates it
-   with `steps = 4` until `Load` has its fixpoint (8.4). From commit 6, E1002, the report and the
-   harness's measured-≤-static check all evaluate it at the task's fixpoint value; the restart
-   sweep compares the first run after a restart against `steps = 4` (15).
+   with `steps = 4` until `Load` has its fixpoint (8.4). From commit 5, E1002, the report and the
+   harness's measured-≤-static check all evaluate it at the task's fixpoint value, except in runs
+   that restart (8.4).
 3. **Each state-entry yield is charged a full switch.** Today that's `CHANG1`'s path plus two
    dispatches, 498 mct with 2 jobs (notes/samples/p66.moon: `dispatch 218 + 6 + CHANG1 56 +
    dispatch 218`). The fix:
-   - a yield's edge in a segment costs its no-switch path: `CCS NEWJOB` with NEWJOB at +0, then
-     `TC`, a few mct;
+   - a yield's edge in a segment costs its no-switch path: `CCS NEWJOB` with NEWJOB at +0, which
+     skips the `TC CHANG1`, a few mct;
    - the switch is a new piece kind, `Switch` (3), charged to the higher job's release (7.1, 8.3);
    - the harness checks a yield that switched against `Switch`, and one that didn't against the
      yield's edge;
    - lower-job blocking (8.3) includes one `switch`: the released job waits for the lower job's
      next yield and its switch.
-4. **Wording.** Draft 1's "4.7 ms" was MARK, a one-shot task. A minimal 1 cs periodic task alone
-   is 700 mct (8.2 ms), and 1327 mct beside a second one, which is fix 1's cost.
+4. **Wording.** Draft 1's "4.7 ms" was MARK, a one-shot task. A minimal 1 cs periodic task armed
+   by MAIN is 677 mct, and 767 beside a second minimal one (the round-3 review's one_task.moon and
+   two_tasks.moon). Draft 2's 1327 was a task beside a second task that makes requests: fix 1's
+   cost.
 
 The commit's tests check that each fix lowers the bound and that every program run still has
 measured ≤ static.
 
 ## 5. The runtime change: a bounded select, and a restart window (N3)
 
-The Rupt Lock (9.1) bounds every inhibited stretch at 29 ms (2474 mct) in a program with no T5
+The Rupt Lock (9.1) bounds every inhibited stretch at about 29 ms (2464 mct) in a program with no T5
 task. Across all 313 programs, three stretches are over it, and all three are a select's save:
 
 | Program | Longest stretch | Of it, the select walk |
@@ -280,74 +312,62 @@ tasks + 67 × timers², so larger programs only make this worse. A select today 
 inside one save, under `INHINT`, and the save is one stretch. That is a real latent runtime bug:
 on yaAGC a select whose stretch covers T5RUPT's due time trips the Rupt Lock, and the tests pass
 only because none of them selects in that phase. The fix is in the runtime, not an exemption in
-the check. E1009 lands only after it, with these three programs green and unedited (17).
+the check. E1009 lands only after it, with these three programs green (17); select_once's TOCK is
+the subject of 6.1's self-disarm rule, and stays unedited.
 
 ### 5.1 A select in steps
 
 A select's save does only what is per program, and leaves the per-row walk to be done in steps,
-each its own short stretch:
+each its own short stretch. Three words, in unswitched erasable that restarts keep, as `SELPROG`
+is: `SELTODO` and `SELSTOP`, each one bit a row (⌈(jobs + tasks) / 14⌉ words), and `LISTED`, a
+fixed table of each program's row mask. `SELRET` and `SELCNT` go (erasable.agc 267-268). FRESH2 and
+V37KLEAN zero `SELTODO` and `SELSTOP` where they zero `SELRET` today (restart.agc 283, 495).
 
-1. **In the save (under `INHINT`, as now):** write `SELPROG` and `MODREG`, then write `SELTODO`,
-   one bit a row, with a bit set for every job row and task row that some program lists (a
-   constant mask from the tables; ⌈(jobs + tasks) / 14⌉ words). These are unconditional writes.
-   Then the save does its own row's step (below), so its `OWNWORD` test sees whether the select
-   stopped it, as today.
-2. **A step** takes one row whose bit is set, does what `SELECTP` does for that row today
-   (`ENDROW`, `JOBSTRTA`, `TASKNOW` or `TASKDSRA`, by the row's membership in `SELPROG`), and
-   *then* clears its bit. Each row's action leaves what a second one would (`JOBSTRTA` and
-   `TASKNOW` do nothing to a running job or an armed task; `ENDROW` and `TASKDSRA` leave 0), so a
-   step can be done twice.
+1. **The select**, in a save or in ABTFIN, under `INHINT`, in this order:
+   1. `SELSTOP |= SELTODO & ~LISTED[SELPROG]`, word by word. This keeps the stops a pending walk
+      still owes (B3): `SELPROG` is still the pending select's program here.
+   2. write `SELPROG` and `MODREG`;
+   3. write `SELTODO`: a bit for every job row and task row that some program lists, a constant
+      mask;
+   4. write `NEWJOB` = 1, so an idle loop or the next yield goes to `CHANJOB`, which steps (B2);
+   5. step its own row, and **CURJOB's** row if CURJOB is another job (B1). In a job's save, CURJOB
+      is the job itself. In a task's end save, or in ABTFIN reached from a task, CURJOB is the job
+      the interrupt came in on, and the select stops it here or leaves it listed, as `SELECTP`'s
+      `ENDROW` does today. So RESUME's `RSMJOB` test (timers.agc 533-546) sends a stopped job to
+      `OWNEND`, never back into old-program code: semantics 15's "a select stops the jobs the new
+      program doesn't list in its save" (2216) and 9's "abort programs run while nothing else
+      runs" (1286) hold, and with them one writer per output.
+2. **A step** takes one row whose `SELTODO` bit is set. If its `SELSTOP` bit is set, it first does
+   the stop (`ENDROW` or `TASKDSRA`). Then it does the row's action under `SELPROG` (`ENDROW`,
+   `JOBSTRTA`, `TASKNOW` or `TASKDSRA`, by the row's membership), then clears its `SELSTOP` bit,
+   then its `SELTODO` bit, each clear one `TS` of a word computed under `INHINT`. Each action leaves
+   what a second one would (`JOBSTRTA` and `TASKNOW` do nothing to a running job or an armed task;
+   `ENDROW` and `TASKDSRA` leave 0), so a step can be done twice.
 3. **Who does the steps:**
-   - the selecting job, right after its save returns: `TC SELSTEPS`, a loop of `INHINT`, a step,
-     `RELINT`, until `SELTODO` is 0;
-   - `CHANJOB`, before it picks a job: the same loop. So no job is dispatched while a walk is
-     under way, and a walk is finished even when its selector was a task, stopped itself, or was
-     ended by a restart;
-   - **catch-up:** every runtime routine that changes a row first does that row's step if its bit
-     is set. These are `JOBSTART`, `JOBSTOP`, `ENDROW`, `JOBWAKE` and T3RUPT's wake of a job, and
-     `TASKARM`, `TASKAT`, `TASKDSRM`, `TASKNEXT` and T3RUPT's run of a task. The test is `CA
-     SELTODO`, `MASK`, `BZF`, about 5 mct, added to each routine's cost.
-4. **The abort path.** `SELRET` and ABTFIN's "finish the select under way" go. ABTFIN ends the
-   root (catching its row up first) and selects the staged program, and that select rewrites
-   `SELPROG` and `SELTODO`. So a dropped save's select is replaced by the one that must win, before
-   any step runs.
-
-**Why it's equivalent to today's atomic select.** Each row's step happens before any later action
-on that row: a later save or task run catches it up first, and nothing is dispatched until all of
-them are done. Rows are independent: a step changes only its own row's words and its own timer
-entry, and the timer list orders ties by armed word, not by arm order (kb
-scheduler-runtime-runtime-sched-traps, 1). So the result is the one an atomic walk at the save
-would give. The selecting job itself may run between its save and its last step. It's the only job
-that can, and it runs its own steps before it goes on.
-
-**Restarts (REDOSAVS).** The kb rule (a-save-routine-must-not-test-a-word-it) says a save tests a
-word only after an unconditional write of it. The select's save writes `SELTODO` unconditionally
-and only then tests its own row's bit, so it keeps the rule, and a redo reaches the same state. A
-catch-up in a *later* save tests a bit that the save didn't write first. That is the one exception
-to the rule, and it's safe for a reason the rule doesn't cover:
-- the bit goes from set to clear only after the step has been applied, and the step can be done
-  twice;
-- so if a GOJAM comes before the clear, the redo finds the bit still set and applies the step
-  again, and nothing else has touched the row in between (the save is under `INHINT`, and the
-  restart path's task walk only relinks armed entries);
-- if it comes after the clear, the redo finds it clear, and the step's effect is already there.
-
-Either way the redo reaches the state the first pass would have. A step outside any save (in
-`SELSTEPS` or `CHANJOB`) isn't a save, so REDOSAVS never reruns it. A GOJAM in one leaves its bit
-set, and the next step does it again. The kb entry is updated to state this exception and its
-proof (16).
-
-A step runs no program code, only the runtime's row routines, so a restart loop through one would
-be a runtime bug. It isn't counted against a root. A new restart program, restart/select_steps.moon,
-selects with a task that arms and disarms rows of both programs mid-walk. Under the full sweep a
-GOJAM at every instruction of the save, the steps and the catch-ups must leave exactly the rows
-the selected program lists.
-
-**What it costs.** A select does the same work as before, plus the mask tests. Its longest stretch
-is the save's own work plus one step, where today it's the save plus the whole walk. For
-select_save.moon that's about 1150 mct: 488 of the save's own work, about 30 for the new writes, a
-step of at most `TASKARM`'s 579, and the 398 of the dispatch after the leave. Commit 4 measures it.
-A step costs at most about 200 + 67 × timers mct, as one `TASKNOW` with the mask scan.
+   - **`SELSTEPS`**, called right after a job's select save returns. It writes RUNROOT = 0, then
+     loops `RELINT`, `INHINT`, a step, until `SELTODO` is 0, then `RELINT` and restores RUNROOT. A
+     GOJAM in it isn't counted against the selector (should-fix 1). The restart resumes the job at
+     its point after the save, so it calls `SELSTEPS` again, which finds what's left.
+   - **`CHANJOB`**, before it picks a job, with CURJOB and RUNROOT cleared first: the same loop,
+     starting with `RELINT`, so its first step never joins the stretch that brought it there
+     (`OWNEND` after a stopped selector's save, should-fix 2). So no job is dispatched while a walk
+     is under way, and a walk is finished even when its selector was a task, stopped itself, or was
+     ended by a restart.
+   - **The idle loop.** `IDLELOOP` treats `SELTODO` ≠ 0 as "not ended", so a program whose last job
+     ended under a task's select doesn't `EXIT` with the select's jobs unstarted (B2). With NEWJOB
+     at 1, `ADVAN` goes to `IDLEGO` and `CHANJOB`, which steps.
+   - **Catch-up:** every runtime routine that changes another row first does that row's step if
+     its bit is set: `JOBSTART`, `JOBSTOP`, `ENDROW`, `JOBWAKE` and T3RUPT's wake of a job,
+     `TASKARM`, `TASKDSRM` and T3RUPT's run of a task. T3RUPT's catch-up for a task's run comes
+     before `CCS 2` (timers.agc 473), so a row the step disarms isn't entered, and before RUNROOT
+     is set to the task, so a GOJAM there isn't counted against it. `TASKNEXT` and `TASKAT` only
+     touch the running task's own row, which T3RUPT caught up, so they need none.
+4. **The abort path.** ABTFIN no longer finishes a walk through `SELRET`. It ends the root (catching
+   its row up first), then *always* selects: the staged `ABTSEL`, or, when that is +0 (an abort
+   under an abort program, abort.agc 56-58), `SELPROG` again. Either way it does 1.1-1.5, so the
+   mask is always rewritten in full (B4): a GOJAM that dropped a select save between `TS SELPROG`
+   and the last `SELTODO` word, then escalated, still leaves the select's walk to do. Re-selecting
+   `SELPROG` replaces `SELRET`'s finish at about the same cost.
 
 ### 5.2 A restart window
 
@@ -358,22 +378,125 @@ mct with 7 tasks before any save is redone (kb scheduler-runtime-runtime-sched-t
 path itself is a long interrupt-free stretch, and after a GOJAM cut a long stretch, the two add
 up.
 
-So the restart path gets **one window**. Right after `RSTEMPTY`, in every entry (GOPROG, POWERUP,
-ENEMA, RSTCHK), it does `RELINT`, waits until the first T3RUPT has been taken, then does `INHINT`
-and goes on. At that point no job is current, the timer list is empty and every wake is disarmed,
-so T3RUPT finds nothing due and resumes. `RSTHW` sets TIME3 to POSMAX, so that T3RUPT comes at
-TIME3's next count, within 1 cs. TIME4 and TIME5 are set to come no sooner than 20 and 30 ms, so
-only T3RUPT and a stub can come in the window. The wait spins on TIME3 leaving POSMAX. Its loop
-has a TCF and a non-TC instruction, so the TC Trap can't trip there (9.3).
+So the restart path gets **one window**, right after `RSTEMPTY`. It sets `T3SEEN` to 0, does
+`RELINT`, spins until `T3SEEN` is nonzero, then does `INHINT` and goes on. T3RUPT's exit writes
+`T3SEEN` (one `TS`, 2 mct, on every T3RUPT), which is more direct than watching TIME3 leave POSMAX.
+At that point no job is current, the timer list is empty and every wake is disarmed, so T3RUPT
+finds nothing due and resumes. `RSTHW`'s `TS TIME3` sets TIME3 to POSMAX, so T3RUPT comes at
+TIME3's next count, within 1 cs of that `TS`. TIME4 comes 20-30 ms after RSTHW and TIME5 30-40 ms
+(POSMAX − 2 and − 3), so only T3RUPT and a stub can come in the window. The spin has a TCF and a
+non-TC instruction, so the TC Trap can't trip there (9.3).
+
+Every entry gets it: GOPROG, POWERUP (after `RSTOFF`, so the engine isn't left on for up to 1 cs
+longer, restart.agc 70-75), ENEMA and RSTCHK. ENEMA and RSTCHK are reached only outside an
+interrupt: a task can't use `Restart` (semantics 1094), so the window's T3RUPT can always be
+taken. t5disp.agc 13's "within 30 ms" is fixed to 30-40 ms with it.
 
 This costs a restart at most 1 cs, which the timing tests across a GOJAM already allow for, since
 they're measured from GOPROG to RSTGO (kb, 3). It splits the restart path in two:
-- `restart.to_window`: GOJAM through RSTHW and RSTEMPTY. It's short (`O(jobs)`), and costs.rs
-  asserts it's under 1 cs.
+- `restart.to_window`: GOJAM through RSTHW and RSTEMPTY to the `RELINT`. It's `O(jobs)`, and
+  costs.rs asserts it's under 1 cs. It includes GOPROG to `TS TIME3`, about 10 mct, which 9.1 adds
+  to the window's 1 cs.
 - `restart.rest`: from the window to `CHANJOB`'s dispatch. That's the root count, ABTFIN, the
   pending save's redo, the job walk, the task walk, V37KLEAN on a whole-program abort, and, on a
-  fresh start, the zeroing and PROGINIT. It's a stretch like any other, checked in 9.1, with the
-  program's largest save and its PROGINIT in it.
+  fresh start, the zeroing and PROGINIT. It has its own bound in 9.1's check 2 (about 109 ms), not
+  check 1's 2464 mct, and it's in no response (8.1).
+
+### 5.3 Why it's equivalent to today's atomic select
+
+**One select.** Each row's step happens before any later action on that row: a later save or task
+run catches it up first, the select itself steps the one job that may be mid-run (1.5), and
+nothing is dispatched until all of them are done. Rows are independent: a step changes only its
+own row's words and its own timer entry, and the timer list orders ties by armed word, not by arm
+order (kb scheduler-runtime-runtime-sched-traps, 1). So the result is the one an atomic walk at
+the save would give. The selecting job itself may run between its save and its last step if the
+new program lists it; it's the only job that can, and it's running new-program code.
+
+**A select mid-walk** (B3). An atomic select(P1) then select(P2) leaves each row as P2's action
+after P1's. P2's action alone differs from that only for a row P1 doesn't list: P1 would have
+stopped it (a running job ended and restarted from `start`, an armed one-shot left disarmed, a
+periodic grid restarted at now). 1.1 records exactly those rows in `SELSTOP` before `SELPROG`
+changes, and a step does the stop before P2's action. A row P1 lists needs nothing more: P1's
+start or arm is undone or kept by P2's action exactly as it would be after an atomic P1. So any
+sequence of selects, each one landing mid-walk or not, ends with each row as the atomic sequence
+leaves it. ABTFIN's select is a select like any other, so an abort with a walk pending is covered
+the same way.
+
+**Restarts (REDOSAVS).** The kb rule (a-save-routine-must-not-test-a-word-it) says a save tests a
+word only after an unconditional write of it. The select breaks it in two places, each safe for a
+reason the rule doesn't cover:
+- **1.1 reads `SELTODO` and `SELPROG` before writing them.** A redo finds `SELPROG` = P2 and
+  `SELTODO` full, and adds bits for rows P2 doesn't list. P2's own step stops those rows anyway,
+  and doing `ENDROW` or `TASKDSRA` twice is the same as once. OR never removes a bit the first
+  pass set. So the redo's `SELSTOP` is the first pass's plus rows whose stop is a no-op.
+- **A catch-up in a later save tests a bit the save didn't write.** The bit goes from set to clear
+  only after the step has been applied, and the step can be done twice. If a GOJAM comes before the
+  clear, the redo finds the bit set and applies the step again. Between the two, the only other
+  things that touch the row are the restart path's: RSTEMPTY disarms every job's wake (restart.agc
+  358-392), the task walk relinks armed entries, and ABTFIN may end a root and select. Each
+  commutes with the step (`ENDROW` and `JOBWAKE` are idempotent, and an escalation drops the
+  pending save, so nothing redoes it). If the GOJAM comes after the clear, the redo finds it clear,
+  and the step's effect is already there.
+
+Either way the redo reaches the state the first pass would have. A step outside any save (in
+`SELSTEPS` or `CHANJOB`) isn't a save, so REDOSAVS never reruns it. A GOJAM in one leaves its bits
+set, and the next step does it again. The kb entry is updated to state both exceptions and these
+proofs (16).
+
+### 5.4 What it costs
+
+A select does the same work as before, plus the mask writes, the `SELSTOP` merge and the tests.
+Its stretches:
+- **The save:** its own work, the select's writes (about 30 + 5 × words mct), and up to two steps
+  (its own row and CURJOB's). For select_save.moon that's about 488 + 30 + 579 (a stopped job's
+  row is cheaper than a task's arm, so one `TASKARM` bounds both) ≈ 1100 mct, then the 398 of the
+  dispatch after the leave if the selector was stopped: about 1500 mct, under 2464. The draft-3
+  figure of 1150 left out the second step; the review's 1700, for a first `CHANJOB` step joining the
+  stretch is gone, since `CHANJOB`'s loop starts with `RELINT`. Commit 4 measures it.
+- **A step:** one `select_step`, at most 177 + 67 × timers for its arm, plus its stop and the scan.
+- **A catch-up** is a whole step for each row a save names with its bit set, so a save that names n
+  rows can add n steps to its stretch. `catch_up` is in each routine's interface cost, so the
+  save's segment and its stretch carry it. In T3RUPT, each task run and each wake in a batch can
+  add one step: that's in `work(T)`, in check 3's batch and in `B_int` (8.1, 9.1).
+
+### 5.5 A walk's length, and selects that come too often
+
+A walk is at most `rows` steps, each its own stretch. Between them, interrupts run. So a walk
+lasts at most `walk`, the least fixpoint of
+
+```
+walk = rows × select_step + Σ_{K at interrupt level} ⌈(walk + J_K) / gap(K)⌉ × work(K) + counters(walk)
+```
+
+computed in 8.7's loop. `CHANJOB` dispatches nothing during it, so `walk` is blocking for every
+job release (8.3). A select that lands mid-walk refills `SELTODO`, so a root that can select more
+often than once a `walk` can keep `CHANJOB` from ever dispatching. For each root with a select
+(its least gap between two selecting saves, from 6.7's curve), `walk` must be under that gap, or
+it's E1005, like any other activation with no bound. An abort's select is a failure, bounded (15).
+`walk` diverging is E1006 at interrupt level (9.1).
+
+### 5.6 Tests
+
+The full sweep GOJAMs only along the one traced schedule, so the interleavings above need
+programs built to reach them:
+- **restart/select_steps.moon:** a select with enough rows that the walk spans over 1 cs (at
+  least 3 steps of about 300 mct), and a task that arms and disarms rows of both programs; the
+  program checks, in its own code, that the task ran mid-walk;
+- **restart/select_task_abort.moon** (B1): a task's check aborts while a P1 job runs; the job
+  must not run again;
+- **select_idle.moon** (B2): a one-shot task selects while MAIN is done and nothing else is armed;
+  the selected program's job must run;
+- **restart/select_twice.moon** (B3): a task selects P2 mid-walk, with a running job R and an armed
+  one-shot U that P0 and P2 list and P1 doesn't; R must restart from `start` and U must not fire;
+- **tests/runtime/select-escalate.agc** (B4, should-fix 1): hand-written, with several GOJAMs:
+  one between `TS SELPROG` and `SELTODO` that escalates under an abort program, and one in a step
+  that must not count against a root;
+- **restart/select_save.moon**, a restart twin of select_save.moon (which no sweep runs), so the
+  sweep reaches the save's own steps;
+- the `SELSTEPS`, step and catch-up labels go in `harness::sweep::NEAR` (crates/harness/src/sweep.rs
+  32), so the default sample hits them; `restart-at` takes only state names.
+
+9.1 lists the yaAGC rupt-lock probes, including the GOJAM-cut pair.
 
 ## 6. Activations and how often they come
 
@@ -395,6 +518,13 @@ Arming an armed task does nothing; only a disarm followed by an arm moves its gr
   cs would run it again in the same T3RUPT batch: E1005. An `at:` whose least distance from now the
   compiler can't bound is E1003, whose help names `in:` with a bounded offset (a task has no
   `period:` to declare).
+- **A task that disarms itself on every path** (round 3, B-1). A periodic task whose run commits
+  `$core::disarm` of itself at the end save on every path through its run graph is credited as a
+  one-shot: `TASKNEXT` re-armed it before that save, and the save's `TASKDSRM` removes the arm, so
+  it runs again only when something arms it. Paths that abort or restart don't reach the save, and
+  are failures, counted as bounded (15). So its runs are at most its arms, and its curve is its
+  requesters'. `select_once`'s TOCK (armed by the select, disarmed in its first run) is this case,
+  and needs no edit. A task that disarms itself on only some paths is periodic.
 
 A task's work per run is its run's WCET (with `TASKNEXT` at its steps, 8.4) plus T3RUPT's
 `per_due.task`, plus T3RUPT's own `cost` once per run, since in the worst case each run is its own
@@ -410,10 +540,12 @@ Each job's code is a graph of its states (in that job's copy). It is built from 
   state's `exit`, to the arm of *that* site. That holds when the state exits from its own body,
   as both waits do. Otherwise it continues to any of its sites' arms, which over-approximates.
 - **Sleeps.** In each wait, the edge from its entry segment to its woken segment is a sleep. Its
-  weight is the woken segment, plus T3RUPT's `per_due.wake`, plus 2 × `switch` when the program
-  has a lower job than this one (3, N2). Its gap comes from the `goto` that entered it (6.3).
+  weight is the woken segment, plus T3RUPT's `per_due.wake`, plus 2 × `switch` when some program
+  set the job is in (7.2) has another job of the same or a lower priority (3, N2; round 3, S-1).
+  That's decided per program set: a job in two sets is charged where the set has such a job. Its
+  gap comes from the `goto` that entered it (6.3).
 - **Start and ends.** The start node is point 1, with its dispatched segment, plus 2 × `switch`
-  as above. The ends (`done`, `goto $program::…`, aborts, `restart`) have no successor.
+  on the same rule. The ends (`done`, `goto $program::…`, aborts, `restart`) have no successor.
 - **No restart or stop edges.** Draft 2 added an edge from each end (or every node) back to the
   start, and summed its gap with the cycle's sleeps. That's unsound (N1): a start that arrives
   while the job runs is dropped (sched.agc, JOBSTRT3), so a cycle through a restart can take as
@@ -484,8 +616,11 @@ the cycle over the sum of its gaps. These cycles have no restart edges, so ρ is
 ratio, and Howard finds it (2). No cycle gives ρ = 0; a sleepless one is 6.5.
 
 Then each start adds at most one **prefix**:
-- `W_s` is the most work on a simple path from the start node to a node where a run can end: an end,
-  or any node if another root can stop J (`Starts::stoppable`).
+- `W_s` is the most work on a path from the start node to a node where a run can end: an end, or
+  any node if J has a stopper (`Starts::stoppers`, below). It's the heaviest path over the graph's
+  SCC condensation, where an SCC weighs the sum of its nodes' and edges' work (round 3, S-3). That
+  bounds every simple path, and it's linear in the graph; the heaviest simple path itself is
+  NP-hard. A sleepless SCC is 6.5's, so every SCC here has a sleep.
 - `G_min` is the least sum of sleep gaps on such a path, to an end. It's ∞ if no end is reachable
   and J can't be stopped, and 0 if it can be stopped.
 
@@ -510,7 +645,9 @@ start that comes while J runs is dropped, and a run that can't be stopped lasts 
 loop an inner sleep before ending can beat both the inner ratio and the start ratio. Example:
 starts every 10 cs; the run is a start node of work 1 and an end, with an inner loop of work 1 and
 a 10 cs sleep. ρ = 0.1 per cs and `W_s / gap` = 0.1, but a run that loops once and ends does 2 units
-every 10 cs: 0.2. U gives exactly 0.2 (`ρ + W_s × S` = 0.1 + 0.1). It's a unit test, as is the
+every 10 cs: 0.2. U gives 0.21 (`ρ + (W_s + ρ × 1cs) × S` = 0.1 + 1.1 × 0.1): sound, and loose
+by the 1 cs the first wake may come short, which this run never uses (round 3, S-4). The unit
+test expects 0.21. It's a unit test, as is the
 round-2 example: a task every 10 cs starts J, whose run is a 9 cs wait and an end. J's starts come
 every 10 cs, not every 19 cs, and U is `W / 10cs`.
 
@@ -520,8 +657,16 @@ in a request cycle with its own sleep needs nothing declared, which fixes draft 
 between the request-cycle rule and 5.4 (B6). Otherwise J needs `period:`, which is then its least
 start gap (6.4), or it's E1003.
 
-A job that's started a bounded number of times, and has no cycle, has U = 0, and appears in the
-responses as a one-off (8.3). A `slack` job is left out.
+**Stoppers** (round 3, B-4). `Starts::stoppers` lists every root whose code can end J early:
+a `$core::stop` of J, a request that ends J's program, a select of a program that doesn't list J
+(a select stops what it doesn't list, 5.1), and an abort or select that ends J's program. An abort
+path or a restart can also end J, but as failures they're a bounded count, not a rate (15), so
+they're left out of `stoppers` and of `S(J)`. The unit test includes a job stopped by a select.
+
+**Bounded jobs** (round 3, S-2). A job whose starts are `Bounded(n)` has U = 0 and isn't in the
+load sum. In responses (8.3) it costs `n × total(H)` only when it's also acyclic. A bounded job
+with a cycle runs as long as it likes between its starts: it's charged like an unbounded one,
+through `rel_H`, with `starts_H(w) ≤ n`. A `slack` job is left out of both.
 
 ### 6.7 Arrivals: requests, chains, and jobs started more than once
 
@@ -532,7 +677,9 @@ running job is dropped (semantics 17, 12), and a stop then a start makes a new a
   twice with almost no gap. So a requester R has `burst_R = n_R`, the most request-committing saves
   on any path of R's activation that request J.
 - **Several requesters.** Their curves add.
-- **A requester's curve** is its own release curve times its burst:
+- **A requester's curve** is its own release curve times its burst. A requester whose request
+  is in a prefix that has `k` request-committing saves counts `k` per start of its own, plus the
+  cycle's per release (round 3, S-13):
   - a task requester takes its `every`;
   - a job requester takes its release curve: the least time between two of its activations that
     request J, from its cycle, or its starts' if the request is in a prefix;
@@ -574,7 +721,10 @@ load(P) =  Σ tasks T of P        work(T) × rate(T)
          + background(P) / 100
 ```
 
-If this is over `load_limit(P) / 100`, E1006 says by how much, and gives the terms (11).
+If this is over `load_limit(P) / 100`, E1006 says by how much, and gives the terms (11). E1006
+also reports an interrupt-level load (tasks, wakes' T3RUPT work, interrupts, counters) of 100% or
+more, whatever the limit, since then 8.7's busy period has no bound; its help names the roots
+(round 3, B-1). A test can expect it with the `expect-timing:` header (16.1).
 
 ## 8. Response times
 
@@ -583,11 +733,14 @@ If this is over `load_limit(P) / 100`, E1006 says by how much, and gives the ter
 Nothing pre-empts code that runs with interrupts inhibited. So the **interrupt blocking** `B_int`
 is the longest of:
 - every inhibited stretch in job code (`Timing.stretches`), including the dispatch after a leave;
-- the runtime's own: `dispatch`, `idle`, `switch` and `select_step` (with a catch-up);
-- `restart.rest` (5.2), since guaranteed interrupts must come in time after a restart too.
+- every stretch of the runtime's own: `dispatch`, `idle`, `switch`, `select_step` and each
+  catch-up (5.1), whatever root they run for.
 
-A stretch with no bound (`Stretch.wcet` None: it reaches the exit or a restart) isn't blocking,
-since nothing after it is the program's.
+`restart.rest` isn't in `B_int` (round 3, S-5): a restart's walk runs once per restart, which is a
+failure (15), and has its own check-2 bound (5.2, 9.1). A stretch that runs into a restart (a
+`restart`, an abort's `TC ABORT`) is bounded up to the restart's entry and checked by 9.1's check
+4, not here (round 3, B-3): nothing after it is the program's. A stretch that reaches the exit has
+no bound and isn't blocking either.
 
 **The interrupt-level busy period** `I_busy` is the longest time interrupt-level work runs, or
 waits, back to back. It's the least fixpoint of
@@ -600,10 +753,10 @@ I = B_int + Σ_{tasks T} runs_T(I) × work(T)
 ```
 
 `runs_T(w)` and `wakes_J(w)` are the window forms of 6.1, 6.7 and 8.3. This includes tasks that
-come due again while a batch runs: T3RUPT's loop runs them in the same batch. If interrupt-level
-utilisation is ≥ 100% it diverges, and the responses that depend on it are `Unbounded`. That is
-also a load over 100%, so E1006 reports it. I_busy is used only for responses. The Rupt Lock check
-is per handler (9.1).
+come due again while a batch runs: T3RUPT's loop runs them in the same batch. The jitters `J_K` are
+8.5's, so `I_busy` is solved inside the joint loop of 8.7. If interrupt-level utilisation is
+≥ 100% it diverges, the responses that depend on it are `Unbounded`, and E1006 reports it (7.2).
+I_busy is used only for responses. The Rupt Lock check is per handler (9.1).
 
 **T3 latency** is the time from a task's or a wake's due tick to the end of the interrupt-level
 busy period that contains it. It's bounded by `I_busy`. A wake's T3RUPT work (`per_due.wake`) is
@@ -647,21 +800,32 @@ R(a) = J_a                                                                   (re
      + max_{L ≤ prio J, L ≠ J} (longest_run(L) + switch)                     (one lower job)
      + C(a)
      + Σ_{H > prio J, or = and H ≠ J; not Bounded}  rel_H(R(a)) × (C_max(H) + 2 × switch)
-     + Σ_{H > prio J, Bounded(n)} n × total(H)
+     + Σ_{H > prio J, Bounded(n), acyclic} n × total(H)
+     + Σ_{selecting roots X} sel_X(R(a)) × walk                              (5.5)
      + Σ_{K at interrupt level} ⌈(R(a) + J_K) / gap(K)⌉ × work(K)
      + Σ_{sporadic K} cost(K) + counters(R(a)) + background × R(a)
 ```
 
-- `rel_H(w) = starts_H(w) + wakes_H(w)`. `starts_H(w)` is 6.7's window form. `wakes_H(w)` is
-  `starts_H(w) + ⌈(w + J_wake(H)) / d_min(H)⌉`, where `d_min(H)` is the least sleep gap on H's
-  cycles (B6). That counts one first wake per start, which may come 1 cs short, and the rest at
-  least `d_min` apart. With no sleep on a cycle the second term is 0.
+- `rel_H(w) = starts_H(w) + wakes_H(w)`. `starts_H(w)` is 6.7's window form, and
+  `wakes_H(w) = starts_H(w) + ⌈(w + J_wake(H)) / d_min(H)⌉`, where `d_min(H)` is the least gap of
+  **every** sleep in H's graph, the prefix's included (round 3, B-2; draft 3 took only the
+  cycles'). Why: H's runs don't overlap, and in one run successive wakes are at least `d_min` apart
+  (6.3: wake to wake is the sleep's gap). Only the first wake after a start can come up to 1 cs
+  short, and that's at most one extra wake per start, which the `starts_H(w)` term counts. The
+  review's example, a prefix of three 5 cs waits and an end, started every 5 cs, gives 4 or more
+  wakes in a 15 cs window, as it must; draft 3 gave 3. With no sleep at all the second term is 0.
+- **Bounded jobs** (6.6, round 3, S-2): a `Bounded(n)` job that's acyclic costs `n × total(H)`. A
+  `Bounded(n)` job with a cycle is in the `rel_H` sum, with `starts_H(w) = min(n, …)`.
 - `C_max(H)` is H's largest activation, and `total(H)` a bounded job's longest path from start to
   end.
 - Equal priorities count as higher. The order between them is the job table's, which the program
   doesn't control.
 - The lowest job's `slack` cycle counts here as one lower job's `longest_run`, like any other.
 - `C(a)` for a wake doesn't include `per_due.wake`: that's in `J_a`, through T3 latency (8.1).
+- **The walk** (5.5). While a select's steps run, no job is dispatched, so each select in the
+  window blocks J by up to `walk`. `sel_X(w)` is X's select-committing releases in `w`, X's
+  `rel_X(w)` (or its runs, for a task) times its select saves per activation, as 6.7 counts
+  requests. `walk` is solved in 8.7.
 
 A job with `deadline: D` must have `max_a R(a) ≤ D`, or E1007 names the release, by how much, and
 the terms. A job that declares `period:` is checked against it for the releases after untimed
@@ -694,10 +858,12 @@ at most `k_T` steps. Nothing before the first run took any steps. This holds wha
 `k` comes from the response, not from the check. At 4 the cost is `TASKNEXT`'s full cost, where its
 own loop stops.
 
-The exception is a restart. Due times survive one, so the first run after it can be up to 4 periods
-late (15). `Load.steps` holds each `k_T`. E1002 on a task's run, the report and the harness evaluate
-`Timing`'s open `steps` term with it (4.2). The restart sweep checks the first run after each GOJAM
-against `steps = 4`.
+The exception is a restart. Due times survive one, so runs after it can be up to 4 periods late
+(15). `Load.steps` holds each `k_T`. E1002 on a task's run, the report and the harness evaluate
+`Timing`'s open `steps` term with it (4.2). In any run that restarts, by GOJAM or in software
+(`goto restart` reaches the default suite too), the harness compares every `TASKNEXT` against
+`steps = 4` from the restart until the first T3RUPT batch that ends with nothing due (round 3,
+S-6). Draft 3 checked only the first run, but a late batch can leave a second task late too.
 
 ### 8.5 Jitter: a joint fixpoint over every root
 
@@ -706,8 +872,8 @@ requester's response up to that save. A one-shot task's arm is the same. A wake'
 latency (8.1), and a first wake after a start adds 1 cs (6.3). Jitters feed every response through
 `⌈(w + J) / gap⌉`, and responses feed jitters, across priorities and programs.
 
-So they're solved together, after WCET and the `k`s of 8.4 (which use the jitters of one-shot
-tasks, so 8.4 and 8.5 iterate as one loop). Start with every jitter 0. Compute every response, take
+So they're solved together, with the `k`s of 8.4 (which use the jitters of one-shot tasks) and
+the other recursive terms, in the one loop of 8.7. Start with every jitter 0. Compute every response, take
 each new jitter, never below the old one, and repeat. Each step is monotone, so this climbs to the
 least fixpoint if there is one. It stops:
 - when nothing changes;
@@ -716,6 +882,7 @@ least fixpoint if there is one. It stops:
   response depends on them. That's conservative, so it's sound.
 
 `Rates` (6) holds no jitter. It needs only MIR and `Roots`, so E1003-E1005 never wait on WCET.
+(ρ and `W_s` need WCET; they're computed in the load half, as `Load.utilisation`, 2.)
 
 ### 8.6 What the analysis assumes about the scheduler
 
@@ -729,6 +896,36 @@ the default `load_limit` of 100, and the lowest-job exemption of 6.5. Neither is
 analysis makes for the program: 100% is the CPU, and the slack is what's left. The compiler checks
 only what's declared, plus what makes those checks mean something (a bounded activation, a known
 period) and what the hardware enforces (9).
+
+### 8.7 One joint loop (round 3, S-7)
+
+Draft 3 had several recursive terms, each with its own loop and some without a stated order. Draft
+4 solves them all in one monotone loop:
+- `I_busy` (8.1), whose interrupt terms use the jitters;
+- every response `R(T)`, `R_N(T)`, `R(a)` (8.2, 8.3), and every jitter (8.5);
+- the `k_T`s (8.4);
+- check 3's busy window `b` (9.1);
+- `walk` (5.5): `rows × select_step + the interrupt-level work in walk + counters(walk)`;
+- the watchman's window `W` (9.2), for each watched run.
+
+Each starts from its non-recursive terms (its own work, the blockings, every jitter 0, every
+`k_T = 1`). A round recomputes them all from the last round's values and keeps each new value only
+if it's larger. Every term is monotone in the others, so the loop climbs to the least fixpoint. It
+stops:
+- when a round changes nothing;
+- or when a term passes its limit: a response its deadline or period, `b` its 9.1 bound, `walk`
+  1 s, `W` 640 ms, any of them 1_296_000 s, or after `4 × (roots + 4)` rounds. A term that's still
+  growing is then `Unbounded`, and so is every term that depends on it.
+
+An `Unbounded` term fails its own check: a response gives E1007 or E1008, `walk` gives E1006 (its
+divergence is a load over 100% for the time a select's walk lasts, 5.5), `b` gives E1009 and `W`
+E1010. When the cause is an interrupt-level load of 100% or more, the error is E1006 instead,
+naming that load (7.2), and the checks that depend on it say so in a note rather than reporting
+again. Stopping early is sound: a term is only ever under-approximated by a value that is then
+called `Unbounded`, never accepted.
+
+`k_T` stays sound when a response is `Unbounded`: it's `min(4, …)`, so an unbounded response gives
+`k_T = 4`, `TASKNEXT`'s full cost, which holds whatever the lateness.
 
 ## 9. The hardware alarms
 
@@ -755,38 +952,58 @@ G = min(max(100 ms, T5 period), 120 ms)
 ```
 
 That's 100 ms for every program today. A T5 task (only through `@asm`) has a trusted period (15). A
-shorter T5 period isn't credited.
+shorter T5 period isn't credited. If any `@asm` names `T5START`, the compiler can't see the T5
+task's period or its cost, so it takes `G = 120 ms` (check 1's bound becomes S ≤ 768 mct), and
+check 3 can't bound T5RUPT's run: that's E1009, naming the `@asm` (round 3, S-8). No program does
+this today.
 
 **The checks.** Each uses a margin `m = 1 ms` for the 0.3125 ms phase step and the counter cycles a
-140 ms window holds (about 57 MCT, 0.67 ms).
+140 ms window holds (about 57 MCT, 0.67 ms). A stretch's time is its WCET divided by
+`1 − background / 100`, since the unseen counters steal cycles from it too (round 3, S-9); with the
+default `background: 0` that's the WCET. "Every stretch" means the runtime's too: `dispatch`,
+`idle`, `switch`, `select_step` and the catch-ups (8.1).
 1. **Stretches, and a GOJAM in one.** Suppose the last interrupt instruction ran at t, and the next
    guaranteed interrupt comes due at t + G inside an inhibited stretch S. The interrupt comes when
    S ends, at about t + G + S. If a GOJAM cuts S instead, it clears the pending request. The
-   restart then takes interrupts at its window (5.2), which comes within 1 cs of the GOJAM, since
-   `restart.to_window` is under 1 cs. Any stretch can be cut, so every stretch S must have
+   restart then takes interrupts at its window (5.2). `restart.to_window` runs from GOPROG to
+   RSTHW's `TS TIME3` (about 10 mct), and the window's T3RUPT comes within 1 cs of that `TS`
+   (TIME3 is POSMAX, so the next tick overflows it). Any stretch can be cut, so every stretch S
+   must have
 
    ```
-   G + S + 1cs + m < 140 ms,  that is  S < 29 ms with G = 100 ms:  S ≤ 2474 mct
+   G + S + restart.to_window + 1cs + m < 140 ms
+   that is, with G = 100 ms:  S ≤ 2464 mct
    ```
 
-   So the test isn't S ≤ 3413 mct (draft 2's 40 ms): it's S ≤ 2474 mct, compared exactly in
-   thirds (29 ms is 7424 thirds, and 2474 mct is 7422).
+   compared exactly in thirds, with `to_window` as commit 2 measures it. (Draft 3's 2474 left out
+   `to_window`; the 10 mct is the difference. Draft 2 had 40 ms.)
 2. **The restart path.** After the window's T3RUPT, the next guaranteed interrupt is T4RUPT, due at
    most 30 ms after RSTHW. `restart.rest` is one stretch (5.2), with the program's largest save
-   redone in it. So `30 ms + restart.rest + m < 140 ms`. And if a GOJAM cuts it, the next restart's
-   window comes within 1 cs, which check 1's form covers: `restart.rest + 1cs + m < 140 ms`.
+   redone in it. So `30 ms + restart.rest + m < 140 ms`, about 109 ms for `restart.rest`. And if a
+   GOJAM cuts it, the next restart's window comes as in check 1:
+   `restart.rest + restart.to_window + 1cs + m < 140 ms`, which the first form implies.
 3. **Inside interrupts.** Every `RESUME` clears `RuptLock`, so what must stay under 140 ms − m is a
    single handler run, not the busy period: T4RUPT, T5RUPT with its task, a stub, and one T3RUPT
    batch. A batch runs every task and wake due while it runs, so its bound is the least fixpoint of
-   `b = cost(T3RUPT) + Σ_T runs_T(b) × work(T) + Σ_J wakes_J(b) × per_due.wake`.
+   `b = cost(T3RUPT) + Σ_T runs_T(b) × work(T) + Σ_J wakes_J(b) × per_due.wake`, solved in 8.7.
+   That has a bound only if interrupt-level load is under 100%. At 100% or more it's E1006 (7.2),
+   not E1009, and check 3 isn't run (round 3, B-1): a task every 1 cs that runs longer than 1 cs
+   is an overload, which is what the stress tests (`task_staged`'s WATCH and PAIR) are, and they
+   take `expect-timing: E1006` (12).
+4. **A stretch into a restart** (round 3, B-3). A stretch that ends in a restart (`restart`, an
+   abort's `TC ABORT`, a check's alarm) is bounded up to the restart's entry. Interrupts come next
+   at the restart's window, so it has `G + S + restart.to_window + 1cs + m < 140 ms`, the same
+   form as check 1. It isn't in `B_int` (8.1).
 
 E1009 reports the stretch or the handler, its bound and by how much it's over. It replaces 5a's
-rupt-lock warning. Its tests (11) include two yaAGC programs: one whose stretch is just over the
-bound, starting just before T5 comes due, which trips; and one just under it, which doesn't.
+rupt-lock warning. Its tests (11) include four yaAGC programs: a stretch just over check 1's bound,
+starting just before T5 comes due, which trips, and one just under it, which doesn't; and the
+GOJAM-cut pair, a stretch that a GOJAM cuts 29 ms after T5 comes due, which doesn't trip, and one
+cut just later, which does (select nit; round 3).
 
 **What this finds.** Before 5's change: select_save, select_once and ex16_5 (5's table), and
-nothing else, as every other program's longest stretch is at most 2109 mct. After it, none of these,
-which commit 4 shows before E1009 lands in commit 6.
+nothing else, as every other program's longest stretch is at most 2109 mct, under 2464. After it,
+none of these, which commit 4 shows before E1009 lands in commit 6.
 
 ### 9.2 Night Watchman (E1010)
 
@@ -795,24 +1012,32 @@ clears it (agc_engine.c 675-678). If it's still set 640 ms later, the alarm trip
 accesses NEWJOB in `CHANJOB` (sched.agc 151), the idle loop `ADVAN` (262, 267), `JOBSTART` and
 `JOBWAKE` (413, 442), T3RUPT's wake (timers.agc 483), and at every yield (`CCS NEWJOB`).
 
-A job's code can go 640 ms without one of those only inside a run between switch points. So for
-each job, `longest_run(J)` (8.3) plus the interference in that window must be under 640 ms − m.
-Higher jobs' runs don't count, because a switch to them accesses NEWJOB. Interrupt-level work does:
+A job's code can go 640 ms without one of those only between two of its own NEWJOB accesses. That
+isn't `longest_run` (8.3), whose ends are switch points: a touch (below) accesses NEWJOB without
+being one. So `Timing` gets a second measure per job, its **`watch_run`**: the longest path
+between NEWJOB accesses (a yield, a touch, a sleep, a leave), found like `longest_run` with those
+as ends (round 3, S-10). Its window, with interference, must be under 640 ms − m. Higher jobs'
+runs don't count, because a switch to them accesses NEWJOB. Interrupt-level work does:
 
 ```
-W = longest_run(J) + Σ_{K at interrupt level} ⌈(W + J_K) / gap(K)⌉ × work(K) + counters(W) + background × W
+W = watch_run(J) + Σ_{K at interrupt level} ⌈(W + J_K) / gap(K)⌉ × work(K) + counters(W) + background × W
 W < 640 ms − m
 ```
 
-T3RUPT's wakes would clear the watchman too, but no wake is guaranteed, so they aren't counted.
+solved in 8.7. T3RUPT's wakes would clear the watchman too, but no wake is guaranteed, so they
+aren't counted.
 
-**The touch (B3).** A one-job program has no yields, and a restartable job's committed actions have
-none (W0008). A sleepless state cycle in either can run forever with no NEWJOB access, so no bound
-of W holds. So yields.rs gains one rule: at each **state entry on a sleepless state cycle** (6.5)
-that gets no yield, lowering emits a bare access, `CA NEWJOB`. It costs 2 mct. It's a read, so it
-makes no restart point and has no effect under the once rule (E0412). This needs yields.rs's
+**The touch (B3, S-10).** A one-job program has no yields, and a restartable job's committed
+actions have none (W0008). So yields.rs gains one rule, decided before WCET so `Timing` sees it:
+in a one-job program, **every state entry** gets a bare access, `CA NEWJOB`, and so does every
+state entry in a committed action that gets no yield. A multi-job program's state entries already
+yield outside committed actions (yields.rs 50-52). A touch costs 2 mct. It's a read, so it makes
+no restart point and has no effect under the once rule (E0412). This needs yields.rs's
 `at_entry()`, one global flag today, to become per state. Loop heads get nothing: a loop inside a
-segment is bounded by its WCET, so E1010 checks it as part of `longest_run`.
+segment is bounded by its WCET, so E1010 checks it as part of `watch_run`. Draft 3 touched only
+entries on sleepless cycles, and that left `a → b → done` (the watchman twin) one 1.4 s run: its
+states are on no cycle. With every entry touched, `watchman_split` passes, and so does
+`slack_job`, whose loop passes its touch each time round.
 
 A bare access in W0008's quiet loops was considered, and not taken. Such a loop is bounded, so
 E1010 checks it. A touch would hide a 640 ms run with no switch point, which is a response-time
@@ -823,7 +1048,8 @@ actions).
 
 E1010 names the run and the amount over. Its must-fail test is a one-job program whose one state
 runs a bounded loop of about 700 ms. On yaAGC that trips, and statically it fails E1010. Its
-passing twin splits the loop across two states and gets the touch. This replaces semantics.md:1063's
+passing twin, `watchman_split`, splits the loop across two states (`a → b → done`), and each entry
+gets the touch. This replaces semantics.md:1063's
 account of the watchman.
 
 ### 9.3 TC Trap (no new diagnostic)
@@ -834,11 +1060,18 @@ such instructions. Those are TC, TCF, CS, DXCH, TS and XCH; the instruction afte
 EXTEND; and an INHINT or RELINT right after a BZF or BZMF. EXTEND, INHINT and RELINT on their own
 don't set it.
 
-So two runs must each be shorter than the window less the counter cycles it can hold. That's about
-17 MCT, so the limit is 410 mct:
+So two runs must each be shorter than the window, less what else it can hold. The limit is
+**410 mct**: 426 less 5 (at most 4 clock increments and a TIME2 overflow in 5 ms), less about 11 of
+slack for the longest instruction that straddles the window's ends and rounding (round 3, S-9).
+Each run is divided by `1 − background / 100`, as in 9.1.
 - the longest run with no `ExecutedTC` instruction;
 - the longest run with only `ExecutedTC` instructions. Lowered code has short ones: a loop of `CS`,
   `TS` and `TCF` is all of them.
+
+yaAGC sets `ExecutedTC` on the transient after a *taken* BZF or BZMF, and the verifier can't
+always tell which way the branch goes. So it counts the instruction after a BZF or BZMF that instruction as TC-family for the
+only-TC check, and as not TC-family for the no-TC check (round 3, S-15): each check takes the
+reading that makes its run longer.
 
 A new LIR verifier checks both on every program, from the op costs, through loops (a cycle in the
 control flow made only of `ExecutedTC` instructions fails at any length). costs.rs checks the
@@ -861,15 +1094,18 @@ Load (worst case, of the CPU):
     T4RUPT, T5RUPT, counters                                             0.9%
     background      declared                                            15.0%
     responses: READ_RADAR 1.1 cs of 10 cs (every) · ROD_GUIDANCE 6.3 cs of 15 cs (deadline)
-    rupt lock: longest stretch 17.9 ms of 29 ms (in MAIN's select) · T3RUPT batch 9.3 ms of 139 ms
-    night watchman: longest run 8.7 ms of 639 ms (ROD_GUIDANCE)
+    rupt lock: longest stretch 17.9 ms of 28.9 ms (in MAIN's select) · T3RUPT batch 9.3 ms of 139 ms
+    night watchman: longest watch run 8.7 ms of 639 ms (ROD_GUIDANCE)
     TASKNEXT steps: READ_RADAR 1
   trusted: none
 ```
 
 (9.3 + 15.0 + 0.9 + 15.0 = 40.2.) The responses and the interrupts' share are illustrative until
-commit 2 measures the interrupts; the stretch (1527 mct) and the segments are today's. The cycle's 2558 mct is 738 + 826 + 357 + 637 from today's
-report. 5c extends this with per-segment margins and the tight pieces.
+commit 2 measures the interrupts; the stretch (1527 mct) and the segments are today's. The task's
+line is illustrative too: its 790 mct is the run alone, and the real line adds T3RUPT's
+`per_due.task` and its `cost` per run (6.1), which commit 2 measures. The cycle's 2558 mct is
+738 + 826 + 357 + 637 from today's report. 5c extends this with per-segment margins and the tight
+pieces.
 
 ## 11. Diagnostics, and the tests that prove each check
 
@@ -879,86 +1115,105 @@ report. 5c extends this with per-segment margins and the tight pieces.
 | E1002 | each segment, run or sub fits its `@budget` | `err_budget`: "WCET 188 mct, over its budget of 150 mct by 38 mct" | `budget_fits` (1's sample) |
 | E1003 | an untimed sleep on a cycle, or starts with no rate a run can't bound, need `period:`; a task's `at:` self-arm needs a bounded `in:` | `err_period_needed` (a `wait_until` loop in a job; a stoppable job in a request cycle; a task re-arming `at:` an unbounded time); `err_main_wait_until` (with the "move it into a job" note) | ex16_4 with `period:`; `request_cycle_sleeps` (6.6) |
 | E1004 | `period:` where every gap is known | `err_period_unneeded` | |
-| E1005 | no sleepless cycle except in the strictly lowest job; no task re-armed under 1 cs; no task armed from a Slack cycle | `err_never_sleeps` (`a → b → a` above another job; two lowest at equal priority; a Slack job at MAIN's priority; a task re-arming `in: 0cs`; a Slack job arming a task) | `slack_job` (the lowest job loops) and every job test |
-| E1006 | each program's load ≤ its `load_limit`; `background < load_limit` | `err_overload` (13); `err_background_over_limit` | `load_fits`, examples/load.moon |
+| E1005 | no sleepless cycle except in the strictly lowest job; no task re-armed under 1 cs; no task armed from a Slack cycle; no root selecting more often than once a `walk` (5.5) | `err_never_sleeps` (`a → b → a` above another job; two lowest at equal priority; a Slack job at MAIN's priority; a task re-arming `in: 0cs`; a Slack job arming a task); `err_select_storm` (a 1 cs task that selects) | `slack_job` (the lowest job loops) and every job test |
+| E1006 | each program's load ≤ its `load_limit`; `background < load_limit`; interrupt-level load < 100%; a select's `walk` bounded (5.5) | `err_overload` (13); `err_background_over_limit`; `err_interrupt_overload` (a 1 cs task whose run is over 1 cs) | `load_fits`, examples/load.moon; `select_once` (TOCK disarms itself, 6.1) |
 | E1007 | a job's response ≤ its `deadline` | `err_deadline` (blocked by a lower job's long run) "by N ms" | `deadline_met` |
 | E1008 | a periodic task's response ≤ its `every`; a declared-period job's ≤ its `period` | `err_task_overrun` "by N mct"; `err_period_overrun` | the task tests at their rates (12) |
-| E1009 | every stretch ≤ 140 ms − G − 1 cs − m; the restart path; each handler run < 140 ms − m | `err_rupt_lock` "by N ms"; `runtime/rupt-lock-over.agc` trips on yaAGC | `rupt_lock_margin`; `runtime/rupt-lock-under.agc` doesn't trip |
-| E1010 | each job's run between NEWJOB accesses, with interference, < 640 ms − m | `err_night_watchman` (one job, a 700 ms loop in one state) "by N ms", and its yaAGC twin that trips | `watchman_split` (the loop across two states); `slack_job` (gets its touch) |
+| E1009 | every stretch, the runtime's included, `G + S + to_window + 1cs + m < 140 ms`; the restart path; each handler run `< 140 ms − m`; a stretch into a restart (check 4); no `T5START` in `@asm` | `err_rupt_lock` "by N ms"; `err_rupt_lock_restart` (a long stretch ending in `restart`); `runtime/rupt-lock-over.agc` and `rupt-lock-gojam-late.agc` trip on yaAGC | `rupt_lock_margin`; `runtime/rupt-lock-under.agc` and `rupt-lock-gojam-cut.agc` don't trip |
+| E1010 | each job's `watch_run`, with interference, `< 640 ms − m` | `err_night_watchman` (one job, a 700 ms loop in one state) "by N ms", and its yaAGC twin that trips | `watchman_split` (the loop across two states); `slack_job` (gets its touch) |
 
-Every message gives the overrun as "over its X by N", with N in the unit the declaration used. A
+Every bound is strict: a check passes when its value is `<` the limit, and the limits above
+already take the margin. Every message gives the overrun as "over its X by N", with N in the unit
+the declaration used. A
 change to the analysis that moves a bound shows in the test. Each number in an expected message is
 checked by hand from `moonshot report` and the `--dump=lir` counts that 5a already tests.
 
 **Unit tests**, in `analysis/load/tests.rs`:
 - Howard against cycle enumeration on random small graphs, and a self-loop with no gap;
 - U(J) (6.6): the 10 cs task starting a 9 cs wait (U = W / 10cs, not W / 19cs); the inner-loop
-  example (U = 0.2); a stoppable job; the `G_min` cap with `Unknown` starts;
+  example (U = 0.21); a job with a `$core::stop` stopper, and one stopped by a select of a program
+  that doesn't list it; the `G_min` cap with `Unknown` starts; `W_s` over a condensation with two
+  SCCs;
+- tasks (6.1): a task that disarms itself on every path (one-shot), and one on only some (periodic);
 - arrivals: a task requester, a job requester with bursts of 2, two requesters summed, a run-once
   requester, a stop-and-start pair by a 1 cs task (U = W per 1 cs, the analysis's value), a
   request chain and a request cycle;
 - RTA: a textbook three-task set with known responses; one with jitter; one that diverges; a job
-  H with two sleeps of 3 cs and 7 cs, whose wakes count at 3 cs;
+  H with two sleeps of 3 cs and 7 cs, whose wakes count at 3 cs; a prefix of three 5 cs waits
+  started every 5 cs, with 4 or more wakes in 15 cs (B-2); a `Bounded` job with a cycle, charged
+  through `rel_H`; an equal-priority pair charged 2 × `switch` (S-1);
+- the joint loop (8.7): `walk` with a task that arms itself every step, and one that diverges;
 - the `TASKNEXT` fixpoint: two tasks whose `k`s rise together to 2, and one capped at 4;
 - the jitter fixpoint: a chain A → B → C, and a loop that hits the round limit and is `Unbounded`;
 - `Thirds` and `Ratio` at the cs/MCT boundary, and overflow refusal.
 
 ## 12. The tests and examples (N4)
 
-In this order, and each step is its own commit (17), green on the default suite and the full
-sweep:
-1. **WCET fixes first** (4). Then measure what's left.
-2. **The bounded select** (5). select_save, select_once and ex16_5 come under 2474 mct, unedited.
-3. **The checks run, as report findings only.** Nothing fails a build yet. `moonshot report`
-   prints each finding the checks would make ("would fail: E1008 …"). The harness gains the
-   `expect-timing` header, which reads those findings:
-   ```
-   // expect-timing: E1006 E1008
-   ```
-   It asserts that each named code occurs, and fails on a stale header (a named code that
-   doesn't) or on any other timing code. Only E1006-E1008 may be named. E1001-E1005, E1009 and
-   E1010 are errors everywhere: they're declarations, unbounded rates or hardware alarms. A test
-   built to stress the runtime (a task every 1 cs, a 1 cs poll) may name E1006-E1008, because the
-   worst case really is too much. A 1 cs task can lose runs, so failing those tests is partly
-   right. The harness also asserts that no example has any finding.
-   - The lowest-job exemption (6.5) clears semantics 8.1's ROD, abort.moon, requires.moon,
-     restart_safety.moon and phases.moon. Each is checked, and any still failing gets fixed or
-     reported.
-   - Every example passes with no header. Where a check still fails, the example changes, for
-     example a slower `every` or a lighter DISPLAY in jobs.moon and BRAKING in programs.moon. The
-     timing it shows has to be one that works.
-   - MAIN's `wait_until` loops move into jobs (1).
-4. **The flip.** Findings become errors, except the codes a test's header names, which the
-   harness compiles as notes (`Options::timing_notes`, not a CLI flag; if it's ever added to the
-   CLI, the build prints "timing unchecked"). The `err_*` tests and examples/load.moon land with
-   it.
+The tests land in §17's six commits, and this section says what each one does to the existing
+programs (round 3, S-12: one list, §17's). Each commit is green on the default suite and the full
+sweep. Every program a commit finds failing is **fixed** in that commit: there's no "or reported".
+A load check fails a build only from commit 6.
 
-Commit 6 lists each test that takes the header, with its codes.
+- **Commits 1-3.** No program changes, except the 16.1 renames (`err_goto_deadline.moon` becomes
+  `err_wait_time.moon`, since it tests wait units, E0118 and E0115).
+- **Commit 4, the bounded select** (5). select_save, select_once and ex16_5 come under 2464 mct,
+  unedited, and 5.6's tests land.
+- **Commit 5, the checks as report findings.** Nothing fails a build yet. `moonshot report` prints
+  each finding the checks would make ("would fail: E1008 …"). The harness gains the
+  `expect-timing` header, which reads those findings:
+  ```
+  // expect-timing: E1006 E1008
+  ```
+  It asserts that each named code occurs, and fails on a stale header (a named code that doesn't)
+  or on any other timing code. Only E1006-E1008 may be named. E1001-E1005, E1009 and E1010 are
+  errors everywhere: they're declarations, unbounded rates or hardware alarms. A test built to
+  stress the runtime (a task every 1 cs, a 1 cs poll) may name E1006-E1008, because the worst case
+  really is too much. `task_staged` (WATCH and PAIR every 1-2 cs) takes `expect-timing: E1006`:
+  its interrupt-level load is over 100%, so 8.7 diverges (B-1). Its periods stay as they are, and
+  so do `select_once`'s, whose TOCK is one-shot by 6.1. Commit 5 lists every test that takes the
+  header, with its codes, and every program whose fixpoint diverges. The harness also asserts that
+  no example has any finding. The same commit:
+  - checks the programs the lowest-job exemption (6.5) clears: semantics 8.1's ROD, abort.moon,
+    requires.moon, restart_safety.moon and phases.moon. Any still failing is fixed;
+  - makes every example pass with no header. Where a check still fails, the example changes, for
+    example a slower `every` or a lighter DISPLAY in jobs.moon and BRAKING in programs.moon. The
+    timing it shows has to be one that works;
+  - moves MAIN's `wait_until` loops into jobs (1), and gives ex16_4's job its `period:` (6.4);
+  - updates the report output quoted in examples' comments (tasks.moon 27-42 and the others that
+    quote `moonshot report`).
+- **Commit 6, the flip.** Findings become errors, except the codes a test's header names, which the
+  harness compiles as notes (`Options::timing_notes`, not a CLI flag; if it's ever added to the
+  CLI, the build prints "timing unchecked"). The `err_*` tests, their twins and examples/load.moon
+  land with it.
 
 ## 13. Checkpoint F, item 3: what overload means
 
-The plan says "an overload program fails to compile, and says by how much". There are two readings,
-and the choice is Ryan's (the coordinator is putting it to him):
+The plan says "an overload program fails to compile, and says by how much". There are two readings:
 - **(a) Visible overload fails.** A program whose work the compiler can see is too much fails:
   `err_overload`'s second case, a 1 cs task with a heavy run, says "program P's load is 112.x% of
-  the CPU, over its load_limit of 100% by 12.x%". `background` stays a trusted declaration with
-  default 0, which means "nothing unseen". This meets item 3 as 5b stands, and keeps to
-  facilities, not policies: the compiler checks what's declared.
+  the CPU, over its load_limit of 100% by 12.x%". `background` is a trusted declaration with
+  default 0, which means "nothing unseen".
 - **(b) Real overload fails.** A program that is overloaded on the real machine fails, which needs
-  its unseen load declared. Either `background:` becomes required when a program uses the radar or
-  the downlink (`$lr`, `$rr` reads, telemetry), or its default becomes non-zero. Both are policy:
-  the compiler would choose a number it can't know, or demand one.
+  its unseen load declared. There are two ways to get it (round 3, S-14):
+  - **`background:` required** when a program uses a device with unseen load (the radar's or the
+    downlink's counters). That's a facility, not a policy, in the same way E1003 requires
+    `period:`: the compiler doesn't pick a number, it asks for one where it can't see the load.
+  - **A non-zero default.** That is policy: the compiler would choose a number it can't know.
 
-I recommend (a). With (a), the detail is:
+I recommend (a) for 5b. The language has no radar or downlink bindings yet (`$lr` and the others
+"come with their hardware models", implementation plan 282; landing radar input is phase 9), so
+(b)'s rule would have nothing to name: there's no read the compiler could point to as unseen
+load. When those devices land, the task that adds them adds the
+required `background:` rule beside them, as E1003 does for `period:`. With (a), the detail is:
 - Work the compiler can see (tasks, jobs, interrupts) comes to about 80%, under `load_limit: 90`.
   So with `background: 0`, the default, it compiles.
 - Declaring the background it really has, `background: 15` (the radar's counters), puts it at
   95%. It then fails: "program P's load is 95.x% of the CPU, over its load_limit of 90% by 5.x%".
 
 So that test fails *because* of an honest declaration, and undeclared background compiles. That's
-inherent in a check that sees only what's declared. `err_overload.moon` carries a comment saying so,
-and its passing twin, with background left out, is a program test too. Under (b), the twin would be
-an error instead, and commit 1 would add the rule.
+inherent in a check that sees only what's declared, until a rule requires the declaration.
+`err_overload.moon` carries a comment saying so, and its passing twin, with background left out, is
+a program test too. Ryan decides at Checkpoint F whether (a) meets item 3.
 
 ## 14. Capacity
 
@@ -985,11 +1240,14 @@ The report lists each of these, and nothing checks them:
 - the interface's interrupt costs and `every`s (measured by costs.rs, as calls are), and a T5
   task's period;
 - **a failure is not a rate**: an abort program's jobs run a bounded number of times, one per
-  abort;
+  abort. In the same way, an abort or a restart that ends a job early isn't one of its stoppers
+  (6.6, round 3, B-4): the runs it cuts short are a bounded count, not a rate, so `S(J)` leaves
+  them out;
 - **restart catch-up**: after a restart, `TASKNEXT` catches a task up to at most 4 periods. The
   burst that follows a restart isn't in the load, which is over long windows, and the responses
-  don't cover the restart path. The restart sweep measures the first run after a restart against 4
-  steps, and 9.1 checks the restart path's stretches;
+  don't cover the restart path. The harness checks every `TASKNEXT` against 4 steps from a restart
+  until T3RUPT next ends a batch with nothing due (8.4), and 9.1 checks the restart path's
+  stretches;
 - **the scheduler model** of 8.6, which is this runtime's.
 
 5a checks every piece and segment on yaAGC, and 5b's results are arithmetic on those bounds, so
@@ -1002,6 +1260,14 @@ because that would need each release's time in the mark log. 5c may add one.
   (the model of 8.6, the alarms of 9, with line 1063's watchman), 12.4 (14's table), 16.2, 16.4
   (SERVICER as a job with `period:`, its `wait_until` loop out of `main`), 16.5 (header
   arguments, `@budget` on `run` with a figure that passes).
+- semantics.md, the select in steps (select should-fix 9): 9.1 (1264-1273) loses "Stops come
+  before starts", which now holds per row; 15 (2216) and the tables at 543, 1655 and 1658 say a
+  select takes effect in steps. The changes a program can observe are written down there:
+  - a periodic task's grid can shift by up to the walk's length, since its row is stepped then;
+  - a new program's tasks can run before every old row has stopped, but no old row runs once the
+    select is committed (5.1's `SELSTOP` comes first);
+  - an `Option` that a stop makes `None` becomes `None` in that row's step, not at the select's
+    save.
 - docs/diagnostics.md: E1001-E1010.
 - docs/runtime.md: the select in steps, `SELTODO`, the catch-ups and the restart window.
 - docs/implementation-plan.md: line 332, the Phase 5 capacity bullet, and Checkpoint F's item 3
@@ -1009,7 +1275,9 @@ because that would need each release's time in the mark log. 5c may add one.
 - jobs-and-scheduler.md: dated amendments for the 1 ms default and for the select in steps. Other
   historical proposals stay as records and aren't rewritten.
 - the comments in tests/programs/restart/ex16_4.moon and ex16_5.moon; examples/README.md.
-- #moonshot's kb: a-save-routine-must-not-test-a-word-it gains 5.1's exception and its proof.
+- #moonshot's kb: a-save-routine-must-not-test-a-word-it gains both of 5.3's exceptions and the
+  rule that each clear is one `TS`; a-select-starts-listed-jobs-that-have is rewritten for the
+  select in steps.
 
 ### 16.1 `deadline` → `due`
 
@@ -1021,23 +1289,26 @@ Every use, by grep (`rg -w -i deadline`, outside docs/proposals and the harness'
 - examples/states.moon 14, restart_safety.moon 19, phases.moon 69;
 - the comments in tests/programs/restart/jobs_waiting.moon, wait_rearmed.moon and
   stop_waiting.moon;
-- runtime/sched/sched.agc 28 (`DCA DEADLINE` in a comment) and crates/agc/src/runtime.rs 50.
+- runtime/sched/sched.agc 28 (`DCA DEADLINE` in a comment) and crates/agc/src/runtime.rs 50;
+- tests/programs/err_goto_deadline.moon, which tests wait units (E0118, E0115), not deadlines: it
+  becomes `err_wait_time.moon`, with its `.stderr`.
 
 semantics.md 86, 1527, 1898, 1970 and 2024 and the two ex16 comments are the annotation's uses, and
 change with 12.2 instead.
 
 ## 17. Commits (N4)
 
-Each commit passes the default suite and `MOONSHOT_SWEEP=full`, with fmt and clippy clean. A check
-fails a build only from commit 6, which carries everything it needs.
+Each commit passes the default suite and `MOONSHOT_SWEEP=full`, with fmt and clippy clean, and fixes
+every program it finds failing (12). A load check fails a build only from commit 6, which carries
+everything it needs.
 
 | Step | Commit | Why it's green |
 |---|---|---|
 | 1 | annotations in the grammar; `@budget` (E1001, E1002, with `TASKNEXT` at 4 steps); the header fields, stored; E1006's header half; `wait`'s `due` (16.1); semantics 1 and 12.2; diagnostics.md E1001, E1002 | budgets are opt-in, and no test has one yet |
-| 2 | the interface's interrupts, `idle`, `switch`, `restart`, `select_step` and counters, measured in costs.rs; the TC-trap verifier; the yaAGC probes of 9.1 and 9.2 (`rupt-lock-over/under.agc`, the watchman twin in `@asm`) | measurements and probes only; the verifier passes today's code |
+| 2 | the interface's interrupts, `idle`, `switch`, `restart`, `select_step` and counters, measured in costs.rs; the TC-trap verifier; the yaAGC probes of 9.1 and 9.2 (`rupt-lock-over/under.agc`, the GOJAM-cut pair `rupt-lock-gojam-cut/late.agc`, the watchman twin in `@asm`) | measurements and probes only; the verifier passes today's code |
 | 3 | the WCET fixes of 4 (own-root requests, `TASKNEXT`'s open `steps`, `Switch` pieces); `Timing` gains each job's longest run and the `for:` gap a `goto` records | bounds only fall; measured ≤ static holds |
-| 4 | the bounded select and the restart window (5); restart/select_steps.moon; docs/runtime.md; the jobs-proposal amendment | the three select programs green, unedited; full sweep over the new steps |
-| 5 | `analysis::load`, all of it, as report findings; the `Load:` section and `--json`; the `expect-timing` header, and the tests that need it; the watchman touch in yields.rs; MAIN's `wait_until` programs moved into jobs; the examples made to pass | nothing fails a build; the harness checks headers and that examples have no findings |
+| 4 | the bounded select and the restart window (5); 5.6's tests (restart/select_steps, select_task_abort, select_twice, select_save's twin; select_idle; runtime/select-escalate.agc) and their `NEAR` labels; semantics 9.1 and 15's select text (16); docs/runtime.md; the jobs-proposal amendment; the two kb rewrites | the three select programs green, unedited; full sweep over the new steps |
+| 5 | `analysis::load`, all of it, as report findings, with 8.7's loop; the `Load:` section and `--json`; `watch_run` and the touch in yields.rs; the `expect-timing` header and the list of tests that take it (`task_staged`: E1006) and of programs whose fixpoint diverges; MAIN's `wait_until` programs moved into jobs; ex16_4's `period:`; the examples made to pass, and their quoted report output updated | nothing fails a build; the harness checks headers and that examples have no findings |
 | 6 | the flip: E1003-E1010 as errors (E1009 replacing 5a's warning); the `err_*` tests and their twins; examples/load.moon and README; semantics 12.3-12.4, 16.x, the plan, diagnostics.md E1003-E1010; the kb update | commit 5 left no finding outside a header |
 
 The analysis is arithmetic on small graphs, so it shouldn't show in test time.
