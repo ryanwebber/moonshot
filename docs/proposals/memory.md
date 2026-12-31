@@ -493,8 +493,9 @@ always copy `LOC` and `BANKSET` and the rest only for a 16-word slot; the restar
 fresh start's slot by its row's size. The compiler gives every job 6 words, since it emits no
 interpretive code; the 16-word path stays for step 6a, and tests/runtime/jobs-core.agc keeps it
 honest: a 16-word job keeps `MPAC` and `PUSHLOC` across a switch to a 6-word one. Fixed-fixed
-grew 16 words for it, and each job's table row a word. There's no LIR verifier rule yet that
-nothing is live in `MPAC` at a switch: no moon code or runtime routine a job calls names `MPAC`.
+grew 16 words for it, and each job's table row a word. The overlay verifier checks that code reads
+A, L or Q only where every path since the last yield, dispatch or restart has written it (8a);
+`MPAC` joins them there once code names it: no moon code or runtime routine a job calls does yet.
 
 The interpreter area (43 words; with the 16-word slot it needs where a basic-code job has 6, 53 a job: the maths proposal) is a separate region that only jobs reaching
 interpretive code get. Nothing in it is live across a save, but all of it is yield-live: another
@@ -560,7 +561,7 @@ tests/programs/restart/; those not there today move or get a swept twin.
 | transients across jobs (rule 3) | verifier | two jobs calling one yield-free sub, each holding a yield-live temporary across a loop-head yield (overlay_transients), swept |
 | interrupt context (rule 4) | verifier | a task pre-empting a job inside a sub with temporaries, swept; a task writing a var, its working copy a save input, swept; task_check_abort moved to restart/, an abort from the interrupt context, swept |
 | across programs (rule 5) | verifier; runtime contract | select_once, abort_once, and select_stops moved to restart/: a select and an abort between overlaid jobs, one asleep; overlay_programs, swept |
-| slot size (4.5) | LIR verifier: nothing live in A, L, Q or `MPAC` at a basic-code switch | a multi-job program whose jobs use `MPAC`-based intrinsics either side of a yield |
+| slot size (4.5) | overlay verifier: no read of A, L or Q that a yield, dispatch or restart may have lost (`MPAC` once code names it) | every program; err_asm_register_at_entry, err_asm_register_across_yield; for `MPAC`, a multi-job program whose jobs use `MPAC`-based intrinsics either side of a yield |
 | a redone save runs in its job's `EBANK` (4.6) | runtime (`REDOSAVS` from `SAVEB`); overlay verifier: switched words only in their job's code | every restart program's spread sweep, jobs in E3-E7; a runtime without it fails a job in E4, swept |
 
 **Mutation tests**, like `the_sweep_fails_a_runtime_that_forgets_pending_saves`: a test-only

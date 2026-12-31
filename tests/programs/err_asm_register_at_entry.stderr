@@ -1,0 +1,10 @@
+error[E0307]: the overlay can't be checked through the code this `@asm` is in
+ --> tests/programs/err_asm_register_at_entry.moon:5:5
+  |
+5 |     @asm(effect: repeatable) TC SLEEPJOB;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this code
+  |
+  = note: the overlay verifier found `TC SLEEPJOB` reads A and L, which a job switch or a restart may have lost on the way here
+  = help: a call into the runtime from an `@asm` needs the calling sequence the compiler lowers it with
+
+error: could not compile: 1 error

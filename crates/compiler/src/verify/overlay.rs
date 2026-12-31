@@ -27,6 +27,9 @@
 //!   resumes. A job whose words another context's code touches is never let share with another
 //!   job.
 //!
+//! Apart from the overlay, it checks that no register is held across a job switch or into a
+//! restart, which a basic-code job's slot doesn't keep (proposal memory, 4.5).
+//!
 //! What a call into the runtime reads and writes, and whether it returns, is in
 //! runtime/interface.moon ([`interface()`](crate::interface::interface)).
 
@@ -53,8 +56,75 @@ pub fn check(lir: &Lir, frames: &Frames) -> Result<(), Vec<VerifyError>> {
     let restarts = restarts(lir, &graph);
     let live = liveness(&graph, &owners, &restarts);
     let mut errors = interference(lir, &graph, &owners, &live, &restarts);
+    errors.extend(switches(lir, &graph, &restarts));
     errors.extend(banked(lir, frames));
     if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// Nothing in A, L or Q is held across a job switch or into a restart (proposal memory, 4.5).
+/// A yield gives the registers to other jobs (`CHANG1` keeps none of them), and a dispatch, a
+/// restart or a new start enters with them holding whatever ran before; so code reads a register
+/// only where every path to it has written it since. That is what lets a basic-code job's slot
+/// keep only `LOC` and `BANKSET`. An exchange needs no value in the register: what it brings in
+/// is the word's. `MPAC` isn't tracked: no code the compiler emits names it, and when some does
+/// it joins A, L and Q here.
+fn switches(lir: &Lir, graph: &Graph, restarts: &[BTreeSet<NodeId>]) -> Vec<VerifyError> {
+    const NONE: u8 = 0;
+    let bits = |regs: &[usize]| regs.iter().filter(|&&r| r < REGISTERS).fold(NONE, |b, &r| b | 1 << r);
+    let mut entries: BTreeSet<NodeId> = graph.roots.values().copied().collect();
+    for (i, node) in graph.nodes.iter().enumerate() {
+        entries.extend(restarts[i].iter().chain(&node.to_start));
+    }
+    // The registers each node finds written on every path to it; `None` where none reaches yet.
+    let mut written: Vec<Option<u8>> = vec![None; graph.nodes.len()];
+    let mut work: Vec<NodeId> = entries.iter().copied().collect();
+    for &n in &entries {
+        written[n] = Some(NONE);
+    }
+    let after = |i: NodeId, written: &[Option<u8>]| {
+        let node = &graph.nodes[i];
+        if node.yields {
+            return NONE;
+        }
+        let swapped: Vec<usize> = node.swaps.iter().map(|&(r, _)| r).collect();
+        written[i].unwrap_or(NONE) | bits(&node.writes) | bits(&swapped)
+    };
+    while let Some(i) = work.pop() {
+        let out = after(i, &written);
+        for &(s, _) in &graph.nodes[i].succ {
+            let new = if entries.contains(&s) {
+                NONE
+            } else {
+                written[s].map_or(out, |w| w & out)
+            };
+            if written[s] != Some(new) {
+                written[s] = Some(new);
+                work.push(s);
+            }
+        }
+    }
+    let mut errors = Vec::new();
+    for (i, node) in graph.nodes.iter().enumerate() {
+        let Some(w) = written[i] else { continue };
+        let unset: Vec<&str> = [A, L, Q]
+            .into_iter()
+            .filter(|&r| bits(&node.reads) & !w & (1 << r) != 0)
+            .map(|r| ["A", "L", "Q"][r])
+            .collect();
+        if !unset.is_empty() {
+            let Item::Insn { op, operand, .. } = &lir.instances[node.instance].items[node.item] else {
+                unreachable!("only instructions are nodes")
+            };
+            errors.push(VerifyError::new(
+                Where::Lir(Some(node.instance)),
+                format!(
+                    "`{op} {operand}` reads {}, which a job switch or a restart may have lost on the way here",
+                    unset.join(" and ")
+                ),
+            ));
+        }
+    }
+    errors
 }
 
 /// A word in a switched bank is reached only with `EBANK` set to it (proposal memory, 4.6): its

@@ -301,7 +301,8 @@ fn a_goto_to_its_own_state_ends_the_segment() {
 
 /// A sleep in a loop wakes inside it. From the wake, the rest of the round to the head: `CAE; AD`
 /// 4, `EXTEND BZF` falling through 3, `CAF; ADS; TCF` 5. Then the loop from its head, which goes
-/// round only by sleeping, so its worst is the body's `CAE; AD; TS; TCF` 7 to the sleep again.
+/// round only by sleeping, so its worst is the body's `CAE; AD; TS; TCF` 7 to the sleep again,
+/// `TC CLOCKNOW` for its due time and `TC SLEEPJOB`. Each `TC`'s 1 MCT is in its call's cost.
 #[test]
 fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
     let c = compiled(
@@ -310,6 +311,7 @@ fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
             var sum: int = 0;
             for i in 2..5 {
                 sum = sum + i;
+                @asm(effect: repeatable) TC CLOCKNOW;
                 @asm(effect: repeatable) TC SLEEPJOB;
             }
             $tests::exit_with(value: sum);
@@ -330,8 +332,11 @@ fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
                 }
         })
         .unwrap();
-    assert_eq!(woken.worst, [DISPATCH, code(12 + 7), call(Symbol::Sleepjob, 190)]);
-    assert_eq!(woken.wcet, Mct::new(158 + 19 + 190));
+    assert_eq!(
+        woken.worst,
+        [DISPATCH, code(12 + 7), call(Symbol::Clocknow, 7), call(Symbol::Sleepjob, 190)]
+    );
+    assert_eq!(woken.wcet, Mct::new(158 + 19 + 7 + 190));
 }
 
 /// `goto abort`: `INHINT` 1, `ABTSTAGE` 49 with its code word, `TCF ABTGO` 1. `ABTGO` leaves with no
@@ -358,6 +363,7 @@ fn the_graph_follows_the_interface_it_is_given() {
     let c = compiled(
         "
         state main () {
+            @asm(effect: repeatable) TC CLOCKNOW;
             @asm(effect: repeatable) TC SLEEPJOB;
             $tests::exit_with(value: 1);
             done;
