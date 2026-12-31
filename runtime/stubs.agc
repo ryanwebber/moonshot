@@ -1,7 +1,7 @@
 # Copyright:	Public domain.
 # Filename:	stubs.agc
 # Purpose:	Handlers for the interrupts whose Luminary programs the runtime doesn't
-#		have yet: T6RUPT, the DSKY keys, UPRUPT, DOWNRUPT, the radar
+#		have yet: T6RUPT, UPRUPT, DOWNRUPT, the radar
 #		and RUPT10. Each just resumes. INTERRUPT_LEAD_INS.agc keeps Luminary's
 #		lead-ins to them, so a later phase replaces a stub with the real handler
 #		without touching the vectors. yaAGC needs every vector to go somewhere.
@@ -14,12 +14,11 @@
 
 # ENTERED FROM A LEAD-IN THAT DID DXCH ARUPT, THEN XCH BBANK: A HOLDS THE INTERRUPTED BBANK.
 
-KEYRUPT1	TS	BANKRUPT
+UPRUPT		TS	BANKRUPT
 		TCF	NOQRSM
-UPRUPT		EQUALS	KEYRUPT1
-DODOWNTM	EQUALS	KEYRUPT1
-RADAREAD	EQUALS	KEYRUPT1
-PITFALL		EQUALS	KEYRUPT1
+DODOWNTM	EQUALS	UPRUPT
+RADAREAD	EQUALS	UPRUPT
+PITFALL		EQUALS	UPRUPT
 
 # ENTERED FROM THE T6RUPT LEAD-IN'S DTCB: L HOLDS THE INTERRUPTED BBANK.
 

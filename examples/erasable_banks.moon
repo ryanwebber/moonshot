@@ -8,7 +8,7 @@
 // The AGC has 2048 words of erasable. The first 768 (banks E0 to E2) are always there; the rest
 // are five banks of 256 at one address, 01400, and EBANK says which one is there. The runtime and
 // the scheduler's words take most of E0 to E2, and LST1 the first word of E3: a program has 592
-// words unswitched, and 1279 in E3 to E7.
+// words unswitched, and 1228 in E3 to E7 (pinball takes the last 51 of E7).
 //
 // Nothing in the language says where a workspace goes. While the unswitched words are too few, the
 // compiler moves a job's own workspaces, its states' and its subs', into one switched bank,
@@ -37,7 +37,7 @@
 //       TRACKER: 249 words: 240 in workspaces in E3 (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       RECORDER: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       SURVEYOR: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
-//     Fixed: 1615 of 28171 words of code, in 2 banks (05 903, 06 712); 33 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 1615 of 28115 words of code, in 2 banks (05 903, 06 712); 33 in bank 03 for the tables, 38 in bank 02
 //       bank 05: 903 of 1023: the fresh start 1, MAIN 86 (2 states), TRACKER 500 (4 states), RECORDER 299 (3 states), constants 8, CADRs 7, far pairs 2
 //       bank 06: 712 of 1023: RECORDER 205 (1 state), SURVEYOR 496 (4 states), constants 5, CADRs 4, far pairs 2
 //       far transfers: 0 calls, 2 gotos

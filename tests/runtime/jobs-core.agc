@@ -1,6 +1,6 @@
 # A 59-word slot keeps the core set and the interpretive work area across a switch; a 6-word one
-# keeps only LOC and BANKSET. PROGINIT starts JOB2, which outranks MAIN and sleeps 1 cs. MAIN,
-# with a 59-word slot, writes 5 in each word of the core set JOBOUT copies (MPAC to MPAC +7 and
+# keeps only LOC and BANKSET. PROGINIT starts JOB2, which outranks MAIN and sleeps 5 cs: 1 cs
+# ends at the next tick, which can come before MAIN has filled its words. MAIN, with a 59-word slot, writes 5 in each word of the core set JOBOUT copies (MPAC to MPAC +7 and
 # the PUSHLOC pair) and in OVFIND, and yields until JOB2 has run. JOB2, with a 6-word slot, wakes,
 # writes 7 in each and in FIXLOC, and ends. MAIN resumes with its own words back: SUM, their
 # sum, is 50; OVFIND is 1 again, from PUSHLOC's sign; FIXLOC is its work area, 16D words into its
@@ -140,7 +140,7 @@ GNEXT		TS	GIDX
 JOB2		INHINT
 		CAF	ZERO
 		TS	L
-		CAF	ONE
+		CAF	FIVE
 		XCH	L
 		DXCH	DUE
 		EXTEND

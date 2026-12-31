@@ -24,6 +24,7 @@ cargo test
   | `// expect-lamps: PROG` | At `EXIT` the runtime's lights word (`DSPTAB +11D`) must light exactly these lamps, whether or not `DSPOUT` has sent them to the DSKY yet: `PRIODISP`, `NODAP`, `VEL`, `NOATT`, `ALT`, `GIMBAL`, `TRACKER`, `PROG`, or `none`. |
   | `// keys: V35E` | Press these DSKY keys, one every 0.1 s from 0.1 s in: digits, `V`erb, `N`oun, `E`nter, `C`lear, `R`eset, `K`ey release, `+`, `-` (spaces are ignored; PRO isn't supported). Each is a code on channel 015 and a KEYRUPT1. |
   | `// expect-dsky: VERB 35` | At the end of the run the DSKY (channel 010 as DSPOUT drove it) must show this: `PROG`, `VERB`, `NOUN` two digits, `R1`..`R3` a sign (`+`, `-`, `_`) and five digits, `_` a blank digit, or `blank` for the whole field. Repeat the line for more fields. |
+  | `// expect-lights: OPRERR` | At the end of the run, channel 011's last write must light exactly these of the DSKY's lights there: `UPLINK`, `KEYREL`, `FLASH` (VERB and NOUN flashing), `OPRERR`, or `none`. |
   | `// restart-at: count.body, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a wait, or the middle of a save routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
 
   Whatever the header says, a run that ends in `goto $tests::fail(code: n)` fails the test, and

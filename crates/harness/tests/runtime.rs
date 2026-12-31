@@ -109,11 +109,12 @@ fn channel_at_end(observation: &Observation, channel: u16) -> u16 {
 }
 
 /// The display (luminary/T4RUPT_PROGRAM.agc, DSPOUT): what a job writes in DSPTAB reaches the DSKY
-/// on channel 10, one entry every 20 ms or more; the keys reach channel 15. dsky.agc stands in for
-/// pinball: on V35E it shows VERB 35 and fixed digits in the other fields.
+/// on channel 10, one entry every 20 ms or more; the keys reach channel 15. dsky.agc polls the keys
+/// itself, beside pinball: on 35E (digits pinball refuses before a verb key, then an ENTER it
+/// answers with OPR ERR) it shows VERB 35 and fixed digits in the other fields.
 #[test]
 fn dspout_sends_dsptab_and_the_keys_come_in() {
-    let keys = parse_keys("V35E").unwrap();
+    let keys = parse_keys("35E").unwrap();
     let Some(program) = Program::assemble("dsky") else { return };
     let observation = program.run(&Script::to_exit().keys(&keys).read("SHOWN")).unwrap();
     assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
@@ -137,7 +138,7 @@ fn dspout_sends_dsptab_and_the_keys_come_in() {
     let observation = program
         .run(
             &Script::for_seconds(2.0)
-                .keys(&parse_keys("V35EC").unwrap())
+                .keys(&parse_keys("35EC").unwrap())
                 .at(When::Cycle(cycles(1.0)), Action::Gojam),
         )
         .unwrap();
@@ -148,6 +149,85 @@ fn dspout_sends_dsptab_and_the_keys_come_in() {
     assert_eq!(
         observation.display().to_string(),
         "PROG __ VERB __ NOUN __ R1 ______ R2 ______ R3 ______ lamps 0040"
+    );
+}
+
+/// Pinball's words (runtime/pinball/pinball.agc, at the top of E7), which a restart clears as
+/// Luminary's STARTSB2 does: mid-load (V21N09E, then two digits) they are set, and after a GOJAM
+/// they are clear but DSPCOUNT, which blocks digits until a verb or noun key.
+#[test]
+fn a_restart_clears_pinballs_words() {
+    const WORDS: [&str; 9] = [
+        "VERBREG", "NOUNREG", "XREG", "DECBRNCH", "REQRET", "CLPASS", "DSPLOCK", "MONSAVE", "LOADSTAT",
+    ];
+    let keys = parse_keys("V21N09E12").unwrap();
+    let script = |gojam: bool| {
+        let script = WORDS
+            .iter()
+            .chain(&["DSPCOUNT"])
+            .fold(Script::for_seconds(1.5).keys(&keys), |script, word| script.read(*word));
+        if gojam {
+            script.at(When::Cycle(cycles(1.2)), Action::Gojam)
+        } else {
+            script
+        }
+    };
+    let Some(program) = Program::assemble("t5") else { return };
+    let set = program.run(&script(false)).unwrap();
+    let word = |observation: &Observation, name: &str| observation.value(name).unwrap().bits();
+    assert_eq!(word(&set, "VERBREG"), 21);
+    assert_eq!(word(&set, "NOUNREG"), 9);
+    assert_eq!(word(&set, "XREG"), 0o12);
+    assert_ne!(word(&set, "REQRET"), 0);
+    assert_eq!(channel_at_end(&set, 0o11) & 0o40, 0o40, "the load flashes VERB and NOUN");
+
+    let cleared = program.run(&script(true)).unwrap();
+    assert_eq!(cleared.restarts.len(), 1, "{:?}", cleared.restarts);
+    for name in WORDS {
+        assert_eq!(word(&cleared, name), 0, "{name} after the restart");
+    }
+    assert_eq!(word(&cleared, "DSPCOUNT"), !0o23 & 0o77777, "DSPCOUNT is -VD1");
+}
+
+/// Pinball's cost in the interrupt: each key's KEYRUPT1 to PINEXIT, and each T4RUPT's tick from
+/// PINT4, measured with the keys that cost most: a V35, a decimal display of three registers (V06
+/// N36's ENTER), five-digit loads and their ENTERs, and a monitor's tick (V16 N36), which also
+/// redisplays the verb and noun. docs/runtime.md
+/// section 6 quotes the worst; a change that makes it more must change the doc.
+#[test]
+fn pinballs_worst_key_and_tick() {
+    const KEY_MCT: u64 = 2500;
+    const TICK_MCT: u64 = 2900;
+    let Some(program) = Program::assemble("t5") else { return };
+    let worst = |keys: &str, from: &str| {
+        let script = Script::for_seconds(4.0)
+            .keys(&parse_keys(keys).unwrap())
+            .point(from)
+            .point("PINEXIT");
+        let observation = program.run(&script).unwrap();
+        let hits = &observation.hits;
+        let spans: Vec<u64> = hits
+            .windows(2)
+            .filter(|w| w[0].label == from && w[1].label == "PINEXIT")
+            .map(|w| (w[1].cycle - w[0].cycle) - (w[1].timers - w[0].timers))
+            .collect();
+        assert!(!spans.is_empty(), "no {from} reached PINEXIT: {hits:?}");
+        spans.into_iter().max().unwrap()
+    };
+    let key = ["V35E", "V06N36E", "V21N09E12345E", "V25N09E11111E22222E33333E"]
+        .map(|keys| worst(keys, "KEYRUPT1"))
+        .into_iter()
+        .max()
+        .unwrap();
+    let tick = worst("V16N36E", "PINT4");
+    eprintln!("pinball: worst key {key} MCT, worst tick {tick} MCT");
+    assert!(
+        key <= KEY_MCT,
+        "a key took {key} MCT, more than the {KEY_MCT} docs/runtime.md says"
+    );
+    assert!(
+        tick <= TICK_MCT,
+        "a tick took {tick} MCT, more than the {TICK_MCT} docs/runtime.md says"
     );
 }
 
@@ -269,7 +349,8 @@ fn the_runtime_constants_the_compiler_names_are_in_fixed_fixed() {
 }
 
 /// The program's erasable the compiler counts, `agc::runtime::PROGRAM_ERASABLE`, is what the
-/// runtime leaves it: from `END-UE` up to `LST1`, the first word of E3.
+/// runtime leaves it: from `END-UE` up to `LST1`, the first word of E3; and of switched erasable,
+/// what `agc::runtime::SWITCHED_ERASABLE` says.
 #[test]
 fn the_programs_erasable_is_what_the_runtime_leaves() {
     let Some(program) = Program::assemble("latch") else { return };
@@ -286,14 +367,27 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
     let end_ue = u16::from_str_radix(value("END-UE"), 8).unwrap();
     assert_eq!(end_ue, agc::runtime::PROGRAM_ERASABLE.start, "END-UE is {end_ue:o}");
     assert_eq!(value("LST1"), format!("E3,{:o}", agc::runtime::PROGRAM_ERASABLE.end));
-    // And nothing of switched erasable past `LST1` (agc::runtime::SWITCHED_ERASABLE).
+    // And nothing of the switched erasable the program has (agc::runtime::SWITCHED_ERASABLE): in
+    // the table, bank n's words are En,1400 to En,1777.
     let switched: Vec<&&str> = tokens
         .iter()
-        .filter(|t| t.len() > 3 && t.starts_with('E') && t.as_bytes()[2] == b',' && (b'3'..=b'7').contains(&t.as_bytes()[1]))
-        .filter(|t| **t != "E3,1400")
+        .filter(|t| {
+            let Some((bank, at)) = t.strip_prefix('E').and_then(|t| t.split_once(',')) else {
+                return false;
+            };
+            let (Ok(bank), Ok(at)) = (bank.parse::<u8>(), u16::from_str_radix(at, 8)) else {
+                return false;
+            };
+            agc::runtime::SWITCHED_ERASABLE.iter().any(|&(b, first, words)| {
+                let first = first - 0o400 * u16::from(b) + 0o1400;
+                b == bank && (first..first + u16::try_from(words).unwrap()).contains(&at)
+            })
+        })
         .collect();
     assert!(
         switched.is_empty(),
-        "the runtime takes switched erasable past LST1: {switched:?}"
+        "the runtime takes switched erasable the program has: {switched:?}"
     );
+    // Pinball's words are the rest of E7.
+    assert_eq!(value("VERBREG"), "E7,1715");
 }

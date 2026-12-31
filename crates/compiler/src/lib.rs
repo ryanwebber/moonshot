@@ -206,9 +206,7 @@ impl Compilation {
         let (Some(lir), Some(placement), Some(_)) = (&self.lir, &self.placement, &self.assembly) else {
             return Vec::new();
         };
-        let mut usage: Vec<(banks::Bank, u32)> = (0..0o44)
-            .map(|bank| (bank, agc::runtime::RUNTIME_FIXED.get(usize::from(bank)).copied().unwrap_or(0)))
-            .collect();
+        let mut usage: Vec<(banks::Bank, u32)> = (0..0o44).map(|bank| (bank, agc::runtime::runtime_words(bank))).collect();
         for (bank, words) in placement.used(lir) {
             usage[usize::from(bank)].1 += words;
         }

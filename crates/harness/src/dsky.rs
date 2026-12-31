@@ -88,28 +88,42 @@ pub const LAMPS: [(&str, u16); 8] = [
     ("PROG", 0o400),
 ];
 
+/// The DSKY lights the computer drives itself, on channel 011 (`DSALMOUT`), by name and bit.
+pub const CHANNEL_LIGHTS: [(&str, u16); 4] = [("UPLINK", 0o4), ("KEYREL", 0o20), ("FLASH", 0o40), ("OPRERR", 0o100)];
+
 /// Reads lamp names (`PROG`, `PROG GIMBAL`; `none` for none) into their bits.
 pub fn parse_lamps(text: &str) -> Result<u16, String> {
-    let text = text.trim();
-    if text == "none" {
-        return Ok(0);
-    }
-    text.split_whitespace().try_fold(0, |bits, name| {
-        LAMPS
-            .iter()
-            .find(|(lamp, _)| *lamp == name)
-            .map(|(_, bit)| bits | bit)
-            .ok_or_else(|| {
-                let names: Vec<&str> = LAMPS.iter().map(|(lamp, _)| *lamp).collect();
-                format!("`{name}` isn't a lamp: use {} or none", names.join(" "))
-            })
-    })
+    parse_names(&LAMPS, text)
 }
 
 /// The names of the lamps `bits` lights, `none` for none.
 #[must_use]
 pub fn lamp_names(bits: u16) -> String {
-    let names: Vec<&str> = LAMPS
+    names(&LAMPS, bits)
+}
+
+/// Reads names from `table` (`none` for none) into their bits.
+pub fn parse_names(table: &[(&str, u16)], text: &str) -> Result<u16, String> {
+    let text = text.trim();
+    if text == "none" {
+        return Ok(0);
+    }
+    text.split_whitespace().try_fold(0, |bits, name| {
+        table
+            .iter()
+            .find(|(lamp, _)| *lamp == name)
+            .map(|(_, bit)| bits | bit)
+            .ok_or_else(|| {
+                let names: Vec<&str> = table.iter().map(|(lamp, _)| *lamp).collect();
+                format!("`{name}` isn't a light: use {} or none", names.join(" "))
+            })
+    })
+}
+
+/// The names from `table` that `bits` lights, `none` for none.
+#[must_use]
+pub fn names(table: &[(&str, u16)], bits: u16) -> String {
+    let names: Vec<&str> = table
         .iter()
         .filter(|(_, bit)| bits & bit != 0)
         .map(|(lamp, _)| *lamp)

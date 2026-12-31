@@ -38,6 +38,10 @@
 //! - `// expect-lamps: PROG`: at `EXIT` the lights word lights exactly these lamps (see
 //!   [`crate::dsky::LAMPS`]; `none` for none), sent to the DSKY yet or not. It goes with `expect:`
 //!   lines or none.
+//! - `// expect-lights: OPRERR KEYREL`: when the run ends, the last write to channel 011 lights
+//!   exactly these of the lights the computer drives itself (see
+//!   [`crate::dsky::CHANNEL_LIGHTS`]; `none` for none, or no write). It goes with any
+//!   expectation of a run.
 //!
 //! A program with none of the `expect` lines must end in `goto $tests::pass`. Whatever its
 //! header says, a run that ends in `goto $tests::fail(code: n)` fails the test with the code.
@@ -51,7 +55,7 @@ use std::path::{Path, PathBuf};
 use agc::runtime::{FAILREG_WORDS, TEST_END_WORDS, TestEnd};
 
 use crate::{
-    dsky::{Field, Key, lamp_names, parse_keys, parse_lamps},
+    dsky::{CHANNEL_LIGHTS, Field, Key, lamp_names, names, parse_keys, parse_lamps, parse_names},
     oracle::{Action, Observation, Script, When, cycles},
 };
 
@@ -140,6 +144,8 @@ pub struct TestPlan {
     pub inputs: Vec<Input>,
     /// Its `expect-lamps:` line: the lamps the lights word must light at `EXIT`.
     pub lamps: Option<u16>,
+    /// Its `expect-lights:` line: the lights channel 011 must light at the end.
+    pub lights: Option<u16>,
     /// Its `expect-dsky:` lines: a field and what it shows.
     pub dsky: Vec<(Field, String)>,
 }
@@ -239,6 +245,7 @@ impl TestPlan {
         let mut dsky = Vec::new();
         let mut lamps = None;
         let mut inputs = Vec::new();
+        let mut lights = None;
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -260,6 +267,8 @@ impl TestPlan {
                 inputs.push(Input::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-lamps:") {
                 lamps = Some(parse_lamps(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("expect-lights:") {
+                lights = Some(parse_names(&CHANNEL_LIGHTS, rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-dsky:") {
                 dsky.push(parse_dsky(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             }
@@ -282,8 +291,10 @@ impl TestPlan {
         if !restarts.is_empty() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`restart-at:` needs a program that runs to `EXIT`, which it must still do".into());
         }
-        if !(keys.is_empty() && dsky.is_empty() && inputs.is_empty()) && matches!(expectation, Expectation::Errors(_)) {
-            return Err("`keys:`, `input:` and `expect-dsky:` need a program that runs".into());
+        if !(keys.is_empty() && dsky.is_empty() && inputs.is_empty() && lights.is_none())
+            && matches!(expectation, Expectation::Errors(_))
+        {
+            return Err("`keys:`, `input:`, `expect-dsky:` and `expect-lights:` need a program that runs".into());
         }
         if lamps.is_some() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`expect-lamps:` needs a program that runs to `EXIT`".into());
@@ -296,6 +307,7 @@ impl TestPlan {
             keys,
             inputs,
             lamps,
+            lights,
             dsky,
         })
     }
@@ -433,6 +445,7 @@ impl TestPlan {
             Expectation::Pass => self.check_values(&[], observation),
         }?;
         self.check_lamps(observation)?;
+        self.check_lights(observation)?;
         self.check_dsky(observation)
     }
 
@@ -447,6 +460,22 @@ impl TestPlan {
                 "the lamps lit are {}, expected {}",
                 lamp_names(got),
                 lamp_names(want)
+            ))
+        }
+    }
+
+    /// Checks the `expect-lights:` line against the last write to channel 011.
+    fn check_lights(&self, observation: &Observation) -> Result<(), String> {
+        let Some(want) = self.lights else { return Ok(()) };
+        let mask = CHANNEL_LIGHTS.iter().fold(0, |bits, (_, bit)| bits | bit);
+        let got = observation.writes_to(0o11).last().map_or(0, |write| write.value & mask);
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!(
+                "channel 011 lights {}, expected {}",
+                names(&CHANNEL_LIGHTS, got),
+                names(&CHANNEL_LIGHTS, want)
             ))
         }
     }
