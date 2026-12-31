@@ -13,6 +13,7 @@ mod timing;
 
 use std::{collections::HashMap, fmt::Write};
 
+use agc::Op;
 use syntax::{SourceMap, Span};
 
 use crate::{
@@ -22,11 +23,12 @@ use crate::{
         roots::Roots,
         yields::Yields,
     },
+    banks::{BankCode, Placement, Unit},
     exits::Returns,
     hir::{Guard, Hir},
     layout::{Erasable, Frames, ProgramErasable, RootErasable, RootName},
-    lir::Lir,
-    mir::{BodyId, Mir},
+    lir::{Context, Item, Lir, Operand},
+    mir::{BodyId, BodyKind, Mir},
     symbol::Interner,
     types::Num,
 };
@@ -61,8 +63,13 @@ pub struct Report {
 /// section 2), and in fixed-fixed, the template's code in bank 02 and the tables in bank 03.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fixed {
-    /// Each switched bank with the program's code, and its words, in bank order.
-    pub banks: Vec<(u8, u32)>,
+    /// Each switched bank with the program's code, in bank order.
+    pub banks: Vec<BankLine>,
+    /// The far calls' sites, each a `DCA`/`DXCH FBANK` pair: to a sub in another bank, or from a
+    /// far sub.
+    pub far_calls: u32,
+    /// The far gotos' sites: to a state in another bank.
+    pub far_gotos: u32,
     /// The words of bank 02 the template's code takes.
     pub bank02: u32,
     /// The words of bank 03 the job, task and program tables take.
@@ -71,17 +78,63 @@ pub struct Fixed {
     pub available: u32,
 }
 
+/// One switched bank: its words, each part's code in it, and its pools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankLine {
+    pub bank: u8,
+    /// The words the program has in it, its pools too.
+    pub words: u32,
+    /// The words the runtime leaves the program in it.
+    pub room: u32,
+    /// Each job's code in it, the tasks', the fresh start's, in the order placement put them.
+    pub parts: Vec<BankPart>,
+    /// The constant pool's words (`CONSTSnn`).
+    pub constants: u32,
+    /// The save routines' CADRs (`CADRSnn`).
+    pub cadrs: u32,
+    /// The 2-word pairs giving each far target's bank and address (`FARSnn`).
+    pub far_pairs: u32,
+}
+
+/// What one job (or the tasks, or the fresh start) has of a bank's code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankPart {
+    /// `MAIN`, a job's name, `the tasks` or `the fresh start`.
+    pub name: String,
+    /// Its words, its resume table's too.
+    pub words: u32,
+    /// Its states (a task's runs), and its subs, in the bank.
+    pub states: u32,
+    pub subs: u32,
+}
+
 impl Fixed {
-    /// From each bank's words, as [`crate::banks::Placement::used`] counts them.
+    /// From where placement put each unit, and the program's words in bank 02 and 03 as
+    /// [`Placement::used`] counts them.
     #[must_use]
-    pub fn of(used: &[(u8, u32)]) -> Self {
+    pub fn of(placement: &Placement, lir: &Lir, interner: &Interner) -> Self {
+        let used = placement.used(lir);
         let words = |bank: u8| used.iter().find(|&&(b, _)| b == bank).map_or(0, |&(_, w)| w);
+        let mut banks: Vec<BankLine> = placement.banks.iter().map(|code| BankLine::of(code, lir, interner)).collect();
+        banks.sort_by_key(|line| line.bank);
+        let (mut far_calls, mut far_gotos) = (0, 0);
+        for item in lir.instances.iter().flat_map(|body| &body.items) {
+            if let Item::Insn {
+                op: Op::Dca,
+                operand: Operand::Far(t),
+                ..
+            } = item
+            {
+                match lir.instances[*t].kind {
+                    BodyKind::Sub => far_calls += 1,
+                    BodyKind::State | BodyKind::Run => far_gotos += 1,
+                }
+            }
+        }
         Fixed {
-            banks: used
-                .iter()
-                .copied()
-                .filter(|&(bank, _)| bank != 0o02 && bank != 0o03)
-                .collect(),
+            banks,
+            far_calls,
+            far_gotos,
             bank02: words(0o02),
             tables: words(0o03),
             available: crate::banks::available(),
@@ -91,7 +144,116 @@ impl Fixed {
     /// The words of the switched banks the code takes.
     #[must_use]
     pub fn code(&self) -> u32 {
-        self.banks.iter().map(|&(_, words)| words).sum()
+        self.banks.iter().map(|line| line.words).sum()
+    }
+}
+
+impl BankLine {
+    fn of(code: &BankCode, lir: &Lir, interner: &Interner) -> Self {
+        let mut parts: Vec<BankPart> = Vec::new();
+        for &unit in &code.units {
+            let name = match unit {
+                Unit::Init => "the fresh start".to_string(),
+                Unit::Resume(job) => interner.get(lir.jobs[job].name).to_string(),
+                Unit::Instance(id) => match lir.instances[id].context {
+                    Context::Job(row) => interner.get(lir.jobs[usize::from(row.number()) - 1].name).to_string(),
+                    Context::Interrupt => "the tasks".to_string(),
+                },
+            };
+            let at = parts.iter().position(|p| p.name == name).unwrap_or_else(|| {
+                parts.push(BankPart {
+                    name,
+                    words: 0,
+                    states: 0,
+                    subs: 0,
+                });
+                parts.len() - 1
+            });
+            let part = &mut parts[at];
+            part.words += Placement::unit_words(lir, unit);
+            if let Unit::Instance(id) = unit {
+                match lir.instances[id].kind {
+                    BodyKind::Sub => part.subs += 1,
+                    BodyKind::State | BodyKind::Run => part.states += 1,
+                }
+            }
+        }
+        let cadrs = u32::try_from(code.cadrs.len()).expect("a bank's CADRs fit in it");
+        let far_pairs = 2 * u32::try_from(code.fars.len()).expect("a bank's far pairs fit in it");
+        BankLine {
+            bank: code.bank,
+            words: Placement::bank_words(lir, code),
+            room: agc::runtime::program_words(code.bank),
+            parts,
+            constants: Placement::pool_words(lir, code) - cadrs - far_pairs,
+            cadrs,
+            far_pairs,
+        }
+    }
+
+    /// `bank 05: 963 of 1022: MAIN 900 (14 states, 2 subs), constants 21, CADRs 14, far pairs 8`,
+    /// leaving out an empty pool.
+    fn text(&self) -> String {
+        let mut parts: Vec<String> = self
+            .parts
+            .iter()
+            .map(|p| {
+                let mut what = Vec::new();
+                if p.states > 0 {
+                    what.push(format!("{} {}", p.states, plural(p.states as usize, "state", "states")));
+                }
+                if p.subs > 0 {
+                    what.push(format!("{} {}", p.subs, plural(p.subs as usize, "sub", "subs")));
+                }
+                if what.is_empty() {
+                    format!("{} {}", p.name, p.words)
+                } else {
+                    format!("{} {} ({})", p.name, p.words, what.join(", "))
+                }
+            })
+            .collect();
+        for (words, what) in [
+            (self.constants, "constants"),
+            (self.cadrs, "CADRs"),
+            (self.far_pairs, "far pairs"),
+        ] {
+            if words > 0 {
+                parts.push(format!("{what} {words}"));
+            }
+        }
+        format!(
+            "bank {:02o}: {} of {}: {}",
+            self.bank,
+            self.words,
+            self.room,
+            parts.join(", ")
+        )
+    }
+
+    fn json(&self) -> String {
+        let parts: Vec<String> = self
+            .parts
+            .iter()
+            .map(|p| {
+                format!(
+                    "{{\"part\": {}, \"words\": {}, \"states\": {}, \"subs\": {}}}",
+                    string(&p.name),
+                    p.words,
+                    p.states,
+                    p.subs
+                )
+            })
+            .collect();
+        format!(
+            "{{\"bank\": \"{:02o}\", \"words\": {}, \"room\": {}, \"parts\": [{}], \"constants\": {}, \"cadrs\": {}, \"far_pairs\": {}}}",
+            self.bank,
+            self.words,
+            self.room,
+            parts.join(", "),
+            self.constants,
+            self.cadrs,
+            self.far_pairs
+        )
     }
 }
 
@@ -532,7 +694,11 @@ impl Report {
             );
         }
         let f = &self.fixed;
-        let banks: Vec<String> = f.banks.iter().map(|&(bank, words)| format!("{bank:02o} {words}")).collect();
+        let banks: Vec<String> = f
+            .banks
+            .iter()
+            .map(|line| format!("{:02o} {}", line.bank, line.words))
+            .collect();
         let _ = writeln!(
             out,
             "Fixed: {} of {} words of code, in {} {} ({}); {} in bank 03 for the tables, {} in bank 02",
@@ -544,6 +710,19 @@ impl Report {
             f.tables,
             f.bank02
         );
+        for line in &f.banks {
+            let _ = writeln!(out, "  {}", line.text());
+        }
+        if f.far_calls + f.far_gotos > 0 {
+            let _ = writeln!(
+                out,
+                "  far transfers: {} {}, {} {}",
+                f.far_calls,
+                plural(f.far_calls as usize, "call", "calls"),
+                f.far_gotos,
+                plural(f.far_gotos as usize, "goto", "gotos")
+            );
+        }
         self.timing.text(&mut out);
         out
     }
@@ -673,15 +852,13 @@ impl Report {
             );
         }
         let f = &self.fixed;
-        let banks: Vec<String> = f
-            .banks
-            .iter()
-            .map(|&(bank, words)| format!("{{\"bank\": \"{bank:02o}\", \"words\": {words}}}"))
-            .collect();
+        let banks: Vec<String> = f.banks.iter().map(BankLine::json).collect();
         let _ = write!(
             out,
-            "]}},\n  \"fixed\": {{\"banks\": [{}], \"tables\": {}, \"bank02\": {}, \"available\": {}}},\n  ",
+            "]}},\n  \"fixed\": {{\"banks\": [{}], \"far_calls\": {}, \"far_gotos\": {}, \"tables\": {}, \"bank02\": {}, \"available\": {}}},\n  ",
             banks.join(", "),
+            f.far_calls,
+            f.far_gotos,
             f.tables,
             f.bank02,
             f.available

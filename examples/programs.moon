@@ -39,8 +39,8 @@
 //     Checks remaining: 0 (0 removed)
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/programs.moon:67:9 in BRAKING.descend
-//         examples/programs.moon:81:9 in APPROACH.step, reads `h` in place
+//         examples/programs.moon:68:9 in BRAKING.descend
+//         examples/programs.moon:82:9 in APPROACH.step, reads `h` in place
 //     Erasable: 73 of 605 words, 87 before overlay (−16%): 12 in workspaces, 40 for the scheduler, 2 for vars and their working copies, 19 for tests
 //       MAIN: 11 words: 1 in workspaces (states 1 of 1), 10 for the scheduler, 0 for working copies
 //       BRAKING: 21 words: 10 in workspaces (states 10 of 11, subs 1 of 1), 10 for the scheduler, 1 for working copies
@@ -50,6 +50,7 @@
 //       program P64 (APPROACH): 8 words in workspaces, 10 before overlay (−20%), 7 of them shared with other programs' jobs
 //       program SAFE (SAFING): 2 words in workspaces, 3 before overlay (−33%), 2 of them shared with other programs' jobs
 //     Fixed: 457 of 28491 words of code, in 1 bank (05 457); 40 in bank 03 for the tables, 38 in bank 02
+//       bank 05: 457 of 1023: the fresh start 3, MAIN 68 (3 states), BRAKING 191 (5 states, 1 sub), APPROACH 109 (4 states), SAFING 62 (2 states, 1 sub), constants 9, CADRs 15
 
 var altitude: int = 3000;               // BRAKING's
 

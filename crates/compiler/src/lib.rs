@@ -303,7 +303,7 @@ impl Compilation {
     pub fn report(&self) -> Option<report::Report> {
         let (mir, facts, lir) = (self.mir.as_ref()?, self.facts.as_ref()?, self.lir.as_ref()?);
         let returns = report::returns(self.hir.as_ref()?, self.returns.as_ref()?, &self.interner, &self.sources);
-        let fixed = report::Fixed::of(&self.placement.as_ref()?.used(lir));
+        let fixed = report::Fixed::of(self.placement.as_ref()?, lir, &self.interner);
         let timing = report::TimingSection::of(self.timing.as_ref()?, lir, &self.interner);
         Some(report::Report::new(
             facts,

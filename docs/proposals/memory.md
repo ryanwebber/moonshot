@@ -243,8 +243,8 @@ Step 4b built 3.1 to 3.4 and 3.7 in one step (4b-1 and 4b-2 together), with thes
   with the ten largest, or the fresh start's var values over a bank (at the first var past it),
   or tables over bank 03's room (192 words, 7 a job, 6 a task, 3 a program; at the first job,
   program or task past it).
-- **The report's Fixed line** gives the words of each bank and the tables'; the per-unit lines and
-  the far edges of section 6 aren't built.
+- **The report's Fixed line** gives the words of each bank and the tables', and a line a bank what
+  each job's code and each pool take of it (section 6, 8a).
 - **Constants and CADRs** are per bank, deduplicated within it. A one-word constant the runtime's
   fixed-fixed pools hold (`BIT1`..`BIT15`, `ZERO`, `NEGONE`, `POSMAX`, ...) is named there (8a): the
   compiler reads the labels from the pools' sources, and a harness test checks each against the
@@ -660,6 +660,21 @@ and the saving, and the JSON has `before_overlay` for each:
 ```
   program P63 (BRAKING): 10 words in workspaces, 12 before overlay (−17%), 8 of them shared with other programs' jobs
 ```
+
+*As built (8a):* under the Fixed line, a line for each bank gives its words and room, each job's
+code in it (the tasks' and the fresh start's too) with its states and subs, and its pools; a last
+line counts the far transfers' sites:
+
+```
+Fixed: 1612 of 29046 words of code, in 2 banks (05 902, 06 710); 31 in bank 03 for the tables, 38 in bank 02
+  bank 05: 902 of 1023: the fresh start 1, MAIN 86 (2 states), TRACKER 500 (4 states), RECORDER 299 (3 states), constants 7, CADRs 7, far pairs 2
+  bank 06: 710 of 1023: RECORDER 205 (1 state), SURVEYOR 496 (4 states), constants 3, CADRs 4, far pairs 2
+  far transfers: 0 calls, 2 gotos
+```
+
+The JSON gives each bank's `room`, `parts`, `constants`, `cadrs` and `far_pairs`, and `far_calls` and
+`far_gotos`. Not built: naming the far edges, a shared sub's own entry (no sub is shared across
+jobs yet, 3.6), and the "saved by" line, which would need the layout redone without each rule.
 
 ## 7. Order, and what else changes
 

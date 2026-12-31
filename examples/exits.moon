@@ -30,23 +30,24 @@
 // of the jump:
 //
 //     Checks remaining: 4 (0 removed)
-//       examples/exits.moon:61:12 in radar_altitude: overflow in `1200 - polls` (alarm 03001)
+//       examples/exits.moon:62:12 in radar_altitude: overflow in `1200 - polls` (alarm 03001)
 //         it can be -15183..17583, and `int` holds -16383..16383
-//       examples/exits.moon:66:16 in main: overflow in `$clock::now() + 1s` (alarm 03001)
+//       examples/exits.moon:67:16 in main: overflow in `$clock::now() + 1s` (alarm 03001)
 //         it can be 100..268435555, and `dp<B28>` holds -268435455..268435455
-//       examples/exits.moon:81:28 in descent: overflow in `$clock::now() + 5cs` (alarm 03001)
+//       examples/exits.moon:82:28 in descent: overflow in `$clock::now() + 5cs` (alarm 03001)
 //         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
-//       examples/exits.moon:108:36 in await_lock.then.elapsed: overflow in `polls + 1` (alarm 03001)
+//       examples/exits.moon:109:36 in await_lock.then.elapsed: overflow in `polls + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
 //     Returns: 2 states with exits; a `goto … then` saves only its site, 1 word
 //       await_lock:
-//         examples/exits.moon:65:5 in main
-//         examples/exits.moon:81:5 in descent, reads `alt` in place
+//         examples/exits.moon:66:5 in main
+//         examples/exits.moon:82:5 in descent, reads `alt` in place
 //       wait:
-//         examples/exits.moon:103:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
+//         examples/exits.moon:104:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
 //     Erasable: 44 of 605 words, 66 before overlay (−33%): 15 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
 //       MAIN: 24 words: 15 in workspaces (states 14 of 27, subs 6 of 10), 9 for the scheduler, 0 for working copies
 //     Fixed: 332 of 28491 words of code, in 1 bank (05 332); 10 in bank 03 for the tables, 38 in bank 02
+//       bank 05: 332 of 1023: the fresh start 1, MAIN 315 (10 states, 3 subs), constants 9, CADRs 7
 //
 // The examples test checks this report is still what the compiler says.
 
