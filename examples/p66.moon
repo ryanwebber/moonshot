@@ -30,7 +30,7 @@
 //     no PIPA bias, and noun 60 isn't shown.
 //
 // The test flies a scripted descent: `PLANT` is the LM, taking the throttle's pulses and applying
-// the thrust and gravity every 10 cs, and counting the PIPA's pulses into PIPAX. The `input:`
+// the thrust and gravity every 20 cs, and counting the PIPA's pulses into PIPAX. The `input:`
 // lines are the crew: ATT HOLD from 0.1 s, and the ROD switch clicked down at 1 s, which enters
 // P66 at P64's pass at 2 s, and at 3 s and 4 s (after EPOCH). At 8.75 s, `finish` checks that the
 // LM descends at the commanded rate, about 1.1 m/s at the entry less 3 ft/s, and that navigation's
@@ -97,7 +97,7 @@ sub integrate(nav: Nav) -> Nav {
 var nav: Nav = Nav { h: 120.0m, hdot: -1.0m/s, vh: 0.0m/s, pulses: 0, at: 0cs };   // SERVICER's
 var p64_clicks: int = 0;      // SERVICER's: the switch's total when P64 began
 
-job SERVICER (priority: 20) {
+job SERVICER (priority: 20, period: 200cs) {
     // P63 left the throttle at 12 000 N, the hover thrust. Navigation starts from the PIPA 3 cs
     // into the world, as every later reading is 3 cs after a step of PLANT's.
     state start () {
@@ -131,7 +131,7 @@ type N60 = { vh: Rate, hdot: Rate, h: Altitude };
 var n60: N60 = N60 { vh: 0.0m/s, hdot: 0.0m/s, h: 0.0m };   // SERVICER's in P64, ROD's in P66: noun 60
 var vdg: Rate = 0.0m/s;      // ROD's: VDGVERT, the commanded rate, for the downlink
 
-job ROD (priority: 22) {
+job ROD (priority: 22, period: 100cs) {
     // STARTP66: hold the rate it's descending at. The click that entered P66 counts, since
     // RODCOMP adds RODCOUNT, which P64 didn't zero.
     state start () {
@@ -183,13 +183,13 @@ program SAFE (number: 71) { SAFING }
 
 // ── The world, for the test ─────────────────────────────────────────────────
 
-// The LM as the test flies it: every 10 cs PLANT takes the pulses the throttle sent (the THRUST
+// The LM as the test flies it: every 20 cs PLANT takes the pulses the throttle sent (the THRUST
 // counter, which yaAGC doesn't drain), applies the thrust and gravity, keeps the true altitude
 // and rate, and counts the PIPA's pulses along the thrust axis into PIPAX.
-const PLANT_DT: sp<B0, s> = ~0.1s;
+const PLANT_DT: sp<B0, s> = ~0.2s;
 const PER_PULSE: sp<B4, N> = ~12.532N;   // the throttle: 1 / BITPERF newtons a pulse
 
-// The time the test's world starts: PLANT steps at EPOCH + 10 cs, 20 cs, ..., and every job
+// The time the test's world starts: PLANT steps at EPOCH + 20 cs, 40 cs, ..., and every job
 // wakes 3 cs after a step, so the PIPA it reads and when its throttle command reaches PLANT
 // don't depend on how long the code before took, though the cs the reading is timed at can.
 const EPOCH: time = 20cs;
@@ -205,7 +205,7 @@ sub thrust() -> Thrust {
     return saturate((PER_PULSE * engine) as Thrust);
 }
 
-task PLANT (every: 10cs) {
+task PLANT (every: 20cs) {
     sub run() {
         var sent: int = 0;
         var pulses: int = 0;
@@ -261,7 +261,7 @@ state main () {
     if $clock::now() >= EPOCH {
         goto $tests::fail(code: 3);
     }
-    $core::arm(PLANT, at: EPOCH + 10cs);
+    $core::arm(PLANT, at: EPOCH + 20cs);
     $core::start(CHECK);
     goto $program::select(next: P64);
 }
