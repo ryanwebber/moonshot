@@ -135,10 +135,12 @@ extern fn $runtime::select(row: int) {
 }
 
 // SELECTP in a task's end save, a bound as above, with two rows' steps: the task's own and the
-// job it interrupted. Their worst is the task's stop then its arm and the job's stop, each walking
-// the whole timer list at its routine's rate (TASKDSRM 23, TASKARM 67, JOBSTOP 23 a timer).
+// job it interrupted. Each row may be stopped first, for a pending select whose program doesn't
+// list it, then by this one's action, so their worst is the task's stop then its arm and the
+// job's two stops, each walking the whole timer list at its routine's rate (TASKDSRM 23,
+// TASKARM 67, JOBSTOP 23 a timer).
 extern fn $runtime::select_task(row: int) {
-    label: SELECTT, cost: 470mct + 2mct * jobs + 2mct * tasks + 113mct * timers,
+    label: SELECTT, cost: 611mct + 2mct * jobs + 2mct * tasks + 136mct * timers,
     contexts: [interrupt], interrupts: inhibited, pass: { row: A },
 }
 

@@ -27,7 +27,9 @@ task SAMPLE (every: 3cs) {
         let f: int = e + 1;
         let g: int = f + 1;
         let h: int = g + 1;
-        samples = saturate((h - 6) as Count);
+        let i: int = h + 1;
+        let j: int = i + 1;
+        samples = saturate((j - 8) as Count);
         if samples == 60 {
             $core::disarm(SAMPLE);
         }

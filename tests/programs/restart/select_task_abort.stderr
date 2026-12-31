@@ -1,0 +1,8 @@
+warning[W0002]: this check always fails
+  --> tests/programs/restart/select_task_abort.moon:36:9
+   |
+36 |         check(a > 4, alarm: 0o5001);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^ every path here fails it
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+

@@ -285,14 +285,10 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &str) -> bool {
     }
 }
 
-/// TaskOverJob's case of [`the_overlay_s_rules_each_fail_a_program_broken`]. Since the stepped
-/// select (load.md 5), the mutated layout puts SAMPLE's temporaries on the word `mix` keeps its
-/// return address in, so MAIN returns into the central registers and the TC trap restarts it
-/// forever: a hang, not the wrong count the case checks for.
-/// Plan: load.md 17 commit 4 piece 2 makes the case fail by its count again (a layout or a
-/// program where SAMPLE's temporaries miss `mix`'s return word).
+/// TaskOverJob's case of [`the_overlay_s_rules_each_fail_a_program_broken`]. SAMPLE's ten
+/// temporaries reach past MAIN's count word: with fewer, the mutated layout may put them on the
+/// word `mix` keeps its return address in, and MAIN hangs instead of counting wrong.
 #[test]
-#[ignore = "mutated layout clobbers mix's return word and hangs; piece 2 of load.md 17 commit 4"]
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
     // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries and
     // MAIN's share words, and the word MAIN counts the bad calls in reads -1.

@@ -15,7 +15,9 @@
 //!   back (a sleep, a leave) and the second a segment's start: the job went out and came back in.
 //! - A yield that switches jobs runs from the yielding job's call to the next job's first mark:
 //!   it must take at most the switch ([`Timing::switch`]), and isn't the segment's. Another
-//!   switch must follow a call that may leave or sleep, or an interrupt.
+//!   switch must follow a call that may leave or sleep, or an interrupt in the job's last two
+//!   intervals (or, from the first job mark after a restart, since the restart): an interrupt's select that stops the job sends its `RESUME` to `OWNEND` (`RSMEND`),
+//!   which yaAGC logs as an arrival at the mark the job was interrupted before.
 //! - A segment's measure is the sum of its job's intervals from its start to where it ends: the
 //!   next start, or a switch to another job. It must take at most the segment's WCET. One a restart
 //!   or the run's end cuts short is listed apart, and isn't measured.
@@ -166,6 +168,11 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
     let mut before: BTreeSet<SegmentId> = BTreeSet::new();
     let mut after: BTreeSet<SegmentId> = BTreeSet::new();
     let mut restarting = false;
+    // The `isr` at the restart: the resumed start an interrupt came before may be its `RESUME`
+    // to `OWNEND`, as a select's step of the job's row in it sends it there.
+    let mut restart_isr = 0;
+    // An interrupt came just before the last job mark, which may be its `RESUME` to `OWNEND`.
+    let mut stoppable = false;
     for mark in &observation.marks {
         // A restart ends every measure under way, and the runtime's restart code runs up to the
         // first job's resumed start: its marks (the saves `REDOSAVS` reruns, under whatever
@@ -175,9 +182,11 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
             checker.end_all(&last)?;
             checker.stretch = None;
             job = None;
+            stoppable = false;
             interrupt.clear();
             last.clear();
             restarting = true;
+            restart_isr = mark.isr;
         }
         let id = checker.id(mark)?;
         if let Some(&segment) = checker.starts.get(&id) {
@@ -188,6 +197,7 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
                 continue;
             }
             restarting = false;
+            stoppable = mark.isr != restart_isr;
         }
         checker.inhibited(mark, id)?;
         match mark.rupt {
@@ -196,7 +206,9 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
                 if let Some(last) = job {
                     let time = job_time(last, mark)?;
                     let from = Context::Job(last.word);
-                    checker.interval(from, checker.id(last)?, at, id, time, mark.isr != last.isr)?;
+                    let interrupted = mark.isr != last.isr;
+                    checker.interval(from, checker.id(last)?, at, id, time, interrupted || stoppable)?;
+                    stoppable = interrupted && from == at;
                 }
                 checker.arrive(at, id)?;
                 last.insert(at, id);

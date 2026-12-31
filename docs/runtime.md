@@ -450,9 +450,10 @@ the root doesn't start it again. No row outside the selected program runs after 
 and the root stays ended (tests/runtime/jobs-selabort.agc).
 
 **Selects in steps.** A select is too long for one stretch: each row's start, stop, arm or disarm
-may walk the timer list. So `SELECTP` writes `SELPROG`, `MODREG` and the masks, merging into
-`SELSTOP` the pending rows the new program doesn't list, and steps at most two rows: the running
-root's and, from a task, the job it interrupted. A task's save calls it as `SELECTT`, the same
+may walk the timer list. So `SELECTP` writes `SELPROG`, `MODREG` and the masks, first merging
+into `SELSTOP` the pending rows the pending select's program (`SELPROG` until then) doesn't list,
+whose stops that select still owes (tests/programs/restart/select_twice.moon), and steps at
+most two rows: the running root's and, from a task, the job it interrupted. A task's save calls it as `SELECTT`, the same
 code with the cost of both steps; a job's, as `SELECTP`, with one. Every other row is stepped one
 a stretch, by `CHANJOB` after its release and before it picks a job, or by a catch-up in
 `TASKARM` and T3RUPT's run of a task, before they change the row. `JOBSTOP` and `TASKDSRM` drop

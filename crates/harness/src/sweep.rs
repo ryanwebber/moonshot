@@ -28,11 +28,12 @@ pub const AROUND: usize = 1;
 
 /// The runtime's labels where restarts are decided: the end of the restart walk, a save and the
 /// own-word tests either side of it, a sleep, the scheduler choosing a job, the timer list, a task
-/// and a job ending, the restart window, and a select's step of a row and its catch-ups. A sampled
-/// sweep takes the instructions either side of each hit of these too.
-pub const NEAR: [&str; 14] = [
+/// and a job ending, the restart window, a select's merge of a pending walk's stops, its step of a
+/// row and its catch-ups. A sampled sweep takes the instructions either side of each hit of these
+/// too.
+pub const NEAR: [&str; 15] = [
     "RSTGO", "SAVE", "OWNWORD", "SLEEPJOB", "CHANJOB", "TMRLINK", "T3RUPT", "TASKOVER", "ENDOFJOB", "RSTWIN", "SELDO", "SELDCLR",
-    "SELCATCH", "CHJSTEP",
+    "SELCATCH", "CHJSTEP", "SELMWORD",
 ];
 
 /// Which instructions a sweep restarts at, from `MOONSHOT_SWEEP` and `MOONSHOT_SWEEP_SEED`.
