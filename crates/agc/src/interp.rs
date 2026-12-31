@@ -99,6 +99,102 @@ pub fn dmp(m: DoubleWord, k: DoubleWord) -> Triple {
     Triple(mpac)
 }
 
+/// What `DOT` leaves: MPAC's three words, and OVFIND, from +0: ±1 if it set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Dot {
+    pub mpac: Triple,
+    pub ovfind: Word,
+}
+
+impl Dot {
+    /// Whether it set OVFIND.
+    #[must_use]
+    pub fn overflow(self) -> bool {
+        self.ovfind != Word::PLUS_ZERO
+    }
+}
+
+/// `ADS K` on a word: A + K → A and K, K overflow-corrected.
+fn ads(a: Register, k: &mut Word) -> Register {
+    let sum = machine::ad(a, *k);
+    *k = sum.corrected();
+    sum
+}
+
+/// `OVERFLOW` (INTERP:848-862) for a `dp` (L = 0), with A ±1 from the `TS` that overflowed.
+/// It adds the overflow's sign times 1 (2^14 to MPAC+1 and POSMAX to MPAC, with the carry
+/// between them), which takes a total that wrapped back to the true sum ∓1, and sets OVFIND, to
+/// ±1, only if that addition overflows in turn.
+fn overflow(a: Register, mpac: &mut [Word; 3]) -> Option<Word> {
+    // INDEX A; CS LIMITS: CS BIT15 (POSMAX) for +1, CS POSMAX (NEGMAX) for −1; TS BUF.
+    let positive = a.bits() == 1;
+    let limit = machine::cs(Word::from_bits(if positive { 0o40000 } else { 0o37777 }));
+    let buf = machine::ts(limit).stored;
+    // AUG A: the limit one further from zero, which overflows A.
+    let a = machine::add(
+        limit,
+        Register::from_bits(if positive { 1 } else { 0o177776 }),
+    );
+    // ADS MPAC+1; TS 7, which skips CAF ZERO when the sum overflowed, keeping its carry in A.
+    let ts = machine::ts(ads(a, &mut mpac[1]));
+    let a = if ts.skips { ts.a } else { Register::ZERO };
+    // AD BUF; ADS MPAC; TS 7: an overflow here skips to SETOVF2, which sets OVFIND.
+    let a = machine::ad(a, buf);
+    let ts = machine::ts(ads(a, &mut mpac[0]));
+    ts.skips.then(|| ts.a.corrected())
+}
+
+/// `DOT` (DOTSUB, INTERP:977-1010): the vector in MPAC (x in MPAC, +1, y in MPAC+3, +4 and z in
+/// MPAC+5, +6) dotted with the vector `k`, three `DMPSUB` triples summed into MPAC.
+///
+/// An overflow of the x + y partial sum sets OVFIND and drops its carry; one of the total goes
+/// to `OVERFLOW`, which leaves MPAC near ±1 and may or may not set OVFIND.
+#[must_use]
+pub fn dot(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Dot {
+    let mut ovfind = Word::PLUS_ZERO;
+    // DMPSUB of x; the triple moves to BUF.
+    let mut buf = dmp(m[0], k[0]).0;
+    // DMPSUB of y; DXCH MPAC+1; DAS BUF+1; AD MPAC; AD BUF; TS BUF.
+    let y = dmp(m[1], k[1]).0;
+    let das = machine::das(
+        Pair {
+            a: Register::load(y[1]),
+            l: Register::load(y[2]),
+        },
+        DoubleWord { hi: buf[1], lo: buf[2] },
+    );
+    (buf[1], buf[2]) = (das.stored.hi, das.stored.lo);
+    let ts = machine::ts(machine::ad(machine::ad(das.a, y[0]), buf[0]));
+    buf[0] = ts.stored;
+    if ts.skips {
+        ovfind = ts.a.corrected();
+    }
+    // DMPSUB of z; ENDDOT: DXCH BUF+1; DAS MPAC+1; AD MPAC; AD BUF; TS MPAC.
+    let mut mpac = dmp(m[2], k[2]).0;
+    let das = machine::das(
+        Pair {
+            a: Register::load(buf[1]),
+            l: Register::load(buf[2]),
+        },
+        DoubleWord {
+            hi: mpac[1],
+            lo: mpac[2],
+        },
+    );
+    (mpac[1], mpac[2]) = (das.stored.hi, das.stored.lo);
+    let ts = machine::ts(machine::ad(machine::ad(das.a, mpac[0]), buf[0]));
+    mpac[0] = ts.stored;
+    if ts.skips
+        && let Some(set) = overflow(ts.a, &mut mpac)
+    {
+        ovfind = set;
+    }
+    Dot {
+        mpac: Triple(mpac),
+        ovfind,
+    }
+}
+
 /// What `DDV` leaves: MPAC's three words, and whether it set OVFIND.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Division {
@@ -250,6 +346,11 @@ const HALF: Word = Word::from_bits(0o20000);
 /// (INTERP:1999). Sampled, not proven: 20 million cases of every size found it at most 4 over
 /// and 3 short, and this allows twice that.
 pub const DDV_ERROR: i64 = 8;
+
+/// How many units a `DOT` that leaves OVFIND clear can fall short of the exact dot product
+/// truncated toward zero. Sampled at most 1; the bound allows one for the triples' dropped words
+/// and one for the sum's.
+pub const DOT_ERROR: i64 = 2;
 
 /// `DDV` (INTERP:1385-1396, 1809-2083): the `dp` in MPAC, MPAC+1 divided by the `dp`
 /// `divisor`, MPAC+2 being what lies below the dividend.
@@ -516,6 +617,55 @@ mod tests {
             assert!(!(minus_zero(got.lo) && plus(got.hi)), "{a} × {b}: {got:?}");
             assert!(!(minus_zero(got.hi) && plus(got.lo)), "{a} × {b}: {got:?}");
         }
+    }
+
+    /// DOT of vectors with agreeing words: OVFIND is set whenever the exact dot product is out
+    /// of range, and when it is not set the `dp` in MPAC, MPAC+1 is within `DOT_ERROR` units below
+    /// the exact one (each of the three products truncates), of its sign.
+    #[test]
+    fn dot_sets_ovfind_when_out_of_range_and_is_close_otherwise() {
+        let mut seed = 0x6c07_8965_u64;
+        let mut next = |below: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 3) as i64 % below
+        };
+        let max = (1i64 << 28) - 1;
+        let (mut worst, mut overflows) = (0, 0);
+        for i in 0..300_000 {
+            let mut component = || {
+                let size = match i % 3 {
+                    0 => next(max + 1),
+                    1 => max - next(1 << 26),
+                    _ => {
+                        let bits = next(28) + 1;
+                        next(1 << bits).min(max)
+                    }
+                };
+                if next(2) == 0 { size } else { -size }
+            };
+            let (m, k): (Vec<i64>, Vec<i64>) = (0..3).map(|_| (component(), component())).unzip();
+            let got = dot(
+                std::array::from_fn(|c| dp(m[c] as i32)),
+                std::array::from_fn(|c| dp(k[c] as i32)),
+            );
+            let exact = (0..3).map(|c| i128::from(m[c]) * i128::from(k[c])).sum::<i128>() / (1 << 28);
+            if exact.abs() > i128::from(max) {
+                overflows += 1;
+                assert!(got.overflow(), "{m:?} . {k:?}: {exact} out of range but no OVFIND");
+                continue;
+            }
+            // A false alarm: x + y overflowed though the total fits, which the check allows.
+            if got.overflow() {
+                continue;
+            }
+            let q = i128::from(value(got.mpac.double()));
+            let short = exact.abs() - q.abs();
+            assert!(q == 0 || exact == 0 || (q < 0) == (exact < 0), "{m:?} . {k:?}: {q} for {exact}");
+            worst = worst.max(short.abs());
+        }
+        assert!(overflows > 1000 && worst <= DOT_ERROR.into());
     }
 
     /// DDV's quotient of agreeing words, as DLOAD leaves them, against the exact one truncated

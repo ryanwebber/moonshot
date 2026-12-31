@@ -41,6 +41,8 @@ enum Instruction {
     Dmp,
     /// The interpreter's `DDV`, on any words in MPAC and BUF.
     Ddv,
+    /// The interpreter's `DOT`, on any words in MPAC's vector and at ADDRWD.
+    Dot,
 }
 
 impl Instruction {
@@ -49,6 +51,7 @@ impl Instruction {
         match self {
             Instruction::Dmp => 70,
             Instruction::Ddv => 34,
+            Instruction::Dot => 24,
             _ => MAX_CASES,
         }
     }
@@ -102,6 +105,11 @@ fn dmp() {
 #[test]
 fn ddv() {
     check(Instruction::Ddv);
+}
+
+#[test]
+fn dot() {
+    check(Instruction::Dot);
 }
 
 /// A program under construction: code in fixed bank 02, constants in bank 03, erasables for the
@@ -353,6 +361,58 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
                 program.expect(copy, word, &case);
             }
         }
+        Instruction::Dot => {
+            if program.routines.is_empty() {
+                program.routines = luminary_routine("DMPSUB", "TC\tQ");
+                program.routines.push_str(&luminary_routine("PREDOT", "TC\tOVERFLOW"));
+                program.routines.push_str("\t\tTC\tDOTRET\n");
+                program.routines.push_str(&luminary_routine("OVERFLOW", "TCF\tSETOVF2"));
+                program.routines.push_str("SETOVF2\t\tTS\tOVFIND\n\t\tTC\tQ\n");
+                program.erasable.insert_str(
+                    0,
+                    "A\t\t=\t0\nL\t\t=\t1\nQ\t\t=\t2\nMPAC\t\tERASE\t+6\nMPTEMP\t\tERASE\nADDRWD\t\tERASE\n\
+                     BUF\t\tERASE\t+2\nDOTINC\t\tERASE\nDOTRET\t\tERASE\nOVFIND\t\tERASE\n",
+                );
+                // OVERFLOW's table: POSMAX, LIMITS (NEG1/2), BIT15.
+                program
+                    .constants
+                    .insert_str(0, "POSMAX\t\tOCT\t37777\nLIMITS\t\tOCT\t57777\nBIT15\t\tOCT\t40000\nTWO\t\tOCT\t2\n");
+                program.constant_words += 4;
+            }
+            let (m, k) = (vector(rng), vector(rng));
+            let case = format!(
+                "[{}] DOT [{}]",
+                m.map(octal).join(" "),
+                k.map(octal).join(" ")
+            );
+            for (c, at) in m.iter().zip(["MPAC", "MPAC +3", "MPAC +5"]) {
+                let km = program.double_constant(*c);
+                program.extended("DCA", &km);
+                program.op("DXCH", at);
+            }
+            let kk = program.double_constant(k[0]);
+            program.double_constant(k[1]);
+            program.double_constant(k[2]);
+            program.constant_words += 1;
+            let address = program.label('K');
+            writeln!(program.constants, "{address}\t\tADRES\t{kk}").unwrap();
+            program.op("CAF", &address);
+            program.op("TS", "ADDRWD");
+            program.op("CA", "ZERO");
+            program.op("TS", "OVFIND");
+            program.op("TC", "PREDOT");
+            let dot = interp::dot(m, k);
+            for (i, (from, word)) in ["MPAC", "MPAC +1", "MPAC +2", "OVFIND"]
+                .into_iter()
+                .zip(dot.mpac.0.into_iter().chain([dot.ovfind]))
+                .enumerate()
+            {
+                let copy = program.erasable();
+                program.op("CA", from);
+                program.op("TS", &copy);
+                program.expect(copy, word, &format!("{case} [{i}]"));
+            }
+        }
         Instruction::Ddv => {
             if program.routines.is_empty() {
                 // The divide, with the routines it calls. DANZIG, the interpreter's next-op
@@ -423,6 +483,21 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
             }
         }
     }
+}
+
+/// A vector for `DOT`: any words, or components between a half and one with one sign, so the
+/// sums overflow often.
+fn vector(rng: &mut Rng) -> [DoubleWord; 3] {
+    let big = rng.one_in(2);
+    let negative = rng.one_in(2);
+    std::array::from_fn(|_| {
+        if big {
+            let size = (1i64 << 27) + rng.below(1 << 27) as i64;
+            agreeing(if negative { -size } else { size })
+        } else {
+            double(rng)
+        }
+    })
 }
 
 /// A `dp` value's two words, both carrying its sign.
