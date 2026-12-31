@@ -52,8 +52,12 @@ fn call(s: Symbol, n: u64) -> WorstStep {
     WorstStep::Call(s, Mct::new(n))
 }
 
-/// MAIN is the only job: dispatch is 137 + 60.
-const DISPATCH: WorstStep = WorstStep::Dispatch(Mct::new(197));
+/// MAIN and DSKY, which every program has: dispatch is 137 + 2 × 60.
+const DISPATCH: WorstStep = WorstStep::Dispatch(Mct::new(257));
+
+/// A yield, `CCS NEWJOB; TC CHANG1`, at each state's entry and loop's head: the segment's cost is
+/// the `CCS`, 2, as the switch is the released job's (see the nested loops below).
+const YIELD: u64 = 2;
 
 /// The worst path without each loop's round, which the tests check on their own.
 fn outline(steps: &[WorstStep]) -> Vec<WorstStep> {
@@ -89,23 +93,29 @@ state main () {
 }
 ";
 
-/// `CAF; XCH; CAF; XCH` is 8. A round: `CAF k2` 2, `EXTEND SU` 3, `EXTEND BZMF` falling through
+/// The entry's yield, then `CAF; XCH; CAF; XCH` 8. A round: the head's yield, `CAF k2` 2, `EXTEND SU` 3, `EXTEND BZMF` falling through
 /// 2 + 1, `CAE` 2, `EXTEND BZF` falling through 3, `CAF; ADS; CAE; AD; TS` 10 (the `TS` fits),
-/// `TCF` 1: 24, 3 times. The last head run is worst when the bound runs out: 2 + 3 + 3 + 2, the
+/// `TCF` 1: 24, 3 times. The last head run is worst when the bound runs out: its yield, 2 + 3 + 3 + 2, the
 /// `BZF` taken 2, then `CHKFAIL`, which ends MAIN, whose `on_error` aborts.
 #[test]
 fn a_while_runs_its_bound_and_its_test_falls_through() {
     let c = compiled(WHILE);
     let main = segment(&c, "main");
-    assert_eq!(main.wcet, Mct::new(197 + 8 + 3 * 24 + 12 + 60));
+    assert_eq!(main.wcet, Mct::new(257 + YIELD + 8 + 3 * (YIELD + 24) + YIELD + 12 + 60));
     assert_eq!(
         outline(&main.worst),
-        [DISPATCH, code(8), looped(3, 24), code(12), call(Symbol::Chkfail, 60)]
+        [
+            DISPATCH,
+            code(YIELD + 8),
+            looped(3, YIELD + 24),
+            code(YIELD + 12),
+            call(Symbol::Chkfail, 60)
+        ]
     );
     let WorstStep::Loop { round, .. } = &main.worst[2] else {
         panic!()
     };
-    assert_eq!(round, &[code(24)]);
+    assert_eq!(round, &[code(YIELD + 24)]);
 }
 
 const FOR: &str = "
@@ -119,21 +129,24 @@ state main () {
 }
 ";
 
-/// `for i in 2..5` goes round 3 times, and its body runs 4: `CAE; AD; TS; TCF` 7, then the test
+/// `for i in 2..5` goes round 3 times, and its body runs 4: each round's head yields, then `CAE; AD; TS; TCF` 7, then the test
 /// `CAE; AD; EXTEND BZF` 2 + 2 + 3, `CAF; ADS; TCF` 5: 19 a round. The last body's add is worst
 /// when it overflows: 6, the `TS` skipping onto `TC LIMIT`, `XCH` 2, then `CHKFAIL`.
 #[test]
 fn a_for_goes_round_hi_less_lo_times() {
     let c = compiled(FOR);
     let main = segment(&c, "main");
-    assert_eq!(main.wcet, Mct::new(197 + 8 + 3 * 19 + 6 + 13 + 2 + 60));
+    assert_eq!(
+        main.wcet,
+        Mct::new(257 + YIELD + 8 + 3 * (YIELD + 19) + YIELD + 6 + 13 + 2 + 60)
+    );
     assert_eq!(
         outline(&main.worst),
         [
             DISPATCH,
-            code(8),
-            looped(3, 19),
-            code(6),
+            code(YIELD + 8),
+            looped(3, YIELD + 19),
+            code(YIELD + 6),
             call(Symbol::Limit, 13),
             code(2),
             call(Symbol::Chkfail, 60)
@@ -181,8 +194,8 @@ job WORKER (priority: 10) {
 }
 ";
 
-/// With two jobs, dispatch is 137 + 2 × 60 = 257. A yield, `CCS NEWJOB; TC CHANG1`, costs the
-/// segment its `CCS`, 2: when it switches, the switch, `CHANG1` 69 and the dispatch 257, is the
+/// With three jobs, MAIN, DSKY and WORKER, dispatch is 137 + 3 × 60 = 317. A yield costs the
+/// segment its `CCS`, 2: when it switches, the switch, `CHANG1` 69 and the dispatch 317, is the
 /// released job's. The inner loop's round: its yield, `CAE; AD; TS; TCF` 7, the test 12: 21, once.
 /// Its last head run, taken out by the `BZF`: 2 + 7 + 6 + `TCF` 1 = 16. The outer round: its
 /// yield, `CAF; XCH; TCF` 5, the inner loop 21 + 16, the test 12: 56, twice.
@@ -190,13 +203,13 @@ job WORKER (priority: 10) {
 fn nested_loops_multiply_and_each_head_yields() {
     let c = compiled(NESTED);
     let start = segment(&c, "WORKER.start");
-    assert_eq!(c.timing().unwrap().switch, Mct::new(69 + 257));
-    let yield_ = 2;
+    assert_eq!(c.timing().unwrap().switch, Mct::new(69 + 317));
+    let yield_ = YIELD;
     let inner = yield_ + 7 + 12;
     let outer = yield_ + 5 + inner + (yield_ + 7 + 6 + 1) + 12;
     assert_eq!((inner, outer), (21, 56));
     let last = yield_ + 5 + inner + yield_ + 6 + 13 + 2 + 60;
-    assert_eq!(start.wcet, Mct::new(257 + yield_ + 8 + 2 * outer + last));
+    assert_eq!(start.wcet, Mct::new(317 + yield_ + 8 + 2 * outer + last));
     let WorstStep::Loop { round, .. } = &start.worst[2] else {
         panic!("{:?}", start.worst)
     };
@@ -220,20 +233,20 @@ sub twice(n: int) -> int {
 }
 ";
 
-/// `second`: `TC` 1 into `twice`'s copy, which reads `n` by reference, whose `EXTEND QXCH; CAE; AD; TS` 9 can
+/// `second`: its yield, `TC` 1 into `twice`'s copy, which reads `n` by reference, whose `EXTEND QXCH; CAE; AD; TS` 9 can
 /// overflow onto `LIMIT` and `CHKFAIL`, which ends MAIN: the sub's entry isn't the end of the
 /// segment. On its own, the sub's `CHKFAIL` comes back: `CAE; XCH; EXTEND QXCH; RETURN` 9 more.
 #[test]
 fn a_sub_is_part_of_its_caller() {
     let c = compiled(SUB);
     let second = segment(&c, "second");
-    assert_eq!(second.wcet, Mct::new(197 + 10 + 13 + 2 + 60));
+    assert_eq!(second.wcet, Mct::new(257 + YIELD + 10 + 13 + 2 + 60));
     let twice = segment(&c, "twice");
     assert_eq!(twice.kind, SegmentKind::Sub);
     assert_eq!(twice.wcet, Mct::new(9 + 13 + 2 + 60 + 9));
 }
 
-/// `main`'s goto: `CAF; XCH; INHINT` 5, `OWNWORD`, `CAF` 2 and `SAVE`, its routine `CAE; XCH;
+/// `main`'s goto, after its yield: `CAF; XCH; INHINT` 5, `OWNWORD`, `CAF` 2 and `SAVE`, its routine `CAE; XCH;
 /// CAF; TS` 8, `SWRETURN`, `OWNWORD` again, worst where it leaves the job: 29 to `CHJREL`, where
 /// the dispatch lets interrupts in, so the stretch from the `INHINT` ends there too.
 #[test]
@@ -242,7 +255,7 @@ fn a_goto_saves_and_ownword_s_leave_ends_its_stretch() {
     let main = segment(&c, "main");
     let path = [
         DISPATCH,
-        code(5),
+        code(YIELD + 5),
         call(Symbol::Ownword, 21),
         code(2),
         call(Symbol::Save, 47),
@@ -251,7 +264,7 @@ fn a_goto_saves_and_ownword_s_leave_ends_its_stretch() {
         call(Symbol::Ownword, 29),
     ];
     assert_eq!(main.worst, path);
-    assert_eq!(main.wcet, Mct::new(197 + 5 + 21 + 2 + 47 + 8 + 37 + 29));
+    assert_eq!(main.wcet, Mct::new(257 + YIELD + 5 + 21 + 2 + 47 + 8 + 37 + 29));
     let timing = c.timing().unwrap();
     let i = instance(&c, "main");
     let stretch = timing.stretches.iter().find(|s| s.start.instance == i).unwrap();
@@ -285,8 +298,9 @@ fn a_goto_to_its_own_state_ends_the_segment() {
 
 /// A sleep in a loop wakes inside it. From the wake, the rest of the round to the head: `CAE; AD`
 /// 4, `EXTEND BZF` falling through 3, `CAF; ADS; TCF` 5. Then the loop from its head, which goes
-/// round only by sleeping, so its worst is the body's `CAE; AD; TS; TCF` 7 to the sleep again,
-/// `TC CLOCKNOW` for its due time and `TC SLEEPJOB`. Each `TC`'s 1 MCT is in its call's cost.
+/// round only by sleeping, so its worst is the head's yield and the body's `CAE; AD; TS; TCF` 7 to
+/// the sleep again, `TC CLOCKNOW` for its due time and `TC SLEEPJOB`, 162 + 67 for MAIN's timer
+/// (DSKY's never sleeps). Each `TC`'s 1 MCT is in its call's cost.
 #[test]
 fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
     let c = compiled(
@@ -318,13 +332,18 @@ fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
         .unwrap();
     assert_eq!(
         woken.worst,
-        [DISPATCH, code(12 + 7), call(Symbol::Clocknow, 7), call(Symbol::Sleepjob, 229)]
+        [
+            DISPATCH,
+            code(12 + YIELD + 7),
+            call(Symbol::Clocknow, 7),
+            call(Symbol::Sleepjob, 229)
+        ]
     );
-    assert_eq!(woken.wcet, Mct::new(197 + 19 + 7 + 229));
+    assert_eq!(woken.wcet, Mct::new(257 + 12 + YIELD + 7 + 7 + 229));
 }
 
 /// `goto abort`: `INHINT` 1, `ABTSTAGE` 49 with its code word, then `ABTGO`, which leaves with its
-/// cost, 516 + 3 a job + 46 a timer with MAIN alone, so the stretch ends there and counts it.
+/// cost, 516 + 3 a job + 46 a timer with MAIN and DSKY, so the stretch ends there and counts it.
 #[test]
 fn a_leave_with_a_cost_ends_its_stretch_and_counts_it() {
     let c = compiled(
@@ -336,8 +355,8 @@ fn a_leave_with_a_cost_ends_its_stretch_and_counts_it() {
     );
     let i = instance(&c, "main");
     let stretch = c.timing().unwrap().stretches.iter().find(|s| s.start.instance == i).unwrap();
-    assert_eq!(stretch.wcet, Some(Mct::new(1 + 49 + 565)));
-    assert_eq!(stretch.worst, [code(1), call(Symbol::Abtstage, 49), call(Symbol::Abtgo, 565)]);
+    assert_eq!(stretch.wcet, Some(Mct::new(1 + 49 + 568)));
+    assert_eq!(stretch.worst, [code(1), call(Symbol::Abtstage, 49), call(Symbol::Abtgo, 568)]);
 }
 
 /// The graph is built with the interface the analysis is given: with `SLEEPJOB` one that leaves,
@@ -485,7 +504,7 @@ fn a_counter_written_in_the_loop_is_a_compiler_bug() {
     });
     assert_eq!(
         errors,
-        ["LIR i0: the loop at i0.bb1: its counter is written at item 8 inside it"]
+        ["LIR i0: the loop at i0.bb1: its counter is written at item 12 inside it"]
     );
 }
 
@@ -505,11 +524,11 @@ fn piece(c: &Compilation, from: MarkId, to: MarkId) -> Option<u64> {
     c.timing().unwrap().pieces.get(&(from, to)).map(|m| m.get())
 }
 
-/// `main`'s goto, cut at its marks: the start, its stretch's `INHINT` and `RELINT`, each runtime
-/// call and where each comes back. The pieces are its segment's path, counted as in the test
-/// above, without the dispatch: `CAF; XCH` 4, `INHINT` 1, `OWNWORD` 21, `CAF` 2, `SAVE` and its
-/// routine 47 + 8, `SWRETURN` 37 back to the second `OWNWORD`, 21, then `RELINT; TCF` 2 to
-/// `second`'s start.
+/// `main`'s goto, cut at its marks: the start, its yield's call and return, its stretch's `INHINT`
+/// and `RELINT`, each runtime call and where each comes back. The pieces are its segment's path,
+/// counted as in the test above, without the dispatch: the yield's `CCS` 2, to its `TC CHANG1` or
+/// past it, `CAF; XCH` 4, `INHINT` 1, `OWNWORD` 21, `CAF` 2, `SAVE` and its routine 47 + 8,
+/// `SWRETURN` 37 back to the second `OWNWORD`, 21, then `RELINT; TCF` 2 to `second`'s start.
 #[test]
 fn marks_cut_a_goto_into_pieces() {
     use MarkKind::{Call, Inhibit, Relint, Return, Start};
@@ -520,6 +539,8 @@ fn marks_cut_a_goto_into_pieces() {
         kinds,
         [
             vec![Start],
+            vec![Call(Symbol::Chang1)],
+            vec![Return(Symbol::Chang1)],
             vec![Inhibit],
             vec![Call(Symbol::Ownword)],
             vec![Return(Symbol::Ownword)],
@@ -531,38 +552,54 @@ fn marks_cut_a_goto_into_pieces() {
     );
     let m: Vec<MarkId> = marks.iter().map(|(id, _)| *id).collect();
     let second = marks_in(&c, "second")[0].0;
+    // The worst path, past the yield's `TC`.
     let chain = [
-        (m[0], m[1], 4),
-        (m[1], m[2], 1),
-        (m[2], m[3], 21),
-        (m[3], m[4], 2),
-        (m[4], m[7], 47 + 8),
-        (m[7], m[5], 37),
-        (m[5], m[6], 21),
-        (m[6], second, 2),
+        (m[0], m[2], YIELD),
+        (m[2], m[3], 4),
+        (m[3], m[4], 1),
+        (m[4], m[5], 21),
+        (m[5], m[6], 2),
+        (m[6], m[9], 47 + 8),
+        (m[9], m[7], 37),
+        (m[7], m[8], 21),
+        (m[8], second, 2),
     ];
-    for (from, to, mct) in chain {
+    // Into `CHANG1`, whose switch is the released job's, and out of it.
+    let switch = [(m[0], m[1], YIELD), (m[1], m[2], 0)];
+    for (from, to, mct) in chain.into_iter().chain(switch) {
         assert_eq!(piece(&c, from, to), Some(mct), "{from:?} to {to:?}");
     }
     let total: u64 = chain.iter().map(|(_, _, mct)| mct).sum();
     // The worst path takes the second OWNWORD's leave, 29, not its return and the `RELINT; TCF`.
-    assert_eq!(segment(&c, "main").wcet, Mct::new(197 + total - 21 - 2 + 29));
+    assert_eq!(segment(&c, "main").wcet, Mct::new(257 + total - 21 - 2 + 29));
     // Each piece is between neighbours: none passes a mark.
     let pieces = &c.timing().unwrap().pieces;
-    assert_eq!(pieces.keys().filter(|(from, _)| m.contains(from)).count(), chain.len());
+    assert_eq!(
+        pieces.keys().filter(|(from, _)| m.contains(from)).count(),
+        chain.len() + switch.len()
+    );
 }
 
-/// A loop's head is a mark, so a round is a piece from it to itself: `while`'s 24, after 8 from
-/// the start, and 12 from the head to `CHKFAIL` when the bound runs out.
+/// A loop's head is a mark, so a round is a piece from it to itself, through the head's yield:
+/// `while`'s 24 after the yield's 2, after 8 from the entry's yield, and 12 from the head's yield
+/// to `CHKFAIL` when the bound runs out.
 #[test]
 fn a_loop_s_head_is_a_mark_and_its_round_a_piece() {
     let c = compiled(WHILE);
     let marks = marks_in(&c, "main");
     let at = |kind: MarkKind| marks.iter().find(|(_, k)| k.contains(&kind)).unwrap().0;
     let (start, head, chkfail) = (at(MarkKind::Start), at(MarkKind::Head), at(MarkKind::Call(Symbol::Chkfail)));
-    assert_eq!(piece(&c, start, head), Some(8));
-    assert_eq!(piece(&c, head, head), Some(24));
-    assert_eq!(piece(&c, head, chkfail), Some(12));
+    let yielded: Vec<MarkId> = marks
+        .iter()
+        .filter(|(_, k)| k.contains(&MarkKind::Return(Symbol::Chang1)))
+        .map(|(id, _)| *id)
+        .collect();
+    let [entry, round] = yielded[..] else { panic!("{marks:?}") };
+    assert_eq!(piece(&c, start, entry), Some(YIELD));
+    assert_eq!(piece(&c, entry, head), Some(8));
+    assert_eq!(piece(&c, head, round), Some(YIELD));
+    assert_eq!(piece(&c, round, head), Some(24));
+    assert_eq!(piece(&c, round, chkfail), Some(12));
     assert_eq!(piece(&c, chkfail, at(MarkKind::Return(Symbol::Chkfail))), Some(60));
 }
 

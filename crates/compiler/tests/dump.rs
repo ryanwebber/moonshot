@@ -33,6 +33,7 @@ fn hir() {
             const0: const BITPERF: sp<B-3> = 0.07979583740234375 sp<B-3>
             const1: const LSB: sp<B-1, rev> = 0.000030517578125 sp<B-1>
             job0: job MAIN(priority: 20) start fn13  // a fresh start starts it
+            job1: job DSKY(priority: 24, on_error: OnError::Continue) start fn14
             fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
@@ -109,6 +110,9 @@ fn hir() {
                 return (l0 == 0)
             fn13: state MAIN.start()
                 goto fn0 main()
+            fn14: state DSKY.start()
+                @asm(effect: repeatable) TC PINJKEY
+                goto fn14 DSKY.start()
         "}
     );
 }
@@ -288,6 +292,12 @@ fn mir() {
                 goto state body0()
               bb1:
                 unreachable
+            body14: state DSKY.start()  // start of job DSKY
+              bb0:
+                asm(repeatable) TC PINJKEY
+                goto state body14()
+              bb1:
+                unreachable
         "}
     );
 }
@@ -297,8 +307,10 @@ fn lir() {
     assert_eq!(
         dump(Stage::Lir),
         indoc! {"
-            i0: state main  // body0, frame: 3 words, every instruction once: 17 MCT
+            i0: state main  // body0, frame: 3 words, every instruction once: 20 MCT
               i0:
+                CCS NEWJOB
+                TC CHANG1
                 CAF k0
                 XCH i0.s0
                 CAE i0.s0
@@ -335,8 +347,10 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
-            i3: state MAIN.start  // body13, frame: 0 words, every instruction once: 13 MCT
+            i3: state MAIN.start  // body13, frame: 0 words, every instruction once: 16 MCT
               i3:
+                CCS NEWJOB
+                TC CHANG1
               i3.bb0.checkpoint:
                 INHINT
                 TC OWNWORD
@@ -352,10 +366,32 @@ fn lir() {
                 CAF k1
                 TS JWORD(1)
                 TCF SWRETURN
+            i4: state DSKY.start  // body14, row 2, frame: 0 words, every instruction once: 17 MCT
+              i4:
+                CCS NEWJOB
+                TC CHANG1
+                TC PINJKEY
+              i4.bb0.checkpoint:
+                INHINT
+                TC OWNWORD
+                OCT 00002
+                CAF CADR(i4.bb0.save)
+                TC SAVE
+                OCT 00002
+                TC OWNWORD
+                OCT 00002
+                RELINT
+                TCF i4
+              i4.bb0.save:
+                CAF k0
+                TS JWORD(2)
+                TCF SWRETURN
             jobs:
               row 1 MAIN, priority 20:
                 1 -> i3
                 2 -> i0
+              row 2 DSKY, priority 24, on_error Continue:
+                1 -> i4
             consts:
               k0 = 1
               k1 = 2
@@ -383,11 +419,13 @@ fn assembly() {
     assert_eq!(
         sections.join("\n\n# ...\n\n") + "\n",
         indoc! {"
-            JWORD		ERASE
+            JWORD		ERASE	+1D
             J0001		EQUALS	JWORD
-            JSAVE		ERASE	+1D
-            JCOUNT		ERASE
+            J0002		EQUALS	JWORD +1D
+            JSAVE		ERASE	+2D
+            JCOUNT		ERASE	+1D
             SLOT0001	ERASE	+5D		# MAIN'S SLOT
+            SLOT0002	ERASE	+5D		# DSKY'S SLOT
             SELTODO		ERASE		# ROWS A SELECT HAS STILL TO STEP
             SELSTOP		ERASE		# ROWS TO STOP FIRST
 
@@ -410,21 +448,31 @@ fn assembly() {
 
             # WORKSPACE :: STATE MAIN.start (<stdlib>/job.moon:8:11)
 
+            # WORKSPACE :: STATE DSKY.start (<stdlib>/job.moon:17:11)
+
             # ...
 
+            DSKYROW		DEC	2		# DSKY'S ROW
             JOBTAB		EQUALS
             		DEC	20		# ROW 1: MAIN
             		ADRES	SLOT0001
             		DEC	2
             		CADR	R0001
             		DEC	6
+            		DEC	24		# ROW 2: DSKY
+            		ADRES	SLOT0002
+            		DEC	1
+            		CADR	R0002
+            		DEC	6
             JOBPOL		DEC	0		# ROW 1: ABORT
+            		DEC	1		# ROW 2: CONTINUE
             TASKTAB		EQUALS
             TASKPOL		EQUALS
             PROGNUM		DEC	0		# PROGRAM ROW 0: P00
             PROGBIT		OCT	00000		# PROGRAM ROW 0: P00
             PROGABT		DEC	0		# PROGRAM ROW 0: P00
             JOBPRGS		OCT	00000		# ROW 1
+            		OCT	00000		# ROW 2
             TASKPRGS	EQUALS
             SELALL		OCT	00000
             LISTED		OCT	00000		# PROGRAM ROW 0, WORD 0
@@ -440,9 +488,14 @@ fn assembly() {
             PROGINIT	TCF	SWRETURN
 
             # STATE main (main.moon:1:7)
-            		# let a: int = 1;
+            		# state main () {
             M0000000	EQUALS
-            S0000000	CAF	BIT1
+            S0000000	CCS	NEWJOB
+            M0000001	EQUALS
+            		TC	CHANG1
+            		# let a: int = 1;
+            M0000002	EQUALS
+            		CAF	BIT1
             		XCH	FRAMES +0
             		# $tests::exit_with(value: twice(n: a + 2));
             		CAE	FRAMES +0
@@ -453,30 +506,35 @@ fn assembly() {
             		XCH	FRAMES +1
             		TC	F0000002
             		# done;
-            M0000001	EQUALS
+            M0000003	EQUALS
             P0000000	TCF	ENDOFJOB
 
             # STATE MAIN.start (<stdlib>/job.moon:8:11)
+            		# state start () {
+            M0000009	EQUALS
+            S0000003	CCS	NEWJOB
+            M000000A	EQUALS
+            		TC	CHANG1
             		# goto main;
-            M0000007	EQUALS
-            S0000003	INHINT
-            M0000008	EQUALS
+            M000000B	EQUALS
+            P0000001	INHINT
+            M000000C	EQUALS
             		TC	OWNWORD
             		OCT	00001
-            M0000009	EQUALS
+            M000000D	EQUALS
             		CAF	CADRS05 +0
-            M000000A	EQUALS
+            M000000E	EQUALS
             		TC	SAVE
             		OCT	00001
-            M000000B	EQUALS
+            M000000F	EQUALS
             		TC	OWNWORD
             		OCT	00001
-            M000000C	EQUALS
+            M0000010	EQUALS
             		RELINT
             		TCF	S0000000
             V0000000	CAF	BIT2
             		TS	J0001
-            M000000D	EQUALS
+            M0000011	EQUALS
             		TCF	SWRETURN
 
             # MAIN'S RESUME TABLE: WHERE EACH RESTART POINT RESUMES IT
@@ -494,14 +552,14 @@ fn assembly() {
             		AD	FRAMES +2
             		TS	FRAMES +5
             		TCF	L0000000
-            M0000002	EQUALS
-            		TC	LIMIT
-            M0000003	EQUALS
-            		XCH	FRAMES +5
             M0000004	EQUALS
+            		TC	LIMIT
+            M0000005	EQUALS
+            		XCH	FRAMES +5
+            M0000006	EQUALS
             		TC	CHKFAIL
             		OCT	03001
-            M0000005	EQUALS
+            M0000007	EQUALS
             L0000000	CAE	FRAMES +5
             		XCH	FRAMES +4
             		EXTEND
@@ -517,15 +575,51 @@ fn assembly() {
             		# @asm(effect: repeatable) XCH ASSRTVAL;
             		XCH	ASSRTVAL
             		# @asm(effect: repeatable) TC EXIT;
-            M0000006	EQUALS
+            M0000008	EQUALS
             		TC	EXIT
             		# }
             		EXTEND
             		QXCH	FRAMES +3
             		RETURN
 
+            # STATE DSKY.start (<stdlib>/job.moon:17:11)
+            		# state start () {
+            M0000012	EQUALS
+            S0000004	CCS	NEWJOB
+            M0000013	EQUALS
+            		TC	CHANG1
+            		# @asm(effect: repeatable) TC PINJKEY;
+            M0000014	EQUALS
+            		TC	PINJKEY
+            		# goto start;
+            M0000015	EQUALS
+            P0000002	INHINT
+            M0000016	EQUALS
+            		TC	OWNWORD
+            		OCT	00002
+            M0000017	EQUALS
+            		CAF	CADRS05 +1
+            M0000018	EQUALS
+            		TC	SAVE
+            		OCT	00002
+            M0000019	EQUALS
+            		TC	OWNWORD
+            		OCT	00002
+            M000001A	EQUALS
+            		RELINT
+            		TCF	S0000004
+            V0000001	CAF	BIT1
+            		TS	J0002
+            M000001B	EQUALS
+            		TCF	SWRETURN
+
+            # DSKY'S RESUME TABLE: WHERE EACH RESTART POINT RESUMES IT
+            		EBANK=	LST1
+            R0002		2CADR	S0000004	# POINT 1
+
             # THE SAVE ROUTINES, FOR SAVE
             CADRS05		CADR	V0000000
+            		CADR	V0000001
         "}
     );
 }
@@ -610,13 +704,13 @@ fn a_task_never_yields() {
     let run = instance("run TICK.run", "interrupt");
     assert!(!run.contains("CHANG1"), "a task's run yields:\n{run}");
     assert_eq!(
-        instance("state OTHER.start", "row 2").matches("TC CHANG1").count(),
+        instance("state OTHER.start", "row 3").matches("TC CHANG1").count(),
         2,
         "{lir}"
     );
     let sum = instance("sub sum", "interrupt");
     assert!(!sum.contains("CHANG1"), "a task's sub yields:\n{sum}");
-    assert_eq!(instance("sub sum", "row 2").matches("TC CHANG1").count(), 1, "{lir}");
+    assert_eq!(instance("sub sum", "row 3").matches("TC CHANG1").count(), 1, "{lir}");
 }
 
 /// Each loop's bound (proposal timing, 2.3): MIR building records it, innermost first, and

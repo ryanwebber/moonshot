@@ -355,7 +355,8 @@ impl Roots {
     pub fn find(mir: &Mir, facts: &Facts) -> Roots {
         let mut reached: HashMap<Root, Reach> = HashMap::new();
         let mut selectable: BTreeSet<ProgramId> = BTreeSet::new();
-        let mut work = vec![Root::Job(mir.main)];
+        // `DSKY` is a root of every program: KEYRUPT1 and T4RUPT start it by its fixed row.
+        let mut work = vec![Root::Job(mir.dsky), Root::Job(mir.main)];
         // A named program's roots are roots, and so is its `abort` and what that lists.
         let mut named = vec![mir.idle];
         loop {
@@ -388,12 +389,12 @@ impl Roots {
         let mut others: Vec<JobId> = reached
             .keys()
             .filter_map(|&r| match r {
-                Root::Job(j) if j != mir.main => Some(j),
+                Root::Job(j) if j != mir.main && j != mir.dsky => Some(j),
                 _ => None,
             })
             .collect();
         others.sort();
-        let jobs: Vec<JobId> = std::iter::once(mir.main).chain(others).collect();
+        let jobs: Vec<JobId> = [mir.main, mir.dsky].into_iter().chain(others).collect();
         let mut tasks: Vec<TaskId> = reached
             .keys()
             .filter_map(|&r| match r {

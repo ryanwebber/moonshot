@@ -41,6 +41,8 @@ pub struct Mir {
     pub jobs: IndexVec<hir::JobId, Job>,
     /// `MAIN`, the job a fresh start starts.
     pub main: hir::JobId,
+    /// `DSKY`, pinball's job, at its fixed row.
+    pub dsky: hir::JobId,
     /// Every task, as HIR numbers them. Lowering runs those reachable code arms.
     pub tasks: IndexVec<hir::TaskId, Task>,
     /// Every program, as HIR numbers them. Lowering tables those reachable code names, and
@@ -1280,6 +1282,12 @@ impl Mir {
             errors.push(VerifyError::new(
                 Where::Mir(None),
                 format!("MAIN, {}, isn't a job", self.main),
+            ));
+        }
+        if !self.jobs.contains(self.dsky) || self.dsky == self.main {
+            errors.push(VerifyError::new(
+                Where::Mir(None),
+                format!("DSKY, {}, isn't a job other than MAIN", self.dsky),
             ));
         }
         for job in self.jobs.iter() {

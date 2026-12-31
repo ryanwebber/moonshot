@@ -92,6 +92,8 @@ pub struct Row(u16);
 impl Row {
     /// `MAIN`'s, which a fresh start starts.
     pub const MAIN: Row = Row(1);
+    /// `DSKY`'s, which KEYRUPT1 and T4RUPT start by `DSKYROW`.
+    pub const DSKY: Row = Row(2);
 
     /// The row of the job `index` places from the first.
     #[must_use]
@@ -1186,6 +1188,9 @@ impl Lir {
         let program_wide = |what: String| VerifyError::new(Where::Lir(None), what);
         if self.jobs.first().is_none_or(|job| job.row != Row::MAIN) {
             errors.push(program_wide("the first job isn't MAIN's row".to_string()));
+        }
+        if self.jobs.get(1).is_none_or(|job| job.row != Row::DSKY) {
+            errors.push(program_wide("the second job isn't DSKY's row".to_string()));
         }
         for (job, row) in self.jobs.iter().zip(1..) {
             if job.row != Row(row) {

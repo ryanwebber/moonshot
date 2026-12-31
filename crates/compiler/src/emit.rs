@@ -189,6 +189,12 @@ pub fn emit(
             );
         }
     }
+    // The row KEYRUPT1 and T4RUPT start for pinball's work (runtime/pinball/pinball.agc).
+    line(
+        &mut job_tables,
+        Some("DSKYROW"),
+        &format!("DEC\t{}\t\t# DSKY'S ROW", Row::DSKY.number()),
+    );
     line(&mut job_tables, Some("JOBTAB"), "EQUALS");
     for job in &lir.jobs {
         let row = job.row.number();
@@ -879,8 +885,8 @@ mod tests {
             let [(a, b)] = differ[..] else {
                 panic!("{} lines differ: {differ:#?}", differ.len())
             };
-            assert!(a.starts_with("\t\tDEC\t0\t\t# ROW 2: ABORT"), "{a}");
-            assert!(b.starts_with(&format!("\t\tDEC\t{word}\t\t# ROW 2: ")), "{b}");
+            assert!(a.starts_with("\t\tDEC\t0\t\t# ROW 3: ABORT"), "{a}");
+            assert!(b.starts_with(&format!("\t\tDEC\t{word}\t\t# ROW 3: ")), "{b}");
         }
     }
     /// A long comment is cut to what yaYUL reads, between characters; a short line is kept.

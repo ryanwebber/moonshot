@@ -25,7 +25,7 @@ from [architecture.md](architecture.md) section 8.
 | `luminary/` | Luminary099's files, cut to what the runtime uses, with Luminary's labels, comments and page markers. Each file's header says what was cut. A line changed for Moonshot carries a `MOONSHOT` comment. |
 | `sched/` | The scheduler, the jobs proposal's ([jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) sections 3 and 4), in place of Luminary's Executive, Waitlist, restart tables and restart path (section 7). |
 | `adapted/` | Two of Luminary's routines changed for Moonshot, one file each (table below). |
-| `pinball/` | Luminary's pinball (`PINBALL_GAME_BUTTONS_AND_LIGHTS`, `DISPLAY_INTERFACE_ROUTINES`, `KEYRUPT`), cut down and run in the interrupt, in bank 40 (section 6). |
+| `pinball/` | Luminary's pinball (`PINBALL_GAME_BUTTONS_AND_LIGHTS`, `DISPLAY_INTERFACE_ROUTINES`, `KEYRUPT`), cut down and run in the DSKY job, in bank 40 (section 6). |
 | `erasable.agc` | Luminary's erasable assignments, cut to the registers the runtime uses, in Luminary's order, and the runtime's own words. |
 | `constants.agc`, `stubs.agc` | Constants Luminary kept elsewhere, and handlers for the interrupts whose Luminary programs aren't here yet (they resume). |
 | `clock.agc` | `CLOCKNOW`, for `$clock::now`. |
@@ -53,8 +53,8 @@ to them itself. Bank 01 also holds the scheduler's dispatch (`CHANJOB`, `JOBIN`/
 idle loop) and T4RUPT with the display's `DSPOUT`, and bank 04 the timer list, `T3RUPT`, the select and
 its steps, the restart path, `REDOSAVS` and the DAP idler; fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC
 and WAITLIST. Pinball has bank 40 to itself (`agc::runtime::PINBALL_FIXED`), reached by setting
-the superbank bit in channel 7: `KEYRUPT1` and `PINT4` in bank 01 switch to it and `PINEXIT` in
-fixed-fixed switches back before `RESUME`. The program has banks 05 to 37 and what's left of 01 for its code (the runtime fills 04), and room in
+the superbank bit in channel 7: the DSKY job calls it through `PINJKEY` in fixed-fixed, which
+switches to it, and `PINRTN` switches back. The program has banks 05 to 37 and what's left of 01 for its code (the runtime fills 04), and room in
 02 and 03 for `EXIT`, `AGREE`, `LIMIT` and its tables. `agc::runtime::RUNTIME_FIXED` is the runtime's words
 in banks 00 to 04, and every program test checks the compiler's count of each bank against yaYUL's
 usage table. A bank holds 1023 words, not 1024: yaYUL puts a word of its own (the bank's "bugger
@@ -77,8 +77,9 @@ has at most 511 restart points, a bank's worth of 2CADRs (E0817).
   words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`;
-- pinball's 51 words, the last of E7 (`PINE7` at 03715): it runs only in KEYRUPT1 and T4RUPT,
-  with `EBANK` set to E7, and every restart clears all but its temporaries (section 6).
+- pinball's 58 words, the last of E7 (`PINE7` at 03706): it runs in the DSKY job, and KEYRUPT1
+  and T4RUPT's tick queue keys and count there, each with `EBANK` set to E7; every restart clears
+  its first 29 (section 6).
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
 01400: 592 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
@@ -88,7 +89,7 @@ yaYUL only warns about it and puts every word past 01377 at 01377, so nothing el
 it.
 
 The switched-erasable banks are the program's too: E3 after its first word (255 words), and E4
-to E6 (256 each) and E7 up to pinball's 51 words (205), `agc::runtime::SWITCHED_ERASABLE`. Code reaches a bank at 01400-01777 with
+to E6 (256 each) and E7 up to pinball's 58 words (198), `agc::runtime::SWITCHED_ERASABLE`. Code reaches a bank at 01400-01777 with
 `EBANK` set to it, and yaYUL checks none of it: it assembles a basic instruction's address in a
 switched bank whatever `EBANK=` says, and an `EBANK=` applies only to the next `2CADR` or
 `BBCON`. So the compiler keeps each switched word to one job's code (memory proposal, 4.6): a
@@ -332,21 +333,23 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   and 5-1 two digits' relay codes) goes out at the next T4RUPT, one entry every 20 ms, and
   `DSPTAB +11D`'s lamps with bit 15 set. Every restart blanks the digits and resends the lamps,
   keeping PROG, GIMBAL LOCK and NO ATT, as `STARTSB2` did, and clears pinball's words (verb, noun,
-  the three registers, `DSPCOUNT`, `REQRET`, `LOADSTAT`, `MONSAVE` and the rest: 29 words, not
+  the three registers, `DSPCOUNT`, `REQRET`, `LOADSTAT`, `MONSAVE`, the key count and the rest: 29 words, not
   the temporaries after them); a fresh start sets `DSKYFLAG`, which Luminary's first key set.
   `runtime/pinball/pinball.agc` is Luminary's pinball (proposal dsky.md section 2) cut down:
-  `KEYRUPT1` runs the key's whole `CHARIN` in the interrupt instead of starting a job, and the monitor (V11-V16) is T4RUPT's tick, once a second.
+  it runs in one job, the DSKY job (row 2, `<stdlib>/job.moon`), not a `CHARIN` job a key: `KEYRUPT1`
+  queues the key (four deep; a fifth lights OPR ERR) and starts the job, and T4RUPT's tick (`PINT4`)
+  starts it when the monitor's second (V11-V16) or the lights test's 5 s runs out. The job calls
+  `PINJKEY`, which runs what is due and ends the job when nothing is.
   Its verbs are V01-V06 and V11-V16 (display and monitor, octal or decimal), V21-V25 (load), V32
   (recycle), V33 (proceed), V34 (terminate) and V35 (lights test). They work on a three-register
   buffer (`BUFLO`, `BUFHI`, `BUFFMT`) instead of `NOUNADD`, and the nouns are the runtime's: N09
   shows `FAILREG`'s three alarms (V21-V25 N09 load them, V05 shows them, as Luminary's tests did)
   and N36 the clock, `TIME2`/`TIME1` as hours, minutes and centiseconds (right below 273 hours).
-  Any other noun, and any verb above 35, lights OPR ERR. Its cost is in the interrupt, with
-  interrupts held off: a key at most 2500 MCT (30 ms, the ENTER of a decimal display of three
-  registers; a digit about 200), and T4RUPT's tick at most 2900 MCT (34 ms) when a monitor
-  redisplays, once a second, and 50 otherwise (`pinballs_worst_key_and_tick` in
-  crates/harness/tests/runtime.rs measures them). A task can be that late while the crew works the
-  DSKY; the DSKY job (dsky.md section 6) takes this work out of the interrupt.The interpreter is
+  Any other noun, and any verb above 35, lights OPR ERR. Its work is the job's, at the
+  job's priority (24): in the interrupts, held off, a key costs at most 70 MCT (`KEYRUPT1` to
+  `RESUME`) and T4RUPT's tick at most 70 more (`PINT4` to `RESUME`). A call of `PINJKEY` is at most 3000 MCT, the ENTER of a decimal
+  display of three registers (`pinballs_worst_key_and_tick` in crates/harness/tests/runtime.rs
+  measures them). The interpreter is
   Luminary's, with its `EXIT` renamed `INTEXIT` (`EXIT` is the program's end) and its fixed-fixed
   part split across banks 02 and 03.
 - **Save routines are limited to banks 00-37**, and their EBANK is the caller's (section 4).

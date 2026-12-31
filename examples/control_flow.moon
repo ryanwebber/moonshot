@@ -17,15 +17,18 @@
 //
 //     Timing (MCT; 1 MCT = 11.72 µs):
 //       job MAIN
-//         state main, dispatched          3042 mct (35.6 ms)  dispatch 197 + 8 + 9 × 19 + 143 + ALARM 49 + 32 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 137 + 41 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
-//         state MAIN.start, dispatched     338 mct (3.96 ms)  dispatch 197 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
-//       sub isqrt                         4292 mct (50.3 ms)  18 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 249 + 12 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
+//         state main, dispatched          3158 mct (37.0 ms)  dispatch 257 + 10 + 9 × 21 + 145 + ALARM 49 + 32 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 139 + 43 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
+//         state MAIN.start, dispatched     400 mct (4.69 ms)  dispatch 257 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+//       job DSKY
+//         state DSKY.start, dispatched    3400 mct (39.8 ms)  dispatch 257 + 2 + PINJKEY 3000 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+//       sub isqrt                         4326 mct (50.7 ms)  18 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 251 + 14 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
 //       sub newton_step                    222 mct (2.60 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 18
 //       sub rate_limit                      25 mct (0.293 ms)  25
 //       sub $tests::exit_with                8 mct (0.094 ms)  8
-//       longest inhibited                  141 mct (1.65 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+//       longest inhibited                  141 mct (1.65 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
 //       inhibited, the longest in each:
 //         in MAIN.start    141 mct (1.65 ms), 138 ms under the rupt lock
+//         in DSKY.start    141 mct (1.65 ms), 138 ms under the rupt lock
 //
 // The examples test checks this report is still what the compiler says.
 

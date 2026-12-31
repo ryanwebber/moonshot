@@ -37,8 +37,6 @@ use crate::{
 
 /// Where each root's code yields.
 pub struct Yields {
-    /// Whether there's another job to yield to.
-    several: bool,
     /// For each root, the loop heads that yield, by body.
     heads: Vec<BTreeSet<(BodyId, BlockId)>>,
     /// The loops left without a yield, by root.
@@ -56,17 +54,11 @@ pub struct QuietLoop {
 }
 
 impl Yields {
-    /// Whether a state yields at its entry: when the program has a job other than its own.
-    #[must_use]
-    pub fn at_entry(&self) -> bool {
-        self.several
-    }
-
     /// Whether the head of a loop, `block` of `body` in root `root`, yields. A block that heads
     /// no loop never does.
     #[must_use]
     pub fn at_head(&self, root: usize, body: BodyId, block: BlockId) -> bool {
-        self.several && self.heads[root].contains(&(body, block))
+        self.heads[root].contains(&(body, block))
     }
 
     /// Places each root's yields, and reports each loop left without one (W0008).
@@ -86,7 +78,6 @@ impl Yields {
             .map(|(id, body)| after_action(mir, facts, id, body))
             .collect();
         let mut yields = Yields {
-            several: roots.jobs.len() > 1,
             heads: Vec::new(),
             quiet_loops: Vec::new(),
             basic: BTreeSet::new(),
@@ -417,13 +408,5 @@ mod tests {
         );
         assert!(!c.has_errors(), "{}", c.render_diagnostics());
         assert_eq!(yields_in(&c, "FIRE.start"), 3);
-    }
-
-    #[test]
-    fn a_program_with_one_job_has_no_yields() {
-        let c = compiled("state main () { var a: int = 0; for i in 1..3 { a = wrap(a + i); } done; }\n");
-        assert!(!c.has_errors(), "{}", c.render_diagnostics());
-        assert_eq!(yields_in(&c, "main"), 0);
-        assert_eq!(yields_in(&c, "MAIN.start"), 0);
     }
 }

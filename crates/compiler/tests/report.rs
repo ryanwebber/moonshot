@@ -130,24 +130,29 @@ fn text() {
             it can be 0..32766, and `int` holds -16383..16383
           main.moon:12:12 in f: overflow in `x + y + q + r + w + n` (alarm 03001)
             it can be 0..16483, and `int` holds -16383..16383
-        Erasable: 27 of 592 words, 35 before overlay (−23%): 14 in workspaces, 12 for the scheduler, 0 for vars and their working copies, 1 for tests
+        Erasable: 36 of 592 words, 44 before overlay (−18%): 14 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
           MAIN: 23 words: 14 in workspaces (states 1 of 1, subs 13 of 21), 9 for the scheduler, 0 for working copies
-        Fixed: 167 of 28115 words of code, in 1 bank (05 167); 12 in bank 03 for the tables, 38 in bank 02
-          bank 05: 167 of 1023: the fresh start 1, MAIN 162 (2 states, 2 subs), constants 3, CADRs 1
+          DSKY: 9 words: 0 in workspaces, 9 for the scheduler, 0 for working copies
+        Fixed: 190 of 28053 words of code, in 1 bank (05 190); 20 in bank 03 for the tables, 38 in bank 02
+          bank 05: 190 of 1023: the fresh start 1, MAIN 166 (2 states, 2 subs), DSKY 18 (1 state), constants 3, CADRs 2
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
-            state main, dispatched           476 mct (5.58 ms)  dispatch 197 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60
-            state MAIN.start, dispatched     338 mct (3.96 ms)  dispatch 197 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+            state main, dispatched           538 mct (6.30 ms)  dispatch 257 + 54 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60
+            state MAIN.start, dispatched     400 mct (4.69 ms)  dispatch 257 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+          job DSKY
+            state DSKY.start, dispatched    3400 mct (39.8 ms)  dispatch 257 + 2 + PINJKEY 3000 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
           sub f                              868 mct (10.2 ms)  13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9
           sub $tests::exit_with                8 mct (0.094 ms)  8
-          longest inhibited                  141 mct (1.65 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+          longest inhibited                  141 mct (1.65 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
           inhibited, the longest in each:
             in MAIN.start    141 mct (1.65 ms), 138 ms under the rupt lock
+            in DSKY.start    141 mct (1.65 ms), 138 ms under the rupt lock
         Trusted (semantics 12.5):
           from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
-          runtime calls, each repeatable, in mct: dispatch 137 + 60 × jobs + 67 × interpreting = 197 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · ENDOFJOB 83 · CHKFAIL 60
-          @asm: 1 block
+          runtime calls, each repeatable, in mct: dispatch 137 + 60 × jobs + 67 × interpreting = 257 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · CHANG1 69 + 52 × interpreting = 69 · ENDOFJOB 83 · PINJKEY 3000, leaves 127 · CHKFAIL 60
+          @asm: 2 blocks
             <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable
+            <stdlib>/job.moon:18:9 in DSKY.start: TC PINJKEY; repeatable
           ranges: 2 TS skips pruned (Fits)
         "#}
     );
@@ -174,11 +179,11 @@ fn json() {
           "removed": 5,
           "returns": [],
           "quiet_loops": [],
-          "erasable": {"workspaces": 14, "before_overlay": 22, "scheduler": 12, "vars": 0, "tests": 1, "available": 592, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}], "by_program": []},
-          "fixed": {"banks": [{"bank": "05", "words": 167, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 162, "states": 2, "subs": 2}], "constants": 3, "cadrs": 1, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 12, "bank02": 38, "available": 28115},
+          "erasable": {"workspaces": 14, "before_overlay": 22, "scheduler": 21, "vars": 0, "tests": 1, "available": 592, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}, {"root": "DSKY", "ebank": null, "workspaces": 0, "states": {"words": 0, "before_overlay": 0}, "subs": {"words": 0, "before_overlay": 0}, "scheduler": 9, "copies": 0}], "by_program": []},
+          "fixed": {"banks": [{"bank": "05", "words": 190, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 166, "states": 2, "subs": 2}, {"part": "DSKY", "words": 18, "states": 1, "subs": 0}], "constants": 3, "cadrs": 2, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 20, "bank02": 38, "available": 28053},
           "interpreter": {"regions": 0, "deepest": 0, "limit": 34, "at": null},
-          "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 476, "worst": "dispatch 197 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 338, "worst": "dispatch 197 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}], "longest_inhibited": {"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}, "inhibited": [{"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 11805}], "over_rupt_lock": [], "never_released": []},
-          "trusted": {"luminary": [{"file": "runtime/luminary/TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS.agc", "copied": true}, {"file": "runtime/luminary/INTERRUPT_LEAD_INS.agc", "copied": true}, {"file": "runtime/luminary/T4RUPT_PROGRAM.agc", "copied": true}, {"file": "runtime/luminary/INTER-BANK_COMMUNICATION.agc", "copied": true}, {"file": "runtime/luminary/FIXED-FIXED_CONSTANT_POOL.agc", "copied": true}, {"file": "runtime/luminary/ALARM_AND_ABORT.agc", "copied": true}, {"file": "runtime/luminary/DAPIDLER_PROGRAM.agc", "copied": true}, {"file": "runtime/pinball/pinball.agc", "copied": false}, {"file": "runtime/adapted/t5disp.agc", "copied": false}, {"file": "runtime/adapted/latch.agc", "copied": false}, {"file": "runtime/luminary/INTERPRETER.agc", "copied": true}], "dispatch": {"cost": "137 + 60 × jobs + 67 × interpreting", "mct": 197}, "runtime": [{"call": "EXIT", "name": "$runtime::exit", "effect": "repeatable", "cost": null, "leave": null}, {"call": "AGREE", "name": "$runtime::agree", "effect": "repeatable", "cost": {"cost": "20", "mct": 20}, "leave": null}, {"call": "LIMIT", "name": "$runtime::limit", "effect": "repeatable", "cost": {"cost": "13", "mct": 13}, "leave": null}, {"call": "SAVE", "name": "$runtime::save", "effect": "repeatable", "cost": {"cost": "47", "mct": 47}, "leave": null}, {"call": "SWRETURN", "name": "$runtime::save_return", "effect": "repeatable", "cost": {"cost": "37", "mct": 37}, "leave": null}, {"call": "OWNWORD", "name": "$runtime::own_word", "effect": "repeatable", "cost": {"cost": "21", "mct": 21}, "leave": {"cost": "29", "mct": 29}}, {"call": "ENDOFJOB", "name": "$runtime::end_job", "effect": "repeatable", "cost": {"cost": "83", "mct": 83}, "leave": null}, {"call": "CHKFAIL", "name": "$runtime::check_failed", "effect": "repeatable", "cost": {"cost": "60", "mct": 60}, "leave": null}], "asm": [{"file": "<stdlib>/tests.moon", "line": 3, "column": 5, "body": "$tests::exit_with", "instructions": ["CAE value", "XCH ASSRTVAL", "TC EXIT"], "effect": "repeatable"}], "fits": 2}
+          "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 538, "worst": "dispatch 257 + 54 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 400, "worst": "dispatch 257 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}]}, {"job": "DSKY", "segments": [{"what": "state DSKY.start, dispatched", "wcet": 3400, "worst": "dispatch 257 + 2 + PINJKEY 3000 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}], "longest_inhibited": {"what": "in DSKY.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}, "inhibited": [{"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 11805}, {"what": "in DSKY.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 11805}], "over_rupt_lock": [], "never_released": []},
+          "trusted": {"luminary": [{"file": "runtime/luminary/TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS.agc", "copied": true}, {"file": "runtime/luminary/INTERRUPT_LEAD_INS.agc", "copied": true}, {"file": "runtime/luminary/T4RUPT_PROGRAM.agc", "copied": true}, {"file": "runtime/luminary/INTER-BANK_COMMUNICATION.agc", "copied": true}, {"file": "runtime/luminary/FIXED-FIXED_CONSTANT_POOL.agc", "copied": true}, {"file": "runtime/luminary/ALARM_AND_ABORT.agc", "copied": true}, {"file": "runtime/luminary/DAPIDLER_PROGRAM.agc", "copied": true}, {"file": "runtime/pinball/pinball.agc", "copied": false}, {"file": "runtime/adapted/t5disp.agc", "copied": false}, {"file": "runtime/adapted/latch.agc", "copied": false}, {"file": "runtime/luminary/INTERPRETER.agc", "copied": true}], "dispatch": {"cost": "137 + 60 × jobs + 67 × interpreting", "mct": 257}, "runtime": [{"call": "EXIT", "name": "$runtime::exit", "effect": "repeatable", "cost": null, "leave": null}, {"call": "AGREE", "name": "$runtime::agree", "effect": "repeatable", "cost": {"cost": "20", "mct": 20}, "leave": null}, {"call": "LIMIT", "name": "$runtime::limit", "effect": "repeatable", "cost": {"cost": "13", "mct": 13}, "leave": null}, {"call": "SAVE", "name": "$runtime::save", "effect": "repeatable", "cost": {"cost": "47", "mct": 47}, "leave": null}, {"call": "SWRETURN", "name": "$runtime::save_return", "effect": "repeatable", "cost": {"cost": "37", "mct": 37}, "leave": null}, {"call": "OWNWORD", "name": "$runtime::own_word", "effect": "repeatable", "cost": {"cost": "21", "mct": 21}, "leave": {"cost": "29", "mct": 29}}, {"call": "CHANG1", "name": "$runtime::yield", "effect": "repeatable", "cost": {"cost": "69 + 52 × interpreting", "mct": 69}, "leave": null}, {"call": "ENDOFJOB", "name": "$runtime::end_job", "effect": "repeatable", "cost": {"cost": "83", "mct": 83}, "leave": null}, {"call": "PINJKEY", "name": "$runtime::dsky_work", "effect": "repeatable", "cost": {"cost": "3000", "mct": 3000}, "leave": {"cost": "127", "mct": 127}}, {"call": "CHKFAIL", "name": "$runtime::check_failed", "effect": "repeatable", "cost": {"cost": "60", "mct": 60}, "leave": null}], "asm": [{"file": "<stdlib>/tests.moon", "line": 3, "column": 5, "body": "$tests::exit_with", "instructions": ["CAE value", "XCH ASSRTVAL", "TC EXIT"], "effect": "repeatable"}, {"file": "<stdlib>/job.moon", "line": 18, "column": 9, "body": "DSKY.start", "instructions": ["TC PINJKEY"], "effect": "repeatable"}], "fits": 2}
         }
         "#}
     );
@@ -199,25 +204,30 @@ fn example_16_1() {
         Checks remaining: 1 (2 removed)
           time_to_ground.moon:21:12 in time_to_ground: quotient in `saturate(h / -hdot)` (saturates)
             it can be -536870910..536870910, and `int` holds -16383..16383
-        Erasable: 26 of 592 words, 32 before overlay (−19%): 13 in workspaces, 12 for the scheduler, 0 for vars and their working copies, 1 for tests
+        Erasable: 35 of 592 words, 41 before overlay (−15%): 13 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
           MAIN: 22 words: 13 in workspaces (states 2 of 2, subs 11 of 17), 9 for the scheduler, 0 for working copies
-        Fixed: 162 of 28115 words of code, in 1 bank (05 162); 12 in bank 03 for the tables, 38 in bank 02
-          bank 05: 162 of 1023: the fresh start 1, MAIN 155 (2 states, 3 subs), constants 5, CADRs 1
+          DSKY: 9 words: 0 in workspaces, 9 for the scheduler, 0 for working copies
+        Fixed: 185 of 28053 words of code, in 1 bank (05 185); 20 in bank 03 for the tables, 38 in bank 02
+          bank 05: 185 of 1023: the fresh start 1, MAIN 159 (2 states, 3 subs), DSKY 18 (1 state), constants 5, CADRs 2
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
-            state main, dispatched           394 mct (4.62 ms)  dispatch 197 + 60 + AGREE 20 + 21 + LIMIT 13 + 83
-            state MAIN.start, dispatched     338 mct (3.96 ms)  dispatch 197 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+            state main, dispatched           456 mct (5.34 ms)  dispatch 257 + 62 + AGREE 20 + 21 + LIMIT 13 + 83
+            state MAIN.start, dispatched     400 mct (4.69 ms)  dispatch 257 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+          job DSKY
+            state DSKY.start, dispatched    3400 mct (39.8 ms)  dispatch 257 + 2 + PINJKEY 3000 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
           sub time_to_ground                 113 mct (1.32 ms)  48 + AGREE 20 + 21 + LIMIT 13 + 11
           sub classify                        35 mct (0.410 ms)  35
           sub $tests::exit_with                8 mct (0.094 ms)  8
-          longest inhibited                  141 mct (1.65 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+          longest inhibited                  141 mct (1.65 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
           inhibited, the longest in each:
             in MAIN.start    141 mct (1.65 ms), 138 ms under the rupt lock
+            in DSKY.start    141 mct (1.65 ms), 138 ms under the rupt lock
         Trusted (semantics 12.5):
           from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
-          runtime calls, each repeatable, in mct: dispatch 137 + 60 × jobs + 67 × interpreting = 197 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · ENDOFJOB 83
-          @asm: 1 block
+          runtime calls, each repeatable, in mct: dispatch 137 + 60 × jobs + 67 × interpreting = 257 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · CHANG1 69 + 52 × interpreting = 69 · ENDOFJOB 83 · PINJKEY 3000, leaves 127
+          @asm: 2 blocks
             <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable
+            <stdlib>/job.moon:18:9 in DSKY.start: TC PINJKEY; repeatable
           ranges: 2 TS skips pruned (Fits)
         "}
     );
@@ -359,7 +369,7 @@ fn lists_what_the_compiler_trusts() {
     assert_eq!(exit["cost"], json::Value::Null, "EXIT leaves and doesn't come back");
     assert_eq!(call("SAVE").expect("main's done saves")["cost"]["mct"].as_u64(), Some(47));
     assert!(call("SLEEPJOB").is_none(), "nothing waits");
-    assert_eq!(trusted["dispatch"]["mct"].as_u64(), Some(197));
+    assert_eq!(trusted["dispatch"]["mct"].as_u64(), Some(257));
 
     let asm: Vec<(&str, u64, Vec<&str>, &str)> = trusted["asm"]
         .iter()
@@ -465,7 +475,14 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
     let instances: Vec<&str> = timing.inhibited.iter().map(|s| s.what.as_str()).collect();
     assert_eq!(
         instances,
-        ["in main", "in check", "in MAIN.start", "in wait", "in main.then.elapsed"]
+        [
+            "in main",
+            "in check",
+            "in MAIN.start",
+            "in wait",
+            "in main.then.elapsed",
+            "in DSKY.start"
+        ]
     );
     let longest = timing.longest_inhibited.as_ref().expect("a stretch ends");
     assert!(

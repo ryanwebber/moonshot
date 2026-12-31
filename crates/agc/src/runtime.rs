@@ -87,6 +87,9 @@ pub enum Symbol {
     Tasknxt,
     /// The running job is done: its resume word 0.
     Endofjob,
+    /// Pinball's work in the DSKY job (runtime/pinball/pinball.agc): runs the oldest that's due,
+    /// the lights test's end, the monitor's display or a queued key, or ends the job when none is.
+    Pinjkey,
     /// The end of a task, after its end save: T3RUPT goes on to the next entry that's due.
     Taskover,
     /// The end of a task with no end save: its entry disarmed, then `TASKOVER`.
@@ -129,7 +132,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 52] = [
+    pub const ALL: [Symbol; 53] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -167,6 +170,7 @@ impl Symbol {
         Symbol::Tasknext,
         Symbol::Tasknxt,
         Symbol::Endofjob,
+        Symbol::Pinjkey,
         Symbol::Taskover,
         Symbol::Taskend,
         Symbol::T5start,
@@ -225,6 +229,7 @@ impl Symbol {
             Symbol::Tasknext => "TASKNEXT",
             Symbol::Tasknxt => "TASKNXT",
             Symbol::Endofjob => "ENDOFJOB",
+            Symbol::Pinjkey => "PINJKEY",
             Symbol::Taskover => "TASKOVER",
             Symbol::Taskend => "TASKEND",
             Symbol::T5start => "T5START",
@@ -319,7 +324,7 @@ pub const SWITCHED_ERASABLE: [(u8, u16, u32); 5] = [
     (4, 0o2000, 256),
     (5, 0o2400, 256),
     (6, 0o3000, 256),
-    (7, 0o3400, 205),
+    (7, 0o3400, 198),
 ];
 
 /// The words of fixed bank `bank` yaYUL lets code use: 1024, less the word it writes after the
@@ -334,12 +339,12 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 530, 968, 922, 1021];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 592, 958, 935, 1021];
 
 /// The bank pinball's code is in (runtime/pinball/pinball.agc), and the words of it it takes. It
 /// needs the superbank bit, so it is in no program's banks.
 pub const PINBALL_BANK: u8 = 0o40;
-pub const PINBALL_FIXED: u32 = 979;
+pub const PINBALL_FIXED: u32 = 991;
 
 /// The words of fixed bank `bank` the runtime takes: [`RUNTIME_FIXED`] for 00 to 04,
 /// [`PINBALL_FIXED`] for pinball's bank.

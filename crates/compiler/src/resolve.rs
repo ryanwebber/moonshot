@@ -173,6 +173,10 @@ pub fn resolve<'ast>(
     let Some(&Def::Job(main)) = cx.defs.get(&(ModuleId::ENTRY, main_symbol)) else {
         unreachable!("<stdlib>/job.moon defines `MAIN`, and no program can");
     };
+    let dsky_symbol = cx.interner.intern("DSKY");
+    let Some(&Def::Job(dsky)) = cx.defs.get(&(ModuleId::ENTRY, dsky_symbol)) else {
+        unreachable!("<stdlib>/job.moon defines `DSKY`, and no program can");
+    };
     let mut jobs = IndexVec::new();
     for (decl, header) in cx.jobs.iter().zip(headers) {
         let (Some(start), Some(header)) = (decl.start, header) else {
@@ -223,6 +227,7 @@ pub fn resolve<'ast>(
         jobs,
         tasks,
         main,
+        dsky,
         programs,
         idle,
     })

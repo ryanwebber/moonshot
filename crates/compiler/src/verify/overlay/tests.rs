@@ -69,7 +69,7 @@ fn shared(c: &Compilation, what: (&str, FrameSlot), onto: (&str, FrameSlot)) -> 
 }
 
 /// Like [`assert_refused`], for two words refused a share: `why` is the whole reason, so that
-/// "row 2 and row 3 can run at once" doesn't also match the error that goes on to name a word live
+/// "row 3 and row 4 can run at once" doesn't also match the error that goes on to name a word live
 /// across a switch.
 #[track_caller]
 fn assert_refused_because(result: Result<(), Vec<VerifyError>>, why: &str) {
@@ -204,7 +204,7 @@ state main () {
     assert!(apart.is_ok(), "{apart:#?}");
     assert_refused_because(
         shared(&c, ("B.hold", slot(0)), ("main", slot(0))),
-        "row 1 and row 3 can run at once, and i9.s0 is live across a switch",
+        "row 1 and row 4 can run at once, and i10.s0 is live across a switch",
     );
 }
 
@@ -440,8 +440,8 @@ state main () {
 
 #[test]
 fn a_job_whose_start_has_no_code_is_refused() {
-    let refused = changed(APART, Options::default(), |c, _| start_at_a_sub(c, 3, "idle"));
-    assert_refused(refused, "row 3's start has no code");
+    let refused = changed(APART, Options::default(), |c, _| start_at_a_sub(c, 4, "idle"));
+    assert_refused(refused, "row 4's start has no code");
 }
 
 #[test]
@@ -454,9 +454,9 @@ fn jobs_apart_share_only_with_a_start_to_check() {
     assert!(shared.is_ok(), "{shared:#?}");
     let refused = changed(APART, Options::default(), |c, frames| {
         share(c, frames);
-        start_at_a_sub(c, 3, "idle");
+        start_at_a_sub(c, 4, "idle");
     });
-    assert_refused_because(refused, "row 3 has no start");
+    assert_refused_because(refused, "row 4 has no start");
 }
 
 #[test]
@@ -535,7 +535,7 @@ fn a_word_another_context_touches_makes_its_job_run_with_any() {
         let to = frames.workspaces[a].offset(slot(0));
         frames.workspaces[b].move_part(slot(0), to);
     });
-    assert_refused_because(refused, "row 2 and row 3 can run at once");
+    assert_refused_because(refused, "row 3 and row 4 can run at once");
 }
 
 #[test]
@@ -571,7 +571,7 @@ state main () {
     );
     assert_refused_because(
         shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0))),
-        "row 2 and row 3 can run at once, and i3.s0 is live across a switch",
+        "row 3 and row 4 can run at once, and i4.s0 is live across a switch",
     );
 }
 

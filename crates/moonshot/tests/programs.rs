@@ -211,50 +211,54 @@ fn a_restart_program_overlaps_heavily() {
 fn the_overlay_s_rules_each_fail_a_program_broken() {
     // Each with how its run fails: the first line of the failure, which is the poisoned run's, or
     // the unpoisoned run's before it where poison lays the overlay out another way.
-    let cases = [
+    let cases: [(Mutation, &str, &[&str]); 8] = [
         (
             Mutation::ParamToTemporary,
             "overlay_restart_rule",
-            "TESTW0 = 0 (octal 00000), expected 12",
+            &["TESTW0 = 0 (octal 00000), expected 12"],
         ),
         (
             Mutation::SaveInputToTarget,
             "overlay_save_inputs",
-            "TESTW1 = 7 (octal 00007), expected 4",
+            &["TESTW1 = 7 (octal 00007), expected 4"],
         ),
         (
             Mutation::CaptureToSub,
             "overlay_captures",
-            "TESTW1 = 6 (octal 00006), expected 7",
+            &["TESTW1 = 6 (octal 00006), expected 7"],
         ),
         (
             Mutation::JobOverJob,
             "overlay_programs",
-            "ended in `goto $tests::fail(code: 2)`",
+            &["ended in `goto $tests::fail(code: 2)`"],
         ),
         (
             Mutation::YieldLiveOverJob,
             "overlay_transients",
-            "ended in `goto $tests::fail(code: 1)`",
+            &["ended in `goto $tests::fail(code: 1)`"],
         ),
         (
             Mutation::SharedOverJob,
             "overlay_shared",
-            "ended in `goto $tests::fail(code: 1)`",
+            &["ended in `goto $tests::fail(code: 1)`"],
         ),
         (
             Mutation::CalleeOverCaller,
             "overlay_call_chain",
-            "ASSRTVAL = 0 (octal 00000), expected 10",
+            &[
+                "ASSRTVAL = 0 (octal 00000), expected 10",
+                // Or a callee's temporaries take the word a caller keeps its return address in.
+                "didn't reach EXIT",
+            ],
         ),
         (
             Mutation::TemporaryOverTemporary,
             "overlay_temporaries",
-            "TESTW0 = 56 (octal 00070), expected 20",
+            &["TESTW0 = 56 (octal 00070), expected 20"],
         ),
     ];
     for (mutation, file, fails) in cases {
-        if !overlay_case_fails(mutation, file, &[fails]) {
+        if !overlay_case_fails(mutation, file, fails) {
             return; // no yaAGC
         }
     }
@@ -358,12 +362,16 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &[&str]) -> bool {
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
     // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries and
     // MAIN's share words, MAIN's writes overflow SAMPLE's sums (alarm 3001), and its count never
-    // gets to the 60 that `check` waits for. Where the restarts land moves with every cycle the
+    // gets to the 60 that `check` waits for, or a sum reads -1 where 0 is expected. Where the restarts land moves with every cycle the
     // interrupts and the restart path take, and some timings leave MAIN short of EXIT instead.
     overlay_case_fails(
         Mutation::TaskOverJob,
         "overlay_task_in_sub",
-        &["TESTW1 = 0 (octal 00000), expected 60", "didn't reach EXIT"],
+        &[
+            "TESTW1 = 0 (octal 00000), expected 60",
+            "TESTW0 = -1 (octal 77776), expected 0",
+            "didn't reach EXIT",
+        ],
     );
 }
 
@@ -792,7 +800,7 @@ fn exit_idles_without_restarting() {
     assert!(observation.cycles >= harness::oracle::cycles(seconds));
 }
 
-/// For code with no branches or calls (so `wrap`, which has no check), the LIR's static cost
+/// For code with no branches or calls (so `wrap`, which has no check) but the yield at entry, the LIR's static cost
 /// (each instruction once, as the `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
 /// against yaAGC: from `main`'s entry to `ENDOFJOB`, where its `done` goes, is `main`.
 #[test]
@@ -861,7 +869,8 @@ fn straight_line_cost(name: &str, source: &str) {
     let main = compilation
         .instance("main")
         .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
-    let expected = u64::from(compiler::lir::cost(&main.items));
+    // Less the yield's `TC CHANG1`: with no other job waiting, `CCS NEWJOB` skips it.
+    let expected = u64::from(compiler::lir::cost(&main.items)) - 1;
     let entry = main_entry(&compilation);
 
     let dir = WorkDir::new(name).unwrap();
@@ -981,8 +990,8 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::CaeCostsOne,
             "addition",
-            "timing: piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 26 > static 24",
-            Some("timing: piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 18 > static 16"),
+            "timing: piece main i0+6 (CHANG1 return) → $tests::exit_with i1+3 (EXIT call): measured 18 > static 16",
+            Some("timing: piece main i0+2 (CHANG1 return) → $tests::exit_with i1+3 (EXIT call): measured 18 > static 16"),
         ),
         // Every loop's head is a mark, so its rounds are pieces each within its bound; only the
         // segment sums them. Its bound less the dispatch: 889 − 158, less 8 × 19, 69, 19, 5 × 19
@@ -990,16 +999,16 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::NoLoopMultiplier,
             "for_loop",
-            "timing: segment job MAIN, state main, dispatched: measured 677 > static 363",
-            Some("timing: segment job MAIN, state main, dispatched: measured 645 > static 331"),
+            "timing: segment job MAIN, state main, dispatched: measured 743 > static 391",
+            Some("timing: segment job MAIN, state main, dispatched: measured 711 > static 359"),
         ),
         // `CAF; TS; TC` 5, `test`'s 16, `CAE; XCH; TC` 5 and `exit_with`'s 7: 33, less the subs'
         // 23.
         (
             Wcet::NoSubCode,
             "function_call",
-            "timing: piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 33 > static 10",
-            Some("timing: piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 25 > static 6"),
+            "timing: piece main i0+4 (CHANG1 return) → $tests::exit_with i2+3 (EXIT call): measured 29 > static 6",
+            Some("timing: piece main i0+2 (CHANG1 return) → $tests::exit_with i2+3 (EXIT call): measured 25 > static 6"),
         ),
         // From TESTW5's `LIMIT` back, through TESTW6's `EXTEND MP k6; EXTEND BZF i0.l10`, which
         // falls through, to the `TC LIMIT` at `i0.l9`.
@@ -1014,14 +1023,14 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::NoTsSkip,
             "saturate_and_wrap",
-            "timing: unknown piece main i0 (start) → main i0+92 (LIMIT call) (measured 185)",
-            Some("timing: unknown piece main i0 (start) → main i0+14 (LIMIT call) (measured 29)"),
+            "timing: unknown piece main i0+80 (CHANG1 return) → main i0+94 (LIMIT call) (measured 29)",
+            Some("timing: unknown piece main i0+2 (CHANG1 return) → main i0+16 (LIMIT call) (measured 29)"),
         ),
         // LOW yields at its loop's head to HIGH, which woke from its wait.
         (
             Wcet::FreeSwitch,
             "jobs_preempt",
-            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 287 > static 0",
+            "timing: yield LOW.start i3.bb1+1 (CHANG1 call) → wait i6.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 303 > static 0",
             None,
         ),
         // The prelude's `MAIN.start`, which starts `main`: `INHINT`, then `OWNWORD`, `SAVE`,
@@ -1030,7 +1039,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeInhibitedCalls,
             "goto_states",
-            "timing: stretch from MAIN.start i3.bb0.checkpoint (start, INHINT): measured 133 > static 9",
+            "timing: stretch from MAIN.start i3.bb0.checkpoint (INHINT, CHANG1 return): measured 133 > static 9",
             None,
         ),
         // `OWNWORD`'s return mark on its inline row data: the job comes back past it, to the next
@@ -1046,8 +1055,8 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::Cheaper(agc::runtime::Symbol::Clocknow),
             "goto_waits",
-            "timing: piece main i0+12 (CLOCKNOW call) → main i0+13 (CLOCKNOW return): measured 7 > static 6",
-            Some("timing: piece main i0 (start, CLOCKNOW call) → main i0+1 (CLOCKNOW return): measured 7 > static 6"),
+            "timing: piece main i0+14 (CHANG1 return, CLOCKNOW call) → main i0+15 (CLOCKNOW return): measured 7 > static 6",
+            Some("timing: piece main i0+2 (CHANG1 return, CLOCKNOW call) → main i0+3 (CLOCKNOW return): measured 7 > static 6"),
         ),
     ];
     let full = std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full");

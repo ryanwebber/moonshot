@@ -1091,7 +1091,8 @@ job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
 - **Yields.** A job gives way to a higher-priority one only where the compiler yields (`CCS
   NEWJOB` / `TC CHANG1`): at each state's entry and the head of each loop. Phase 5's timing
   analysis checks their spacing against the Night Watchman's 0.64 s, and the TC Trap and Rupt
-  Lock limits; scratch words don't survive a yield. A program with one job has none. In a job
+  Lock limits; scratch words don't survive a yield. Every program has at least two jobs, its own
+  and the DSKY job (9), so every program yields. In a job
   that another job can restart (its `on_error` is `Restart`, or its code reaches `goto
   restart`), no loop yields from a state's first committed action to its save, nor does any loop
   in a sub called there. Every restart resumes every job from its own last save, so a job that
@@ -2150,14 +2151,17 @@ workspace: nothing writes it while the job waits (6.7). The second `goto`, in th
 below, in generated assembly: what the compiler makes of tests/programs/restart/ex16_2.moon,
 16.2's form under one job (which adds 2 cs, not 1 s), with readable labels in place of its
 generated ones (a test checks the two match, but for the labels). The job is `MAIN`, row 1 of the
-job table, and the program's only job. The
+job table; the program has one other, `DSKY`, row 2, which every program has, so each state
+entry is a yield. The
 `CA`/`TS` pair that copies `display_value` is 16.2's shared data, which ex16_2 doesn't have; the
 test leaves those two lines out, by name.
 
 ```
                 # 1. stage (interruptible; reads countdown's parameters, which the save
                 #    routine writes): the arguments, each in its own staging word
-ARM.ENTRY       CAE     CDWN.REMAINING         # the arm reads countdown's own words
+ARM.ENTRY       CCS     NEWJOB                 # the yield at every state's entry: a higher
+                TC      CHANG1                 #   priority job waiting? switch to it
+                CAE     CDWN.REMAINING         # the arm reads countdown's own words
                 AD      NEGONE                 # remaining - 1, unchecked: the arm knows
                 TS      ARM.ARG.REMAINING      #   remaining >= 1, as countdown did (see below)
                 EXTEND

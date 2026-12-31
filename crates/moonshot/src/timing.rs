@@ -599,9 +599,9 @@ mod tests {
 
     use super::*;
 
-    /// `main`'s entry to `exit_with`'s `TC EXIT` is one piece: `CAF; TS; TC` 5, `test`'s `EXTEND
-    /// QXCH; CAF; TS; CAF; XCH; EXTEND QXCH; RETURN` 16, `CAE; XCH; TC` 5 (`exit_with` reads its `value` by
-    /// reference, in `main`'s temporary) and `exit_with`'s `EXTEND QXCH; CAE; XCH` 7.
+    /// From `main`'s `CHANG1` return (every program has the DSKY job too, so a state starts with a
+    /// phase change) to `exit_with`'s `TC EXIT` is one piece, of 29 MCT: the call to `test` and its
+    /// return, then `exit_with` reading its `value` by reference, in `main`'s temporary.
     const PROGRAM: &str = "
 state main () {
     $tests::exit_with(value: test());
@@ -612,7 +612,7 @@ sub test() -> int {
     return 5678;
 }
 ";
-    const PIECE: u64 = 33;
+    const PIECE: u64 = 29;
 
     fn compiled() -> Compilation {
         crate::compile_source(
@@ -656,19 +656,42 @@ sub test() -> int {
         }
     }
 
+    /// `main`'s way to its `CHANG1` return, from `cycle`, each piece at its bound and the phase
+    /// change taking 1: the marks, the cycle it returns at, and the piece before the call.
+    fn lead(c: &Compilation, cycle: u64) -> (Vec<Mark>, u64, u64) {
+        let (begin, call, back) = (
+            mark(c, "main i0 (start)"),
+            mark(c, "main i0+3 (CHANG1 call)"),
+            mark(c, "main i0+4 (CHANG1 return)"),
+        );
+        let piece = c.timing().unwrap().pieces[&(MarkId::new(begin as usize), MarkId::new(call as usize))].get();
+        let marks = vec![
+            at(begin, cycle, 0, 0),
+            at(call, cycle + piece, 0, 0),
+            at(back, cycle + piece + 1, 0, 0),
+        ];
+        (marks, cycle + piece + 1, piece)
+    }
+
     #[test]
     fn a_piece_at_its_bound_passes_and_one_over_fails() {
         let c = compiled();
-        let (start, exit) = (mark(&c, "main i0 (start)"), mark(&c, "$tests::exit_with"));
-        let measured = check(&c, &run(vec![at(start, 100, 0, 0), at(exit, 100 + PIECE, 0, 0)])).unwrap();
+        let (start, exit) = (mark(&c, "main i0+4 (CHANG1 return)"), mark(&c, "$tests::exit_with"));
+        let with_exit = |late: u64| {
+            let (mut marks, back, _) = lead(&c, 100);
+            marks.push(at(exit, back + PIECE + late, 0, 0));
+            run(marks)
+        };
+        let measured = check(&c, &with_exit(0)).unwrap();
         let key = (MarkId::new(start as usize), MarkId::new(exit as usize));
         assert_eq!(measured.pieces.get(&key), Some(&PIECE));
         assert_eq!(c.timing().unwrap().pieces[&key].get(), PIECE);
-        assert_eq!(measured.segments.values().copied().collect::<Vec<_>>(), [PIECE]);
+        let (_, _, before) = lead(&c, 100);
+        assert_eq!(measured.segments.values().copied().collect::<Vec<_>>(), [before + PIECE]);
         assert_eq!(
-            check(&c, &run(vec![at(start, 100, 0, 0), at(exit, 101 + PIECE, 0, 0)])),
+            check(&c, &with_exit(1)),
             Err(format!(
-                "piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured {} > static {PIECE}",
+                "piece main i0+4 (CHANG1 return) → $tests::exit_with i2+3 (EXIT call): measured {} > static {PIECE}",
                 PIECE + 1
             ))
         );
@@ -677,7 +700,7 @@ sub test() -> int {
     #[test]
     fn what_counters_and_interrupts_took_is_not_the_piece_s() {
         let c = compiled();
-        let (start, exit) = (mark(&c, "main i0 (start)"), mark(&c, "$tests::exit_with"));
+        let (start, exit) = (mark(&c, "main i0+4 (CHANG1 return)"), mark(&c, "$tests::exit_with"));
         let marks = vec![at(start, 100, 3, 50), at(exit, 100 + PIECE + 4 + 20, 7, 70)];
         assert!(check(&c, &run(marks)).is_ok());
     }
@@ -735,14 +758,14 @@ sub test() -> int {
             include_str!("../../../tests/programs/jobs_preempt.moon"),
             crate::Options::default(),
         );
-        let (start, yields) = (mark(&c, "LOW.start i2 (start)"), mark(&c, "LOW.start i2+1 (CHANG1 call)"));
+        let (start, yields) = (mark(&c, "LOW.start i3 (start)"), mark(&c, "LOW.start i3+1 (CHANG1 call)"));
         let piece = c.timing().unwrap().pieces[&(MarkId::new(start as usize), MarkId::new(yields as usize))].get();
         let measured = check(&c, &run(vec![at(start, 100, 0, 0), at(yields, 100 + piece, 0, 0)])).unwrap();
         assert!(measured.segments.is_empty());
         assert_eq!(measured.cut_short.values().copied().collect::<Vec<_>>(), [piece]);
         assert_eq!(
             check(&c, &run(vec![at(yields, 100, 0, 0), at(start, 110, 0, 0)])),
-            Err("unknown piece LOW.start i2+1 (CHANG1 call) → LOW.start i2 (start) (measured 10)".to_string())
+            Err("unknown piece LOW.start i3+1 (CHANG1 call) → LOW.start i3 (start) (measured 10)".to_string())
         );
         // A switch to another job takes at most `Timing::switch`, and isn't the segment's.
         let switch = c.timing().unwrap().switch.get();
@@ -761,7 +784,7 @@ sub test() -> int {
         assert_eq!(
             check(&c, &run(marks)),
             Err(format!(
-                "yield LOW.start i2+1 (CHANG1 call) → LOW.start i2 (start): measured {} > static {switch}",
+                "yield LOW.start i3+1 (CHANG1 call) → LOW.start i3 (start): measured {} > static {switch}",
                 switch + 1
             ))
         );
@@ -770,7 +793,7 @@ sub test() -> int {
     #[test]
     fn counters_that_go_back_fail() {
         let c = compiled();
-        let (start, exit) = (mark(&c, "main i0 (start)"), mark(&c, "$tests::exit_with"));
+        let (start, exit) = (mark(&c, "main i0+4 (CHANG1 return)"), mark(&c, "$tests::exit_with"));
         assert_eq!(
             check(&c, &run(vec![at(start, 100, 0, 9), at(exit, 100 + PIECE, 0, 3)])),
             Err("yaAGC's interrupt count went back from 9 to 3 between two marks".to_string())
@@ -781,8 +804,8 @@ sub test() -> int {
     #[test]
     fn a_restart_cuts_short_what_is_under_way_and_checking_goes_on_after_it() {
         let c = compiled();
-        let (start, exit) = (mark(&c, "main i0 (start)"), mark(&c, "$tests::exit_with"));
-        let mut observation = run(vec![at(start, 100, 0, 0), at(exit, 200 + PIECE, 0, 0)]);
+        let (begin, exit) = (mark(&c, "main i0 (start)"), mark(&c, "$tests::exit_with"));
+        let mut observation = run(vec![at(begin, 100, 0, 0), at(exit, 200 + PIECE, 0, 0)]);
         observation.restarts.push(Restart { cycle: 150, alarm: None });
         let measured = check(&c, &observation).unwrap();
         // Cut short by the restart: within its bound, but no measure.
@@ -790,12 +813,14 @@ sub test() -> int {
         assert_eq!(measured.cut_short.values().copied().collect::<Vec<_>>(), [0]);
         assert!(measured.restart_only.is_empty());
         // After it, a piece is checked as before one.
-        let mut observation = run(vec![at(start, 200, 0, 0), at(exit, 201 + PIECE, 0, 0)]);
+        let (mut marks, back, _) = lead(&c, 200);
+        marks.push(at(exit, back + PIECE + 1, 0, 0));
+        let mut observation = run(marks);
         observation.restarts.push(Restart { cycle: 150, alarm: None });
         assert_eq!(
             check(&c, &observation),
             Err(format!(
-                "piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured {} > static {PIECE}",
+                "piece main i0+4 (CHANG1 return) → $tests::exit_with i2+3 (EXIT call): measured {} > static {PIECE}",
                 PIECE + 1
             ))
         );
@@ -831,7 +856,7 @@ state other (x: int) {
     /// and `other`'s start.
     fn stretch(c: &Compilation) -> Vec<(u32, u64)> {
         let names = [
-            "main i0.bb0.checkpoint (start, INHINT)",
+            "main i0.bb0.checkpoint (INHINT, CHANG1 return)",
             "main i0.bb0.checkpoint+1 (OWNWORD call)",
             "main i0.bb0.checkpoint+2 (OWNWORD return)",
             "main i0.bb0.checkpoint+3 (SAVE call)",
@@ -891,7 +916,7 @@ state other (x: int) {
         let err = check(&free, &through(&free, usize::MAX, |m| m)).unwrap_err();
         assert!(
             err.starts_with(&format!(
-                "stretch from main i0.bb0.checkpoint (start, INHINT): measured {time} > static "
+                "stretch from main i0.bb0.checkpoint (INHINT, CHANG1 return): measured {time} > static "
             )),
             "{err}"
         );
@@ -909,7 +934,7 @@ state other (x: int) {
                 })
             ),
             Err(
-                "stretch from main i0.bb0.checkpoint (start, INHINT): interrupts allowed at main \
+                "stretch from main i0.bb0.checkpoint (INHINT, CHANG1 return): interrupts allowed at main \
                  i0.bb0.checkpoint+2 (OWNWORD return), after main i0.bb0.checkpoint+1 (OWNWORD call), \
                  before its RELINT"
                     .to_string()
@@ -918,7 +943,7 @@ state other (x: int) {
         assert_eq!(
             check(&c, &through(&c, 3, |m| Mark { isr: 4, ..m })),
             Err(
-                "stretch from main i0.bb0.checkpoint (start, INHINT): an interrupt ran inside it, before main \
+                "stretch from main i0.bb0.checkpoint (INHINT, CHANG1 return): an interrupt ran inside it, before main \
                  i0.bb0.checkpoint+3 (SAVE call)"
                     .to_string()
             )
@@ -926,7 +951,7 @@ state other (x: int) {
         assert_eq!(
             check(&c, &through(&c, 3, |m| Mark { rupt: Some(5), ..m })),
             Err(
-                "stretch from main i0.bb0.checkpoint (start, INHINT): another context ran at main \
+                "stretch from main i0.bb0.checkpoint (INHINT, CHANG1 return): another context ran at main \
                  i0.bb0.checkpoint+3 (SAVE call), after main i0.bb0.checkpoint+2 (OWNWORD return), before \
                  its RELINT"
                     .to_string()

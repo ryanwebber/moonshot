@@ -117,6 +117,18 @@ fn hir_main_is_a_job() {
 }
 
 #[test]
+fn hir_dsky_is_a_job_other_than_main() {
+    hir_breaks(
+        PROGRAM_WIDE,
+        "DSKY, job9, isn't a job in the entry module other than MAIN",
+        |h| h.dsky = JobId::new(9),
+    );
+    hir_breaks(PROGRAM_WIDE, "isn't a job in the entry module other than MAIN", |h| {
+        h.dsky = h.main
+    });
+}
+
+#[test]
 fn hir_a_job_starts_in_a_state_of_its_own() {
     hir_breaks(
         PROGRAM_WIDE,
@@ -569,6 +581,14 @@ fn slot(mir: &mut Mir, b: usize, s: usize) -> &mut mir::SlotDecl {
 #[test]
 fn mir_main_is_a_job() {
     mir_breaks(None, "MAIN, job9, isn't a job", |m| m.main = hir::JobId::new(9));
+}
+
+#[test]
+fn mir_dsky_is_a_job_other_than_main() {
+    mir_breaks(None, "DSKY, job9, isn't a job other than MAIN", |m| {
+        m.dsky = hir::JobId::new(9)
+    });
+    mir_breaks(None, "isn't a job other than MAIN", |m| m.dsky = m.main);
 }
 
 #[test]
@@ -1247,6 +1267,11 @@ fn lir_main_is_the_first_row() {
 }
 
 #[test]
+fn lir_dsky_is_the_second_row() {
+    lir_breaks(None, "the second job isn't DSKY's row", |l| l.jobs[1].row = Row::of(2));
+}
+
+#[test]
 fn lir_labels_exist() {
     lir_breaks(Some(MAIN), "`TC i9` is malformed", |l| {
         let op = insn(items(l, MAIN), |o| matches!(o, Operand::Label(Label::Entry(_))));
@@ -1390,8 +1415,8 @@ fn lir_only_a_save_routine_writes_a_var() {
 
 #[test]
 fn lir_a_resume_word_is_a_job_s() {
-    lir_breaks(Some(MAIN), "`CA JWORD(2)` is malformed", |l| {
-        insert(l, agc::Op::Ca, Operand::ResumeWord(Row::of(1)));
+    lir_breaks(Some(MAIN), "`CA JWORD(3)` is malformed", |l| {
+        insert(l, agc::Op::Ca, Operand::ResumeWord(Row::of(2)));
     });
 }
 

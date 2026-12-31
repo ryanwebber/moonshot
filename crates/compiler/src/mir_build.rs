@@ -113,6 +113,7 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
         body_of,
         jobs,
         main: hir.main,
+        dsky: hir.dsky,
         tasks,
         programs,
         idle: hir.idle,

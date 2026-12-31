@@ -30,20 +30,21 @@
 // take), and its working copies:
 //
 //     Checks remaining: 2 (1 removed)
-//       examples/jobs.moon:58:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
+//       examples/jobs.moon:59:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
 //         range analysis can't prove the condition holds
-//       examples/jobs.moon:68:39 in GUIDANCE.descend: overflow in `d.altitude + d.rate` (alarm 03001)
+//       examples/jobs.moon:69:39 in GUIDANCE.descend: overflow in `d.altitude + d.rate` (alarm 03001)
 //         it can be -32766..32766, and `int` holds -16383..16383
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/jobs.moon:70:13 in GUIDANCE.descend, reads `step` in place
-//         examples/jobs.moon:85:13 in DISPLAY.show
-//     Erasable: 57 of 592 words, 59 before overlay (−3%): 22 in workspaces, 31 for the scheduler, 2 for vars and their working copies, 2 for tests
+//         examples/jobs.moon:71:13 in GUIDANCE.descend, reads `step` in place
+//         examples/jobs.moon:86:13 in DISPLAY.show
+//     Erasable: 66 of 592 words, 68 before overlay (−3%): 22 in workspaces, 40 for the scheduler, 2 for vars and their working copies, 2 for tests
 //       MAIN: 10 words: 0 in workspaces, 10 for the scheduler, 0 for working copies
+//       DSKY: 9 words: 0 in workspaces, 9 for the scheduler, 0 for working copies
 //       GUIDANCE: 21 words: 12 in workspaces (states 12 of 13), 9 for the scheduler, 0 for working copies
 //       DISPLAY: 19 words: 10 in workspaces (states 10 of 10, subs 1 of 1), 9 for the scheduler, 0 for working copies
-//     Fixed: 341 of 28115 words of code, in 1 bank (05 341); 26 in bank 03 for the tables, 38 in bank 02
-//       bank 05: 341 of 1023: the fresh start 4, MAIN 70 (2 states), GUIDANCE 134 (4 states), DISPLAY 113 (4 states, 1 sub), constants 9, CADRs 11
+//     Fixed: 360 of 28053 words of code, in 1 bank (05 360); 34 in bank 03 for the tables, 38 in bank 02
+//       bank 05: 360 of 1023: the fresh start 4, MAIN 70 (2 states), DSKY 18 (1 state), GUIDANCE 134 (4 states), DISPLAY 113 (4 states, 1 sub), constants 9, CADRs 12
 //
 // The examples test checks this report is still what the compiler says.
 

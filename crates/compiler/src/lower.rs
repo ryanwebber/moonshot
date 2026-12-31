@@ -1131,7 +1131,7 @@ fn lower_body(
             );
         }
     }
-    if body.kind == BodyKind::State && program.yields.at_entry() {
+    if body.kind == BodyKind::State {
         l.yield_here(body.span);
     }
     // A periodic task works out its next due time first, from the one it ran for, so that a

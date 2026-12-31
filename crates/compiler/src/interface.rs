@@ -1216,7 +1216,7 @@ mod tests {
             ),
             ("every: 2cs", "every: 2mct", "`every` is a time, `Ncs`"),
             ("every: 2cs", "every: 1.5cs", "`1.5cs` isn't a whole number"),
-            ("cost: 154mct, every: 2cs,", "cost: 154mct,", "`T4RUPT` has no `every`"),
+            ("cost: 175mct, every: 2cs,", "cost: 175mct,", "`T4RUPT` has no `every`"),
             ("wake: ", "colour: 1mct, wake: ", "not `colour`"),
             ("disarmed: ", "wake: 1mct, disarmed: ", "not `wake`"),
             (counters, "", "no `extern counters`"),

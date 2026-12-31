@@ -94,6 +94,21 @@ impl Toolchain {
             );
         }
 
+        // Code that fills a bank runs on into the next address without a word from yaYUL (bank 02's
+        // end into bank 03's start, both fixed-fixed), and the later word wins in the rope. The
+        // listing's one sign is the addresses it lists after this line.
+        if let Some(overlap) = listing
+            .lines()
+            .find_map(|line| line.strip_prefix("Removing the duplicated lines..."))
+            .map(str::trim)
+            .filter(|addresses| !addresses.is_empty())
+        {
+            bail!(
+                "yaYUL put two words at {overlap} (a bank overflowed)\nfull listing: {}",
+                listing_path.display()
+            );
+        }
+
         let path = dir.path().join(format!("{source_name}.bin"));
         anyhow::ensure!(path.exists(), "yaYUL succeeded but wrote no rope at {}", path.display());
         Ok(Rope {

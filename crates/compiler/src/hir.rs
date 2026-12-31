@@ -55,6 +55,8 @@ pub struct Hir {
     pub jobs: IndexVec<JobId, Job>,
     /// `MAIN`, the job a fresh start starts, whose `start` goes to the entry module's `main`.
     pub main: JobId,
+    /// `DSKY`, pinball's job, which KEYRUPT1 and T4RUPT start by its fixed row (proposal dsky, 5).
+    pub dsky: JobId,
     /// Every `task`.
     pub tasks: IndexVec<TaskId, Task>,
     /// Every `program`, `<stdlib>`'s `P00` among them.
@@ -1678,6 +1680,12 @@ impl Hir {
         }
         if !self.jobs.contains(self.main) || self.jobs[self.main].module != ModuleId::ENTRY {
             program_wide(&mut errors, format!("MAIN, {}, isn't a job in the entry module", self.main));
+        }
+        if !self.jobs.contains(self.dsky) || self.jobs[self.dsky].module != ModuleId::ENTRY || self.dsky == self.main {
+            program_wide(
+                &mut errors,
+                format!("DSKY, {}, isn't a job in the entry module other than MAIN", self.dsky),
+            );
         }
         for (id, job) in self.jobs.iter_enumerated() {
             let start = self.fns.get(job.start);

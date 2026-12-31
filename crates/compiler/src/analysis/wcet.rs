@@ -428,13 +428,14 @@ impl<'a> Analysis<'a> {
     }
 
     /// A cost at the program's jobs, tasks and timers (each job's wake and each task on the
-    /// timer list), and whether a job interprets.
+    /// timer list), and whether a job interprets. DSKY's wake is never on the list: its code,
+    /// `<stdlib>/job.moon`'s, never sleeps.
     fn at(&self, cost: &Cost) -> Mct {
         let (jobs, tasks) = (self.lir.jobs.len() as u64, self.lir.tasks.len() as u64);
         cost.at(|q| match q {
             Quantity::Jobs => jobs,
             Quantity::Tasks => tasks,
-            Quantity::Timers => jobs + tasks,
+            Quantity::Timers => jobs - 1 + tasks,
             Quantity::Steps => STEPS,
             Quantity::Interpreting => u64::from(self.interpreting),
         })

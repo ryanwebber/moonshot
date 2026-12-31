@@ -150,6 +150,9 @@ mod tests {
             "main.then.elapsed.entry",
             "main.then.elapsed.body",
             "main.then.elapsed.save",
+            "DSKY.start.entry",
+            "DSKY.start.body",
+            "DSKY.start.save",
         ];
         assert_eq!(names, expected);
         let point = |name: &str| &c.restart_points().iter().find(|p| p.name == name).expect("named").labels;

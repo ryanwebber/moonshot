@@ -147,7 +147,7 @@ fn the_program_must_fit_in_fixed_memory() {
     assert_eq!(
         render(&heavy_chain(1, |_| 130)),
         indoc! {"
-            error[E0819]: `s1` takes 1043 words of fixed memory, more than a bank holds
+            error[E0819]: `s1` takes 1045 words of fixed memory, more than a bank holds
              --> main.moon:2:7
               |
             2 | state s1 (a: int) {
@@ -161,13 +161,13 @@ fn the_program_must_fit_in_fixed_memory() {
     assert_eq!(
         render(&heavy_chain(110, |i| 24 + (i * 5) % 17)),
         indoc! {"
-            error[E0819]: the program's code needs at least 30469 words of fixed memory, and it has 28115
+            error[E0819]: the program's code needs at least 30712 words of fixed memory, and it has 28053
                 --> main.moon:3034:7
                  |
             3034 | state s85 (a: int) {
                  |       ^^^ `s85` is the first part that doesn't fit
                  |
-                 = note: the largest parts: `s27` 339 words, `s44` 339 words, `s78` 339 words, `s95` 339 words, `s10` 338 words, `s61` 338 words, `s3` 331 words, `s20` 331 words, `s54` 331 words, `s71` 331 words
+                 = note: the largest parts: `s27` 341 words, `s44` 341 words, `s78` 341 words, `s95` 341 words, `s10` 340 words, `s61` 340 words, `s3` 333 words, `s20` 333 words, `s54` 333 words, `s71` 333 words
 
             error: could not compile: 1 error
         "}
@@ -218,11 +218,11 @@ fn the_tables_must_fit_in_fixed_fixed() {
     assert_eq!(
         render(&text),
         indoc! {"
-            error[E0819]: too many jobs, tasks and programs: their tables take 226 words of fixed-fixed memory, and there are 101
-              --> main.moon:17:16
+            error[E0819]: too many jobs, tasks and programs: their tables take 234 words of fixed-fixed memory, and there are 88
+              --> main.moon:13:16
                |
-            17 | task T16 { sub run() { } }
-               |                ^^^ `T16` is the first that doesn't fit
+            13 | task T12 { sub run() { } }
+               |                ^^^ `T12` is the first that doesn't fit
                |
                = note: a job takes 7 words of the tables, a task 6 and a program 3
 
@@ -251,7 +251,7 @@ fn a_run_the_tc_trap_would_restart_on_is_refused() {
             3 |     @asm(effect: repeatable) CA (x);
               |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this code
               |
-              = note: the verifier found a run of 412 mct with no instruction that sets the TC Trap's flag (`TC`, `TCF`, `CS`, `DXCH`, `TS`, `XCH`), from item 3, past its 410
+              = note: the verifier found a run of 412 mct with no instruction that sets the TC Trap's flag (`TC`, `TCF`, `CS`, `DXCH`, `TS`, `XCH`), from item 5, past its 410
               = note: yaAGC restarts the AGC when 5 ms pass with no `TC`-like instruction, or with only those; the limit is 410 mct either way"}
     );
     assert!(render(&asm("XCH", 206)).contains("found a run of 415 mct of only instructions that set the TC Trap's flag"));

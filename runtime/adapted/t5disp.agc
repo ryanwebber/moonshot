@@ -15,8 +15,11 @@
 #		task, or with no task waits 100 ms as DAPIDLER did. A fresh start
 #		forgets the task (T5CLEAR).
 #
-#		The task runs in interrupt context, entered with the BBANK of its
-#		2CADR, and ends with TCF RESUME.
+#		The task runs in interrupt context, entered with the BBANK and the
+#		superbank of its 2CADR, as T3RUPT enters a task, and ends with TCF
+#		T5DONE, which puts the interrupted superbank back. A job may be in
+#		bank 40 or up when T5RUPT comes (pinball, in the DSKY job), and the
+#		task in banks 30 to 37 needs the superbank bits clear.
 #
 #		CALLING SEQUENCES (UNDER INHINT)
 #			CAF	TIME5SET	(40000 - PERIOD IN CENTISECONDS)
@@ -54,7 +57,17 @@ T5CLEAR		EQUALS	T5STOP		# AT A FRESH START.
 		EBANK=	LST1
 T5DSPADR	2CADR	T5DISP
 
-# ENTERED FROM THE T5RUPT LEAD-IN, WITH THE INTERRUPTED BBANK IN L.
+T5DONE		CA	BANKRUPT
+		EXTEND
+		WRITE	SUPERBNK
+		TCF	RESUME
+
+# ENTERED FROM THE T5RUPT LEAD-IN, WITH THE INTERRUPTED BBANK IN L, IN BANK 01: THE LEAD-IN
+# GOES BY T5ADR'S 2CADR, AND FIXED-FIXED IS FULL.
+
+		BANK	01
+		EBANK=	LST1
+		COUNT*	$$/T5
 
 T5DISP		LXCH	BANKRUPT
 		EXTEND
@@ -62,10 +75,18 @@ T5DISP		LXCH	BANKRUPT
 		CA	T5PROG
 		EXTEND
 		BZF	T5IDLE
+		CA	BANKRUPT	# THE INTERRUPTED SUPERBANK WITH ITS BBANK, AS
+		EXTEND			# T3RUPT KEEPS IT, FOR T5DONE.
+		ROR	SUPERBNK
+		TS	BANKRUPT
 		CA	T5TIME
 		TS	TIME5
 		EXTEND
 		DCA	T5PROG
+		XCH	L
+		EXTEND
+		WRITE	SUPERBNK	# THE TASK'S.
+		XCH	L
 		DTCB
 
 T5IDLE		CAF	MS100

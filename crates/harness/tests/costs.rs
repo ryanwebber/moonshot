@@ -291,7 +291,10 @@ impl Gen {
             let reset = self.dec(-reset);
             self.op("CAF", &early);
             self.op("TS", counter);
-            self.line(&wait, "CA", counter);
+            // NEWJOB read each round, for the Night Watchman: after a display, T4RUPT runs every
+            // 20 ms until the relays are written, which can take longer than its 0.64 s.
+            self.line(&wait, "CA", "NEWJOB");
+            self.op("CA", counter);
             self.op("AD", &reset);
             self.op("EXTEND", "");
             self.op("BZF", "+2");
@@ -1022,6 +1025,39 @@ fn scenarios(g: &mut Gen) {
             g.relint();
         });
     }
+    // The same two words with pinball's tick at its dearest: the lights test's 5 s and the
+    // monitor's second both run out, and each starts the DSKY job (row 2, here OTHER's).
+    g.spin_for(
+        2000,
+        Some((Probe::Rupt(Rupt::T4), "two words, lights test and monitor")),
+        30,
+        |g| {
+            g.op("INHINT", "");
+            g.op("CA", "EBANK");
+            g.op("TS", "PSAV");
+            for &(word, value) in display[0] {
+                g.set(word, value);
+            }
+            g.op("CAF", "EBANK7");
+            g.op("TS", "EBANK");
+            g.code.push_str("\t\tEBANK=\tKEYQ\n");
+            g.set("TSTCNT", 1);
+            g.set("MONSAVE", 1);
+            g.set("MONCNT", 1);
+            g.overflow("TIME4");
+            g.relint();
+        },
+    );
+    g.op("INHINT", "");
+    for word in ["TSTDUE", "MONDUE", "MONSAVE"] {
+        g.set(word, 0);
+    }
+    g.code.push_str("\t\tEBANK=\tLST1\n");
+    g.op("CA", "PSAV");
+    g.op("TS", "EBANK");
+    g.jobs_ready("ZERO");
+    g.set("NEWJOB", 0);
+    g.relint();
     g.spin(Some((Probe::Rupt(Rupt::Stub), "T6RUPT")), 8, |g| {
         g.set("TIME6", 1);
         g.op("CAF", "BIT15");
@@ -1100,13 +1136,56 @@ fn scenarios(g: &mut Gen) {
     }
     aborts(g);
 
-    // The end, with the list empty: the program ends.
+    // The DSKY job's call, made from MAIN: the lights test's end, the monitor's display with no
+    // monitor running, and each key of V06 N36 ENTR, one a call. The dsky program tests run
+    // pinball's other ways, each checked against the same bound.
+    for (variant, word, value) in [
+        ("lights test", "TSTDUE", 1),
+        ("monitor, none", "MONDUE", 1),
+        ("VERB", "KEYQ", 0o21),
+        ("V0", "KEYQ", 0o20),
+        ("V6", "KEYQ", 0o06),
+        ("NOUN", "KEYQ", 0o37),
+        ("N3", "KEYQ", 0o03),
+        ("N6", "KEYQ", 0o06),
+        ("ENTR", "KEYQ", 0o34),
+    ] {
+        g.quiet();
+        g.room(20);
+        g.op("CA", "EBANK");
+        g.op("TS", "PSAV");
+        g.op("CAF", "EBANK7");
+        g.op("TS", "EBANK");
+        g.code.push_str("\t\tEBANK=\tKEYQ\n");
+        g.set(word, value);
+        if word == "KEYQ" {
+            g.set("KEYN", 1);
+        }
+        g.call(Symbol::Pinjkey, variant, &[], &[]);
+        g.code.push_str("\t\tEBANK=\tLST1\n");
+        g.op("CA", "PSAV");
+        g.op("TS", "EBANK");
+    }
+
+    // The end, with the list empty: PINJKEY with nothing due ends MAIN, and row 2, started, ends
+    // the program at OTHER's `TC ENDOFJOB`.
     g.op("INHINT", "");
     g.clean();
     g.relint();
     g.quiet();
-    let from = g.span(Probe::Leave(Symbol::Endofjob), "", "CHJREL", &[]);
-    g.line(&from, "TC", "ENDOFJOB");
+    g.op("CAF", "BIT14");
+    g.op("TS", "J0002");
+    let from = g.span(Probe::Leave(Symbol::Pinjkey), "nothing due", "CHJREL", &[]);
+    g.spans.push(Span {
+        probe: Probe::Leave(Symbol::Endofjob),
+        variant: "",
+        after: Some(from.clone()),
+        from: "OTHER".to_owned(),
+        to: "CHJREL".to_owned(),
+        parts: &[],
+        spin: false,
+    });
+    g.line(&from, "TC", "PINJKEY");
     g.end_bank();
 }
 
@@ -1740,11 +1819,12 @@ fn program(size: Size) -> (String, Vec<Span>) {
         ("WCNT", 1),
         ("WTASK", 1),
         ("WRST", 1),
+        ("PSAV", 1),
     ] {
         writeln!(words, "{name}\t\t{}", erase(n)).unwrap();
     }
 
-    let mut tables = String::from("JOBTAB\t\tEQUALS\n");
+    let mut tables = String::from("DSKYROW\t\tDEC\t2\nJOBTAB\t\tEQUALS\n");
     for row in 1..=jobs {
         let (points, table) = if row == 1 { (2, "R0001") } else { (1, "ROTHER") };
         writeln!(
@@ -1815,7 +1895,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
     g.op("INDEX", "T3ENTRY");
     g.op("DXCH", "0");
     g.op("TCF", "TASKOVER");
-    g.line("T5TASK", "TCF", "RESUME");
+    g.line("T5TASK", "TCF", "T5DONE");
     g.line("SAVRTN", "TCF", "SWRETURN");
     scenarios(&mut g);
 
@@ -1866,10 +1946,20 @@ fn measure() -> Option<BTreeMap<Size, Vec<Measured>>> {
         }
         labels.sort_unstable();
         labels.dedup();
-        let script = labels.iter().fold(Script::to_exit(), |script, label| script.point(*label));
+        // The program's quiet() waits make it long in AGC time: past the default 10 s, the run
+        // stops short of its last spans.
+        let script = labels
+            .iter()
+            .fold(Script::to_exit().max_seconds(30.0), |script, label| script.point(*label));
         let observation: Observation = oracle
             .run(&rope, &script)
             .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
+        assert!(
+            observation.exit.is_some(),
+            "{size:?}: didn't reach EXIT in {} cycles\n(files kept in {})",
+            observation.cycles,
+            dir.keep().display()
+        );
         assert!(
             observation.restarts.is_empty(),
             "{size:?}: {:?}\n(files kept in {})",
@@ -1910,6 +2000,7 @@ enum Model {
     /// An interrupt's: its run, measured in a loop, can count a round of the loop more or less.
     /// An abort's: what it measured, staged to select nothing, with SELECTP's bound added
     /// (`an_abort_counts_its_select`). BAILOUT's: the worst of FAILREG's fills.
+    /// PINJKEY's: pinball's worst way, which the dsky program tests find; here only some of them.
     Bound,
 }
 
@@ -1922,7 +2013,7 @@ fn model(probe: Probe) -> Model {
         }
         Probe::Idle => Model::Line(Quantity::Jobs),
         Probe::Call(Symbol::Tasknext) => Model::Steps,
-        Probe::Call(Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt)
+        Probe::Call(Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt | Symbol::Pinjkey)
         | Probe::Leave(Symbol::Abtgo | Symbol::Bailout)
         | Probe::Rupt(_) => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
@@ -2327,7 +2418,8 @@ fn an_undercount_fails() {
         (Probe::Call(Symbol::Jobstop), under(1, 0, true), "Call(Jobstop): measured"),
         (
             Probe::Call(Symbol::Taskarm),
-            under(0, 1, true),
+            // Less the 10 mct its base holds for the clock's phase, which the worst case may not use.
+            under(10, 1, true),
             "Call(Taskarm) \"a pending step\" at",
         ),
         (Probe::Call(Symbol::Tasknext), under(0, 1, true), "Call(Tasknext): measured"),

@@ -103,6 +103,15 @@ extern fn $runtime::end_job() {
     label: ENDOFJOB, cost: 83mct, contexts: [job, pinball], leaves,
 }
 
+// The DSKY job's work (runtime/pinball/pinball.agc): one of what's due, the lights test's end, the
+// monitor's display or a queued key; it ends the job when nothing is. Its return is a bound, not a
+// measured worst: pinball has more ways than costs.rs runs. The worst a test has found is a key's,
+// 2863 mct, in the dsky program tests, which check every run against this bound.
+extern fn $runtime::dsky_work() {
+    label: PINJKEY, cost: { ret: 3000mct, leave: 127mct }, contexts: [job],
+    interrupts: releases, returns_or_leaves, writes: [A, L],
+}
+
 extern fn $runtime::end_task() {
     label: TASKOVER, contexts: [interrupt], leaves,
 }
@@ -271,11 +280,13 @@ extern interrupt T3RUPT {
 }
 
 // T4RUPT_PROGRAM.agc sets TIME4 for 120 ms, or 20 ms while a display goes out; the cost is a
-// 120 ms run of DSPOUT that sends a display word, then pinball's tick (PINT4) with no monitor
-// or lights test on (costs.rs measures the 20 ms passes too). A monitor's redisplay, the lights
-// test and KEYRUPT1's key (PINKEY) are not counted yet.
+// run of DSPOUT that sends a display word, then pinball's tick (PINT4) at its dearest: the lights
+// test's 5 s and the monitor's second both run out, and each starts the DSKY job (costs.rs
+// measures it and the 20 ms passes). It measures 166 mct, with the DSKY row in a program, which
+// can refuse the start; 9 more is for a row in none, whose start goes on to set its word
+// (sched.agc JOBSTRTA). Pinball's work is the DSKY job's.
 extern interrupt T4RUPT {
-    cost: 154mct, every: 2cs,
+    cost: 175mct, every: 2cs,
 }
 
 // T5DISP sets TIME5 on every run: to the program's T5 task's period, or 100 ms with none. The cost
@@ -284,10 +295,11 @@ extern interrupt T5RUPT {
     cost: 54mct, every: 10cs,
 }
 
-// T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT and RADARUPT: each only returns, and comes when
-// it comes. The cost is T6RUPT's, whose lead-in is the longest.
+// T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT and RADARUPT, which come when they come. T6RUPT's
+// run, whose lead-in is the longest, is 40 mct. KEYRUPT1 queues the key and starts the DSKY job
+// (pinball.agc): at most 70 mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 110.
 extern interrupt stub {
-    cost: 40mct,
+    cost: 110mct,
 }
 
 // TIME1, TIME3, TIME4 and TIME5 each take a cycle every centisecond, and TIME1's overflow into

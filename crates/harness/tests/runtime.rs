@@ -80,6 +80,43 @@ fn the_t5rupt_task_runs_on_after_a_restart() {
     assert!(after.len() >= 13, "{} runs after the GOJAM", after.len());
 }
 
+/// A T5RUPT task in bank 30 runs, and the job it came in on goes on, when the job was in bank 40
+/// with the superbank set (tests/runtime/t5-superbank.agc): T5DISP clears it and T5DONE puts it
+/// back.
+#[test]
+fn a_t5rupt_task_runs_in_its_bank_over_a_job_in_bank_40() {
+    let script = Script::for_seconds(0.3).point("T5TASK").point("MAIN").point("BACK40");
+    let Some(observation) = run("t5-superbank", &script) else {
+        return;
+    };
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    let at = |label: &str| -> Vec<u64> {
+        observation
+            .hits
+            .iter()
+            .filter(|hit| hit.label == label)
+            .map(|hit| hit.cycle)
+            .collect()
+    };
+    let (tasks, spins, backs) = (at("T5TASK"), at("MAIN"), at("BACK40"));
+    // Every 20 ms for 0.3 s, and a spin of about 19 ms each time round, with the start-up.
+    assert!(tasks.len() >= 13, "{} task runs", tasks.len());
+    assert!(backs.len() >= 8, "{} spins ended", backs.len());
+    let in_spin = tasks
+        .iter()
+        .filter(|&&task| {
+            spins.iter().rev().find(|&&start| start < task).is_some_and(|&start| {
+                backs.iter().any(|&back| back > task && back > start) && !backs.iter().any(|&back| back > start && back < task)
+            })
+        })
+        .count();
+    assert!(
+        in_spin * 2 >= tasks.len(),
+        "{in_spin} of {} task runs came in the spin",
+        tasks.len()
+    );
+}
+
 /// yaYUL takes a program label that the runtime already has (here Luminary's LOW2) without a fatal
 /// error, but then writes no line table, so the harness refuses it at assembly.
 #[test]
@@ -94,6 +131,20 @@ fn a_label_the_runtime_has_fails_to_assemble() {
         format!("{error:#}").contains(r#"Symbol "LOW2" (0) is duplicated."#),
         "{error:#}"
     );
+}
+
+/// Code that fills bank 02 runs on into bank 03's first words, which the runtime's constants hold,
+/// and yaYUL says only which addresses it wrote twice: the harness refuses it at assembly.
+#[test]
+fn a_full_bank_fails_to_assemble() {
+    let Ok(toolchain) = Toolchain::locate() else { return };
+    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/runtime/jobs-boot.agc"))
+        .unwrap()
+        + "\n\t\tBLOCK\t02\n\t\tSETLOC\tFFTAG4\n\t\tBANK\n"
+        + &"\t\tOCT\t0\n".repeat(200);
+    let dir = WorkDir::new("overflowed").unwrap();
+    let error = toolchain.assemble(&source, &dir, "overflowed").unwrap_err();
+    assert!(format!("{error:#}").contains("yaYUL put two words at 6000"), "{error:#}");
 }
 
 /// What an output channel holds at the end of a run: its last write, or 0 if a GOJAM (which zeroes
@@ -172,7 +223,7 @@ fn a_restart_clears_pinballs_words() {
             script
         }
     };
-    let Some(program) = Program::assemble("t5") else { return };
+    let Some(program) = Program::assemble("pinball") else { return };
     let set = program.run(&script(false)).unwrap();
     let word = |observation: &Observation, name: &str| observation.value(name).unwrap().bits();
     assert_eq!(word(&set, "VERBREG"), 21);
@@ -189,46 +240,44 @@ fn a_restart_clears_pinballs_words() {
     assert_eq!(word(&cleared, "DSPCOUNT"), !0o23 & 0o77777, "DSPCOUNT is -VD1");
 }
 
-/// Pinball's cost in the interrupt: each key's KEYRUPT1 to PINEXIT, and each T4RUPT's tick from
-/// PINT4, measured with the keys that cost most: a V35, a decimal display of three registers (V06
-/// N36's ENTER), five-digit loads and their ENTERs, and a monitor's tick (V16 N36), which also
-/// redisplays the verb and noun. docs/runtime.md
-/// section 6 quotes the worst; a change that makes it more must change the doc.
+/// Pinball's cost in the interrupts and in the DSKY job, measured with the keys that cost most: a
+/// V35, a decimal display of three registers (V06 N36's ENTER), five-digit loads and their ENTERs,
+/// and a monitor's tick (V16 N36), which also redisplays the verb and noun. In an interrupt a key
+/// only queues (KEYRUPT1 to RESUME) and a tick only counts (PINT4 to RESUME); the work is the job's,
+/// PINJKEY to PINRTN, whose bound is its runtime/interface.moon entry (3000 mct: an interrupt the
+/// job takes in a call counts here too). docs/runtime.md section 6 quotes the worst; a change that
+/// makes one more must change the doc.
 #[test]
 fn pinballs_worst_key_and_tick() {
-    const KEY_MCT: u64 = 2500;
-    const TICK_MCT: u64 = 2900;
-    let Some(program) = Program::assemble("t5") else { return };
-    let worst = |keys: &str, from: &str| {
+    const KEY_MCT: u64 = 70;
+    const TICK_MCT: u64 = 70;
+    const JOB_MCT: u64 = 3000;
+    let Some(program) = Program::assemble("pinball") else { return };
+    let worst = |keys: &str, from: &str, to: &str| {
         let script = Script::for_seconds(4.0)
             .keys(&parse_keys(keys).unwrap())
             .point(from)
-            .point("PINEXIT");
+            .point(to);
         let observation = program.run(&script).unwrap();
+        assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
         let hits = &observation.hits;
         let spans: Vec<u64> = hits
             .windows(2)
-            .filter(|w| w[0].label == from && w[1].label == "PINEXIT")
+            .filter(|w| w[0].label == from && w[1].label == to)
             .map(|w| (w[1].cycle - w[0].cycle) - (w[1].timers - w[0].timers))
             .collect();
-        assert!(!spans.is_empty(), "no {from} reached PINEXIT: {hits:?}");
+        assert!(!spans.is_empty(), "no {from} reached {to}: {hits:?}");
         spans.into_iter().max().unwrap()
     };
-    let key = ["V35E", "V06N36E", "V21N09E12345E", "V25N09E11111E22222E33333E"]
-        .map(|keys| worst(keys, "KEYRUPT1"))
-        .into_iter()
-        .max()
-        .unwrap();
-    let tick = worst("V16N36E", "PINT4");
-    eprintln!("pinball: worst key {key} MCT, worst tick {tick} MCT");
-    assert!(
-        key <= KEY_MCT,
-        "a key took {key} MCT, more than the {KEY_MCT} docs/runtime.md says"
-    );
-    assert!(
-        tick <= TICK_MCT,
-        "a tick took {tick} MCT, more than the {TICK_MCT} docs/runtime.md says"
-    );
+    let keys = ["V35E", "V06N36E", "V21N09E12345E", "V25N09E11111E22222E33333E"];
+    let worst_of = |from: &str, to: &str| keys.map(|keys| worst(keys, from, to)).into_iter().max().unwrap();
+    let key = worst_of("KEYRUPT1", "RESUME");
+    let job = worst_of("PINJKEY", "PINRTN").max(worst("V16N36E", "PINJKEY", "PINRTN"));
+    let tick = worst("V16N36E", "PINT4", "RESUME");
+    eprintln!("pinball: worst key {key} MCT and tick {tick} MCT in the interrupts, {job} MCT in the job");
+    assert!(key <= KEY_MCT, "a key took {key} MCT in KEYRUPT1, more than {KEY_MCT}");
+    assert!(tick <= TICK_MCT, "a tick took {tick} MCT in PINT4, more than {TICK_MCT}");
+    assert!(job <= JOB_MCT, "a call took {job} MCT in the DSKY job, more than {JOB_MCT}");
 }
 
 /// The latch (adapted/latch.agc): a software restart (a 1202 through BAILOUT) re-issues the
@@ -389,7 +438,7 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
         "the runtime takes switched erasable the program has: {switched:?}"
     );
     // Pinball's words are the rest of E7.
-    assert_eq!(value("VERBREG"), "E7,1715");
+    assert_eq!(value("VERBREG"), "E7,1706");
 }
 
 /// yaAGC's alarm bits in channel 077.

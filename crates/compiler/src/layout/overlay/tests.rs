@@ -473,7 +473,7 @@ sub twice(p: P) -> int {
 
 /// Each mutation's layout, which the verifier must refuse.
 /// Checks that `mutation` breaks `source`'s overlay with an error that gives `expected` as the reason
-/// two words can't share, whole: "row 2 and row 3 can run at once" isn't matched by the error that goes on
+/// two words can't share, whole: "row 3 and row 4 can run at once" isn't matched by the error that goes on
 /// ", and i5.s0 is live across a switch".
 #[track_caller]
 fn refused(source: &str, mutation: Mutation, expected: &str) {
@@ -553,17 +553,17 @@ state main () {
     refused(
         PROGRAMS,
         Mutation::JobOverJob,
-        "row 2 and row 3 can run at once, and i4.s1 is live across a switch",
+        "row 3 and row 4 can run at once, and i5.s1 is live across a switch",
     );
     refused(
         TRANSIENTS,
         Mutation::YieldLiveOverJob,
-        "row 2 and row 3 can run at once, and i5.s0 is live across a switch",
+        "row 3 and row 4 can run at once, and i5.s0 is live across a switch",
     );
     refused(
         &TRANSIENTS.replace("x + g", "x + x").replace("g = t;", ""),
         Mutation::SharedOverJob,
-        "row 2 and row 3, which calls it, can run at once, and i5.s0 is live across a switch",
+        "row 3 and row 4, which calls it, can run at once, and i6.s0 is live across a switch",
     );
     refused(
         "
