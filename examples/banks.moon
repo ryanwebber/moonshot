@@ -29,7 +29,7 @@
 // report gives what the overlay saved:
 //
 //     Checks remaining: 0 (0 removed)
-//     Erasable: 41 of 592 words, 86 before overlay (−52%): 10 in workspaces, 12 for the scheduler, 0 for vars and their working copies, 19 for tests
+//     Erasable: 24 of 592 words, 69 before overlay (−65%): 10 in workspaces, 12 for the scheduler, 0 for vars and their working copies, 2 for tests
 //       MAIN: 19 words: 10 in workspaces (states 3 of 48, subs 7 of 7), 9 for the scheduler, 0 for working copies
 //     Fixed: 1178 of 28115 words of code, in 2 banks (05 964, 06 214); 12 in bank 03 for the tables, 38 in bank 02
 //       bank 05: 964 of 1023: the fresh start 1, MAIN 883 (15 states), constants 61, CADRs 15, far pairs 4

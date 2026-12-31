@@ -44,6 +44,25 @@ pub struct Lir {
     pub globals: IndexVec<GlobalId, Global>,
 }
 
+/// The test words a program has ([`Lir::test_words`]): `ASSRTVAL`, which `$tests::exit_with`
+/// writes; `TESTW0` up to the last `$tests::set_raw` writes; `TESTEND` and `TESTFAIL`, which
+/// `goto $tests::pass` and `goto $tests::fail` write.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TestWords {
+    pub assrtval: bool,
+    /// How many of `TESTW0` to `TESTW15` from the first.
+    pub slots: u8,
+    pub end: bool,
+}
+
+impl TestWords {
+    /// The erasable words they take.
+    #[must_use]
+    pub fn words(&self) -> u32 {
+        u32::from(self.assrtval) + u32::from(self.slots) + 2 * u32::from(self.end)
+    }
+}
+
 /// A module-level `var`'s words, and its writer's working copy of them (proposal
 /// jobs-and-scheduler, 4.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,6 +365,44 @@ impl Lir {
     #[must_use]
     pub fn request_words(&self, kind: Requested) -> u8 {
         request_words(kind, self.jobs.len(), self.tasks.len())
+    }
+
+    /// The test words the program's code names, which only they are allocated for: a program
+    /// that uses no `$tests` has none.
+    #[must_use]
+    pub fn test_words(&self) -> TestWords {
+        let mut used = TestWords::default();
+        let mut name = |operand: &Operand, words: u8| match operand {
+            Operand::Runtime(agc::runtime::Symbol::Assrtval) => used.assrtval = true,
+            Operand::Runtime(agc::runtime::Symbol::Testend) => used.end = true,
+            Operand::TestWord(n) => used.slots = used.slots.max(n + words),
+            _ => {}
+        };
+        for body in self.instances.iter() {
+            for item in &body.items {
+                match item {
+                    Item::Insn { op, operand, .. } => name(operand, if op.is_double() { 2 } else { 1 }),
+                    Item::Interp(region) => {
+                        for op in &region.ops {
+                            let words = match op {
+                                Interpretive::Vload(_)
+                                | Interpretive::Dot(_)
+                                | Interpretive::Vxv(_)
+                                | Interpretive::Vad(_)
+                                | Interpretive::Vsu(_)
+                                | Interpretive::Vstore(_) => 6,
+                                _ => 2,
+                            };
+                            if let Some(operand) = op.operand() {
+                                name(operand, words);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        used
     }
 
     /// Whether interpretive code calls `VAGREE` (`RTB VAGREE`), which the program then has.

@@ -31,7 +31,7 @@
 //         examples/erasable_banks.moon:60:9 in TRACKER.start, reads `log` in place
 //         examples/erasable_banks.moon:75:9 in RECORDER.start, reads `log` in place
 //         examples/erasable_banks.moon:90:9 in SURVEYOR.start, reads `log` in place
-//     Erasable: 539 of 592 words, 899 before overlay (−13%): 480 in workspaces, 40 for the scheduler, 0 for vars and their working copies, 19 for tests
+//     Erasable: 523 of 592 words, 883 before overlay (−14%): 480 in workspaces, 40 for the scheduler, 0 for vars and their working copies, 3 for tests
 //     Switched erasable, for jobs' workspaces: E3 240 of 255 words
 //       MAIN: 10 words: 0 in workspaces, 10 for the scheduler, 0 for working copies
 //       TRACKER: 249 words: 240 in workspaces in E3 (states 240 of 280), 9 for the scheduler, 0 for working copies

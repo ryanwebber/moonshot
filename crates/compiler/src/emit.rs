@@ -271,12 +271,39 @@ pub fn emit(
         ntasks = lir.tasks.len(),
         nprogs = lir.programs.len(),
         nselw = lir.select_words(),
+        test_words = test_words(lir.test_words()),
         job_words = job_words,
         data = data,
         job_tables = job_tables,
         code = code,
         vagree = if lir.calls_vagree() { VAGREE } else { "" },
     )
+}
+
+/// The test words `used` says the program's code names, each by the label the harness reads.
+pub fn test_words(used: crate::lir::TestWords) -> String {
+    let mut out = String::new();
+    if used.assrtval {
+        line(
+            &mut out,
+            Some(agc::runtime::ASSRTVAL),
+            "ERASE\t\t# $TESTS::EXIT_WITH'S VALUE.",
+        );
+    }
+    for n in 0..used.slots {
+        let what = if n == 0 {
+            "\t\t# WHAT $TESTS::SET_RAW WRITES, A LABEL A WORD."
+        } else {
+            ""
+        };
+        line(&mut out, Some(&format!("TESTW{n}")), &format!("ERASE{what}"));
+    }
+    if used.end {
+        let [end, code] = agc::runtime::TEST_END_WORDS;
+        line(&mut out, Some(end), "ERASE\t\t# HOW $TESTS::PASS OR $TESTS::FAIL ENDED IT,");
+        line(&mut out, Some(code), "ERASE\t\t# AND FAIL'S CODE.");
+    }
+    out
 }
 
 /// The program table, which `SELECTP` and the abort read (runtime/sched/select.agc), a word a
@@ -483,7 +510,8 @@ fn line(out: &mut String, label: Option<&str>, text: &str) {
 /// the next line, parsed as code from column 1, so its first word is a label.
 const MAX_LINE: usize = 254;
 
-/// The program template [`emit`] fills: `{njobs}`, `{ntasks}`, `{nprogs}`, `{nselw}`, `{job_words}`, `{data}`,
+/// The program template [`emit`] fills: `{njobs}`, `{ntasks}`, `{nprogs}`, `{nselw}`, `{test_words}`,
+/// `{job_words}`, `{data}`,
 /// `{job_tables}` and `{code}`. The harness fills it by hand to measure the runtime's costs in the
 /// erasable and tables a compiled program has.
 pub const TEMPLATE: &str = include_str!("program.agc.in");
@@ -791,6 +819,34 @@ mod tests {
             .collect()
     }
 
+    /// A program that uses no `$tests` has no test words, and one that does has only those its
+    /// code names: the harness finds them by label in the listing.
+    #[test]
+    fn only_a_program_that_tests_has_test_words() {
+        let assembly = |body: &str| {
+            let mut sources = syntax::SourceMap::new();
+            let entry = sources.add("main.moon", format!("state main () {{ {body} }}\n"));
+            let c = crate::compile(sources, entry, crate::Options::default());
+            let text = c
+                .assembly()
+                .unwrap_or_else(|| panic!("{}", c.render_diagnostics()))
+                .to_string();
+            let labels: Vec<String> = defined_labels(&text).into_iter().map(str::to_string).collect();
+            labels
+        };
+        let names = |labels: &[String]| -> Vec<String> {
+            labels
+                .iter()
+                .filter(|l| l.starts_with("TEST") || *l == "ASSRTVAL")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(names(&assembly("done;")), Vec::<String>::new());
+        assert_eq!(names(&assembly("$tests::exit_with(value: 1); done;")), ["ASSRTVAL"]);
+        let dp = assembly("let x: dp<B20> = 3; $tests::set_raw(slot: 2, value: x); goto $tests::pass;");
+        assert_eq!(names(&dp), ["TESTW0", "TESTW1", "TESTW2", "TESTW3", "TESTEND", "TESTFAIL"]);
+    }
+
     /// A job's `on_error` changes its word of `JOBPOL` and nothing else: the code is the same
     /// under every policy.
     #[test]
@@ -864,11 +920,9 @@ mod tests {
         assert_eq!(super::address("CONSTS", 10), "CONSTS +10D");
     }
 
-    /// `Erasable::TESTS` is what the template reserves itself: every `ERASE` in it, `ERASE +N`
-    /// being N + 1 words (octal, or decimal with a `D`).
-    #[test]
-    fn the_templates_erasable_is_counted() {
-        let words: u32 = TEMPLATE
+    /// The `ERASE` words of `source`, `ERASE +N` being N + 1 words (octal, or decimal with a `D`).
+    fn erased(source: &str) -> u32 {
+        source
             .lines()
             .filter_map(|l| {
                 let mut fields = l.split('#').next()?.split_whitespace().skip_while(|f| *f != "ERASE");
@@ -881,8 +935,25 @@ mod tests {
                     },
                 })
             })
-            .sum();
-        assert_eq!(words, crate::layout::Erasable::TESTS);
+            .sum()
+    }
+
+    /// The template reserves no erasable itself: what a program has is what `Erasable` counts.
+    #[test]
+    fn the_template_reserves_no_erasable() {
+        assert_eq!(erased(TEMPLATE), 0);
+    }
+
+    /// The test words emitted are the ones `TestWords::words` counts, a label a word in order.
+    #[test]
+    fn the_test_words_are_counted() {
+        for (assrtval, slots, end) in [(false, 0, false), (true, 0, false), (false, 3, true), (true, 16, true)] {
+            let used = crate::lir::TestWords { assrtval, slots, end };
+            let text = super::test_words(used);
+            assert_eq!(erased(&text), used.words(), "{text}");
+            assert_eq!(text.contains("TESTW2\t"), slots > 2, "{text}");
+            assert_eq!(text.contains("TESTW3\t"), slots > 3, "{text}");
+        }
     }
 
     /// The harness reads FAILREG a word at a time, by name.
@@ -898,9 +969,14 @@ mod tests {
     /// harness checks against the assembled runtime.
     #[test]
     fn the_template_defines_the_programs_symbols() {
-        let source = format!("{TEMPLATE}{VAGREE}");
+        let all = crate::lir::TestWords {
+            assrtval: true,
+            slots: crate::TEST_WORDS,
+            end: true,
+        };
+        let source = format!("{TEMPLATE}{VAGREE}{}", super::test_words(all));
         let template = defined_labels(&source);
-        let erasable: Vec<&str> = TEMPLATE
+        let erasable: Vec<&str> = source
             .lines()
             .filter(|l| l.contains("ERASE"))
             .filter_map(|l| l.split_whitespace().next())

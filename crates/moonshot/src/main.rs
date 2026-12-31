@@ -30,7 +30,7 @@ branches it decided, raising alarm 03077 if the analysis was wrong: a compiler b
 workspace that aren't live there: for testing the overlay.
 
 Options for run:
-  --print SYMBOL     Print an erasable symbol's value at EXIT (repeatable; default ASSRTVAL)
+  --print SYMBOL     Print an erasable symbol's value at EXIT (repeatable; default ASSRTVAL, if it has one)
   --timeout SECONDS  Give up if EXIT isn't reached in this much AGC time (default 10)
   --keep             Keep the assembly, listing and rope, and print where they are
 
@@ -142,9 +142,6 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
 
     let input = input.context("run needs a source file")?;
-    if symbols.is_empty() {
-        symbols.push(agc::runtime::ASSRTVAL.to_string());
-    }
 
     let compilation = moonshot::compile_file(&input, options)?;
     let assembly = moonshot::assembly(&compilation)?;
@@ -154,8 +151,14 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let script = symbols
         .iter()
         .map(String::as_str)
-        .chain(agc::runtime::TEST_END_WORDS)
         .fold(Script::to_exit().max_seconds(seconds), Script::read);
+    // By default `ASSRTVAL`, if the program has it: only one that calls `$tests::exit_with` does.
+    let script = if symbols.is_empty() {
+        script.read_if_defined(agc::runtime::ASSRTVAL)
+    } else {
+        script
+    };
+    let script = agc::runtime::TEST_END_WORDS.into_iter().fold(script, Script::read_if_defined);
 
     let result = oracle.toolchain.assemble(&assembly, &dir, name).and_then(|rope| {
         let script = moonshot::timing::marked(&compilation, &rope, script).map_err(anyhow::Error::msg)?;
@@ -173,7 +176,11 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         let why = observation.why_no_exit().map_or(String::new(), |why| format!(": {why}"));
         bail!("did not reach EXIT within {seconds} s of AGC time{why}");
     };
-    for (symbol, value) in observation.symbols.iter().take(symbols.len()) {
+    let printed = observation
+        .symbols
+        .iter()
+        .filter(|(symbol, _)| !agc::runtime::TEST_END_WORDS.contains(&symbol.as_str()));
+    for (symbol, value) in printed {
         println!("{symbol} = {value}");
     }
     eprintln!("EXIT at cycle {exit}");

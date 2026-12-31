@@ -145,7 +145,9 @@ run has nothing to do. It also has what compiled code uses
 beside the runtime: `AGREE` (Luminary's `ALSIGNAG`), which makes the words of the `dp` in A and L
 agree in sign, `LIMIT`, which replaces it with the largest value of its sign (the saturated value
 of a failed or `saturate`d operation), and the test words `ASSRTVAL`, `TESTW0` to `TESTW15`, and
-`TESTEND` and `TESTFAIL` (how `$tests::pass` or `$tests::fail` ended the program). Its code and
+`TESTEND` and `TESTFAIL` (how `$tests::pass` or `$tests::fail` ended the program), each only if
+the program's code names it: `TESTW0` up to the last word `$tests::set_raw` writes, so a program
+that uses no `$tests` has none. Its code and
 constants go in the banks placement gives them (section 2); `EXIT`, `AGREE` and `LIMIT` in bank 02.
 `crates/agc/src/runtime.rs` lists the symbols compiled code may name (`agc::runtime::Symbol`), and
 the harness checks them against the runtime's listing and the interface.

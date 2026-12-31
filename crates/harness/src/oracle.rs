@@ -51,6 +51,9 @@ pub struct Script {
     pub points: Vec<String>,
     /// Erasables read when the run ends.
     pub symbols: Vec<String>,
+    /// Erasables read when the run ends if the rope has them ([`Rope::defines`]): the test
+    /// words, which a program has only if its code names them.
+    pub if_defined: Vec<String>,
     /// Restarts and inputs, each at a point or a cycle.
     pub events: Vec<Event>,
     /// Whether to record every instruction the run executes, in [`Observation::trace`]: for a
@@ -77,6 +80,7 @@ impl Script {
             max_cycles: cycles(seconds),
             points: Vec::new(),
             symbols: Vec::new(),
+            if_defined: Vec::new(),
             events: Vec::new(),
             trace: false,
             marks: None,
@@ -85,6 +89,12 @@ impl Script {
 
     pub fn read(mut self, symbol: impl Into<String>) -> Self {
         self.symbols.push(symbol.into());
+        self
+    }
+
+    /// Reads `symbol` at the end if the rope defines it.
+    pub fn read_if_defined(mut self, symbol: impl Into<String>) -> Self {
+        self.if_defined.push(symbol.into());
         self
     }
 
@@ -280,10 +290,13 @@ impl Observation {
     }
 
     /// How the program ended through a test state, from the [`TEST_END_WORDS`] the script read:
-    /// `None` if it didn't.
+    /// `None` if it didn't, or if the program has no test state and so no such words.
     pub fn test_end(&self) -> Result<Option<TestEnd>, String> {
-        let [end, code] = TEST_END_WORDS.map(|symbol| self.value(symbol).ok_or(format!("{symbol} wasn't read")));
-        TestEnd::from_words([end?.bits(), code?.bits()])
+        match TEST_END_WORDS.map(|symbol| self.value(symbol)) {
+            [Some(end), Some(code)] => TestEnd::from_words([end.bits(), code.bits()]),
+            [None, None] => Ok(None),
+            _ => Err(format!("only one of {TEST_END_WORDS:?} was read")),
+        }
     }
 
     /// Why a run that didn't reach `EXIT` may not have, when its words say: a test that ended in
@@ -374,7 +387,9 @@ impl Oracle for YaAgc {
             .file_name()
             .and_then(|name| name.to_str())
             .expect("an I/O log has a name");
-        let (mut observation, answer) = run_script(&mut debugger, script, &format!("reset {name}"))
+        let mut reads = script.symbols.clone();
+        reads.extend(script.if_defined.iter().filter(|symbol| rope.defines(symbol)).cloned());
+        let (mut observation, answer) = run_script(&mut debugger, script, &reads, &format!("reset {name}"))
             .map_err(|e| anyhow::anyhow!("{e:#}\nTranscript:\n{}", debugger.transcript()))?;
         observation.transcript = debugger.take_transcript();
         if !answer.contains("Reset.") {
@@ -443,7 +458,7 @@ impl std::fmt::Debug for Idle {
 ///
 /// Commands go in batches, one a stop: what to do at it, the next stop cycle, `cont` and
 /// `info cycles`. A round trip to yaAGC costs more than most of the commands in it.
-fn run_script(debugger: &mut Debugger, script: &Script, last: &str) -> anyhow::Result<(Observation, String)> {
+fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last: &str) -> anyhow::Result<(Observation, String)> {
     let mut observation = Observation::default();
     let mut batch = Batch::default();
 
@@ -572,13 +587,13 @@ fn run_script(debugger: &mut Debugger, script: &Script, last: &str) -> anyhow::R
     // What the last stop did, then the reads and `last`, in one batch.
     let mut batch = finish;
     let reads = batch.commands.len();
-    for symbol in &script.symbols {
+    for symbol in symbols {
         batch.push(format!("print {symbol}"), "");
     }
     batch.push(last.to_string(), "");
     let mut answers = batch.send(debugger)?;
     let last = answers.pop().expect("the last command answers");
-    for (symbol, answer) in script.symbols.iter().zip(&answers[reads..]) {
+    for (symbol, answer) in symbols.iter().zip(&answers[reads..]) {
         let text = answer.trim().strip_prefix("$1 = ").unwrap_or("");
         let word =
             Word::parse_octal(text).map_err(|_| anyhow::anyhow!("can't read {symbol}: yaAGC answered {:?}", answer.trim()))?;

@@ -47,8 +47,8 @@ pub const TASK_WORDS: u32 = 5;
 /// order the template allocates it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Erasable {
-    /// The template's words for tests: `ASSRTVAL`, `TESTW0` to `TESTW15`, `TESTEND` and
-    /// `TESTFAIL`.
+    /// The test words the program's code names ([`Lir::test_words`]): none in a program that
+    /// uses no `$tests`.
     pub tests: u32,
     /// The scheduler's words: each job's resume word, save-pending word, restart count, slot and
     /// staged requests, each task's timer entry, the tasks' staged requests, the interrupt
@@ -114,15 +114,13 @@ pub struct ProgramErasable {
 }
 
 impl Erasable {
-    /// The template's test words (program.agc.in; a test below checks the count).
-    pub const TESTS: u32 = 19;
     /// The words there are.
     pub const AVAILABLE: u32 = (agc::runtime::PROGRAM_ERASABLE.end - agc::runtime::PROGRAM_ERASABLE.start) as u32;
 
     #[must_use]
     pub fn of(lir: &Lir, frames: &Frames) -> Self {
         Erasable {
-            tests: Self::TESTS,
+            tests: lir.test_words().words(),
             scheduler: 1
                 + 2 * u32::try_from(lir.select_words()).expect("a few words")
                 + Self::by_root(lir, frames).iter().map(|root| root.scheduler).sum::<u32>(),

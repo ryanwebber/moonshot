@@ -327,13 +327,15 @@ impl TestPlan {
                 .iter()
                 .map(|(symbol, _)| symbol.as_str())
                 .chain(FAILREG_WORDS)
-                .chain(TEST_END_WORDS)
                 .fold(Script::to_exit(), Script::read),
-            Expectation::Pass => FAILREG_WORDS
-                .into_iter()
-                .chain(TEST_END_WORDS)
-                .fold(Script::to_exit(), Script::read),
+            Expectation::Pass => FAILREG_WORDS.into_iter().fold(Script::to_exit(), Script::read),
             Expectation::Timeout { seconds } => Script::to_exit().max_seconds(*seconds),
+        };
+        // A program has the test words only if its code names them: one with no test state has
+        // no `TESTEND`, and ended without one.
+        let script = match &self.expectation {
+            Expectation::Values(_) | Expectation::Pass => TEST_END_WORDS.into_iter().fold(script, Script::read_if_defined),
+            Expectation::Errors(_) | Expectation::Timeout { .. } => script,
         };
         let script = if self.lamps.is_some() { script.read(LIGHTS) } else { script };
         let script = self.inputs.iter().fold(script.keys(&self.keys), |script, input| {
@@ -887,9 +889,13 @@ mod tests {
         assert_eq!(values.check_run(&observe(None)), Ok(()));
         assert_eq!(values.check_run(&observe(Some(TestEnd::Pass))), Ok(()));
         assert!(values.check_run(&observe(fail)).unwrap_err().contains("code: 3"));
+        // A program with no test state has no `TESTEND` to read, and ended without one.
         let mut o = observe(None);
-        o.symbols.retain(|(s, _)| s != "TESTFAIL");
-        assert!(values.check_run(&o).unwrap_err().contains("TESTFAIL wasn't read"));
+        o.symbols.retain(|(s, _)| !TEST_END_WORDS.contains(&s.as_str()));
+        assert_eq!(values.check_run(&o), Ok(()));
+        assert!(pass.check_run(&o).unwrap_err().contains("ended without `goto $tests::pass`"));
+        o.symbols.push(("TESTEND".to_string(), Word::from_bits(0)));
+        assert!(values.check_run(&o).unwrap_err().contains("only one of"));
         // A run that passed but never reached EXIT says why it may not have.
         let o = Observation {
             exit: None,

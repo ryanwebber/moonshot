@@ -144,6 +144,21 @@ pub struct Rope {
 }
 
 impl Rope {
+    /// Whether the listing's symbol table defines `symbol`.
+    #[must_use]
+    pub fn defines(&self, symbol: &str) -> bool {
+        let Some(at) = self.listing.find("Symbol Table") else {
+            return false;
+        };
+        let mut words = self.listing[at..].split_whitespace();
+        let mut last = "";
+        words.any(|word| {
+            let found = word == symbol && last.ends_with(':');
+            last = word;
+            found
+        })
+    }
+
     /// The words of each fixed bank in use, from the listing's "Usage Table for Fixed-Memory
     /// Banks": every bank, in order, the bugger word yaYUL adds after a bank's last word counted.
     #[must_use]

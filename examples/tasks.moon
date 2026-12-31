@@ -39,7 +39,7 @@
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
 //         examples/tasks.moon:75:5 in main
-//     Erasable: 69 of 592 words, 77 before overlay (−10%): 15 in workspaces, 29 for the scheduler, 6 for vars and their working copies, 19 for tests
+//     Erasable: 54 of 592 words, 62 before overlay (−13%): 15 in workspaces, 29 for the scheduler, 6 for vars and their working copies, 4 for tests
 //       MAIN: 26 words: 11 in workspaces (states 11 of 15, subs 2 of 2), 15 for the scheduler, 0 for working copies
 //       tasks (SAMPLE, MARK): 18 words: 4 in workspaces (runs 4 of 6), 11 for the scheduler, 3 for working copies
 //     Fixed: 510 of 28115 words of code, in 1 bank (05 510); 24 in bank 03 for the tables, 38 in bank 02

@@ -44,7 +44,7 @@
 //       wait:
 //         examples/programs.moon:71:9 in BRAKING.descend
 //         examples/programs.moon:85:9 in APPROACH.step, reads `h` in place
-//     Erasable: 75 of 592 words, 89 before overlay (−16%): 12 in workspaces, 42 for the scheduler, 2 for vars and their working copies, 19 for tests
+//     Erasable: 59 of 592 words, 73 before overlay (−19%): 12 in workspaces, 42 for the scheduler, 2 for vars and their working copies, 3 for tests
 //       MAIN: 11 words: 1 in workspaces (states 1 of 1), 10 for the scheduler, 0 for working copies
 //       BRAKING: 21 words: 10 in workspaces (states 10 of 11, subs 1 of 1), 10 for the scheduler, 1 for working copies
 //       APPROACH: 17 words: 8 in workspaces (states 8 of 10), 9 for the scheduler, 0 for working copies

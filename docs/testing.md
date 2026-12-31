@@ -143,7 +143,8 @@ them first. A run that went to `$tests::pass` and timed out says so, in the test
 `EXIT`. For numbers that aren't `int`s, `$tests::set_raw(slot: n, value: e)` stores the words
 of `e` (one for an `sp`, two for a `dp`, upper first) in the test words `TESTW0` to `TESTW15`
 from `TESTWn` on, and `// expect: TESTWn = N` reads each word as a signed integer: a value's raw
-units, not the value. A `dp`'s words agree in sign, but its upper word can be −0 or +0 for a
+units, not the value. A program has only the test words its code names (`TESTW0` up to the last
+one `set_raw` writes), and the harness reads each by its label. A `dp`'s words agree in sign, but its upper word can be −0 or +0 for a
 small negative value, so a test that doesn't know which compares the decoded value.
 
 ## Restart sweeps

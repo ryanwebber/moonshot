@@ -37,7 +37,7 @@
 //       wait:
 //         examples/jobs.moon:69:13 in GUIDANCE.descend, reads `step` in place
 //         examples/jobs.moon:84:13 in DISPLAY.show
-//     Erasable: 76 of 592 words, 78 before overlay (−3%): 22 in workspaces, 31 for the scheduler, 4 for vars and their working copies, 19 for tests
+//     Erasable: 59 of 592 words, 61 before overlay (−3%): 22 in workspaces, 31 for the scheduler, 4 for vars and their working copies, 2 for tests
 //       MAIN: 10 words: 0 in workspaces, 10 for the scheduler, 0 for working copies
 //       GUIDANCE: 23 words: 12 in workspaces (states 12 of 13), 9 for the scheduler, 2 for working copies
 //       DISPLAY: 19 words: 10 in workspaces (states 10 of 10, subs 1 of 1), 9 for the scheduler, 0 for working copies
