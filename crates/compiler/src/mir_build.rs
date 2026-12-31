@@ -1303,6 +1303,7 @@ impl Builder<'_> {
                 Rvalue::Length(self.value(operand))
             }
             ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
+            ExprKind::Unary { op: UnOp::Unit, operand } => Rvalue::Direction(self.value(operand)),
             ExprKind::Now => Rvalue::Now,
             ExprKind::Global(g) => Rvalue::Global(*g),
             ExprKind::Mul { lhs, rhs } => {
@@ -1408,9 +1409,14 @@ impl Builder<'_> {
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
         // Arithmetic on a `vec` is on each component, but for a copy, a read of a `var`, a
-        // cross product and what the interpreter does on the whole vector.
+        // cross product, a unit vector and what the interpreter does on the whole vector.
         match self.types.get(e.ty) {
-            Ty::Vec(c) if !matches!(rv, Rvalue::Use(_) | Rvalue::Global(_) | Rvalue::VecProduct { .. }) => {
+            Ty::Vec(c)
+                if !matches!(
+                    rv,
+                    Rvalue::Use(_) | Rvalue::Global(_) | Rvalue::VecProduct { .. } | Rvalue::Direction(_)
+                ) =>
+            {
                 match self.whole_vector(&rv, c) {
                     Some(rv) => self.push(Stmt::Assign { dst, rv, span }),
                     None => self.per_component(dst, c, &rv, span),

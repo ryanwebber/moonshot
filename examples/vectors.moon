@@ -14,8 +14,9 @@
 // which rounds each component. `dot(a, b)` is the dot product, a `dp` at the sum of their scales, from the
 // interpreter's `DOT`, and `cross(a, b)` the cross product, a `vec<dp>` at the same scale, from
 // its `VXV`. `abs(v)` of a vector is its length, a `dp` at the vector's scale, from the
-// interpreter's `ABVAL`, the square root of the sum of the squares. All three are checked: an
-// overflow fails (`saturate` doesn't apply to them).
+// interpreter's `ABVAL`, the square root of the sum of the squares, and `unit(v)` its direction,
+// a dimensionless `vec<dp<B1>>`, from its `UNIT`. All four are checked: an overflow fails, and so
+// does `unit` of a zero vector (`saturate` doesn't apply to them).
 
 type Position = vec<sp<B14, m>>;        // each component SCALED AT B14: +-16 km in whole metres
 type Velocity = vec<sp<B9, m/s>>;       // each SCALED AT B9
@@ -67,6 +68,11 @@ state main () {
     let climb: Velocity = [-12.0m/s, 4.0m/s, -3.0m/s];
     if abs(climb) != 13.0m/s {
         alarm(0o6);
+    }
+    // Which way: -12/13, 4/13 and -3/13, dimensionless, each within a few units of its last bit.
+    let heading = unit(climb);
+    if heading[0] < -~0.9231 or heading[0] > -~0.9230 or heading[2] > -~0.2307 {
+        alarm(0o7);
     }
 
     // A vector divided by a number, component by component.

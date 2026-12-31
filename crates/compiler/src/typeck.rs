@@ -788,6 +788,10 @@ impl Checker<'_> {
             }
             ExprKind::Global(g) => self.typed(ExprKind::Global(g), self.globals[g].1, span),
             ExprKind::Call { callee, args } => self.call(callee, args, span),
+            ExprKind::Unary { op: UnOp::Unit, operand } => {
+                let operand = self.value(*operand, Hint::Factor);
+                self.unit(operand, span)
+            }
             ExprKind::Unary {
                 op: op @ (UnOp::Neg | UnOp::Abs),
                 operand,
@@ -1430,6 +1434,38 @@ impl Checker<'_> {
         Expr {
             kind: ExprKind::Unary { op, operand },
             ty,
+            span,
+        }
+    }
+
+    /// `unit(v)`: the direction of a `vec`, a dimensionless `vec<dp<B1>>` (semantics 3.4), on
+    /// the interpreter's `UNIT`, which takes a `vec<dp>`: a `vec<sp>` is widened to one.
+    fn unit(&mut self, operand: Expr, span: Span) -> Expr {
+        let (num, vector) = match self.operand_lanes(&operand, "unit") {
+            Ok(lanes) => lanes,
+            Err(reported) => return error_expr(reported, span),
+        };
+        if !vector {
+            let reported = self.error(Diagnostic::error(
+                Code::TypeMismatch,
+                "`unit` takes a `vec`",
+                operand.span,
+                "a number",
+            ));
+            return error_expr(reported, span);
+        }
+        let to = self.lanes_ty(Num::new(arith::Ty::dp(num.repr.scale), num.unit), true);
+        let operand = if operand.ty == to {
+            operand
+        } else {
+            self.widened(operand, to)
+        };
+        Expr {
+            kind: ExprKind::Unary {
+                op: UnOp::Unit,
+                operand: Box::new(operand),
+            },
+            ty: self.lanes_ty(Num::new(arith::Ty::dp(arith::Scale::new(1)), Unit::NONE), true),
             span,
         }
     }

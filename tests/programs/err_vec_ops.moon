@@ -12,6 +12,8 @@
 // expect-error: error[E0601]: `saturate` has nothing to saturate
 // expect-error: error[E0601]: `saturate` has nothing to saturate
 // expect-error: error[E0601]: `saturate` has nothing to saturate
+// expect-error: error[E0110]: `unit` takes a `vec`
+// expect-error: error[E0601]: `saturate` has nothing to saturate
 state main () {
     let v: vec<sp<B3>> = [1.0, 2.0, 3.0];
     let s: sp<B3> = 1.0;
@@ -29,5 +31,7 @@ state main () {
     let m = saturate(dot(v, v));
     let n = saturate(cross(v, v));
     let o = saturate(abs(v));
+    let p = unit(s);
+    let q = saturate(unit(v));
     done;
 }

@@ -690,6 +690,9 @@ pub enum Interpretive {
     /// `ABVAL`: the length of the vector in MPAC (`agc::interp::abval`), `dp` mode. It takes no
     /// operand. A sum of squares that overflows sets OVFIND.
     Abval,
+    /// `UNIT`: the unit vector of the vector in MPAC (`agc::interp::unit`), vector mode. It takes
+    /// no operand. A sum of squares that overflows, or a root too small, sets OVFIND.
+    Unit,
     /// `RTB`: a basic routine of the program's, which returns to the next op. Only `VAGREE`,
     /// which makes the words of each of MPAC's three `dp`s agree in sign.
     Rtb(Operand),
@@ -716,7 +719,7 @@ impl Interpretive {
             | Interpretive::Rtb(x)
             | Interpretive::Store(x)
             | Interpretive::Vstore(x) => x,
-            Interpretive::Abval => return None,
+            Interpretive::Abval | Interpretive::Unit => return None,
         })
     }
 
@@ -740,6 +743,7 @@ impl Interpretive {
             Interpretive::Vsu(_) => "VSU",
             Interpretive::Vxsc(_) => "VXSC",
             Interpretive::Abval => "ABVAL",
+            Interpretive::Unit => "UNIT",
             Interpretive::Rtb(_) => "RTB",
             Interpretive::Store(_) | Interpretive::Vstore(_) => "STORE",
         }
@@ -760,6 +764,7 @@ impl Interpretive {
             Interpretive::Vsu(_) => cost::VSU,
             Interpretive::Vxsc(_) => cost::VXSC,
             Interpretive::Abval => cost::ABVAL,
+            Interpretive::Unit => cost::UNIT,
             Interpretive::Rtb(Operand::Runtime(agc::runtime::Symbol::Vagree)) => cost::VAGREE,
             Interpretive::Rtb(x) => unreachable!("an `RTB` to {x}, which isn't VAGREE"),
             Interpretive::Store(_) => cost::STORE,

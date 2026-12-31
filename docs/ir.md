@@ -203,7 +203,8 @@ enum ExprKind {
   dividing by a number and `as` work component by component, with the same rules as on one
   number; both sides of `+` and `-` are vecs or neither is (E0110). MIR splits them into one
   statement a component, so a `vec<dp>` product or quotient by a `dp` is three interpretive
-  regions. `abs` of a vec is its length (`Rvalue::Length`). Not yet: `==`, a vec times a vec,
+  regions. `abs` of a vec is its length (`Rvalue::Length`), and `unit(v)` its direction
+  (`Rvalue::Direction`), both on the whole vector. Not yet: `==`, a vec times a vec,
   dividing by a vec (E0110), and an index that isn't a constant, which waits for ranged types.
 - A job's name, where a value is wanted, is `ExprKind::Job`, of type `Job`. Only a `const`, a
   `let`, a parameter or an argument holds one: a `var`, a record field, an `Option`'s payload or a
@@ -824,6 +825,12 @@ word of ±0 takes the lower one's sign); dividing, comparing and narrowing rely 
   in place or copied as for `dot`. `ABVAL` needs each component's words to agree, zeros too: a
   lower word of the other sign's zero (a widened negative `sp`'s +0) leaves -0 in the middle of
   the squares' sum, and SQRT's root is then thousands of units off.
+- **`Direction`**, `unit(v)`, is `VLOAD`, `UNIT`, `RTB VAGREE`, `STORE`, read in place or
+  copied as for `dot`: a zero component keeps the lower word VECAGREE left it, which may be the
+  other zero. The runtime's `UNIT` has one change from Luminary's: SMALL, for a vector whose
+  squares' upper two words are zero, agrees each component after shifting it left 14, as
+  UNITDV's `DCS` would otherwise make a -0 lower word under a positive upper one, which yaAGC's
+  `DV` misreads by 2^14.
 - **`VecArith`** is a whole-vector op: `Add` and `Sub` are `VLOAD`, `VAD` or `VSU`, `STORE`, and
   `Scale` is `VLOAD`, `VXSC`, `STORE`. Each region ends `RTB VAGREE` before the `STORE` when its
   result's words may disagree (a sum, `cross`): the template's VAGREE, in bank 02 only in a
@@ -854,6 +861,8 @@ when A is ±0) in both words, and the store takes what it needs.
   products' sum or of the whole (03001): the code clears it and saturates by its sign.
 - **`Length`** fails on OVFIND, which `ABVAL` sets when the squares' sum overflows (03001): the
   code clears it and saturates to the largest `dp`.
+- **`Direction`** fails on OVFIND, which `UNIT` sets when the squares' sum overflows or the root
+  is too small to divide by (03001): the code clears it and zeroes the result.
 - **`cross`** fails on OVFIND, which `VXV` sets when a component overflows (03001): the code
   clears it and keeps what `VXV` left.
 - **A `vec<dp>` `+` or `-`** fails on OVFIND the same way, keeping what `VAD` or `VSU` left;

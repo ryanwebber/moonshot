@@ -588,6 +588,12 @@ impl<'a> Analysis<'a> {
                 }
                 .clamped(full)
             }
+            // UNIT fails on a zero vector, so on any vec whose lanes' ranges hold 0: it's always
+            // kept. Each component is within [-1, 1] at B1.
+            Rvalue::Direction(_) => {
+                found(Check::Overflow, Guard::Checked, Outcome::Kept(Doubt::Reached));
+                full
+            }
             // VAD and VSU overflow if a component does, which each lane's declared range bounds.
             // VXSC's products at the sum of the scales never do.
             Rvalue::VecArith { op, l, r } => {
@@ -913,6 +919,7 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
         Rvalue::Div { guard, .. } => vec![(Check::DivideByZero, guard), (Check::Quotient, guard)],
         Rvalue::VecProduct { .. }
         | Rvalue::Length(_)
+        | Rvalue::Direction(_)
         | Rvalue::VecArith {
             op: VecArith::Add | VecArith::Sub,
             ..

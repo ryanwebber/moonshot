@@ -222,6 +222,10 @@ impl Body {
             Stmt::Assign {
                 rv: Rvalue::Length(_), ..
             } => Some("`abs` of a `vec`"),
+            Stmt::Assign {
+                rv: Rvalue::Direction(_),
+                ..
+            } => Some("`unit`"),
             _ => None,
         }
     }
@@ -619,6 +623,11 @@ pub enum Rvalue {
     /// (`agc::interp::abval`), within `agc::interp::ABS_ERROR` of the exact length. It overflows
     /// if the sum of the components' squares does.
     Length(Operand),
+    /// `unit(v)`, the direction of a `vec<dp>`: a dimensionless `vec<dp<B1>>`, on the
+    /// interpreter's `UNIT` (`agc::interp::unit`). It fails as an overflow if the sum of the
+    /// components' squares overflows, or is too small for a root (a zero vector, or one within a
+    /// few units of it), and the result is then a zero vector.
+    Direction(Operand),
     /// A whole `vec<dp>` on the interpreter. `Add` and `Sub` are a checked sum or difference
     /// of two `vec<dp>`s of the result's type, whose lanes have no declared range: `VAD` or
     /// `VSU`, overflowing if a component does, and leaving that component wrapped (`DAS`'s).
@@ -699,6 +708,7 @@ impl Rvalue {
             Rvalue::VecProduct { op, l, r } => Rvalue::VecProduct { op, l: f(l), r: f(r) },
             Rvalue::VecArith { op, l, r } => Rvalue::VecArith { op, l: f(l), r: f(r) },
             Rvalue::Length(v) => Rvalue::Length(f(v)),
+            Rvalue::Direction(v) => Rvalue::Direction(f(v)),
             Rvalue::Div { l, r, guard } => Rvalue::Div { l: f(l), r: f(r), guard },
             Rvalue::Convert { value, guard } => Rvalue::Convert { value: f(value), guard },
         }
@@ -1167,6 +1177,7 @@ impl Mir {
                 Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op, Some(names))),
                 Rvalue::Abs(op) => format!("{dst} = abs {}", operand_text(op, Some(names))),
                 Rvalue::Length(op) => format!("{dst} = length {}", operand_text(op, Some(names))),
+                Rvalue::Direction(op) => format!("{dst} = unit {}", operand_text(op, Some(names))),
                 Rvalue::Now => format!("{dst} = $clock::now"),
                 Rvalue::Global(g) => format!("{dst} = {}", interner.get(self.globals[*g].name)),
                 Rvalue::Binary { op, mode, l, r } => {
@@ -1651,6 +1662,19 @@ impl BodyVerifier<'_> {
                 };
                 if lane.is_none() || want.num() != lane {
                     return Err(format!("the length into {dst} has the wrong type"));
+                }
+            }
+            Rvalue::Direction(v) => {
+                let double = match self.operand(v)? {
+                    Ty::Vec(lane) => self.types.get(lane).num().is_some_and(|t| t.precision == Precision::Double),
+                    _ => false,
+                };
+                let unit = match want {
+                    Ty::Vec(lane) => self.types.get(lane).num() == Some(agc::arith::Ty::dp(agc::arith::Scale::new(1))),
+                    _ => false,
+                };
+                if !double || !unit {
+                    return Err(format!("the unit vector into {dst} has the wrong type"));
                 }
             }
             Rvalue::VecArith { op, l, r } => {

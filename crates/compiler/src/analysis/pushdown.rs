@@ -71,6 +71,7 @@ pub fn step(op: &Interpretive, mode: Option<Mode>) -> (Step, Option<Mode>) {
         Interpretive::Store(_) | Interpretive::Vstore(_) | Interpretive::Rtb(_) => (Step::Keep, mode),
         // A unary op: it works on MPAC, and takes no address to omit.
         Interpretive::Abval => (Step::Keep, Some(Mode::Double)),
+        Interpretive::Unit => (Step::Keep, Some(Mode::Vector)),
     }
 }
 

@@ -956,6 +956,8 @@ pub enum UnOp {
     Neg,
     /// `abs(x)`, on a number.
     Abs,
+    /// `unit(v)`, on a `vec`: its direction, on the interpreter's `UNIT`.
+    Unit,
     /// `not b`, on a `bool`.
     Not,
 }
@@ -1063,6 +1065,7 @@ impl UnOp {
             UnOp::Neg => "-",
             UnOp::Not => "not ",
             UnOp::Abs => "abs",
+            UnOp::Unit => "unit",
         }
     }
 }
@@ -1513,8 +1516,12 @@ impl Dumper<'_> {
                 let _ = write!(self.out, "{callee} {}", self.hir.qualified_name(*callee, self.interner));
                 self.args(*callee, args);
             }
-            ExprKind::Unary { op: UnOp::Abs, operand } => {
-                self.out.push_str("abs(");
+            ExprKind::Unary {
+                op: op @ (UnOp::Abs | UnOp::Unit),
+                operand,
+            } => {
+                self.out.push_str(op.symbol());
+                self.out.push('(');
                 self.expr(operand);
                 self.out.push(')');
             }
@@ -2172,11 +2179,21 @@ impl Verifier<'_> {
                 }
                 self.expr(f, operand)
             }
+            // `unit` of a `vec<dp>` is a dimensionless `vec<dp<B1>>`.
+            ExprKind::Unary { op: UnOp::Unit, operand } => {
+                let (lane, vector) = lanes(operand)?;
+                let unit = agc::arith::Ty::dp(Scale::new(1));
+                if !vector || lane.precision != Precision::Double || self.lanes(e.ty) != Some((unit, true)) {
+                    return Err("`unit` has the wrong types".to_string());
+                }
+                self.expr(f, operand)
+            }
             ExprKind::Unary { op, operand } => {
                 let fits = match op {
                     UnOp::Neg => self.lanes(operand.ty).is_some(),
                     UnOp::Abs => self.num(operand.ty).is_some(),
                     UnOp::Not => operand.ty == TyId::BOOL,
+                    UnOp::Unit => unreachable!("matched above"),
                 };
                 if !fits || operand.ty != e.ty {
                     return Err(format!("`{}` has the wrong types", op.symbol().trim()));

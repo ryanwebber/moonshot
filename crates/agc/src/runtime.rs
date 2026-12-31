@@ -334,7 +334,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [990, 530, 968, 922, 1021];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 530, 968, 922, 1021];
 
 /// The bank pinball's code is in (runtime/pinball/pinball.agc), and the words of it it takes. It
 /// needs the superbank bit, so it is in no program's banks.

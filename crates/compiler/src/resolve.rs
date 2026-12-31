@@ -3468,6 +3468,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let Some(Def::Fn(callee)) = def else {
             let intrinsic = match (path.module.as_ref().map(|m| m.name.as_str()), path.name.name.as_str()) {
                 (None, "abs") => Some(Intrinsic::Abs),
+                (None, "unit") => Some(Intrinsic::Unit),
                 (None, "dot") => Some(Intrinsic::VecProduct(VecProduct::Dot)),
                 (None, "cross") => Some(Intrinsic::VecProduct(VecProduct::Cross)),
                 (None, "saturate") => Some(Intrinsic::Saturate),
@@ -4417,6 +4418,13 @@ impl<'ast> Resolver<'_, 'ast> {
                 },
                 Err(reported) => ExprKind::Error(reported),
             },
+            Intrinsic::Unit => match self.only_arg(scope, "unit", "v", args, span) {
+                Ok(operand) => ExprKind::Unary {
+                    op: UnOp::Unit,
+                    operand: Box::new(operand),
+                },
+                Err(reported) => ExprKind::Error(reported),
+            },
             Intrinsic::VecProduct(op) => {
                 let name = op.name();
                 let wrong = match args {
@@ -4978,6 +4986,8 @@ impl TestState {
 enum Intrinsic {
     /// `abs(x)`.
     Abs,
+    /// `unit(v)`.
+    Unit,
     /// `dot(a, b)` or `cross(a, b)`.
     VecProduct(VecProduct),
     /// `saturate(e)`: `e`'s outermost operation saturates.

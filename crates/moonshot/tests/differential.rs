@@ -12,10 +12,10 @@
 //! states the model's answer: if the model is what's wrong, fix it and save the program again.
 //!
 //! `dot_programs_match_the_model`, `cross_programs_match_the_model`,
-//! `vec_sum_programs_match_the_model`, `vec_scale_programs_match_the_model` and
-//! `abs_programs_match_the_model` do the same for `dot`, `cross`, `+` and `-`, times a `dp`, and
-//! `abs`, of random vectors, which the generator doesn't make, against `agc::interp::dot`,
-//! `vxv`, `vad`, `vxsc` and `abval`.
+//! `vec_sum_programs_match_the_model`, `vec_scale_programs_match_the_model`,
+//! `abs_programs_match_the_model` and `unit_programs_match_the_model` do the same for `dot`,
+//! `cross`, `+` and `-`, times a `dp`, `abs` and `unit`, of random vectors, which the generator
+//! doesn't make, against `agc::interp::dot`, `vxv`, `vad`, `vxsc`, `abval` and `unit`.
 
 mod common;
 
@@ -186,6 +186,13 @@ fn abs_programs_match_the_model() {
     vec_programs_match_the_model(VecProduct::Abs);
 }
 
+/// `unit(v)` of a random vector, against `agc::interp::unit` of its words widened: each
+/// component at B1, or a zero vector and an overflow alarm when `UNIT` sets OVFIND.
+#[test]
+fn unit_programs_match_the_model() {
+    vec_programs_match_the_model(VecProduct::Unit);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VecProduct {
     Dot,
@@ -193,6 +200,7 @@ enum VecProduct {
     Sum,
     Scale,
     Abs,
+    Unit,
 }
 
 impl VecProduct {
@@ -203,6 +211,7 @@ impl VecProduct {
             VecProduct::Sum => "vec_sum",
             VecProduct::Scale => "vec_scale",
             VecProduct::Abs => "abs",
+            VecProduct::Unit => "unit",
         }
     }
 }
@@ -226,8 +235,8 @@ fn vec_programs_match_the_model(op: VecProduct) {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// A program of `dot`, `cross`, sum, scale or `abs` cases, each result's `dp`s in the test words:
-/// eight `dot`s or `abs`s, or two of the others.
+/// A program of `dot`, `cross`, sum, scale, `abs` or `unit` cases, each result's `dp`s in the
+/// test words: eight `dot`s or `abs`s, or two of the others.
 fn vec_program(op: VecProduct, seed: u64) -> String {
     let mut rng = Rng::new(seed);
     let (mut lets, mut stores, mut expects, mut faults) = (String::new(), String::new(), String::new(), Vec::new());
@@ -240,11 +249,13 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
     };
     let width = match op {
         VecProduct::Dot | VecProduct::Abs => 2,
-        VecProduct::Cross | VecProduct::Sum | VecProduct::Scale => 6,
+        VecProduct::Cross | VecProduct::Sum | VecProduct::Scale | VecProduct::Unit => 6,
     };
     for case in 0..TEST_WORDS / width {
         let (a, b) = match op {
-            VecProduct::Dot | VecProduct::Cross | VecProduct::Abs => (dot_vector(&mut rng), dot_vector(&mut rng)),
+            VecProduct::Dot | VecProduct::Cross | VecProduct::Abs | VecProduct::Unit => {
+                (dot_vector(&mut rng), dot_vector(&mut rng))
+            }
             VecProduct::Sum => {
                 let a = dp_vector(&mut rng, None);
                 (a, dp_vector(&mut rng, Some(a[0].ty())))
@@ -260,6 +271,7 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
         };
         let ty = match op {
             VecProduct::Abs => Ty::dp(a[0].ty().scale),
+            VecProduct::Unit => Ty::dp(Scale::new(1)),
             _ => Ty::dp(Scale::product(a[0].ty().scale, b[0].ty().scale)),
         };
         let slot = width * case;
@@ -285,6 +297,22 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
                 };
                 expect(slot, result);
                 writeln!(stores, "        $tests::set_raw(slot: {slot}, value: abs(a{case}));").unwrap();
+            }
+            VecProduct::Unit => {
+                let unit = interp::unit(words(&a));
+                if unit.overflow() {
+                    faults.push(compiler::alarm::Check::from(Fault::Overflow).code());
+                }
+                writeln!(stores, "        let c{case} = unit(a{case});").unwrap();
+                for (i, at) in (0..3).zip((slot..).step_by(2)) {
+                    let component = if unit.overflow() {
+                        Fixed::from_units(ty, 0).unwrap()
+                    } else {
+                        Fixed::from_double(ty.scale, unit.component(i))
+                    };
+                    expect(at, component);
+                    writeln!(stores, "        $tests::set_raw(slot: {at}, value: c{case}[{i}]);").unwrap();
+                }
             }
             VecProduct::Cross => {
                 let cross = interp::vxv(words(&a), words(&b));
@@ -322,7 +350,7 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
         }
         for (name, v) in [("a", &a), ("b", &b)] {
             let lanes: Vec<String> = v.iter().map(|c| decimal(c.units(), c.ty().unit_exponent())).collect();
-            if op == VecProduct::Abs && name == "b" {
+            if matches!(op, VecProduct::Abs | VecProduct::Unit) && name == "b" {
                 continue;
             }
             if op == VecProduct::Scale && name == "b" {

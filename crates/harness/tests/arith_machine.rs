@@ -51,6 +51,8 @@ enum Instruction {
     Vxsc,
     /// The interpreter's `ABVAL`, `VSQSUB` then `SQRT`, on vectors of every size.
     Abval,
+    /// The interpreter's `UNIT`, on vectors of every size, zero ones too.
+    Unit,
 }
 
 impl Instruction {
@@ -64,6 +66,7 @@ impl Instruction {
             Instruction::Vad => 24,
             Instruction::Vxsc => 24,
             Instruction::Abval => 28,
+            Instruction::Unit => 16,
             _ => MAX_CASES,
         }
     }
@@ -142,6 +145,11 @@ fn vxsc() {
 #[test]
 fn abval() {
     check(Instruction::Abval);
+}
+
+#[test]
+fn unit() {
+    check(Instruction::Unit);
 }
 
 /// A program under construction: code in fixed bank 02, constants in bank 03, erasables for the
@@ -672,6 +680,112 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
                 .zip(got.mpac.0.into_iter().chain([got.ovfind]))
                 .enumerate()
             {
+                let copy = program.erasable();
+                program.op("CA", from);
+                program.op("TS", &copy);
+                program.expect(copy, word, &format!("{case} [{i}]"));
+            }
+        }
+        Instruction::Unit => {
+            if program.routines.is_empty() {
+                // UNIT, with the routines it calls: VSQSUB and SQRTSUB as ABVAL has them, and
+                // DDV's prologues, GENDDV and FINALDV. DANZIG returns to the case; MAXDV, which
+                // UNIT never reaches (MAXDVSW is −1), and SQRTABRT's POODOO1 loop.
+                program.routines = luminary_routine("VECAGREE", "TCF\tMAXTEST -1");
+                program.routines.push_str(&luminary_routine("UMPAC+", "TCF\tMAXTEST -1"));
+                program.routines.push_str(&luminary_routine("ALSIGNAG", "COM"));
+                program.routines.push_str("\t\tTC\tQ\n");
+                program.routines.push_str(&luminary_routine("MPACVBUF", "TC\tQ"));
+                program.routines.push_str(&luminary_routine(" -21D", "CAF\tZERO"));
+                program.routines.push_str("\t\tTC\tQ\n");
+                program.routines.push_str(&luminary_routine("DVOVF", "TC\tDANZIG"));
+                program.routines.push_str(&luminary_routine("VROTATEX", "TCF\tDANZIG"));
+                program.routines.push_str(&luminary_routine("DSQSUB", "TCF\tENDDOT"));
+                program.routines.push_str(&luminary_routine("ENDDOT", "TC\tOVERFLOW"));
+                program.routines.push_str("\t\tTC\tDOTRET\n");
+                program.routines.push_str(&luminary_routine("OVERFLOW", "TCF\tSETOVF2"));
+                program.routines.push_str("SETOVF2\t\tTS\tOVFIND\n\t\tTC\tQ\n");
+                program.routines.push_str(&luminary_routine("SQRTSUB", "TCF\tARGLO"));
+                for stub in ["POODOO1", "MAXDV"] {
+                    writeln!(program.routines, "{stub}\t\tTCF\t{stub}").unwrap();
+                }
+                program.routines.push_str("DANZIG\t\tINDEX\tVXVRET\n\t\tTCF\t0\n");
+                program.erasable.insert_str(
+                    0,
+                    "A\t\t=\t0\nL\t\t=\t1\nQ\t\t=\t2\nSR\t\t=\t21\nCYL\t\t=\t22\nMPAC\t\tERASE\t+6\n\
+                     MPTEMP\t\tERASE\nBUF\t\tERASE\t+2\nVBUF\t\tERASE\t+5\nDVSIGN\t\tERASE\nMAXDVSW\t\tERASE\n\
+                     TEM1\t\tERASE\nDOTRET\t\tERASE\nOVFIND\t\tERASE\nFIXLOC\t\tERASE\nLVSQUARE\tERASE\t+1\n\
+                     LV\t\tERASE\t+1\nLOC\t\tERASE\t+1\nVXVRET\t\tERASE\n",
+                );
+                let bits: String = (1..=15)
+                    .rev()
+                    .map(|n| format!("BIT{n}\t\tOCT\t{:05o}\n", 1 << (n - 1)))
+                    .collect();
+                program.constants.insert_str(
+                    0,
+                    &format!(
+                        "POSMAX\t\tOCT\t37777\nLIMITS\t\tOCT\t57777\n{bits}SEVEN\t\tOCT\t7\nNEGONE\t\tOCT\t77776\n\
+                         NEGMAX\t\tOCT\t40000\nONE\t\t=\tBIT1\nOCT15\t\tOCT\t15\nR1D1\t\tOCT\t16\nSRDDV\t\tDEC\t20\n\
+                         -1/2+2\t\tOCT\t60001\nQUARTER\t\t=\tBIT13\nHALF\t\t=\tBIT14\nSLOPEHI\t\tDEC\t.5884\n\
+                         SLOPELO\t\tDEC\t.8324\nBIASLO\t\tDEC\t.2974 B-1\n"
+                    ),
+                );
+                program.constant_words += 2 + 15 + 10;
+            }
+            // Any words; big components, so the square overflows; components of every size,
+            // down to ones whose square is all in MPAC+2 or below it, their zeros of either
+            // sign; and zero vectors.
+            let mut m = match rng.below(5) {
+                0 => std::array::from_fn(|_| double(rng)),
+                1 => cross_vector(rng),
+                _ => {
+                    let shift = rng.below(29);
+                    std::array::from_fn(|_| {
+                        let size = (rng.below(1 << 28) >> shift) as i64;
+                        agreeing(if rng.one_in(2) { -size } else { size })
+                    })
+                }
+            };
+            for c in &mut m {
+                for w in [&mut c.hi, &mut c.lo] {
+                    if w.as_i16() == 0 && rng.one_in(2) {
+                        *w = machine::negate(*w);
+                    }
+                }
+            }
+            let case = format!("UNIT [{}]", m.map(octal).join(" "));
+            for (c, at) in m.iter().zip(["MPAC", "MPAC +3", "MPAC +5"]) {
+                let km = program.double_constant(*c);
+                program.extended("DCA", &km);
+                program.op("DXCH", at);
+            }
+            let back = program.label('R');
+            program.constant_words += 1;
+            let address = program.label('K');
+            writeln!(program.constants, "{address}\t\tADRES\t{back}").unwrap();
+            program.op("CAF", &address);
+            program.op("TS", "VXVRET");
+            program.op("CA", "ZERO");
+            program.op("TS", "OVFIND");
+            program.op("TS", "FIXLOC");
+            program.op("TS", "DVSIGN");
+            program.op("TCF", "UNIT");
+            program.code.push_str(&back);
+            let got = interp::unit(m);
+            // On overflow only OVFIND is the model's: MPAC is what DVOVF made of a stale DVSIGN.
+            let froms: &[&str] = if got.overflow() {
+                &["OVFIND"]
+            } else {
+                &[
+                    "MPAC", "MPAC +1", "MPAC +2", "MPAC +3", "MPAC +4", "MPAC +5", "MPAC +6", "OVFIND",
+                ]
+            };
+            let words: Vec<Word> = if got.overflow() {
+                vec![got.ovfind]
+            } else {
+                got.mpac.into_iter().chain([got.ovfind]).collect()
+            };
+            for (i, (from, word)) in froms.iter().zip(words).enumerate() {
                 let copy = program.erasable();
                 program.op("CA", from);
                 program.op("TS", &copy);

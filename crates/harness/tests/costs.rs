@@ -1645,6 +1645,54 @@ fn interpretive(g: &mut Gen) {
             );
         }
     }
+    // UNIT's paths: SQRT's for each size of the root, by the sum of the squares' leading bit,
+    // so that each of the divisions' prologues (none, SMALL's, n = 14's and the left shifts) is
+    // taken, with components of each sign and zero; a zero vector and one too small, which fail
+    // at the root; and an overflow. As the compiler emits it: RTB VAGREE after it, then STORE,
+    // the vector read from switched erasable.
+    let mut units: Vec<(String, [Dp; 3])> = vec![
+        ("zero".into(), [(0, 0); 3]),
+        ("tiny".into(), [(0, 1), (0, -1), (0, 0)]),
+        ("over -".into(), [(-16000, -5), (-16000, -5), (-16000, -5)]),
+        ("posmax".into(), [(16383, 16383), (0, 0), (0, 0)]),
+    ];
+    // The debugger has room for only so many breakpoints: a few sizes alone, a component's
+    // leading bit 12 to 27 (smaller ones fail at the root, as the zero vector does), and a few
+    // with all three components negative, the dearest: each takes UNITDV's `DCS`.
+    for bit in [12, 18, 24, 27] {
+        units.push((format!("2^{bit}"), [dp(1i64 << bit), (0, 0), (0, 0)]));
+    }
+    for bit in [8, 14, 20, 26] {
+        let units_of = 1i64 << bit;
+        let (hi, lo) = dp(units_of | ((units_of - 1) / 3));
+        units.push((format!("-2^{bit} 3"), [(-hi, -lo), dp(-units_of / 2), (-hi, -lo)]));
+    }
+    for (case, v) in units {
+        g.room(40);
+        for (k, value) in v.into_iter().enumerate() {
+            g.al(value);
+            g.op("DXCH", &format!("IVX +{}D", 2 * k));
+        }
+        g.op("TC", Symbol::Intpret.name());
+        for line in ["VLOAD", "IVX", "STORE\tISVX", "EXIT"] {
+            g.op("", line);
+        }
+        g.quiet();
+        g.room(40);
+        let variant: &'static str = Box::leak(format!("{case}, s").into_boxed_str());
+        g.region(
+            &["VLOAD", "UNIT", "RTB", "VSTORE"],
+            variant,
+            &[
+                "VLOAD\tUNIT".into(),
+                "ISVX".into(),
+                "RTB".into(),
+                "VAGREE".into(),
+                "STORE\tISVOUT".into(),
+                "EXIT".into(),
+            ],
+        );
+    }
 }
 
 /// When MAIN, the first row, interprets, its slot has the interpreter's work area; the others' are
@@ -1887,6 +1935,8 @@ fn model(probe: Probe) -> Model {
         Probe::Region(ops) if ops.contains(&"VAD") || ops.contains(&"VSU") => Model::Bound,
         // ABVAL's likewise, through SQRT's loops.
         Probe::Region(ops) if ops.contains(&"ABVAL") => Model::Bound,
+        // UNIT's likewise, through SQRT's loops and three divisions.
+        Probe::Region(ops) if ops.contains(&"UNIT") => Model::Bound,
         _ => Model::Fixed,
     }
 }
@@ -2097,6 +2147,7 @@ fn declared(probe: Probe) -> Cost {
                 "VSU" => agc::interp::cost::VSU,
                 "VXSC" => agc::interp::cost::VXSC,
                 "ABVAL" => agc::interp::cost::ABVAL,
+                "UNIT" => agc::interp::cost::UNIT,
                 "RTB" => agc::interp::cost::VAGREE,
                 _ => unreachable!("{op}"),
             })

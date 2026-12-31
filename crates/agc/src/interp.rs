@@ -56,6 +56,10 @@ pub mod cost {
     /// zero, 2^-21 or so, which take SQRT's longest normalizing and GENSCR's shifts), and 2 for
     /// OVERFLOW's two `CAF ZERO`s, which no measured case may take.
     pub const ABVAL: u64 = 556 + 2;
+    /// The dearest measured, 1026 (costs.rs: a vector of three negative components whose root
+    /// takes the shift-14 prologue), and 50 for the sizes and shift counts no case measures: the
+    /// debugger has room for only a few, and the others sampled were up to 60 cheaper.
+    pub const UNIT: u64 = 1026 + 50;
 }
 
 /// MPAC's first three words. A `dp` in MPAC is the first two; the third is what lies below it.
@@ -409,6 +413,163 @@ pub fn abval(m: [DoubleWord; 3]) -> Dot {
     Dot {
         mpac,
         ovfind: square.ovfind,
+    }
+}
+
+/// `ALSIGNAG` (INTERP:1350-1373): the `dp` `d` made to agree in sign, keeping its value. A zero
+/// upper word becomes +0, as `CCS A` leaves it, and the lower word is left as it is.
+fn alsignag(d: DoubleWord) -> DoubleWord {
+    let (a, branch) = ccs(d.hi);
+    let positive = match branch {
+        0 => true,
+        2 => false,
+        _ => {
+            return DoubleWord {
+                hi: a.corrected(),
+                lo: d.lo,
+            };
+        }
+    };
+    // XCH L, then ±1.0 added to the lower word: it overflows, to the INCR L that restores the
+    // decremented upper word, when the words agreed.
+    let mut l = a.corrected();
+    let a = Register::load(d.lo);
+    let a = if positive {
+        machine::ad(machine::ad(a, HALF), HALF)
+    } else {
+        machine::ad(machine::ad(a, NEGMAX), MINUS_ONE)
+    };
+    if ovsk(a) {
+        l = incr(l);
+    }
+    DoubleWord {
+        hi: if positive { l } else { machine::negate(l) },
+        lo: a.corrected(),
+    }
+}
+
+const NEGMAX: Word = Word::from_bits(0o40000);
+
+/// How `UNITDV` shifts each component before dividing it by the normalized length: `DDOUBL`s
+/// (the prologue at MAXTEST−1−n), or the prologue at MAXTEST−21 that halves it, for a length
+/// that needed no normalizing.
+#[derive(Clone, Copy)]
+enum Prologue {
+    Left(u16),
+    Half,
+}
+
+/// `UNIT` (INTERP:2221-2348): the vector `m` divided by twice its length, the unit vector at
+/// B1. `VECAGREE` agrees each component's words, `VSQSUB` squares the length, `SQRTSUB` takes
+/// its normalized root, and `UNITDV` divides each component, shifted left as the root was, by
+/// it. OVFIND is set when the square overflows or the root is zero (components below about
+/// 2^-21 square to nothing); then MPAC is not the unit vector, and its x is ±POSMAX.
+#[must_use]
+pub fn unit(m: [DoubleWord; 3]) -> Vector {
+    let v = m.map(alsignag);
+    let failed = Vector {
+        mpac: [POSMAX, POSMAX, Word::PLUS_ZERO, v[1].hi, v[1].lo, v[2].hi, v[2].lo],
+        ovfind: Word::from_bits(1),
+    };
+    let square = vsq(v);
+    if square.overflow() {
+        return failed;
+    }
+    let mut s = Sqrt {
+        mpac: square.mpac.0,
+        mptemp: 0,
+    };
+    s.sub()
+        .expect("a sum of squares is never below -1 in MPAC, where SQRT aborts");
+    // CCS MPAC: a root that isn't positive was of zero.
+    if ccs(s.mpac[0]).1 != 0 {
+        return failed;
+    }
+    let n = s.mptemp;
+    let mut vbuf = v;
+    let prologue = match n {
+        // SMALL: the upper words are zero, so each component is shifted a word left, by XCHs
+        // that leave each lower word the upper word of the component before, a zero of either
+        // sign, and then (our runtime's change) agreed: a negative component's +0 would be -0
+        // under a positive word after UMPAC-'s DCS, which yaAGC's DV misreads by 2^14.
+        15.. => {
+            vbuf = [
+                DoubleWord {
+                    hi: v[0].lo,
+                    lo: Word::PLUS_ZERO,
+                },
+                DoubleWord {
+                    hi: v[1].lo,
+                    lo: v[0].hi,
+                },
+                DoubleWord {
+                    hi: v[2].lo,
+                    lo: v[1].hi,
+                },
+            ]
+            .map(alsignag);
+            Prologue::Left(n - 15)
+        }
+        14 => Prologue::Left(13),
+        0 => Prologue::Half,
+        _ => Prologue::Left(n - 1),
+    };
+    let root = DoubleWord {
+        hi: s.mpac[0],
+        lo: s.mpac[1],
+    };
+    let mut mpac = [Word::PLUS_ZERO; 7];
+    mpac[2] = s.mpac[2];
+    for (c, at) in [0, 3, 5].into_iter().enumerate() {
+        let q = unitdv(vbuf[c], root, prologue);
+        (mpac[at], mpac[at + 1]) = (q.hi, q.lo);
+    }
+    Vector {
+        mpac,
+        ovfind: Word::PLUS_ZERO,
+    }
+}
+
+/// `UNITDV` (INTERP:2335-2362): the component `c`'s magnitude, shifted by `prologue`, divided by
+/// the normalized `root` through GENDDV and FINALDV, and signed as `c` was. A zero component is
+/// left as it is.
+fn unitdv(c: DoubleWord, root: DoubleWord, prologue: Prologue) -> DoubleWord {
+    let (a, branch) = match ccs(c.hi) {
+        (_, 1 | 3) => ccs(c.lo),
+        other => other,
+    };
+    let (dvsign, p) = match branch {
+        0 => (a.corrected(), machine::dca(c)),
+        2 => (Word::MINUS_ZERO, machine::dcs(c)),
+        _ => return c,
+    };
+    let p = match prologue {
+        Prologue::Left(k) => (0..k).fold(p, |p, _| ddoubl(p)),
+        // LXCH SR; MP HALF; XCH L; AD SR; XCH L: A, L shifted right one.
+        Prologue::Half => {
+            let low = sr(p.l.corrected());
+            let half = machine::mp(p.a, HALF);
+            Pair {
+                a: half.a,
+                l: machine::ad(half.l, low),
+            }
+        }
+    };
+    let mut s = Ddv {
+        mpac: [p.a.corrected(), p.l.corrected(), Word::PLUS_ZERO],
+        buf: [root.hi, root.lo],
+        dvsign,
+        shifts: 0,
+        maxdvsw: MINUS_ONE,
+    };
+    let a = match s.genddv() {
+        Ok(a) => machine::dv(Pair { a, l: Register::ZERO }, s.buf[0]).a,
+        Err(a) => a,
+    };
+    s.finish(a);
+    DoubleWord {
+        hi: s.mpac[0],
+        lo: s.mpac[1],
     }
 }
 
@@ -843,6 +1004,12 @@ pub const SCALE_ERROR: i64 = 1;
 /// to √3 × 2^-21, 222 units: a vector of components below 2^-21 has the length zero. Above that
 /// SQRT's guess and two Newton steps were sampled at most 7 units over.
 pub const ABS_ERROR: i64 = 222 + 2 * 7;
+
+/// How far `UNIT`'s components can be from the exact half-unit vector's, in units of the
+/// `dp`'s last bit, when OVFIND is clear, past what `VSQSUB` drops from |v|²: up to 3 × 2^-42,
+/// which makes each component long by up to √(|v|² / (|v|² − 3 × 2^-42)) of it: under a unit for a
+/// vector of length 2^-7 or more but double for one of 2^-20. Sampled at most 7 over that.
+pub const UNIT_ERROR: i64 = 16;
 
 /// `DDV` (INTERP:1385-1396, 1809-2083): the `dp` in MPAC, MPAC+1 divided by the `dp`
 /// `divisor`, MPAC+2 being what lies below the dividend.
@@ -1354,6 +1521,65 @@ mod tests {
         };
         for _ in 0..300_000 {
             let _ = abval(std::array::from_fn(|_| DoubleWord { hi: word(), lo: word() }));
+        }
+    }
+
+    /// UNIT of vectors with agreeing words, of every size: OVFIND is set when the exact square
+    /// of the length is out of range or so small that `VSQSUB`'s triple drops it all, and each
+    /// component is within `UNIT_ERROR` units of the exact half-unit component otherwise.
+    #[test]
+    fn unit_is_within_its_bound_of_the_exact_half_unit_vector() {
+        let mut component = components(0x6a0f_11c5);
+        let (mut worst, mut overflows, mut small) = (0f64, 0, 0);
+        for i in 0..300_000 {
+            let shift = (i / 3) % 29;
+            let m: Vec<i64> = (0..3).map(|_| component(i) >> shift).collect();
+            let got = unit(std::array::from_fn(|c| dp(m[c] as i32)));
+            let square: i128 = m.iter().map(|m| i128::from(*m) * i128::from(*m)).sum();
+            if got.overflow() {
+                overflows += 1;
+                assert!(
+                    !(3 << 14..(1 << 56) - (1 << 30)).contains(&square),
+                    "{m:?}: OVFIND, but |v|² is {square}"
+                );
+                continue;
+            }
+            assert!(square < 1 << 56, "{m:?}: no OVFIND, but |v|² is {square}");
+            if square < 1 << 30 {
+                small += 1;
+            }
+            let length = (square as f64).sqrt();
+            for (c, k) in m.iter().enumerate() {
+                let exact = *k as f64 * f64::from(1 << 27) / length;
+                // What VSQSUB's triples drop from |v|², up to 3 × 2^-42, makes each component
+                // long by up to √(|v|² / (|v|² − 3 × 2^-42)) of it.
+                let short = square as f64 - f64::from(3 << 14);
+                let dropped = if short > 0.0 {
+                    exact.abs() * ((square as f64 / short).sqrt() - 1.0)
+                } else {
+                    f64::INFINITY
+                };
+                let e = (value(got.component(c)) as f64 - exact).abs() - dropped;
+                worst = worst.max(e);
+            }
+        }
+        assert!(overflows > 1000, "only {overflows} overflowed");
+        assert!(small > 1000, "only {small} small");
+        assert!(worst <= UNIT_ERROR as f64, "worst {worst}");
+    }
+
+    /// UNIT on any words at all never reaches SQRTABRT, nor panics.
+    #[test]
+    fn unit_never_aborts() {
+        let mut seed = 0x7f4a_7c15_9e37_79b9u64;
+        let mut word = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            Word::from_bits((seed >> 20) as u16 & 0o77777)
+        };
+        for _ in 0..300_000 {
+            let _ = unit(std::array::from_fn(|_| DoubleWord { hi: word(), lo: word() }));
         }
     }
 

@@ -1933,6 +1933,7 @@ impl<'a> Lowerer<'a> {
                 r,
             } => self.dot(l, r, proven(Check::Overflow), &to, span),
             Rvalue::Length(v) => self.length(v, proven(Check::Overflow), &to, span),
+            Rvalue::Direction(v) => self.direction(v, &to, span),
             Rvalue::VecProduct {
                 op: VecProduct::Cross,
                 l,
@@ -2236,8 +2237,18 @@ impl<'a> Lowerer<'a> {
         let r = self.interpretive_vec(r, 6, span);
         self.vec_region([Interpretive::Vload(l), Interpretive::Vxv(r)], true, dst, span);
         if !proven {
-            self.fail_on_ovfind(span);
+            self.fail_on_ovfind(None, span);
         }
+    }
+
+    /// `unit(v)` on the interpreter: `VLOAD v`, `UNIT`, `RTB VAGREE`, as a zero component may
+    /// keep a lower word of the other zero, and `STORE`. `UNIT` sets OVFIND when the sum of the
+    /// squares overflows or its root is too small to divide by (`agc::interp::unit`), and leaves
+    /// ±POSMAX: the check fails, and the result under continue is a zero vector.
+    fn direction(&mut self, v: &mir::Operand, dst: &Operand, span: Span) {
+        let v = self.interpretive_vec(v, 0, span);
+        self.vec_region([Interpretive::Vload(v), Interpretive::Unit], true, dst, span);
+        self.fail_on_ovfind(Some(dst), span);
     }
 
     /// `l + r` or `l - r` of two `vec<dp>`s on the interpreter: `VLOAD l`, `VAD r` or `VSU r`,
@@ -2252,7 +2263,7 @@ impl<'a> Lowerer<'a> {
         };
         self.vec_region([Interpretive::Vload(l), add], true, dst, span);
         if !proven {
-            self.fail_on_ovfind(span);
+            self.fail_on_ovfind(None, span);
         }
     }
 
@@ -2318,8 +2329,9 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// After a region that sets OVFIND on overflow: fails `Overflow` if it's set, and clears it.
-    fn fail_on_ovfind(&mut self, span: Span) {
+    /// After a region that sets OVFIND on overflow: fails `Overflow` if it's set, and clears it,
+    /// and zeroes the vector `zeroed` first if there is one.
+    fn fail_on_ovfind(&mut self, zeroed: Option<&Operand>, span: Span) {
         let (over, done) = (self.local(), self.local());
         let ovfind = Operand::Runtime(Symbol::Ovfind);
         self.emit(Op::Ccs, ovfind.clone(), span);
@@ -2330,6 +2342,9 @@ impl<'a> Lowerer<'a> {
         let zero = self.zero();
         self.emit(Op::Caf, zero, span);
         self.emit(Op::Ts, ovfind, span);
+        for word in zeroed.map_or(0..0, |_| 0..6) {
+            self.emit(Op::Ts, at(zeroed.expect("there is one"), word), span);
+        }
         self.fail(Check::Overflow, span);
         self.place(done);
     }
