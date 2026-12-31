@@ -562,7 +562,13 @@ impl Gen {
 /// The scenarios, in MAIN's code. Each timer scenario runs under INHINT from a clean list.
 fn scenarios(g: &mut Gen) {
     let size = g.size;
-    g.line("MAIN", "CA", "STEP");
+    // An abort or a restart leaves MAIN at its start, and WRST says where it goes on (aborts).
+    g.line("MAIN", "CCS", "WRST");
+    g.op("TCF", "MAINRST");
+    g.op("TCF", "MAINGO");
+    g.line("MAINRST", "TC", "POSTJUMP");
+    g.op("CADR", "PHASE3");
+    g.line("MAINGO", "CA", "STEP");
     g.op("EXTEND", "");
     g.op("BZF", "+3");
     g.op("TC", "POSTJUMP");
@@ -1092,6 +1098,7 @@ fn scenarios(g: &mut Gen) {
     if g.size.interpreting {
         interpretive(g);
     }
+    aborts(g);
 
     // The end, with the list empty: the program ends.
     g.op("INHINT", "");
@@ -1101,6 +1108,120 @@ fn scenarios(g: &mut Gen) {
     let from = g.span(Probe::Leave(Symbol::Endofjob), "", "CHJREL", &[]);
     g.line(&from, "TC", "ENDOFJOB");
     g.end_bank();
+}
+
+/// An abort staged with no program to select (ABTSEL +0): what it costs to select one is
+/// SELECTP's, added to the abort's (`an_abort_counts_its_select`).
+fn staged(g: &mut Gen) {
+    for word in ["ABTSEL", "ABTREG", "ABTREG +1", "ABTREG +2"] {
+        g.set(word, 0);
+    }
+}
+
+/// The abort paths and the restart, each of which leaves MAIN, which WRST then sends on: a job's
+/// abort ends a row and the scheduler dispatches MAIN, at its start; a task's comes back to MAIN's
+/// spin; a restart resumes MAIN at its start. Each ending root's entry is last on the timer list, so
+/// the abort walks the whole list to take it off. A whole-program abort (ABTGO with no root running,
+/// only in PROGINIT) goes to ENEMA, as BAILOUT does, with less on the way.
+fn aborts(g: &mut Gen) {
+    // A job's: row 2's, while MAIN runs. With row 2's wake entry after every other.
+    let ending = Entry::Wake(2);
+    let others = g.others(&[ending]);
+    g.quiet();
+    g.room(40 + 9 * (others.len() + 1));
+    g.op("INHINT", "");
+    g.clean();
+    for &entry in &others {
+        g.link(entry, (1, 5000));
+    }
+    g.link(ending, (1, 6000));
+    // MAIN's wake on the list but disarmed: the scheduler runs MAIN next.
+    g.set("SLOT0001 +4", 0);
+    staged(g);
+    g.set("RUNROOT", 2);
+    g.op("CAF", "BIT14");
+    g.op("TS", "J0001");
+    g.set("WRST", 1);
+    let from = g.span(Probe::Leave(Symbol::Abtgo), "a job", "CHJREL", &[]);
+    g.line(&from, "TC", "ABTGO");
+    g.end_bank();
+
+    g.bank += 1;
+    g.begin_bank();
+    g.line("PHASE3", "INDEX", "WRST");
+    g.op("TCF", "P3TAB -1");
+    let steps = ["P3A", "P3B", "P3C", "P3D", "P3E"];
+    for (i, step) in steps.iter().enumerate() {
+        g.line(if i == 0 { "P3TAB" } else { "" }, "TCF", step);
+    }
+
+    // A task's: task 1's, from its run in T3RUPT, which puts its entry back on the list after every
+    // other first (TASKXAB).
+    g.line("P3A", "NOOP", "");
+    let ending = Entry::Task(1);
+    let others = g.others(&[ending]);
+    let round = g.spin(None, 50 + 11 * others.len(), |g| {
+        g.op("INHINT", "");
+        g.clean();
+        g.clock((1, 110));
+        for &other in &others {
+            g.link(other, (1, 5000));
+        }
+        g.link(ending, (1, 100));
+        let later = g.dp((1, 6000));
+        g.op("EXTEND", "");
+        g.op("DCA", &later);
+        g.op("DXCH", "WDUE");
+        staged(g);
+        g.set("WTASK", -1);
+        g.overflow("TIME3");
+        g.relint();
+    });
+    g.spans.push(Span {
+        probe: Probe::Leave(Symbol::Abtgo),
+        variant: "a task",
+        after: Some(round),
+        from: "TASKXAG".into(),
+        to: "TASKOVER".into(),
+        parts: &[],
+        spin: false,
+    });
+    g.op("INHINT", "");
+    g.clean();
+    g.set("WTASK", 0);
+    g.set("NEWJOB", 0);
+    g.relint();
+
+    // `goto restart`, with FAILREG's words full up to each count: BAILOUT records the code and
+    // restarts, to RSTHW (the rest is the restart's).
+    let fills: [(&str, &'static str, usize); 4] = [
+        ("", "0 full", 0),
+        ("P3B", "1 full", 1),
+        ("P3C", "2 full", 2),
+        ("P3D", "3 full", 3),
+    ];
+    for (wrst, (label, variant, full)) in (2..).zip(fills) {
+        if !label.is_empty() {
+            g.line(label, "NOOP", "");
+        }
+        g.quiet();
+        g.room(30);
+        g.op("INHINT", "");
+        for (i, word) in ["FAILREG", "FAILREG +1", "FAILREG +2"].into_iter().enumerate() {
+            g.set(word, if i < full { 1234 } else { 0 });
+        }
+        g.set("WRST", wrst);
+        let from = g.span(Probe::Leave(Symbol::Bailout), variant, "RSTHW", &[]);
+        g.line(&from, "TC", "BAILOUT");
+        g.op("OCT", "1234");
+    }
+
+    // Back to no alarm, and on to the end.
+    g.line("P3E", "INHINT", "");
+    for word in ["WRST", "FAILREG", "FAILREG +1", "FAILREG +2"] {
+        g.set(word, 0);
+    }
+    g.relint();
 }
 
 /// The interpreter's regions, in MAIN.
@@ -1517,6 +1638,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         ("CLNQ", 1),
         ("WCNT", 1),
         ("WTASK", 1),
+        ("WRST", 1),
     ] {
         writeln!(words, "{name}\t\t{}", erase(n)).unwrap();
     }
@@ -1576,10 +1698,17 @@ fn program(size: Size) -> (String, Vec<Span>) {
     g.op("TS", "STEP");
     g.op("TCF", "SWRETURN");
     g.line("OTHER", "TC", "ENDOFJOB");
-    // A task ends, or with WTASK set stays armed and goes back on the list at WDUE.
+    // A task ends, or with WTASK set stays armed and goes back on the list at WDUE, or with WTASK
+    // at -1 goes back on the list at WDUE, last, and aborts (the abort walks the list for it).
     g.line("TASKX", "CCS", "WTASK");
     g.op("TCF", "TASKXON");
     g.op("TCF", "TASKEND");
+    g.op("TCF", "TASKXAB");
+    g.op("TCF", "TASKEND");
+    g.line("TASKXAB", "CA", "T3ENTRY");
+    let mkent = g.helper("MKENT");
+    g.op("TC", &mkent);
+    g.line("TASKXAG", "TC", "ABTGO");
     g.line("TASKXON", "EXTEND", "");
     g.op("DCA", "WDUE");
     g.op("INDEX", "T3ENTRY");
@@ -1677,6 +1806,8 @@ enum Model {
     /// task's two (SELECTT): the task's disarm and arm and the job's stop, each with a walk of the
     /// whole list (docs/proposals/load.md 5.4).
     /// An interrupt's: its run, measured in a loop, can count a round of the loop more or less.
+    /// An abort's: what it measured, staged to select nothing, with SELECTP's bound added
+    /// (`an_abort_counts_its_select`). BAILOUT's: the worst of FAILREG's fills.
     Bound,
 }
 
@@ -1689,7 +1820,9 @@ fn model(probe: Probe) -> Model {
         }
         Probe::Idle => Model::Line(Quantity::Jobs),
         Probe::Call(Symbol::Tasknext) => Model::Steps,
-        Probe::Call(Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt) | Probe::Rupt(_) => Model::Bound,
+        Probe::Call(Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt)
+        | Probe::Leave(Symbol::Abtgo | Symbol::Bailout)
+        | Probe::Rupt(_) => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
         // DOT's dearest path is the dearest case's, plus what it could take that none does.
@@ -2041,6 +2174,29 @@ fn a_select_walk_costs_what_the_analysis_charges() {
         assert!(
             none <= SELSTEP_WORD,
             "{size:?}: the scan that finds none, {none} mct, over SELSTEP_WORD {SELSTEP_WORD}"
+        );
+    }
+}
+
+/// An abort's declared cost holds its select too: the worst abort measured, staged to select
+/// nothing, and SELECTP's declared cost on top, at every size.
+#[test]
+fn an_abort_counts_its_select() {
+    let Some(all) = measured() else { return };
+    let abort = declared(Probe::Leave(Symbol::Abtgo));
+    let select = declared(Probe::Call(Symbol::Selectp));
+    for (size, measured) in all {
+        let at = |q| count(*size, q);
+        let worst = measured
+            .iter()
+            .filter(|m| m.probe == Probe::Leave(Symbol::Abtgo))
+            .map(Measured::total)
+            .max()
+            .unwrap_or_else(|| panic!("{size:?}: no abort measured"));
+        let (abort, select) = (abort.at(at).get(), select.at(at).get());
+        assert!(
+            worst + select <= abort,
+            "{size:?}: an abort, {worst} mct, and its select, {select}, over the {abort} declared"
         );
     }
 }

@@ -323,10 +323,10 @@ fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
     assert_eq!(woken.wcet, Mct::new(197 + 19 + 7 + 229));
 }
 
-/// `goto abort`: `INHINT` 1, `ABTSTAGE` 49 with its code word, `TCF ABTGO` 1. `ABTGO` leaves with no
-/// cost, so the stretch ends at its `TCF`, and counts.
+/// `goto abort`: `INHINT` 1, `ABTSTAGE` 49 with its code word, then `ABTGO`, which leaves with its
+/// cost, 516 + 3 a job + 46 a timer with MAIN alone, so the stretch ends there and counts it.
 #[test]
-fn a_leave_with_no_cost_ends_its_stretch() {
+fn a_leave_with_a_cost_ends_its_stretch_and_counts_it() {
     let c = compiled(
         "
         state main () {
@@ -336,8 +336,8 @@ fn a_leave_with_no_cost_ends_its_stretch() {
     );
     let i = instance(&c, "main");
     let stretch = c.timing().unwrap().stretches.iter().find(|s| s.start.instance == i).unwrap();
-    assert_eq!(stretch.wcet, Some(Mct::new(1 + 49 + 1)));
-    assert_eq!(stretch.worst, [code(1), call(Symbol::Abtstage, 49), code(1)]);
+    assert_eq!(stretch.wcet, Some(Mct::new(1 + 49 + 565)));
+    assert_eq!(stretch.worst, [code(1), call(Symbol::Abtstage, 49), call(Symbol::Abtgo, 565)]);
 }
 
 /// The graph is built with the interface the analysis is given: with `SLEEPJOB` one that leaves,

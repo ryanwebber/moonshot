@@ -175,15 +175,22 @@ extern fn $runtime::t5_stop() {
     interrupts: any,
 }
 
-// A whole-program abort: ABTSTAGE works out what FAILREG will hold with the code, and ABTGO sets
-// ABTALL and restarts, and the restart records it (docs/runtime.md section 3).
+// An abort: ABTSTAGE works out what FAILREG will hold with the code and the program the abort
+// selects, and ABTGO records it, ends the running root and selects that program (runtime/abort.agc,
+// docs/runtime.md section 3).
 extern fn $runtime::abort_stage(code: int) {
     label: ABTSTAGE, cost: 49mct, contexts: [job, interrupt],
     interrupts: inhibited, pass: { code: inline },
 }
 
 extern fn $runtime::abort() {
-    label: ABTGO, contexts: [job, interrupt], leaves,
+    // A job's abort to the scheduler's CHJREL, a task's to TASKOVER (T3RUPT's next entry): the
+    // root's entry taken off the timer list, a walk of it (23 mct an entry), the stage recorded,
+    // and SELECTP's cost added for the select (costs.rs measures both and the sum). A mct a row
+    // for the select masks' word of a row past the 14th. A select cut by a GOJAM (SELBUSY) is the
+    // restart's, not this; with no root running (PROGINIT) it is BAILOUT's path, which costs less.
+    label: ABTGO, cost: 516mct + 3mct * jobs + 3mct * tasks + 46mct * timers,
+    contexts: [job, interrupt], leaves,
 }
 
 // A failed runtime check: CHKFAIL records the code in FAILREG, then aborts the program, restarts or
@@ -196,7 +203,9 @@ extern fn $runtime::check_failed(code: int) {
 
 // `goto restart`: records the code and restarts the computer.
 extern fn $runtime::restart(code: int) {
-    label: BAILOUT, contexts: [job, interrupt], pass: { code: inline }, leaves,
+    // To the restart's RSTHW (the rest is the restart's), the code recorded with FAILREG's words
+    // full up to each count.
+    label: BAILOUT, cost: 82mct, contexts: [job, interrupt], pass: { code: inline }, leaves,
 }
 
 // Ends everything and selects P00, recording the code.

@@ -738,9 +738,11 @@ is the longest of:
 
 `restart.rest` isn't in `B_int` (round 3, S-5): a restart's walk runs once per restart, which is a
 failure (15), and has its own check-2 bound (5.2, 9.1). A stretch that runs into a restart (a
-`restart`, an abort's `TC ABORT`) is bounded up to the restart's entry and checked by 9.1's check
-4, not here (round 3, B-3): nothing after it is the program's. A stretch that reaches the exit has
-no bound and isn't blocking either.
+`restart`, a check's restart) is bounded up to the restart's entry and checked by 9.1's check 4,
+not here (round 3, B-3): nothing after it is the program's. An abort isn't a restart: `ABTGO` ends
+the root and leaves for the scheduler (a job's) or T3RUPT's next entry (a task's), and its stretch
+ends there with `ABTGO`'s cost, its walk of the timer list and its select counted (N-1), and is
+blocking like any other. A stretch that reaches the exit has no bound and isn't blocking either.
 
 **The interrupt-level busy period** `I_busy` is the longest time interrupt-level work runs, or
 waits, back to back. It's the least fixpoint of
@@ -990,10 +992,11 @@ default `background: 0` that's the WCET. "Every stretch" means the runtime's too
    not E1009, and check 3 isn't run (round 3, B-1): a task every 1 cs that runs longer than 1 cs
    is an overload, which is what the stress tests (`task_staged`'s WATCH and PAIR) are, and they
    take `expect-timing: E1006` (12).
-4. **A stretch into a restart** (round 3, B-3). A stretch that ends in a restart (`restart`, an
-   abort's `TC ABORT`, a check's alarm) is bounded up to the restart's entry. Interrupts come next
-   at the restart's window, so it has `G + S + restart.to_window + 1cs + m < 140 ms`, the same
-   form as check 1. It isn't in `B_int` (8.1).
+4. **A stretch into a restart** (round 3, B-3). A stretch that ends in a restart (`restart`, a
+   check's alarm) is bounded up to the restart's entry, `RSTHW`, with `BAILOUT`'s cost to it.
+   Interrupts come next at the restart's window, so it has
+   `G + S + restart.to_window + 1cs + m < 140 ms`, the same form as check 1. It isn't in `B_int`
+   (8.1).
 
 E1009 reports the stretch or the handler, its bound and by how much it's over. It replaces 5a's
 rupt-lock warning. Its tests (11) include four yaAGC programs: a stretch just over check 1's bound,
