@@ -21,8 +21,8 @@
 // the `var` after storing to it, the writer works on a copy of its own. A `requires` can't read one. A `var` may be a
 // record, as `descent` is, a `vec` or an `Option`, and starts at its first value.
 //
-// Here `GUIDANCE` brings the altitude down in four steps of `descent.rate`, one every 2 cs, and
-// `DISPLAY`, at a lower priority, polls it until it reaches 1100. The last reading is below the
+// Here `GUIDANCE` brings the altitude down in four steps of `descent.rate`, one every 12 cs, and
+// `DISPLAY`, at a lower priority, polls it every 4 cs until it reaches 1100. The last reading is below the
 // low-altitude limit, so `DISPLAY`'s check raises 01406, and the job goes on to report it.
 //
 // `moonshot report examples/jobs.moon` shows each job's part of erasable: its workspaces, its
@@ -68,7 +68,7 @@ job GUIDANCE (priority: 25) {
         let d = descent;
         descent = Descent { altitude: d.altitude + d.rate, rate: d.rate };
         if step < 4 {
-            goto wait(for: 2cs) then goto descend(step: step + 1);
+            goto wait(for: 12cs) then goto descend(step: step + 1);
         }
         $tests::set_raw(slot: 1, value: step);
         done;
@@ -83,7 +83,7 @@ job DISPLAY (priority: 10, on_error: OnError::Continue) {
     state show () {
         let h = descent.altitude;
         if h > 1100 {
-            goto wait(for: 1cs) then goto show;
+            goto wait(for: 4cs) then goto show;
         }
         advise(h: h);
         $tests::set_raw(slot: 0, value: h);
