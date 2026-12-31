@@ -638,6 +638,40 @@ fn a_gojam_in_an_escalation_in_a_select_still_stops_the_old_rows() {
     });
 }
 
+/// A GOJAM in one of CHANJOB's steps of a select's walk counts against no root (load.md 5.1,
+/// should-fix 1): CHANJOB clears RUNROOT before it steps. MAIN's save selects SAFE and MAIN
+/// yields with its row live; the GOJAMs land at the walk's first step and at each restart's retry
+/// of it. With RSTLIMIT 0 one GOJAM counted against MAIN would abort it (alarm 1110), and none
+/// does. Each restart resumes MAIN at its one point, its start, so it runs and saves twice in
+/// all; OLD is stopped before it runs, and NEW runs.
+#[test]
+fn a_gojam_in_a_step_counts_against_no_root() {
+    let counters = ["MAINRUN", "MAINEND", "SAVES", "OLDRUN", "NEWRUN", "SELPROG", "MODREG"];
+    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &counters), &FAILREGS);
+    let script = [5, 6, 7, 8].into_iter().fold(script, |script, hit| {
+        script.at(
+            When::Point {
+                label: "CHJSTEP".into(),
+                hit,
+            },
+            Action::Gojam,
+        )
+    });
+    let Some(observation) = run("jobs-selstep", &script) else {
+        return;
+    };
+    let expected = [
+        ("MAINRUN", 2..=2),
+        ("MAINEND", 1..=1),
+        ("SAVES", 2..=2),
+        ("OLDRUN", 0..=0),
+        ("NEWRUN", 1..=1),
+        ("SELPROG", 2..=2),
+        ("MODREG", 70..=70),
+    ];
+    ended_with(&observation, 4, &expected, [0, 0, 0]).unwrap();
+}
+
 /// Two interpretive jobs switch in the middle of interpretive code: MAIN starts INTB from an RTB,
 /// leaves through CHANG2 at the next DANZIG, and resumes through INTRSM with its own MPAC,
 /// push-down list and FIXLOC, while INTB writes its own work area. RESA and RESB are each 88 (in

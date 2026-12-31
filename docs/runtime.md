@@ -462,7 +462,8 @@ request would. A row's step stops it first if its `SELSTOP` bit is set, then sta
 or disarms it as the selected program says, then clears its bits, so a GOJAM in a step does it
 again. No row runs, and no request changes one, before its step, so
 each row ends as an atomic select of every program selected since its last step would leave it.
-A restart keeps the masks, and the steps go on from `CHANJOB`.
+A restart keeps the masks, and the steps go on from `CHANJOB`. `CHANJOB` clears `RUNROOT` before
+it steps, so a GOJAM in a step counts against no root (tests/runtime/jobs-selstep.agc).
 An abort while an abort program is selected keeps the selection and ends only the root that failed, so a failure in
 an abort program's own job leaves PROG lit, the abort program selected and, unless another of its
 roots runs, nothing running; E0916 keeps the abort job from failing in a way the compiler can see.
