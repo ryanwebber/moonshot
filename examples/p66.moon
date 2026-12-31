@@ -25,8 +25,7 @@
 //   - the PIPA, the ROD switch, ATT HOLD and the throttle are module-level `var`s, not `$pipa`,
 //     `$lm` and `$dps::set_thrust`, and the PIPA's time is the count of PLANT's steps;
 //   - no landing radar update of the altitude, no MINFORCE / MAXFORCE beyond the throttle's range,
-//     no PIPA bias, and noun 60 isn't shown;
-//   - `ROD` has one `wait_until`, in a state of its own: a second makes the overlay verifier panic.
+//     no PIPA bias, and noun 60 isn't shown.
 //
 // The test flies a scripted descent: `PLANT` is the LM, applying the throttle and gravity every
 // 10 cs and counting the PIPA's pulses; `CREW` clicks the ROD switch down at 1 s, which enters
@@ -133,16 +132,10 @@ job ROD (priority: 22) {
     // RODCOMP adds RODCOUNT, which P64 didn't zero.
     state start () {
         let n = nav;
-        goto rodwait(nav: n, vdgvert: saturate((n.hdot as Rate) as Cmd), clicks_seen: p64_clicks,
+        goto wait_until(time: EPOCH + 303cs) then goto rodcomp(
+            nav: n, vdgvert: saturate((n.hdot as Rate) as Cmd), clicks_seen: p64_clicks,
             mass: LM_MASS, due: EPOCH + 303cs);
     }
-}
-
-// Waits for RODCOMP's next pass. One state for every wait: a second `wait_until` in `ROD` makes
-// the overlay verifier panic.
-state rodwait (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, due: time) {
-    goto wait_until(time: due) then goto rodcomp(
-        nav: nav, vdgvert: vdgvert, clicks_seen: clicks_seen, mass: mass, due: due);
 }
 
 // RODCOMP, every second.
@@ -170,7 +163,8 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, due: time) 
     n60 = N60 { vh: saturate(n.vh as Rate), hdot: saturate(n.hdot as Rate), h: n.h };
     vdg = cmd;
 
-    goto rodwait(nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, due: due + 100cs);
+    goto wait_until(time: due + 100cs) then goto rodcomp(
+        nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, due: due + 100cs);
 }
 
 job SAFING (priority: 30) {

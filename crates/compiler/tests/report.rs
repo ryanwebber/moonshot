@@ -357,15 +357,15 @@ fn shows_what_each_program_shares() {
     assert_eq!(
         programs,
         [
-            "  program P63 (A, B): 16 words in workspaces, 17 before overlay (−6%), 8 of them shared with other programs' jobs",
-            "  program P64 (C): 8 words in workspaces, 8 before overlay (−0%), 8 of them shared with other programs' jobs",
+            "  program P63 (A, B): 16 words in workspaces, 17 before overlay (−6%), 7 of them shared with other programs' jobs",
+            "  program P64 (C): 8 words in workspaces, 8 before overlay (−0%), 7 of them shared with other programs' jobs",
         ],
         "{text}"
     );
     let json = report.json();
     assert!(
         json.contains(
-            r#""by_program": [{"program": "P63", "jobs": ["A", "B"], "workspaces": 16, "before_overlay": 17, "shared": 8}, {"program": "P64", "jobs": ["C"], "workspaces": 8, "before_overlay": 8, "shared": 8}]"#
+            r#""by_program": [{"program": "P63", "jobs": ["A", "B"], "workspaces": 16, "before_overlay": 17, "shared": 7}, {"program": "P64", "jobs": ["C"], "workspaces": 8, "before_overlay": 8, "shared": 7}]"#
         ),
         "{json}"
     );

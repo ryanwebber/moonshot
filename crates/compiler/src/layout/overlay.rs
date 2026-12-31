@@ -26,7 +26,11 @@
 //!   program lists both. A select stops the rows the new program doesn't list before the save
 //!   that applies it returns, and a start of a job the selected program doesn't list is refused,
 //!   while a job in no program can run in any. An ended row's workspace holds nothing a start
-//!   reads, since a job begins at its start state, which has no parameters;
+//!   reads, since a job begins at its start state, which has no parameters. A capture is the
+//!   exception, and shares with no other job: an exit's dispatch picks its arm by a word the
+//!   verifier doesn't follow, so to it every arm of a shared state with exits (`wait_until`) is
+//!   reachable from each of its callers, the start too, and the captures those arms read look
+//!   live at the job's start;
 //! - two jobs that run together can share the parts of yield-free subs (rule 3): a sub that
 //!   nothing it reaches yields, saves or captures holds values only between its call and its
 //!   return, and lowering copies the arguments in right before the call and the result out right
@@ -64,7 +68,7 @@ pub enum Mutation {
     CaptureToSub,
     /// Tasks' parts don't interfere with jobs' (rule 4).
     TaskOverJob,
-    /// Two jobs both in programs share words as if no program listed both (rule 5).
+    /// Two jobs both in programs share words, captures too, as if no program listed both (rule 5).
     JobOverJob,
     /// Every job part counts as a yield-free sub's, so jobs that run together share words their
     /// yields hold (rule 3).
@@ -137,6 +141,8 @@ impl Frames {
             }
         }
         let together = together(lir, &named, mutation);
+        // A capture shares with no other job (rule 5); the mutation drops that too.
+        let capture_apart = |p: &Part, q: &Part| (p.pinned || q.pinned) && mutation != Some(Mutation::JobOverJob);
         // Words of two pools are never one word.
         let interferes = |p: &Part, q: &Part| {
             ebank(p.instance) == ebank(q.instance)
@@ -148,7 +154,9 @@ impl Frames {
                             || named.contains(&(p.instance, p.slot, q.instance))
                             || named.contains(&(q.instance, q.slot, p.instance))
                     }
-                    (Context::Job(a), Context::Job(b)) => together(a, b) && !(p.transient && q.transient),
+                    (Context::Job(a), Context::Job(b)) => {
+                        (together(a, b) || capture_apart(p, q)) && !(p.transient && q.transient)
+                    }
                     (Context::Interrupt, _) | (_, Context::Interrupt) => mutation != Some(Mutation::TaskOverJob),
                 }
         };

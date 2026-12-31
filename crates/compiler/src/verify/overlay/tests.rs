@@ -200,7 +200,7 @@ state main () {
     );
     // A and B are in programs that never run together. MAIN is in none, so it runs with both,
     // and B's `t` holds a value across its wait.
-    let apart = shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0)));
+    let apart = shared(&c, ("A.hold", slot(0)), ("B.hold", slot(0)));
     assert!(apart.is_ok(), "{apart:#?}");
     assert_refused_because(
         shared(&c, ("B.hold", slot(0)), ("main", slot(0))),

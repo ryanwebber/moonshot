@@ -30,7 +30,8 @@
 //
 // Jobs of programs that never run together share erasable: a select stops the jobs the new
 // program doesn't list before its save returns, and a job begins again at `start`, which reads
-// nothing left in its workspace. So `APPROACH`'s and `SAFING`'s workspaces take `BRAKING`'s words.
+// nothing left in its workspace. So `APPROACH`'s and `SAFING`'s workspaces take `BRAKING`'s words,
+// all but `APPROACH`'s `h`, which its wait's arm reads in place: a capture keeps words of its own.
 // `MAIN`, which no program lists, runs beside them all and shares with none. `moonshot report
 // examples/programs.moon` shows what each program's jobs take, and how much of it the others
 // share:
@@ -38,15 +39,15 @@
 //     Checks remaining: 0 (0 removed)
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/programs.moon:66:9 in BRAKING.descend
-//         examples/programs.moon:80:9 in APPROACH.step, reads `h` in place
-//     Erasable: 72 of 626 words, 87 before overlay (−17%): 11 in workspaces, 40 for the scheduler, 2 for vars and their working copies, 19 for tests
+//         examples/programs.moon:67:9 in BRAKING.descend
+//         examples/programs.moon:81:9 in APPROACH.step, reads `h` in place
+//     Erasable: 73 of 626 words, 87 before overlay (−16%): 12 in workspaces, 40 for the scheduler, 2 for vars and their working copies, 19 for tests
 //       MAIN: 11 words: 1 in workspaces (states 1 of 1), 10 for the scheduler, 0 for working copies
 //       BRAKING: 21 words: 10 in workspaces (states 10 of 11, subs 1 of 1), 10 for the scheduler, 1 for working copies
 //       APPROACH: 17 words: 8 in workspaces (states 8 of 10), 9 for the scheduler, 0 for working copies
 //       SAFING: 12 words: 2 in workspaces (states 2 of 2, subs 1 of 1), 10 for the scheduler, 0 for working copies
-//       program P63 (BRAKING): 10 words in workspaces, 12 before overlay (−17%), 8 of them shared with other programs' jobs
-//       program P64 (APPROACH): 8 words in workspaces, 10 before overlay (−20%), 8 of them shared with other programs' jobs
+//       program P63 (BRAKING): 10 words in workspaces, 12 before overlay (−17%), 7 of them shared with other programs' jobs
+//       program P64 (APPROACH): 8 words in workspaces, 10 before overlay (−20%), 7 of them shared with other programs' jobs
 //       program SAFE (SAFING): 2 words in workspaces, 3 before overlay (−33%), 2 of them shared with other programs' jobs
 //     Fixed: 456 of 29046 words of code, in 1 bank (05 456); 40 in bank 03 for the tables, 38 in bank 02
 

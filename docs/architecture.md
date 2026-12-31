@@ -435,9 +435,10 @@ target's parameters reads the old state's words), or when one is a capture (a sl
 place, or a pending return handed on), which interferes with everything in its context. That's
 body granularity: a body's own parts never share with each other, though liveness would let some.
 Across contexts, a task's part interferes with every job's (rule 4); two jobs' parts interfere if
-the jobs can run together (rule 5: unless both are in programs and no program lists both), and
-then not if both are yield-free subs' (rule 3). The report's erasable line gives the words before
-overlay, each root its states' and subs' words before and after, and each program the words its
+the jobs can run together (rule 5: unless both are in programs and no program lists both; a
+capture, which the verifier sees live at its job's start through a shared exit state's other arms,
+shares with no other job), and then not if both are yield-free subs' (rule 3). The report's
+erasable line gives the words before overlay, each root its states' and subs' words before and after, and each program the words its
 jobs take and how many of them it shares with jobs other programs list. `Options::mutation`, only in
 the compiler's tests and under its `mutation` feature (which the moonshot crate's tests turn on), lays the overlay out wrong in one way, and then the verifier's refusal is collected
 (`Compilation::overlay_errors`) instead of failing the build.

@@ -225,26 +225,29 @@ state main () {
 }
 ";
 
+/// The words of `FRAMES` the workspaces of the job `name`'s states and subs take.
+fn job_words(c: &Compilation, name: &str) -> BTreeSet<u32> {
+    let row = c
+        .lir()
+        .unwrap()
+        .jobs
+        .iter()
+        .find(|job| c.interner.get(job.name) == name)
+        .unwrap()
+        .row;
+    c.frames()
+        .unwrap()
+        .workspaces
+        .iter_enumerated()
+        .filter(|&(id, _)| c.lir().unwrap().instances[id].context == Context::Job(row))
+        .flat_map(|(_, ws)| ws.words())
+        .collect()
+}
+
 #[test]
 fn jobs_share_words_only_with_jobs_they_never_run_with() {
     let c = compiled(PROGRAMS, None);
-    let job = |name: &str| -> BTreeSet<u32> {
-        let row = c
-            .lir()
-            .unwrap()
-            .jobs
-            .iter()
-            .find(|job| c.interner.get(job.name) == name)
-            .unwrap()
-            .row;
-        c.frames()
-            .unwrap()
-            .workspaces
-            .iter_enumerated()
-            .filter(|&(id, _)| c.lir().unwrap().instances[id].context == Context::Job(row))
-            .flat_map(|(_, ws)| ws.words())
-            .collect()
-    };
+    let job = |name: &str| job_words(&c, name);
     let (a, b, cj, d) = (job("A"), job("B"), job("C"), job("D"));
     assert!(a.is_disjoint(&b), "A and B, one program's, share words");
     assert!(
@@ -257,6 +260,57 @@ fn jobs_share_words_only_with_jobs_they_never_run_with() {
 }
 
 /// A and B run together; each calls `twice`, which never yields, and holds `t` across a wait.
+/// B's start waits with `wait_until`, as `b` does, so to the verifier the arm of `b`'s wait,
+/// which reads `k` and `y` in place, is reachable from B's start (tests/programs
+/// overlay_capture_across_programs.moon).
+const CAPTURE_AT_START: &str = "
+type R = { a: int, b: int, c: int };
+var v: R = R { a: 1, b: 2, c: 3 };
+
+job A (priority: 20) {
+    state start () {
+        goto a(x: v);
+    }
+}
+
+state a (x: R) {
+    v = x;
+    if x.a > 5 {
+        goto $program::select(next: P2);
+    }
+    goto wait(for: 10cs) then goto a(x: R { a: wrap(x.a + 1), b: x.b, c: x.c });
+}
+
+job B (priority: 22) {
+    state start () {
+        let n = v;
+        goto wait_until(time: $clock::now() + 10cs) then goto b(x: n, k: 0);
+    }
+}
+
+state b (x: R, k: int) {
+    let y = R { a: wrap(x.a + 1), b: x.b, c: x.c };
+    goto wait_until(time: $clock::now() + 10cs) then goto b(x: y, k: wrap(k + 1));
+}
+
+program P1 (number: 1) { A }
+program P2 (number: 2) { B }
+
+state main () {
+    goto $program::select(next: P1);
+}
+";
+
+#[test]
+fn a_capture_shares_with_no_other_job() {
+    let c = compiled(CAPTURE_AT_START, None);
+    let a = job_words(&c, "A");
+    assert!(!a.is_disjoint(&job_words(&c, "B")), "B shares none of A's words");
+    for (slot, what) in [(1, "k"), (2, "y")] {
+        assert!(part(&c, "b", slot).is_disjoint(&a), "b's capture {what} shares A's words");
+    }
+}
+
 const TRANSIENTS: &str = "
 sub twice(x: int) -> int {
     let y = wrap(x + x);
