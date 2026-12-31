@@ -1677,6 +1677,240 @@ fn lir_each_site_has_its_own_number() {
     });
 }
 
+/// `verify_exits` must find nothing wrong with `source`'s LIR, then report `what` once `f` has
+/// broken it. `f` gets the LIR and the MIR.
+fn exits_report(source: &str, what: &str, f: impl FnOnce(&mut Lir, &Mir)) {
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", source);
+    let mut c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let mut lir = c.lir.take().unwrap();
+    let (mir, facts) = (c.mir.as_ref().unwrap(), c.facts.as_ref().unwrap());
+    assert_eq!(crate::lower::verify_exits(&lir, mir, facts), []);
+    f(&mut lir, mir);
+    let errors = crate::lower::verify_exits(&lir, mir, facts);
+    assert!(
+        errors.iter().any(|e| e.what.contains(what)),
+        "expected {what}, got {errors:#?}"
+    );
+}
+
+/// The instances that dispatch an exit through a table.
+fn with_tables(lir: &Lir) -> Vec<InstanceId> {
+    lir.instances
+        .iter_enumerated()
+        .filter_map(|(id, i)| i.items.iter().any(|item| matches!(item, Item::Cadr(_))).then_some(id))
+        .collect()
+}
+
+/// What `instance`'s exit `INDEX`es its table by.
+fn index_operand(lir: &mut Lir, instance: InstanceId) -> &mut SlotRef {
+    match lir.instances[instance]
+        .items
+        .iter_mut()
+        .find(|item| matches!(item, Item::Insn { op: agc::Op::Index, .. }))
+    {
+        Some(Item::Insn {
+            operand: Operand::Slot(slot),
+            ..
+        }) => slot,
+        _ => panic!("{instance}'s exit indexes a slot"),
+    }
+}
+
+#[test]
+fn lir_an_exit_indexes_its_own_instances_site() {
+    // The right slot of the wrong instance: again's first word, not hold's.
+    exits_break("indexes its table by", |lir, hold, _, writes| {
+        let other = writes.iter().map(|&(id, _)| id).find(|&id| id != hold).unwrap();
+        index_operand(lir, hold).instance = other;
+    });
+}
+
+// `hold` in two contexts, MAIN's and SECOND's, each with two sites and a table.
+const TWO_CONTEXTS: &str = "
+job SECOND (priority: 10) {
+    state start () {
+        goto hold(n: 3) then {
+            elapsed(k) => { goto twice(k: k); },
+        }
+    }
+
+    state twice (k: int) {
+        goto hold(n: k) then {
+            elapsed(j) => { done; },
+        }
+    }
+}
+
+state main () {
+    $core::start(SECOND);
+    goto hold(n: 1) then {
+        elapsed(k) => { goto again(k: k); },
+    }
+}
+
+state again (k: int) {
+    goto hold(n: k) then {
+        elapsed(j) => {
+            $tests::exit_with(value: j);
+            done;
+        },
+    }
+}
+
+state hold (n: int) exits { elapsed(k: int), } {
+    exit elapsed(k: n);
+}
+";
+
+#[test]
+fn lir_an_exit_indexes_its_own_contexts_site() {
+    // Hold's $site, but the other context's.
+    exits_report(TWO_CONTEXTS, "indexes its table by", |lir, _| {
+        let [a, b] = with_tables(lir)[..] else {
+            panic!("hold has a table in each context")
+        };
+        assert_eq!(lir.instances[a].body, lir.instances[b].body);
+        assert_ne!(lir.instances[a].context, lir.instances[b].context);
+        index_operand(lir, a).instance = b;
+    });
+}
+
+// `hold`'s exit is in the arm of its wait: the arm's table is indexed by hold's $site, read in
+// place.
+const EXIT_IN_ARM: &str = "
+state main () {
+    goto hold(n: 1) then {
+        back(k) => { goto again(k: k); },
+    }
+}
+
+state again (k: int) {
+    goto hold(n: k) then {
+        back(j) => {
+            $tests::exit_with(value: j);
+            done;
+        },
+    }
+}
+
+state hold (n: int) exits { back(k: int), } {
+    goto wait(for: 1cs) then {
+        elapsed => { exit back(k: n); },
+    }
+}
+";
+
+#[test]
+fn lir_an_exit_in_an_arm_indexes_its_homes_site() {
+    // The arm's own word of that number, not its home's $site.
+    exits_report(EXIT_IN_ARM, "indexes its table by", |lir, mir| {
+        let [arm] = with_tables(lir)[..] else {
+            panic!("only the arm has a table")
+        };
+        assert!(mir.bodies[lir.instances[arm].body].arm_of.is_some(), "the table is the arm's");
+        let index = index_operand(lir, arm);
+        assert_ne!(index.instance, arm, "the arm reads its home's $site");
+        index.instance = arm;
+    });
+}
+
+// `hold`'s exit is in a branch range analysis finds dead, though both its sites are numbered
+// (`main` saves each, as `count` may be anything): it isn't lowered, and needn't be.
+const DEAD_EXIT: &str = "
+var count: int = 0;
+
+state main () {
+    if count > 0 {
+        goto hold(n: 1) then {
+            elapsed(k) => { done; },
+        }
+    }
+    goto hold(n: 2) then {
+        elapsed(j) => { done; },
+    }
+}
+
+state hold (n: int) exits { elapsed(k: int), } {
+    let j: int = 3;
+    if j > 100 {
+        exit elapsed(k: n);
+    }
+    $tests::exit_with(value: 5);
+    done;
+}
+";
+
+#[test]
+fn lir_a_dead_exit_is_not_lowered() {
+    // Both of hold's sites are numbered, but its exit is dead: no label and no table, and that
+    // is right.
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", DEAD_EXIT);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let (lir, mir, facts) = (c.lir.as_ref().unwrap(), c.mir.as_ref().unwrap(), c.facts.as_ref().unwrap());
+    let (hold, exit) = lir
+        .instances
+        .iter_enumerated()
+        .find_map(|(id, i)| {
+            mir.bodies[i.body]
+                .blocks
+                .iter_enumerated()
+                .find_map(|(b, block)| matches!(block.term, Terminator::Exit { .. }).then_some((id, b)))
+        })
+        .expect("hold has an exit");
+    assert!(!facts.live(lir.instances[hold].body, exit));
+    assert!(with_tables(lir).is_empty(), "the dead exit has no table");
+    assert!(
+        !lir.instances[hold]
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Label(Label::Block(_, b) | Label::Checkpoint(_, b)) if *b == exit))
+    );
+    let state = lir.instances[hold].body;
+    let saves = lir
+        .instances
+        .iter()
+        .flat_map(|i| i.items.iter().map(move |item| (i, item)))
+        .filter(|&(i, item)| match item {
+            Item::Label(Label::Save(_, b)) => {
+                matches!(mir.bodies[i.body].blocks[*b].term, Terminator::GotoState { state: s, .. } if s == state)
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(saves, 2, "both gotos into hold are lowered");
+    assert_eq!(crate::lower::verify_exits(lir, mir, facts), []);
+}
+
+#[test]
+fn lir_a_live_exit_of_one_site_is_lowered() {
+    // The one live site's goto dropped, so the exit goes nowhere.
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/programs/exits_one_live_site.moon"
+    ))
+    .unwrap();
+    exits_report(&source, "but that site's goto isn't lowered", |lir, mir| {
+        let (w, sites) = lir
+            .instances
+            .iter_enumerated()
+            .find_map(|(id, i)| {
+                mir.bodies[i.body].blocks.iter().find_map(|block| match &block.term {
+                    Terminator::Exit { blocks, .. } => Some((id, blocks.clone())),
+                    _ => None,
+                })
+            })
+            .expect("w has an exit");
+        let items = &mut lir.instances[w].items;
+        let before = items.len();
+        items.retain(|item| !matches!(item, Item::Label(Label::Save(i, b)) if *i == w && sites.contains(b)));
+        assert_eq!(items.len(), before - 1, "only the live site's goto is lowered");
+    });
+}
+
 #[test]
 fn mir_a_narrowing_conversion_is_guarded() {
     mir_breaks(Some(MAIN), "an unguarded conversion from dp<B14> to sp<B14>", |m| {

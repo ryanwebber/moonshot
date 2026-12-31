@@ -371,9 +371,20 @@ pub(crate) fn verify_exits(lir: &Lir, mir: &Mir, facts: &Facts) -> Vec<VerifyErr
         }
         // An exit's code starts at its block's label, or at its checkpoint when it dispatches
         // through a table. One of fewer than 2 sites may have neither, as its label goes when
-        // nothing jumps to it; one of more that is live must have its table's.
+        // nothing jumps to it; one of more that is live must have its table's. A live one of
+        // exactly 1 site goes to that site's goto, so its save routine must be there.
         for (block, b) in mir_body.blocks.iter_enumerated() {
-            let Terminator::Exit { state, .. } = b.term else { continue };
+            let Terminator::Exit { state, ref blocks, .. } = b.term else {
+                continue;
+            };
+            if let Some(&[only]) = by_number.get(&(body.context, state)).map(Vec::as_slice)
+                && facts.live(body.body, block)
+                && !body.items.contains(&Item::Label(Label::Save(whose, blocks[only.index()])))
+            {
+                errors.push(fail(format!(
+                    "the exit of {block} is live and goes to {only}, but that site's goto isn't lowered"
+                )));
+            }
             let emitted = [Label::Block(whose, block), Label::Checkpoint(whose, block)];
             if !body
                 .items
