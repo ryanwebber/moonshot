@@ -43,8 +43,8 @@
 //       MAIN: 26 words: 11 in workspaces (states 11 of 15, subs 2 of 2), 15 for the scheduler, 0 for working copies
 //       DSKY: 9 words: 0 in workspaces, 9 for the scheduler, 0 for working copies
 //       tasks (SAMPLE, MARK): 16 words: 4 in workspaces (runs 4 of 6), 11 for the scheduler, 1 for working copies
-//     Fixed: 533 of 28053 words of code, in 1 bank (05 533); 32 in bank 03 for the tables, 38 in bank 02
-//       bank 05: 533 of 1023: the fresh start 6, MAIN 404 (5 states, 1 sub), DSKY 18 (1 state), the tasks 81 (2 states), constants 15, CADRs 9
+//     Fixed: 393 of 28053 words of code, in 1 bank (05 393); 32 in bank 03 for the tables, 38 in bank 02
+//       bank 05: 393 of 1023: the fresh start 6, MAIN 264 (5 states, 1 sub), DSKY 18 (1 state), the tasks 81 (2 states), constants 15, CADRs 9
 //
 // The examples test checks this report is still what the compiler says.
 

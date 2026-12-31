@@ -527,7 +527,7 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
             )
         })
         .collect();
-    assert_eq!(stretches[..2], [("in main", 2026, 9920), ("in check", 2308, 9638)]);
+    assert_eq!(stretches[..2], [("in main", 2026, 9920), ("in check", 434, 11512)]);
 }
 
 /// Range analysis bounds a conversion between units with the factor it multiplies by, rounded:

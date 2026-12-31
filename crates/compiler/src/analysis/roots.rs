@@ -134,6 +134,8 @@ pub struct Roots {
     requested: Vec<BTreeMap<Writer, Span>>,
     /// The programs each job's code names, then each task's: the ones it may select.
     named: Vec<BTreeSet<ProgramId>>,
+    /// What each body a root reaches stages before its saves.
+    staged: HashMap<BodyId, Staged>,
 }
 
 /// What a context's code reaches.
@@ -159,6 +161,18 @@ pub struct Targets {
     pub stop: Vec<usize>,
     pub arm: Vec<usize>,
     pub disarm: Vec<usize>,
+}
+
+/// What a body's saves may find pending (its code's and its subs', not its states'): each kind it
+/// makes, and the rows each may name, by index into [`Roots::jobs`] or [`Roots::tasks`], in order;
+/// `None` where a target isn't a constant, so any row its context names.
+#[derive(Default)]
+pub struct Staged {
+    pub requests: Requests,
+    pub start: Option<Vec<usize>>,
+    pub stop: Option<Vec<usize>>,
+    pub arm: Option<Vec<usize>>,
+    pub disarm: Option<Vec<usize>>,
 }
 
 /// One root's [`Targets`]: the constants of each kind, and in `other` the kinds with a target that
@@ -194,6 +208,18 @@ impl Requests {
             Request::Stop => &mut self.stop,
             Request::Disarm => &mut self.disarm,
             Request::Select => &mut self.select,
+        }
+    }
+
+    /// The kinds both make.
+    #[must_use]
+    pub fn both(self, other: Requests) -> Requests {
+        Requests {
+            start: self.start && other.start,
+            stop: self.stop && other.stop,
+            arm: self.arm && other.arm,
+            disarm: self.disarm && other.disarm,
+            select: self.select && other.select,
         }
     }
 
@@ -279,27 +305,16 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
                             }
                         }
                         Stmt::Request { request, target, span } => {
-                            *r.requests.of(*request) = true;
                             if let (Request::Start, Operand::Const(Const::Job(job))) = (request, target) {
                                 r.requested.entry(Root::Job(*job)).or_insert(*span);
                             }
-                            let t = &mut r.targeted;
-                            match (request, target) {
-                                (Request::Start, Operand::Const(Const::Job(job))) => _ = t.start.insert(*job),
-                                (Request::Stop, Operand::Const(Const::Job(job))) => _ = t.stop.insert(*job),
-                                (Request::Disarm, Operand::Const(Const::Task(task))) => _ = t.disarm.insert(*task),
-                                (Request::Select, _) => {}
-                                _ => *t.other.of(*request) = true,
-                            }
+                            note(stmt, &mut r.requests, &mut r.targeted);
                         }
                         Stmt::Arm { task, span, .. } => {
-                            r.requests.arm = true;
                             if let Operand::Const(Const::Task(task)) = task {
                                 r.requested.entry(Root::Task(*task)).or_insert(*span);
-                                r.targeted.arm.insert(*task);
-                            } else {
-                                r.targeted.other.arm = true;
                             }
+                            note(stmt, &mut r.requests, &mut r.targeted);
                         }
                         Stmt::StoreGlobal { global, span, .. } => {
                             r.stores.entry(*global).or_insert(*span);
@@ -341,6 +356,58 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
         }
         stack = ready;
     }
+}
+
+/// Records the request `stmt` makes, if it makes one: its kind, and its target when that's a
+/// constant, or in `t.other` that it may name any row.
+fn note(stmt: &Stmt, requests: &mut Requests, t: &mut Targeted) {
+    match stmt {
+        Stmt::Request { request, target, .. } => {
+            *requests.of(*request) = true;
+            match (request, target) {
+                (Request::Start, Operand::Const(Const::Job(job))) => _ = t.start.insert(*job),
+                (Request::Stop, Operand::Const(Const::Job(job))) => _ = t.stop.insert(*job),
+                (Request::Disarm, Operand::Const(Const::Task(task))) => _ = t.disarm.insert(*task),
+                (Request::Select, _) => {}
+                _ => *t.other.of(*request) = true,
+            }
+        }
+        Stmt::Arm { task, .. } => {
+            requests.arm = true;
+            if let Operand::Const(Const::Task(task)) = task {
+                t.arm.insert(*task);
+            } else {
+                t.other.arm = true;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What `body`'s live code and the subs it calls stage, but not the states it goes to: what can
+/// be pending at its saves, since a state or a run starts with no requests made, and each save
+/// applies what was made before it.
+fn staged(mir: &Mir, facts: &Facts, body: BodyId) -> (Requests, Targeted) {
+    let (mut requests, mut targeted) = (Requests::default(), Targeted::default());
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![body];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        for (block, b) in mir.bodies[id].blocks.iter_enumerated() {
+            if !facts.live(id, block) {
+                continue;
+            }
+            for stmt in &b.stmts {
+                if let Stmt::Call { callee, .. } = stmt {
+                    stack.push(*callee);
+                }
+                note(stmt, &mut requests, &mut targeted);
+            }
+        }
+    }
+    (requests, targeted)
 }
 
 /// A job or a task, while the roots are being found.
@@ -457,6 +524,25 @@ impl Roots {
             contexts.push(named(&task_reach));
         }
         let task_reached = task_reach.iter().map(|&r| named(&[r])).collect();
+        let staged = reached
+            .values()
+            .flat_map(|r| r.bodies.iter().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|body| {
+                let (requests, t) = staged(mir, facts, body);
+                let jobs = |set: &BTreeSet<JobId>, other: bool| (!other).then(|| set.iter().map(|j| job_index[j]).collect());
+                let tasks = |set: &BTreeSet<TaskId>, other: bool| (!other).then(|| set.iter().map(|t| task_index[t]).collect());
+                let s = Staged {
+                    requests,
+                    start: jobs(&t.start, t.other.start),
+                    stop: jobs(&t.stop, t.other.stop),
+                    arm: tasks(&t.arm, t.other.arm),
+                    disarm: tasks(&t.disarm, t.other.disarm),
+                };
+                (body, s)
+            })
+            .collect();
         let writer = |root: &Root| match root {
             Root::Job(j) => Writer::Job(job_index[j]),
             Root::Task(t) => Writer::Task(task_index[t]),
@@ -471,6 +557,7 @@ impl Roots {
                 .map(|r| r.requested.iter().map(|(root, &at)| (writer(root), at)).collect())
                 .collect(),
             named: job_reach.iter().chain(&task_reach).map(|r| r.programs.clone()).collect(),
+            staged,
             contexts,
             task_reached,
             jobs,
@@ -503,6 +590,12 @@ impl Roots {
     #[must_use]
     pub fn task_reached(&self, i: usize) -> &Reached {
         &self.task_reached[i]
+    }
+
+    /// What `body`, a body some root reaches, stages before its saves.
+    #[must_use]
+    pub fn staged(&self, body: BodyId) -> &Staged {
+        &self.staged[&body]
     }
 
     /// Every root: each job, then each task.

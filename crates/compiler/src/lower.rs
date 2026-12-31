@@ -1678,18 +1678,21 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The rows this save's requests of kind `request` may name, in order: of what the root
-    /// whose save it is reaches ([`Self::own_reached`]).
+    /// The rows this save's requests of kind `request` may name, in order: of what the root whose
+    /// save it is reaches ([`Self::own_reached`]), those this body's code may have staged since its
+    /// entry ([`Roots::staged`]).
     fn targets(&self, request: Requested) -> Vec<Named> {
         let t = &self.own_reached().targets;
-        let (rows, tasks) = match request {
-            Requested::Start => (&t.start, false),
-            Requested::Stop => (&t.stop, false),
-            Requested::Arm => (&t.arm, true),
-            Requested::Disarm => (&t.disarm, true),
+        let s = self.program.roots.staged(self.id);
+        let (rows, staged, tasks) = match request {
+            Requested::Start => (&t.start, &s.start, false),
+            Requested::Stop => (&t.stop, &s.stop, false),
+            Requested::Arm => (&t.arm, &s.arm, true),
+            Requested::Disarm => (&t.disarm, &s.disarm, true),
             Requested::Select => unreachable!("compiler bug: a select names no row"),
         };
         rows.iter()
+            .filter(|i| staged.as_ref().is_none_or(|s| s.contains(i)))
             .map(|&i| {
                 if tasks {
                     Named::Task(TaskRow::of(i))
@@ -1799,7 +1802,8 @@ impl<'a> Lowerer<'a> {
     /// order: a write that came after a test of its word, or that depended on one, would make a
     /// redo answer differently.
     fn apply_requests(&mut self, span: Span) {
-        let made = self.own_reached().requests;
+        // Only what this body's code may have staged: its entry cleared the rest.
+        let made = self.own_reached().requests.both(self.program.roots.staged(self.id).requests);
         // The select first, after the own word and before the stops (3.2): `CCS` of the staged
         // row plus one leaves the row in A, and skips the call on +0, no select. `SELECTP` writes
         // only other roots' words, its own and the selected word, each unconditionally, so a

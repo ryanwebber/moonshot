@@ -730,3 +730,50 @@ fn an_activation_goes_on_to_the_next_sleep_and_a_sleepless_one_has_no_bound() {
     assert_eq!(at(9).start, None);
     assert!(segment(&c, "SPINNER.start").wcet > Mct::new(0));
 }
+
+/// A save tests only the requests its own state's code can have staged: its entry cleared the
+/// rest. `main` arms `T`, so its save's stretch has the one `TASKARM`; `quiet` makes none, so its
+/// stretch is a plain save's, its routine `CAF; TS` 4, though its job arms `T`. (tasks.moon's `MAIN.start` was 2015 mct with
+/// every test of its job's requests, against 157 measured; it's now 141 against 133.)
+#[test]
+fn a_save_tests_only_what_its_state_staged() {
+    let c = compiled(
+        "
+        task T {
+            sub run() {}
+        }
+
+        state main () {
+            $core::arm(T, at: $clock::now() + 1cs);
+            goto quiet();
+        }
+
+        state quiet () {
+            goto end();
+        }
+
+        state end () {
+            goto $tests::pass;
+        }
+        ",
+    );
+    let timing = c.timing().unwrap();
+    let stretch = |name| {
+        let i = instance(&c, name);
+        let s = timing.stretches.iter().find(|s| s.start.instance == i).unwrap();
+        let calls: Vec<Symbol> = s
+            .worst
+            .iter()
+            .filter_map(|w| match w {
+                WorstStep::Call(s, _) => Some(*s),
+                _ => None,
+            })
+            .collect();
+        (s.wcet.unwrap(), calls)
+    };
+    let (_, main) = stretch("main");
+    assert_eq!(main.iter().filter(|&&s| s == Symbol::Taskarm).count(), 1, "{main:?}");
+    let (quiet, calls) = stretch("quiet");
+    assert_eq!(calls, [Symbol::Ownword, Symbol::Save, Symbol::Swreturn, Symbol::Ownword]);
+    assert_eq!(quiet, Mct::new(1 + 21 + 2 + 47 + 4 + 37 + 29));
+}
