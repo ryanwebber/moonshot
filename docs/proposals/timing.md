@@ -214,8 +214,9 @@ and the segment goes on through it.
   leave, which release only in dispatch) is charged its `inhibited` cost, plus
   `dispatch.inhibited` when it goes through dispatch. A task's whole run is inhibited, with
   T3RUPT's way in and out.
-- **The rupt lock.** The report warns when a task run or a stretch is over the hardware's rupt lock
-  (about 140 ms), which would GOJAM.
+- **The rupt lock.** The report shows how far each task's run, and each state's or sub's longest
+  stretch, is under the hardware's rupt lock (about 140 ms), and warns when one is over it, which
+  would GOJAM.
 
 ### 2.6 Which build
 

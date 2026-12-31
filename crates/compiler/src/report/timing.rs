@@ -30,6 +30,9 @@ pub struct TimingSection {
     pub subs: Vec<SegmentLine>,
     /// The longest stretch with interrupts inhibited that ends: a task's run or a job's stretch.
     pub longest_inhibited: Option<SegmentLine>,
+    /// Each state's or sub's longest stretch with interrupts inhibited that ends, in instance
+    /// order: with the tasks' runs, each shows its margin to [`RUPT_LOCK`].
+    pub inhibited: Vec<SegmentLine>,
     /// Where a job inhibits interrupts and some way on never lets one in, by state or sub.
     pub never_released: Vec<String>,
     /// Task runs and stretches over [`RUPT_LOCK`].
@@ -107,9 +110,18 @@ impl TimingSection {
                 })
             })
             .collect();
-        let inhibited = || tasks.iter().chain(&stretches);
-        let longest_inhibited = inhibited().max_by_key(|s| s.wcet).cloned();
-        let over_rupt_lock = inhibited().filter(|s| s.wcet > RUPT_LOCK).cloned().collect();
+        let all_inhibited = || tasks.iter().chain(&stretches);
+        let longest_inhibited = all_inhibited().max_by_key(|s| s.wcet).cloned();
+        let over_rupt_lock = all_inhibited().filter(|s| s.wcet > RUPT_LOCK).cloned().collect();
+        // The stretches come in instance order: keep each instance's longest, where it first comes.
+        let mut inhibited: Vec<SegmentLine> = Vec::new();
+        for s in stretches {
+            match inhibited.iter_mut().find(|i| i.what == s.what) {
+                Some(i) if i.wcet < s.wcet => *i = s,
+                Some(_) => {}
+                None => inhibited.push(s),
+            }
+        }
         let mut never_released: Vec<String> = timing
             .stretches
             .iter()
@@ -128,6 +140,7 @@ impl TimingSection {
             tasks,
             subs,
             longest_inhibited,
+            inhibited,
             never_released,
             over_rupt_lock,
             dispatch: timing.dispatch.clone(),
@@ -163,7 +176,10 @@ impl TimingSection {
                 row(out, "    ", width - 2, s, "");
             }
         }
-        for s in self.tasks.iter().chain(&self.subs) {
+        for s in &self.tasks {
+            row(out, "  ", width, s, &format!(", {}", margin(s.wcet)));
+        }
+        for s in &self.subs {
             row(out, "  ", width, s, "");
         }
         if let Some(s) = &self.longest_inhibited {
@@ -172,6 +188,14 @@ impl TimingSection {
                 ..s.clone()
             };
             row(out, "  ", width, &line, &format!(", {}", s.what));
+        }
+        if !self.inhibited.is_empty() {
+            let _ = writeln!(out, "  inhibited, the longest in each:");
+            let pad = self.inhibited.iter().map(|s| s.what.chars().count()).max().unwrap_or(0);
+            for s in &self.inhibited {
+                let (what, wcet) = (&s.what, s.wcet.get());
+                let _ = writeln!(out, "    {what:<pad$}  {wcet:>5} mct ({}), {}", ms(s.wcet), margin(s.wcet));
+            }
         }
         for s in &self.over_rupt_lock {
             let _ = writeln!(
@@ -220,6 +244,17 @@ impl TimingSection {
             )
         };
         let lines = |list: &[SegmentLine]| list.iter().map(line).collect::<Vec<_>>().join(", ");
+        // With its margin to the rupt lock, in MCT: negative when it's over.
+        let margined = |list: &[SegmentLine]| {
+            list.iter()
+                .map(|s| {
+                    let l = line(s);
+                    let margin = i128::from(RUPT_LOCK.get()) - i128::from(s.wcet.get());
+                    format!("{}, \"rupt_lock_margin\": {margin}}}", &l[..l.len() - 1])
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let jobs: Vec<String> = self
             .jobs
             .iter()
@@ -245,12 +280,13 @@ impl TimingSection {
         let _ = write!(
             out,
             "\"timing\": {{\"jobs\": [{}], \"tasks\": [{}], \"subs\": [{}], \"longest_inhibited\": {}, \
-             \"over_rupt_lock\": [{}], \"never_released\": [{}], \"dispatch\": {{\"cost\": {}, \"mct\": {}}}, \
+             \"inhibited\": [{}], \"over_rupt_lock\": [{}], \"never_released\": [{}], \"dispatch\": {{\"cost\": {}, \"mct\": {}}}, \
              \"runtime\": [{}], \"fits\": {}}}",
             jobs.join(", "),
-            lines(&self.tasks),
+            margined(&self.tasks),
             lines(&self.subs),
             self.longest_inhibited.as_ref().map_or_else(|| "null".to_string(), line),
+            margined(&self.inhibited),
             lines(&self.over_rupt_lock),
             never.join(", "),
             string(&self.dispatch.0.to_string()),
@@ -258,6 +294,14 @@ impl TimingSection {
             runtime.join(", "),
             self.fits
         );
+    }
+}
+
+/// How far `wcet`, a task's run or an inhibited stretch, is under the rupt lock, or over it.
+fn margin(wcet: Mct) -> String {
+    match RUPT_LOCK.get().checked_sub(wcet.get()) {
+        Some(under) => format!("{} under the rupt lock", ms(Mct::new(under))),
+        None => format!("over the rupt lock by {}", ms(Mct::new(wcet.get() - RUPT_LOCK.get()))),
     }
 }
 

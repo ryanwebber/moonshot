@@ -24,6 +24,8 @@
 //       sub rate_limit                      25 mct (0.293 ms)  25
 //       sub $tests::exit_with                8 mct (0.094 ms)  8
 //       longest inhibited                  292 mct (3.42 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 158
+//       inhibited, the longest in each:
+//         in MAIN.start    292 mct (3.42 ms), 137 ms under the rupt lock
 //       trusted:
 //         runtime: dispatch 98 + 60 × jobs = 158 · AGREE 20 · LIMIT 13 · ALARM 49 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 22 · ENDOFJOB 76 · CHKFAIL 60
 //         ranges: 0 TS skips pruned (Fits)
