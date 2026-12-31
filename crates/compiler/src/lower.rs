@@ -15,7 +15,7 @@
 //! on it. Changing a number's scale is a shift, done with `MP` by a power of two: a shift right
 //! drops bits towards zero, as semantics 3.1 says, and one left drops the bits that don't fit.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use agc::{
     Op, Word,
@@ -839,6 +839,42 @@ impl Program<'_> {
     }
 }
 
+/// The module-level `var`s a state's own code reads or stores to, and those it stores to: its
+/// body's and the subs' it calls, not the states it goes to.
+#[derive(Default)]
+struct StateVars {
+    touched: BTreeSet<GlobalId>,
+    stored: BTreeSet<GlobalId>,
+}
+
+impl StateVars {
+    fn of(mir: &Mir, state: BodyId) -> Self {
+        let mut vars = StateVars::default();
+        let mut seen = HashSet::new();
+        let mut stack = vec![state];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            for stmt in mir.bodies[id].blocks.iter().flat_map(|b| &b.stmts) {
+                match stmt {
+                    Stmt::Call { callee, .. } => stack.push(*callee),
+                    Stmt::StoreGlobal { global, .. } => {
+                        vars.stored.insert(*global);
+                        vars.touched.insert(*global);
+                    }
+                    Stmt::Assign {
+                        rv: Rvalue::Global(global),
+                        ..
+                    } => _ = vars.touched.insert(*global),
+                    _ => {}
+                }
+            }
+        }
+        vars
+    }
+}
+
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
 fn frame(body: &Body, types: &Types, scratch: u8, by_ref: impl Fn(SlotId) -> bool) -> Frame {
     let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a value is at most 255 words (E0136)");
@@ -1028,10 +1064,18 @@ fn lower_body(
         // or a task's run again, drops what its body stored since (proposal jobs-and-scheduler,
         // 4.1, 4.3). Tasks share their copies, so a run loads those it reads too, not only its
         // own: another task's run that a restart cut short may have left one half-done.
+        // A job's state loads only those its own code reads or stores to: every save of a state
+        // that stores to one commits it, so a state that doesn't finds the copy as committed.
         let run = (body.kind == BodyKind::Run).then(|| Writer::Task(l.task().0));
+        let state = (body.kind == BodyKind::State).then(|| StateVars::of(mir, id));
         for g in l.copies() {
             if let Some(task) = run
                 && !program.roots.touches(task, g)
+            {
+                continue;
+            }
+            if let Some(state) = &state
+                && !state.touched.contains(&g)
             {
                 continue;
             }
@@ -1528,9 +1572,13 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Commits the working copies of what `writer` stores to: the `var`s take what its body left
-    /// in them.
+    /// in them. A job's state commits only those its own code stores to: the others' copies hold
+    /// what a save committed, or, in another program's writer stopped part-way, what it didn't.
     fn publish(&mut self, writer: Writer, span: Span) {
-        for g in self.program.roots.stores(writer).keys().copied().collect::<Vec<_>>() {
+        let state = (self.body.kind == BodyKind::State).then(|| StateVars::of(self.mir, self.id));
+        let stores = self.program.roots.stores(writer).keys().copied();
+        let stores = stores.filter(|g| state.as_ref().is_none_or(|s| s.stored.contains(g)));
+        for g in stores.collect::<Vec<_>>() {
             let words = self.global_words(g);
             self.move_words(
                 &Operand::WorkingCopy { global: g, word: 0 },
@@ -3031,6 +3079,53 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether the code of the instance named `name` loads a `var`'s working copy from the
+    /// `var`, and whether it commits one to it.
+    fn copies_var(c: &Compilation, name: &str) -> (bool, bool) {
+        let lir = c.lir.as_ref().expect("it lowers");
+        let body = lir
+            .instances
+            .iter()
+            .find(|b| c.interner.get(b.name) == name)
+            .expect("the body is there");
+        let (mut loads, mut commits) = (false, false);
+        for item in &body.items {
+            if let Item::Insn {
+                op,
+                operand: Operand::Global { .. },
+                ..
+            } = item
+            {
+                let stores = matches!(op, Op::Ts | Op::Xch | Op::Dxch);
+                commits |= stores;
+                loads |= !stores;
+            }
+        }
+        (loads, commits)
+    }
+
+    #[test]
+    fn a_state_copies_only_the_vars_its_own_code_touches() {
+        // `bump` stores to `count` (through `add`): it loads the copy and its save commits it.
+        // `pass` doesn't touch it, so does neither. `look` only reads it: it loads the copy, and
+        // its save commits nothing.
+        let c = compiled(
+            "var count: int = 0;\n\
+             sub add(n: int) { count = wrap(count + n); }\n\
+             job COUNTER (priority: 10) {\n\
+                 state start () { goto bump(); }\n\
+                 state bump () { add(n: 1); goto pass(); }\n\
+                 state pass () { goto look(); }\n\
+                 state look () { if count < 3 { goto bump(); } done; }\n\
+             }\n\
+             state main () { $core::start(COUNTER); done; }\n",
+        );
+        assert_eq!(copies_var(&c, "COUNTER.bump"), (true, true));
+        assert_eq!(copies_var(&c, "COUNTER.pass"), (false, false));
+        assert_eq!(copies_var(&c, "COUNTER.look"), (true, false));
+        assert_eq!(copies_var(&c, "COUNTER.start"), (false, false));
     }
 
     #[test]

@@ -708,7 +708,8 @@ layout, never MIR.
 
   (docs/proposals/jobs-and-scheduler.md, 3.3; docs/runtime.md, section 7.) `S.bbN.save`, a
   `Label::Save` after the body's code, copies each argument into its parameter, copies the
-  job's working copies into their `var`s, then `CAF point; TS resume word`, the point being `S`'s
+  working copies of the `var`s the old state's own code (its body and the subs it calls) stores to into
+  their `var`s, then `CAF point; TS resume word`, the point being `S`'s
   entry's in the job's resume table, then applies the requests and does `TCF SWRETURN`.
   Applying is each stop and then each start of the rows the root names: `CAE` the request word,
   `MASK` the row's bit, `BZF` past, else `TC JOBSTOP` or `TC JOBSTART` and the row as `Data`. It
@@ -719,8 +720,9 @@ layout, never MIR.
   state again, which never saw the staging. The verifier allows a write of the resume word only
   as a save routine's `TS`, and `CADR` only of a save routine.
 - **A state's entry** is its only restart point. In a root that makes requests it clears them
-  (`CAF` zero, `TS` each request word); in the writer of a `var` it loads the working copy from
-  the `var`, so a restart drops what the body stored since; and with more than one root it yields,
+  (`CAF` zero, `TS` each request word); in the writer of a `var` whose own code reads or stores
+  to it, it loads the working copy from the `var`, so a restart drops what the body stored since
+  (a state that doesn't touch it finds the copy as the last save committed it); and with more than one root it yields,
   `CCS NEWJOB; TC CHANG1`, as does each loop head `Yields` names. A wait's entry sleeps
   (`wait`, `wait_until`, above); the normal path and a restart both run it.
 - **Module-level `var`s and requests.** A `StoreGlobal` writes the working copy (`GWnnnn`), and a
