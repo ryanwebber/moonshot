@@ -45,6 +45,10 @@ enum Instruction {
     Dot,
     /// The interpreter's `VXV`, on any words in MPAC's vector and at ADDRWD.
     Vxv,
+    /// The interpreter's `VAD` and `VSU`, on any words in MPAC's vector and at ADDRWD.
+    Vad,
+    /// The interpreter's `VXSC` with a vector in MPAC, on any words there and at ADDRWD.
+    Vxsc,
 }
 
 impl Instruction {
@@ -55,6 +59,8 @@ impl Instruction {
             Instruction::Ddv => 34,
             Instruction::Dot => 24,
             Instruction::Vxv => 16,
+            Instruction::Vad => 24,
+            Instruction::Vxsc => 24,
             _ => MAX_CASES,
         }
     }
@@ -118,6 +124,16 @@ fn dot() {
 #[test]
 fn vxv() {
     check(Instruction::Vxv);
+}
+
+#[test]
+fn vad() {
+    check(Instruction::Vad);
+}
+
+#[test]
+fn vxsc() {
+    check(Instruction::Vxsc);
 }
 
 /// A program under construction: code in fixed bank 02, constants in bank 03, erasables for the
@@ -470,6 +486,98 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
             for (i, (from, word)) in froms
                 .into_iter()
                 .zip(cross.mpac.into_iter().chain([cross.ovfind]))
+                .enumerate()
+            {
+                let copy = program.erasable();
+                program.op("CA", from);
+                program.op("TS", &copy);
+                program.expect(copy, word, &format!("{case} [{i}]"));
+            }
+        }
+        Instruction::Vad | Instruction::Vxsc => {
+            let vad = matches!(instruction, Instruction::Vad);
+            if program.routines.is_empty() {
+                // The op, with the routines it calls. DANZIG, the interpreter's next-op dispatch,
+                // returns to the case instead.
+                if vad {
+                    program.routines = luminary_routine("VSU", "TCF\tENDVXV");
+                    program.routines.push_str(&luminary_routine("ENDVXV", "TCF\tDANZIG"));
+                    program.routines.push_str(&luminary_routine("OVERFLWZ", "TCF\tSETOVF2"));
+                } else {
+                    program.routines = luminary_routine("DMPSUB", "TC\tQ");
+                    // VROUND ends in SETOVF2.
+                    program.routines.push_str(&luminary_routine("VROUND", "SETOVF2"));
+                    program.routines.push_str("\t\tTC\tQ\n");
+                    program.routines.push_str(&luminary_routine("VXSC", "TCF\tDANZIG"));
+                    program.routines.push_str("DVXSC\t\tTCF\tDVXSC\n");
+                }
+                if vad {
+                    program.routines.push_str("SETOVF2\t\tTS\tOVFIND\n\t\tTC\tQ\n");
+                }
+                program.routines.push_str("DANZIG\t\tINDEX\tVXVRET\n\t\tTCF\t0\n");
+                program.erasable.insert_str(
+                    0,
+                    "A\t\t=\t0\nL\t\t=\t1\nQ\t\t=\t2\nLCHAN\t\tEQUALS\tL\nHISCALAR\tEQUALS\t3\n\
+                     CHAN5\t\tEQUALS\t5\nMPAC\t\tERASE\t+6\nMPTEMP\t\tERASE\nADDRWD\t\tERASE\nBUF\t\tERASE\t+2\n\
+                     MODE\t\tERASE\nVXVRET\t\tERASE\nOVFIND\t\tERASE\n",
+                );
+                // OVERFLOW's table: POSMAX, LIMITS (NEG1/2), BIT15; and VAD's DCA and DCS.
+                program.constants.insert_str(
+                    0,
+                    "POSMAX\t\tOCT\t37777\nLIMITS\t\tOCT\t57777\nBIT15\t\tOCT\t40000\nTHREE\t\tOCT\t3\n\
+                     FIVE\t\tOCT\t5\nPRIO30\t\tOCT\t30000\nNEGONE\t\tOCT\t77776\n",
+                );
+                program.constant_words += 7;
+            }
+            let m = cross_vector(rng);
+            let subtract = vad && rng.one_in(2);
+            let (k, words) = if vad {
+                (cross_vector(rng), 3)
+            } else {
+                let s = if rng.one_in(2) { double(rng) } else { cross_vector(rng)[0] };
+                ([s, s, s], 1)
+            };
+            let op = match (vad, subtract) {
+                (true, false) => "VAD",
+                (true, true) => "VSU",
+                _ => "VXSC",
+            };
+            let case = format!(
+                "[{}] {op} [{}]",
+                m.map(octal).join(" "),
+                k[..words].iter().map(|k| octal(*k)).collect::<Vec<_>>().join(" ")
+            );
+            for (c, at) in m.iter().zip(["MPAC", "MPAC +3", "MPAC +5"]) {
+                let km = program.double_constant(*c);
+                program.extended("DCA", &km);
+                program.op("DXCH", at);
+            }
+            let kk = program.double_constant(k[0]);
+            for k in &k[1..words] {
+                program.double_constant(*k);
+            }
+            let back = program.label('R');
+            program.constant_words += 2;
+            let address = program.label('K');
+            writeln!(program.constants, "{address}\t\tADRES\t{kk}\n\t\tADRES\t{back}").unwrap();
+            program.op("CAF", &address);
+            program.op("TS", "ADDRWD");
+            program.op("CAF", &format!("{address} +1"));
+            program.op("TS", "VXVRET");
+            program.op("CA", "ZERO");
+            program.op("TS", "OVFIND");
+            program.op("TS", "MPAC +2");
+            program.op("CAF", "NEGONE");
+            program.op("TS", "MODE");
+            program.op("TCF", op);
+            program.code.push_str(&back);
+            let got = if vad { interp::vad(m, k, subtract) } else { interp::vxsc(m, k[0]) };
+            let froms = [
+                "MPAC", "MPAC +1", "MPAC +2", "MPAC +3", "MPAC +4", "MPAC +5", "MPAC +6", "OVFIND",
+            ];
+            for (i, (from, word)) in froms
+                .into_iter()
+                .zip(got.mpac.into_iter().chain([got.ovfind]))
                 .enumerate()
             {
                 let copy = program.erasable();

@@ -84,6 +84,11 @@ fn das(addend: Pair, mpac: &mut [Word; 3], at: usize) -> Register {
 /// one, so the triple can be below the exact product, and its words need not agree in sign.
 #[must_use]
 pub fn dmp(m: DoubleWord, k: DoubleWord) -> Triple {
+    dmp_with_a(m, k).0
+}
+
+/// `DMPSUB`, and the A it leaves: the last `DAS`'s overflow, +0 unless MPAC's major was.
+fn dmp_with_a(m: DoubleWord, k: DoubleWord) -> (Triple, Register) {
     let mut mpac = [m.hi, m.lo, Word::PLUS_ZERO];
     // INDEX ADDRWD, CA 1; TS MPAC+2.
     let a = Register::load(k.lo);
@@ -107,8 +112,8 @@ pub fn dmp(m: DoubleWord, k: DoubleWord) -> Triple {
     let a = xch(a, &mut mpac[0]);
     // MP MPTEMP: the majors, into MPAC, +1.
     let p = machine::mp(a, mptemp);
-    das(p, &mut mpac, 0);
-    Triple(mpac)
+    let a = das(p, &mut mpac, 0);
+    (Triple(mpac), a)
 }
 
 /// What `DOT` leaves: MPAC's three words, and OVFIND, from +0: ±1 if it set it.
@@ -205,15 +210,16 @@ pub fn dot(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Dot {
     }
 }
 
-/// What `VXV` leaves: the vector in MPAC (x in MPAC, +1, with a third word in MPAC+2, y in
-/// MPAC+3, +4 and z in MPAC+5, +6), and OVFIND, from +0: ±1 if it set it.
+/// What a vector op (`VXV`, `VAD`, `VSU`, `VXSC`) leaves: the vector in MPAC (x in MPAC, +1,
+/// with a third word in MPAC+2, y in MPAC+3, +4 and z in MPAC+5, +6), and OVFIND, from +0: ±1
+/// if it set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Cross {
+pub struct Vector {
     pub mpac: [Word; 7],
     pub ovfind: Word,
 }
 
-impl Cross {
+impl Vector {
     /// Whether it set OVFIND.
     #[must_use]
     pub fn overflow(self) -> bool {
@@ -231,33 +237,35 @@ impl Cross {
     }
 }
 
+/// `DAS` of `addend` into the `dp` at `mpac[at]`, through `OVERFLOW` (from `OVERFLWY` and
+/// `OVERFLWZ` for y and z) when it overflows, as `VAD`, `VSU` and `VXV` add.
+fn das_into(mpac: &mut [Word; 7], addend: Pair, at: usize, ovfind: &mut Word) {
+    let das = machine::das(
+        addend,
+        DoubleWord {
+            hi: mpac[at],
+            lo: mpac[at + 1],
+        },
+    );
+    (mpac[at], mpac[at + 1]) = (das.stored.hi, das.stored.lo);
+    if das.a != Register::ZERO
+        && let Some(set) = overflow(das.a, mpac, at)
+    {
+        *ovfind = set;
+    }
+}
+
 /// `VXV` (INTERP:1283-1333): the vector `m` in MPAC crossed with the vector `k`, `m × k`, from
 /// six `DMPSUB`s, each component the difference of two truncated products, made in the order z,
 /// y, x. A component's difference that overflows goes to `OVERFLOW`, as `DOT`'s total does.
 #[must_use]
-pub fn vxv(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Cross {
+pub fn vxv(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Vector {
     let mut ovfind = Word::PLUS_ZERO;
     let mut mpac = [m[0].hi, m[0].lo, Word::PLUS_ZERO, m[1].hi, m[1].lo, m[2].hi, m[2].lo];
     let upper = |t: Triple| DoubleWord { hi: t.0[0], lo: t.0[1] };
     let neg = |d: DoubleWord| DoubleWord {
         hi: machine::negate(d.hi),
         lo: machine::negate(d.lo),
-    };
-    // A difference into mpac[at], +1 with DAS, through OVERFLWY, OVERFLWZ or OVERFLOW.
-    let mut das_at = |mpac: &mut [Word; 7], addend: DoubleWord, at: usize| {
-        let das = machine::das(
-            machine::dca(addend),
-            DoubleWord {
-                hi: mpac[at],
-                lo: mpac[at + 1],
-            },
-        );
-        (mpac[at], mpac[at + 1]) = (das.stored.hi, das.stored.lo);
-        if das.a != Register::ZERO
-            && let Some(set) = overflow(das.a, mpac, at)
-        {
-            ovfind = set;
-        }
     };
     // m3·x1, kept in VBUF+2; −m2·x1 into MPAC+5; −m3·x2 in VBUF+4; m1·x2 added to MPAC+5: z.
     let m3x1 = upper(dmp(m[2], k[0]));
@@ -267,16 +275,64 @@ pub fn vxv(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Cross {
     });
     let neg_m3x2 = upper(dmp(neg(m[2]), k[1]));
     let m1x2 = upper(dmp(m[0], k[1]));
-    das_at(&mut mpac, m1x2, 5);
+    das_into(&mut mpac, machine::dca(m1x2), 5, &mut ovfind);
     // −m1·x3 added to m3·x1 in MPAC+3: y.
     let neg_m1x3 = upper(dmp(neg(m[0]), k[2]));
     (mpac[3], mpac[4]) = (m3x1.hi, m3x1.lo);
-    das_at(&mut mpac, neg_m1x3, 3);
+    das_into(&mut mpac, machine::dca(neg_m1x3), 3, &mut ovfind);
     // m2·x3, its triple in MPAC, and −m3·x2 added: x.
     let t = dmp(m[1], k[2]);
     mpac[..3].copy_from_slice(&t.0);
-    das_at(&mut mpac, neg_m3x2, 0);
-    Cross { mpac, ovfind }
+    das_into(&mut mpac, machine::dca(neg_m3x2), 0, &mut ovfind);
+    Vector { mpac, ovfind }
+}
+
+/// `VAD`, or `VSU` when `subtract` (INTERP:797-833): the vector `k` added to the vector `m` in
+/// MPAC, or taken from it, with a `DAS` (of `DCA`s or `DCS`s) for each component, in the order
+/// y, z, x. A component that overflows goes to `OVERFLOW`, as `VXV`'s do. MPAC+2 is left as it
+/// was, +0 after a `VLOAD`.
+#[must_use]
+pub fn vad(m: [DoubleWord; 3], k: [DoubleWord; 3], subtract: bool) -> Vector {
+    let mut ovfind = Word::PLUS_ZERO;
+    let mut mpac = [m[0].hi, m[0].lo, Word::PLUS_ZERO, m[1].hi, m[1].lo, m[2].hi, m[2].lo];
+    let load = |d: DoubleWord| if subtract { machine::dcs(d) } else { machine::dca(d) };
+    das_into(&mut mpac, load(k[1]), 3, &mut ovfind);
+    das_into(&mut mpac, load(k[2]), 5, &mut ovfind);
+    das_into(&mut mpac, load(k[0]), 0, &mut ovfind);
+    Vector { mpac, ovfind }
+}
+
+/// `VXSC` with a vector in MPAC (VVXSC, INTERP:1222-1243): each component of `m` times the `dp`
+/// `s`, a `DMPSUB` and then `VROUND`, which adds one to the lower word when the third word is at
+/// least half of one in size, carrying into the upper word and, if that overflows (it can't from
+/// two `dp`s whose words agree), setting OVFIND. MPAC+2 is left with the A z's `DMPSUB` left.
+#[must_use]
+pub fn vxsc(m: [DoubleWord; 3], s: DoubleWord) -> Vector {
+    let mut ovfind = Word::PLUS_ZERO;
+    let mut out = [Word::PLUS_ZERO; 7];
+    for (c, at) in [0, 3, 5].into_iter().enumerate() {
+        let (Triple(mut t), a) = dmp_with_a(m[c], s);
+        // VROUND: XCH MPAC+2; DOUBLE; TS L, which skips to the rounding when |MPAC+2| ≥ 1/2.
+        let a = xch(a, &mut t[2]);
+        let ts = machine::ts(machine::add(a, a));
+        if ts.skips {
+            // AD MPAC+1; TS MPAC+1; and on an overflow AD MPAC; TS MPAC; and SETOVF2.
+            let ts = machine::ts(machine::ad(ts.a, t[1]));
+            t[1] = ts.stored;
+            if ts.skips {
+                let ts = machine::ts(machine::ad(ts.a, t[0]));
+                t[0] = ts.stored;
+                if ts.skips {
+                    ovfind = ts.a.corrected();
+                }
+            }
+        }
+        (out[at], out[at + 1]) = (t[0], t[1]);
+        if c == 2 {
+            out[2] = t[2];
+        }
+    }
+    Vector { mpac: out, ovfind }
 }
 
 /// What `DDV` leaves: MPAC's three words, and whether it set OVFIND.
@@ -439,6 +495,10 @@ pub const DOT_ERROR: i64 = 2;
 /// How far a `VXV` component can be from the exact difference of its products, in units of its
 /// last bit: each of the two products truncates toward zero, by less than a unit.
 pub const CROSS_ERROR: i64 = 2;
+
+/// How far a `VXSC` component can be from the exact product, in units of its last bit: `DMPSUB`'s
+/// triple is below it by less than one, and `VROUND` rounds it to the nearer `dp`.
+pub const SCALE_ERROR: i64 = 1;
 
 /// `DDV` (INTERP:1385-1396, 1809-2083): the `dp` in MPAC, MPAC+1 divided by the `dp`
 /// `divisor`, MPAC+2 being what lies below the dividend.
@@ -818,6 +878,78 @@ mod tests {
             overflows > 1000 && worst <= CROSS_ERROR.into(),
             "{overflows} overflows, worst {worst}"
         );
+    }
+
+    /// Random `dp`s with agreeing words, of every size, near the limit a third of the time.
+    fn components(seed: u64) -> impl FnMut(usize) -> i64 {
+        let mut seed = seed;
+        let mut next = move |below: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 3) as i64 % below
+        };
+        move |i: usize| {
+            let max = (1i64 << 28) - 1;
+            let size = match i % 3 {
+                0 => next(max + 1),
+                1 => max - next(1 << 27),
+                _ => {
+                    let bits = next(28) + 1;
+                    next(1 << bits).min(max)
+                }
+            };
+            if next(2) == 0 { size } else { -size }
+        }
+    }
+
+    /// VAD and VSU of vectors with agreeing words: OVFIND is set when, and only when, a
+    /// component's exact sum is out of range, and each component is the exact sum otherwise.
+    #[test]
+    fn vad_sets_ovfind_when_and_only_when_a_component_is_out_of_range() {
+        let mut component = components(0x51ed_270b);
+        let max = (1i64 << 28) - 1;
+        let mut overflows = 0;
+        for i in 0..300_000 {
+            let subtract = i % 2 == 1;
+            let (m, k): (Vec<i64>, Vec<i64>) = (0..3).map(|_| (component(i), component(i))).unzip();
+            let got = vad(
+                std::array::from_fn(|c| dp(m[c] as i32)),
+                std::array::from_fn(|c| dp(k[c] as i32)),
+                subtract,
+            );
+            let exact: Vec<i64> = (0..3).map(|c| if subtract { m[c] - k[c] } else { m[c] + k[c] }).collect();
+            if exact.iter().any(|e| e.abs() > max) {
+                overflows += 1;
+                assert!(got.overflow(), "{m:?} {k:?} {subtract}: {exact:?} out of range but no OVFIND");
+                continue;
+            }
+            assert!(!got.overflow(), "{m:?} {k:?} {subtract}: {exact:?} fits but OVFIND");
+            for (c, e) in exact.iter().enumerate() {
+                assert_eq!(value(got.component(c)), *e, "{m:?} {k:?} {subtract}");
+            }
+        }
+        assert!(overflows > 1000, "{overflows} overflows");
+    }
+
+    /// VXSC of a vector and a `dp` with agreeing words: it never sets OVFIND, and each component
+    /// is within `SCALE_ERROR` units of the exact product.
+    #[test]
+    fn vxsc_is_within_its_bound_of_the_exact_products() {
+        let mut component = components(0x2f6b_1d3a);
+        let mut worst = 0;
+        for i in 0..300_000 {
+            let m: Vec<i64> = (0..3).map(|_| component(i)).collect();
+            let k = component(i + 1);
+            let got = vxsc(std::array::from_fn(|c| dp(m[c] as i32)), dp(k as i32));
+            assert!(!got.overflow(), "{m:?} * {k}");
+            for (c, m) in m.iter().enumerate() {
+                let exact = i128::from(*m) * i128::from(k);
+                let q = i128::from(value(got.component(c))) * (1 << 28);
+                worst = worst.max((exact - q).abs());
+            }
+        }
+        assert!(worst <= i128::from(SCALE_ERROR) << 28, "worst {}", worst as f64 / f64::from(1 << 28));
     }
 
     /// DDV's quotient of agreeing words, as DLOAD leaves them, against the exact one truncated
