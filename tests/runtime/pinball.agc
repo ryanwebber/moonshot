@@ -1,6 +1,6 @@
 # Pinball in its job: row 2 is the DSKY job, as a compiled program's is (<stdlib>/job.moon), which
-# calls PINJKEY until it ends the job. MAIN yields forever, so the run never ends: the tests run
-# for a fixed time and drive the keys.
+# calls PINJKEY until it ends the job, and answers its keys as a program with no hooks does. MAIN
+# yields forever, so the run never ends: the tests run for a fixed time and drive the keys.
 
 $runtime/runtime.agc
 
@@ -67,7 +67,27 @@ MAIN		TC	CHANG1
 
 DSKY		CCS	NEWJOB
 		TC	CHANG1
+		CAF	ZERO		# EACH OF PINBALL'S CALLS TAKES +0 IN A.
 		TC	PINJKEY
+		INDEX	A
+		TCF	+1
+		TCF	DSKY		# IDLE
+		TCF	DSKYNOUN	# DISPLAY: THE NOUN IN MPAC
+		TCF	DSKYNO		# LOAD
+		TCF	DSKYNO		# EXTENDED VERB
+DSKYNO		CAF	ZERO		# PROGRAM
+		TC	OPERERR
+		TCF	DSKY
+
+# THE DEFAULT HOOKS' NOUN (<STDLIB>/DSKY_HOOKS.MOON): THE RUNTIME'S OWN.
+DSKYNOUN	CAF	ZERO		# THE NOUN IS IN MPAC (PINARG) ALREADY.
+		TC	PINSTD
+		CCS	A
+		TCF	DSKYSHOW
+		TC	PINNOSHW	# +0 IN A, FROM THE CCS.
+		TCF	DSKY
+DSKYSHOW	CAF	ZERO
+		TC	PINSHOW
 		TCF	DSKY
 
 # EXIT, IN FIXED-FIXED: THE RUNTIME ENDS THE RUN WITH TCF EXIT.

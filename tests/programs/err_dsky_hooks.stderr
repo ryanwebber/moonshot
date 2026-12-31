@@ -1,0 +1,26 @@
+error[E0137]: the program defines some of the DSKY job's hooks, but not `change_program`
+ --> tests/programs/err_dsky_hooks.moon:6:5
+  |
+6 | sub noun(number: $dsky::NounNumber) -> bool {
+  |     ^^^^ a hook
+  |
+  = note: a program that defines any of `noun`, `load`, `verb` and `change_program` defines all four
+  = help: add `state change_program (number: $dsky::ProgramNumber) { … }`
+
+error[E0137]: `load` isn't as the DSKY job calls it
+  --> tests/programs/err_dsky_hooks.moon:10:5
+   |
+10 | sub load(number: int) -> bool {
+   |     ^^^^ defined here
+   |
+   = help: declare it `sub load(number: $dsky::NounNumber) -> bool { … }`
+
+error[E0137]: `verb` isn't as the DSKY job calls it
+  --> tests/programs/err_dsky_hooks.moon:14:7
+   |
+14 | state verb (number: $dsky::VerbNumber) {
+   |       ^^^^ defined here
+   |
+   = help: declare it `sub verb(number: $dsky::VerbNumber) -> bool { … }`
+
+error: could not compile: 3 errors

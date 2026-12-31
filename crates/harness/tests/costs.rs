@@ -1149,6 +1149,13 @@ fn scenarios(g: &mut Gen) {
         ("N3", "KEYQ", 0o03),
         ("N6", "KEYQ", 0o06),
         ("ENTR", "KEYQ", 0o34),
+        ("VERB again", "KEYQ", 0o21),
+        ("V0 again", "KEYQ", 0o20),
+        ("V6 again", "KEYQ", 0o06),
+        ("NOUN again", "KEYQ", 0o37),
+        ("N4", "KEYQ", 0o04),
+        ("N0", "KEYQ", 0o20),
+        ("ENTR again", "KEYQ", 0o34),
     ] {
         g.quiet();
         g.room(20);
@@ -1161,11 +1168,47 @@ fn scenarios(g: &mut Gen) {
         if word == "KEYQ" {
             g.set("KEYN", 1);
         }
+        g.op("CAF", "ZERO");
         g.call(Symbol::Pinjkey, variant, &[], &[]);
         g.code.push_str("\t\tEBANK=\tLST1\n");
         g.op("CA", "PSAV");
         g.op("TS", "EBANK");
+        // The noun hook's answer: ENTR left V06 N36 waiting on it (and later V06 N40).
+        match variant {
+            "ENTR" => {
+                for (variant, noun) in [("N09", 9), ("N40", 40), ("N36", 36)] {
+                    g.quiet();
+                    g.set("MPAC", noun);
+                    g.op("CAF", "ZERO");
+                    g.call(Symbol::Pinstd, variant, &[], &[]);
+                }
+                g.quiet();
+                g.op("CAF", "ZERO");
+                g.call(Symbol::Pinshow, "V06 N36", &[], &[]);
+            }
+            "ENTR again" => {
+                g.quiet();
+                g.op("CAF", "ZERO");
+                g.call(Symbol::Pinnoshw, "V06 N40", &[], &[]);
+            }
+            _ => {}
+        }
     }
+
+    // The hooks' displays, R1 to R3: a decimal and an octal word, a blank, and what was keyed.
+    for (register, name) in [(1, "R1"), (2, "R2"), (3, "R3")] {
+        for symbol in [Symbol::Pinsetd, Symbol::Pinseto, Symbol::Pinblank, Symbol::Pinkeyed] {
+            g.quiet();
+            g.set("MPAC", register);
+            g.set("MPAC +1", 1);
+            g.set("MPAC +2", 0);
+            g.op("CAF", "ZERO");
+            g.call(symbol, name, &[], &[]);
+        }
+    }
+    g.quiet();
+    g.op("CAF", "ZERO");
+    g.call(Symbol::Opererr, "", &[], &[]);
 
     // The end, with the list empty: PINJKEY with nothing due ends MAIN, and row 2, started, ends
     // the program at OTHER's `TC ENDOFJOB`.
@@ -1185,6 +1228,7 @@ fn scenarios(g: &mut Gen) {
         parts: &[],
         spin: false,
     });
+    g.op("CAF", "ZERO");
     g.line(&from, "TC", "PINJKEY");
     g.end_bank();
 }
@@ -2077,7 +2121,9 @@ fn model(probe: Probe) -> Model {
         }
         Probe::Idle => Model::Line(Quantity::Jobs),
         Probe::Call(Symbol::Tasknext) => Model::Steps,
-        Probe::Call(Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt | Symbol::Pinjkey)
+        Probe::Call(
+            Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt | Symbol::Pinjkey | Symbol::Pinshow | Symbol::Pinnoshw,
+        )
         | Probe::Leave(Symbol::Abtgo | Symbol::Bailout)
         | Probe::Rupt(_) => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.

@@ -326,3 +326,23 @@ Ryan decided all five on 30 Dec 2026: 1, 2, 3 and 5 as recommended, 4 as Luminar
 
 **Semantics edits, made with phase 7:** 1.1 (its noun and verb keywords go), 8.4 (pinball as a
 context), 9.2-9.4 (from this proposal), 10.2 (`DSKY`'s fixed `on_error`).
+
+## 10. As built (piece 3, 31 Dec 2026)
+
+Where piece 3 differs from sections 3 to 6:
+- **Every program has the `DSKY` job.** One without hooks gets `<stdlib>/dsky_hooks.moon` (the
+  runtime's nouns; OPR ERR for a load, a verb or V37), not no job. It costs about 176 words of
+  fixed memory and 11 of erasable a program.
+- **Every noun goes through the `noun` hook**, the runtime's too: `$dsky::standard(number:)`
+  shows N09 and N36. The numbers are `$dsky::NounNumber`, `VerbNumber` and `ProgramNumber`
+  (`int in 0 .. 99`), not a `Noun` type.
+- **Loads are decimal**, a sign and five digits; octal loads are only the runtime's (N09).
+- **`change_program`'s `done` ends the `DSKY` job**; the next key starts it again.
+- **The hooks are found by E0137** (one defined means all four, with these signatures), a
+  diagnostic section 6 said the DSKY wouldn't need.
+- **Pinball spans banks 40 and 41**, and its calls are entered with +0 in A, through a chain of
+  `AD ONE` words in bank 03 (docs/runtime.md, section 6).
+- **PROG is shown by T4RUPT polling** `MODREG` against what it last showed; after a start or
+  restart P00 stays blank.
+- **The job can end inside pinball** with the superbank set, so `CHJSTART` resets it: +3 MCT a
+  dispatch (137 to 140).

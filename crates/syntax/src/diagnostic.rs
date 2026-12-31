@@ -106,6 +106,9 @@ codes! {
     VecLength = "E0135",
     /// A `var`, local, parameter or return value longer than the compiler addresses.
     ValueTooLong = "E0136",
+    /// A program defines some of the DSKY job's `noun`, `load`, `verb` and `change_program`, but not
+    /// all four, or one not as the job calls it.
+    BadDskyHook = "E0137",
     /// An `as` between units of one dimension whose factor no `sp` holds, even rounded.
     ConversionFactorRange = "E0140",
 

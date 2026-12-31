@@ -1273,9 +1273,9 @@ fn lir_dsky_is_the_second_row() {
 
 #[test]
 fn lir_labels_exist() {
-    lir_breaks(Some(MAIN), "`TC i9` is malformed", |l| {
+    lir_breaks(Some(MAIN), "`TC i999` is malformed", |l| {
         let op = insn(items(l, MAIN), |o| matches!(o, Operand::Label(Label::Entry(_))));
-        *op = Operand::Label(Label::Entry(InstanceId::new(9)));
+        *op = Operand::Label(Label::Entry(InstanceId::new(999)));
     });
 }
 

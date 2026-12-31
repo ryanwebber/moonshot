@@ -32,8 +32,8 @@ fn hir() {
         indoc! {"
             const0: const BITPERF: sp<B-3> = 0.07979583740234375 sp<B-3>
             const1: const LSB: sp<B-1, rev> = 0.000030517578125 sp<B-1>
-            job0: job MAIN(priority: 20) start fn13  // a fresh start starts it
-            job1: job DSKY(priority: 24, on_error: OnError::Continue) start fn14
+            job0: job MAIN(priority: 20) start fn20  // a fresh start starts it
+            job1: job DSKY(priority: 24, on_error: OnError::Continue) start fn21
             fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
@@ -108,11 +108,108 @@ fn hir() {
                 @asm(effect: repeatable) TC ATTHOLD
                 @asm(effect: repeatable) TS (l0)
                 return (l0 == 0)
-            fn13: state MAIN.start()
-                goto fn0 main()
-            fn14: state DSKY.start()
+            fn13: sub $dsky::set(l0 register: int in 1..3, l1 value: Option<dp<B28> in -99999..99999>)
+                var l2 zero: int = 0
+                @asm(effect: repeatable) CA (l0)
+                @asm(effect: repeatable) TS PINARG
+                match l1 {
+                    Some(l3) => {
+                        @asm(effect: repeatable) DCA (l3)
+                        @asm(effect: repeatable) DXCH PINVAL
+                        @asm(effect: repeatable) CA (l2)
+                        @asm(effect: repeatable) TC PINSETD
+                    }
+                    None => {
+                        @asm(effect: repeatable) CA (l2)
+                        @asm(effect: repeatable) TC PINBLANK
+                    }
+                }
+            fn14: sub $dsky::set_octal(l0 register: int in 1..3, l1 value: int)
+                var l2 zero: int = 0
+                @asm(effect: repeatable) CA (l0)
+                @asm(effect: repeatable) TS PINARG
+                @asm(effect: repeatable) CA (l1)
+                @asm(effect: repeatable) TS PINVAL
+                @asm(effect: repeatable) CA (l2)
+                @asm(effect: repeatable) TC PINSETO
+            fn15: sub $dsky::keyed(l0 register: int in 1..3) -> Option<dp<B28> in -99999..99999>
+                var l1 value: dp<B28> in -99999..99999 = 0.0 dp<B28>
+                var l2 asked: int = 0
+                @asm(effect: repeatable) CA (l0)
+                @asm(effect: repeatable) TS PINARG
+                @asm(effect: repeatable) CA (l2)
+                @asm(effect: repeatable) TC PINKEYED
+                @asm(effect: repeatable) DXCH (l1)
+                @asm(effect: repeatable) CA PINARG
+                @asm(effect: repeatable) TS (l2)
+                if (l2 == 0) {
+                    return None
+                }
+                return Some(l1)
+            fn16: sub $dsky::standard(l0 number: int in 0..99) -> bool
+                var l1 found: int = 0
+                @asm(effect: repeatable) CA (l0)
+                @asm(effect: repeatable) TS PINARG
+                @asm(effect: repeatable) CA (l1)
+                @asm(effect: repeatable) TC PINSTD
+                @asm(effect: repeatable) TS (l1)
+                return (l1 != 0)
+            fn17: sub $dsky::oper_err()
+                var l0 zero: int = 0
+                @asm(effect: repeatable) CA (l0)
+                @asm(effect: repeatable) TC OPERERR
+            fn18: sub $pinball::next() -> Request
+                var l0 key: Key = Key::Idle
+                var l1 number: int in 0..99 = 0
+                @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TC PINJKEY
-                goto fn14 DSKY.start()
+                @asm(effect: repeatable) TS (l0)
+                @asm(effect: repeatable) CA PINARG
+                @asm(effect: repeatable) TS (l1)
+                return Request { key: l0, number: l1 }
+            fn19: sub $pinball::show(l0 found: bool)
+                var l1 zero: int = 0
+                if l0 {
+                    @asm(effect: repeatable) CA (l1)
+                    @asm(effect: repeatable) TC PINSHOW
+                } else {
+                    @asm(effect: repeatable) CA (l1)
+                    @asm(effect: repeatable) TC PINNOSHW
+                }
+            fn20: state MAIN.start()
+                goto fn0 main()
+            fn21: state DSKY.start()
+                let l0 request: Request = fn18 $pinball::next()
+                match l0.key {
+                    Key::Idle => {
+                    }
+                    Key::Display => {
+                        fn19 $pinball::show(found: fn22 noun(number: l0.number))
+                    }
+                    Key::Load => {
+                        if not fn23 load(number: l0.number) {
+                            fn17 $dsky::oper_err()
+                        }
+                    }
+                    Key::Extended => {
+                        if not fn24 verb(number: l0.number) {
+                            fn17 $dsky::oper_err()
+                        }
+                    }
+                    Key::Program => {
+                        goto fn25 change_program(number: l0.number)
+                    }
+                }
+                goto fn21 DSKY.start()
+            fn22: sub noun(l0 number: int in 0..99) -> bool
+                return fn16 $dsky::standard(number: l0)
+            fn23: sub load(l0 number: int in 0..99) -> bool
+                return false
+            fn24: sub verb(l0 number: int in 0..99) -> bool
+                return false
+            fn25: state change_program(l0 number: int in 0..99)
+                fn17 $dsky::oper_err()
+                done
         "}
     );
 }
@@ -287,15 +384,207 @@ fn mir() {
                 return s1
               bb4:
                 unreachable
-            body13: state MAIN.start()  // start of job MAIN
+            body13: sub $dsky::set(s0, s1)
+                s0: int in 1..3  // param register
+                s1: Option<dp<B28> in -99999..99999>  // param value
+                s2: int  // var zero
+                s3: dp<B28> in -99999..99999  // local v
+              bb0:
+                s2 = 0
+                asm(repeatable) CA (s0)
+                asm(repeatable) TS PINARG
+                if s1[2] goto bb2 else bb3
+              bb1:
+                return
+              bb2:
+                s3 = s1[0]
+                asm(repeatable) DCA (s3)
+                asm(repeatable) DXCH PINVAL
+                asm(repeatable) CA (s2)
+                asm(repeatable) TC PINSETD
+                goto bb1
+              bb3:
+                asm(repeatable) CA (s2)
+                asm(repeatable) TC PINBLANK
+                goto bb1
+            body14: sub $dsky::set_octal(s0, s1)
+                s0: int in 1..3  // param register
+                s1: int  // param value
+                s2: int  // var zero
+              bb0:
+                s2 = 0
+                asm(repeatable) CA (s0)
+                asm(repeatable) TS PINARG
+                asm(repeatable) CA (s1)
+                asm(repeatable) TS PINVAL
+                asm(repeatable) CA (s2)
+                asm(repeatable) TC PINSETO
+                return
+            body15: sub $dsky::keyed(s0) -> Option<dp<B28> in -99999..99999>
+                s0: int in 1..3  // param register
+                s1: dp<B28> in -99999..99999  // var value
+                s2: int  // var asked
+                s3: Option<dp<B28> in -99999..99999>  // temp
+                s4: Option<dp<B28> in -99999..99999>  // temp
+              bb0:
+                s1 = 0.0 dp<B28>
+                s2 = 0
+                asm(repeatable) CA (s0)
+                asm(repeatable) TS PINARG
+                asm(repeatable) CA (s2)
+                asm(repeatable) TC PINKEYED
+                asm(repeatable) DXCH (s1)
+                asm(repeatable) CA PINARG
+                asm(repeatable) TS (s2)
+                if s2 == 0 goto bb1 else bb2
+              bb1:
+                s3[0] = 0.0 dp<B28>
+                s3[2] = false
+                return s3
+              bb2:
+                s4[0] = s1
+                s4[2] = true
+                return s4
+              bb3:
+                goto bb2
+              bb4:
+                unreachable
+            body16: sub $dsky::standard(s0) -> bool
+                s0: int in 0..99  // param number
+                s1: int  // var found
+                s2: bool  // temp
+              bb0:
+                s1 = 0
+                asm(repeatable) CA (s0)
+                asm(repeatable) TS PINARG
+                asm(repeatable) CA (s1)
+                asm(repeatable) TC PINSTD
+                asm(repeatable) TS (s1)
+                if s1 != 0 goto bb1 else bb2
+              bb1:
+                s2 = true
+                goto bb3
+              bb2:
+                s2 = false
+                goto bb3
+              bb3:
+                return s2
+              bb4:
+                unreachable
+            body17: sub $dsky::oper_err()
+                s0: int  // var zero
+              bb0:
+                s0 = 0
+                asm(repeatable) CA (s0)
+                asm(repeatable) TC OPERERR
+                return
+            body18: sub $pinball::next() -> Request
+                s0: Key  // var key
+                s1: int in 0..99  // var number
+                s2: Request  // temp
+              bb0:
+                s0 = Key::Idle
+                s1 = 0
+                asm(repeatable) CA (s0)
+                asm(repeatable) TC PINJKEY
+                asm(repeatable) TS (s0)
+                asm(repeatable) CA PINARG
+                asm(repeatable) TS (s1)
+                s2[0] = s0
+                s2[1] = s1
+                return s2
+              bb1:
+                unreachable
+            body19: sub $pinball::show(s0)
+                s0: bool  // param found
+                s1: int  // var zero
+              bb0:
+                s1 = 0
+                if s0 goto bb1 else bb3
+              bb1:
+                asm(repeatable) CA (s1)
+                asm(repeatable) TC PINSHOW
+                goto bb2
+              bb2:
+                return
+              bb3:
+                asm(repeatable) CA (s1)
+                asm(repeatable) TC PINNOSHW
+                goto bb2
+            body20: state MAIN.start()  // start of job MAIN
               bb0:
                 goto state body0()
               bb1:
                 unreachable
-            body14: state DSKY.start()  // start of job DSKY
+            body21: state DSKY.start()  // start of job DSKY
+                s0: Request  // local request
+                s1: bool  // temp
+                s2: bool  // temp
+                s3: bool  // temp
               bb0:
-                asm(repeatable) TC PINJKEY
-                goto state body14()
+                s0 = call body18 $pinball::next()
+                if s0[0] == Key::Idle goto bb2 else bb3
+              bb1:
+                goto state body21()
+              bb2:
+                goto bb1
+              bb3:
+                if s0[0] == Key::Display goto bb4 else bb5
+              bb4:
+                s1 = call body22 noun(s0[1])
+                call body19 $pinball::show(s1)
+                goto bb1
+              bb5:
+                if s0[0] == Key::Load goto bb6 else bb7
+              bb6:
+                s2 = call body23 load(s0[1])
+                if s2 goto bb9 else bb8
+              bb7:
+                if s0[0] == Key::Extended goto bb10 else bb11
+              bb8:
+                call body17 $dsky::oper_err()
+                goto bb9
+              bb9:
+                goto bb1
+              bb10:
+                s3 = call body24 verb(s0[1])
+                if s3 goto bb13 else bb12
+              bb11:
+                goto state body25(s0[1])
+              bb12:
+                call body17 $dsky::oper_err()
+                goto bb13
+              bb13:
+                goto bb1
+              bb14:
+                goto bb1
+              bb15:
+                unreachable
+            body22: sub noun(s0) -> bool
+                s0: int in 0..99  // param number
+                s1: bool  // temp
+              bb0:
+                s1 = call body16 $dsky::standard(s0)
+                return s1
+              bb1:
+                unreachable
+            body23: sub load(s0) -> bool
+                s0: int in 0..99  // param number
+              bb0:
+                return false
+              bb1:
+                unreachable
+            body24: sub verb(s0) -> bool
+                s0: int in 0..99  // param number
+              bb0:
+                return false
+              bb1:
+                unreachable
+            body25: state change_program(s0)
+                s0: int in 0..99  // param number
+              bb0:
+                call body17 $dsky::oper_err()
+                done
               bb1:
                 unreachable
         "}
@@ -347,7 +636,7 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
-            i3: state MAIN.start  // body13, frame: 0 words, every instruction once: 16 MCT
+            i3: state MAIN.start  // body20, frame: 0 words, every instruction once: 16 MCT
               i3:
                 CCS NEWJOB
                 TC CHANG1
@@ -366,35 +655,209 @@ fn lir() {
                 CAF k1
                 TS JWORD(1)
                 TCF SWRETURN
-            i4: state DSKY.start  // body14, row 2, frame: 0 words, every instruction once: 17 MCT
+            i4: sub $dsky::standard  // body16, row 2, frame: 4 words, every instruction once: 38 MCT
               i4:
+                EXTEND QXCH i4.ra
+                CAF k2
+                XCH i4.s1
+                CA i8.s0+1
+                TS PINARG
+                CA i4.s1
+                TC PINSTD
+                TS i4.s1
+                CAE i4.s1
+                EXTEND BZF i4.bb2
+                CAF k0
+                XCH i4.s2
+                TCF i4.bb3
+              i4.bb2:
+                CAF k2
+                XCH i4.s2
+              i4.bb3:
+                CAE i4.s2
+                XCH i4.rv
+                EXTEND QXCH i4.ra
+                RETURN
+            i5: sub $dsky::oper_err  // body17, row 2, frame: 2 words, every instruction once: 15 MCT
+              i5:
+                EXTEND QXCH i5.ra
+                CAF k2
+                XCH i5.s0
+                CA i5.s0
+                TC OPERERR
+                EXTEND QXCH i5.ra
+                RETURN
+            i6: sub $pinball::next  // body18, row 2, frame: 7 words, every instruction once: 40 MCT
+              i6:
+                EXTEND QXCH i6.ra
+                CAF k2
+                XCH i6.s0
+                CAF k2
+                XCH i6.s1
+                CA i6.s0
+                TC PINJKEY
+                TS i6.s0
+                CA PINARG
+                TS i6.s1
+                CAE i6.s0
+                XCH i6.s2
+                CAE i6.s1
+                XCH i6.s2+1
+                EXTEND DCA i6.s2
+                DXCH i6.rv
+                EXTEND QXCH i6.ra
+                RETURN
+            i7: sub $pinball::show  // body19, row 2, frame: 2 words, every instruction once: 23 MCT
+              i7:
+                EXTEND QXCH i7.ra
+                CAF k2
+                XCH i7.s1
+                CAE i8.s1
+                EXTEND BZF i7.bb3
+                CA i7.s1
+                TC PINSHOW
+              i7.bb2:
+                EXTEND QXCH i7.ra
+                RETURN
+              i7.bb3:
+                CA i7.s1
+                TC PINNOSHW
+                TCF i7.bb2
+            i8: state DSKY.start  // body21, row 2, frame: 5 words, every instruction once: 99 MCT
+              i8:
                 CCS NEWJOB
                 TC CHANG1
-                TC PINJKEY
-              i4.bb0.checkpoint:
+                TC i6
+                EXTEND DCA i6.rv
+                DXCH i8.s0
+                CAE i8.s0
+                EXTEND BZF i8.bb2
+                TCF i8.bb3
+              i8.bb1:
+              i8.bb1.checkpoint:
                 INHINT
                 TC OWNWORD
                 OCT 00002
-                CAF CADR(i4.bb0.save)
+                CAF CADR(i8.bb1.save)
                 TC SAVE
                 OCT 00002
                 TC OWNWORD
                 OCT 00002
                 RELINT
-                TCF i4
-              i4.bb0.save:
+                TCF i8
+              i8.bb2:
+                TCF i8.bb1
+              i8.bb3:
+                CAE i8.s0
+                AD k3
+                EXTEND BZF i8.bb4
+                TCF i8.bb5
+              i8.bb4:
+                TC i9
+                CAE i9.rv
+                XCH i8.s1
+                TC i7
+                TCF i8.bb1
+              i8.bb5:
+                CAE i8.s0
+                AD k4
+                EXTEND BZF i8.bb6
+                TCF i8.bb7
+              i8.bb6:
+                TC i10
+                CAE i10.rv
+                XCH i8.s2
+                CAE i8.s2
+                EXTEND BZF i8.bb8
+                TCF i8.bb9
+              i8.bb7:
+                CAE i8.s0
+                AD k6
+                EXTEND BZF i8.bb10
+                TCF i8.bb11
+              i8.bb8:
+                TC i5
+              i8.bb9:
+                TCF i8.bb1
+              i8.bb10:
+                TC i11
+                CAE i11.rv
+                XCH i8.s3
+                CAE i8.s3
+                EXTEND BZF i8.bb12
+                TCF i8.bb13
+              i8.bb11:
+              i8.bb11.checkpoint:
+                INHINT
+                TC OWNWORD
+                OCT 00002
+                CAF CADR(i8.bb11.save)
+                TC SAVE
+                OCT 00002
+                TC OWNWORD
+                OCT 00002
+                RELINT
+                TCF i12
+              i8.bb12:
+                TC i5
+              i8.bb13:
+                TCF i8.bb1
+              i8.bb1.save:
                 CAF k0
                 TS JWORD(2)
                 TCF SWRETURN
+              i8.bb11.save:
+                CAE i8.s0+1
+                XCH i12.s0
+                CAF k1
+                TS JWORD(2)
+                TCF SWRETURN
+            i9: sub noun  // body22, row 2, frame: 3 words, every instruction once: 17 MCT
+              i9:
+                EXTEND QXCH i9.ra
+                TC i4
+                CAE i4.rv
+                XCH i9.s1
+                CAE i9.s1
+                XCH i9.rv
+                EXTEND QXCH i9.ra
+                RETURN
+            i10: sub load  // body23, row 2, frame: 2 words, every instruction once: 12 MCT
+              i10:
+                EXTEND QXCH i10.ra
+                CAF k2
+                XCH i10.rv
+                EXTEND QXCH i10.ra
+                RETURN
+            i11: sub verb  // body24, row 2, frame: 2 words, every instruction once: 12 MCT
+              i11:
+                EXTEND QXCH i11.ra
+                CAF k2
+                XCH i11.rv
+                EXTEND QXCH i11.ra
+                RETURN
+            i12: state change_program  // body25, row 2, frame: 1 words, every instruction once: 5 MCT
+              i12:
+                CCS NEWJOB
+                TC CHANG1
+                TC i5
+              i12.bb0.checkpoint:
+                TCF ENDOFJOB
             jobs:
               row 1 MAIN, priority 20:
                 1 -> i3
                 2 -> i0
               row 2 DSKY, priority 24, on_error Continue:
-                1 -> i4
+                1 -> i8
+                2 -> i12
             consts:
               k0 = 1
               k1 = 2
+              k2 = 0
+              k3 = -1
+              k4 = -2
+              k5 = 3
+              k6 = -3
         "}
     );
 }
@@ -429,26 +892,72 @@ fn assembly() {
             SELTODO		ERASE		# ROWS A SELECT HAS STILL TO STEP
             SELSTOP		ERASE		# ROWS TO STOP FIRST
 
-            FRAMES		ERASE	+5D		# EVERY WORKSPACE: 6 WORDS
+            FRAMES		ERASE	+13D		# EVERY WORKSPACE: 14 WORDS
 
             # WORKSPACE :: STATE main (main.moon:1:7)
-            		# LOCAL 'a': FRAMES +0
-            		# TEMPORARY: FRAMES +1
-            		# TEMPORARY: FRAMES +2
+            		# LOCAL 'a': FRAMES +2
+            		# TEMPORARY: FRAMES +3
+            		# TEMPORARY: FRAMES +4
 
             # WORKSPACE :: SUB twice (main.moon:7:5)
-            		# RETURN ADDRESS: FRAMES +3
-            		# RETURN VALUE: FRAMES +4
+            		# RETURN ADDRESS: FRAMES +9D
+            		# RETURN VALUE: FRAMES +10D
             		# PARAMETER 'n', READ IN PLACE
-            		# TEMPORARY: FRAMES +5
+            		# TEMPORARY: FRAMES +11D
 
             # WORKSPACE :: SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
-            		# RETURN ADDRESS: FRAMES +3
+            		# RETURN ADDRESS: FRAMES +9D
             		# PARAMETER 'value', READ IN PLACE
 
             # WORKSPACE :: STATE MAIN.start (<stdlib>/job.moon:8:11)
 
-            # WORKSPACE :: STATE DSKY.start (<stdlib>/job.moon:17:11)
+            # WORKSPACE :: SUB $dsky::standard (<stdlib>/dsky.moon:63:5)
+            		# RETURN ADDRESS: FRAMES +8D
+            		# RETURN VALUE: FRAMES +9D
+            		# PARAMETER 'number', READ IN PLACE
+            		# LOCAL 'found': FRAMES +10D
+            		# TEMPORARY: FRAMES +10D
+
+            # WORKSPACE :: SUB $dsky::oper_err (<stdlib>/dsky.moon:74:5)
+            		# RETURN ADDRESS: FRAMES +9D
+            		# LOCAL 'zero': FRAMES +10D
+
+            # WORKSPACE :: SUB $pinball::next (<stdlib>/pinball.moon:14:5)
+            		# RETURN ADDRESS: FRAMES +12D
+            		# RETURN VALUE: FRAMES +8D, 2 WORDS
+            		# LOCAL 'key': FRAMES +10D
+            		# LOCAL 'number': FRAMES +13D
+            		# TEMPORARY: FRAMES +10D, 2 WORDS
+
+            # WORKSPACE :: SUB $pinball::show (<stdlib>/pinball.moon:28:5)
+            		# RETURN ADDRESS: FRAMES +8D
+            		# PARAMETER 'found', READ IN PLACE
+            		# LOCAL 'zero': FRAMES +9D
+
+            # WORKSPACE :: STATE DSKY.start (<stdlib>/job.moon:19:11)
+            		# LOCAL 'request': FRAMES +0, 2 WORDS
+            		# TEMPORARY: FRAMES +5
+            		# TEMPORARY: FRAMES +6
+            		# TEMPORARY: FRAMES +7
+
+            # WORKSPACE :: SUB noun (<stdlib>/dsky_hooks.moon:4:5)
+            		# RETURN ADDRESS: FRAMES +11D
+            		# RETURN VALUE: FRAMES +12D
+            		# PARAMETER 'number', READ IN PLACE
+            		# TEMPORARY: FRAMES +13D
+
+            # WORKSPACE :: SUB load (<stdlib>/dsky_hooks.moon:8:5)
+            		# RETURN ADDRESS: FRAMES +8D
+            		# RETURN VALUE: FRAMES +9D
+            		# PARAMETER 'number', READ IN PLACE
+
+            # WORKSPACE :: SUB verb (<stdlib>/dsky_hooks.moon:12:5)
+            		# RETURN ADDRESS: FRAMES +8D
+            		# RETURN VALUE: FRAMES +9D
+            		# PARAMETER 'number', READ IN PLACE
+
+            # WORKSPACE :: STATE change_program (<stdlib>/dsky_hooks.moon:16:7)
+            		# PARAMETER 'number': FRAMES +8D
 
             # ...
 
@@ -461,7 +970,7 @@ fn assembly() {
             		DEC	6
             		DEC	24		# ROW 2: DSKY
             		ADRES	SLOT0002
-            		DEC	1
+            		DEC	2
             		CADR	R0002
             		DEC	6
             JOBPOL		DEC	0		# ROW 1: ABORT
@@ -496,14 +1005,14 @@ fn assembly() {
             		# let a: int = 1;
             M0000002	EQUALS
             		CAF	BIT1
-            		XCH	FRAMES +0
+            		XCH	FRAMES +2
             		# $tests::exit_with(value: twice(n: a + 2));
-            		CAE	FRAMES +0
+            		CAE	FRAMES +2
             		AD	BIT2
-            		TS	FRAMES +2
+            		TS	FRAMES +4
             		TC	F0000001
-            		CAE	FRAMES +4
-            		XCH	FRAMES +1
+            		CAE	FRAMES +10D
+            		XCH	FRAMES +3
             		TC	F0000002
             		# done;
             M0000003	EQUALS
@@ -546,32 +1055,32 @@ fn assembly() {
             # SUB twice (main.moon:7:5)
             		# sub twice(n: int) -> int {
             F0000001	EXTEND
-            		QXCH	FRAMES +3
+            		QXCH	FRAMES +9D
             		# return n + n;
-            		CAE	FRAMES +2
-            		AD	FRAMES +2
-            		TS	FRAMES +5
+            		CAE	FRAMES +4
+            		AD	FRAMES +4
+            		TS	FRAMES +11D
             		TCF	L0000000
             M0000004	EQUALS
             		TC	LIMIT
             M0000005	EQUALS
-            		XCH	FRAMES +5
+            		XCH	FRAMES +11D
             M0000006	EQUALS
             		TC	CHKFAIL
             		OCT	03001
             M0000007	EQUALS
-            L0000000	CAE	FRAMES +5
-            		XCH	FRAMES +4
+            L0000000	CAE	FRAMES +11D
+            		XCH	FRAMES +10D
             		EXTEND
-            		QXCH	FRAMES +3
+            		QXCH	FRAMES +9D
             		RETURN
 
             # SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
             		# sub exit_with (value: int) {
             F0000002	EXTEND
-            		QXCH	FRAMES +3
+            		QXCH	FRAMES +9D
             		# @asm(effect: repeatable) CAE (value);
-            		CAE	FRAMES +1
+            		CAE	FRAMES +3
             		# @asm(effect: repeatable) XCH ASSRTVAL;
             		XCH	ASSRTVAL
             		# @asm(effect: repeatable) TC EXIT;
@@ -579,47 +1088,294 @@ fn assembly() {
             		TC	EXIT
             		# }
             		EXTEND
-            		QXCH	FRAMES +3
+            		QXCH	FRAMES +9D
             		RETURN
 
-            # STATE DSKY.start (<stdlib>/job.moon:17:11)
+            # STATE DSKY.start (<stdlib>/job.moon:19:11)
             		# state start () {
-            M0000012	EQUALS
-            S0000004	CCS	NEWJOB
-            M0000013	EQUALS
+            M000001C	EQUALS
+            S0000008	CCS	NEWJOB
+            M000001D	EQUALS
             		TC	CHANG1
-            		# @asm(effect: repeatable) TC PINJKEY;
-            M0000014	EQUALS
-            		TC	PINJKEY
+            		# let request = $pinball::next();
+            M000001E	EQUALS
+            		TC	F0000006
+            		EXTEND
+            		DCA	FRAMES +8D
+            		DXCH	FRAMES +0
+            		# $pinball::Key::Idle => {}
+            		CAE	FRAMES +0
+            		EXTEND
+            		BZF	L0000006
+            		TCF	L0000007
             		# goto start;
-            M0000015	EQUALS
-            P0000002	INHINT
-            M0000016	EQUALS
+            M000001F	EQUALS
+            L0000005	INHINT
+            M0000020	EQUALS
             		TC	OWNWORD
             		OCT	00002
-            M0000017	EQUALS
+            M0000021	EQUALS
             		CAF	CADRS05 +1
-            M0000018	EQUALS
+            M0000022	EQUALS
             		TC	SAVE
             		OCT	00002
-            M0000019	EQUALS
+            M0000023	EQUALS
             		TC	OWNWORD
             		OCT	00002
-            M000001A	EQUALS
+            M0000024	EQUALS
             		RELINT
-            		TCF	S0000004
+            		TCF	S0000008
+            		# $pinball::Key::Idle => {}
+            L0000006	TCF	L0000005
+            		# $pinball::Key::Display => { $pinball::show(found: noun(number: request.number)); }
+            L0000007	CAE	FRAMES +0
+            		AD	NEGONE
+            		EXTEND
+            		BZF	L0000008
+            		TCF	L0000009
+            L0000008	TC	F0000009
+            		CAE	FRAMES +12D
+            		XCH	FRAMES +5
+            		TC	F0000007
+            		TCF	L0000005
+            		# $pinball::Key::Load => { if not load(number: request.number) { $dsky::oper_err(); } }
+            L0000009	CAE	FRAMES +0
+            		AD	NEG2
+            		EXTEND
+            		BZF	L000000A
+            		TCF	L000000B
+            L000000A	TC	F000000A
+            		CAE	FRAMES +9D
+            		XCH	FRAMES +6
+            		CAE	FRAMES +6
+            		EXTEND
+            		BZF	L000000C
+            		TCF	L000000D
+            		# $pinball::Key::Extended => { if not verb(number: request.number) { $dsky::oper_err(); } }
+            L000000B	CAE	FRAMES +0
+            		AD	NEG3
+            		EXTEND
+            		BZF	L000000E
+            		TCF	L000000F
+            		# $pinball::Key::Load => { if not load(number: request.number) { $dsky::oper_err(); } }
+            L000000C	TC	F0000005
+            L000000D	TCF	L0000005
+            		# $pinball::Key::Extended => { if not verb(number: request.number) { $dsky::oper_err(); } }
+            L000000E	TC	F000000B
+            		CAE	FRAMES +9D
+            		XCH	FRAMES +7
+            		CAE	FRAMES +7
+            		EXTEND
+            		BZF	L0000010
+            		TCF	L0000011
+            		# $pinball::Key::Program => { goto change_program(number: request.number); }
+            M0000025	EQUALS
+            L000000F	INHINT
+            M0000026	EQUALS
+            		TC	OWNWORD
+            		OCT	00002
+            M0000027	EQUALS
+            		CAF	CADRS05 +2
+            M0000028	EQUALS
+            		TC	SAVE
+            		OCT	00002
+            M0000029	EQUALS
+            		TC	OWNWORD
+            		OCT	00002
+            M000002A	EQUALS
+            		RELINT
+            		TCF	S000000C
+            		# $pinball::Key::Extended => { if not verb(number: request.number) { $dsky::oper_err(); } }
+            L0000010	TC	F0000005
+            L0000011	TCF	L0000005
+            		# goto start;
             V0000001	CAF	BIT1
             		TS	J0002
-            M000001B	EQUALS
+            M000002B	EQUALS
             		TCF	SWRETURN
+            		# $pinball::Key::Program => { goto change_program(number: request.number); }
+            V0000002	CAE	FRAMES +1
+            		XCH	FRAMES +8D
+            		CAF	BIT2
+            		TS	J0002
+            M000002C	EQUALS
+            		TCF	SWRETURN
+
+            # STATE change_program (<stdlib>/dsky_hooks.moon:16:7)
+            		# state change_program (number: $dsky::ProgramNumber) {
+            M000002D	EQUALS
+            S000000C	CCS	NEWJOB
+            M000002E	EQUALS
+            		TC	CHANG1
+            		# $dsky::oper_err();
+            M000002F	EQUALS
+            		TC	F0000005
+            		# done;
+            M0000030	EQUALS
+            P0000002	TCF	ENDOFJOB
 
             # DSKY'S RESUME TABLE: WHERE EACH RESTART POINT RESUMES IT
             		EBANK=	LST1
-            R0002		2CADR	S0000004	# POINT 1
+            R0002		2CADR	S0000008	# POINT 1
+            		EBANK=	LST1
+            		2CADR	S000000C	# POINT 2
+
+            # SUB $pinball::next (<stdlib>/pinball.moon:14:5)
+            		# sub next() -> Request {
+            F0000006	EXTEND
+            		QXCH	FRAMES +12D
+            		# var key = Key::Idle;
+            		CAF	ZERO
+            		XCH	FRAMES +10D
+            		# var number: int in 0 .. 99 = 0;
+            		CAF	ZERO
+            		XCH	FRAMES +13D
+            		# @asm(effect: repeatable) CA (key);
+            		CA	FRAMES +10D
+            		# @asm(effect: repeatable) TC PINJKEY;
+            M0000016	EQUALS
+            		TC	PINJKEY
+            		# @asm(effect: repeatable) TS (key);
+            M0000017	EQUALS
+            		TS	FRAMES +10D
+            		# @asm(effect: repeatable) CA PINARG;
+            		CA	PINARG
+            		# @asm(effect: repeatable) TS (number);
+            		TS	FRAMES +13D
+            		# return Request { key: key, number: number };
+            		CAE	FRAMES +10D
+            		XCH	FRAMES +10D
+            		CAE	FRAMES +13D
+            		XCH	FRAMES +11D
+            		EXTEND
+            		DCA	FRAMES +10D
+            		DXCH	FRAMES +8D
+            		EXTEND
+            		QXCH	FRAMES +12D
+            		RETURN
+
+            # SUB noun (<stdlib>/dsky_hooks.moon:4:5)
+            		# sub noun(number: $dsky::NounNumber) -> bool {
+            F0000009	EXTEND
+            		QXCH	FRAMES +11D
+            		# return $dsky::standard(number: number);
+            		TC	F0000004
+            		CAE	FRAMES +9D
+            		XCH	FRAMES +13D
+            		CAE	FRAMES +13D
+            		XCH	FRAMES +12D
+            		EXTEND
+            		QXCH	FRAMES +11D
+            		RETURN
+
+            # SUB $dsky::standard (<stdlib>/dsky.moon:63:5)
+            		# sub standard(number: NounNumber) -> bool {
+            F0000004	EXTEND
+            		QXCH	FRAMES +8D
+            		# var found: int = 0;
+            		CAF	ZERO
+            		XCH	FRAMES +10D
+            		# @asm(effect: repeatable) CA (number);
+            		CA	FRAMES +1
+            		# @asm(effect: repeatable) TS PINARG;
+            		TS	PINARG
+            		# @asm(effect: repeatable) CA (found);
+            		CA	FRAMES +10D
+            		# @asm(effect: repeatable) TC PINSTD;
+            M0000012	EQUALS
+            		TC	PINSTD
+            		# @asm(effect: repeatable) TS (found);
+            M0000013	EQUALS
+            		TS	FRAMES +10D
+            		# return found != 0;
+            		CAE	FRAMES +10D
+            		EXTEND
+            		BZF	L0000001
+            		CAF	BIT1
+            		XCH	FRAMES +10D
+            		TCF	L0000002
+            L0000001	CAF	ZERO
+            		XCH	FRAMES +10D
+            L0000002	CAE	FRAMES +10D
+            		XCH	FRAMES +9D
+            		EXTEND
+            		QXCH	FRAMES +8D
+            		RETURN
+
+            # SUB $pinball::show (<stdlib>/pinball.moon:28:5)
+            		# sub show(found: bool) {
+            F0000007	EXTEND
+            		QXCH	FRAMES +8D
+            		# var zero: int = 0;
+            		CAF	ZERO
+            		XCH	FRAMES +9D
+            		# if found {
+            		CAE	FRAMES +5
+            		EXTEND
+            		BZF	L0000004
+            		# @asm(effect: repeatable) CA (zero);
+            		CA	FRAMES +9D
+            		# @asm(effect: repeatable) TC PINSHOW;
+            M0000018	EQUALS
+            		TC	PINSHOW
+            		# }
+            M0000019	EQUALS
+            L0000003	EXTEND
+            		QXCH	FRAMES +8D
+            		RETURN
+            		# @asm(effect: repeatable) CA (zero);
+            L0000004	CA	FRAMES +9D
+            		# @asm(effect: repeatable) TC PINNOSHW;
+            M000001A	EQUALS
+            		TC	PINNOSHW
+            		# }
+            M000001B	EQUALS
+            		TCF	L0000003
+
+            # SUB load (<stdlib>/dsky_hooks.moon:8:5)
+            		# sub load(number: $dsky::NounNumber) -> bool {
+            F000000A	EXTEND
+            		QXCH	FRAMES +8D
+            		# return false;
+            		CAF	ZERO
+            		XCH	FRAMES +9D
+            		EXTEND
+            		QXCH	FRAMES +8D
+            		RETURN
+
+            # SUB $dsky::oper_err (<stdlib>/dsky.moon:74:5)
+            		# sub oper_err() {
+            F0000005	EXTEND
+            		QXCH	FRAMES +9D
+            		# var zero: int = 0;
+            		CAF	ZERO
+            		XCH	FRAMES +10D
+            		# @asm(effect: repeatable) CA (zero);
+            		CA	FRAMES +10D
+            		# @asm(effect: repeatable) TC OPERERR;
+            M0000014	EQUALS
+            		TC	OPERERR
+            		# }
+            M0000015	EQUALS
+            		EXTEND
+            		QXCH	FRAMES +9D
+            		RETURN
+
+            # SUB verb (<stdlib>/dsky_hooks.moon:12:5)
+            		# sub verb(number: $dsky::VerbNumber) -> bool {
+            F000000B	EXTEND
+            		QXCH	FRAMES +8D
+            		# return false;
+            		CAF	ZERO
+            		XCH	FRAMES +9D
+            		EXTEND
+            		QXCH	FRAMES +8D
+            		RETURN
 
             # THE SAVE ROUTINES, FOR SAVE
             CADRS05		CADR	V0000000
             		CADR	V0000001
+            		CADR	V0000002
         "}
     );
 }

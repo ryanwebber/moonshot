@@ -28,20 +28,19 @@
 //     Checks remaining: 0 (0 removed)
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/erasable_banks.moon:61:9 in TRACKER.start, reads `log` in place
-//         examples/erasable_banks.moon:76:9 in RECORDER.start, reads `log` in place
-//         examples/erasable_banks.moon:91:9 in SURVEYOR.start, reads `log` in place
-//     Erasable: 532 of 592 words, 892 before overlay (−13%): 480 in workspaces, 49 for the scheduler, 0 for vars and their working copies, 3 for tests
+//         examples/erasable_banks.moon:60:9 in TRACKER.start, reads `log` in place
+//         examples/erasable_banks.moon:75:9 in RECORDER.start, reads `log` in place
+//         examples/erasable_banks.moon:90:9 in SURVEYOR.start, reads `log` in place
+//     Erasable: 543 of 592 words, 920 before overlay (−15%): 491 in workspaces, 49 for the scheduler, 0 for vars and their working copies, 3 for tests
 //     Switched erasable, for jobs' workspaces: E3 240 of 255 words
 //       MAIN: 10 words: 0 in workspaces, 10 for the scheduler, 0 for working copies
-//       DSKY: 9 words: 0 in workspaces, 9 for the scheduler, 0 for working copies
+//       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
 //       TRACKER: 249 words: 240 in workspaces in E3 (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       RECORDER: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       SURVEYOR: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
-//     Fixed: 1616 of 28053 words of code, in 2 banks (05 904, 06 712); 41 in bank 03 for the tables, 38 in bank 02
-//       bank 05: 904 of 1023: the fresh start 1, MAIN 68 (2 states), DSKY 18 (1 state), TRACKER 500 (4 states), RECORDER 299 (3 states), constants 8, CADRs 8, far pairs 2
-//       bank 06: 712 of 1023: RECORDER 205 (1 state), SURVEYOR 496 (4 states), constants 5, CADRs 4, far pairs 2
-//       far transfers: 0 calls, 2 gotos
+//     Fixed: 1766 of 28040 words of code, in 2 banks (05 758, 06 1008); 41 in bank 03 for the tables, 38 in bank 02
+//       bank 05: 758 of 1023: the fresh start 1, MAIN 68 (2 states), DSKY 176 (2 states, 7 subs), TRACKER 500 (4 states), constants 6, CADRs 7
+//       bank 06: 1008 of 1023: RECORDER 500 (4 states), SURVEYOR 496 (4 states), constants 6, CADRs 6
 //
 // The examples test checks this report is still what the compiler says.
 

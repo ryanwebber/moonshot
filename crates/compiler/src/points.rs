@@ -153,6 +153,9 @@ mod tests {
             "DSKY.start.entry",
             "DSKY.start.body",
             "DSKY.start.save",
+            "DSKY::change_program.entry",
+            "DSKY::change_program.body",
+            "DSKY::change_program.save",
         ];
         assert_eq!(names, expected);
         let point = |name: &str| &c.restart_points().iter().find(|p| p.name == name).expect("named").labels;

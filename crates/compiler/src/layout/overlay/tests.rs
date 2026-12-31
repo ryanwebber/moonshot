@@ -553,17 +553,17 @@ state main () {
     refused(
         PROGRAMS,
         Mutation::JobOverJob,
-        "row 3 and row 4 can run at once, and i5.s1 is live across a switch",
+        "row 3 and row 4 can run at once, and i13.s1 is live across a switch",
     );
     refused(
         TRANSIENTS,
         Mutation::YieldLiveOverJob,
-        "row 3 and row 4 can run at once, and i5.s0 is live across a switch",
+        "row 3 and row 4 can run at once, and i13.s0 is live across a switch",
     );
     refused(
         &TRANSIENTS.replace("x + g", "x + x").replace("g = t;", ""),
         Mutation::SharedOverJob,
-        "row 3 and row 4, which calls it, can run at once, and i6.s0 is live across a switch",
+        "row 3 and row 4, which calls it, can run at once, and i14.s0 is live across a switch",
     );
     refused(
         "

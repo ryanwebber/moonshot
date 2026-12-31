@@ -65,9 +65,10 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   overlaid, and what that saves.
 - [erasable_banks.moon](erasable_banks.moon): switched erasable: jobs' workspaces moved to the
   banks E3 to E7 when unswitched erasable is full, and the build report's words by bank.
-- [dsky.moon](dsky.moon): the DSKY's keys and display, through the runtime's pinball: an alarm
-  read with V05 N09, cleared with a V21 load and RSET, and the `keys:`, `expect-dsky:`,
-  `expect-lamps:` and `expect-lights:` test headers.
+- [dsky.moon](dsky.moon): the DSKY's keys and display, through the runtime's pinball and the
+  program's hooks: an alarm read with V05 N09 and cleared with a V21 load and RSET, `noun` and
+  `load` for a program noun, `verb` for an extended verb, `change_program` selecting P63 on V37,
+  and the `keys:`, `expect-dsky:`, `expect-lamps:` and `expect-lights:` test headers.
 - [testing.moon](testing.moon): how a program test ends: `goto $tests::pass` and
   `goto $tests::fail(code: n)`, which the run reports, and what `// expect:` lines add.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above

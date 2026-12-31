@@ -55,6 +55,8 @@ const STDLIB: &[(&str, &str, &str)] = &[
     ("$pipa", "<stdlib>/pipa.moon", include_str!("stdlib/pipa.moon")),
     ("$imu", "<stdlib>/imu.moon", include_str!("stdlib/imu.moon")),
     ("$lm", "<stdlib>/lm.moon", include_str!("stdlib/lm.moon")),
+    ("$dsky", "<stdlib>/dsky.moon", include_str!("stdlib/dsky.moon")),
+    ("$pinball", "<stdlib>/pinball.moon", include_str!("stdlib/pinball.moon")),
 ];
 
 /// The runtime library's waits, `wait` and `wait_until`: states named alone, as the entry file's
@@ -63,6 +65,10 @@ const WAITS: (&str, &str) = ("<stdlib>/waits.moon", include_str!("stdlib/waits.m
 
 /// What every program has in its entry module: `MAIN`, the job a fresh start starts, and `OnError`.
 const PRELUDE: (&str, &str) = ("<stdlib>/job.moon", include_str!("stdlib/job.moon"));
+
+/// The DSKY job's `noun`, `load`, `verb` and `change_program` for a program that defines none of
+/// them, which resolution adds to its entry module.
+const DSKY_HOOKS: (&str, &str) = ("<stdlib>/dsky_hooks.moon", include_str!("stdlib/dsky_hooks.moon"));
 
 /// How many test words the program template reserves, `TESTRAW0` on, for
 /// `$tests::set_raw(slot: n, value: e)` to store values in and the harness to read.
@@ -399,6 +405,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         .collect();
     let prelude = c.sources.add(PRELUDE.0, PRELUDE.1);
     let waits = c.sources.add(WAITS.0, WAITS.1);
+    let hooks = c.sources.add(DSKY_HOOKS.0, DSKY_HOOKS.1);
     let mut parse = |file| {
         let (ast, diagnostics) = syntax::parser::parse(&c.sources, file);
         c.diagnostics.append(diagnostics);
@@ -408,6 +415,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     let stdlib_asts: Vec<_> = stdlib.iter().map(|&(_, file)| parse(file)).collect();
     let prelude_ast = parse(prelude);
     let waits_ast = parse(waits);
+    let hooks_ast = parse(hooks);
     if c.has_errors() {
         return;
     }
@@ -431,11 +439,14 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         file: waits,
         ast: &waits_ast,
     };
+    let hooks = ParsedFile {
+        file: hooks,
+        ast: &hooks_ast,
+    };
     let Some(mut hir) = resolve::resolve(
         entry,
         &stdlib,
-        prelude,
-        waits,
+        resolve::EntryFiles { prelude, waits, hooks },
         &mut c.interner,
         &mut c.types,
         &mut c.diagnostics,
@@ -893,7 +904,7 @@ fn fixed_full(c: &mut Compilation, lir: &Lir, full: banks::Full) {
                     .expect("each row is a MIR program")
                     .span
             };
-            let mut rows = lir
+            let rows: Vec<_> = lir
                 .jobs
                 .iter()
                 .map(|job| (banks::JOB_TABLE_WORDS, job.name, job_span(job.name)))
@@ -906,10 +917,13 @@ fn fixed_full(c: &mut Compilation, lir: &Lir, full: banks::Full) {
                     lir.tasks
                         .iter()
                         .map(|task| (banks::TASK_TABLE_WORDS, task.name, lir.instances[task.run].span)),
-                );
-            let mut used = 0;
-            let (_, first, span) = rows
-                .find(|&(words, ..)| {
+                )
+                .collect();
+            // The words that aren't a row's (the select words, and the table's end) come first.
+            let mut used = words - rows.iter().map(|&(words, ..)| words).sum::<u32>();
+            let &(_, first, span) = rows
+                .iter()
+                .find(|&&(words, ..)| {
                     used += words;
                     used > banks::table_room()
                 })

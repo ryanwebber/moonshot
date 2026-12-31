@@ -1190,7 +1190,7 @@ mod tests {
         let error = parse(&SOURCE.replace(entry, "")).err().unwrap();
         assert_eq!(error.message, "no entry for T5STOP");
         let path = "extern path dispatch {
-    cost: 137mct + 60mct * jobs + 67mct * interpreting,
+    cost: 140mct + 60mct * jobs + 67mct * interpreting,
 }
 ";
         assert!(SOURCE.contains(path));
@@ -1215,7 +1215,7 @@ mod tests {
             assert!(error.message.contains(message), "{text}: {error}");
         }
         let interface = parse(SOURCE).unwrap();
-        assert_eq!(interface.dispatch().at(|_| 3), Mct(137 + 180 + 201));
+        assert_eq!(interface.dispatch().at(|_| 3), Mct(140 + 180 + 201));
         assert_eq!(interface.handler(Rupt::T4).every, Some(2));
         assert_eq!(interface.handler(Rupt::Stub).every, None);
         assert_eq!(interface.counters().overflow, 16384);

@@ -1,8 +1,8 @@
-# A T5RUPT task in bank 30 comes while a job runs in bank 40, with the superbank set, as the DSKY
+# A T5RUPT task in bank 30 comes while a job runs in bank 42, with the superbank set, as the DSKY
 # job runs pinball. T5DISP clears the superbank for the task, as T3RUPT does, and T5DONE puts the
-# job's back. MAIN spins about 19 ms at a time in bank 40 (SPIN), so most of the task's runs
+# job's back. MAIN spins about 19 ms at a time in bank 42 (SPIN), so most of the task's runs
 # land there; with the superbank left set the task would run bank 40's words at its address, and
-# with it not put back the spin would go on in bank 30's. MAIN yields forever, so the run never
+# with it not put back the spin would go on in bank 32's. MAIN yields forever, so the run never
 # ends: the test runs for a fixed time.
 
 $runtime/runtime.agc
@@ -49,7 +49,7 @@ TASKPER		EQUALS
 SELALL		OCT	0		# THE SELECT'S MASKS: NO PROGRAM LISTS A ROW.
 LISTED		OCT	0
 
-# MAIN, IN FIXED-FIXED: A YIELD, THEN THE SPIN IN BANK 40, WHICH COMES BACK TO BACK40.
+# MAIN, IN FIXED-FIXED: A YIELD, THEN THE SPIN IN BANK 42, WHICH COMES BACK TO BACK40.
 
 MAIN		CCS	NEWJOB
 		TC	CHANG1
@@ -84,7 +84,7 @@ PROGINIT	CAF	MS20
 T5TASK		INCR	T5RUNS
 		TCF	T5DONE
 
-		BANK	40
+		BANK	42
 		COUNT*	$$/TEST
 
 SPIN		CAF	SPINS

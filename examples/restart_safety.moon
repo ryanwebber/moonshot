@@ -23,11 +23,15 @@
 //
 //     Trusted (semantics 12.5):
 //       from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
-//       runtime calls, each repeatable, in mct: dispatch 137 + 60 × jobs + 67 × interpreting = 257 · EXIT, leaves · AGREE 20 · LIMIT 13 · CLOCKNOW 7 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · CHANG1 69 + 52 × interpreting = 69 · SLEEPJOB 162 + 67 × timers + 52 × interpreting = 229 · ENDOFJOB 83 · PINJKEY 3000, leaves 127 · CHKFAIL 60
-//       @asm: 4 blocks
-//         examples/restart_safety.moon:40:9 in fire_jets: CA n, TS n; once
+//       runtime calls, each repeatable, in mct: dispatch 140 + 60 × jobs + 67 × interpreting = 260 · EXIT, leaves · AGREE 20 · LIMIT 13 · CLOCKNOW 7 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · CHANG1 69 + 52 × interpreting = 69 · SLEEPJOB 162 + 67 × timers + 52 × interpreting = 229 · ENDOFJOB 83 · PINJKEY 3000, leaves 127 · PINSHOW 3000 · PINNOSHW 3000 · PINSTD 158 · OPERERR 84 · CHKFAIL 60
+//       @asm: 8 blocks
+//         examples/restart_safety.moon:44:9 in fire_jets: CA n, TS n; once
 //         <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable
-//         <stdlib>/job.moon:18:9 in DSKY.start: TC PINJKEY; repeatable
+//         <stdlib>/dsky.moon:65:5 in $dsky::standard: CA number, TS PINARG, CA found, TC PINSTD, TS found; repeatable
+//         <stdlib>/dsky.moon:76:5 in $dsky::oper_err: CA zero, TC OPERERR; repeatable
+//         <stdlib>/pinball.moon:18:5 in $pinball::next: CA key, TC PINJKEY, TS key, CA PINARG, TS number; repeatable
+//         <stdlib>/pinball.moon:31:9 in $pinball::show: CA zero, TC PINSHOW; repeatable
+//         <stdlib>/pinball.moon:34:9 in $pinball::show: CA zero, TC PINNOSHW; repeatable
 //         <stdlib>/waits.moon:8:5 in wait: DCA due, TC SLEEPJOB; repeatable
 //       ranges: 1 TS skip pruned (Fits)
 //

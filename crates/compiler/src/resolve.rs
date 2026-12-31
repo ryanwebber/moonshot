@@ -44,14 +44,57 @@ pub struct ParsedFile<'a> {
     pub ast: &'a ast::Module,
 }
 
-/// Resolves the entry file and the standard library's modules, each with its name (`$tests`).
-/// `prelude` holds what every program has in its entry module, `MAIN` and `OnError`. `waits`
-/// defines the runtime library's waits, which go in the entry module of a program that names them.
+/// One of the DSKY job's hooks (<stdlib>/job.moon): what it is, and its parameter's `$dsky` type.
+struct DskyHook {
+    name: &'static str,
+    kind: FnKind,
+    number: &'static str,
+    declaration: &'static str,
+}
+
+const DSKY_HOOKS: [DskyHook; 4] = [
+    DskyHook {
+        name: "noun",
+        kind: FnKind::Sub,
+        number: "NounNumber",
+        declaration: "sub noun(number: $dsky::NounNumber) -> bool { … }",
+    },
+    DskyHook {
+        name: "load",
+        kind: FnKind::Sub,
+        number: "NounNumber",
+        declaration: "sub load(number: $dsky::NounNumber) -> bool { … }",
+    },
+    DskyHook {
+        name: "verb",
+        kind: FnKind::Sub,
+        number: "VerbNumber",
+        declaration: "sub verb(number: $dsky::VerbNumber) -> bool { … }",
+    },
+    DskyHook {
+        name: "change_program",
+        kind: FnKind::State,
+        number: "ProgramNumber",
+        declaration: "state change_program (number: $dsky::ProgramNumber) { … }",
+    },
+];
+
+/// The stdlib files whose items go in the entry module rather than a `$` module of their own.
+pub struct EntryFiles<'a> {
+    /// What every program has in its entry module: `MAIN`, `DSKY`, `P00` and `OnError`.
+    pub prelude: ParsedFile<'a>,
+    /// The runtime library's waits, which go in the entry module of a program that names them.
+    pub waits: ParsedFile<'a>,
+    /// The DSKY job's hooks for a program that defines none of them.
+    pub hooks: ParsedFile<'a>,
+}
+
+/// Resolves the entry file and the standard library's modules, each with its name (`$tests`),
+/// and the files whose items join the entry module.
 pub fn resolve<'ast>(
     entry: ParsedFile<'ast>,
     stdlib: &[(&str, ParsedFile<'ast>)],
-    prelude: ParsedFile<'ast>,
-    waits: ParsedFile<'ast>,
+    EntryFiles { prelude, waits, hooks }: EntryFiles<'ast>,
     interner: &mut Interner,
     types: &mut Types,
     diagnostics: &mut Diagnostics,
@@ -109,6 +152,16 @@ pub fn resolve<'ast>(
         .map(|item| cx.interner.intern(&item.name().name))
         .collect();
     files.push((entry_module, prelude));
+    // The DSKY job calls the entry module's hooks: the program's, or if it defines none of them,
+    // the runtime's nouns and OPR ERR for the rest.
+    let defines_hook = entry
+        .ast
+        .items
+        .iter()
+        .any(|item| DSKY_HOOKS.iter().any(|hook| hook.name == item.name().name));
+    if !defines_hook {
+        files.push((entry_module, hooks));
+    }
 
     // Declarations are order-independent (semantics 2.1.1): every name is declared before any
     // type is resolved, and every type before any signature uses it.
@@ -157,9 +210,10 @@ pub fn resolve<'ast>(
             false
         }
     };
+    let hooks_are_good = !defines_hook || cx.check_hooks(entry.file);
     for (id, item) in fns {
-        // `MAIN` goes to `main`, which has been reported if it can't.
-        if item.span.file != cx.prelude || main_is_good {
+        // `MAIN` goes to `main`, and `DSKY` to the hooks, which have been reported if they can't.
+        if item.span.file != cx.prelude || (main_is_good && hooks_are_good) {
             cx.resolve_body(id, item);
         }
     }
@@ -214,7 +268,7 @@ pub fn resolve<'ast>(
     let programs: Option<IndexVec<ProgramId, Program>> = programs.into_iter().collect();
     let programs = programs.filter(|programs| cx.check_aborts(programs));
     let (true, Some(programs)) = (
-        main_is_good && jobs.len() == cx.jobs.len() && tasks.len() == cx.tasks.len(),
+        main_is_good && hooks_are_good && jobs.len() == cx.jobs.len() && tasks.len() == cx.tasks.len(),
         programs,
     ) else {
         return None;
@@ -460,6 +514,68 @@ impl<'ast> Resolver<'_, 'ast> {
                 .with_help("declare it `state main () { … }`"),
         );
         false
+    }
+
+    /// A program that defines any of the DSKY job's hooks defines all four, as the job calls them.
+    fn check_hooks(&mut self, entry: FileId) -> bool {
+        let dsky = self.named[&self.interner.intern("$dsky")];
+        let mut good = true;
+        let mut missing = Vec::new();
+        let mut first = None;
+        for hook in DSKY_HOOKS {
+            let symbol = self.interner.intern(hook.name);
+            let Some(&Def::Fn(f)) = self.defs.get(&(ModuleId::ENTRY, symbol)) else {
+                missing.push(hook);
+                continue;
+            };
+            let ty = self.interner.intern(hook.number);
+            let Some(&Def::Type(ty)) = self.defs.get(&(dsky, ty)) else {
+                unreachable!("<stdlib>/dsky.moon defines `{}`", hook.number);
+            };
+            let ty = self.type_of(ty, None);
+            let f = &self.fns[f];
+            first.get_or_insert(f.span);
+            let param = f.params().next().map(|p| &f.locals[p]);
+            let fits = f.kind == hook.kind
+                && f.param_count == 1
+                && param.is_some_and(|p| p.ty == ty && self.interner.get(p.name) == "number")
+                && match hook.kind {
+                    FnKind::Sub => f.ret == TyId::BOOL,
+                    FnKind::State => f.exits.is_empty(),
+                };
+            if !fits {
+                let span = f.span;
+                good = false;
+                self.error(
+                    Diagnostic::error(
+                        Code::BadDskyHook,
+                        format!("`{}` isn't as the DSKY job calls it", hook.name),
+                        span,
+                        "defined here",
+                    )
+                    .with_help(format!("declare it `{}`", hook.declaration)),
+                );
+            }
+        }
+        if !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|hook| format!("`{}`", hook.name)).collect();
+            let mut diagnostic = Diagnostic::error(
+                Code::BadDskyHook,
+                format!(
+                    "the program defines some of the DSKY job's hooks, but not {}",
+                    names.join(", ")
+                ),
+                first.unwrap_or(Span::new(entry, 0, 0)),
+                "a hook",
+            )
+            .with_note("a program that defines any of `noun`, `load`, `verb` and `change_program` defines all four");
+            for hook in missing {
+                diagnostic = diagnostic.with_help(format!("add `{}`", hook.declaration));
+            }
+            self.error(diagnostic);
+            good = false;
+        }
+        good
     }
 
     fn declare(&mut self, module: ModuleId, item: &ast::Item) -> FnId {

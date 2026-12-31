@@ -11,11 +11,20 @@ job MAIN(priority: 20) {
 }
 
 // Pinball's job, row 2, which KEYRUPT1 starts for a key and T4RUPT for the monitor's display and
-// the lights test's end (runtime/pinball/pinball.agc). Each PINJKEY runs one of them, oldest
-// first, and ends the job when none is left.
+// the lights test's end (runtime/pinball/pinball.agc). Each `next` runs one of them, oldest first,
+// and ends the job when none is left. It calls the entry module's `noun`, `load`, `verb` and
+// `change_program` (docs/proposals/dsky.md, section 5): the program's, or <stdlib>/dsky_hooks.moon's
+// if it defines none of them.
 job DSKY(priority: 24, on_error: OnError::Continue) {
     state start () {
-        @asm(effect: repeatable) TC PINJKEY;
+        let request = $pinball::next();
+        match request.key {
+            $pinball::Key::Idle => {}
+            $pinball::Key::Display => { $pinball::show(found: noun(number: request.number)); }
+            $pinball::Key::Load => { if not load(number: request.number) { $dsky::oper_err(); } }
+            $pinball::Key::Extended => { if not verb(number: request.number) { $dsky::oper_err(); } }
+            $pinball::Key::Program => { goto change_program(number: request.number); }
+        }
         goto start;
     }
 }

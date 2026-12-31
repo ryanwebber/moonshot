@@ -43,8 +43,9 @@ job CHECK (priority: 5) {
     state look (k: int) {
         let t = ticks;
         if t >= 20 {
-            // TICK ran 3 or 4 times before the select took, then TOCK twice: 10s on top.
-            if t != 23 and t != 24 {
+            // TICK ran 3 to 5 times before the select took (the DSKY job, showing PROG 01, can
+            // hold SWITCH up past a tick), then TOCK twice: 10s on top.
+            if t < 23 or t > 25 {
                 goto $tests::fail(code: 2);
             }
             goto $tests::pass;

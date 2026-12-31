@@ -113,8 +113,8 @@ fn responses(c: &Compilation) -> Vec<String> {
 #[test]
 fn a_deadline_a_higher_job_holds_up() {
     // Each activation of MID runs about 7 cs before it sleeps, and HI waits for all of it: MID's
-    // loop yields, but only to a higher job. HI also waits for DSKY's run, about 4 cs, and the
-    // interrupts. With MID's loop 1 round, HI is within 30 cs.
+    // loop yields, but only to a higher job. HI also waits for DSKY's run, about 8 cs, and the
+    // interrupts. With MID's loop 1 round, HI is within 40 cs.
     let c = compiled(&deadline_program(300));
     let found = findings(&c);
     assert_eq!(found.len(), 2, "{found:?}");
@@ -123,7 +123,7 @@ fn a_deadline_a_higher_job_holds_up() {
             f.starts_with(&format!("E1007: job HI's response to a {release} is ")),
             "{found:?}"
         );
-        assert!(f.contains("over its deadline of 30 cs by "), "{found:?}");
+        assert!(f.contains("over its deadline of 40 cs by "), "{found:?}");
     }
     assert_eq!(findings(&compiled(&deadline_program(1))), Vec::<String>::new());
 }
@@ -131,7 +131,7 @@ fn a_deadline_a_higher_job_holds_up() {
 fn deadline_program(rounds: u32) -> String {
     format!(
         "state main () {{ $core::start(HI); $core::start(MID); done; }}
-job HI (priority: 20, deadline: 30cs) {{
+job HI (priority: 20, deadline: 40cs) {{
     state start () {{ goto wait(for: 50cs) then goto start(); }}
 }}
 job MID (priority: 30) {{

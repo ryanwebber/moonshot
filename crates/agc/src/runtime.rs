@@ -89,7 +89,29 @@ pub enum Symbol {
     Endofjob,
     /// Pinball's work in the DSKY job (runtime/pinball/pinball.agc): runs the oldest that's due,
     /// the lights test's end, the monitor's display or a queued key, or ends the job when none is.
+    /// Each of pinball's calls, this one too, is entered with +0 in A.
     Pinjkey,
+    /// The display key's answer: the noun is the program's (`PINSHOW`), or it isn't (`PINNOSHW`), which
+    /// is pinball's OPR ERR.
+    Pinshow,
+    Pinnoshw,
+    /// A register of the program's noun shown: in decimal, the value in `PINVAL` (`PINSETD`), in
+    /// octal, the value in its first word (`PINSETO`), or blank (`PINBLANK`); the register (1-3)
+    /// in `PINARG`.
+    Pinsetd,
+    Pinseto,
+    Pinblank,
+    /// The word keyed for register `PINARG` of a load, in A and L, and in `PINARG` whether the verb
+    /// asked for it.
+    Pinkeyed,
+    /// Whether the noun in `PINARG` is one of the runtime's own (N09, N36), which it then shows.
+    Pinstd,
+    /// The OPR ERR light.
+    Opererr,
+    /// What pinball's calls take and give besides A and L (`MPAC`).
+    Pinarg,
+    /// The value a register of the program's noun is set to, two words (`MPAC +1`).
+    Pinval,
     /// The end of a task, after its end save: T3RUPT goes on to the next entry that's due.
     Taskover,
     /// The end of a task with no end save: its entry disarmed, then `TASKOVER`.
@@ -132,7 +154,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 53] = [
+    pub const ALL: [Symbol; 63] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -171,6 +193,16 @@ impl Symbol {
         Symbol::Tasknxt,
         Symbol::Endofjob,
         Symbol::Pinjkey,
+        Symbol::Pinshow,
+        Symbol::Pinnoshw,
+        Symbol::Pinsetd,
+        Symbol::Pinseto,
+        Symbol::Pinblank,
+        Symbol::Pinkeyed,
+        Symbol::Pinstd,
+        Symbol::Opererr,
+        Symbol::Pinarg,
+        Symbol::Pinval,
         Symbol::Taskover,
         Symbol::Taskend,
         Symbol::T5start,
@@ -230,6 +262,16 @@ impl Symbol {
             Symbol::Tasknxt => "TASKNXT",
             Symbol::Endofjob => "ENDOFJOB",
             Symbol::Pinjkey => "PINJKEY",
+            Symbol::Pinshow => "PINSHOW",
+            Symbol::Pinnoshw => "PINNOSHW",
+            Symbol::Pinsetd => "PINSETD",
+            Symbol::Pinseto => "PINSETO",
+            Symbol::Pinblank => "PINBLANK",
+            Symbol::Pinkeyed => "PINKEYED",
+            Symbol::Pinstd => "PINSTD",
+            Symbol::Opererr => "OPERERR",
+            Symbol::Pinarg => "PINARG",
+            Symbol::Pinval => "PINVAL",
             Symbol::Taskover => "TASKOVER",
             Symbol::Taskend => "TASKEND",
             Symbol::T5start => "T5START",
@@ -280,7 +322,9 @@ impl Symbol {
             | Symbol::Pipay
             | Symbol::Pipaz
             | Symbol::Rodcount
-            | Symbol::Thrust => SymbolKind::Erasable,
+            | Symbol::Thrust
+            | Symbol::Pinarg
+            | Symbol::Pinval => SymbolKind::Erasable,
             _ => SymbolKind::Code,
         }
     }
@@ -324,7 +368,7 @@ pub const SWITCHED_ERASABLE: [(u8, u16, u32); 5] = [
     (4, 0o2000, 256),
     (5, 0o2400, 256),
     (6, 0o3000, 256),
-    (7, 0o3400, 198),
+    (7, 0o3400, 196),
 ];
 
 /// The words of fixed bank `bank` yaYUL lets code use: 1024, less the word it writes after the
@@ -339,24 +383,27 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 592, 958, 935, 1021];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 605, 966, 935, 1021];
 
-/// The bank pinball's code is in (runtime/pinball/pinball.agc), and the words of it it takes. It
-/// needs the superbank bit, so it is in no program's banks.
-pub const PINBALL_BANK: u8 = 0o40;
-pub const PINBALL_FIXED: u32 = 991;
+/// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
+/// They need the superbank bit, so they are in no program's banks.
+pub const PINBALL_FIXED: [(u8, u32); 2] = [(0o40, 1023), (0o41, 108)];
 
 /// The words of fixed bank `bank` the runtime takes: [`RUNTIME_FIXED`] for 00 to 04,
-/// [`PINBALL_FIXED`] for pinball's bank.
+/// [`PINBALL_FIXED`] for pinball's banks.
 #[must_use]
 pub const fn runtime_words(bank: u8) -> u32 {
     if (bank as usize) < RUNTIME_FIXED.len() {
-        RUNTIME_FIXED[bank as usize]
-    } else if bank == PINBALL_BANK {
-        PINBALL_FIXED
-    } else {
-        0
+        return RUNTIME_FIXED[bank as usize];
     }
+    let mut i = 0;
+    while i < PINBALL_FIXED.len() {
+        if PINBALL_FIXED[i].0 == bank {
+            return PINBALL_FIXED[i].1;
+        }
+        i += 1;
+    }
+    0
 }
 
 /// The banks a program's code goes in: 05 to 37, then what the runtime leaves of 04 and 01. Bank

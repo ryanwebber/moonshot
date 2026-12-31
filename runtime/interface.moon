@@ -114,6 +114,44 @@ extern fn $runtime::dsky_work() {
     interrupts: releases, returns_or_leaves, writes: [A, L], every: 100cs,
 }
 
+// The DSKY job's answers to PINJKEY's keys (<stdlib>/pinball.moon, <stdlib>/dsky.moon), each a
+// call into pinball's bank that returns, with what it takes and gives in A, L and PINARG
+// (runtime/pinball/pinball.agc). The stdlib calls them in @asm; their numbers aren't parameters
+// here. Showing a noun (PINSHOW) or refusing it (PINNOSHW) goes on with its verb, and PINSTD fills
+// the buffer for one of the runtime's nouns: the first two returns are bounds, as PINJKEY's is.
+extern fn $runtime::dsky_show() {
+    label: PINSHOW, cost: 3000mct, contexts: [job], interrupts: releases, writes: [A, L],
+}
+
+extern fn $runtime::dsky_refuse() {
+    label: PINNOSHW, cost: 3000mct, contexts: [job], interrupts: releases, writes: [A, L],
+}
+
+extern fn $runtime::dsky_standard() {
+    label: PINSTD, cost: 158mct, contexts: [job], interrupts: releases, writes: [A, L],
+}
+
+extern fn $runtime::dsky_set_decimal() {
+    label: PINSETD, cost: 87mct, contexts: [job], interrupts: any, writes: [A, L],
+}
+
+extern fn $runtime::dsky_set_octal() {
+    label: PINSETO, cost: 96mct, contexts: [job], interrupts: any, writes: [A, L],
+}
+
+extern fn $runtime::dsky_blank() {
+    label: PINBLANK, cost: 98mct, contexts: [job], interrupts: any, writes: [A, L],
+}
+
+extern fn $runtime::dsky_keyed() {
+    label: PINKEYED, cost: 103mct, contexts: [job], interrupts: any, writes: [A, L],
+}
+
+// The OPR ERR light, as pinball's FALTON lights it.
+extern fn $runtime::oper_err() {
+    label: OPERERR, cost: 84mct, contexts: [job], interrupts: any, writes: [A],
+}
+
 extern fn $runtime::end_task() {
     label: TASKOVER, contexts: [interrupt], leaves,
 }
@@ -260,7 +298,7 @@ extern fn $runtime::exit() {
 // resume or its wake. Its stretches are the runtime's, not the leaving job's: CHJREL comes after
 // CHANJOB's RELINT.
 extern path dispatch {
-    cost: 137mct + 60mct * jobs + 67mct * interpreting,
+    cost: 140mct + 60mct * jobs + 67mct * interpreting,
 }
 
 // The scheduler with no job ready: from its last arrival at CHANJOB, inhibited, to the idle loop's

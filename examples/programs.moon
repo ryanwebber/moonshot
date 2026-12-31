@@ -44,17 +44,17 @@
 //       wait:
 //         examples/programs.moon:72:9 in BRAKING.descend
 //         examples/programs.moon:86:9 in APPROACH.step, reads `h` in place
-//     Erasable: 68 of 592 words, 82 before overlay (−17%): 12 in workspaces, 51 for the scheduler, 2 for vars and their working copies, 3 for tests
+//     Erasable: 79 of 592 words, 110 before overlay (−28%): 23 in workspaces, 51 for the scheduler, 2 for vars and their working copies, 3 for tests
 //       MAIN: 11 words: 1 in workspaces (states 1 of 1), 10 for the scheduler, 0 for working copies
-//       DSKY: 9 words: 0 in workspaces, 9 for the scheduler, 0 for working copies
+//       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
 //       BRAKING: 21 words: 10 in workspaces (states 10 of 11, subs 1 of 1), 10 for the scheduler, 1 for working copies
 //       APPROACH: 17 words: 8 in workspaces (states 8 of 10), 9 for the scheduler, 0 for working copies
 //       SAFING: 12 words: 2 in workspaces (states 2 of 2, subs 1 of 1), 10 for the scheduler, 0 for working copies
 //       program P63 (BRAKING): 10 words in workspaces, 12 before overlay (−17%), 7 of them shared with other programs' jobs
 //       program P64 (APPROACH): 8 words in workspaces, 10 before overlay (−20%), 7 of them shared with other programs' jobs
 //       program SAFE (SAFING): 2 words in workspaces, 3 before overlay (−33%), 2 of them shared with other programs' jobs
-//     Fixed: 444 of 28053 words of code, in 1 bank (05 444); 53 in bank 03 for the tables, 38 in bank 02
-//       bank 05: 444 of 1023: the fresh start 3, MAIN 64 (3 states), DSKY 18 (1 state), BRAKING 165 (5 states, 1 sub), APPROACH 109 (4 states), SAFING 60 (2 states, 1 sub), constants 9, CADRs 16
+//     Fixed: 603 of 28040 words of code, in 1 bank (05 603); 53 in bank 03 for the tables, 38 in bank 02
+//       bank 05: 603 of 1023: the fresh start 3, MAIN 64 (3 states), DSKY 176 (2 states, 7 subs), BRAKING 165 (5 states, 1 sub), APPROACH 109 (4 states), SAFING 60 (2 states, 1 sub), constants 9, CADRs 17
 
 var altitude: int = 3000;               // BRAKING's
 

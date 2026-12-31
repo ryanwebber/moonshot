@@ -80,11 +80,11 @@ fn the_t5rupt_task_runs_on_after_a_restart() {
     assert!(after.len() >= 13, "{} runs after the GOJAM", after.len());
 }
 
-/// A T5RUPT task in bank 30 runs, and the job it came in on goes on, when the job was in bank 40
+/// A T5RUPT task in bank 30 runs, and the job it came in on goes on, when the job was in bank 42
 /// with the superbank set (tests/runtime/t5-superbank.agc): T5DISP clears it and T5DONE puts it
 /// back.
 #[test]
-fn a_t5rupt_task_runs_in_its_bank_over_a_job_in_bank_40() {
+fn a_t5rupt_task_runs_in_its_bank_over_a_job_in_a_superbank() {
     let script = Script::for_seconds(0.3).point("T5TASK").point("MAIN").point("BACK40");
     let Some(observation) = run("t5-superbank", &script) else {
         return;
@@ -244,8 +244,8 @@ fn a_restart_clears_pinballs_words() {
 /// V35, a decimal display of three registers (V06 N36's ENTER), five-digit loads and their ENTERs,
 /// and a monitor's tick (V16 N36), which also redisplays the verb and noun. In an interrupt a key
 /// only queues (KEYRUPT1 to RESUME) and a tick only counts (PINT4 to RESUME); the work is the job's,
-/// PINJKEY to PINRTN, whose bound is its runtime/interface.moon entry (3000 mct: an interrupt the
-/// job takes in a call counts here too). docs/runtime.md section 6 quotes the worst; a change that
+/// PINCALL (PINJKEY) to PINRTN, and PINSHOW to PINRTN once the noun hook has said yes, whose bound is their
+/// runtime/interface.moon entries (3000 mct: an interrupt the job takes in a call counts here too). docs/runtime.md section 6 quotes the worst; a change that
 /// makes one more must change the doc.
 #[test]
 fn pinballs_worst_key_and_tick() {
@@ -272,7 +272,10 @@ fn pinballs_worst_key_and_tick() {
     let keys = ["V35E", "V06N36E", "V21N09E12345E", "V25N09E11111E22222E33333E"];
     let worst_of = |from: &str, to: &str| keys.map(|keys| worst(keys, from, to)).into_iter().max().unwrap();
     let key = worst_of("KEYRUPT1", "RESUME");
-    let job = worst_of("PINJKEY", "PINRTN").max(worst("V16N36E", "PINJKEY", "PINRTN"));
+    let show = ["V06N36E", "V16N36E", "V21N09E12345E"].map(|keys| worst(keys, "PINSHOW", "PINRTN"));
+    let job = worst_of("PINCALL", "PINRTN")
+        .max(worst("V16N36E", "PINCALL", "PINRTN"))
+        .max(show.into_iter().max().unwrap());
     let tick = worst("V16N36E", "PINT4", "RESUME");
     eprintln!("pinball: worst key {key} MCT and tick {tick} MCT in the interrupts, {job} MCT in the job");
     assert!(key <= KEY_MCT, "a key took {key} MCT in KEYRUPT1, more than {KEY_MCT}");
@@ -438,7 +441,7 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
         "the runtime takes switched erasable the program has: {switched:?}"
     );
     // Pinball's words are the rest of E7.
-    assert_eq!(value("VERBREG"), "E7,1706");
+    assert_eq!(value("VERBREG"), "E7,1704");
 }
 
 /// yaAGC's alarm bits in channel 077.

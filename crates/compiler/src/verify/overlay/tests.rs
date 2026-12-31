@@ -98,8 +98,15 @@ fn words_never_live_at_once_may_share() {
     // `twice`'s temporary is dead before main's `b` is written: an exchange into `b` reads
     // nothing of what it held.
     shared(&c, ("twice", slot(1)), ("main", slot(1))).unwrap();
-    // Two states' temporaries: one state's are dead when the next starts.
-    shared(&c, ("finish", slot(0)), ("twice", slot(1))).unwrap();
+    // Two states' temporaries: one state's are dead when the next starts. (The DSKY job's words
+    // may sit at that offset too, which a word of MAIN's live across a switch can't share.)
+    let within_main: Vec<_> = shared(&c, ("finish", slot(0)), ("twice", slot(1)))
+        .err()
+        .into_iter()
+        .flatten()
+        .filter(|e| !e.what.contains("can run at once"))
+        .collect();
+    assert_eq!(within_main, []);
 }
 
 #[test]
@@ -204,7 +211,7 @@ state main () {
     assert!(apart.is_ok(), "{apart:#?}");
     assert_refused_because(
         shared(&c, ("B.hold", slot(0)), ("main", slot(0))),
-        "row 1 and row 4 can run at once, and i10.s0 is live across a switch",
+        "row 1 and row 4 can run at once, and i18.s0 is live across a switch",
     );
 }
 
@@ -571,7 +578,7 @@ state main () {
     );
     assert_refused_because(
         shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0))),
-        "row 3 and row 4 can run at once, and i4.s0 is live across a switch",
+        "row 3 and row 4 can run at once, and i12.s0 is live across a switch",
     );
 }
 

@@ -76,7 +76,7 @@ The whole list:
 
 | Kind | Keywords |
 |---|---|
-| Declarations | `type` `enum` `const` `shared` `sub` `state` `requires` `job` `task` `program` `noun` `verb` |
+| Declarations | `type` `enum` `const` `shared` `sub` `state` `requires` `job` `task` `program` |
 | Statements | `let` `var` `if` `else` `match` `for` `in` `while` `bound` `return` `goto` `done` `start` |
 | Expressions | `as` `not` `and` `or` `true` `false` |
 
@@ -1043,7 +1043,7 @@ and a long computation is split into phases (6.3).
 [docs/proposals/jobs-and-scheduler.md](proposals/jobs-and-scheduler.md) settles how jobs, tasks
 and programs are declared, started and scheduled, and its section 10 the order they're built in.
 Jobs (8.1), tasks (8.2) and the data they share (8.3) follow its steps 1 to 3, and programs
-(9.1) its step 4. The pinball context (8.4) comes with phase 7.
+(9.1) its step 4. The `DSKY` job (8.4) follows docs/proposals/dsky.md.
 
 ### 8.1 Jobs
 
@@ -1256,7 +1256,7 @@ job COUNTER (priority: 5) {
   reads of two variables can straddle a save. So a reading and its validity are one
   `Option<Rate>`, not a `Rate` and a `bool`, and a navigation state is one record (section 2.1.1).
 
-Not built yet: the pinball context as a writer (phase 7); a select that sets a writerless
+Not built yet: a select that sets a writerless
 `Option` to `None`; and `bool`s packed into flagwords by writer. Outputs have one writer per
 program too (section 13).
 
@@ -1265,9 +1265,8 @@ program too (section 13).
 The contexts are:
 - each job;
 - the interrupt context, shared by all tasks, which can't pre-empt each other;
-- the pinball context: pinball's own job, in which extended verbs and noun loads run (section
-  9.3). It's a job like any other for pre-emption and torn reads, but it has no states and
-  can't wait;
+- the `DSKY` job, pinball's, in which the program's nouns, loads and extended verbs run
+  (section 9.2). It's a job like any other;
 - the restart path, which finishes an abort: it ends the failing root and selects the abort
   program (section 10.2).
 
@@ -1279,9 +1278,8 @@ is never in two jobs' calls at once.
 
 ## 9. Programs, nouns and verbs (the DSKY)
 
-Programs (9.1) follow docs/proposals/jobs-and-scheduler.md, its step 4. Nouns, verbs and crew
-dialogue (9.2 to 9.4) are **unsettled**: a starting point with no settled design, to be settled
-in a proposal before phase 7 (implementation-plan.md, phase 7).
+Programs (9.1) follow docs/proposals/jobs-and-scheduler.md, its step 4, and the DSKY (9.2 to
+9.4) docs/proposals/dsky.md; crew dialogue (9.4) isn't built yet.
 
 ### 9.1 Programs (major modes)
 
@@ -1338,61 +1336,52 @@ job BRAKING(priority: 20) {
 - **One writer per output, per program.** Of the roots a program lists, one commands each
   output (E0905), and a root in no program commands none (E0917): no abort program would make it
   safe. So an abort program's job is the output's writer while it's selected, like any other.
-- **V37 and the PROG display's digits** come with pinball in phase 7. Until then a program is
-  selected only from code.
+- **V37** asks the program's `change_program` state (section 9.2), which selects or lights OPR
+  ERR. The PROG display shows the selected program's number.
 
-### 9.2 Nouns
+### 9.2 The DSKY job and its hooks
 
-A noun is a display or load descriptor: which values appear in R1 to R3, and how they're formatted.
+Pinball, the runtime's copy of Luminary's, works the keys and the display: the standard verbs,
+monitor, the lights test, and the runtime's nouns (N09, the alarm codes, and N36, the clock).
+Where Luminary's pinball read its noun tables or fanned out to an extended verb, it hands the key
+to the stdlib's `DSKY` job (`<stdlib>/job.moon`), which calls four hooks of the program's:
 
 ```moonshot
-noun N60 {
-    r1: display(horizontal_velocity, fmt: "xxxx.x", unit: ft/s),
-    r2: display(altitude_rate,       fmt: "xxxx.x", unit: ft/s),
-    r3: display(altitude,            fmt: "xxxxx",  unit: ft),    // declared in 0..30 km: fits
-}
-
-noun N89 {
-    r1: load(landing_site_lat, fmt: "xxx.xx", unit: deg),        // V25 N89: the crew keys it in
-}
+sub noun(number: $dsky::NounNumber) -> bool { … }        // V01-V06, V11-V16: set R1 to R3
+sub load(number: $dsky::NounNumber) -> bool { … }        // V21-V25, after the crew's ENTERs
+sub verb(number: $dsky::VerbNumber) -> bool { … }        // V40 and up
+state change_program (number: $dsky::ProgramNumber) { … }  // V37
 ```
 
-- A noun names `shared` data, which is never overlaid and always valid. An `Option` shows as a
-  blank register when it's `None`.
-- `display(x, …)` shows a value; `load(x, …)` also lets the crew key one in with V21 to V25. A
-  loaded variable's writer is the pinball context (section 8.4), so nothing else may write it.
-  The keyed value is range-checked against the variable's type before it's stored; a value out of
-  range is rejected with the operator error light, as pinball does.
-- The compiler converts units for display and load: the crew saw feet, the guidance works in
-  metres. It checks that the format can show the variable's whole range, after conversion, or the
-  noun is an error.
-- The compiler generates the noun tables in the format Luminary's pinball reads: the address,
-  scale and format code for each register (`NNADTAB`, `NNTYPTAB`, and for nouns from 40 up `IDADDTAB` and `RUTMXTAB`). Pinball itself is
-  copied from Luminary, with two changes: it reads multi-word values with interrupts inhibited
-  where section 8.3 says they must be, and it blanks a register for `None`.
+- **The hooks are named in the entry module**, as `MAIN` names `main`. A program that defines
+  one of the four defines all four with these signatures (E0137); one that defines none gets
+  `<stdlib>/dsky_hooks.moon`: the runtime's nouns, and OPR ERR for a load, an extended verb or
+  V37. Every program has the `DSKY` job.
+- **A hook that returns `false` lights OPR ERR**, as pinball does for a noun or verb it doesn't
+  know. `change_program` lights it with `$dsky::oper_err()` and maps the numbers it accepts to
+  `goto $program::select`.
+- **`noun`** calls `$dsky::set(register:, value: Option<Digits>)` for each register it shows
+  (`None` blanks it; a value is five decimal digits and a sign) or `$dsky::set_octal`, and
+  `$dsky::standard(number:)` for the runtime's nouns. A monitor (V11-V16) calls it again each
+  second.
+- **`load`** reads `$dsky::keyed(register:)`, `None` for a register the load verb didn't ask
+  for, and stores what it keeps. A decimal load is a sign and five digits. The writer of what it
+  stores is the `DSKY` job, so nothing else may write it (section 8.3), and the type's range is
+  checked as at any store.
+- **`verb`** runs an extended verb: at job level, to completion, without waiting.
 
-**Why the language declares nouns, rather than using Luminary's noun tables directly.** A thinner
-layer would mean less compiler work, but Luminary's tables point at fixed erasable addresses, and
-in Moonshot the compiler allocates erasable. So the compiler has to write the tables either way.
-Declaring nouns in the language costs little more, and in return the compiler checks every noun: the
-data exists, has one writer and is never overlaid, the units convert, and the scale fits the
-format.
+`DSKY` is a job like any other: it is in no program, at Luminary's `CHRPRIO` (24), with
+`on_error: OnError::Continue`, so a failed check in a hook alarms and the crew carries on.
+`KEYRUPT1` and the monitor's timer start it by its row; it takes the keys queued since, oldest
+first, and ends. Its hooks' costs and workspaces are the program's, counted as any job's. The
+PROG display shows `MODREG` once a select changes it; after a start or restart it is blank until
+then, as Luminary's fresh start left it.
 
 ### 9.3 Verbs
 
-The standard verbs come from pinball: V06 display, V16 monitor, V21 to V25 load, V37 change
-program, and so on. Programs can define extended verbs:
-
-```moonshot
-verb V58 "enable/disable R2 radar" {
-    radar_r2_enabled = not radar_r2_enabled;
-}
-```
-
-An extended verb runs in the pinball context (section 8.4), at job level, as Luminary's do. It
-runs to completion: no waiting, no interpretive operations, and only bounded loops. It writes
-only data that the pinball context owns, and its writes are saved when it finishes, so a
-restart in the middle leaves no half-done verb. A verb that needs more starts a job.
+The standard verbs are pinball's: V01-V06 display, V11-V16 monitor, V21-V25 load, V32-V34
+(recycle, proceed, terminate), V35 the lights test, V37 change program. Any other verb from 40
+up is the program's `verb` hook. examples/dsky.moon shows all four hooks.
 
 ### 9.4 Crew dialogue
 
@@ -1446,7 +1435,7 @@ A program test names the codes it expects with `// expect-alarm:` (docs/testing.
 A failed safety check is handled according to a policy. The failed checks are: overflow, a
 division guard, a narrowing `as`, a `while` bound running out with no `else`, and `check`. The
 policy is the job's `on_error` for code in a job, the task's for code in a task (`Abort` or
-`Continue`, section 8.2), and the program's `on_error` for its extended verbs and noun loads.
+`Continue`, section 8.2), and `Continue` for the DSKY hooks, which run in the `DSKY` job (section 9.2).
 
 **`on_error` defaults to `OnError::Abort`.** Luminary chose case by case: a restart for Executive
 overload (the 1202s), an abort for a failure that made going on unsafe, and an alarm and carry on
@@ -1710,7 +1699,7 @@ part of a program is always visible and stays small.
 | a task's stores to shared data | committed by its end save, which `REDOSAVS` redoes after a restart in it (from the task's working copy, where it needs one) |
 | a job's read of shared data written at interrupt level | one `DCA`: a `var` a task writes is at most two words |
 | `program` / `$program::select` | a program table row (number, membership bit, abort row) and each root's membership mask; a select is `SELECTP` in the save: the selected-program word and `MODREG`, then stops and starts |
-| `noun`, `verb` | pinball noun tables and extended-verb dispatch |
+| the DSKY hooks | the `DSKY` job (row 2), which pinball starts for a key or a monitor and which calls them |
 | `alarm` and the error policies | `ALARM`, `BAILOUT`, and on `abort` `ABTSTGA` and `ABTGO`, as `goto abort` |
 | `goto abort(alarm: c)` | stage `FAILREG` with the code and the program to select (`ABTSTAGE`), then `ABTGO`: set the abort path's word to the root, and the path copies `FAILREG` in, lights PROG (`ABTCOMIT`), ends the root and selects the abort program (`SELECTP`); a restart finishes it |
 | `goto restart(alarm: c)` | `TC BAILOUT` with the code after it |
@@ -1748,7 +1737,7 @@ The order of work, in outline. [implementation-plan.md](implementation-plan.md) 
 5. **The runtime:** its own scheduler and restart path, and Luminary's alarms. Then `job`, `task`,
    `start`, `shared` with its working copies and untorn reads, and per-context workspace copies.
 6. **The interpreter:** lowering `vec`, `mat`, `D*D` and `D/D` onto Luminary's interpreter.
-7. **The DSKY:** `noun`, `verb`, pinball and V37, and flash dialogues (open: 9.4).
+7. **The DSKY:** pinball, the `DSKY` job and its hooks, V37, and flash dialogues (9.4).
 8. **Memory overlap, code banking, and the memory, timing and capacity reports.**
 
 ## 16. Complete examples

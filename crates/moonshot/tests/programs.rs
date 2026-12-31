@@ -982,8 +982,8 @@ fn check_costs_match_yaagc() {
 fn each_undercount_fails_a_program_where_pinned() {
     use compiler::analysis::wcet::Mutation as Wcet;
     // Each with its program and the first line of its failure, which is the poisoned run's.
-    // Under `MOONSHOT_SWEEP=full` the unpoisoned run comes first, and fails as the fourth says,
-    // where that differs.
+    // Under `MOONSHOT_SWEEP=full`, or where poisoning lays the frames out another way, the
+    // unpoisoned run comes first, and fails as the fourth says, where that differs.
     let cases = [
         // `CAF; TS` ×2 (poison), `CAF; XCH; CAE; AD; TS; TC` 19, then `exit_with`'s
         // `EXTEND QXCH; CAE; XCH` 7 to its `TC EXIT`: two `CAE`s (`value` is read by reference).
@@ -1030,7 +1030,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeSwitch,
             "jobs_preempt",
-            "timing: yield LOW.start i3.bb1+1 (CHANG1 call) → wait i6.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 303 > static 0",
+            "timing: yield LOW.start i11.bb1+1 (CHANG1 call) → wait i14.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 303 > static 0",
             None,
         ),
         // The prelude's `MAIN.start`, which starts `main`: `INHINT`, then `OWNWORD`, `SAVE`,
@@ -1062,12 +1062,18 @@ fn each_undercount_fails_a_program_where_pinned() {
     let full = std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full");
     let mut wrong = Vec::new();
     for (mutation, file, poisoned, unpoisoned) in cases {
-        let fails = if full { unpoisoned.unwrap_or(poisoned) } else { poisoned };
         let relative = format!("tests/programs/{file}.moon");
         let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
         let options = moonshot::Options {
             wcet_mutation: Some(mutation),
             ..moonshot::Options::default()
+        };
+        let poison_build = moonshot::compile_source(&relative, &source, moonshot::Options { poison: true, ..options });
+        let unpoisoned_first = full || poison_build.frames() != moonshot::compile_source(&relative, &source, options).frames();
+        let fails = if unpoisoned_first {
+            unpoisoned.unwrap_or(poisoned)
+        } else {
+            poisoned
         };
         match common::check_program_with(&format!("undercount-{file}"), &relative, &source, options) {
             Ok(None) => return, // no yaAGC

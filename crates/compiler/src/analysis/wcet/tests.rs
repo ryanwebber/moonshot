@@ -52,8 +52,8 @@ fn call(s: Symbol, n: u64) -> WorstStep {
     WorstStep::Call(s, Mct::new(n))
 }
 
-/// MAIN and DSKY, which every program has: dispatch is 137 + 2 × 60.
-const DISPATCH: WorstStep = WorstStep::Dispatch(Mct::new(257));
+/// MAIN and DSKY, which every program has: dispatch is 140 + 2 × 60.
+const DISPATCH: WorstStep = WorstStep::Dispatch(Mct::new(260));
 
 /// A yield, `CCS NEWJOB; TC CHANG1`, at each state's entry and loop's head: the segment's cost is
 /// the `CCS`, 2, as the switch is the released job's (see the nested loops below).
@@ -101,7 +101,7 @@ state main () {
 fn a_while_runs_its_bound_and_its_test_falls_through() {
     let c = compiled(WHILE);
     let main = segment(&c, "main");
-    assert_eq!(main.wcet, Mct::new(257 + YIELD + 8 + 3 * (YIELD + 24) + YIELD + 12 + 60));
+    assert_eq!(main.wcet, Mct::new(260 + YIELD + 8 + 3 * (YIELD + 24) + YIELD + 12 + 60));
     assert_eq!(
         outline(&main.worst),
         [
@@ -138,7 +138,7 @@ fn a_for_goes_round_hi_less_lo_times() {
     let main = segment(&c, "main");
     assert_eq!(
         main.wcet,
-        Mct::new(257 + YIELD + 8 + 3 * (YIELD + 19) + YIELD + 6 + 13 + 2 + 60)
+        Mct::new(260 + YIELD + 8 + 3 * (YIELD + 19) + YIELD + 6 + 13 + 2 + 60)
     );
     assert_eq!(
         outline(&main.worst),
@@ -194,8 +194,8 @@ job WORKER (priority: 10) {
 }
 ";
 
-/// With three jobs, MAIN, DSKY and WORKER, dispatch is 137 + 3 × 60 = 317. A yield costs the
-/// segment its `CCS`, 2: when it switches, the switch, `CHANG1` 69 and the dispatch 317, is the
+/// With three jobs, MAIN, DSKY and WORKER, dispatch is 140 + 3 × 60 = 320. A yield costs the
+/// segment its `CCS`, 2: when it switches, the switch, `CHANG1` 69 and the dispatch 320, is the
 /// released job's. The inner loop's round: its yield, `CAE; AD; TS; TCF` 7, the test 12: 21, once.
 /// Its last head run, taken out by the `BZF`: 2 + 7 + 6 + `TCF` 1 = 16. The outer round: its
 /// yield, `CAF; XCH; TCF` 5, the inner loop 21 + 16, the test 12: 56, twice.
@@ -203,13 +203,13 @@ job WORKER (priority: 10) {
 fn nested_loops_multiply_and_each_head_yields() {
     let c = compiled(NESTED);
     let start = segment(&c, "WORKER.start");
-    assert_eq!(c.timing().unwrap().switch, Mct::new(69 + 317));
+    assert_eq!(c.timing().unwrap().switch, Mct::new(69 + 320));
     let yield_ = YIELD;
     let inner = yield_ + 7 + 12;
     let outer = yield_ + 5 + inner + (yield_ + 7 + 6 + 1) + 12;
     assert_eq!((inner, outer), (21, 56));
     let last = yield_ + 5 + inner + yield_ + 6 + 13 + 2 + 60;
-    assert_eq!(start.wcet, Mct::new(317 + yield_ + 8 + 2 * outer + last));
+    assert_eq!(start.wcet, Mct::new(320 + yield_ + 8 + 2 * outer + last));
     let WorstStep::Loop { round, .. } = &start.worst[2] else {
         panic!("{:?}", start.worst)
     };
@@ -240,7 +240,7 @@ sub twice(n: int) -> int {
 fn a_sub_is_part_of_its_caller() {
     let c = compiled(SUB);
     let second = segment(&c, "second");
-    assert_eq!(second.wcet, Mct::new(257 + YIELD + 10 + 13 + 2 + 60));
+    assert_eq!(second.wcet, Mct::new(260 + YIELD + 10 + 13 + 2 + 60));
     let twice = segment(&c, "twice");
     assert_eq!(twice.kind, SegmentKind::Sub);
     assert_eq!(twice.wcet, Mct::new(9 + 13 + 2 + 60 + 9));
@@ -264,7 +264,7 @@ fn a_goto_saves_and_ownword_s_leave_ends_its_stretch() {
         call(Symbol::Ownword, 29),
     ];
     assert_eq!(main.worst, path);
-    assert_eq!(main.wcet, Mct::new(257 + YIELD + 5 + 21 + 2 + 47 + 8 + 37 + 29));
+    assert_eq!(main.wcet, Mct::new(260 + YIELD + 5 + 21 + 2 + 47 + 8 + 37 + 29));
     let timing = c.timing().unwrap();
     let i = instance(&c, "main");
     let stretch = timing.stretches.iter().find(|s| s.start.instance == i).unwrap();
@@ -339,7 +339,7 @@ fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
             call(Symbol::Sleepjob, 229)
         ]
     );
-    assert_eq!(woken.wcet, Mct::new(257 + 12 + YIELD + 7 + 7 + 229));
+    assert_eq!(woken.wcet, Mct::new(260 + 12 + YIELD + 7 + 7 + 229));
 }
 
 /// `goto abort`: `INHINT` 1, `ABTSTAGE` 49 with its code word, then `ABTGO`, which leaves with its
@@ -571,7 +571,7 @@ fn marks_cut_a_goto_into_pieces() {
     }
     let total: u64 = chain.iter().map(|(_, _, mct)| mct).sum();
     // The worst path takes the second OWNWORD's leave, 29, not its return and the `RELINT; TCF`.
-    assert_eq!(segment(&c, "main").wcet, Mct::new(257 + total - 21 - 2 + 29));
+    assert_eq!(segment(&c, "main").wcet, Mct::new(260 + total - 21 - 2 + 29));
     // Each piece is between neighbours: none passes a mark.
     let pieces = &c.timing().unwrap().pieces;
     assert_eq!(
@@ -646,7 +646,7 @@ sub noted() -> int {
     assert!(crate::asm_blamed(mir, lir, &[error("noted"), error("main")]).is_none());
 }
 
-/// WORKER's runs (load.md 8.3), each after the dispatch 317, end at the next yield's call and
+/// WORKER's runs (load.md 8.3), each after the dispatch 320, end at the next yield's call and
 /// start past it: from the entry to its yield, `CCS` 2; on to the outer head's, `CAF; XCH` twice
 /// and `CCS`, 10; on to the inner head's, `CAF; XCH; TCF; CCS` 7; and the longest, from the inner
 /// head's on: `CAE; AD; TS` 6, overflowing onto `LIMIT` 13, `XCH` 2 and `CHKFAIL` 60, which ends
@@ -658,8 +658,8 @@ fn a_job_s_longest_run_is_from_one_yield_to_the_next() {
         c.timing().unwrap().runs[row]
     };
     let c = compiled(NESTED);
-    assert_eq!(worker(&c), Some(Mct::new(317 + 6 + 13 + 2 + 60)));
-    assert!(segment(&c, "WORKER.start").wcet > Mct::new(317 + 81));
+    assert_eq!(worker(&c), Some(Mct::new(320 + 6 + 13 + 2 + 60)));
+    assert!(segment(&c, "WORKER.start").wcet > Mct::new(320 + 81));
     let more = compiled(&NESTED.replace("1..3", "1..30").replace("1..2", "1..20"));
     assert_eq!(worker(&more), worker(&c));
     assert!(segment(&more, "WORKER.start").wcet > segment(&c, "WORKER.start").wcet);
@@ -723,10 +723,10 @@ fn an_activation_goes_on_to_the_next_sleep_and_a_sleepless_one_has_no_bound() {
     let ticker = at(10);
     let (start, work) = (segment(&c, "TICKER.start").wcet, segment(&c, "TICKER.work").wcet);
     assert!(
-        ticker.start.unwrap().get() > start.get() + work.get() - 317,
+        ticker.start.unwrap().get() > start.get() + work.get() - 320,
         "{ticker:?} {start:?} {work:?}"
     );
-    assert!(ticker.wake.unwrap().get() > work.get() - 317, "{ticker:?} {work:?}");
+    assert!(ticker.wake.unwrap().get() > work.get() - 320, "{ticker:?} {work:?}");
     assert_eq!(at(9).start, None);
     assert!(segment(&c, "SPINNER.start").wcet > Mct::new(0));
 }
