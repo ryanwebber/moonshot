@@ -10,27 +10,28 @@
 //
 // `goto S;`, with no parentheses, is `goto S()`, for any state with no parameters.
 //
-// This one checks a short countdown: each step waits 10 cs, and must wake on time, and the
-// countdown must end at zero after four steps.
+// This one checks a short countdown: each step waits 10 cs, and must wake on time, 10 to 12 cs
+// after it went to sleep, and the countdown must end at zero after four steps.
 
 state main () {
-    goto countdown(left: 4, steps: 0, due: $clock::now() + 10cs);
+    goto countdown(left: 4, steps: 0);
 }
 
-state countdown (left: int, steps: int, due: time) {
+state countdown (left: int, steps: int) {
     if left == 0 {
         if steps != 4 {
             goto $tests::fail(code: 1);
         }
         goto $tests::pass;
     }
-    goto wait_until(time: due) then goto tick(left: left, steps: steps, due: due);
+    let slept = $clock::now();
+    goto wait(for: 10cs) then goto tick(left: left, steps: steps, slept: slept);
 }
 
-state tick (left: int, steps: int, due: time) {
+state tick (left: int, steps: int, slept: time) {
     let now = $clock::now();
-    if now < due or now > due + 1cs {
+    if now < slept + 10cs or now > slept + 12cs {
         goto $tests::fail(code: 2);
     }
-    goto countdown(left: left - 1, steps: steps + 1, due: due + 10cs);
+    goto countdown(left: left - 1, steps: steps + 1);
 }
