@@ -477,6 +477,11 @@ reports is about paths.
   that block is reachable, the body can reach its end without a `return` value (E0207) or a
   `done` (E0503): `Body::reachable` decides, on the graph alone: a constant condition doesn't
   make either side dead. A sub that returns nothing returns there instead.
+- Then `Mir::coalesce_copies`: a temporary written once and read once, by a copy into another
+  temporary later in its block (a record's field, mostly), is written there instead, if nothing
+  between touches those words and its value doesn't read them. The temporary is left in no
+  statement, and lowering gives it no frame words. Only temporaries: no other context, save or
+  restart sees one part-written.
 
 **The analyses** read MIR and return diagnostics or facts, and never change it.
 `analysis::check_recursion` builds the call graph and reports a cycle for each back edge

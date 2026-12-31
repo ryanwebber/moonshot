@@ -430,7 +430,8 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     };
 
     // MIR, and the analyses over it.
-    let mir = mir_build::build(&hir, &returns, &c.types, &mut c.interner, &mut c.diagnostics);
+    let mut mir = mir_build::build(&hir, &returns, &c.types, &mut c.interner, &mut c.diagnostics);
+    mir.coalesce_copies(&c.types);
     c.hir = Some(hir);
     c.returns = Some(returns);
     if c.has_errors() {

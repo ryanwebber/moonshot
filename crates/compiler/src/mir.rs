@@ -504,6 +504,37 @@ pub enum Stmt {
 }
 
 impl Stmt {
+    /// Every operand it reads.
+    #[must_use]
+    pub fn operands(&self) -> Vec<Operand> {
+        let mut out = Vec::new();
+        match self {
+            Stmt::Assign { rv, .. } => {
+                let _ = rv.clone().map_operands(|op| {
+                    out.push(op);
+                    op
+                });
+            }
+            Stmt::Call { args, .. } => out.extend(args.iter().copied()),
+            Stmt::SetRaw { value, .. } | Stmt::StoreGlobal { value, .. } => out.push(*value),
+            Stmt::Request { target, .. } => out.push(*target),
+            Stmt::Arm { task, at, .. } => out.extend([*task, *at]),
+            Stmt::Asm { .. } | Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => {}
+        }
+        out
+    }
+
+    /// Whether it reads or writes `slot`, or a part of it.
+    #[must_use]
+    pub fn touches(&self, slot: SlotId) -> bool {
+        self.written() == Some(slot)
+            || matches!(self, Stmt::Asm { operand: AsmOperand::Slot(s), .. } if *s == slot)
+            || self
+                .operands()
+                .iter()
+                .any(|op| matches!(op, Operand::Slot(s) | Operand::Part(Part { slot: s, .. }) if *s == slot))
+    }
+
     /// The slot it writes, if it writes one.
     #[must_use]
     pub fn written(&self) -> Option<SlotId> {
@@ -631,6 +662,17 @@ impl VecArith {
 }
 
 impl Rvalue {
+    /// Whether it reads `slot`, or a part of it.
+    #[must_use]
+    pub fn reads(&self, slot: SlotId) -> bool {
+        let mut reads = false;
+        let _ = self.clone().map_operands(|op| {
+            reads |= matches!(op, Operand::Slot(s) | Operand::Part(Part { slot: s, .. }) if s == slot);
+            op
+        });
+        reads
+    }
+
     /// The same operation on the operands `f` gives for each of these.
     #[must_use]
     pub fn map_operands(self, mut f: impl FnMut(Operand) -> Operand) -> Rvalue {
@@ -876,22 +918,7 @@ impl Block {
     /// Every operand its statements and terminator read.
     #[must_use]
     pub fn operands(&self) -> Vec<Operand> {
-        let mut out = Vec::new();
-        for stmt in &self.stmts {
-            match stmt {
-                Stmt::Assign { rv, .. } => {
-                    let _ = rv.clone().map_operands(|op| {
-                        out.push(op);
-                        op
-                    });
-                }
-                Stmt::Call { args, .. } => out.extend(args.iter().copied()),
-                Stmt::SetRaw { value, .. } | Stmt::StoreGlobal { value, .. } => out.push(*value),
-                Stmt::Request { target, .. } => out.push(*target),
-                Stmt::Arm { task, at, .. } => out.extend([*task, *at]),
-                Stmt::Asm { .. } | Stmt::TestEnd { .. } | Stmt::Fail { .. } | Stmt::Alarm { .. } => {}
-            }
-        }
+        let mut out: Vec<Operand> = self.stmts.iter().flat_map(Stmt::operands).collect();
         match &self.term {
             Terminator::Branch {
                 cond: Cond::Test(op), ..
@@ -922,6 +949,142 @@ impl Block {
 }
 
 impl Mir {
+    /// Writes a temporary's value straight into the temporary it is copied to: `t = rv; d = t`,
+    /// where nothing else reads or writes `t`, becomes `d = rv`, which saves the store and the
+    /// reload. Only into a temporary, so no other context, save or restart sees `d` part-written:
+    /// a `var` or a parameter keeps its copy. `rv` mustn't read `d`, which lowering may write
+    /// before it has read all of `rv`, and neither may be a slot an arm reads in place.
+    pub fn coalesce_copies(&mut self, types: &Types) {
+        let in_place: HashSet<(BodyId, SlotId)> = self
+            .bodies
+            .iter()
+            .flat_map(|b| b.in_place.iter().map(|p| (p.body, p.slot)))
+            .collect();
+        for id in self.bodies.ids() {
+            let body = &mut self.bodies[id];
+            let mut reads: IndexVec<SlotId, u32> = body.slots.iter().map(|_| 0).collect();
+            let mut writes: IndexVec<SlotId, u32> = body.slots.iter().map(|_| 0).collect();
+            for block in body.blocks.iter() {
+                for op in block.operands() {
+                    if let Operand::Slot(s) | Operand::Part(Part { slot: s, .. }) = op {
+                        reads[s] += 1;
+                    }
+                }
+                for stmt in &block.stmts {
+                    if let Stmt::Asm {
+                        operand: AsmOperand::Slot(s),
+                        ..
+                    } = stmt
+                    {
+                        reads[*s] += 1;
+                    }
+                    if let Some(s) = stmt.written() {
+                        writes[s] += 1;
+                    }
+                }
+            }
+            let counters: HashSet<SlotId> = body
+                .loops
+                .iter()
+                .map(|l| match l.kind {
+                    LoopKind::For { counter, .. } => counter,
+                    LoopKind::While { left, .. } => left,
+                })
+                .collect();
+            let temps: HashSet<SlotId> = body
+                .slots
+                .ids()
+                .filter(|&s| {
+                    matches!(body.slots[s].kind, SlotKind::Temp)
+                        && body.in_place(s).is_none()
+                        && !in_place.contains(&(id, s))
+                        && !counters.contains(&s)
+                })
+                .collect();
+            let slots = &body.slots;
+            let ty = |p: Place| match p {
+                Place::Slot(s) => types.get(slots[s].ty),
+                Place::Part(p) => types.get(p.ty),
+            };
+            // Whether `stmt` reads or writes a word of `place`: a statement that only reads or
+            // writes other parts of its slot goes on as it did.
+            let words = |p: Place| match p {
+                Place::Slot(s) => (0, types.words(slots[s].ty)),
+                Place::Part(p) => (u32::from(p.word), u32::from(p.word) + types.words(p.ty)),
+            };
+            let overlaps = |stmt: &Stmt, place: Place| {
+                let (lo, hi) = words(place);
+                let slot = place.slot();
+                let meets = |p: Place| {
+                    let (l, h) = words(p);
+                    p.slot() == slot && l < hi && lo < h
+                };
+                let written = match stmt {
+                    Stmt::Assign { dst, .. } => meets(*dst),
+                    _ => stmt.written() == Some(slot),
+                };
+                written
+                    || matches!(stmt, Stmt::Asm { operand: AsmOperand::Slot(s), .. } if *s == slot)
+                    || stmt.operands().iter().any(|op| match *op {
+                        Operand::Slot(s) => meets(Place::Slot(s)),
+                        Operand::Part(p) => meets(Place::Part(p)),
+                        Operand::Const(_) => false,
+                    })
+            };
+            for block in body.blocks.iter_mut() {
+                let mut i = 0;
+                while i < block.stmts.len() {
+                    // The temporary the statement writes, the only write and read of it.
+                    let t = match &block.stmts[i] {
+                        Stmt::Assign { dst: Place::Slot(t), .. } | Stmt::Call { dst: Some(t), .. } => Some(*t),
+                        _ => None,
+                    }
+                    .filter(|&t| reads[t] == 1 && writes[t] == 1 && temps.contains(&t));
+                    // The copy of it later in the block into another temporary, which nothing
+                    // between reads or writes.
+                    let copy = t.and_then(|t| {
+                        let j = (i + 1..block.stmts.len()).find(|&j| block.stmts[j].touches(t))?;
+                        let Stmt::Assign {
+                            dst,
+                            rv: Rvalue::Use(Operand::Slot(read)),
+                            ..
+                        } = block.stmts[j]
+                        else {
+                            return None;
+                        };
+                        let d = dst.slot();
+                        let fits = match &block.stmts[i] {
+                            Stmt::Assign { rv, .. } => !rv.reads(d),
+                            Stmt::Call { args, .. } => {
+                                matches!(dst, Place::Slot(_))
+                                    && !args
+                                        .iter()
+                                        .any(|a| matches!(a, Operand::Slot(s) | Operand::Part(Part { slot: s, .. }) if *s == d))
+                            }
+                            _ => false,
+                        };
+                        (read == t
+                            && d != t
+                            && temps.contains(&d)
+                            && ty(dst) == ty(Place::Slot(t))
+                            && fits
+                            && !block.stmts[i + 1..j].iter().any(|stmt| overlaps(stmt, dst)))
+                        .then_some((j, dst))
+                    });
+                    if let Some((j, d)) = copy {
+                        block.stmts.remove(j);
+                        match &mut block.stmts[i] {
+                            Stmt::Assign { dst, .. } => *dst = d,
+                            Stmt::Call { dst, .. } => *dst = Some(d.slot()),
+                            _ => unreachable!("the write of a temporary"),
+                        }
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
+
     /// The stable text form behind `--dump=mir`.
     #[must_use]
     pub fn dump(&self, interner: &Interner, types: &Types) -> String {

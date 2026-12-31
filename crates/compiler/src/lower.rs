@@ -882,13 +882,32 @@ fn frame(body: &Body, types: &Types, scratch: u8, by_ref: impl Fn(SlotId) -> boo
         ret_words: words(body.ret),
         far: false,
     });
+    // A temporary MIR's copies coalesced away is in no statement.
+    let mut used: HashSet<SlotId> = HashSet::new();
+    for block in body.blocks.iter() {
+        for op in block.operands() {
+            if let mir::Operand::Slot(s) | mir::Operand::Part(mir::Part { slot: s, .. }) = op {
+                used.insert(s);
+            }
+        }
+        for stmt in &block.stmts {
+            used.extend(stmt.written());
+            if let Stmt::Asm {
+                operand: AsmOperand::Slot(s),
+                ..
+            } = stmt
+            {
+                used.insert(*s);
+            }
+        }
+    }
     let slots = body
         .slots
         .iter_enumerated()
         // An arm's parameter read in place takes no words: it is its caller's slot. Nor does a
-        // sub's parameter read by reference.
+        // sub's parameter read by reference, or a temporary nothing uses.
         .map(|(s, decl)| FrameSlotInfo {
-            words: if body.in_place(s).is_some() || by_ref(s) {
+            words: if body.in_place(s).is_some() || by_ref(s) || (decl.kind == SlotKind::Temp && !used.contains(&s)) {
                 0
             } else {
                 words(decl.ty)
@@ -3104,6 +3123,25 @@ mod tests {
             }
         }
         (loads, commits)
+    }
+
+    #[test]
+    fn a_temporary_copied_into_a_record_s_field_is_computed_there() {
+        // Each field's sum goes straight into the record's temporary, past the other field's
+        // computation, and takes no frame words of its own. `y2` is a local: its copy stays.
+        let c = compiled(
+            "type P = { a: int, b: int };\n\
+             sub pair(x: int, y: int) -> P { let y2 = wrap(y + y); return P { a: wrap(x + y), b: y2 }; }\n\
+             state main () { if pair(x: 1, y: 2).a != 3 { goto $tests::fail(code: 1); } done; }\n",
+        );
+        let mir = c.dump(crate::Stage::Mir).expect("it built MIR");
+        let pair = &mir[mir.find("sub pair").expect("pair is there")..];
+        let pair = &pair[..pair.find("\nbody").unwrap_or(pair.len())];
+        assert!(pair.contains("[0] = add.wrap s0, s1"), "{pair}");
+        assert!(!pair.contains("[0] = s"), "{pair}");
+        let (_, slots) = frame_of(&c, "pair");
+        let unused = slots.iter().filter(|(words, what, _)| *words == 0 && *what == "temp").count();
+        assert_eq!(unused, 1, "{slots:?}");
     }
 
     #[test]
