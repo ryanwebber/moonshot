@@ -1172,7 +1172,8 @@ proposal, section 10):
 ```moonshot
 task DAP (every: 10cs) {
     sub run() {
-        let error = wrap(attitude_target - $imu::attitude());   // CDU angles wrap; illustrative law
+        let c     = $imu::cdus();                               // the gimbal angles, read together
+        let error = wrap(attitude_target - [c.x, c.y, c.z]);    // CDU angles wrap; illustrative law
         let jets  = select_jets(error: error);                  // a program sub
         $rcs::fire(jets: jets);                                 // repeatable: sets the jet channels
     }
@@ -1639,8 +1640,11 @@ part of a program is always visible and stays small.
     pulses, sent at about 3,200 a second while channel 14 bit 4 (THRUST DRIVE) is set. The
     hardware counts the counter down as it sends, and a new `TS THRUST` replaces whatever hadn't
     been sent yet. So `$dps::set_thrust` journals the commanded total in erasable that is never
-    overlaid, and writes the counter as what's still unsent plus the difference from the old total,
-    then sets THRUST DRIVE. Repeating it sends nothing more. This differs from Luminary, which
+    overlaid (`THRJRNL`), and writes the counter as what's still unsent plus the difference from
+    the old total; the runtime keeps THRUST DRIVE on from every start and restart. Repeating it
+    sends nothing more. It does this under INHINT in two steps, and a restart between them
+    finishes the second (`THRFIN`, runtime/hardware.agc), so a GOJAM can send at most one pulse
+    twice. This differs from Luminary, which
     works out the change from thrust *measured* by the accelerometers (`PIF = FC - FP`), and so
     also corrects for the engine's response (section 17.2).
   - GOJAM zeroes channels 5, 6 and 10 to 14: the RCS jets, the engine on/off discretes, and
@@ -1929,13 +1933,15 @@ job SERVICER(priority: 20, deadline: 1500ms, on_error: OnError::Restart) {
 }
 
 state first_interval () {
-    let due = $clock::now() + 2s;
-    let last = $pipa::counts();
+    let due  = $clock::now() + 2s;
+    let r    = $pipa::read();
+    let last = [r.x, r.y, r.z];
     goto wait_until(time: due) then goto integrate(last: last, due: due);
 }
 
 state integrate (last: vec<int>, due: time) {           // runs at `due`, the end of a 2 s interval
-    let now    = $pipa::counts();                        // repeatable: the counters as they are
+    let r      = $pipa::read();                          // repeatable: the counters as they are
+    let now    = [r.x, r.y, r.z];
     let pulses = wrap(now - last);                       // element by element; the counters wrap
     let dv     = pulses * PIPA_SCALE;                    // basic: three S×S products, B14+B-4 = B10
     let g      = gravity(at: nav.position);              // a program sub (3.4): interpretive → FINDVAC
@@ -2283,7 +2289,9 @@ and line, are in [luminary-notes.md](luminary-notes.md).
 
 ## 18. Appendix: runtime modules used in this document
 
-These signatures are illustrative. The real set comes from the runtime work. A `once` one is
+Most of these signatures are illustrative, and the real set comes from the runtime work. `$pipa`,
+`$imu`, `$lm` and `$dps::set_thrust` are the stdlib's (crates/compiler/src/stdlib, designed in
+docs/proposals/hardware.md). A `once` one is
 declared with `once` in its signature, `extern fn $imu::torque(pulses: vec<int>) once`, and called
 with `commit` (6.4).
 
@@ -2293,12 +2301,13 @@ with `commit` (6.4).
 | `$dsky::show(verb: int, noun: Noun)` | repeatable | select a display or monitor verb and noun |
 | `$dsky::refresh()` | repeatable | update the current display |
 | `$dsky::flash(verb: int, noun: Noun) -> Key` | (open: 9.4) | flash and wait |
-| `$pipa::counts() -> vec<int>` | repeatable | the PIPA counters, unzeroed |
+| `$pipa::read() -> Reading` | repeatable | the PIPA counters, unzeroed, and the time, read together: `{ x, y, z: int, at: time }` |
 | `$lr::velocity_z() -> Option<Rate>` | repeatable | the last landing radar sample, or `None` if stale |
-| `$lm::rod_clicks() -> int` | repeatable | the running total of ROD switch clicks, +1 or −1 each; wraps |
-| `$dps::set_thrust(value: Thrust)` | repeatable | the throttle command, absolute. The runtime journals it and sends the change (section 13). |
+| `$lm::rod_clicks() -> int` | repeatable | the running total of ROD switch clicks, +1 or −1 each, which MARKRUPT counts; wraps |
+| `$lm::att_hold() -> bool` | repeatable | the mode control switch is in ATT HOLD (channel 31 bit 13 clear) |
+| `$dps::set_thrust(value: Thrust)` | repeatable | the throttle command, absolute, 0 to 43 400 N. The runtime journals it and sends the change (section 13). |
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
-| `$imu::attitude() -> vec<sp<B0, rev>>` | repeatable | the CDU angles |
+| `$imu::cdus() -> Cdus` | repeatable | the gimbal angles, read together: `{ x, y, z: sp<B-1, rev> }` |
 | `$rcs::fire(jets: Jets)` | repeatable | set the RCS jet channels: an absolute command |
 | `$task::schedule_at(which: Task, time: time)` | (saved: 17.3) | run a one-shot task once at `time`, made at the caller's next save (section 8.2) |
 | `$program::select(next: P)` | (a state: saved) | select `P`, in the caller's save (section 9.1) |

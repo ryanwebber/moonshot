@@ -68,5 +68,6 @@ cargo run -- report examples/control_flow.moon   # each state's and sub's worst-
   together: time to the ground, the descent phase, and a bounded loop.
 - [p66.moon](p66.moon): a first P66 after Luminary's RODCOMP, in scalars: P64 hands over on a
   ROD click in ATT HOLD, and every second the job moves the commanded rate by the clicks,
-  navigates from the PIPA, and commands the throttle; noun 60 is a `var` with a writer in each
-  program, since they never run together; flown against a simulated LM.
+  navigates from the PIPA, and commands the throttle, all through the stdlib's `$lm`, `$pipa`
+  and `$dps::set_thrust`; noun 60 is a `var` with a writer in each program, since they never
+  run together; flown against a simulated LM, with the crew's switches as `// input:` lines.

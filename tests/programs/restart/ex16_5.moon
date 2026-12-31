@@ -3,8 +3,10 @@
 // which the task READ_RADAR keeps in an `Option`. Against 16.5 this:
 //   - has no noun N60: nouns and the DSKY come in phase 7.
 //   - reads the radar, the ROD switch and the throttle through test subs, where 16.5 has
-//     `$lr::velocity_z`, `$lm::rod_clicks` and `$dps::set_thrust` (bindings to hardware come
-//     later): `velocity_z` has no data for its first 16 samples, then 0.75 m/s; `rod_clicks`
+//     `$lr::velocity_z`, `$lm::rod_clicks` and `$dps::set_thrust`: there's no `$lr` yet, and the
+//     subs let the sweep click and check the command in erasable (restart/p66_rod.moon and
+//     restart/throttle.moon sweep the real `$dps::set_thrust`). `velocity_z` has no data for its
+//     first 16 samples, then 0.75 m/s; `rod_clicks`
 //     reads a total that the task CREW counts up to 14, one click every 3 cs; `set_thrust` keeps
 //     the command in `thrust`, and `safe_thrust`, P66_SAFING's, in `safe`, since a `var` has one
 //     writer.
