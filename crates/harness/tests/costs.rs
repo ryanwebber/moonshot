@@ -6,7 +6,7 @@
 use std::{collections::BTreeMap, fmt::Write, sync::OnceLock};
 
 use agc::runtime::Symbol;
-use compiler::analysis::wcet::STEPS;
+use compiler::analysis::wcet::{SELSTEP_SCAN, SELSTEP_WORD, STEPS};
 use compiler::interface::{Behaviour, Cost, Mct, Quantity, interface};
 use harness::{Observation, Oracle, Script, Toolchain, WorkDir, YaAgc, oracle::Hit};
 
@@ -64,6 +64,10 @@ enum Probe {
     /// to the instruction after its `EXIT`: an empty region's cost and each op's
     /// (`agc::interp::cost`).
     Region(&'static [&'static str]),
+    /// `CHANJOB`'s walk of the rows a select left pending (`SELSTEP`), less the steps: its scan to a
+    /// row's `SELDO`, its way round from a step back to `CHJREL`, and the scan that finds none. Not
+    /// an interface cost: the WCET analysis's own figures (wcet.rs `SELSTEP_SCAN`, `SELSTEP_WORD`).
+    Scan,
 }
 
 /// A timer entry: a job's wake entry, in its slot, or a task's entry.
@@ -606,6 +610,28 @@ fn scenarios(g: &mut Gen) {
         }
     }
 
+    // TASKARM's catch-up (STCATCH): the arm of a row a select left to step, stopped by a select
+    // whose program didn't list it and listed by the one after. The step disarms it, walking the
+    // whole list, then arms it at now (it's periodic, and P01 lists it) past every other entry,
+    // overdue; the arm then leaves it armed. With the others due at now (an E list) it costs the
+    // same. One case only: more and the largest size's program runs past the Night Watchman.
+    let r = size.jobs + size.tasks - 1;
+    let (word, bit) = (r / 14, 1 << (13 - r % 14));
+    g.room(30 + 9 * (others.len() + 1));
+    g.op("INHINT", "");
+    g.clean();
+    g.clock((1, 1100));
+    for &entry in &others {
+        g.link(entry, (1, 1000));
+    }
+    g.link(target, (1, 1300));
+    g.set(&format!("SELTODO +{word}"), bit);
+    g.set(&format!("SELSTOP +{word}"), bit);
+    g.al((1, 1200));
+    g.call(Symbol::Taskarm, "a pending step", std::slice::from_ref(&row), &[]);
+    g.clean();
+    g.relint();
+
     // Taking an entry off the list, at its end.
     for (symbol, target) in [(Symbol::Jobstop, Entry::Wake(2)), (Symbol::Taskdsrm, Entry::Task(size.tasks))] {
         let row = match target {
@@ -729,6 +755,36 @@ fn scenarios(g: &mut Gen) {
     g.line(&from, "TC", "CHANG1");
     g.line(&back, "NOOP", "");
     g.jobs_ready("ZERO");
+
+    // The yield again with the last row pending, its step a disarm, as P00 lists no task: from the
+    // leave's arrival at CHJREL, CHANJOB's scan to its SELDO; from the step's return (CHJSTEPD), the
+    // way round to CHJREL and the scan that finds no row left, to JOBPARK0.
+    let r = size.jobs + size.tasks - 1;
+    let (word, bit) = (r / 14, 1 << (13 - r % 14));
+    g.quiet();
+    g.room(30);
+    g.op("INHINT", "");
+    g.clean();
+    g.set(&format!("SELTODO +{word}"), bit);
+    g.set("SELPROG", 0);
+    let (from, back) = (g.label(), g.label());
+    for (variant, start, to, parts) in [
+        ("to the last row", "CHJREL", "SELDO", &[][..]),
+        ("round a step, then none left", "CHJSTEPD", "JOBPARK0", &["CHJREL"][..]),
+    ] {
+        g.spans.push(Span {
+            probe: Probe::Scan,
+            variant,
+            after: Some(from.clone()),
+            from: start.to_owned(),
+            to: to.to_owned(),
+            parts,
+        });
+    }
+    g.line(&from, "TC", "CHANG1");
+    // The walk left no row pending, as the next dispatch's measure needs.
+    g.line(&back, "CAF", "ONE");
+    g.op("TS", "SELPROG");
 
     // An exit's dispatch to point 2.
     g.op("INHINT", "");
@@ -1114,6 +1170,7 @@ fn measure() -> Option<BTreeMap<Size, Vec<Measured>>> {
         for span in &spans {
             labels.extend([span.from.as_str(), span.to.as_str()]);
             labels.extend(span.parts.iter().copied());
+            labels.extend(span.after.as_deref());
         }
         labels.sort_unstable();
         labels.dedup();
@@ -1154,7 +1211,8 @@ enum Model {
     /// them all: a folded step costs more than one that isn't, and the 4th may go on to now.
     Steps,
     /// No model: the declared cost is a bound the test checks only against every case measured.
-    /// The select's: its mask writes and its steps, in a job's save its own row's (SELECTP), in a
+    /// TASKARM's: its arm, or a catch-up's step of its row then the arm (TASKARMC). The select's:
+    /// its mask writes and its steps, in a job's save its own row's (SELECTP), in a
     /// task's two (SELECTT): the task's disarm and arm and the job's stop, each with a walk of the
     /// whole list (docs/proposals/load.md 5.4).
     Bound,
@@ -1164,11 +1222,9 @@ fn model(probe: Probe) -> Model {
     match probe {
         Probe::Dispatch => Model::Line(Quantity::Jobs),
         Probe::Call(Symbol::Taskat) => Model::Walk { parts: &[1, 2] },
-        Probe::Call(Symbol::Taskarm | Symbol::Jobstop | Symbol::Taskdsrm) | Probe::Leave(Symbol::Sleepjob) => {
-            Model::Walk { parts: &[1] }
-        }
+        Probe::Call(Symbol::Jobstop | Symbol::Taskdsrm) | Probe::Leave(Symbol::Sleepjob) => Model::Walk { parts: &[1] },
         Probe::Call(Symbol::Tasknext) => Model::Steps,
-        Probe::Call(Symbol::Selectp | Symbol::Selectt) => Model::Bound,
+        Probe::Call(Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt) => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
         // DOT's dearest path is the dearest case's, plus what it could take that none does.
@@ -1395,7 +1451,7 @@ fn probes(all: &BTreeMap<Size, Vec<Measured>>) -> Vec<Probe> {
 /// isn't its model's, and a case that costs more than its probe's.
 fn disagreements(all: &BTreeMap<Size, Vec<Measured>>, declared: impl Fn(Probe) -> Cost) -> String {
     let mut wrong = String::new();
-    for probe in probes(all) {
+    for probe in probes(all).into_iter().filter(|&probe| probe != Probe::Scan) {
         let declared = declared(probe);
         if let Some(derived) = derive(probe, all)
             && derived != declared
@@ -1456,6 +1512,43 @@ fn the_runtime_costs_what_the_interface_declares() {
     }
 }
 
+/// `CHANJOB`'s walk costs no more than the WCET analysis charges it besides the steps: a step's
+/// scan, its way to the row's `SELDO` and back round to `CHJREL`, at most `SELSTEP_SCAN` when the
+/// row is the last of its word, and an empty word at most `SELSTEP_WORD`, which the scan that finds
+/// none left bounds, as it tests one word with all the rest of a scan. No size has 14 rows, so the
+/// scan to the word's last row is the line through each size's last row, at row 13.
+#[test]
+fn a_select_walk_costs_what_the_analysis_charges() {
+    let Some(all) = measured() else { return };
+    let scans = |size: &Size| {
+        let cases: Vec<&Measured> = all[size].iter().filter(|m| m.probe == Probe::Scan).collect();
+        let [to, round] = cases[..] else {
+            panic!("{size:?}: {cases:?}")
+        };
+        (to.total(), round.parts[0], round.parts[1])
+    };
+    let points: Vec<(u64, u64)> = all
+        .keys()
+        .map(|size| ((size.jobs + size.tasks - 1) as u64, scans(size).0))
+        .collect();
+    let (base, per) = line(Quantity::Jobs, &points, "the scan to the last row");
+    let to_last = base + 13 * per;
+    for size in all.keys() {
+        let (_, round, none) = scans(size);
+        eprintln!(
+            "{size:?}: scan to row 13 {to_last} + round {round} (SELSTEP_SCAN {SELSTEP_SCAN}); none left {none} (SELSTEP_WORD {SELSTEP_WORD})"
+        );
+        assert!(
+            to_last as u64 + round <= SELSTEP_SCAN,
+            "{size:?}: a step's scan, {to_last} + {round} mct, over SELSTEP_SCAN {SELSTEP_SCAN}"
+        );
+        assert!(
+            none <= SELSTEP_WORD,
+            "{size:?}: the scan that finds none, {none} mct, over SELSTEP_WORD {SELSTEP_WORD}"
+        );
+    }
+}
+
 /// An undercount fails, of each kind of model: a cost an mct under its worst case, or one that
 /// grows an mct slower than it. SELECTP's bound, too, fails when it's under a case measured.
 #[test]
@@ -1472,7 +1565,11 @@ fn an_undercount_fails() {
     let cases = [
         (Probe::Call(Symbol::Clocknow), under(1, 0, true), "Call(Clocknow): measured"),
         (Probe::Call(Symbol::Jobstop), under(1, 0, true), "Call(Jobstop): measured"),
-        (Probe::Call(Symbol::Taskarm), under(0, 1, true), "Call(Taskarm): measured"),
+        (
+            Probe::Call(Symbol::Taskarm),
+            under(0, 1, true),
+            "Call(Taskarm) \"a pending step\" at",
+        ),
         (Probe::Call(Symbol::Tasknext), under(0, 1, true), "Call(Tasknext): measured"),
         (
             Probe::Leave(Symbol::Sleepjob),

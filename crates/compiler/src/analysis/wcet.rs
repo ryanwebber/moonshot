@@ -94,6 +94,14 @@ pub enum WorstStep {
 /// (load.md 8.4): its most, where its loop stops.
 pub const STEPS: u64 = 4;
 
+/// `CHANJOB`'s walk besides its steps (runtime/sched/sched.agc, select.agc), which
+/// crates/harness/tests/costs.rs measures: a step's scan, from `CHJREL` to the row's `SELDO` at the
+/// last bit of its word and from the step back round to `CHJREL`, at most [`SELSTEP_SCAN`]; and a
+/// mask word at most [`SELSTEP_WORD`], the measured bound on the scan that finds no row left, which
+/// tests one word with the rest of a scan.
+pub const SELSTEP_SCAN: u64 = 320;
+pub const SELSTEP_WORD: u64 = 50;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub kind: SegmentKind,
@@ -857,7 +865,27 @@ impl<'a> Analysis<'a> {
             return Mct::new(0);
         }
         let yields = self.interface.calls().filter(|c| matches!(c.behaviour, Behaviour::Yields(_)));
-        yields.map(|c| self.cost(c.symbol)).max().unwrap_or_default() + self.dispatch()
+        yields.map(|c| self.cost(c.symbol)).max().unwrap_or_default() + self.select_walk() + self.dispatch()
+    }
+
+    /// A select's walk, which `CHANJOB` steps before it dispatches the next job, so a yield's switch
+    /// may carry all of it (load.md 5.5): every row, each a step. A step is at most `TASKARM`'s
+    /// bound, which holds a task row's stop and arm at now (a job row's stop and start cost less),
+    /// plus its scan, `SELSTEP_SCAN` and `SELSTEP_WORD` for each mask word; then the scan that finds
+    /// none left, `SELSTEP_WORD` a word. Nothing in a program that never selects.
+    fn select_walk(&self) -> Mct {
+        let selects = (0..self.graph.nodes.len()).any(|n| matches!(self.call(n), Some((Symbol::Selectp | Symbol::Selectt, _))));
+        if !selects {
+            return Mct::new(0);
+        }
+        let rows = (self.lir.jobs.len() + self.lir.tasks.len()) as u64;
+        let words = SELSTEP_WORD * self.lir.select_words() as u64;
+        let step = self
+            .at(self.entry(Symbol::Taskarm).behaviour.cost().expect("TASKARM has a cost"))
+            .get()
+            + SELSTEP_SCAN
+            + words;
+        Mct::new(rows * step + words)
     }
 
     fn dispatch(&self) -> Mct {
