@@ -1,7 +1,7 @@
 // An abort may follow a `commit`: a restart before the abort's save runs the state again, and
 // one after it runs only what the abort does, which never repeats the action.
 // expect: TESTW0 = 1
-// expect: PROGLITE = -16127
+// expect-lamps: PROG
 // expect-alarm: 04002
 state main () {
     var n: int = 0;

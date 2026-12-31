@@ -20,7 +20,10 @@ cargo test
   | `// expect-error: TEXT` | Compiling must fail, and the rendered diagnostics must contain `TEXT`. |
   | `// expect-error: 5:5 error[E0002]: unexpected` | Compiling must fail with an error whose primary span starts at line 5, column 5, and whose first line (`error[CODE]: message`) contains the text. |
   | `// expect-timeout: SECONDS` | The program must *not* reach `EXIT` within `SECONDS` of AGC time. |
-  | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. `expect: PROGLITE = -16127` checks the PROG light is lit (`OCT 40400` in the lights word). |
+  | `// expect-alarm: 03005` | The run must leave these alarm codes (octal, up to three) in `FAILREG`, `FAILREG1` and `FAILREG2`, in that order, and zeros after them. With no `expect-alarm`, all three must be zero. It can be combined with `expect:`. |
+  | `// expect-lamps: PROG` | At `EXIT` the runtime's lights word (`DSPTAB +11D`) must light exactly these lamps, whether or not `DSPOUT` has sent them to the DSKY yet: `PRIODISP`, `NODAP`, `VEL`, `NOATT`, `ALT`, `GIMBAL`, `TRACKER`, `PROG`, or `none`. |
+  | `// keys: V35E` | Press these DSKY keys, one every 0.1 s from 0.1 s in: digits, `V`erb, `N`oun, `E`nter, `C`lear, `R`eset, `K`ey release, `+`, `-` (spaces are ignored; PRO isn't supported). Each is a code on channel 015 and a KEYRUPT1. |
+  | `// expect-dsky: VERB 35` | At the end of the run the DSKY (channel 010 as DSPOUT drove it) must show this: `PROG`, `VERB`, `NOUN` two digits, `R1`..`R3` a sign (`+`, `-`, `_`) and five digits, `_` a blank digit, or `blank` for the whole field. Repeat the line for more fields. |
   | `// restart-at: count.body, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a wait, or the middle of a save routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
 
   Whatever the header says, a run that ends in `goto $tests::fail(code: n)` fails the test, and

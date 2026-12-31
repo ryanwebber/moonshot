@@ -28,9 +28,9 @@
 ##    16:27 JULY 14, 1969
 ## MOONSHOT: cut to the tags the runtime uses, and repacked. Fixed-fixed (02 and 03) holds
 ## the interpreter and the runtime code a program calls or an interrupt enters, bank 00 and
-## 01 the rest of the interpreter, and bank 04 the timer list, T3RUPT, the select, the restart
-## path, T4RUPT and the DAP idler (Luminary had the last two in 12 and 16). Banks 05 to 43
-## are the program's. See docs/runtime.md.
+## 01 the rest of the interpreter, bank 01 also T4RUPT and the display (Luminary had it in 12),
+## and bank 04 the timer list, T3RUPT, the select, the restart path and the DAP idler
+## (Luminary had it in 16). Banks 05 to 43 are the program's. See docs/runtime.md.
 
 ## Page 28
  		COUNT	BANKSUM

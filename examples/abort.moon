@@ -1,5 +1,5 @@
 // expect: TESTW0 = 30
-// expect: PROGLITE = -16127
+// expect-lamps: PROG
 // expect-alarm: 04001
 //
 // Ending on purpose: `goto abort` and `goto restart`.
@@ -13,7 +13,7 @@
 // come after a `commit` (E0412). Either may end a `goto … else` block.
 //
 // Here a search for a radar lock tries four times, then gives up with an abort. The run ends with
-// the alarm in FAILREG and PROG lit: PROGLITE is the lights word, and OCT 40400 is -16127.
+// the alarm in FAILREG and the PROG lamp lit.
 const ALM_NO_LOCK: int = 0o4001;
 const ALM_RADAR_HUNG: int = 0o4002;
 const TRIES: int = 4;

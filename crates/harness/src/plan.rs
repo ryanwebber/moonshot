@@ -25,6 +25,16 @@
 //!   `state.body`, `state.save`: see the compiler's
 //!   `points` module) or a label of the runtime, such as `T3WAKE`. The GOJAM must happen.
 //!
+//! - `// keys: V35E`: DSKY keys to press while it runs, from 0.1 s of AGC time on, one every
+//!   0.1 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
+//! - `// expect-dsky: FIELD SHOWS`: when the run ends, the DSKY field `FIELD` (`PROG`, `VERB`,
+//!   `NOUN`, `R1`, `R2` or `R3`) shows `SHOWS`: its digits, `_` for a blank one, and a
+//!   register's sign first (`+`, `-` or `_` for none), as `VERB 35` or `R1 +00123`; `blank` is a
+//!   field with nothing lit. It goes with any expectation of a run.
+//! - `// expect-lamps: PROG`: at `EXIT` the lights word lights exactly these lamps (see
+//!   [`crate::dsky::LAMPS`]; `none` for none), sent to the DSKY yet or not. It goes with `expect:`
+//!   lines or none.
+//!
 //! A program with none of the `expect` lines must end in `goto $tests::pass`. Whatever its
 //! header says, a run that ends in `goto $tests::fail(code: n)` fails the test with the code.
 //!
@@ -36,9 +46,16 @@ use std::path::{Path, PathBuf};
 
 use agc::runtime::{FAILREG_WORDS, TEST_END_WORDS, TestEnd};
 
-use crate::oracle::{Action, Observation, Script, When, cycles};
+use crate::{
+    dsky::{Field, Key, lamp_names, parse_keys, parse_lamps},
+    oracle::{Action, Observation, Script, When, cycles},
+};
 
 pub const BLESS_ENV: &str = "MOONSHOT_BLESS";
+
+/// The runtime's lights word, `DSPTAB +11D`, as the program names it: bit 15 says `DSPOUT` has
+/// still to send it, the rest are the lamps.
+const LIGHTS: &str = "PROGLITE";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expectation {
@@ -113,6 +130,12 @@ pub struct TestPlan {
     pub alarms: [u16; 3],
     /// Its `restart-at:` lines, a run each.
     pub restarts: Vec<RestartAt>,
+    /// The keys its `keys:` lines press, in order.
+    pub keys: Vec<Key>,
+    /// Its `expect-lamps:` line: the lamps the lights word must light at `EXIT`.
+    pub lamps: Option<u16>,
+    /// Its `expect-dsky:` lines: a field and what it shows.
+    pub dsky: Vec<(Field, String)>,
 }
 
 /// A `restart-at:` line: a GOJAM `after` MCTs past the `hit`th arrival at `point`.
@@ -171,6 +194,9 @@ impl TestPlan {
         let mut timeout = None;
         let mut alarms = None;
         let mut restarts = Vec::new();
+        let mut keys = Vec::new();
+        let mut dsky = Vec::new();
+        let mut lamps = None;
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -186,6 +212,12 @@ impl TestPlan {
                 alarms = Some(parse_alarms(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("restart-at:") {
                 restarts.push(RestartAt::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("keys:") {
+                keys.extend(parse_keys(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("expect-lamps:") {
+                lamps = Some(parse_lamps(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("expect-dsky:") {
+                dsky.push(parse_dsky(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             }
         }
 
@@ -206,11 +238,20 @@ impl TestPlan {
         if !restarts.is_empty() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`restart-at:` needs a program that runs to `EXIT`, which it must still do".into());
         }
+        if !(keys.is_empty() && dsky.is_empty()) && matches!(expectation, Expectation::Errors(_)) {
+            return Err("`keys:` and `expect-dsky:` need a program that runs".into());
+        }
+        if lamps.is_some() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
+            return Err("`expect-lamps:` needs a program that runs to `EXIT`".into());
+        }
         Ok(Self {
             path: path.to_path_buf(),
             expectation,
             alarms: alarms.unwrap_or_default(),
             restarts,
+            keys,
+            lamps,
+            dsky,
         })
     }
 
@@ -223,24 +264,22 @@ impl TestPlan {
     /// The script that runs it, or `None` if it shouldn't compile.
     #[must_use]
     pub fn script(&self) -> Option<Script> {
-        match &self.expectation {
-            Expectation::Errors(_) => None,
-            Expectation::Values(values) => Some(
-                values
-                    .iter()
-                    .map(|(symbol, _)| symbol.as_str())
-                    .chain(FAILREG_WORDS)
-                    .chain(TEST_END_WORDS)
-                    .fold(Script::to_exit(), Script::read),
-            ),
-            Expectation::Pass => Some(
-                FAILREG_WORDS
-                    .into_iter()
-                    .chain(TEST_END_WORDS)
-                    .fold(Script::to_exit(), Script::read),
-            ),
-            Expectation::Timeout { seconds } => Some(Script::to_exit().max_seconds(*seconds)),
-        }
+        let script = match &self.expectation {
+            Expectation::Errors(_) => return None,
+            Expectation::Values(values) => values
+                .iter()
+                .map(|(symbol, _)| symbol.as_str())
+                .chain(FAILREG_WORDS)
+                .chain(TEST_END_WORDS)
+                .fold(Script::to_exit(), Script::read),
+            Expectation::Pass => FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .fold(Script::to_exit(), Script::read),
+            Expectation::Timeout { seconds } => Script::to_exit().max_seconds(*seconds),
+        };
+        let script = if self.lamps.is_some() { script.read(LIGHTS) } else { script };
+        Some(script.keys(&self.keys))
     }
 
     /// The script for each `restart-at:` line: the normal one, with its GOJAM. `points` are the
@@ -338,6 +377,41 @@ impl TestPlan {
             },
             Expectation::Values(expected) => self.check_values(expected, observation),
             Expectation::Pass => self.check_values(&[], observation),
+        }?;
+        self.check_lamps(observation)?;
+        self.check_dsky(observation)
+    }
+
+    /// Checks the `expect-lamps:` line against the lights word at `EXIT`, sent to the DSKY or not.
+    fn check_lamps(&self, observation: &Observation) -> Result<(), String> {
+        let Some(want) = self.lamps else { return Ok(()) };
+        let got = observation.value(LIGHTS).ok_or("the lights word wasn't read")?.bits() & 0o3777;
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!(
+                "the lamps lit are {}, expected {}",
+                lamp_names(got),
+                lamp_names(want)
+            ))
+        }
+    }
+
+    /// Checks the `expect-dsky:` lines against what the DSKY shows at the end of the run.
+    fn check_dsky(&self, observation: &Observation) -> Result<(), String> {
+        let display = observation.display();
+        let mismatches: Vec<String> = self
+            .dsky
+            .iter()
+            .filter_map(|(field, want)| {
+                let got = display.field(*field);
+                (got != *want).then(|| format!("the DSKY's {field:?} shows {got}, expected {want}"))
+            })
+            .collect();
+        if mismatches.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{}\n  the DSKY: {display}", mismatches.join("\n  ")))
         }
     }
 
@@ -419,6 +493,33 @@ impl ExpectedError {
                 .any(|d| d.severity == Severity::Error && d.at == Some(at) && d.headline().contains(&self.text)),
         }
     }
+}
+
+/// `FIELD SHOWS`: `VERB 35`, `R1 +00123`, `R3 blank`. A register shows a sign and five digits,
+/// the others two digits; `_` is a blank sign or digit.
+fn parse_dsky(text: &str) -> Result<(Field, String), String> {
+    let (name, shows) = text.trim().split_once(' ').ok_or("needs a field and what it shows")?;
+    let field = Field::parse(name).ok_or_else(|| format!("`{name}` isn't a field: PROG, VERB, NOUN, R1, R2 or R3"))?;
+    let register = matches!(field, Field::R1 | Field::R2 | Field::R3);
+    let shows = match shows.trim() {
+        "blank" if register => "______".to_string(),
+        "blank" => "__".to_string(),
+        shows => shows.to_string(),
+    };
+    let digits = |s: &str, n: usize| s.len() == n && s.chars().all(|c| c.is_ascii_digit() || c == '_');
+    let valid = if register {
+        shows.starts_with(['+', '-', '_']) && digits(&shows[1..], 5)
+    } else {
+        digits(&shows, 2)
+    };
+    if !valid {
+        return Err(if register {
+            format!("{name} shows a sign (+, - or _) and five digits, as +00123")
+        } else {
+            format!("{name} shows two digits, as 35")
+        });
+    }
+    Ok((field, shows))
 }
 
 /// Up to three octal alarm codes, separated by spaces.
@@ -553,6 +654,60 @@ mod tests {
         assert!(err.contains("there was no GOJAM"), "{err}");
         run.restarts.push(crate::oracle::Restart { cycle: 50, alarm: None });
         p.check_restart(&p.restarts[0], &run).unwrap();
+    }
+
+    #[test]
+    fn keys_and_the_dsky() {
+        let p =
+            plan("// keys: V35E\n// keys: N16 E\n// expect-dsky: VERB 35\n// expect-dsky: R1 +00123\n// expect-dsky: R3 blank\n")
+                .unwrap();
+        assert_eq!(p.expectation, Expectation::Pass);
+        assert_eq!(p.keys.len(), 8);
+        assert_eq!(
+            p.dsky,
+            [
+                (Field::Verb, "35".to_string()),
+                (Field::R1, "+00123".to_string()),
+                (Field::R3, "______".to_string())
+            ]
+        );
+        // Each key is an inject on channel 015 at its own cycle, 0.1 s apart.
+        let script = p.script().unwrap();
+        let at: Vec<u64> = script
+            .events
+            .iter()
+            .map(|e| match (e.when.clone(), e.action) {
+                (When::Cycle(c), Action::Inject { channel: 0o15, .. }) => c,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(at[0], cycles(0.1));
+        assert_eq!(at[7], cycles(0.8));
+
+        for bad in [
+            "// keys: V3P\n",
+            "// expect-dsky: VERB 3\n",
+            "// expect-dsky: R1 00123\n",
+            "// expect-dsky: R4 +00000\n",
+        ] {
+            assert!(plan(bad).is_err(), "{bad}");
+        }
+        assert!(plan("// expect-error: x\n// keys: V35E\n").is_err());
+
+        // The DSKY is checked after the rest of the run.
+        let run = Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .collect(),
+            ..Observation::default()
+        };
+        let p = plan("// expect-dsky: VERB __\n").unwrap();
+        p.check_run(&run).unwrap();
+        let err = plan("// expect-dsky: VERB 35\n").unwrap().check_run(&run).unwrap_err();
+        assert!(err.contains("the DSKY's Verb shows __, expected 35"), "{err}");
     }
 
     #[test]

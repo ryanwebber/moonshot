@@ -19,7 +19,11 @@ use agc::{
 };
 use anyhow::{Context, bail};
 
-use crate::{Rope, Toolchain, debugger::Debugger};
+use crate::{
+    Rope, Toolchain,
+    debugger::Debugger,
+    dsky::{self, Display, Key},
+};
 
 /// The AGC's memory cycle time (MCT) is 12 cycles of its 1.024 MHz clock.
 pub const CYCLES_PER_SECOND: f64 = 1_024_000.0 / 12.0;
@@ -102,6 +106,22 @@ impl Script {
     pub fn max_seconds(mut self, seconds: f64) -> Self {
         self.max_cycles = cycles(seconds);
         self
+    }
+
+    /// Presses `keys` on the DSKY, from [`dsky::FIRST_KEY`] on, one every
+    /// [`dsky::KEY_INTERVAL`].
+    pub fn keys(self, keys: &[Key]) -> Self {
+        keys.iter().enumerate().fold(self, |script, (i, key)| {
+            #[allow(clippy::cast_precision_loss)]
+            let at = cycles(dsky::FIRST_KEY + dsky::KEY_INTERVAL * i as f64);
+            script.at(
+                When::Cycle(at),
+                Action::Inject {
+                    channel: dsky::KEY_CHANNEL,
+                    value: key.code(),
+                },
+            )
+        })
     }
 
     pub fn at(mut self, when: When, action: Action) -> Self {
@@ -283,6 +303,12 @@ impl Observation {
         let end = self.hits[start + 1..].iter().find(|hit| hit.label == to)?;
         let start = &self.hits[start];
         Some((end.cycle - start.cycle) - (end.timers - start.timers))
+    }
+
+    /// What the DSKY shows at the end of the run.
+    #[must_use]
+    pub fn display(&self) -> Display {
+        Display::from_writes(&self.io)
     }
 
     /// The writes to one channel.

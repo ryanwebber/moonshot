@@ -5,7 +5,11 @@ use std::path::Path;
 
 use agc::runtime::{Symbol, SymbolKind};
 use compiler::interface::interface;
-use harness::{Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, oracle::cycles};
+use harness::{
+    Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc,
+    dsky::{Display, Field, parse_keys},
+    oracle::cycles,
+};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
 
@@ -102,6 +106,49 @@ fn channel_at_end(observation: &Observation, channel: u16) -> u16 {
         (Some(write), _) => write.value,
         (None, _) => 0,
     }
+}
+
+/// The display (luminary/T4RUPT_PROGRAM.agc, DSPOUT): what a job writes in DSPTAB reaches the DSKY
+/// on channel 10, one entry every 20 ms or more; the keys reach channel 15. dsky.agc stands in for
+/// pinball: on V35E it shows VERB 35 and fixed digits in the other fields.
+#[test]
+fn dspout_sends_dsptab_and_the_keys_come_in() {
+    let keys = parse_keys("V35E").unwrap();
+    let Some(program) = Program::assemble("dsky") else { return };
+    let observation = program.run(&Script::to_exit().keys(&keys).read("SHOWN")).unwrap();
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    assert_eq!(observation.value("SHOWN").unwrap().bits(), 1);
+    assert_eq!(
+        observation.display().to_string(),
+        "PROG 63 VERB 35 NOUN 16 R1 +12345 R2 -00099 R3 ______ lamps 0040"
+    );
+    // Each row went out 20 ms or more after the last: the fresh start's blanks, then MAIN's.
+    let rows: Vec<_> = observation
+        .writes_to(0o10)
+        .filter(|write| (1..=11).contains(&(write.value >> 11)))
+        .collect();
+    for pair in rows.windows(2) {
+        assert!(pair[1].cycle - pair[0].cycle >= cycles(0.02) - 2, "{pair:?}");
+    }
+
+    // A restart blanks the digits and keeps the GIMBAL LOCK lamp. CLR after the ENTER keeps MAIN
+    // from showing them again: it starts again, and polls for ever.
+    let observation = program
+        .run(
+            &Script::for_seconds(2.0)
+                .keys(&parse_keys("V35EC").unwrap())
+                .at(When::Cycle(cycles(1.0)), Action::Gojam),
+        )
+        .unwrap();
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let gojam = observation.restarts[0].cycle;
+    let before = Display::from_writes(observation.io.iter().filter(|write| write.cycle < gojam));
+    assert_eq!(before.field(Field::Verb), "35");
+    assert_eq!(
+        observation.display().to_string(),
+        "PROG __ VERB __ NOUN __ R1 ______ R2 ______ R3 ______ lamps 0040"
+    );
 }
 
 /// The latch (adapted/latch.agc): a software restart (a 1202 through BAILOUT) re-issues the

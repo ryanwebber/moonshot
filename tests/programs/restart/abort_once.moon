@@ -5,10 +5,9 @@
 // save-pending word finishes the abort, as do ones in ABTCOMIT, which copies the same staged
 // words, in SELECTP, which selects the same program again, and after it (ABTFDONE). So WORK never
 // counts past 3, SAFING runs, and P00 is selected at the end.
-// PROGLITE is the word of the caution and status lights: PROG lit is OCT 40400, -16127 signed.
 // expect: TESTW0 = 3
 // expect: TESTW1 = 70
-// expect: PROGLITE = -16127
+// expect-lamps: PROG
 // expect: SELPROG = 0
 // expect: MODREG = 0
 // expect-alarm: 04001

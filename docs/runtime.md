@@ -49,8 +49,8 @@ fixed-fixed and hold what compiled code calls or an interrupt enters, and the in
 dispatch (Luminary's `INTERPRETER.agc`), beside the program's job, task and program tables
 (section 3). Bank 00 and part of bank 01 hold the rest of the interpreter, which switches `FBANK`
 to them itself. Bank 01 also holds the scheduler's dispatch (`CHANJOB`, `JOBIN`/`JOBOUT` and the
-idle loop), and bank 04 the timer list, `T3RUPT`, the select and its steps, the restart path, `REDOSAVS`,
-T4RUPT and the DAP idler; fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC
+idle loop) and T4RUPT with the display's `DSPOUT`, and bank 04 the timer list, `T3RUPT`, the select and
+its steps, the restart path, `REDOSAVS` and the DAP idler; fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC
 and WAITLIST. The program has banks 05 to 37 and what's left of 01 for its code (the runtime fills 04), and room in
 02 and 03 for `EXIT`, `AGREE`, `LIMIT` and its tables. `agc::runtime::RUNTIME_FIXED` is the runtime's words
 in banks 00 to 04, and every program test checks the compiler's count of each bank against yaYUL's
@@ -69,14 +69,14 @@ any bank. A program that doesn't fit is E0819, from the compiler, with its large
 has at most 511 restart points, a bank's worth of 2CADRs (E0817).
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0255 today): the hardware registers, the interrupt
+- unswitched erasable from 0 up to `END-UE` (0260 today): the hardware registers, the interrupt
   temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table, the T5
   words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`.
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
-01400: 595 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
+01400: 592 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
 The compiler allocates the test words, each job's words (resume word, save word, count and slot)
 and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
 yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
@@ -315,10 +315,16 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   does, but through `RSTCHK`, which keeps `RUNROOT`: the restart counts against the job, so a check
   that fails every time ends the job with 1110 instead of restarting the computer for ever.
 - **No DAP.** `DAPIDLER` is an idler, and T5RUPT dispatches to the program's task
-  (`adapted/t5disp.agc`). T4RUPT keeps only its clock; it drove the DSKY relays and the IMU, which
-  the runtime doesn't have yet.
-- **No pinball or displays yet.** The interpreter is Luminary's, with its `EXIT` renamed
-  `INTEXIT` (`EXIT` is the program's end) and its fixed-fixed part split across banks 02 and 03.
+  (`adapted/t5disp.agc`). T4RUPT keeps its clock and Luminary's `DSPOUT`; its PROCEED watch and
+  its RCS, radar, IMU and DAP monitors (`T4JUMP`) are cut.
+- **The display, but no pinball yet.** `DSPOUT` sends `DSPTAB` to the DSKY on channel 10 as
+  Luminary's did: an entry written as the complement of its relay word (bit 11 a sign, bits 10-6
+  and 5-1 two digits' relay codes) goes out at the next T4RUPT, one entry every 20 ms, and
+  `DSPTAB +11D`'s lamps with bit 15 set. Every restart blanks the digits and resends the lamps,
+  keeping PROG, GIMBAL LOCK and NO ATT, as `STARTSB2` did; a fresh start sets `DSKYFLAG`, which
+  Luminary's first key set. Nothing reads the keys yet: `KEYRUPT1` is a stub. The interpreter is
+  Luminary's, with its `EXIT` renamed `INTEXIT` (`EXIT` is the program's end) and its fixed-fixed
+  part split across banks 02 and 03.
 - **Save routines are limited to banks 00-37**, and their EBANK is the caller's (section 4).
 
 ## 7. The scheduler

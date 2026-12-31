@@ -1,6 +1,6 @@
 // A `goto … else` block may end in either runtime state: here the `requires` fails, and the
 // `else` aborts.
-// expect: PROGLITE = -16127
+// expect-lamps: PROG
 // expect-alarm: 04004
 sub climbing(rate: int) -> bool {
     return rate > 0;
