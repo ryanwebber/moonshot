@@ -170,7 +170,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     // Every run is timed, as the tests' are (proposal timing, 5.3).
     moonshot::timing::check(&compilation, &observation).map_err(|e| anyhow::anyhow!("timing: {e}"))?;
     let Some(exit) = observation.exit else {
-        bail!("did not reach EXIT within {seconds} s of AGC time");
+        let why = observation.why_no_exit().map_or(String::new(), |why| format!(": {why}"));
+        bail!("did not reach EXIT within {seconds} s of AGC time{why}");
     };
     for (symbol, value) in observation.symbols.iter().take(symbols.len()) {
         println!("{symbol} = {value}");

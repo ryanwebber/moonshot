@@ -286,6 +286,18 @@ impl Observation {
         TestEnd::from_words([end?.bits(), code?.bits()])
     }
 
+    /// Why a run that didn't reach `EXIT` may not have, when its words say: a test that ended in
+    /// `goto $tests::pass` but went on running. That ends only its own job, and the scheduler goes
+    /// to `EXIT` once every job has ended and nothing is left on the timer list.
+    #[must_use]
+    pub fn why_no_exit(&self) -> Option<&'static str> {
+        (self.exit.is_none() && self.test_end() == Ok(Some(TestEnd::Pass))).then_some(
+            "it went to `$tests::pass`, which ends only its own job: the program reaches EXIT \
+             once every job has ended and no task is armed. Disarm the tasks (`$core::disarm(T)`) \
+             and stop the other jobs (`$core::stop(J)`) before `goto $tests::pass`",
+        )
+    }
+
     /// MCTs from the first arrival at `from` to the first arrival at `to` after it. The run's
     /// end counts as an arrival at the script's `stop` label.
     #[must_use]

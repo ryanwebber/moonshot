@@ -11,16 +11,16 @@
 //
 // `moonshot report examples/ranged_types.moon` lists the checks that remain, and why:
 //
-//     Checks remaining: 1 (4 removed)
+//     Checks remaining: 1 (5 removed)
 //       examples/ranged_types.moon:56:12 in change_unranged: overflow in `to - from` (alarm 03001)
 //         it can be -1023.9375..1023.9375, and `sp<B9>` holds -511.96875..511.96875
-//     Erasable: 43 of 592 words, 59 before overlay (−27%): 12 in workspaces, 12 for the scheduler, 0 for vars and their working copies, 19 for tests
-//       MAIN: 21 words: 12 in workspaces (states 7 of 7, subs 5 of 21), 9 for the scheduler, 0 for working copies
-//     Fixed: 179 of 28184 words of code, in 1 bank (05 179); 12 in bank 03 for the tables, 38 in bank 02
-//       bank 05: 179 of 1023: the fresh start 1, MAIN 168 (2 states, 5 subs), constants 9, CADRs 1
+//     Erasable: 45 of 592 words, 61 before overlay (−26%): 14 in workspaces, 12 for the scheduler, 0 for vars and their working copies, 19 for tests
+//       MAIN: 23 words: 14 in workspaces (states 9 of 9, subs 5 of 21), 9 for the scheduler, 0 for working copies
+//     Fixed: 199 of 28184 words of code, in 1 bank (05 199); 12 in bank 03 for the tables, 38 in bank 02
+//       bank 05: 199 of 1023: the fresh start 1, MAIN 187 (2 states, 5 subs), constants 10, CADRs 1
 //
-// Among the four it removed is the same subtraction in `change`, on rates the crew could
-// command. The examples test checks this report is still what the compiler says.
+// Among the five it removed are the same subtraction in `change`, on rates the crew could
+// command, and the one in `cmd - 0.5m/s`, whose range fits a Rate. The examples test checks this report is still what the compiler says.
 
 type Rate   = sp<B9, m/s>;                          // SCALED AT B9
 type Cmd    = Rate in -10.0m/s .. 1.0m/s;           // P66: what the crew may command
@@ -64,6 +64,13 @@ state main () {
     cmd = rate_of_descent_command(cmd: cmd, clicks: -4);
     if cmd != -10.0m/s {
         alarm(0o1);
+    }
+
+    // A range can be written in the `as` itself, with no type named: half a metre a second
+    // more down is held at the floor.
+    let lower = saturate((cmd - 0.5m/s) as Rate in -10.0m/s .. 1.0m/s);
+    if lower != -10.0m/s {
+        alarm(0o4);
     }
 
     let t = throttle(request: 40_000.0N);       // more than the engine gives: 27,000 N

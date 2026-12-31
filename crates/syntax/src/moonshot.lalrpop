@@ -215,10 +215,15 @@ TypeRange: Box<TypeRange> = {
     <lo:@L> "in" <min:Sum> ".." <max:Sum> <hi:@R> => Box::new(TypeRange { lo: min, hi: max, span: Span::new(file, lo, hi) }),
 }
 
-// The type after `as`.
+CastRange: Box<TypeRange> = {
+    <lo:@L> "in" <min:Prefix> ".." <max:Prefix> <hi:@R> => Box::new(TypeRange { lo: min, hi: max, span: Span::new(file, lo, hi) }),
+}
+
+// The type after `as`, which may be ranged: `x as sp<B9, m/s> in -10.0m/s .. 1.0m/s`. Its ends
+// are prefix expressions, so an `as` or `*` after the range applies to the cast.
 CastType: TypeRef = {
-    <lo:@L> <name:Ident> <args:("type <" <Comma<TypeArg>> ">")?> <hi:@R> => TypeRef {
-        name, args: args.unwrap_or_default(), range: None, span: Span::new(file, lo, hi),
+    <lo:@L> <name:Ident> <args:("type <" <Comma<TypeArg>> ">")?> <range:CastRange?> <hi:@R> => TypeRef {
+        name, args: args.unwrap_or_default(), range, span: Span::new(file, lo, hi),
     },
 }
 

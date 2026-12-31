@@ -4678,10 +4678,15 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// `saturate(e)` or `wrap(e)`: `e`'s outermost operation saturates or wraps instead of
-    /// failing (semantics 3.2). `saturate` applies to `+`, `-`, `/` and `as`; `wrap` to `+` and
-    /// `-`, which are the operations that wrap in ones' complement.
+    /// failing (semantics 3.2). `saturate` applies to `+`, `-`, `/` and `as`, and to `*`, whose
+    /// product saturates into its place; `wrap` to `+` and `-`, which are the operations that wrap
+    /// in ones' complement.
     fn handle_overflow(&mut self, mut e: Expr, mode: ArithMode) -> ExprKind {
         let name = mode.intrinsic().expect("saturate or wrap");
+        // A product can't fail, but converting it into its place can: that saturates.
+        if mode == ArithMode::Saturate && matches!(e.kind, ExprKind::Mul { .. }) {
+            return ExprKind::SaturateProduct(Box::new(e));
+        }
         let applies = match (&mut e.kind, mode.guard()) {
             (ExprKind::Error(_), _) => return e.kind,
             (
@@ -4715,7 +4720,7 @@ impl<'ast> Resolver<'_, 'ast> {
         }
         let (what, operations) = match mode {
             ArithMode::Wrap => ("wrap", "a `+` or `-`"),
-            _ => ("saturate", "a `+`, `-`, `/` or `as`"),
+            _ => ("saturate", "a `+`, `-`, `*`, `/` or `as`"),
         };
         let outermost = match &e.kind {
             ExprKind::Div {

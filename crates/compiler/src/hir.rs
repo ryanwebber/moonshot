@@ -832,6 +832,10 @@ pub enum ExprKind {
         /// the `as` gives its type.
         guard: Guard,
     },
+    /// `saturate(a * b)`: the product saturated into the type of the place it goes, as a quotient
+    /// is scaled into it (semantics 3.2). Only `resolve` makes one: `typeck` makes it a saturating
+    /// `Convert` to that type.
+    SaturateProduct(Box<Expr>),
     /// `base.name`. Only `resolve` makes one: `typeck` finds the field in `base`'s type and makes
     /// it a `Field`.
     FieldName {
@@ -1567,6 +1571,11 @@ impl Dumper<'_> {
                 self.expr(operand);
                 self.out.push(')');
             }
+            ExprKind::SaturateProduct(product) => {
+                self.out.push_str("saturate(");
+                self.expr(product);
+                self.out.push(')');
+            }
             ExprKind::Error(_) => self.out.push_str("<error>"),
         }
     }
@@ -2263,6 +2272,7 @@ impl Verifier<'_> {
             ExprKind::Literal(_)
             | ExprKind::Const(_)
             | ExprKind::As { .. }
+            | ExprKind::SaturateProduct(_)
             | ExprKind::FieldName { .. }
             | ExprKind::Index { .. } => Err("an expression typeck didn't check".to_string()),
             ExprKind::Error(_) => Err("error expression".to_string()),

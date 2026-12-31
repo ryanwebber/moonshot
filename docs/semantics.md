@@ -297,6 +297,9 @@ type Slot   = int in 0..7;
 ```
 
 - The range doesn't change the storage. The scale does that.
+- A range can be written in an `as`, without naming the type: `saturate(x as int in 0..7)`. Its
+  ends are literals, as in a `type`, and what follows them applies to the cast: `x as int in 0..7
+  * 2` is `(x as int in 0..7) * 2`.
 - Getting a value into a ranged type follows section 2.4: implicit if the source's range fits,
   `as` (checked) if it might not, or `clamp` and `saturate`, whose results carry the bounds they
   were given. A `clamp` carries them when they are constants; with bounds computed as the program
@@ -361,7 +364,10 @@ is (section 5.2):
 - **`saturate(e)`**: the outermost operation of `e` saturates instead of failing. It saturates at
   the limits of its result type, which for a ranged type are the declared range. `saturate(a +
   b)`, `saturate(h / v)`, `saturate(x as Accel)`. Division by zero gives ± the maximum, with the
-  dividend's sign. This is the normal choice in control laws, and it's what Luminary's DAP does by
+  dividend's sign. A product can't fail, but converting it into a place can, so `saturate(a * b)`
+  converts the product into the type of the place it goes, as a quotient is scaled into it, and
+  saturates there: `let thr: Thrust = saturate(lm_mass * a)`. With no such type, as for a
+  `set_raw` value or an operand, it's an error (E0601): write `saturate((a * b) as T)`. This is the normal choice in control laws, and it's what Luminary's DAP does by
   hand.
 - **`wrap(e)`**: the outermost `+` or `-` of `e` wraps, as ones' complement does. For counters
   that are meant to wrap, such as the PIPA counters.
@@ -887,7 +893,10 @@ by the error policy), where `goto abort` and `goto restart` always leave the sta
 `goto $tests::fail(code: n);` as failed, where `n` is a constant from 1 to 16383 that says which
 check failed (E0208 outside that, E0504 if it isn't a constant). Each records how the program
 ended, in `TESTEND` and `TESTFAIL`, both words with one instruction, and then ends like `done`,
-so a restart after it finds the program done and the words written. Neither has parameters to
+so a restart after it finds the program done and the words written. Like `done`, it ends only
+its own job: the program reaches `EXIT` once every job has ended and no task is armed, so a test
+with a periodic task disarms it (and stops its other jobs) before `goto $tests::pass`. A run that
+went to `$tests::pass` but never reached `EXIT` says so. Neither has parameters to
 keep or a `requires` or exits, so `..` (E0808), an `else` (E0813) or a `then` (E0420) after one
 is an error, and only a state can use them (E0804). The test harness fails a run that ends in
 `$tests::fail`, with its code, whatever the test's header expects, and `moonshot run` reports it
@@ -2011,7 +2020,7 @@ state rod_hold (commanded: Cmd, clicks_seen: int) {
     // a = (cmd − measured) / τ + g;  thrust = mass × a
     let err = saturate(cmd - measured);                         // Rate
     let a   = saturate((err * INV_TAU) as Accel) + LUNAR_G;    // B9 → B4: saturate
-    let thr = saturate((lm_mass * a) as Thrust);               // into the throttling range
+    let thr: Thrust = saturate(lm_mass * a);                   // into the throttling range
     $dps::set_thrust(value: thr);             // repeatable: an absolute command (13)
 
     goto wait(for: 200ms) then goto rod_hold(commanded: cmd, clicks_seen: clicks);

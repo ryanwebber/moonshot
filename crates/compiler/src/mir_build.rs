@@ -1392,6 +1392,7 @@ impl Builder<'_> {
             ExprKind::Literal(_)
             | ExprKind::Const(_)
             | ExprKind::As { .. }
+            | ExprKind::SaturateProduct(_)
             | ExprKind::FieldName { .. }
             | ExprKind::Index { .. } => {
                 unreachable!("typeck replaces these")

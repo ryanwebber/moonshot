@@ -157,7 +157,7 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, due: time) 
     let lagged = saturate((afc + (afc - measured) * LAG_TAU) as Accel);
     // Mass times acceleration, into the throttling range (Luminary clamps the acceleration to
     // MINFORCE / MASS .. MAXFORCE / MASS, the same thing).
-    let f = saturate((mass * lagged) as Thrust);
+    let f: Thrust = saturate(mass * lagged);
     thrust = f;
     // The propellant the last second burnt.
     let m = saturate(mass - (f / VE * dt) as Mass);

@@ -419,7 +419,8 @@ impl TestPlan {
     /// `expect-alarm:`.
     fn check_values(&self, expected: &[(String, i16)], observation: &Observation) -> Result<(), String> {
         if observation.exit.is_none() {
-            return Err(format!("didn't reach EXIT in {} cycles", observation.cycles));
+            let why = observation.why_no_exit().map_or(String::new(), |why| format!(": {why}"));
+            return Err(format!("didn't reach EXIT in {} cycles{why}", observation.cycles));
         }
         let end = observation.test_end()?;
         if let Some(fail @ TestEnd::Fail { .. }) = end {
@@ -781,6 +782,21 @@ mod tests {
         let mut o = observe(None);
         o.symbols.retain(|(s, _)| s != "TESTFAIL");
         assert!(values.check_run(&o).unwrap_err().contains("TESTFAIL wasn't read"));
+        // A run that passed but never reached EXIT says why it may not have.
+        let o = Observation {
+            exit: None,
+            ..observe(Some(TestEnd::Pass))
+        };
+        let err = pass.check_run(&o).unwrap_err();
+        assert!(err.contains("went to `$tests::pass`, which ends only its own job"), "{err}");
+        assert!(err.contains("`$core::disarm(T)`"), "{err}");
+        let err = values
+            .check_run(&Observation {
+                exit: None,
+                ..observe(None)
+            })
+            .unwrap_err();
+        assert!(!err.contains("goto $tests::pass"), "{err}");
     }
     #[test]
     fn a_located_error_must_be_at_its_line_and_column() {

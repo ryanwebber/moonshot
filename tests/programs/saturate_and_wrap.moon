@@ -13,6 +13,9 @@
 // expect: TESTW10 = 16383
 // expect: TESTW11 = 16383
 // expect: TESTW12 = 16383
+// expect: TESTW13 = 16383
+// expect: TESTW14 = -16383
+// expect: TESTW15 = 100
 state main () {
     let a: int = 16000;
     let b: int = 1000;
@@ -34,8 +37,17 @@ state main () {
     // Only the outermost operation: the inner sum still passes its check.
     $tests::set_raw(slot: 11, value: saturate(a + one() + b));
     $tests::set_raw(slot: 12, value: saturate(big as sp<B3>));
+    // A product saturates into the type of its place.
+    let p: int = saturate(a * b);
+    $tests::set_raw(slot: 13, value: p);
+    let n: int = saturate(-a * b);
+    $tests::set_raw(slot: 14, value: n);
+    let s: Small = saturate(b * b);
+    $tests::set_raw(slot: 15, value: s);
     done;
 }
+
+type Small = int in 0..100;
 
 sub one() -> int {
     return 1;

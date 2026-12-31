@@ -1,16 +1,24 @@
 warning[W0002]: this value is never in the range it's converted to
-  --> tests/programs/ranged_types.moon:24:41
+  --> tests/programs/ranged_types.moon:26:41
    |
-24 |         $tests::set_raw(slot: 3, value: big as Slot);
+26 |         $tests::set_raw(slot: 3, value: big as Slot);
    |                                         ^^^^^^^^^^^ every path here fails it
    |
    = note: the check stays in, and raises its alarm each time it runs
 
 warning[W0002]: this value is never in the range it's converted to
-  --> tests/programs/ranged_types.moon:25:41
+  --> tests/programs/ranged_types.moon:27:41
    |
-25 |         $tests::set_raw(slot: 4, value: small as Slot);
+27 |         $tests::set_raw(slot: 4, value: small as Slot);
    |                                         ^^^^^^^^^^^^^ every path here fails it
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this value is never in the range it's converted to
+  --> tests/programs/ranged_types.moon:42:17
+   |
+42 |         let r = five as int in -3..3;
+   |                 ^^^^^^^^^^^^^^^^^^^^ every path here fails it
    |
    = note: the check stays in, and raises its alarm each time it runs
 

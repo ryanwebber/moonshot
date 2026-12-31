@@ -383,10 +383,14 @@ mod tests {
                 ast::TypeArg::Type(ty) => type_shape(ty),
             })
             .collect();
-        if args.is_empty() {
+        let name = if args.is_empty() {
             ty.name.name.clone()
         } else {
             format!("{}<{}>", ty.name.name, args.join(", "))
+        };
+        match &ty.range {
+            Some(range) => format!("{name} in {}..{}", shape(&range.lo), shape(&range.hi)),
+            None => name,
         }
     }
 
@@ -631,6 +635,19 @@ mod tests {
         assert_eq!(expr_shape("a as dp<B24, m>"), "(a as dp<B24, m>)");
         assert_eq!(expr_shape("a as sp<B4, kg*m/s2>"), "(a as sp<B4, kg*m/s2>)");
         assert_eq!(expr_shape("a as sp<B0, 1/s>"), "(a as sp<B0, 1/s>)");
+    }
+
+    #[test]
+    fn a_cast_type_can_be_ranged() {
+        assert_eq!(expr_shape("a as int in 0..7"), "(a as int in 0..7)");
+        assert_eq!(
+            expr_shape("a as sp<B9, m/s> in -10.0m/s .. 1.0m/s"),
+            "(a as sp<B9, m/s> in (-100)..10)"
+        );
+        // The range's ends are prefix expressions: what follows them applies to the cast.
+        assert_eq!(expr_shape("a as int in 0..7 * b"), "((a as int in 0..7) * b)");
+        assert_eq!(expr_shape("a as int in 0..7 as sp<B3>"), "((a as int in 0..7) as sp<B3>)");
+        assert_eq!(expr_shape("a as int in 0..7 < b"), "((a as int in 0..7) < b)");
     }
 
     #[test]

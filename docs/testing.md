@@ -135,8 +135,10 @@ program like `done` (only a state can `goto` them, and nothing can follow one: n
 or `..`). They record how it ended in `TESTEND` and `TESTFAIL` (1 for pass; 2 and the code for
 fail; zeros if neither ran), written together with one `DXCH`, so a restart never finds one
 without the other, and `moonshot run` reads them: it says when a program ended in
-`$tests::pass`, and fails with the code when it ended in `$tests::fail`. Use them instead of a
-test word set only to signal a failure. Programs also report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to
+`$tests::pass`, and fails with the code when it ended in `$tests::fail`. Each ends only the job
+that went to it: an armed task or another job keeps the program from `EXIT`, so disarm and stop
+them first. A run that went to `$tests::pass` and timed out says so, in the test's failure and in
+`moonshot run`'s. Use them instead of a test word set only to signal a failure. Programs also report a result with `$tests::exit_with(value: …)`, which stores it in `ASSRTVAL` and jumps to
 `EXIT`. For numbers that aren't `int`s, `$tests::set_raw(slot: n, value: e)` stores the words
 of `e` (one for an `sp`, two for a `dp`, upper first) in the test words `TESTW0` to `TESTW15`
 from `TESTWn` on, and `// expect: TESTWn = N` reads each word as a signed integer: a value's raw

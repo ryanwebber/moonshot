@@ -815,6 +815,28 @@ impl Checker<'_> {
             }
             ExprKind::Logic { op, lhs, rhs } => self.logic(op, *lhs, *rhs, span),
             ExprKind::As { operand, to, guard } => self.cast(*operand, to, guard, span),
+            ExprKind::SaturateProduct(product) => match hint {
+                Hint::Num(num) => {
+                    // A `vec`'s place hints its components' type: a `vec` product goes into a
+                    // `vec` of them.
+                    let product = self.value(*product, Hint::Factor);
+                    let vector = self.lanes(product.ty).is_some_and(|(_, vector)| vector);
+                    let to = self.lanes_ty(num, vector);
+                    self.convert_to(product, to, Guard::Saturate, false, span)
+                }
+                _ => {
+                    let reported = self.error(
+                        Diagnostic::error(
+                            Code::NothingToHandle,
+                            "`saturate` has no type to saturate this product into",
+                            span,
+                            "a product can't fail, only its conversion into a place",
+                        )
+                        .with_help("put it where a number type is wanted, as in `let x: T = saturate(a * b)`, or write `saturate((a * b) as T)`"),
+                    );
+                    error_expr(reported, span)
+                }
+            },
             ExprKind::SetRaw { slot, value } => self.set_raw(slot, *value, span),
             ExprKind::Alarm(code) => self.typed(ExprKind::Alarm(code), TyId::UNIT, span),
             ExprKind::Now => {
@@ -1749,7 +1771,13 @@ impl Checker<'_> {
         // `saturate(a / b as T)` saturates the quotient, which the `as` gives its type; around
         // another `as`, it applies to that one only.
         let of_division = matches!(value.kind, ExprKind::Div { .. });
-        let mut value = self.value(value, self.hint(to));
+        let value = self.value(value, self.hint(to));
+        self.convert_to(value, to, guard, of_division, span)
+    }
+
+    /// The typed `value` converted to `to`, as `as` converts it. `of_division`: `value` is a
+    /// quotient, which a saturating conversion saturates.
+    fn convert_to(&mut self, mut value: Expr, to: TyId, guard: Guard, of_division: bool, span: Span) -> Expr {
         if let ExprKind::Error(reported) = value.kind {
             return error_expr(reported, span);
         }

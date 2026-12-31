@@ -13,7 +13,8 @@
 //
 // Where a particular failure wants handling of its own, it's written where the arithmetic is:
 //   - `saturate(e)`: the outermost operation of `e` saturates at its type's limits instead of
-//     failing. The normal choice in a control law; Luminary's DAP did it by hand.
+//     failing. The normal choice in a control law; Luminary's DAP did it by hand. A product
+//     can't fail, but its conversion into a place can: `saturate(a * b)` saturates it there.
 //   - `wrap(e)`: the outermost `+` or `-` wraps, as ones' complement does. For counters that
 //     are meant to, such as the PIPA counts.
 //   - `check(cond, alarm: code)`: a safety check of the program's own.
@@ -32,6 +33,12 @@ sub count_pulses(count: int, pulses: int) -> int {
 // Velocity plus an increment, held at the type's limit if it would overflow.
 sub add_velocity(v: Rate, dv: Rate) -> Rate {
     return saturate(v + dv);
+}
+
+// Velocity times a gain, held at the type's limit: the product, at B10, saturates into the Rate
+// it's returned as.
+sub scale_velocity(v: Rate, gain: sp<B1>) -> Rate {
+    return saturate(v * gain);
 }
 
 // Velocity plus an increment, checked: under `Continue` an overflow raises 03001 and gives the
@@ -58,6 +65,9 @@ job CHECKS (priority: 10, on_error: OnError::Continue) {
         let failed = add_velocity_checked(v: 500.0m/s, dv: 20.0m/s);   // alarm 03001, then the same
         if held != failed {
             alarm(0o4003);
+        }
+        if scale_velocity(v: 400.0m/s, gain: 1.5) != held {      // 600 m/s: held, no alarm
+            alarm(0o4004);
         }
 
         // This radar reading is bad: alarm 4002, and under `Continue` the job goes on.
