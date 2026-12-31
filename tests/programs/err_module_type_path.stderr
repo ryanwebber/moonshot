@@ -1,0 +1,41 @@
+error[E0106]: unknown module `$nope`
+  --> tests/programs/err_module_type_path.moon:10:12
+   |
+10 |     let a: $nope::Mode = 1;
+   |            ^^^^^ no module by this name
+
+error[E0103]: unknown type `$lm::Mode`
+  --> tests/programs/err_module_type_path.moon:11:24
+   |
+11 |     let b: Option<$lm::Mode> = None;
+   |                        ^^^^ not a type
+   |
+   = help: a type is `int`, `bool`, `sp<Bk>`, `dp<Bk>` or one a `type` item declares
+
+error[E0103]: unknown type `$lm::rod_clicks`
+  --> tests/programs/err_module_type_path.moon:12:17
+   |
+12 |     let c: $lm::rod_clicks = 1;
+   |                 ^^^^^^^^^^ a sub, not a type
+   |
+   = help: a type is `int`, `bool`, `sp<Bk>`, `dp<Bk>` or one a `type` item declares
+
+error[E0103]: unknown type `$lm::Mode`
+  --> tests/programs/err_module_type_path.moon:13:18
+   |
+13 |     let d = $lm::Mode::Auto;
+   |                  ^^^^ not declared in that module
+
+error[E0122]: `$lm::rod_clicks` isn't an enum, so it has no variants
+  --> tests/programs/err_module_type_path.moon:14:18
+   |
+14 |     let e = $lm::rod_clicks::X;
+   |                  ^^^^^^^^^^ not a type
+
+error[E0106]: unknown module `$nope`
+  --> tests/programs/err_module_type_path.moon:16:9
+   |
+16 |         $nope::Mode::Auto => {}
+   |         ^^^^^ no module by this name
+
+error: could not compile: 6 errors

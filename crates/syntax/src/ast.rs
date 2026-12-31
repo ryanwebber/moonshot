@@ -121,9 +121,11 @@ pub struct FieldDef {
     pub span: Span,
 }
 
-/// A type as written: `int`, `sp<B3>`, `dp<B-6>`, `sp<B9, m/s>`, `int in 0..7`.
+/// A type as written: `int`, `sp<B3>`, `dp<B-6>`, `sp<B9, m/s>`, `int in 0..7`, `$pinball::Key`.
 #[derive(Debug, Clone)]
 pub struct TypeRef {
+    /// The module that declares it, as in `$pinball::Key`. `None` is the module it is written in.
+    pub module: Option<Ident>,
     pub name: Ident,
     pub args: Vec<TypeArg>,
     /// The range it declares (semantics 2.5), if any. Not after `as`.
@@ -471,9 +473,12 @@ impl BinOp {
     }
 }
 
-/// `name` or `module::name`.
+/// `name`, `module::name` or `Enum::Variant`, or `$module::Enum::Variant`.
 #[derive(Debug, Clone)]
 pub struct Path {
+    /// The module of the enum in `$module::Enum::Variant`, where `module` is the enum. Only a
+    /// value or a pattern takes that form.
+    pub enum_module: Option<Ident>,
     pub module: Option<Ident>,
     pub name: Ident,
     pub span: Span,

@@ -163,6 +163,10 @@ let h = s.position[2];
 
 Declarations at module level (types, constants, subs, states, jobs, tasks) are order-independent.
 
+A type another module declares is named with the module's name, as its subs are: `$pinball::Key`
+as a type (also inside `Option<…>` or after `as`), and `$pinball::Key::Enter` as a value or a
+pattern.
+
 ### 2.2 Units
 
 A type may carry a unit as a second parameter: `dp<B24, m>`, `sp<B9, m/s>`, `sp<B14, cs>`. Units

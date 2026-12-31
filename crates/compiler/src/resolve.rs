@@ -1705,8 +1705,32 @@ impl<'ast> Resolver<'_, 'ast> {
         }
     }
 
+    /// The module a path names, as `$pinball` in `$pinball::key()`.
+    fn named_module(&mut self, m: &ast::Ident) -> Result<ModuleId, ErrorReported> {
+        if let Some(&module) = self.named.get(&self.interner.intern(&m.name)) {
+            return Ok(module);
+        }
+        let mut d = Diagnostic::error(
+            Code::UnknownModule,
+            format!("unknown module `{}`", m.name),
+            m.span,
+            "no module by this name",
+        );
+        if !m.name.starts_with('$') {
+            d = d.with_note("including other files isn't supported yet");
+        }
+        Err(self.error(d))
+    }
+
     /// The type `ty` names, without the range written after it.
     fn unranged_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
+        // Another module's type, as `$pinball::Key`: one its `type` or `enum` items declare.
+        if let Some(m) = &ty.module {
+            return match self.named_module(m) {
+                Ok(other) => self.named_type(other, ty),
+                Err(_) => TyId::ERROR,
+            };
+        }
         let name = ty.name.name.as_str();
         let precision = match name {
             "sp" => Precision::Single,
@@ -1953,6 +1977,7 @@ impl<'ast> Resolver<'_, 'ast> {
     fn type_argument(&mut self, module: ModuleId, ty: &ast::TypeRef, example: &str) -> Option<TyId> {
         let arg = match ty.args.as_slice() {
             [ast::TypeArg::Name(name)] => ast::TypeRef {
+                module: None,
                 name: name.clone(),
                 args: Vec::new(),
                 range: None,
@@ -1978,6 +2003,10 @@ impl<'ast> Resolver<'_, 'ast> {
     fn named_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
         let name = &ty.name.name;
         let symbol = self.interner.intern(name);
+        let name = match &ty.module {
+            Some(m) => format!("{}::{name}", m.name),
+            None => name.clone(),
+        };
         let label = match self.defs.get(&(module, symbol)) {
             Some(&Def::Type(id)) => {
                 if let Some(arg) = ty.args.first() {
@@ -3256,13 +3285,49 @@ impl<'ast> Resolver<'_, 'ast> {
             .or_else(|| self.defs.get(&(scope.module, symbol)).copied())
     }
 
-    /// `path` as `Enum::Variant`, or `None` if its first part doesn't name a type, so it may name
-    /// a module.
+    /// `path` as `Enum::Variant` or `$module::Enum::Variant`, or `None` if it's `a::b` and `a`
+    /// doesn't name a type, so it may name a module.
     fn variant(&mut self, module: ModuleId, path: &ast::Path) -> Option<Result<(EnumId, VariantIdx), ErrorReported>> {
         let ty_name = path.module.as_ref()?;
-        let &Def::Type(id) = self.defs.get(&(module, self.interner.intern(&ty_name.name)))? else {
-            return None;
+        let id = match &path.enum_module {
+            None => match self.defs.get(&(module, self.interner.intern(&ty_name.name)))? {
+                &Def::Type(id) => id,
+                _ => return None,
+            },
+            // `$module::Enum::Variant` can only be a variant.
+            Some(m) => {
+                let other = match self.named_module(m) {
+                    Ok(other) => other,
+                    Err(reported) => return Some(Err(reported)),
+                };
+                let d = match self.defs.get(&(other, self.interner.intern(&ty_name.name))) {
+                    Some(&Def::Type(id)) => return self.variant_of(id, ty_name, path),
+                    Some(_) => Diagnostic::error(
+                        Code::UnknownVariant,
+                        format!("`{}::{}` isn't an enum, so it has no variants", m.name, ty_name.name),
+                        ty_name.span,
+                        "not a type",
+                    ),
+                    None => Diagnostic::error(
+                        Code::UnknownType,
+                        format!("unknown type `{}::{}`", m.name, ty_name.name),
+                        ty_name.span,
+                        "not declared in that module",
+                    ),
+                };
+                return Some(Err(self.error(d)));
+            }
         };
+        self.variant_of(id, ty_name, path)
+    }
+
+    /// `path`'s last part as a variant of the type `id`, which `ty_name` names.
+    fn variant_of(
+        &mut self,
+        id: TypeDefId,
+        ty_name: &ast::Ident,
+        path: &ast::Path,
+    ) -> Option<Result<(EnumId, VariantIdx), ErrorReported>> {
         let ty = self.type_of(id, Some(ty_name.span));
         let of = match self.types.get(ty) {
             Ty::Enum(of) => of,
@@ -3389,22 +3454,10 @@ impl<'ast> Resolver<'_, 'ast> {
         }
         let module = match &path.module {
             None => scope.module,
-            Some(m) => {
-                let symbol = self.interner.intern(&m.name);
-                let Some(&module) = self.named.get(&symbol) else {
-                    let mut d = Diagnostic::error(
-                        Code::UnknownModule,
-                        format!("unknown module `{}`", m.name),
-                        m.span,
-                        "no module by this name",
-                    );
-                    if !m.name.starts_with('$') {
-                        d = d.with_note("including other files isn't supported yet");
-                    }
-                    return ExprKind::Error(self.error(d));
-                };
-                module
-            }
+            Some(m) => match self.named_module(m) {
+                Ok(module) => module,
+                Err(reported) => return ExprKind::Error(reported),
+            },
         };
 
         let symbol = self.interner.intern(&path.name.name);
@@ -4171,6 +4224,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let ty = self.resolve_type(
             module,
             &ast::TypeRef {
+                module: None,
                 name: name.clone(),
                 args: Vec::new(),
                 range: None,

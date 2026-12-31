@@ -309,17 +309,19 @@ mod tests {
         body.stmts[0].kind.clone()
     }
 
-    /// The expression, fully parenthesised.
+    /// A path as written.
+    fn path_shape(p: &ast::Path) -> String {
+        let parts = [&p.enum_module, &p.module].into_iter().flatten().chain([&p.name]);
+        parts.map(|i| i.name.as_str()).collect::<Vec<_>>().join("::")
+    }
+
+    /// The pattern as written.
     fn pattern_shape(p: &ast::Pattern) -> String {
-        let path = |p: &ast::Path| match &p.module {
-            Some(m) => format!("{}::{}", m.name, p.name.name),
-            None => p.name.name.clone(),
-        };
         match &p.kind {
             ast::PatternKind::Wild => "_".to_string(),
             ast::PatternKind::Bool(b) => b.to_string(),
-            ast::PatternKind::Path(p) => path(p),
-            ast::PatternKind::Apply { path: p, inner } => format!("{}({})", path(p), pattern_shape(inner)),
+            ast::PatternKind::Path(p) => path_shape(p),
+            ast::PatternKind::Apply { path: p, inner } => format!("{}({})", path_shape(p), pattern_shape(inner)),
         }
     }
 
@@ -327,7 +329,7 @@ mod tests {
         match &expr.kind {
             ast::ExprKind::Number(n) => format!("{}{}", if n.approx { "~" } else { "" }, n.value.digits),
             ast::ExprKind::Bool(b) => b.to_string(),
-            ast::ExprKind::Name(p) => p.name.name.clone(),
+            ast::ExprKind::Name(p) => path_shape(p),
             ast::ExprKind::Call { callee, args } => {
                 let args: Vec<String> = args.iter().map(|a| shape(&a.value)).collect();
                 format!("{}({})", callee.name.name, args.join(", "))
@@ -383,10 +385,14 @@ mod tests {
                 ast::TypeArg::Type(ty) => type_shape(ty),
             })
             .collect();
+        let base = match &ty.module {
+            Some(m) => format!("{}::{}", m.name, ty.name.name),
+            None => ty.name.name.clone(),
+        };
         let name = if args.is_empty() {
-            ty.name.name.clone()
+            base
         } else {
-            format!("{}<{}>", ty.name.name, args.join(", "))
+            format!("{base}<{}>", args.join(", "))
         };
         match &ty.range {
             Some(range) => format!("{name} in {}..{}", shape(&range.lo), shape(&range.hi)),
@@ -399,6 +405,35 @@ mod tests {
             ast::StmtKind::Expr(e) => shape(&e),
             other => panic!("not an expression: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_another_modules_types_and_variants() {
+        assert_eq!(expr_shape("$pinball::Key::Enter"), "$pinball::Key::Enter");
+        assert_eq!(expr_shape("Key::Enter == $pinball::key()"), "(Key::Enter == key())");
+        assert_eq!(expr_shape("x as $m::T"), "(x as $m::T)");
+        assert_eq!(
+            expr_shape("(match k { $pinball::Key::Enter => 1, _ => 2 })"),
+            "match k { $pinball::Key::Enter => 1, _ => 2 }"
+        );
+        let ast::StmtKind::Let { ty: Some(ty), .. } = only_stmt("let k: Option<$pinball::Key> = None;") else {
+            panic!("not a typed let")
+        };
+        assert_eq!(type_shape(&ty), "Option<$pinball::Key>");
+        let (module, errors) = parse_text("sub f(k: $pinball::Key) -> $pinball::Key { return k; }");
+        assert!(errors.is_empty(), "{errors:?}");
+        let ast::ItemKind::Sub {
+            params, ret: Some(ret), ..
+        } = &module.items[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (type_shape(&params[0].ty), type_shape(ret)),
+            ("$pinball::Key".to_string(), "$pinball::Key".to_string())
+        );
+        // A call or a goto names a module's sub or state, never an enum's.
+        assert!(!parse_text("sub f() { $m::E::g(); }").1.is_empty());
     }
 
     #[test]

@@ -206,8 +206,8 @@ Param: Param = {
 
 // A type where no expression can follow it, so a plain `<` opens its arguments.
 TypeRef: TypeRef = {
-    <lo:@L> <name:Ident> <args:("<" <Comma<TypeArg>> ">")?> <range:TypeRange?> <hi:@R> => TypeRef {
-        name, args: args.unwrap_or_default(), range, span: Span::new(file, lo, hi),
+    <lo:@L> <module:(<Ident> "::")?> <name:Ident> <args:("<" <Comma<TypeArg>> ">")?> <range:TypeRange?> <hi:@R> => TypeRef {
+        module, name, args: args.unwrap_or_default(), range, span: Span::new(file, lo, hi),
     },
 }
 
@@ -222,8 +222,8 @@ CastRange: Box<TypeRange> = {
 // The type after `as`, which may be ranged: `x as sp<B9, m/s> in -10.0m/s .. 1.0m/s`. Its ends
 // are prefix expressions, so an `as` or `*` after the range applies to the cast.
 CastType: TypeRef = {
-    <lo:@L> <name:Ident> <args:("type <" <Comma<TypeArg>> ">")?> <range:CastRange?> <hi:@R> => TypeRef {
-        name, args: args.unwrap_or_default(), range, span: Span::new(file, lo, hi),
+    <lo:@L> <module:(<Ident> "::")?> <name:Ident> <args:("type <" <Comma<TypeArg>> ">")?> <range:CastRange?> <hi:@R> => TypeRef {
+        module, name, args: args.unwrap_or_default(), range, span: Span::new(file, lo, hi),
     },
 }
 
@@ -231,7 +231,11 @@ TypeArg: TypeArg = {
     <Ident> => TypeArg::Name(<>),
     // A type as an argument: `vec<sp<B9, m/s>>`. Nested, its `<` is a plain one, even after `as`.
     <lo:@L> <name:Ident> "<" <args:Comma<TypeArg>> ">" <hi:@R> => TypeArg::Type(Box::new(TypeRef {
-        name, args, range: None, span: Span::new(file, lo, hi),
+        module: None, name, args, range: None, span: Span::new(file, lo, hi),
+    })),
+    // Another module's type: `Option<$pinball::Key>`.
+    <lo:@L> <module:Ident> "::" <name:Ident> <hi:@R> => TypeArg::Type(Box::new(TypeRef {
+        module: Some(module), name, args: Vec::new(), range: None, span: Span::new(file, lo, hi),
     })),
     <name:Ident> "-" <number:Number> => TypeArg::Minus { name, number },
     // A unit in a type: `m/s`, `kg*m/s2`, `1/s`. One name alone is a `Name`, which the compiler
@@ -425,7 +429,7 @@ Atom: Expr = {
     },
     <lo:@L> "true" <hi:@R> => Expr { kind: ExprKind::Bool(true), span: Span::new(file, lo, hi) },
     <lo:@L> "false" <hi:@R> => Expr { kind: ExprKind::Bool(false), span: Span::new(file, lo, hi) },
-    <lo:@L> <p:Path> <hi:@R> => Expr { kind: ExprKind::Name(p), span: Span::new(file, lo, hi) },
+    <lo:@L> <p:ValuePath> <hi:@R> => Expr { kind: ExprKind::Name(p), span: Span::new(file, lo, hi) },
     <lo:@L> <callee:Path> "(" <args:Comma<Arg>> ")" <hi:@R> => Expr {
         kind: ExprKind::Call { callee, args },
         span: Span::new(file, lo, hi),
@@ -489,8 +493,15 @@ ArgName: Ident = {
 }
 
 Path: Path = {
-    <lo:@L> <name:Ident> <hi:@R> => Path { module: None, name, span: Span::new(file, lo, hi) },
-    <lo:@L> <module:Ident> "::" <name:Ident> <hi:@R> => Path { module: Some(module), name, span: Span::new(file, lo, hi) },
+    <lo:@L> <name:Ident> <hi:@R> => Path { enum_module: None, module: None, name, span: Span::new(file, lo, hi) },
+    <lo:@L> <module:Ident> "::" <name:Ident> <hi:@R> => Path { enum_module: None, module: Some(module), name, span: Span::new(file, lo, hi) },
+}
+
+// A path a value or a pattern may take: a `Path`, or another module's enum variant,
+// `$pinball::Key::Enter`.
+ValuePath: Path = {
+    Path,
+    <lo:@L> <m:Ident> "::" <ty:Ident> "::" <name:Ident> <hi:@R> => Path { enum_module: Some(m), module: Some(ty), name, span: Span::new(file, lo, hi) },
 }
 
 Ident: Ident = {
@@ -547,6 +558,6 @@ Pattern: Pattern = {
     <lo:@L> "_" <hi:@R> => Pattern { kind: PatternKind::Wild, span: Span::new(file, lo, hi) },
     <lo:@L> "true" <hi:@R> => Pattern { kind: PatternKind::Bool(true), span: Span::new(file, lo, hi) },
     <lo:@L> "false" <hi:@R> => Pattern { kind: PatternKind::Bool(false), span: Span::new(file, lo, hi) },
-    <lo:@L> <path:Path> <hi:@R> => Pattern { kind: PatternKind::Path(path), span: Span::new(file, lo, hi) },
+    <lo:@L> <path:ValuePath> <hi:@R> => Pattern { kind: PatternKind::Path(path), span: Span::new(file, lo, hi) },
     <lo:@L> <path:Path> "(" <inner:Pattern> ")" <hi:@R> => Pattern { kind: PatternKind::Apply { path, inner: Box::new(inner) }, span: Span::new(file, lo, hi) },
 }

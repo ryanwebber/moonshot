@@ -21,10 +21,10 @@ the analyses.
 | **Names and types** | | |
 | E0101 | A name (a sub, a state or a `type`) is defined once in a module (the standard library's `MAIN` and `OnError` among its entry module's), and no sub or state takes the name of a runtime state, `abort` or `restart` (semantics 6.6) | `err_duplicate_function`, `err_type_items`, `err_define_runtime_state`, `err_job_scope` |
 | E0102 | A program has a `state main` | `err_no_main` |
-| E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`, with a unit `sp<Bk, u>`, or a `type` item in the module) | `err_unknown_type`, `err_type_items` |
+| E0103 | A type name must be a known type (`int`, `bool`, `sp<Bk>`, `dp<Bk>`, with a unit `sp<Bk, u>`, or a `type` item in the module, or `$m::T` one in module `$m`) | `err_unknown_type`, `err_type_items`, `err_module_type_path` |
 | E0104 | A name must be a parameter, `let`, `var` or `for` counter in scope, or a `const` | `err_unknown_name`, `err_const_unknown` |
 | E0105 | A called sub must exist | `err_unknown_sub` |
-| E0106 | A module (`$name::`) must exist | `err_unknown_module` |
+| E0106 | A module (`$name::`) must exist | `err_unknown_module`, `err_module_type_path` |
 | E0107 | A parameter is declared once | `err_duplicate_parameter` |
 | E0108 | A state can't be called; states are entered with `goto` (phase 3) | `err_call_to_state` |
 | E0109 | `main` must be a state with no parameters, no `requires` and no `exits`: the program starts there with nothing to give it and nothing to come back to | `err_main_is_a_sub`, `err_main_has_parameters`, `err_requires_on_main`, `err_main_has_exits` |
@@ -40,7 +40,7 @@ the analyses.
 | E0119 | `as` never converts between dimensions: `m` to `m/s` | `err_unit_cast_dimension` |
 | E0120 | A `type` item can't take a built-in type's name (`int`, `bool`, `sp`, `dp`) | `err_type_items` |
 | E0121 | A type isn't defined in terms of itself | `err_type_items`, `err_record_items` |
-| E0122 | `Enum::Name` names a variant the enum has | `err_enum_items` |
+| E0122 | `Enum::Name` or `$m::Enum::Name` names a variant the enum has | `err_enum_items`, `err_module_type_path` |
 | E0123 | An `enum`'s variants have different names | `err_enum_items` |
 | E0124 | A `const` isn't defined in terms of itself, directly or through other `const`s | `err_const_cycle` |
 | E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals). A module-level `var`'s first value is one too, or a record, `vec`, `Some` or `None` of them. A job's `on_error` is an `OnError::` variant | `err_const_value`, `err_job_header`, `err_var_value` |
