@@ -26,7 +26,7 @@
 // others.
 //
 // Here `main` selects P63, whose `BRAKING` lights the engine and brings the altitude down 500 m
-// every 2 cs. Below 1500 m it selects P64, which stops it and starts `APPROACH`. `APPROACH` reads
+// every 5 cs. Below 1500 m it selects P64, which stops it and starts `APPROACH`. `APPROACH` reads
 // the last altitude `BRAKING` committed and steps it down, until a reading under its 800 m limit
 // aborts with 01406. P64's abort is `SAFE`, so `SAFING` runs next, ahead of everything: it shuts
 // the engine down, notes the altitude, and selects P00.
@@ -69,7 +69,7 @@ job BRAKING (priority: 25) {
         if altitude < 1500 {
             goto $program::select(next: P64);
         }
-        goto wait(for: 2cs) then goto descend;
+        goto wait(for: 5cs) then goto descend;
     }
 }
 
@@ -83,7 +83,7 @@ job APPROACH (priority: 25) {
         if h < 800 {
             goto abort(alarm: 0o1406);
         }
-        goto wait(for: 2cs) then goto step(h: wrap(h - 200));
+        goto wait(for: 5cs) then goto step(h: wrap(h - 200));
     }
 }
 
