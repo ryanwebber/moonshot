@@ -64,6 +64,9 @@ pub enum Quantity {
     Timers,
     /// `TASKNEXT`'s steps: the periods it moves a task's due time on, 1 to 4 (load.md 8.4).
     Steps,
+    /// 1 when a job of the program calls the interpreter, and so has its state and work area in
+    /// its slot for every switch to save and restore; 0 when none does.
+    Interpreting,
 }
 
 /// A cost that may grow with the program: `base + Σ per × quantity + per × quantity²`.
@@ -102,6 +105,7 @@ impl fmt::Display for Quantity {
             Quantity::Tasks => "tasks",
             Quantity::Timers => "timers",
             Quantity::Steps => "steps",
+            Quantity::Interpreting => "interpreting",
         })
     }
 }
@@ -639,7 +643,10 @@ impl<'t> Parser<'t> {
                     "tasks" => Quantity::Tasks,
                     "timers" => Quantity::Timers,
                     "steps" => Quantity::Steps,
-                    other => return self.fail(format!("`{other}` isn't jobs, tasks, timers or steps")),
+                    "interpreting" => Quantity::Interpreting,
+                    other => {
+                        return self.fail(format!("`{other}` isn't jobs, tasks, timers, steps or interpreting"));
+                    }
                 });
             }
             match quantities[..] {
@@ -926,7 +933,7 @@ mod tests {
         let error = parse(&SOURCE.replace(entry, "")).err().unwrap();
         assert_eq!(error.message, "no entry for T5STOP");
         let path = "extern path dispatch {
-    cost: 203mct + 60mct * jobs,
+    cost: 136mct + 60mct * jobs + 67mct * interpreting,
 }
 ";
         assert!(SOURCE.contains(path));
@@ -950,6 +957,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text} was accepted"));
             assert!(error.message.contains(message), "{text}: {error}");
         }
-        assert_eq!(parse(SOURCE).unwrap().dispatch().at(|_| 3), Mct(203 + 180));
+        assert_eq!(parse(SOURCE).unwrap().dispatch().at(|_| 3), Mct(136 + 180 + 201));
     }
 }

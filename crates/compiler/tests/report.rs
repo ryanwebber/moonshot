@@ -136,15 +136,15 @@ fn text() {
           bank 05: 167 of 1023: the fresh start 1, MAIN 162 (2 states, 2 subs), constants 3, CADRs 1
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
-            state main, dispatched           542 mct (6.35 ms)  dispatch 263 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60
-            state MAIN.start, dispatched     398 mct (4.66 ms)  dispatch 263 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
+            state main, dispatched           475 mct (5.57 ms)  dispatch 196 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60
+            state MAIN.start, dispatched     331 mct (3.88 ms)  dispatch 196 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
           sub f                              868 mct (10.2 ms)  13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9
           sub $tests::exit_with                8 mct (0.094 ms)  8
-          longest inhibited                  397 mct (4.65 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 263
+          longest inhibited                  330 mct (3.87 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 196
           inhibited, the longest in each:
-            in MAIN.start    397 mct (4.65 ms), 135 ms under the rupt lock
+            in MAIN.start    330 mct (3.87 ms), 136 ms under the rupt lock
           trusted:
-            runtime: dispatch 203 + 60 × jobs = 263 · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 22 · ENDOFJOB 76 · CHKFAIL 60
+            runtime: dispatch 136 + 60 × jobs + 67 × interpreting = 196 · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 22 · ENDOFJOB 76 · CHKFAIL 60
             ranges: 2 TS skips pruned (Fits)
         "#}
     );
@@ -173,7 +173,7 @@ fn json() {
           "quiet_loops": [],
           "erasable": {"workspaces": 14, "before_overlay": 22, "scheduler": 12, "vars": 0, "tests": 19, "available": 595, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}], "by_program": []},
           "fixed": {"banks": [{"bank": "05", "words": 167, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 162, "states": 2, "subs": 2}], "constants": 3, "cadrs": 1, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 12, "bank02": 38, "available": 28300},
-          "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 542, "worst": "dispatch 263 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 398, "worst": "dispatch 263 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}], "longest_inhibited": {"what": "in MAIN.start", "wcet": 397, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 263"}, "inhibited": [{"what": "in MAIN.start", "wcet": 397, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 263", "rupt_lock_margin": 11549}], "over_rupt_lock": [], "never_released": [], "dispatch": {"cost": "203 + 60 × jobs", "mct": 263}, "runtime": [{"call": "AGREE", "cost": "20", "mct": 20, "leave": null}, {"call": "LIMIT", "cost": "13", "mct": 13, "leave": null}, {"call": "SAVE", "cost": "47", "mct": 47, "leave": null}, {"call": "SWRETURN", "cost": "37", "mct": 37, "leave": null}, {"call": "OWNWORD", "cost": "21", "mct": 21, "leave": {"cost": "22", "mct": 22}}, {"call": "ENDOFJOB", "cost": "76", "mct": 76, "leave": null}, {"call": "CHKFAIL", "cost": "60", "mct": 60, "leave": null}], "fits": 2}
+          "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 475, "worst": "dispatch 196 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 331, "worst": "dispatch 196 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}], "longest_inhibited": {"what": "in MAIN.start", "wcet": 330, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 196"}, "inhibited": [{"what": "in MAIN.start", "wcet": 330, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 196", "rupt_lock_margin": 11616}], "over_rupt_lock": [], "never_released": [], "dispatch": {"cost": "136 + 60 × jobs + 67 × interpreting", "mct": 196}, "runtime": [{"call": "AGREE", "cost": "20", "mct": 20, "leave": null}, {"call": "LIMIT", "cost": "13", "mct": 13, "leave": null}, {"call": "SAVE", "cost": "47", "mct": 47, "leave": null}, {"call": "SWRETURN", "cost": "37", "mct": 37, "leave": null}, {"call": "OWNWORD", "cost": "21", "mct": 21, "leave": {"cost": "22", "mct": 22}}, {"call": "ENDOFJOB", "cost": "76", "mct": 76, "leave": null}, {"call": "CHKFAIL", "cost": "60", "mct": 60, "leave": null}], "fits": 2}
         }
         "#}
     );
@@ -200,16 +200,16 @@ fn example_16_1() {
           bank 05: 162 of 1023: the fresh start 1, MAIN 155 (2 states, 3 subs), constants 5, CADRs 1
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
-            state main, dispatched           460 mct (5.39 ms)  dispatch 263 + 60 + AGREE 20 + 21 + LIMIT 13 + 83
-            state MAIN.start, dispatched     398 mct (4.66 ms)  dispatch 263 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
+            state main, dispatched           393 mct (4.61 ms)  dispatch 196 + 60 + AGREE 20 + 21 + LIMIT 13 + 83
+            state MAIN.start, dispatched     331 mct (3.88 ms)  dispatch 196 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
           sub time_to_ground                 113 mct (1.32 ms)  48 + AGREE 20 + 21 + LIMIT 13 + 11
           sub classify                        35 mct (0.410 ms)  35
           sub $tests::exit_with                8 mct (0.094 ms)  8
-          longest inhibited                  397 mct (4.65 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 263
+          longest inhibited                  330 mct (3.87 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 196
           inhibited, the longest in each:
-            in MAIN.start    397 mct (4.65 ms), 135 ms under the rupt lock
+            in MAIN.start    330 mct (3.87 ms), 136 ms under the rupt lock
           trusted:
-            runtime: dispatch 203 + 60 × jobs = 263 · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 22 · ENDOFJOB 76
+            runtime: dispatch 136 + 60 × jobs + 67 × interpreting = 196 · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 22 · ENDOFJOB 76
             ranges: 2 TS skips pruned (Fits)
         "}
     );
@@ -401,13 +401,13 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
         "{text}"
     );
     assert!(
-        text.contains("    in check               2134 mct (25.0 ms), 115 ms under the rupt lock\n"),
+        text.contains("    in check               2067 mct (24.2 ms), 116 ms under the rupt lock\n"),
         "{text}"
     );
     let json = report.json();
     assert!(json.contains(r#""what": "task SAMPLE", "wcet": 1092, "#), "{json}");
     assert!(json.contains(r#""rupt_lock_margin": 10854}"#), "{json}");
-    assert!(json.contains(r#""inhibited": [{"what": "in main", "wcet": 1852, "#), "{json}");
+    assert!(json.contains(r#""inhibited": [{"what": "in main", "wcet": 1785, "#), "{json}");
 }
 
 /// Range analysis bounds a conversion between units with the factor it multiplies by, rounded:

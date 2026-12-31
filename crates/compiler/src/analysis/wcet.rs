@@ -28,6 +28,7 @@ use syntax::{
 use crate::{
     hir::OnError,
     interface::{Behaviour, Call, Cost, Interface, Interrupts, Mct, Quantity},
+    layout::INTERP_SLOT_WORDS,
     lir::{
         Context, FrameSlot, InstanceId, Item, Label, Lir, LoopBound, Operand, Row, SlotRef, TaskRow,
         flow::{self, Edge, Graph, NodeId},
@@ -377,6 +378,8 @@ struct Analysis<'a> {
     /// The loops whose shape has been checked.
     checked: HashSet<At>,
     dispatch: (Cost, Mct),
+    /// Whether a job interprets, which makes every switch dearer (`Quantity::Interpreting`).
+    interpreting: bool,
     errors: Vec<VerifyError>,
     mutation: Option<Mutation>,
 }
@@ -403,6 +406,7 @@ impl<'a> Analysis<'a> {
             heads,
             checked: HashSet::new(),
             dispatch: (Cost::fixed(Mct::new(0)), Mct::new(0)),
+            interpreting: lir.jobs.iter().any(|j| lir.slot_words(j.row) == INTERP_SLOT_WORDS),
             errors,
             mutation: None,
         };
@@ -417,7 +421,7 @@ impl<'a> Analysis<'a> {
     }
 
     /// A cost at the program's jobs, tasks and timers (each job's wake and each task on the
-    /// timer list).
+    /// timer list), and whether a job interprets.
     fn at(&self, cost: &Cost) -> Mct {
         let (jobs, tasks) = (self.lir.jobs.len() as u64, self.lir.tasks.len() as u64);
         cost.at(|q| match q {
@@ -425,6 +429,7 @@ impl<'a> Analysis<'a> {
             Quantity::Tasks => tasks,
             Quantity::Timers => jobs + tasks,
             Quantity::Steps => STEPS,
+            Quantity::Interpreting => u64::from(self.interpreting),
         })
     }
 

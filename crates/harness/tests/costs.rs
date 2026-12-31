@@ -12,12 +12,13 @@ use harness::{Observation, Oracle, Script, Toolchain, WorkDir, YaAgc, oracle::Hi
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
 
-/// The jobs and tasks of one measuring program. Every job's wake entry and every task's entry can
-/// be on the timer list, so the timers are their sum.
+/// The jobs and tasks of one measuring program, and whether MAIN interprets. Every job's wake
+/// entry and every task's entry can be on the timer list, so the timers are their sum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Size {
     jobs: usize,
     tasks: usize,
+    interpreting: bool,
 }
 
 impl Size {
@@ -27,13 +28,26 @@ impl Size {
 }
 
 /// Jobs and tasks vary apart, so a cost's terms in each can be told apart; at least 2 jobs, so a
-/// start has a row to start.
-const SIZES: [Size; 4] = [
-    Size { jobs: 2, tasks: 1 },
-    Size { jobs: 3, tasks: 5 },
-    Size { jobs: 4, tasks: 2 },
-    Size { jobs: 2, tasks: 4 },
-];
+/// start has a row to start. Each size twice: with MAIN in basic code, and with MAIN interpreting.
+const SIZES: [Size; 8] = {
+    const fn size(jobs: usize, tasks: usize, interpreting: bool) -> Size {
+        Size {
+            jobs,
+            tasks,
+            interpreting,
+        }
+    }
+    [
+        size(2, 1, false),
+        size(3, 5, false),
+        size(4, 2, false),
+        size(2, 4, false),
+        size(2, 1, true),
+        size(3, 5, true),
+        size(4, 2, true),
+        size(2, 4, true),
+    ]
+};
 
 /// What a span measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -736,7 +750,24 @@ fn scenarios(g: &mut Gen) {
 
     // The interpreter: an empty region, then the regions the compiler emits, on operands in
     // unswitched erasable (IVA, IVB), in switched erasable (ISA, ISB, in E4) and in fixed, of each
-    // sign and with a lower word of 0 (DMPSUB's branches), storing to each erasable.
+    // sign and with a lower word of 0 (DMPSUB's branches), storing to each erasable. Only where
+    // MAIN's slot has the interpreter's work area.
+    if g.size.interpreting {
+        interpretive(g);
+    }
+
+    // The end, with the list empty: the program ends.
+    g.op("INHINT", "");
+    g.clean();
+    g.relint();
+    g.quiet();
+    let from = g.span(Probe::Leave(Symbol::Endofjob), "", "CHANJOB", &[]);
+    g.line(&from, "TC", "ENDOFJOB");
+    g.end_bank();
+}
+
+/// The interpreter's regions, in MAIN.
+fn interpretive(g: &mut Gen) {
     g.quiet();
     g.call(Symbol::Intpret, "empty", &["EXIT".into()], &[]);
     let values: [(&'static str, Dp, Dp); 4] = [
@@ -784,26 +815,17 @@ fn scenarios(g: &mut Gen) {
             }
         }
     }
-
-    // The end, with the list empty: the program ends.
-    g.op("INHINT", "");
-    g.clean();
-    g.relint();
-    g.quiet();
-    let from = g.span(Probe::Leave(Symbol::Endofjob), "", "CHANJOB", &[]);
-    g.line(&from, "TC", "ENDOFJOB");
-    g.end_bank();
 }
 
-/// MAIN, the first row, interprets, so its slot has the interpreter's work area; the others' are
+/// When MAIN, the first row, interprets, its slot has the interpreter's work area; the others' are
 /// a basic-code job's.
-fn slot_words(row: usize) -> usize {
-    if row == 1 { 59 } else { 6 }
+fn slot_words(size: Size, row: usize) -> usize {
+    if row == 1 && size.interpreting { 59 } else { 6 }
 }
 
 /// The measuring program at `size`: the template, filled as `compiler::emit` fills it.
 fn program(size: Size) -> (String, Vec<Span>) {
-    let Size { jobs, tasks } = size;
+    let Size { jobs, tasks, .. } = size;
     let erase = |words: usize| match words {
         1 => "ERASE".to_string(),
         n => format!("ERASE\t+{}D", n - 1),
@@ -816,7 +838,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
     writeln!(words, "JSAVE\t\t{}", erase(jobs + 1)).unwrap();
     writeln!(words, "JCOUNT\t\t{}", erase(jobs)).unwrap();
     for row in 1..=jobs {
-        writeln!(words, "SLOT{row:04}\t{}", erase(slot_words(row))).unwrap();
+        writeln!(words, "SLOT{row:04}\t{}", erase(slot_words(size, row))).unwrap();
     }
     for row in 1..=tasks {
         writeln!(words, "TSK{row:04}\t\t{}", erase(5)).unwrap();
@@ -844,7 +866,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         writeln!(
             tables,
             "\t\tDEC\t20\n\t\tADRES\tSLOT{row:04}\n\t\tDEC\t{points}\n\t\tCADR\t{table}\n\t\tDEC\t{}",
-            slot_words(row)
+            slot_words(size, row)
         )
         .unwrap();
     }
@@ -924,7 +946,12 @@ fn measure() -> Option<BTreeMap<Size, Vec<Measured>>> {
     let oracle = YaAgc::new(toolchain.clone());
     let mut all = BTreeMap::new();
     for size in SIZES {
-        let name = format!("costs-{}-{}", size.jobs, size.tasks);
+        let name = format!(
+            "costs-{}-{}{}",
+            size.jobs,
+            size.tasks,
+            if size.interpreting { "-i" } else { "" }
+        );
         let (source, spans) = program(size);
         let mut dir = WorkDir::new(&name).unwrap();
         let rope = toolchain
@@ -998,6 +1025,7 @@ fn count(size: Size, q: Quantity) -> u64 {
         Quantity::Tasks => size.tasks,
         Quantity::Timers => size.timers(),
         Quantity::Steps => panic!("steps are a case's, not a size's"),
+        Quantity::Interpreting => usize::from(size.interpreting),
     };
     n as u64
 }
@@ -1043,8 +1071,43 @@ fn grows(base: i64, q: Quantity, per: i64, what: &str) -> Cost {
     }
 }
 
-/// The cost `model` gives a probe from every size's cases of it, or `None` for a bound.
+/// The cost `model` gives a probe from every size's cases of it, or `None` for a bound: the
+/// model's in the programs where no job interprets, and a term in `interpreting` for what an
+/// interpreting MAIN adds, the same at every size. A probe only an interpreting job has (a region)
+/// is the model's in those programs.
 fn derive(probe: Probe, all: &BTreeMap<Size, Vec<Measured>>) -> Option<Cost> {
+    let what = format!("{probe:?}");
+    let of = |interpreting: bool| -> BTreeMap<Size, Vec<Measured>> {
+        all.iter()
+            .filter(|(size, _)| size.interpreting == interpreting)
+            .map(|(size, m)| (*size, m.clone()))
+            .collect()
+    };
+    let (basic, interpreting) = (of(false), of(true));
+    if !basic.values().flatten().any(|m| m.probe == probe) {
+        return derive_in(probe, &interpreting);
+    }
+    let (Some(mut cost), Some(dearer)) = (derive_in(probe, &basic), derive_in(probe, &interpreting)) else {
+        return None;
+    };
+    assert_eq!(
+        (&cost.terms, cost.square),
+        (&dearer.terms, dearer.square),
+        "{what}: an interpreting job changes more than the base: {cost:?}, {dearer:?}"
+    );
+    let more = dearer
+        .base
+        .get()
+        .checked_sub(cost.base.get())
+        .unwrap_or_else(|| panic!("{what}: cheaper when a job interprets: {cost:?}, {dearer:?}"));
+    if more > 0 {
+        cost.terms.push((Quantity::Interpreting, Mct::new(more)));
+    }
+    Some(cost)
+}
+
+/// The cost `model` gives a probe from these sizes' cases of it, or `None` for a bound.
+fn derive_in(probe: Probe, all: &BTreeMap<Size, Vec<Measured>>) -> Option<Cost> {
     let what = format!("{probe:?}");
     let cases = |size: &Size| all[size].iter().filter(move |m| m.probe == probe);
     let worst = |size: &Size| {
