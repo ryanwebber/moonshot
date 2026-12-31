@@ -402,13 +402,13 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
         "{text}"
     );
     assert!(
-        text.contains("    in check               2288 mct (26.8 ms), 113 ms under the rupt lock\n"),
+        text.contains("    in check               2308 mct (27.0 ms), 113 ms under the rupt lock\n"),
         "{text}"
     );
     let json = report.json();
     assert!(json.contains(r#""what": "task SAMPLE", "wcet": 1092, "#), "{json}");
     assert!(json.contains(r#""rupt_lock_margin": 10854}"#), "{json}");
-    assert!(json.contains(r#""inhibited": [{"what": "in main", "wcet": 2006, "#), "{json}");
+    assert!(json.contains(r#""inhibited": [{"what": "in main", "wcet": 2026, "#), "{json}");
 }
 
 /// Range analysis bounds a conversion between units with the factor it multiplies by, rounded:

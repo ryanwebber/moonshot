@@ -124,9 +124,10 @@ extern fn $runtime::job_stop(row: int) {
 }
 
 // A bound: the arm, with first the row's step if a select left it pending (STCATCH), at its
-// worst a stop walking the whole timer list then an arm at now past every other entry.
+// worst a stop walking the whole timer list then an arm at now past every other entry. Its cost
+// moves with the clock's phase as it runs, by 10 mct measured, which the base holds.
 extern fn $runtime::task_arm(due: time, row: int) {
-    label: TASKARM, cost: 438mct + 82mct * timers, contexts: [job, interrupt],
+    label: TASKARM, cost: 448mct + 82mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { due: AL, row: inline },
 }
 

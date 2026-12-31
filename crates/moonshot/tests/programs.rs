@@ -223,7 +223,7 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         ),
     ];
     for (mutation, file, fails) in cases {
-        if !overlay_case_fails(mutation, file, fails) {
+        if !overlay_case_fails(mutation, file, &[fails]) {
             return; // no yaAGC
         }
     }
@@ -254,8 +254,8 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
 }
 
 /// Whether `file` compiles, the overlay verifier refuses it under `mutation`, and the mutated
-/// program fails with `fails` in the first line; false when there is no yaAGC to run it on.
-fn overlay_case_fails(mutation: Mutation, file: &str, fails: &str) -> bool {
+/// program fails with one of `fails` in the first line; false when there is no yaAGC to run it on.
+fn overlay_case_fails(mutation: Mutation, file: &str, fails: &[&str]) -> bool {
     let relative = format!("tests/programs/restart/{file}.moon");
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
     let options = |mutation| moonshot::Options {
@@ -279,7 +279,10 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &str) -> bool {
         Ok(Some(_)) => panic!("{relative} passed with {mutation:?}"),
         Err(e) => {
             let first = e.lines().next().unwrap_or("");
-            assert!(first.contains(fails), "{relative} with {mutation:?} failed another way: {e}");
+            assert!(
+                fails.iter().any(|fails| first.contains(fails)),
+                "{relative} with {mutation:?} failed another way: {e}"
+            );
             true
         }
     }
@@ -292,11 +295,12 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &str) -> bool {
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
     // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries and
     // MAIN's share words, MAIN's writes overflow SAMPLE's sums (alarm 3001), and its count never
-    // gets to the 60 that `check` waits for.
+    // gets to the 60 that `check` waits for. Where the restarts land moves with every cycle the
+    // interrupts and the restart path take, and some timings leave MAIN short of EXIT instead.
     overlay_case_fails(
         Mutation::TaskOverJob,
         "overlay_task_in_sub",
-        "TESTW1 = 0 (octal 00000), expected 60",
+        &["TESTW1 = 0 (octal 00000), expected 60", "didn't reach EXIT"],
     );
 }
 
