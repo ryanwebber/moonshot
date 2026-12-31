@@ -375,6 +375,8 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 > beyond today's features (at least compile-time tables in fixed memory, and naming subs and
 > states as constants). Settle it in a proposal, reviewed by Ryan, before this phase starts,
 > in the same proposal as phase 4's jobs and tasks.
+>
+> **Draft (30 Dec 2026):** [proposals/dsky.md](proposals/dsky.md), for Ryan's review.
 
 - Import pinball, with the design's two changes: untorn reads, and blank registers for `None`.
 - `noun` tables generated in Luminary's format, with unit conversion and the check that the
