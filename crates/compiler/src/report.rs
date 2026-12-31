@@ -12,6 +12,7 @@
 //! phases'.
 
 pub mod json;
+mod load;
 mod timing;
 mod trusted;
 
@@ -41,6 +42,7 @@ use crate::{
     types::Num,
 };
 
+pub use load::{LoadSection, ProgramLine, RootLine};
 pub(crate) use timing::how_text;
 pub use timing::{JobTiming, RUPT_LOCK, SegmentLine, TimingSection, worst};
 pub use trusted::{AsmBlock, LuminarySource, RuntimeCall, Trusted};
@@ -68,6 +70,8 @@ pub struct Report {
     pub interpreter: Interpreter,
     /// Each segment's WCET.
     pub timing: TimingSection,
+    /// Each program's load, in a build that flies (no `--poison`, no `--verify-analyses`).
+    pub load: Option<LoadSection>,
     /// What the compiler can't check and takes on trust (semantics 12.5).
     pub trusted: Trusted,
 }
@@ -537,6 +541,7 @@ impl Report {
         quiet_loops: Vec<QuietLoopLine>,
         fixed: Fixed,
         timing: TimingSection,
+        load: Option<LoadSection>,
         trusted: Trusted,
         interner: &Interner,
         sources: &SourceMap,
@@ -598,6 +603,7 @@ impl Report {
             quiet_loops,
             interpreter: Interpreter::of(lir, interner, sources),
             timing,
+            load,
             trusted,
         }
     }
@@ -789,6 +795,9 @@ impl Report {
             );
         }
         self.timing.text(&mut out);
+        if let Some(load) = &self.load {
+            load.text(&mut out);
+        }
         self.trusted.text(&mut out);
         out
     }
@@ -951,6 +960,10 @@ impl Report {
         );
         self.timing.json(&mut out);
         out.push_str(",\n  ");
+        if let Some(load) = &self.load {
+            load.json(&mut out);
+            out.push_str(",\n  ");
+        }
         self.trusted.json(&mut out);
         out.push_str("\n}\n");
         out

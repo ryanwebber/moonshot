@@ -295,6 +295,14 @@ codes! {
     BadAnnotation = "E1001",
     /// A segment of a state, or a run of a sub or task, whose WCET is over its `@budget`.
     OverBudget = "E1002",
+    /// A job whose releases the compiler can't bound, an untimed sleep or starts with no rate,
+    /// with no `period:`.
+    PeriodNeeded = "E1003",
+    /// A `period:` on a job whose every release the compiler can time.
+    PeriodUnneeded = "E1004",
+    /// A way round a job's code with no sleep in it, in a job other than the strictly lowest.
+    NeverSleeps = "E1005",
+    /// A program whose load is over its `load_limit`, or a `background` that leaves no room.
     Overload = "E1006",
 
     // Warnings.

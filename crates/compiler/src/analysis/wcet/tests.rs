@@ -673,3 +673,60 @@ fn a_run_goes_on_into_the_next_state() {
     let (timing, main) = (c.timing().unwrap(), segment(&c, "MAIN.start"));
     assert!(timing.runs[0].unwrap() > main.wcet, "{:?} {:?}", timing.runs, main.wcet);
 }
+
+/// WORKER's one activation is its start, which never sleeps: its segment, as it ends the job in
+/// the state it starts in.
+#[test]
+fn an_activation_without_a_sleep_is_its_start() {
+    let c = compiled(NESTED);
+    let row = c.lir().unwrap().jobs.iter().position(|j| j.priority == 10).unwrap();
+    let worker = c.timing().unwrap().activations[row];
+    assert_eq!(worker.start, Some(segment(&c, "WORKER.start").wcet));
+    assert_eq!(worker.wake, Some(Mct::new(0)));
+}
+
+const TICKER: &str = "
+state main () {
+    $core::start(TICKER);
+    $core::start(SPINNER);
+    done;
+}
+
+job TICKER (priority: 10) {
+    state start () {
+        goto work();
+    }
+    state work () {
+        $tests::set_raw(slot: 0, value: 1);
+        goto wait(for: 5cs) then goto work;
+    }
+}
+
+job SPINNER (priority: 9) {
+    state start () {
+        goto b();
+    }
+    state b () {
+        goto start();
+    }
+}
+";
+
+/// TICKER's start goes on into `work` and through its `goto` into `wait`, whose entry sleeps; its
+/// wakes go on round through `work` to the sleep again. SPINNER's states go round with no sleep,
+/// so its activation has no bound, though each segment has one.
+#[test]
+fn an_activation_goes_on_to_the_next_sleep_and_a_sleepless_one_has_no_bound() {
+    let c = compiled(TICKER);
+    let lir = c.lir().unwrap();
+    let at = |priority: u16| c.timing().unwrap().activations[lir.jobs.iter().position(|j| j.priority == priority).unwrap()];
+    let ticker = at(10);
+    let (start, work) = (segment(&c, "TICKER.start").wcet, segment(&c, "TICKER.work").wcet);
+    assert!(
+        ticker.start.unwrap().get() > start.get() + work.get() - 317,
+        "{ticker:?} {start:?} {work:?}"
+    );
+    assert!(ticker.wake.unwrap().get() > work.get() - 317, "{ticker:?} {work:?}");
+    assert_eq!(at(9).start, None);
+    assert!(segment(&c, "SPINNER.start").wcet > Mct::new(0));
+}

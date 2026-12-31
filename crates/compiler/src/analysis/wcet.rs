@@ -234,16 +234,67 @@ pub struct Timing {
     /// included (load.md 4, fix 3). A segment charges a yield only its way past the call, when
     /// `NEWJOB` is +0; the switch is the released job's.
     pub switch: Mct,
+    /// A select's walk, which [`Timing::switch`] includes: a switch carries it only once a select.
+    pub walk: Mct,
     /// Each job's longest run, in `Lir::jobs` order: the longest way from a switch point (where a
     /// segment starts, or past a yield) to the next (a yield's call, a sleep, a leave), crossing
     /// state entries, its dispatch before it included (load.md 8.3). `None` if a run can't be
     /// bounded.
     pub runs: Vec<Option<Mct>>,
+    /// Each job's longest activations, in `Lir::jobs` order.
+    pub activations: Vec<Activation>,
     pub jobs: usize,
     pub tasks: usize,
+    /// Whether a job interprets (`Quantity::Interpreting`).
+    pub interpreting: bool,
+}
+
+/// A job's longest activations (load.md 6): each from a release, its start or a wake, to its next
+/// sleep or end, the dispatch included. `None` where one can't be bounded: a way round with no
+/// sleep in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Activation {
+    pub start: Option<Mct>,
+    /// `0` if it never sleeps.
+    pub wake: Option<Mct>,
+}
+
+impl Default for Activation {
+    fn default() -> Self {
+        Activation {
+            start: Some(Mct::new(0)),
+            wake: Some(Mct::new(0)),
+        }
+    }
+}
+
+/// What a region of the graph is (`Analysis::bound_from`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// A state's segment or a task's run: to the next state's entry, a sleep or an end.
+    Segment,
+    /// A job's run (load.md 8.3): to a yield's call, a sleep or an end, into the next state.
+    Run,
+    /// A job's activation (load.md 6): to a sleep or an end, into the next state and on through
+    /// yields.
+    Activation,
 }
 
 impl Timing {
+    /// A cost at this program's jobs, tasks and timers, and whether a job interprets, as each
+    /// segment's calls are counted.
+    #[must_use]
+    pub fn at(&self, cost: &Cost) -> Mct {
+        let (jobs, tasks) = (self.jobs as u64, self.tasks as u64);
+        cost.at(|q| match q {
+            Quantity::Jobs => jobs,
+            Quantity::Tasks => tasks,
+            Quantity::Timers => jobs - 1 + tasks,
+            Quantity::Steps => STEPS,
+            Quantity::Interpreting => u64::from(self.interpreting),
+        })
+    }
+
     /// The segment that starts at `start`, of a state or a task's run.
     #[must_use]
     pub fn segment(&self, start: At) -> Option<&Segment> {
@@ -394,8 +445,8 @@ struct Analysis<'a> {
     interpreting: bool,
     errors: Vec<VerifyError>,
     mutation: Option<Mutation>,
-    /// Whether a region is a run (load.md 8.3), whose ends are switch points, not segment ends.
-    runs: bool,
+    /// What a region is: a segment, a run or an activation.
+    mode: Mode,
 }
 
 impl<'a> Analysis<'a> {
@@ -423,7 +474,7 @@ impl<'a> Analysis<'a> {
             interpreting: lir.jobs.iter().any(|j| lir.slot_words(j.row) == INTERP_SLOT_WORDS),
             errors,
             mutation: None,
-            runs: false,
+            mode: Mode::Segment,
         };
         let cost = interface.dispatch().clone();
         let at = a.at(&cost);
@@ -465,22 +516,25 @@ impl<'a> Analysis<'a> {
             let point = job.is_some_and(|j| j.resume.iter().any(|(_, label)| flow::entry_of(label) == instance));
             let how = if point { Start::Dispatched } else { Start::Arrived };
             starts.push((start, row));
-            let (segment, wakes) = self.segment(start, Root::Job(row), SegmentKind::State { job: row, how });
-            woken.extend(wakes.into_iter().map(|(n, s)| (n, s, row)));
+            let (segment, sleeps) = self.segment(start, Root::Job(row), SegmentKind::State { job: row, how });
+            woken.extend(sleeps.into_iter().map(|(n, s)| (n, s, row)));
             segments.extend(segment);
         }
+        // Where each sleep wakes, by row: where an activation starts, as a job's start does.
+        let mut wakes: Vec<(NodeId, Row)> = Vec::new();
         let mut seen = HashSet::new();
         while let Some((n, sleep, row)) = woken.pop() {
             if !seen.insert(n) {
                 continue;
             }
             starts.push((n, row));
+            wakes.push((n, row));
             let kind = SegmentKind::State {
                 job: row,
                 how: Start::Woken(sleep),
             };
-            let (segment, wakes) = self.segment(n, Root::Job(row), kind);
-            woken.extend(wakes.into_iter().map(|(n, s)| (n, s, row)));
+            let (segment, sleeps) = self.segment(n, Root::Job(row), kind);
+            woken.extend(sleeps.into_iter().map(|(n, s)| (n, s, row)));
             if let Some(segment) = segment {
                 // Each copy of the code a sleep wakes in is one place: the worst of them.
                 match segments
@@ -515,6 +569,7 @@ impl<'a> Analysis<'a> {
             segments.extend(segment);
         }
         let runs = self.runs(&starts);
+        let activations = self.activations(&wakes);
         let stretches = self.stretches();
         let calls = self.calls();
         let mut marks = self.marks(&segments, &stretches);
@@ -529,10 +584,17 @@ impl<'a> Analysis<'a> {
             marks,
             pieces,
             switch: self.switch(),
+            walk: if self.mutation == Some(Mutation::FreeSwitch) {
+                Mct::new(0)
+            } else {
+                self.select_walk()
+            },
             dispatch: self.dispatch.clone(),
             runs,
+            activations,
             jobs: self.lir.jobs.len(),
             tasks: self.lir.tasks.len(),
+            interpreting: self.interpreting,
         }
     }
 
@@ -703,7 +765,7 @@ impl<'a> Analysis<'a> {
         // A run that can't be bounded is `None`, not an error: segments are what must be. Each
         // run starts with the errors as they were, as `solve` gives up on any.
         let errors = self.errors.len();
-        self.runs = true;
+        self.mode = Mode::Run;
         let mut longest: BTreeMap<Row, Option<Mct>> = BTreeMap::new();
         let mut work: Vec<(NodeId, Row)> = starts.to_vec();
         let mut seen = HashSet::new();
@@ -718,11 +780,49 @@ impl<'a> Analysis<'a> {
             let worst = longest.entry(row).or_insert(Some(Mct::new(0)));
             *worst = worst.zip(run).map(|(a, b)| a.max(b));
         }
-        self.runs = false;
+        self.mode = Mode::Segment;
         self.lir
             .jobs
             .iter()
             .map(|j| longest.get(&j.row).copied().unwrap_or(Some(Mct::new(0))))
+            .collect()
+    }
+
+    /// Each job's longest activations ([`Timing::activations`]): from the start of its first
+    /// state, and from each place a sleep in its code wakes, to the next sleep or end. Like a run,
+    /// an activation goes on into the next state; unlike one, it goes on through a yield too.
+    fn activations(&mut self, wakes: &[(NodeId, Row)]) -> Vec<Activation> {
+        let errors = self.errors.len();
+        self.mode = Mode::Activation;
+        let mut longest: BTreeMap<Row, Activation> = BTreeMap::new();
+        let from = |a: &mut Self, n: NodeId, row: Row| {
+            let path = a.bound_from(n, Root::Job(row), &mut Vec::new()).map(|p| p.mct + a.dispatch.1);
+            a.errors.truncate(errors);
+            path
+        };
+        let starts: Vec<(NodeId, Row)> = self
+            .lir
+            .jobs
+            .iter()
+            .filter_map(|j| {
+                let (_, label) = j.resume.iter().next()?;
+                Some((*self.graph.roots.get(&flow::entry_of(label))?, j.row))
+            })
+            .collect();
+        for (n, row) in starts {
+            let start = from(self, n, row);
+            longest.entry(row).or_default().start = start;
+        }
+        for &(n, row) in wakes {
+            let wake = from(self, n, row);
+            let worst = &mut longest.entry(row).or_default().wake;
+            *worst = worst.zip(wake).map(|(a, b)| a.max(b));
+        }
+        self.mode = Mode::Segment;
+        self.lir
+            .jobs
+            .iter()
+            .map(|j| longest.get(&j.row).copied().unwrap_or_default())
             .collect()
     }
 
@@ -1034,13 +1134,13 @@ impl<'a> Analysis<'a> {
                 Behaviour::Sleeps(_) => ends_here(s, self.cost(s)),
                 Behaviour::DependsOnError(_) if !self.continues(root) => ends_here(s, self.cost(s)),
                 // A run ends at the call: the `TC` and its way on are the switch's.
-                Behaviour::Yields(_) if self.runs => out.push((None, Path::default())),
+                Behaviour::Yields(_) if self.mode == Mode::Run => out.push((None, Path::default())),
                 _ => {}
             }
         }
         // In a run, `CCS NEWJOB` finds a job released, and goes on to the yield's call, the next
         // word, not past it.
-        let switches = self.runs && self.insn(n) == (Op::Ccs, &Operand::Runtime(Symbol::Newjob));
+        let switches = self.mode == Mode::Run && self.insn(n) == (Op::Ccs, &Operand::Runtime(Symbol::Newjob));
         for &(v, e) in &self.graph.nodes[n].succ {
             if switches && e == Edge::Skip(2) {
                 continue;
@@ -1051,7 +1151,7 @@ impl<'a> Analysis<'a> {
                         woken.push((v, s));
                         continue;
                     }
-                    Some(Behaviour::Yields(_)) if self.runs => {
+                    Some(Behaviour::Yields(_)) if self.mode == Mode::Run => {
                         woken.push((v, s));
                         continue;
                     }
@@ -1061,7 +1161,7 @@ impl<'a> Analysis<'a> {
             }
             let path = base.clone().then(&self.edge(e));
             // A run goes on into the next state: only a switch point ends it.
-            let to = (!self.returns_from(root, n) && (self.runs || !self.sinks.contains(&v))).then_some(v);
+            let to = (!self.returns_from(root, n) && (self.mode != Mode::Segment || !self.sinks.contains(&v))).then_some(v);
             out.push((to, path));
         }
         out

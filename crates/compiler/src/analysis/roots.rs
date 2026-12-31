@@ -521,6 +521,12 @@ impl Roots {
         }
     }
 
+    /// The programs `writer`'s code names: the ones it may select.
+    #[must_use]
+    pub fn names(&self, writer: Writer) -> &BTreeSet<ProgramId> {
+        &self.named[self.slot(writer)]
+    }
+
     /// Whether `writer`'s code reads or stores to `global`.
     #[must_use]
     pub fn touches(&self, writer: Writer, global: GlobalId) -> bool {

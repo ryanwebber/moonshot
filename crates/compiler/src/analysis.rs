@@ -11,6 +11,7 @@
 pub mod aborts;
 pub mod budgets;
 pub mod effects;
+pub mod load;
 pub mod pushdown;
 pub mod ranges;
 pub mod roots;

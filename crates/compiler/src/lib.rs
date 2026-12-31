@@ -166,6 +166,7 @@ pub struct Compilation {
     frames: Option<Frames>,
     overlay_errors: Vec<String>,
     timing: Option<analysis::wcet::Timing>,
+    load: Option<analysis::load::Load>,
     timing_errors: Vec<String>,
     assembly: Option<String>,
     points: Vec<points::RestartPoint>,
@@ -298,6 +299,13 @@ impl Compilation {
         &self.timing_errors
     }
 
+    /// The load check's result, if WCET bounded the program and the build is one that flies (no
+    /// `--verify-analyses`, no `--poison`).
+    #[must_use]
+    pub fn load(&self) -> Option<&analysis::load::Load> {
+        self.load.as_ref()
+    }
+
     /// The LIR, if the compiler got as far as building it.
     #[must_use]
     pub fn lir(&self) -> Option<&Lir> {
@@ -335,6 +343,7 @@ impl Compilation {
             ),
             fixed,
             timing,
+            self.load.as_ref().map(|l| report::LoadSection::of(l, &self.interner)),
             trusted,
             &self.interner,
             &self.sources,
@@ -372,6 +381,7 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         frames: None,
         overlay_errors: Vec::new(),
         timing: None,
+        load: None,
         timing_errors: Vec::new(),
         assembly: None,
         points: Vec::new(),
@@ -647,6 +657,8 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
             if !options.verify_analyses && !options.poison {
                 let hir = c.hir.as_ref().expect("lowered from HIR");
                 analysis::budgets::check(hir, mir, &lir, &timing, &c.sources, &c.interner, &mut c.diagnostics);
+                let (facts, roots) = (c.facts.as_ref().expect("analysed"), c.roots.as_ref().expect("found"));
+                c.load = Some(analysis::load::check(hir, mir, facts, roots, &lir, &timing, &c.interner));
             }
             c.timing = Some(timing);
         }
