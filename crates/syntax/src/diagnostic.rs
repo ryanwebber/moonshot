@@ -136,6 +136,9 @@ codes! {
     /// The overlay verifier can't follow the code an `@asm` is in: a `TC SAVE` with no `CAF`
     /// of what it saves before it, say.
     AsmUnchecked = "E0307",
+    /// The code an `@asm` is in runs past the TC Trap's window with no instruction that sets its
+    /// flag, or with only such instructions.
+    AsmTcTrap = "E0308",
 
     // The analyses, and `once` and `commit`.
     // E0402-E0404 were an earlier once rule.

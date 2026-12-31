@@ -230,3 +230,29 @@ fn the_tables_must_fit_in_fixed_fixed() {
         "}
     );
 }
+
+/// The TC Trap (E0308): `CA` costs 2 mct and sets no flag, `XCH` 2 and sets it, so 206 of either
+/// in a row runs 412 mct, past the 410 a window allows; the `XCH`s run on into the first
+/// value's `XCH` before them and the exit's `TC` after. 205 `CA`s are 410, and compile.
+#[test]
+fn a_run_the_tc_trap_would_restart_on_is_refused() {
+    let asm = |insn: &str, n: usize| {
+        let line = format!("    @asm(effect: repeatable) {insn} (x);\n").repeat(n);
+        format!("state main () {{\n    var x: int = 1;\n{line}    $tests::exit_with(value: x);\n    done;\n}}\n")
+    };
+    assert_eq!(render(&asm("CA", 205)), "");
+    let first = |text: String| text.lines().take(8).collect::<Vec<_>>().join("\n");
+    assert_eq!(
+        first(render(&asm("CA", 206))),
+        indoc! {"
+            error[E0308]: the TC Trap would restart the program in the code this `@asm` is in
+             --> main.moon:3:5
+              |
+            3 |     @asm(effect: repeatable) CA (x);
+              |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this code
+              |
+              = note: the verifier found a run of 412 mct with no instruction that sets the TC Trap's flag (`TC`, `TCF`, `CS`, `DXCH`, `TS`, `XCH`), from item 3, past its 410
+              = note: yaAGC restarts the AGC when 5 ms pass with no `TC`-like instruction, or with only those; the limit is 410 mct either way"}
+    );
+    assert!(render(&asm("XCH", 206)).contains("found a run of 415 mct of only instructions that set the TC Trap's flag"));
+}

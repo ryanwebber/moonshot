@@ -609,6 +609,36 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         }
         c.overlay_errors = list;
     }
+    // And the TC Trap's: a run the trap would restart on is the `@asm`'s it's in (E0308), or a
+    // compiler bug.
+    if let Err(errors) = verify::tc_trap::check(&lir, interface::interface())
+        && options.mutation().is_none()
+    {
+        let Some(blamed) = asm_blamed(mir, &lir, &errors) else {
+            let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            panic!(
+                "compiler bug: the TC Trap would restart the program:\n  {}",
+                list.join("\n  ")
+            );
+        };
+        for (span, error) in blamed {
+            c.diagnostics.emit(
+                Diagnostic::error(
+                    Code::AsmTcTrap,
+                    "the TC Trap would restart the program in the code this `@asm` is in",
+                    span,
+                    "in this code",
+                )
+                .with_note(format!("the verifier found {}", error.what))
+                .with_note(format!(
+                    "yaAGC restarts the AGC when 5 ms pass with no `TC`-like instruction, or with only those; the limit is {} mct either way",
+                    verify::tc_trap::LIMIT
+                )),
+            );
+        }
+        c.lir = Some(lir);
+        return;
+    }
     // So does WCET: code it can't bound is the `@asm`'s it's in (E0306), or a compiler bug.
     match analysis::wcet::analyse(&lir, interface::interface(), options.wcet_mutation()) {
         Ok(timing) => {

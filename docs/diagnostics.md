@@ -74,6 +74,7 @@ the analyses.
 | E0305 | An `@asm` `TS` that can overflow (after an add, a call or a label), or a `CCS`, has an instruction to skip onto: what follows is the compiler's code, so the skip can land on data or inside a two-word instruction | `err_asm_skip` |
 | E0306 | WCET bounds every way through code an `@asm` is in: a call into the runtime goes on only by the way the interface declares for it, so a `TC SWRETURN`, which only `SAVE` comes back through, leaves the code with no end | `err_asm_unbounded` |
 | E0307 | The overlay verifier follows code an `@asm` is in as it follows the compiler's own: a `TC SAVE` must follow `CAF` of the routine's CADR or of a table, as a lowered save does; and code reads A, L or Q only where it has written them since the last yield, dispatch or restart, which keep none of them | `err_asm_unchecked`, `err_asm_register_at_entry`, `err_asm_register_across_yield` |
+| E0308 | The TC Trap restarts the AGC when a 5 ms window holds no instruction that sets its flag (`TC`, `TCF`, `CS`, `DXCH`, `TS`, `XCH`, and the one after a taken `BZF`), or only such instructions: no path through code an `@asm` is in may run more than 410 mct either way, nor loop with only one kind | `diagnostics::a_run_the_tc_trap_would_restart_on_is_refused` |
 | **Analyses** | | |
 | E0401 | No recursion, direct or mutual: each sub has one static workspace | `err_recursion`, `err_mutual_recursion` |
 | **Effects and `commit`** | | |

@@ -1071,16 +1071,17 @@ Each run is divided by `1 − background / 100`, as in 9.1.
 - the longest run with only `ExecutedTC` instructions. Lowered code has short ones: a loop of `CS`,
   `TS` and `TCF` is all of them.
 
-yaAGC sets `ExecutedTC` on the transient after a *taken* BZF or BZMF, and the verifier can't
-always tell which way the branch goes. So it counts the instruction after a BZF or BZMF that instruction as TC-family for the
-only-TC check, and as not TC-family for the no-TC check (round 3, S-15): each check takes the
-reading that makes its run longer.
+yaAGC sets `ExecutedTC` on the transient after a *taken* BZF or BZMF. The instruction graph marks
+a branch's two ways, so the verifier reads each instruction by how it was reached: past a taken
+BZF, anything but an extended instruction is TC-family; past a taken BZMF, only INHINT and RELINT
+(round 3, S-15, made exact in the commit).
 
-A new LIR verifier checks both on every program, from the op costs, through loops (a cycle in the
-control flow made only of `ExecutedTC` instructions fails at any length). costs.rs checks the
-runtime, the restart window's spin (5.2) among it, the same way. A violation is a compiler or
-runtime bug, not a diagnostic. In `@asm` the verifier's finding is E0307's family (timing 12): the
-block is refused.
+The verifier (`verify::tc_trap`) checks both on every program, from the op costs, through loops (a
+cycle in the control flow made only of one kind fails at any length). A call into the runtime ends
+a run of either kind. The runtime's own runs, the restart window's spin (5.2) among them, are
+checked by running: the harness runs yaAGC with the alarms on, so a trip is a restart that fails
+the test. A violation in the compiler's code is a compiler bug, not a diagnostic. In `@asm` it is
+E0308, beside E0306 and E0307: the block is refused.
 
 ## 10. The report
 
