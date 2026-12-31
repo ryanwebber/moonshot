@@ -287,15 +287,16 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &str) -> bool {
 
 /// TaskOverJob's case of [`the_overlay_s_rules_each_fail_a_program_broken`]. SAMPLE's ten
 /// temporaries reach past MAIN's count word: with fewer, the mutated layout may put them on the
-/// word `mix` keeps its return address in, and MAIN hangs instead of counting wrong.
+/// word `mix` keeps its return address in, and MAIN hangs instead of failing.
 #[test]
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
     // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries and
-    // MAIN's share words, and the word MAIN counts the bad calls in reads -1.
+    // MAIN's share words, MAIN's writes overflow SAMPLE's sums (alarm 3001), and its count never
+    // gets to the 60 that `check` waits for.
     overlay_case_fails(
         Mutation::TaskOverJob,
         "overlay_task_in_sub",
-        "TESTW0 = -1 (octal 77776), expected 0",
+        "TESTW1 = 0 (octal 00000), expected 60",
     );
 }
 
