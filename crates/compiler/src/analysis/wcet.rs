@@ -234,6 +234,11 @@ pub struct Timing {
     /// included (load.md 4, fix 3). A segment charges a yield only its way past the call, when
     /// `NEWJOB` is +0; the switch is the released job's.
     pub switch: Mct,
+    /// Each job's longest run, in `Lir::jobs` order: the longest way from a switch point (where a
+    /// segment starts, or past a yield) to the next (a yield's call, a sleep, a leave), crossing
+    /// state entries, its dispatch before it included (load.md 8.3). `None` if a run can't be
+    /// bounded.
+    pub runs: Vec<Option<Mct>>,
     pub jobs: usize,
     pub tasks: usize,
 }
@@ -389,6 +394,8 @@ struct Analysis<'a> {
     interpreting: bool,
     errors: Vec<VerifyError>,
     mutation: Option<Mutation>,
+    /// Whether a region is a run (load.md 8.3), whose ends are switch points, not segment ends.
+    runs: bool,
 }
 
 impl<'a> Analysis<'a> {
@@ -416,6 +423,7 @@ impl<'a> Analysis<'a> {
             interpreting: lir.jobs.iter().any(|j| lir.slot_words(j.row) == INTERP_SLOT_WORDS),
             errors,
             mutation: None,
+            runs: false,
         };
         let cost = interface.dispatch().clone();
         let at = a.at(&cost);
@@ -444,6 +452,8 @@ impl<'a> Analysis<'a> {
     fn run(&mut self) -> Timing {
         let mut segments: Vec<Segment> = Vec::new();
         let mut woken: Vec<(NodeId, Symbol, Row)> = Vec::new();
+        // Where each job's segments start, by row: where its runs start too.
+        let mut starts: Vec<(NodeId, Row)> = Vec::new();
         for (instance, body) in self.lir.instances.iter_enumerated() {
             let (BodyKind::State, Context::Job(row)) = (body.kind, body.context) else {
                 continue;
@@ -454,6 +464,7 @@ impl<'a> Analysis<'a> {
             let job = self.lir.jobs.iter().find(|j| j.row == row);
             let point = job.is_some_and(|j| j.resume.iter().any(|(_, label)| flow::entry_of(label) == instance));
             let how = if point { Start::Dispatched } else { Start::Arrived };
+            starts.push((start, row));
             let (segment, wakes) = self.segment(start, Root::Job(row), SegmentKind::State { job: row, how });
             woken.extend(wakes.into_iter().map(|(n, s)| (n, s, row)));
             segments.extend(segment);
@@ -463,6 +474,7 @@ impl<'a> Analysis<'a> {
             if !seen.insert(n) {
                 continue;
             }
+            starts.push((n, row));
             let kind = SegmentKind::State {
                 job: row,
                 how: Start::Woken(sleep),
@@ -502,6 +514,7 @@ impl<'a> Analysis<'a> {
             let (segment, _) = self.segment(start, Root::Sub(instance), SegmentKind::Sub);
             segments.extend(segment);
         }
+        let runs = self.runs(&starts);
         let stretches = self.stretches();
         let calls = self.calls();
         let mut marks = self.marks(&segments, &stretches);
@@ -517,6 +530,7 @@ impl<'a> Analysis<'a> {
             pieces,
             switch: self.switch(),
             dispatch: self.dispatch.clone(),
+            runs,
             jobs: self.lir.jobs.len(),
             tasks: self.lir.tasks.len(),
         }
@@ -680,6 +694,36 @@ impl<'a> Analysis<'a> {
         let cost = self.interface.call(Symbol::Tasknext).and_then(|c| c.behaviour.cost());
         let per = cost.iter().flat_map(|c| &c.terms).filter(|(q, _)| *q == Quantity::Steps);
         per.fold(Mct::new(0), |sum, &(_, m)| sum + m) * calls(steps)
+    }
+
+    /// Each job's longest run ([`Timing::runs`]), from `starts`, where its segments start. A run
+    /// ends at a yield's call, and the next starts past it, whether the yield switched or not: a
+    /// higher job released anywhere in a run waits at most until that run's end.
+    fn runs(&mut self, starts: &[(NodeId, Row)]) -> Vec<Option<Mct>> {
+        // A run that can't be bounded is `None`, not an error: segments are what must be. Each
+        // run starts with the errors as they were, as `solve` gives up on any.
+        let errors = self.errors.len();
+        self.runs = true;
+        let mut longest: BTreeMap<Row, Option<Mct>> = BTreeMap::new();
+        let mut work: Vec<(NodeId, Row)> = starts.to_vec();
+        let mut seen = HashSet::new();
+        while let Some((n, row)) = work.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            let mut next = Vec::new();
+            let run = self.bound_from(n, Root::Job(row), &mut next).map(|p| p.mct + self.dispatch.1);
+            self.errors.truncate(errors);
+            work.extend(next.into_iter().map(|(v, _)| (v, row)));
+            let worst = longest.entry(row).or_insert(Some(Mct::new(0)));
+            *worst = worst.zip(run).map(|(a, b)| a.max(b));
+        }
+        self.runs = false;
+        self.lir
+            .jobs
+            .iter()
+            .map(|j| longest.get(&j.row).copied().unwrap_or(Some(Mct::new(0))))
+            .collect()
     }
 
     /// The segment that starts at `start`, and where the sleeps in it wake.
@@ -989,13 +1033,25 @@ impl<'a> Analysis<'a> {
                 Behaviour::ReturnsOrLeaves { .. } => ends_here(s, self.leave_cost(s)),
                 Behaviour::Sleeps(_) => ends_here(s, self.cost(s)),
                 Behaviour::DependsOnError(_) if !self.continues(root) => ends_here(s, self.cost(s)),
+                // A run ends at the call: the `TC` and its way on are the switch's.
+                Behaviour::Yields(_) if self.runs => out.push((None, Path::default())),
                 _ => {}
             }
         }
+        // In a run, `CCS NEWJOB` finds a job released, and goes on to the yield's call, the next
+        // word, not past it.
+        let switches = self.runs && self.insn(n) == (Op::Ccs, &Operand::Runtime(Symbol::Newjob));
         for &(v, e) in &self.graph.nodes[n].succ {
+            if switches && e == Edge::Skip(2) {
+                continue;
+            }
             if let Edge::Call(s) = e {
                 match self.interface.call(s).map(|c| &c.behaviour) {
                     Some(Behaviour::Sleeps(_)) => {
+                        woken.push((v, s));
+                        continue;
+                    }
+                    Some(Behaviour::Yields(_)) if self.runs => {
                         woken.push((v, s));
                         continue;
                     }
@@ -1004,7 +1060,8 @@ impl<'a> Analysis<'a> {
                 }
             }
             let path = base.clone().then(&self.edge(e));
-            let to = (!self.returns_from(root, n) && !self.sinks.contains(&v)).then_some(v);
+            // A run goes on into the next state: only a switch point ends it.
+            let to = (!self.returns_from(root, n) && (self.runs || !self.sinks.contains(&v))).then_some(v);
             out.push((to, path));
         }
         out

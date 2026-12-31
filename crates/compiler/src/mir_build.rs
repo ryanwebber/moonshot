@@ -23,7 +23,7 @@ use crate::{
     },
     mir::{
         self, ArmOf, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, InPlace, LoopBound, LoopKind, Mir, Operand, Part,
-        Place, RequiresCheck, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator, VecArith,
+        Place, RequiresCheck, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator, VecArith, WaitFor,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types, VariantIdx},
@@ -210,6 +210,8 @@ struct Builder<'a> {
     guarded_else: Vec<(FnId, Span)>,
     /// Each loop built, as `Body.loops`.
     loops: Vec<LoopBound>,
+    /// Each `goto wait(for: d)` built, as `Body.waits`.
+    waits: Vec<WaitFor>,
 }
 
 #[expect(clippy::too_many_arguments, reason = "what one body is built from")]
@@ -244,6 +246,7 @@ fn build_body(
         else_ends: Vec::new(),
         guarded_else: Vec::new(),
         loops: Vec::new(),
+        waits: Vec::new(),
     };
     b.current = b.blocks.push(Block::new(f.body.end));
 
@@ -257,7 +260,7 @@ fn build_body(
         b.terminate(Terminator::Return { value: None, span: end });
     }
     let fall_off = b.current;
-    let (checks, else_ends, guarded_else, loops) = (b.checks, b.else_ends, b.guarded_else, b.loops);
+    let (checks, else_ends, guarded_else, loops, waits) = (b.checks, b.else_ends, b.guarded_else, b.loops, b.waits);
     let built = Built {
         locals: b.locals,
         site: b.ret,
@@ -283,6 +286,7 @@ fn build_body(
         slots: b.slots,
         blocks: b.blocks,
         loops,
+        waits,
         span: f.span,
     };
     let reachable = body.reachable();
@@ -719,7 +723,13 @@ impl Builder<'_> {
                 else_,
                 then,
             } => {
-                let mut args = self.args(*state, args);
+                let (mut args, gap) = match (self.hir.fns[*state].wait, args.as_slice()) {
+                    (Some(hir::Wait::For), [arg]) => {
+                        let (due, gap) = self.due(&arg.value);
+                        (vec![due], Some(gap))
+                    }
+                    _ => (self.args(*state, args), None),
+                };
                 // The save writes the parameters in turn, so it mustn't read one it may have
                 // written already: an argument that reads another of the target's parameters,
                 // its own in a `goto` to itself or one an arm reads in place, is copied first.
@@ -754,6 +764,14 @@ impl Builder<'_> {
                     .enumerate()
                     .filter(|&(i, _)| !self.guarded.contains(&(span, i)))
                     .collect();
+                if let Some(gap) = gap {
+                    // A wait has no `requires`, so its save ends this block.
+                    debug_assert!(target_fn.requires.is_empty());
+                    self.waits.push(WaitFor {
+                        block: self.current,
+                        gap,
+                    });
+                }
                 if checked.is_empty() {
                     if else_.is_some() && !target_fn.requires.is_empty() {
                         self.guarded_else.push((target, span));
@@ -1653,6 +1671,35 @@ impl Builder<'_> {
             .into_iter()
             .map(|v| v.expect("HIR checked every parameter is given"))
             .collect()
+    }
+
+    /// `goto wait(for: d)`'s argument, `$clock::now() + d` as `resolve` makes it: the due time,
+    /// and `d`, which stays as it is until the save.
+    fn due(&mut self, e: &hir::Expr) -> (Operand, Operand) {
+        let ExprKind::Binary {
+            op: ArithOp::Add,
+            mode: ArithMode::Wrap,
+            lhs,
+            rhs,
+        } = &e.kind
+        else {
+            unreachable!("resolve makes `for:` the due time");
+        };
+        // In the order `value` makes them, so the MIR is as for any other sum.
+        let due = self.temp(e.ty, e.span);
+        let now = self.value(lhs);
+        let gap = self.value(rhs);
+        self.push(Stmt::Assign {
+            dst: Place::Slot(due),
+            rv: Rvalue::Binary {
+                op: ArithOp::Add,
+                mode: ArithMode::Wrap,
+                l: now,
+                r: gap,
+            },
+            span: e.span,
+        });
+        (Operand::Slot(due), gap)
     }
 
     fn call(&mut self, dst: Option<SlotId>, e: &hir::Expr) {

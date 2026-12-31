@@ -567,7 +567,8 @@ So the gap between *the ticks that release* two activations is `d`. The time fro
 to the job actually running is release jitter (8). On a cycle, every sleep's gap is `d`. A first
 wake after a start has gap `d − 1 cs`, which 6.6 counts once per start.
 
-`d` is the `for:` argument's least value by range analysis, recorded on the `goto` when it lowers.
+`d` is the `for:` argument's least value by range analysis: MIR records each `goto wait(for: d)`'s
+`d` (`Body::waits`), and range analysis what it can be there (`Facts::waits`).
 It's known when that is at least 1 cs. `wait_until(time: t)`, a `for:` that can be under 1 cs, and
 a sleep in `@asm` have no gap the compiler knows.
 
@@ -791,8 +792,10 @@ Jobs switch only where one yields, sleeps or ends (`CHANG1`, `SLEEPJOB`, `ENDOFJ
 job level the scheduler is cooperative, and the compiler places the yields. So a released job first
 waits for the running lower job to reach its next switch point and take its switch. 5b adds one
 measure to `Timing`: per job, its **longest run**. That's the longest path between two switch
-points (a segment's start or a yield's return, up to a yield's call, a sleep or a leave), found
-like a segment with yields as ends.
+points (a segment's start or past a yield, up to a yield's call, a sleep or a leave), found
+like a segment with yields as ends. A run goes on through a `goto` into the next state, and counts
+the dispatch before it, which a released job may find under way. A run WCET
+can't bound is `None` there, and makes the responses it blocks `Unbounded`.
 
 For a job J and each of its releases a (its start and each wake), with work `C(a)` (the longest
 path from a to its next sleep or end, through yields at their no-switch cost):

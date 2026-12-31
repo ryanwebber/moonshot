@@ -188,6 +188,8 @@ struct BodyFacts {
     /// The one successor a branch can take.
     decided: IndexVec<BlockId, Option<BlockId>>,
     removed: HashSet<(Point, Check)>,
+    /// Each `goto wait(for: d)` some path reaches, by its block: what `d` can be there.
+    waits: Vec<(BlockId, Values)>,
 }
 
 impl Facts {
@@ -207,6 +209,13 @@ impl Facts {
     #[must_use]
     pub fn removed(&self, body: BodyId, point: Point, check: Check) -> bool {
         self.bodies[body].removed.contains(&(point, check))
+    }
+
+    /// What each `goto wait(for: d)` in `body` that some path reaches gives as `d`, by the block
+    /// that ends in it: the least is the sleep's gap (load.md 6.3).
+    #[must_use]
+    pub fn waits(&self, body: BodyId) -> &[(BlockId, Values)] {
+        &self.bodies[body].waits
     }
 
     /// Every check in the program, by body and point.
@@ -754,6 +763,7 @@ impl<'a> Analysis<'a> {
         // Whether a branch that could go either way goes to the block.
         let mut maybe: IndexVec<BlockId, bool> = blocks.iter().map(|_| false).collect();
         let mut removed = HashSet::new();
+        let mut waits = Vec::new();
         for (b, block) in blocks.iter_enumerated() {
             let Some(entry) = &self.entry[b] else { continue };
             let mut env = entry.clone();
@@ -773,6 +783,16 @@ impl<'a> Analysis<'a> {
                         outcome,
                     });
                 });
+            }
+            if let Some(w) = self.body.waits.iter().find(|w| w.block == b) {
+                let interval = self.operand(&env, w.gap);
+                waits.push((
+                    b,
+                    Values {
+                        ty: self.repr(w.gap),
+                        interval,
+                    },
+                ));
             }
             let edges = self.edges(&block.term, &env);
             let taken: Vec<BlockId> = edges.iter().filter(|(_, e)| e.is_some()).map(|(t, _)| *t).collect();
@@ -825,7 +845,12 @@ impl<'a> Analysis<'a> {
             }
         }
         checks.sort_by_key(|c| (c.body, c.point));
-        BodyFacts { live, decided, removed }
+        BodyFacts {
+            live,
+            decided,
+            removed,
+            waits,
+        }
     }
 }
 
@@ -969,5 +994,49 @@ pub fn warn_always_failing(facts: &Facts, diagnostics: &mut Diagnostics) {
             Diagnostic::warning(Code::CheckAlwaysFails, message, record.span, label)
                 .with_note("the check stays in, and raises its alarm each time it runs"),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use syntax::SourceMap;
+
+    use crate::{Compilation, Options, compile};
+
+    fn compiled(text: &str) -> Compilation {
+        let mut sources = SourceMap::new();
+        let entry = sources.add("main.moon", text);
+        compile(sources, entry, Options::default())
+    }
+
+    /// What each `goto wait(for: d)` in the body named `name` gives as `d`, as `lo..hi`.
+    fn waits(c: &Compilation, name: &str) -> Vec<String> {
+        let (mir, facts) = (c.mir.as_ref().expect("built"), c.facts.as_ref().expect("analysed"));
+        let (body, _) = mir
+            .bodies
+            .iter_enumerated()
+            .find(|(_, b)| c.interner.get(b.name) == name)
+            .unwrap_or_else(|| panic!("`{name}` is built"));
+        facts.waits(body).iter().map(|(_, v)| v.text()).collect()
+    }
+
+    #[test]
+    fn a_wait_records_the_least_its_gap_can_be() {
+        let c = compiled(
+            "type Gap = time in 2cs .. 7cs;\n\
+             state main () { goto pause(d: 2cs); }\n\
+             state pause (d: Gap) {\n\
+                 if d > 3cs { goto wait(for: 1cs + d) then goto pause(d: 2cs); }\n\
+                 goto wait(for: d) then goto pause(d: 7cs);\n\
+             }\n\
+             state fixed () { goto wait(for: 5cs) then goto fixed(); }\n\
+             state never (d: Gap) { if d > 7cs { goto wait(for: d) then goto never(d: 2cs); } done; }\n",
+        );
+        assert!(!c.diagnostics.has_errors(), "{:?}", c.diagnostics);
+        // A `time` is whole centiseconds, so past `d > 3cs`, `d` is 4cs or more.
+        assert_eq!(waits(&c, "pause"), ["5..8", "2..3"]);
+        assert_eq!(waits(&c, "fixed"), ["5"]);
+        // A `goto` no path reaches records nothing.
+        assert!(waits(&c, "never").is_empty());
     }
 }

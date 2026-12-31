@@ -645,3 +645,31 @@ sub noted() -> int {
     assert!(crate::asm_blamed(mir, lir, &[error("main")]).is_none());
     assert!(crate::asm_blamed(mir, lir, &[error("noted"), error("main")]).is_none());
 }
+
+/// WORKER's runs (load.md 8.3), each after the dispatch 317, end at the next yield's call and
+/// start past it: from the entry to its yield, `CCS` 2; on to the outer head's, `CAF; XCH` twice
+/// and `CCS`, 10; on to the inner head's, `CAF; XCH; TCF; CCS` 7; and the longest, from the inner
+/// head's on: `CAE; AD; TS` 6, overflowing onto `LIMIT` 13, `XCH` 2 and `CHKFAIL` 60, which ends
+/// the job. However often the loops go round, a run is one stretch between two yields.
+#[test]
+fn a_job_s_longest_run_is_from_one_yield_to_the_next() {
+    let worker = |c: &Compilation| {
+        let row = c.lir().unwrap().jobs.iter().position(|j| j.priority == 10).unwrap();
+        c.timing().unwrap().runs[row]
+    };
+    let c = compiled(NESTED);
+    assert_eq!(worker(&c), Some(Mct::new(317 + 6 + 13 + 2 + 60)));
+    assert!(segment(&c, "WORKER.start").wcet > Mct::new(317 + 81));
+    let more = compiled(&NESTED.replace("1..3", "1..30").replace("1..2", "1..20"));
+    assert_eq!(worker(&more), worker(&c));
+    assert!(segment(&more, "WORKER.start").wcet > segment(&c, "WORKER.start").wcet);
+}
+
+/// MAIN's run goes on through its `goto`'s save into `main`, which yields at its entry: a state's
+/// entry isn't a switch point.
+#[test]
+fn a_run_goes_on_into_the_next_state() {
+    let c = compiled(NESTED);
+    let (timing, main) = (c.timing().unwrap(), segment(&c, "MAIN.start"));
+    assert!(timing.runs[0].unwrap() > main.wcet, "{:?} {:?}", timing.runs, main.wcet);
+}

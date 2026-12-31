@@ -101,6 +101,13 @@ pub struct Program {
     pub span: Span,
 }
 
+/// A `goto wait(for: d)`: the block that ends in its save, and `d`, read where the block ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitFor {
+    pub block: BlockId,
+    pub gap: Operand,
+}
+
 /// A loop MIR building made, and how often it can go round: the record that yields and WCET read
 /// (proposal timing, 2.3). The verifier checks it against the blocks it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +187,8 @@ pub struct Body {
     pub blocks: IndexVec<BlockId, Block>,
     /// Each `for` and `while` in the body, which are its only loops (proposal timing, 2.3).
     pub loops: Vec<LoopBound>,
+    /// Each `goto wait(for: d)` in the body: its sleep's gap is `d`'s least value (load.md 6.3).
+    pub waits: Vec<WaitFor>,
     pub span: Span,
 }
 
