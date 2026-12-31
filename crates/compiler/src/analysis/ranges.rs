@@ -508,18 +508,11 @@ impl<'a> Analysis<'a> {
                     None => full,
                 }
             }
+            // Truncating the exact product never decreases as it grows, so the corners bound it.
             Rvalue::Mul { l, r } => {
-                let (wide, narrow) = if self.repr(r).precision == Precision::Single {
-                    (l, r)
-                } else {
-                    (r, l)
-                };
-                let (wide_ty, narrow_ty) = (self.repr(wide), self.repr(narrow));
-                let (w, n) = (self.operand(env, wide), self.operand(env, narrow));
-                let products = corners(w, n).map(|(w, n)| {
-                    let n = fixed(narrow_ty, n).as_sp().expect("a product has an sp operand");
-                    i64::from((fixed(wide_ty, w) * n).units())
-                });
+                let (l_ty, r_ty) = (self.repr(l), self.repr(r));
+                let (a, b) = (self.operand(env, l), self.operand(env, r));
+                let products = corners(a, b).map(|(a, b)| i64::from(fixed(l_ty, a).product(fixed(r_ty, b)).units()));
                 Interval::of(products).expect("there are corners")
             }
             Rvalue::Div { l, r, guard } => {

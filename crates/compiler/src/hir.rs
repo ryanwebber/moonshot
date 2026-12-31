@@ -2144,7 +2144,7 @@ impl Verifier<'_> {
                 let ((a, va), (b, vb)) = (lanes(lhs)?, lanes(rhs)?);
                 let single = |t: agc::arith::Ty| t.precision == Precision::Single;
                 let want = agc::arith::Ty::dp(Scale::product(a.scale, b.scale));
-                if !(single(a) || single(b)) || (va && vb) || self.lanes(e.ty) != Some((want, va || vb)) {
+                if (!(single(a) || single(b)) && (va || vb)) || (va && vb) || self.lanes(e.ty) != Some((want, va || vb)) {
                     return Err("`*` has the wrong types".to_string());
                 }
                 both(lhs, rhs)

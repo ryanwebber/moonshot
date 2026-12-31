@@ -439,6 +439,17 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
                 match item {
                     Item::Label(_) | Item::Fits => {}
                     Item::Data(_) | Item::Cadr(_) => needs.code += 1,
+                    Item::Interp(region) => {
+                        needs.code += region.words();
+                        for op in &region.ops {
+                            if let Operand::Const(k) = op.operand()
+                                && !needs.consts.contains(k)
+                                && runtime_constant(lir, *k).is_none()
+                            {
+                                needs.consts.push(*k);
+                            }
+                        }
+                    }
                     Item::Insn { op, operand, .. } => {
                         match transfer(item) {
                             // `EXTEND`/`DCA`/`DXCH FBANK`, and the pair.
@@ -787,6 +798,7 @@ fn code_words(items: &[Item]) -> u32 {
         .map(|item| match item {
             Item::Insn { op, .. } => insn_words(*op),
             Item::Data(_) | Item::Cadr(_) => 1,
+            Item::Interp(region) => region.words(),
             Item::Label(_) | Item::Fits => 0,
         })
         .sum::<u32>()

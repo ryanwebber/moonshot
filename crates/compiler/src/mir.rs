@@ -190,6 +190,17 @@ pub struct InPlace {
 }
 
 impl Body {
+    /// Whether `stmt` runs on the interpreter: a product of two `dp`s.
+    #[must_use]
+    pub fn interprets(&self, stmt: &Stmt, types: &Types) -> bool {
+        let double = |op: &Operand| match op {
+            Operand::Slot(s) => types.words(self.slots[*s].ty) == 2,
+            Operand::Part(p) => types.words(p.ty) == 2,
+            Operand::Const(c) => matches!(c.ty(), Ty::Num(n) if n.words() == 2),
+        };
+        matches!(stmt, Stmt::Assign { rv: Rvalue::Mul { l, r }, .. } if double(l) && double(r))
+    }
+
     /// The parameters' slots, in declaration order.
     pub fn params(&self) -> impl ExactSizeIterator<Item = SlotId> + use<> {
         (0..self.param_count as usize).map(SlotId::new)
@@ -515,8 +526,8 @@ pub enum Rvalue {
         l: Operand,
         r: Operand,
     },
-    /// The exact product, a `dp` at the sum of the scales (semantics 3.1). At least one operand
-    /// is an `sp`.
+    /// The product, a `dp` at the sum of the scales (semantics 3.1): exact, or truncated toward
+    /// zero when an operand is a `dp`. Two `dp`s multiply on the interpreter.
     Mul {
         l: Operand,
         r: Operand,
@@ -1342,9 +1353,6 @@ impl BodyVerifier<'_> {
             }
             Rvalue::Mul { l, r } => {
                 let (a, b) = (self.num(l)?, self.num(r)?);
-                if a.precision == Precision::Double && b.precision == Precision::Double {
-                    return Err("a product of two dps".to_string());
-                }
                 let scale = i32::from(a.scale.exponent()) + i32::from(b.scale.exponent());
                 if want
                     .num()

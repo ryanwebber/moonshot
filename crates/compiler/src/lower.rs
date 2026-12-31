@@ -39,8 +39,8 @@ use crate::{
     },
     hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, SiteIdx, TaskId},
     lir::{
-        self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Item, Job, Label, Lir, LirBody, Operand,
-        ProgramRow, Requested, ResumeTable, Row, SlotRef, SlotUse, Staging, TaskRow,
+        self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Interpretive, Item, Job, Label, Lir, LirBody,
+        Operand, ProgramRow, Region, Requested, ResumeTable, Row, SlotRef, SlotUse, Staging, TaskRow,
     },
     mir::{
         self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
@@ -1844,6 +1844,9 @@ impl<'a> Lowerer<'a> {
     /// product is added to the upper word's product with `DAS`: its words agree with it, so the
     /// sum does too. The lower word goes first, so `dst` may be the `dp`.
     fn mul(&mut self, l: &mir::Operand, r: &mir::Operand, dst: &Operand, span: Span) {
+        if self.is_double(l) && self.is_double(r) {
+            return self.mul_interpreted(l, r, dst, span);
+        }
         let (wide, sp) = if self.is_double(r) { (r, l) } else { (l, r) };
         let factor = self.word(sp, 0);
         if !self.is_double(wide) {
@@ -1866,6 +1869,41 @@ impl<'a> Lowerer<'a> {
         }
         self.emit(Op::Mp, factor, span);
         self.emit(Op::Das, dst.clone(), span);
+    }
+
+    /// `dp × dp` on the interpreter: `DLOAD l`, `DMP r`, `STORE`. `DMP` of agreeing words is the
+    /// product truncated toward zero, in agreeing words (agc::interp's tests), so it needs no
+    /// `AGREE` after.
+    fn mul_interpreted(&mut self, l: &mir::Operand, r: &mir::Operand, dst: &Operand, span: Span) {
+        let l = self.interpretive(l, 0, span);
+        let r = self.interpretive(r, 2, span);
+        let own = matches!(dst, Operand::Slot(at) if at.instance == self.instance);
+        let to = if own { dst.clone() } else { self.scratch(4, 6) };
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Intpret), span);
+        self.items.push(Item::Interp(Region {
+            ops: vec![Interpretive::Dload(l), Interpretive::Dmp(r), Interpretive::Store(to.clone())],
+        }));
+        if !own {
+            self.emit(Op::Dca, to, span);
+            self.emit(Op::Dxch, dst.clone(), span);
+        }
+    }
+
+    /// A `dp` operand for an interpretive op: a constant in the pool or a slot of this body's
+    /// frame, which the interpreter reaches by address; anything else (a `var`'s working copy, a
+    /// caller's slot an arm reads in place) copied first to scratch words `scratch` and on.
+    fn interpretive(&mut self, op: &mir::Operand, scratch: u8, span: Span) -> Operand {
+        let pair = self.pair(op);
+        match &pair {
+            Operand::Const(_) => pair,
+            Operand::Slot(at) if at.instance == self.instance => pair,
+            _ => {
+                let copy = self.scratch(scratch, scratch + 2);
+                self.emit(Op::Dca, pair, span);
+                self.emit(Op::Dxch, copy.clone(), span);
+                copy
+            }
+        }
     }
 
     /// `l / r` to an `sp` at `quotient`'s scale. `DV` divides two words by one, so the dividend

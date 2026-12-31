@@ -10,6 +10,9 @@
 //! (E0412) across roots. A loop left without a yield keeps every lower-priority job waiting
 //! while it runs, so each gets W0008, and the build report lists them.
 //!
+//! The interpreter may yield between any two of its ops, so interpretive code (`dp * dp`) can't
+//! be left without one as a loop can: in such a root it's an error there (E0922).
+//!
 //! When no other root can restart, a yield can't replay an action, and every loop has one.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +28,7 @@ use crate::{
     hir::{OnError, RuntimeState},
     mir::{BlockId, Body, BodyId, BodyKind, Mir, Stmt, Terminator},
     symbol::{Interner, Symbol},
+    types::Types,
 };
 
 /// Where each root's code yields.
@@ -59,7 +63,15 @@ impl Yields {
     }
 
     /// Places each root's yields, and reports each loop left without one (W0008).
-    pub fn find(mir: &Mir, facts: &Facts, roots: &Roots, interner: &Interner, diagnostics: &mut Diagnostics) -> Yields {
+    /// Reports interpretive code where a yield could replay an action, too (E0922).
+    pub fn find(
+        mir: &Mir,
+        types: &Types,
+        facts: &Facts,
+        roots: &Roots,
+        interner: &Interner,
+        diagnostics: &mut Diagnostics,
+    ) -> Yields {
         let restarts: Vec<bool> = (0..roots.jobs.len()).map(|r| can_restart(mir, facts, roots, r)).collect();
         let after: IndexVec<BodyId, IndexVec<BlockId, bool>> = mir
             .bodies
@@ -81,6 +93,19 @@ impl Yields {
             };
             let mut heads = BTreeSet::new();
             let mut quiet_loops = Vec::new();
+            for &id in bodies.iter().filter(|_| guarded) {
+                interpretive_after_action(mir, types, facts, id, quiet.contains(&id), &after[id], |span, action| {
+                    diagnostics.emit(after_commit(
+                        mir,
+                        roots,
+                        root,
+                        (quiet.contains(&id)).then_some(mir.bodies[id].name),
+                        interner,
+                        span,
+                        action,
+                    ));
+                });
+            }
             for &id in bodies {
                 let body = &mir.bodies[id];
                 for (head, span) in loop_heads(facts, id, body) {
@@ -186,6 +211,63 @@ fn quiet_subs(
     }
     debug_assert!(quiet.iter().all(|&id| mir.bodies[id].kind == BodyKind::Sub));
     quiet
+}
+
+/// Calls `found` with each interpretive statement of `id` that may run after an action, before
+/// the save or the return, and the first action in the body if it has one: every statement, if
+/// the body is a `quiet` sub.
+fn interpretive_after_action(
+    mir: &Mir,
+    types: &Types,
+    facts: &Facts,
+    id: BodyId,
+    quiet: bool,
+    after: &IndexVec<BlockId, bool>,
+    mut found: impl FnMut(Span, Option<Span>),
+) {
+    let body = &mir.bodies[id];
+    let live = || body.blocks.iter_enumerated().filter(|&(block, _)| facts.live(id, block));
+    let first = live().flat_map(|(_, b)| &b.stmts).find(|s| is_action(mir, s)).map(Stmt::span);
+    for (block, b) in live() {
+        let mut acted = quiet || after[block];
+        for stmt in &b.stmts {
+            if acted && body.interprets(stmt, types) {
+                found(stmt.span(), first);
+            }
+            acted |= is_action(mir, stmt);
+        }
+    }
+}
+
+/// E0922, for interpretive code in root `root` after an action, or in `in_sub`, a sub called
+/// there.
+fn after_commit(
+    mir: &Mir,
+    roots: &Roots,
+    root: usize,
+    in_sub: Option<Symbol>,
+    interner: &Interner,
+    span: Span,
+    action: Option<Span>,
+) -> Diagnostic {
+    let job = interner.get(mir.jobs[roots.jobs[root]].name);
+    let where_ = match in_sub {
+        Some(sub) => format!("`{}` is called after a committed action", interner.get(sub)),
+        None => "it may run after a committed action".to_string(),
+    };
+    let mut d = Diagnostic::error(
+        Code::InterpreterAfterCommit,
+        format!("`dp * dp` after a committed action in `{job}`"),
+        span,
+        "this runs on the interpreter, which may yield between any two ops",
+    );
+    if let Some(action) = action {
+        d = d.with_secondary(action, "committed here");
+    }
+    d.with_note(format!(
+        "{where_}, before the state saves: a restart another job made at a yield there would run the action again"
+    ))
+    .with_help("move the product before the action, or into the next state, or multiply by an `sp` (`b as sp<…>`)")
 }
 
 /// The heads of the loops in `body` that some path goes round, each with the loop statement.

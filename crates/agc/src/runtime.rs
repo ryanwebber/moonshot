@@ -84,6 +84,9 @@ pub enum Symbol {
     /// Selects the program of the row in A (runtime/sched/select.agc): a save routine's select.
     Selectp,
     Testend,
+    /// Luminary's interpreter, `TC INTPRET`: runs the interpretive code after the call up to its
+    /// `EXIT`, then the basic code after that.
+    Intpret,
     /// The fixed-bank register. `DXCH FBANK` is a transfer to another bank (`DTCF`): A and L,
     /// a bank and an address in its window, go to FBANK and Z, and the old ones come back in
     /// A and L.
@@ -98,7 +101,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 37] = [
+    pub const ALL: [Symbol; 38] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -135,6 +138,7 @@ impl Symbol {
         Symbol::Abtgo,
         Symbol::Selectp,
         Symbol::Testend,
+        Symbol::Intpret,
         Symbol::Fbank,
     ];
 
@@ -178,6 +182,7 @@ impl Symbol {
             Symbol::Abtgo => "ABTGO",
             Symbol::Selectp => "SELECTP",
             Symbol::Testend => "TESTEND",
+            Symbol::Intpret => "INTPRET",
             Symbol::Fbank => "FBANK",
         }
     }
@@ -189,10 +194,11 @@ impl Symbol {
 
     /// Whether `@asm` may name it. Not `FBANK`: the compiler places the code in banks, and makes
     /// each transfer between them far itself; a write to it from `@asm` would jump into another.
-    /// Not `RESUMEGO`, which only an `exit`'s dispatch may end in.
+    /// Not `RESUMEGO`, which only an `exit`'s dispatch may end in. Not `INTPRET`, whose
+    /// interpretive code `@asm` can't write.
     #[must_use]
     pub const fn in_asm(self) -> bool {
-        !matches!(self, Symbol::Fbank | Symbol::Resumego)
+        !matches!(self, Symbol::Fbank | Symbol::Resumego | Symbol::Intpret)
     }
 
     #[must_use]
@@ -259,7 +265,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [989, 345, 952, 809, 830];
+pub const RUNTIME_FIXED: [u32; 5] = [989, 345, 957, 815, 830];
 
 /// The banks a program's code goes in: 05 to 37, then what the runtime leaves of 04 and 01. Bank
 /// 00 is the interpreter's, 02 and 03 (fixed-fixed) the runtime's, and 40 to 43 need the

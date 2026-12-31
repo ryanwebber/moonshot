@@ -315,6 +315,24 @@ pub struct Job {
 }
 
 impl Lir {
+    /// The words `row`'s slot takes (docs/runtime.md, the job table): a job whose code calls the
+    /// interpreter keeps the rest of the core set and its interpreter work area there too.
+    #[must_use]
+    pub fn slot_words(&self, row: Row) -> u32 {
+        let interprets = self.instances.iter().any(|body| {
+            body.context == Context::Job(row)
+                && body.items.iter().any(|item| {
+                    matches!(item, Item::Insn { operand: Operand::Runtime(s), .. }
+                        if crate::interface::interface().call(*s).is_some_and(|c| c.interp))
+                })
+        });
+        if interprets {
+            crate::layout::INTERP_SLOT_WORDS
+        } else {
+            crate::layout::SLOT_WORDS
+        }
+    }
+
     /// The words each kind of request takes: a bit for each row of its table, 14 to a word, so a
     /// word is never negative; a select's one word.
     #[must_use]
@@ -478,11 +496,107 @@ pub enum Item {
     /// A word of an exit's table: the CADR of one of its save routines, which the `INDEX`ed
     /// `CAF` of the table's label loads for `TC SAVE`. The tables go after the code.
     Cadr(Label),
+    /// The interpretive code after a `TC INTPRET`, up to its `EXIT` ([`Region`]). It takes
+    /// words but nothing runs it as basic code: the call returns past it.
+    Interp(Region),
     /// Before a `TS`: the value it stores fits in a word, so it never takes its overflow skip.
     /// Range analysis proved it (an overflow guard it removed), or the code before can't
     /// overflow there, on any path into it. It takes no words; the overlay verifier trusts it
     /// (memory.md 4.3).
     Fits,
+}
+
+/// An interpretive region (docs/proposals/vectors-and-maths.md 5.2): the ops after a
+/// `TC INTPRET` that Luminary's interpreter runs on MPAC, then `EXIT` back to basic code. The
+/// call is what the passes see run: it reads the ops' operands and writes their stores, leaves A,
+/// L and Q and the interpreter's erasables (MPAC and the rest of the core set, the job's work
+/// area) undefined, and may yield to another job between any two ops (`DANZIG`'s `TCF CHANG2`).
+/// It comes back with the bank it was entered in, and the `EBANK` too (`INTEXIT`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    pub ops: Vec<Interpretive>,
+}
+
+/// An interpretive op. Each operand is the first word of a `dp` in erasable or in the constant
+/// pool of the region's bank, which the interpreter reaches by its address alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Interpretive {
+    /// `DLOAD`: a `dp` into MPAC, MPAC+2 cleared, `dp` mode.
+    Dload(Operand),
+    /// `DMP`: MPAC times a `dp` (`agc::interp::dmp`).
+    Dmp(Operand),
+    /// `STORE`: MPAC's `dp` into erasable.
+    Store(Operand),
+}
+
+impl Interpretive {
+    #[must_use]
+    pub fn operand(&self) -> &Operand {
+        match self {
+            Interpretive::Dload(x) | Interpretive::Dmp(x) | Interpretive::Store(x) => x,
+        }
+    }
+
+    /// Whether the op writes its operand rather than reading it.
+    #[must_use]
+    pub fn stores(&self) -> bool {
+        matches!(self, Interpretive::Store(_))
+    }
+
+    /// The op as the assembly names it.
+    #[must_use]
+    pub fn mnemonic(&self) -> &'static str {
+        match self {
+            Interpretive::Dload(_) => "DLOAD",
+            Interpretive::Dmp(_) => "DMP",
+            Interpretive::Store(_) => "STORE",
+        }
+    }
+
+    /// What the op costs, in MCT, at its worst (agc::interp::cost).
+    #[must_use]
+    pub fn cost(&self) -> u64 {
+        use agc::interp::cost;
+        match self {
+            Interpretive::Dload(_) => cost::DLOAD,
+            Interpretive::Dmp(_) => cost::DMP,
+            Interpretive::Store(_) => cost::STORE,
+        }
+    }
+}
+
+impl fmt::Display for Interpretive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.mnemonic(), self.operand())
+    }
+}
+
+impl Region {
+    /// What the ops cost, in MCT, past the call's own (an empty region's), not counting the
+    /// time other jobs run in it.
+    #[must_use]
+    pub fn cost(&self) -> u64 {
+        self.ops.iter().map(Interpretive::cost).sum()
+    }
+
+    /// The region's words: an op-pair word for each two ops that aren't stores, a word for
+    /// each store and each other operand, and the `EXIT`. `EXIT` is op code 0, which in a pair's
+    /// right half means no op, so it takes a pair word of its own.
+    #[must_use]
+    pub fn words(&self) -> u32 {
+        let mut words = 0;
+        let mut half = false;
+        for op in &self.ops {
+            if op.stores() {
+                words += 1;
+                half = false;
+            } else {
+                words += 1 + u32::from(!half);
+                half = !half;
+            }
+        }
+        words + 1
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -757,6 +871,12 @@ impl Lir {
                     Item::Cadr(routine) => {
                         let _ = writeln!(out, "    CADR {routine}");
                     }
+                    Item::Interp(region) => {
+                        for op in &region.ops {
+                            let _ = writeln!(out, "      {op}");
+                        }
+                        let _ = writeln!(out, "      EXIT");
+                    }
                     Item::Fits => {
                         let _ = writeln!(out, "    ; fits");
                     }
@@ -938,6 +1058,33 @@ impl Lir {
                 let fail = |what: String| VerifyError::new(Where::Lir(Some(whose)), what);
                 match item {
                     Item::Label(_) => {}
+                    // The interpreter runs in a job's work area, never in an interrupt; it reads a
+                    // `dp` by its address, so from a slot or the pool, and stores only to a slot.
+                    Item::Interp(region) => {
+                        if body.context == Context::Interrupt {
+                            errors.push(fail("interpretive code in the interrupt context".to_string()));
+                        }
+                        if !matches!(
+                            i.checked_sub(1).map(|p| &items[p]),
+                            Some(Item::Insn {
+                                op: Op::Tc,
+                                operand: Operand::Runtime(agc::runtime::Symbol::Intpret),
+                                ..
+                            })
+                        ) {
+                            errors.push(fail("interpretive code not after `TC INTPRET`".to_string()));
+                        }
+                        for op in &region.ops {
+                            let fits = match op.operand() {
+                                Operand::Slot(at) => at.instance == whose,
+                                Operand::Const(_) => !op.stores(),
+                                _ => false,
+                            };
+                            if !fits {
+                                errors.push(fail(format!("`{op}`, an operand the interpreter can't take")));
+                            }
+                        }
+                    }
                     Item::Fits => {
                         if !matches!(items.get(i + 1), Some(Item::Insn { op: Op::Ts, .. })) {
                             errors.push(fail("a claim that a sum fits, not before a `TS`".to_string()));
@@ -987,6 +1134,11 @@ impl Lir {
                     Item::Insn { op, operand, .. } => {
                         if !self.fits(*op, operand, &defined) {
                             errors.push(fail(format!("`{op} {operand}` is malformed")));
+                        }
+                        if *operand == Operand::Runtime(agc::runtime::Symbol::Intpret)
+                            && (*op != Op::Tc || !matches!(items.get(i + 1), Some(Item::Interp(_))))
+                        {
+                            errors.push(fail(format!("`{op} {operand}` without interpretive code after it")));
                         }
                         // A context's code sets and applies only its own requests.
                         if let Operand::Request { context, .. } | Operand::ArmDue { context, .. } = operand
@@ -1094,11 +1246,11 @@ impl Lir {
             // Interrupt code never yields (semantics 8.2): T3RUPT can't be left for a job.
             let yields = body.items.iter().any(|item| {
                 matches!(item, Item::Insn { operand: Operand::Runtime(s), .. }
-                    if matches!(s, Symbol::Chang1 | Symbol::Newjob | Symbol::Sleepjob | Symbol::Endofjob))
+                    if matches!(s, Symbol::Chang1 | Symbol::Newjob | Symbol::Sleepjob | Symbol::Endofjob | Symbol::Intpret))
             });
             if body.context == Context::Interrupt && yields {
                 errors.push(fail(
-                    "interrupt code yields: it reads `NEWJOB` or goes to `CHANG1`, `SLEEPJOB` or `ENDOFJOB`",
+                    "interrupt code yields: it reads `NEWJOB` or goes to `CHANG1`, `SLEEPJOB`, `ENDOFJOB` or `INTPRET`",
                 ));
             }
             for l in &body.loops {
@@ -1188,7 +1340,7 @@ fn in_save(items: &[Item]) -> bool {
         match item {
             Item::Label(label) => return matches!(label, Label::Save(..)),
             Item::Insn { op, operand, .. } if leaves(*op, operand) => return false,
-            Item::Insn { .. } | Item::Data(_) | Item::Cadr(_) | Item::Fits => {}
+            Item::Insn { .. } | Item::Data(_) | Item::Cadr(_) | Item::Interp(_) | Item::Fits => {}
         }
     }
     false
@@ -1202,7 +1354,7 @@ pub fn cost(items: &[Item]) -> u32 {
         .iter()
         .map(|item| match item {
             Item::Insn { op, .. } => op.cost(),
-            Item::Label(_) | Item::Data(_) | Item::Cadr(_) | Item::Fits => 0,
+            Item::Interp(_) | Item::Label(_) | Item::Data(_) | Item::Cadr(_) | Item::Fits => 0,
         })
         .sum()
 }

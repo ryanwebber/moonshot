@@ -380,7 +380,7 @@ fn transient(
                     op: Op::Tc,
                     operand: Operand::Runtime(symbol),
                     ..
-                } => matches!(symbol, Symbol::Chang1 | Symbol::Sleepjob),
+                } => matches!(symbol, Symbol::Chang1 | Symbol::Sleepjob | Symbol::Intpret),
                 _ => false,
             })
     };

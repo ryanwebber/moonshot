@@ -1,0 +1,21 @@
+error[E0922]: `dp * dp` after a committed action in `FIRE`
+  --> tests/programs/err_dp_times_dp_after_commit.moon:12:21
+   |
+11 |         commit pulse();
+   |         -------------- committed here
+12 |         let after = a * a;
+   |                     ^^^^^ this runs on the interpreter, which may yield between any two ops
+   |
+   = note: it may run after a committed action, before the state saves: a restart another job made at a yield there would run the action again
+   = help: move the product before the action, or into the next state, or multiply by an `sp` (`b as sp<…>`)
+
+error[E0922]: `dp * dp` after a committed action in `FIRE`
+  --> tests/programs/err_dp_times_dp_after_commit.moon:23:16
+   |
+23 |         return x * x;
+   |                ^^^^^ this runs on the interpreter, which may yield between any two ops
+   |
+   = note: `FIRE.square` is called after a committed action, before the state saves: a restart another job made at a yield there would run the action again
+   = help: move the product before the action, or into the next state, or multiply by an `sp` (`b as sp<…>`)
+
+error: could not compile: 2 errors

@@ -8,7 +8,7 @@
 // at B9, `dp<B24>` is two words scaled at B24. The compiler then does the shifting Luminary
 // did by hand, and refuses arithmetic whose scales don't work.
 //
-// This program advances the LM's altitude through one 2-second guidance cycle.
+// This program advances the LM's altitude through one 2-second guidance cycle, then halves it.
 
 type Altitude = dp<B24, m>;     // two words, SCALED AT B24: +-16,777 km in steps of 1/16 m
 type Rate     = sp<B9, m/s>;    // one word, SCALED AT B9: +-512 m/s in steps of 1/32 m/s
@@ -46,6 +46,14 @@ state main () {
     // 1210 m / 23.25 m/s is 52.04 s, and a quotient drops its bits towards zero.
     if t_go != 52.0s {
         alarm(0o1);
+    }
+    // A dp times a dp is too long for basic code: it runs on the interpreter, Luminary's DMP,
+    // which keeps the top two words of the product, truncated toward zero. A job that does this
+    // gets a bigger slot for the interpreter's state.
+    let half: dp<B1> = 0.5;
+    let h_half = h1 * half;            // a dp<B25, m>
+    if h_half != 605.0m {
+        alarm(0o2);
     }
     let metres = (h1 as sp<B14, m>) as int;
     $tests::exit_with(value: metres);

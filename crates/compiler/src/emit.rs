@@ -10,7 +10,7 @@ use crate::{
     analysis::wcet::{At, MarkId, Timing},
     banks::{Bank, Placement, Unit},
     hir::GlobalId,
-    layout::{FRAMES, Layout, SLOT_WORDS, TASK_WORDS, pool_label, pool_label_of},
+    layout::{FRAMES, Layout, TASK_WORDS, pool_label, pool_label_of},
     lir::{
         self, Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer,
         words_text,
@@ -125,7 +125,11 @@ pub fn emit(
         line(
             &mut job_words,
             Some(&format!("SLOT{row:04}")),
-            &format!("{}\t\t# {}'S SLOT", erase(SLOT_WORDS as usize), interner.get(job.name)),
+            &format!(
+                "{}\t\t# {}'S SLOT",
+                erase(lir.slot_words(job.row) as usize),
+                interner.get(job.name)
+            ),
         );
     }
     for task in &lir.tasks {
@@ -182,7 +186,7 @@ pub fn emit(
         line(&mut job_tables, None, &format!("ADRES\tSLOT{row:04}"));
         line(&mut job_tables, None, &format!("DEC\t{}", job.resume.count()));
         line(&mut job_tables, None, &format!("CADR\tR{row:04}"));
-        line(&mut job_tables, None, &format!("DEC\t{SLOT_WORDS}"));
+        line(&mut job_tables, None, &format!("DEC\t{}", lir.slot_words(job.row)));
     }
     // Each row's `on_error`, for CHKFAIL: 0 abort, 1 continue, 2 restart.
     for job in &lir.jobs {
@@ -600,6 +604,7 @@ impl Emitter<'_> {
                     }
                     line(out, label.take().as_deref(), &text);
                 }
+                Item::Interp(region) => self.region(out, region),
                 Item::Data(word) => {
                     self.data_mark(out, instance, at);
                     line(out, label.take().as_deref(), &format!("OCT\t{:05o}", word.bits()));
@@ -615,6 +620,38 @@ impl Emitter<'_> {
             // A label with nothing after it still has to mark the place.
             line(out, Some(&label), Op::Noop.mnemonic());
         }
+    }
+
+    /// A region's interpretive code, after its `TC INTPRET`: each two ops that aren't stores in a
+    /// pair word with their addresses after it, a store's address in its own word, and `EXIT`
+    /// (yaYUL encodes the words; [`Region::words`](crate::lir::Region::words) counts them).
+    fn region(&self, out: &mut String, region: &crate::lir::Region) {
+        use crate::lir::Interpretive;
+        let name = Interpretive::mnemonic;
+        let mut pending: Vec<&Interpretive> = Vec::new();
+        let flush = |out: &mut String, pending: &mut Vec<&Interpretive>| {
+            if pending.is_empty() {
+                return;
+            }
+            let ops: Vec<&str> = pending.iter().map(|op| name(op)).collect();
+            line(out, None, &ops.join("\t"));
+            for op in pending.drain(..) {
+                line(out, None, &format!("\t{}", self.operand(op.operand())));
+            }
+        };
+        for op in &region.ops {
+            if op.stores() {
+                flush(out, &mut pending);
+                line(out, None, &format!("{}\t{}", name(op), self.operand(op.operand())));
+            } else {
+                pending.push(op);
+                if pending.len() == 2 {
+                    flush(out, &mut pending);
+                }
+            }
+        }
+        flush(out, &mut pending);
+        line(out, None, "EXIT");
     }
 
     /// A mark on a data word, which only [`Mutation::EarlyReturnMark`](crate::analysis::wcet::Mutation)

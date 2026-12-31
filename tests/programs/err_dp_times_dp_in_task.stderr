@@ -1,0 +1,19 @@
+error[E0921]: `dp * dp` in code a task reaches
+ --> tests/programs/err_dp_times_dp_in_task.moon:6:12
+  |
+6 |     return x * x;
+  |            ^^^^^ this runs on the interpreter, and `square` is reached from a task's `run`
+  |
+  = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+  = help: multiply by an `sp` (`b as sp<…>`), or compute the product in a job and publish it through a `var`
+
+error[E0921]: `dp * dp` in code a task reaches
+  --> tests/programs/err_dp_times_dp_in_task.moon:14:17
+   |
+14 |         let e = a * a;
+   |                 ^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
+   |
+   = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+   = help: multiply by an `sp` (`b as sp<…>`), or compute the product in a job and publish it through a `var`
+
+error: could not compile: 2 errors

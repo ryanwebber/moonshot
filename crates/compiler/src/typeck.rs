@@ -1510,19 +1510,6 @@ impl Checker<'_> {
         if (va && a.repr.precision == Precision::Double) || (vb && b.repr.precision == Precision::Double) {
             return error_expr(self.vec_dp("*", span), span);
         }
-        if a.repr.precision == Precision::Double && b.repr.precision == Precision::Double {
-            let reported = self.error(
-                Diagnostic::error(
-                    Code::Unsupported,
-                    "`dp` times `dp` isn't supported yet",
-                    span,
-                    "not supported yet",
-                )
-                .with_note("it's the interpreter's `DMP` (semantics 3.4)")
-                .with_help("convert one side to an `sp` with `as`"),
-            );
-            return error_expr(reported, span);
-        }
         let k = i64::from(a.repr.scale.exponent()) + i64::from(b.repr.scale.exponent());
         let Some(scale) = scale_in_range(k) else {
             let reported = self.error(scale_out_of_range(

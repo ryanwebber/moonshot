@@ -60,7 +60,7 @@ pub enum Expr {
     Abs(Box<Expr>),
     Add(Box<Expr>, Box<Expr>, Overflow),
     Sub(Box<Expr>, Box<Expr>, Overflow),
-    /// `a * b`, with `b` single precision.
+    /// `a * b`: with `b` single precision, basic code; with both double, the interpreter's `DMP`.
     Mul(Box<Expr>, Box<Expr>),
     /// `(a / b) as sp<Bk>`, with `b` single precision.
     Div {
@@ -103,8 +103,8 @@ impl Evaluation {
 impl Expr {
     /// The model's answer, given the variables' values.
     ///
-    /// Panics if the expression doesn't type-check (a double-precision divisor or multiplier),
-    /// which the generator never builds.
+    /// Panics if the expression doesn't type-check (a double-precision divisor), which the
+    /// generator never builds.
     pub fn evaluate(&self, vars: &[Fixed]) -> Evaluation {
         let mut faults = Vec::new();
         let value = self.eval(vars, &mut faults);
@@ -130,7 +130,7 @@ impl Expr {
             }
             Expr::Mul(a, b) => {
                 let (a, b) = (a.eval(vars, faults), b.eval(vars, faults));
-                a * b.as_sp().expect("a multiplier is single precision")
+                a.product(b)
             }
             Expr::Div {
                 dividend,
@@ -574,7 +574,8 @@ impl Generator<'_> {
             9 => self.clamp(below, sp),
             _ => {
                 let a = self.expr(below, false);
-                let b = self.expr(below, true);
+                let sp = !self.rng.one_in(3);
+                let b = self.expr(below, sp);
                 Expr::Mul(Box::new(a), Box::new(b))
             }
         }
@@ -821,12 +822,12 @@ mod tests {
         assert_eq!(e.evaluate(&vars).checked(), Ok(Fixed::zero(Ty::sp(Scale::new(0)))));
     }
 
-    /// Over many seeds, every kind of expression and every failure comes up, and most
-    /// expressions pass: a generator that only made failures would test only the checks. Each
+    /// Over many seeds, every kind of expression (`dp * dp` apart from `dp * sp`) and every failure
+    /// comes up, and most expressions pass: a generator that only made failures would test only the checks. Each
     /// comparison comes out both ways, and some compare equal values.
     #[test]
     fn programs_cover_the_arithmetic() {
-        let mut kinds = [0usize; 9];
+        let mut kinds = [0usize; 10];
         let mut faults = [0usize; 4];
         // For each comparison, how often it fails and holds; how many compare equal values, and
         // how many an `sp` with a `dp`.
@@ -836,13 +837,14 @@ mod tests {
         let mut total = 0;
         for seed in 0..200 {
             let program = Program::generate(seed, Shape::default());
+            let is_dp = |e: &Expr| e.evaluate(program.vars()).value.ty().precision == Precision::Double;
             for case in &program.cases {
                 total += 1;
                 match &case.test {
-                    Test::Value(expr) => count_kinds(expr, &mut kinds),
+                    Test::Value(expr) => count_kinds(expr, &mut kinds, &is_dp),
                     Test::Compare(op, lhs, rhs) => {
-                        count_kinds(lhs, &mut kinds);
-                        count_kinds(rhs, &mut kinds);
+                        count_kinds(lhs, &mut kinds, &is_dp);
+                        count_kinds(rhs, &mut kinds, &is_dp);
                         let (a, b) = (lhs.evaluate(program.vars()).value, rhs.evaluate(program.vars()).value);
                         let index = CmpOp::ALL.iter().position(|o| o == op).unwrap();
                         let holds = case.expected.value.units() == 1;
@@ -868,13 +870,14 @@ mod tests {
         assert!((0.5..0.9).contains(&share), "{passing} of {total} pass");
     }
 
-    fn count_kinds(e: &Expr, kinds: &mut [usize; 9]) {
+    fn count_kinds(e: &Expr, kinds: &mut [usize; 10], is_dp: &impl Fn(&Expr) -> bool) {
         let (kind, children): (usize, Vec<&Expr>) = match e {
             Expr::Var(_) => (0, vec![]),
             Expr::Neg(a) => (1, vec![a]),
             Expr::Abs(a) => (2, vec![a]),
             Expr::Add(a, b, _) => (3, vec![a, b]),
             Expr::Sub(a, b, _) => (4, vec![a, b]),
+            Expr::Mul(a, b) if is_dp(b) => (9, vec![a, b]),
             Expr::Mul(a, b) => (5, vec![a, b]),
             Expr::Div { dividend, divisor, .. } => (6, vec![dividend, divisor]),
             Expr::Convert(a, ..) => (7, vec![a]),
@@ -882,7 +885,7 @@ mod tests {
         };
         kinds[kind] += 1;
         for child in children {
-            count_kinds(child, kinds);
+            count_kinds(child, kinds, is_dp);
         }
     }
 }

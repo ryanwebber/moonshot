@@ -45,6 +45,10 @@ enum Probe {
     Entry(Symbol),
     /// The scheduler, from its last arrival at `CHANJOB` to the job's next instruction.
     Dispatch,
+    /// Interpretive code with these ops (`lir::Interpretive`'s mnemonics), from the `TC INTPRET`
+    /// to the instruction after its `EXIT`: an empty region's cost and each op's
+    /// (`agc::interp::cost`).
+    Region(&'static [&'static str]),
 }
 
 /// A timer entry: a job's wake entry, in its slot, or a task's entry.
@@ -391,6 +395,17 @@ impl Gen {
         self.line(&back, "NOOP", "");
     }
 
+    /// Interpretive code, `lines` up to its `EXIT`, measured as a region of `ops`.
+    fn region(&mut self, ops: &'static [&'static str], variant: &'static str, lines: &[String]) {
+        let back = self.label();
+        let from = self.span(Probe::Region(ops), variant, &back, &[]);
+        self.line(&from, "TC", Symbol::Intpret.name());
+        for line in lines {
+            self.op("", line);
+        }
+        self.line(&back, "NOOP", "");
+    }
+
     fn jobs_ready(&mut self, word: &str) {
         for row in 2..=self.size.jobs {
             self.op("CAF", word);
@@ -705,6 +720,57 @@ fn scenarios(g: &mut Gen) {
         g.relint();
     }
 
+    // The interpreter: an empty region, then the regions the compiler emits, on operands in
+    // unswitched erasable (IVA, IVB), in switched erasable (ISA, ISB, in E4) and in fixed, of each
+    // sign and with a lower word of 0 (DMPSUB's branches), storing to each erasable.
+    g.quiet();
+    g.call(Symbol::Intpret, "empty", &["EXIT".into()], &[]);
+    let values: [(&'static str, Dp, Dp); 4] = [
+        ("+ +", (5000, 7000), (3000, 9000)),
+        ("+ -", (5000, 7000), (-3000, -9000)),
+        ("- -", (-5000, -7000), (-3000, -9000)),
+        ("lower 0", (5000, 0), (3000, 0)),
+    ];
+    for (variant, a, b) in values {
+        g.quiet();
+        g.room(30);
+        g.al(a);
+        g.op("DXCH", "IVA");
+        g.al(b);
+        g.op("DXCH", "IVB");
+        g.op("TC", Symbol::Intpret.name());
+        for line in ["DLOAD", "IVA", "STORE\tISA", "DLOAD", "IVB", "STORE\tISB", "EXIT"] {
+            g.op("", line);
+        }
+        let (fa, fb) = (g.dp(a), g.dp(b));
+        for (place, x, y) in [
+            ("e e", "IVA", "IVB"),
+            ("e f", "IVA", fb.as_str()),
+            ("f e", fa.as_str(), "IVB"),
+            ("f f", fa.as_str(), fb.as_str()),
+            ("s s", "ISA", "ISB"),
+            ("s e", "ISA", "IVB"),
+        ] {
+            g.room(40);
+            let variant: &'static str = Box::leak(format!("{variant}, {place}").into_boxed_str());
+            let (x, y) = (x.to_string(), y.to_string());
+            g.region(&["DLOAD"], variant, &["DLOAD".into(), x.clone(), "EXIT".into()]);
+            for out in ["IOUT", "ISOUT"] {
+                let store = format!("STORE\t{out}");
+                g.region(
+                    &["DLOAD", "STORE"],
+                    variant,
+                    &["DLOAD".into(), x.clone(), store.clone(), "EXIT".into()],
+                );
+                g.region(
+                    &["DLOAD", "DMP", "STORE"],
+                    variant,
+                    &["DLOAD\tDMP".into(), x.clone(), y.clone(), store, "EXIT".into()],
+                );
+            }
+        }
+    }
+
     // The end, with the list empty: the program ends.
     g.op("INHINT", "");
     g.clean();
@@ -713,6 +779,12 @@ fn scenarios(g: &mut Gen) {
     let from = g.span(Probe::Leave(Symbol::Endofjob), "", "CHANJOB", &[]);
     g.line(&from, "TC", "ENDOFJOB");
     g.end_bank();
+}
+
+/// MAIN, the first row, interprets, so its slot has the interpreter's work area; the others' are
+/// a basic-code job's.
+fn slot_words(row: usize) -> usize {
+    if row == 1 { 59 } else { 6 }
 }
 
 /// The measuring program at `size`: the template, filled as `compiler::emit` fills it.
@@ -730,12 +802,22 @@ fn program(size: Size) -> (String, Vec<Span>) {
     writeln!(words, "JSAVE\t\t{}", erase(jobs + 1)).unwrap();
     writeln!(words, "JCOUNT\t\t{}", erase(jobs)).unwrap();
     for row in 1..=jobs {
-        writeln!(words, "SLOT{row:04}\t{}", erase(6)).unwrap();
+        writeln!(words, "SLOT{row:04}\t{}", erase(slot_words(row))).unwrap();
     }
     for row in 1..=tasks {
         writeln!(words, "TSK{row:04}\t\t{}", erase(5)).unwrap();
     }
-    for (name, n) in [("STEP", 1), ("WDUE", 2), ("WARM", 1), ("WENT", 1), ("WQ", 1), ("CLNQ", 1)] {
+    for (name, n) in [
+        ("STEP", 1),
+        ("IVA", 2),
+        ("IVB", 2),
+        ("IOUT", 2),
+        ("WDUE", 2),
+        ("WARM", 1),
+        ("WENT", 1),
+        ("WQ", 1),
+        ("CLNQ", 1),
+    ] {
         writeln!(words, "{name}\t\t{}", erase(n)).unwrap();
     }
 
@@ -744,7 +826,8 @@ fn program(size: Size) -> (String, Vec<Span>) {
         let (points, table) = if row == 1 { (2, "R0001") } else { (1, "ROTHER") };
         writeln!(
             tables,
-            "\t\tDEC\t20\n\t\tADRES\tSLOT{row:04}\n\t\tDEC\t{points}\n\t\tCADR\t{table}\n\t\tDEC\t6"
+            "\t\tDEC\t20\n\t\tADRES\tSLOT{row:04}\n\t\tDEC\t{points}\n\t\tCADR\t{table}\n\t\tDEC\t{}",
+            slot_words(row)
         )
         .unwrap();
     }
@@ -788,7 +871,10 @@ fn program(size: Size) -> (String, Vec<Span>) {
         .replace("{ntasks}", &tasks.to_string())
         .replace("{nprogs}", "3")
         .replace("{job_words}", &words)
-        .replace("{data}", "")
+        .replace(
+            "{data}",
+            "\n\t\tSETLOC\t2000\nISA\t\tERASE\t+1\nISB\t\tERASE\t+1\nISOUT\t\tERASE\t+1\n",
+        )
         .replace("{job_tables}", &tables)
         .replace("{code}", &g.code);
     (source, g.spans)
@@ -981,6 +1067,19 @@ fn declared(probe: Probe) -> Cost {
     let interface = interface();
     if probe == Probe::Dispatch {
         return interface.dispatch().clone();
+    }
+    if let Probe::Region(ops) = probe {
+        let ops: u64 = ops
+            .iter()
+            .map(|&op| match op {
+                "DLOAD" => agc::interp::cost::DLOAD,
+                "DMP" => agc::interp::cost::DMP,
+                "STORE" => agc::interp::cost::STORE,
+                _ => unreachable!("{op}"),
+            })
+            .sum();
+        let empty = declared(Probe::Call(Symbol::Intpret));
+        return Cost::fixed(Mct::new(empty.base.get() + ops));
     }
     let (Probe::Call(symbol) | Probe::Leave(symbol) | Probe::Entry(symbol)) = probe else {
         unreachable!()

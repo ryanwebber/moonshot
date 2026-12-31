@@ -214,7 +214,7 @@ extern fn $runtime::save(routine: Cadr, row: int) {
 }
 
 extern path dispatch {
-    cost: 134mct + 60mct * jobs,
+    cost: 201mct + 60mct * jobs,
 }
 ```
 
@@ -241,7 +241,7 @@ The fields, each given at most once:
 | `label` | a name | always | The routine's label, an `agc::runtime::Symbol` of code. Every such symbol has exactly one entry. |
 | `cost` | `Nmct`, or a sum of terms such as `31mct + 24mct * jobs`; `{ ret: Nmct, leave: Nmct }` for one that returns or leaves | unless it leaves | The worst cost in memory cycles from the calling `TC`: to the instruction after the calling sequence when it returns, to the entry when it continues to one, to `CHANJOB` when it yields, sleeps or leaves the job. A term may grow with `jobs`, `tasks` or `timers` (entries on the timer list, each job's wake and each task's entry), and one may be a square (`2mct * jobs * jobs`). `OWNWORD` has one of each way on. An entry that leaves to a task's end, an abort, a restart or the exit has none: the timing analysis follows nothing past it. |
 | `contexts` | `any`, or a list of `job`, `interrupt`, `pinball`, `restart` | always | Semantics 8.4: where it may be called. |
-| `interp` | no value | no | It uses the interpreter, and so needs a VAC area. None does yet. |
+| `interp` | no value | no | It uses the interpreter, so a job that calls it gets a 59-word slot, with the interpreter's state and work area: `INTPRET`. |
 | `interrupts` | `any`, `inhibited`, `inhibits`, `releases` | if it returns | Section 4: `inhibited` means the caller must hold `INHINT` and gets it back; `inhibits`, that it returns inhibited however it was called; `releases`, that it returns, or goes on to its entry, with interrupts enabled (`RESUMEGO`). |
 | `pass` | `{ param: place, … }` | if it has parameters | Where each argument goes: `A`, `L`, `AL` (a double in A and L), `inline` (one word after the `TC`) or `inline2` (two, a `2CADR`). Inline words follow the `TC` in the order the parameters are written. |
 | `result` | `A`, `AL` | if it returns a value | Where the result comes back. |

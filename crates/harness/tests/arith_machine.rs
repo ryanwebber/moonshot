@@ -1,5 +1,6 @@
 //! `agc::arith::machine` against yaAGC: each arithmetic instruction on random operands, with
-//! every register and word it leaves compared bit for bit.
+//! every register and word it leaves compared bit for bit. And `agc::interp`'s routines, which
+//! are built on it: each runs the runtime's own code, taken from runtime/luminary.
 //!
 //! The model is the compiler's constant folder and the differential tests' oracle, so a bug in
 //! it could hide in both. This test is what guards against that (architecture section 10).
@@ -11,6 +12,7 @@ use std::fmt::Write as _;
 use agc::{
     Word,
     arith::machine::{self, DoubleWord, Pair, Register},
+    interp,
 };
 use harness::{Oracle, Script, Toolchain, WorkDir, YaAgc, rng::Rng};
 
@@ -35,6 +37,18 @@ enum Instruction {
     Das,
     Dca,
     Dcs,
+    /// The interpreter's `DMPSUB`, on any words in MPAC and at ADDRWD.
+    Dmp,
+}
+
+impl Instruction {
+    /// The cases that fit a bank, the longest case's code with the frame's.
+    fn max_cases(self) -> usize {
+        match self {
+            Instruction::Dmp => 70,
+            _ => MAX_CASES,
+        }
+    }
 }
 
 #[test]
@@ -77,6 +91,11 @@ fn dcs() {
     check(Instruction::Dcs);
 }
 
+#[test]
+fn dmp() {
+    check(Instruction::Dmp);
+}
+
 /// A program under construction: code in fixed bank 02, constants in bank 03, erasables for the
 /// results, and what the model says each erasable holds at the end.
 #[derive(Default)]
@@ -86,6 +105,8 @@ struct Program {
     constants: String,
     constant_words: usize,
     erasable: String,
+    /// Runtime routines the cases call, after the code.
+    routines: String,
     expected: Vec<Expected>,
     labels: usize,
 }
@@ -172,7 +193,7 @@ impl Program {
 
     fn source(&self) -> String {
         assert!(
-            self.code_words + FRAME_WORDS <= BANK_WORDS && self.constant_words < BANK_WORDS,
+            self.code_words + FRAME_WORDS + self.routines.lines().count() <= BANK_WORDS && self.constant_words < BANK_WORDS,
             "the program doesn't fit its banks: {} words of code, {} of constants",
             self.code_words,
             self.constant_words
@@ -186,7 +207,9 @@ impl Program {
         }
         text.push_str("START\t\tCA\tNEWJOB\n");
         text.push_str(&self.code);
-        text.push_str("EXIT\t\tCA\tNEWJOB\n\t\tTCF\tEXIT\n\n\t\tSETLOC\t6000\nZERO\t\tOCT\t0\n");
+        text.push_str("EXIT\t\tCA\tNEWJOB\n\t\tTCF\tEXIT\n");
+        text.push_str(&self.routines);
+        text.push_str("\n\t\tSETLOC\t6000\nZERO\t\tOCT\t0\n");
         text.push_str(&self.constants);
         text
     }
@@ -295,7 +318,56 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
             program.extended(mnemonic, &k);
             program.capture_pair(pair, &case);
         }
+        Instruction::Dmp => {
+            if program.routines.is_empty() {
+                program.routines = luminary_routine("DMPSUB", "TC\tQ");
+                program
+                    .erasable
+                    .insert_str(0, "Q\t\t=\t2\nMPAC\t\tERASE\t+2\nMPTEMP\t\tERASE\nADDRWD\t\tERASE\n");
+            }
+            let (m, k) = (double(rng), double(rng));
+            let case = format!("{} DMP {}", octal(m), octal(k));
+            let km = program.double_constant(m);
+            let kk = program.double_constant(k);
+            program.constant_words += 1;
+            let address = program.label('K');
+            writeln!(program.constants, "{address}\t\tADRES\t{kk}").unwrap();
+            program.extended("DCA", &km);
+            program.op("DXCH", "MPAC");
+            program.op("CAF", &address);
+            program.op("TS", "ADDRWD");
+            program.op("TC", "DMPSUB");
+            let triple = interp::dmp(m, k);
+            for (i, word) in triple.0.into_iter().enumerate() {
+                let copy = program.erasable();
+                program.op("CA", &format!("MPAC +{i}"));
+                program.op("TS", &copy);
+                program.expect(copy, word, &case);
+            }
+        }
     }
+}
+
+/// The lines of runtime/luminary/INTERPRETER.agc from the one that defines `first` to the first
+/// after it with `last`: one routine, as the runtime assembles it.
+fn luminary_routine(first: &str, last: &str) -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/luminary/INTERPRETER.agc");
+    let source = std::fs::read_to_string(path).unwrap();
+    let mut lines = source.lines().skip_while(|line| !line.starts_with(first));
+    let mut routine = String::new();
+    for line in lines.by_ref() {
+        // Only the instructions, so the bank check can count them as words.
+        let code = line.split('#').next().unwrap_or("");
+        if code.trim().is_empty() {
+            continue;
+        }
+        routine.push_str(code.trim_end());
+        routine.push('\n');
+        if code.contains(last) {
+            return routine;
+        }
+    }
+    panic!("no {first} … {last} in {path}");
 }
 
 fn env_number(name: &str) -> Option<u64> {
@@ -310,7 +382,7 @@ fn check(instruction: Instruction) {
         Err(e) => panic!("{e:#}\n\nTo skip the tests that need yaAGC, set {SKIP_AGC_ENV}=1."),
     };
     let seed = env_number(SEED_ENV).unwrap_or(0x1A6C) ^ instruction as u64;
-    let cases = env_number(CASES_ENV).map_or(MAX_CASES, |n| (n as usize).min(MAX_CASES));
+    let cases = env_number(CASES_ENV).map_or(instruction.max_cases(), |n| (n as usize).min(instruction.max_cases()));
 
     let mut rng = Rng::new(seed);
     let mut program = Program::default();

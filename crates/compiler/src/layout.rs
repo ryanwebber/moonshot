@@ -30,12 +30,15 @@ use crate::{
     symbol::Symbol,
 };
 
-/// A job's slot: `LOC`, `BANKSET` and its wake entry, 6 words (docs/runtime.md, the job table).
-/// The runtime keeps the rest of the core set and the interpreter's work area, in a 59-word slot,
-/// only for a job that can switch inside interpretive code, and the compiler emits none yet: a
-/// basic-code job switches only at a state entry or a loop head, holding nothing in A, L, Q or
+/// A basic-code job's slot: `LOC`, `BANKSET` and its wake entry, 6 words (docs/runtime.md, the
+/// job table). It switches only at a state entry or a loop head, holding nothing in A, L, Q or
 /// `MPAC`.
 pub const SLOT_WORDS: u32 = 6;
+
+/// The slot of a job that calls the interpreter ([`Lir::slot_words`]), which can switch between
+/// any two interpretive ops: the rest of the core set (`MPAC`, the push-down pointer) and its
+/// 43-word work area, where `FIXLOC` points while it runs.
+pub const INTERP_SLOT_WORDS: u32 = 59;
 
 /// A task's timer entry: due time, armed word, link and restart count (runtime/sched/timers.agc).
 pub const TASK_WORDS: u32 = 5;
@@ -169,7 +172,7 @@ impl Erasable {
             workspaces: workspaces(Context::Job(job.row)),
             states: states(Context::Job(job.row)),
             subs: subs(Context::Job(job.row)),
-            scheduler: 3 + SLOT_WORDS + lir.staging_words(&job.staging),
+            scheduler: 3 + lir.slot_words(job.row) + lir.staging_words(&job.staging),
             copies: copies(&|w| w == Writer::Job(job.row)),
         });
         let tasks = (!lir.tasks.is_empty()).then(|| RootErasable {
@@ -548,7 +551,7 @@ impl Layout {
                         });
                         labels.insert(*label, name.clone());
                     }
-                    Item::Insn { .. } | Item::Data(_) | Item::Cadr(_) => here = None,
+                    Item::Insn { .. } | Item::Data(_) | Item::Cadr(_) | Item::Interp(_) => here = None,
                     Item::Fits => {}
                 }
             }

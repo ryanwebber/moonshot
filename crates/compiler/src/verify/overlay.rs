@@ -514,6 +514,29 @@ fn effects(lir: &Lir, owners: &Owners, node: &mut Node, errors: &mut Vec<VerifyE
             node.reads.push(A);
             node.writes.push(Q);
         }
+        (Op::Tc, Operand::Runtime(Symbol::Intpret)) => {
+            // The region after it: each op reads its operand's pair, each store writes its own.
+            // The job can give way between any two ops, so the call is a yield too.
+            node.writes.extend([A, L, Q]);
+            node.yields = true;
+            let Some(Item::Interp(region)) = lir.instances[instance].items.get(node.item + 1) else {
+                unreachable!("the LIR verifier puts a region after each `TC INTPRET`")
+            };
+            for i in &region.ops {
+                let [w, w2] = owners.of(Op::Dca, i.operand());
+                if let Operand::Slot(_) = i.operand()
+                    && (w.is_none() || w2.is_none())
+                {
+                    fail(format!("`{i}` names no pair of a workspace"));
+                }
+                let words = w.into_iter().chain(w2);
+                if i.stores() {
+                    node.writes.extend(words)
+                } else {
+                    node.reads.extend(words)
+                }
+            }
+        }
         (Op::Tc, Operand::Runtime(s)) => {
             node.writes.push(Q);
             if let Some(c) = interface().call(*s) {
@@ -711,7 +734,9 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts
     let mut switch_live = Set::new(owners.len());
     for (i, node) in graph.nodes.iter().enumerate() {
         if node.yields {
+            // An interpreter call gives way between its ops, before it has read them all.
             switch_live.union(&live.outs[i]);
+            switch_live.union(&live.ins[i]);
         }
         for &r in restarts[i].iter().chain(&node.to_start) {
             switch_live.union(&live.ins[r]);

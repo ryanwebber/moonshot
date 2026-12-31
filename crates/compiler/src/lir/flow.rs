@@ -96,6 +96,7 @@ impl Code {
                     word += if op.is_extended() { 2 } else { 1 };
                 }
                 Item::Data(_) | Item::Cadr(_) => word += 1,
+                Item::Interp(region) => word += region.words(),
                 Item::Fits => {}
             }
             if !matches!(item, Item::Label(_) | Item::Fits) {
@@ -124,7 +125,7 @@ impl Code {
         // Not an instruction's start, so in a word of data or an extended instruction's second.
         let i = (0..items.len())
             .rev()
-            .find(|&i| self.at[i] <= target && matches!(items[i], Item::Insn { .. } | Item::Data(_)))
+            .find(|&i| self.at[i] <= target && matches!(items[i], Item::Insn { .. } | Item::Data(_) | Item::Interp(_)))
             .expect("a word inside the body is some item's");
         if self.at[i] == target {
             Landing::Data(i)
@@ -707,7 +708,8 @@ pub fn may_overflow(before: &[Item]) -> bool {
                 Op::Tc | Op::Tcf | Op::Return => return true,
             },
             Item::Fits => {}
-            Item::Label(_) | Item::Data(_) | Item::Cadr(_) => return true,
+            // `INTEXIT` leaves A as the interpreter had it.
+            Item::Label(_) | Item::Data(_) | Item::Cadr(_) | Item::Interp(_) => return true,
         }
     }
     true

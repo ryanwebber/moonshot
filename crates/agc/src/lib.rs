@@ -2,6 +2,7 @@
 //! instructions the compiler emits with their costs, and the arithmetic they compute.
 
 pub mod arith;
+pub mod interp;
 pub mod isa;
 pub mod runtime;
 mod word;

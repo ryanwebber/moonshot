@@ -649,6 +649,25 @@ fn interpretive_jobs_switch_inside_interpretive_code() {
     ended_with(&observation, 0, &[("RESA1", 88..=88), ("RESB1", 88..=88)], [0, 0, 0]).unwrap();
 }
 
+/// An interpretive double at the last word of an unswitched erasable bank (0377, 0777) loads and
+/// stores whole: the interpreter addresses unswitched erasable directly, not through the EBANK
+/// window, whose last word's next is fixed memory. A double at a switched bank's last words, in
+/// the window, does too.
+#[test]
+fn an_interpretive_double_may_straddle_an_unswitched_bank() {
+    let words = ["RES", "RES1", "EDGE0", "EDGE0B", "EDGE1", "EDGE1B"];
+    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &words), &FAILREGS);
+    let Some(observation) = run("jobs-interp-ebank", &script) else {
+        return;
+    };
+    let counters: Vec<_> = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| (*w, if i % 2 == 0 { 0o12345..=0o12345 } else { 0o23456..=0o23456 }))
+        .collect();
+    ended_with(&observation, 0, &counters, [0, 0, 0]).unwrap();
+}
+
 /// A job's slot size is its row's: a 59-word slot keeps the whole core set across a switch, so
 /// MAIN reads back its own 5s after JOB2, with a 6-word slot, wrote 7s over them, gets OVFIND
 /// back from PUSHLOC's sign, and FIXLOC at its own work area; and JOB2's switches copy 6 words,

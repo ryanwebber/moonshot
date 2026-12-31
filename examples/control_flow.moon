@@ -17,17 +17,17 @@
 //
 //     Timing (MCT; 1 MCT = 11.72 µs):
 //       job MAIN
-//         state main, dispatched          3039 mct (35.6 ms)  dispatch 194 + 8 + 9 × 19 + 143 + ALARM 49 + 32 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 137 + 41 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
-//         state MAIN.start, dispatched     329 mct (3.86 ms)  dispatch 194 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
+//         state main, dispatched          3106 mct (36.4 ms)  dispatch 261 + 8 + 9 × 19 + 143 + ALARM 49 + 32 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 137 + 41 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
+//         state MAIN.start, dispatched     396 mct (4.64 ms)  dispatch 261 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
 //       sub isqrt                         4292 mct (50.3 ms)  18 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 249 + 12 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
 //       sub newton_step                    222 mct (2.60 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 18
 //       sub rate_limit                      25 mct (0.293 ms)  25
 //       sub $tests::exit_with                8 mct (0.094 ms)  8
-//       longest inhibited                  328 mct (3.84 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 194
+//       longest inhibited                  395 mct (4.63 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 261
 //       inhibited, the longest in each:
-//         in MAIN.start    328 mct (3.84 ms), 136 ms under the rupt lock
+//         in MAIN.start    395 mct (4.63 ms), 135 ms under the rupt lock
 //       trusted:
-//         runtime: dispatch 134 + 60 × jobs = 194 · AGREE 20 · LIMIT 13 · ALARM 49 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 22 · ENDOFJOB 76 · CHKFAIL 60
+//         runtime: dispatch 201 + 60 × jobs = 261 · AGREE 20 · LIMIT 13 · ALARM 49 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 22 · ENDOFJOB 76 · CHKFAIL 60
 //         ranges: 0 TS skips pruned (Fits)
 //
 // The examples test checks this report is still what the compiler says.

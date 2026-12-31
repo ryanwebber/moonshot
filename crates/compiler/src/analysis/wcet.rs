@@ -756,6 +756,14 @@ impl<'a> Analysis<'a> {
     fn code(&self, n: NodeId) -> Path {
         let (op, _) = self.insn(n);
         match (self.call(n), self.mutation) {
+            // The interpreter's entry is an empty region's; the ops after the call add theirs.
+            (Some((Symbol::Intpret, _)), _) => {
+                let node = &self.graph.nodes[n];
+                match self.lir.instances[node.instance].items.get(node.item + 1) {
+                    Some(Item::Interp(region)) => Path::default().with(WorstStep::Code(Mct::new(region.cost()))),
+                    _ => unreachable!("the LIR verifier checked `TC INTPRET` has its region"),
+                }
+            }
             (Some((_, c)), _) if c.behaviour.cost().is_some() => Path::default(),
             (_, Some(Mutation::CaeCostsOne)) if op == Op::Cae => Path::code(1),
             (_, Some(Mutation::NoSubCode)) if self.lir.instances[self.graph.nodes[n].instance].kind == BodyKind::Sub => {

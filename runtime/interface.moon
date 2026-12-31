@@ -65,14 +65,25 @@ extern fn $runtime::resume_go() {
     interrupts: releases, continues_to_entry,
 }
 
-// The yield, after `CCS NEWJOB`: the job goes on when the scheduler next picks it.
+// The yield, after `CCS NEWJOB`: the job goes on when the scheduler next picks it. This, the sleep
+// and the dispatch cost what they do for a job with an interpreter work area, which keeps and gets
+// back its interpreter state too (CHANG2, INTRSM); a basic-code job's switches cost less.
 extern fn $runtime::yield() {
-    label: CHANG1, cost: 62mct, contexts: [job],
+    label: CHANG1, cost: 114mct, contexts: [job],
     interrupts: releases, yields, writes: [A, L],
 }
 
+// The interpreter: the interpretive code after the call, then back past its `EXIT`. The cost is
+// an empty region's, `TC INTPRET` then `EXIT`; each op adds its own (agc::interp::cost). It may
+// give way to another job between any two ops, so the job needs the interpreter's state in its
+// slot (`interp`).
+extern fn $runtime::interpret() {
+    label: INTPRET, cost: 38mct, contexts: [job],
+    interrupts: releases, writes: [A, L], interp,
+}
+
 extern fn $runtime::sleep_until(t: time) {
-    label: SLEEPJOB, cost: 155mct + 67mct * timers, contexts: [job],
+    label: SLEEPJOB, cost: 207mct + 67mct * timers, contexts: [job],
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
@@ -192,5 +203,5 @@ extern fn $runtime::exit() {
 // The scheduler's way into a job: from the job's last arrival at CHANJOB (a yield, a sleep, an end
 // or an interrupt's NOQRSM) to the job's next instruction, by its start, its resume or its wake.
 extern path dispatch {
-    cost: 134mct + 60mct * jobs,
+    cost: 201mct + 60mct * jobs,
 }

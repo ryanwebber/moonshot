@@ -10,7 +10,8 @@
 //!   while the outputs are unsafe;
 //! - it has no `wait`, no action (a `once` call or a plain `@asm`, which only a `commit` makes)
 //!   and no check that can fail (E0916). A `requires` and `goto … else` are allowed: the check is
-//!   a branch, not a failure. The interpreter, which the rules also keep out, isn't supported yet.
+//!   a branch, not a failure. Nor does it run on the interpreter (`dp * dp`), which may yield
+//!   between any two ops.
 //!
 //! A task in an abort program has none of these rules: it can't command an output (E0909 keeps
 //! the `RELINT` an output's sub ends with out of a task's code), and an abort in it ends that task
@@ -31,6 +32,7 @@ use crate::{
     hir::{Guard, Hir, JobId, ProgramId},
     mir::{AsmOperand, BodyId, Mir, Stmt, Terminator},
     symbol::Interner,
+    types::Types,
 };
 
 /// What an abort job may not do.
@@ -39,11 +41,20 @@ enum Forbidden {
     Wait,
     Action,
     Check,
+    Interpretive,
 }
 
 /// Reports each abort job that doesn't outrank a job outside the abort programs (E0915), and
 /// each wait, action or check that can fail that an abort job's code reaches (E0916).
-pub fn check_abort_jobs(mir: &Mir, hir: &Hir, facts: &Facts, roots: &Roots, interner: &Interner, diagnostics: &mut Diagnostics) {
+pub fn check_abort_jobs(
+    mir: &Mir,
+    hir: &Hir,
+    types: &Types,
+    facts: &Facts,
+    roots: &Roots,
+    interner: &Interner,
+    diagnostics: &mut Diagnostics,
+) {
     // Each abort job, with the abort program that lists it.
     let mut aborts: BTreeMap<JobId, ProgramId> = BTreeMap::new();
     for &p in &roots.programs {
@@ -104,6 +115,8 @@ pub fn check_abort_jobs(mir: &Mir, hir: &Hir, facts: &Facts, roots: &Roots, inte
                         found.push((Forbidden::Check, stmt.span()));
                     } else if sleeps(stmt) && id == mir.jobs[job].start {
                         found.push((Forbidden::Wait, stmt.span()));
+                    } else if mir.bodies[id].interprets(stmt, types) {
+                        found.push((Forbidden::Interpretive, stmt.span()));
                     }
                 }
                 // A wait is a state that sleeps, reported where the job's code enters it.
@@ -139,6 +152,11 @@ fn forbidden_in_abort(forbidden: Forbidden, at: Span, job: &str, program: &str) 
             "this can fail",
             "an abort while an abort program is selected keeps the selection, so the failure would leave the outputs unsafe",
         ),
+        Forbidden::Interpretive => (
+            "`dp * dp` in an abort program's job",
+            "this runs on the interpreter",
+            "it runs in one stretch, and the interpreter may give way to another job between any two ops",
+        ),
     };
     Diagnostic::error(Code::AbortCode, message, at, label)
         .with_note(format!("`{job}` is in `{program}`, an abort program: {why}"))
@@ -146,6 +164,7 @@ fn forbidden_in_abort(forbidden: Forbidden, at: Span, job: &str, program: &str) 
             Forbidden::Wait => "make the outputs safe at once, and wait after selecting the next program",
             Forbidden::Action => "make the outputs safe with absolute writes and repeatable outputs, which a restart can redo",
             Forbidden::Check => "use wrapping or saturating arithmetic, or types range analysis can prove",
+            Forbidden::Interpretive => "multiply by an `sp` (`b as sp<…>`)",
         })
 }
 

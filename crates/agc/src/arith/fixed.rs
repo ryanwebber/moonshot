@@ -13,7 +13,7 @@
 //!
 //! **Rounding.** Every operation that drops bits truncates toward zero, as `MP` by a power of
 //! two, `DV`, and taking the upper word of a sign-agreed `dp` do. That covers aligning an
-//! operand to a larger scale, `D × S`, a quotient and a narrowing `as`.
+//! operand to a larger scale, `D × S`, `D × D`, a quotient and a narrowing `as`.
 //!
 //! **Failed checks.** An operation that can fail returns a [`Fault`]; its `saturating_` form
 //! gives what `saturate(e)` and the `continue` policy give instead (semantics 3.2 and 10.2).
@@ -434,13 +434,22 @@ impl Mul<Sp> for Fixed {
     type Output = Fixed;
 
     fn mul(self, b: Sp) -> Fixed {
-        let ty = Ty::dp(Scale::product(self.ty.scale, b.0.ty.scale));
-        let product = i64::from(self.units) * i64::from(b.0.units);
-        let units = match self.ty.precision {
-            Precision::Single => product,
-            Precision::Double => product / (1 << 14),
-        };
-        Fixed { ty, units: units as i32 }
+        self.product(b.0)
+    }
+}
+
+impl Fixed {
+    /// `a * b`, of any precisions: `dp<B(a+b)>`, the exact product truncated toward zero. It
+    /// can't overflow. For `D × D` that is what the interpreter's `DMP` gives on words that
+    /// agree in sign (`agc::interp`'s tests).
+    pub fn product(self, b: Fixed) -> Fixed {
+        let ty = Ty::dp(Scale::product(self.ty.scale, b.ty.scale));
+        let product = i64::from(self.units) * i64::from(b.units);
+        let dropped = self.ty.precision.fraction_bits() + b.ty.precision.fraction_bits() - 28;
+        Fixed {
+            ty,
+            units: (product / (1 << dropped)) as i32,
+        }
     }
 }
 
