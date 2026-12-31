@@ -270,10 +270,69 @@ pub struct Call {
     pub result: Option<Place>,
 }
 
+/// The interrupts the runtime takes: `extern interrupt`. `Stub` is every one whose handler only
+/// returns (T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT, RADARUPT), which come when they come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Rupt {
+    T3,
+    T4,
+    T5,
+    Stub,
+}
+
+impl Rupt {
+    pub const ALL: [Rupt; 4] = [Rupt::T3, Rupt::T4, Rupt::T5, Rupt::Stub];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Rupt::T3 => "T3RUPT",
+            Rupt::T4 => "T4RUPT",
+            Rupt::T5 => "T5RUPT",
+            Rupt::Stub => "stub",
+        }
+    }
+}
+
+/// One interrupt's run, from the instruction it comes in after to that instruction's next: the
+/// way in, the lead-in, the handler and its `RESUME`. T3RUPT's is with nothing due; each entry
+/// due adds its [`PerDue`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handler {
+    pub cost: Cost,
+    /// The longest time between two of it, in centiseconds, when it always comes: `every`.
+    pub every: Option<u64>,
+}
+
+/// What each due entry adds to a T3RUPT run, by what the entry is: a job's wake, a disarmed
+/// entry, or a task, whose cost is its way in and its way back from `TASKOVER` or `TASKEND`
+/// (the task's own code is its run's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerDue {
+    pub wake: Cost,
+    pub disarmed: Cost,
+    pub task: Cost,
+}
+
+/// The hardware's counters, which take cycles from whatever runs: `cost` every `every`
+/// centiseconds for each of `clocks`, and one more each `overflow` centiseconds (TIME1 into
+/// TIME2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counters {
+    pub cost: Mct,
+    pub every: u64,
+    pub clocks: u64,
+    pub overflow: u64,
+}
+
 pub struct Interface {
     calls: HashMap<Symbol, Call>,
     by_name: HashMap<Name, Symbol>,
     dispatch: Cost,
+    idle: Cost,
+    handlers: HashMap<Rupt, Handler>,
+    per_due: PerDue,
+    counters: Counters,
 }
 
 impl Interface {
@@ -303,6 +362,29 @@ impl Interface {
     #[must_use]
     pub fn dispatch(&self) -> &Cost {
         &self.dispatch
+    }
+
+    /// The scheduler finding no job ready, inhibited from its last arrival at `CHANJOB` to the
+    /// idle loop's `RELINT`: `extern path idle`.
+    #[must_use]
+    pub fn idle(&self) -> &Cost {
+        &self.idle
+    }
+
+    #[must_use]
+    pub fn handler(&self, rupt: Rupt) -> &Handler {
+        &self.handlers[&rupt]
+    }
+
+    /// T3RUPT's `per_due`.
+    #[must_use]
+    pub fn per_due(&self) -> &PerDue {
+        &self.per_due
+    }
+
+    #[must_use]
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 }
 
@@ -348,15 +430,36 @@ pub fn parse(text: &str) -> Result<Interface, Error> {
     let mut p = Parser { text, tokens, pos: 0 };
     let mut calls = HashMap::new();
     let mut by_name = HashMap::new();
-    let mut dispatch = None;
+    let mut paths: HashMap<&str, Cost> = HashMap::new();
+    let mut handlers = HashMap::new();
+    let mut per_due = None;
+    let mut counters = None;
     while p.peek().is_some() {
         let line = p.line();
-        if let Some(cost) = p.path()? {
-            if dispatch.replace(cost).is_some() {
-                return Err(Error {
-                    line,
-                    message: "`extern path dispatch` is declared twice".to_string(),
-                });
+        let twice = |what: String| {
+            Err(Error {
+                line,
+                message: format!("`{what}` is declared twice"),
+            })
+        };
+        if let Some(item) = p.item()? {
+            match item {
+                Item::Path(name, cost) => {
+                    if paths.insert(name, cost).is_some() {
+                        return twice(format!("extern path {name}"));
+                    }
+                }
+                Item::Interrupt(rupt, handler, due) => {
+                    if handlers.insert(rupt, handler).is_some() {
+                        return twice(format!("extern interrupt {}", rupt.name()));
+                    }
+                    per_due = per_due.or(due);
+                }
+                Item::Counters(c) => {
+                    if counters.replace(c).is_some() {
+                        return twice("extern counters".to_string());
+                    }
+                }
             }
             continue;
         }
@@ -380,16 +483,29 @@ pub fn parse(text: &str) -> Result<Interface, Error> {
             message: format!("no entry for {}", missing.join(", ")),
         });
     }
-    let Some(dispatch) = dispatch else {
-        return Err(Error {
-            line: line_of(text, text.len()),
-            message: "no `extern path dispatch`".to_string(),
-        });
+    let end = |message: String| Error {
+        line: line_of(text, text.len()),
+        message,
+    };
+    let mut path = |name: &str| paths.remove(name).ok_or_else(|| end(format!("no `extern path {name}`")));
+    let (dispatch, idle) = (path("dispatch")?, path("idle")?);
+    for rupt in Rupt::ALL {
+        if !handlers.contains_key(&rupt) {
+            return Err(end(format!("no `extern interrupt {}`", rupt.name())));
+        }
+    }
+    let per_due = per_due.expect("T3RUPT has a per_due, or it wasn't read");
+    let Some(counters) = counters else {
+        return Err(end("no `extern counters`".to_string()));
     };
     Ok(Interface {
         calls,
         by_name,
         dispatch,
+        idle,
+        handlers,
+        per_due,
+        counters,
     })
 }
 
@@ -409,6 +525,17 @@ enum Value<'t> {
     List(Vec<&'t str>),
     Map(Vec<(&'t str, Value<'t>)>),
     Cost(Cost),
+    /// `12cs`.
+    Centis(u64),
+    /// A number with no unit.
+    Count(u64),
+}
+
+/// An entry that isn't a call.
+enum Item<'t> {
+    Path(&'t str, Cost),
+    Interrupt(Rupt, Handler, Option<PerDue>),
+    Counters(Counters),
 }
 
 impl<'t> Parser<'t> {
@@ -467,28 +594,113 @@ impl<'t> Parser<'t> {
         }
     }
 
-    /// `extern path dispatch { cost: … }`, runtime code no instruction calls, or `None` with nothing
-    /// read when the next entry is another kind.
-    fn path(&mut self) -> Result<Option<Cost>, Error> {
+    /// `extern path`, `extern interrupt` or `extern counters`: runtime code no instruction calls,
+    /// or `None` with nothing read when the next entry is another kind.
+    fn item(&mut self) -> Result<Option<Item<'t>>, Error> {
         let start = self.pos;
-        if self.word() != Ok("extern") || self.word() != Ok("path") {
-            self.pos = start;
-            return Ok(None);
-        }
-        let name = self.word()?;
-        if name != "dispatch" {
-            self.pos -= 1;
-            return self.fail(format!("no path `{name}`: the one path is `dispatch`"));
-        }
-        let mut cost = None;
-        for (field, value) in self.map()? {
-            match (field, value) {
-                ("cost", Some(Value::Cost(c))) if cost.is_none() => cost = Some(c),
-                ("cost", _) => return self.fail("`dispatch` takes one `cost`, `Nmct + …`"),
-                (field, _) => return self.fail(format!("`dispatch` has no field `{field}`")),
+        let kind = match (self.word(), self.word()) {
+            (Ok("extern"), Ok(kind @ ("path" | "interrupt" | "counters"))) => kind,
+            _ => {
+                self.pos = start;
+                return Ok(None);
+            }
+        };
+        let name = if kind == "counters" { "counters" } else { self.word()? };
+        let rupt = Rupt::ALL.into_iter().find(|r| r.name() == name);
+        match (kind, rupt) {
+            ("path", _) if ["dispatch", "idle"].contains(&name) => {}
+            ("counters", _) | ("interrupt", Some(_)) => {}
+            ("path", _) => {
+                self.pos -= 1;
+                return self.fail(format!("no path `{name}`: the paths are `dispatch` and `idle`"));
+            }
+            _ => {
+                self.pos -= 1;
+                return self.fail(format!("no interrupt `{name}`: they are T3RUPT, T4RUPT, T5RUPT and stub"));
             }
         }
-        cost.map_or_else(|| self.fail("`dispatch` has no cost"), |cost| Ok(Some(cost)))
+        let allowed: &[&str] = match (kind, rupt) {
+            ("path", _) => &["cost"],
+            ("counters", _) => &["cost", "every", "clocks", "overflow"],
+            (_, Some(Rupt::T3)) => &["cost", "per_due"],
+            (_, Some(Rupt::Stub)) => &["cost"],
+            _ => &["cost", "every"],
+        };
+        let mut fields: HashMap<&str, Value<'t>> = HashMap::new();
+        for (field, value) in self.map()? {
+            if !allowed.contains(&field) {
+                return self.fail(format!("`{name}` has no field `{field}`"));
+            }
+            let Some(value) = value else {
+                return self.fail(format!("`{field}` needs a value"));
+            };
+            if fields.insert(field, value).is_some() {
+                return self.fail(format!("`{name}` has `{field}` twice"));
+            }
+        }
+        for field in allowed {
+            if !fields.contains_key(field) {
+                return self.fail(format!("`{name}` has no `{field}`"));
+            }
+        }
+        let mut cost = None;
+        let (mut cs, mut count, mut per_due) = (HashMap::new(), None, None);
+        for (field, value) in fields {
+            match (field, value) {
+                ("cost", Value::Cost(c)) => cost = Some(c),
+                ("every" | "overflow", Value::Centis(n)) => {
+                    cs.insert(field, n);
+                }
+                ("clocks", Value::Count(n)) => count = Some(n),
+                ("per_due", Value::Map(map)) => per_due = Some(self.per_due(map)?),
+                ("cost", _) => return self.fail(format!("`{name}`'s cost is `Nmct + …`")),
+                ("every" | "overflow", _) => return self.fail(format!("`{field}` is a time, `Ncs`")),
+                ("clocks", _) => return self.fail("`clocks` is a number"),
+                _ => return self.fail("`per_due` takes `{ wake: …, disarmed: …, task: … }`"),
+            }
+        }
+        let cost = cost.expect("every item has a cost");
+        Ok(Some(match rupt {
+            _ if kind == "path" => Item::Path(name, cost),
+            _ if kind == "counters" => {
+                if !cost.terms.is_empty() || cost.square.is_some() {
+                    return self.fail("the counters' cost is fixed, `Nmct`");
+                }
+                Item::Counters(Counters {
+                    cost: cost.base,
+                    every: cs["every"],
+                    clocks: count.expect("checked above"),
+                    overflow: cs["overflow"],
+                })
+            }
+            Some(rupt) => Item::Interrupt(
+                rupt,
+                Handler {
+                    cost,
+                    every: cs.get("every").copied(),
+                },
+                per_due,
+            ),
+            None => unreachable!("an interrupt has its name"),
+        }))
+    }
+
+    /// T3RUPT's `per_due: { wake: …, disarmed: …, task: … }`.
+    fn per_due(&self, map: Vec<(&'t str, Value<'t>)>) -> Result<PerDue, Error> {
+        let mut costs = HashMap::new();
+        for (field, value) in map {
+            let Value::Cost(cost) = value else {
+                return self.fail(format!("`{field}`'s cost is `Nmct + …`"));
+            };
+            if !["wake", "disarmed", "task"].contains(&field) || costs.insert(field, cost).is_some() {
+                return self.fail(format!("`per_due` has one each of wake, disarmed and task, not `{field}`"));
+            }
+        }
+        let mut take = |what| costs.remove(what).ok_or(what);
+        match (take("wake"), take("disarmed"), take("task")) {
+            (Ok(wake), Ok(disarmed), Ok(task)) => Ok(PerDue { wake, disarmed, task }),
+            (Err(what), ..) | (_, Err(what), _) | (.., Err(what)) => self.fail(format!("`per_due` has no `{what}`")),
+        }
     }
 
     fn extern_(&mut self) -> Result<Call, Error> {
@@ -627,6 +839,22 @@ impl<'t> Parser<'t> {
                     }
                 }
                 Ok(Value::Map(map))
+            }
+            Some(Tok::Number(n)) if n.unit.is_none_or(|(_, unit)| unit == "cs") => {
+                self.pos += 1;
+                let whole = if n.value.is_whole() {
+                    u64::try_from(n.value.digits).ok()
+                } else {
+                    None
+                };
+                match (whole, n.unit) {
+                    (Some(n), Some(_)) => Ok(Value::Centis(n)),
+                    (Some(n), None) => Ok(Value::Count(n)),
+                    (None, _) => {
+                        self.pos -= 1;
+                        self.fail(format!("`{}` isn't a whole number", n.text))
+                    }
+                }
             }
             Some(Tok::Number(_)) => Ok(Value::Cost(self.cost()?)),
             _ => Ok(Value::Word(self.word()?)),
@@ -953,15 +1181,15 @@ mod tests {
         let paths = [
             ("", "no `extern path dispatch`"),
             (
-                "extern path idle { cost: 1mct }\n",
-                "no path `idle`: the one path is `dispatch`",
+                "extern path switch { cost: 1mct }\n",
+                "no path `switch`: the paths are `dispatch` and `idle`",
             ),
             (
                 "extern path dispatch { cost: 1mct, cost: 2mct }\n",
-                "`dispatch` takes one `cost`",
+                "`dispatch` has `cost` twice",
             ),
             ("extern path dispatch { jobs: 1mct }\n", "`dispatch` has no field `jobs`"),
-            ("extern path dispatch {}\n", "`dispatch` has no cost"),
+            ("extern path dispatch {}\n", "`dispatch` has no `cost`"),
             (&format!("{path}{path}"), "`extern path dispatch` is declared twice"),
         ];
         for (text, message) in paths {
@@ -970,6 +1198,41 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text} was accepted"));
             assert!(error.message.contains(message), "{text}: {error}");
         }
-        assert_eq!(parse(SOURCE).unwrap().dispatch().at(|_| 3), Mct(137 + 180 + 201));
+        let interface = parse(SOURCE).unwrap();
+        assert_eq!(interface.dispatch().at(|_| 3), Mct(137 + 180 + 201));
+        assert_eq!(interface.handler(Rupt::T4).every, Some(2));
+        assert_eq!(interface.handler(Rupt::Stub).every, None);
+        assert_eq!(interface.counters().overflow, 16384);
+
+        let t4 = "extern interrupt T4RUPT {\n    cost: ";
+        let counters = "extern counters {\n    cost: 1mct, every: 1cs, clocks: 4, overflow: 16384cs,\n}\n";
+        assert!(SOURCE.contains(t4) && SOURCE.contains(counters));
+        let items = [
+            (t4, "extern interrupt T7RUPT {\n    cost: ", "no interrupt `T7RUPT`"),
+            (
+                t4,
+                "extern interrupt T4RUPT {\n    per_due: {}, cost: ",
+                "`T4RUPT` has no field `per_due`",
+            ),
+            ("every: 2cs", "every: 2mct", "`every` is a time, `Ncs`"),
+            ("every: 2cs", "every: 1.5cs", "`1.5cs` isn't a whole number"),
+            ("cost: 154mct, every: 2cs,", "cost: 154mct,", "`T4RUPT` has no `every`"),
+            ("wake: ", "colour: 1mct, wake: ", "not `colour`"),
+            ("disarmed: ", "wake: 1mct, disarmed: ", "not `wake`"),
+            (counters, "", "no `extern counters`"),
+            (
+                "cost: 1mct, every: 1cs,",
+                "cost: 1mct * jobs, every: 1cs,",
+                "the counters' cost is fixed",
+            ),
+            ("clocks: 4", "clocks: 4cs", "`clocks` is a number"),
+        ];
+        for (from, to, message) in items {
+            assert!(SOURCE.contains(from), "{from}");
+            let error = parse(&SOURCE.replacen(from, to, 1))
+                .err()
+                .unwrap_or_else(|| panic!("{to} was accepted"));
+            assert!(error.message.contains(message), "{to}: {error}");
+        }
     }
 }

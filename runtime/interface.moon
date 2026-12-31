@@ -235,3 +235,47 @@ extern fn $runtime::exit() {
 extern path dispatch {
     cost: 137mct + 60mct * jobs + 67mct * interpreting,
 }
+
+// The scheduler with no job ready: from its last arrival at CHANJOB, inhibited, to the idle loop's
+// RELINT.
+extern path idle {
+    cost: 83mct + 44mct * jobs,
+}
+
+// The interrupts: each run from the instruction it comes in after to that instruction's next,
+// with the way in, the lead-in and the RESUME. `every` is the least time between two of one that
+// always comes. T3RUPT's cost is a run with nothing due; each due entry adds its `per_due`: a
+// job's wake, an entry left on the list disarmed, or a task, from T3RUPT to the task's entry and
+// from its TASKOVER or TASKEND back, putting it on the list again. Each is measured in a loop
+// (crates/harness/tests/costs.rs), where the round an interrupt lands in can count 6 mct more or
+// less, so each cost is the worst seen.
+extern interrupt T3RUPT {
+    cost: 157mct,
+    per_due: { wake: 71mct, disarmed: 60mct, task: 153mct + 59mct * timers },
+}
+
+// T4RUPT_PROGRAM.agc sets TIME4 for 120 ms, or 20 ms while a display goes out; the cost is a
+// 120 ms run of DSPOUT that sends a display word, then pinball's tick (PINT4) with no monitor
+// or lights test on (costs.rs measures the 20 ms passes too). A monitor's redisplay, the lights
+// test and KEYRUPT1's key (PINKEY) are not counted yet.
+extern interrupt T4RUPT {
+    cost: 154mct, every: 2cs,
+}
+
+// T5DISP sets TIME5 on every run: to the program's T5 task's period, or 100 ms with none. The cost
+// is a run with none; a program's own T5 task is its `@asm`'s.
+extern interrupt T5RUPT {
+    cost: 54mct, every: 10cs,
+}
+
+// T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT and RADARUPT: each only returns, and comes when
+// it comes. The cost is T6RUPT's, whose lead-in is the longest.
+extern interrupt stub {
+    cost: 40mct,
+}
+
+// TIME1, TIME3, TIME4 and TIME5 each take a cycle every centisecond, and TIME1's overflow into
+// TIME2 one more (agc_engine.c's counters).
+extern counters {
+    cost: 1mct, every: 1cs, clocks: 4, overflow: 16384cs,
+}

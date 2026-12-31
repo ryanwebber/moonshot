@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fmt::Write, sync::OnceLock};
 
 use agc::runtime::Symbol;
 use compiler::analysis::wcet::{SELSTEP_SCAN, SELSTEP_WORD, STEPS};
-use compiler::interface::{Behaviour, Cost, Mct, Quantity, interface};
+use compiler::interface::{Behaviour, Cost, Mct, Quantity, Rupt, interface};
 use harness::{Observation, Oracle, Script, Toolchain, WorkDir, YaAgc, oracle::Hit};
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -68,6 +68,23 @@ enum Probe {
     /// row's `SELDO`, its way round from a step back to `CHJREL`, and the scan that finds none. Not
     /// an interface cost: the WCET analysis's own figures (wcet.rs `SELSTEP_SCAN`, `SELSTEP_WORD`).
     Scan,
+    /// An interrupt's whole run, from the instruction it comes in after to that instruction's
+    /// next, less the instruction's own cycles: spun for (`Gen::spin`). T3RUPT's with nothing due.
+    Rupt(Rupt),
+    /// What one entry due adds to a T3RUPT run: from `T3NEXT` to the next `T3NEXT`, less a task's
+    /// own code (its second part).
+    Due(Due),
+    /// The scheduler finding no job ready: from its last arrival at `CHANJOB` to `ADVAN`, the idle
+    /// loop, past `DUMMYJOB`'s `RELINT`. Each round of `ADVAN` is a shorter stretch.
+    Idle,
+}
+
+/// An entry due at a T3RUPT: a job's wake, an entry disarmed on the list, or a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    Wake,
+    Disarmed,
+    Task,
 }
 
 /// A timer entry: a job's wake entry, in its slot, or a task's entry.
@@ -108,6 +125,9 @@ struct Span {
     from: String,
     to: String,
     parts: &'static [&'static str],
+    /// A spin: `from` is a loop of the same cycles each time round, `to` the loop's end, and one
+    /// interrupt comes in while it runs. What's measured is the round it came in less the least.
+    spin: bool,
 }
 
 /// What one span measured: each part's MCTs, which add up to the span's.
@@ -138,7 +158,10 @@ impl Span {
         };
         let mut from = find(&self.from, start)?;
         let to = find(&self.to, from + 1)?;
-        if self.probe == Probe::Dispatch {
+        if self.spin {
+            return Some(self.spun(&hits[from..=to]));
+        }
+        if matches!(self.probe, Probe::Dispatch | Probe::Idle) {
             from = (from..to).rev().find(|&i| hits[i].label == "CHJREL")?;
         }
         assert!(
@@ -153,13 +176,53 @@ impl Span {
             bounds.push(at);
         }
         bounds.push(to);
-        let parts = bounds.windows(2).map(|w| code_cycles(&hits[w[0]], &hits[w[1]])).collect();
+        let mut parts: Vec<u64> = bounds.windows(2).map(|w| code_cycles(&hits[w[0]], &hits[w[1]])).collect();
+        if self.probe == Probe::Due(Due::Task) {
+            parts.remove(1); // The task's own code, its run's cost.
+        }
         Some(Measured {
             probe: self.probe,
             variant: self.variant,
             parts,
         })
     }
+
+    /// A spin's hits, from the loop's first round to its end: each round with an interrupt in it
+    /// less the least round, the worst of them. A spin with several interrupts counts only the
+    /// rounds its handler's entry label (`handler`) is hit in.
+    fn spun(&self, hits: &[Hit]) -> Measured {
+        let what = format!("{:?} {:?}", self.probe, self.variant);
+        let rupts: Vec<usize> = (0..hits.len()).filter(|&i| hits[i].label == "NOQRSM").collect();
+        let label = handler(self.probe);
+        assert!(
+            rupts.len() == 1 || label.is_some(),
+            "{what}: {} interrupts in the spin, not 1",
+            rupts.len()
+        );
+        let rounds: Vec<usize> = (0..hits.len()).filter(|&i| hits[i].label == self.from).collect();
+        let least = rounds
+            .windows(2)
+            .map(|w| code_cycles(&hits[w[0]], &hits[w[1]]))
+            .min()
+            .unwrap_or_else(|| panic!("{what}: no round"));
+        let worst = rounds
+            .windows(2)
+            .filter(|w| rupts.iter().any(|&r| w[0] < r && r < w[1]))
+            .filter(|w| label.is_none_or(|label| hits[w[0]..w[1]].iter().any(|hit| hit.label == label)))
+            .map(|w| code_cycles(&hits[w[0]], &hits[w[1]]))
+            .max()
+            .unwrap_or_else(|| panic!("{what}: the interrupt came outside the loop's rounds"));
+        Measured {
+            probe: self.probe,
+            variant: self.variant,
+            parts: vec![worst - least],
+        }
+    }
+}
+
+/// The label a spin of several interrupts tells its handler's runs by.
+fn handler(probe: Probe) -> Option<&'static str> {
+    (probe == Probe::Rupt(Rupt::T4)).then_some("T4RUPT")
 }
 
 /// The code of one measuring program, in switched banks from 05, each with its own helpers and
@@ -399,6 +462,7 @@ impl Gen {
             from: from.clone(),
             to: to.to_owned(),
             parts,
+            spin: false,
         });
         from
     }
@@ -412,6 +476,7 @@ impl Gen {
             from: from.to_owned(),
             to: to.to_owned(),
             parts: &[],
+            spin: false,
         });
     }
 
@@ -442,6 +507,55 @@ impl Gen {
             self.op("CAF", word);
             self.op("TS", &format!("J{row:04}"));
         }
+    }
+
+    /// With interrupts on, `trigger` (at most `words` long) and then a loop of 5 mct a round for 600 rounds, 35 ms, which
+    /// the interrupt it brings in comes in: measured as `probe` when there is one. Returns the
+    /// loop's label, for a span inside the interrupt to come after.
+    fn spin(&mut self, probe: Option<(Probe, &'static str)>, words: usize, trigger: impl FnOnce(&mut Gen)) -> String {
+        // About 28 ms: past the interrupt, and short of a 20 ms T4RUPT after it.
+        self.spin_for(400, probe, words, trigger)
+    }
+
+    /// A spin of `rounds` rounds of 6 mct.
+    fn spin_for(
+        &mut self,
+        rounds: i32,
+        probe: Option<(Probe, &'static str)>,
+        words: usize,
+        trigger: impl FnOnce(&mut Gen),
+    ) -> String {
+        self.quiet();
+        self.room(20 + words);
+        let rounds = self.dec(rounds);
+        let (round, body, done) = (self.label(), self.label(), self.label());
+        self.op("CAF", &rounds);
+        self.op("TS", "WCNT");
+        trigger(self);
+        self.line(&round, "CCS", "WCNT");
+        self.op("TCF", &body);
+        self.op("TCF", &done);
+        self.line(&body, "TS", "WCNT");
+        self.op("TCF", &round);
+        self.line(&done, "NOOP", "");
+        if let Some((probe, variant)) = probe {
+            self.spans.push(Span {
+                probe,
+                variant,
+                after: None,
+                from: round.clone(),
+                to: done,
+                parts: &[],
+                spin: true,
+            });
+        }
+        round
+    }
+
+    /// Brings in the interrupt that `counter` overflowing requests, two ticks on: 10 to 20 ms
+    /// from here, inside a spin's rounds.
+    fn overflow(&mut self, counter: &str) {
+        self.set(counter, 16382);
     }
 }
 
@@ -525,6 +639,7 @@ fn scenarios(g: &mut Gen) {
             from: "SAVRTN".into(),
             to: back.clone(),
             parts: &[],
+            spin: false,
         });
         g.line(&from, "TC", "SAVE");
         g.op("", row);
@@ -779,6 +894,7 @@ fn scenarios(g: &mut Gen) {
             from: start.to_owned(),
             to: to.to_owned(),
             parts,
+            spin: false,
         });
     }
     g.line(&from, "TC", "CHANG1");
@@ -843,6 +959,129 @@ fn scenarios(g: &mut Gen) {
         g.line(&from, "TC", "SLEEPJOB");
         g.line(&back, "INHINT", "");
         g.clean();
+        g.relint();
+    }
+
+    // The idle path: MAIN sleeps with every other job asleep, so the dispatch scans each row and
+    // finds none ready.
+    let others: Vec<Entry> = (2..=size.jobs).map(Entry::Wake).collect();
+    g.quiet();
+    g.room(30 + 11 * others.len());
+    g.op("INHINT", "");
+    g.clean();
+    g.jobs_ready("BIT14");
+    for &entry in &others {
+        g.link(entry, (1, 5000));
+    }
+    g.al((1, 103));
+    let back = g.label();
+    let from = g.label();
+    g.spans.push(Span {
+        probe: Probe::Idle,
+        variant: "all asleep",
+        after: None,
+        from: from.clone(),
+        to: "ADVAN".into(),
+        parts: &[],
+        spin: false,
+    });
+    g.line(&from, "TC", "SLEEPJOB");
+    g.line(&back, "INHINT", "");
+    g.clean();
+    g.jobs_ready("ZERO");
+    g.set("NEWJOB", 0);
+    g.relint();
+
+    // The interrupts, each run alone. The stub's is T6RUPT's, whose lead-in is the longest.
+    for (rupt, counter) in [(Rupt::T4, "TIME4"), (Rupt::T5, "TIME5")] {
+        g.spin(Some((Probe::Rupt(rupt), "")), 4, |g| g.overflow(counter));
+    }
+    // T4RUPT's DSPOUT (T4RUPT_PROGRAM.agc), each run measured. The lamps and two DSPTAB words to
+    // send: the 120 ms run that sends the lamps, then the 20 ms passes, each word's send, the
+    // relays off after it, and the pass that finds nothing and goes back to 120 ms. Then one word
+    // where the scan from DSPCNT finds it last, after the other ten, with the lamps and without,
+    // when the 120 ms run sends it.
+    let display: [&[(&str, i32)]; 3] = [
+        &[("DSPTAB +11D", -1), ("DSPTAB", -1), ("DSPTAB +10D", -1), ("NOUT", 2)],
+        &[("DSPTAB +11D", -1), ("DSPCNT", 5), ("DSPTAB +5", -1), ("NOUT", 1)],
+        &[("DSPCNT", 5), ("DSPTAB +5", -1), ("NOUT", 1)],
+    ];
+    for (variant, words) in ["two words", "one word", "120 ms send"].into_iter().zip(display) {
+        g.spin_for(2000, Some((Probe::Rupt(Rupt::T4), variant)), 12, |g| {
+            g.op("INHINT", "");
+            for &(word, value) in words {
+                g.set(word, value);
+            }
+            g.overflow("TIME4");
+            g.relint();
+        });
+    }
+    g.spin(Some((Probe::Rupt(Rupt::Stub), "T6RUPT")), 8, |g| {
+        g.set("TIME6", 1);
+        g.op("CAF", "BIT15");
+        g.op("EXTEND", "");
+        g.op("WOR", "CHAN13");
+    });
+    // T3RUPT with nothing due: the list empty, its head due later, or far.
+    for (variant, head) in [("empty", None), ("not due", Some((1, 150))), ("far", Some((3, 100)))] {
+        g.spin(Some((Probe::Rupt(Rupt::T3), variant)), 30, |g| {
+            g.op("INHINT", "");
+            g.clean();
+            g.clock((1, 110));
+            if let Some(due) = head {
+                g.link(Entry::Wake(2), due);
+            }
+            g.overflow("TIME3");
+            g.relint();
+        });
+        g.op("INHINT", "");
+        g.clean();
+        g.relint();
+    }
+    // One entry due, with every other on the list after it: a wake, an entry disarmed, or a task
+    // that stays armed and goes back on the list after every other entry.
+    for (due, entry) in [
+        (Due::Wake, Entry::Wake(2)),
+        (Due::Disarmed, Entry::Wake(2)),
+        (Due::Task, Entry::Task(1)),
+    ] {
+        let others = g.others(&[entry]);
+        let words = 30 + 11 * others.len();
+        let round = g.spin(None, words, |g| {
+            g.op("INHINT", "");
+            g.clean();
+            g.clock((1, 110));
+            for &other in &others {
+                g.link(other, (1, 5000));
+            }
+            g.link(entry, (1, 100));
+            if due == Due::Disarmed {
+                g.set("SLOT0002 +4", 0);
+            }
+            if due == Due::Task {
+                let later = g.dp((1, 6000));
+                g.op("EXTEND", "");
+                g.op("DCA", &later);
+                g.op("DXCH", "WDUE");
+                g.set("WTASK", 1);
+            }
+            g.overflow("TIME3");
+            g.relint();
+        });
+        let parts: &'static [&'static str] = if due == Due::Task { &["TASKX", "TASKOVER"] } else { &[] };
+        g.spans.push(Span {
+            probe: Probe::Due(due),
+            variant: "",
+            after: Some(round),
+            from: "T3NEXT".into(),
+            to: "T3NEXT".into(),
+            parts,
+            spin: false,
+        });
+        g.op("INHINT", "");
+        g.clean();
+        g.set("WTASK", 0);
+        g.set("NEWJOB", 0);
         g.relint();
     }
 
@@ -1140,6 +1379,8 @@ fn program(size: Size) -> (String, Vec<Span>) {
         ("WENT", 1),
         ("WQ", 1),
         ("CLNQ", 1),
+        ("WCNT", 1),
+        ("WTASK", 1),
     ] {
         writeln!(words, "{name}\t\t{}", erase(n)).unwrap();
     }
@@ -1199,7 +1440,15 @@ fn program(size: Size) -> (String, Vec<Span>) {
     g.op("TS", "STEP");
     g.op("TCF", "SWRETURN");
     g.line("OTHER", "TC", "ENDOFJOB");
-    g.line("TASKX", "TCF", "TASKEND");
+    // A task ends, or with WTASK set stays armed and goes back on the list at WDUE.
+    g.line("TASKX", "CCS", "WTASK");
+    g.op("TCF", "TASKXON");
+    g.op("TCF", "TASKEND");
+    g.line("TASKXON", "EXTEND", "");
+    g.op("DCA", "WDUE");
+    g.op("INDEX", "T3ENTRY");
+    g.op("DXCH", "0");
+    g.op("TCF", "TASKOVER");
     g.line("T5TASK", "TCF", "RESUME");
     g.line("SAVRTN", "TCF", "SWRETURN");
     scenarios(&mut g);
@@ -1241,7 +1490,7 @@ fn measure() -> Option<BTreeMap<Size, Vec<Measured>>> {
         let rope = toolchain
             .assemble(&source, &dir, &name)
             .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
-        let mut labels: Vec<&str> = vec!["CHJREL", "NOQRSM"];
+        let mut labels: Vec<&str> = vec!["CHJREL", "NOQRSM", "T4RUPT"];
         for span in &spans {
             labels.extend([span.from.as_str(), span.to.as_str()]);
             labels.extend(span.parts.iter().copied());
@@ -1290,6 +1539,7 @@ enum Model {
     /// its mask writes and its steps, in a job's save its own row's (SELECTP), in a
     /// task's two (SELECTT): the task's disarm and arm and the job's stop, each with a walk of the
     /// whole list (docs/proposals/load.md 5.4).
+    /// An interrupt's: its run, measured in a loop, can count a round of the loop more or less.
     Bound,
 }
 
@@ -1297,9 +1547,12 @@ fn model(probe: Probe) -> Model {
     match probe {
         Probe::Dispatch => Model::Line(Quantity::Jobs),
         Probe::Call(Symbol::Taskat) => Model::Walk { parts: &[1, 2] },
-        Probe::Call(Symbol::Jobstop | Symbol::Taskdsrm) | Probe::Leave(Symbol::Sleepjob) => Model::Walk { parts: &[1] },
+        Probe::Call(Symbol::Jobstop | Symbol::Taskdsrm) | Probe::Leave(Symbol::Sleepjob) | Probe::Due(Due::Task) => {
+            Model::Walk { parts: &[1] }
+        }
+        Probe::Idle => Model::Line(Quantity::Jobs),
         Probe::Call(Symbol::Tasknext) => Model::Steps,
-        Probe::Call(Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt) => Model::Bound,
+        Probe::Call(Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt) | Probe::Rupt(_) => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
         // DOT's dearest path is the dearest case's, plus what it could take that none does.
@@ -1486,6 +1739,20 @@ fn declared(probe: Probe) -> Cost {
     if probe == Probe::Dispatch {
         return interface.dispatch().clone();
     }
+    match probe {
+        Probe::Idle => return interface.idle().clone(),
+        Probe::Rupt(rupt) => return interface.handler(rupt).cost.clone(),
+        Probe::Due(due) => {
+            let per_due = interface.per_due();
+            let cost = match due {
+                Due::Wake => &per_due.wake,
+                Due::Disarmed => &per_due.disarmed,
+                Due::Task => &per_due.task,
+            };
+            return cost.clone();
+        }
+        _ => {}
+    }
     if let Probe::Region(ops) = probe {
         let ops: u64 = ops
             .iter()
@@ -1577,6 +1844,13 @@ fn the_runtime_costs_what_the_interface_declares() {
     assert!(wrong.is_empty(), "runtime/interface.moon's costs are wrong:\n{wrong}");
     let probes = probes(all);
     assert!(probes.contains(&Probe::Dispatch));
+    assert!(probes.contains(&Probe::Idle));
+    for rupt in Rupt::ALL {
+        assert!(probes.contains(&Probe::Rupt(rupt)), "{} isn't measured", rupt.name());
+    }
+    for due in [Due::Wake, Due::Disarmed, Due::Task] {
+        assert!(probes.contains(&Probe::Due(due)), "per_due.{due:?} isn't measured");
+    }
     for call in interface().calls() {
         let measured = |probe| probes.contains(&probe);
         let symbol = call.symbol;
@@ -1656,6 +1930,9 @@ fn an_undercount_fails() {
             "Leave(Sleepjob) \"F list\" at",
         ),
         (Probe::Dispatch, under(1, 0, true), "Dispatch \"started, all ready\" at"),
+        (Probe::Rupt(Rupt::T3), under(1, 0, true), "Rupt(T3) \"not due\" at"),
+        (Probe::Due(Due::Task), under(0, 1, true), "Due(Task): measured"),
+        (Probe::Idle, under(0, 1, true), "Idle: measured"),
     ];
     let cases = cases
         .into_iter()
