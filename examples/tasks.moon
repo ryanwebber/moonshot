@@ -16,15 +16,15 @@
 // writes is at most two words (E0919 otherwise), which a job reads with one `DCA`: no interrupt
 // comes between its words, so the job never sees half of a task's end.
 //
-// Here `SAMPLE` counts every 2 cs into `samples`, from when `main` arms it, and disarms itself at
-// 5. `MARK`, scheduled 5 cs on, notes the count in `mark` when it runs: `Some(3)`, for the runs
-// due at 0, 2 and 4 cs, since the timer runs whatever is due in order of due time, however late it runs them.
+// Here `SAMPLE` counts every 8 cs into `samples`, from when `main` arms it, and disarms itself at
+// 5. `MARK`, scheduled 20 cs on, notes the count in `mark` when it runs: `Some(3)`, for the runs
+// due at 0, 8 and 16 cs, since the timer runs whatever is due in order of due time, however late it runs them.
 // `main` waits until both are done, and checks.
 //
-// `@budget(13ms)` before `SAMPLE`'s `run` claims each run's WCET is at most 12 ms, and the build
+// `@budget(13ms)` before `SAMPLE`'s `run` claims each run's WCET is at most 13 ms, and the build
 // fails (E1002) if it isn't. A run's WCET counts the runtime's calls too, at this program's sizes:
 // `TASKNEXT` putting the task back on its grid and `TASKAT` arming its timer are most of `SAMPLE`'s
-// 1026 mct, against the 1109 its budget allows. `moonshot report` lists each task's WCET.
+// 1092 mct, against the 1109 its budget allows. `moonshot report` lists each task's WCET.
 //
 // `moonshot report examples/tasks.moon` shows the tasks' part of erasable on one line, since they
 // share one interrupt context: one workspace for the code they reach, whichever task reaches it,
@@ -34,8 +34,8 @@
 //     Checks remaining: 2 (0 removed)
 //       examples/tasks.moon:59:29 in SAMPLE.run: overflow in `samples + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
-//       examples/tasks.moon:75:43 in main: overflow in `now + 5cs` (alarm 03001)
-//         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
+//       examples/tasks.moon:75:43 in main: overflow in `now + 20cs` (alarm 03001)
+//         it can be 20..268435475, and `dp<B28>` holds -268435455..268435455
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
 //         examples/tasks.moon:76:5 in main
@@ -53,7 +53,7 @@ type Count = int in 0 .. 100;
 var samples: Count = 0;     // SAMPLE's
 var mark: Option<Count> = None;    // MARK's: `None` until it runs
 
-task SAMPLE (every: 2cs) {
+task SAMPLE (every: 8cs) {
     @budget(13ms)
     sub run() {
         samples = saturate((samples + 1) as Count);
@@ -72,8 +72,8 @@ task MARK {
 state main () {
     let now = $clock::now();
     $core::arm(SAMPLE, at: now);
-    $task::schedule_at(which: MARK, time: now + 5cs);
-    goto wait(for: 12cs) then goto check;
+    $task::schedule_at(which: MARK, time: now + 20cs);
+    goto wait(for: 40cs) then goto check;
 }
 
 state check () {
