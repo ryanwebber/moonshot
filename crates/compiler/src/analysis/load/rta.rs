@@ -1,0 +1,640 @@
+//! Response times (load.md 8): the interrupt-level busy period, each task's response from its due
+//! tick, each job release's from the release, and `TASKNEXT`'s steps, solved together in one
+//! monotone loop (8.7).
+//!
+//! Times are in thirds of an MCT, whole numbers, so nothing is rounded but the background's share,
+//! which rounds up. Each count of releases in a window `w` is an upper bound:
+//! - a periodic task's grid comes `⌈w / every⌉` times;
+//! - a requester's requests come at most its releases in `w` widened by its response, times its
+//!   burst: a release at `t` commits its requests by `t + R`;
+//! - a job's starts are those requests, a select's its root's, or one if nothing requests it: MAIN's
+//!   fresh start, or an abort's, which is a failure (15);
+//! - a job's wakes are one a start for each sleep off every cycle, and on a cycle one more a start
+//!   (the first wake may come 1 cs early, 6.3) and `⌈(w + I_busy) / gap⌉`: wakes on a cycle are a
+//!   gap apart at their ticks, and run up to the busy period after them.
+//!
+//! Interrupts-off stretches block everything: the longest one of the job code's, and the
+//! runtime's dispatch, idle loop and select steps (each row of a walk is its own). A stretch that
+//! runs into a restart or the exit isn't blocking (8.1): the Rupt Lock check covers it.
+//!
+//! Each program set has its own busy period, of the interrupt-level work its roots bring; a root
+//! takes the longest of the sets it's in. A response with no bound after an E1006 or E1003 isn't
+//! reported again (8.7).
+//!
+//! Simpler than load.md 8 in two ways, both conservative: `TASKNEXT`'s lateness is taken as the
+//! task's whole response rather than its response up to the call, and every program's highest
+//! `background` applies to a root in it.
+
+use super::{Check, Context, Interface, Rupt, Writer};
+use crate::analysis::wcet::{STEPS, SegmentKind};
+use crate::symbol::Symbol;
+use syntax::{Code, Diagnostic};
+
+/// Thirds of an MCT in a centisecond.
+const CS: u64 = 2560;
+
+/// The largest `time`, 1_296_000 s: no response is worth following past it.
+const LIMIT: u64 = 1_296_000 * 100 * CS;
+
+/// A response's bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// At most this, in thirds of an MCT.
+    Met(u64),
+    /// Past its check's limit: at least this. What depends on it has no bound.
+    Over(u64),
+    /// No bound: something it depends on has none, or the loop didn't settle.
+    Unbounded,
+}
+
+impl Bound {
+    fn value(self) -> Option<u64> {
+        match self {
+            Bound::Met(v) => Some(v),
+            Bound::Over(_) | Bound::Unbounded => None,
+        }
+    }
+}
+
+/// What a response is measured from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Release {
+    /// A job's start.
+    Start,
+    /// A job's wake.
+    Wake,
+    /// A task's due tick.
+    Run,
+}
+
+/// What a response is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Deadline(u32),
+    Period(u32),
+    Every(u32),
+}
+
+impl Limit {
+    #[must_use]
+    pub fn cs(self) -> u32 {
+        match self {
+            Limit::Deadline(n) | Limit::Period(n) | Limit::Every(n) => n,
+        }
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Limit::Deadline(_) => "deadline",
+            Limit::Period(_) => "period",
+            Limit::Every(_) => "every",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub name: Symbol,
+    /// Its root, an index into [`super::Load::roots`].
+    pub root: usize,
+    pub release: Release,
+    pub bound: Bound,
+    pub limit: Option<Limit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Responses {
+    /// The longest interrupts-off stretch, which blocks every root.
+    pub blocking: u64,
+    /// Each program set's interrupt-level busy period (8.1), in `sets` order: `None` where it
+    /// has no bound.
+    pub busy: Vec<Option<u64>>,
+    /// Each task's run, then each job's start and wake, for the jobs whose activations have a
+    /// bound or that declare a limit.
+    pub of: Vec<Response>,
+    /// `TASKNEXT`'s steps, 1 to 4, for each task in `Lir::tasks` order (8.4).
+    pub steps: Vec<u8>,
+}
+
+/// One response to solve: its root, release and limit.
+struct Item {
+    root: usize,
+    release: Release,
+    limit: Option<Limit>,
+}
+
+/// What a round reads: the last round's values.
+struct State {
+    /// Each root's busy period: the longest of the sets it's in.
+    busy: Vec<Option<u64>>,
+    /// Each root's longest response, any release: `None` where it has no bound or is over.
+    resp: Vec<Option<u64>>,
+    steps: Vec<u64>,
+}
+
+impl Check<'_> {
+    /// The response times, with the roots each program set holds (`sets`, as [`super::ProgramLoad::roots`]).
+    pub(super) fn responses(&mut self, interface: &Interface, sets: &[(Vec<usize>, u16)]) -> Responses {
+        let (nj, nt) = (self.lir.jobs.len(), self.lir.tasks.len());
+        let at = |c| 3 * self.timing.at(c).get();
+        // A select's walk is a step a row, each its own stretch: a share of the walk is at least
+        // the longest step. A switch's yield is in its job's stretch, and its dispatch apart.
+        let step = self.timing.walk.get().div_ceil(u64::try_from(nj + nt).expect("rows fit"));
+        let blocking = self
+            .timing
+            .stretches
+            .iter()
+            .filter_map(|s| s.wcet)
+            .map(|m| 3 * m.get())
+            .chain([3 * self.timing.dispatch.1.get(), at(interface.idle()), 3 * step])
+            .max()
+            .unwrap_or(0);
+        let mut items = Vec::new();
+        for t in 0..nt {
+            items.push(Item {
+                root: nj + t,
+                release: Release::Run,
+                limit: self.lir.tasks[t].every.map(Limit::Every),
+            });
+        }
+        for j in 0..nj {
+            let a = self.timing.activations[j];
+            let job = &self.hir.jobs[self.roots.jobs[j]];
+            let deadline = job.deadline().map(Limit::Deadline);
+            // A job with no bound on its activations, such as the lowest one going round without
+            // sleeping, is listed only where it declares a limit, which it then can't be shown
+            // within. A trusted job declares its own rate.
+            let unbounded = a.start.is_none() || a.wake.is_none();
+            let declared = deadline.is_some() || job.period().is_some();
+            if self.trusted[j].is_some() || (unbounded && !declared) {
+                continue;
+            }
+            items.push(Item {
+                root: j,
+                release: Release::Start,
+                limit: deadline,
+            });
+            if self.sites[j] > 0 || self.gaps[j].is_some() {
+                items.push(Item {
+                    root: j,
+                    release: Release::Wake,
+                    limit: deadline.or(job.period().map(Limit::Period)),
+                });
+            }
+        }
+        let mut state = State {
+            busy: vec![Some(0); nj + nt],
+            resp: vec![Some(0); nj + nt],
+            steps: vec![1; nt],
+        };
+        let mut bounds = vec![Bound::Met(0); items.len()];
+        let rounds = 4 * (nj + nt + 4);
+        let mut settled = false;
+        let mut last_sets = vec![Some(0); sets.len()];
+        for _ in 0..rounds {
+            let (per_set, busy) = self.busy(interface, &state, blocking, sets);
+            last_sets = per_set;
+            let new: Vec<Bound> = items
+                .iter()
+                .zip(&bounds)
+                .map(|(item, &last)| self.respond(interface, &state, item, (blocking, busy[item.root]), sets, last))
+                .collect();
+            let mut next = State {
+                busy,
+                resp: vec![Some(0); nj + nt],
+                steps: state.steps.clone(),
+            };
+            for (item, bound) in items.iter().zip(&new) {
+                let r = &mut next.resp[item.root];
+                *r = r.zip(bound.value()).map(|(a, b)| a.max(b));
+                if item.release == Release::Run {
+                    let t = item.root - nj;
+                    let k = match (bound.value(), self.lir.tasks[t].every) {
+                        (Some(r), Some(e)) => r.div_ceil(u64::from(e) * CS).clamp(1, STEPS),
+                        (Some(_), None) => 1,
+                        (None, _) => STEPS,
+                    };
+                    next.steps[t] = next.steps[t].max(k);
+                }
+            }
+            // Roots with no item (trusted, or with no bound and no limit) keep a response of 0: nothing waits
+            // on their saves' timing but their own requests, which the load bounds.
+            let same = next.busy == state.busy && next.resp == state.resp && next.steps == state.steps;
+            state = next;
+            bounds = new;
+            if same {
+                settled = true;
+                break;
+            }
+        }
+        if !settled {
+            bounds.fill(Bound::Unbounded);
+            state.busy.fill(None);
+            last_sets.fill(None);
+            state.steps.fill(STEPS);
+        }
+        let of: Vec<Response> = items
+            .iter()
+            .zip(&bounds)
+            .map(|(item, &bound)| Response {
+                name: if item.root < nj {
+                    self.lir.jobs[item.root].name
+                } else {
+                    self.lir.tasks[item.root - nj].name
+                },
+                root: item.root,
+                release: item.release,
+                bound,
+                limit: item.limit,
+            })
+            .collect();
+        for r in &of {
+            self.miss(r);
+        }
+        Responses {
+            blocking,
+            busy: last_sets,
+            of,
+            steps: state.steps.iter().map(|&k| u8::try_from(k).expect("1 to 4")).collect(),
+        }
+    }
+
+    /// E1007 or E1008 for a response over its limit or with no bound.
+    /// A response with no bound after an E1006 or E1003 isn't reported again: that's its cause,
+    /// or the first thing to fix (8.7).
+    fn miss(&mut self, r: &Response) {
+        let Some(limit) = r.limit else { return };
+        let caused = |d: &Diagnostic| matches!(d.code, Code::Overload | Code::PeriodNeeded);
+        if r.bound == Bound::Unbounded && self.findings.iter().any(caused) {
+            return;
+        }
+        let nj = self.lir.jobs.len();
+        let cs = u64::from(limit.cs()) * CS;
+        let (what, span) = if r.root < nj {
+            let release = if r.release == Release::Start { "start" } else { "wake" };
+            (
+                format!("job {}'s response to a {release}", self.interner.get(r.name)),
+                self.hir.jobs[self.roots.jobs[r.root]].span,
+            )
+        } else {
+            (
+                format!("task {}'s response", self.interner.get(r.name)),
+                self.hir.tasks[self.roots.tasks[r.root - nj]].span,
+            )
+        };
+        let code = match limit {
+            Limit::Deadline(_) => Code::DeadlineMissed,
+            Limit::Period(_) | Limit::Every(_) => Code::PeriodOverrun,
+        };
+        let over = |v: u64| (v - cs).div_ceil(3);
+        let (message, label) = match r.bound {
+            Bound::Met(v) if v <= cs => return,
+            Bound::Met(v) => (
+                format!(
+                    "{what} is {} mct, over its {} of {} cs by {} mct",
+                    v.div_ceil(3),
+                    limit.name(),
+                    limit.cs(),
+                    over(v)
+                ),
+                format!("{} mct in the worst case", v.div_ceil(3)),
+            ),
+            Bound::Over(v) => (
+                format!(
+                    "{what} is over its {} of {} cs by at least {} mct",
+                    limit.name(),
+                    limit.cs(),
+                    over(v)
+                ),
+                "past its limit".to_string(),
+            ),
+            Bound::Unbounded => (
+                format!(
+                    "{what} has no bound, so it can't be shown within its {} of {} cs",
+                    limit.name(),
+                    limit.cs()
+                ),
+                "no bound".to_string(),
+            ),
+        };
+        let mut d = Diagnostic::error(code, message, span, label);
+        if r.bound == Bound::Unbounded {
+            d = d.with_note("something it waits on has no bound: a response past its limit, or work that never settles");
+        }
+        self.findings
+            .push(d.with_help("make the code it waits on shorter, or run it less often"));
+    }
+
+    /// The interrupt-level busy periods: for each set, the least `I` with `I = blocking + the
+    /// interrupt-level work its roots can bring in `I` (8.1); and for each root, the longest of
+    /// the sets it's in, or of all the roots together where it's in none.
+    fn busy(
+        &self,
+        interface: &Interface,
+        state: &State,
+        blocking: u64,
+        sets: &[(Vec<usize>, u16)],
+    ) -> (Vec<Option<u64>>, Vec<Option<u64>>) {
+        let n = self.lir.jobs.len() + self.lir.tasks.len();
+        let solve_for = |roots: &[usize]| {
+            solve(0, LIMIT, |w| {
+                Some(blocking + self.interrupt_work(interface, state, roots, None, w)?)
+            })
+            .value()
+        };
+        let per_set: Vec<Option<u64>> = sets.iter().map(|(roots, _)| solve_for(roots)).collect();
+        let mut all = None;
+        let per_root = (0..n)
+            .map(|r| {
+                let mut of = sets
+                    .iter()
+                    .zip(&per_set)
+                    .filter(|((s, _), _)| s.contains(&r))
+                    .map(|(_, &b)| b)
+                    .peekable();
+                if of.peek().is_none() {
+                    return *all.get_or_insert_with(|| solve_for(&(0..n).collect::<Vec<_>>()));
+                }
+                of.try_fold(0, |m, b| b.map(|b| m.max(b)))
+            })
+            .collect();
+        (per_set, per_root)
+    }
+    /// The work at interrupt level that can come in a window of `w`: `roots`' tasks' runs and
+    /// jobs' wakes (but `except`'s), the interrupts, and the counters.
+    fn interrupt_work(
+        &self,
+        interface: &Interface,
+        state: &State,
+        roots: &[usize],
+        except: Option<usize>,
+        w: u64,
+    ) -> Option<u64> {
+        let nj = self.lir.jobs.len();
+        let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
+        let per_due = interface.per_due();
+        let (wake, task) = (
+            3 * self.timing.at(&per_due.wake).get(),
+            3 * self.timing.at(&per_due.task).get(),
+        );
+        let mut sum = 0;
+        for &r in roots.iter().filter(|&&r| Some(r) != except) {
+            if r < nj {
+                sum += self.wakes_in(r, w, state)? * (t3 + wake);
+            } else {
+                let t = r - nj;
+                sum += self.runs_in(t, w, state)? * (self.task_run(t, state.steps[t]) + t3 + task);
+            }
+        }
+        for rupt in [Rupt::T4, Rupt::T5] {
+            let h = interface.handler(rupt);
+            if let Some(every) = h.every {
+                sum += w.div_ceil(every * CS) * 3 * self.timing.at(&h.cost).get();
+            }
+        }
+        sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
+        let c = interface.counters();
+        sum += (w.div_ceil(c.every * CS) * c.clocks + w.div_ceil(c.overflow * CS)) * 3 * c.cost.get();
+        Some(sum)
+    }
+
+    /// Task `t`'s run at `steps` of `TASKNEXT`, in thirds.
+    fn task_run(&self, t: usize, steps: u64) -> u64 {
+        let row = self.lir.tasks[t].row;
+        let run = self.timing.segments.iter().find(|s| s.kind == SegmentKind::Task(row));
+        3 * run.map_or(0, |s| s.wcet_at(steps).get())
+    }
+
+    /// One response, solved to its fixpoint from the last round's values.
+    fn respond(
+        &self,
+        interface: &Interface,
+        state: &State,
+        item: &Item,
+        (blocking, busy): (u64, Option<u64>),
+        sets: &[(Vec<usize>, u16)],
+        last: Bound,
+    ) -> Bound {
+        let Some(busy) = busy else {
+            return Bound::Unbounded;
+        };
+        let nj = self.lir.jobs.len();
+        let limit = item.limit.map_or(LIMIT, |l| u64::from(l.cs()) * CS);
+        // The roots that can run with it, and the most background of a program it's in.
+        let mut with: Vec<usize> = sets
+            .iter()
+            .filter(|(s, _)| s.contains(&item.root))
+            .flat_map(|(s, _)| s.iter().copied())
+            .collect();
+        with.sort_unstable();
+        with.dedup();
+        let background = sets
+            .iter()
+            .filter(|(s, _)| s.contains(&item.root))
+            .map(|&(_, b)| u64::from(b))
+            .max()
+            .unwrap_or(0);
+        // Each round climbs from the last one's value, which is under the new fixpoint.
+        let start = match last {
+            Bound::Met(v) => v,
+            Bound::Over(_) | Bound::Unbounded => 0,
+        };
+        if item.root >= nj {
+            let t = item.root - nj;
+            let own = self.task_run(t, state.steps[t]) + {
+                let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
+                t3 + 3 * self.timing.at(&interface.per_due().task).get()
+            };
+            return solve(start, limit, |w| {
+                let others = self.interrupt_work(interface, state, &with, Some(item.root), w)?;
+                Some(blocking + own + others + (background * w).div_ceil(100))
+            });
+        }
+        let j = item.root;
+        let a = self.timing.activations[j];
+        let (Some(c_start), Some(c_wake)) = (a.start, a.wake) else {
+            return Bound::Unbounded;
+        };
+        let (c, jitter) = match item.release {
+            Release::Wake => (3 * c_wake.get(), busy),
+            _ => (3 * c_start.get(), 0),
+        };
+        let switch = 3 * (self.timing.switch.get() - self.timing.walk.get());
+        let walk = 3 * self.timing.walk.get();
+        let priority = |k: usize| self.lir.jobs[k].priority;
+        let jobs: Vec<usize> = with.iter().copied().filter(|&k| k < nj && k != j).collect();
+        // One lower job, or one of the same priority, may be running: it goes on to its next
+        // switch point.
+        let mut lower = 0;
+        for &l in jobs.iter().filter(|&&l| priority(l) <= priority(j)) {
+            let Some(run) = self.timing.runs[l] else {
+                return Bound::Unbounded;
+            };
+            lower = lower.max(3 * run.get() + switch);
+        }
+        let higher: Vec<usize> = jobs.iter().copied().filter(|&h| priority(h) >= priority(j)).collect();
+        let selectors: Vec<(usize, u64)> = with
+            .iter()
+            .filter_map(|&x| {
+                let bodies = if x < nj {
+                    &self.roots.reached(Context::Job(x)).bodies
+                } else {
+                    &self.roots.task_reached(x - nj).bodies
+                };
+                let n = self.burst(bodies, |m| m.select);
+                (n > 0).then_some((x, u64::from(if x < nj { n } else { n.min(1) })))
+            })
+            .collect();
+        solve(start, limit, |w| {
+            let mut sum = jitter + lower + c;
+            for &h in &higher {
+                sum += self.job_interference(h, w, state, switch)?;
+            }
+            for &(x, n) in &selectors {
+                sum += n * self.releases_in(x, w + state.resp[x]?, state)? * walk;
+            }
+            sum += self.interrupt_work(interface, state, &with, None, w)?;
+            Some(sum + (background * w).div_ceil(100))
+        })
+    }
+
+    /// What higher job `h` can take from a window of `w`: each release's longest activation and
+    /// its two switches, or a trusted job's run each `every`.
+    fn job_interference(&self, h: usize, w: u64, state: &State, switch: u64) -> Option<u64> {
+        if let Some(every) = self.trusted[h] {
+            let run = 3 * self.timing.runs[h]?.get();
+            return Some(w.div_ceil(every * CS) * (run + 2 * switch));
+        }
+        let a = self.timing.activations[h];
+        let longest = 3 * a.start?.get().max(a.wake?.get());
+        Some(self.releases_in(h, w, state)? * (longest + 2 * switch))
+    }
+
+    /// A root's releases in a window of `w`: a job's starts and wakes, a task's runs.
+    fn releases_in(&self, r: usize, w: u64, state: &State) -> Option<u64> {
+        let nj = self.lir.jobs.len();
+        if r < nj {
+            Some(self.starts_in(r, w, state, &mut Vec::new())? + self.wakes_in(r, w, state)?)
+        } else {
+            self.runs_in(r - nj, w, state)
+        }
+    }
+
+    /// Job `j`'s wakes in a window of `w` (see the module's doc).
+    fn wakes_in(&self, j: usize, w: u64, state: &State) -> Option<u64> {
+        let busy = state.busy[j]?;
+        let starts = self.starts_in(j, w, state, &mut Vec::new())?;
+        let cycle = match self.gaps[j] {
+            Some(g) => starts + (w + busy).div_ceil(u64::from(g) * CS),
+            None => 0,
+        };
+        Some(u64::from(self.sites[j]) * starts + cycle)
+    }
+
+    /// Job `j`'s starts in a window of `w`: its requesters' (a select is its root's request), or
+    /// one if it has none, MAIN's fresh start or an abort's (a failure, 15). `None` on a cycle of
+    /// requests, or a requester with no bound.
+    fn starts_in(&self, j: usize, w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
+        if path.contains(&j) {
+            return None;
+        }
+        path.push(j);
+        let job = self.roots.jobs[j];
+        let nj = self.lir.jobs.len();
+        let mut sum = 0;
+        for r in 0..nj + self.lir.tasks.len() {
+            let writer = if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) };
+            let selects = self.selects(writer, j);
+            let makes = |m: &super::Makes| m.starts.contains(&job) || m.any_start || (selects && m.select);
+            let burst = if r < nj {
+                self.burst(&self.roots.reached(Context::Job(r)).bodies, makes)
+            } else {
+                self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1)
+            };
+            if burst == 0 {
+                continue;
+            }
+            let window = w + state.resp[r]?;
+            let n = if r < nj {
+                if self.trusted[r].is_some()
+                    || self.timing.activations[r].start.is_none()
+                    || self.timing.activations[r].wake.is_none()
+                {
+                    return None;
+                }
+                self.starts_in(r, window, state, path)? + self.wakes_in(r, window, state)?
+            } else {
+                self.runs_in(r - nj, window, state)?
+            };
+            sum += u64::from(burst) * n;
+        }
+        path.pop();
+        Some(sum.max(1))
+    }
+
+    /// Task `t`'s runs in a window of `w`: its grid's, and one for each arm.
+    fn runs_in(&self, t: usize, w: u64, state: &State) -> Option<u64> {
+        self.runs_on(t, w, state, &mut Vec::new())
+    }
+
+    fn runs_on(&self, t: usize, w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
+        if path.contains(&t) {
+            return None;
+        }
+        path.push(t);
+        let nj = self.lir.jobs.len();
+        let task = self.roots.tasks[t];
+        let every = self.lir.tasks[t].every;
+        let makes = |m: &super::Makes| m.arms.contains(&task) || m.any_arm;
+        let mut sum = every.map_or(0, |e| w.div_ceil(u64::from(e) * CS));
+        for r in 0..nj + self.lir.tasks.len() {
+            // A task arming itself in its run's save moves nothing while it's armed.
+            if r == nj + t && every.is_some() {
+                continue;
+            }
+            let burst = if r < nj {
+                self.burst(&self.roots.reached(Context::Job(r)).bodies, makes)
+            } else {
+                self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1)
+            };
+            if burst == 0 {
+                continue;
+            }
+            let window = w + state.resp[r]?;
+            let n = if r < nj {
+                if self.trusted[r].is_some()
+                    || self.timing.activations[r].start.is_none()
+                    || self.timing.activations[r].wake.is_none()
+                {
+                    return None;
+                }
+                self.starts_in(r, window, state, &mut Vec::new())? + self.wakes_in(r, window, state)?
+            } else {
+                self.runs_on(r - nj, window, state, path)?
+            };
+            sum += u64::from(burst) * n;
+        }
+        path.pop();
+        Some(sum)
+    }
+}
+
+/// The least fixpoint of `f` from `start`, by iterating: `Over` once it passes `limit`,
+/// `Unbounded` if `f` has none.
+fn solve(start: u64, limit: u64, mut f: impl FnMut(u64) -> Option<u64>) -> Bound {
+    let mut w = start;
+    for _ in 0..100_000 {
+        let Some(next) = f(w) else {
+            return Bound::Unbounded;
+        };
+        if next > limit {
+            return Bound::Over(next);
+        }
+        if next <= w {
+            return Bound::Met(w);
+        }
+        w = next;
+    }
+    Bound::Unbounded
+}

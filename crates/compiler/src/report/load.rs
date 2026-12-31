@@ -5,15 +5,33 @@ use std::fmt::Write;
 
 use super::string;
 use crate::{
-    analysis::load::{Load, RootKind},
+    analysis::load::{Bound, Load, Release, RootKind},
     symbol::Interner,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadSection {
     pub programs: Vec<ProgramLine>,
+    /// The longest interrupts-off stretch, in MCT.
+    pub blocking: u64,
+    pub responses: Vec<ResponseLine>,
     /// What the check would report, as `E1006: …`.
     pub findings: Vec<String>,
+}
+
+/// One release's worst response (load.md 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseLine {
+    pub name: String,
+    /// `start` or `wake` for a job, `run` for a task.
+    pub release: &'static str,
+    /// In MCT, rounded up; `over` when it's only a least value, past its limit.
+    pub mct: Option<u64>,
+    pub over: bool,
+    /// What it's checked against, as `deadline 2 cs`.
+    pub limit: Option<String>,
+    /// A task's steps of `TASKNEXT` (8.4).
+    pub steps: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +43,8 @@ pub struct ProgramLine {
     pub total: Option<u64>,
     pub interrupt: u64,
     pub interrupts: u64,
+    /// The interrupt-level busy period, in MCT: `None` where it has no bound.
+    pub busy: Option<u64>,
     pub roots: Vec<RootLine>,
 }
 
@@ -56,13 +76,15 @@ impl LoadSection {
         let programs = load
             .programs
             .iter()
-            .map(|p| ProgramLine {
+            .zip(&load.responses.busy)
+            .map(|(p, busy)| ProgramLine {
                 name: interner.get(p.name).to_string(),
                 limit: p.limit,
                 background: p.background,
                 total: p.total.map(tenths),
                 interrupt: tenths(p.interrupt),
                 interrupts: tenths(load.interrupts),
+                busy: busy.map(|b| b.div_ceil(3)),
                 roots: p
                     .roots
                     .iter()
@@ -88,7 +110,33 @@ impl LoadSection {
             .iter()
             .map(|d| format!("{}: {}", d.code.as_str(), d.message))
             .collect();
-        LoadSection { programs, findings }
+        let nj = load.roots.len() - load.responses.steps.len();
+        let responses = load
+            .responses
+            .of
+            .iter()
+            .map(|r| ResponseLine {
+                name: interner.get(r.name).to_string(),
+                release: match r.release {
+                    Release::Start => "start",
+                    Release::Wake => "wake",
+                    Release::Run => "run",
+                },
+                mct: match r.bound {
+                    Bound::Met(v) | Bound::Over(v) => Some(v.div_ceil(3)),
+                    Bound::Unbounded => None,
+                },
+                over: matches!(r.bound, Bound::Over(_)),
+                limit: r.limit.map(|l| format!("{} {} cs", l.name(), l.cs())),
+                steps: (r.root >= nj).then(|| load.responses.steps[r.root - nj]),
+            })
+            .collect();
+        LoadSection {
+            programs,
+            blocking: load.responses.blocking.div_ceil(3),
+            responses,
+            findings,
+        }
     }
 
     pub(super) fn text(&self, out: &mut String) {
@@ -132,7 +180,25 @@ impl LoadSection {
                     "background", "", "declared"
                 );
             }
-            let _ = writeln!(out, "    at interrupt level: {}", percent(p.interrupt));
+            let busy = p.busy.map_or_else(|| "no bound".to_string(), |b| format!("{b} mct"));
+            let _ = writeln!(out, "    at interrupt level: {}, busy period {busy}", percent(p.interrupt));
+        }
+        let _ = writeln!(out, "  responses: blocking {} mct", self.blocking);
+        let name = self.responses.iter().map(|r| r.name.chars().count()).max().unwrap_or(0);
+        for r in &self.responses {
+            let mct = match (r.mct, r.over) {
+                (None, _) => "no bound".to_string(),
+                (Some(m), false) => format!("{m} mct"),
+                (Some(m), true) => format!("over {m} mct"),
+            };
+            let mut line = format!("    {:name$}  {:5}  {mct:>13}", r.name, r.release);
+            if let Some(limit) = &r.limit {
+                let _ = write!(line, "  within {limit}");
+            }
+            if let Some(k) = r.steps {
+                let _ = write!(line, "  TASKNEXT k={k}");
+            }
+            let _ = writeln!(out, "{line}");
         }
         for f in &self.findings {
             let _ = writeln!(out, "  would fail: {f}");
@@ -162,22 +228,41 @@ impl LoadSection {
                     .collect();
                 format!(
                     "{{\"name\": {}, \"limit\": {}, \"background\": {}, \"total\": {}, \"interrupt\": {}, \
-                     \"interrupts\": {}, \"roots\": [{}]}}",
+                     \"interrupts\": {}, \"busy\": {}, \"roots\": [{}]}}",
                     string(&p.name),
                     p.limit,
                     p.background,
                     null(p.total),
                     pct(p.interrupt),
                     pct(p.interrupts),
+                    p.busy.map_or_else(|| "null".to_string(), |n| n.to_string()),
                     roots.join(", ")
+                )
+            })
+            .collect();
+        let opt = |n: Option<u64>| n.map_or_else(|| "null".to_string(), |n| n.to_string());
+        let responses: Vec<String> = self
+            .responses
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"name\": {}, \"release\": {}, \"mct\": {}, \"over\": {}, \"limit\": {}, \"steps\": {}}}",
+                    string(&r.name),
+                    string(r.release),
+                    opt(r.mct),
+                    r.over,
+                    r.limit.as_deref().map_or_else(|| "null".to_string(), string),
+                    opt(r.steps.map(u64::from))
                 )
             })
             .collect();
         let findings: Vec<String> = self.findings.iter().map(|f| string(f)).collect();
         let _ = write!(
             out,
-            "\"load\": {{\"programs\": [{}], \"findings\": [{}]}}",
+            "\"load\": {{\"programs\": [{}], \"blocking\": {}, \"responses\": [{}], \"findings\": [{}]}}",
             programs.join(", "),
+            self.blocking,
+            responses.join(", "),
             findings.join(", ")
         );
     }

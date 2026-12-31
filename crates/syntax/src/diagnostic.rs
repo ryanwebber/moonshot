@@ -304,6 +304,10 @@ codes! {
     NeverSleeps = "E1005",
     /// A program whose load is over its `load_limit`, or a `background` that leaves no room.
     Overload = "E1006",
+    /// A job's response to a release over its `deadline:`, or with no bound to show it within.
+    DeadlineMissed = "E1007",
+    /// A task's response over its `every`, or a job's over its `period:` with no `deadline:`.
+    PeriodOverrun = "E1008",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

@@ -35,8 +35,11 @@ use crate::{
     symbol::{Interner, Symbol},
 };
 
+mod rta;
 #[cfg(test)]
 mod tests;
+
+pub use rta::{Bound, Limit, Release, Response, Responses};
 
 /// Thirds of an MCT in a centisecond: 1 cs is 2560/3 MCT.
 const CS: f64 = 2560.0;
@@ -51,6 +54,8 @@ pub struct Load {
     pub programs: Vec<ProgramLoad>,
     /// The interrupts with an `every`, and the counters: in every program's load.
     pub interrupts: f64,
+    /// The response times (load.md 8).
+    pub responses: Responses,
     /// What the check would report, in the order it found them.
     pub findings: Vec<Diagnostic>,
 }
@@ -169,10 +174,13 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
     loads.extend((0..lir.tasks.len()).map(|t| c.task(t, interface)));
     let interrupts = interrupts(interface);
     let programs = c.programs(&loads, interrupts);
+    let sets: Vec<(Vec<usize>, u16)> = programs.iter().map(|p| (p.roots.clone(), p.background)).collect();
+    let responses = c.responses(interface, &sets);
     Load {
         roots: loads,
         programs,
         interrupts,
+        responses,
         findings: c.findings,
     }
 }

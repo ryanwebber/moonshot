@@ -895,6 +895,28 @@ called `Unbounded`, never accepted.
 `k_T` stays sound when a response is `Unbounded`: it's `min(4, …)`, so an unbounded response gives
 `k_T = 4`, `TASKNEXT`'s full cost, which holds whatever the lateness.
 
+### 8.8 What's built
+
+`analysis/load/rta.rs` solves 8.1-8.5 in 8.7's loop, with these choices:
+- **Rounds.** A round solves each response to its own fixpoint from the last round's values,
+  starting from its last bound. The cap of `4 × (roots + 4)` counts these outer rounds. A loop that
+  hasn't settled by then makes every response `Unbounded`, and every `k_T` 4.
+- **Over and Unbounded.** A response that passes its limit stops there and is `Over`, reported as
+  "over by at least N mct". Only the responses that depend on it, through its jitter or its
+  requests, become `Unbounded`. A response with no bound and no deadline, period or `every` to
+  check is listed in the report as `no bound` and fails nothing. After an E1006 or E1003, a
+  response with no bound isn't reported again (8.7).
+- **Blocking.** `B_int` is the longest of the job code's stretches, `dispatch`, `idle` and one
+  select step: a walk's rows are each their own stretch, so a walk counts as blocking only one
+  step at a time. The walk as a whole counts once for each select in the window (8.3).
+- **Busy periods.** Each program set has its own `I_busy`, of the interrupt-level work its roots
+  bring. A root takes the longest of the sets it's in, and the report shows each program's.
+- **Starts.** A job's starts in a window are its requesters' requests (8.3), or one if nothing
+  requests it: MAIN's fresh start, or an abort's, which is a failure (15).
+- **Background.** `background × R` is rounded up to whole thirds of an MCT. A root takes the
+  largest `background` of the programs it's in.
+- **`R_N(T)`** is taken as the whole `R(T)`, which is no smaller.
+
 ## 9. The hardware alarms
 
 Each check comes from yaAGC's model of the alarm (agc_engine.c 1990-2110, 3440, checked against

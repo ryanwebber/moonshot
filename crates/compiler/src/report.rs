@@ -42,7 +42,7 @@ use crate::{
     types::Num,
 };
 
-pub use load::{LoadSection, ProgramLine, RootLine};
+pub use load::{LoadSection, ProgramLine, ResponseLine, RootLine};
 pub(crate) use timing::how_text;
 pub use timing::{JobTiming, RUPT_LOCK, SegmentLine, TimingSection, worst};
 pub use trusted::{AsmBlock, LuminarySource, RuntimeCall, Trusted};
