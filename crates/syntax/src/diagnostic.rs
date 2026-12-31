@@ -285,6 +285,7 @@ codes! {
     BadAnnotation = "E1001",
     /// A segment of a state, or a run of a sub or task, whose WCET is over its `@budget`.
     OverBudget = "E1002",
+    Overload = "E1006",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

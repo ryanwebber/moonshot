@@ -82,6 +82,11 @@ pub struct Job {
     pub priority: HeaderValue,
     /// An `OnError`; `Abort` when the header leaves it out.
     pub on_error: Option<HeaderValue>,
+    /// A `time in 1cs .. 1_296_000s`: the least time between two of its releases, where the
+    /// compiler can't work it out.
+    pub period: Option<HeaderValue>,
+    /// A `time in 1cs .. 1_296_000s`: each release's activation finishes within it.
+    pub deadline: Option<HeaderValue>,
     pub span: Span,
 }
 
@@ -99,17 +104,31 @@ pub enum Field {
     Every,
     Number,
     Abort,
+    Period,
+    Deadline,
+    LoadLimit,
+    Background,
 }
 
 impl Field {
     /// A job's fields.
-    pub const JOB: [Field; 2] = [Field::Priority, Field::OnError];
+    pub const JOB: [Field; 4] = [Field::Priority, Field::OnError, Field::Period, Field::Deadline];
     /// A task's fields.
     pub const TASK: [Field; 2] = [Field::Every, Field::OnError];
     /// A program's fields.
-    pub const PROGRAM: [Field; 2] = [Field::Number, Field::Abort];
+    pub const PROGRAM: [Field; 4] = [Field::Number, Field::Abort, Field::LoadLimit, Field::Background];
     /// Every field, each at its index.
-    pub const ALL: [Field; 5] = [Field::Priority, Field::OnError, Field::Every, Field::Number, Field::Abort];
+    pub const ALL: [Field; 9] = [
+        Field::Priority,
+        Field::OnError,
+        Field::Every,
+        Field::Number,
+        Field::Abort,
+        Field::Period,
+        Field::Deadline,
+        Field::LoadLimit,
+        Field::Background,
+    ];
 
     /// Its name, as a header writes it.
     #[must_use]
@@ -120,6 +139,10 @@ impl Field {
             Field::Every => "every",
             Field::Number => "number",
             Field::Abort => "abort",
+            Field::Period => "period",
+            Field::Deadline => "deadline",
+            Field::LoadLimit => "load_limit",
+            Field::Background => "background",
         }
     }
 }
@@ -135,6 +158,12 @@ pub struct Program {
     pub number: HeaderValue,
     /// The program an abort in this one selects: `P00` when the header leaves it out.
     pub abort: ProgramId,
+    /// An `int in 1 .. 100`: the most of the CPU, in percent, its load may be. 100 when the header
+    /// leaves it out.
+    pub load_limit: Option<HeaderValue>,
+    /// An `int in 0 .. 99`: the load, in percent, that the compiler can't see. 0 when the header
+    /// leaves it out.
+    pub background: Option<HeaderValue>,
     /// What its block lists, each once.
     pub jobs: Vec<JobId>,
     pub tasks: Vec<TaskId>,
@@ -144,6 +173,10 @@ pub struct Program {
 impl Program {
     /// The numbers a program may have: two digits of the DSKY's PROG.
     pub const NUMBERS: std::ops::RangeInclusive<i32> = 0..=99;
+    /// The load limits a program may declare, in percent.
+    pub const LOAD_LIMITS: std::ops::RangeInclusive<i32> = 1..=100;
+    /// The background loads a program may declare, in percent.
+    pub const BACKGROUNDS: std::ops::RangeInclusive<i32> = 0..=99;
     /// How many programs there may be, `P00` among them: the runtime keeps the programs that
     /// list a root in a word, with a bit for each but `P00`.
     pub const MAX: usize = 15;
@@ -155,6 +188,18 @@ impl Program {
             ExprKind::Num(n) => u16::try_from(n.units()).expect("typeck checked it's 0 to 99"),
             _ => unreachable!("typeck folds a program's number to a number"),
         }
+    }
+
+    /// Its `load_limit` in percent, once `typeck` has checked it: 100 when the header leaves it out.
+    #[must_use]
+    pub fn load_limit(&self) -> u16 {
+        self.load_limit.as_ref().map_or(100, percent)
+    }
+
+    /// Its `background` in percent, once `typeck` has checked it: 0 when the header leaves it out.
+    #[must_use]
+    pub fn background(&self) -> u16 {
+        self.background.as_ref().map_or(0, percent)
     }
 }
 
@@ -196,6 +241,22 @@ impl Task {
     }
 }
 
+/// A `time` header value, in `Task::EVERY`, as `typeck` folded it.
+fn centiseconds(value: &HeaderValue) -> u32 {
+    match value.value.kind {
+        ExprKind::Num(n) => u32::try_from(n.units()).expect("typeck checked it's in `Task::EVERY`"),
+        _ => unreachable!("typeck folds a time in a header to a number"),
+    }
+}
+
+/// A percentage in a program's header, as `typeck` folded it.
+fn percent(value: &HeaderValue) -> u16 {
+    match value.value.kind {
+        ExprKind::Num(n) => u16::try_from(n.units()).expect("typeck checked it's 0 to 100"),
+        _ => unreachable!("typeck folds a percentage to a number"),
+    }
+}
+
 fn on_error(value: Option<&HeaderValue>) -> OnError {
     let Some(on_error) = value else {
         return OnError::Abort;
@@ -224,6 +285,20 @@ impl Job {
             ExprKind::Num(n) => u16::try_from(n.units()).expect("typeck checked it's 1 to 31"),
             _ => unreachable!("typeck folds a job's priority to a number"),
         }
+    }
+
+    /// Its `period` in centiseconds, once `typeck` has checked it: `None` when the header leaves it
+    /// out.
+    #[must_use]
+    pub fn period(&self) -> Option<u32> {
+        self.period.as_ref().map(centiseconds)
+    }
+
+    /// Its `deadline` in centiseconds, once `typeck` has checked it: `None` when the header leaves
+    /// it out.
+    #[must_use]
+    pub fn deadline(&self) -> Option<u32> {
+        self.deadline.as_ref().map(centiseconds)
     }
 }
 

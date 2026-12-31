@@ -97,19 +97,31 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         let fields = [
             (Field::Priority, Some(&mut job.priority)),
             (Field::OnError, job.on_error.as_mut()),
+            (Field::Period, job.period.as_mut()),
+            (Field::Deadline, job.deadline.as_mut()),
         ];
         (job.name, fields)
     });
     let tasks = hir.tasks.iter_mut().map(|task| {
         (
             task.name,
-            [(Field::Every, task.every.as_mut()), (Field::OnError, task.on_error.as_mut())],
+            [
+                (Field::Every, task.every.as_mut()),
+                (Field::OnError, task.on_error.as_mut()),
+                (Field::Every, None),
+                (Field::Every, None),
+            ],
         )
     });
     let programs = hir.programs.iter_mut().map(|program| {
         (
             program.name,
-            [(Field::Number, Some(&mut program.number)), (Field::Abort, None)],
+            [
+                (Field::Number, Some(&mut program.number)),
+                (Field::Abort, None),
+                (Field::LoadLimit, program.load_limit.as_mut()),
+                (Field::Background, program.background.as_mut()),
+            ],
         )
     });
     for (name, fields) in jobs.chain(tasks).chain(programs) {
@@ -153,6 +165,35 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
                 .with_secondary(first.number.value.span, format!("`{first_name}`'s number"))
                 .with_note("PROG shows the selected program's number, so each program needs its own"),
             );
+        }
+    }
+    // A program's background load leaves room for its jobs and tasks only below its load limit.
+    for program in hir.programs.iter() {
+        let (Some(background), limit) = (&program.background, &program.load_limit) else {
+            continue;
+        };
+        let folded = |value: &crate::hir::HeaderValue| matches!(value.value.kind, ExprKind::Num(_));
+        if !folded(background) || limit.as_ref().is_some_and(|limit| !folded(limit)) {
+            continue;
+        }
+        if program.background() >= program.load_limit() {
+            let name = interner.get(program.name);
+            let mut diagnostic = Diagnostic::error(
+                Code::Overload,
+                format!(
+                    "`{name}`'s background takes {}%, and its load limit is {}%",
+                    program.background(),
+                    program.load_limit()
+                ),
+                background.value.span,
+                "nothing else would fit",
+            )
+            .with_note("its jobs and tasks run in what the background leaves below the load limit")
+            .with_help("lower `background` below `load_limit`");
+            if let Some(limit) = limit {
+                diagnostic = diagnostic.with_secondary(limit.value.span, "its load limit");
+            }
+            diagnostics.emit(diagnostic);
         }
     }
     for id in hir.fns.ids() {
@@ -2086,7 +2127,7 @@ impl Checker<'_> {
 }
 
 /// `` `a` ``, `` `a` and `b` `` or `` `a`, `b` and `c` ``, with `conjunction` for `and`.
-fn list(items: &[String], conjunction: &str) -> String {
+pub(crate) fn list(items: &[String], conjunction: &str) -> String {
     let quoted: Vec<String> = items.iter().map(|i| format!("`{i}`")).collect();
     match quoted.split_last() {
         Some((last, [])) => last.clone(),

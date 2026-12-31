@@ -1,0 +1,43 @@
+error[E0208]: `0cs` is outside `dp<B28, cs> in 1..129600000`
+ --> tests/programs/err_timing_header.moon:8:32
+  |
+8 | job ZERO(priority: 10, period: 0cs) {
+  |                                ^^^ too negative
+  |
+  = note: `dp<B28, cs> in 1..129600000` holds 1 to 129600000
+
+error[E0118]: `5.0` has no unit, but `PLAIN`'s `deadline` is in `cs`
+  --> tests/programs/err_timing_header.moon:12:35
+   |
+12 | job PLAIN(priority: 11, deadline: 5) {
+   |                                   ^ this is `sp<B3>`
+   |
+   = note: `PLAIN`'s `deadline` is `dp<B28, cs> in 1..129600000`
+   = help: write the unit on the literal: `5.0cs`
+
+error[E0208]: `101` is outside `int in 1..100`
+  --> tests/programs/err_timing_header.moon:16:37
+   |
+16 | program OVER(number: 1, load_limit: 101) { ZERO }
+   |                                     ^^^ too large
+   |
+   = note: `int in 1..100` holds 1 to 100
+
+error[E0208]: `100` is outside `int in 0..99`
+  --> tests/programs/err_timing_header.moon:18:36
+   |
+18 | program ALL(number: 2, background: 100) { PLAIN }
+   |                                    ^^^ too large
+   |
+   = note: `int in 0..99` holds 0 to 99
+
+error[E0118]: `50.0cs` is in `cs`, but `TIMED`'s `load_limit` has no unit
+  --> tests/programs/err_timing_header.moon:20:38
+   |
+20 | program TIMED(number: 3, load_limit: 50cs) { ZERO }
+   |                                      ^^^^ this is `sp<B6, cs>`
+   |
+   = note: `TIMED`'s `load_limit` is `int in 1..100`
+   = help: drop the unit with `as int in 1..100`
+
+error: could not compile: 5 errors

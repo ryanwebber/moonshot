@@ -2,7 +2,6 @@
 // crew's ROD clicks move, and commands the throttle from the error against the radar's rate,
 // which the task READ_RADAR keeps in an `Option`. Against 16.5 this:
 //   - has no noun N60: nouns and the DSKY come in phase 7.
-//   - drops `@budget`, `@deadline`, `@load_limit` and `@background` (timing is phase 5).
 //   - reads the radar, the ROD switch and the throttle through test subs, where 16.5 has
 //     `$lr::velocity_z`, `$lm::rod_clicks` and `$dps::set_thrust` (bindings to hardware come
 //     later): `velocity_z` has no data for its first 12 samples, then 0.75 m/s; `rod_clicks`
@@ -66,12 +65,13 @@ task CREW (every: 3cs) {
 }
 
 task READ_RADAR (every: 4cs) {
+    @budget(15ms)
     sub run() {
         altitude_rate = velocity_z();
     }
 }
 
-job ROD_GUIDANCE(priority: 22, on_error: OnError::Restart) {
+job ROD_GUIDANCE(priority: 22, deadline: 150ms, on_error: OnError::Restart) {
     state start () {
         goto rod_hold(commanded: -1.0m/s, clicks_seen: rod_clicks());
     }
@@ -136,7 +136,7 @@ job P66_SAFING(priority: 30) {
 
 program P66_SAFE(number: 71) { P66_SAFING }
 
-program P66(number: 66, abort: P66_SAFE) { ROD_GUIDANCE, READ_RADAR, CREW, CHECK }
+program P66(number: 66, abort: P66_SAFE, load_limit: 85, background: 15) { ROD_GUIDANCE, READ_RADAR, CREW, CHECK }
 
 state main () {
     goto $program::select(next: P66);

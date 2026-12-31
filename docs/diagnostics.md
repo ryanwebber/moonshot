@@ -137,6 +137,7 @@ the analyses.
 | **Timing** | | |
 | E1001 | `@budget` is the one annotation. It goes before a `sub` or a `state` (a task's `sub run()` among them), once, and holds one positive literal duration in `mct`, `ms`, `cs` or `s`. A budget counts in thirds of an MCT (1 mct is 3, 1 ms 256, 1 cs 2560), so a fraction of a third needs a `~`, which rounds it down (E0209 without one) | `err_budget_place` |
 | E1002 | Each segment of a state with a `@budget`, in every job's copy, and each run of a sub or a task's `run` with one, has a WCET within it. The WCET includes the runtime's calls at the program's sizes, so adding a job or task can break a budget that held: the error lists the calls on the worst path. `budget_fits` runs budgets that hold | `err_budget` |
+| E1006 | A program's `background` is below its `load_limit` (100 when left out), so its jobs and tasks have room to run | `err_background_over_limit` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

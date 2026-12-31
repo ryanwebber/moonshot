@@ -1042,8 +1042,9 @@ job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
 - **The header** is an argument list of constants: a literal, a `const`, minus either, or an
   enum's variant. `priority` is an `int in 1 .. 31`, higher first, and has no default (E0203);
   `on_error` is an `OnError` (`Restart`, `Abort` or `Continue`, section 10.2), `Abort` if it's left
-  out. A value out of its field's type is the usual range error (E0208), and a name that isn't a
-  field is E0201.
+  out. `period` and `deadline`, the times the load check reads, are left out unless the job
+  needs them (section 12.2). A value out of its field's type is the usual range error (E0208),
+  and a name that isn't a field is E0201.
 - **The block** holds states and subs only (E0901), and a state called `start` with no
   parameters (E0902): the job's entry. The scheduler enters a job there when it starts, and a
   state in the block can `goto start` like any other. A job is a singleton, so `start` takes no
@@ -1116,7 +1117,7 @@ task SAMPLE (every: 2cs) {
   copy for them all, and another for each job that reaches it (8.4). A task has no states, so it
   has no `goto`, `wait` or `done`, and its `run` is repeatable: it can't be `once` or commit an
   action (E0906, section 6.4). `@asm` it reaches can't `RELINT` (E0909), since interrupts don't
-  nest. Timing (`@budget`) is phase 5's.
+  nest. Its `run` can have a `@budget` (section 12.2).
 
 **A task's end is a save.** A restart mid-task finds its entry still armed and due, so the task
 runs again, once, from the top. So its stores to module-level `var`s go to working copies, as a
@@ -1255,9 +1256,10 @@ job BRAKING(priority: 20) {
 
 - **The header** takes `number`, from 0 to 99 and unique (E0911), which `SELECTP` writes into
   `MODREG` for the PROG display, and `abort`, the program an abort in it selects, `P00` unless
-  it names another (E0913). The body lists the module's jobs and tasks, each once (E0912). A
-  build has at most 15 programs, `P00` among them (E0914). The name is a value of the built-in
-  type `Program`, a handle code passes on and reads nothing from (section 8.1's handles).
+  it names another (E0913). `load_limit` and `background` are percentages the load check
+  reads (section 12.2). The body lists the module's jobs and tasks, each once (E0912). A build
+  has at most 15 programs, `P00` among them (E0914). The name is a value of the built-in type
+  `Program`, a handle code passes on and reads nothing from (section 8.1's handles).
 - **`P00` is the idle program.** The prelude (`<stdlib>/job.moon`) declares it, with number 0
   and an empty list. A fresh start selects it; `MAIN`, in no program, then selects the first
   real one.
@@ -1518,15 +1520,17 @@ Static analysis answers "is there time?", with annotations for what the compiler
     runtime's own `INHINT` sections, including pinball's.
 - Loop bounds come from `for` ranges and `while … bound N`.
 
-### 12.2 Annotations
+### 12.2 Budgets, periods, deadlines and load limits
 
-| Annotation | On | Meaning |
+A budget is an annotation; the rest are header fields.
+
+| Written | On | Meaning |
 |---|---|---|
 | `@budget(t)` | sub, state, a task's `sub run()` among them | each run of the sub, each segment of the state in every job's copy, and each run of the task has a WCET ≤ t, or it's an error (E1002), which lists the runtime's calls on the worst path. `t` is one literal duration in `mct`, `ms`, `cs` or `s`, counted in thirds of an MCT (1 mct is 3, 1 ms 256, 1 cs 2560): a fraction of a third needs a `~`, which rounds it down. The WCET includes the runtime's per-program terms (`dispatch` grows with the jobs, `TASKAT` with the timers), so adding a job or task can break a budget that held. A `run` without one has no budget: the load check and the task's response time still bound it. |
-| `@period(t)` | job | declares how often the job is activated, when the compiler can't work that out. A task's period is its `every` (section 8.2). |
-| `@deadline(t)` | job, state | each segment must finish within `t` of the job waking, including pre-emption by higher priorities |
-| `@load_limit(p)` | program | the total CPU load must be ≤ p |
-| `@background(p)` | program | load the program can't see, such as cycle stealing by PIPA and CDU counter increments, and downlink |
+| `period: t` | job header | a `time in 1cs .. 1_296_000s`: the least time between two of the job's releases, for a job whose releases the compiler can't time, such as one a crew verb starts. A task's period is its `every` (section 8.2). |
+| `deadline: t` | job header | a `time in 1cs .. 1_296_000s`: each release of the job finishes within `t` of the release, pre-emption by higher priorities included |
+| `load_limit: p` | program header | an `int in 1 .. 100`, 100 when left out: the program's load, in percent of the CPU, is ≤ p |
+| `background: p` | program header | an `int in 0 .. 99`, 0 when left out: load in percent the compiler can't see, such as cycle stealing by PIPA and CDU counter increments, downlink and the radar. It must be below `load_limit`, or nothing else would fit (E1006). |
 
 ### 12.3 The load check
 
@@ -1534,12 +1538,12 @@ For each program, the compiler adds up:
 - WCET / period for each periodic task;
 - WCET / period for each job. A job's activation rate is worked out from what wakes it: its own
   cycle through `wait` or `wait_until`, or the rate of the task or job that starts it. Where that
-  can't be worked out, such as a job started by a crew verb, the job needs `@period`, or it's an
+  can't be worked out, such as a job started by a crew verb, the job needs `period:`, or it's an
   error;
 - the runtime's interrupt handlers;
-- `@background`.
+- `background`.
 
-It compares the total with `@load_limit`. For deadlines it runs a standard response-time analysis
+It compares the total with `load_limit`. For deadlines it runs a standard response-time analysis
 over the priorities. The report shows the margin per program.
 
 **Time with interrupts off.** While interrupts are inhibited, nothing else runs: not T5RUPT and
@@ -1886,7 +1890,7 @@ var nav: NavState = NavState {             // written by SERVICER
 
 const PIPA_SCALE: sp<B-4, m/s> = ~0.01m/s;   // velocity per LM PIPA pulse
 
-job SERVICER(priority: 20, on_error: OnError::Restart) {
+job SERVICER(priority: 20, deadline: 1500ms, on_error: OnError::Restart) {
     state start () {
         goto first_interval;
     }
@@ -1898,7 +1902,6 @@ state first_interval () {
     goto wait_until(time: due) then goto integrate(last: last, due: due);
 }
 
-@deadline(1500ms)
 state integrate (last: vec<int>, due: time) {           // runs at `due`, the end of a 2 s interval
     let now    = $pipa::counts();                        // repeatable: the counters as they are
     let pulses = wrap(now - last);                       // element by element; the counters wrap
@@ -1955,8 +1958,8 @@ noun N60 {
 
 // ── Interrupt level ─────────────────────────────────────────────────────────
 
-@budget(150mct)
 task READ_RADAR (every: 10cs) {
+    @budget(15ms)
     sub run() {
         altitude_rate = $lr::velocity_z();    // repeatable: the last RADARUPT sample, None if stale
     }
@@ -1964,13 +1967,12 @@ task READ_RADAR (every: 10cs) {
 
 // ── The guidance job ────────────────────────────────────────────────────────
 
-job ROD_GUIDANCE(priority: 22, on_error: OnError::Restart) {
+job ROD_GUIDANCE(priority: 22, deadline: 150ms, on_error: OnError::Restart) {
     state start () {
         goto rod_hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());   // read when it starts
     }
 }
 
-@deadline(150ms)
 state rod_hold (commanded: Cmd, clicks_seen: int) {
     // Apply the switch clicks since the last cycle. The runtime counts them (8.2).
     let clicks = $lm::rod_clicks();           // repeatable: the running total, +1 or −1 per click
@@ -2005,9 +2007,8 @@ job P66_SAFING(priority: 30) {
 
 program P66_SAFE(number: 71) { P66_SAFING }
 
-@load_limit(85%)
-@background(15%)                              // counter increments and downlink
-program P66(number: 66, abort: P66_SAFE) { ROD_GUIDANCE, READ_RADAR }
+// 15% for counter increments and downlink
+program P66(number: 66, abort: P66_SAFE, load_limit: 85, background: 15) { ROD_GUIDANCE, READ_RADAR }
 ```
 
 What the compiler checks in this program:
@@ -2024,9 +2025,9 @@ What the compiler checks in this program:
   program writes it, it is to become `None` (8.3, not built yet).
 - **One writer per output.** Of P66's roots only `ROD_GUIDANCE` commands the throttle, and
   of `P66_SAFE`'s only `P66_SAFING`.
-- **Time.** `READ_RADAR` must fit its budget, and `rod_hold`'s segment must meet its deadline.
+- **Time.** `READ_RADAR` must fit its budget, and each release of `ROD_GUIDANCE` must finish within its 150 ms deadline.
   The program's load adds up to:
-  - `READ_RADAR`: 150 MCT every 100 ms;
+  - `READ_RADAR`'s WCET, within its 15 ms budget, every 100 ms;
   - `rod_hold`'s WCET every 200 ms, a rate taken from its `wait(for: 200ms)`;
   - the runtime's interrupt handlers;
   - the 15% background.

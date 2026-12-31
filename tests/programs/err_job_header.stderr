@@ -4,7 +4,7 @@ error[E0201]: a job has no field `colour`
 7 | job COLOUR(priority: 3, colour: 2) {
   |                         ^^^^^^ not a field
   |
-  = help: its fields are `priority` and `on_error`
+  = help: its fields are `priority`, `on_error`, `period` and `deadline`
 
 error[E0202]: `priority` is given twice
   --> tests/programs/err_job_header.moon:11:24

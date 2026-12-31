@@ -32,7 +32,7 @@ use crate::{
     interface::interface,
     literal::{self, Literal},
     symbol::{Interner, Symbol},
-    typeck::scale_out_of_range,
+    typeck::{self, scale_out_of_range},
     types::{EnumDef, EnumId, FieldIdx, Num, Ty, TyId, Types, VariantIdx, exact, scale_in_range},
     units::{MAX_POWER, Unit, UnitError},
 };
@@ -175,15 +175,17 @@ pub fn resolve<'ast>(
     };
     let mut jobs = IndexVec::new();
     for (decl, header) in cx.jobs.iter().zip(headers) {
-        let (Some(start), Some((priority, on_error))) = (decl.start, header) else {
+        let (Some(start), Some(header)) = (decl.start, header) else {
             continue;
         };
         jobs.push(Job {
             name: cx.interner.intern(&decl.name.name),
             module: decl.module,
             start,
-            priority,
-            on_error,
+            priority: header.priority,
+            on_error: header.on_error,
+            period: header.period,
+            deadline: header.deadline,
             span: decl.span,
         });
     }
@@ -249,6 +251,13 @@ struct JobDecl<'ast> {
     span: Span,
 }
 
+/// What a job's header gives: `priority`, and the optional fields.
+struct JobHeader {
+    priority: HeaderValue,
+    on_error: Option<HeaderValue>,
+    period: Option<HeaderValue>,
+    deadline: Option<HeaderValue>,
+}
 /// A `task` item, its header resolved once every `const` is.
 struct TaskDecl<'ast> {
     module: ModuleId,
@@ -814,7 +823,14 @@ impl<'ast> Resolver<'_, 'ast> {
                 }
             }
         }
-        let [_, _, _, number, abort] = values?;
+        let mut values = values?;
+        let mut take = |field: Field| values[field as usize].take();
+        let (number, abort, load_limit, background) = (
+            take(Field::Number),
+            take(Field::Abort),
+            take(Field::LoadLimit),
+            take(Field::Background),
+        );
         let Some(number) = number else {
             self.error(
                 Diagnostic::error(
@@ -875,6 +891,8 @@ impl<'ast> Resolver<'_, 'ast> {
             module,
             number,
             abort,
+            load_limit,
+            background,
             jobs,
             tasks,
             span,
@@ -1136,11 +1154,18 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// The values `id`'s header gives its fields: a named argument each, `priority` required.
-    fn job_header(&mut self, id: JobId) -> Option<(HeaderValue, Option<HeaderValue>)> {
+    fn job_header(&mut self, id: JobId) -> Option<JobHeader> {
         let JobDecl {
             module, name, header, ..
         } = self.jobs[id];
-        let [priority, on_error, ..] = self.header(module, name, header, &Field::JOB)?;
+        let mut values = self.header(module, name, header, &Field::JOB)?;
+        let mut take = |field: Field| values[field as usize].take();
+        let (priority, on_error, period, deadline) = (
+            take(Field::Priority),
+            take(Field::OnError),
+            take(Field::Period),
+            take(Field::Deadline),
+        );
         let Some(priority) = priority else {
             self.error(
                 Diagnostic::error(
@@ -1158,7 +1183,12 @@ impl<'ast> Resolver<'_, 'ast> {
             );
             return None;
         };
-        Some((priority, on_error))
+        Some(JobHeader {
+            priority,
+            on_error,
+            period,
+            deadline,
+        })
     }
 
     /// The values `id`'s header gives its fields: a named argument each, neither required.
@@ -1221,7 +1251,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 continue;
             };
             let Some(&field) = fields.iter().find(|f| f.name() == arg_name.name) else {
-                let names: Vec<String> = fields.iter().map(|f| format!("`{}`", f.name())).collect();
+                let names: Vec<String> = fields.iter().map(|f| f.name().to_string()).collect();
                 self.error(
                     Diagnostic::error(
                         Code::UnknownArgument,
@@ -1229,7 +1259,7 @@ impl<'ast> Resolver<'_, 'ast> {
                         arg_name.span,
                         "not a field",
                     )
-                    .with_help(format!("its fields are {}", names.join(" and "))),
+                    .with_help(format!("its fields are {}", typeck::list(&names, "and"))),
                 );
                 failed = true;
                 continue;
@@ -1257,21 +1287,32 @@ impl<'ast> Resolver<'_, 'ast> {
     /// `OnError`, and an `abort` names a program of the module.
     fn header_value(&mut self, module: ModuleId, what: &str, field: Field, e: &ast::Expr) -> Result<HeaderValue, ErrorReported> {
         match field {
-            Field::Priority | Field::Every | Field::Number => {
+            Field::Priority
+            | Field::Every
+            | Field::Number
+            | Field::Period
+            | Field::Deadline
+            | Field::LoadLimit
+            | Field::Background => {
                 let int = |units| Fixed::from_units(arith::Ty::INT, units).expect("an int");
-                let range = match field {
-                    Field::Priority => {
-                        Num::plain(arith::Ty::INT).in_range(int(*Job::PRIORITIES.start()), int(*Job::PRIORITIES.end()))
-                    }
-                    Field::Number => {
-                        Num::plain(arith::Ty::INT).in_range(int(*Program::NUMBERS.start()), int(*Program::NUMBERS.end()))
-                    }
-                    _ => {
-                        let time = Num::time();
-                        let cs = |units| Fixed::from_units(time.repr, units).expect("a period is a time");
-                        time.in_range(cs(*Task::EVERY.start()), cs(*Task::EVERY.end()))
-                    }
-                };
+                let range =
+                    match field {
+                        Field::Priority => {
+                            Num::plain(arith::Ty::INT).in_range(int(*Job::PRIORITIES.start()), int(*Job::PRIORITIES.end()))
+                        }
+                        Field::Number => {
+                            Num::plain(arith::Ty::INT).in_range(int(*Program::NUMBERS.start()), int(*Program::NUMBERS.end()))
+                        }
+                        Field::LoadLimit => Num::plain(arith::Ty::INT)
+                            .in_range(int(*Program::LOAD_LIMITS.start()), int(*Program::LOAD_LIMITS.end())),
+                        Field::Background => Num::plain(arith::Ty::INT)
+                            .in_range(int(*Program::BACKGROUNDS.start()), int(*Program::BACKGROUNDS.end())),
+                        _ => {
+                            let time = Num::time();
+                            let cs = |units| Fixed::from_units(time.repr, units).expect("a period is a time");
+                            time.in_range(cs(*Task::EVERY.start()), cs(*Task::EVERY.end()))
+                        }
+                    };
                 let ty = self.types.number(range);
                 let message = format!("{what}'s `{}` must be a literal, a `const`, or minus either", field.name());
                 let (value, _) = self.const_value(module, e, &message)?;

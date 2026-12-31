@@ -10,7 +10,6 @@
 //     (bindings to hardware come later). A task, PIPAS, counts x into a `var` every 1 cs, as the
 //     hardware would, and y and z stay 0. `first_interval`'s save arms it, so the first reading
 //     is zero.
-//   - drops `@deadline(1500ms)` (timing is phase 5).
 //   - cycles every 2 cs, not every 2 s (`2cs` and `~0.02s` for `2s`, `~0.01s` for `1s`), so
 //     that the sweep stays short, and passes after 3 cycles, where 16.4 cycles for ever:
 //     `integrate` counts them in `cycles`.
@@ -61,7 +60,7 @@ sub gravity(at: Position) -> vec<sp<B14, m/s2>> {
     return [0.0m/s2, 0.0m/s2, -1.0m/s2];
 }
 
-job SERVICER(priority: 20, on_error: OnError::Restart) {
+job SERVICER(priority: 20, deadline: 1500ms, on_error: OnError::Restart) {
     state start () {
         goto first_interval;
     }

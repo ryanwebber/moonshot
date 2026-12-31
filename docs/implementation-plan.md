@@ -329,7 +329,7 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 
 - WCET per task, verb and job segment, with loop bounds, and the cost of the runtime routines
   taken from the interface file.
-- `@budget`, `@period`, `@deadline`, `@load_limit` and `@background`.
+- `@budget`, and the header fields `period`, `deadline`, `load_limit` and `background`.
 - The load check and response-time analysis, with interrupts-off stretches counted as blocking.
 - The capacity checks: restart groups, core sets and VAC areas (including jobs a program change
   is ending), and Waitlist slots.
