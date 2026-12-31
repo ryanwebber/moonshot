@@ -19,6 +19,7 @@ use syntax::{SourceMap, Span};
 use crate::{
     alarm::Check,
     analysis::{
+        pushdown,
         ranges::{CheckRecord, Doubt, Facts, Outcome, Values},
         roots::Roots,
         yields::Yields,
@@ -55,8 +56,39 @@ pub struct Report {
     pub fixed: Fixed,
     /// The loops that don't yield, by job, in source order in each.
     pub quiet_loops: Vec<QuietLoopLine>,
+    /// The interpretive regions, and the deepest push-down among them.
+    pub interpreter: Interpreter,
     /// Each segment's WCET, and what the bounds trust.
     pub timing: TimingSection,
+}
+
+/// The program's interpretive regions: how many, and the one that pushes deepest
+/// (analysis::pushdown), the first of those in code order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interpreter {
+    pub regions: usize,
+    /// The most words any region has on the push-down list at once.
+    pub deepest: u32,
+    /// Where that region is, and the state or sub it's in; none without regions.
+    pub at: Option<(Location, String)>,
+}
+
+impl Interpreter {
+    fn of(lir: &Lir, interner: &Interner, sources: &SourceMap) -> Self {
+        let regions = pushdown::regions(lir);
+        let deepest = regions.iter().map(|r| r.deepest).max().unwrap_or(0);
+        let at = regions.iter().find(|r| r.deepest == deepest).map(|r| {
+            (
+                location(sources, r.span),
+                interner.get(lir.instances[r.instance].name).to_string(),
+            )
+        });
+        Interpreter {
+            regions: regions.len(),
+            deepest,
+            at,
+        }
+    }
 }
 
 /// The program's fixed memory: its code in the switched banks placement filled (docs/runtime.md
@@ -547,6 +579,7 @@ impl Report {
                 .collect(),
             fixed,
             quiet_loops,
+            interpreter: Interpreter::of(lir, interner, sources),
             timing,
         }
     }
@@ -723,6 +756,20 @@ impl Report {
                 plural(f.far_gotos as usize, "goto", "gotos")
             );
         }
+        let i = &self.interpreter;
+        if let Some((at, body)) = &i.at {
+            let _ = writeln!(
+                out,
+                "Interpreter: {} {}, deepest push-down {} of {} words ({}:{}:{} in {body})",
+                i.regions,
+                plural(i.regions, "region", "regions"),
+                i.deepest,
+                pushdown::LIMIT,
+                at.file,
+                at.line,
+                at.column
+            );
+        }
         self.timing.text(&mut out);
         out
     }
@@ -862,6 +909,26 @@ impl Report {
             f.tables,
             f.bank02,
             f.available
+        );
+        let i = &self.interpreter;
+        let at = i.at.as_ref().map_or_else(
+            || "null".to_string(),
+            |(at, body)| {
+                format!(
+                    "{{\"file\": {}, \"line\": {}, \"column\": {}, \"body\": {}}}",
+                    string(&at.file),
+                    at.line,
+                    at.column,
+                    string(body)
+                )
+            },
+        );
+        let _ = write!(
+            out,
+            "\"interpreter\": {{\"regions\": {}, \"deepest\": {}, \"limit\": {}, \"at\": {at}}},\n  ",
+            i.regions,
+            i.deepest,
+            pushdown::LIMIT
         );
         self.timing.json(&mut out);
         out.push_str("\n}\n");

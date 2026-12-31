@@ -282,6 +282,9 @@ codes! {
     /// An interpretive operation after a committed action, before the save, in a job another
     /// job can restart: the interpreter may yield between any two ops.
     InterpreterAfterCommit = "E0922",
+    /// An interpretive region that pushes more than the 34 words of push-down list the
+    /// interpreter leaves in a job's work area.
+    PushDownTooDeep = "E0923",
 
     // Timing: budgets, periods, deadlines and load (semantics 12.2).
     /// An annotation that isn't `@budget` with one positive constant duration, once, on a sub or

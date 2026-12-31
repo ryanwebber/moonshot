@@ -9,6 +9,14 @@
 // did by hand, and refuses arithmetic whose scales don't work.
 //
 // This program advances the LM's altitude through one 2-second guidance cycle, then halves it.
+//
+// The halving is a `dp * dp`, which runs on the interpreter, and `moonshot report
+// examples/fixed_point.moon` shows how deep its push-down list gets. The interpreter keeps a
+// job's intermediate values there, in 34 words of the job's interpreter area, and never checks
+// for overflow, so the compiler refuses code that would push past them (E0923). One product
+// pushes nothing:
+//
+//     Interpreter: 1 region, deepest push-down 0 of 34 words (examples/fixed_point.moon:62:18 in main)
 
 type Altitude = dp<B24, m>;     // two words, SCALED AT B24: +-16,777 km in steps of 1/16 m
 type Rate     = sp<B9, m/s>;    // one word, SCALED AT B9: +-512 m/s in steps of 1/32 m/s

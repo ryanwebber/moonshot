@@ -414,7 +414,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// Checks `examples/<name>.moon`, which build.rs generates one test per example to call. An
 /// example is a program test with more asked of it: it must run to `EXIT` as its header
 /// expects, compile with no warnings, and if it quotes its build report (an indented comment
-/// block that starts `//     Checks remaining:` or `//     Timing`), each section it quotes must be
+/// block that starts `//     Checks remaining:`, `//     Interpreter:` or `//     Timing`), each section it quotes must be
 /// what the compiler reports.
 fn run_example(name: &str) {
     let relative = format!("examples/{name}.moon");
@@ -449,12 +449,16 @@ fn run_example(name: &str) {
 }
 
 /// The build report an example quotes: the comment lines indented by four more spaces, from the
-/// one that starts `Checks remaining:` or `Timing` on, with the comment marks taken off.
+/// one that starts `Checks remaining:`, `Interpreter:` or `Timing` on, with the comment marks taken off.
 fn quoted_report(source: &str) -> Option<String> {
     const INDENT: &str = "//     ";
     let mut lines = source
         .lines()
-        .skip_while(|line| !line.starts_with("//     Checks remaining:") && !line.starts_with("//     Timing"))
+        .skip_while(|line| {
+            !["Checks remaining:", "Interpreter:", "Timing"]
+                .iter()
+                .any(|s| line.starts_with(&format!("//     {s}")))
+        })
         .peekable();
     lines.peek()?;
     Some(

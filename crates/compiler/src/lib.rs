@@ -484,6 +484,10 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     let Ok(mut lir) = lowered else { return };
     verified(|| lir.verify());
     verified(|| lower::verify_exits(&lir, mir, c.facts.as_ref().expect("analysed")));
+    if analysis::pushdown::check(&analysis::pushdown::regions(&lir), &mut c.diagnostics) {
+        c.lir = Some(lir);
+        return;
+    }
     if options.poison {
         verify::overlay::poison(&mut lir);
         verified(|| lir.verify());
