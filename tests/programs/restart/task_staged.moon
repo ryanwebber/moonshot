@@ -1,6 +1,7 @@
-// A task's stores are staged: its run stores to working copies, and its end save publishes them
-// all at once, so a restart anywhere in the run, the save included, leaves every `var` it writes
-// as the last whole run left them. PAIR writes three `var`s that must agree: `runs`, `mirror`
+// A task's stores are staged: they take effect at its end save, all at once (`runs`, which the run
+// reads after storing, through a working copy; `mirror` and `stamp` from what the run stored),
+// so a restart anywhere in the run, the save included, leaves every `var` it writes as the last
+// whole run left them. PAIR writes three `var`s that must agree: `runs`, `mirror`
 // (always minus `runs`) and `stamp`, a two-word `time` that its first run carries from 16383 cs to
 // 16384 cs, across a word. Each run stores to `mirror` twice, the first time wrongly, so a restart
 // that published part of a run, or a store from before its end, would show. WATCH checks they
@@ -10,7 +11,7 @@
 // twice would leave four), and disarms WATCH, since the run ends only when nothing is left armed.
 // The sweep GOJAMs at each address of PAIR's run and save at least once (every instruction under
 // MOONSHOT_SWEEP=full), and at each `restart-at` line below.
-// restart-at: PAIR.run.entry, hit 2    # due, copies loaded
+// restart-at: PAIR.run.entry, hit 2    # due, `runs`'s copy loaded
 // restart-at: PAIR.run.body, hit 2    # all three stored, not yet saved
 // restart-at: PAIR.run.save, hit 1, after 4 cycles    # mid end save, stamp crossing the word
 // restart-at: PAIR.run.save, hit 3, after 8 cycles    # mid the save that disarms it

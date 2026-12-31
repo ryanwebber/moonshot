@@ -15,9 +15,10 @@
 // restart, and its `on_error` says what a failed check in its code does: here `DISPLAY` goes on
 // with `OnError::Continue`, where the default, `Abort`, would end the program.
 //
-// A module-level `var` is how jobs share data. It has one writer (a second is an error), which
-// works on a copy of its own: every reader sees what the writer's last save committed, and a
-// restart drops what the writer stored since. A `requires` can't read one. A `var` may be a
+// A module-level `var` is how jobs share data. It has one writer (a second is an error): every
+// reader sees what the writer's last save committed, and a restart drops what the writer stored
+// since. A store waits for the save, which commits it; where it can't, as when the writer reads
+// the `var` after storing to it, the writer works on a copy of its own. A `requires` can't read one. A `var` may be a
 // record, as `descent` is, a `vec` or an `Option`, and starts at its first value.
 //
 // Here `GUIDANCE` brings the altitude down in four steps of `descent.rate`, one every 2 cs, and
@@ -29,20 +30,20 @@
 // take), and its working copies:
 //
 //     Checks remaining: 2 (1 removed)
-//       examples/jobs.moon:57:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
+//       examples/jobs.moon:58:5 in advise: check in `check(h >= 1200, alarm: ALM_LOW_ALTITUDE)` (alarm 01406)
 //         range analysis can't prove the condition holds
-//       examples/jobs.moon:67:39 in GUIDANCE.descend: overflow in `d.altitude + d.rate` (alarm 03001)
+//       examples/jobs.moon:68:39 in GUIDANCE.descend: overflow in `d.altitude + d.rate` (alarm 03001)
 //         it can be -32766..32766, and `int` holds -16383..16383
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/jobs.moon:69:13 in GUIDANCE.descend, reads `step` in place
-//         examples/jobs.moon:84:13 in DISPLAY.show
-//     Erasable: 59 of 592 words, 61 before overlay (−3%): 22 in workspaces, 31 for the scheduler, 4 for vars and their working copies, 2 for tests
+//         examples/jobs.moon:70:13 in GUIDANCE.descend, reads `step` in place
+//         examples/jobs.moon:85:13 in DISPLAY.show
+//     Erasable: 57 of 592 words, 59 before overlay (−3%): 22 in workspaces, 31 for the scheduler, 2 for vars and their working copies, 2 for tests
 //       MAIN: 10 words: 0 in workspaces, 10 for the scheduler, 0 for working copies
-//       GUIDANCE: 23 words: 12 in workspaces (states 12 of 13), 9 for the scheduler, 2 for working copies
+//       GUIDANCE: 21 words: 12 in workspaces (states 12 of 13), 9 for the scheduler, 0 for working copies
 //       DISPLAY: 19 words: 10 in workspaces (states 10 of 10, subs 1 of 1), 9 for the scheduler, 0 for working copies
-//     Fixed: 347 of 28115 words of code, in 1 bank (05 347); 26 in bank 03 for the tables, 38 in bank 02
-//       bank 05: 347 of 1023: the fresh start 4, MAIN 70 (2 states), GUIDANCE 140 (4 states), DISPLAY 113 (4 states, 1 sub), constants 9, CADRs 11
+//     Fixed: 341 of 28115 words of code, in 1 bank (05 341); 26 in bank 03 for the tables, 38 in bank 02
+//       bank 05: 341 of 1023: the fresh start 4, MAIN 70 (2 states), GUIDANCE 134 (4 states), DISPLAY 113 (4 states, 1 sub), constants 9, CADRs 11
 //
 // The examples test checks this report is still what the compiler says.
 

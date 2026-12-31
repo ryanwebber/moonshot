@@ -173,7 +173,7 @@ pub fn emit(
             Some(&global_words(g)),
             &format!("{}\t\t# VAR {name}", erase(words)),
         );
-        if !global.writers.is_empty() {
+        if global.copy {
             let name_of = |writer: &Writer| {
                 match *writer {
                     Writer::Job(row) => lir.jobs.iter().find(|job| job.row == row).map(|job| job.name),

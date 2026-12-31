@@ -284,6 +284,38 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
     );
 }
 
+/// A `var`'s stores take effect at its writer's save (semantics 8.3), through a working copy
+/// where a store can't wait for it. Under [`StoreInPlace`](compiler::lower::Mutation::StoreInPlace)
+/// there are no copies and a store goes straight to the `var`, so a restart between a store and
+/// its save runs the store again on top of itself: each program, which passes its own sweep,
+/// fails this one. `var_dropped_body`'s and `task_staged`'s `runs` need their copies;
+/// `var_untouched_state`'s `count` has none, its store waiting for the save.
+#[test]
+fn a_var_s_stores_fail_the_sweep_unless_they_wait_for_the_save() {
+    for file in ["var_dropped_body", "var_untouched_state", "task_staged"] {
+        let relative = format!("tests/programs/restart/{file}.moon");
+        let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
+        let options = moonshot::Options {
+            lower_mutation: Some(compiler::lower::Mutation::StoreInPlace),
+            ..moonshot::Options::default()
+        };
+        let swept = sweep::sweep_program(&format!("stores-in-place-{file}"), &relative, &source, None, options);
+        let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) else {
+            return; // no yaAGC
+        };
+        assert!(
+            !swept.failures.is_empty(),
+            "{relative} with stores in place: every one of {} GOJAMs passed",
+            swept.sweep.cycles.len()
+        );
+        eprintln!(
+            "{relative}: stores in place failed {} of {} GOJAMs",
+            swept.failures.len(),
+            swept.sweep.cycles.len()
+        );
+    }
+}
+
 /// Whether `file` compiles, the overlay verifier refuses it under `mutation`, and the mutated
 /// program fails with one of `fails` in the first line; false when there is no yaAGC to run it on.
 fn overlay_case_fails(mutation: Mutation, file: &str, fails: &[&str]) -> bool {

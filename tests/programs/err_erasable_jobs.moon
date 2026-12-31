@@ -1,7 +1,7 @@
-// The program's erasable counts each job's own words: its slot and save words, the request words
-// of a job that starts others, and the working copy of a `var` it writes. MAIN alone fits here,
+// The program's erasable counts each job's own words: its slot and save words, and the request
+// words of a job that starts others. MAIN alone fits here,
 // in 592 words; starting HELPER, which writes `level`, takes it past the 592.
-// expect-error: error[E0818]: the program needs 597 words of erasable, and it has 592
+// expect-error: error[E0818]: the program needs 595 words of erasable, and it has 592
 var level: dp<B1> = 0.25;
 
 job HELPER (priority: 10) {

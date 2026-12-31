@@ -42,6 +42,9 @@ pub struct Lir {
     pub consts: IndexVec<ConstId, Words>,
     /// The module-level `var`s, as HIR numbers them.
     pub globals: IndexVec<GlobalId, Global>,
+    /// Whether stores go straight to the `var`s, outside the saves: only
+    /// `lower::Mutation::StoreInPlace` does that, and the verifier lets it.
+    pub stores_in_place: bool,
 }
 
 /// The test words a program has ([`Lir::test_words`]): `ASSRTVAL`, which `$tests::exit_with`
@@ -76,6 +79,9 @@ pub struct Global {
     /// (E0905), and all jobs or all tasks. They share its one working copy, since no two of them
     /// run while one program is selected.
     pub writers: Vec<Writer>,
+    /// Whether its writers keep a working copy of it: when some store to it can't wait for the
+    /// writer's save, which then commits the stored value itself (`copies`).
+    pub copy: bool,
 }
 
 /// A job's row in the job table, from 1: `JOBTAB +5(N-1)`. It numbers the job's words too: its
@@ -1149,7 +1155,8 @@ impl Lir {
                 String::new()
             } else {
                 let names: Vec<String> = global.writers.iter().map(ToString::to_string).collect();
-                format!(", written by {}", names.join(", "))
+                let copy = if global.copy { "" } else { ", no copy" };
+                format!(", written by {}{copy}", names.join(", "))
             };
             let _ = writeln!(
                 out,
@@ -1374,7 +1381,7 @@ impl Lir {
                         }
                         if let Operand::Global { global, .. } = operand
                             && op.writes_operand()
-                            && (!writes(global) || !in_save(&items[..i]))
+                            && (!writes(global) || !(in_save(&items[..i]) || self.stores_in_place))
                         {
                             errors.push(fail(format!(
                                 "`{op} {operand}`, but only its writer's save routines write a `var`"
@@ -1541,10 +1548,9 @@ impl Lir {
             (OperandKind::Erasable | OperandKind::Memory, Operand::Global { global, word }) => {
                 self.globals.get(*global).is_some_and(|g| word + words <= g.words)
             }
-            (OperandKind::Erasable | OperandKind::Memory, Operand::WorkingCopy { global, word }) => self
-                .globals
-                .get(*global)
-                .is_some_and(|g| !g.writers.is_empty() && word + words <= g.words),
+            (OperandKind::Erasable | OperandKind::Memory, Operand::WorkingCopy { global, word }) => {
+                self.globals.get(*global).is_some_and(|g| g.copy && word + words <= g.words)
+            }
             (OperandKind::Erasable | OperandKind::Memory, Operand::Request { context, request, word }) => {
                 words == 1
                     && *word < self.request_words(*request)

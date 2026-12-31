@@ -95,7 +95,7 @@ switched bank whatever `EBANK=` says, and an `EBANK=` applies only to the next `
 job's own workspaces, its states' and subs', go whole in one bank's pool, `FRAMESn`, when
 unswitched erasable runs out, and the job runs with `EBANK` set to it from its resume table's
 2CADRs. The dispatcher sets it, the interrupt lead-ins save and restore it, and `REDOSAVS` redoes
-a pending save in `SAVEB`'s, the bank its job had. Tasks, the scheduler's words, `var`s and their
+a pending save in `SAVEB`'s, the bank its job had. Tasks, the scheduler's words, `var`s and any
 working copies, and a job whose words another context names, stay unswitched, and the overlay
 verifier refuses a switched word that another context's code names.
 

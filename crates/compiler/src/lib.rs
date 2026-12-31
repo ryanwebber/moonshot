@@ -10,6 +10,7 @@
 pub mod alarm;
 pub mod analysis;
 pub mod banks;
+pub mod copies;
 pub mod effect;
 pub mod emit;
 pub mod exits;
@@ -95,6 +96,10 @@ pub struct Options {
     /// fails a run (proposal timing, 8): only a build with the `mutation` feature has it.
     #[cfg(any(test, feature = "mutation"))]
     pub wcet_mutation: Option<analysis::wcet::Mutation>,
+    /// Breaks a rule of lowering on purpose, for the tests that show it matters: only a build
+    /// with the `mutation` feature has it.
+    #[cfg(any(test, feature = "mutation"))]
+    pub lower_mutation: Option<lower::Mutation>,
 }
 
 impl Options {
@@ -102,6 +107,14 @@ impl Options {
     fn wcet_mutation(&self) -> Option<analysis::wcet::Mutation> {
         #[cfg(any(test, feature = "mutation"))]
         return self.wcet_mutation;
+        #[cfg(not(any(test, feature = "mutation")))]
+        None
+    }
+
+    /// [`Options::lower_mutation`], which a build without the feature never has.
+    fn lower_mutation(&self) -> Option<lower::Mutation> {
+        #[cfg(any(test, feature = "mutation"))]
+        return self.lower_mutation;
         #[cfg(not(any(test, feature = "mutation")))]
         None
     }
@@ -479,6 +492,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
             yields: &yields,
         },
         options.verify_analyses,
+        options.lower_mutation(),
         &c.interner,
         &mut c.diagnostics,
     );

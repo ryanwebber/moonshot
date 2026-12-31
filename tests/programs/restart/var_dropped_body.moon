@@ -1,7 +1,8 @@
-// A restart drops what a body stored to a module-level `var` since its state's entry: the entry
-// loads the writer's working copy from what the last save committed, so the body runs again from
-// there. Without the copy, a restart after `count = count + 1` and before the save would count
-// twice. LOOK, which TALLY's last save starts, reads what that save committed.
+// A restart drops what a body stored to a module-level `var` since its state's entry. The last
+// `tally` reads `count` after storing to it, so TALLY works on a working copy, which the entry
+// loads from what the last save committed, and the body runs again from there. Without the copy,
+// a restart after `count = count + 1` and before the save would count twice (the StoreInPlace
+// mutation test shows it). LOOK, which TALLY's last save starts, reads what that save committed.
 // restart-at: TALLY.tally.body, hit 2    # count stored, not yet saved
 // restart-at: TALLY.tally.save, hit 2, after 4 cycles    # mid-save
 // restart-at: TALLY.tally.entry, hit 3, after 20 cycles    # the copy loaded

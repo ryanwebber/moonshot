@@ -1272,6 +1272,7 @@ fn add_lir_global(l: &mut Lir, writer: Option<lir::Writer>) {
         name: Symbol::new(0),
         words: 1,
         init: vec![ConstId::new(0)],
+        copy: writer.is_some(),
         writers: writer.into_iter().collect(),
     });
 }

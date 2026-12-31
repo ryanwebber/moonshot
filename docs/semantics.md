@@ -155,7 +155,7 @@ let h = s.position[2];
   the six contiguous words the interpreter loads.
 - A record is built with every field named, like a call's arguments. A field is read with `.`.
 - A record is written whole, or one field at a time. Either way the usual rules apply: one writer
-  for shared data, working copies in a job.
+  for shared data, and stores that take effect at the writer's save.
 - **Reads of a shared record are untorn as a whole** (section 8.3). That's what records are for:
   values that must agree, such as a position, a velocity and the time they're valid at, can't be
   seen half-updated.
@@ -524,7 +524,7 @@ state countdown (remaining: int, tick_at: time) {
 3. **The body runs top to bottom, and a restart runs it again from the top.** A state has one
    restart point, its entry. A restart throws away everything the body did since, so a half-run
    body leaves no trace in erasable memory. A job's writes to `shared` data (section 8.3) are
-   kept the same way: the body works on working copies, and they're saved with its `goto`.
+   kept the same way: they take effect only when they're saved with its `goto`.
    Each restart point is a row of the job's resume table, and the job's resume word holds the
    point it's at: its start, each state's entry (arms and waits too), and the abort state if a
    `goto abort` enters it. A job has at most 511 (E0817): its resume table, a `2CADR` a point,
@@ -1150,9 +1150,9 @@ task SAMPLE (every: 2cs) {
   nest. Its `run` can have a `@budget` (section 12.2).
 
 **A task's end is a save.** A restart mid-task finds its entry still armed and due, so the task
-runs again, once, from the top. So its stores to module-level `var`s go to working copies, as a
-job's do (8.3), and its end publishes them, with the entry's next due time and its requests, in
-one save routine the restart path redoes. A restart sees every store of the task's run or none of
+runs again, once, from the top. So its stores to module-level `var`s wait for its end, as a
+job's do for its saves (8.3), and its end commits them, with the entry's next due time and its
+requests, in one save routine the restart path redoes. A restart sees every store of the task's run or none of
 them, and a task can keep its own state from run to run, such as a count, with `x = x + 1`.
 
 **Restarts.** The restart path relinks every armed entry. A periodic task whose due time has
@@ -1227,12 +1227,17 @@ job COUNTER (priority: 5) {
   `vec`, `Some` or `None` built of them (E0125 otherwise). The fresh start gives it that value
   (`PROGINIT`, before `MAIN` starts). After that it keeps its value across
   restarts. A program that needs a fresh value sets it itself.
-- **Writes are transactional.** The writer reads and writes a working copy of its own, which each
-  of its states' entries (or a task's start) loads from the `var`, and each of its saves (a
-  `goto`'s, a `done`'s or a task's end) copies back, as rule 3 saves parameters. So a reader sees only what a save committed, and a
-  restart, which resumes the writer at its last save, drops what the body stored since: the
-  entry loads the copy again. Each `var` costs its words in erasable, and its writer's copy as
-  many again; both count toward E0818 and show in the build report.
+- **Writes are transactional.** A store to a `var` takes effect at the writer's next save (a
+  `goto`'s, a `done`'s or a task's end), as rule 3 saves parameters. So a reader sees only what a
+  save committed, and a restart, which resumes the writer at its last save, drops what the body
+  stored since. Most stores just wait for the save, which writes the stored value into the
+  `var`. Where one can't, because the body reads the `var` after storing to it, stores to it in a
+  `sub`, stores a parameter, writes the value's slot again, or stores different values on paths
+  that meet before the save, the writer works on a working copy of its own: each of its states'
+  entries (or a task's start) loads it from the `var`, and each save copies it back, so a restart
+  drops it when the entry loads it again. Each `var` costs its words in erasable, and a working
+  copy as many again; both count toward E0818, and the build report says which `var`s have no
+  copy.
 - **Reads are never torn.** Jobs switch only at yields (8.1), and saves run with interrupts
   inhibited, so a job never reads a `var` halfway through a job's save, however long it is. A
   task's end save can come between any two instructions, so a job reads a `var` a task writes in
@@ -1699,7 +1704,7 @@ part of a program is always visible and stays small.
 | `done` | `ENDOFJOB`, which writes 0 in the job's resume word |
 | `job` / `start` | a job table row (priority, slot, resume table) and a resume word; a start writes `JSNEW` there in a save |
 | `task` / `schedule` | a task table row and a timer entry, armed in a save, and run from T3RUPT (`TASKNEXT`); an arm of a task some program lists does nothing unless the selected program lists it |
-| a task's stores to shared data | to the task's working copy, published by its end save, which `REDOSAVS` redoes after a restart in it |
+| a task's stores to shared data | committed by its end save, which `REDOSAVS` redoes after a restart in it (from the task's working copy, where it needs one) |
 | a job's read of shared data written at interrupt level | one `DCA`: a `var` a task writes is at most two words |
 | `program` / `$program::select` | a program table row (number, membership bit, abort row) and each root's membership mask; a select is `SELECTP` in the save: the selected-program word and `MODREG`, then stops and starts |
 | `noun`, `verb` | pinball noun tables and extended-verb dispatch |
@@ -1863,7 +1868,7 @@ job COUNTER(priority: 10) {
 }
 
 state countdown (remaining: int, tick_at: time) {
-    display_value = remaining;                // a working copy, saved with the goto (rule 3)
+    display_value = remaining;                // a parameter, so a working copy, saved with the goto (rule 3)
     if remaining <= 0 {
         done;
     }
@@ -2063,7 +2068,7 @@ What the compiler checks in this program:
   `LUNAR_G` to the saturated acceleration.
 - **One writer per shared variable.** `altitude_rate` is written only in the interrupt context.
   It's two words (the `Option` and the rate), so the job reads it with one `DCA`, and
-  the task stores to its working copy, which its end save publishes whole (`REDOSAVS` redoes
+  the task's store waits for its end save, which commits it whole (`REDOSAVS` redoes
   a save a restart cut short), so a restart can't leave it half written. The rate and its
   validity are one variable, so they can't disagree. When P66 ends and nothing in the next
   program writes it, it is to become `None` (8.3, not built yet).

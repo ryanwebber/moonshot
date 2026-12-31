@@ -127,11 +127,7 @@ impl Erasable {
             workspaces: frames.words,
             switched: frames.switched.clone(),
             unshared: lir.instances.iter().map(|body| body.frame.words()).sum(),
-            vars: lir
-                .globals
-                .iter()
-                .map(|g| u32::from(g.words) * (1 + u32::from(!g.writers.is_empty())))
-                .sum(),
+            vars: lir.globals.iter().map(|g| u32::from(g.words) * (1 + u32::from(g.copy))).sum(),
         }
     }
 
@@ -165,7 +161,7 @@ impl Erasable {
         let copies = |of: &dyn Fn(Writer) -> bool| {
             lir.globals
                 .iter()
-                .filter(|g| g.writers.first().is_some_and(|&w| of(w)))
+                .filter(|g| g.copy && g.writers.first().is_some_and(|&w| of(w)))
                 .map(|g| u32::from(g.words))
                 .sum()
         };

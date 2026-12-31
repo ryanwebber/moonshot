@@ -324,7 +324,7 @@ enum Stmt {
     Fail   { check: Check, span },                    // a check failed: record its alarm (compiler::alarm)
     Alarm  { code: AlarmCode, span },                 // alarm(code): record it and go on, whatever the policy
     TestEnd { end: TestEnd, span },                   // $tests::pass or fail: into TESTEND; a `done` follows
-    StoreGlobal { global: GlobalId, value: Operand, span },  // `G = value`: into the writer's working copy, which its saves publish
+    StoreGlobal { global: GlobalId, value: Operand, span },  // `G = value`: taking effect at the writer's next save, through its working copy where it has one
     Request { request: Start | Stop | Disarm | Select, target: Operand, span },  // into the root's request words, which its next save applies;
                                                       // not an action: a restart drops it, and the body's next run makes it again
 }
@@ -712,9 +712,10 @@ layout, never MIR.
   ```
 
   (docs/proposals/jobs-and-scheduler.md, 3.3; docs/runtime.md, section 7.) `S.bbN.save`, a
-  `Label::Save` after the body's code, copies each argument into its parameter, copies the
-  working copies of the `var`s the old state's own code (its body and the subs it calls) stores to into
-  their `var`s, then `CAF point; TS resume word`, the point being `S`'s
+  `Label::Save` after the body's code, copies each argument into its parameter, commits
+  the `var`s the old state's own code (its body and the subs it calls) stores to (each from its
+  working copy, or for a `var` without one, from the value the body stored, `copies::Copies`),
+  then `CAF point; TS resume word`, the point being `S`'s
   entry's in the job's resume table, then applies the requests and does `TCF SWRETURN`.
   Applying is each stop and then each start of the rows the root names: `CAE` the request word,
   `MASK` the row's bit, `BZF` past, else `TC JOBSTOP` or `TC JOBSTART` and the row as `Data`. It
@@ -725,13 +726,18 @@ layout, never MIR.
   state again, which never saw the staging. The verifier allows a write of the resume word only
   as a save routine's `TS`, and `CADR` only of a save routine.
 - **A state's entry** is its only restart point. In a root that makes requests it clears them
-  (`CAF` zero, `TS` each request word); in the writer of a `var` whose own code reads or stores
-  to it, it loads the working copy from the `var`, so a restart drops what the body stored since
+  (`CAF` zero, `TS` each request word); in the writer of a `var` with a working copy whose own
+  code reads or stores to it, it loads the working copy from the `var`, so a restart drops what the body stored since
   (a state that doesn't touch it finds the copy as the last save committed it); and with more than one root it yields,
   `CCS NEWJOB; TC CHANG1`, as does each loop head `Yields` names. A wait's entry sleeps
   (`wait`, `wait_until`, above); the normal path and a restart both run it.
-- **Module-level `var`s and requests.** A `StoreGlobal` writes the working copy (`GWnnnn`), and a
-  `Global` read in the writer reads it too; other jobs read the `var` (`GVnnnn`). A `Request` sets
+- **Module-level `var`s and requests.** A `var` has a working copy (`GWnnnn`, `Global::copy`)
+  unless every store to it can wait for the save (`copies.rs`): from the store to each save, no
+  read of the `var` (in a sub it calls too), a value that is a constant or a slot that isn't a
+  parameter and isn't written again, and the same value on every path; and no sub stores to it.
+  A `StoreGlobal` writes the working copy, or for a `var` without one emits nothing, and the
+  save commits the stored value. A `Global` read in the writer reads the working copy; the others,
+  and a writer without a copy, read the `var` (`GVnnnn`). A `Request` sets
   its row's bit in the job's request word of its kind: a constant handle sets that row's, and a
   handle in a slot is compared with each row the root names (`CS`, `AD` the row, `BZF`).
 - **The resume table.** Each job has one (`Job.resume`): point 1 is its start, then the entry of
@@ -744,7 +750,7 @@ layout, never MIR.
   is E0817.
 - **`Done`** is `TCF ENDOFJOB`, which writes 0 in the job's resume word and ends it, so a
   restart leaves it ended. In a root that makes requests or writes a `var`, it's a save instead,
-  with `ENDOFJOB` where a `goto` has the new state: its routine publishes the working copies, does
+  with `ENDOFJOB` where a `goto` has the new state: its routine commits the `var`s, does
   `TC JOBSTOP` of its own row, applies the requests and does `TCF SWRETURN`, so the job's end, its
   stores and its requests happen all or none. When no job is ready and no task waits, the run
   ends at `EXIT`.
@@ -907,7 +913,7 @@ with `CAF` from the pool, and erasable with `CAE`.
   point of a resume table resumes at a state's entry, `MAIN` is the first job's row and each job
   is in its own row, and only a state has checkpoints and save routines;
 - a body touches only its own job's request words, of a kind the job makes and a word below
-  `request_words`; only a `var`'s writer has a working copy and touches it; a `var` is written
+  `request_words`; only a `var`'s writer has a working copy, only if `Global::copy`, and touches it; a `var` is written
   only in its writer's save routines; a `var`'s first value is constants that fill its words,
   and its writer is a job.
 
@@ -1002,7 +1008,7 @@ program must (docs/runtime.md section 3); emit fills in:
 - Each job's words (its resume word `Jnnnn`, `JSAVE`, `JCOUNT`, its slot, and its request words
   `RQSnnnn` for starts and `RQTnnnn` for stops, if it makes them), its `JOBTAB` row, its word of
   `JOBPOL` (its `on_error`), and its resume table (`Rnnnn`, a `2CADR` a point).
-- Each module-level `var` (`GVnnnn`) and its writer's working copy (`GWnnnn`), and `PROGINIT`,
+- Each module-level `var` (`GVnnnn`) and its writer's working copy (`GWnnnn`) if it has one, and `PROGINIT`,
   which the fresh start runs: it gives each `var` its first value, a word (`CAF`/`TS`) or two
   (`DCA`/`DXCH`) at a time, and does `TCF SWRETURN`.
 - The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented

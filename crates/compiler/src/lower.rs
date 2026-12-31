@@ -37,6 +37,7 @@ use crate::{
         roots::{Context, Reached, Roots, Writer},
         yields::Yields,
     },
+    copies::Copies,
     hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, SiteIdx, TaskId, VecProduct},
     lir::{
         self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Interpretive, Item, Job, Label, Lir, LirBody,
@@ -69,12 +70,17 @@ pub fn lower(
     types: &Types,
     analyses: Analyses<'_>,
     verify: bool,
+    mutation: Option<Mutation>,
     interner: &Interner,
     diagnostics: &mut Diagnostics,
 ) -> Result<Lir, ErrorReported> {
     let Analyses { facts, roots, yields } = analyses;
+    let copies = match mutation {
+        Some(Mutation::StoreInPlace) => Copies::none(),
+        None => Copies::find(mir),
+    };
     let mut pool = Pool::default();
-    let shared = shared_subs(mir, types, facts, (roots, yields), verify, &pool);
+    let shared = shared_subs(mir, types, facts, (roots, yields, &copies, mutation), verify, &pool);
     let instance_of = Instances::new(roots, &shared);
     let rows = Rows::new(roots);
     let programs = program_table(mir, roots, &rows);
@@ -151,6 +157,8 @@ pub fn lower(
         points,
         sites: exit_tables(mir, facts, &instance_of),
         by_ref: by_reference(mir, facts, &instance_of),
+        copies: &copies,
+        mutation,
     };
     let globals = mir
         .globals
@@ -172,6 +180,7 @@ pub fn lower(
                     }
                 })
                 .collect(),
+            copy: roots.writers(g).next().is_some() && program.copies.copied(g),
             writers: roots
                 .writers(g)
                 .map(|w| match w {
@@ -222,6 +231,7 @@ pub fn lower(
         interrupt,
         consts: pool.consts,
         globals,
+        stores_in_place: mutation == Some(Mutation::StoreInPlace),
     })
 }
 
@@ -705,11 +715,11 @@ fn shared_subs(
     mir: &Mir,
     types: &Types,
     facts: &Facts,
-    analyses: (&Roots, &Yields),
+    analyses: (&Roots, &Yields, &Copies, Option<Mutation>),
     verify: bool,
     pool: &Pool,
 ) -> HashSet<BodyId> {
-    let (roots, yields) = analyses;
+    let (roots, yields, copies, mutation) = analyses;
     let jobs = |b: BodyId| -> Vec<Context> {
         (0..roots.jobs.len())
             .map(Context::Job)
@@ -739,6 +749,8 @@ fn shared_subs(
             points: HashMap::new(),
             sites: exit_tables(mir, facts, &instance_of),
             by_ref: by_reference(mir, facts, &instance_of),
+            copies,
+            mutation,
         };
         let differs = |&b: &BodyId| {
             let mut copies = jobs(b).into_iter().map(|c| {
@@ -776,6 +788,15 @@ pub struct Analyses<'a> {
     pub facts: &'a Facts,
     pub roots: &'a Roots,
     pub yields: &'a Yields,
+}
+
+/// A rule of lowering broken on purpose, for the tests that show it matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mutation {
+    /// No `var` has a working copy, and a store goes straight to the `var` where it is, not in
+    /// the save ([`Copies::none`]): a restart between the store and the save keeps what it
+    /// should drop. The LIR verifier lets the stores through.
+    StoreInPlace,
 }
 
 /// Each root's row, the value of its name: a job's in the job table, a task's in the task table.
@@ -820,6 +841,9 @@ struct Program<'a> {
     sites: HashMap<(Context, BodyId), Vec<SiteIdx>>,
     /// The parameters subs read by reference, and the place each reads ([`by_reference`]).
     by_ref: HashMap<(InstanceId, SlotId), SlotRef>,
+    /// Which `var`s have working copies, and what the saves commit to those that don't.
+    copies: &'a Copies,
+    mutation: Option<Mutation>,
 }
 
 impl Program<'_> {
@@ -1526,15 +1550,24 @@ impl<'a> Lowerer<'a> {
             Stmt::Request { request, target, span } => self.stage(Staged::Request((*request).into()), target, *span),
             Stmt::Arm { task, at, span } => self.stage(Staged::Arm(at), task, *span),
             Stmt::StoreGlobal { global, value, span } => {
-                debug_assert!(self.has_copy(*global), "only a `var`'s writer stores to it");
-                self.copy(
-                    value,
-                    Operand::WorkingCopy {
+                debug_assert!(self.writes(*global), "only a `var`'s writer stores to it");
+                if self.has_copy(*global) {
+                    let copy = Operand::WorkingCopy {
                         global: *global,
                         word: 0,
-                    },
-                    *span,
-                );
+                    };
+                    self.copy(value, copy, *span);
+                } else if self.program.mutation == Some(Mutation::StoreInPlace) {
+                    self.copy(
+                        value,
+                        Operand::Global {
+                            global: *global,
+                            word: 0,
+                        },
+                        *span,
+                    );
+                }
+                // Otherwise the save commits the value (`Copies`).
             }
         }
     }
@@ -1566,14 +1599,20 @@ impl<'a> Lowerer<'a> {
             .expect("compiler bug: a `run` is a task's")
     }
 
-    /// Whether this context has a working copy of `g`, so reads and writes that: a job's of the
-    /// `var`s it stores to, the interrupt context's of those any task stores to.
-    fn has_copy(&self, g: GlobalId) -> bool {
+    /// Whether this context stores to `g`: a job that does, or the interrupt context when any
+    /// task does.
+    fn writes(&self, g: GlobalId) -> bool {
         let mut writers = self.program.roots.writers(g);
         match self.context {
             Context::Job(i) => writers.any(|w| w == Writer::Job(i)),
             Context::Interrupt => writers.any(|w| matches!(w, Writer::Task(_))),
         }
+    }
+
+    /// Whether this context has a working copy of `g`, so reads and writes that: a writer's,
+    /// when some store to `g` can't wait for its save ([`Copies`]).
+    fn has_copy(&self, g: GlobalId) -> bool {
+        self.writes(g) && self.program.copies.copied(g)
     }
 
     /// The module-level `var`s this context has working copies of.
@@ -1590,21 +1629,23 @@ impl<'a> Lowerer<'a> {
         self.types.words(self.mir.globals[g].ty)
     }
 
-    /// Commits the working copies of what `writer` stores to: the `var`s take what its body left
-    /// in them. A job's state commits only those its own code stores to: the others' copies hold
-    /// what a save committed, or, in another program's writer stopped part-way, what it didn't.
-    fn publish(&mut self, writer: Writer, span: Span) {
+    /// Commits what `writer` stored, in the save `block` ends in: the `var`s take what its body
+    /// left in their working copies, or for one without, the value the body stored to it on
+    /// every path to the save ([`Copies::commit`]). A job's state commits only those its own code
+    /// stores to: the others' copies hold what a save committed, or, in another program's writer
+    /// stopped part-way, what it didn't.
+    fn publish(&mut self, writer: Writer, block: BlockId, span: Span) {
         let state = (self.body.kind == BodyKind::State).then(|| StateVars::of(self.mir, self.id));
         let stores = self.program.roots.stores(writer).keys().copied();
         let stores = stores.filter(|g| state.as_ref().is_none_or(|s| s.stored.contains(g)));
         for g in stores.collect::<Vec<_>>() {
-            let words = self.global_words(g);
-            self.move_words(
-                &Operand::WorkingCopy { global: g, word: 0 },
-                &Operand::Global { global: g, word: 0 },
-                words,
-                span,
-            );
+            let to = Operand::Global { global: g, word: 0 };
+            if self.has_copy(g) {
+                let words = self.global_words(g);
+                self.move_words(&Operand::WorkingCopy { global: g, word: 0 }, &to, words, span);
+            } else if let Some(value) = self.program.copies.commit(self.id, block, g) {
+                self.copy(&value, to, span);
+            }
         }
     }
 
@@ -2953,7 +2994,7 @@ impl<'a> Lowerer<'a> {
             Terminator::GotoState { state, args, span } => (state, args, span),
             Terminator::Done { span } => {
                 self.place(Label::Save(self.instance, block));
-                self.publish(Writer::Job(self.job_index()), *span);
+                self.publish(Writer::Job(self.job_index()), block, *span);
                 self.emit(Op::Tc, Operand::Runtime(Symbol::Jobstop), *span);
                 self.items.push(Item::Data(self.row().word()));
                 self.apply_requests(*span);
@@ -2963,7 +3004,7 @@ impl<'a> Lowerer<'a> {
             Terminator::Return { span, .. } => {
                 let (index, task) = self.task();
                 self.place(Label::Save(self.instance, block));
-                self.publish(Writer::Task(index), *span);
+                self.publish(Writer::Task(index), block, *span);
                 if task.every.is_some() {
                     self.emit(Op::Dca, Operand::Runtime(Symbol::Tasknxt), *span);
                     self.emit(Op::Tc, Operand::Runtime(Symbol::Taskat), *span);
@@ -2994,7 +3035,7 @@ impl<'a> Lowerer<'a> {
                 self.copy(arg, dst, span);
             }
         }
-        self.publish(Writer::Job(self.job_index()), span);
+        self.publish(Writer::Job(self.job_index()), block, span);
         let point = self.program.points[&Label::Entry(target)];
         let point = self.pool.get(Words::Single(point.word()));
         self.emit(Op::Caf, point, span);
@@ -3186,6 +3227,70 @@ mod tests {
         assert_eq!(copies_var(&c, "COUNTER.pass"), (false, false));
         assert_eq!(copies_var(&c, "COUNTER.look"), (true, false));
         assert_eq!(copies_var(&c, "COUNTER.start"), (false, false));
+    }
+
+    /// Each `var` of `c`, by name, and whether it has a working copy.
+    fn copied(c: &Compilation) -> Vec<(&str, bool)> {
+        let lir = c.lir.as_ref().expect("it lowers");
+        lir.globals.iter().map(|g| (c.interner.get(g.name), g.copy)).collect()
+    }
+
+    #[test]
+    fn a_var_has_a_copy_only_when_a_store_to_it_can_t_wait_for_the_save() {
+        // `a`'s store waits for `main`'s save, which commits it, `p` a task's for its end. The
+        // others' can't: `b` is read after its store, `c` stored on one path only, `d` in a
+        // sub, `e` from a local written after, `f` from a parameter, which a save may write,
+        // and `g` read by a sub called after the store.
+        let c = compiled(
+            "var a: int = 0; var b: int = 0; var c: int = 0; var d: int = 0;\n\
+             var e: int = 0; var f: int = 0; var g: int = 0; var p: int = 0;\n\
+             sub set_d() { d = 1; }\n\
+             sub read_g() -> int { return g; }\n\
+             task T (every: 10cs) { sub run() { p = wrap(p + 1); } }\n\
+             state main () {\n\
+                 a = wrap(a + 1);\n\
+                 b = 1;\n\
+                 if b == 2 { alarm(0o4001); }\n\
+                 set_d();\n\
+                 var t: int = 1;\n\
+                 e = t;\n\
+                 t = 2;\n\
+                 g = 1;\n\
+                 let r = read_g();\n\
+                 $core::arm(T, at: $clock::now() + 10cs);\n\
+                 goto next(n: wrap(r + t));\n\
+             }\n\
+             state next (n: int) { f = n; if n == 3 { c = 1; } done; }\n",
+        );
+        let copied = copied(&c);
+        let has = |name| copied.iter().find(|(n, _)| *n == name).expect("a var").1;
+        assert_eq!(
+            ["a", "b", "c", "d", "e", "f", "g", "p"].map(has),
+            [false, true, true, true, true, true, true, false],
+            "{copied:?}"
+        );
+        // `main` loads no copy of `a`, and its save commits it.
+        let lir = c.lir.as_ref().expect("it lowers");
+        let main = lir.instances.iter().find(|b| c.interner.get(b.name) == "main").expect("main");
+        let a = Operand::Global {
+            global: GlobalId::new(0),
+            word: 0,
+        };
+        let uses: Vec<(Op, bool)> = main
+            .items
+            .iter()
+            .scan(false, |in_save, item| {
+                if let Item::Label(label) = item {
+                    *in_save = matches!(label, Label::Save(..));
+                }
+                Some((item, *in_save))
+            })
+            .filter_map(|(item, in_save)| match item {
+                Item::Insn { op, operand, .. } if *operand == a => Some((*op, in_save)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(uses, [(Op::Cae, false), (Op::Xch, true)], "{uses:?}");
     }
 
     #[test]

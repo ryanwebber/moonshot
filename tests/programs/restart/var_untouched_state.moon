@@ -1,12 +1,12 @@
-// A state whose own code neither reads nor stores a module-level `var` doesn't load its writer's
-// working copy at its entry or commit it at its saves: the copy holds what the last save
-// committed. BUMP stores to `count` and its save commits it; PASS doesn't touch it, and waits;
-// CHECK reads what BUMP committed. A restart in PASS or in its wait must find the copy as BUMP
-// left it, and one in BUMP before its save drops the store.
+// A store to a module-level `var` that nothing reads before the save waits for it: `count` has
+// no working copy, and BUMP's save commits `count + n` from where the body left it. PASS doesn't
+// touch `count`, and waits; CHECK reads what BUMP committed. A restart in BUMP before its save
+// drops the store (without the wait, the StoreInPlace mutation test shows, it counts twice), and
+// one in PASS or in its wait finds `count` as BUMP's save left it.
 // restart-at: COUNTER.bump.body, hit 2    # stored, not yet saved
-// restart-at: COUNTER.pass.entry, hit 2, after 2 cycles    # in the state that skips the copy
-// restart-at: COUNTER.pass.save, hit 2, after 4 cycles    # its save, which commits nothing
-// restart-at: COUNTER.check.entry, hit 2, after 6 cycles    # the copy loaded
+// restart-at: COUNTER.pass.entry, hit 2, after 2 cycles    # in the state that doesn't touch it
+// restart-at: COUNTER.pass.save, hit 2, after 4 cycles    # its save, which commits no `var`
+// restart-at: COUNTER.check.entry, hit 2, after 6 cycles    # reads what BUMP committed
 // expect: TESTW0 = 6
 
 type Step = int in 1 .. 3;

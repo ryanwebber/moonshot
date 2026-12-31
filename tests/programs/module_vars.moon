@@ -1,7 +1,8 @@
-// A module-level `var` has one writer, which works on its own copy: the other jobs see only what
-// its saves commit. WRITER stores to `count` on each turn of its loop, and yields at the loop's
-// head to READER, which wakes mid-loop and finds `count` as WRITER's last save left it. WRITER's
-// next state starts from what its save committed, and a two-word `var` is copied whole.
+// A module-level `var` has one writer, and the other jobs see only what its saves commit. WRITER
+// stores to `count` on each turn of its loop, reading it back, so it works on a copy of its own,
+// and yields at the loop's head to READER, which wakes mid-loop and finds `count` as WRITER's last
+// save left it. WRITER's next state starts from what its save committed. `counted` and `total`,
+// a two-word `var` committed whole, have no copy: their stores wait for the save.
 // expect: TESTW0 = 0
 // expect: TESTW1 = 3000
 // expect: TESTW2 = 1
