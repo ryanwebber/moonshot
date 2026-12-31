@@ -544,7 +544,9 @@ impl<'a> Analysis<'a> {
             if let Some((s, _)) = self.call(n) {
                 add(self.place(n), MarkKind::Call(s));
             }
-            if self.insn(n).0 == Op::Relint && matches!(self.lir.instances[node.instance].context, Context::Job(_)) {
+            if self.insn(n).0 == Op::Relint
+                && matches!(self.lir.instances[node.instance].context, Context::Job(_) | Context::Shared)
+            {
                 add(self.place(n), MarkKind::Relint);
             }
             for &(v, e) in &node.succ {
@@ -1262,7 +1264,9 @@ impl<'a> Analysis<'a> {
         let mut memo = HashMap::new();
         for n in 0..self.graph.nodes.len() {
             let node = &self.graph.nodes[n];
-            if self.insn(n).0 != Op::Inhint || !matches!(self.lir.instances[node.instance].context, Context::Job(_)) {
+            if self.insn(n).0 != Op::Inhint
+                || !matches!(self.lir.instances[node.instance].context, Context::Job(_) | Context::Shared)
+            {
                 continue;
             }
             let start = At {

@@ -418,6 +418,7 @@ fn context_name(context: Context) -> String {
     match context {
         Context::Job(row) => format!("{:04}", row.number()),
         Context::Interrupt => "INT".to_string(),
+        Context::Shared => unreachable!("shared code has no requests"),
     }
 }
 

@@ -200,6 +200,7 @@ impl BankLine {
                 Unit::Instance(id) => match lir.instances[id].context {
                     Context::Job(row) => interner.get(lir.jobs[usize::from(row.number()) - 1].name).to_string(),
                     Context::Interrupt => "the tasks".to_string(),
+                    Context::Shared => "the jobs' shared subs".to_string(),
                 },
             };
             let at = parts.iter().position(|p| p.name == name).unwrap_or_else(|| {

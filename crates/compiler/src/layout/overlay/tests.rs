@@ -311,9 +311,12 @@ fn a_capture_shares_with_no_other_job() {
     }
 }
 
+// A stores to `g`, so its `twice` reads A's working copy, and B's reads `g`: a copy each.
 const TRANSIENTS: &str = "
+var g: int = 0;
+
 sub twice(x: int) -> int {
-    let y = wrap(x + x);
+    let y = wrap(x + g);
     return y;
 }
 
@@ -323,6 +326,7 @@ job A(priority: 12) {
     }
 
     state hold (t: int) {
+        g = t;
         $tests::set_raw(slot: 0, value: twice(x: t));
         $tests::set_raw(slot: 2, value: twice(x: 1));
         goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
@@ -365,6 +369,30 @@ fn jobs_that_run_together_share_only_what_no_switch_keeps() {
         words(&c, "A.hold").is_disjoint(&words(&c, "B.hold")),
         "A's and B's `t` share a word"
     );
+}
+
+#[test]
+fn a_sub_whose_code_is_the_same_in_each_job_has_one_copy() {
+    let c = compiled(&TRANSIENTS.replace("x + g", "x + x").replace("g = t;", ""), None);
+    let lir = c.lir().unwrap();
+    let twice: Vec<_> = lir
+        .instances
+        .iter_enumerated()
+        .filter(|(_, body)| c.interner.get(body.name) == "twice")
+        .collect();
+    assert_eq!(twice.len(), 1, "one `twice` for both jobs");
+    let (id, body) = twice[0];
+    assert_eq!(body.context, Context::Shared);
+    let runs_in = &lir.runs_in()[id];
+    assert_eq!(runs_in.len(), 2, "`twice` runs in {runs_in:?}");
+    assert!(runs_in.iter().all(|c| matches!(c, Context::Job(_))));
+    // Its words are apart from what either job's switches keep.
+    let ws = &c.frames().unwrap().workspaces;
+    let own: BTreeSet<u32> = ws[id].words().collect();
+    for hold in ["A.hold", "B.hold"] {
+        assert!(own.is_disjoint(&words(&c, hold)), "`twice` shares {hold}'s `t`");
+    }
+    assert!(c.overlay_errors().is_empty());
 }
 
 const SPANS: &str = "
@@ -531,6 +559,11 @@ state main () {
         TRANSIENTS,
         Mutation::YieldLiveOverJob,
         "row 2 and row 3 can run at once, and i5.s0 is live across a switch",
+    );
+    refused(
+        &TRANSIENTS.replace("x + g", "x + x").replace("g = t;", ""),
+        Mutation::SharedOverJob,
+        "row 2 and row 3, which calls it, can run at once, and i5.s0 is live across a switch",
     );
     refused(
         "

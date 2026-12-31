@@ -56,7 +56,9 @@ use crate::{
 /// `Lowerer::verify`).
 ///
 /// Each job gets its own row of the job table, and its own instance of every body its code
-/// reaches (proposal jobs-and-scheduler, 3.1), so no two jobs share a workspace. Each task gets a
+/// reaches (proposal jobs-and-scheduler, 3.1), so no two jobs share a workspace; except a
+/// yield-free sub whose code comes out the same in every job that calls it, which has one
+/// instance for them all ([`shared_subs`], `lir::Context::Shared`). Each task gets a
 /// row of the task table, and all of them share one more instance of what their code reaches,
 /// the interrupt context's (2.4): interrupts don't nest, so no two tasks run at once.
 ///
@@ -72,22 +74,9 @@ pub fn lower(
 ) -> Result<Lir, ErrorReported> {
     let Analyses { facts, roots, yields } = analyses;
     let mut pool = Pool::default();
-    let instance_of = Instances::new(roots);
-    let rows = Rows {
-        jobs: roots.jobs.iter().enumerate().map(|(i, &job)| (job, Row::of(i))).collect(),
-        tasks: roots
-            .tasks
-            .iter()
-            .enumerate()
-            .map(|(i, &task)| (task, TaskRow::of(i)))
-            .collect(),
-        programs: roots
-            .programs
-            .iter()
-            .enumerate()
-            .map(|(i, &program)| (program, ProgramRow::of(i)))
-            .collect(),
-    };
+    let shared = shared_subs(mir, types, facts, (roots, yields), verify, &pool);
+    let instance_of = Instances::new(roots, &shared);
+    let rows = Rows::new(roots);
     let programs = program_table(mir, roots, &rows);
     let mut jobs = Vec::new();
     let mut points = HashMap::new();
@@ -201,7 +190,11 @@ pub fn lower(
             let (items, scratch) = lower_body(mir, types, facts, &program, context, id, &mut pool);
             LirBody {
                 body: id,
-                context: lir_context(context),
+                context: if instance_of.is_shared(InstanceId::new(i)) {
+                    lir::Context::Shared
+                } else {
+                    lir_context(context)
+                },
                 kind: body.kind,
                 name: body.name,
                 frame: frame(body, types, scratch, |s| {
@@ -667,25 +660,114 @@ fn insn(op: Op, operand: Operand, span: Span) -> Item {
 }
 
 /// The instances: one of each body for each context whose code reaches it, by context, then
-/// body.
+/// body; except that the subs in `shared` have one instance for every job, at the place of the
+/// first job's, whose context it keeps here as the one to lower it in.
 struct Instances(
     IndexVec<InstanceId, (Context, BodyId)>,
     HashMap<(Context, BodyId), InstanceId>,
+    HashSet<InstanceId>,
 );
 
 impl Instances {
-    fn new(roots: &Roots) -> Self {
-        let keys: IndexVec<InstanceId, (Context, BodyId)> = roots
-            .contexts()
-            .flat_map(|context| roots.reached(context).bodies.iter().map(move |&b| (context, b)))
-            .collect();
-        let index = keys.iter_enumerated().map(|(id, &key)| (key, id)).collect();
-        Instances(keys, index)
+    fn new(roots: &Roots, shared: &HashSet<BodyId>) -> Self {
+        let mut keys: IndexVec<InstanceId, (Context, BodyId)> = IndexVec::new();
+        let mut index = HashMap::new();
+        let mut copies: HashMap<BodyId, InstanceId> = HashMap::new();
+        for context in roots.contexts() {
+            for &b in &roots.reached(context).bodies {
+                let id = if matches!(context, Context::Job(_)) && shared.contains(&b) {
+                    *copies.entry(b).or_insert_with(|| keys.push((context, b)))
+                } else {
+                    keys.push((context, b))
+                };
+                index.insert((context, b), id);
+            }
+        }
+        let shared = copies.into_values().collect();
+        Instances(keys, index, shared)
     }
 
     fn of(&self, context: Context, body: BodyId) -> InstanceId {
         self.1[&(context, body)]
     }
+
+    fn is_shared(&self, id: InstanceId) -> bool {
+        self.2.contains(&id)
+    }
+}
+
+/// The subs every job that calls them can share one copy of ([`lir::Context::Shared`]): those
+/// two or more jobs reach whose code comes out the same in each of them, and in which nothing
+/// yields, saves or captures, nor in what they call. Each round lowers every candidate in each
+/// job that reaches it, and drops those whose code differs or isn't yield-free; a caller of one
+/// dropped differs in the next round, as its call names another instance.
+fn shared_subs(
+    mir: &Mir,
+    types: &Types,
+    facts: &Facts,
+    analyses: (&Roots, &Yields),
+    verify: bool,
+    pool: &Pool,
+) -> HashSet<BodyId> {
+    let (roots, yields) = analyses;
+    let jobs = |b: BodyId| -> Vec<Context> {
+        (0..roots.jobs.len())
+            .map(Context::Job)
+            .filter(|&c| roots.reached(c).bodies.contains(&b))
+            .collect()
+    };
+    let captured: HashSet<BodyId> = mir
+        .bodies
+        .iter()
+        .flat_map(|body| body.in_place.iter().map(|at| at.body))
+        .collect();
+    let mut shared: HashSet<BodyId> = mir
+        .bodies
+        .iter_enumerated()
+        .filter(|&(b, body)| body.kind == BodyKind::Sub && !captured.contains(&b) && jobs(b).len() > 1)
+        .map(|(b, _)| b)
+        .collect();
+    while !shared.is_empty() {
+        let instance_of = Instances::new(roots, &shared);
+        let program = Program {
+            verify,
+            instance_of: &instance_of,
+            roots,
+            yields,
+            rows: Rows::new(roots),
+            // Only a state's save writes a restart point, and only subs are lowered here.
+            points: HashMap::new(),
+            sites: exit_tables(mir, facts, &instance_of),
+            by_ref: by_reference(mir, facts, &instance_of),
+        };
+        let differs = |&b: &BodyId| {
+            let mut copies = jobs(b).into_iter().map(|c| {
+                let mut pool = pool.clone();
+                lower_body(mir, types, facts, &program, c, b, &mut pool)
+            });
+            let first = copies.next().expect("two jobs reach it");
+            !yield_free(&first.0) || copies.any(|copy| copy != first)
+        };
+        let dropped: HashSet<BodyId> = shared.iter().copied().filter(differs).collect();
+        if dropped.is_empty() {
+            break;
+        }
+        shared.retain(|b| !dropped.contains(b));
+    }
+    shared
+}
+
+/// Whether code neither yields nor saves (the overlay's rule 3): it has no checkpoint or save
+/// routine, and goes to none of `CHANG1`, `SLEEPJOB` and `INTPRET`.
+fn yield_free(items: &[Item]) -> bool {
+    !items.iter().any(|item| match item {
+        Item::Label(label) => matches!(label, Label::Checkpoint(..) | Label::Save(..)),
+        Item::Insn {
+            operand: Operand::Runtime(symbol),
+            ..
+        } => matches!(symbol, Symbol::Chang1 | Symbol::Sleepjob | Symbol::Intpret | Symbol::Newjob),
+        _ => false,
+    })
 }
 
 /// What the analyses found that lowering reads.
@@ -701,6 +783,26 @@ struct Rows {
     jobs: HashMap<JobId, Row>,
     tasks: HashMap<TaskId, TaskRow>,
     programs: HashMap<ProgramId, ProgramRow>,
+}
+
+impl Rows {
+    fn new(roots: &Roots) -> Self {
+        Rows {
+            jobs: roots.jobs.iter().enumerate().map(|(i, &job)| (job, Row::of(i))).collect(),
+            tasks: roots
+                .tasks
+                .iter()
+                .enumerate()
+                .map(|(i, &task)| (task, TaskRow::of(i)))
+                .collect(),
+            programs: roots
+                .programs
+                .iter()
+                .enumerate()
+                .map(|(i, &program)| (program, ProgramRow::of(i)))
+                .collect(),
+        }
+    }
 }
 
 /// What lowering a body needs to know of the others.
@@ -766,7 +868,7 @@ fn frame(body: &Body, types: &Types, scratch: u8, by_ref: impl Fn(SlotId) -> boo
 }
 
 /// The constant pool: each distinct word or pair of words once.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Pool {
     consts: IndexVec<ConstId, Words>,
     index: HashMap<Words, ConstId>,

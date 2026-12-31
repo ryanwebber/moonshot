@@ -388,7 +388,8 @@ takes all three as `lower::Analyses { facts, roots, yields }`.
 ### 5.7 LIR (`compiler::lir`)
 
 AGC code per **body instance**: one instance per (body, context), because subs get one workspace
-copy per context.
+copy per context; a yield-free sub whose code is the same in every job that calls it has one
+instance for all of them (`Context::Shared`).
 
 ```rust
 struct LirBody { instance: InstanceId, items: Vec<Item> }

@@ -473,10 +473,11 @@ sub clamp_rate(r: Rate, limit: Rate) -> Rate {
   sub is yield-free: neither it nor anything it calls can yield or switch jobs. A sub called from
   two jobs, or from a job and a task, therefore can't corrupt itself, even if a job switch
   happens in the middle of a call. A yield-free sub's workspace is only live between its call and
-  its return, with no job switch between, so every job context shares one copy of it; the
+  its return, with no job switch between, so every job context shares one copy of it, code and
+  workspace, when its code would come out the same in each (it reads no job's own words); the
   interrupt context keeps its own (section 11). The AGC's basic instructions have no base
-  register, so they name a workspace's addresses directly, and each copy of the workspace needs
-  its own copy of the code. That costs fixed memory, which the memory report shows per sub.
+  register, so they name a workspace's addresses directly, and each other copy of the workspace
+  needs its own copy of the code. That costs fixed memory, which the memory report shows per sub.
 - A sub's effect (section 6.4) is inferred from what it calls.
 
 ### 5.2 Intrinsics

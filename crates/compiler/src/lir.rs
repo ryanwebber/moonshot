@@ -3,7 +3,7 @@
 //! from MIR.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fmt::{self, Write},
 };
 
@@ -179,12 +179,17 @@ pub struct Program {
     pub tasks: Vec<TaskRow>,
 }
 
-/// Whose copy of a body some code is: a job's, or the interrupt context's, which all tasks share
-/// (proposal jobs-and-scheduler, 2.4).
+/// Whose copy of a body some code is: a job's, the interrupt context's, which all tasks share
+/// (proposal jobs-and-scheduler, 2.4), or the jobs' shared copy of a yield-free sub whose code is
+/// the same in every job that calls it ([`Lir::runs_in`] says which).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Context {
     Job(Row),
     Interrupt,
+    /// One copy of a sub for every job that calls it. Nothing it reaches yields, saves or
+    /// captures, so each call runs to its return with no other job running between, and its
+    /// workspace, in unswitched erasable, holds values only during a call.
+    Shared,
 }
 
 impl fmt::Display for Context {
@@ -192,6 +197,7 @@ impl fmt::Display for Context {
         match self {
             Context::Job(row) => write!(f, "{row}"),
             Context::Interrupt => f.write_str("interrupt"),
+            Context::Shared => f.write_str("shared"),
         }
     }
 }
@@ -353,6 +359,60 @@ impl Lir {
         })
     }
 
+    /// The subs `id`'s code calls directly, near or far.
+    #[must_use]
+    pub fn calls(&self, id: InstanceId) -> BTreeSet<InstanceId> {
+        self.instances[id]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Insn {
+                    op: Op::Tc,
+                    operand: Operand::Label(Label::Entry(t)),
+                    ..
+                }
+                | Item::Insn {
+                    operand: Operand::Far(t),
+                    ..
+                } => Some(*t),
+                _ => None,
+            })
+            .filter(|&t| self.instances[t].kind == BodyKind::Sub)
+            .collect()
+    }
+
+    /// The contexts each instance's code runs in: its own, or for a [`Context::Shared`] one,
+    /// those of every job that calls it, directly or through other shared subs.
+    #[must_use]
+    pub fn runs_in(&self) -> IndexVec<InstanceId, BTreeSet<Context>> {
+        let mut runs: IndexVec<InstanceId, BTreeSet<Context>> = self
+            .instances
+            .iter()
+            .map(|body| match body.context {
+                Context::Shared => BTreeSet::new(),
+                own => BTreeSet::from([own]),
+            })
+            .collect();
+        // Shared subs call only shared subs, and the call graph is acyclic, so this ends.
+        loop {
+            let mut changed = false;
+            for id in self.instances.ids() {
+                for callee in self.calls(id) {
+                    if self.instances[callee].context != Context::Shared {
+                        continue;
+                    }
+                    let from = runs[id].clone();
+                    let before = runs[callee].len();
+                    runs[callee].extend(from);
+                    changed |= runs[callee].len() != before;
+                }
+            }
+            if !changed {
+                return runs;
+            }
+        }
+    }
+
     /// The words each of the select's row masks takes (`NSELW`, runtime/sched/select.agc): a bit
     /// a job row and a task row, 14 a word, at least one word.
     #[must_use]
@@ -377,6 +437,7 @@ impl Lir {
         match context {
             Context::Job(row) => self.jobs.iter().find(|job| job.row == row).map(|job| &job.staging),
             Context::Interrupt => Some(&self.interrupt),
+            Context::Shared => None,
         }
     }
 }
@@ -479,8 +540,9 @@ impl ResumeTable {
 pub struct LirBody {
     /// The MIR body this is an instance of.
     pub body: BodyId,
-    /// Whose copy of the body it is: a job's, whose code runs only in that job, or the interrupt
-    /// context's, which runs only in tasks.
+    /// Whose copy of the body it is: a job's, whose code runs only in that job, the interrupt
+    /// context's, which runs only in tasks, or a sub's shared copy, which runs in each job that
+    /// calls it.
     pub context: Context,
     pub kind: BodyKind,
     pub name: Symbol,
@@ -1328,6 +1390,30 @@ impl Lir {
             if !runs_in {
                 errors.push(fail("a state runs in a job, a task's `run` in the interrupt context"));
             }
+            if body.context == Context::Shared {
+                if body.kind != BodyKind::Sub {
+                    errors.push(fail("only a sub has a shared copy"));
+                }
+                // Its code is every caller's: it names no context's own words and calls only
+                // other shared copies.
+                let own = |at: InstanceId| self.instances.get(at).is_some_and(|b| b.context == Context::Shared);
+                for item in &body.items {
+                    if let Item::Insn {
+                        operand: Operand::Slot(at),
+                        ..
+                    } = item
+                        && !own(at.instance)
+                    {
+                        errors.push(fail(&format!(
+                            "a shared sub names {}, a context's own word",
+                            Operand::Slot(*at)
+                        )));
+                    }
+                }
+                if self.calls(id).into_iter().any(|callee| !own(callee)) {
+                    errors.push(fail("a shared sub calls a context's own copy of a sub"));
+                }
+            }
             use agc::runtime::Symbol;
             // Interrupt code never yields (semantics 8.2): T3RUPT can't be left for a job.
             let yields = body.items.iter().any(|item| {
@@ -1338,6 +1424,10 @@ impl Lir {
                 errors.push(fail(
                     "interrupt code yields: it reads `NEWJOB` or goes to `CHANG1`, `SLEEPJOB`, `ENDOFJOB` or `INTPRET`",
                 ));
+            }
+            // A shared sub holds its words only during a call: a yield would let another job in.
+            if body.context == Context::Shared && yields {
+                errors.push(fail("a shared sub yields"));
             }
             for l in &body.loops {
                 let heads = body.items.iter().filter(|item| **item == Item::Label(l.head)).count();

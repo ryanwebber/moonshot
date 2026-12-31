@@ -1307,6 +1307,51 @@ fn lir_interrupt_code_never_yields() {
 }
 
 #[test]
+fn lir_only_a_sub_has_a_shared_copy() {
+    lir_breaks(Some(MAIN), "only a sub has a shared copy", |l| {
+        l.instances[InstanceId::new(MAIN)].context = lir::Context::Shared;
+    });
+}
+
+#[test]
+fn lir_a_shared_sub_names_only_shared_words() {
+    lir_breaks(Some(TWICE), "a shared sub names i0.s0, a context's own word", |l| {
+        l.instances[InstanceId::new(TWICE)].context = lir::Context::Shared;
+        let span = l.instances[InstanceId::new(TWICE)].span;
+        let main_s0 = Operand::Slot(lir::SlotRef {
+            instance: InstanceId::new(MAIN),
+            slot: lir::FrameSlot::Mir(mir::SlotId::new(0)),
+            word: 0,
+        });
+        items(l, TWICE).insert(
+            1,
+            Item::Insn {
+                op: agc::Op::Ca,
+                operand: main_s0,
+                span,
+            },
+        );
+    });
+}
+
+#[test]
+fn lir_a_shared_sub_never_yields() {
+    lir_breaks(Some(TWICE), "a shared sub yields", |l| {
+        l.instances[InstanceId::new(TWICE)].context = lir::Context::Shared;
+        let span = l.instances[InstanceId::new(TWICE)].span;
+        let chang1 = Operand::Runtime(agc::runtime::Symbol::Chang1);
+        items(l, TWICE).insert(
+            1,
+            Item::Insn {
+                op: agc::Op::Tc,
+                operand: chang1,
+                span,
+            },
+        );
+    });
+}
+
+#[test]
 fn lir_a_task_s_var_is_at_most_two_words() {
     lir_breaks(None, "global0 is a task's, and 3 words", |l| {
         add_lir_global(l, Some(lir::Writer::Task(lir::TaskRow::of(0))));

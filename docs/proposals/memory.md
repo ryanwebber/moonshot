@@ -587,10 +587,11 @@ with tests of their own.
 every run and sweep. It poisons every word of a workspace not live at the body's entry, shared or
 not, which costs two instructions a word: the differential test sizes its programs poisoned.
 
-*As built (4m-2, 4m-3):* `Options::mutation` (`layout::overlay::Mutation`) has eight mutations:
+*As built (4m-2, 4m-3):* `Options::mutation` (`layout::overlay::Mutation`) has nine mutations:
 `ParamToTemporary`, `SaveInputToTarget`, `CaptureToSub`, `TaskOverJob`, `JobOverJob` (two jobs in
 programs share words as if no program listed both, rule 5), `YieldLiveOverJob` (every job part
-counts as a yield-free sub's, rule 3), `CalleeOverCaller` (no call chain makes two bodies
+counts as a yield-free sub's, rule 3), `SharedOverJob` (a shared sub's parts interfere with a
+job's only on a call chain; 8d), `CalleeOverCaller` (no call chain makes two bodies
 interfere, rule 2) and `TemporaryOverTemporary` (one body's parts don't interfere, rule 1). The
 option exists only in the compiler's own tests and under its `mutation` feature, which only the
 moonshot crate's tests turn on, so no shipped build can lay an overlay out wrong. With a mutation set the verifier still runs, and its errors go to

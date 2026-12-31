@@ -664,7 +664,11 @@ enum FrameSlot { ReturnAddress, ReturnValue, Mir(SlotId), Scratch }   // the fir
 **Bodies and instances.** A MIR body is the code of one function, or later of a task or verb. An LIR instance is a body's code for one context. Each root (above: `MAIN` and
 each job its code names) gets its own instance of each body in its `Roots.bodies`, each with its
 own workspace and `LirBody.row`, by root and then by body, so a state or sub two jobs reach is
-compiled twice and its code runs only in its own job. A restart test names a job's copy of a
+compiled twice and its code runs only in its own job. The exception is a sub two jobs reach that
+nothing in it or what it calls yields, saves or captures, and whose code comes out the same in
+each job: it has one instance, in `Context::Shared`, which every one of them calls. Its workspace
+is in unswitched erasable, and it names only its own and other shared subs' words, so a
+by-reference parameter is copied in (callers in different jobs pass different words). A restart test names a job's copy of a
 module's state by the job, `ROD::shared.entry`; `MAIN`'s keeps the plain name. Later, a sub called
 from an interrupt gets an instance for that context too. `Mir.body_of` and the lowering map
 between bodies and instances, so nothing else assumes the ids are equal.

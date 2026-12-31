@@ -152,15 +152,18 @@ impl Erasable {
     #[must_use]
     pub fn by_root(lir: &Lir, frames: &Frames) -> Vec<RootErasable> {
         // The distinct words of `FRAMES` the bodies `which` picks take, and the sum of their sizes.
-        let words = |which: &dyn Fn(&crate::lir::LirBody) -> bool| {
-            let bodies = || lir.instances.iter_enumerated().filter(|(_, body)| which(body));
+        let words = |which: &dyn Fn(InstanceId, &crate::lir::LirBody) -> bool| {
+            let bodies = || lir.instances.iter_enumerated().filter(|&(id, body)| which(id, body));
             let words: BTreeSet<(Option<u8>, u32)> = bodies().flat_map(|(id, _)| frames.workspaces[id].keys()).collect();
             let unshared = bodies().map(|(_, body)| body.frame.words()).sum();
             (u32::try_from(words.len()).expect("a pool's worth"), unshared)
         };
-        let workspaces = |context| words(&|body| body.context == context).0;
-        let states = |context| words(&|body| body.context == context && body.kind != BodyKind::Sub);
-        let subs = |context| words(&|body| body.context == context && body.kind == BodyKind::Sub);
+        // A shared sub's workspace counts in each job that calls it.
+        let runs_in = lir.runs_in();
+        let runs = |id: InstanceId, context: Context| runs_in[id].contains(&context);
+        let workspaces = |context| words(&|id, _| runs(id, context)).0;
+        let states = |context| words(&|id, body| runs(id, context) && body.kind != BodyKind::Sub);
+        let subs = |context| words(&|id, body| runs(id, context) && body.kind == BodyKind::Sub);
         let copies = |of: &dyn Fn(Writer) -> bool| {
             lir.globals
                 .iter()
@@ -192,10 +195,14 @@ impl Erasable {
     /// Each program that lists a job, in row order.
     #[must_use]
     pub fn by_program(lir: &Lir, frames: &Frames) -> Vec<ProgramErasable> {
+        let runs_in = lir.runs_in();
+        let of_jobs = |id: InstanceId, jobs: &dyn Fn(crate::lir::Row) -> bool| {
+            runs_in[id].iter().any(|c| matches!(*c, Context::Job(row) if jobs(row)))
+        };
         let words = |jobs: &dyn Fn(crate::lir::Row) -> bool| -> BTreeSet<(Option<u8>, u32)> {
             lir.instances
                 .iter_enumerated()
-                .filter(|(_, body)| matches!(body.context, Context::Job(row) if jobs(row)))
+                .filter(|&(id, _)| of_jobs(id, jobs))
                 .flat_map(|(id, _)| frames.workspaces[id].keys())
                 .collect()
         };
@@ -222,9 +229,9 @@ impl Erasable {
                     workspaces: u32::try_from(own.len()).expect("a pool's worth"),
                     unshared: lir
                         .instances
-                        .iter()
-                        .filter(|body| matches!(body.context, Context::Job(row) if p.jobs.contains(&row)))
-                        .map(|body| body.frame.words())
+                        .iter_enumerated()
+                        .filter(|&(id, _)| of_jobs(id, &|row| p.jobs.contains(&row)))
+                        .map(|(_, body)| body.frame.words())
                         .sum(),
                     shared: u32::try_from(own.intersection(&others).count()).expect("a pool's worth"),
                 }

@@ -40,6 +40,12 @@
 //!   after, so no switch to another job falls while they're held. A parameter read by reference
 //!   has no words: it is the caller's, a part of the caller's job.
 //!
+//! - a shared sub (`Context::Shared`, one copy for every job that calls it, yield-free by
+//!   construction) is a part of each job that calls it: within a calling job, its parts interfere
+//!   as within that job's context; against another job's part, as a yield-free sub's of each of
+//!   its other callers (rule 3, and captures and rule 5 as above). Its parts never share with
+//!   each other's across contexts, since it is one context.
+//!
 //! A job whose words another context's code names (a task's `$core::*` on a job's word, say)
 //! shares nothing with other jobs.
 //!
@@ -77,6 +83,9 @@ pub enum Mutation {
     /// Every job part counts as a yield-free sub's, so jobs that run together share words their
     /// yields hold (rule 3).
     YieldLiveOverJob,
+    /// A shared sub's parts interfere with a job's only on a call chain, as if no other job
+    /// called it while this one may switch away.
+    SharedOverJob,
     /// No call chain makes two bodies interfere, so each sub can take its callers' words, on every
     /// chain at once (rule 2).
     CalleeOverCaller,
@@ -114,7 +123,7 @@ impl Frames {
     ) -> Self {
         let ebank = |id: InstanceId| match lir.instances[id].context {
             Context::Job(row) => ebanks.get(&row).copied(),
-            Context::Interrupt => None,
+            Context::Interrupt | Context::Shared => None,
         };
         let reach = reach(lir);
         let on_chain = |a: InstanceId, b: InstanceId| match mutation {
@@ -126,9 +135,10 @@ impl Frames {
         let context = |id: InstanceId| lir.instances[id].context;
         let crossing: HashSet<InstanceId> = named
             .iter()
-            .filter(|&&(owner, _, namer)| context(owner) != context(namer))
+            .filter(|&&(owner, _, namer)| crosses(context(owner), context(namer)))
             .flat_map(|&(owner, _, namer)| [owner, namer])
             .collect();
+        let runs_in = lir.runs_in();
         let transient = transient(lir, &reach, captures, &crossing);
         let spans = spans(lir, &named);
         // Rule 1b: two of one sub's locals or temporaries whose spans don't meet.
@@ -170,7 +180,25 @@ impl Frames {
                     (Context::Job(a), Context::Job(b)) => {
                         (together(a, b) || capture_apart(p, q)) && !(p.transient && q.transient)
                     }
+                    (Context::Shared, Context::Job(x)) | (Context::Job(x), Context::Shared) => {
+                        let (s, q) = if context(p.instance) == Context::Shared {
+                            (p, q)
+                        } else {
+                            (q, p)
+                        };
+                        // In `x`'s own calls, as within a context; while another job calls it,
+                        // as between jobs, every caller's copy a part of that job's.
+                        on_chain(s.instance, q.instance)
+                            || named.contains(&(p.instance, p.slot, q.instance))
+                            || named.contains(&(q.instance, q.slot, p.instance))
+                            || mutation != Some(Mutation::SharedOverJob)
+                                && runs_in[s.instance].iter().any(|&c| match c {
+                                    Context::Job(y) if y != x => (together(x, y) || q.pinned) && !q.transient,
+                                    _ => false,
+                                })
+                    }
                     (Context::Interrupt, _) | (_, Context::Interrupt) => mutation != Some(Mutation::TaskOverJob),
+                    (Context::Shared, Context::Shared) => unreachable!("one context"),
                 }
         };
 
@@ -304,7 +332,7 @@ pub fn switchable(lir: &Lir) -> Vec<Row> {
     let context = |id: InstanceId| lir.instances[id].context;
     let crossing: HashSet<Context> = named(lir)
         .into_iter()
-        .filter(|&(owner, _, namer)| context(owner) != context(namer))
+        .filter(|&(owner, _, namer)| crosses(context(owner), context(namer)))
         .flat_map(|(owner, _, namer)| [context(owner), context(namer)])
         .collect();
     lir.jobs
@@ -312,6 +340,15 @@ pub fn switchable(lir: &Lir) -> Vec<Row> {
         .map(|job| job.row)
         .filter(|&row| !crossing.contains(&Context::Job(row)))
         .collect()
+}
+
+/// Whether code of one context naming a part of the other crosses between contexts: unless
+/// they're one, or a job's and the shared subs', whose code runs in the job that calls them.
+pub(crate) fn crosses(a: Context, b: Context) -> bool {
+    match (a, b) {
+        (Context::Job(_), Context::Shared) | (Context::Shared, Context::Job(_)) => false,
+        (a, b) => a != b,
+    }
 }
 
 /// The lowest offset from 0 where `words` words clear every one of the ranges `taken`.
@@ -342,7 +379,7 @@ fn together(
     let naming: HashSet<Context> = named
         .iter()
         .map(|&(owner, _, namer)| (context(owner), context(namer)))
-        .filter(|(a, b)| a != b)
+        .filter(|&(a, b)| crosses(a, b))
         .flat_map(|(a, b)| [a, b])
         .collect();
     let listed_together = mutation != Some(Mutation::JobOverJob);
@@ -371,7 +408,7 @@ fn transient(
     let alone = |id: InstanceId| {
         let body = &lir.instances[id];
         body.kind == BodyKind::Sub
-            && matches!(body.context, Context::Job(_))
+            && matches!(body.context, Context::Job(_) | Context::Shared)
             && !crossing.contains(&id)
             && !captures.iter().any(|&(b, _)| b == body.body)
             && !body.items.iter().any(|item| match item {
@@ -508,6 +545,7 @@ fn mutate(lir: &Lir, frames: &mut Frames, contexts: &BTreeMap<Context, Vec<Part>
         Mutation::TaskOverJob
         | Mutation::JobOverJob
         | Mutation::YieldLiveOverJob
+        | Mutation::SharedOverJob
         | Mutation::CalleeOverCaller
         | Mutation::TemporaryOverTemporary => {}
     }

@@ -238,6 +238,11 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
             "ended in `goto $tests::fail(code: 1)`",
         ),
         (
+            Mutation::SharedOverJob,
+            "overlay_shared",
+            "ended in `goto $tests::fail(code: 1)`",
+        ),
+        (
             Mutation::CalleeOverCaller,
             "overlay_call_chain",
             "ASSRTVAL = 0 (octal 00000), expected 10",

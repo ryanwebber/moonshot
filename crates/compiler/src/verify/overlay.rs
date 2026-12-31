@@ -25,7 +25,9 @@
 //! - two other jobs switch only where one yields (`CHANG1`, `SLEEPJOB`) or restarts, so their
 //!   words may share if neither is live across a switch: after a yield, or where a restart
 //!   resumes. A job whose words another context's code touches is never let share with another
-//!   job.
+//!   job;
+//! - a shared sub's word (one copy for every job that calls it) must not be live across a switch,
+//!   and shares a job's word as each of the sub's other calling jobs would.
 //!
 //! Apart from the overlay, it checks that no register is held across a job switch or into a
 //! restart, which a basic-code job's slot doesn't keep (proposal memory, 4.5).
@@ -41,7 +43,7 @@ use syntax::index::IndexVec;
 use super::{VerifyError, Where};
 use crate::{
     interface::{Behaviour, Reg, interface},
-    layout::{Frames, frame_parts, pool_label_of},
+    layout::{Frames, frame_parts, overlay::crosses, pool_label_of},
     lir::{
         Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef,
         flow::{self, Edge, NodeId, entry_of},
@@ -137,7 +139,7 @@ fn banked(lir: &Lir, frames: &Frames) -> Vec<VerifyError> {
         let ebank = |id: InstanceId| frames.workspaces[id].ebank;
         let own = match body.context {
             Context::Job(row) => frames.ebanks.get(&row).copied(),
-            Context::Interrupt => None,
+            Context::Interrupt | Context::Shared => None,
         };
         if ebank(id) != own {
             errors.push(VerifyError::new(
@@ -676,7 +678,7 @@ fn apart<'a>(lir: &'a Lir, graph: &Graph, owners: &Owners) -> (impl Fn(Row, Row)
         let swapped = node.swaps.iter().flat_map(|&(x, y)| [x, y]);
         for owner in node.reads.iter().chain(&node.writes).copied().chain(swapped) {
             if let Some(&there) = owner.checked_sub(REGISTERS).and_then(|w| owners.contexts.get(w))
-                && there != here
+                && crosses(here, there)
             {
                 crossing.insert(here);
                 crossing.insert(there);
@@ -742,6 +744,43 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts
             switch_live.union(&live.ins[r]);
         }
     }
+    // A shared sub's word holds a value only during a call, which no other job's code comes
+    // into: one job's yield in it would let another job call it.
+    for owner in REGISTERS..owners.len() {
+        if owners.contexts[owner - REGISTERS] == Context::Shared && switch_live.has(owner) {
+            errors.push(VerifyError::new(
+                Where::Lir(Some(owners.words[owner - REGISTERS].0)),
+                format!("{} is a shared sub's, but it's live across a switch", owners.name(owner)),
+            ));
+        }
+    }
+    let runs_in = lir.runs_in();
+    // Why a shared sub's word can't share with `v`, a word of job `x`, if it can't: while
+    // another job `y` calls the sub, `x` either is stopped, and begins again at its start, or
+    // may be anywhere it can switch away from.
+    let shared_with = |w: usize, v: usize, x: Row| {
+        runs_in[owners.words[w - REGISTERS].0].iter().find_map(|&c| {
+            let Context::Job(y) = c else { return None };
+            if y == x {
+                None
+            } else if apart(x, y) {
+                match at_start(v, x) {
+                    Some(false) => None,
+                    Some(true) => Some(format!("{} is live at {x}'s start", owners.name(v))),
+                    None => Some(format!("{x} has no start")),
+                }
+            } else if !crossing.contains(&Context::Job(x)) && !crossing.contains(&Context::Job(y)) {
+                switch_live.has(v).then(|| {
+                    format!(
+                        "{x} and {y}, which calls it, can run at once, and {} is live across a switch",
+                        owners.name(v)
+                    )
+                })
+            } else {
+                Some(format!("{x} and {y}, which calls it, can run at once"))
+            }
+        })
+    };
     for group in sharing.values() {
         for (i, &a) in group.iter().enumerate() {
             for &b in &group[i + 1..] {
@@ -750,6 +789,14 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts
                     continue;
                 }
                 let why = match (ca, cb) {
+                    (Context::Shared, Context::Job(x)) => match shared_with(a, b, x) {
+                        Some(why) => why,
+                        None => continue,
+                    },
+                    (Context::Job(x), Context::Shared) => match shared_with(b, a, x) {
+                        Some(why) => why,
+                        None => continue,
+                    },
                     (Context::Job(ra), Context::Job(rb)) if apart(ra, rb) => {
                         match [(a, ra), (b, rb)]
                             .into_iter()

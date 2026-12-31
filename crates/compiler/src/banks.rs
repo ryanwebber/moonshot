@@ -880,6 +880,7 @@ pub fn unit_name(lir: &Lir, unit: Unit, interner: &Interner, quote: &str) -> Str
     let context = |context: Context| match context {
         Context::Job(row) => format!("{quote}{}{quote}", interner.get(lir.jobs[usize::from(row.number()) - 1].name)),
         Context::Interrupt => "the tasks".to_string(),
+        Context::Shared => "every job".to_string(),
     };
     match unit {
         Unit::Init => "the fresh start".to_string(),
