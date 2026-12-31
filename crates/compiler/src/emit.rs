@@ -275,6 +275,7 @@ pub fn emit(
         data = data,
         job_tables = job_tables,
         code = code,
+        vagree = if lir.calls_vagree() { VAGREE } else { "" },
     )
 }
 
@@ -485,6 +486,10 @@ const MAX_LINE: usize = 254;
 /// `{job_tables}` and `{code}`. The harness fills it by hand to measure the runtime's costs in the
 /// erasable and tables a compiled program has.
 pub const TEMPLATE: &str = include_str!("program.agc.in");
+
+/// `VAGREE`, which the template has in bank 02 only for a program that calls it
+/// ([`Lir::calls_vagree`]): [`crate::banks::VAGREE_WORDS`] words.
+pub const VAGREE: &str = include_str!("vagree.agc");
 
 /// Ends the line that starts at `out[start..]`, cutting it to [`MAX_LINE`] bytes. Only a comment
 /// may be cut: yaYUL ignores everything from the first `#`. Every line with a name or source text
@@ -774,7 +779,7 @@ fn address(base: &str, offset: usize) -> String {
 mod tests {
     use agc::runtime::{Symbol, SymbolKind};
 
-    use super::TEMPLATE;
+    use super::{TEMPLATE, VAGREE};
 
     /// The labels a line of yaYUL defines: the first field, when the line doesn't start blank.
     fn defined_labels(text: &str) -> Vec<&str> {
@@ -846,7 +851,7 @@ mod tests {
     /// The template's lines don't go through `end_line`, so they're checked here.
     #[test]
     fn the_templates_lines_fit() {
-        for line in TEMPLATE.lines() {
+        for line in TEMPLATE.lines().chain(VAGREE.lines()) {
             assert!(line.len() <= super::MAX_LINE, "{line}");
         }
     }
@@ -891,7 +896,8 @@ mod tests {
     /// harness checks against the assembled runtime.
     #[test]
     fn the_template_defines_the_programs_symbols() {
-        let template = defined_labels(TEMPLATE);
+        let source = format!("{TEMPLATE}{VAGREE}");
+        let template = defined_labels(&source);
         let erasable: Vec<&str> = TEMPLATE
             .lines()
             .filter(|l| l.contains("ERASE"))

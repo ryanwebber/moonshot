@@ -571,15 +571,15 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
             program.op("TS", "MODE");
             program.op("TCF", op);
             program.code.push_str(&back);
-            let got = if vad { interp::vad(m, k, subtract) } else { interp::vxsc(m, k[0]) };
+            let got = if vad {
+                interp::vad(m, k, subtract)
+            } else {
+                interp::vxsc(m, k[0])
+            };
             let froms = [
                 "MPAC", "MPAC +1", "MPAC +2", "MPAC +3", "MPAC +4", "MPAC +5", "MPAC +6", "OVFIND",
             ];
-            for (i, (from, word)) in froms
-                .into_iter()
-                .zip(got.mpac.into_iter().chain([got.ovfind]))
-                .enumerate()
-            {
+            for (i, (from, word)) in froms.into_iter().zip(got.mpac.into_iter().chain([got.ovfind])).enumerate() {
                 let copy = program.erasable();
                 program.op("CA", from);
                 program.op("TS", &copy);

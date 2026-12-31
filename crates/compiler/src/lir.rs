@@ -342,6 +342,17 @@ impl Lir {
         request_words(kind, self.jobs.len(), self.tasks.len())
     }
 
+    /// Whether interpretive code calls `VAGREE` (`RTB VAGREE`), which the program then has.
+    #[must_use]
+    pub fn calls_vagree(&self) -> bool {
+        self.instances.iter().any(|body| {
+            body.items.iter().any(|item| {
+                matches!(item, Item::Interp(region)
+                    if region.ops.iter().any(|op| matches!(op, Interpretive::Rtb(Operand::Runtime(agc::runtime::Symbol::Vagree)))))
+            })
+        })
+    }
+
     /// The words each of the select's row masks takes (`NSELW`, runtime/sched/select.agc): a bit
     /// a job row and a task row, 14 a word, at least one word.
     #[must_use]
@@ -545,6 +556,15 @@ pub enum Interpretive {
     /// `VXV`: the vector in MPAC crossed with a `vec<dp>` (`agc::interp::vxv`), `vector` mode. A
     /// component that overflows sets OVFIND.
     Vxv(Operand),
+    /// `VAD`, `VSU`: the vector in MPAC plus or minus a `vec<dp>` (`agc::interp::vad`), `vector`
+    /// mode. A component that overflows sets OVFIND, and is left wrapped.
+    Vad(Operand),
+    Vsu(Operand),
+    /// `VXSC`: the vector in MPAC times a `dp` (`agc::interp::vxsc`), each component rounded.
+    Vxsc(Operand),
+    /// `RTB`: a basic routine of the program's, which returns to the next op. Only `VAGREE`,
+    /// which makes the words of each of MPAC's three `dp`s agree in sign.
+    Rtb(Operand),
     /// `STORE` in `dp` mode: MPAC's `dp` into erasable.
     Store(Operand),
     /// `STORE` in `vector` mode: MPAC's vector into erasable, dearer than a `dp`'s.
@@ -561,6 +581,10 @@ impl Interpretive {
             | Interpretive::Vload(x)
             | Interpretive::Dot(x)
             | Interpretive::Vxv(x)
+            | Interpretive::Vad(x)
+            | Interpretive::Vsu(x)
+            | Interpretive::Vxsc(x)
+            | Interpretive::Rtb(x)
             | Interpretive::Store(x)
             | Interpretive::Vstore(x) => x,
         }
@@ -582,6 +606,10 @@ impl Interpretive {
             Interpretive::Vload(_) => "VLOAD",
             Interpretive::Dot(_) => "DOT",
             Interpretive::Vxv(_) => "VXV",
+            Interpretive::Vad(_) => "VAD",
+            Interpretive::Vsu(_) => "VSU",
+            Interpretive::Vxsc(_) => "VXSC",
+            Interpretive::Rtb(_) => "RTB",
             Interpretive::Store(_) | Interpretive::Vstore(_) => "STORE",
         }
     }
@@ -597,6 +625,11 @@ impl Interpretive {
             Interpretive::Vload(_) => cost::VLOAD,
             Interpretive::Dot(_) => cost::DOT,
             Interpretive::Vxv(_) => cost::VXV,
+            Interpretive::Vad(_) => cost::VAD,
+            Interpretive::Vsu(_) => cost::VSU,
+            Interpretive::Vxsc(_) => cost::VXSC,
+            Interpretive::Rtb(Operand::Runtime(agc::runtime::Symbol::Vagree)) => cost::VAGREE,
+            Interpretive::Rtb(x) => unreachable!("an `RTB` to {x}, which isn't VAGREE"),
             Interpretive::Store(_) => cost::STORE,
             Interpretive::Vstore(_) => cost::VSTORE,
         }
@@ -1126,6 +1159,7 @@ impl Lir {
                             let fits = match op.operand() {
                                 Operand::Slot(at) => at.instance == whose,
                                 Operand::Const(_) => !op.stores(),
+                                Operand::Runtime(agc::runtime::Symbol::Vagree) => matches!(op, Interpretive::Rtb(_)),
                                 _ => false,
                             };
                             if !fits {

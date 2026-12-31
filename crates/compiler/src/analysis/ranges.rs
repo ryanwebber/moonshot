@@ -32,6 +32,7 @@ use crate::{
     hir::{ArithOp, CmpOp, Guard, VecProduct},
     mir::{
         AsmOperand, BlockId, Body, BodyId, Cond, Const, InPlace, Mir, Operand, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
+        VecArith,
     },
     types::{Num, Ty, TyId, Types},
 };
@@ -566,6 +567,39 @@ impl<'a> Analysis<'a> {
                 }
                 .clamped(full)
             }
+            // VAD and VSU overflow if a component does, which each lane's declared range bounds.
+            // VXSC's products at the sum of the scales never do.
+            Rvalue::VecArith { op, l, r } => {
+                if op != VecArith::Scale {
+                    let lane = |op: Operand| {
+                        let ty = match op {
+                            Operand::Slot(s) => self.ty(s),
+                            Operand::Part(p) => p.ty,
+                            Operand::Const(_) => unreachable!("the MIR verifier checked this is a vec"),
+                        };
+                        let Ty::Vec(lane) = self.types.get(ty) else {
+                            unreachable!("the MIR verifier checked this is a vec")
+                        };
+                        (
+                            self.types.get(lane).num().expect("a vec's lanes are numbers"),
+                            declared(self.types.get(lane)),
+                        )
+                    };
+                    let ((repr, a), (_, b)) = (lane(l), lane(r));
+                    let ideal = match op {
+                        VecArith::Sub => Interval {
+                            lo: a.lo - b.hi,
+                            hi: a.hi - b.lo,
+                        },
+                        _ => Interval {
+                            lo: a.lo + b.lo,
+                            hi: a.hi + b.hi,
+                        },
+                    };
+                    found(Check::Overflow, Guard::Checked, fits(ideal, repr));
+                }
+                full
+            }
             Rvalue::Div { l, r, guard } => {
                 let (l_ty, r_ty) = (self.repr(l), self.repr(r));
                 let quotient = repr();
@@ -856,9 +890,19 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
     match *rv {
         Rvalue::Binary { mode, .. } => mode.guard().map(|g| (Check::Overflow, g)).into_iter().collect(),
         Rvalue::Div { guard, .. } => vec![(Check::DivideByZero, guard), (Check::Quotient, guard)],
-        Rvalue::VecProduct { .. } => vec![(Check::Overflow, Guard::Checked)],
+        Rvalue::VecProduct { .. }
+        | Rvalue::VecArith {
+            op: VecArith::Add | VecArith::Sub,
+            ..
+        } => vec![(Check::Overflow, Guard::Checked)],
         Rvalue::Convert { guard, .. } => guard.map(|g| (Check::Narrowing, g)).into_iter().collect(),
-        Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } | Rvalue::Now | Rvalue::Global(_) => Vec::new(),
+        Rvalue::Use(_)
+        | Rvalue::Neg(_)
+        | Rvalue::Abs(_)
+        | Rvalue::Mul { .. }
+        | Rvalue::VecArith { op: VecArith::Scale, .. }
+        | Rvalue::Now
+        | Rvalue::Global(_) => Vec::new(),
     }
 }
 

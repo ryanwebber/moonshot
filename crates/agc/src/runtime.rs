@@ -19,6 +19,9 @@ pub enum Symbol {
     /// Makes the two words of a double-length value in A and L agree in sign, keeping the value
     /// (Luminary's `ALSIGNAG`). The program defines it.
     Agree,
+    /// Makes the words of each of MPAC's three `dp`s, a vector, agree in sign: an interpretive
+    /// `RTB`'s routine, which returns to the interpreter. The program defines it.
+    Vagree,
     /// Replaces the double-length value in A and L with the largest one of its sign, in both A
     /// and L: the saturated result of a check. The sign is A's, or L's when A is ±0, and + for
     /// zero. The program defines it.
@@ -126,11 +129,12 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 51] = [
+    pub const ALL: [Symbol; 52] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
         Symbol::Agree,
+        Symbol::Vagree,
         Symbol::Limit,
         Symbol::Failreg,
         Symbol::Clocknow,
@@ -188,6 +192,7 @@ impl Symbol {
             Symbol::Exit => "EXIT",
             Symbol::Assrtval => "ASSRTVAL",
             Symbol::Agree => "AGREE",
+            Symbol::Vagree => "VAGREE",
             Symbol::Limit => "LIMIT",
             Symbol::Failreg => "FAILREG",
             Symbol::Clocknow => "CLOCKNOW",
@@ -246,10 +251,10 @@ impl Symbol {
     /// Whether `@asm` may name it. Not `FBANK`: the compiler places the code in banks, and makes
     /// each transfer between them far itself; a write to it from `@asm` would jump into another.
     /// Not `RESUMEGO`, which only an `exit`'s dispatch may end in. Not `INTPRET`, whose
-    /// interpretive code `@asm` can't write.
+    /// interpretive code `@asm` can't write, nor `VAGREE`, which only interpretive code reaches.
     #[must_use]
     pub const fn in_asm(self) -> bool {
-        !matches!(self, Symbol::Fbank | Symbol::Resumego | Symbol::Intpret)
+        !matches!(self, Symbol::Fbank | Symbol::Resumego | Symbol::Intpret | Symbol::Vagree)
     }
 
     #[must_use]
@@ -280,7 +285,7 @@ impl Symbol {
     pub const fn is_the_programs(self) -> bool {
         matches!(
             self,
-            Symbol::Exit | Symbol::Assrtval | Symbol::Agree | Symbol::Limit | Symbol::Testend
+            Symbol::Exit | Symbol::Assrtval | Symbol::Agree | Symbol::Vagree | Symbol::Limit | Symbol::Testend
         )
     }
 }

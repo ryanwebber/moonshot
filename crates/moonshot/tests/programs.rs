@@ -977,7 +977,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::NoTsSkip,
             "saturate_and_wrap",
-            "timing: unknown piece main i0 (start) → main i0+70 (LIMIT call) (measured 141)",
+            "timing: unknown piece main i0 (start) → main i0+92 (LIMIT call) (measured 185)",
             Some("timing: unknown piece main i0 (start) → main i0+14 (LIMIT call) (measured 29)"),
         ),
         // LOW yields at its loop's head to HIGH, which woke from its wait.

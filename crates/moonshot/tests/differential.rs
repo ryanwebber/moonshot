@@ -11,9 +11,10 @@
 //! every program there each time, so a failure found by a sweep stays found. A saved program
 //! states the model's answer: if the model is what's wrong, fix it and save the program again.
 //!
-//! `dot_programs_match_the_model` and `cross_programs_match_the_model` do the same for `dot` and
-//! `cross` of random vectors, which the generator doesn't make, against `agc::interp::dot` and
-//! `agc::interp::vxv`.
+//! `dot_programs_match_the_model`, `cross_programs_match_the_model`,
+//! `vec_sum_programs_match_the_model` and `vec_scale_programs_match_the_model` do the same for
+//! `dot`, `cross`, `+` and `-`, and times a `dp`, of random vectors, which the generator doesn't
+//! make, against `agc::interp::dot`, `vxv`, `vad` and `vxsc`.
 
 mod common;
 
@@ -160,10 +161,27 @@ fn cross_programs_match_the_model() {
     vec_programs_match_the_model(VecProduct::Cross);
 }
 
+/// `a + b` or `a - b` of random `vec<dp>`s of one type, against `agc::interp::vad`: the
+/// components `VAD` or `VSU` leaves, each made to agree in sign, with an overflow alarm when it
+/// sets OVFIND (a component that overflowed is left wrapped).
+#[test]
+fn vec_sum_programs_match_the_model() {
+    vec_programs_match_the_model(VecProduct::Sum);
+}
+
+/// `v * s` of a random `vec<dp>` and `dp`, against `agc::interp::vxsc`: each component's product,
+/// rounded, which never overflows.
+#[test]
+fn vec_scale_programs_match_the_model() {
+    vec_programs_match_the_model(VecProduct::Scale);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VecProduct {
     Dot,
     Cross,
+    Sum,
+    Scale,
 }
 
 impl VecProduct {
@@ -171,6 +189,8 @@ impl VecProduct {
         match self {
             VecProduct::Dot => "dot",
             VecProduct::Cross => "cross",
+            VecProduct::Sum => "vec_sum",
+            VecProduct::Scale => "vec_scale",
         }
     }
 }
@@ -194,8 +214,8 @@ fn vec_programs_match_the_model(op: VecProduct) {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// A program of `dot` or `cross` cases, each result's `dp`s in the test words: eight `dot`s, or
-/// two `cross`es.
+/// A program of `dot`, `cross`, sum or scale cases, each result's `dp`s in the test words: eight
+/// `dot`s, or two of the others.
 fn vec_program(op: VecProduct, seed: u64) -> String {
     let mut rng = Rng::new(seed);
     let (mut lets, mut stores, mut expects, mut faults) = (String::new(), String::new(), String::new(), Vec::new());
@@ -208,10 +228,18 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
     };
     let width = match op {
         VecProduct::Dot => 2,
-        VecProduct::Cross => 6,
+        VecProduct::Cross | VecProduct::Sum | VecProduct::Scale => 6,
     };
     for case in 0..TEST_WORDS / width {
-        let (a, b) = (dot_vector(&mut rng), dot_vector(&mut rng));
+        let (a, b) = match op {
+            VecProduct::Dot | VecProduct::Cross => (dot_vector(&mut rng), dot_vector(&mut rng)),
+            VecProduct::Sum => {
+                let a = dp_vector(&mut rng, None);
+                (a, dp_vector(&mut rng, Some(a[0].ty())))
+            }
+            // The scalar is `b[0]`.
+            VecProduct::Scale => (dp_vector(&mut rng, None), dp_vector(&mut rng, None)),
+        };
         let words = |v: &[Fixed; 3]| {
             v.map(|c| match c.widen(Ty::dp(c.ty().scale)).words() {
                 Words::Double(words) => words,
@@ -243,10 +271,36 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
                     writeln!(stores, "        $tests::set_raw(slot: {at}, value: c{case}[{i}]);").unwrap();
                 }
             }
+            VecProduct::Sum => {
+                let subtract = rng.one_in(2);
+                let sum = interp::vad(words(&a), words(&b), subtract);
+                if sum.overflow() {
+                    faults.push(compiler::alarm::Check::from(Fault::Overflow).code());
+                }
+                let sign = if subtract { '-' } else { '+' };
+                writeln!(stores, "        let c{case} = a{case} {sign} b{case};").unwrap();
+                for (i, at) in (0..3).zip((slot..).step_by(2)) {
+                    expect(at, Fixed::from_double(a[0].ty().scale, sum.component(i)));
+                    writeln!(stores, "        $tests::set_raw(slot: {at}, value: c{case}[{i}]);").unwrap();
+                }
+            }
+            VecProduct::Scale => {
+                let scaled = interp::vxsc(words(&a), words(&b)[0]);
+                assert!(!scaled.overflow());
+                writeln!(stores, "        let c{case} = a{case} * s{case};").unwrap();
+                for (i, at) in (0..3).zip((slot..).step_by(2)) {
+                    expect(at, Fixed::from_double(ty.scale, scaled.component(i)));
+                    writeln!(stores, "        $tests::set_raw(slot: {at}, value: c{case}[{i}]);").unwrap();
+                }
+            }
         }
         for (name, v) in [("a", &a), ("b", &b)] {
             let lanes: Vec<String> = v.iter().map(|c| decimal(c.units(), c.ty().unit_exponent())).collect();
-            writeln!(lets, "        let {name}{case}: vec<{}> = [{}];", v[0].ty(), lanes.join(", ")).unwrap();
+            if op == VecProduct::Scale && name == "b" {
+                writeln!(lets, "        let s{case}: {} = {};", v[0].ty(), lanes[0]).unwrap();
+            } else {
+                writeln!(lets, "        let {name}{case}: vec<{}> = [{}];", v[0].ty(), lanes.join(", ")).unwrap();
+            }
         }
     }
     let mut text = format!("// {}_programs_match_the_model, seed {seed}.\n", op.name());
@@ -285,6 +339,17 @@ fn dot_vector(rng: &mut Rng) -> [Fixed; 3] {
         let units = if rng.one_in(2) { -size } else { size };
         Fixed::from_units(ty, units as i32).unwrap()
     })
+}
+
+/// A `vec<dp>` of `ty`, or of a random scale, its components as [`dot_vector`]'s.
+fn dp_vector(rng: &mut Rng, ty: Option<Ty>) -> [Fixed; 3] {
+    loop {
+        let v = dot_vector(rng);
+        let ty = ty.unwrap_or_else(|| Ty::dp(v[0].ty().scale));
+        if v[0].ty() == ty {
+            return v;
+        }
+    }
 }
 
 /// Every program a run of the differential test has saved.

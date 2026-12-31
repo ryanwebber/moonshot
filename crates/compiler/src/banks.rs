@@ -50,6 +50,9 @@ pub type Bank = u8;
 /// code reaches with `TC` from any bank, and the runtime with `TCF EXIT`.
 pub const TEMPLATE_BANK02: u32 = 38;
 
+/// `VAGREE`'s words (vagree.agc), in bank 02 after the template's when the program calls it.
+pub const VAGREE_WORDS: u32 = 17;
+
 /// The order spreading takes the banks in: the banks the runtime shares first, so that a program
 /// of a few units still uses them.
 const SPREAD_BANKS: [Bank; 29] = {
@@ -714,7 +717,8 @@ impl Placement {
     /// bank 03, then each bank placement filled. In bank order.
     #[must_use]
     pub fn used(&self, lir: &Lir) -> Vec<(Bank, u32)> {
-        let mut used = vec![(0o02, TEMPLATE_BANK02), (0o03, table_words(lir))];
+        let bank02 = TEMPLATE_BANK02 + if lir.calls_vagree() { VAGREE_WORDS } else { 0 };
+        let mut used = vec![(0o02, bank02), (0o03, table_words(lir))];
         used.extend(self.banks.iter().map(|code| (code.bank, Self::bank_words(lir, code))));
         used.sort_unstable();
         used

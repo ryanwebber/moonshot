@@ -1,8 +1,8 @@
 // expect: TESTW0 = -16
 // expect: TESTW1 = 0
 // A `vec<dp>` is three `dp`s, six words. `+`, `-`, unary `-`, `*` and `/` by a number and `as`
-// work on each component: a sum in basic code, a `dp` product or quotient by a `dp` on the
-// interpreter (`DMP`, `DDV`), as for the scalars.
+// work on each component: a sum of `vec<dp>`s on the interpreter (`VAD`, `VSU`), a product by a
+// `dp` too (`VXSC`), and a quotient by a `dp` a `DDV` a component, as for the scalars.
 type Pos = vec<dp<B24, m>>;
 type Vel = vec<dp<B7, m/cs>>;
 

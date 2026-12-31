@@ -7,7 +7,7 @@ use std::{
     mem,
 };
 
-use agc::arith::Fixed;
+use agc::arith::{Fixed, Precision};
 use syntax::{
     Code, Diagnostic, Diagnostics, Span,
     index::{Idx, IndexVec},
@@ -23,7 +23,7 @@ use crate::{
     },
     mir::{
         self, ArmOf, Block, BlockId, Body, BodyId, BodyKind, Cond, Const, InPlace, LoopBound, LoopKind, Mir, Operand, Part,
-        Place, RequiresCheck, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator,
+        Place, RequiresCheck, Rvalue, SlotDecl, SlotId, SlotKind, Stmt, Terminator, VecArith,
     },
     symbol::Interner,
     types::{Component, FieldIdx, OptionLayout, Ty, TyId, Types, VariantIdx},
@@ -1404,14 +1404,64 @@ impl Builder<'_> {
             }
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
-        // Arithmetic on a `vec` is on each component: a copy, a read of a `var` or a cross product
-        // is of the whole. So a `vec<dp>` times a `dp` truncates each component (DMP), where VXSC
-        // would round them.
+        // Arithmetic on a `vec` is on each component, but for a copy, a read of a `var`, a
+        // cross product and what the interpreter does on the whole vector.
         match self.types.get(e.ty) {
             Ty::Vec(c) if !matches!(rv, Rvalue::Use(_) | Rvalue::Global(_) | Rvalue::VecProduct { .. }) => {
-                self.per_component(dst, c, &rv, span);
+                match self.whole_vector(&rv, c) {
+                    Some(rv) => self.push(Stmt::Assign { dst, rv, span }),
+                    None => self.per_component(dst, c, &rv, span),
+                }
             }
             _ => self.push(Stmt::Assign { dst, rv, span }),
+        }
+    }
+
+    /// `rv`, into a `vec` of `lane`s, as the interpreter's op on the whole vector if it has one:
+    /// a checked `+` or `-` of `vec<dp>`s with no declared range (`VAD`, `VSU`; a range would
+    /// need a check of its own), or a `vec<dp>` times a `dp` (`VXSC`).
+    fn whole_vector(&self, rv: &Rvalue, lane: TyId) -> Option<Rvalue> {
+        let lane = self.types.get(lane).number()?;
+        if lane.repr.precision != Precision::Double {
+            return None;
+        }
+        match *rv {
+            Rvalue::Binary {
+                op,
+                mode: ArithMode::Checked,
+                l,
+                r,
+            } if lane.range.is_none() => Some(Rvalue::VecArith {
+                op: match op {
+                    ArithOp::Add => VecArith::Add,
+                    ArithOp::Sub => VecArith::Sub,
+                },
+                l,
+                r,
+            }),
+            Rvalue::Mul { l, r } => {
+                let is_dp = |op: Operand| {
+                    let ty = match op {
+                        Operand::Const(c) => c.ty(),
+                        _ => self.types.get(self.operand_ty(op)),
+                    };
+                    matches!(ty, Ty::Num(n) if n.repr.precision == Precision::Double)
+                };
+                let (v, s) = if is_dp(r) { (l, r) } else { (r, l) };
+                let lanes_dp = |op: Operand| match op {
+                    Operand::Const(_) => false,
+                    _ => self
+                        .types
+                        .lane_num(self.operand_ty(op))
+                        .is_some_and(|t| t.precision == Precision::Double),
+                };
+                (is_dp(s) && lanes_dp(v)).then_some(Rvalue::VecArith {
+                    op: VecArith::Scale,
+                    l: v,
+                    r: s,
+                })
+            }
+            _ => None,
         }
     }
 

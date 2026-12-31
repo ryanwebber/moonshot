@@ -414,9 +414,12 @@ reports is about paths.
   part into `x`'s slot, after its test, before the arm runs; a constant scrutinee goes in a temp
   first so its parts can be read.
 - **Vecs.** A `vec<T>` is a slot of three `T`s, and `v[k]` the `Part` `k` × `T`'s words into
-  it, like a field. MIR has no vec arithmetic: an assignment whose value is a vec, other than a
-  `Use`, becomes one assignment per component (`Rvalue::map_operands` swaps each vec operand for
-  its component's part), so `w = u + v` is three `+`s and `v * k` three `Mul`s. That is sound
+  it, like a field. MIR's only vec arithmetic is `Rvalue::VecArith`, the interpreter's
+  whole-vector ops: a checked `+` or `-` of unranged `vec<dp>`s (`VAD`, `VSU`) and a `vec<dp>`
+  times a `dp` (`VXSC`). Any other assignment whose value is a vec, other than a `Use` (and
+  `dot` and `cross`), becomes one assignment per component (`Rvalue::map_operands` swaps each vec
+  operand for its component's part), so `w = u - v` of `vec<sp>`s is three `-`s and a `vec<sp>`
+  times `k` three `Mul`s. That is sound
   because two vec parts of one slot are the same words or none in common: a component's write
   never changes what a later component reads. A vec literal is a `Use` into each component's
   part, built in a temp when a component reads the destination, as for a record.
@@ -800,6 +803,12 @@ word of ±0 takes the lower one's sign); dividing, comparing and narrowing rely 
   into the frame's scratch words first.
 - **`cross`** is `VLOAD`, `VXV`, `STORE` (vector mode's `STORE`, which costs more than a `dp`
   one), then `AGREE` on each component, read in place or copied as for `dot`.
+- **`VecArith`** is a whole-vector op: `Add` and `Sub` are `VLOAD`, `VAD` or `VSU`, `STORE`, and
+  `Scale` is `VLOAD`, `VXSC`, `STORE`. Each region ends `RTB VAGREE` before the `STORE` when its
+  result's words may disagree (a sum, `cross`): the template's VAGREE, in bank 02 only in a
+  program that calls it, runs `AGREE` on each component in MPAC. A sum the yields analysis lists
+  in `Yields::basic` (a task, an abort program's job, after a committed action) lowers instead
+  as a `DAS` a component, with the overflow check and `AGREE` after each.
 - **`abs`** is `CCS`, which takes |x| − 1 into A and skips by the sign; a `dp` with an upper word
   of ±0 decides by its lower word. A comparison of `dp`s compares the upper words and, when
   they're equal, the lower words. These use `Label::Local`s, inside the statement's code.
@@ -824,6 +833,8 @@ when A is ±0) in both words, and the store takes what it needs.
   products' sum or of the whole (03001): the code clears it and saturates by its sign.
 - **`cross`** fails on OVFIND, which `VXV` sets when a component overflows (03001): the code
   clears it and keeps what `VXV` left.
+- **A `vec<dp>` `+` or `-`** fails on OVFIND the same way, keeping what `VAD` or `VSU` left;
+  its basic form sees the ±1 each component's `DAS` leaves in A.
 - **A narrowing `Convert`** checks the bits it shifts out of the top, and the words it drops,
   are zero (03004). A constant folds, saturating.
 - **A check range analysis removed** lowers as the plain code, and an `sp` sum keeps `TS` (it's

@@ -217,6 +217,13 @@ extern fn $runtime::agree(value: Double) -> Double {
     interrupts: any, pass: { value: AL }, result: AL,
 }
 
+// Makes each of the three doubles in MPAC, a vector, agree in sign: an interpretive RTB's routine
+// (it keeps its return in BUF, which only the interpreter uses), callable by TC too.
+extern fn $runtime::vector_agree() {
+    label: VAGREE, cost: 90mct, contexts: [job],
+    interrupts: any, writes: [A, L], interp,
+}
+
 // The largest value of the sign of A (or of L when A is ±0), for a result that doesn't fit.
 extern fn $runtime::limit(value: int) -> int {
     label: LIMIT, cost: 13mct, contexts: any,

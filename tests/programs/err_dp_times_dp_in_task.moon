@@ -7,8 +7,6 @@
 // expect-error: error[E0921]: `dot` in code a task reaches
 // expect-error: error[E0921]: `cross` in code a task reaches
 // expect-error: error[E0921]: `dp * dp` in code a task reaches
-// expect-error: error[E0921]: `dp * dp` in code a task reaches
-// expect-error: error[E0921]: `dp * dp` in code a task reaches
 // expect-error: error[E0921]: `/` by a `dp` in code a task reaches
 // expect-error: error[E0921]: `/` by a `dp` in code a task reaches
 // expect-error: error[E0921]: `/` by a `dp` in code a task reaches
@@ -26,7 +24,9 @@ task TICK(every: 10cs) {
         let v: vec<dp<B2>> = [a, a, a];
         let d = dot(v, v);
         let x = cross(v, v);
-        // A `vec<dp>` times or divided by a `dp` runs on the interpreter once a component.
+        // A `vec<dp>` times a `dp` runs on the interpreter (VXSC), and divided by one, once a
+        // component. Its sum runs in basic code here.
+        let s = v + v;
         let w = v * a;
         let u = saturate(v / a);
     }

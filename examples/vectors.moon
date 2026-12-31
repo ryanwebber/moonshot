@@ -8,9 +8,10 @@
 // must be 0, 1 or 2. A vector literal
 // puts the unit on each component.
 //
-// Each operation is the scalar one three times: basic instructions for sums and for anything
-// with an `sp` in it, and the interpreter for a `dp` times a `dp` (`DMP`) or divided by one
-// (`DDV`). `dot(a, b)` is the dot product, a `dp` at the sum of their scales, from the
+// Most operations are the scalar one three times: basic instructions for anything with an `sp`
+// in it, and the interpreter for a `vec<dp>` divided by a `dp` (`DDV`). A sum of `vec<dp>`s is
+// the interpreter's `VAD` or `VSU` on the whole vector, and a `vec<dp>` times a `dp` its `VXSC`,
+// which rounds each component. `dot(a, b)` is the dot product, a `dp` at the sum of their scales, from the
 // interpreter's `DOT`, and `cross(a, b)` the cross product, a `vec<dp>` at the same scale, from
 // its `VXV`. Both are checked: an overflow fails (`saturate` doesn't apply to them). Lengths
 // come with a later step.
@@ -65,7 +66,8 @@ state main () {
     // 940 + 0 + 280 from the position, and 15 m/s twice from the halved velocity.
     let half: Velocity = v / 2;             // [-15, 1.25, -5] m/s
 
-    // In two words, a quarter-second step keeps its fractions: B9 times B5 is B14.
+    // In two words, a quarter-second step keeps its fractions: B9 times B5 is B14. The product
+    // is one `VXSC`, and the sum one `VAD`.
     var fine: Fine = r;
     let w: FineRate = v;
     let step: dp<B5, s> = 0.25s;

@@ -1335,6 +1335,142 @@ fn interpretive(g: &mut Gen) {
             );
         }
     }
+    // VAD's and VSU's paths: each component's sum overflowing (OVERFLWY, OVERFLWZ and ENDVXV's
+    // SETOVF for x), up or down, and all three together.
+    let sums: [(&'static str, [Dp; 3], [Dp; 3]); 9] = [
+        ("zero", [(0, 0); 3], [(0, 0); 3]),
+        (
+            "small",
+            [(1000, 1000), (2000, -2000), (-3000, -3000)],
+            [(4000, 4000), (-5000, -5000), (6000, 6000)],
+        ),
+        ("x over", [(12000, 0), (0, 0), (0, 0)], [(12000, 0), (0, 0), (0, 0)]),
+        ("y over", [(0, 0), (12000, 0), (0, 0)], [(0, 0), (12000, 0), (0, 0)]),
+        ("z over", [(0, 0), (0, 0), (12000, 0)], [(0, 0), (0, 0), (12000, 0)]),
+        ("all over", [(12000, 5); 3], [(12000, 5); 3]),
+        ("all over -", [(-12000, -5); 3], [(-12000, -5); 3]),
+        // Each lower word's sum carrying too (the differential test's vec_sum seed 0).
+        (
+            "carry over -",
+            [(-14395, -10383), (-15713, -10434), (-14803, -14298)],
+            [(-14977, -7831), (-16273, -13766), (-16095, -6817)],
+        ),
+        (
+            "carry over",
+            [(14395, 10383), (15713, 10434), (14803, 14298)],
+            [(14977, 7831), (16273, 13766), (16095, 6817)],
+        ),
+    ];
+    // VXSC's paths: VROUND's for each component, not rounding, rounding, and rounding with a carry
+    // into the upper word (found with agc::interp's model), with the scalar's sign each way.
+    let scales: [(&'static str, [Dp; 3], Dp); 6] = [
+        ("zero", [(0, 0); 3], (0, 0)),
+        ("no round", [(0, 1), (0, 2), (0, -3)], (0, 1)),
+        ("round", [(1000, 1000), (2000, -2000), (-3000, -3000)], (4000, 4000)),
+        ("carry", [(14213, 16279); 3], (10183, 13305)),
+        ("carry -", [(9005, 11141); 3], (-11346, -15578)),
+        ("carry - -", [(-15514, -16159); 3], (-14985, -14018)),
+    ];
+    let vector = |g: &mut Gen, v: [Dp; 3]| {
+        let words: Vec<String> = v.iter().map(|(hi, lo)| format!("DEC\t{hi}\n\t\tDEC\t{lo}")).collect();
+        g.constant(words.join("\n\t\t"))
+    };
+    // VSU's cases subtract what VAD's add, so that each overflows the same way.
+    let minus = |v: [Dp; 3]| v.map(|(hi, lo)| (-hi, -lo));
+    let sums = sums
+        .into_iter()
+        .flat_map(|(case, a, b)| [(case, a, b, "VAD"), (case, a, minus(b), "VSU")]);
+    let scales = scales.map(|(case, a, s)| (case, a, [s, (0, 0), (0, 0)], "VXSC"));
+    for (case, a, b, op) in sums.chain(scales) {
+        g.quiet();
+        g.room(40);
+        for (k, (a, b)) in a.into_iter().zip(b).enumerate() {
+            g.al(a);
+            g.op("DXCH", &format!("IVX +{}D", 2 * k));
+            g.al(b);
+            g.op("DXCH", &format!("IVY +{}D", 2 * k));
+        }
+        g.op("TC", Symbol::Intpret.name());
+        for line in ["VLOAD", "IVX", "STORE\tISVX", "VLOAD", "IVY", "STORE\tISVY", "EXIT"] {
+            g.op("", line);
+        }
+        for place in ["e e", "s s", "f f"] {
+            g.room(40);
+            let (x, y, out) = match place {
+                "e e" => ("IVX".to_string(), "IVY".to_string(), "IVOUT"),
+                "s s" => ("ISVX".to_string(), "ISVY".to_string(), "ISVOUT"),
+                _ => (vector(g, a), if op == "VXSC" { g.dp(b[0]) } else { vector(g, b) }, "ISVOUT"),
+            };
+            let variant: &'static str = Box::leak(format!("{case}, {place}").into_boxed_str());
+            let probe: &'static [&'static str] = Box::leak(vec!["VLOAD", op, "VSTORE"].into_boxed_slice());
+            g.region(
+                probe,
+                variant,
+                &[
+                    format!("VLOAD\t{op}"),
+                    x.clone(),
+                    y.clone(),
+                    format!("STORE\t{out}"),
+                    "EXIT".into(),
+                ],
+            );
+            // As the compiler emits a sum: RTB VAGREE after it, starting its own op word.
+            if op != "VXSC" {
+                let probe: &'static [&'static str] = Box::leak(vec!["VLOAD", op, "RTB", "VSTORE"].into_boxed_slice());
+                g.region(
+                    probe,
+                    variant,
+                    &[
+                        format!("VLOAD\t{op}"),
+                        x,
+                        y,
+                        "RTB".into(),
+                        "VAGREE".into(),
+                        format!("STORE\t{out}"),
+                        "EXIT".into(),
+                    ],
+                );
+            }
+        }
+    }
+    // RTB VAGREE on each of AGREE's paths, the same in all three components: words that agree
+    // of either sign, a zero upper word, and an upper word of either sign with a lower word of the
+    // other. RTB starts its own op word, after a VAD of zero, as the compiler emits it after an op
+    // pair: that costs more than RTB as a pair's second op.
+    let agrees: [(&'static str, Dp); 5] = [
+        ("+ +", (5, 7)),
+        ("- -", (-5, -7)),
+        ("0 +", (0, 7)),
+        ("+ -", (5, -7)),
+        ("- +", (-5, 7)),
+    ];
+    for (case, value) in agrees {
+        g.room(40);
+        for k in 0..3 {
+            g.al(value);
+            g.op("DXCH", &format!("MPAC +{}D", [0, 3, 5][k]));
+        }
+        g.call(Symbol::Vagree, case, &[], &[]);
+        for k in 0..3 {
+            g.al(value);
+            g.op("DXCH", &format!("IVX +{}D", 2 * k));
+            g.al((0, 0));
+            g.op("DXCH", &format!("IVY +{}D", 2 * k));
+        }
+        g.region(
+            &["VLOAD", "VAD", "RTB", "VSTORE"],
+            case,
+            &[
+                "VLOAD\tVAD".into(),
+                "IVX".into(),
+                "IVY".into(),
+                "RTB".into(),
+                "VAGREE".into(),
+                "STORE\tIVOUT".into(),
+                "EXIT".into(),
+            ],
+        );
+    }
 }
 
 /// When MAIN, the first row, interprets, its slot has the interpreter's work area; the others' are
@@ -1464,7 +1600,8 @@ fn program(size: Size) -> (String, Vec<Span>) {
             "\n\t\tSETLOC\t2000\nISA\t\tERASE\t+1\nISB\t\tERASE\t+1\nISOUT\t\tERASE\t+1\nISVX\t\tERASE\t+5\nISVY\t\tERASE\t+5\nISVOUT\t\tERASE\t+5\n",
         )
         .replace("{job_tables}", &tables)
-        .replace("{code}", &g.code);
+        .replace("{code}", &g.code)
+        .replace("{vagree}", compiler::emit::VAGREE);
     (source, g.spans)
 }
 
@@ -1559,6 +1696,8 @@ fn model(probe: Probe) -> Model {
         Probe::Region(ops) if ops.contains(&"DOT") => Model::Bound,
         // VXV's likewise.
         Probe::Region(ops) if ops.contains(&"VXV") => Model::Bound,
+        // VAD's and VSU's likewise, through OVERFLOW.
+        Probe::Region(ops) if ops.contains(&"VAD") || ops.contains(&"VSU") => Model::Bound,
         _ => Model::Fixed,
     }
 }
@@ -1765,6 +1904,10 @@ fn declared(probe: Probe) -> Cost {
                 "DOT" => agc::interp::cost::DOT,
                 "VXV" => agc::interp::cost::VXV,
                 "VSTORE" => agc::interp::cost::VSTORE,
+                "VAD" => agc::interp::cost::VAD,
+                "VSU" => agc::interp::cost::VSU,
+                "VXSC" => agc::interp::cost::VXSC,
+                "RTB" => agc::interp::cost::VAGREE,
                 _ => unreachable!("{op}"),
             })
             .sum();

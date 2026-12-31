@@ -215,8 +215,29 @@ impl Body {
                 VecProduct::Dot => "`dot`",
                 VecProduct::Cross => "`cross`",
             }),
+            Stmt::Assign {
+                rv: Rvalue::VecArith { op: VecArith::Scale, .. },
+                ..
+            } => Some("`dp * dp`"),
             _ => None,
         }
+    }
+
+    /// Whether `stmt` is interpretive code with a basic form, which lowering uses where the
+    /// interpreter can't run (a task, an abort program's job, after a committed action): a
+    /// `vec<dp>` sum or difference, `VAD` or `VSU`, else a `DAS` for each component.
+    #[must_use]
+    pub fn interprets_where_it_can(stmt: &Stmt) -> bool {
+        matches!(
+            stmt,
+            Stmt::Assign {
+                rv: Rvalue::VecArith {
+                    op: VecArith::Add | VecArith::Sub,
+                    ..
+                },
+                ..
+            }
+        )
     }
 
     /// The parameters' slots, in declaration order.
@@ -560,6 +581,16 @@ pub enum Rvalue {
         l: Operand,
         r: Operand,
     },
+    /// A whole `vec<dp>` on the interpreter. `Add` and `Sub` are a checked sum or difference
+    /// of two `vec<dp>`s of the result's type, whose lanes have no declared range: `VAD` or
+    /// `VSU`, overflowing if a component does, and leaving that component wrapped (`DAS`'s).
+    /// `Scale` is `l`, a `vec<dp>`, times `r`, a `dp`, at the sum of the scales: `VXSC`, each
+    /// component rounded (`agc::interp::vxsc`), never overflowing.
+    VecArith {
+        op: VecArith,
+        l: Operand,
+        r: Operand,
+    },
     /// The quotient, an `sp` at the destination's scale. The divisor is an `sp`. A divisor of
     /// ±0, or a quotient the destination doesn't hold, is handled as `guard` says.
     Div {
@@ -580,6 +611,25 @@ pub enum Rvalue {
     Global(hir::GlobalId),
 }
 
+/// A [`Rvalue::VecArith`] operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VecArith {
+    Add,
+    Sub,
+    Scale,
+}
+
+impl VecArith {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            VecArith::Add => "vad",
+            VecArith::Sub => "vsu",
+            VecArith::Scale => "vxsc",
+        }
+    }
+}
+
 impl Rvalue {
     /// The same operation on the operands `f` gives for each of these.
     #[must_use]
@@ -598,6 +648,7 @@ impl Rvalue {
             },
             Rvalue::Mul { l, r } => Rvalue::Mul { l: f(l), r: f(r) },
             Rvalue::VecProduct { op, l, r } => Rvalue::VecProduct { op, l: f(l), r: f(r) },
+            Rvalue::VecArith { op, l, r } => Rvalue::VecArith { op, l: f(l), r: f(r) },
             Rvalue::Div { l, r, guard } => Rvalue::Div { l: f(l), r: f(r), guard },
             Rvalue::Convert { value, guard } => Rvalue::Convert { value: f(value), guard },
         }
@@ -968,6 +1019,12 @@ impl Mir {
                     operand_text(r, Some(names))
                 ),
                 Rvalue::VecProduct { op, l, r } => format!(
+                    "{dst} = {} {}, {}",
+                    op.name(),
+                    operand_text(l, Some(names)),
+                    operand_text(r, Some(names))
+                ),
+                Rvalue::VecArith { op, l, r } => format!(
                     "{dst} = {} {}, {}",
                     op.name(),
                     operand_text(l, Some(names)),
@@ -1413,6 +1470,34 @@ impl BodyVerifier<'_> {
                 };
                 if result.is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale) {
                     return Err(format!("the {} product into {dst} has the wrong type", op.name()));
+                }
+            }
+            Rvalue::VecArith { op, l, r } => {
+                let lane = |ty: Ty| match ty {
+                    Ty::Vec(lane) => self
+                        .types
+                        .get(lane)
+                        .number()
+                        .filter(|n| n.repr.precision == Precision::Double),
+                    _ => None,
+                };
+                let wrong = || Err(format!("the {} into {dst} has the wrong types", op.name()));
+                let (Some(a), Some(to)) = (lane(self.operand(l)?), lane(want)) else {
+                    return wrong();
+                };
+                match op {
+                    VecArith::Add | VecArith::Sub => {
+                        if self.operand(l)? != want || self.operand(r)? != want || to.range.is_some() {
+                            return wrong();
+                        }
+                    }
+                    VecArith::Scale => {
+                        let b = self.num(r)?;
+                        let scale = i32::from(a.repr.scale.exponent()) + i32::from(b.scale.exponent());
+                        if b.precision != Precision::Double || i32::from(to.repr.scale.exponent()) != scale {
+                            return wrong();
+                        }
+                    }
                 }
             }
             Rvalue::Div { l, r, .. } => {

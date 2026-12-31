@@ -14,6 +14,9 @@
 //! be left without one as a loop can: in such a root it's an error there (E0922).
 //!
 //! When no other root can restart, a yield can't replay an action, and every loop has one.
+//!
+//! Interpretive code with a basic form (`Body::interprets_where_it_can`) isn't refused there, nor
+//! in a task or an abort program's job: [`Yields::basic`] lists where it lowers to the basic form.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,10 +25,10 @@ use syntax::{Code, Diagnostic, Diagnostics, Span, index::IndexVec};
 use crate::{
     analysis::{
         effects::is_action,
-        ranges::Facts,
+        ranges::{Facts, Point},
         roots::{Context, Roots},
     },
-    hir::{OnError, RuntimeState},
+    hir::{JobId, OnError, RuntimeState},
     mir::{BlockId, Body, BodyId, BodyKind, Mir, Stmt, Terminator},
     symbol::{Interner, Symbol},
     types::Types,
@@ -39,6 +42,9 @@ pub struct Yields {
     heads: Vec<BTreeSet<(BodyId, BlockId)>>,
     /// The loops left without a yield, by root.
     pub quiet_loops: Vec<Vec<QuietLoop>>,
+    /// The statements with a basic form that can't run on the interpreter: in code a task or
+    /// an abort program's job reaches, or after an action as E0922 says.
+    pub basic: BTreeSet<(BodyId, Point)>,
 }
 
 /// A loop with no yield, so that no other root runs while it does.
@@ -82,7 +88,30 @@ impl Yields {
             several: roots.jobs.len() > 1,
             heads: Vec::new(),
             quiet_loops: Vec::new(),
+            basic: BTreeSet::new(),
         };
+        // A task runs in the interrupted job's interpreter, and an abort program's job in one
+        // stretch (E0921, E0916).
+        let aborts: BTreeSet<JobId> = roots
+            .programs
+            .iter()
+            .flat_map(|&p| mir.programs[mir.programs[p].abort].jobs.iter().copied())
+            .collect();
+        let refused = roots.contexts().filter(|&c| match c {
+            Context::Job(r) => aborts.contains(&roots.jobs[r]),
+            Context::Interrupt => true,
+        });
+        for context in refused {
+            for &id in &roots.reached(context).bodies {
+                for (block, b) in mir.bodies[id].blocks.iter_enumerated() {
+                    for (stmt, s) in b.stmts.iter().enumerate() {
+                        if Body::interprets_where_it_can(s) {
+                            yields.basic.insert((id, Point { block, stmt }));
+                        }
+                    }
+                }
+            }
+        }
         for root in 0..roots.jobs.len() {
             let bodies = &roots.reached(Context::Job(root)).bodies;
             let guarded = restarts.iter().enumerate().any(|(other, &can)| can && other != root);
@@ -94,11 +123,23 @@ impl Yields {
             let mut heads = BTreeSet::new();
             let mut quiet_loops = Vec::new();
             for &id in bodies.iter().filter(|_| guarded) {
-                interpretive_after_action(mir, types, facts, id, quiet.contains(&id), &after[id], |op, span, action| {
-                    let job = interner.get(mir.jobs[roots.jobs[root]].name);
-                    let in_sub = quiet.contains(&id).then(|| interner.get(mir.bodies[id].name));
-                    diagnostics.emit(after_commit(op, job, in_sub, span, action));
-                });
+                interpretive_after_action(
+                    mir,
+                    types,
+                    facts,
+                    id,
+                    quiet.contains(&id),
+                    &after[id],
+                    |op, point, span, action| {
+                        let Some(op) = op else {
+                            yields.basic.insert((id, point));
+                            return;
+                        };
+                        let job = interner.get(mir.jobs[roots.jobs[root]].name);
+                        let in_sub = quiet.contains(&id).then(|| interner.get(mir.bodies[id].name));
+                        diagnostics.emit(after_commit(op, job, in_sub, span, action));
+                    },
+                );
             }
             for &id in bodies {
                 let body = &mir.bodies[id];
@@ -209,7 +250,7 @@ fn quiet_subs(
 
 /// Calls `found` with each interpretive statement of `id` that may run after an action, before
 /// the save or the return, and the first action in the body if it has one: every statement, if
-/// the body is a `quiet` sub.
+/// the body is a `quiet` sub. Its op is `None` when it has a basic form.
 fn interpretive_after_action(
     mir: &Mir,
     types: &Types,
@@ -217,16 +258,21 @@ fn interpretive_after_action(
     id: BodyId,
     quiet: bool,
     after: &IndexVec<BlockId, bool>,
-    mut found: impl FnMut(&'static str, Span, Option<Span>),
+    mut found: impl FnMut(Option<&'static str>, Point, Span, Option<Span>),
 ) {
     let body = &mir.bodies[id];
     let live = || body.blocks.iter_enumerated().filter(|&(block, _)| facts.live(id, block));
     let first = live().flat_map(|(_, b)| &b.stmts).find(|s| is_action(mir, s)).map(Stmt::span);
     for (block, b) in live() {
         let mut acted = quiet || after[block];
-        for stmt in &b.stmts {
-            if acted && let Some(op) = body.interprets(stmt, types) {
-                found(op, stmt.span(), first);
+        for (i, stmt) in b.stmts.iter().enumerate() {
+            if acted {
+                let point = Point { block, stmt: i };
+                if let Some(op) = body.interprets(stmt, types) {
+                    found(Some(op), point, stmt.span(), first);
+                } else if Body::interprets_where_it_can(stmt) {
+                    found(None, point, stmt.span(), first);
+                }
             }
             acted |= is_action(mir, stmt);
         }

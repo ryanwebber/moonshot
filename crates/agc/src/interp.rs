@@ -39,6 +39,19 @@ pub mod cost {
     pub const VXV: u64 = 510 + 2;
     /// `STORE` in `vector` mode: its three `dp`s, 18 more than one.
     pub const VSTORE: u64 = 69 + 18;
+    /// The dearest measured, 196 (costs.rs: the second vector in switched erasable, all three
+    /// components overflowing, through OVERFLWY, OVERFLWZ and SETOVF), and 2 for OVERFLOW's
+    /// `CAF ZERO` in each component, which no measured case may take.
+    pub const VAD: u64 = 196 + 6;
+    /// VAD's, and `VSU`'s `TCF` into it.
+    pub const VSU: u64 = VAD + 1;
+    /// The dearest path, measured (costs.rs): the scalar in switched erasable and each
+    /// component's `VROUND` rounding with a carry into its upper word. The carry can't overflow.
+    pub const VXSC: u64 = 288;
+    /// `RTB VAGREE`: the `RTB`, `SWCALL`'s way there and back, and VAGREE's dearest path, each
+    /// component's words both negative (costs.rs). The `RTB` starts its own op word, as the
+    /// compiler emits it after an op pair; as a pair's second op it costs about 25 less.
+    pub const VAGREE: u64 = 164;
 }
 
 /// MPAC's first three words. A `dp` in MPAC is the first two; the third is what lies below it.
@@ -949,7 +962,11 @@ mod tests {
                 worst = worst.max((exact - q).abs());
             }
         }
-        assert!(worst <= i128::from(SCALE_ERROR) << 28, "worst {}", worst as f64 / f64::from(1 << 28));
+        assert!(
+            worst <= i128::from(SCALE_ERROR) << 28,
+            "worst {}",
+            worst as f64 / f64::from(1 << 28)
+        );
     }
 
     /// DDV's quotient of agreeing words, as DLOAD leaves them, against the exact one truncated

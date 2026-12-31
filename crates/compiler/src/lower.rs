@@ -44,6 +44,7 @@ use crate::{
     },
     mir::{
         self, AsmOperand, BlockId, Body, BodyId, BodyKind, Cond, Const, Mir, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
+        VecArith,
     },
     symbol::Interner,
     types::{OptionLayout, Ty, TyId, Types},
@@ -1726,6 +1727,19 @@ impl<'a> Lowerer<'a> {
                 l,
                 r,
             } => self.cross(l, r, proven(Check::Overflow), &to, span),
+            Rvalue::VecArith {
+                op: VecArith::Scale,
+                l,
+                r,
+            } => self.vec_scale(l, r, &to, span),
+            Rvalue::VecArith { op, l, r } => {
+                let op = if *op == VecArith::Add { ArithOp::Add } else { ArithOp::Sub };
+                if self.program.yields.basic.contains(&(id, point)) {
+                    self.vec_add_basic(dst, op, l, r, proven(Check::Overflow), span);
+                } else {
+                    self.vec_add(op, l, r, proven(Check::Overflow), &to, span);
+                }
+            }
             Rvalue::Div { l, r, guard } => {
                 let quotient = self.ty(&dst.operand()).num().expect("a quotient is a number");
                 let proven = Tests {
@@ -1822,6 +1836,20 @@ impl<'a> Lowerer<'a> {
     /// `dst = l + r` or `dst = l - r` on `dp`s: the same as `add`, with `DAS`. It leaves ±1 in A
     /// on overflow, with the sum's sign, and +0 otherwise; with a guard, an overflow saturates.
     fn add_double(&mut self, dst: Place, op: ArithOp, l: &mir::Operand, r: &mir::Operand, guard: Option<Guard>, span: Span) {
+        let to = self.das(dst, op, l, r, span);
+        if let Some(guard) = guard {
+            // The largest value's words agree, so it can go through `AGREE` too.
+            let fits = self.local();
+            self.emit(Op::Bzf, Operand::Label(fits), span);
+            self.limit(guard, Check::Overflow, &to, true, span);
+            self.place(fits);
+        }
+        self.agree(&to, span);
+    }
+
+    /// `dst = l + r` or `dst = l - r` of `dp`s by `DAS`, which leaves A ±1 on overflow and +0
+    /// otherwise, and the words in `dst`, which it gives, not yet agreeing.
+    fn das(&mut self, dst: Place, op: ArithOp, l: &mir::Operand, r: &mir::Operand, span: Span) -> Operand {
         let dst_op = dst.operand();
         let to = self.memory(&dst_op);
         let load = match op {
@@ -1843,14 +1871,7 @@ impl<'a> Lowerer<'a> {
             self.emit(Op::Dca, pair, span);
         }
         self.emit(Op::Das, to.clone(), span);
-        if let Some(guard) = guard {
-            // The largest value's words agree, so it can go through `AGREE` too.
-            let fits = self.local();
-            self.emit(Op::Bzf, Operand::Label(fits), span);
-            self.limit(guard, Check::Overflow, &to, true, span);
-            self.place(fits);
-        }
-        self.agree(&to, span);
+        to
     }
 
     /// `abs(value)`. `CCS` takes |value| − 1 (or +0) into A and skips by its sign; a `dp` with an
@@ -1976,27 +1997,99 @@ impl<'a> Lowerer<'a> {
         self.place(done);
     }
 
-    /// `cross(l, r)` on the interpreter: `VLOAD l`, `VXV r`, `STORE` (vector), then `AGREE` on each
-    /// component, as a difference's words need not agree. `VXV` sets OVFIND when a component
-    /// overflows, and leaves that component the exact difference less one (`agc::interp::vxv`):
-    /// the check, unless `proven`, fails, and the result under continue is what `VXV` left.
+    /// `cross(l, r)` on the interpreter: `VLOAD l`, `VXV r`, `RTB VAGREE`, as a difference's
+    /// words need not agree, and `STORE`. `VXV` sets OVFIND when a component overflows, and
+    /// leaves that component the exact difference less one (`agc::interp::vxv`): the check,
+    /// unless `proven`, fails, and the result under continue is what `VXV` left.
     fn cross(&mut self, l: &mir::Operand, r: &mir::Operand, proven: bool, dst: &Operand, span: Span) {
         let l = self.interpretive_vec(l, 0, span);
         let r = self.interpretive_vec(r, 6, span);
+        self.vec_region([Interpretive::Vload(l), Interpretive::Vxv(r)], true, dst, span);
+        if !proven {
+            self.fail_on_ovfind(span);
+        }
+    }
+
+    /// `l + r` or `l - r` of two `vec<dp>`s on the interpreter: `VLOAD l`, `VAD r` or `VSU r`,
+    /// `RTB VAGREE` and `STORE`. A component that overflows sets OVFIND, and is left wrapped, as
+    /// `DAS` leaves it: the check, unless `proven`, fails, and under continue that's the result.
+    fn vec_add(&mut self, op: ArithOp, l: &mir::Operand, r: &mir::Operand, proven: bool, dst: &Operand, span: Span) {
+        let l = self.interpretive_vec(l, 0, span);
+        let r = self.interpretive_vec(r, 6, span);
+        let add = match op {
+            ArithOp::Add => Interpretive::Vad(r),
+            ArithOp::Sub => Interpretive::Vsu(r),
+        };
+        self.vec_region([Interpretive::Vload(l), add], true, dst, span);
+        if !proven {
+            self.fail_on_ovfind(span);
+        }
+    }
+
+    /// `vec_add`'s basic form, for where the interpreter can't run: each component's `DAS`, and
+    /// `AGREE`. The same words as `VAD`'s and `VSU`'s, and a component that overflows fails the
+    /// check, unless `proven`, and is left wrapped.
+    fn vec_add_basic(&mut self, dst: Place, op: ArithOp, l: &mir::Operand, r: &mir::Operand, proven: bool, span: Span) {
+        let Ty::Vec(lane) = self.ty(&dst.operand()) else {
+            unreachable!("the MIR verifier checked this is a vec")
+        };
+        let component = |op: mir::Operand, k: u8| {
+            let (slot, word) = match op {
+                mir::Operand::Slot(slot) => (slot, 0),
+                mir::Operand::Part(p) => (p.slot, p.word),
+                mir::Operand::Const(_) => unreachable!("a vec operand is in a slot"),
+            };
+            mir::Part {
+                slot,
+                word: word + 2 * k,
+                ty: lane,
+            }
+        };
+        for k in 0..3 {
+            let to = Place::Part(component(dst.operand(), k));
+            let (l, r) = (mir::Operand::Part(component(*l, k)), mir::Operand::Part(component(*r, k)));
+            let to_op = self.das(to, op, &l, &r, span);
+            if !proven {
+                let fits = self.local();
+                self.emit(Op::Bzf, Operand::Label(fits), span);
+                self.fail(Check::Overflow, span);
+                self.place(fits);
+            }
+            self.agree(&to_op, span);
+        }
+    }
+
+    /// `v * s` of a `vec<dp>` and a `dp` on the interpreter: `VLOAD v`, `VXSC s`, `STORE`. `VXSC`
+    /// rounds each component and its words agree (`agc::interp::vxsc`); it never overflows.
+    fn vec_scale(&mut self, v: &mir::Operand, s: &mir::Operand, dst: &Operand, span: Span) {
+        let v = self.interpretive_vec(v, 0, span);
+        let s = self.interpretive(s, 6, span);
+        self.vec_region([Interpretive::Vload(v), Interpretive::Vxsc(s)], false, dst, span);
+    }
+
+    /// A region of `ops`, which leave a vector in MPAC, then `RTB VAGREE` if `agree`, and the
+    /// vector's `STORE` into `dst`: by way of scratch words 12 to 17 if `dst` isn't this body's
+    /// own, as the interpreter reaches only those by address.
+    fn vec_region(&mut self, ops: [Interpretive; 2], agree: bool, dst: &Operand, span: Span) {
         let own = matches!(dst, Operand::Slot(at) if at.instance == self.instance);
         let to = if own { dst.clone() } else { self.scratch(12, 18) };
+        let mut ops = Vec::from(ops);
+        if agree {
+            ops.push(Interpretive::Rtb(Operand::Runtime(Symbol::Vagree)));
+        }
+        ops.push(Interpretive::Vstore(to.clone()));
         self.emit(Op::Tc, Operand::Runtime(Symbol::Intpret), span);
-        self.items.push(Item::Interp(Region {
-            ops: vec![Interpretive::Vload(l), Interpretive::Vxv(r), Interpretive::Vstore(to.clone())],
-        }));
-        for word in [0, 2, 4] {
-            self.emit(Op::Dca, at(&to, word), span);
-            self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
-            self.emit(Op::Dxch, at(dst, word), span);
+        self.items.push(Item::Interp(Region { ops }));
+        if !own {
+            for word in [0, 2, 4] {
+                self.emit(Op::Dca, at(&to, word), span);
+                self.emit(Op::Dxch, at(dst, word), span);
+            }
         }
-        if proven {
-            return;
-        }
+    }
+
+    /// After a region that sets OVFIND on overflow: fails `Overflow` if it's set, and clears it.
+    fn fail_on_ovfind(&mut self, span: Span) {
         let (over, done) = (self.local(), self.local());
         let ovfind = Operand::Runtime(Symbol::Ovfind);
         self.emit(Op::Ccs, ovfind.clone(), span);
