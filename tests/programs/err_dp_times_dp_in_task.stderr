@@ -1,37 +1,91 @@
 error[E0921]: `dp * dp` in code a task reaches
- --> tests/programs/err_dp_times_dp_in_task.moon:9:12
-  |
-9 |     return x * x;
-  |            ^^^^^ this runs on the interpreter, and `square` is reached from a task's `run`
-  |
-  = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
-  = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
+  --> tests/programs/err_dp_times_dp_in_task.moon:15:12
+   |
+15 |     return x * x;
+   |            ^^^^^ this runs on the interpreter, and `square` is reached from a task's `run`
+   |
+   = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+   = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
 
 error[E0921]: `dp * dp` in code a task reaches
-  --> tests/programs/err_dp_times_dp_in_task.moon:17:17
+  --> tests/programs/err_dp_times_dp_in_task.moon:23:17
    |
-17 |         let e = a * a;
+23 |         let e = a * a;
    |                 ^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
    |
    = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
    = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
 
 error[E0921]: `/` by a `dp` in code a task reaches
-  --> tests/programs/err_dp_times_dp_in_task.moon:18:17
+  --> tests/programs/err_dp_times_dp_in_task.moon:24:17
    |
-18 |         let q = saturate(a / a);
+24 |         let q = saturate(a / a);
    |                 ^^^^^^^^^^^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
    |
    = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
    = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
 
 error[E0921]: `dot` in code a task reaches
-  --> tests/programs/err_dp_times_dp_in_task.moon:20:17
+  --> tests/programs/err_dp_times_dp_in_task.moon:26:17
    |
-20 |         let d = dot(v, v);
+26 |         let d = dot(v, v);
    |                 ^^^^^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
    |
    = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
    = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
 
-error: could not compile: 4 errors
+error[E0921]: `dp * dp` in code a task reaches
+  --> tests/programs/err_dp_times_dp_in_task.moon:28:17
+   |
+28 |         let w = v * a;
+   |                 ^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
+   |
+   = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+   = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
+
+error[E0921]: `dp * dp` in code a task reaches
+  --> tests/programs/err_dp_times_dp_in_task.moon:28:17
+   |
+28 |         let w = v * a;
+   |                 ^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
+   |
+   = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+   = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
+
+error[E0921]: `dp * dp` in code a task reaches
+  --> tests/programs/err_dp_times_dp_in_task.moon:28:17
+   |
+28 |         let w = v * a;
+   |                 ^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
+   |
+   = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+   = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
+
+error[E0921]: `/` by a `dp` in code a task reaches
+  --> tests/programs/err_dp_times_dp_in_task.moon:29:17
+   |
+29 |         let u = saturate(v / a);
+   |                 ^^^^^^^^^^^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
+   |
+   = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+   = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
+
+error[E0921]: `/` by a `dp` in code a task reaches
+  --> tests/programs/err_dp_times_dp_in_task.moon:29:17
+   |
+29 |         let u = saturate(v / a);
+   |                 ^^^^^^^^^^^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
+   |
+   = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+   = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
+
+error[E0921]: `/` by a `dp` in code a task reaches
+  --> tests/programs/err_dp_times_dp_in_task.moon:29:17
+   |
+29 |         let u = saturate(v / a);
+   |                 ^^^^^^^^^^^^^^^ this runs on the interpreter, and `TICK.run` is reached from a task's `run`
+   |
+   = note: a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state
+   = help: compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task
+
+error: could not compile: 10 errors
