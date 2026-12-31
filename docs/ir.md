@@ -798,6 +798,8 @@ word of ±0 takes the lower one's sign); dividing, comparing and narrowing rely 
 - **`dot`** is the interpreter's `VLOAD`, `DOT`, `STORE`, then `AGREE` on the result (`DOT`'s
   words may disagree). An operand in the job's own frame is read in place; any other is copied
   into the frame's scratch words first.
+- **`cross`** is `VLOAD`, `VXV`, `STORE` (vector mode's `STORE`, which costs more than a `dp`
+  one), then `AGREE` on each component, read in place or copied as for `dot`.
 - **`abs`** is `CCS`, which takes |x| − 1 into A and skips by the sign; a `dp` with an upper word
   of ±0 decides by its lower word. A comparison of `dp`s compares the upper words and, when
   they're equal, the lower words. These use `Label::Local`s, inside the statement's code.
@@ -820,6 +822,8 @@ when A is ±0) in both words, and the store takes what it needs.
   its sign and sets OVFIND, which the code clears and, when checked, fails on (03002).
 - **`dot`** fails on OVFIND, which `DOT` sets with the sign of an overflow of the first two
   products' sum or of the whole (03001): the code clears it and saturates by its sign.
+- **`cross`** fails on OVFIND, which `VXV` sets when a component overflows (03001): the code
+  clears it and keeps what `VXV` left.
 - **A narrowing `Convert`** checks the bits it shifts out of the top, and the words it drops,
   are zero (03004). A constant folds, saturating.
 - **A check range analysis removed** lowers as the plain code, and an `sp` sum keeps `TS` (it's

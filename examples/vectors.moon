@@ -11,7 +11,9 @@
 // Each operation is the scalar one three times: basic instructions for sums and for anything
 // with an `sp` in it, and the interpreter for a `dp` times a `dp` (`DMP`) or divided by one
 // (`DDV`). `dot(a, b)` is the dot product, a `dp` at the sum of their scales, from the
-// interpreter's `DOT`. Cross products and lengths come with a later step.
+// interpreter's `DOT`, and `cross(a, b)` the cross product, a `vec<dp>` at the same scale, from
+// its `VXV`. Both are checked: an overflow fails (`saturate` doesn't apply to them). Lengths
+// come with a later step.
 
 type Position = vec<sp<B14, m>>;        // each component SCALED AT B14: +-16 km in whole metres
 type Velocity = vec<sp<B9, m/s>>;       // each SCALED AT B9
@@ -51,6 +53,12 @@ state main () {
     let diagonal: vec<sp<B1>> = [0.5, 0.0, 0.5];
     if dot(v, diagonal) != -20.0m/s {
         alarm(0o4);
+    }
+
+    // Perpendicular to both: each component is two products differenced, at B10 in m/s.
+    let across = cross(diagonal, v);        // [-1.25, -10, 1.25] m/s
+    if across[0] != -1.25m/s or across[1] != -10.0m/s or across[2] != 1.25m/s {
+        alarm(0o5);
     }
 
     // A vector divided by a number, component by component.

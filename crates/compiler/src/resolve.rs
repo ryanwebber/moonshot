@@ -27,7 +27,7 @@ use crate::{
         self, Arg, ArithMode, ArithOp, AsmOperand, CmpOp, ConstDef, ConstDefId, Expr, ExprKind, Field, FieldValue, FnId, FnKind,
         Function, Global, GlobalId, Guard, HeaderValue, Hir, Job, JobId, LocalId, LocalKind, LogicOp, Module, ModuleId,
         ModuleName, OnError, Owner, ParamIdx, Program, ProgramId, Request, RuntimeState, Stmt, StmtKind, Task, TaskId, TestEnd,
-        UnOp, Wait,
+        UnOp, VecProduct, Wait,
     },
     interface::interface,
     literal::{self, Literal},
@@ -3415,7 +3415,8 @@ impl<'ast> Resolver<'_, 'ast> {
         let Some(Def::Fn(callee)) = def else {
             let intrinsic = match (path.module.as_ref().map(|m| m.name.as_str()), path.name.name.as_str()) {
                 (None, "abs") => Some(Intrinsic::Abs),
-                (None, "dot") => Some(Intrinsic::Dot),
+                (None, "dot") => Some(Intrinsic::VecProduct(VecProduct::Dot)),
+                (None, "cross") => Some(Intrinsic::VecProduct(VecProduct::Cross)),
                 (None, "saturate") => Some(Intrinsic::Saturate),
                 (None, "wrap") => Some(Intrinsic::Wrap),
                 (None, "alarm") => Some(Intrinsic::Alarm),
@@ -4362,7 +4363,8 @@ impl<'ast> Resolver<'_, 'ast> {
                 },
                 Err(reported) => ExprKind::Error(reported),
             },
-            Intrinsic::Dot => {
+            Intrinsic::VecProduct(op) => {
+                let name = op.name();
                 let wrong = match args {
                     [
                         ast::Arg {
@@ -4374,22 +4376,22 @@ impl<'ast> Resolver<'_, 'ast> {
                     ] => {
                         let lhs = Box::new(self.resolve_expr(scope, a));
                         let rhs = Box::new(self.resolve_expr(scope, b));
-                        return ExprKind::Dot { lhs, rhs };
+                        return ExprKind::VecProduct { op, lhs, rhs };
                     }
                     [_, _] => {
                         let param = args.iter().find_map(|a| a.name.as_ref()).expect("one is named");
                         Diagnostic::error(
                             Code::UnknownArgument,
-                            format!("`dot` has no parameter `{}`", param.name),
+                            format!("`{name}` has no parameter `{}`", param.name),
                             param.span,
-                            "write `dot(a, b)`, with no names",
+                            format!("write `{name}(a, b)`, with no names"),
                         )
                     }
                     _ => Diagnostic::error(
                         Code::MissingArgument,
-                        format!("`dot` takes two arguments, but this gives it {}", args.len()),
+                        format!("`{name}` takes two arguments, but this gives it {}", args.len()),
                         span,
-                        "expected `dot(a, b)`",
+                        format!("expected `{name}(a, b)`"),
                     ),
                 };
                 self.resolve_args_for_errors(scope, args);
@@ -4764,6 +4766,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 guard: Guard::Checked, ..
             } => "this can saturate, but not wrap",
             ExprKind::Binary { .. } | ExprKind::Div { .. } | ExprKind::As { .. } => "this already saturates or wraps",
+            ExprKind::VecProduct { .. } => "`dot` and `cross` can fail, but don't saturate",
             _ => "not an operation that can fail",
         };
         ExprKind::Error(
@@ -4921,8 +4924,8 @@ impl TestState {
 enum Intrinsic {
     /// `abs(x)`.
     Abs,
-    /// `dot(a, b)`.
-    Dot,
+    /// `dot(a, b)` or `cross(a, b)`.
+    VecProduct(VecProduct),
     /// `saturate(e)`: `e`'s outermost operation saturates.
     Saturate,
     /// `wrap(e)`: `e`'s outermost `+` or `-` wraps.

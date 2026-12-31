@@ -1,5 +1,5 @@
 // The interpreter may yield between any two of its ops. So when another job can restart the
-// program, interpreter code (`dp * dp`, `/` by a `dp`, `dot`) can't run between a job's
+// program, interpreter code (`dp * dp`, `/` by a `dp`, `dot`, `cross`) can't run between a job's
 // committed action and its save, nor in a sub called there: the restart would resume the job
 // from its last save and run the action again. Before the action, or in the next state, it can.
 // expect-error: error[E0922]: `dp * dp` after a committed action in `FIRE`

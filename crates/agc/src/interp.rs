@@ -32,6 +32,13 @@ pub mod cost {
     /// products' sum overflowing and then the whole sum, through OVERFLOW and SETOVF2), and 2 for
     /// OVERFLOW's two `CAF ZERO`s, which no measured case may take.
     pub const DOT: u64 = 301 + 2;
+    /// The dearest measured, 510 (costs.rs: both vectors in switched erasable, z and y
+    /// overflowing, through OVERFLWZ, OVERFLWY and SETOVF2; no case can overflow all three), and
+    /// 2 for OVERFLOW's `CAF ZERO`, once in each overflowing component, which no measured case
+    /// may take.
+    pub const VXV: u64 = 510 + 2;
+    /// `STORE` in `vector` mode: its three `dp`s, 18 more than one.
+    pub const VSTORE: u64 = 69 + 18;
 }
 
 /// MPAC's first three words. A `dp` in MPAC is the first two; the third is what lies below it.
@@ -238,7 +245,13 @@ pub fn vxv(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Cross {
     };
     // A difference into mpac[at], +1 with DAS, through OVERFLWY, OVERFLWZ or OVERFLOW.
     let mut das_at = |mpac: &mut [Word; 7], addend: DoubleWord, at: usize| {
-        let das = machine::das(machine::dca(addend), DoubleWord { hi: mpac[at], lo: mpac[at + 1] });
+        let das = machine::das(
+            machine::dca(addend),
+            DoubleWord {
+                hi: mpac[at],
+                lo: mpac[at + 1],
+            },
+        );
         (mpac[at], mpac[at + 1]) = (das.stored.hi, das.stored.lo);
         if das.a != Register::ZERO
             && let Some(set) = overflow(das.a, mpac, at)
@@ -790,7 +803,10 @@ mod tests {
                 continue;
             }
             if got.overflow() {
-                assert!(exact.iter().any(|e| e.abs() >= limit - slack), "{m:?} x {k:?}: {exact:?} fits but OVFIND");
+                assert!(
+                    exact.iter().any(|e| e.abs() >= limit - slack),
+                    "{m:?} x {k:?}: {exact:?} fits but OVFIND"
+                );
                 continue;
             }
             for (c, e) in exact.iter().enumerate() {
@@ -798,7 +814,10 @@ mod tests {
                 worst = worst.max((e - q).abs());
             }
         }
-        assert!(overflows > 1000 && worst <= CROSS_ERROR.into(), "{overflows} overflows, worst {worst}");
+        assert!(
+            overflows > 1000 && worst <= CROSS_ERROR.into(),
+            "{overflows} overflows, worst {worst}"
+        );
     }
 
     /// DDV's quotient of agreeing words, as DLOAD leaves them, against the exact one truncated

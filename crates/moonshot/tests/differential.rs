@@ -11,8 +11,9 @@
 //! every program there each time, so a failure found by a sweep stays found. A saved program
 //! states the model's answer: if the model is what's wrong, fix it and save the program again.
 //!
-//! `dot_programs_match_the_model` does the same for `dot` of random vectors, which the generator
-//! doesn't make, against `agc::interp::dot`.
+//! `dot_programs_match_the_model` and `cross_programs_match_the_model` do the same for `dot` and
+//! `cross` of random vectors, which the generator doesn't make, against `agc::interp::dot` and
+//! `agc::interp::vxv`.
 
 mod common;
 
@@ -139,7 +140,7 @@ fn check_seed(seed: u64) -> Result<(), String> {
         })
 }
 
-/// How many `dot` programs `cargo test` runs; `MOONSHOT_DOT_PROGRAMS` runs more, from
+/// How many `dot` and `cross` programs `cargo test` runs; `MOONSHOT_DOT_PROGRAMS` runs more, from
 /// `MOONSHOT_SEED`.
 const DOT_PROGRAMS: u64 = 12;
 const DOT_PROGRAMS_ENV: &str = "MOONSHOT_DOT_PROGRAMS";
@@ -149,13 +150,39 @@ const DOT_PROGRAMS_ENV: &str = "MOONSHOT_DOT_PROGRAMS";
 /// and otherwise the largest `dp` of OVFIND's sign and an overflow alarm.
 #[test]
 fn dot_programs_match_the_model() {
+    vec_programs_match_the_model(VecProduct::Dot);
+}
+
+/// `cross(a, b)` of random vectors, as for `dot`, against `agc::interp::vxv`: the components
+/// `VXV` leaves, each made to agree in sign, with an overflow alarm when it sets OVFIND.
+#[test]
+fn cross_programs_match_the_model() {
+    vec_programs_match_the_model(VecProduct::Cross);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VecProduct {
+    Dot,
+    Cross,
+}
+
+impl VecProduct {
+    fn name(self) -> &'static str {
+        match self {
+            VecProduct::Dot => "dot",
+            VecProduct::Cross => "cross",
+        }
+    }
+}
+
+fn vec_programs_match_the_model(op: VecProduct) {
     let first = env_u64(SEED_ENV, 0);
     let count = env_u64(DOT_PROGRAMS_ENV, DOT_PROGRAMS);
     let failures: Vec<String> = (first..first + count)
         .filter_map(|seed| {
-            let name = format!("dot_seed_{seed}");
+            let name = format!("{}_seed_{seed}", op.name());
             let relative = format!("{SAVED}/{name}.moon");
-            let source = dot_program(seed);
+            let source = vec_program(op, seed);
             common::check_program(&name, &relative, &source).err().map(|e| {
                 let path = Path::new(REPO_ROOT).join(&relative);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -167,11 +194,23 @@ fn dot_programs_match_the_model() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// A program of `dot` cases, one result in each pair of test words.
-fn dot_program(seed: u64) -> String {
+/// A program of `dot` or `cross` cases, each result's `dp`s in the test words: eight `dot`s, or
+/// two `cross`es.
+fn vec_program(op: VecProduct, seed: u64) -> String {
     let mut rng = Rng::new(seed);
     let (mut lets, mut stores, mut expects, mut faults) = (String::new(), String::new(), String::new(), Vec::new());
-    for case in 0..TEST_WORDS / 2 {
+    let mut expect = |slot: usize, d: Fixed| {
+        let Words::Double(DoubleWord { hi, lo }) = d.words() else {
+            unreachable!()
+        };
+        writeln!(expects, "// expect: TESTW{slot} = {}", hi.as_i16()).unwrap();
+        writeln!(expects, "// expect: TESTW{} = {}", slot + 1, lo.as_i16()).unwrap();
+    };
+    let width = match op {
+        VecProduct::Dot => 2,
+        VecProduct::Cross => 6,
+    };
+    for case in 0..TEST_WORDS / width {
         let (a, b) = (dot_vector(&mut rng), dot_vector(&mut rng));
         let words = |v: &[Fixed; 3]| {
             v.map(|c| match c.widen(Ty::dp(c.ty().scale)).words() {
@@ -179,31 +218,38 @@ fn dot_program(seed: u64) -> String {
                 Words::Single(_) => unreachable!(),
             })
         };
-        let dot = interp::dot(words(&a), words(&b));
         let ty = Ty::dp(Scale::product(a[0].ty().scale, b[0].ty().scale));
-        let result = if dot.overflow() {
-            faults.push(compiler::alarm::Check::from(Fault::Overflow).code());
-            Fixed::limit(ty, dot.ovfind.is_negative())
-        } else {
-            Fixed::from_double(ty.scale, dot.mpac.double())
-        };
-        let Words::Double(DoubleWord { hi, lo }) = result.words() else {
-            unreachable!()
-        };
+        let slot = width * case;
+        match op {
+            VecProduct::Dot => {
+                let dot = interp::dot(words(&a), words(&b));
+                let result = if dot.overflow() {
+                    faults.push(compiler::alarm::Check::from(Fault::Overflow).code());
+                    Fixed::limit(ty, dot.ovfind.is_negative())
+                } else {
+                    Fixed::from_double(ty.scale, dot.mpac.double())
+                };
+                expect(slot, result);
+                writeln!(stores, "        $tests::set_raw(slot: {slot}, value: dot(a{case}, b{case}));").unwrap();
+            }
+            VecProduct::Cross => {
+                let cross = interp::vxv(words(&a), words(&b));
+                if cross.overflow() {
+                    faults.push(compiler::alarm::Check::from(Fault::Overflow).code());
+                }
+                writeln!(stores, "        let c{case} = cross(a{case}, b{case});").unwrap();
+                for (i, at) in (0..3).zip((slot..).step_by(2)) {
+                    expect(at, Fixed::from_double(ty.scale, cross.component(i)));
+                    writeln!(stores, "        $tests::set_raw(slot: {at}, value: c{case}[{i}]);").unwrap();
+                }
+            }
+        }
         for (name, v) in [("a", &a), ("b", &b)] {
             let lanes: Vec<String> = v.iter().map(|c| decimal(c.units(), c.ty().unit_exponent())).collect();
             writeln!(lets, "        let {name}{case}: vec<{}> = [{}];", v[0].ty(), lanes.join(", ")).unwrap();
         }
-        writeln!(
-            stores,
-            "        $tests::set_raw(slot: {}, value: dot(a{case}, b{case}));",
-            2 * case
-        )
-        .unwrap();
-        writeln!(expects, "// expect: TESTW{} = {}", 2 * case, hi.as_i16()).unwrap();
-        writeln!(expects, "// expect: TESTW{} = {}", 2 * case + 1, lo.as_i16()).unwrap();
     }
-    let mut text = format!("// dot_programs_match_the_model, seed {seed}.\n");
+    let mut text = format!("// {}_programs_match_the_model, seed {seed}.\n", op.name());
     let failreg = match *faults.as_slice() {
         [] => vec![],
         [first] => vec![first],
@@ -222,7 +268,7 @@ fn dot_program(seed: u64) -> String {
     text
 }
 
-/// A vector for `dot`: `sp` or `dp`, at a scale from B-6 to B14, its components of any size,
+/// A vector for `dot` or `cross`: `sp` or `dp`, at a scale from B-6 to B14, its components of any size,
 /// near the largest or with a random number of bits, so some sums overflow.
 fn dot_vector(rng: &mut Rng) -> [Fixed; 3] {
     let scale = Scale::new(rng.range(-6, 14) as i16);

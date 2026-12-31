@@ -1022,6 +1022,80 @@ fn interpretive(g: &mut Gen) {
             );
         }
     }
+    // VXV's paths: DMPSUB's for each product, and each component's difference overflowing
+    // (OVERFLWZ, OVERFLWY, and ENDVXV's SETOVF for x), one at a time and two together (three
+    // can't: each needs its products of opposite signs, and the six signs can't all be so).
+    let crosses: [(&'static str, [Dp; 3], [Dp; 3]); 8] = [
+        ("zero", [(0, 0); 3], [(0, 0); 3]),
+        (
+            "small",
+            [(1000, 1000), (2000, 2000), (-3000, -3000)],
+            [(4000, 4000), (-5000, -5000), (6000, 6000)],
+        ),
+        ("z over", [(12000, 0), (-12000, 0), (0, 0)], [(12000, 0), (12000, 0), (0, 0)]),
+        ("y over", [(12000, 0), (0, 0), (12000, 0)], [(-12000, 0), (0, 0), (12000, 0)]),
+        ("x over", [(0, 0), (12000, 0), (12000, 0)], [(0, 0), (-12000, 0), (12000, 0)]),
+        (
+            "z y over",
+            [(16000, 0), (-16000, 0), (16000, 0)],
+            [(16000, 0), (16000, 0), (-16000, 0)],
+        ),
+        (
+            "z x over -",
+            [(16000, 16000), (-16000, -16000), (16000, 16000)],
+            [(-16000, -16000), (-16000, -16000), (-16000, -16000)],
+        ),
+        (
+            "y x over",
+            [(16000, 0), (16000, 0), (16000, 0)],
+            [(16000, 0), (16000, 0), (-16000, 0)],
+        ),
+    ];
+    for (case, a, b) in crosses {
+        g.quiet();
+        g.room(40);
+        for (k, (a, b)) in a.into_iter().zip(b).enumerate() {
+            g.al(a);
+            g.op("DXCH", &format!("IVX +{}D", 2 * k));
+            g.al(b);
+            g.op("DXCH", &format!("IVY +{}D", 2 * k));
+        }
+        g.op("TC", Symbol::Intpret.name());
+        for line in ["VLOAD", "IVX", "STORE\tISVX", "VLOAD", "IVY", "STORE\tISVY", "EXIT"] {
+            g.op("", line);
+        }
+        let vector = |g: &mut Gen, v: [Dp; 3]| {
+            let words: Vec<String> = v.iter().map(|(hi, lo)| format!("DEC\t{hi}\n\t\tDEC\t{lo}")).collect();
+            g.constant(words.join("\n\t\t"))
+        };
+        for place in ["e e", "s s", "f f"] {
+            // The constants after the room for them, in the bank of the code that reads them.
+            g.room(40);
+            let (x, y, out) = match place {
+                "e e" => ("IVX".to_string(), "IVY".to_string(), "IVOUT"),
+                "s s" => ("ISVX".to_string(), "ISVY".to_string(), "ISVOUT"),
+                _ => (vector(g, a), vector(g, b), "ISVOUT"),
+            };
+            let (x, y) = (x.as_str(), y.as_str());
+            let variant: &'static str = Box::leak(format!("{case}, {place}").into_boxed_str());
+            g.region(
+                &["VLOAD", "VSTORE"],
+                variant,
+                &["VLOAD".into(), x.into(), format!("STORE\t{out}"), "EXIT".into()],
+            );
+            g.region(
+                &["VLOAD", "VXV", "VSTORE"],
+                variant,
+                &[
+                    "VLOAD\tVXV".into(),
+                    x.into(),
+                    y.into(),
+                    format!("STORE\t{out}"),
+                    "EXIT".into(),
+                ],
+            );
+        }
+    }
 }
 
 /// When MAIN, the first row, interprets, its slot has the interpreter's work area; the others' are
@@ -1060,6 +1134,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         ("IOUT", 2),
         ("IVX", 6),
         ("IVY", 6),
+        ("IVOUT", 6),
         ("WDUE", 2),
         ("WARM", 1),
         ("WENT", 1),
@@ -1137,7 +1212,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         .replace("{job_words}", &words)
         .replace(
             "{data}",
-            "\n\t\tSETLOC\t2000\nISA\t\tERASE\t+1\nISB\t\tERASE\t+1\nISOUT\t\tERASE\t+1\nISVX\t\tERASE\t+5\nISVY\t\tERASE\t+5\n",
+            "\n\t\tSETLOC\t2000\nISA\t\tERASE\t+1\nISB\t\tERASE\t+1\nISOUT\t\tERASE\t+1\nISVX\t\tERASE\t+5\nISVY\t\tERASE\t+5\nISVOUT\t\tERASE\t+5\n",
         )
         .replace("{job_tables}", &tables)
         .replace("{code}", &g.code);
@@ -1229,6 +1304,8 @@ fn model(probe: Probe) -> Model {
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
         // DOT's dearest path is the dearest case's, plus what it could take that none does.
         Probe::Region(ops) if ops.contains(&"DOT") => Model::Bound,
+        // VXV's likewise.
+        Probe::Region(ops) if ops.contains(&"VXV") => Model::Bound,
         _ => Model::Fixed,
     }
 }
@@ -1419,6 +1496,8 @@ fn declared(probe: Probe) -> Cost {
                 "STORE" => agc::interp::cost::STORE,
                 "VLOAD" => agc::interp::cost::VLOAD,
                 "DOT" => agc::interp::cost::DOT,
+                "VXV" => agc::interp::cost::VXV,
+                "VSTORE" => agc::interp::cost::VSTORE,
                 _ => unreachable!("{op}"),
             })
             .sum();

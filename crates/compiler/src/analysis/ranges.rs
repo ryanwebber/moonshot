@@ -29,7 +29,7 @@ use syntax::{
 
 use crate::{
     alarm::Check,
-    hir::{ArithOp, CmpOp, Guard},
+    hir::{ArithOp, CmpOp, Guard, VecProduct},
     mir::{
         AsmOperand, BlockId, Body, BodyId, Cond, Const, InPlace, Mir, Operand, Place, Rvalue, SlotId, SlotKind, Stmt, Terminator,
     },
@@ -516,8 +516,9 @@ impl<'a> Analysis<'a> {
                 Interval::of(products).expect("there are corners")
             }
             // Each component is known by its type. DOT overflows if the first two products' sum
-            // does, or the whole sum: the check is proven only when neither can.
-            Rvalue::Dot { l, r } => {
+            // does, or the whole sum: the check is proven only when neither can. VXV overflows if
+            // a component's difference of two products does.
+            Rvalue::VecProduct { op, l, r } => {
                 let lane = |op: Operand| {
                     let ty = match op {
                         Operand::Slot(s) => self.ty(s),
@@ -540,6 +541,19 @@ impl<'a> Analysis<'a> {
                     lo: product.lo - 1,
                     hi: product.hi + 1,
                 };
+                if op == VecProduct::Cross {
+                    let difference = Interval {
+                        lo: product.lo - product.hi,
+                        hi: product.hi - product.lo,
+                    };
+                    let Ty::Vec(lane) = self.types.get(dst) else {
+                        unreachable!("the MIR verifier checked this is a vec")
+                    };
+                    let lane = self.types.get(lane).num().expect("a vec's lanes are numbers");
+                    found(Check::Overflow, Guard::Checked, fits(difference, lane));
+                    // Nothing follows a vec.
+                    return full;
+                }
                 let times = |n: i64| Interval {
                     lo: n * product.lo,
                     hi: n * product.hi,
@@ -842,7 +856,7 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
     match *rv {
         Rvalue::Binary { mode, .. } => mode.guard().map(|g| (Check::Overflow, g)).into_iter().collect(),
         Rvalue::Div { guard, .. } => vec![(Check::DivideByZero, guard), (Check::Quotient, guard)],
-        Rvalue::Dot { .. } => vec![(Check::Overflow, Guard::Checked)],
+        Rvalue::VecProduct { .. } => vec![(Check::Overflow, Guard::Checked)],
         Rvalue::Convert { guard, .. } => guard.map(|g| (Check::Narrowing, g)).into_iter().collect(),
         Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } | Rvalue::Now | Rvalue::Global(_) => Vec::new(),
     }

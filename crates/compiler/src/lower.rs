@@ -37,7 +37,7 @@ use crate::{
         roots::{Context, Reached, Roots, Writer},
         yields::Yields,
     },
-    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, SiteIdx, TaskId},
+    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, SiteIdx, TaskId, VecProduct},
     lir::{
         self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Interpretive, Item, Job, Label, Lir, LirBody,
         Operand, ProgramRow, Region, Requested, ResumeTable, Row, SlotRef, SlotUse, Staging, TaskRow,
@@ -1716,7 +1716,16 @@ impl<'a> Lowerer<'a> {
                 }
             }
             Rvalue::Mul { l, r } => self.mul(l, r, &to, span),
-            Rvalue::Dot { l, r } => self.dot(l, r, proven(Check::Overflow), &to, span),
+            Rvalue::VecProduct {
+                op: VecProduct::Dot,
+                l,
+                r,
+            } => self.dot(l, r, proven(Check::Overflow), &to, span),
+            Rvalue::VecProduct {
+                op: VecProduct::Cross,
+                l,
+                r,
+            } => self.cross(l, r, proven(Check::Overflow), &to, span),
             Rvalue::Div { l, r, guard } => {
                 let quotient = self.ty(&dst.operand()).num().expect("a quotient is a number");
                 let proven = Tests {
@@ -1964,6 +1973,41 @@ impl<'a> Lowerer<'a> {
         self.emit(Op::Caf, zero, span);
         self.emit(Op::Xch, ovfind, span);
         self.limit(Guard::Checked, Check::Overflow, dst, true, span);
+        self.place(done);
+    }
+
+    /// `cross(l, r)` on the interpreter: `VLOAD l`, `VXV r`, `STORE` (vector), then `AGREE` on each
+    /// component, as a difference's words need not agree. `VXV` sets OVFIND when a component
+    /// overflows, and leaves that component the exact difference less one (`agc::interp::vxv`):
+    /// the check, unless `proven`, fails, and the result under continue is what `VXV` left.
+    fn cross(&mut self, l: &mir::Operand, r: &mir::Operand, proven: bool, dst: &Operand, span: Span) {
+        let l = self.interpretive_vec(l, 0, span);
+        let r = self.interpretive_vec(r, 6, span);
+        let own = matches!(dst, Operand::Slot(at) if at.instance == self.instance);
+        let to = if own { dst.clone() } else { self.scratch(12, 18) };
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Intpret), span);
+        self.items.push(Item::Interp(Region {
+            ops: vec![Interpretive::Vload(l), Interpretive::Vxv(r), Interpretive::Vstore(to.clone())],
+        }));
+        for word in [0, 2, 4] {
+            self.emit(Op::Dca, at(&to, word), span);
+            self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
+            self.emit(Op::Dxch, at(dst, word), span);
+        }
+        if proven {
+            return;
+        }
+        let (over, done) = (self.local(), self.local());
+        let ovfind = Operand::Runtime(Symbol::Ovfind);
+        self.emit(Op::Ccs, ovfind.clone(), span);
+        self.emit(Op::Tcf, Operand::Label(over), span);
+        self.emit(Op::Tcf, Operand::Label(done), span);
+        self.emit(Op::Tcf, Operand::Label(over), span);
+        self.place(over);
+        let zero = self.zero();
+        self.emit(Op::Caf, zero, span);
+        self.emit(Op::Ts, ovfind, span);
+        self.fail(Check::Overflow, span);
         self.place(done);
     }
 

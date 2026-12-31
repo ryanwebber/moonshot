@@ -65,8 +65,8 @@ pub fn step(op: &Interpretive, mode: Option<Mode>) -> (Step, Option<Mode>) {
         Interpretive::Dload(_) | Interpretive::Dmp(_) | Interpretive::Ddv(_) | Interpretive::Dot(_) => {
             (Step::Keep, Some(Mode::Double))
         }
-        Interpretive::Vload(_) => (Step::Keep, Some(Mode::Vector)),
-        Interpretive::Store(_) => (Step::Keep, mode),
+        Interpretive::Vload(_) | Interpretive::Vxv(_) => (Step::Keep, Some(Mode::Vector)),
+        Interpretive::Store(_) | Interpretive::Vstore(_) => (Step::Keep, mode),
     }
 }
 

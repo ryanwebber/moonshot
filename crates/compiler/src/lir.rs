@@ -542,8 +542,13 @@ pub enum Interpretive {
     /// `DOT`: the vector in MPAC dotted with a `vec<dp>` (`agc::interp::dot`), `dp` mode. A sum
     /// that overflows sets OVFIND.
     Dot(Operand),
-    /// `STORE`: MPAC into erasable, as its mode says: a `dp` or a vector.
+    /// `VXV`: the vector in MPAC crossed with a `vec<dp>` (`agc::interp::vxv`), `vector` mode. A
+    /// component that overflows sets OVFIND.
+    Vxv(Operand),
+    /// `STORE` in `dp` mode: MPAC's `dp` into erasable.
     Store(Operand),
+    /// `STORE` in `vector` mode: MPAC's vector into erasable, dearer than a `dp`'s.
+    Vstore(Operand),
 }
 
 impl Interpretive {
@@ -555,14 +560,16 @@ impl Interpretive {
             | Interpretive::Ddv(x)
             | Interpretive::Vload(x)
             | Interpretive::Dot(x)
-            | Interpretive::Store(x) => x,
+            | Interpretive::Vxv(x)
+            | Interpretive::Store(x)
+            | Interpretive::Vstore(x) => x,
         }
     }
 
     /// Whether the op writes its operand rather than reading it.
     #[must_use]
     pub fn stores(&self) -> bool {
-        matches!(self, Interpretive::Store(_))
+        matches!(self, Interpretive::Store(_) | Interpretive::Vstore(_))
     }
 
     /// The op as the assembly names it.
@@ -574,7 +581,8 @@ impl Interpretive {
             Interpretive::Ddv(_) => "DDV",
             Interpretive::Vload(_) => "VLOAD",
             Interpretive::Dot(_) => "DOT",
-            Interpretive::Store(_) => "STORE",
+            Interpretive::Vxv(_) => "VXV",
+            Interpretive::Store(_) | Interpretive::Vstore(_) => "STORE",
         }
     }
 
@@ -588,7 +596,9 @@ impl Interpretive {
             Interpretive::Ddv(_) => cost::DDV,
             Interpretive::Vload(_) => cost::VLOAD,
             Interpretive::Dot(_) => cost::DOT,
+            Interpretive::Vxv(_) => cost::VXV,
             Interpretive::Store(_) => cost::STORE,
+            Interpretive::Vstore(_) => cost::VSTORE,
         }
     }
 }

@@ -10,7 +10,7 @@
 //!   while the outputs are unsafe;
 //! - it has no `wait`, no action (a `once` call or a plain `@asm`, which only a `commit` makes)
 //!   and no check that can fail (E0916). A `requires` and `goto … else` are allowed: the check is
-//!   a branch, not a failure. Nor does it run on the interpreter (`dp * dp`, `/` by a `dp`, `dot`), which may yield
+//!   a branch, not a failure. Nor does it run on the interpreter (`dp * dp`, `/` by a `dp`, `dot`, `cross`), which may yield
 //!   between any two ops.
 //!
 //! A task in an abort program has none of these rules: it can't command an output (E0909 keeps

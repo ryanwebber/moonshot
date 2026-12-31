@@ -1307,10 +1307,10 @@ impl Builder<'_> {
                 let r = self.value(rhs);
                 Rvalue::Mul { l, r }
             }
-            ExprKind::Dot { lhs, rhs } => {
+            ExprKind::VecProduct { op, lhs, rhs } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);
-                Rvalue::Dot { l, r }
+                Rvalue::VecProduct { op: *op, l, r }
             }
             ExprKind::Div { lhs, rhs, guard } => {
                 let l = self.value(lhs);
@@ -1404,10 +1404,13 @@ impl Builder<'_> {
             }
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
-        // Arithmetic on a `vec` is on each component: a copy, or a read of a `var`, is of the whole.
-        // So a `vec<dp>` times a `dp` truncates each component (DMP), where VXSC would round them.
+        // Arithmetic on a `vec` is on each component: a copy, a read of a `var` or a cross product
+        // is of the whole. So a `vec<dp>` times a `dp` truncates each component (DMP), where VXSC
+        // would round them.
         match self.types.get(e.ty) {
-            Ty::Vec(c) if !matches!(rv, Rvalue::Use(_) | Rvalue::Global(_)) => self.per_component(dst, c, &rv, span),
+            Ty::Vec(c) if !matches!(rv, Rvalue::Use(_) | Rvalue::Global(_) | Rvalue::VecProduct { .. }) => {
+                self.per_component(dst, c, &rv, span);
+            }
             _ => self.push(Stmt::Assign { dst, rv, span }),
         }
     }

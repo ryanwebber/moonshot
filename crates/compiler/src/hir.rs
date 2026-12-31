@@ -754,8 +754,10 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
-    /// `dot(a, b)` of two `vec<dp>`s: a `dp` at the sum of their scales.
-    Dot {
+    /// `dot(a, b)` of two `vec<dp>`s, a `dp`, or `cross(a, b)`, a `vec<dp>`: at the sum of
+    /// their scales.
+    VecProduct {
+        op: VecProduct,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
@@ -956,6 +958,26 @@ pub enum UnOp {
     Abs,
     /// `not b`, on a `bool`.
     Not,
+}
+
+/// A product of two `vec`s, on the interpreter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VecProduct {
+    /// `dot(a, b)`: `DOT`, a `dp`.
+    Dot,
+    /// `cross(a, b)`: `VXV`, a `vec`.
+    Cross,
+}
+
+impl VecProduct {
+    /// The intrinsic's name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            VecProduct::Dot => "dot",
+            VecProduct::Cross => "cross",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1505,8 +1527,9 @@ impl Dumper<'_> {
                 self.infix(lhs, op.symbol(), rhs);
             }
             ExprKind::Mul { lhs, rhs } => self.infix(lhs, "*", rhs),
-            ExprKind::Dot { lhs, rhs } => {
-                self.out.push_str("dot(");
+            ExprKind::VecProduct { op, lhs, rhs } => {
+                self.out.push_str(op.name());
+                self.out.push('(');
                 self.expr(lhs);
                 self.out.push_str(", ");
                 self.expr(rhs);
@@ -2169,12 +2192,12 @@ impl Verifier<'_> {
                 }
                 both(lhs, rhs)
             }
-            ExprKind::Dot { lhs, rhs } => {
+            ExprKind::VecProduct { op, lhs, rhs } => {
                 let ((a, va), (b, vb)) = (lanes(lhs)?, lanes(rhs)?);
                 let double = a.precision == Precision::Double && b.precision == Precision::Double;
                 let want = agc::arith::Ty::dp(Scale::product(a.scale, b.scale));
-                if !(va && vb && double) || self.lanes(e.ty) != Some((want, false)) {
-                    return Err("`dot` has the wrong types".to_string());
+                if !(va && vb && double) || self.lanes(e.ty) != Some((want, *op == VecProduct::Cross)) {
+                    return Err(format!("`{}` has the wrong types", op.name()));
                 }
                 both(lhs, rhs)
             }

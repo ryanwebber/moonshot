@@ -20,7 +20,7 @@ use syntax::{
 use crate::{
     alarm::{AlarmCode, Check},
     effect::Effect,
-    hir::{self, ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, RuntimeState, TestEnd, num_text},
+    hir::{self, ArithMode, ArithOp, CmpOp, FnId, FnKind, Guard, RuntimeState, TestEnd, VecProduct, num_text},
     symbol::{Interner, Symbol},
     types::{EnumId, Num, OptionLayout, Ty, TyId, Types, VariantIdx},
     verify::{VerifyError, Where},
@@ -209,8 +209,12 @@ impl Body {
                 ..
             } if double(r) => Some("`/` by a `dp`"),
             Stmt::Assign {
-                rv: Rvalue::Dot { .. }, ..
-            } => Some("`dot`"),
+                rv: Rvalue::VecProduct { op, .. },
+                ..
+            } => Some(match op {
+                VecProduct::Dot => "`dot`",
+                VecProduct::Cross => "`cross`",
+            }),
             _ => None,
         }
     }
@@ -546,10 +550,13 @@ pub enum Rvalue {
         l: Operand,
         r: Operand,
     },
-    /// `dot(l, r)` of two `vec<dp>`s: a `dp` at the sum of the scales, on the interpreter, whose
-    /// `DOT` truncates each product. It overflows if the sum of the first two components' products
-    /// does, or the whole sum: the overflow check is both.
-    Dot {
+    /// `dot(l, r)` or `cross(l, r)` of two `vec<dp>`s, at the sum of the scales, on the
+    /// interpreter. `dot` is a `dp`, whose `DOT` truncates each product; it overflows if the sum
+    /// of the first two components' products does, or the whole sum: the overflow check is both.
+    /// `cross` is a `vec<dp>`, whose `VXV` truncates each component's two products and overflows
+    /// if a component's difference of them does.
+    VecProduct {
+        op: VecProduct,
         l: Operand,
         r: Operand,
     },
@@ -590,7 +597,7 @@ impl Rvalue {
                 r: f(r),
             },
             Rvalue::Mul { l, r } => Rvalue::Mul { l: f(l), r: f(r) },
-            Rvalue::Dot { l, r } => Rvalue::Dot { l: f(l), r: f(r) },
+            Rvalue::VecProduct { op, l, r } => Rvalue::VecProduct { op, l: f(l), r: f(r) },
             Rvalue::Div { l, r, guard } => Rvalue::Div { l: f(l), r: f(r), guard },
             Rvalue::Convert { value, guard } => Rvalue::Convert { value: f(value), guard },
         }
@@ -960,8 +967,9 @@ impl Mir {
                     operand_text(l, Some(names)),
                     operand_text(r, Some(names))
                 ),
-                Rvalue::Dot { l, r } => format!(
-                    "{dst} = dot {}, {}",
+                Rvalue::VecProduct { op, l, r } => format!(
+                    "{dst} = {} {}, {}",
+                    op.name(),
                     operand_text(l, Some(names)),
                     operand_text(r, Some(names))
                 ),
@@ -1388,7 +1396,7 @@ impl BodyVerifier<'_> {
                     return Err(format!("the product into {dst} isn't a dp at B{scale}"));
                 }
             }
-            Rvalue::Dot { l, r } => {
+            Rvalue::VecProduct { op, l, r } => {
                 let lane = |op: &Operand| {
                     match self.operand(op)? {
                         Ty::Vec(lane) => self.types.get(lane).num().filter(|t| t.precision == Precision::Double),
@@ -1398,11 +1406,13 @@ impl BodyVerifier<'_> {
                 };
                 let (a, b) = (lane(l)?, lane(r)?);
                 let scale = i32::from(a.scale.exponent()) + i32::from(b.scale.exponent());
-                if want
-                    .num()
-                    .is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale)
-                {
-                    return Err(format!("the dot product into {dst} isn't a dp at B{scale}"));
+                let result = match (op, want) {
+                    (VecProduct::Dot, want) => want.num(),
+                    (VecProduct::Cross, Ty::Vec(lane)) => self.types.get(lane).num(),
+                    (VecProduct::Cross, _) => None,
+                };
+                if result.is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale) {
+                    return Err(format!("the {} product into {dst} has the wrong type", op.name()));
                 }
             }
             Rvalue::Div { l, r, .. } => {
