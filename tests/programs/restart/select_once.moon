@@ -2,8 +2,10 @@
 // COUNTER selects P64 while KEEP sleeps, and the save stops COUNTER (itself), disarms TICK, starts
 // LATE and arms TOCK at now, and KEEP, in both, goes on. A restart anywhere redoes the save from
 // the top, SELECTP included, which leaves what the first try left, so KEEP starts once, LATE runs
-// once, COUNTER never runs again and TICK not once more. Each restart point is mid-save: the
-// select staged, SELECTP at a job row, at the stop of COUNTER, at a later row, and at the tasks.
+// once, COUNTER never runs again and TICK not once more. The restart points: the select staged,
+// SELECTP's merge and its SELTODO write (mid-save), and then the steps CHANJOB does after the save,
+// which a restart goes on with: a row's step, the stop of COUNTER, the disarm of TICK, and between
+// two steps.
 // expect: TESTW0 = 1
 // expect: TESTW2 = 50
 // expect: TESTW3 = 1
@@ -12,11 +14,12 @@
 // expect: SELPROG = 2
 // expect: MODREG = 64
 // restart-at: SELECTP, hit 2
-// restart-at: SELJROW, hit 6, after 3 cycles
-// restart-at: SELJSTOP, hit 2, after 2 cycles
-// restart-at: SELJNEXT, hit 6
-// restart-at: SELTROW, hit 3, after 3 cycles
-// restart-at: SELTSTOP, hit 2, after 2 cycles
+// restart-at: SELMWORD, hit 2, after 3 cycles
+// restart-at: SELTWORD, hit 2, after 2 cycles
+// restart-at: SELDO, hit 3, after 3 cycles
+// restart-at: SELDJOFF, hit 1, after 2 cycles
+// restart-at: SELDTOFF, hit 1, after 2 cycles
+// restart-at: CHJSTEP, hit 2
 
 type Starts = int in 0 .. 10;
 

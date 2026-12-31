@@ -224,6 +224,8 @@ fn assembly() {
             JSAVE		ERASE	+1D
             JCOUNT		ERASE
             SLOT0001	ERASE	+5D		# MAIN'S SLOT
+            SELTODO		ERASE		# ROWS A SELECT HAS STILL TO STEP
+            SELSTOP		ERASE		# ROWS TO STOP FIRST
 
             FRAMES		ERASE	+5D		# EVERY WORKSPACE: 6 WORDS
 
@@ -260,6 +262,8 @@ fn assembly() {
             PROGABT		DEC	0		# PROGRAM ROW 0: P00
             JOBPRGS		OCT	00000		# ROW 1
             TASKPRGS	EQUALS
+            SELALL		OCT	00000
+            LISTED		OCT	00000		# PROGRAM ROW 0, WORD 0
             TASKPER		EQUALS
 
             # ...

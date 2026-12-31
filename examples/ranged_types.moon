@@ -14,9 +14,9 @@
 //     Checks remaining: 1 (4 removed)
 //       examples/ranged_types.moon:56:12 in change_unranged: overflow in `to - from` (alarm 03001)
 //         it can be -1023.9375..1023.9375, and `sp<B9>` holds -511.96875..511.96875
-//     Erasable: 41 of 605 words, 57 before overlay (−28%): 12 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
+//     Erasable: 43 of 595 words, 59 before overlay (−27%): 12 in workspaces, 12 for the scheduler, 0 for vars and their working copies, 19 for tests
 //       MAIN: 21 words: 12 in workspaces (states 7 of 7, subs 5 of 21), 9 for the scheduler, 0 for working copies
-//     Fixed: 179 of 28491 words of code, in 1 bank (05 179); 10 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 179 of 28300 words of code, in 1 bank (05 179); 12 in bank 03 for the tables, 38 in bank 02
 //       bank 05: 179 of 1023: the fresh start 1, MAIN 168 (2 states, 5 subs), constants 9, CADRs 1
 //
 // Among the four it removed is the same subtraction in `change`, on rates the crew could

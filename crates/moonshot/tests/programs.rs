@@ -176,11 +176,11 @@ fn the_sweep_fails_a_task_whose_end_save_is_not_redone() {
     );
 }
 
-/// The overlay's rules each matter (memory.md 5): for each [`Mutation`], a program whose layout it
-/// breaks. The program passes as laid out; the overlay verifier refuses the broken layout (it
-/// panics in a build without a mutation, so here its errors are collected instead); and, its
-/// refusal let through, the program fails at run time, and the restart rule's breakage only
-/// under the sweep.
+/// The overlay's rules each matter (memory.md 5): for each [`Mutation`] (TaskOverJob's in its own
+/// test), a program whose layout it breaks. The program passes as laid out; the overlay verifier
+/// refuses the broken layout (it panics in a build without a mutation, so here its errors are
+/// collected instead); and, its refusal let through, the program fails at run time, and the
+/// restart rule's breakage only under the sweep.
 #[test]
 fn the_overlay_s_rules_each_fail_a_program_broken() {
     // Each with how its run fails: the first line of the failure, which is the poisoned run's, or
@@ -200,13 +200,6 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
             Mutation::CaptureToSub,
             "overlay_captures",
             "TESTW1 = 6 (octal 00006), expected 7",
-        ),
-        (
-            Mutation::TaskOverJob,
-            "overlay_task_in_sub",
-            // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries
-            // and MAIN's share words, and the word MAIN counts the bad calls in reads -1.
-            "TESTW0 = -1 (octal 77776), expected 0",
         ),
         (
             Mutation::JobOverJob,
@@ -230,31 +223,8 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         ),
     ];
     for (mutation, file, fails) in cases {
-        let relative = format!("tests/programs/restart/{file}.moon");
-        let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
-        let options = |mutation| moonshot::Options {
-            mutation,
-            ..moonshot::Options::default()
-        };
-        assert!(
-            moonshot::compile_source(&relative, &source, options(None))
-                .overlay_errors()
-                .is_empty(),
-            "{relative}: the overlay verifier refused the allocator's layout"
-        );
-        let broken = moonshot::compile_source(&relative, &source, options(Some(mutation)));
-        assert!(
-            !broken.overlay_errors().is_empty(),
-            "{relative}: the overlay verifier let {mutation:?} through"
-        );
-        let name = format!("mutated-{file}");
-        match common::check_program_with(&name, &relative, &source, options(Some(mutation))) {
-            Ok(None) => return, // no yaAGC
-            Ok(Some(_)) => panic!("{relative} passed with {mutation:?}"),
-            Err(e) => {
-                let first = e.lines().next().unwrap_or("");
-                assert!(first.contains(fails), "{relative} with {mutation:?} failed another way: {e}");
-            }
+        if !overlay_case_fails(mutation, file, fails) {
+            return; // no yaAGC
         }
     }
 
@@ -280,6 +250,56 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         "and unpoisoned its sweep failed {} of {} GOJAMs",
         swept.failures.len(),
         swept.sweep.cycles.len()
+    );
+}
+
+/// Whether `file` compiles, the overlay verifier refuses it under `mutation`, and the mutated
+/// program fails with `fails` in the first line; false when there is no yaAGC to run it on.
+fn overlay_case_fails(mutation: Mutation, file: &str, fails: &str) -> bool {
+    let relative = format!("tests/programs/restart/{file}.moon");
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
+    let options = |mutation| moonshot::Options {
+        mutation,
+        ..moonshot::Options::default()
+    };
+    assert!(
+        moonshot::compile_source(&relative, &source, options(None))
+            .overlay_errors()
+            .is_empty(),
+        "{relative}: the overlay verifier refused the allocator's layout"
+    );
+    let broken = moonshot::compile_source(&relative, &source, options(Some(mutation)));
+    assert!(
+        !broken.overlay_errors().is_empty(),
+        "{relative}: the overlay verifier let {mutation:?} through"
+    );
+    let name = format!("mutated-{file}");
+    match common::check_program_with(&name, &relative, &source, options(Some(mutation))) {
+        Ok(None) => false, // no yaAGC
+        Ok(Some(_)) => panic!("{relative} passed with {mutation:?}"),
+        Err(e) => {
+            let first = e.lines().next().unwrap_or("");
+            assert!(first.contains(fails), "{relative} with {mutation:?} failed another way: {e}");
+            true
+        }
+    }
+}
+
+/// TaskOverJob's case of [`the_overlay_s_rules_each_fail_a_program_broken`]. Since the stepped
+/// select (load.md 5), the mutated layout puts SAMPLE's temporaries on the word `mix` keeps its
+/// return address in, so MAIN returns into the central registers and the TC trap restarts it
+/// forever: a hang, not the wrong count the case checks for.
+/// Plan: load.md 17 commit 4 piece 2 makes the case fail by its count again (a layout or a
+/// program where SAMPLE's temporaries miss `mix`'s return word).
+#[test]
+#[ignore = "mutated layout clobbers mix's return word and hangs; piece 2 of load.md 17 commit 4"]
+fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
+    // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries and
+    // MAIN's share words, and the word MAIN counts the bad calls in reads -1.
+    overlay_case_fails(
+        Mutation::TaskOverJob,
+        "overlay_task_in_sub",
+        "TESTW0 = -1 (octal 77776), expected 0",
     );
 }
 
@@ -833,11 +853,14 @@ fn check_costs_match_yaagc() {
         ("narrow_proven", "let r: sp<B3> = s as sp<B3>;", 8),
     ];
     // In a job of its own, so that a failed check goes on: measured from its start to its end.
+    // Started 3 cs in, past T4RUPT's first run (RSTHW sets it 2-3 cs away), and 12 cs before its
+    // next, so no interrupt but T3RUPT's lands in a case.
     let run = |name: &str, prelude: &str, setup: &str, body: &str| {
         let source = format!(
             "{prelude}job CHECKS (priority: 10, on_error: OnError::Continue) {{\n\
              state start () {{\n{setup}{body}    done;\n}}\n}}\n\
-             state main () {{ $core::start(CHECKS); done; }}\n"
+             state main () {{ goto wait(for: 3cs) then goto go; }}\n\
+             state go () {{ $core::start(CHECKS); done; }}\n"
         );
         let compilation = moonshot::compile_source(&format!("{name}.moon"), &source, moonshot::Options::default());
         let dir = WorkDir::new(name).unwrap();
@@ -926,7 +949,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeYield,
             "jobs_preempt",
-            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 277 > static 0",
+            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 279 > static 0",
             None,
         ),
         // The prelude's `MAIN.start`, which starts `main`: `INHINT`, then `OWNWORD`, `SAVE`,

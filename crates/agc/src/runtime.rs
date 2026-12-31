@@ -237,7 +237,7 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
-pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o243..0o1400;
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o255..0o1400;
 
 /// The switched erasable banks a program's workspaces can go in (proposal memory, 4.6): each
 /// bank, the yaYUL address of the first of its words the program has, and how many it has. That
@@ -265,7 +265,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [989, 345, 957, 815, 830];
+pub const RUNTIME_FIXED: [u32; 5] = [989, 345, 957, 884, 1021];
 
 /// The banks a program's code goes in: 05 to 37, then what the runtime leaves of 04 and 01. Bank
 /// 00 is the interpreter's, 02 and 03 (fixed-fixed) the runtime's, and 40 to 43 need the

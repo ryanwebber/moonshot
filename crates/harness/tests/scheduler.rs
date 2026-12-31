@@ -585,10 +585,10 @@ fn a_gojam_in_a_task_escalation_selects_the_abort_program_once() {
 fn select_abort_script() -> Script {
     let counters = ["MAINRUN", "SAVES", "OLDRUN", "NEWRUN", "SELPROG", "MODREG"];
     let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &counters), &FAILREGS);
-    [5, 7, 9, 11].into_iter().fold(script, |script, hit| {
+    [2, 3, 4, 5].into_iter().fold(script, |script, hit| {
         script.at(
             When::Point {
-                label: "SELJROW".into(),
+                label: "SELTWORD".into(),
                 hit,
             },
             Action::Gojam,
@@ -597,11 +597,12 @@ fn select_abort_script() -> Script {
 }
 
 /// A save that a GOJAM catches in its select and that then escalates leaves no row of the old
-/// program running, nor the root it ends: the abort path finishes the select SELPROG names while
-/// MAIN, which both programs list, still runs, so the select doesn't start it again; then it drops
-/// the save, ends MAIN and selects the staged program (here none, as SAFE is an abort program). Each select's walk
-/// hits SELJROW three times, rows 3 to 1; PROGINIT's are hits 1-3, and the GOJAMs land at row 2,
-/// after the save's select has started NEW and before it stops OLD.
+/// program running, nor the root it ends: the abort path finishes the select SELPROG names, as
+/// SELBUSY says it was cut, writing every row to step; then it drops the save, ends MAIN, clearing
+/// its row's bits so no step starts it again, and selects the staged program (here none, as SAFE
+/// is an abort program). Each select writes SELTODO's one word at SELTWORD once; PROGINIT's is hit
+/// 1, and the GOJAMs land at each try of the save's, after SELPROG names SAFE and before SELTODO is
+/// written, so OLD's stop is left to the abort path's finish.
 #[test]
 fn an_escalation_in_a_select_finishes_the_select() {
     let Some(observation) = run("jobs-selabort", &select_abort_script()) else {
@@ -619,8 +620,9 @@ fn an_escalation_in_a_select_finishes_the_select() {
 }
 
 /// A GOJAM anywhere from the restart that decides that escalation (the 5th GOPROG) to EXIT, the
-/// abort path's finishing select among them, still stops OLD before it runs: ABTFIN reruns, and
-/// SELRET stays set until a walk ends. NEW may run twice, as a GOJAM before it ends reruns it.
+/// abort path's finish of the select among them, still stops OLD before it runs: ABTFIN reruns,
+/// and SELBUSY stays set until SELTODO is written. NEW may run twice, as a GOJAM before it ends
+/// reruns it.
 #[test]
 fn a_gojam_in_an_escalation_in_a_select_still_stops_the_old_rows() {
     let counters = [

@@ -49,9 +49,9 @@ fixed-fixed and hold what compiled code calls or an interrupt enters, and the in
 dispatch (Luminary's `INTERPRETER.agc`), beside the program's job, task and program tables
 (section 3). Bank 00 and part of bank 01 hold the rest of the interpreter, which switches `FBANK`
 to them itself. Bank 01 also holds the scheduler's dispatch (`CHANJOB`, `JOBIN`/`JOBOUT` and the
-idle loop), and bank 04 the timer list, `T3RUPT`, the select's walk, the restart path, `REDOSAVS`,
+idle loop), and bank 04 the timer list, `T3RUPT`, the select and its steps, the restart path, `REDOSAVS`,
 T4RUPT and the DAP idler; fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC
-and WAITLIST. The program has banks 05 to 37 and what's left of 04 and 01 for its code, and room in
+and WAITLIST. The program has banks 05 to 37 and what's left of 01 for its code (the runtime fills 04), and room in
 02 and 03 for `EXIT`, `AGREE`, `LIMIT` and its tables. `agc::runtime::RUNTIME_FIXED` is the runtime's words
 in banks 00 to 04, and every program test checks the compiler's count of each bank against yaYUL's
 usage table. A bank holds 1023 words, not 1024: yaYUL puts a word of its own (the bank's "bugger
@@ -69,14 +69,14 @@ any bank. A program that doesn't fit is E0819, from the compiler, with its large
 has at most 511 restart points, a bank's worth of 2CADRs (E0817).
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0243 today): the hardware registers, the interrupt
+- unswitched erasable from 0 up to `END-UE` (0255 today): the hardware registers, the interrupt
   temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table, the T5
   words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`.
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
-01400: 605 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
+01400: 595 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
 The compiler allocates the test words, each job's words (resume word, save word, count and slot)
 and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
 yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
@@ -117,6 +117,8 @@ and then defines:
 | `NPROGS` | An `EQUALS`: how many program rows. Row 0 is `P00`. At most 15 (E0914). |
 | `PROGNUM`, `PROGBIT`, `PROGABT` | The program table, in fixed-fixed: a word a program row in each, row P at `+P`: the number PROG shows (`MODREG`); the program's bit of the membership masks, 0 for `P00` and `1 << (P-1)` for the rest; and the row an abort while it's selected selects, + 1, or +0 for an abort program, which keeps the selection (section 7). |
 | `JOBPRGS`, `TASKPRGS` | In fixed-fixed: a word a job row and a task row, the membership mask: the `PROGBIT`s of the programs that list it, 0 for a root in no program. With no tasks, a bare `TASKPRGS EQUALS`. |
+| `NSELW`, `SELALL`, `LISTED` | The select's masks, one bit a row: job row N is row R = N - 1 and task row M is R = `NJOBS` + M - 1, in word R / 14 at `BIT(14 - R mod 14)`. `NSELW` is an `EQUALS`, the words a mask takes, 1 at least. In fixed-fixed: `SELALL`, the rows some program lists; `LISTED`, `NSELW` words a program row, the rows it lists. |
+| `SELTODO`, `SELSTOP` | `NSELW` words each of unswitched erasable: the rows a select has still to step, and those to stop first, because a select since their last step didn't list them (section 7). |
 | `TASKPER` | In fixed-fixed: a word a task row, 1 for a periodic task and 0 for a one-shot one: a select arms a periodic task it lists at now, and leaves a one-shot one for its arm. With no tasks, a bare `TASKPER EQUALS`. |
 | `EXIT` | Where the run ends, with no job ready and the timer list empty. The harness stops there. In fixed-fixed: the idle loop ends with `TCF EXIT`, and so does compiled code from any bank. |
 
@@ -214,7 +216,7 @@ extern fn $runtime::save(routine: Cadr, row: int) {
 }
 
 extern path dispatch {
-    cost: 201mct + 60mct * jobs,
+    cost: 203mct + 60mct * jobs,
 }
 ```
 
@@ -258,7 +260,7 @@ clock wraps, how far off T3 is), and each cost must be the model of what it meas
 worst at every size, or a line through the worst at each size in the quantity it grows with. A
 cost made of parts, such as a walk of the timer list between fixed work, is each part's worst
 summed, so it bounds every case without being one. `SELECTP`'s is a bound the test checks against
-every case (docs/proposals/timing.md, the deviations). Another test
+every case: its mask writes and at most two rows' steps (docs/proposals/load.md 5.4). Another test
 (`the_interface_matches_the_runtime`) checks that every symbol of `agc::runtime::Symbol` the
 runtime defines is in the assembled runtime, and that the symbols of code are the ones with
 entries. A routine that
@@ -331,7 +333,7 @@ calling sequences compiled code uses.
 | `sched/timers.agc` | The timer list on T3: task requests, `SLEEPJOB`, `T3RUPT`, `TASKOVER`, and `RESUME`, the exit of every interrupt. |
 | `sched/save.agc` | `SAVE` and `REDOSAVS`, with a save-pending word per job. |
 | `sched/restart.agc` | The restart and fresh-start paths and the abort path. |
-| `sched/select.agc` | `SELECTP`: the select of a program, which a save routine and the abort path call. |
+| `sched/select.agc` | `SELECTP`: the select of a program, which a save routine and the abort path call, in steps: it writes the program and the masks and steps at most two rows; `SELSTEP`, `CHANJOB`'s, steps the rest one a stretch, the catch-ups (`STCATCH`, `SELCATCH`) step a row before `TASKARM` or T3RUPT changes it, and `JOBSTOP` and `TASKDSRM` drop a row's pending step (`SJCLEAR`, `STCLEAR`). |
 
 ### The words
 
@@ -395,21 +397,24 @@ A GOJAM enters `GOPROG`; `BAILOUT` and an abort's restart enter `ENEMA`; a faile
 `OnError::Restart` enters `RSTCHK`. The restart:
 1. re-initialises the counters, T5 and the latched outputs, empties the timer list (every link 0)
    and disarms every job's wake;
-2. finishes a whole-program abort under way (`ABTALL`, below);
-3. goes on with a fresh start already under way (`FSTRTPND`), up to `RSTLIMIT` times, then
+2. opens the restart window (`RSTWIN`): interrupts on until T3RUPT, due within 1 cs, has run once.
+   With the list empty it runs nothing, but it ends the stretch the GOJAM began, so the rest of the
+   restart is a stretch of its own (docs/proposals/load.md 5.2);
+3. finishes a whole-program abort under way (`ABTALL`, below);
+4. goes on with a fresh start already under way (`FSTRTPND`), up to `RSTLIMIT` times, then
    aborts the program with 1110;
-4. checks the selected program's row (`SELPROG`), which it keeps, and rebuilds `MODREG` from it;
+5. checks the selected program's row (`SELPROG`), which it keeps, and rebuilds `MODREG` from it;
    finishes the abort path if it was under way (`ABTPND`); otherwise, after a GOJAM or at `RSTCHK`,
    counts one against the running root (`RUNROOT`) unless it has ended with no save pending, and past
    `RSTLIMIT` ends it through the abort path with 1110. A job's count is `JCOUNT`, zeroed by each
    save of its own that completes; a task's is its entry's +4, zeroed when a run of it ends. The
    count comes before the save is redone, and `RUNROOT` is cleared only after, so a save that
    crashes every time is counted too;
-5. redoes the pending save;
-6. walks the jobs: a word of 1 to the number of points puts that point's 2CADR in the slot; `JSNEW`
+6. redoes the pending save;
+7. walks the jobs: a word of 1 to the number of points puts that point's 2CADR in the slot; `JSNEW`
    and 0 are left as they are;
-7. walks the tasks, relinking each armed entry;
-8. sets T3 and dispatches.
+8. walks the tasks, relinking each armed entry;
+9. sets T3 and dispatches.
 
 A word out of range, an entry armed as another's, or more than one pending save is corruption:
 alarm 1107 and a fresh start, counted in `FSTRTPND` before the alarm, so a GOJAM in it makes the
@@ -429,11 +434,23 @@ whose select save crashes after `SELECTP` has written `SELPROG`, which it does f
 new program's abort program: the save is dropped, and the abort's `SELECTP` sets every row for
 the abort program, so all that's left of the half-done select is which abort program it chose.
 When the new program is itself an abort program, the abort selects nothing more, so first it
-finishes the select the save had under way: `SELRET` is nonzero from before `SELECTP` writes
-`SELPROG` until its walk ends, and while it is, `ABTFIN` calls `SELECTP` on `SELPROG`. It does so
-before it ends the root, which still runs then, so a select that lists the root doesn't start it
-again. No row outside the selected program runs after a dropped select, and the root stays ended
-(tests/runtime/jobs-selabort.agc).
+finishes the masks of the select the save had under way: `SELBUSY` is nonzero from before
+`SELECTP` writes `SELPROG` until it has written `SELTODO`, and while it is, `ABTFIN` sets every row
+to step (`SELFIN`). Then it ends the root, with no step of it left pending, so a select that lists
+the root doesn't start it again. No row outside the selected program runs after a dropped select,
+and the root stays ended (tests/runtime/jobs-selabort.agc).
+
+**Selects in steps.** A select is too long for one stretch: each row's start, stop, arm or disarm
+may walk the timer list. So `SELECTP` writes `SELPROG`, `MODREG` and the masks, merging into
+`SELSTOP` the pending rows the new program doesn't list, and steps at most two rows: the running
+root's and, from a task, the job it interrupted. Every other row is stepped one a stretch, by
+`CHANJOB` before it picks a job, or by a catch-up in `TASKARM` and T3RUPT's run of a task, before
+they change the row. `JOBSTOP` and `TASKDSRM` drop the row's pending step instead: the stop or
+disarm leaves the row as an atomic select then the request would. A row's step stops it first if its `SELSTOP` bit is
+set, then starts, stops, arms or disarms it as the selected program says, then clears its bits,
+so a GOJAM in a step does it again. No row runs, and no request changes one, before its step, so
+each row ends as an atomic select of every program selected since its last step would leave it.
+A restart keeps the masks, and the steps go on from `CHANJOB`.
 An abort while an abort program is selected keeps the selection and ends only the root that failed, so a failure in
 an abort program's own job leaves PROG lit, the abort program selected and, unless another of its
 roots runs, nothing running; E0916 keeps the abort job from failing in a way the compiler can see.
@@ -468,8 +485,9 @@ phase 9, which must add it to the test. Escalation counts only GOJAMs and failed
 ### Memory
 
 The scheduler's own words are 26 of unswitched erasable after `ABTREG` (`CURJOB`, `RUNROOT`,
-`TMRHEAD`, `ABTPND`, `ABTALL`, `TASKNXT` and temporaries), then 5 for the selected program
-(`SELPROG`, `MODREG`, `ABTSEL` and `SELECTP`'s temporaries), the last below `END-UE`. Each job's and task's
+`TMRHEAD`, `ABTPND`, `ABTALL`, `TASKNXT` and temporaries), then 15 for the selected program and
+the select (`SELPROG`, `MODREG`, `ABTSEL`, `SELBUSY`, `SELPEND`, `T3SEEN` and the select's
+temporaries), the last below `END-UE`. Each job's and task's
 words are the program's (section 3).
 
 ## 8. Tests

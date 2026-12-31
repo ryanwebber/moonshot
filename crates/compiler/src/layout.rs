@@ -51,8 +51,8 @@ pub struct Erasable {
     /// `TESTFAIL`.
     pub tests: u32,
     /// The scheduler's words: each job's resume word, save-pending word, restart count, slot and
-    /// staged requests, each task's timer entry, the tasks' staged requests, and the interrupt
-    /// context's save-pending word.
+    /// staged requests, each task's timer entry, the tasks' staged requests, the interrupt
+    /// context's save-pending word, and the select's two row masks, `SELTODO` and `SELSTOP`.
     pub scheduler: u32,
     /// Every state's and sub's workspace, arms' and waits' too: the words of `FRAMES`.
     pub workspaces: u32,
@@ -123,7 +123,9 @@ impl Erasable {
     pub fn of(lir: &Lir, frames: &Frames) -> Self {
         Erasable {
             tests: Self::TESTS,
-            scheduler: 1 + Self::by_root(lir, frames).iter().map(|root| root.scheduler).sum::<u32>(),
+            scheduler: 1
+                + 2 * u32::try_from(lir.select_words()).expect("a few words")
+                + Self::by_root(lir, frames).iter().map(|root| root.scheduler).sum::<u32>(),
             workspaces: frames.words,
             switched: frames.switched.clone(),
             unshared: lir.instances.iter().map(|body| body.frame.words()).sum(),

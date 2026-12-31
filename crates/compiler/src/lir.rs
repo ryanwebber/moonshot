@@ -340,6 +340,13 @@ impl Lir {
         request_words(kind, self.jobs.len(), self.tasks.len())
     }
 
+    /// The words each of the select's row masks takes (`NSELW`, runtime/sched/select.agc): a bit
+    /// a job row and a task row, 14 a word, at least one word.
+    #[must_use]
+    pub fn select_words(&self) -> usize {
+        (self.jobs.len() + self.tasks.len()).div_ceil(14).max(1)
+    }
+
     /// The words `staging` takes: each kind of request it makes, and its due times.
     #[must_use]
     pub fn staging_words(&self, staging: &Staging) -> u32 {

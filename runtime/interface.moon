@@ -107,12 +107,12 @@ extern fn $runtime::job_start(row: int) {
 }
 
 extern fn $runtime::job_stop(row: int) {
-    label: JOBSTOP, cost: 89mct + 23mct * timers, contexts: [job, interrupt],
+    label: JOBSTOP, cost: 152mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
 extern fn $runtime::task_arm(due: time, row: int) {
-    label: TASKARM, cost: 203mct + 67mct * timers, contexts: [job, interrupt],
+    label: TASKARM, cost: 278mct + 67mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { due: AL, row: inline },
 }
 
@@ -122,12 +122,15 @@ extern fn $runtime::task_at(due: time, row: int) {
 }
 
 extern fn $runtime::task_disarm(row: int) {
-    label: TASKDSRM, cost: 90mct + 23mct * timers, contexts: [job, interrupt],
+    label: TASKDSRM, cost: 156mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
+// A bound, not a worst case measured: the merge and the masks' writes, a word for every 14 rows,
+// and at most two rows' steps (the selector's and the job a task interrupted), each bounded by a
+// task's disarm then arm. Every other row is stepped later, one a stretch (docs/runtime.md 7).
 extern fn $runtime::select(row: int) {
-    label: SELECTP, cost: 34mct + 57mct * jobs + 192mct * tasks + 67mct * timers * timers,
+    label: SELECTP, cost: 750mct + 2mct * jobs + 2mct * tasks + 180mct * timers,
     contexts: [job, interrupt], interrupts: inhibited, pass: { row: A },
 }
 
@@ -203,5 +206,5 @@ extern fn $runtime::exit() {
 // The scheduler's way into a job: from the job's last arrival at CHANJOB (a yield, a sleep, an end
 // or an interrupt's NOQRSM) to the job's next instruction, by its start, its resume or its wake.
 extern path dispatch {
-    cost: 201mct + 60mct * jobs,
+    cost: 203mct + 60mct * jobs,
 }

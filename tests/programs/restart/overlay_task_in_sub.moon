@@ -1,7 +1,10 @@
 // A task's workspace is in a region of its own: SAMPLE pre-empts MAIN wherever MAIN is, inside
 // `mix` among the rest, and the temporaries SAMPLE writes take none of the words MAIN holds.
 // `mix` counts the samples taken while it ran, and `spin` fails unless that happened at least
-// once: each restart below shifts when SAMPLE runs, so each run checks it again.
+// once: each restart below shifts when SAMPLE runs, so each run checks it again. The period is
+// tuned against the sweep: at 1 cs SAMPLE takes most of the CPU, so after a restart its late runs
+// back up and MAIN barely moves; at 2 cs, or 3 cs with 10 samples, some restarts phase-lock SAMPLE
+// to `spin`'s save, where interrupts are off, and it never lands inside `mix`.
 // expect: TESTW0 = 0
 // expect: TESTW1 = 60
 // restart-at: SAMPLE.run.body, hit 5
@@ -13,7 +16,7 @@ type Count = int in 0 .. 100;
 
 var samples: Count = 0;    // SAMPLE's
 
-task SAMPLE (every: 1cs) {
+task SAMPLE (every: 3cs) {
     sub run() {
         // The next count, by way of enough temporaries to cover MAIN's words, were they shared.
         let a: int = samples as int;

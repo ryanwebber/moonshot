@@ -143,6 +143,18 @@ pub fn emit(
             ),
         );
     }
+    // The select's row masks (runtime/sched/select.agc).
+    let nselw = lir.select_words();
+    line(
+        &mut job_words,
+        Some("SELTODO"),
+        &format!("{}\t\t# ROWS A SELECT HAS STILL TO STEP", erase(nselw)),
+    );
+    line(
+        &mut job_words,
+        Some("SELSTOP"),
+        &format!("{}\t\t# ROWS TO STOP FIRST", erase(nselw)),
+    );
     // What each context stages for its saves.
     let contexts = lir
         .jobs
@@ -255,6 +267,7 @@ pub fn emit(
         njobs = n,
         ntasks = lir.tasks.len(),
         nprogs = lir.programs.len(),
+        nselw = lir.select_words(),
         job_words = job_words,
         data = data,
         job_tables = job_tables,
@@ -307,6 +320,32 @@ fn program_tables(out: &mut String, lir: &Lir, interner: &Interner) {
         }
         for (i, mask) in masks.iter().enumerate() {
             line(out, (i == 0).then_some(label), &format!("OCT\t{mask:05o}\t\t# ROW {}", i + 1));
+        }
+    }
+    // The select's masks, a bit a row: job row N is R = N - 1, task row M is R = NJOBS + M - 1, in
+    // word R / 14 at BIT(14 - R MOD 14). SELALL holds the rows some program lists; LISTED, a
+    // block of NSELW words a program, those each lists.
+    let nselw = lir.select_words();
+    let mask = |jobs: &[lir::Row], tasks: &[lir::TaskRow]| {
+        let mut words = vec![0u16; nselw];
+        let rows = jobs.iter().map(|row| row.number() as usize - 1);
+        let rows = rows.chain(tasks.iter().map(|row| lir.jobs.len() + row.number() as usize - 1));
+        for r in rows {
+            words[r / 14] |= 1 << (13 - r % 14);
+        }
+        words
+    };
+    let all = lir.programs.iter().fold(vec![0u16; nselw], |all, p| {
+        all.iter().zip(mask(&p.jobs, &p.tasks)).map(|(a, b)| a | b).collect()
+    });
+    for (i, word) in all.iter().enumerate() {
+        line(out, (i == 0).then_some("SELALL"), &format!("OCT\t{word:05o}"));
+    }
+    for program in &lir.programs {
+        for (i, word) in mask(&program.jobs, &program.tasks).iter().enumerate() {
+            let first = (program.row == lir::ProgramRow::IDLE && i == 0).then_some("LISTED");
+            let row = program.row.to_string().to_uppercase();
+            line(out, first, &format!("OCT\t{word:05o}\t\t# {row}, WORD {i}"));
         }
     }
     if lir.tasks.is_empty() {
@@ -439,7 +478,7 @@ fn line(out: &mut String, label: Option<&str>, text: &str) {
 /// the next line, parsed as code from column 1, so its first word is a label.
 const MAX_LINE: usize = 254;
 
-/// The program template [`emit`] fills: `{njobs}`, `{ntasks}`, `{nprogs}`, `{job_words}`, `{data}`,
+/// The program template [`emit`] fills: `{njobs}`, `{ntasks}`, `{nprogs}`, `{nselw}`, `{job_words}`, `{data}`,
 /// `{job_tables}` and `{code}`. The harness fills it by hand to measure the runtime's costs in the
 /// erasable and tables a compiled program has.
 pub const TEMPLATE: &str = include_str!("program.agc.in");

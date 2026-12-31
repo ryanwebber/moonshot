@@ -12,7 +12,10 @@
 // P)` selects one with the state's save: it stops the jobs and disarms the tasks of the old program
 // that `P` doesn't list, then starts and arms those it does. A root no program lists, as `MAIN`,
 // goes on through every select. At a fresh start `P00`, the idle program, which lists nothing, is
-// selected.
+// selected. The runtime does a select in steps, a row (a job or task) at a time with interrupts
+// allowed between, so a program with many roots doesn't hold them off past the rupt lock: each row
+// is stepped before that job is next dispatched or that task next runs, and a restart in the
+// middle finishes it (docs/runtime.md).
 //
 // An abort (`goto abort(alarm: a)`, or a failed check under `OnError::Abort`) ends the root that
 // failed and selects its program's `abort`, `P00` if it names none. An abort program makes the
@@ -29,7 +32,7 @@
 // the engine down, notes the altitude, and selects P00.
 //
 // Jobs of programs that never run together share erasable: a select stops the jobs the new
-// program doesn't list before its save returns, and a job begins again at `start`, which reads
+// program doesn't list before any of them runs again, and a job begins again at `start`, which reads
 // nothing left in its workspace. So `APPROACH`'s and `SAFING`'s workspaces take `BRAKING`'s words,
 // all but `APPROACH`'s `h`, which its wait's arm reads in place: a capture keeps words of its own.
 // `MAIN`, which no program lists, runs beside them all and shares with none. `moonshot report
@@ -39,9 +42,9 @@
 //     Checks remaining: 0 (0 removed)
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/programs.moon:68:9 in BRAKING.descend
-//         examples/programs.moon:82:9 in APPROACH.step, reads `h` in place
-//     Erasable: 73 of 605 words, 87 before overlay (−16%): 12 in workspaces, 40 for the scheduler, 2 for vars and their working copies, 19 for tests
+//         examples/programs.moon:71:9 in BRAKING.descend
+//         examples/programs.moon:85:9 in APPROACH.step, reads `h` in place
+//     Erasable: 75 of 595 words, 89 before overlay (−16%): 12 in workspaces, 42 for the scheduler, 2 for vars and their working copies, 19 for tests
 //       MAIN: 11 words: 1 in workspaces (states 1 of 1), 10 for the scheduler, 0 for working copies
 //       BRAKING: 21 words: 10 in workspaces (states 10 of 11, subs 1 of 1), 10 for the scheduler, 1 for working copies
 //       APPROACH: 17 words: 8 in workspaces (states 8 of 10), 9 for the scheduler, 0 for working copies
@@ -49,7 +52,7 @@
 //       program P63 (BRAKING): 10 words in workspaces, 12 before overlay (−17%), 7 of them shared with other programs' jobs
 //       program P64 (APPROACH): 8 words in workspaces, 10 before overlay (−20%), 7 of them shared with other programs' jobs
 //       program SAFE (SAFING): 2 words in workspaces, 3 before overlay (−33%), 2 of them shared with other programs' jobs
-//     Fixed: 457 of 28491 words of code, in 1 bank (05 457); 40 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 457 of 28300 words of code, in 1 bank (05 457); 45 in bank 03 for the tables, 38 in bank 02
 //       bank 05: 457 of 1023: the fresh start 3, MAIN 68 (3 states), BRAKING 191 (5 states, 1 sub), APPROACH 109 (4 states), SAFING 62 (2 states, 1 sub), constants 9, CADRs 15
 
 var altitude: int = 3000;               // BRAKING's

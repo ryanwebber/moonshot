@@ -1,9 +1,10 @@
 # A save that a GOJAM catches in its select, and that escalates, leaves no row of the old program
-# running, nor the root it ends. PROGINIT selects P1, which starts OLD; MAIN, in both programs
-# and the highest priority, selects SAFE (an abort program, so the abort selects nothing more) in its save routine. The
-# test GOJAMs each select in the save after it starts NEW and before it stops OLD; past RSTLIMIT
-# (3) restarts the abort path ends MAIN with alarm 1110, dropping the save, and finishes the
-# select SELPROG names: OLD is stopped before it runs, and NEW runs.
+# running, nor the root it ends. PROGINIT selects P1, which starts OLD; MAIN, in both programs and
+# the highest priority, selects SAFE (an abort program, so the abort selects nothing more) in its
+# save routine. The test GOJAMs each select in the save after SELPROG names SAFE and before
+# SELTODO is written; past RSTLIMIT (3) restarts the abort path ends MAIN with alarm 1110,
+# dropping the save, and finishes the select SELPROG names (SELBUSY): OLD is stopped before it
+# runs, and NEW runs.
 
 $runtime/runtime.agc
 
@@ -11,10 +12,13 @@ RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	3
 NTASKS		EQUALS	0
 NPROGS		EQUALS	3
+NSELW		EQUALS	1		# WORDS A SELECT MASK TAKES (SCHED/SELECT.AGC).
 FAILREG1	EQUALS	FAILREG +1	# FOR THE TEST TO READ.
 FAILREG2	EQUALS	FAILREG +2
 
 		SETLOC	END-UE
+SELTODO		ERASE			# THE SELECT'S ROW MASKS.
+SELSTOP		ERASE
 JWORD		ERASE	+2
 JSAVE		ERASE	+3
 JCOUNT		ERASE	+2
@@ -68,6 +72,10 @@ JOBPRGS		OCT	3		# MAIN: P1 AND SAFE.
 		OCT	2		# NEW: SAFE.
 TASKPRGS	EQUALS
 TASKPER		EQUALS
+SELALL		OCT	34000		# THE SELECT'S MASKS: P00 NONE, P1 MAIN AND OLD, SAFE MAIN AND NEW.
+LISTED		OCT	00000
+		OCT	30000
+		OCT	24000
 
 		BANK	05
 		COUNT*	$$/TEST

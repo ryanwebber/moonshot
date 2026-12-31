@@ -275,10 +275,16 @@ impl Gen {
             self.op("TS", &format!("TSK{row:04} +2"));
             self.op("TS", &format!("TSK{row:04} +3"));
         }
+        let nselw = (self.size.jobs + self.size.tasks).div_ceil(14).max(1);
+        for word in 0..nselw {
+            self.op("TS", &format!("SELTODO +{word}"));
+            self.op("TS", &format!("SELSTOP +{word}"));
+        }
         self.op("CS", "ONE");
         self.op("TS", "TMRHEAD");
         self.op("CAF", "ONE");
         self.op("TS", "SELPROG");
+        self.op("TS", "SELPEND"); // A row may be pending: each catch-up tests its bit.
         self.clock((1, 100));
         self.op("TC", "BANKCALL");
         self.op("CADR", "SETT3");
@@ -807,6 +813,9 @@ fn program(size: Size) -> (String, Vec<Span>) {
     for row in 1..=tasks {
         writeln!(words, "TSK{row:04}\t\t{}", erase(5)).unwrap();
     }
+    let nselw = (jobs + tasks).div_ceil(14).max(1);
+    writeln!(words, "SELTODO\t\t{}", erase(nselw)).unwrap();
+    writeln!(words, "SELSTOP\t\t{}", erase(nselw)).unwrap();
     for (name, n) in [
         ("STEP", 1),
         ("IVA", 2),
@@ -851,6 +860,21 @@ fn program(size: Size) -> (String, Vec<Span>) {
     column(&mut tables, "JOBPRGS", jobs, "OCT\t2");
     column(&mut tables, "TASKPRGS", tasks, "OCT\t1");
     column(&mut tables, "TASKPER", tasks, "DEC\t1");
+    // The select's masks: row R in word R / 14 at BIT(14 - R MOD 14), the jobs' rows first.
+    let mask = |rows: std::ops::Range<usize>| {
+        let mut words = vec![0u16; nselw];
+        for r in rows {
+            words[r / 14] |= 1 << (13 - r % 14);
+        }
+        words
+    };
+    let listed = [mask(0..0), mask(jobs..jobs + tasks), mask(0..jobs)];
+    for (i, word) in mask(0..jobs + tasks).iter().enumerate() {
+        writeln!(tables, "{}\t\tOCT\t{word:05o}", if i == 0 { "SELALL" } else { "" }).unwrap();
+    }
+    for (i, word) in listed.iter().flatten().enumerate() {
+        writeln!(tables, "{}\t\tOCT\t{word:05o}", if i == 0 { "LISTED" } else { "" }).unwrap();
+    }
 
     let mut g = Gen::new(size);
     g.code.push_str("\t\tEBANK=\tLST1\n");
@@ -870,6 +894,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         .replace("{njobs}", &jobs.to_string())
         .replace("{ntasks}", &tasks.to_string())
         .replace("{nprogs}", "3")
+        .replace("{nselw}", &nselw.to_string())
         .replace("{job_words}", &words)
         .replace(
             "{data}",
@@ -937,7 +962,8 @@ enum Model {
     /// each, a line in the timers through its worst at each size.
     Walk { parts: &'static [usize] },
     /// No model: the declared cost is a bound the test checks only against every case measured.
-    /// SELECTP's is a sum of its rows' worst cases (docs/proposals/timing.md, the deviations).
+    /// SELECTP's: its mask writes and at most two rows' steps, each at a task's disarm and arm
+    /// (docs/proposals/load.md 5.4), more than the cases here, which step one row.
     Bound,
 }
 
@@ -1182,12 +1208,16 @@ fn an_undercount_fails() {
             "Leave(Sleepjob) \"F list\" at",
         ),
         (Probe::Dispatch, under(1, 0, true), "Dispatch \"started, all ready\" at"),
-        (
-            Probe::Call(Symbol::Selectp),
-            under(0, 0, false),
-            "Call(Selectp) \"P01, wakes on\" at",
-        ),
     ];
+    let cases = cases
+        .into_iter()
+        .map(|(probe, under, message)| (probe, Box::new(under) as Box<dyn Fn(Cost) -> Cost>, message))
+        .chain([(
+            Probe::Call(Symbol::Selectp),
+            // A bound of 300 mct is under the measured worst, a job's stop with every wake on.
+            Box::new(|_| Cost::fixed(Mct::new(300))) as Box<dyn Fn(Cost) -> Cost>,
+            "Call(Selectp) \"P01, wakes on\" at",
+        )]);
     for (undercounted, under, message) in cases {
         let wrong = disagreements(all, |probe| {
             let cost = declared(probe);

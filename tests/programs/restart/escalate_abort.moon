@@ -5,7 +5,7 @@
 // the abort path finishes it once.
 // restart-at: R.start.entry, hit 2    # between the first failure and the second
 // restart-at: ABTCOMIT, hit 1, after 3 cycles
-// restart-at: SELJROW, hit 4, after 3 cycles    # in the abort's SELECTP
+// restart-at: SELTWORD, hit 2, after 2 cycles    # in the abort's SELECTP, mid SELTODO
 // expect-alarm: 05001 05001 41110
 // expect: TESTW0 = 70
 // expect: SELPROG = 0

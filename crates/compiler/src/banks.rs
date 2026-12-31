@@ -321,12 +321,14 @@ fn insn_words(op: Op) -> u32 {
 
 /// The words the tables in bank 03 take (emit.rs): per job its row of `JOBTAB` (5), `JOBPOL` and
 /// `JOBPRGS`; per task its row of `TASKTAB` (3), `TASKPOL`, `TASKPRGS` and `TASKPER`; per program
-/// `PROGNUM`, `PROGBIT` and `PROGABT`.
+/// `PROGNUM`, `PROGBIT` and `PROGABT`; and the select's row masks, `SELALL` and each program's
+/// `LISTED`, [`Lir::select_words`] each.
 #[must_use]
 pub fn table_words(lir: &Lir) -> u32 {
     JOB_TABLE_WORDS * count(lir.jobs.len())
         + TASK_TABLE_WORDS * count(lir.tasks.len())
         + PROGRAM_TABLE_WORDS * count(lir.programs.len())
+        + count(lir.select_words()) * (1 + count(lir.programs.len()))
 }
 
 /// The words of bank 03's tables a job takes ([`table_words`]).

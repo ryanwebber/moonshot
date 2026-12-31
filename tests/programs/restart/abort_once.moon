@@ -15,7 +15,7 @@
 // restart-at: ABTSTAGE, hit 1, after 4 cycles
 // restart-at: ABTGO, hit 1, after 2 cycles
 // restart-at: ABTCOMIT, hit 1, after 3 cycles
-// restart-at: SELJROW, hit 5, after 3 cycles
+// restart-at: SELTWORD, hit 2, after 2 cycles
 // restart-at: ABTFDONE, hit 1, after 2 cycles
 job WORK(priority: 10) {
     state start () {

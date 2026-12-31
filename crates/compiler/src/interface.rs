@@ -922,7 +922,7 @@ mod tests {
         let error = parse(&SOURCE.replace(entry, "")).err().unwrap();
         assert_eq!(error.message, "no entry for T5STOP");
         let path = "extern path dispatch {
-    cost: 201mct + 60mct * jobs,
+    cost: 203mct + 60mct * jobs,
 }
 ";
         assert!(SOURCE.contains(path));
@@ -946,6 +946,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text} was accepted"));
             assert!(error.message.contains(message), "{text}: {error}");
         }
-        assert_eq!(parse(SOURCE).unwrap().dispatch().at(|_| 3), Mct(201 + 180));
+        assert_eq!(parse(SOURCE).unwrap().dispatch().at(|_| 3), Mct(203 + 180));
     }
 }
