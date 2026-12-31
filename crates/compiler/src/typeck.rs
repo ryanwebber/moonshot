@@ -395,6 +395,28 @@ impl Checker<'_> {
                     // An error, already reported.
                     _ => None,
                 };
+                let mut root = &target;
+                while let ExprKind::Field { base, .. } | ExprKind::Component { base, .. } = &root.kind {
+                    root = base;
+                }
+                if let ExprKind::Global(g) = root.kind
+                    && !std::ptr::eq(root, &target)
+                {
+                    let name = self.interner.get(self.globals[g].0);
+                    let reported = self.error(
+                        Diagnostic::error(
+                            Code::BadAssignTarget,
+                            format!("a module-level `var` is assigned whole: `{name}` has no parts to assign"),
+                            target.span,
+                            "a part of a module-level `var`",
+                        )
+                        .with_help(format!("assign `{name}` a new value, built from its old one")),
+                    );
+                    return Stmt {
+                        kind: StmtKind::Expr(error_expr(reported, target.span)),
+                        span,
+                    };
+                }
                 let value = self.value(value, self.hint(target.ty));
                 let value = match place {
                     Some(place) => self.coerce(value, target.ty, place),
@@ -541,8 +563,8 @@ impl Checker<'_> {
         match self.types.get(ty) {
             Ty::Num(n) => Hint::Num(n),
             Ty::Option(_) => Hint::Option(ty),
-            // A literal component takes the type of the components.
-            Ty::Vec(c) => self.hint(c),
+            // A literal component takes the type of the components, and a row's of the rows'.
+            Ty::Vec(c) | Ty::Mat(c) => self.hint(c),
             _ => Hint::None,
         }
     }
@@ -793,6 +815,13 @@ impl Checker<'_> {
                 self.unit(operand, span)
             }
             ExprKind::Unary {
+                op: UnOp::Transpose,
+                operand,
+            } => {
+                let operand = self.value(*operand, Hint::None);
+                self.transpose(operand, span)
+            }
+            ExprKind::Unary {
                 op: op @ (UnOp::Neg | UnOp::Abs),
                 operand,
             } => {
@@ -1011,7 +1040,7 @@ impl Checker<'_> {
         self.typed(ExprKind::Record { of, fields }, ty, span)
     }
 
-    /// `v[k]`: component `k` of the `vec` `v`. `k` is a constant for now: an index in a variable
+    /// `v[k]`: component `k` of the `vec` `v`, or row `k` of the `mat`. `k` is a constant for now: an index in a variable
     /// needs a type that says it's in 0..2, which ranged types bring.
     fn index(&mut self, base: Expr, index: Expr, span: Span) -> Expr {
         let base = self.value(base, Hint::None);
@@ -1023,7 +1052,7 @@ impl Checker<'_> {
                 return error_expr(reported, span);
             }
         }
-        let Ty::Vec(component_ty) = self.types.get(base.ty) else {
+        let Some(component_ty) = self.types.components(base.ty) else {
             let ty = self.types.display(base.ty);
             let d = Diagnostic::error(
                 Code::NotAVec,
@@ -1032,7 +1061,7 @@ impl Checker<'_> {
                 "indexed here",
             )
             .with_secondary(base.span, format!("this is `{ty}`"))
-            .with_note("only a `vec` is indexed");
+            .with_note("only a `vec` or a `mat` is indexed");
             return error_expr(self.error(d), span);
         };
         let component = match index.kind {
@@ -1088,6 +1117,9 @@ impl Checker<'_> {
         }
         checked.sort_by_key(|&(i, _)| i);
         let components: Vec<Expr> = checked.into_iter().map(|(_, c)| c).collect();
+        if components.iter().any(|c| matches!(self.types.get(c.ty), Ty::Vec(_))) {
+            return self.matrix(components, span);
+        }
         let mut nums = Vec::with_capacity(3);
         for c in &components {
             match self.operand_num(c, || "a `vec`'s components are numbers".to_string()) {
@@ -1119,6 +1151,53 @@ impl Checker<'_> {
         let ty = self.types.intern(Ty::Vec(component_ty));
         Expr {
             kind: ExprKind::Vector(components),
+            ty,
+            span,
+        }
+    }
+
+    /// `[r0, r1, r2]` of three `vec<dp>`s: a `mat` of the rows, all of one type.
+    fn matrix(&mut self, rows: Vec<Expr>, span: Span) -> Expr {
+        if let Some(reported) = rows.iter().find_map(|r| match r.kind {
+            ExprKind::Error(reported) => Some(reported),
+            _ => None,
+        }) {
+            return error_expr(reported, span);
+        }
+        let row_ty = rows[0].ty;
+        let dp_vec = |r: &Expr| {
+            matches!(self.types.get(r.ty), Ty::Vec(_))
+                && matches!(self.types.lane_num(r.ty), Some(t) if t.precision == Precision::Double)
+        };
+        let not_dp = rows.iter().find(|r| !dp_vec(r));
+        let bad = not_dp.or_else(|| rows.iter().find(|r| r.ty != row_ty));
+        if let Some(bad) = bad {
+            let (want, got) = (self.types.display(row_ty), self.types.display(bad.ty));
+            let d = if not_dp.is_none() {
+                Diagnostic::error(
+                    Code::TypeMismatch,
+                    format!("a `mat`'s rows are of one type, not `{want}` and `{got}`"),
+                    bad.span,
+                    format!("this is `{got}`"),
+                )
+                .with_secondary(rows[0].span, format!("this is `{want}`"))
+            } else {
+                Diagnostic::error(
+                    Code::TypeMismatch,
+                    format!("a `mat`'s rows are `vec<dp>`s, not `{got}`"),
+                    bad.span,
+                    format!("this is `{got}`"),
+                )
+            };
+            return error_expr(self.error(d), span);
+        }
+        let rows: Box<[Expr; 3]> = rows
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("three rows"));
+        let ty = self.types.intern(Ty::Mat(row_ty));
+        Expr {
+            kind: ExprKind::Vector(rows),
             ty,
             span,
         }
@@ -1172,7 +1251,7 @@ impl Checker<'_> {
     fn widened(&self, e: Expr, ty: TyId) -> Expr {
         let kind = match (e.kind, self.types.get(ty)) {
             (ExprKind::Num(n), Ty::Num(to)) => ExprKind::Num(n.widen(to.repr)),
-            (ExprKind::Vector(components), Ty::Vec(lane)) => {
+            (ExprKind::Vector(components), Ty::Vec(lane) | Ty::Mat(lane)) => {
                 ExprKind::Vector(Box::new(components.map(|c| self.widened(c, lane))))
             }
             (ExprKind::Some(payload), Ty::Option(of)) => ExprKind::Some(Box::new(self.widened(*payload, of))),
@@ -1466,6 +1545,32 @@ impl Checker<'_> {
                 operand: Box::new(operand),
             },
             ty: self.lanes_ty(Num::new(arith::Ty::dp(arith::Scale::new(1)), Unit::NONE), true),
+            span,
+        }
+    }
+
+    /// `transpose(m)`: the `mat` `m`'s columns as its rows, of the same type.
+    fn transpose(&mut self, operand: Expr, span: Span) -> Expr {
+        if let ExprKind::Error(reported) = operand.kind {
+            return error_expr(reported, span);
+        }
+        if !matches!(self.types.get(operand.ty), Ty::Mat(_)) {
+            let shown = self.types.display(operand.ty);
+            let reported = self.error(Diagnostic::error(
+                Code::TypeMismatch,
+                "`transpose` takes a `mat`",
+                operand.span,
+                format!("this is `{shown}`"),
+            ));
+            return error_expr(reported, span);
+        }
+        let ty = operand.ty;
+        Expr {
+            kind: ExprKind::Unary {
+                op: UnOp::Transpose,
+                operand: Box::new(operand),
+            },
+            ty,
             span,
         }
     }
@@ -1776,6 +1881,18 @@ impl Checker<'_> {
                         "a `vec`",
                     )
                     .with_help("compare their components, as in `a[0] == b[0]`"),
+                );
+                return error_expr(reported, span);
+            }
+            _ if [&lhs, &rhs].iter().any(|side| matches!(self.types.get(side.ty), Ty::Mat(_))) => {
+                let reported = self.error(
+                    Diagnostic::error(
+                        Code::TypeMismatch,
+                        format!("`{symbol}` can't compare `mat`s"),
+                        span,
+                        "a `mat`",
+                    )
+                    .with_help("compare their elements, as in `a[0][0] == b[0][0]`"),
                 );
                 return error_expr(reported, span);
             }

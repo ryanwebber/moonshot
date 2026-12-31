@@ -68,6 +68,8 @@ pub enum Ty {
     Option(TyId),
     /// `vec<T>`: three numbers of type `T`, one after another.
     Vec(TyId),
+    /// `mat<T>`, of its row type `vec<T>` (`T` a `dp`): three rows, one after another.
+    Mat(TyId),
     /// A handle to a job, `Job`: one word, its row in the job table. Only a `const`, a `let`, a
     /// parameter or an argument holds one (proposal jobs-and-scheduler, 2.1).
     Job,
@@ -283,6 +285,7 @@ impl fmt::Display for Ty {
             Ty::Record(r) => write!(f, "{r}"),
             Ty::Option(t) => write!(f, "Option<{t}>"),
             Ty::Vec(t) => write!(f, "vec<{t}>"),
+            Ty::Mat(row) => write!(f, "mat of {row}"),
             Ty::Job => f.write_str("Job"),
             Ty::Task => f.write_str("Task"),
             Ty::Program => f.write_str("Program"),
@@ -394,6 +397,16 @@ impl Types {
         self.intern(Ty::Num(Num::plain(ty)))
     }
 
+    /// What a `vec` or a `mat` is three of, one after another: a `vec`'s components, a `mat`'s
+    /// rows.
+    #[must_use]
+    pub fn components(&self, ty: TyId) -> Option<TyId> {
+        match self.get(ty) {
+            Ty::Vec(c) | Ty::Mat(c) => Some(c),
+            _ => None,
+        }
+    }
+
     /// The number type of `ty`, or of its components if it's a `vec`.
     pub fn lane_num(&self, ty: TyId) -> Option<arith::Ty> {
         match self.get(ty) {
@@ -471,7 +484,7 @@ impl Types {
             Ty::Bool | Ty::Enum(_) | Ty::Job | Ty::Task | Ty::Program => 1,
             Ty::Num(n) => n.words(),
             Ty::Record(r) => self.records[r].words,
-            Ty::Vec(t) => 3 * self.words(t),
+            Ty::Vec(t) | Ty::Mat(t) => 3 * self.words(t),
             Ty::Option(t) => match self.option_layout(t) {
                 OptionLayout::Niche { .. } => 1,
                 OptionLayout::Tagged { tag } => tag + 1,
@@ -511,7 +524,7 @@ impl Types {
                     _ => word < self.words(payload) && self.has_part(payload, word, ty),
                 };
             }
-            Ty::Vec(c) => {
+            Ty::Vec(c) | Ty::Mat(c) => {
                 let n = self.words(c);
                 return word < 3 * n && self.has_part(c, word % n, ty);
             }
@@ -532,6 +545,10 @@ impl Types {
             Ty::Record(r) => self.records[r].text.to_string(),
             Ty::Option(t) => format!("Option<{}>", self.display(t)),
             Ty::Vec(t) => format!("vec<{}>", self.display(t)),
+            Ty::Mat(row) => match self.get(row) {
+                Ty::Vec(t) => format!("mat<{}>", self.display(t)),
+                _ => unreachable!("a `mat`'s rows are `vec`s"),
+            },
             ty => ty.to_string(),
         }
     }

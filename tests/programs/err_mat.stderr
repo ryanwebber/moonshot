@@ -1,0 +1,84 @@
+error[E0115]: a `mat` holds `dp`s, not `sp<B1>`
+  --> tests/programs/err_mat.moon:15:16
+   |
+15 |     let a: mat<sp<B1>> = g;
+   |                ^^^^^^ not a `dp`
+   |
+   = note: the interpreter's matrix ops are on double precision
+
+error[E0110]: a `mat`'s rows are of one type, not `vec<dp<B1>>` and `vec<dp<B2>>`
+  --> tests/programs/err_mat.moon:16:61
+   |
+16 |     let e: mat<dp<B1>> = [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5 as dp<B2>]];
+   |                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^ this is `vec<dp<B2>>`
+   |                           --------------- this is `vec<dp<B1>>`
+
+error[E0110]: a `mat`'s rows are `vec<dp>`s, not `sp<B1>`
+  --> tests/programs/err_mat.moon:18:20
+   |
+18 |     let f = [g[0], s, g[2]];
+   |                    ^ this is `sp<B1>`
+
+error[E0110]: expected a number, found `mat<dp<B1>>`
+  --> tests/programs/err_mat.moon:19:13
+   |
+19 |     let b = g + g;
+   |             ^ this is `mat<dp<B1>>`
+   |
+   = note: `+` works on numbers
+
+error[E0110]: expected a number, found `mat<dp<B1>>`
+  --> tests/programs/err_mat.moon:19:17
+   |
+19 |     let b = g + g;
+   |                 ^ this is `mat<dp<B1>>`
+   |
+   = note: `+` works on numbers
+
+error[E0110]: expected a number, found `mat<dp<B1>>`
+  --> tests/programs/err_mat.moon:20:14
+   |
+20 |     let c = -g;
+   |              ^ this is `mat<dp<B1>>`
+   |
+   = note: `-` works on numbers
+
+error[E0110]: `==` can't compare `mat`s
+  --> tests/programs/err_mat.moon:21:13
+   |
+21 |     let h = g == g;
+   |             ^^^^^^ a `mat`
+   |
+   = help: compare their elements, as in `a[0][0] == b[0][0]`
+
+error[E0110]: `transpose` takes a `mat`
+  --> tests/programs/err_mat.moon:22:23
+   |
+22 |     let d = transpose(g[0]);
+   |                       ^^^^ this is `vec<dp<B1>>`
+
+error[E0133]: a `vec`'s index is a constant 0, 1 or 2
+  --> tests/programs/err_mat.moon:23:15
+   |
+23 |     let k = g[3];
+   |               ^ not 0, 1 or 2
+   |
+   = note: an index that varies needs a type that keeps it in 0..2, which isn't supported yet
+
+error[E0131]: a module-level `var` is assigned whole: `g` has no parts to assign
+  --> tests/programs/err_mat.moon:24:5
+   |
+24 |     g[1][2] = 0.25;
+   |     ^^^^^^^ a part of a module-level `var`
+   |
+   = help: assign `g` a new value, built from its old one
+
+error[E0131]: a module-level `var` is assigned whole: `w` has no parts to assign
+  --> tests/programs/err_mat.moon:25:5
+   |
+25 |     w[1] = 0.25;
+   |     ^^^^ a part of a module-level `var`
+   |
+   = help: assign `w` a new value, built from its old one
+
+error: could not compile: 11 errors

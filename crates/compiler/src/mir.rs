@@ -1431,7 +1431,7 @@ fn part_holds(types: &Types, whole: TyId, word: u32, ty: Ty) -> bool {
             OptionLayout::Tagged { tag } if word == tag => ty == Ty::Bool,
             _ => word < types.words(payload) && part_holds(types, payload, word, ty),
         },
-        Ty::Vec(c) => {
+        Ty::Vec(c) | Ty::Mat(c) => {
             let n = types.words(c);
             word < 3 * n && part_holds(types, c, word % n, ty)
         }
@@ -1767,9 +1767,15 @@ impl BodyVerifier<'_> {
                         Ty::Bool | Ty::Enum(_) => !op.is_ordering(),
                         // Only against `None`, which is a word no payload has.
                         Ty::Option(payload) => !op.is_ordering() && self.has_niche(payload),
-                        Ty::Unit | Ty::Error | Ty::Unknown | Ty::Record(_) | Ty::Vec(_) | Ty::Job | Ty::Task | Ty::Program => {
-                            false
-                        }
+                        Ty::Unit
+                        | Ty::Error
+                        | Ty::Unknown
+                        | Ty::Record(_)
+                        | Ty::Vec(_)
+                        | Ty::Mat(_)
+                        | Ty::Job
+                        | Ty::Task
+                        | Ty::Program => false,
                     };
                     if !fits {
                         return Err(format!("`{}` can't compare its operands' type", op.symbol()));

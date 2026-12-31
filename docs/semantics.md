@@ -122,7 +122,7 @@ The other types:
 | Type | Storage | Meaning |
 |---|---|---|
 | `vec<T>` | 3 or 6 words | a 3-vector of `sp` or `dp`. `vec<dp<Bk>>` is the interpreter's native vector. `v[i]` is a component; `i` must be in 0..2. |
-| `mat<dp<Bk>>` | 18 words | a 3×3 matrix of `dp` |
+| `mat<dp<Bk>>` | 18 words | a 3×3 matrix of `dp`: three `vec<dp<Bk>>` rows, row by row, as Luminary lays out REFSMMAT. `m[i]` is a row and `m[i][j]` an element; both can be assigned. A literal is three rows of one type, `[[a, b, c], r1, r2]`. There is no `mat<sp>`. |
 | `int` | 1 word | an alias for `sp<B14>`: whole numbers −16383 to 16383. This is today's `WORD`. |
 | `bool` | 1 bit when stored | `true` or `false`. Stored `bool`s (values and shared data) are packed into flagwords (section 8.3); locals and parameters take a word. |
 | `enum E { … }` | 1 word | a closed set of named values |
@@ -337,7 +337,7 @@ S and D below stand for single and double precision. "Basic" means ordinary AGC 
 | `-a`, `abs(a)` | the same type | `CS`, or `CCS`-based. Can't overflow. Basic. |
 | `a < b` and the other comparisons | `bool`. The operands must have the same unit. `−0` and `+0` compare equal. | basic |
 | element by element on a `vec`: `a + b`, `a - b`, `-v`, `v * s`, `v / s` | as for the scalar operation, per component, except for two whole-vector forms. A checked `+` or `-` of two `vec<dp>`s with no declared range is the interpreter's `VAD` or `VSU`: a component that overflows fails with 03001, and under `continue` is what `VAD` left, its exact sum less one, wrapped, as for `cross`. A `vec<dp>` times a `dp` is `VXSC`: each component's product rounded to the nearest `dp` (within a unit of its last bit, `agc::interp::SCALE_ERROR`); it can't overflow. | the whole-vector forms are `VLOAD`, `VAD`/`VSU`/`VXSC`, `STORE`, then `AGREE` on each component of a sum (interp); where interpretive code can't run (a task, an abort program's job, after a committed action) the sum is basic code, a component at a time, with the same result. The rest: three of the scalar's, basic, or interp for a `dp * dp` or a `/` by a `dp`. |
-| `mat`: the same, and `m * v` | as for `*`, at B(a+b), plus 2 for `m * v` (three terms summed) | Interp |
+| `transpose(m)` of a `mat` | the same type, its columns as rows | an 18-word move, basic |
 | `dot(a, b)` of two `vec`s | `dp<B(a+b)>`, units multiplied, as the interpreter's `DOT` gives it: the three products summed with no shift, each truncated as `DMP`'s is, so within 2 units of its last bit below the exact sum (`agc::interp::DOT_ERROR`). A `vec<sp>` is widened to `vec<dp>` first. Checked: an overflow of the first two products' sum or of the whole sum (the interpreter's OVFIND) gives the largest `dp` of its sign, even when the third product would bring the sum back in range. | `VLOAD`, `DOT`, `STORE`. Interp. |
 | `cross(a, b)` of two `vec`s | `vec<dp>` at B(a+b), units multiplied, as the interpreter's `VXV` gives it: each component two products differenced. A `vec<sp>` is widened to `vec<dp>` first. Checked: a component that overflows fails with 03001; under `continue` the result is what `VXV` left, the overflowed component's exact difference less one, wrapped. `saturate` doesn't apply to `dot` or `cross` (E0601). | `VLOAD`, `VXV`, `STORE`. Interp. |
 | `abs(v)` of a `vec`, its length | `dp` at the vector's scale, in its unit, as the interpreter's `ABVAL` gives it: the square root of the sum of the truncated squares, within `agc::interp::ABS_ERROR` units of its last bit of the exact length (a vector so small that its squares all truncate to zero has length 0). A `vec<sp>` is widened to `vec<dp>` first. Checked: a length of 1 or more at the scale (the squares' sum overflows) fails with 03001 and gives the largest `dp`. `saturate` doesn't apply (E0601). | `VLOAD`, `RTB VAGREE`, `ABVAL`, `STORE`. Interp. |
@@ -1224,7 +1224,8 @@ job COUNTER (priority: 5) {
   that starts the next's, which loads the copy from what the stopped one last committed
   (tests/programs/restart/var_across_select.moon).
 - **Initialised once.** Its first value is a literal, a `const`, or minus either, or a record,
-  `vec`, `Some` or `None` built of them (E0125 otherwise). The fresh start gives it that value
+  `vec`, `mat`, `Some` or `None` built of them (E0125 otherwise). It is assigned whole: a
+  field, component or row of one is read, never assigned (E0131). The fresh start gives it that value
   (`PROGINIT`, before `MAIN` starts). After that it keeps its value across
   restarts. A program that needs a fresh value sets it itself.
 - **Writes are transactional.** A store to a `var` takes effect at the writer's next save (a

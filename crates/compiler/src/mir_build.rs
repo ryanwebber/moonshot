@@ -127,8 +127,8 @@ fn init_parts(e: &hir::Expr, word: u32, types: &Types, parts: &mut Vec<(u32, Con
         ExprKind::Num(n) => parts.push((word, Const::Num(*n))),
         ExprKind::Bool(b) => parts.push((word, Const::Bool(*b))),
         ExprKind::Vector(components) => {
-            let Ty::Vec(lane) = types.get(e.ty) else {
-                unreachable!("a `vec` literal is a `vec`");
+            let Some(lane) = types.components(e.ty) else {
+                unreachable!("a `vec` literal is a `vec` or a `mat`");
             };
             let lane = types.words(lane);
             for (c, i) in components.iter().zip(0..) {
@@ -1045,7 +1045,7 @@ impl Builder<'_> {
                 }
                 return;
             }
-            Ty::Vec(lane) => {
+            Ty::Vec(lane) | Ty::Mat(lane) => {
                 let words = self.types.words(lane);
                 for i in 0..3 {
                     self.zero(base, word + i * words, lane, span);
@@ -1365,6 +1365,10 @@ impl Builder<'_> {
             },
             ExprKind::Record { fields, .. } => return self.record(dst, e.ty, fields, span),
             ExprKind::Vector(components) => return self.vector(dst, e.ty, components, span),
+            ExprKind::Unary {
+                op: UnOp::Transpose,
+                operand,
+            } => return self.transpose(dst, operand, span),
             ExprKind::Some(value) => return self.some(dst, e.ty, value, span),
             ExprKind::None => return self.none(dst, e.ty, span),
             ExprKind::Clamp { value, lo, hi } => return self.clamp(dst, e.ty, value, lo, hi, span),
@@ -1497,8 +1501,8 @@ impl Builder<'_> {
     /// `dst = [x, y, z]`: as for a record literal, every component is evaluated before any is
     /// written, and the `vec` is built in a temporary when one reads `dst`'s slot.
     fn vector(&mut self, dst: Place, ty: TyId, components: &[hir::Expr; 3], span: Span) {
-        let Ty::Vec(component) = self.types.get(ty) else {
-            unreachable!("HIR checked that a vector literal is a `vec`")
+        let Some(component) = self.types.components(ty) else {
+            unreachable!("HIR checked that a vector literal is a `vec` or a `mat`")
         };
         let values = components.each_ref().map(|c| self.value(c));
         let into = if values.iter().any(|v| v.slot() == Some(dst.slot())) {
@@ -1513,6 +1517,36 @@ impl Builder<'_> {
                 rv: Rvalue::Use(value),
                 span,
             });
+        }
+        if into != dst {
+            self.push(Stmt::Assign {
+                dst,
+                rv: Rvalue::Use(into.operand()),
+                span,
+            });
+        }
+    }
+
+    /// `dst = transpose(m)`: an 18-word move, element `[i][j]` of `dst` from `[j][i]` of `m`, built
+    /// in a temporary when `m` is in `dst`'s slot.
+    fn transpose(&mut self, dst: Place, m: &hir::Expr, span: Span) {
+        let ty = m.ty;
+        let m = self.value(m);
+        let into = if m.slot() == Some(dst.slot()) {
+            Place::Slot(self.temp(ty, span))
+        } else {
+            dst
+        };
+        for i in Component::ALL {
+            let to = Operand::Part(self.component(into.operand(), i));
+            for j in Component::ALL {
+                let from = Operand::Part(self.component(Operand::Part(self.component(m, j)), i));
+                self.push(Stmt::Assign {
+                    dst: Place::Part(self.component(to, j)),
+                    rv: Rvalue::Use(from),
+                    span,
+                });
+            }
         }
         if into != dst {
             self.push(Stmt::Assign {
@@ -1542,10 +1576,11 @@ impl Builder<'_> {
         self.part(base, f.offset, f.ty)
     }
 
-    /// Component `k` of the `vec` `base` is: a part of the same slot, further in.
+    /// Component `k` of the `vec` `base`, or row `k` of the `mat`, is: a part of the same slot,
+    /// further in.
     fn component(&self, base: Operand, k: Component) -> Part {
-        let Ty::Vec(c) = self.types.get(self.operand_ty(base)) else {
-            unreachable!("HIR checked that a component is of a `vec`")
+        let Some(c) = self.types.components(self.operand_ty(base)) else {
+            unreachable!("HIR checked that a component is of a `vec` or a `mat`")
         };
         self.part(base, k.index() * self.types.words(c), c)
     }

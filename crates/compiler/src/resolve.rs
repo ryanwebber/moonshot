@@ -1770,6 +1770,7 @@ impl<'ast> Resolver<'_, 'ast> {
             }
             "Option" => return self.option_type(module, ty),
             "vec" => return self.vec_type(module, ty),
+            "mat" => return self.mat_type(module, ty),
             _ => return self.named_type(module, ty),
         };
         let bad_argument = |span| {
@@ -1971,6 +1972,28 @@ impl<'ast> Resolver<'_, 'ast> {
             return TyId::ERROR;
         }
         self.types.intern(Ty::Vec(component))
+    }
+
+    /// `mat<T>`: `T` is a `dp`, and the matrix is three rows of `vec<T>`.
+    fn mat_type(&mut self, module: ModuleId, ty: &ast::TypeRef) -> TyId {
+        let Some(element) = self.type_argument(module, ty, "`mat<dp<B1>>`") else {
+            return TyId::ERROR;
+        };
+        if !matches!(self.types.get(element), Ty::Num(n) if n.repr.precision == Precision::Double) {
+            let shown = self.types.display(element).to_string();
+            self.error(
+                Diagnostic::error(
+                    Code::BadTypeArgument,
+                    format!("a `mat` holds `dp`s, not `{shown}`"),
+                    ty.args[0].span(),
+                    "not a `dp`",
+                )
+                .with_note("the interpreter's matrix ops are on double precision"),
+            );
+            return TyId::ERROR;
+        }
+        let row = self.types.intern(Ty::Vec(element));
+        self.types.intern(Ty::Mat(row))
     }
 
     /// The one type that `Option` or `vec` takes, resolved, or `None` once its error is reported.
@@ -3469,6 +3492,7 @@ impl<'ast> Resolver<'_, 'ast> {
             let intrinsic = match (path.module.as_ref().map(|m| m.name.as_str()), path.name.name.as_str()) {
                 (None, "abs") => Some(Intrinsic::Abs),
                 (None, "unit") => Some(Intrinsic::Unit),
+                (None, "transpose") => Some(Intrinsic::Transpose),
                 (None, "dot") => Some(Intrinsic::VecProduct(VecProduct::Dot)),
                 (None, "cross") => Some(Intrinsic::VecProduct(VecProduct::Cross)),
                 (None, "saturate") => Some(Intrinsic::Saturate),
@@ -4425,6 +4449,13 @@ impl<'ast> Resolver<'_, 'ast> {
                 },
                 Err(reported) => ExprKind::Error(reported),
             },
+            Intrinsic::Transpose => match self.only_arg(scope, "transpose", "m", args, span) {
+                Ok(operand) => ExprKind::Unary {
+                    op: UnOp::Transpose,
+                    operand: Box::new(operand),
+                },
+                Err(reported) => ExprKind::Error(reported),
+            },
             Intrinsic::VecProduct(op) => {
                 let name = op.name();
                 let wrong = match args {
@@ -4988,6 +5019,8 @@ enum Intrinsic {
     Abs,
     /// `unit(v)`.
     Unit,
+    /// `transpose(m)`.
+    Transpose,
     /// `dot(a, b)` or `cross(a, b)`.
     VecProduct(VecProduct),
     /// `saturate(e)`: `e`'s outermost operation saturates.

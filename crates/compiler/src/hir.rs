@@ -958,6 +958,8 @@ pub enum UnOp {
     Abs,
     /// `unit(v)`, on a `vec`: its direction, on the interpreter's `UNIT`.
     Unit,
+    /// `transpose(m)`, on a `mat`: its columns as rows, an 18-word move.
+    Transpose,
     /// `not b`, on a `bool`.
     Not,
 }
@@ -1066,6 +1068,7 @@ impl UnOp {
             UnOp::Not => "not ",
             UnOp::Abs => "abs",
             UnOp::Unit => "unit",
+            UnOp::Transpose => "transpose",
         }
     }
 }
@@ -1517,7 +1520,7 @@ impl Dumper<'_> {
                 self.args(*callee, args);
             }
             ExprKind::Unary {
-                op: op @ (UnOp::Abs | UnOp::Unit),
+                op: op @ (UnOp::Abs | UnOp::Unit | UnOp::Transpose),
                 operand,
             } => {
                 self.out.push_str(op.symbol());
@@ -1824,7 +1827,7 @@ fn folded(types: &Types, e: &Expr, ty: TyId) -> bool {
         (ExprKind::Num(n), Ty::Num(num)) => n.ty() == num.repr,
         (ExprKind::Bool(_), Ty::Bool) | (ExprKind::None, Ty::Option(_)) => true,
         (ExprKind::Some(payload), Ty::Option(of)) => folded(types, payload, of),
-        (ExprKind::Vector(components), Ty::Vec(lane)) => components.iter().all(|c| folded(types, c, lane)),
+        (ExprKind::Vector(components), Ty::Vec(lane) | Ty::Mat(lane)) => components.iter().all(|c| folded(types, c, lane)),
         (ExprKind::Record { of, fields }, Ty::Record(r)) => {
             *of == r
                 && fields
@@ -2120,12 +2123,16 @@ impl Verifier<'_> {
                     _ => Err(format!("bad field {field} of {r}")),
                 }
             }
-            ExprKind::Component { base, .. } => match self.types.get(base.ty) {
-                Ty::Vec(c) if c == e.ty => self.expr(f, base),
-                _ => Err("a component of something that isn't a vec of its type".to_string()),
+            ExprKind::Component { base, .. } => match self.types.components(base.ty) {
+                Some(c) if c == e.ty => self.expr(f, base),
+                _ => Err("a component of something that isn't a vec or mat of its type".to_string()),
             },
             ExprKind::Vector(components) => {
-                if components.iter().any(|c| self.types.get(e.ty) != Ty::Vec(c.ty)) {
+                let lanes = |c: &Expr| match self.types.get(c.ty) {
+                    Ty::Num(_) => Ty::Vec(c.ty),
+                    _ => Ty::Mat(c.ty),
+                };
+                if components.iter().any(|c| self.types.get(e.ty) != lanes(c)) {
                     return Err("a vec literal has the wrong type".to_string());
                 }
                 components.iter().try_for_each(|c| self.expr(f, c))
@@ -2193,6 +2200,7 @@ impl Verifier<'_> {
                     UnOp::Neg => self.lanes(operand.ty).is_some(),
                     UnOp::Abs => self.num(operand.ty).is_some(),
                     UnOp::Not => operand.ty == TyId::BOOL,
+                    UnOp::Transpose => matches!(self.types.get(operand.ty), Ty::Mat(_)),
                     UnOp::Unit => unreachable!("matched above"),
                 };
                 if !fits || operand.ty != e.ty {
@@ -2256,6 +2264,7 @@ impl Verifier<'_> {
                     | Ty::Record(_)
                     | Ty::Option(_)
                     | Ty::Vec(_)
+                    | Ty::Mat(_)
                     | Ty::Job
                     | Ty::Task
                     | Ty::Program => false,

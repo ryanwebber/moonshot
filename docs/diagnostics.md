@@ -49,7 +49,7 @@ the analyses.
 | E0128 | A record literal gives every field | `err_record_fields` |
 | E0129 | A record literal gives each field once | `err_record_fields` |
 | E0130 | Only a record has fields, and a record literal names a record type | `err_record_fields` |
-| E0131 | An assignment's target is a `var`, or a field or component of one | `err_record_assign` |
+| E0131 | An assignment's target is a `var`, or a field or component of one; a module-level `var` is assigned whole | `err_record_assign` |
 | E0132 | `None` takes its type from its place, which must be an `Option` | `err_option_none` |
 | E0133 | A `vec`'s index is a constant 0, 1 or 2 (a variable index waits for ranged types) | `err_vec_index` |
 | E0134 | Only a `vec` is indexed | `err_vec_index` |

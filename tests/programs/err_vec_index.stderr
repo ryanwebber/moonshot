@@ -21,6 +21,6 @@ error[E0134]: `int` has no components to index
    |               ^ indexed here
    |             - this is `int`
    |
-   = note: only a `vec` is indexed
+   = note: only a `vec` or a `mat` is indexed
 
 error: could not compile: 3 errors
