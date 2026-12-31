@@ -183,6 +183,29 @@ DAP times its jets with T6, so its shortest firings rely on this. [V code; I imp
 
 ## 3. Gap list: flying P63 to touchdown on toolchain today
 
+**The target** (Ryan): a safe, reasonable descent to touchdown near Tranquility Base. It need not match
+Apollo 11's trajectory or descent profile. Simpler guidance than Luminary's is fine where it is still
+safe, and the sizes below assume that.
+
+**Start conditions** come from NASSP's own Apollo 11 scenario "Apollo 11 - PDI T-15m" (Eagle in its
+descent orbit, IMU aligned, Luminary099 running), through the generator in section 4. That scenario's
+Luminary erasable gives the REFSMMAT, the LM state vector and the landing site. [V the scenario; I the
+symbols]
+
+**Reference data**, cited and not copied into the repo:
+- [jumpjack/Apollo11LEMdata](https://github.com/jumpjack/Apollo11LEMdata): Apollo 11's descent,
+  digitised from telemetry plots as CSV/TSV. Altitude, vertical velocity, throttle and fuel are
+  against time, with the AGC's program, verb and noun registers alongside. It also cites the
+  trajectory reconstruction (NTRS 19700014995) and the DAP postflight analysis (NTRS 19690031184).
+  No licence is stated. [V the file list]
+- [Apollo 11 Mission Report](https://www.nasa.gov/wp-content/uploads/static/apollo50th/pdf/A11_MissionReport.pdf)
+  (MSC-00171): the descent timeline, the landing-site coordinates, propellant margins and the
+  1201/1202 alarms. [I, not read in this sketch]
+
+Use: a sanity check on our landing (altitude against time, rate of descent near the ground, throttle
+level, fuel left at touchdown), not a target. Use them for pad-load figures only where the scenario
+lacks one (for example TLAND, or the landing site if the symbol can't be found). [I]
+
 Each gap is tagged **lang**, **stdlib**, **runtime** or **tool**. A piece is 1-2 hours, mergeable.
 "P66" means a real P66 flown in NASSP needs it. Phase 9 built P66 on a simulated LM inside the rope;
 flying it means replacing that LM with NASSP's.
@@ -197,7 +220,7 @@ adds gap 5.
 | 2 | **SERVICER on real PIPAs**: READACCS every 2 s with PIPA bias and scale compensation; average-G integration with lunar gravity in a REFSMMAT frame; the state vector as dp vectors; LR incorporation (weighting, the update tests). p66's SERVICER job is the skeleton; its inputs come from the in-rope PLANT today. | stdlib + program | 5-6 | yes |
 | 3 | **Landing radar**: a `$lr` module (select, activity, read RNRAD on RADARUPT, data-good from ch33, antenna position, low scale); a RADARUPT handler in the runtime; a yaAGC patch for the harness that generates RADARUPT and RNRAD as NASSP does. | stdlib + runtime + tool | 3-4 | yes |
 | 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. | lang | 2-3 | yes |
-| 5 | **P63/P64 guidance**: the quartic targeting law (braking and approach phases), throttle-up and throttle control, the LPD redesignation in P64, display of N63/N64. | program (+ stdlib) | 6-8 | no |
+| 5 | **Descent guidance, PDI to low gate**: a simpler law than Luminary's quartic is fine. For example, an explicit two-target law (braking to a high gate state, then approach to a low gate a few hundred feet above the site), re-solved each SERVICER pass, with throttle-up from the fixed throttle point and attitude commands to the DAP. No LPD redesignation. Show at least N63-style altitude and rate on the DSKY. | program (+ stdlib) | 4-6 | no |
 | 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no PLANT task, no `$tests`, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
 | 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). | tool + runtime | 3-4 | yes |
 | 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. | tool | 1 | yes |
@@ -207,7 +230,7 @@ adds gap 5.
 | 12 | **Downlist**: ch34/35 words on DOWNRUPT, so NASSP's telemetry and the ground displays show our state. | runtime | 2 | no |
 | 13 | **FDAI needles**: attitude errors to 0174-0176 with ch12 bit 6. | stdlib | 1 | no |
 
-Total about 40-50 pieces; the P66 milestone is about 30.
+Total about 40-48 pieces; the P66 milestone is about 30. The landing-radar gap stays even with simple guidance: the state vector from PDI is off by thousands of feet in altitude, and only the LR corrects it. [I]
 
 **Known costs that may bite** (from 9a's list): erasable (605 words, E0818), fixed memory 3-4× Luminary
 before 8d, the 72.7 ms INHINT on select (5b-sel). A DAP on T5 makes the INHINT one a hard limit: a
