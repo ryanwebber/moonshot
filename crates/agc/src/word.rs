@@ -15,7 +15,7 @@ impl Word {
     pub const MAX_MAGNITUDE: i16 = 0o37777;
 
     #[must_use]
-    pub fn from_bits(bits: u16) -> Self {
+    pub const fn from_bits(bits: u16) -> Self {
         Self(bits & Self::MASK)
     }
 

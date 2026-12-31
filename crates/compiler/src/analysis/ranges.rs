@@ -539,13 +539,21 @@ impl<'a> Analysis<'a> {
                 let positive = Interval::new(divisor.lo.max(1), divisor.hi);
                 let ideal = Interval::of([negative, positive].into_iter().flatten().flat_map(|part| {
                     corners(dividend, part).map(|(a, b)| {
-                        let b = fixed(r_ty, b).as_sp().expect("a divisor is an sp");
-                        exact_quotient(fixed(l_ty, a), b, quotient.scale).expect("the divisor isn't zero")
+                        exact_quotient(fixed(l_ty, a), fixed(r_ty, b), quotient.scale).expect("the divisor isn't zero")
                     })
                 }));
                 let mut result = match ideal {
                     Some(ideal) => {
+                        // DDV's fits exactly when the exact quotient does, but its low bits may be off.
                         found(Check::Quotient, guard, fits(ideal, quotient));
+                        let ideal = if r_ty.precision == Precision::Double {
+                            Interval {
+                                lo: ideal.lo - agc::interp::DDV_ERROR,
+                                hi: ideal.hi + agc::interp::DDV_ERROR,
+                            }
+                        } else {
+                            ideal
+                        };
                         Some(ideal.clamped(full))
                     }
                     None => {

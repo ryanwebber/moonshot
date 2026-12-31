@@ -91,6 +91,9 @@ pub enum Symbol {
     /// Luminary's interpreter, `TC INTPRET`: runs the interpretive code after the call up to its
     /// `EXIT`, then the basic code after that.
     Intpret,
+    /// The interpreter's overflow indicator: nonzero after an op whose result didn't fit (a
+    /// `DDV` quotient). Nothing clears it but the code that reads it.
+    Ovfind,
     /// The fixed-bank register. `DXCH FBANK` is a transfer to another bank (`DTCF`): A and L,
     /// a bank and an address in its window, go to FBANK and Z, and the old ones come back in
     /// A and L.
@@ -105,7 +108,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 39] = [
+    pub const ALL: [Symbol; 40] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -144,6 +147,7 @@ impl Symbol {
         Symbol::Selectt,
         Symbol::Testend,
         Symbol::Intpret,
+        Symbol::Ovfind,
         Symbol::Fbank,
     ];
 
@@ -189,6 +193,7 @@ impl Symbol {
             Symbol::Selectt => "SELECTT",
             Symbol::Testend => "TESTEND",
             Symbol::Intpret => "INTPRET",
+            Symbol::Ovfind => "OVFIND",
             Symbol::Fbank => "FBANK",
         }
     }
@@ -210,9 +215,13 @@ impl Symbol {
     #[must_use]
     pub const fn kind(self) -> SymbolKind {
         match self {
-            Symbol::Assrtval | Symbol::Failreg | Symbol::Newjob | Symbol::Tasknxt | Symbol::Testend | Symbol::Fbank => {
-                SymbolKind::Erasable
-            }
+            Symbol::Assrtval
+            | Symbol::Failreg
+            | Symbol::Newjob
+            | Symbol::Tasknxt
+            | Symbol::Testend
+            | Symbol::Ovfind
+            | Symbol::Fbank => SymbolKind::Erasable,
             _ => SymbolKind::Code,
         }
     }
@@ -271,7 +280,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [989, 462, 968, 884, 1020];
+pub const RUNTIME_FIXED: [u32; 5] = [990, 462, 968, 884, 1020];
 
 /// The banks a program's code goes in: 05 to 37, then what the runtime leaves of 04 and 01. Bank
 /// 00 is the interpreter's, 02 and 03 (fixed-fixed) the runtime's, and 40 to 43 need the

@@ -855,6 +855,58 @@ fn interpretive(g: &mut Gen) {
             }
         }
     }
+    // DDV's paths: a zero dividend, divisors with a zero upper word (BUFZERO) and with ±1 (13
+    // normalising shifts), major parts equal (MAXDV), the negations, and overflows.
+    let divisions: [(&'static str, Dp, Dp); 16] = [
+        ("zero", (0, 0), (8000, 100)),
+        ("small", (0, 2), (0, 3)),
+        ("small - +", (0, -2), (0, 3)),
+        ("small - -", (0, -2), (0, -3)),
+        ("small + -", (0, 2), (0, -3)),
+        ("one", (0, 16383), (1, 0)),
+        ("one - -", (0, -16383), (-1, 0)),
+        ("near one", (1, 0), (1, 1)),
+        ("near one - -", (-1, -3), (-1, -5)),
+        ("near one + -", (1, 3), (-1, -5)),
+        ("mid", (5000, 7000), (9000, 3000)),
+        ("mid - +", (-5000, -7000), (9000, 3000)),
+        ("major", (8000, 16000), (8000, 16383)),
+        ("major - -", (-8000, -16000), (-8000, -16383)),
+        ("over", (9000, 0), (5000, 0)),
+        ("by zero", (5000, 0), (0, 0)),
+    ];
+    for (case, a, b) in divisions {
+        g.quiet();
+        g.room(30);
+        g.al(a);
+        g.op("DXCH", "IVA");
+        g.al(b);
+        g.op("DXCH", "IVB");
+        g.op("TC", Symbol::Intpret.name());
+        for line in ["DLOAD", "IVA", "STORE\tISA", "DLOAD", "IVB", "STORE\tISB", "EXIT"] {
+            g.op("", line);
+        }
+        let (fa, fb) = (g.dp(a), g.dp(b));
+        for (place, x, y, out) in [
+            ("e e", "IVA", "IVB", "IOUT"),
+            ("s s", "ISA", "ISB", "ISOUT"),
+            ("f f", fa.as_str(), fb.as_str(), "ISOUT"),
+        ] {
+            g.room(40);
+            let variant: &'static str = Box::leak(format!("{case}, {place}").into_boxed_str());
+            g.region(
+                &["DLOAD", "DDV", "STORE"],
+                variant,
+                &[
+                    "DLOAD\tDDV".into(),
+                    x.into(),
+                    y.into(),
+                    format!("STORE\t{out}"),
+                    "EXIT".into(),
+                ],
+            );
+        }
+    }
 }
 
 /// When MAIN, the first row, interprets, its slot has the interpreter's work area; the others' are
@@ -1056,6 +1108,8 @@ fn model(probe: Probe) -> Model {
         }
         Probe::Call(Symbol::Tasknext) => Model::Steps,
         Probe::Call(Symbol::Selectp | Symbol::Selectt) => Model::Bound,
+        // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
+        Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
         _ => Model::Fixed,
     }
 }
@@ -1242,6 +1296,7 @@ fn declared(probe: Probe) -> Cost {
             .map(|&op| match op {
                 "DLOAD" => agc::interp::cost::DLOAD,
                 "DMP" => agc::interp::cost::DMP,
+                "DDV" => agc::interp::cost::DDV,
                 "STORE" => agc::interp::cost::STORE,
                 _ => unreachable!("{op}"),
             })

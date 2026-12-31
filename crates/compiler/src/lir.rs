@@ -534,6 +534,9 @@ pub enum Interpretive {
     Dload(Operand),
     /// `DMP`: MPAC times a `dp` (`agc::interp::dmp`).
     Dmp(Operand),
+    /// `DDV`: MPAC divided by a `dp` (`agc::interp::ddv`). A quotient that doesn't fit sets
+    /// OVFIND.
+    Ddv(Operand),
     /// `STORE`: MPAC's `dp` into erasable.
     Store(Operand),
 }
@@ -542,7 +545,7 @@ impl Interpretive {
     #[must_use]
     pub fn operand(&self) -> &Operand {
         match self {
-            Interpretive::Dload(x) | Interpretive::Dmp(x) | Interpretive::Store(x) => x,
+            Interpretive::Dload(x) | Interpretive::Dmp(x) | Interpretive::Ddv(x) | Interpretive::Store(x) => x,
         }
     }
 
@@ -558,6 +561,7 @@ impl Interpretive {
         match self {
             Interpretive::Dload(_) => "DLOAD",
             Interpretive::Dmp(_) => "DMP",
+            Interpretive::Ddv(_) => "DDV",
             Interpretive::Store(_) => "STORE",
         }
     }
@@ -569,6 +573,7 @@ impl Interpretive {
         match self {
             Interpretive::Dload(_) => cost::DLOAD,
             Interpretive::Dmp(_) => cost::DMP,
+            Interpretive::Ddv(_) => cost::DDV,
             Interpretive::Store(_) => cost::STORE,
         }
     }

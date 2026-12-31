@@ -1970,10 +1970,13 @@ impl<'a> Lowerer<'a> {
         dst: &Operand,
         span: Span,
     ) {
+        if self.is_double(r) {
+            return self.div_interpreted(l, r, quotient, guard, proven, dst, span);
+        }
         let done = self.local();
         // `DV` takes its divisor from erasable. `bound` is |divisor| − 1, when it's tested.
         let (divisor, bound) = match r {
-            mir::Operand::Const(Const::Num(d)) if d.is_zero() => return self.by_zero(l, guard, dst, span),
+            mir::Operand::Const(Const::Num(d)) if d.is_zero() => return self.by_zero(l, guard, dst, false, span),
             mir::Operand::Const(Const::Num(d)) => {
                 let scratch = self.scratch(DIVISOR, DIVISOR + 1);
                 self.load(r, span);
@@ -2009,7 +2012,7 @@ impl<'a> Lowerer<'a> {
                         self.emit(Op::Tcf, Operand::Label(zero), span);
                         self.emit(Op::Tcf, Operand::Label(nonzero), span);
                         self.place(zero);
-                        self.by_zero(l, guard, dst, span);
+                        self.by_zero(l, guard, dst, false, span);
                         self.emit(Op::Tcf, Operand::Label(done), span);
                     }
                     self.place(nonzero);
@@ -2070,8 +2073,111 @@ impl<'a> Lowerer<'a> {
         self.place(done);
     }
 
-    /// The quotient of a division by ±0: the largest with the dividend's sign, + for zero.
-    fn by_zero(&mut self, l: &mir::Operand, guard: Guard, dst: &Operand, span: Span) {
+    /// `l / r` by a `dp`, to a `dp` at `quotient`'s scale, on the interpreter: `DLOAD` the
+    /// dividend at `B(q + b)`, `DDV r`, `STORE`. Its value is `agc::interp::ddv`'s, its words
+    /// made to agree before and after.
+    ///
+    /// A divisor of ±0 is tested first, in basic code: both words. `DDV` of a quotient that
+    /// doesn't fit leaves the largest of its sign in MPAC and sets OVFIND, which is cleared here
+    /// and, when the check is wanted, read. A dividend too large for its `dp` saturates, and then
+    /// is at least the divisor, so `DDV` finds that too.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one division")]
+    fn div_interpreted(
+        &mut self,
+        l: &mir::Operand,
+        r: &mir::Operand,
+        quotient: arith::Ty,
+        guard: Guard,
+        proven: Tests,
+        dst: &Operand,
+        span: Span,
+    ) {
+        let done = self.local();
+        match r {
+            mir::Operand::Const(Const::Num(d)) if d.is_zero() => return self.by_zero(l, guard, dst, true, span),
+            mir::Operand::Const(_) => {}
+            mir::Operand::Slot(_) | mir::Operand::Part(_) if proven.nonzero => {}
+            mir::Operand::Slot(_) | mir::Operand::Part(_) => {
+                // `CCS` skips by the sign: once for +0, three times for −0. Zero if both are.
+                let (upper, nonzero, zero) = (self.local(), self.local(), self.local());
+                let hi = self.word(r, 0);
+                let lo = self.word(r, 1);
+                self.emit(Op::Ccs, hi, span);
+                self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                self.emit(Op::Tcf, Operand::Label(upper), span);
+                self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                self.place(upper);
+                self.emit(Op::Ccs, lo, span);
+                self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                self.emit(Op::Tcf, Operand::Label(zero), span);
+                self.emit(Op::Tcf, Operand::Label(nonzero), span);
+                self.place(zero);
+                self.by_zero(l, guard, dst, true, span);
+                self.emit(Op::Tcf, Operand::Label(done), span);
+                self.place(nonzero);
+            }
+        }
+
+        let scale = quotient.scale.exponent() + self.num(r).scale.exponent();
+        let dividend_ty = arith::Ty::dp(Scale::new(scale));
+        let dividend = self.scratch(DIVIDEND, DIVIDEND + 2);
+        if narrows(self.num(l), dividend_ty) && !proven.fits {
+            let (lost, converted) = (self.local(), self.local());
+            self.convert(l, dividend_ty, &dividend, Some(lost), span);
+            self.emit(Op::Tcf, Operand::Label(converted), span);
+            self.place(lost);
+            self.emit(Op::Tc, Operand::Runtime(Symbol::Limit), span);
+            self.emit(Op::Dxch, dividend.clone(), span);
+            self.place(converted);
+        } else {
+            self.convert(l, dividend_ty, &dividend, None, span);
+        }
+        // `DDV` misreads a lower word of +0 under a negative upper one, as yaAGC's `DV` does: AGREE
+        // makes it −0.
+        self.emit(Op::Dca, dividend.clone(), span);
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
+        self.emit(Op::Dxch, dividend.clone(), span);
+        let divisor = self.interpretive(r, DIVIDEND + 2, span);
+        let own = matches!(dst, Operand::Slot(at) if at.instance == self.instance);
+        let to = if own { dst.clone() } else { self.scratch(4, 6) };
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Intpret), span);
+        self.items.push(Item::Interp(Region {
+            ops: vec![
+                Interpretive::Dload(dividend),
+                Interpretive::Ddv(divisor),
+                Interpretive::Store(to.clone()),
+            ],
+        }));
+        // `DDV`'s words may not agree, (−H, +L): AGREE makes them, as memory holds a `dp`.
+        self.emit(Op::Dca, to, span);
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
+        self.emit(Op::Dxch, dst.clone(), span);
+        if !proven.fits {
+            let ovfind = Operand::Runtime(Symbol::Ovfind);
+            if guard == Guard::Checked || self.claimed.contains(&Check::Quotient) {
+                // Nonzero: it didn't fit.
+                let over = self.local();
+                self.emit(Op::Ccs, ovfind.clone(), span);
+                self.emit(Op::Tcf, Operand::Label(over), span);
+                self.emit(Op::Tcf, Operand::Label(done), span);
+                self.emit(Op::Tcf, Operand::Label(over), span);
+                self.place(over);
+                let zero = self.zero();
+                self.emit(Op::Caf, zero, span);
+                self.emit(Op::Ts, ovfind, span);
+                self.fail(Check::Quotient, span);
+            } else {
+                let zero = self.zero();
+                self.emit(Op::Caf, zero, span);
+                self.emit(Op::Ts, ovfind, span);
+            }
+        }
+        self.place(done);
+    }
+
+    /// The quotient of a division by ±0: the largest with the dividend's sign, + for zero, one
+    /// word or (`double`) two.
+    fn by_zero(&mut self, l: &mir::Operand, guard: Guard, dst: &Operand, double: bool, span: Span) {
         if self.is_double(l) {
             let pair = self.pair(l);
             self.emit(Op::Dca, pair, span);
@@ -2079,7 +2185,7 @@ impl<'a> Lowerer<'a> {
             self.load(l, span);
             self.emit(Op::Ts, Operand::L, span);
         }
-        self.limit(guard, Check::DivideByZero, dst, false, span);
+        self.limit(guard, Check::DivideByZero, dst, double, span);
     }
 
     /// `value` converted to `into` in `dst`: with `guard`, a value `into` doesn't hold saturates.

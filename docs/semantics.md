@@ -329,7 +329,7 @@ S and D below stand for single and double precision. "Basic" means ordinary AGC 
 | D `*` S | `dp<B(a+b)>` | two `MP`s and an add, through a small runtime routine. Basic. |
 | D `*` D | `dp<B(a+b)>` | `DMP`. Interp. |
 | S `/` S, D `/` S | `sp`; units divide. The scale comes from context (below). | `DV` divides a double-length dividend in A and L by a single-length divisor, giving a single-length quotient. Basic. |
-| D `/` D | `dp`, scaled the same way | `DDV`. Interp. |
+| S `/` D, D `/` D | `dp`, scaled the same way: within a few units of its last bit of the exact quotient (`agc::interp::DDV_ERROR`) | `DDV`. Interp. |
 | `-a`, `abs(a)` | the same type | `CS`, or `CCS`-based. Can't overflow. Basic. |
 | `a < b` and the other comparisons | `bool`. The operands must have the same unit. `−0` and `+0` compare equal. | basic |
 | element by element on `vec<sp>`: `a + b`, `a - b`, `v * s` | as for the scalar operation, per component | basic: three of each |
@@ -356,6 +356,7 @@ proves it can't happen:
   MCT) on the no-overflow path.
 - **Division whose quotient wouldn't fit.** The AGC's `DV` silently returns garbage when
   |dividend| ≥ |divisor| after scaling. The compiler compares the magnitudes before the `DV`.
+  The interpreter's `DDV`, for a `dp` divisor, finds it itself and sets OVFIND.
 - **Division by zero** (±0).
 - **A narrowing `as`** that loses range.
 
@@ -1540,7 +1541,9 @@ Static analysis answers "is there time?", with annotations for what the compiler
 ### 12.1 What the compiler counts
 
 - Every basic instruction has a fixed cost in memory cycle times (MCT, 11.72 µs). Every
-  interpreter operation has a cost, measured once from Luminary's interpreter and kept in a table.
+  interpreter operation has a cost, measured once from Luminary's interpreter and kept in a table
+  (`agc::interp::cost`); one whose path depends on its operands, as `DDV`'s does, is counted from
+  its code, and the measurements only check it.
 - Worst-case execution time (WCET) is computed per path:
   - for every task and extended verb;
   - for every job segment: a run of a state's body, from its entry to its `goto` or `done`;

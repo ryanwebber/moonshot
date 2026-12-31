@@ -231,7 +231,7 @@ nodes. `resolve` reports:
 and `typeck`:
 - type mismatches, and implicit conversions that would lose range;
 - literals that don't fit their type, or that need one;
-- scales out of range, and the operations not supported yet (`dp * dp`, dividing by a `dp`);
+- scales out of range, and the operations not supported yet (arithmetic on a `vec<dp>`);
 - a `return` that doesn't match the return type, and values used from subs that return none.
 
 Whether a body can reach its end without `return` or `done` (E0207, E0503) is a question about
@@ -791,7 +791,9 @@ word of ±0 takes the lower one's sign); dividing, comparing and narrowing rely 
   added to the upper word's product with `DAS`; it agrees with it, so no `AGREE` is needed.
 - **`/`** converts the dividend to the `dp` scale that gives the quotient's (B(q + b) over a
   divisor at Bb) in the frame's scratch words, makes its words agree, and does `DV`. A constant
-  divisor goes into scratch first: `DV` reads only erasable.
+  divisor goes into scratch first: `DV` reads only erasable. By a `dp` it's the interpreter's
+  `DLOAD`, `DDV`, `STORE`, with `AGREE` on the dividend before (`DDV` misreads a lower word of
+  +0 under a negative upper one) and on the quotient after (`DDV`'s words may disagree).
 - **`abs`** is `CCS`, which takes |x| − 1 into A and skips by the sign; a `dp` with an upper word
   of ±0 decides by its lower word. A comparison of `dp`s compares the upper words and, when
   they're equal, the lower words. These use `Label::Local`s, inside the statement's code.
@@ -809,6 +811,9 @@ when A is ±0) in both words, and the store takes what it needs.
   constant ±0 is known at compile time. It then compares the dividend's upper word with the
   divisor's magnitude, and a quotient that wouldn't fit (`DV` leaves garbage) saturates by
   the sign of their product (03002). Bits shifted out of the dividend count as not fitting.
+  By a `dp`, the divisor's two words are tested for ±0 the same way; a dividend too large for
+  its scale saturates, and `DDV` then finds the quotient too large: it leaves the largest of
+  its sign and sets OVFIND, which the code clears and, when checked, fails on (03002).
 - **A narrowing `Convert`** checks the bits it shifts out of the top, and the words it drops,
   are zero (03004). A constant folds, saturating.
 - **A check range analysis removed** lowers as the plain code, and an `sp` sum keeps `TS` (it's

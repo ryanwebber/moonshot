@@ -1,0 +1,40 @@
+warning[W0002]: this always divides by zero
+  --> tests/programs/dp_by_dp_checks.moon:22:41
+   |
+22 |         $tests::set_raw(slot: 0, value: (a / z) as dp<B2>);
+   |                                         ^^^^^^^^^^^^^^^^^ the divisor is always 0
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this always divides by zero
+  --> tests/programs/dp_by_dp_checks.moon:23:41
+   |
+23 |         $tests::set_raw(slot: 2, value: (-a / z) as dp<B2>);
+   |                                         ^^^^^^^^^^^^^^^^^^ the divisor is always 0
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this always divides by zero
+  --> tests/programs/dp_by_dp_checks.moon:24:41
+   |
+24 |         $tests::set_raw(slot: 4, value: (z / z) as dp<B2>);
+   |                                         ^^^^^^^^^^^^^^^^^ the divisor is always 0
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this quotient never fits its type
+  --> tests/programs/dp_by_dp_checks.moon:25:41
+   |
+25 |         $tests::set_raw(slot: 6, value: (a / b) as dp<B0>);
+   |                                         ^^^^^^^^^^^^^^^^^ it's 2, and `dp<B0>` holds -0.9999999962747097015380859375..0.9999999962747097015380859375
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+
+warning[W0002]: this quotient never fits its type
+  --> tests/programs/dp_by_dp_checks.moon:26:41
+   |
+26 |         $tests::set_raw(slot: 8, value: (-a / b) as dp<B0>);
+   |                                         ^^^^^^^^^^^^^^^^^^ it's -2, and `dp<B0>` holds -0.9999999962747097015380859375..0.9999999962747097015380859375
+   |
+   = note: the check stays in, and raises its alarm each time it runs
+

@@ -8,7 +8,7 @@
 
 use crate::{
     Word,
-    arith::machine::{self, DoubleWord, Pair, Register},
+    arith::machine::{self, DoubleWord, Overflow, Pair, Register},
 };
 
 /// What each op costs past an empty region's `TC INTPRET` and `EXIT` (runtime/interface.moon's
@@ -18,6 +18,14 @@ use crate::{
 pub mod cost {
     pub const DLOAD: u64 = 82;
     pub const DMP: u64 = 105;
+    /// Counted, not measured: DDV's path depends on its operands and the tests can't be sure
+    /// they reach the worst one. Its dispatch and entry (to BDDV+4), with the divisor in
+    /// switched erasable, measure 69 on a zero dividend, whose path in the routine is 20; the
+    /// routine's dearest path, counted from INTERPRETER.agc and isa::cost, is 522: the divisor
+    /// prefix and BUFZERO 86, both signs' negations 24, MPAC's agreements and MAXDVSW 52,
+    /// 13 DVNORM shifts 227, the doubling 48, MAXTEST to GENDDV 49, FINALDV's negation 23 and
+    /// the return 3. costs.rs checks no measured case passes it.
+    pub const DDV: u64 = 69 + 522;
     pub const STORE: u64 = 69;
 }
 
@@ -91,6 +99,372 @@ pub fn dmp(m: DoubleWord, k: DoubleWord) -> Triple {
     Triple(mpac)
 }
 
+/// What `DDV` leaves: MPAC's three words, and whether it set OVFIND.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Division {
+    pub mpac: Triple,
+    pub overflow: bool,
+}
+
+const POSMAX: Word = Word::from_bits(0o37777);
+const MINUS_ONE: Word = Word::from_bits(0o77776);
+
+/// `CCS K`: A gets |K| − 1, or +0 for a zero, and the branch taken: 0 for K > 0, 1 for +0, 2
+/// for K < 0, 3 for −0.
+fn ccs(k: Word) -> (Register, usize) {
+    let branch = match (k.as_i16(), k.is_negative()) {
+        (0, false) => 1,
+        (0, true) => 3,
+        (_, false) => 0,
+        (_, true) => 2,
+    };
+    let magnitude = k.magnitude().saturating_sub(1);
+    (Register::load(Word::from_magnitude(magnitude, false)), branch)
+}
+
+/// `INCR K` on erasable.
+fn incr(k: Word) -> Word {
+    machine::ad(Register::load(k), Word::from_bits(1)).corrected()
+}
+
+/// `BZMF`'s test: A is ±0 or negative, read from all 16 bits.
+fn zero_or_minus(a: Register) -> bool {
+    a.bits() == 0 || a.bits() & 0o100000 != 0
+}
+
+/// `BZF`'s test: A is ±0.
+fn zero(a: Register) -> bool {
+    a.bits() == 0 || a.bits() == 0o177777
+}
+
+/// `OVSK` (`TS A`): whether A holds an overflow. A is left as it is.
+fn ovsk(a: Register) -> bool {
+    a.overflow() != Overflow::None
+}
+
+/// The erasable `DDV/BDDV` works in.
+#[derive(Clone, Copy)]
+struct Ddv {
+    mpac: [Word; 3],
+    buf: [Word; 2],
+    dvsign: Word,
+    /// BUFNORM's shifts: DVNORMCT is −1 less this.
+    shifts: usize,
+    maxdvsw: Word,
+}
+
+impl Ddv {
+    /// `ADS K`: A + K → K, A.
+    fn ads(a: Register, k: &mut Word) -> Register {
+        let sum = machine::ad(a, *k);
+        *k = sum.corrected();
+        sum
+    }
+
+    /// The sign agreement MPAC+ applies to MPAC and to BUF: ±1.0 below the upper word, and
+    /// POSMAX, or POSMAX and the carry, to it (INTERP:1880-1893).
+    fn agree(words: &mut [Word]) {
+        let a = machine::add(Register::load(HALF), Register::load(HALF));
+        let a = machine::ad(a, words[1]);
+        let ts = machine::ts(a);
+        words[1] = ts.stored;
+        let a = if ts.skips { ts.a } else { Register::ZERO };
+        let a = machine::ad(a, POSMAX);
+        Self::ads(a, &mut words[0]);
+    }
+
+    /// `TPAGREE` (INTERP:1091-1117): MPAC's triple made to agree in sign, keeping its value.
+    fn tpagree(&mut self) {
+        let sign = self.mpac.iter().find(|w| w.as_i16() != 0).map(|w| w.is_negative());
+        let Some(negative) = sign else {
+            self.mpac = [Word::PLUS_ZERO; 3];
+            return;
+        };
+        let q = if negative { machine::negate(POSMAX) } else { POSMAX };
+        // TS Q; AUG A: ±1.0.
+        let a = Register::load(q);
+        let a = machine::add(
+            a,
+            if negative {
+                machine::cs(Word::from_bits(1))
+            } else {
+                Register::load(Word::from_bits(1))
+            },
+        );
+        let mut carry = a;
+        for i in (0..3).rev() {
+            let a = machine::ad(carry, self.mpac[i]);
+            let ts = machine::ts(a);
+            self.mpac[i] = ts.stored;
+            if i == 0 {
+                // ARGZERO2 skips TS MPAC+1 on the overflow it always has.
+                if !ts.skips {
+                    self.mpac[1] = ts.stored;
+                }
+                return;
+            }
+            let a = if ts.skips { ts.a } else { Register::ZERO };
+            carry = machine::ad(a, q);
+        }
+    }
+
+    /// `FINALDV +3` with A: A → MPAC+1, and MPAC negated if DVSIGN is −0.
+    fn finish(&mut self, a: Register) {
+        self.mpac[1] = machine::ts(a).stored;
+        if self.dvsign.is_negative_zero() {
+            self.mpac[0] = machine::negate(self.mpac[0]);
+            self.mpac[1] = machine::negate(self.mpac[1]);
+        }
+    }
+
+    /// `DVOVF`: ±POSMAX, signed by DVSIGN.
+    fn overflow(mut self) -> Division {
+        self.mpac[0] = POSMAX;
+        self.finish(Register::load(POSMAX));
+        Division {
+            mpac: Triple(self.mpac),
+            overflow: true,
+        }
+    }
+
+    /// `SGNDVOVF`: DVSIGN flipped if A is positive, then DVOVF.
+    fn signed_overflow(mut self, a: Register) -> Division {
+        if !zero_or_minus(a) {
+            self.dvsign = incr(self.dvsign);
+        }
+        self.overflow()
+    }
+
+    fn done(self) -> Division {
+        Division {
+            mpac: Triple(self.mpac),
+            overflow: false,
+        }
+    }
+}
+
+const HALF: Word = Word::from_bits(0o20000);
+
+/// How far `DDV`'s quotient can be from the exact one truncated toward zero, in units of the
+/// `dp`'s last bit, for a dividend from `DLOAD` (MPAC+2 zero): its low bits may be off
+/// (INTERP:1999). Sampled, not proven: 20 million cases of every size found it at most 4 over
+/// and 3 short, and this allows twice that.
+pub const DDV_ERROR: i64 = 8;
+
+/// `DDV` (INTERP:1385-1396, 1809-2083): the `dp` in MPAC, MPAC+1 divided by the `dp`
+/// `divisor`, MPAC+2 being what lies below the dividend.
+///
+/// The quotient's low two bits may be off (INTERP:1999). A quotient that doesn't fit, a zero
+/// divisor among them, leaves ±POSMAX in both words and sets OVFIND. A zero dividend leaves
+/// MPAC as it was.
+#[must_use]
+pub fn ddv(dividend: Triple, divisor: DoubleWord) -> Division {
+    let mut s = Ddv {
+        mpac: dividend.0,
+        buf: [divisor.hi, divisor.lo],
+        dvsign: MINUS_ONE,
+        shifts: 0,
+        maxdvsw: MINUS_ONE,
+    };
+
+    // CCS BUF: force the divisor positive with its major part nonzero.
+    let (a, branch) = ccs(s.buf[0]);
+    let mut buf_positive = match branch {
+        0 => {
+            // BUFPOS.
+            let (_, branch) = ccs(a.corrected());
+            if branch == 0 || zero_or_minus(machine::cs(s.buf[1])) {
+                Some(true)
+            } else {
+                let a = machine::add(Register::load(HALF), Register::load(HALF));
+                Ddv::ads(a, &mut s.buf[1]);
+                s.buf[0] = Word::PLUS_ZERO;
+                None
+            }
+        }
+        2 => {
+            // BUFNEG.
+            let (_, branch) = ccs(a.corrected());
+            if branch == 0 || zero_or_minus(Register::load(s.buf[1])) {
+                Some(false)
+            } else {
+                let a = machine::add(machine::cs(HALF), machine::cs(HALF));
+                Ddv::ads(a, &mut s.buf[1]);
+                s.buf[0] = Word::PLUS_ZERO;
+                None
+            }
+        }
+        _ => None,
+    };
+
+    if buf_positive.is_none() {
+        // BUFZERO.
+        s.mpac[2] = Word::PLUS_ZERO;
+        s.tpagree();
+        let (_, branch) = ccs(s.mpac[0]);
+        match branch {
+            0 => return s.signed_overflow(machine::cs(s.buf[1])),
+            2 => {
+                s.dvsign = incr(s.dvsign);
+                return s.signed_overflow(machine::cs(s.buf[1]));
+            }
+            _ => {}
+        }
+        // Shift the dividend and divisor left 14. MPAC+1 gets MPAC+2, a zero that TPAGREE
+        // signed as the dividend; Luminary's BUF's zero could be −0 under a positive word,
+        // which yaAGC's `DV` misreads (runtime/luminary/INTERPRETER.agc, MOONSHOT).
+        s.buf = [s.buf[1], Word::PLUS_ZERO];
+        s.mpac = [s.mpac[1], s.mpac[2], s.mpac[2]];
+        let (_, branch) = ccs(s.buf[0]);
+        buf_positive = match branch {
+            0 => Some(true),
+            2 => Some(false),
+            _ => return s.signed_overflow(machine::cs(s.mpac[0])),
+        };
+    }
+
+    if buf_positive == Some(false) {
+        // BUF-.
+        s.buf = [machine::negate(s.buf[0]), machine::negate(s.buf[1])];
+        s.dvsign = incr(s.dvsign);
+    }
+
+    // BUF+: force the dividend positive; a zero one is the quotient.
+    let (_, branch) = ccs(s.mpac[0]);
+    let negative = match branch {
+        0 => false,
+        2 => true,
+        _ => match ccs(s.mpac[1]).1 {
+            0 => false,
+            2 => true,
+            _ => return s.done(),
+        },
+    };
+    if negative {
+        // MPAC-.
+        s.mpac[0] = machine::negate(s.mpac[0]);
+        s.mpac[1] = machine::negate(s.mpac[1]);
+        s.dvsign = incr(s.dvsign);
+    }
+
+    // MPAC+: unless the divisor's major part is at least two more, check for overflow.
+    let a = machine::ad(machine::ad(machine::cs(s.mpac[0]), MINUS_ONE), s.buf[0]);
+    if ccs(a.corrected()).1 != 0 {
+        Ddv::agree(&mut s.mpac);
+        Ddv::agree(&mut s.buf);
+        let a = machine::ad(machine::cs(s.mpac[0]), s.buf[0]);
+        match ccs(a.corrected()).1 {
+            0 => {}
+            3 => {
+                s.maxdvsw = Word::PLUS_ZERO;
+                let a = machine::ad(machine::cs(s.mpac[1]), s.buf[1]);
+                if zero_or_minus(a) {
+                    return s.overflow();
+                }
+            }
+            _ => return s.overflow(),
+        }
+    }
+
+    // DVNORM: shift the divisor left until it is at least .5, and the dividend with it.
+    while !ovsk(machine::add(Register::load(s.buf[0]), Register::load(s.buf[0]))) {
+        s.shifts += 1;
+        let buf = DoubleWord {
+            hi: s.buf[0],
+            lo: s.buf[1],
+        };
+        let das = machine::das(machine::dca(buf), buf);
+        s.buf = [das.stored.hi, das.stored.lo];
+    }
+    for _ in 0..s.shifts {
+        let pair = machine::dca(DoubleWord {
+            hi: s.mpac[0],
+            lo: s.mpac[1],
+        });
+        let das = machine::das(
+            pair,
+            DoubleWord {
+                hi: s.mpac[0],
+                lo: s.mpac[1],
+            },
+        );
+        // DDOUBL keeps A's overflow, which a dividend below the divisor never has.
+        s.mpac[0] = das.stored.hi;
+        s.mpac[1] = das.stored.lo;
+    }
+
+    // MAXTEST.
+    let maxdv = s.maxdvsw == Word::PLUS_ZERO && zero(machine::ad(machine::cs(s.mpac[0]), s.buf[0]));
+    let minor = if maxdv {
+        // MAXDV: the major parts are equal.
+        s.mpac[0] = POSMAX;
+        let a = machine::ad(machine::cs(s.buf[1]), s.mpac[1]);
+        Ok(machine::ad(a, s.buf[0]))
+    } else {
+        s.genddv()
+    };
+    // FINALDV: ZL; DV BUF.
+    let a = match minor {
+        Ok(a) => machine::dv(Pair { a, l: Register::ZERO }, s.buf[0]).a,
+        Err(a) => a,
+    };
+    s.finish(a);
+    s.mpac[2] = Word::PLUS_ZERO;
+    s.done()
+}
+
+impl Ddv {
+    /// GENDDV (INTERP:2002-2040): the major part of the quotient in MPAC, and A the dividend
+    /// of its minor part, which FINALDV divides.
+    ///
+    /// A zero left by `-UP` skips that divide: it goes to MPAC+1 as it is, a −0 too, and an `Err`
+    /// says so.
+    fn genddv(&mut self) -> Result<Register, Register> {
+        let p = machine::dv(
+            machine::dca(DoubleWord {
+                hi: self.mpac[0],
+                lo: self.mpac[1],
+            }),
+            self.buf[0],
+        );
+        self.mpac[0] = p.a.corrected();
+        self.mpac[1] = p.l.corrected();
+        let product = machine::mp(machine::cs(self.mpac[0]), self.buf[1]);
+        let mut a = machine::ad(product.a, self.mpac[1]);
+        if ovsk(a) {
+            a = machine::su(a, self.buf[0]);
+            self.mpac[0] = incr(self.mpac[0]);
+        } else if zero_or_minus(a) {
+            // -UP.
+            if zero(a) {
+                return Err(a);
+            }
+            self.mpac[0] = dim(self.mpac[0]);
+            return Ok(machine::ad(a, self.buf[0]));
+        }
+        // +DOWN.
+        a = machine::su(a, self.buf[0]);
+        if zero(a) {
+            self.mpac[0] = incr(self.mpac[0]);
+            return Ok(a);
+        }
+        if zero_or_minus(a) {
+            return Ok(machine::ad(a, self.buf[0]));
+        }
+        self.mpac[0] = incr(self.mpac[0]);
+        Ok(a)
+    }
+}
+
+/// `DIM K` on erasable: K's magnitude less one, a zero kept.
+fn dim(k: Word) -> Word {
+    match k.as_i16() {
+        0 => k,
+        v if v > 0 => machine::su(Register::load(k), Word::from_bits(1)).corrected(),
+        _ => machine::ad(Register::load(k), Word::from_bits(1)).corrected(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +516,56 @@ mod tests {
             assert!(!(minus_zero(got.lo) && plus(got.hi)), "{a} × {b}: {got:?}");
             assert!(!(minus_zero(got.hi) && plus(got.lo)), "{a} × {b}: {got:?}");
         }
+    }
+
+    /// DDV's quotient of agreeing words, as DLOAD leaves them, against the exact one truncated
+    /// toward zero: within `DDV_ERROR` units of it, and of its sign.
+    #[test]
+    fn ddv_is_within_its_bound_of_the_truncated_quotient() {
+        let mut seed = 0x9e37_79b9_u64;
+        let mut next = |below: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 3) as i64 % below
+        };
+        let mut worst = (0, 0);
+        for i in 0..400_000 {
+            let max = (1i64 << 28) - 1;
+            // Divisors and dividends of every size: a magnitude below a random power of two.
+            let d = match i % 4 {
+                0 => next(1 << 14) + 1,
+                1 => max - next(1 << 10),
+                _ => {
+                    let bits = next(28) + 1;
+                    next(1 << bits).min(max - 1) + 1
+                }
+            };
+            let n = match i % 3 {
+                0 if i % 2 == 0 => next(d.min(4096)),
+                0 => d - 1 - next(d.min(1 << 8)),
+                1 => next(d),
+                _ => {
+                    let bits = next(28) + 1;
+                    next(d.min(1 << bits))
+                }
+            };
+            let n = if next(2) == 0 { n } else { -n };
+            let d = if next(2) == 0 { d } else { -d };
+            let got = ddv(Triple([dp(n as i32).hi, dp(n as i32).lo, Word::PLUS_ZERO]), dp(d as i32));
+            assert!(!got.overflow, "{n} / {d}");
+            let exact = (i128::from(n) << 28) / i128::from(d);
+            let q = value(got.mpac.double());
+            let short = exact.abs() - i128::from(q.abs());
+            assert!(q == 0 || exact == 0 || (q < 0) == (exact < 0), "{n} / {d}: {q} for {exact}");
+            if short > worst.0 || short < worst.1 {
+                worst = (worst.0.max(short), worst.1.min(short));
+            }
+        }
+        // Never more than `DDV_ERROR` either way. 20 million of these cases found 3 short and 4 over.
+        assert!(
+            worst.0 <= i128::from(DDV_ERROR) && -worst.1 <= i128::from(DDV_ERROR),
+            "how far DDV falls short of the exact quotient (most, least): {worst:?}"
+        );
     }
 }

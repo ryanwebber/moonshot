@@ -1552,8 +1552,8 @@ impl Checker<'_> {
         }
     }
 
-    /// `a / b`: an `sp` at the scale of what the quotient goes into, or B(a−b) (semantics 3.1).
-    /// A `vec<sp>` divided by a number divides each component.
+    /// `a / b`: at the scale of what the quotient goes into, or B(a−b) (semantics 3.1); an `sp`,
+    /// or a `dp` for a `dp` divisor. A `vec<sp>` divided by an `sp` divides each component.
     fn quotient(&mut self, lhs: Expr, rhs: Expr, guard: Guard, span: Span, hint: Hint) -> Expr {
         let lhs = self.value(lhs, Hint::Factor);
         let rhs = self.value(rhs, Hint::Factor);
@@ -1573,18 +1573,8 @@ impl Checker<'_> {
         if va && a.repr.precision == Precision::Double {
             return error_expr(self.vec_dp("/", span), span);
         }
-        if b.repr.precision == Precision::Double {
-            let reported = self.error(
-                Diagnostic::error(
-                    Code::Unsupported,
-                    "dividing by a `dp` isn't supported yet",
-                    span,
-                    "not supported yet",
-                )
-                .with_note("it's the interpreter's `DDV` (semantics 3.4)")
-                .with_help("convert the divisor to an `sp` with `as`"),
-            );
-            return error_expr(reported, span);
+        if va && b.repr.precision == Precision::Double {
+            return error_expr(self.vec_dp("/", span), span);
         }
         let scale = match hint {
             Hint::Num(ty) => ty.repr.scale,
@@ -1607,7 +1597,16 @@ impl Checker<'_> {
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
         Expr {
             kind: ExprKind::Div { lhs, rhs, guard },
-            ty: self.lanes_ty(Num::new(arith::Ty::sp(scale), unit), va),
+            ty: self.lanes_ty(
+                Num::new(
+                    arith::Ty {
+                        precision: b.repr.precision,
+                        scale,
+                    },
+                    unit,
+                ),
+                va,
+            ),
             span,
         }
     }

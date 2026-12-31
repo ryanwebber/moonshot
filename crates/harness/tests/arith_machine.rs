@@ -39,6 +39,8 @@ enum Instruction {
     Dcs,
     /// The interpreter's `DMPSUB`, on any words in MPAC and at ADDRWD.
     Dmp,
+    /// The interpreter's `DDV`, on any words in MPAC and BUF.
+    Ddv,
 }
 
 impl Instruction {
@@ -46,6 +48,7 @@ impl Instruction {
     fn max_cases(self) -> usize {
         match self {
             Instruction::Dmp => 70,
+            Instruction::Ddv => 34,
             _ => MAX_CASES,
         }
     }
@@ -94,6 +97,11 @@ fn dcs() {
 #[test]
 fn dmp() {
     check(Instruction::Dmp);
+}
+
+#[test]
+fn ddv() {
+    check(Instruction::Ddv);
 }
 
 /// A program under construction: code in fixed bank 02, constants in bank 03, erasables for the
@@ -345,6 +353,85 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
                 program.expect(copy, word, &case);
             }
         }
+        Instruction::Ddv => {
+            if program.routines.is_empty() {
+                // The divide, with the routines it calls. DANZIG, the interpreter's next-op
+                // dispatch, returns to the case instead.
+                program.routines = luminary_routine("DDV/BDDV", "TCF\tENDMAXDV");
+                program.routines.push_str(&luminary_routine("TPAGREE", "TCF\tARGZERO2"));
+                program.routines.push_str(&luminary_routine("BRANCH", "TC\t2"));
+                program.routines.push_str("DANZIG\t\tINDEX\tDDVRET\n\t\tTCF\t0\n");
+                program.erasable.insert_str(
+                    0,
+                    "A\t\t=\t0\nL\t\t=\t1\nQ\t\t=\t2\nSR\t\t=\t21\nMPAC\t\tERASE\t+2\nBUF\t\tERASE\t+1\n\
+                     BUF2\t\tERASE\t+1\nDVSIGN\t\tERASE\nDVNORMCT\tERASE\nMAXDVSW\t\tERASE\nOVFIND\t\tERASE\n\
+                     DDVRET\t\tERASE\n",
+                );
+                program.constants.insert_str(
+                    0,
+                    "POSMAX\t\tOCT\t37777\nHALF\t\tOCT\t20000\nNEGONE\t\tOCT\t77776\nONE\t\tOCT\t1\n",
+                );
+                program.constant_words += 4;
+            }
+            let mut dividend = double(rng);
+            let mut divisor = double(rng);
+            // Half the cases are `dp`s as memory holds them, words agreeing in sign, with the
+            // quotient in range, so most go through GENDDV rather than DVOVF.
+            if rng.one_in(2) {
+                let max = (1i64 << 28) - 1;
+                // Divisors of every size, the small ones with a zero upper word among them.
+                let size = 1 << (rng.below(28) + 1);
+                let d = (rng.below(size.min(max as u64)) as i64 + 1) * if rng.one_in(2) { -1 } else { 1 };
+                // Dividends of every size below it, too.
+                let bound = d.unsigned_abs().min(1 << (rng.below(28) + 1));
+                let n = (rng.below(bound) as i64) * if rng.one_in(2) { -1 } else { 1 };
+                dividend = agreeing(n);
+                divisor = agreeing(d);
+            }
+            let below = operand(rng);
+            let case = format!("{}:{:05o} DDV {}", octal(dividend), below.bits(), octal(divisor));
+            let kn = program.double_constant(dividend);
+            let kb = program.constant(below);
+            let kd = program.double_constant(divisor);
+            program.extended("DCA", &kn);
+            program.op("DXCH", "MPAC");
+            program.op("CA", &kb);
+            program.op("TS", "MPAC +2");
+            program.extended("DCA", &kd);
+            program.op("DXCH", "BUF");
+            program.op("CA", "ZERO");
+            program.op("TS", "OVFIND");
+            let back = program.label('R');
+            program.constant_words += 1;
+            let address = program.label('K');
+            writeln!(program.constants, "{address}\t\tADRES\t{back}").unwrap();
+            program.op("CAF", &address);
+            program.op("TS", "DDVRET");
+            program.op("TCF", "DDV/BDDV");
+            program.code.push_str(&back);
+            let division = interp::ddv(interp::Triple([dividend.hi, dividend.lo, below]), divisor);
+            let ovfind = Word::from_bits(u16::from(division.overflow));
+            for (i, (from, word)) in ["MPAC", "MPAC +1", "MPAC +2", "OVFIND"]
+                .into_iter()
+                .zip(division.mpac.0.into_iter().chain([ovfind]))
+                .enumerate()
+            {
+                let copy = program.erasable();
+                program.op("CA", from);
+                program.op("TS", &copy);
+                program.expect(copy, word, &format!("{case} [{i}]"));
+            }
+        }
+    }
+}
+
+/// A `dp` value's two words, both carrying its sign.
+fn agreeing(value: i64) -> DoubleWord {
+    let negative = value < 0;
+    let m = value.unsigned_abs();
+    DoubleWord {
+        hi: Word::from_magnitude((m >> 14) as u16, negative),
+        lo: Word::from_magnitude((m & 0o37777) as u16, negative),
     }
 }
 

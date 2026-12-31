@@ -62,11 +62,12 @@ pub enum Expr {
     Sub(Box<Expr>, Box<Expr>, Overflow),
     /// `a * b`: with `b` single precision, basic code; with both double, the interpreter's `DMP`.
     Mul(Box<Expr>, Box<Expr>),
-    /// `(a / b) as sp<Bk>`, with `b` single precision.
+    /// `(a / b) as T`: `T` is an `sp` at `scale` for an `sp` `b` (basic code's `DV`) and a `dp`
+    /// for a `dp` one (the interpreter's `DDV`), as `quotient` says.
     Div {
         dividend: Box<Expr>,
         divisor: Box<Expr>,
-        scale: Scale,
+        quotient: Ty,
         guard: Guard,
     },
     /// `e as T`.
@@ -102,9 +103,6 @@ impl Evaluation {
 
 impl Expr {
     /// The model's answer, given the variables' values.
-    ///
-    /// Panics if the expression doesn't type-check (a double-precision divisor), which the
-    /// generator never builds.
     pub fn evaluate(&self, vars: &[Fixed]) -> Evaluation {
         let mut faults = Vec::new();
         let value = self.eval(vars, &mut faults);
@@ -135,14 +133,15 @@ impl Expr {
             Expr::Div {
                 dividend,
                 divisor,
-                scale,
+                quotient,
                 guard,
             } => {
                 let a = dividend.eval(vars, faults);
-                let b = divisor.eval(vars, faults).as_sp().expect("a divisor is single precision");
-                let substitute = Fixed::saturating_div(a, b, *scale);
+                let b = divisor.eval(vars, faults);
+                let scale = quotient.scale;
+                let substitute = Fixed::saturating_div(a, b, scale);
                 match guard {
-                    Guard::Checked => checked(faults, Fixed::checked_div(a, b, *scale), substitute),
+                    Guard::Checked => checked(faults, Fixed::checked_div(a, b, scale), substitute),
                     Guard::Saturate => substitute,
                 }
             }
@@ -206,7 +205,7 @@ impl Expr {
             Expr::Div {
                 dividend,
                 divisor,
-                scale,
+                quotient,
                 guard,
             } => {
                 if *guard == Guard::Saturate {
@@ -214,7 +213,7 @@ impl Expr {
                 }
                 out.push('(');
                 binary(out, dividend, "/", divisor);
-                write!(out, " as {})", Ty::sp(*scale)).unwrap();
+                write!(out, " as {quotient})").unwrap();
             }
             Expr::Convert(e, ty, guard) => {
                 if *guard == Guard::Saturate {
@@ -569,7 +568,7 @@ impl Generator<'_> {
             }
             5 => Expr::Neg(Box::new(self.expr(below, sp))),
             6 => Expr::Abs(Box::new(self.expr(below, sp))),
-            7 => self.div(below),
+            7 => self.div(below, sp),
             8 => self.convert(below, sp),
             9 => self.clamp(below, sp),
             _ => {
@@ -612,10 +611,23 @@ impl Generator<'_> {
         }
     }
 
-    /// A division into a scale that, three times in four, holds the quotient.
-    fn div(&mut self, depth: u32) -> Expr {
+    /// A division into a scale that, three times in four, holds the quotient. Its divisor is a
+    /// `dp` half the time when the quotient may be one (`DDV`).
+    fn div(&mut self, depth: u32, sp: bool) -> Expr {
         let dividend = self.expr(depth, false);
-        let divisor = self.expr(depth, true);
+        let divisor = if sp || self.rng.one_in(2) {
+            self.expr(depth, true)
+        } else {
+            // A `dp`: an `sp` widens to one at its scale, which always holds it.
+            let e = self.expr(depth, false);
+            match self.ty(&e) {
+                Ty {
+                    precision: Precision::Single,
+                    scale,
+                } => Expr::Convert(Box::new(e), Ty::dp(scale), Guard::Checked),
+                _ => e,
+            }
+        };
         let (a, b) = (self.value(&dividend), self.value(&divisor));
         let scale = match (magnitude_exponent(a), magnitude_exponent(b)) {
             // log2 |a / b| < ea − eb + 1.
@@ -626,7 +638,7 @@ impl Generator<'_> {
         Expr::Div {
             dividend: Box::new(dividend),
             divisor: Box::new(divisor),
-            scale: Scale::new(scale.clamp(-14, 28) as i16),
+            quotient: agc::arith::fixed::quotient_ty(b, Scale::new(scale.clamp(-14, 28) as i16)),
             guard: self.guard(),
         }
     }
@@ -723,7 +735,7 @@ mod tests {
         let e = Expr::Div {
             dividend: Box::new(Expr::Mul(v(0), Box::new(Expr::Neg(v(1))))),
             divisor: Box::new(Expr::Add(v(2), v(3), Overflow::Wrap)),
-            scale: Scale::new(-2),
+            quotient: Ty::sp(Scale::new(-2)),
             guard: Guard::Saturate,
         };
         assert_eq!(e.source(), "saturate(((v0 * -v1) / wrap(v2 + v3)) as sp<B-2>)");
@@ -827,7 +839,7 @@ mod tests {
     /// comparison comes out both ways, and some compare equal values.
     #[test]
     fn programs_cover_the_arithmetic() {
-        let mut kinds = [0usize; 10];
+        let mut kinds = [0usize; 11];
         let mut faults = [0usize; 4];
         // For each comparison, how often it fails and holds; how many compare equal values, and
         // how many an `sp` with a `dp`.
@@ -870,7 +882,7 @@ mod tests {
         assert!((0.5..0.9).contains(&share), "{passing} of {total} pass");
     }
 
-    fn count_kinds(e: &Expr, kinds: &mut [usize; 10], is_dp: &impl Fn(&Expr) -> bool) {
+    fn count_kinds(e: &Expr, kinds: &mut [usize; 11], is_dp: &impl Fn(&Expr) -> bool) {
         let (kind, children): (usize, Vec<&Expr>) = match e {
             Expr::Var(_) => (0, vec![]),
             Expr::Neg(a) => (1, vec![a]),
@@ -879,6 +891,7 @@ mod tests {
             Expr::Sub(a, b, _) => (4, vec![a, b]),
             Expr::Mul(a, b) if is_dp(b) => (9, vec![a, b]),
             Expr::Mul(a, b) => (5, vec![a, b]),
+            Expr::Div { dividend, divisor, .. } if is_dp(divisor) => (10, vec![dividend, divisor]),
             Expr::Div { dividend, divisor, .. } => (6, vec![dividend, divisor]),
             Expr::Convert(a, ..) => (7, vec![a]),
             Expr::Clamp { value, lo, hi } => (8, vec![value, lo, hi]),

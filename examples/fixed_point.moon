@@ -13,10 +13,10 @@
 // The halving is a `dp * dp`, which runs on the interpreter, and `moonshot report
 // examples/fixed_point.moon` shows how deep its push-down list gets. The interpreter keeps a
 // job's intermediate values there, in 34 words of the job's interpreter area, and never checks
-// for overflow, so the compiler refuses code that would push past them (E0923). One product
-// pushes nothing:
+// for overflow, so the compiler refuses code that would push past them (E0923). The product
+// and the quotient below push nothing:
 //
-//     Interpreter: 1 region, deepest push-down 0 of 34 words (examples/fixed_point.moon:62:18 in main)
+//     Interpreter: 2 regions, deepest push-down 0 of 34 words (examples/fixed_point.moon:62:18 in main)
 
 type Altitude = dp<B24, m>;     // two words, SCALED AT B24: +-16,777 km in steps of 1/16 m
 type Rate     = sp<B9, m/s>;    // one word, SCALED AT B9: +-512 m/s in steps of 1/32 m/s
@@ -62,6 +62,15 @@ state main () {
     let h_half = h1 * half;            // a dp<B25, m>
     if h_half != 605.0m {
         alarm(0o2);
+    }
+    // A dp divided by a dp is the interpreter's DDV: a dp quotient at the scale it goes to,
+    // within a few units of its last bit of the exact one, so compare it with a margin.
+    let fraction: dp<B1> = h_half / h1;
+    if fraction < 0.4998779296875 {
+        alarm(0o3);
+    }
+    if fraction > 0.5001220703125 {
+        alarm(0o3);
     }
     let metres = (h1 as sp<B14, m>) as int;
     $tests::exit_with(value: metres);

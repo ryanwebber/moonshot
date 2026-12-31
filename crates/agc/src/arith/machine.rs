@@ -90,6 +90,11 @@ pub fn ad(a: Register, k: Word) -> Register {
     Register(add16(a.0, Register::load(k).0))
 }
 
+/// `AD A` (`DOUBLE`), `AD L`: one register added to another, with the overflow kept.
+pub fn add(a: Register, b: Register) -> Register {
+    Register(add16(a.0, b.0))
+}
+
 /// `SU K`: A − K → A.
 pub fn su(a: Register, k: Word) -> Register {
     Register(add16(a.0, Register::load(negate(k)).0))

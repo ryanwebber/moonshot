@@ -62,7 +62,7 @@ pub enum Step {
 pub fn step(op: &Interpretive, mode: Option<Mode>) -> (Step, Option<Mode>) {
     match op {
         // Each takes its operand by address.
-        Interpretive::Dload(_) | Interpretive::Dmp(_) => (Step::Keep, Some(Mode::Double)),
+        Interpretive::Dload(_) | Interpretive::Dmp(_) | Interpretive::Ddv(_) => (Step::Keep, Some(Mode::Double)),
         Interpretive::Store(_) => (Step::Keep, mode),
     }
 }

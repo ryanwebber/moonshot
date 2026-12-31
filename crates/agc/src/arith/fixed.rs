@@ -24,7 +24,11 @@ use std::{
     ops::{Mul, Neg},
 };
 
-use crate::{Word, arith::machine::DoubleWord};
+use crate::{
+    Word,
+    arith::machine::DoubleWord,
+    interp::{self, Triple},
+};
 
 /// A scale, `Bk`: a value `v` is stored as the fraction `v / 2^k`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -351,9 +355,9 @@ impl Fixed {
         }
     }
 
-    /// `a / b` into an `sp` of scale `scale`, checked. Fails if `b` is ±0 or the quotient
-    /// doesn't fit.
-    pub fn checked_div(a: Fixed, b: Sp, scale: Scale) -> Result<Fixed, Fault> {
+    /// `a / b` at scale `scale`, checked: an `sp` for an `sp` divisor, a `dp` for a `dp` one
+    /// ([`quotient_ty`]). Fails if `b` is ±0 or the quotient doesn't fit.
+    pub fn checked_div(a: Fixed, b: Fixed, scale: Scale) -> Result<Fixed, Fault> {
         match quotient(a, b, scale) {
             Quotient::ByZero => Err(Fault::DivideByZero),
             Quotient::TooLarge { .. } => Err(Fault::Quotient),
@@ -362,14 +366,21 @@ impl Fixed {
     }
 
     /// `saturate(a / b)`. Division by zero gives ± the maximum with the dividend's sign (+ for a
-    /// zero dividend); a quotient too large gives the maximum with its sign.
-    pub fn saturating_div(a: Fixed, b: Sp, scale: Scale) -> Fixed {
-        let ty = Ty::sp(scale);
+    /// zero dividend); a quotient too large gives the maximum with its sign. For a `dp` divisor
+    /// that is what `DDV`'s overflow leaves (INTERP:1824-1829, 1885-1891).
+    pub fn saturating_div(a: Fixed, b: Fixed, scale: Scale) -> Fixed {
+        let ty = quotient_ty(b, scale);
         match quotient(a, b, scale) {
             Quotient::ByZero => Fixed::limit(ty, a.is_negative()),
             Quotient::TooLarge { negative } => Fixed::limit(ty, negative),
             Quotient::Fits(value) => value,
         }
+    }
+
+    /// The dividend `DDV` divides to give a quotient at scale `scale`: `a` as a
+    /// `dp<B(scale + b)>`, saturated. A dividend too large for it gives a quotient too large.
+    pub fn ddv_dividend(a: Fixed, b: Fixed, scale: Scale) -> Fixed {
+        a.saturating_convert(Ty::dp(Scale::product(scale, b.ty.scale)))
     }
 
     /// Compares the exact values of `a` and `b`, whatever their types: bits below the coarser
@@ -520,37 +531,71 @@ enum Quotient {
     Fits(Fixed),
 }
 
-/// The quotient `a / b` in units of `sp<scale>`, truncated toward zero, whether or not it fits,
-/// or `None` if `b` is ±0: the ideal result of a division, before any check. Past 2^62 it
+/// The type of `a / b` at scale `scale`: `sp` for an `sp` divisor, `dp` for a `dp` one.
+pub fn quotient_ty(b: Fixed, scale: Scale) -> Ty {
+    Ty {
+        precision: b.ty.precision,
+        scale,
+    }
+}
+
+/// The quotient `a / b` in units of [`quotient_ty`], truncated toward zero, whether or not it
+/// fits, or `None` if `b` is ±0: the ideal result of a division, before any check. Past 2^62 it
 /// saturates. For divisors of one sign, it moves one way as either operand grows, so the
 /// corners of a range of operands give the ends of the quotient's.
-pub fn exact_quotient(a: Fixed, b: Sp, scale: Scale) -> Option<i64> {
-    let b = b.0;
+///
+/// For a `dp` divisor it divides the dividend `DDV` divides, [`Fixed::ddv_dividend`] without the
+/// saturation, and `DDV`'s quotient is within [`interp::DDV_ERROR`] units of it when it fits.
+pub fn exact_quotient(a: Fixed, b: Fixed, scale: Scale) -> Option<i64> {
     if b.units == 0 {
         return None;
     }
-    // q = (a.units × 2^ea) / (b.units × 2^eb) / 2^eq, so q = a.units × 2^(ea − eb − eq) / b.units.
-    let exponent = a.ty.unit_exponent() - b.ty.unit_exponent() - Ty::sp(scale).unit_exponent();
-    // |a.units| < 2^28 and |b.units| ≥ 1: past these shifts the answer is already known.
-    let q = if a.units == 0 || exponent < -64 {
+    let into = quotient_ty(b, scale);
+    let (a_units, a_exponent) = match b.ty.precision {
+        Precision::Single => (i64::from(a.units), a.ty.unit_exponent()),
+        Precision::Double => {
+            let dividend = Ty::dp(Scale::product(scale, b.ty.scale));
+            (a.rescaled(dividend), dividend.unit_exponent())
+        }
+    };
+    // q = (a × 2^ea) / (b.units × 2^eb) / 2^eq, so q = a × 2^(ea − eb − eq) / b.units.
+    let exponent = a_exponent - b.ty.unit_exponent() - into.unit_exponent();
+    // |a| ≤ 2^62 and |b.units| ≥ 1: past these shifts the answer is already known.
+    let q = if a_units == 0 || exponent < -64 {
         0
     } else if exponent > 64 {
-        let negative = (a.units < 0) != (b.units < 0);
+        let negative = (a_units < 0) != (b.units < 0);
         if negative { -(1 << 62) } else { 1 << 62 }
     } else if exponent >= 0 {
-        (i128::from(a.units) << exponent) / i128::from(b.units)
+        (i128::from(a_units) << exponent) / i128::from(b.units)
     } else {
-        i128::from(a.units) / (i128::from(b.units) << -exponent)
+        i128::from(a_units) / (i128::from(b.units) << -exponent)
     };
     Some(q.clamp(-(1 << 62), 1 << 62) as i64)
 }
 
-/// The quotient `a / b` in `sp<scale>`.
-fn quotient(a: Fixed, b: Sp, scale: Scale) -> Quotient {
-    let negative = (a.units < 0) != (b.0.units < 0);
+/// The quotient `a / b` at scale `scale`. An `sp` divisor gives the exact quotient truncated;
+/// a `dp` one gives `DDV`'s bits on the words that store its operands.
+fn quotient(a: Fixed, b: Fixed, scale: Scale) -> Quotient {
+    let negative = (a.units < 0) != (b.units < 0);
+    let into = quotient_ty(b, scale);
+    if b.ty.precision == Precision::Double {
+        if b.is_zero() {
+            return Quotient::ByZero;
+        }
+        let (Words::Double(n), Words::Double(d)) = (Fixed::ddv_dividend(a, b, scale).words(), b.words()) else {
+            unreachable!("a dp's words are double")
+        };
+        let division = interp::ddv(Triple([n.hi, n.lo, Word::PLUS_ZERO]), d);
+        return if division.overflow {
+            Quotient::TooLarge { negative }
+        } else {
+            Quotient::Fits(Fixed::from_double(scale, division.mpac.double()))
+        };
+    }
     match exact_quotient(a, b, scale) {
         None => Quotient::ByZero,
-        Some(q) => match Fixed::in_range(Ty::sp(scale), q) {
+        Some(q) => match Fixed::in_range(into, q) {
             Some(value) => Quotient::Fits(value),
             None => Quotient::TooLarge { negative },
         },
@@ -675,7 +720,7 @@ mod tests {
     fn quotients_take_the_scale_they_are_given() {
         // 1500 m at B14 ÷ 30 m/s at B9 = 50 s, into B7 (±128 s).
         let h = sp(14, 1500);
-        let v = sp_operand(9, 30 * 32);
+        let v = sp(9, 30 * 32);
         let q = Fixed::checked_div(h, v, Scale::new(7)).unwrap();
         assert_eq!(q.to_string(), "50.0 sp<B7>");
         // With no context the scale is B(a−b) = B5: 50 doesn't fit ±32.
@@ -688,36 +733,85 @@ mod tests {
             Fixed::limit(Ty::sp(Scale::new(5)), false)
         );
         // Truncation toward zero: 1/3 at B0.
-        let third = Fixed::checked_div(sp(0, 1), sp_operand(0, 3), Scale::new(0)).unwrap();
+        let third = Fixed::checked_div(sp(0, 1), sp(0, 3), Scale::new(0)).unwrap();
         assert_eq!(third.units(), 16384 / 3);
         assert_eq!(
-            Fixed::checked_div(sp(0, -1), sp_operand(0, 3), Scale::new(0))
-                .unwrap()
-                .units(),
+            Fixed::checked_div(sp(0, -1), sp(0, 3), Scale::new(0)).unwrap().units(),
             -(16384 / 3)
         );
         // A dp dividend divides at full length.
-        let q = Fixed::checked_div(dp(0, (1 << 14) + 1), sp_operand(0, 16383), Scale::new(0)).unwrap();
+        let q = Fixed::checked_div(dp(0, (1 << 14) + 1), sp(0, 16383), Scale::new(0)).unwrap();
         assert_eq!(q.units(), 1);
         // A tiny quotient is zero, a huge one doesn't fit.
-        assert_eq!(Fixed::checked_div(sp(-40, 1), sp_operand(40, 1), Scale::new(0)), Ok(sp(0, 0)));
-        assert_eq!(
-            Fixed::checked_div(sp(40, 1), sp_operand(-40, 1), Scale::new(0)),
-            Err(Fault::Quotient)
-        );
+        assert_eq!(Fixed::checked_div(sp(-40, 1), sp(40, 1), Scale::new(0)), Ok(sp(0, 0)));
+        assert_eq!(Fixed::checked_div(sp(40, 1), sp(-40, 1), Scale::new(0)), Err(Fault::Quotient));
     }
 
     #[test]
     fn division_by_zero() {
-        let zero = sp_operand(3, 0);
+        let zero = sp(3, 0);
         let ty = Ty::sp(Scale::new(2));
         assert_eq!(Fixed::checked_div(sp(0, 5), zero, Scale::new(2)), Err(Fault::DivideByZero));
         assert_eq!(Fixed::saturating_div(sp(0, -5), zero, Scale::new(2)), Fixed::limit(ty, true));
         assert_eq!(Fixed::saturating_div(sp(0, 0), zero, Scale::new(2)), Fixed::limit(ty, false));
+        assert_eq!(Fixed::checked_div(sp(0, 0), sp(0, 5), Scale::new(2)), Ok(Fixed::zero(ty)));
+    }
+
+    #[test]
+    fn dividing_by_a_dp_is_ddv() {
+        let ty = Ty::dp(Scale::new(0));
+        // 0.25 / 0.5 at B0: DDV's quotient, near 0.5.
+        let q = Fixed::checked_div(dp(0, 1 << 26), dp(0, 1 << 27), Scale::new(0)).unwrap();
+        assert_eq!(q.ty(), ty);
+        assert!((q.units() - (1 << 27)).abs() <= interp::DDV_ERROR as i32, "{q}");
+        // An sp dividend converts: 3 / 2.0 at B2 is 1.5.
+        let q = Fixed::checked_div(sp(14, 3), dp(4, 2 << 24), Scale::new(2)).unwrap();
+        assert!((i64::from(q.units()) - (3 << 25)).abs() <= interp::DDV_ERROR, "{q}");
+        // The dividend's bits below B(q + b) are gone before it divides: 1 at B28 is 0 at B14.
+        assert_eq!(exact_quotient(dp(-14, 1), dp(14, 1 << 14), Scale::new(0)), Some(0));
         assert_eq!(
-            Fixed::checked_div(sp(0, 0), sp_operand(0, 5), Scale::new(2)),
+            Fixed::checked_div(dp(-14, 1), dp(14, 1 << 14), Scale::new(0)),
             Ok(Fixed::zero(ty))
         );
+        // A quotient of 1 or more doesn't fit, and saturates with its sign.
+        let half = dp(0, 1 << 27);
+        assert_eq!(Fixed::checked_div(half, half, Scale::new(0)), Err(Fault::Quotient));
+        assert_eq!(Fixed::saturating_div(half, -half, Scale::new(0)), Fixed::limit(ty, true));
+        assert_eq!(
+            Fixed::saturating_div(dp(3, 1 << 25), half, Scale::new(0)),
+            Fixed::limit(ty, false)
+        );
+        // By zero, the dividend's sign, + for zero.
+        let zero = dp(0, 0);
+        assert_eq!(Fixed::checked_div(half, zero, Scale::new(0)), Err(Fault::DivideByZero));
+        assert_eq!(Fixed::saturating_div(-half, zero, Scale::new(0)), Fixed::limit(ty, true));
+        assert_eq!(Fixed::saturating_div(zero, zero, Scale::new(0)), Fixed::limit(ty, false));
+        assert_eq!(Fixed::checked_div(zero, half, Scale::new(0)), Ok(Fixed::zero(ty)));
+    }
+
+    #[test]
+    fn ddv_quotients_are_near_the_exact_quotient() {
+        // A small LCG: the operands of every size, both signs.
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move |bits: u32| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let magnitude = ((state >> 33) & ((1 << 28) - 1)) >> (28 - bits);
+            if state & 1 == 0 {
+                magnitude as i32
+            } else {
+                -(magnitude as i32)
+            }
+        };
+        for i in 0..20_000 {
+            let (a, b) = (dp(3, next(1 + i % 28)), dp(1, next(1 + (i / 28) % 28)));
+            let scale = Scale::new(2);
+            let Ok(q) = Fixed::checked_div(a, b, scale) else { continue };
+            let exact = exact_quotient(a, b, scale).unwrap();
+            assert!(
+                (i64::from(q.units()) - exact).abs() <= interp::DDV_ERROR,
+                "{a} / {b}: {q}, {exact}"
+            );
+        }
     }
 
     #[test]
@@ -811,8 +905,8 @@ mod tests {
             for b in (1..=16383).step_by(263) {
                 // (a × b) / b at the scale of a gives back a.
                 let product = Fixed::mul(sp(0, a), sp_operand(0, b));
-                assert_eq!(Fixed::checked_div(product, sp_operand(0, b), Scale::new(0)), Ok(sp(0, a)));
-                assert_eq!(Fixed::checked_div(product, sp_operand(0, -b), Scale::new(0)), Ok(sp(0, -a)));
+                assert_eq!(Fixed::checked_div(product, sp(0, b), Scale::new(0)), Ok(sp(0, a)));
+                assert_eq!(Fixed::checked_div(product, sp(0, -b), Scale::new(0)), Ok(sp(0, -a)));
             }
         }
     }
