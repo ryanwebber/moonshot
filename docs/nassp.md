@@ -1,0 +1,307 @@
+# Flying a moonshot program in NASSP
+
+The goal: one day a moonshot program flies a lunar landing in NASSP (Project Apollo for Orbiter), as
+a show, not a test. This document says what NASSP expects of a rope, what moonshot lacks to fly P63
+to touchdown, the tools to get there, and the rule that keeps today's work from blocking it.
+
+Read: github.com/orbiternassp/NASSP, branch `Orbiter2016`, commit `a38b8bfc` (21 Dec 2026). Paths are
+relative to `Orbitersdk/samples/ProjectApollo/` unless they start at the repo root. **[V]** means
+checked in the source, **[I]** means inferred or outside knowledge. NASSP is GPL: this document
+describes it in our own words and copies none of its code.
+
+Contents: 1. NASSP itself; 2. the rope's I/O contract; 3. the gap list; 4. tools; 5. the flyability
+rule.
+
+## 1. NASSP itself
+
+### What it simulates for the LM
+- An Orbiter add-on (vessel DLLs) aiming at "100% accuracy at the systems level" (`README.md`). [V]
+- **Dynamics** are Orbiter's rigid-body integrator. NASSP sets mass, PMI and CoG
+  (`src_lm/lemmesh.cpp:154-158`) and recomputes them after each 100 kg of fuel
+  (`src_lm/LEM.cpp:2795-2812`). It makes real Orbiter thrusters for the 16 RCS jets and the DPS. The
+  DPS has throttle, gimbal-actuator thrust direction and thrust-dependent Isp (`src_lm/lm_dps.cpp`).
+  [V] Gravity, terrain and the integrator are Orbiter's. There is no slosh or bending. [I]
+- **IMU/PIPA** (`src_sys/imu.cpp`): vessel acceleration is rotated into stable-member axes, with
+  per-mission PIPA bias and scale and gyro drift taken from the Missions `.cfg` (`LMPIPABIASX=` …).
+  Whole pulses go into PIPAX/Y/Z. The gimbals drive the CDU counters. [V]
+- **Landing radar** (`src_lm/lm_lr.cpp`): range is altitude over cos(beam angle), with the Moon
+  treated as flat. Velocity is ground speed rotated into antenna axes. No noise. [V] That is good
+  enough for P63-P66. [I]
+- **Also simulated**, one file each: APS, EDS, ECS, EPS, CWEA, RR, AGS (yaAGS), SCS (ATCA/DECA in
+  `src_lm/lmscs.cpp`), telecom, DSKY. [V]
+
+### How it embeds the AGC
+- yaAGC is vendored in `src_sys/yaAGC/` with no socket front end. Its log runs to "07/16/24 MAS". It is
+  a mid-2024 sync with upstream virtualagc, kept up by Mike Stewart. [V] NASSP's copy adds two things
+  upstream 0cfe36b (our harness's yaAGC) lacks: a burst drain of the output counters, and RADARUPT
+  generation (both in section 2). [V]
+- **Stepping:** each Orbiter frame, `LEMcomputer::agcTimestep` (`src_lm/LEMcomputer.cpp:83-103`) runs
+  floor(elapsed / 11.71875 µs) single steps and carries the remainder. PCM telemetry is interleaved
+  every 156.25 µs. Under time acceleration the AGC moves to a worker thread when `MULTITHREAD` is set.
+  [V]
+- **Frame order** (`LEM::SystemsTimestep`, `src_lm/lemsystems.cpp:1498+`, from `clbkPreStep`):
+  - AGC first: about 1400 MCT at 60 fps;
+  - then DSKY, ASA/AEA, IMU, the CDUs, ATCA, RGA, …;
+  - then LR, RR, the radar tape;
+  - then DPS and APS propellant, RCS, the thrust chamber assemblies, DECA. [V]
+
+  So PIPA pulses arrive in one lump a frame, after the AGC's burst. Jet and throttle commands reach
+  the physics on the next Orbiter step. The AGC and the world couple at frame rate, not cycle rate. [V]
+- **Power loss** resets the CPU registers (Z = 04000) but not erasable. [V]
+- **Correction to the 27 Dec research:** `InitVirtualAGC` is never called (its call,
+  `LEMcomputer.cpp:53`, is commented out). Its forcing of ch33 bit 14 is dead code. What runs is
+  `agc_engine_init.c:205-208`, which sets input ch30 = 037777 and ch31-33 = 077777. Then the
+  scenario's `VICHAN` lines override them. Loss of power clears only ch33 bit 15. [V]
+
+### Ropes and loading
+- 20 ropes ship in `Config/ProjectApollo/*.bin`. Apollo 11 uses `Luminary099`. [V]
+- **Format:** the standard yaYUL `.bin` (`agc_load_binfile`, `agc_engine_init.c:99-180`):
+  - 16-bit big-endian words, `value<<1 | parity`;
+  - banks in the order 2, 3, 0, 1, 4…35;
+  - at most 36×02000 words (Luminary099.bin is 73728 bytes);
+  - any set parity bit turns parity checking on. [V]
+- **Selection:**
+  - The scenario line `APOLLONO <n|name>` (`src_lm/LEM.cpp:1844-1857`) loads the mission. A
+    non-numeric name loads `Missions\ProjectApollo\<name>.cfg` (`src_aux/Mission.cpp:190-215`).
+  - Its `LGCVersion=` names the rope; `LEMcomputer::SetMissionInfo` loads
+    `Config/ProjectApollo/<LGCVersion>.bin` (`LEMcomputer.cpp:69-81`).
+  - The load's result is ignored, so a missing file fails silently. [V]
+- **No NASSP code change is needed** to fly our rope: a mission cfg with `LGCVersion=Moonshot`, a
+  scenario with `APOLLONO Moonshot`, and our own AGC block (section 4). [V for the path; I end to end]
+- The LM vessel code has no Luminary-specific logic. Only the IMU logger, the RTCC MFD and checklist
+  automation assume Luminary's erasable addresses. [I]
+
+### Platform, licence, automation
+- **Windows only:** VS2017, Win32, Orbiter 2016. WINE "might" work (`README.md`). [V] NASSP V8.0 was
+  released on 29 Dec 2026. The Orbiter 2024 x64 port is open PR #1288, unmerged. [V]
+- **Licence:** NASSP and its yaAGC are GPLv2+ (yaAGC has an Orbiter-linking exception). [V] Our rope,
+  compiler and tools cross only file and process boundaries (rope, scenario, TCP socket), so the GPL
+  does not reach them. Don't link or fork NASSP code into ours. [I, not legal advice]
+- **Hooks:**
+  - The scenario is a text file holding all LM state, AGC erasable included (`apolloguidance.cpp`
+    SaveState/LoadState). [V]
+  - Orbiter Lua can press panel switches; NASSP ships `Script/ProjectApollo/dsky_lamptest.lua`. [V]
+  - The LM PCM listens on TCP 14243: it sends the downlink and takes uplink words into INLINK, raising
+    UPRUPT (`src_lm/lm_telecom.cpp:405-440, 756-770`). [V]
+  - There is no headless mode. [I]
+
+## 2. The rope's I/O contract with NASSP's LM
+
+Channel bit *n* is `1 << (n-1)`. NASSP's bit enums (`src_lm/lm_channels.h`, `src_sys/ioChannels.h`) are
+0-based: enum index *k* is AGC bit *k*+1. All rows here are [V] against `apolloguidance.cpp`,
+`LEMcomputer.cpp`, `lmscs.cpp`, `lm_lr.cpp`, `imu.cpp`, `lm_telecom.cpp` and `yaAGC/agc_engine.c`
+unless marked.
+
+### Start-up
+- NASSP starts the CPU at whatever Z the scenario saved (`EMEM0005`). A scenario written for us sets
+  Z = 04000 (the GOJAM vector), so our GOPROG runs first. [V]
+- Our fresh-start test is REDOCTR == 0 (`runtime/sched/restart.agc`); we don't read ch33 bit 14. A
+  scenario that writes no EMEM line for our REDOCTR therefore gets a fresh start (FRESH2, HWFRESH,
+  PROGINIT). That is what the generator in section 4 does. [V for our code; I for the NASSP run]
+- **Inverted inputs:** NASSP's `SetInputChannel` stores channels 030-034 inverted (`val ^= 077777`).
+  The rope sees a 0 bit for a true discrete, as on the real LM. [V] Our runtime already reads them
+  that way: `ATTHOLD` treats ch31 bit 13 clear as ATT HOLD.
+- FRESH2 writes 0 to ch5, 6, 12, 13 and 14. For a scenario with the IMU already on (any pre-PDI
+  scenario) that is harmless. The IMU keeps `TurnedOn`; ch12 bit 15 matters only during turn-on. [I]
+
+### Input channels (NASSP → rope)
+| Ch | Bits the landing uses |
+|---|---|
+| 30 | 3 engine armed, 5 auto throttle, 9 IMU operate, 10 G&N control, 11 IMU cage, 12 IMU/CDU fail, 13 IMU fail, 14 ISS turn-on request, 15 temp in limits (all inverted) |
+| 31 | 1-6 RHC out of detent / rate commands, 7-12 THC translation, 13 ATT HOLD, 14 AUTO, 15 ACA out of detent (inverted) |
+| 32 | 1-8 thruster pair disabled, 9 descent gimbals disabled, 10 gimbal fail, 14 PROCEED (inverted) |
+| 33 | 5 LR data good, 6/7 LR antenna position 1/2, 8 LR velocity good, 9 LR range low scale, 10 block uplink, 11/12 uplink/downlink too fast, 13 PIPA fail, 14 AGC warning, 15 oscillator alarm (inverted) |
+| 15 | DSKY keys; raises KEYRUPT1 |
+| 16 | 3 mark X, 4 mark Y, 5 mark reject, 6 ROD +, 7 ROD −; raises KEYRUPT2 |
+
+The PDI T-15m scenario holds ch33 = 077755: bits 2 and 5 low. [V]
+
+### Output channels (rope → NASSP)
+| Ch | What NASSP does with it |
+|---|---|
+| 5, 6 | ATCA: RCS jets. Ch5 bits 1-8: B4U, A4D, A3U, B3D, B2U, A2D, A1U, B1D. Ch6 bits 1-8: B3A, B4F, A1F, A2A, B2L, A3R, A4R, B1L. Forced off unless PGNS has primary power. |
+| 10 | DSKY relay words |
+| 11 | 13 engine on, 14 engine off (DECA); also lamps |
+| 12 | 6 enable the CDU error counters (FDAI needles); 9/10 +/− pitch trim, 11/12 +/− roll trim (DECA, unless K13/K14 put the ATCA in charge); 13 LR position command; 15 ISS turn-on delay complete |
+| 13 | 1-3 radar select, 4 radar activity, 8/9 RHC counter enable / read, 11 standby, 12-14 trap resets, 15 T6 enable |
+| 14 | 2 altitude rate (else altitude) to the tape, 3 altitude meter drive, 4 thrust drive, 6-10 gyro, 11-15 CDU drive (also to the IMU) |
+| 34, 35 | downlist words, read by the PCM on DOWNRUPT |
+
+### Counters
+| Address | Counter | How NASSP drives it |
+|---|---|---|
+| 024-031 | TIME2, TIME1, TIME3-6 | the engine's own timers. T6 counts only while ch13 bit 15 is set; T6RUPT clears that bit. |
+| 032-034 | CDUX/Y/Z | written directly from the IMU's gimbal angles each frame (`SetErasable`) |
+| 037-041 | PIPAX/Y/Z | PINC/MINC pulses, one lump a frame (`UnprogrammedIncrement`) |
+| 042-044 | RHCP/Y/R | written when ch13 bits 8 and 9 are both set |
+| 045 | INLINK | uplink word, with UPRUPT |
+| 046 | RNRAD | radar data, with RADARUPT |
+| 050-054 | CDU and gimbal commands | drained in a burst, see below |
+| 055 | THRUST | drained in a burst to ch 0142, see below |
+| 060 | ALTM | drained in a burst to ch 0143 (radar tape), when ch14 bit 3 is set |
+| 0174-0176 | CDU error counters | FDAI error needles, when ch12 bit 6 is set |
+
+**Burst drain.** On every engine step NASSP's yaAGC outputs the whole of THRUST as channel 0142 and
+zeroes it, while ch14 bit 4 is set (`agc_engine.c:2418-2422`). ALTM and the CDU commands work the same
+way. The real LM sends these as pulses at 3.2 kpps. Upstream 0cfe36b doesn't drain them at all. [V]
+- The DECA adds 0.0035 V a pulse to its LGC thrust command, clamped to 0..12 V. Our full-scale
+  `$dps::set_thrust` (43 400 N × BITPERF ≈ 3463 pulses ≈ 12.1 V) agrees with that to within 1%. [I
+  arithmetic on V numbers]
+- The DECA resets the LGC command to 0 whenever the engine isn't armed. Our THRJRNL journal then
+  disagrees with it, which Luminary also lives with. [V for the reset; I for the effect]
+- **Restart hole, NASSP only:** SETTHRST writes THRUST, then clears THRPEND. A GOJAM between the two
+  makes THRFIN resend the whole step. In NASSP the first copy has already been drained, so the DECA
+  gets it twice. On the real LM at most one 3.2 kpps pulse would be repeated, which is the bound
+  `runtime/hardware.agc` assumes. [I from both sources; untested]
+
+### Interrupts
+| Interrupt | Source in NASSP | Our runtime today |
+|---|---|---|
+| T3RUPT | engine | waitlist (tasks) |
+| T4RUPT | engine | clock and DSPOUT only; no IMU, RCS or DAP monitors |
+| T5RUPT | engine | through T5ADR (`runtime/adapted/t5disp.agc`) |
+| T6RUPT | engine, when ch13 bit 15 is set | stub (DOT6RUPT only resumes) |
+| KEYRUPT1/2 | `SetInputChannel` on ch15/16 | DSKY keys; ROD and marks (MARKRUPT) |
+| RADARUPT | engine: about 90 ms after ch13 bit 4 is set (RadarGateCounter on TIME5 ticks reaches 9), clears bit 4, puts the reading in RNRAD | stub (RADAREAD only resumes) |
+| DOWNRUPT | `LM_PCM::generate_stream_hbr`, 50 a second (`lm_telecom.cpp:813`); the engine's own is commented out | stub; fine |
+| UPRUPT | uplink socket | stub |
+
+Both yaAGCs model the Night Watchman, Rupt Lock and TC trap. [V]
+
+**Landing radar readings** (`lm_lr.cpp`, `LEMcomputer.cpp`):
+- Select codes in ch13 bits 1-3: 1 LR velocity X, 3 LR velocity Z, 5 LR velocity Y, 7 LR range; 2 RR
+  rate and 4 RR range.
+- Range is 5.395 ft a count at 2500 ft and above (low scale off), 1.079 ft below.
+- Velocity counts are offset from 12288:
+  - X: 12288 − v/0.643966;
+  - Y: 12288 + v/1.211975;
+  - Z: 12288 + v/0.866807 (v in ft/s).
+
+**Jets are frame-sampled.** NASSP looks at ch5/6 once a frame and applies a 13 ms minimum impulse.
+A jet the rope turns on and off within one AGC burst (about 16 ms at 60 fps) is never fired. Luminary's
+DAP times its jets with T6, so its shortest firings rely on this. [V code; I impact]
+
+## 3. Gap list: flying P63 to touchdown on toolchain today
+
+Each gap is tagged **lang**, **stdlib**, **runtime** or **tool**. A piece is 1-2 hours, mergeable.
+"P66" means a real P66 flown in NASSP needs it. Phase 9 built P66 on a simulated LM inside the rope;
+flying it means replacing that LM with NASSP's.
+
+**First milestone.** P66 alone, from a scenario at low gate saved under Luminary (about 500 ft, with the
+DAP holding attitude). It needs gaps 1-4, 6 and 7, but not P63/P64 guidance. The full landing then
+adds gap 5.
+
+| # | Gap | Tag | Pieces | P66 |
+|---|---|---|---|---|
+| 1 | **DAP**: attitude hold and rate damping on T5 (100 ms); phase-plane jet law; jet selection by axis (pitch/roll, yaw, the U/D/F/A/L/R quads), with failed pairs from ch32; T6 one-shot to end firings shorter than a cycle; RHC rate command in ATT HOLD; gimbal trim (GTS) on ch12 against the DPS offset. Needs a T6 facility in the runtime (today a stub) and CDU-to-body maths (6a's vectors, sin/cos). | runtime + stdlib (`$rcs`, `$dap`) | 10-14 | yes |
+| 2 | **SERVICER on real PIPAs**: READACCS every 2 s with PIPA bias and scale compensation; average-G integration with lunar gravity in a REFSMMAT frame; the state vector as dp vectors; LR incorporation (weighting, the update tests). p66's SERVICER job is the skeleton; its inputs come from the in-rope PLANT today. | stdlib + program | 5-6 | yes |
+| 3 | **Landing radar**: a `$lr` module (select, activity, read RNRAD on RADARUPT, data-good from ch33, antenna position, low scale); a RADARUPT handler in the runtime; a yaAGC patch for the harness that generates RADARUPT and RNRAD as NASSP does. | stdlib + runtime + tool | 3-4 | yes |
+| 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. | lang | 2-3 | yes |
+| 5 | **P63/P64 guidance**: the quartic targeting law (braking and approach phases), throttle-up and throttle control, the LPD redesignation in P64, display of N63/N64. | program (+ stdlib) | 6-8 | no |
+| 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no PLANT task, no `$tests`, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
+| 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). | tool + runtime | 3-4 | yes |
+| 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. | tool | 1 | yes |
+| 9 | **Scenario AGC-block generator** (section 4). | tool | 2-3 | yes |
+| 10 | **IMU monitor**: turn-on (ch12 bit 15 after the ISS turn-on request), CDU fail and IMU fail alarms. Only needed when a scenario starts with the IMU off. | runtime | 2 | no |
+| 11 | **DSKY for the crew**: V37 to select a program, V06 N60/N63 monitors, PRO (ch32 bit 14). The first show can select P66 at fresh start instead. | stdlib | 3-4 | no |
+| 12 | **Downlist**: ch34/35 words on DOWNRUPT, so NASSP's telemetry and the ground displays show our state. | runtime | 2 | no |
+| 13 | **FDAI needles**: attitude errors to 0174-0176 with ch12 bit 6. | stdlib | 1 | no |
+
+Total about 40-50 pieces; the P66 milestone is about 30.
+
+**Known costs that may bite** (from 9a's list): erasable (605 words, E0818), fixed memory 3-4× Luminary
+before 8d, the 72.7 ms INHINT on select (5b-sel). A DAP on T5 makes the INHINT one a hard limit: a
+72 ms window holds up the 100 ms DAP cycle. [I]
+
+## 4. Tools
+
+### A rope `.bin` from the toolchain
+- Today `moonshot build` emits yaYUL source, and `run --keep` keeps the assembly, listing and rope
+  that the harness assembles in its scratch directory (`crates/harness`, `{source}.bin`). [V]
+- Needed: `moonshot build --rope Moonshot.bin` (gap 8), and the listing beside it for the generator. A
+  `--hardware` (parity) build isn't needed: NASSP checks parity only if the file has parity bits.
+  [V]
+
+### A generator for the scenario's AGC block
+The scenario's LM AGC block (`apolloguidance.cpp` SaveState/LoadState) is text: [V]
+- `EMEM%04o <value>`: octal address = E-bank × 0400 + offset (banks 0-7), octal value. Only non-zero
+  words are written, plus Z (`EMEM0005`) always. The Apollo 11 PDI T-15m scenario has about 1575 of
+  them.
+- `VICHAN%03d` / `OCHAN%03d`: the channel number is decimal (VICHAN024-027 are channels 030-033), and
+  so is the value, stored inverted as the engine holds it.
+- `STATE`, `STATE2` (radar gate counter), `NEXTZ`, `IDXV`, `SCALERCOUNTER`, `CRCOUNT`, `ONAME`,
+  `PROGALARM` and more: the CPU's flags and hidden state.
+
+The generator, `moonshot scenario` or a script [I, design]:
+1. Read a real Luminary099 scenario at the chosen point (pre-PDI for P63, low gate for P66).
+2. Keep everything outside the LM AGC block, and the block's `VICHAN` lines (switches and hardware
+   inputs).
+3. Drop every Luminary `EMEM`, but keep the hardware counters: TIME1-6 (024-031), CDUX-Z (032-034,
+   which must match the IMU's gimbal state), the PIPAs (037-041). Set `EMEM0005 4000` and leave `STATE`
+   with interrupts allowed and no ISR in progress.
+4. Write our pad load (gap 4) at the addresses in our listing, in our types' scales:
+   - REFSMMAT, the LM state vector, the landing site and TLAND, converted from the Luminary words in
+     the same scenario;
+   - read through Luminary099's symbol table, from assembling Luminary099 with yaYUL.
+
+   Which Luminary symbols hold them (REFSMMAT, RN/VN or the LM state vector's own, RLS, TLAND) is to be
+   confirmed against the symbol table. [I]
+5. Write no word for REDOCTR, so the run starts fresh.
+6. Change `APOLLONO` to `Moonshot`.
+
+Test for the generator, on the Mac: load the scenario's EMEM lines into the harness's yaAGC (an
+`inject`-style preload), run, and check the program reads back its pad load. [I]
+
+### Run checklist: a Windows VM on the Mac
+Untested end to end; each step is [I] unless marked.
+1. A Windows VM on the Mac (UTM, VMware Fusion or Parallels; Windows 11 on Arm runs 32-bit x86 programs
+   through emulation). Orbiter 2016 needs Direct3D: enable 3D acceleration.
+2. Install Orbiter 2016, then NASSP V8.0 (`Project-Apollo-NASSP-V8.0.zip` from the GitHub release,
+   unzipped over Orbiter) and the Orbiter 2016 textures it lists. [V the release exists]
+3. Fly the stock Apollo 11 PDI scenario once under Luminary099, to know the VM is fast enough (the
+   AGC is about 85 000 steps a second of sim time).
+4. Copy in our files:
+   - `Moonshot.bin` → `Config/ProjectApollo/`;
+   - `Moonshot.cfg` (a copy of `Missions/ProjectApollo/Apollo 11.cfg` with `LGCVersion=Moonshot`) →
+     `Missions/ProjectApollo/`;
+   - the generated scenario → `Scenarios/Project Apollo/`. [V for the paths]
+5. Launch it. Check, in order:
+   - no restart storm: PROG light off, and no lit RESTART;
+   - the DSKY shows what the program displays;
+   - the FDAI holds attitude (DAP);
+   - the throttle answers (DPS thrust on the panel);
+   - the radar tape moves.
+6. Save the scenario on exit and diff its AGC block against our listing, to see the state the rope
+   reached.
+7. A missing or misnamed rope fails silently: an AGC that does nothing means check step 4 first. [V]
+
+## 5. The flyability rule
+
+**Rule.** A flight program touches hardware only through stdlib hardware modules, and those use
+Luminary's real channels, counters and interrupts, with the bit meanings and scales of section 2. A
+test's world (the simulated LM) lives outside the program, or in code a flight build leaves out. Then
+the rope that passes the tests on yaAGC is the rope that flies in NASSP.
+
+What holds today [V]:
+- `$pipa::read` (PIPAX-Z, 037-041), `$imu::cdus` (CDUX-Z, 032-034), `$dps` (THRUST 055 with ch14
+  bit 4, engine on/off on ch11 bits 13/14) and `$lm` (ATT HOLD on inverted ch31 bit 13, the ROD switch
+  on ch16 bits 6/7 through KEYRUPT2) all use Luminary's addresses and bits.
+- The harness's `input:` lines and `inject 16` match what NASSP does for ch16 (KEYRUPT2) and ch31
+  (yaAGC patch 0020).
+
+What breaks it today:
+1. **The test world is in the rope.** `examples/p66.moon`'s PLANT task drains THRUST with `XCH THRUST`
+   and writes PIPAX with `@asm`. [V] In NASSP the hardware does both, and drains THRUST on the step
+   after it is written. PLANT would read 0, and its PIPAX writes would corrupt real counts. [I] Fix:
+   gap 6 (build without it) and gap 7 (move the world into the harness).
+2. **The harness's yaAGC differs from NASSP's.** It has no THRUST/ALTM burst drain and no RADARUPT
+   generation. [V] A rope tuned to the one may misbehave on the other. Fix: gap 7, and gap 3's patch.
+3. **Test scaffolding in the program.** `$tests` words and the CHECK job are only emitted when used,
+   but p66 uses them. A program whose jobs all end spins in EXIT (`CA NEWJOB; TCF EXIT`), which is fine
+   on yaAGC and in NASSP, but gives no DSKY sign. [V] Fix: gap 6.
+4. **The fresh start keys on REDOCTR, not ch33 bit 14.** That is fine for NASSP, because the generator
+   leaves REDOCTR at 0. A scenario saved by NASSP mid-run and reloaded is a restart, not a fresh start,
+   which is correct. [V for our code; I for NASSP]
+
+Keep it true: every new hardware module names the Luminary symbol, channel and bit it uses, with
+the scale, and a reviewer checks it against section 2.
