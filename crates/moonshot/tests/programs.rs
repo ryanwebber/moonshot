@@ -947,7 +947,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         ),
         // LOW yields at its loop's head to HIGH, which woke from its wait.
         (
-            Wcet::FreeYield,
+            Wcet::FreeSwitch,
             "jobs_preempt",
             "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 279 > static 0",
             None,

@@ -6,7 +6,8 @@
 //! the runtime costs what the interface declares at the program's jobs, tasks and timers, from its
 //! calling `TC`, so the `TC` itself is in that cost. A job segment starts at a state's entry, or
 //! where a sleeping job wakes, and ends at the next state's entry, or where the job leaves: a
-//! yield is a cost on the way, the dispatch that brings the job back included. A segment that
+//! yield costs only its way past the call; one that switches jobs is [`Timing::switch`], the
+//! released job's, not the segment's (load.md 4, fix 3). A segment that
 //! starts at a restart point, or after a sleep, starts in the scheduler, so the dispatch is part
 //! of it.
 //!
@@ -88,12 +89,32 @@ pub enum WorstStep {
     },
 }
 
+/// The steps `TASKNEXT` is charged for until the load analysis works out each task's own
+/// (load.md 8.4): its most, where its loop stops.
+pub const STEPS: u64 = 4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub kind: SegmentKind,
     pub start: At,
+    /// With `TASKNEXT` taking [`STEPS`] steps.
     pub wcet: Mct,
+    /// What each of those steps adds to it, 0 but in a periodic task's run, whose every way
+    /// calls `TASKNEXT` once, at its entry.
+    pub per_step: Mct,
     pub worst: Vec<WorstStep>,
+}
+
+impl Segment {
+    /// Its WCET with `TASKNEXT` taking `steps` steps, 1 to [`STEPS`].
+    #[must_use]
+    pub fn wcet_at(&self, steps: u64) -> Mct {
+        assert!(
+            (1..=STEPS).contains(&steps),
+            "`TASKNEXT` takes 1 to {STEPS} steps, not {steps}"
+        );
+        Mct::new(self.wcet.get() - self.per_step.get() * (STEPS - steps))
+    }
 }
 
 /// From an `INHINT` in a job's code to the latest instruction after its `RELINT` where an
@@ -200,6 +221,10 @@ pub struct Timing {
     pub pieces: BTreeMap<(MarkId, MarkId), Mct>,
     /// The dispatch, at this program's jobs.
     pub dispatch: (Cost, Mct),
+    /// A yield that switches jobs: from its call to the next job's first instruction, the dispatch
+    /// included (load.md 4, fix 3). A segment charges a yield only its way past the call, when
+    /// `NEWJOB` is +0; the switch is the released job's.
+    pub switch: Mct,
     pub jobs: usize,
     pub tasks: usize,
 }
@@ -226,8 +251,8 @@ pub enum Mutation {
     NoFallThrough,
     /// A `TS` never skips.
     NoTsSkip,
-    /// A yield costs nothing: neither its call nor the dispatch back.
-    FreeYield,
+    /// A yield that switches costs nothing: neither `CHANG1` nor the dispatch into the next job.
+    FreeSwitch,
     /// A runtime call costs an MCT less than the interface declares.
     Cheaper(Symbol),
     /// A runtime call, and the dispatch after one, cost nothing in an inhibited stretch: its
@@ -399,6 +424,7 @@ impl<'a> Analysis<'a> {
             Quantity::Jobs => jobs,
             Quantity::Tasks => tasks,
             Quantity::Timers => jobs + tasks,
+            Quantity::Steps => STEPS,
         })
     }
 
@@ -476,6 +502,7 @@ impl<'a> Analysis<'a> {
             calls,
             marks,
             pieces,
+            switch: self.switch(),
             dispatch: self.dispatch.clone(),
             jobs: self.lir.jobs.len(),
             tasks: self.lir.tasks.len(),
@@ -623,6 +650,23 @@ impl<'a> Analysis<'a> {
             .collect()
     }
 
+    /// What each `TASKNEXT` step adds along `steps`: its per-step cost, once a call.
+    fn per_step(&self, steps: &[WorstStep]) -> Mct {
+        fn calls(steps: &[WorstStep]) -> u64 {
+            steps
+                .iter()
+                .map(|step| match step {
+                    WorstStep::Call(Symbol::Tasknext, _) => 1,
+                    WorstStep::Loop { back_edges, round, .. } => u64::from(*back_edges) * calls(round),
+                    _ => 0,
+                })
+                .sum()
+        }
+        let cost = self.interface.call(Symbol::Tasknext).and_then(|c| c.behaviour.cost());
+        let per = cost.iter().flat_map(|c| &c.terms).filter(|(q, _)| *q == Quantity::Steps);
+        per.fold(Mct::new(0), |sum, &(_, m)| sum + m) * calls(steps)
+    }
+
     /// The segment that starts at `start`, and where the sleeps in it wake.
     fn segment(&mut self, start: NodeId, root: Root, kind: SegmentKind) -> (Option<Segment>, Vec<(NodeId, Symbol)>) {
         let mut woken = Vec::new();
@@ -655,6 +699,7 @@ impl<'a> Analysis<'a> {
                 item: node.item,
             },
             wcet: path.mct,
+            per_step: self.per_step(&path.steps),
             worst: path.steps,
         };
         (Some(segment), woken)
@@ -803,6 +848,14 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    fn switch(&self) -> Mct {
+        if self.mutation == Some(Mutation::FreeSwitch) {
+            return Mct::new(0);
+        }
+        let yields = self.interface.calls().filter(|c| matches!(c.behaviour, Behaviour::Yields(_)));
+        yields.map(|c| self.cost(c.symbol)).max().unwrap_or_default() + self.dispatch()
+    }
+
     fn dispatch(&self) -> Mct {
         self.dispatch.1
     }
@@ -817,8 +870,8 @@ impl<'a> Analysis<'a> {
             Edge::Save => call(Symbol::Save),
             Edge::Saved => call(Symbol::Swreturn),
             Edge::Call(s) => match self.interface.call(s).map(|c| &c.behaviour) {
-                Some(Behaviour::Yields(_)) if self.mutation == Some(Mutation::FreeYield) => Path::default(),
-                Some(Behaviour::Yields(_)) => call(s).with(WorstStep::Dispatch(self.dispatch())),
+                // Its way through the call is the switch, charged apart ([`Timing::switch`]).
+                Some(Behaviour::Yields(_)) => Path::default(),
                 _ => call(s),
             },
         }

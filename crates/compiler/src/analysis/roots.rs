@@ -115,6 +115,8 @@ pub struct Roots {
     pub programs: Vec<ProgramId>,
     /// What each job's code reaches, then what the tasks' code does, if there are tasks.
     contexts: Vec<Reached>,
+    /// What each task's own code reaches, in task order: what its end save applies.
+    task_reached: Vec<Reached>,
     /// The module-level `var`s each job's code stores to, then each task's, each with its first
     /// store.
     stores: Vec<BTreeMap<GlobalId, Span>>,
@@ -388,6 +390,7 @@ impl Roots {
         if !tasks.is_empty() {
             contexts.push(named(&task_reach));
         }
+        let task_reached = task_reach.iter().map(|&r| named(&[r])).collect();
         let writer = |root: &Root| match root {
             Root::Job(j) => Writer::Job(job_index[j]),
             Root::Task(t) => Writer::Task(task_index[t]),
@@ -403,6 +406,7 @@ impl Roots {
                 .collect(),
             named: job_reach.iter().chain(&task_reach).map(|r| r.programs.clone()).collect(),
             contexts,
+            task_reached,
             jobs,
             tasks,
             programs,
@@ -426,6 +430,13 @@ impl Roots {
                 .get(self.jobs.len())
                 .expect("a program with tasks has an interrupt context"),
         }
+    }
+
+    /// What task `i`'s own code reaches, by index into [`Roots::tasks`]: of the interrupt
+    /// context's, the part its end save applies.
+    #[must_use]
+    pub fn task_reached(&self, i: usize) -> &Reached {
+        &self.task_reached[i]
     }
 
     /// The writers: each job, then each task.

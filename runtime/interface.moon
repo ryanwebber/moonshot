@@ -136,7 +136,7 @@ extern fn $runtime::select(row: int) {
 
 // A periodic task's next due time, a period on from its last, into TASKNXT.
 extern fn $runtime::task_next(period: time) {
-    label: TASKNEXT, cost: 274mct, contexts: [interrupt],
+    label: TASKNEXT, cost: 18mct + 64mct * steps, contexts: [interrupt],
     interrupts: inhibited, pass: { period: AL },
 }
 

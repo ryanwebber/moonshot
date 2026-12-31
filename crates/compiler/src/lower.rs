@@ -1375,6 +1375,16 @@ impl<'a> Lowerer<'a> {
         self.program.roots.reached(self.context)
     }
 
+    /// What the root whose save this is reaches: a job's context, or of the interrupt context,
+    /// the task whose `run` this is. A task's end save tests only the rows its own code names:
+    /// tasks don't nest, so the request bits it finds are its own.
+    fn own_reached(&self) -> &'a Reached {
+        match self.context {
+            Context::Job(_) => self.reached(),
+            Context::Interrupt => self.program.roots.task_reached(self.task().0),
+        }
+    }
+
     /// The task whose `run` this body is, by index into `Roots::tasks`.
     fn task(&self) -> (usize, &'a mir::Task) {
         let mir = self.mir;
@@ -1442,7 +1452,11 @@ impl<'a> Lowerer<'a> {
     /// The rows this instance's context names, of jobs or of tasks, which are all its handles
     /// can be.
     fn named_rows(&self, tasks: bool) -> Vec<Named> {
-        let reached = self.reached();
+        Self::rows(self.reached(), tasks)
+    }
+
+    /// The rows `reached` names, of jobs or of tasks.
+    fn rows(reached: &Reached, tasks: bool) -> Vec<Named> {
         if tasks {
             reached.tasks.iter().map(|&t| Named::Task(TaskRow::of(t))).collect()
         } else {
@@ -1549,7 +1563,7 @@ impl<'a> Lowerer<'a> {
     /// order: a write that came after a test of its word, or that depended on one, would make a
     /// redo answer differently.
     fn apply_requests(&mut self, span: Span) {
-        let made = self.reached().requests;
+        let made = self.own_reached().requests;
         // The select first, after the own word and before the stops (3.2): `CCS` of the staged
         // row plus one leaves the row in A, and skips the call on +0, no select. `SELECTP` writes
         // only other roots' words, its own and the selected word, each unconditionally, so a
@@ -1572,7 +1586,7 @@ impl<'a> Lowerer<'a> {
             if !request.made(made) {
                 continue;
             }
-            for row in self.named_rows(request.of_tasks()) {
+            for row in Self::rows(self.own_reached(), request.of_tasks()) {
                 let (word, bit) = lir::request_bit(row.number());
                 let skip = self.local();
                 let w = Operand::Request {

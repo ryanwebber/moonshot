@@ -14,7 +14,7 @@
 //!   analysis has no piece for fails, unless the first mark is a runtime call that may not come
 //!   back (a sleep, a leave) and the second a segment's start: the job went out and came back in.
 //! - A yield that switches jobs runs from the yielding job's call to the next job's first mark:
-//!   it must take at most what the yield costs to its own return, the dispatch included. Another
+//!   it must take at most the switch ([`Timing::switch`]), and isn't the segment's. Another
 //!   switch must follow a call that may leave or sleep, or an interrupt.
 //! - A segment's measure is the sum of its job's intervals from its start to where it ends: the
 //!   next start, or a switch to another job. It must take at most the segment's WCET. One a restart
@@ -278,6 +278,19 @@ impl Checker<'_> {
     /// an interrupt between them if `interrupted`.
     fn interval(&mut self, from: Context, a: MarkId, to: Context, b: MarkId, time: u64, interrupted: bool) -> Result<(), String> {
         let name = |id| self.c.mark_name(id);
+        // A yield's call to another job's mark, or back to its own return: a switch, the released
+        // job's, not the segment's.
+        if let Some(s) = yielded(self.timing, a)
+            && (from != to || self.kinds(b).contains(&MarkKind::Return(s)))
+        {
+            let bound = self.timing.switch.get();
+            let most = self.measured.yields.entry(a).or_default();
+            *most = (*most).max(time);
+            if time > bound {
+                return Err(format!("yield {} → {}: measured {time} > static {bound}", name(a), name(b)));
+            }
+            return Ok(());
+        }
         if from == to {
             if let Some(&bound) = self.timing.pieces.get(&(a, b)) {
                 let bound = bound.get();
@@ -297,35 +310,21 @@ impl Checker<'_> {
             }
             return Err(format!("unknown piece {} → {} (measured {time})", name(a), name(b)));
         }
-        // Another job's mark: a yield that switched, or the last job left.
-        let Some(bound) = yield_bound(self.timing, a) else {
-            let leaves = self.calls(a)?.iter().any(|(_, c)| {
-                matches!(
-                    c.behaviour,
-                    Behaviour::Leaves(_)
-                        | Behaviour::Sleeps(_)
-                        | Behaviour::ReturnsOrLeaves { .. }
-                        | Behaviour::DependsOnError(_)
-                )
-            });
-            if leaves || interrupted {
-                return self.close(from);
-            }
-            return Err(format!(
-                "switch {} → {}: another job ran, though the first neither leaves, sleeps nor yields and no interrupt came",
-                name(a),
-                name(b)
-            ));
-        };
-        let most = self.measured.yields.entry(a).or_default();
-        *most = (*most).max(time);
-        if time > bound {
-            return Err(format!("yield {} → {}: measured {time} > static {bound}", name(a), name(b)));
+        // Another job's mark: the last job left.
+        let leaves = self.calls(a)?.iter().any(|(_, c)| {
+            matches!(
+                c.behaviour,
+                Behaviour::Leaves(_) | Behaviour::Sleeps(_) | Behaviour::ReturnsOrLeaves { .. } | Behaviour::DependsOnError(_)
+            )
+        });
+        if leaves || interrupted {
+            return self.close(from);
         }
-        if let Some(open) = self.open.get_mut(&from) {
-            open.sum += time;
-        }
-        Ok(())
+        Err(format!(
+            "switch {} → {}: another job ran, though the first neither leaves, sleeps nor yields and no interrupt came",
+            name(a),
+            name(b)
+        ))
     }
 
     /// Arriving at `mark` (`id`): the stretch under way goes on, ends or fails, and a stretch's
@@ -475,11 +474,10 @@ fn from_start(s: &Segment) -> u64 {
     }
 }
 
-/// If mark `a` is a yield's call, the most from it to its return: what the yield costs, the
-/// dispatch back included, which bounds the time to the next job's first mark too.
-fn yield_bound(timing: &Timing, a: MarkId) -> Option<u64> {
-    let kinds = |id: MarkId| &timing.marks[id].kinds;
-    let s = kinds(a).iter().find_map(|k| match k {
+/// If mark `a` is a yield's call, the yield: from it to another job's mark is a switch,
+/// [`Timing::switch`].
+fn yielded(timing: &Timing, a: MarkId) -> Option<Symbol> {
+    timing.marks[a].kinds.iter().find_map(|k| match k {
         MarkKind::Call(s)
             if interface()
                 .call(*s)
@@ -488,13 +486,7 @@ fn yield_bound(timing: &Timing, a: MarkId) -> Option<u64> {
             Some(*s)
         }
         _ => None,
-    })?;
-    timing
-        .pieces
-        .iter()
-        .filter(|((p, q), _)| *p == a && kinds(*q).contains(&MarkKind::Return(s)))
-        .map(|(_, mct)| mct.get())
-        .max()
+    })
 }
 
 /// The coverage file of one run (proposal timing, 5.5): each segment, piece, switching yield and
@@ -541,7 +533,8 @@ pub fn coverage(c: &Compilation, run: &str, measured: &Measured) -> String {
         .marks
         .iter_enumerated()
         .filter_map(|(a, _)| {
-            let bound = yield_bound(timing, a)?;
+            yielded(timing, a)?;
+            let bound = timing.switch.get();
             Some(format!(
                 "    {{\"yield\": {}, \"static\": {bound}, \"measured\": {}}}",
                 json(&c.mark_name(a)),
@@ -738,6 +731,27 @@ sub test() -> int {
         assert_eq!(
             check(&c, &run(vec![at(yields, 100, 0, 0), at(start, 110, 0, 0)])),
             Err("unknown piece LOW.start i2+1 (CHANG1 call) → LOW.start i2 (start) (measured 10)".to_string())
+        );
+        // A switch to another job takes at most `Timing::switch`, and isn't the segment's.
+        let switch = c.timing().unwrap().switch.get();
+        let other = |cycle| Mark {
+            word: 2,
+            ..at(start, cycle, 0, 0)
+        };
+        let marks = vec![
+            at(start, 100, 0, 0),
+            at(yields, 100 + piece, 0, 0),
+            other(100 + piece + switch),
+        ];
+        let measured = check(&c, &run(marks)).unwrap();
+        assert_eq!(measured.yields.values().copied().collect::<Vec<_>>(), [switch]);
+        let marks = vec![at(yields, 100, 0, 0), other(101 + switch)];
+        assert_eq!(
+            check(&c, &run(marks)),
+            Err(format!(
+                "yield LOW.start i2+1 (CHANG1 call) → LOW.start i2 (start): measured {} > static {switch}",
+                switch + 1
+            ))
         );
     }
 

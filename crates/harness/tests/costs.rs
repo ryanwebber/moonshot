@@ -6,6 +6,7 @@
 use std::{collections::BTreeMap, fmt::Write, sync::OnceLock};
 
 use agc::runtime::Symbol;
+use compiler::analysis::wcet::STEPS;
 use compiler::interface::{Behaviour, Cost, Mct, Quantity, interface};
 use harness::{Observation, Oracle, Script, Toolchain, WorkDir, YaAgc, oracle::Hit};
 
@@ -605,14 +606,21 @@ fn scenarios(g: &mut Gen) {
         }
     }
 
-    // A periodic task's next due time: up to 4 periods on, then now.
-    let entry = g.adres("TSK0001");
+    // A periodic task's next due time: up to 4 periods on, then now. Each variant starts with its
+    // steps, which `steps` reads.
     for (variant, now, due, period) in [
-        ("4 periods, folded", (0, 50), (16383, 16000), (0, 1)),
-        ("4 periods", (100, 50), (90, 0), (0, 1)),
-        ("1 period", (1, 100), (1, 50), (0, 100)),
+        ("1 step", (1, 100), (1, 50), (0, 100)),
+        ("1 step, folded", (0, 50), (16383, 16350), (0, 100)),
+        ("2 steps", (1, 150), (1, 0), (0, 100)),
+        ("2 steps, folded", (0, 50), (16383, 16300), (0, 100)),
+        ("3 steps", (1, 250), (1, 0), (0, 100)),
+        ("4 steps", (1, 350), (1, 0), (0, 100)),
+        ("4 steps, then now", (100, 50), (90, 0), (0, 1)),
+        ("4 steps, folded, then now", (0, 50), (16383, 16000), (0, 1)),
     ] {
         g.room(20);
+        // After the room: a constant is in its bank.
+        let entry = g.adres("TSK0001");
         g.op("INHINT", "");
         g.clean();
         g.clock(now);
@@ -961,6 +969,10 @@ enum Model {
     /// Each part's worst, the same at every size, but for the parts that walk the timer list: for
     /// each, a line in the timers through its worst at each size.
     Walk { parts: &'static [usize] },
+    /// The least line in `TASKNEXT`'s steps through the worst case of 1 step that bounds the worst
+    /// of each count after it, or if that would start below 0, the least line from 0 that bounds
+    /// them all: a folded step costs more than one that isn't, and the 4th may go on to now.
+    Steps,
     /// No model: the declared cost is a bound the test checks only against every case measured.
     /// SELECTP's: its mask writes and at most two rows' steps, each at a task's disarm and arm
     /// (docs/proposals/load.md 5.4), more than the cases here, which step one row.
@@ -974,6 +986,7 @@ fn model(probe: Probe) -> Model {
         Probe::Call(Symbol::Taskarm | Symbol::Jobstop | Symbol::Taskdsrm) | Probe::Leave(Symbol::Sleepjob) => {
             Model::Walk { parts: &[1] }
         }
+        Probe::Call(Symbol::Tasknext) => Model::Steps,
         Probe::Call(Symbol::Selectp) => Model::Bound,
         _ => Model::Fixed,
     }
@@ -984,6 +997,7 @@ fn count(size: Size, q: Quantity) -> u64 {
         Quantity::Jobs => size.jobs,
         Quantity::Tasks => size.tasks,
         Quantity::Timers => size.timers(),
+        Quantity::Steps => panic!("steps are a case's, not a size's"),
     };
     n as u64
 }
@@ -1084,8 +1098,32 @@ fn derive(probe: Probe, all: &BTreeMap<Size, Vec<Measured>>) -> Option<Cost> {
             });
             Some(grows(base, Quantity::Timers, per, &what))
         }
+        Model::Steps => {
+            let at = |n: u64| {
+                all.keys()
+                    .flat_map(|size| cases(size).filter(|m| steps(m.variant) == n).map(Measured::total))
+                    .max()
+                    .unwrap_or_else(|| panic!("{what}: no case of {n} steps"))
+            };
+            let rise = (2..=STEPS)
+                .map(|n| at(n).saturating_sub(at(1)).div_ceil(n - 1))
+                .max()
+                .unwrap();
+            let (base, per) = if at(1) >= rise {
+                (at(1) - rise, rise)
+            } else {
+                (0, (1..=STEPS).map(|n| at(n).div_ceil(n)).max().unwrap())
+            };
+            Some(grows(base as i64, Quantity::Steps, per as i64, &what))
+        }
         Model::Bound => None,
     }
+}
+
+/// The steps a `TASKNEXT` case takes: the number its variant starts with.
+fn steps(variant: &str) -> u64 {
+    let n = variant.split(' ').next().and_then(|n| n.parse().ok());
+    n.unwrap_or_else(|| panic!("`{variant}` doesn't start with its steps"))
 }
 
 /// What the interface declares a probe costs.
@@ -1141,15 +1179,24 @@ fn disagreements(all: &BTreeMap<Size, Vec<Measured>>, declared: impl Fn(Probe) -
             writeln!(wrong, "{probe:?}: measured {derived:?}, declared {declared:?}").unwrap();
         }
         for (size, measured) in all {
-            let bound = declared.at(|q| count(*size, q)).get();
-            for m in measured.iter().filter(|m| m.probe == probe && m.total() > bound) {
-                writeln!(
-                    wrong,
-                    "{probe:?} {:?} at {size:?}: {} mct, declared {bound}",
-                    m.variant,
-                    m.total()
-                )
-                .unwrap();
+            for m in measured.iter().filter(|m| m.probe == probe) {
+                let at = |q| {
+                    if q == Quantity::Steps {
+                        steps(m.variant)
+                    } else {
+                        count(*size, q)
+                    }
+                };
+                let bound = declared.at(at).get();
+                if m.total() > bound {
+                    writeln!(
+                        wrong,
+                        "{probe:?} {:?} at {size:?}: {} mct, declared {bound}",
+                        m.variant,
+                        m.total()
+                    )
+                    .unwrap();
+                }
             }
         }
     }
@@ -1202,6 +1249,7 @@ fn an_undercount_fails() {
         (Probe::Call(Symbol::Clocknow), under(1, 0, true), "Call(Clocknow): measured"),
         (Probe::Call(Symbol::Jobstop), under(1, 0, true), "Call(Jobstop): measured"),
         (Probe::Call(Symbol::Taskarm), under(0, 1, true), "Call(Taskarm): measured"),
+        (Probe::Call(Symbol::Tasknext), under(0, 1, true), "Call(Tasknext): measured"),
         (
             Probe::Leave(Symbol::Sleepjob),
             under(0, 1, true),

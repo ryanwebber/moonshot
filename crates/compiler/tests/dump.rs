@@ -490,3 +490,48 @@ fn loops() {
     );
     assert_eq!(loops(Stage::Lir), "  loop i0.bb5: 4 back edges\n  loop i0.bb1: 3 back edges");
 }
+
+/// A task's end save tests only the request rows its own run reaches (load.md 4, fix 1): tasks
+/// share the interrupt context's request words, but each task's run zeroes them at its entry.
+#[test]
+fn a_task_save_tests_only_its_own_rows() {
+    const PROGRAM: &str = indoc! {"
+        task BLINK (every: 4cs) {
+            sub run() {}
+        }
+
+        task KICK (every: 2cs) {
+            sub run() {
+                $core::arm(BLINK, at: $clock::now());
+            }
+        }
+
+        task QUIET (every: 3cs) {
+            sub run() {}
+        }
+
+        state main () {
+            $core::arm(KICK, at: $clock::now());
+            $core::arm(QUIET, at: $clock::now());
+            done;
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", PROGRAM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let lir = c.dump(Stage::Lir).expect("every layer is built");
+    let instance = |name: &str| -> String {
+        let start = lir
+            .match_indices("\ni")
+            .map(|(at, _)| at + 1)
+            .find(|&at| lir[at..].lines().next().is_some_and(|line| line.contains(name)))
+            .unwrap_or_else(|| panic!("no `{name}` in\n{lir}"));
+        let rest = &lir[start..];
+        let end = rest[1..].find("\ni").map_or(rest.len(), |at| at + 1);
+        rest[..end].to_string()
+    };
+    assert_eq!(instance("run KICK.run").matches("TASKARM").count(), 1, "{lir}");
+    let quiet = instance("run QUIET.run");
+    assert!(!quiet.contains("TASKARM"), "QUIET tests KICK's arm:\n{quiet}");
+}

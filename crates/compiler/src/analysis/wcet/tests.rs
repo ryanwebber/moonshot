@@ -181,39 +181,27 @@ job WORKER (priority: 10) {
 }
 ";
 
-/// With two jobs, dispatch is 203 + 2 × 60 = 323, and a yield, `CCS NEWJOB; TC CHANG1`, 2 + 114 +
-/// 323 = 439. The inner loop's round: its yield, `CAE; AD; TS; TCF` 7, the test 12: 458, once.
-/// Its last head run, taken out by the `BZF`: 439 + 7 + 6 + `TCF` 1 = 453. The outer round: its
-/// yield, `CAF; XCH; TCF` 5, the inner loop 458 + 453, the test 12: 1367, twice. The yields run
-/// 1 + 3 + 3 × 2 = 10 times.
+/// With two jobs, dispatch is 203 + 2 × 60 = 323. A yield, `CCS NEWJOB; TC CHANG1`, costs the
+/// segment its `CCS`, 2: when it switches, the switch, `CHANG1` 114 and the dispatch 323, is the
+/// released job's. The inner loop's round: its yield, `CAE; AD; TS; TCF` 7, the test 12: 21, once.
+/// Its last head run, taken out by the `BZF`: 2 + 7 + 6 + `TCF` 1 = 16. The outer round: its
+/// yield, `CAF; XCH; TCF` 5, the inner loop 21 + 16, the test 12: 56, twice.
 #[test]
 fn nested_loops_multiply_and_each_head_yields() {
     let c = compiled(NESTED);
     let start = segment(&c, "WORKER.start");
-    let yield_ = 2 + 114 + 323;
+    assert_eq!(c.timing().unwrap().switch, Mct::new(114 + 323));
+    let yield_ = 2;
     let inner = yield_ + 7 + 12;
     let outer = yield_ + 5 + inner + (yield_ + 7 + 6 + 1) + 12;
-    assert_eq!((inner, outer), (458, 1367));
+    assert_eq!((inner, outer), (21, 56));
     let last = yield_ + 5 + inner + yield_ + 6 + 13 + 2 + 60;
     assert_eq!(start.wcet, Mct::new(323 + yield_ + 8 + 2 * outer + last));
-    let WorstStep::Loop { round, .. } = &start.worst[5] else {
+    let WorstStep::Loop { round, .. } = &start.worst[2] else {
         panic!("{:?}", start.worst)
     };
-    assert_eq!(
-        outline(round),
-        [
-            code(2),
-            call(Symbol::Chang1, 114),
-            WorstStep::Dispatch(Mct::new(323)),
-            code(5),
-            looped(1, 458),
-            code(2),
-            call(Symbol::Chang1, 114),
-            WorstStep::Dispatch(Mct::new(323)),
-            code(7 + 6 + 1 + 12)
-        ]
-    );
-    assert!(report::worst(&start.worst).ends_with("(10 CHANG1, 1 LIMIT, 1 CHKFAIL)"));
+    assert_eq!(outline(round), [code(2 + 5), looped(1, 21), code(2 + 7 + 6 + 1 + 12)]);
+    assert!(report::worst(&start.worst).ends_with("(1 LIMIT, 1 CHKFAIL)"));
 }
 
 const SUB: &str = "

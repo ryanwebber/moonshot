@@ -805,7 +805,7 @@ Found while building it, in the commit that made each change.
   | `NoSubCode` | `function_call` | `piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 37 > static 14` |
   | `NoFallThrough` | `saturate_and_wrap` | `piece main i0.l7+3 (LIMIT return) → main i0.l9+1 (LIMIT call): measured 25 > static 24` |
   | `NoTsSkip` | `saturate_and_wrap` | `unknown piece main i0 (start) → main i0+70 (LIMIT call) (measured 141)` |
-  | `FreeYield` | `jobs_preempt` | `yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 263 > static 0`; `jobs_wait_their_turn`'s run never yields |
+  | `FreeSwitch` | `jobs_preempt` | `yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 263 > static 0`; `jobs_wait_their_turn`'s run never yields |
   | `FreeInhibitedCalls` | `goto_states` | `stretch from MAIN.start i3.bb0.checkpoint (start, INHINT): measured 133 > static 9`: the pieces still count the calls, so only the stretch fails |
   | `EarlyReturnMark(OWNWORD)` | `goto_states` | `unknown piece MAIN.start i3.bb0.checkpoint+1 (OWNWORD call) → MAIN.start i3.bb0.checkpoint+3 (SAVE call) (measured 23)`: the mark on the call's inline data never logs |
   | `Cheaper(CLOCKNOW)` | `goto_waits` | `piece main i0+12 (CLOCKNOW call) → main i0+13 (CLOCKNOW return): measured 7 > static 6`: the call is a piece, not a check of its own |

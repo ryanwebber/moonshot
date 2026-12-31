@@ -62,6 +62,8 @@ pub enum Quantity {
     Tasks,
     /// Entries on the timer list.
     Timers,
+    /// `TASKNEXT`'s steps: the periods it moves a task's due time on, 1 to 4 (load.md 8.4).
+    Steps,
 }
 
 /// A cost that may grow with the program: `base + Σ per × quantity + per × quantity²`.
@@ -99,6 +101,7 @@ impl fmt::Display for Quantity {
             Quantity::Jobs => "jobs",
             Quantity::Tasks => "tasks",
             Quantity::Timers => "timers",
+            Quantity::Steps => "steps",
         })
     }
 }
@@ -635,7 +638,8 @@ impl<'t> Parser<'t> {
                     "jobs" => Quantity::Jobs,
                     "tasks" => Quantity::Tasks,
                     "timers" => Quantity::Timers,
-                    other => return self.fail(format!("`{other}` isn't jobs, tasks or timers")),
+                    "steps" => Quantity::Steps,
+                    other => return self.fail(format!("`{other}` isn't jobs, tasks, timers or steps")),
                 });
             }
             match quantities[..] {
