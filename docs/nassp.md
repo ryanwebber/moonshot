@@ -211,15 +211,16 @@ Each gap is tagged **lang**, **stdlib**, **runtime** or **tool**. A piece is 1-2
 flying it means replacing that LM with NASSP's.
 
 **First milestone.** P66 alone, from a scenario at low gate saved under Luminary (about 500 ft, with the
-DAP holding attitude). It needs gaps 1-4, 6 and 7, but not P63/P64 guidance. The full landing then
+DAP holding attitude). It needs gaps 1a, 2-4 and 6-9, but not the descent guidance. The full landing then
 adds gap 5.
 
 | # | Gap | Tag | Pieces | P66 |
 |---|---|---|---|---|
-| 1 | **DAP**: attitude hold and rate damping on T5 (100 ms); phase-plane jet law; jet selection by axis (pitch/roll, yaw, the U/D/F/A/L/R quads), with failed pairs from ch32; T6 one-shot to end firings shorter than a cycle; RHC rate command in ATT HOLD; gimbal trim (GTS) on ch12 against the DPS offset. Needs a T6 facility in the runtime (today a stub) and CDU-to-body maths (6a's vectors, sin/cos). | runtime + stdlib (`$rcs`, `$dap`) | 10-14 | yes |
+| 1a | **Minimal DAP**: attitude hold and rate damping on T5 (100 ms) from the CDUs; a phase-plane jet law; fixed jet selection by axis (the U/D/F/A/L/R quads, pitch/roll and yaw); attitude commands from guidance. Firings last whole 100 ms cycles, so no T6 and no RHC. Needs CDU-to-body maths (6a's vectors, sin/cos). | runtime + stdlib (`$rcs`, `$dap`) | 5-7 | yes |
+| 1b | **Rest of the DAP**: T6 one-shot for firings shorter than a cycle (a runtime T6 facility; DOT6RUPT is a stub today), RHC rate command in ATT HOLD, failed pairs from ch32, GTS trim (below). | runtime + stdlib | 4-6 | GTS only |
 | 2 | **SERVICER on real PIPAs**: READACCS every 2 s with PIPA bias and scale compensation; average-G integration with lunar gravity in a REFSMMAT frame; the state vector as dp vectors; LR incorporation (weighting, the update tests). p66's SERVICER job is the skeleton; its inputs come from the in-rope PLANT today. | stdlib + program | 5-6 | yes |
 | 3 | **Landing radar**: a `$lr` module (select, activity, read RNRAD on RADARUPT, data-good from ch33, antenna position, low scale); a RADARUPT handler in the runtime; a yaAGC patch for the harness that generates RADARUPT and RNRAD as NASSP does. | stdlib + runtime + tool | 3-4 | yes |
-| 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. | lang | 2-3 | yes |
+| 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. New language surface, so a short proposal first (speed rule 2). | lang | proposal + 2-3 | yes |
 | 5 | **Descent guidance, PDI to low gate**: a simpler law than Luminary's quartic is fine. For example, an explicit two-target law (braking to a high gate state, then approach to a low gate a few hundred feet above the site), re-solved each SERVICER pass, with throttle-up from the fixed throttle point and attitude commands to the DAP. No LPD redesignation. Show at least N63-style altitude and rate on the DSKY. | program (+ stdlib) | 4-6 | no |
 | 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no PLANT task, no `$tests`, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
 | 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). | tool + runtime | 3-4 | yes |
@@ -232,9 +233,19 @@ adds gap 5.
 
 Total about 40-48 pieces; the P66 milestone is about 30. The landing-radar gap stays even with simple guidance: the state vector from PDI is off by thousands of feet in altitude, and only the LR corrects it. [I]
 
+**Is GTS trim needed?** The DPS gimbal moves only on trim commands (DECA, ch12 bits 9-12). [V] Without
+them it stays where the scenario left it while the CoG moves as propellant burns, and the offset torque
+falls on the RCS. [V for the wiring; I for the effect] The RCS can hold against it at a propellant cost,
+with whole-cycle firings making the cost worse: acceptable for P66's two minutes from low gate, doubtful
+for the twelve minutes from PDI. So GTS (a simple trim drive that walks the gimbal toward the side the
+pitch and roll jets keep firing on, 1-2 pieces of 1b) comes before the full landing, not before P66. [I]
+Whole-cycle firings hold attitude with a wider limit cycle and more RCS use; T6 waits until that is
+measured to be too costly. [I]
+
 **Known costs that may bite** (from 9a's list): erasable (605 words, E0818), fixed memory 3-4× Luminary
 before 8d, the 72.7 ms INHINT on select (5b-sel). A DAP on T5 makes the INHINT one a hard limit: a
-72 ms window holds up the 100 ms DAP cycle. [I]
+72 ms window holds up the 100 ms DAP cycle. [I] This is a constraint on 5b-sel's follow-ups: set the
+next bound on select's INHINT with the DAP's 100 ms cycle in mind.
 
 ## 4. Tools
 
