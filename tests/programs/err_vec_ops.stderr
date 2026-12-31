@@ -1,7 +1,7 @@
 error[E0110]: `+` can't combine a `vec` and a number
-  --> tests/programs/err_vec_ops.moon:14:13
+  --> tests/programs/err_vec_ops.moon:11:13
    |
-14 |     let a = v + s;
+11 |     let a = v + s;
    |             ^^^^^ a `vec` and a number
    |             - this is `vec<sp<B3>>`
    |                 - this is `sp<B3>`
@@ -9,68 +9,50 @@ error[E0110]: `+` can't combine a `vec` and a number
    = help: `+` works on two numbers, or on two `vec`s component by component
 
 error[E0110]: `*` can't multiply two `vec`s
-  --> tests/programs/err_vec_ops.moon:15:13
+  --> tests/programs/err_vec_ops.moon:12:13
    |
-15 |     let b = v * v;
+12 |     let b = v * v;
    |             ^^^^^ two `vec`s
    |
    = note: `*` multiplies a `vec` by a number, component by component
    = help: multiply their components; `dot` and `cross` aren't supported yet
 
 error[E0110]: `/` divides by a number, not a `vec`
-  --> tests/programs/err_vec_ops.moon:16:17
+  --> tests/programs/err_vec_ops.moon:13:17
    |
-16 |     let c = s / v;
+13 |     let c = s / v;
    |                 ^ a `vec`
 
 error[E0110]: `==` can't compare `vec`s
-  --> tests/programs/err_vec_ops.moon:17:13
+  --> tests/programs/err_vec_ops.moon:14:13
    |
-17 |     let d = v == v;
+14 |     let d = v == v;
    |             ^^^^^^ a `vec`
    |
    = help: compare their components, as in `a[0] == b[0]`
 
 error[E0004]: `abs` of a `vec` is its length, which isn't supported yet
-  --> tests/programs/err_vec_ops.moon:18:13
+  --> tests/programs/err_vec_ops.moon:15:13
    |
-18 |     let e = abs(v);
+15 |     let e = abs(v);
    |             ^^^^^^ not supported yet
    |
    = note: it's the interpreter's `ABVAL` (semantics 3.4)
 
-error[E0004]: `+` on a `vec<dp>` isn't supported yet
-  --> tests/programs/err_vec_ops.moon:19:13
-   |
-19 |     let f = w + w;
-   |             ^^^^^ not supported yet
-   |
-   = note: `vec<dp>` arithmetic is the interpreter's (semantics 3.4)
-   = help: convert it to a `vec<sp>` with `as`
-
-error[E0004]: `-` on a `vec<dp>` isn't supported yet
-  --> tests/programs/err_vec_ops.moon:20:13
-   |
-20 |     let g = -w;
-   |             ^^ not supported yet
-   |
-   = note: `vec<dp>` arithmetic is the interpreter's (semantics 3.4)
-   = help: convert it to a `vec<sp>` with `as`
-
 error[E0114]: `as` can't convert `vec<sp<B3>>` to `int`
-  --> tests/programs/err_vec_ops.moon:21:13
+  --> tests/programs/err_vec_ops.moon:16:13
    |
-21 |     let h = v as int;
+16 |     let h = v as int;
    |             ^^^^^^^^ `as` converts a `vec` to a `vec`
    |
    = help: convert one component, as in `v[0] as T`
 
 error[E0110]: expected `vec<sp<B5>>`, found `sp<B3>`
-  --> tests/programs/err_vec_ops.moon:22:26
+  --> tests/programs/err_vec_ops.moon:17:26
    |
-22 |     let i: vec<sp<B5>> = s;
+17 |     let i: vec<sp<B5>> = s;
    |                          ^ this is `sp<B3>`
    |
    = note: `i` is declared `vec<sp<B5>>`
 
-error: could not compile: 9 errors
+error: could not compile: 7 errors

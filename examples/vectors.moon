@@ -8,11 +8,14 @@
 // must be 0, 1 or 2. A vector literal
 // puts the unit on each component.
 //
-// Today vectors of sp are compiled to basic instructions. Dot and cross products, lengths and
-// vectors of dp through the interpreter come with a later phase.
+// Each operation is the scalar one three times: basic instructions for sums and for anything
+// with an `sp` in it, and the interpreter for a `dp` times a `dp` (`DMP`) or divided by one
+// (`DDV`). Dot and cross products and lengths come with a later step.
 
 type Position = vec<sp<B14, m>>;        // each component SCALED AT B14: +-16 km in whole metres
 type Velocity = vec<sp<B9, m/s>>;       // each SCALED AT B9
+type Fine     = vec<dp<B14, m>>;        // two words each: to 1/16384 m
+type FineRate = vec<dp<B9, m/s>>;
 
 // Where the LM will be after `dt` at a steady velocity. Velocity * Step is a vec<dp<B11, m>>;
 // `as` brings each component back to one word at B14, and adding shifts them to match.
@@ -46,6 +49,15 @@ state main () {
     // A vector divided by a number, component by component.
     // 940 + 0 + 280 from the position, and 15 m/s twice from the halved velocity.
     let half: Velocity = v / 2;             // [-15, 1.25, -5] m/s
+
+    // In two words, a quarter-second step keeps its fractions: B9 times B5 is B14.
+    var fine: Fine = r;
+    let w: FineRate = v;
+    let step: dp<B5, s> = 0.25s;
+    fine = fine + w * step;                 // [932.5, 0.625, 277.5]
+    if fine[0] != 932.5m or fine[1] != 0.625m or fine[2] != 277.5m {
+        alarm(0o3);
+    }
     $tests::exit_with(value: manhattan(r: r) + (abs(half[0]) * 2) as int);
     done;
 }

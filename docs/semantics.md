@@ -332,8 +332,8 @@ S and D below stand for single and double precision. "Basic" means ordinary AGC 
 | S `/` D, D `/` D | `dp`, scaled the same way: within a few units of its last bit of the exact quotient (`agc::interp::DDV_ERROR`) | `DDV`. Interp. |
 | `-a`, `abs(a)` | the same type | `CS`, or `CCS`-based. Can't overflow. Basic. |
 | `a < b` and the other comparisons | `bool`. The operands must have the same unit. `−0` and `+0` compare equal. | basic |
-| element by element on `vec<sp>`: `a + b`, `a - b`, `v * s` | as for the scalar operation, per component | basic: three of each |
-| `vec<dp>` and `mat`: the same, and `m * v` | as for `*`, at B(a+b), plus 2 for `m * v` (three terms summed) | Interp |
+| element by element on a `vec`: `a + b`, `a - b`, `-v`, `v * s`, `v / s` | as for the scalar operation, per component | three of the scalar's: basic, or interp for a `dp * dp` or a `/` by a `dp` |
+| `mat`: the same, and `m * v` | as for `*`, at B(a+b), plus 2 for `m * v` (three terms summed) | Interp |
 | `dot(a, b)` | B(a+b), as the interpreter's `DOT` gives it: three products summed with no shift. Checked: an overflow (the interpreter's OVFIND) raises the overflow alarm. | Interp |
 | `cross(a, b)` | B(a+b+1): two products differenced | Interp |
 | `abs(v)` (length), `unit(v)` | `abs` is Bk, as `ABVAL` gives it, and checked; `unit` is B1 (a half-unit vector) and dimensionless, and a zero vector raises the overflow alarm | Interp |
@@ -401,7 +401,7 @@ read from hardware are normalised to +0 when they're stored. Only `@asm` can obs
 
 ### 3.4 The interpreter
 
-`vec<dp>` and `mat` operations, `D * D`, `D / D` and the math functions compile to Luminary's
+`D * D` and `D / D` (on their own or a component of a `vec`), `mat` operations, `dot`, `cross` and the math functions compile to Luminary's
 interpreter: `TC INTPRET`, packed opcode pairs, `STORE`/`STODL`, the push-down list and `EXIT`.
 The developer doesn't choose which code runs where; the compiler does, from the types.
 Interpretive code runs only in a job that has a VAC area (section 8.1). Using an interpretive

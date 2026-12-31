@@ -199,10 +199,11 @@ enum ExprKind {
   `Vector` (E0135 for any other count) and `v[i]` an `Index`, which `typeck` makes a `Component`
   once `i` folds to a constant 0, 1 or 2 (E0133; E0134 when `v` isn't a vec). A component can be
   assigned, as a field can. A literal's components share one unit and take their common type,
-  each widened to it. On a `vec<sp>`, `+`, `-`, unary `-`, multiplying by a number (giving a
-  `vec<dp>`), dividing by an `sp` and `as` work component by component, with the same rules as
-  on one number; both sides of `+` and `-` are vecs or neither is (E0110). Not yet: `abs`, `==`,
-  a vec times a vec, dividing by a vec, arithmetic on a `vec<dp>` (E0004 or E0110), and an
+  each widened to it. On a `vec`, `+`, `-`, unary `-`, multiplying by a number (a `vec<dp>`),
+  dividing by a number and `as` work component by component, with the same rules as on one
+  number; both sides of `+` and `-` are vecs or neither is (E0110). MIR splits them into one
+  statement a component, so a `vec<dp>` product or quotient by a `dp` is three interpretive
+  regions. Not yet: `abs`, `==`, a vec times a vec, dividing by a vec (E0004 or E0110), and an
   index that isn't a constant, which waits for ranged types.
 - A job's name, where a value is wanted, is `ExprKind::Job`, of type `Job`. Only a `const`, a
   `let`, a parameter or an argument holds one: a `var`, a record field, an `Option`'s payload or a
@@ -231,7 +232,7 @@ nodes. `resolve` reports:
 and `typeck`:
 - type mismatches, and implicit conversions that would lose range;
 - literals that don't fit their type, or that need one;
-- scales out of range, and the operations not supported yet (arithmetic on a `vec<dp>`);
+- scales out of range, and the operations not supported yet (`abs` of a `vec`);
 - a `return` that doesn't match the return type, and values used from subs that return none.
 
 Whether a body can reach its end without `return` or `done` (E0207, E0503) is a question about
@@ -1010,7 +1011,7 @@ are fixed there.
 | `Rvalue::Field { x, field }` and `Rvalue::Record { fields }` (5.5) | Operands and destinations name words of a slot: `Operand::Part` and `Place::Part`, a `Part { slot, word, ty }`. A field read is an operand, not a statement and a temp, so `a.b.c + 1` is one `AD`; a nested field is one `Part` whatever its depth; and a record literal is one assignment per field, straight into the destination. An `Option`'s payload and tag are parts the same way. Records have no constants: a literal's constant fields are each a `Use` of a `Const` | — (proposed as the design) |
 | `Match { on, arms }` terminator (5.5) | None: a `match` is a chain of `Branch`es on `Compare { Eq }`, one per arm but the last. An enum is one word, its variants numbered from 0, so each test is the subtraction and `BZF` any comparison is, and lowering needs no new case. A jump table (`INDEX` then `TCF`) would be shorter for a long `match` on an enum: a pass can make one from the chain when WCET says it pays An `Option` needs no terminator either: a `Some` pattern's test is a `Compare` on a niche or a `Test` of the tag, and its binding a copy of the payload part after the test | When a `match` long enough to need a table shows up |
 | A `const`'s value is computed at compile time (semantics 1, 2.1.1) | A literal, `true` or `false`, another `const`, or minus a `const` (E0125). No arithmetic, calls or record values | When a program needs a derived constant: fold `+`, `-`, `*` and `/` through the same checks as at run time, failing at compile time instead of raising an alarm |
-| `v[i]` with `i` in 0..2, and `abs(v)` on a `vec` (semantics 2.1, 2.5, 3.1) | A constant index only (E0133), and no `abs` or `==` on a vec | Ranged types (an `int in 0..2` index needs no check, an `INDEX` reads it), and the interpreter for `abs` and `vec<dp>` arithmetic |
+| `v[i]` with `i` in 0..2, and `abs(v)` on a `vec` (semantics 2.1, 2.5, 3.1) | A constant index only (E0133), and no `abs` or `==` on a vec | Ranged types (an `int in 0..2` index needs no check, an `INDEX` reads it), and the interpreter for `abs` |
 
 | The phase 3–7 terminators | `Goto`, `Branch`, `Return`, `GotoState`, `Done` and `Unreachable`. A wait is a state, `wait` or `wait_until` (docs/proposals/state-exits.md, 8) | Phases 4 to 7 |
 | Constants as typed values | MIR's `Const` is typed (a `Fixed` has its type and scale). LIR's pool holds just the words (`agc::arith::Words`), each distinct one or pair once: code needs only the bits | — |

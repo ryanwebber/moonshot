@@ -8,7 +8,7 @@ use std::{cmp::Ordering, fmt::Write};
 pub use agc::runtime::TestEnd;
 use agc::{
     Op,
-    arith::{self, Fixed, Precision, Scale},
+    arith::{self, Fixed, Scale},
 };
 use syntax::{
     ErrorReported, FileId, Span, define_id,
@@ -2151,9 +2151,8 @@ impl Verifier<'_> {
             }
             ExprKind::Mul { lhs, rhs } => {
                 let ((a, va), (b, vb)) = (lanes(lhs)?, lanes(rhs)?);
-                let single = |t: agc::arith::Ty| t.precision == Precision::Single;
                 let want = agc::arith::Ty::dp(Scale::product(a.scale, b.scale));
-                if (!(single(a) || single(b)) && (va || vb)) || (va && vb) || self.lanes(e.ty) != Some((want, va || vb)) {
+                if (va && vb) || self.lanes(e.ty) != Some((want, va || vb)) {
                     return Err("`*` has the wrong types".to_string());
                 }
                 both(lhs, rhs)
@@ -2162,9 +2161,8 @@ impl Verifier<'_> {
                 let (_, vector) = lanes(lhs)?;
                 let divisor = num(rhs)?;
                 let (quotient, vq) = lanes(e)?;
-                // A quotient has its divisor's precision; a vector's divisor is an `sp`.
-                let dp_vector = vector && divisor.precision == Precision::Double;
-                if divisor.precision != quotient.precision || dp_vector || vq != vector {
+                // A quotient has its divisor's precision.
+                if divisor.precision != quotient.precision || vq != vector {
                     return Err("`/` has the wrong types".to_string());
                 }
                 both(lhs, rhs)

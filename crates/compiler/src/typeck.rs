@@ -1399,20 +1399,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Arithmetic on a `vec<dp>`, which is the interpreter's (semantics 3.4): not supported yet.
-    fn vec_dp(&mut self, symbol: &str, span: Span) -> ErrorReported {
-        self.error(
-            Diagnostic::error(
-                Code::Unsupported,
-                format!("`{symbol}` on a `vec<dp>` isn't supported yet"),
-                span,
-                "not supported yet",
-            )
-            .with_note("`vec<dp>` arithmetic is the interpreter's (semantics 3.4)")
-            .with_help("convert it to a `vec<sp>` with `as`"),
-        )
-    }
-
     /// `-x` or `abs(x)`: a number of the same type, less its range (semantics 2.5). `-v` negates each component of a `vec<sp>`.
     fn number_op(&mut self, op: UnOp, operand: Expr, span: Span) -> Expr {
         let (num, vector) = match self.operand_lanes(&operand, op.symbol().trim()) {
@@ -1430,9 +1416,6 @@ impl Checker<'_> {
                 .with_note("it's the interpreter's `ABVAL` (semantics 3.4)"),
             );
             return error_expr(reported, span);
-        }
-        if vector && num.repr.precision == Precision::Double {
-            return error_expr(self.vec_dp(op.symbol().trim(), span), span);
         }
         let ty = self.lanes_ty(num.base(), vector);
         let operand = Box::new(operand);
@@ -1486,9 +1469,6 @@ impl Checker<'_> {
             return error_expr(reported, span);
         }
         let repr = arith::Ty::common(a.repr, b.repr);
-        if va && repr.precision == Precision::Double {
-            return error_expr(self.vec_dp(op.symbol(), span), span);
-        }
         let ty = self.lanes_ty(Num::new(repr, a.unit), va);
         let (lhs, rhs) = (Box::new(widen(lhs, ty)), Box::new(widen(rhs, ty)));
         Expr {
@@ -1529,9 +1509,6 @@ impl Checker<'_> {
             );
             return error_expr(reported, span);
         }
-        if (va && a.repr.precision == Precision::Double) || (vb && b.repr.precision == Precision::Double) {
-            return error_expr(self.vec_dp("*", span), span);
-        }
         let k = i64::from(a.repr.scale.exponent()) + i64::from(b.repr.scale.exponent());
         let Some(scale) = scale_in_range(k) else {
             let reported = self.error(scale_out_of_range(
@@ -1569,12 +1546,6 @@ impl Checker<'_> {
                 "a `vec`",
             ));
             return error_expr(reported, span);
-        }
-        if va && a.repr.precision == Precision::Double {
-            return error_expr(self.vec_dp("/", span), span);
-        }
-        if va && b.repr.precision == Precision::Double {
-            return error_expr(self.vec_dp("/", span), span);
         }
         let scale = match hint {
             Hint::Num(ty) => ty.repr.scale,
