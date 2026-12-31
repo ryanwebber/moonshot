@@ -54,11 +54,11 @@ const SIZES: [Size; 8] = {
 enum Probe {
     /// A call, from the calling TC to the instruction after the calling sequence.
     Call(Symbol),
-    /// A call that leaves the job, from the calling TC to the scheduler, `CHANJOB`.
+    /// A call that leaves the job, from the calling TC into the scheduler, `CHANJOB`'s `CHJREL`.
     Leave(Symbol),
     /// A transfer to an entry (`TCF RESUMEGO`, `TCF SWRETURN`), to the entry it reaches.
     Entry(Symbol),
-    /// The scheduler, from its last arrival at `CHANJOB` to the job's next instruction.
+    /// The scheduler, from its last arrival at `CHJREL` to the job's next instruction.
     Dispatch,
     /// Interpretive code with these ops (`lir::Interpretive`'s mnemonics), from the `TC INTPRET`
     /// to the instruction after its `EXIT`: an empty region's cost and each op's
@@ -135,7 +135,7 @@ impl Span {
         let mut from = find(&self.from, start)?;
         let to = find(&self.to, from + 1)?;
         if self.probe == Probe::Dispatch {
-            from = (from..to).rev().find(|&i| hits[i].label == "CHANJOB")?;
+            from = (from..to).rev().find(|&i| hits[i].label == "CHJREL")?;
         }
         assert!(
             !hits[from..to].iter().any(|hit| hit.label == "NOQRSM"),
@@ -211,7 +211,13 @@ impl Gen {
     /// 100 ms or more away: the spans after this one let interrupts in (ALARM's RELINT, a
     /// dispatch), and one in a span would be counted as its cost.
     fn quiet(&mut self) {
-        self.room(20);
+        // TIME3 at 0 first, its overflow 16384 cs away: one an earlier scenario left due would
+        // come in at the scheduler's RELINT, inside a leave's span.
+        self.room(24);
+        self.op("INHINT", "");
+        self.op("CAF", "ZERO");
+        self.op("TS", "TIME3");
+        self.op("RELINT", "");
         let early = self.dec(16383);
         for (counter, reset) in [("TIME4", 16372), ("TIME5", 16374)] {
             let wait = self.label();
@@ -393,7 +399,7 @@ impl Gen {
         from
     }
 
-    /// The dispatch after the call at `from`: from the last arrival at `CHANJOB` before `to`.
+    /// The dispatch after the call at `from`: from the last arrival at `CHJREL` before `to`.
     fn dispatch(&mut self, from: &str, variant: &'static str, to: &str) {
         self.spans.push(Span {
             probe: Probe::Dispatch,
@@ -679,12 +685,44 @@ fn scenarios(g: &mut Gen) {
         g.relint();
     }
 
+    // A task's select, SELECTT, the two steps it takes at their worst: P02 then, its walk pending, P01,
+    // from task 1 with MAIN as CURJOB. P02 lists no task, so the merge sets task 1's stop: the step
+    // of the root's row disarms it, then arms it at now, as P01 lists it and it's periodic. P01
+    // lists no job, so CURJOB's step stops MAIN, unlinking its wake. Every entry is on the list,
+    // task 1's last and MAIN's wake before it, so each unlink walks it all, and the rest overdue,
+    // so the arm at now walks past them.
+    let all: Vec<Entry> = wakes.iter().chain(&tasks).copied().collect();
+    g.room(30 + 9 * all.len() + 2 * size.jobs);
+    g.op("INHINT", "");
+    g.clean();
+    for &entry in &all {
+        let due = match entry {
+            Entry::Task(1) => (1, 2000),
+            Entry::Wake(1) => (1, 1900),
+            _ => (1, 50),
+        };
+        g.link(entry, due);
+    }
+    g.set("RUNROOT", 0);
+    g.set("A", 2);
+    g.op("TC", "SELECTP");
+    g.set("RUNROOT", -1);
+    g.set("A", 1);
+    g.call(Symbol::Selectt, "P02 then P01, from a task", &[], &[]);
+    g.set("RUNROOT", 1);
+    g.set("J0001", 1);
+    g.jobs_ready("ZERO");
+    g.set("MODREG", 0);
+    g.set("NEWJOB", 0);
+    g.clean();
+    g.relint();
+
     // The yield, with every row ready at the same priority: MAIN, the first row, wins.
     g.quiet();
     g.room(40);
     g.jobs_ready("BIT14");
     let back = g.label();
-    let from = g.span(Probe::Leave(Symbol::Chang1), "all ready", "CHANJOB", &[]);
+    let from = g.span(Probe::Leave(Symbol::Chang1), "all ready", "CHJREL", &[]);
     g.dispatch(&from, "resumed, all ready", &back);
     g.line(&from, "TC", "CHANG1");
     g.line(&back, "NOOP", "");
@@ -704,7 +742,7 @@ fn scenarios(g: &mut Gen) {
     g.op("INHINT", "");
     g.op("CAF", "BIT14");
     g.op("TS", "J0001");
-    let from = g.span(Probe::Leave(Symbol::Ownword), "to its start", "CHANJOB", &[]);
+    let from = g.span(Probe::Leave(Symbol::Ownword), "to its start", "CHJREL", &[]);
     g.dispatch(&from, "started, all ready", "MAIN");
     g.line(&from, "TC", "OWNWORD");
     g.op("DEC", "1");
@@ -722,25 +760,27 @@ fn scenarios(g: &mut Gen) {
     let target = Entry::Wake(1);
     let others = g.others(&[target]);
     for (variant, now, due, before) in [
-        ("E list", (1, 100), (1, 103), (1, 103)),
-        ("N list", (1, 100), (1, 103), (1, 102)),
-        ("F list", (0, 50), (0, 53), (16383, 16000)),
+        ("E list", (1, 100), (1, 104), (1, 104)),
+        ("N list", (1, 100), (1, 104), (1, 103)),
+        ("F list", (0, 50), (0, 54), (16383, 16000)),
     ] {
         g.quiet();
-        g.room(16 + 9 * others.len());
+        g.room(20 + 9 * others.len());
         g.op("INHINT", "");
         g.clean();
         g.clock(now);
         for &entry in &others {
             let node = match (variant, entry) {
-                ("E list", Entry::Task(_)) => (1, 102),
+                ("E list", Entry::Task(_)) => (1, 103),
                 _ => before,
             };
             g.link(entry, node);
         }
+        // The links take a few cs at the larger sizes: now again, so the wake is still ahead.
+        g.clock(now);
         g.al(due);
         let back = g.label();
-        let from = g.span(Probe::Leave(Symbol::Sleepjob), variant, "CHANJOB", &["TMRLINK", "SETT3"]);
+        let from = g.span(Probe::Leave(Symbol::Sleepjob), variant, "CHJREL", &["TMRLINK", "SETT3"]);
         g.dispatch(&from, "woken", &back);
         g.line(&from, "TC", "SLEEPJOB");
         g.line(&back, "INHINT", "");
@@ -761,7 +801,7 @@ fn scenarios(g: &mut Gen) {
     g.clean();
     g.relint();
     g.quiet();
-    let from = g.span(Probe::Leave(Symbol::Endofjob), "", "CHANJOB", &[]);
+    let from = g.span(Probe::Leave(Symbol::Endofjob), "", "CHJREL", &[]);
     g.line(&from, "TC", "ENDOFJOB");
     g.end_bank();
 }
@@ -957,7 +997,7 @@ fn measure() -> Option<BTreeMap<Size, Vec<Measured>>> {
         let rope = toolchain
             .assemble(&source, &dir, &name)
             .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
-        let mut labels: Vec<&str> = vec!["CHANJOB", "NOQRSM"];
+        let mut labels: Vec<&str> = vec!["CHJREL", "NOQRSM"];
         for span in &spans {
             labels.extend([span.from.as_str(), span.to.as_str()]);
             labels.extend(span.parts.iter().copied());
@@ -1001,8 +1041,9 @@ enum Model {
     /// them all: a folded step costs more than one that isn't, and the 4th may go on to now.
     Steps,
     /// No model: the declared cost is a bound the test checks only against every case measured.
-    /// SELECTP's: its mask writes and at most two rows' steps, each at a task's disarm and arm
-    /// (docs/proposals/load.md 5.4), more than the cases here, which step one row.
+    /// The select's: its mask writes and its steps, in a job's save its own row's (SELECTP), in a
+    /// task's two (SELECTT): the task's disarm and arm and the job's stop, each with a walk of the
+    /// whole list (docs/proposals/load.md 5.4).
     Bound,
 }
 
@@ -1014,7 +1055,7 @@ fn model(probe: Probe) -> Model {
             Model::Walk { parts: &[1] }
         }
         Probe::Call(Symbol::Tasknext) => Model::Steps,
-        Probe::Call(Symbol::Selectp) => Model::Bound,
+        Probe::Call(Symbol::Selectp | Symbol::Selectt) => Model::Bound,
         _ => Model::Fixed,
     }
 }
@@ -1272,7 +1313,7 @@ fn measured() -> Option<&'static BTreeMap<Size, Vec<Measured>>> {
     MEASURED.get_or_init(measure).as_ref()
 }
 
-/// Every cost runtime/interface.moon declares is the worst yaAGC measures, or for SELECTP a bound
+/// Every cost runtime/interface.moon declares is the worst yaAGC measures, or for the select a bound
 /// on it, and every one is measured; no case at any size costs more than it declares.
 #[test]
 fn the_runtime_costs_what_the_interface_declares() {

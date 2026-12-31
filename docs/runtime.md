@@ -216,7 +216,7 @@ extern fn $runtime::save(routine: Cadr, row: int) {
 }
 
 extern path dispatch {
-    cost: 136mct + 60mct * jobs + 67mct * interpreting,
+    cost: 137mct + 60mct * jobs + 67mct * interpreting,
 }
 ```
 
@@ -230,9 +230,11 @@ extern path dispatch {
   but a program may command it from one context only, and the runtime re-issues it on restart.
   Declarations that name the same `latch` are one output.
 - **`extern path dispatch { cost: … }`** declares what the runtime costs between routines: the
-  scheduler's way into a job, from the job's last arrival at `CHANJOB` (a yield, a sleep, an end,
-  an interrupt's exit) to its next instruction, by its start, its resume or its wake. It's the one
-  path, and it is required.
+  scheduler's way into a job, from the job's last arrival at `CHJREL` (after a yield, a sleep, an
+  end or an interrupt's exit, `CHANJOB` releases interrupts and inhibits them again there) to its
+  next instruction, by its start, its resume or its wake. It's the one path, and it is required.
+  The stretch that brought the leaving job there ends at the release, so the dispatch is a stretch
+  of its own.
 - **`$runtime::`** names the calling sequences that lowering emits for `goto`, `done`,
   saves, waits and aborts. A program can't write them.
 
@@ -241,7 +243,7 @@ The fields, each given at most once:
 | Field | Values | Required | Meaning |
 |---|---|---|---|
 | `label` | a name | always | The routine's label, an `agc::runtime::Symbol` of code. Every such symbol has exactly one entry. |
-| `cost` | `Nmct`, or a sum of terms such as `31mct + 24mct * jobs`; `{ ret: Nmct, leave: Nmct }` for one that returns or leaves | unless it leaves | The worst cost in memory cycles from the calling `TC`: to the instruction after the calling sequence when it returns, to the entry when it continues to one, to `CHANJOB` when it yields, sleeps or leaves the job. A term may grow with `jobs`, `tasks`, `timers` (entries on the timer list, each job's wake and each task's entry) or `interpreting` (1 when a job of the program calls the interpreter, so every switch saves or restores its interpreter state; 0 when none does), and one may be a square (`2mct * jobs * jobs`). `OWNWORD` has one of each way on. An entry that leaves to a task's end, an abort, a restart or the exit has none: the timing analysis follows nothing past it. |
+| `cost` | `Nmct`, or a sum of terms such as `31mct + 24mct * jobs`; `{ ret: Nmct, leave: Nmct }` for one that returns or leaves | unless it leaves | The worst cost in memory cycles from the calling `TC`: to the instruction after the calling sequence when it returns, to the entry when it continues to one, to `CHJREL` when it yields, sleeps or leaves the job. A term may grow with `jobs`, `tasks`, `timers` (entries on the timer list, each job's wake and each task's entry) or `interpreting` (1 when a job of the program calls the interpreter, so every switch saves or restores its interpreter state; 0 when none does), and one may be a square (`2mct * jobs * jobs`). `OWNWORD` has one of each way on. An entry that leaves to a task's end, an abort, a restart or the exit has none: the timing analysis follows nothing past it. |
 | `contexts` | `any`, or a list of `job`, `interrupt`, `pinball`, `restart` | always | Semantics 8.4: where it may be called. |
 | `interp` | no value | no | It uses the interpreter, so a job that calls it gets a 59-word slot, with the interpreter's state and work area: `INTPRET`. |
 | `interrupts` | `any`, `inhibited`, `inhibits`, `releases` | if it returns | Section 4: `inhibited` means the caller must hold `INHINT` and gets it back; `inhibits`, that it returns inhibited however it was called; `releases`, that it returns, or goes on to its entry, with interrupts enabled (`RESUMEGO`). |
@@ -259,8 +261,9 @@ routine through the cases that cost most (where an entry is on the timer list, w
 clock wraps, how far off T3 is), and each cost must be the model of what it measured: the same
 worst at every size, or a line through the worst at each size in the quantity it grows with. A
 cost made of parts, such as a walk of the timer list between fixed work, is each part's worst
-summed, so it bounds every case without being one. `SELECTP`'s is a bound the test checks against
-every case: its mask writes and at most two rows' steps (docs/proposals/load.md 5.4). Another test
+summed, so it bounds every case without being one. `SELECTP`'s and `SELECTT`'s are bounds the
+test checks against every case: the mask writes and one row's step, or from a task two
+(docs/proposals/load.md 5.4). Another test
 (`the_interface_matches_the_runtime`) checks that every symbol of `agc::runtime::Symbol` the
 runtime defines is in the assembled runtime, and that the symbols of code are the ones with
 entries. A routine that
@@ -449,12 +452,14 @@ and the root stays ended (tests/runtime/jobs-selabort.agc).
 **Selects in steps.** A select is too long for one stretch: each row's start, stop, arm or disarm
 may walk the timer list. So `SELECTP` writes `SELPROG`, `MODREG` and the masks, merging into
 `SELSTOP` the pending rows the new program doesn't list, and steps at most two rows: the running
-root's and, from a task, the job it interrupted. Every other row is stepped one a stretch, by
-`CHANJOB` before it picks a job, or by a catch-up in `TASKARM` and T3RUPT's run of a task, before
-they change the row. `JOBSTOP` and `TASKDSRM` drop the row's pending step instead: the stop or
-disarm leaves the row as an atomic select then the request would. A row's step stops it first if its `SELSTOP` bit is
-set, then starts, stops, arms or disarms it as the selected program says, then clears its bits,
-so a GOJAM in a step does it again. No row runs, and no request changes one, before its step, so
+root's and, from a task, the job it interrupted. A task's save calls it as `SELECTT`, the same
+code with the cost of both steps; a job's, as `SELECTP`, with one. Every other row is stepped one
+a stretch, by `CHANJOB` after its release and before it picks a job, or by a catch-up in
+`TASKARM` and T3RUPT's run of a task, before they change the row. `JOBSTOP` and `TASKDSRM` drop
+the row's pending step instead: the stop or disarm leaves the row as an atomic select then the
+request would. A row's step stops it first if its `SELSTOP` bit is set, then starts, stops, arms
+or disarms it as the selected program says, then clears its bits, so a GOJAM in a step does it
+again. No row runs, and no request changes one, before its step, so
 each row ends as an atomic select of every program selected since its last step would leave it.
 A restart keeps the masks, and the steps go on from `CHANJOB`.
 An abort while an abort program is selected keeps the selection and ends only the root that failed, so a failure in

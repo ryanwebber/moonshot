@@ -953,7 +953,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeSwitch,
             "jobs_preempt",
-            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 279 > static 0",
+            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 287 > static 0",
             None,
         ),
         // The prelude's `MAIN.start`, which starts `main`: `INHINT`, then `OWNWORD`, `SAVE`,

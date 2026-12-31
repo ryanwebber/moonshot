@@ -6,7 +6,7 @@
 //
 // Costs count memory cycles from the calling TC to the instruction after the calling sequence when
 // it returns (a return through `TC Q` is 2 of them), to the entry when it continues to one, and to
-// CHANJOB when it yields, sleeps or leaves the job. A cost may grow with the program's jobs, tasks
+// CHANJOB's CHJREL, where interrupts are on again, when it yields, sleeps or leaves the job. A cost may grow with the program's jobs, tasks
 // and timers (its jobs and tasks, each with one entry on the timer list); it bounds every case
 // with that many. Only an entry that leaves may have none: the analysis follows nothing past a
 // task's end, an abort, a restart or the exit.
@@ -44,7 +44,7 @@ extern output $dps::engine_off() {
 // OWNWORD tests the running job's own resume word: 0 ends the job and JSNEW sends it to its start,
 // so it returns only when the job goes on (docs/runtime.md section 7). It returns with A clean.
 extern fn $runtime::own_word(row: int) {
-    label: OWNWORD, cost: { ret: 21mct, leave: 22mct }, contexts: [job],
+    label: OWNWORD, cost: { ret: 21mct, leave: 29mct }, contexts: [job],
     interrupts: inhibited, pass: { row: inline }, returns_or_leaves, a_clean_on_return,
 }
 
@@ -69,7 +69,7 @@ extern fn $runtime::resume_go() {
 // and the dispatch cost more in a program where a job interprets (`interpreting`): that job's slot
 // keeps its interpreter state and work area too, and each switch saves or restores it.
 extern fn $runtime::yield() {
-    label: CHANG1, cost: 62mct + 52mct * interpreting, contexts: [job],
+    label: CHANG1, cost: 69mct + 52mct * interpreting, contexts: [job],
     interrupts: releases, yields, writes: [A, L],
 }
 
@@ -83,12 +83,12 @@ extern fn $runtime::interpret() {
 }
 
 extern fn $runtime::sleep_until(t: time) {
-    label: SLEEPJOB, cost: 155mct + 67mct * timers + 52mct * interpreting, contexts: [job],
+    label: SLEEPJOB, cost: 162mct + 67mct * timers + 52mct * interpreting, contexts: [job],
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
 extern fn $runtime::end_job() {
-    label: ENDOFJOB, cost: 76mct, contexts: [job, pinball], leaves,
+    label: ENDOFJOB, cost: 83mct, contexts: [job, pinball], leaves,
 }
 
 extern fn $runtime::end_task() {
@@ -127,11 +127,19 @@ extern fn $runtime::task_disarm(row: int) {
 }
 
 // A bound, not a worst case measured: the merge and the masks' writes, a word for every 14 rows,
-// and at most two rows' steps (the selector's and the job a task interrupted), each bounded by a
-// task's disarm then arm. Every other row is stepped later, one a stretch (docs/runtime.md 7).
+// and the step of the job's own row, at its worst a stop walking the whole timer list (JOBSTOP's
+// 23 a timer). Every other row is stepped later, one a stretch (docs/runtime.md 7).
 extern fn $runtime::select(row: int) {
-    label: SELECTP, cost: 750mct + 2mct * jobs + 2mct * tasks + 180mct * timers,
-    contexts: [job, interrupt], interrupts: inhibited, pass: { row: A },
+    label: SELECTP, cost: 290mct + 2mct * jobs + 2mct * tasks + 23mct * timers,
+    contexts: [job], interrupts: inhibited, pass: { row: A },
+}
+
+// SELECTP in a task's end save, a bound as above, with two rows' steps: the task's own and the
+// job it interrupted. Their worst is the task's stop then its arm and the job's stop, each walking
+// the whole timer list at its routine's rate (TASKDSRM 23, TASKARM 67, JOBSTOP 23 a timer).
+extern fn $runtime::select_task(row: int) {
+    label: SELECTT, cost: 470mct + 2mct * jobs + 2mct * tasks + 113mct * timers,
+    contexts: [interrupt], interrupts: inhibited, pass: { row: A },
 }
 
 // A periodic task's next due time, a period on from its last, into TASKNXT.
@@ -203,8 +211,10 @@ extern fn $runtime::exit() {
     label: EXIT, contexts: any, leaves,
 }
 
-// The scheduler's way into a job: from the job's last arrival at CHANJOB (a yield, a sleep, an end
-// or an interrupt's NOQRSM) to the job's next instruction, by its start, its resume or its wake.
+// The scheduler's way into a job: from the job's last arrival at CHJREL (a yield, a sleep, an end
+// or an interrupt's NOQRSM, each by CHANJOB) to the job's next instruction, by its start, its
+// resume or its wake. Its stretches are the runtime's, not the leaving job's: CHJREL comes after
+// CHANJOB's RELINT.
 extern path dispatch {
-    cost: 136mct + 60mct * jobs + 67mct * interpreting,
+    cost: 137mct + 60mct * jobs + 67mct * interpreting,
 }

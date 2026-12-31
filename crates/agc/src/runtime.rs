@@ -81,8 +81,12 @@ pub enum Symbol {
     /// recording the staged code once.
     Abtstage,
     Abtgo,
-    /// Selects the program of the row in A (runtime/sched/select.agc): a save routine's select.
+    /// Selects the program of the row in A (runtime/sched/select.agc): a job's save routine's
+    /// select.
     Selectp,
+    /// `SELECTP` in a task's end save, where it steps two rows, not one: its own name so that its
+    /// cost can be the larger.
+    Selectt,
     Testend,
     /// Luminary's interpreter, `TC INTPRET`: runs the interpretive code after the call up to its
     /// `EXIT`, then the basic code after that.
@@ -101,7 +105,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 38] = [
+    pub const ALL: [Symbol; 39] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -137,6 +141,7 @@ impl Symbol {
         Symbol::Abtstage,
         Symbol::Abtgo,
         Symbol::Selectp,
+        Symbol::Selectt,
         Symbol::Testend,
         Symbol::Intpret,
         Symbol::Fbank,
@@ -181,6 +186,7 @@ impl Symbol {
             Symbol::Abtstage => "ABTSTAGE",
             Symbol::Abtgo => "ABTGO",
             Symbol::Selectp => "SELECTP",
+            Symbol::Selectt => "SELECTT",
             Symbol::Testend => "TESTEND",
             Symbol::Intpret => "INTPRET",
             Symbol::Fbank => "FBANK",

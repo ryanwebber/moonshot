@@ -1467,6 +1467,28 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// The rows this save's requests of kind `request` may name, in order: of what the root
+    /// whose save it is reaches ([`Self::own_reached`]).
+    fn targets(&self, request: Requested) -> Vec<Named> {
+        let t = &self.own_reached().targets;
+        let (rows, tasks) = match request {
+            Requested::Start => (&t.start, false),
+            Requested::Stop => (&t.stop, false),
+            Requested::Arm => (&t.arm, true),
+            Requested::Disarm => (&t.disarm, true),
+            Requested::Select => unreachable!("compiler bug: a select names no row"),
+        };
+        rows.iter()
+            .map(|&i| {
+                if tasks {
+                    Named::Task(TaskRow::of(i))
+                } else {
+                    Named::Job(Row::of(i))
+                }
+            })
+            .collect()
+    }
+
     /// Stages a request of the job or task `target` is, for the next save to apply: its bit in
     /// the context's request words, and for an arm, the due time. A handle that isn't a constant
     /// is compared with each row the context names.
@@ -1578,7 +1600,11 @@ impl<'a> Lowerer<'a> {
                 word: 0,
             };
             self.emit(Op::Ccs, w, span);
-            self.emit(Op::Tc, Operand::Runtime(Symbol::Selectp), span);
+            let select = match self.context {
+                Context::Job(_) => Symbol::Selectp,
+                Context::Interrupt => Symbol::Selectt,
+            };
+            self.emit(Op::Tc, Operand::Runtime(select), span);
         }
         for (request, call) in [
             (Requested::Stop, Symbol::Jobstop),
@@ -1589,7 +1615,7 @@ impl<'a> Lowerer<'a> {
             if !request.made(made) {
                 continue;
             }
-            for row in Self::rows(self.own_reached(), request.of_tasks()) {
+            for row in self.targets(request) {
                 let (word, bit) = lir::request_bit(row.number());
                 let skip = self.local();
                 let w = Operand::Request {

@@ -256,8 +256,7 @@ pub enum Mutation {
     FreeSwitch,
     /// A runtime call costs an MCT less than the interface declares.
     Cheaper(Symbol),
-    /// A runtime call, and the dispatch after one, cost nothing in an inhibited stretch: its
-    /// pieces still count them.
+    /// A runtime call costs nothing in an inhibited stretch: its pieces still count them.
     FreeInhibitedCalls,
     /// The mark where call `s` comes back is a word early, on its inline data, as when the
     /// interface sizes the data wrong: the runtime comes back past it, so it never logs.
@@ -1291,16 +1290,14 @@ impl<'a> Analysis<'a> {
         let (op, _) = self.insn(n);
         let base = self.code(n);
         let call = self.call(n);
-        let release_in = |s: Symbol, cost: Mct, dispatch: bool| {
+        // A call that leaves the job ends the stretch too: its cost runs to the scheduler's
+        // `CHJREL`, after its `RELINT`. The dispatch is a stretch of the runtime's own, at most
+        // its cost (137 + 60 a job, and 67 where a job interprets), far under any bound, and it enters a job released.
+        let release_in = |s: Symbol, cost: Mct| {
             if self.mutation == Some(Mutation::FreeInhibitedCalls) {
                 return Release::At(base.clone());
             }
-            let path = base.clone().with(WorstStep::Call(s, cost));
-            Release::At(if dispatch {
-                path.with(WorstStep::Dispatch(self.dispatch()))
-            } else {
-                path
-            })
+            Release::At(base.clone().with(WorstStep::Call(s, cost)))
         };
         let mut best: Option<Release> = None;
         let mut goes_on = true;
@@ -1308,17 +1305,15 @@ impl<'a> Analysis<'a> {
             let ends = match &c.behaviour {
                 // Past a leave with no cost nothing is a job's: the stretch ends at its `TC`.
                 Behaviour::Leaves(None) => Some(Release::At(base.clone())),
-                Behaviour::Leaves(Some(_)) | Behaviour::Yields(_) | Behaviour::Sleeps(_) => {
-                    Some(release_in(s, self.cost(s), true))
-                }
-                _ if c.interrupts == Some(Interrupts::Releases) => Some(release_in(s, self.cost(s), false)),
+                Behaviour::Leaves(Some(_)) | Behaviour::Yields(_) | Behaviour::Sleeps(_) => Some(release_in(s, self.cost(s))),
+                _ if c.interrupts == Some(Interrupts::Releases) => Some(release_in(s, self.cost(s))),
                 _ => None,
             };
             if let Some(end) = ends {
                 best = Some(end);
                 goes_on = false;
             } else if matches!(c.behaviour, Behaviour::ReturnsOrLeaves { .. }) {
-                best = Some(release_in(s, self.leave_cost(s), true));
+                best = Some(release_in(s, self.leave_cost(s)));
             }
         }
         if goes_on {

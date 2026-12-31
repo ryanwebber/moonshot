@@ -143,6 +143,29 @@ pub struct Reached {
     pub tasks: Vec<usize>,
     /// What it requests.
     pub requests: Requests,
+    /// The rows each kind of its requests may name.
+    pub targets: Targets,
+}
+
+/// The rows a context's requests of each kind may name, by index into [`Roots::jobs`] or
+/// [`Roots::tasks`], in order: the constants, and every row the context names where one isn't.
+#[derive(Default)]
+pub struct Targets {
+    pub start: Vec<usize>,
+    pub stop: Vec<usize>,
+    pub arm: Vec<usize>,
+    pub disarm: Vec<usize>,
+}
+
+/// One root's [`Targets`]: the constants of each kind, and in `other` the kinds with a target that
+/// isn't one.
+#[derive(Default)]
+struct Targeted {
+    start: BTreeSet<JobId>,
+    stop: BTreeSet<JobId>,
+    arm: BTreeSet<TaskId>,
+    disarm: BTreeSet<TaskId>,
+    other: Requests,
 }
 
 /// Which requests a context's code makes.
@@ -190,6 +213,7 @@ struct Reach {
     tasks: BTreeSet<TaskId>,
     programs: BTreeSet<ProgramId>,
     requests: Requests,
+    targeted: Targeted,
     stores: BTreeMap<GlobalId, Span>,
     reads: BTreeSet<GlobalId>,
     outputs: BTreeMap<Output, Span>,
@@ -203,6 +227,7 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
         tasks: BTreeSet::new(),
         programs: BTreeSet::new(),
         requests: Requests::default(),
+        targeted: Targeted::default(),
         stores: BTreeMap::new(),
         reads: BTreeSet::new(),
         outputs: BTreeMap::new(),
@@ -254,11 +279,22 @@ fn reach(mir: &Mir, facts: &Facts, start: BodyId) -> Reach {
                             if let (Request::Start, Operand::Const(Const::Job(job))) = (request, target) {
                                 r.requested.entry(Root::Job(*job)).or_insert(*span);
                             }
+                            let t = &mut r.targeted;
+                            match (request, target) {
+                                (Request::Start, Operand::Const(Const::Job(job))) => _ = t.start.insert(*job),
+                                (Request::Stop, Operand::Const(Const::Job(job))) => _ = t.stop.insert(*job),
+                                (Request::Disarm, Operand::Const(Const::Task(task))) => _ = t.disarm.insert(*task),
+                                (Request::Select, _) => {}
+                                _ => *t.other.of(*request) = true,
+                            }
                         }
                         Stmt::Arm { task, span, .. } => {
                             r.requests.arm = true;
                             if let Operand::Const(Const::Task(task)) = task {
                                 r.requested.entry(Root::Task(*task)).or_insert(*span);
+                                r.targeted.arm.insert(*task);
+                            } else {
+                                r.targeted.other.arm = true;
                             }
                         }
                         Stmt::StoreGlobal { global, span, .. } => {
@@ -384,6 +420,30 @@ impl Roots {
                 .into_iter()
                 .collect(),
             requests: rs.iter().fold(Requests::default(), |a, r| a.union(r.requests)),
+            targets: {
+                let jobs = |of: fn(&Targeted) -> &BTreeSet<JobId>, other: fn(Requests) -> bool| -> Vec<usize> {
+                    rs.iter()
+                        .flat_map(|r| if other(r.targeted.other) { &r.jobs } else { of(&r.targeted) })
+                        .map(|j| job_index[j])
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                };
+                let tasks = |of: fn(&Targeted) -> &BTreeSet<TaskId>, other: fn(Requests) -> bool| -> Vec<usize> {
+                    rs.iter()
+                        .flat_map(|r| if other(r.targeted.other) { &r.tasks } else { of(&r.targeted) })
+                        .map(|t| task_index[t])
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                };
+                Targets {
+                    start: jobs(|t| &t.start, |o| o.start),
+                    stop: jobs(|t| &t.stop, |o| o.stop),
+                    arm: tasks(|t| &t.arm, |o| o.arm),
+                    disarm: tasks(|t| &t.disarm, |o| o.disarm),
+                }
+            },
         };
         let job_reach: Vec<&Reach> = jobs.iter().map(|&j| &reached[&Root::Job(j)]).collect();
         let task_reach: Vec<&Reach> = tasks.iter().map(|&t| &reached[&Root::Task(t)]).collect();

@@ -126,7 +126,8 @@ impl fmt::Display for Cost {
 
 /// How control goes on after the call, and what getting there costs, from its calling `TC`: to the
 /// instruction after the calling sequence when it comes back, to the entry it reaches when it
-/// continues to one, or to the scheduler (`CHANJOB`) when it leaves the job or sleeps. A yield's
+/// continues to one, or into the scheduler (`CHANJOB`, to `CHJREL` after its `RELINT`) when it
+/// leaves the job or sleeps. A yield's
 /// cost is to its return, and the dispatch that brings the job back is the dispatch's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Behaviour {
@@ -292,7 +293,7 @@ impl Interface {
         Symbol::ALL.into_iter().filter_map(|s| self.calls.get(&s))
     }
 
-    /// The scheduler's way into a job, from its last arrival at `CHANJOB` to the job's next
+    /// The scheduler's way into a job, from its last arrival at `CHJREL` (in `CHANJOB`) to the job's next
     /// instruction: `extern path dispatch`.
     #[must_use]
     pub fn dispatch(&self) -> &Cost {
@@ -933,7 +934,7 @@ mod tests {
         let error = parse(&SOURCE.replace(entry, "")).err().unwrap();
         assert_eq!(error.message, "no entry for T5STOP");
         let path = "extern path dispatch {
-    cost: 136mct + 60mct * jobs + 67mct * interpreting,
+    cost: 137mct + 60mct * jobs + 67mct * interpreting,
 }
 ";
         assert!(SOURCE.contains(path));
@@ -957,6 +958,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text} was accepted"));
             assert!(error.message.contains(message), "{text}: {error}");
         }
-        assert_eq!(parse(SOURCE).unwrap().dispatch().at(|_| 3), Mct(136 + 180 + 201));
+        assert_eq!(parse(SOURCE).unwrap().dispatch().at(|_| 3), Mct(137 + 180 + 201));
     }
 }
