@@ -106,10 +106,12 @@ extern fn $runtime::end_job() {
 // The DSKY job's work (runtime/pinball/pinball.agc): one of what's due, the lights test's end, the
 // monitor's display or a queued key; it ends the job when nothing is. Its return is a bound, not a
 // measured worst: pinball has more ways than costs.rs runs. The worst a test has found is a key's,
-// 2863 mct, in the dsky program tests, which check every run against this bound.
+// 2863 mct, in the dsky program tests, which check every run against this bound. The job is
+// trusted to take at most one round a second: keys come at a person's pace, and the display and
+// lights at T4RUPT's (the load check lists the rate as trusted).
 extern fn $runtime::dsky_work() {
     label: PINJKEY, cost: { ret: 3000mct, leave: 127mct }, contexts: [job],
-    interrupts: releases, returns_or_leaves, writes: [A, L],
+    interrupts: releases, returns_or_leaves, writes: [A, L], every: 100cs,
 }
 
 extern fn $runtime::end_task() {

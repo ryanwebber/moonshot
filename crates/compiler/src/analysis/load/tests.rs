@@ -40,7 +40,7 @@ fn a_job_that_waits_takes_its_activations_over_its_gap() {
     assert!(findings(&c).is_empty(), "{:?}", findings(&c));
     let s = shares(&c);
     assert_eq!(s[0].1, RootKind::Job);
-    assert_eq!(s[1].1, RootKind::Dsky);
+    assert_eq!(s[1].1, RootKind::Trusted);
 }
 
 /// The share of `job`, by hand: its start's and wake's activations from `Timing`, two switches

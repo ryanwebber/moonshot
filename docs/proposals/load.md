@@ -140,12 +140,12 @@ have MAIN start it. examples/testing.moon, restart/ex16_2.moon, restart/wake_kep
 ## 2. The data model
 
 A new pass, `analysis::load`, runs on each `Compilation`, after WCET. It has two halves.
-- **Rates** (6) hold structure and gaps only: the activation graphs, their cycles and which are
-  sleepless, the `for:` gaps the `goto`s record, `G_min`, and the request curves from `Roots` (who
+- **Rates** (6) hold structure and gaps only: the state graphs (6.2), which sleeps are on a
+  cycle, the `for:` gaps the `goto`s record, and the request curves from `Roots` (who
   requests, stops or selects whom). They need only MIR and `Roots`. E1003-E1005 come from this
   half, and it runs even when WCET fails.
-- **Load, responses and alarms** (7, 8, 9) need `Timing`: ρ and `W_s` (6.6) are work, so they're
-  computed here, with everything else. This half runs only if WCET succeeded.
+- **Load, responses and alarms** (7, 8, 9) need `Timing`: `C_start` and `C_wake` (6.2) are work, so
+  they're used here, with everything else. This half runs only if WCET succeeded.
 
 ```rust
 /// Time in thirds of an MCT: 1 mct = 3, 1 ms = 256, 1 cs = 2560. Every duration the language
@@ -154,7 +154,6 @@ pub struct Thirds(u64);
 
 pub struct Load {
     pub rates: Rates,                  // 6: MIR and Roots only, no work, no jitter
-    pub utilisation: Vec<JobLoad>,     // 6.6: ρ and W_s per job, from Timing
     pub programs: Vec<ProgramLoad>,    // one per Roots::programs entry, in that order
     pub unlisted: ProgramLoad,         // the roots in no program, checked as P00
     pub responses: Responses,          // 8.5: the joint fixpoint over every root
@@ -166,14 +165,12 @@ pub struct Rates {
     pub tasks: Vec<TaskRate>,          // in Roots::tasks order
 }
 pub struct JobRate {
-    pub graph: ActivationGraph,        // 6.2: without restart or stop edges
-    pub sccs: Vec<Scc>,                // its condensation; each SCC timed, untimed or sleepless (6.5)
+    pub gap: Option<Thirds>,           // 6.2-6.4: the least gap of a sleep on a cycle, or the period
+    pub sites: u32,                    // 6.6: its sleeps off every cycle
     pub slack: bool,                   // the strictly lowest job's sleepless cycle (6.5)
-    pub g_min: Option<Thirds>,         // the least gap sum from the start to an end (6.6)
     pub d_min: Option<Thirds>,         // the least gap of any sleep in the graph (8.3)
     pub starts: Starts,                // 6.7
 }
-pub struct JobLoad { pub rho: Ratio, pub w_s: Thirds }
 pub struct Starts { pub sources: Vec<(Writer, Curve)>, pub stoppers: Vec<Writer> } // 6.6: stops and selects
 pub enum Curve {                       // how many releases in a window: the jitter is in Responses
     Periodic { gap: Thirds, burst: u32 },
@@ -201,11 +198,6 @@ hir's, `At` and `SegmentId` wcet.rs's. A program's total, its limit, a response'
 margins are worked out from these when needed (`ProgramLoad::total()`,
 `Response::deadline(&Hir)`), never stored twice. Percentages are rounded only when printed, and a
 margin is printed rounded towards failing.
-
-The **largest cycle ratio** (6.6) uses Howard's policy iteration on exact `Ratio`s, over graphs
-with no restart or stop edges, so every cycle's ratio is linear. It ends at the exact optimum in
-finitely many steps, and on these graphs (tens of nodes) in a few. A unit test checks it against
-brute-force cycle enumeration on random small graphs.
 
 `Load` goes in `Compilation` beside `Timing`. `moonshot report` renders it, and `--json` emits it
 (10).
@@ -530,27 +522,27 @@ A task's work per run is its run's WCET (with `TASKNEXT` at its steps, 8.4) plus
 `per_due.task`, plus T3RUPT's own `cost` once per run, since in the worst case each run is its own
 batch.
 
-### 6.2 Jobs: the activation graph
+### 6.2 Jobs: activations and the state graph
 
-Each job's code is a graph of its states (in that job's copy). It is built from MIR per job:
-- **Nodes.** One node per state instance, with the WCET of its segments from `Timing`: arrived,
-  dispatched and woken.
-- **Transitions.** An edge `S → T` for each `GotoState` in S, weighted with T's arrived segment,
-  or its dispatched one if it has none. A `goto` into a state with exits continues, at that
-  state's `exit`, to the arm of *that* site. That holds when the state exits from its own body,
-  as both waits do. Otherwise it continues to any of its sites' arms, which over-approximates.
-- **Sleeps.** In each wait, the edge from its entry segment to its woken segment is a sleep. Its
-  weight is the woken segment, plus T3RUPT's `per_due.wake`, plus 2 × `switch` when some program
-  set the job is in (7.2) has another job of the same or a lower priority (3, N2; round 3, S-1).
-  That's decided per program set: a job in two sets is charged where the set has such a job. Its
-  gap comes from the `goto` that entered it (6.3).
-- **Start and ends.** The start node is point 1, with its dispatched segment, plus 2 × `switch`
-  on the same rule. The ends (`done`, `goto $program::…`, aborts, `restart`) have no successor.
-- **No restart or stop edges.** Draft 2 added an edge from each end (or every node) back to the
-  start, and summed its gap with the cycle's sleeps. That's unsound (N1): a start that arrives
-  while the job runs is dropped (sched.agc, JOBSTRT3), so a cycle through a restart can take as
-  little as the larger of the start gap and the run, not their sum. Starts are counted separately
-  (6.6).
+A job's work comes in **activations**, each from a release to its next sleep or end. WCET bounds the
+longest of each kind (`Timing::activations`, from the same graph it times runs on):
+- `C_start`, from the dispatch of its first state;
+- `C_wake`, from any place a sleep in its code wakes.
+
+An activation goes on into the next state, and through a yield. One with a way round and no sleep
+has no bound: that's 6.5.
+
+Which sleeps repeat comes from a **graph of the job's states** (its copy, `roots.reached`), built
+from MIR:
+- An edge `S → T` for each `GotoState` in S whose target isn't an arm.
+- A `goto` into a state with exits goes on to the arms of *that* site: the arms of T whose caller
+  is S's function. `wait_until`'s `exit` dispatches to every caller's arms, so taking its
+  `GotoState`s as edges would join unrelated callers into false cycles.
+- A sleep is **on a cycle** when its `goto` leads (through the target's arms, or the target if it
+  has none) back to the state that made it.
+
+No restart or stop edges: a start that arrives while the job runs is dropped (sched.agc,
+JOBSTRT3), so starts are counted on their own (6.6), not as a way round.
 
 ### 6.3 A sleep's gap
 
@@ -612,62 +604,35 @@ A `period:` doesn't help a sleepless cycle: it says how often releases come, not
 
 ### 6.6 A job's utilisation, with starts (N1)
 
-Let ρ be the **largest cycle ratio** of J's activation graph (6.2): over its cycles, the work on
-the cycle over the sum of its gaps. These cycles have no restart edges, so ρ is a standard linear
-ratio, and Howard finds it (2). No cycle gives ρ = 0; a sleepless one is 6.5.
-
-Then each start adds at most one **prefix**:
-- `W_s` is the most work on a path from the start node to a node where a run can end: an end, or
-  any node if J has a stopper (`Starts::stoppers`, below). It's the heaviest path over the graph's
-  SCC condensation, where an SCC weighs the sum of its nodes' and edges' work (round 3, S-3). That
-  bounds every simple path, and it's linear in the graph; the heaviest simple path itself is
-  NP-hard. A sleepless SCC is 6.5's, so every SCC here has a sleep.
-- `G_min` is the least sum of sleep gaps on such a path, to an end. It's ∞ if no end is reachable
-  and J can't be stopped, and 0 if it can be stopped.
-
 ```
-U(J) = ρ + (W_s + ρ × 1cs) × S(J)
-
-S(J) = Σ_R burst_R / gap_R                       (the starts' long-run rate, 6.7)
-       capped at 1 / (G_min − 1cs) when G_min > 1cs
+wakes(J) = sites(J) × S(J) + 1 / gap(J)
+U(J)     = (C_start + 2 × switch) × S(J)
+         + (C_wake  + 2 × switch) × wakes(J)
+         + walk × selects(J) × (S(J) + wakes(J))
+         + (T3RUPT + per_due.wake) × wakes(J)          (at interrupt level)
 ```
 
-**Why it's sound.** Take any long window. Each run of J (a start to its end or stop) is a walk in
-the graph. Remove simple cycles from the walk until a simple path is left. Each removed cycle `c`
-has work ≤ ρ × gaps(c). The gaps of the removed cycles fit inside the run's length, short by at
-most 1 cs for the first wake after the start (6.3). What's left is a simple path from the start,
-so its work is ≤ `W_s`. So a run of length L does at most `W_s + ρ × (L + 1cs)`. The runs don't
-overlap, so their lengths add up to at most the window. Starts take effect at most at rate S. A
-start that comes while J runs is dropped, and a run that can't be stopped lasts at least `G_min −
-1cs`, which gives the cap. Summing gives U.
+- `S(J)` is J's starts a cs: each requester's releases a cs times its burst (6.7), summed. A
+  requester that runs once (MAIN, an abort program's job) adds nothing to the rate.
+- `gap(J)` is the least gap of a sleep on a cycle of the state graph (6.3), or the declared
+  `period` where a cycle passes an untimed sleep (6.4). No sleep on a cycle: no `1 / gap` term.
+- `sites(J)` counts the sleeps off every cycle: each wakes at most once a start.
+- `switch` is without the select walk; `walk` is charged once a select, for each release that can
+  pass one of J's `selects(J)` (its most select-committing saves on a path).
 
-**Why not the largest ratio over cycles through a restart edge.** That ratio has
-`max(start gap, the cycle's own gaps)` in its denominator. That's not linear, and the cycles that
-loop an inner sleep before ending can beat both the inner ratio and the start ratio. Example:
-starts every 10 cs; the run is a start node of work 1 and an end, with an inner loop of work 1 and
-a 10 cs sleep. ρ = 0.1 per cs and `W_s / gap` = 0.1, but a run that loops once and ends does 2 units
-every 10 cs: 0.2. U gives 0.21 (`ρ + (W_s + ρ × 1cs) × S` = 0.1 + 1.1 × 0.1): sound, and loose
-by the 1 cs the first wake may come short, which this run never uses (round 3, S-4). The unit
-test expects 0.21. It's a unit test, as is the
-round-2 example: a task every 10 cs starts J, whose run is a 9 cs wait and an end. J's starts come
-every 10 cs, not every 19 cs, and U is `W / 10cs`.
+**Why it's sound.** Each release is a start or a wake, and costs at most its activation's
+longest, plus the two switches. Wakes off every cycle happen at most once each a start. Wakes on a
+cycle are at most one a `gap` (6.3): a cycle's wakes are each at least `gap` apart, whichever
+cycle they're on, since the job runs one activation at a time.
 
-**When the starts are `Unknown`** (a request cycle, an untimed requester, a Slack requester): if J
-can't be stopped and `G_min > 1cs`, the cap alone bounds S, and that's harmless. That's how a job
-in a request cycle with its own sleep needs nothing declared, which fixes draft 2's contradiction
-between the request-cycle rule and 5.4 (B6). Otherwise J needs `period:`, which is then its least
-start gap (6.4), or it's E1003.
+It's coarser than a cycle ratio: every wake is charged `C_wake`, the longest, and comes at the
+least gap of any cycle. **Tighter later:** the largest cycle ratio over the state graph (Howard),
+with a prefix per start, when a real program needs it.
 
-**Stoppers** (round 3, B-4). `Starts::stoppers` lists every root whose code can end J early:
-a `$core::stop` of J, a request that ends J's program, a select of a program that doesn't list J
-(a select stops what it doesn't list, 5.1), and an abort or select that ends J's program. An abort
-path or a restart can also end J, but as failures they're a bounded count, not a rate (15), so
-they're left out of `stoppers` and of `S(J)`. The unit test includes a job stopped by a select.
+**When `S(J)` has no bound** (a request cycle, a requester with no rate, a Slack requester): J
+needs `period:`, which is then its least start gap (6.4), or it's E1003.
 
-**Bounded jobs** (round 3, S-2). A job whose starts are `Bounded(n)` has U = 0 and isn't in the
-load sum. In responses (8.3) it costs `n × total(H)` only when it's also acyclic. A bounded job
-with a cycle runs as long as it likes between its starts: it's charged like an unbounded one,
-through `rel_H`, with `starts_H(w) ≤ n`. A `slack` job is left out of both.
+**Stoppers.** A stop only ends a run early, so it lowers J's work; the load leaves stops out.
 
 ### 6.7 Arrivals: requests, chains, and jobs started more than once
 
@@ -704,8 +669,7 @@ never the least `gap_R / burst_R`, which would undo the sum (B6).
 
 - A task: work per run (6.1) times its runs' long-run rate (its grid's `1 / every` plus its
   disarm-and-arm pairs', or its arms').
-- A job: U(J) of 6.6. Each release's 2 × `switch` (N2) is in the graph's weights, and in `W_s`
-  through the start node.
+- A job: U(J) of 6.6. Each release's 2 × `switch` (N2) is in it.
 - An interrupt with `every`: `cost / every`. The counters: 4 MCT a cs, plus TIME2's.
 
 ### 7.2 The sum
@@ -764,7 +728,7 @@ I_busy is used only for responses. The Rupt Lock check is per handler (9.1).
 **T3 latency** is the time from a task's or a wake's due tick to the end of the interrupt-level
 busy period that contains it. It's bounded by `I_busy`. A wake's T3RUPT work (`per_due.wake`) is
 part of it, so it's in the woken job's release jitter, not in its `C(a)` (8.3). The load counts it
-once, on the sleep edge (6.2).
+once a wake (6.6).
 
 ### 8.2 Tasks
 
@@ -887,7 +851,6 @@ least fixpoint if there is one. It stops:
   response depends on them. That's conservative, so it's sound.
 
 `Rates` (6) holds no jitter. It needs only MIR and `Roots`, so E1003-E1005 never wait on WCET.
-(ρ and `W_s` need WCET; they're computed in the load half, as `Load.utilisation`, 2.)
 
 ### 8.6 What the analysis assumes about the scheduler
 
@@ -1143,11 +1106,9 @@ change to the analysis that moves a bound shows in the test. Each number in an e
 checked by hand from `moonshot report` and the `--dump=lir` counts that 5a already tests.
 
 **Unit tests**, in `analysis/load/tests.rs`:
-- Howard against cycle enumeration on random small graphs, and a self-loop with no gap;
-- U(J) (6.6): the 10 cs task starting a 9 cs wait (U = W / 10cs, not W / 19cs); the inner-loop
-  example (U = 0.21); a job with a `$core::stop` stopper, and one stopped by a select of a program
-  that doesn't list it; the `G_min` cap with `Unknown` starts; `W_s` over a condensation with two
-  SCCs;
+- U(J) (6.6): a job started by a task, a sleep off every cycle that wakes once a start, two
+  such sleeps, an untimed sleep off every cycle that needs no period, and a select that starts
+  only the jobs its programs list;
 - tasks (6.1): a task that disarms itself on every path (one-shot), and one on only some (periodic);
 - arrivals: a task requester, a job requester with bursts of 2, two requesters summed, a run-once
   requester, a stop-and-start pair by a 1 cs task (U = W per 1 cs, the analysis's value), a
@@ -1253,6 +1214,8 @@ The report lists each of these, and nothing checks them:
 - a program's `background`;
 - the interface's interrupt costs and `every`s (measured by costs.rs, as calls are), and a T5
   task's period;
+- an entry's `every` in the interface: a job whose code calls it runs at most once each `every`.
+  `PINJKEY`, the DSKY job's work, declares one round a second; the load lists the job as trusted;
 - **a failure is not a rate**: an abort program's jobs run a bounded number of times, one per
   abort. In the same way, an abort or a restart that ends a job early isn't one of its stoppers
   (6.6, round 3, B-4): the runs it cuts short are a bounded count, not a rate, so `S(J)` leaves

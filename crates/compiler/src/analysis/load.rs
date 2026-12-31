@@ -30,7 +30,7 @@ use crate::{
     },
     hir::{Hir, JobId, Request, TaskId},
     interface::{Interface, Rupt},
-    lir::{Lir, Row},
+    lir::Lir,
     mir::{AsmOperand, BodyId, BodyKind, Const, Mir, Operand, Stmt, Terminator},
     symbol::{Interner, Symbol},
 };
@@ -74,8 +74,9 @@ pub enum RootKind {
     /// The strictly lowest job, with a way round with no sleep: it takes the slack, and isn't in
     /// the sum.
     Slack,
-    /// `<stdlib>`'s DSKY: one round a second (load.md 15).
-    Dsky,
+    /// A job whose code calls a runtime entry that declares `every`: at most one run each
+    /// `every`, as the runtime says (`<stdlib>`'s DSKY, load.md 15).
+    Trusted,
     Task,
 }
 
@@ -123,6 +124,9 @@ struct Check<'a> {
     untimed: Vec<bool>,
     /// Each job's sleeps off every cycle, at most: each sleeps once a start.
     sites: Vec<u32>,
+    /// Each job's least `every` of the runtime entries its code calls, in cs: a rate it's trusted
+    /// to keep.
+    trusted: Vec<Option<u64>>,
     /// Each job's starts a cs, worked out once: `Err(())` while it's being worked out.
     starts: BTreeMap<usize, Result<Rate, ()>>,
     tasks: BTreeMap<usize, Result<Rate, ()>>,
@@ -152,6 +156,7 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
             .collect(),
         gaps: Vec::new(),
         untimed: Vec::new(),
+        trusted: Vec::new(),
         sites: Vec::new(),
         starts: BTreeMap::new(),
         tasks: BTreeMap::new(),
@@ -355,6 +360,17 @@ impl Check<'_> {
             let mut gap: Option<u32> = None;
             let mut untimed = false;
             let mut sites = 0;
+            let trusted = reached
+                .iter()
+                .flat_map(|&body| self.mir.bodies[body].blocks.iter().flat_map(|b| &b.stmts))
+                .filter_map(|s| match s {
+                    Stmt::Asm {
+                        operand: AsmOperand::Runtime(symbol),
+                        ..
+                    } => crate::interface::interface().call(*symbol)?.every,
+                    _ => None,
+                })
+                .min();
             for &body in reached {
                 // A sleep on a cycle wakes once a gap; one off them, once a start (`sites`).
                 for (block, values) in facts.waits(body) {
@@ -388,7 +404,7 @@ impl Check<'_> {
                 let job = &self.hir.jobs[self.roots.jobs[j]];
                 match job.period() {
                     Some(period) => gap = Some(gap.map_or(period, |g| g.min(period))),
-                    None if self.lir.jobs[j].row != Row::DSKY => {
+                    None if trusted.is_none() => {
                         let d = Diagnostic::error(
                             Code::PeriodNeeded,
                             format!(
@@ -408,6 +424,7 @@ impl Check<'_> {
             self.gaps.push(gap);
             self.untimed.push(untimed);
             self.sites.push(sites);
+            self.trusted.push(trusted);
         }
     }
 
@@ -531,15 +548,19 @@ impl Check<'_> {
         let job = &self.lir.jobs[j];
         let name = job.name;
         let activation = self.timing.activations[j];
-        if job.row == Row::DSKY {
-            // DSKY's code never sleeps: its queue bounds its rounds, and it's trusted to take one
-            // a second (load.md 15).
+        if let Some(every) = self.trusted[j] {
+            // The runtime says how often a job that calls this entry runs (DSKY's code never
+            // sleeps: its queue bounds its rounds), and the check takes its word (load.md 15).
             let run = self.timing.runs[j].map_or(0, |r| r.get());
+            let how = match every {
+                100 => "a second".to_string(),
+                n => format!("each {n} cs"),
+            };
             return RootLoad {
                 name,
-                kind: RootKind::Dsky,
-                how: format!("{run} mct a second (trusted)"),
-                share: Some(thirds(run) / (100.0 * CS)),
+                kind: RootKind::Trusted,
+                how: format!("{run} mct {how} (trusted)"),
+                share: Some(thirds(run) / (every as f64 * CS)),
                 interrupt: 0.0,
             };
         }

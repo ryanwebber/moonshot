@@ -260,6 +260,7 @@ The fields, each given at most once:
 | `writes` | a list of `A`, `L` | no | Registers it loses besides its result (a yield's). With `pass` and `result`, what the overlay verifier knows it reads and writes; every call writes Q. |
 | `yields`, `sleeps`, `leaves`, `returns_or_leaves`, `continues_to_entry`, `depends_on_error` | no value | no, at most one | How it goes on, if not by returning: the job gives way first and comes back (`CHANG1`); it is out until a time and comes back when its wake is due (`SLEEPJOB`); it never returns (`ENDOFJOB`, `TASKOVER`, `POODOO`); it returns or ends the job (`OWNWORD`); it goes to an entry the code before it chose (`SWRETURN`, `RESUMEGO`); it returns unless the root's `on_error` stops it (`CHKFAIL`). |
 | `a_clean_on_return` | no value | no | A holds no overflow when it returns, so an interrupt can be taken after it. |
+| `every` | a time, `Ncs` | no | A job whose code calls it runs at most once each `every`: a rate the runtime vouches for and the load check takes as given, listing it as trusted (`PINJKEY`, the DSKY job's work, one round a second). |
 | `latch` | a name | outputs only | The erasable word or flag that holds the commanded value. |
 
 Every `cost` is trusted, so the report lists it, and crates/harness/tests/costs.rs measures each

@@ -268,6 +268,9 @@ pub struct Call {
     /// Each parameter and where its argument goes, in the order they're written.
     pub pass: Vec<(String, Place)>,
     pub result: Option<Place>,
+    /// A job that calls it takes at most one round through it each `every` centiseconds: a rate
+    /// the runtime declares and the analysis trusts. The report lists it as trusted.
+    pub every: Option<u64>,
 }
 
 /// The interrupts the runtime takes: `extern interrupt`. `Stub` is every one whose handler only
@@ -794,6 +797,7 @@ impl<'t> Parser<'t> {
             interp: entry.interp,
             pass,
             result: entry.result,
+            every: entry.every,
         })
     }
 
@@ -916,6 +920,7 @@ struct Entry<'t> {
     interp: bool,
     pass: Vec<(&'t str, Place)>,
     result: Option<Place>,
+    every: Option<u64>,
 }
 
 impl<'t> Entry<'t> {
@@ -931,6 +936,7 @@ impl<'t> Entry<'t> {
             interp: false,
             pass: Vec::new(),
             result: None,
+            every: None,
         };
         let mut seen = Vec::new();
         let mut contexts = false;
@@ -1026,6 +1032,10 @@ impl<'t> Entry<'t> {
                     }
                 }
                 "result" => entry.result = Some(place(word(&value)?)?),
+                "every" => match value {
+                    Some(Value::Centis(n)) if n > 0 => entry.every = Some(n),
+                    _ => return Err("`every` takes a time, `Ncs`".to_string()),
+                },
                 "writes" => {
                     let Some(Value::List(words)) = value else {
                         return Err("`writes` takes a list of registers".to_string());
@@ -1094,6 +1104,8 @@ mod tests {
         ));
         assert!(interface.call(Symbol::Ownword).unwrap().a_clean_on_return);
         assert_eq!(interface.call(Symbol::Failreg).map(|c| c.symbol), None);
+        assert_eq!(interface.call(Symbol::Pinjkey).unwrap().every, Some(100));
+        assert_eq!(interface.call(Symbol::Ownword).unwrap().every, None);
     }
 
     /// The interface with `fields` in place of `$runtime::t5_stop`'s.
@@ -1150,6 +1162,10 @@ mod tests {
             (
                 "label: T5STOP, cost: 7s, contexts: any, interrupts: any,",
                 "`7s` isn't a whole number of mct",
+            ),
+            (
+                "label: T5STOP, cost: 7mct, contexts: any, interrupts: any, every: 2mct,",
+                "`every` takes a time, `Ncs`",
             ),
             ("label: FAILREG, contexts: any, leaves,", "isn't code"),
             ("label: NOSUCH, contexts: any, leaves,", "isn't an agc::runtime::Symbol"),
