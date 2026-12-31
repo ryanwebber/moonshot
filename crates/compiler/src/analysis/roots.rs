@@ -19,10 +19,11 @@
 //! too, but only for a disarm after an arm: a save applies disarms before arms, which is the
 //! order `$task::schedule_at` writes them in.
 //!
-//! A module-level `var` has one writer, the job or task whose code stores to it (E0905,
-//! [`Roots::check_writers`]): it works on a copy of the `var`, and its saves publish the copy, so
-//! the others see only what a save has committed (proposal jobs-and-scheduler, 4.1 and 4.3). Each
-//! task is a writer of its own, though tasks share a context.
+//! A module-level `var` has one writer in each program, the job or task whose code stores to it
+//! (E0905, [`Roots::check_writers`]): it works on a copy of the `var`, and its saves publish the
+//! copy, so the others see only what a save has committed (proposal jobs-and-scheduler, 4.1 and
+//! 4.3). Each task is a writer of its own, though tasks share a context. Writers that never run
+//! together, roots that no one program lists both of, share the one copy.
 //!
 //! An output has one writer in each program, and only a root some program lists commands one
 //! ([`Roots::check_outputs`], E0905 and E0917): an abort stops what its abort program doesn't list,
@@ -439,8 +440,8 @@ impl Roots {
         &self.task_reached[i]
     }
 
-    /// The writers: each job, then each task.
-    fn writers(&self) -> impl Iterator<Item = Writer> + '_ {
+    /// Every root: each job, then each task.
+    fn every_root(&self) -> impl Iterator<Item = Writer> + '_ {
         (0..self.jobs.len())
             .map(Writer::Job)
             .chain((0..self.tasks.len()).map(Writer::Task))
@@ -465,11 +466,10 @@ impl Roots {
         self.stores[i].contains_key(&global) || self.reads[i].contains(&global)
     }
 
-    /// The root that stores to `global`, if one does: [`Roots::check_writers`] has kept it to
-    /// one.
-    #[must_use]
-    pub fn writer(&self, global: GlobalId) -> Option<Writer> {
-        self.writers().find(|&w| self.stores(w).contains_key(&global))
+    /// The roots that store to `global`, jobs then tasks: [`Roots::check_writers`] has kept them
+    /// to one in each program, and to all jobs or all tasks, so they share its working copy.
+    pub fn writers(&self, global: GlobalId) -> impl Iterator<Item = Writer> + '_ {
+        self.every_root().filter(move |&w| self.stores(w).contains_key(&global))
     }
 
     /// Whether `writer` stores to any module-level `var`, so that its saves publish them.
@@ -483,7 +483,7 @@ impl Roots {
     pub fn check_writers(&self, mir: &Mir, types: &Types, interner: &Interner, diagnostics: &mut Diagnostics) {
         for (g, global) in mir.globals.iter_enumerated() {
             let words = types.words(global.ty);
-            if let Some((Writer::Task(i), &at)) = self.writers().find_map(|w| Some((w, self.stores(w).get(&g)?)))
+            if let Some((Writer::Task(i), &at)) = self.every_root().find_map(|w| Some((w, self.stores(w).get(&g)?)))
                 && words > 2
             {
                 let name = interner.get(global.name);
@@ -503,28 +503,77 @@ impl Roots {
                     .with_help("store it in a job, or split it into `var`s of a word or two"),
                 );
             }
-            let mut writers = self.writers().filter_map(|w| Some((w, *self.stores(w).get(&g)?)));
-            let (Some((first, at)), Some((second, again))) = (writers.next(), writers.next()) else {
+            let writers: Vec<(Writer, Span)> = self
+                .every_root()
+                .filter_map(|w| Some((w, *self.stores(w).get(&g)?)))
+                .collect();
+            let clash = writers.iter().enumerate().find_map(|(i, &(first, at))| {
+                writers[i + 1..].iter().find_map(|&(second, again)| {
+                    let why = self.together(mir, interner, first, second)?;
+                    Some((first, at, second, again, why))
+                })
+            });
+            let Some((first, at, second, again, why)) = clash else {
                 continue;
             };
             let name = interner.get(global.name);
-            let root = |w: Writer| match w {
-                Writer::Job(i) => interner.get(mir.jobs[self.jobs[i]].name),
-                Writer::Task(i) => interner.get(mir.tasks[self.tasks[i]].name),
-            };
+            let root = |w: Writer| self.name(mir, interner, w);
             diagnostics.emit(
                 Diagnostic::error(
                     Code::TwoWriters,
-                    format!("`{name}` is stored to by both `{}` and `{}`", root(first), root(second)),
+                    format!("`{name}` is stored to by both `{}` and `{}`{why}", root(first), root(second)),
                     again,
                     format!("`{}` stores to it here", root(second)),
                 )
                 .with_secondary(at, format!("`{}` stores to it here", root(first)))
                 .with_secondary(global.span, format!("`{name}` is declared here"))
-                .with_note("a module-level `var` has one writer, a job or a task: the others read what its saves commit")
-                .with_help(format!("let one of them store to `{name}`: the others can read it")),
+                .with_note(
+                    "a module-level `var` has one writer in each program, and its writers are all jobs or all tasks: \
+                     the others read what its saves commit",
+                )
+                .with_help(format!(
+                    "let one of them store to `{name}`, or list them in programs that never run together"
+                )),
             );
         }
+    }
+
+    /// How a diagnostic names `w`.
+    fn name<'i>(&self, mir: &Mir, interner: &'i Interner, w: Writer) -> &'i str {
+        match w {
+            Writer::Job(i) => interner.get(mir.jobs[self.jobs[i]].name),
+            Writer::Task(i) => interner.get(mir.tasks[self.tasks[i]].name),
+        }
+    }
+
+    /// Why `a` and `b` can't both write one `var`, as the end of E0905's message, or `None` if
+    /// they can. A root some program lists runs only while one of those is selected: a select
+    /// stops it, with its uncommitted stores, in the save that starts the next program's roots,
+    /// and a start of it is refused in another. So two jobs that no program lists both of never
+    /// run together, and share the `var`'s one working copy, each entry loading it from what the
+    /// last save committed. A root in no program, `MAIN` among them, runs in every program. A
+    /// job and a task never share a writer's copy: a task in the interrupt context reads and
+    /// loads the copy the tasks share, which would be the job's.
+    fn together(&self, mir: &Mir, interner: &Interner, a: Writer, b: Writer) -> Option<String> {
+        if matches!(a, Writer::Job(_)) != matches!(b, Writer::Job(_)) {
+            return Some(", a job and a task".to_string());
+        }
+        let (in_a, in_b) = (self.listing(mir, a), self.listing(mir, b));
+        if let Some(w) = [a, b].into_iter().find(|&w| self.listing(mir, w).is_empty()) {
+            // With no programs but `P00`, every root is in none, which goes without saying.
+            if self.programs.len() == 1 {
+                return Some(String::new());
+            }
+            return Some(format!(
+                ", and `{}` is in no program, so runs in every one",
+                self.name(mir, interner, w)
+            ));
+        }
+        let &row = in_a.intersection(&in_b).next()?;
+        Some(format!(
+            ", which `{}` lists",
+            interner.get(mir.programs[self.programs[row]].name)
+        ))
     }
 
     /// Whether program `p` lists `writer`.
@@ -546,7 +595,7 @@ impl Roots {
             Writer::Job(i) => &self.outputs[i],
             Writer::Task(i) => &self.outputs[self.jobs.len() + i],
         };
-        for w in self.writers() {
+        for w in self.every_root() {
             if self.programs.iter().any(|&p| self.lists(mir, p, w)) {
                 continue;
             }
@@ -565,7 +614,7 @@ impl Roots {
         }
         for &p in &self.programs {
             let mut reported: BTreeSet<Output> = BTreeSet::new();
-            let listed: Vec<Writer> = self.writers().filter(|&w| self.lists(mir, p, w)).collect();
+            let listed: Vec<Writer> = self.every_root().filter(|&w| self.lists(mir, p, w)).collect();
             for (i, &first) in listed.iter().enumerate() {
                 for &second in &listed[i + 1..] {
                     for (&output, &at) in commands(first) {
@@ -623,7 +672,7 @@ impl Roots {
             Writer::Job(i) => interner.get(mir.jobs[self.jobs[i]].name),
             Writer::Task(i) => interner.get(mir.tasks[self.tasks[i]].name),
         };
-        for caller in self.writers() {
+        for caller in self.every_root() {
             let mut runs = self.listing(mir, caller);
             if runs.is_empty() {
                 continue;

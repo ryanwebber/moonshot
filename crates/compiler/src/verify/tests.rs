@@ -1272,7 +1272,7 @@ fn add_lir_global(l: &mut Lir, writer: Option<lir::Writer>) {
         name: Symbol::new(0),
         words: 1,
         init: vec![ConstId::new(0)],
-        writer,
+        writers: writer.into_iter().collect(),
     });
 }
 
@@ -1313,6 +1313,16 @@ fn lir_a_task_s_var_is_at_most_two_words() {
         let global = &mut l.globals[hir::GlobalId::new(0)];
         global.words = 3;
         global.init = vec![ConstId::new(0); 3];
+    });
+}
+
+#[test]
+fn lir_a_var_s_writers_are_all_jobs_or_all_tasks() {
+    lir_breaks(None, "global0 is written by both jobs and tasks", |l| {
+        add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
+        l.globals[hir::GlobalId::new(0)]
+            .writers
+            .push(lir::Writer::Task(lir::TaskRow::of(0)));
     });
 }
 

@@ -16,7 +16,8 @@
 // pulses and gravity, works out the acceleration that takes the rate to the command in TAUROD
 // (1.5 s), divides it by the thrust axis's cosine with the vertical, compensates for the engine's
 // lag from the acceleration the PIPA measured, and commands the thrust that gives it at the LM's
-// mass, which it then lowers by the propellant that burnt. Noun 60 is a `var`.
+// mass, which it then lowers by the propellant that burnt. Noun 60 is a `var`, which both
+// programs write, as Luminary sets HDOTDISP in P64 and P66: their jobs never run together.
 //
 // Simplified against Luminary, until the language has what they need:
 //   - one horizontal axis, and the IMU's attitude as a fixed cosine and sine: no vectors, `dot`,
@@ -115,6 +116,7 @@ job SERVICER (priority: 20) {
 state pass (n: Nav, due: time) {
     let next = integrate(nav: n);
     nav = next;
+    n60 = N60 { vh: saturate(next.vh as Rate), hdot: saturate(next.hdot as Rate), h: next.h };
     if att_hold and clicks_total != p64_clicks {
         goto $program::select(next: P66);
     }
@@ -124,7 +126,7 @@ state pass (n: Nav, due: time) {
 // ── P66 ─────────────────────────────────────────────────────────────────────
 
 type N60 = { vh: Rate, hdot: Rate, h: Altitude };
-var n60: N60 = N60 { vh: 0.0m/s, hdot: 0.0m/s, h: 0.0m };   // ROD's: noun 60, for the DSKY
+var n60: N60 = N60 { vh: 0.0m/s, hdot: 0.0m/s, h: 0.0m };   // SERVICER's in P64, ROD's in P66: noun 60
 var vdg: Rate = 0.0m/s;      // ROD's: VDGVERT, the commanded rate, for the downlink
 
 job ROD (priority: 22) {

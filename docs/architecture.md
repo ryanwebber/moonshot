@@ -381,7 +381,7 @@ every check, with its outcome and the values that decided it. ir.md has the deta
 *As built (phase 4):* the contexts are roots, and there's no interrupt context yet.
 `analysis::roots::Roots` is `MAIN` and each job a root's code names, each with its row, the bodies
 it reaches, the jobs it names, the kinds of request it makes and the `var`s it stores to;
-`Roots::check_writers` holds each `var` to one writer (E0905). `analysis::yields::Yields` is
+`Roots::check_writers` holds each `var` to one writer in each program, all jobs or all tasks (E0905). `analysis::yields::Yields` is
 where each root yields (state entries and loop heads) and the loops it mustn't (W0008). `lower`
 takes all three as `lower::Analyses { facts, roots, yields }`.
 

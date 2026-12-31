@@ -53,8 +53,10 @@ pub struct Global {
     /// Its first value, which the fresh start (`PROGINIT`) gives it: constants of a word or two,
     /// in order.
     pub init: Vec<ConstId>,
-    /// The job or task that stores to it, which has a working copy, if one does.
-    pub writer: Option<Writer>,
+    /// The jobs or the tasks that store to it, in row order: one in each program at most
+    /// (E0905), and all jobs or all tasks. They share its one working copy, since no two of them
+    /// run while one program is selected.
+    pub writers: Vec<Writer>,
 }
 
 /// A job's row in the job table, from 1: `JOBTAB +5(N-1)`. It numbers the job's words too: its
@@ -952,9 +954,11 @@ impl Lir {
             out.push_str("globals:\n");
         }
         for (g, global) in self.globals.iter_enumerated() {
-            let writer = match global.writer {
-                Some(writer) => format!(", written by {writer}"),
-                None => String::new(),
+            let writer = if global.writers.is_empty() {
+                String::new()
+            } else {
+                let names: Vec<String> = global.writers.iter().map(ToString::to_string).collect();
+                format!(", written by {}", names.join(", "))
             };
             let _ = writeln!(
                 out,
@@ -999,11 +1003,19 @@ impl Lir {
                 Writer::Job(row) => self.jobs.iter().any(|job| job.row == row),
                 Writer::Task(row) => self.tasks.iter().any(|task| task.row == row),
             };
-            if global.writer.is_some_and(|w| !exists(w)) {
+            if !global.writers.iter().all(|&w| exists(w)) {
                 errors.push(program_wide(format!("{g}'s writer isn't a job or a task")));
             }
+            // They share one working copy: all jobs, or all tasks (E0905).
+            if global
+                .writers
+                .iter()
+                .any(|w| matches!(w, Writer::Task(_)) != matches!(global.writers[0], Writer::Task(_)))
+            {
+                errors.push(program_wide(format!("{g} is written by both jobs and tasks")));
+            }
             // A job reads a task's `var` with one `DCA` (E0919).
-            if matches!(global.writer, Some(Writer::Task(_))) && global.words > 2 {
+            if matches!(global.writers.first(), Some(Writer::Task(_))) && global.words > 2 {
                 errors.push(program_wide(format!("{g} is a task's, and {} words", global.words)));
             }
         }
@@ -1154,16 +1166,20 @@ impl Lir {
                             errors.push(fail(format!("`{op} {operand}`, another context's requests")));
                         }
                         // A `var` changes only at its writer's saves, from the working copy only
-                        // its writer's context has.
-                        let writer = |g: &GlobalId| self.globals.get(*g).and_then(|g| g.writer).map(Writer::context);
+                        // its writers' contexts have.
+                        let writes = |g: &GlobalId| {
+                            self.globals
+                                .get(*g)
+                                .is_some_and(|g| g.writers.iter().any(|w| w.context() == body.context))
+                        };
                         if let Operand::WorkingCopy { global, .. } = operand
-                            && writer(global) != Some(body.context)
+                            && !writes(global)
                         {
                             errors.push(fail(format!("`{op} {operand}`, another context's working copy")));
                         }
                         if let Operand::Global { global, .. } = operand
                             && op.writes_operand()
-                            && (writer(global) != Some(body.context) || !in_save(&items[..i]))
+                            && (!writes(global) || !in_save(&items[..i]))
                         {
                             errors.push(fail(format!(
                                 "`{op} {operand}`, but only its writer's save routines write a `var`"
@@ -1305,7 +1321,7 @@ impl Lir {
             (OperandKind::Erasable | OperandKind::Memory, Operand::WorkingCopy { global, word }) => self
                 .globals
                 .get(*global)
-                .is_some_and(|g| g.writer.is_some() && word + words <= g.words),
+                .is_some_and(|g| !g.writers.is_empty() && word + words <= g.words),
             (OperandKind::Erasable | OperandKind::Memory, Operand::Request { context, request, word }) => {
                 words == 1
                     && *word < self.request_words(*request)

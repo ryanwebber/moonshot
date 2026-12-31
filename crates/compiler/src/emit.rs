@@ -173,12 +173,15 @@ pub fn emit(
             Some(&global_words(g)),
             &format!("{}\t\t# VAR {name}", erase(words)),
         );
-        if let Some(writer) = global.writer {
-            let writer = match writer {
-                Writer::Job(row) => lir.jobs.iter().find(|job| job.row == row).map(|job| job.name),
-                Writer::Task(row) => lir.tasks.iter().find(|task| task.row == row).map(|task| task.name),
-            }
-            .map_or("ITS WRITER", |name| interner.get(name));
+        if !global.writers.is_empty() {
+            let name_of = |writer: &Writer| {
+                match *writer {
+                    Writer::Job(row) => lir.jobs.iter().find(|job| job.row == row).map(|job| job.name),
+                    Writer::Task(row) => lir.tasks.iter().find(|task| task.row == row).map(|task| task.name),
+                }
+                .map_or("ITS WRITER", |name| interner.get(name))
+            };
+            let writer = global.writers.iter().map(name_of).collect::<Vec<_>>().join(" AND ");
             line(
                 &mut job_words,
                 Some(&working_copy(g)),

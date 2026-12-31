@@ -1,0 +1,16 @@
+error[E0905]: `count` is stored to by both `A` and `B`, which `P1` lists
+  --> tests/programs/err_two_writers_program.moon:16:9
+   |
+ 5 | var count: int = 0;
+   |     ----- `count` is declared here
+...
+ 9 |         count = 1;
+   |         --------- `A` stores to it here
+...
+16 |         count = 2;
+   |         ^^^^^^^^^ `B` stores to it here
+   |
+   = note: a module-level `var` has one writer in each program, and its writers are all jobs or all tasks: the others read what its saves commit
+   = help: let one of them store to `count`, or list them in programs that never run together
+
+error: could not compile: 1 error

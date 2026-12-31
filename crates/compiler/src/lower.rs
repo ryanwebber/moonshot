@@ -182,10 +182,13 @@ pub fn lower(
                     }
                 })
                 .collect(),
-            writer: roots.writer(g).map(|w| match w {
-                Writer::Job(i) => lir::Writer::Job(Row::of(i)),
-                Writer::Task(i) => lir::Writer::Task(TaskRow::of(i)),
-            }),
+            writers: roots
+                .writers(g)
+                .map(|w| match w {
+                    Writer::Job(i) => lir::Writer::Job(Row::of(i)),
+                    Writer::Task(i) => lir::Writer::Task(TaskRow::of(i)),
+                })
+                .collect(),
         })
         .collect();
     let instances = instance_of
@@ -1400,10 +1403,10 @@ impl<'a> Lowerer<'a> {
     /// Whether this context has a working copy of `g`, so reads and writes that: a job's of the
     /// `var`s it stores to, the interrupt context's of those any task stores to.
     fn has_copy(&self, g: GlobalId) -> bool {
-        match (self.context, self.program.roots.writer(g)) {
-            (Context::Job(i), Some(Writer::Job(j))) => i == j,
-            (Context::Interrupt, Some(Writer::Task(_))) => true,
-            _ => false,
+        let mut writers = self.program.roots.writers(g);
+        match self.context {
+            Context::Job(i) => writers.any(|w| w == Writer::Job(i)),
+            Context::Interrupt => writers.any(|w| matches!(w, Writer::Task(_))),
         }
     }
 

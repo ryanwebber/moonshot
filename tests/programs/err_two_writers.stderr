@@ -10,7 +10,7 @@ error[E0905]: `count` is stored to by both `A` and `B`
 15 |         count = 2;
    |         ^^^^^^^^^ `B` stores to it here
    |
-   = note: a module-level `var` has one writer, a job or a task: the others read what its saves commit
-   = help: let one of them store to `count`: the others can read it
+   = note: a module-level `var` has one writer in each program, and its writers are all jobs or all tasks: the others read what its saves commit
+   = help: let one of them store to `count`, or list them in programs that never run together
 
 error: could not compile: 1 error

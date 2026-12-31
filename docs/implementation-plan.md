@@ -271,10 +271,10 @@ of work, step by step, with what each step built.
   list.
 - `task`: periodic on its grid from nominal time, or one-shot with `schedule_at`, armed in a save
   and re-armed after a restart. Its `timer:` argument (T5RUPT) waits for phase 9's DAP.
-- Module-level `var`: one writer for the build (E0905), its writer's working copy, published by
+- Module-level `var`: one writer in each program (E0905), the writers' one working copy, published by
   each save; a task's stores staged and published by its end save; first values that can be
   records, `vec`s and `Option`s. A `var` a task writes is at most two words (E0919), read untorn
-  with one `DCA`. Not yet: one writer per program for data, a select setting a writerless
+  with one `DCA`. Not yet: a select setting a writerless
   `Option` to `None`, and `bool`s packed into flagwords.
 - **The context analysis:** each root's context (a job's, or the interrupt context for every
   task), one workspace copy per context, and where a task's code can't go (E0906, E0909).

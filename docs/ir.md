@@ -526,7 +526,7 @@ lists them, `MAIN` first and the rest in declaration order: root *i* has row *i*
 root it keeps the bodies its code reaches from its job's start, through calls and `goto`s in live
 blocks (an arm only once a live block of the root saves the site of the `goto … then` it's an arm of), the roots it names,
 which requests it makes, and the module-level `var`s it stores to. `check_writers` reports a `var`
-two roots store to (E0905): each has one writer, `Roots::writer`.
+two roots that can run together store to (E0905): roots in no program run with every root, and roots some program lists run together only if a program lists both. A job and a task never share a `var`. Its writers, `Roots::writers`, share its one working copy.
 
 `analysis::yields::Yields::find` places the *yield points* (proposal jobs-and-scheduler, 2.4),
 where a job gives way to a ready job of higher priority: each state's entry and each loop's head,

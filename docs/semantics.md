@@ -1197,9 +1197,15 @@ job COUNTER (priority: 5) {
 }
 ```
 
-- **One writer.** Every store to a `var` is in one job's or one task's code, reached from its
-  root (8.1, 8.2), and a second one that stores to it is an error (E0905). Each task is a writer
-  of its own. The others only read it.
+- **One writer in each program.** Every store to a `var` is in one job's or one task's code,
+  reached from its root (8.1, 8.2), of the roots that can run together, and a second one that
+  stores to it is an error (E0905). Each task is a writer of its own. The others only read it.
+  Roots some program lists run only while one of those is selected (9.1), so two that no
+  program lists both can each write the `var`, as Luminary's P64 and P66 both set HDOTDISP. A
+  root in no program, `MAIN` among them, runs in every program. A `var`'s writers are all jobs
+  or all tasks, and share its working copy: a select stops one program's writer in the save
+  that starts the next's, which loads the copy from what the stopped one last committed
+  (tests/programs/restart/var_across_select.moon).
 - **Initialised once.** Its first value is a literal, a `const`, or minus either, or a record,
   `vec`, `Some` or `None` built of them (E0125 otherwise). The fresh start gives it that value
   (`PROGINIT`, before `MAIN` starts). After that it keeps its value across
@@ -1225,9 +1231,9 @@ job COUNTER (priority: 5) {
   reads of two variables can straddle a save. So a reading and its validity are one
   `Option<Rate>`, not a `Rate` and a `bool`, and a navigation state is one record (section 2.1.1).
 
-Not built yet: the pinball context as a writer (phase 7); one writer per program for shared data
-rather than per build, with a select that sets a writerless `Option` to `None`; and `bool`s packed
-into flagwords by writer. Outputs already have one writer per program (section 13).
+Not built yet: the pinball context as a writer (phase 7); a select that sets a writerless
+`Option` to `None`; and `bool`s packed into flagwords by writer. Outputs have one writer per
+program too (section 13).
 
 ### 8.4 Contexts
 
