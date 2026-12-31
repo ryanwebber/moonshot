@@ -2546,6 +2546,8 @@ impl<'a> Lowerer<'a> {
     }
 
     /// `value` converted to `into` in `dst`: with `guard`, a value `into` doesn't hold saturates.
+    // Each guarded narrowing is inline (~10-20 words); a shared runtime NARROW routine would
+    // save fixed memory in programs with many, if fixed memory gets tight again.
     fn convert_guarded(&mut self, value: &mir::Operand, into: arith::Ty, guard: Option<Guard>, dst: &Operand, span: Span) {
         if let (mir::Operand::Const(Const::Num(n)), Some(Guard::Saturate)) = (value, guard) {
             return self.copy(
