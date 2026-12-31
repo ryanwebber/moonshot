@@ -20,9 +20,13 @@
 //! left in A and L, and its return gives them back to `DXCH FBANK`.
 //!
 //! `CAF` and the like reach only the bank they are in and fixed-fixed, so each bank has its own
-//! constants, save routines' CADRs and far pairs, after its units.
+//! constants, save routines' CADRs and far pairs, after its units. A one-word constant the
+//! runtime's fixed-fixed pool has is named there instead ([`runtime_constant`]): no copy.
 
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 use agc::{
     Op,
@@ -170,6 +174,63 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).expect("fewer words than memory has")
 }
 
+/// The runtime's fixed-fixed constant pools, whose one-word constants every bank can name
+/// (proposal memory, 3.5). The harness's tests/runtime.rs checks each is where and what this
+/// reads.
+const FIXED_FIXED_POOLS: [&str; 2] = [
+    include_str!("../../../runtime/luminary/FIXED-FIXED_CONSTANT_POOL.agc"),
+    include_str!("../../../runtime/constants.agc"),
+];
+
+/// Every value the runtime's fixed-fixed pools hold in a word of their own, with its first label:
+/// each `LABEL OCT n` or `LABEL DEC n` line with a whole `n`.
+#[must_use]
+pub fn runtime_constants() -> &'static HashMap<u16, &'static str> {
+    static TABLE: OnceLock<HashMap<u16, &'static str>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = HashMap::new();
+        for line in FIXED_FIXED_POOLS.iter().flat_map(|pool| pool.lines()) {
+            if line.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let code = line.split('#').next().unwrap_or_default();
+            let &[label, kind, value] = code.split_whitespace().collect::<Vec<_>>().as_slice() else {
+                continue;
+            };
+            let (radix, digits) = match kind {
+                "OCT" => (8, value),
+                "DEC" => (10, value),
+                _ => continue,
+            };
+            let (negative, digits) = match digits.strip_prefix('-') {
+                Some(d) => (true, d),
+                None => (false, digits.strip_prefix('+').unwrap_or(digits)),
+            };
+            let Ok(magnitude) = u16::from_str_radix(digits, radix) else {
+                continue;
+            };
+            // An octal word may set bit 15; a signed one is 14 bits and a sign.
+            let largest = if radix == 8 && !negative { 0o77777 } else { 0o37777 };
+            if magnitude > largest {
+                continue;
+            }
+            let bits = if negative { 0o77777 & !magnitude } else { magnitude };
+            table.entry(bits).or_insert(label);
+        }
+        table
+    })
+}
+
+/// The runtime's name for constant `k`, if it's a word the fixed-fixed pool has: then no bank's
+/// pool has a copy.
+#[must_use]
+pub fn runtime_constant(lir: &Lir, k: ConstId) -> Option<&'static str> {
+    match lir.consts[k] {
+        Words::Single(word) => runtime_constants().get(&word.bits()).copied(),
+        Words::Double(_) => None,
+    }
+}
+
 fn const_words(lir: &Lir, k: ConstId) -> u32 {
     match lir.consts[k] {
         Words::Single(_) => 1,
@@ -195,7 +256,7 @@ pub fn init_overflow(lir: &Lir) -> GlobalId {
         .find(|(_, g)| {
             for &k in &g.init {
                 words += init_const_words(lir, k);
-                if consts.insert(k) {
+                if runtime_constant(lir, k).is_none() && consts.insert(k) {
                     words += const_words(lir, k);
                 }
             }
@@ -364,7 +425,7 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
     match unit {
         Unit::Init => {
             for &k in lir.globals.iter().flat_map(|g| &g.init) {
-                if !needs.consts.contains(&k) {
+                if !needs.consts.contains(&k) && runtime_constant(lir, k).is_none() {
                     needs.consts.push(k);
                 }
             }
@@ -392,7 +453,9 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
                             _ => needs.code += insn_words(*op),
                         }
                         match operand {
-                            Operand::Const(k) if !needs.consts.contains(k) => needs.consts.push(*k),
+                            Operand::Const(k) if !needs.consts.contains(k) && runtime_constant(lir, *k).is_none() => {
+                                needs.consts.push(*k)
+                            }
                             Operand::Cadr(l) if !needs.cadrs.contains(l) => needs.cadrs.push(*l),
                             _ => {}
                         }
@@ -581,7 +644,7 @@ impl Placement {
                 match *unit {
                     Unit::Init => {
                         for &k in lir.globals.iter().flat_map(|g| &g.init) {
-                            if !code.consts.contains(&k) {
+                            if !code.consts.contains(&k) && runtime_constant(lir, k).is_none() {
                                 code.consts.push(k);
                             }
                         }
@@ -593,7 +656,7 @@ impl Placement {
                                 Item::Insn {
                                     operand: Operand::Const(k),
                                     ..
-                                } if !code.consts.contains(k) => code.consts.push(*k),
+                                } if !code.consts.contains(k) && runtime_constant(lir, *k).is_none() => code.consts.push(*k),
                                 Item::Insn {
                                     operand: Operand::Cadr(l),
                                     ..

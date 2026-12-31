@@ -278,11 +278,11 @@ fn assembly() {
             # STATE main (main.moon:1:7)
             		# let a: int = 1;
             M0000000	EQUALS
-            S0000000	CAF	CONSTS05 +0
+            S0000000	CAF	BIT1
             		XCH	FRAMES +0
             		# $tests::exit_with(value: twice(n: a + 2));
             		CAE	FRAMES +0
-            		AD	CONSTS05 +1
+            		AD	BIT2
             		TS	FRAMES +2
             		CAE	FRAMES +2
             		XCH	FRAMES +5
@@ -314,7 +314,7 @@ fn assembly() {
             M000000C	EQUALS
             		RELINT
             		TCF	S0000000
-            V0000000	CAF	CONSTS05 +1
+            V0000000	CAF	BIT2
             		TS	J0001
             M000000D	EQUALS
             		TCF	SWRETURN
@@ -363,10 +363,6 @@ fn assembly() {
             		EXTEND
             		QXCH	FRAMES +3
             		RETURN
-
-            # CONSTANT POOL
-            CONSTS05	OCT	00001		# 1
-            		OCT	00002		# 2
 
             # THE SAVE ROUTINES, FOR SAVE
             CADRS05		CADR	V0000000

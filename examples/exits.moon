@@ -46,7 +46,7 @@
 //         examples/exits.moon:103:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
 //     Erasable: 44 of 626 words, 66 before overlay (−33%): 15 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
 //       MAIN: 24 words: 15 in workspaces (states 14 of 27, subs 6 of 10), 9 for the scheduler, 0 for working copies
-//     Fixed: 341 of 29046 words of code, in 1 bank (05 341); 10 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 330 of 29046 words of code, in 1 bank (05 330); 10 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 

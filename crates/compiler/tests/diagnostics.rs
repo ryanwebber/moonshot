@@ -147,7 +147,7 @@ fn the_program_must_fit_in_fixed_memory() {
     assert_eq!(
         render(&heavy_chain(1, |_| 130)),
         indoc! {"
-            error[E0819]: `s1` takes 1044 words of fixed memory, more than a bank holds
+            error[E0819]: `s1` takes 1043 words of fixed memory, more than a bank holds
              --> main.moon:2:7
               |
             2 | state s1 (a: int) {
@@ -167,7 +167,7 @@ fn the_program_must_fit_in_fixed_memory() {
             3133 | state s88 (a: int) {
                  |       ^^^ `s88` is the first part that doesn't fit
                  |
-                 = note: the largest parts: `s10` 340 words, `s27` 340 words, `s44` 340 words, `s61` 340 words, `s78` 340 words, `s95` 340 words, `s3` 332 words, `s20` 332 words, `s37` 332 words, `s54` 332 words
+                 = note: the largest parts: `s27` 339 words, `s44` 339 words, `s78` 339 words, `s95` 339 words, `s10` 338 words, `s61` 338 words, `s20` 331 words, `s54` 331 words, `s71` 331 words, `s88` 331 words
 
             error: could not compile: 1 error
         "}
@@ -191,11 +191,11 @@ fn the_vars_first_values_must_fit_in_a_bank() {
     assert_eq!(
         render(&text),
         indoc! {"
-            error[E0819]: the vars' first values take 1201 words of fixed memory to set, more than a bank holds
-               --> main.moon:341:5
+            error[E0819]: the vars' first values take 1163 words of fixed memory to set, more than a bank holds
+               --> main.moon:354:5
                 |
-            341 | var g341: int = 341;
-                |     ^^^^ `g341` is the first var whose value doesn't fit
+            354 | var g354: int = 354;
+                |     ^^^^ `g354` is the first var whose value doesn't fit
                 |
                 = note: the fresh start sets every var to its first value, in one bank of 1023 words
 

@@ -31,7 +31,7 @@
 //     Checks remaining: 0 (0 removed)
 //     Erasable: 39 of 626 words, 84 before overlay (−54%): 10 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
 //       MAIN: 19 words: 10 in workspaces (states 3 of 48, subs 7 of 7), 9 for the scheduler, 0 for working copies
-//     Fixed: 1203 of 29046 words of code, in 2 banks (05 985, 06 218); 10 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 1177 of 29046 words of code, in 2 banks (05 963, 06 214); 10 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 

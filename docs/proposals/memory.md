@@ -245,8 +245,10 @@ Step 4b built 3.1 to 3.4 and 3.7 in one step (4b-1 and 4b-2 together), with thes
   program or task past it).
 - **The report's Fixed line** gives the words of each bank and the tables'; the per-unit lines and
   the far edges of section 6 aren't built.
-- **Not built:** runtime constants by name (3.5's first rule); constants and CADRs are per bank,
-  deduplicated within it.
+- **Constants and CADRs** are per bank, deduplicated within it. A one-word constant the runtime's
+  fixed-fixed pools hold (`BIT1`..`BIT15`, `ZERO`, `NEGONE`, `POSMAX`, ...) is named there (8a): the
+  compiler reads the labels from the pools' sources, and a harness test checks each against the
+  runtime's listing. Two-word constants still go in the bank's pool.
 
 Measured with it: `tests/programs/restart/many_states.moon`, 72 states with an arm each and 153
 points, takes 5582 words in six banks. A state with exits returns by comparing its return word

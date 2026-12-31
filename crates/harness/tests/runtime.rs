@@ -190,6 +190,37 @@ fn the_interface_matches_the_runtime() {
     }
 }
 
+/// Each constant the compiler names in the runtime's fixed-fixed pool instead of copying it into
+/// a bank (`compiler::banks::runtime_constants`, proposal memory 3.5) is a word in fixed-fixed
+/// (04000 to 07777, which every bank reaches) holding that value.
+#[test]
+fn the_runtime_constants_the_compiler_names_are_in_fixed_fixed() {
+    let Some(program) = Program::assemble("latch") else { return };
+    let mut defined = std::collections::HashMap::new();
+    // A listing line that assembles a word: `001286,000034:    4457           00011        R2D1 …`.
+    for line in program.rope.listing.lines() {
+        let Some((_, rest)) = line.split_once(':') else { continue };
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if let [address, word, label, ..] = tokens.as_slice()
+            && let (Ok(address), Ok(word)) = (u16::from_str_radix(address, 8), u16::from_str_radix(word, 8))
+        {
+            defined.insert(*label, (address, word));
+        }
+    }
+    let constants = compiler::banks::runtime_constants();
+    assert!(constants.len() > 50, "only {} constants", constants.len());
+    for (&value, &label) in constants {
+        let Some(&(address, word)) = defined.get(label) else {
+            panic!("the runtime's listing assembles no word labelled {label}")
+        };
+        assert!(
+            (0o4000..0o10000).contains(&address),
+            "{label} is at {address:o}, not in fixed-fixed"
+        );
+        assert_eq!(word, value, "{label} holds {word:o}, not {value:o}");
+    }
+}
+
 /// The program's erasable the compiler counts, `agc::runtime::PROGRAM_ERASABLE`, is what the
 /// runtime leaves it: from `END-UE` up to `LST1`, the first word of E3.
 #[test]

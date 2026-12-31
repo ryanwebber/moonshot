@@ -653,7 +653,10 @@ impl Emitter<'_> {
                 self.layout.place(*slot) as usize,
             ),
             Operand::Label(label) => self.label(label),
-            Operand::Const(k) => address(&pool_label("CONSTS", self.bank), self.pools().consts[k] as usize),
+            Operand::Const(k) => match crate::banks::runtime_constant(self.lir, *k) {
+                Some(name) => name.to_string(),
+                None => address(&pool_label("CONSTS", self.bank), self.pools().consts[k] as usize),
+            },
             Operand::L => "L".to_string(),
             Operand::TestWord(n) => format!("TESTW{n}"),
             Operand::Runtime(symbol) => symbol.name().to_string(),

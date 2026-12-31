@@ -37,7 +37,7 @@
 //       TRACKER: 249 words: 240 in workspaces in E3 (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       RECORDER: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       SURVEYOR: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
-//     Fixed: 1625 of 29046 words of code, in 2 banks (05 908, 06 717); 31 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 1612 of 29046 words of code, in 2 banks (05 902, 06 710); 31 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 
