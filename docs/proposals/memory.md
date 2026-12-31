@@ -1,4 +1,4 @@
-# Proposal: memory — code over all the banks, and erasable reuse with proof
+# Proposal: memory â code over all the banks, and erasable reuse with proof
 
 Status: **version 2, decisions taken (29 Dec, by the toolchain effort's coordinator for Ryan,
 under his "minimize memory with proven correctness"); fixed memory (4b) built, and 3.8 says where
@@ -8,9 +8,9 @@ erasable overlay (a new step, 4m), then switched erasable (8a). It builds on the
 ([jobs-and-scheduler.md](jobs-and-scheduler.md)): roots, contexts, saves and programs. A
 multi-agent review checked it against the code at toolchain d5d2c34; its fixes are folded in.
 
-Ryan, 29 Dec: *"limited memory is going to be a really tricky problem … We should be looking into
+Ryan, 29 Dec: *"limited memory is going to be a really tricky problem â¦ We should be looking into
 ways to save or re-use memory, overlap memory between tasks/jobs/subs that won't run at the same
-time … Anything to minimize the amount of memory we need to allocate with proven correctness."*
+time â¦ Anything to minimize the amount of memory we need to allocate with proven correctness."*
 
 ## 1. Where memory goes today
 
@@ -37,7 +37,7 @@ go in fixed-fixed bank 03, after the runtime.
   About **70%** of the single-word constants are values the runtime's fixed-fixed pool already
   has under a name (`ONE`, `ZERO`, `BIT1`-`BIT15`, masks).
 - Per-root copies of a body (`LirBody` per context) duplicate 374 words in all (1.5%): small
-  here, because tests rarely call one sub from several jobs. It grows as jobs × shared subs.
+  here, because tests rarely call one sub from several jobs. It grows as jobs Ã shared subs.
 - 31% of instructions (5758 of 18485) name a workspace word, 14% a constant; 253 calls, 497
   state jumps.
 
@@ -55,7 +55,7 @@ The largest program uses 149 of 626 (`select_save.moon`, 5 jobs, of which 108 ar
 words). Today's programs are small, so read these as per-unit costs and shares. A P66 with a
 servicer, guidance, throttle and display jobs and vector maths will be dominated by workspaces;
 the probe's naive overlay (one union per job's states, subs stacked along the call graph) takes
-workspaces from 2304 to 1681 words (−27%) on these programs. That figure is an upper bound: it
+workspaces from 2304 to 1681 words (â27%) on these programs. That figure is an upper bound: it
 ignores the save-input and capture rules of 4.2.
 
 ## 2. What the compiler owns, and where the AGC bends it
@@ -85,7 +85,7 @@ Where the AGC bends the rule that the compiler provides facilities, not policies
 
 The runtime keeps 01 to 04, and bank 00 is reserved for the interpreter. The program gets:
 - banks 05 to 37: 27 banks, 27,648 words, less the last word of bank 37 (37,3777 would make a
-  `CADR` of −0);
+  `CADR` of â0);
 - the rest of bank 04 (1011 words) and of bank 01 (580, less 157 for the interpreter);
 - not banks 40 to 43 for now: they need the superbank bit (channel 7), which `DTCF` (3.2) can't
   set, and the T4, T5 and stub interrupt lead-ins don't save it.
@@ -126,7 +126,7 @@ nests, and `EBANK` is untouched.
 | call, at the site | `TC` 1 word, 1 MCT | 3 words, 7 MCT | `TC BANKCALL`/`CADR`: 2 words, ~24 MCT with the return |
 | callee prologue | `EXTEND`/`QXCH W`: 2 words, 3 MCT | `DXCH W`: 1 word, 3 MCT | as near, plus saving `BUF2` |
 | callee epilogue | `EXTEND`/`QXCH W`/`RETURN`: 3 words, 4 MCT | `EXTEND`/`DCA W`/`DXCH FBANK`: 3 words, 7 MCT | `TC SWRETURN` |
-| per target, in the caller's bank | — | `K`: the target's FBANK and address, 2 words | — |
+| per target, in the caller's bank | â | `K`: the target's FBANK and address, 2 words | â |
 | return address in the workspace | 1 word | 2 words | 1 word |
 
 `BANKCALL` keeps one return in `BUF2`, so a far call inside a far call must save it: it costs
@@ -157,7 +157,7 @@ bank code is in.
 
 Each job's resume table moves out of fixed-fixed into a switched bank: the bank of the job's first
 state, after its code. `JOBTAB` gains a word, the table's FBANK; its address word stays. Rows of 5
-or 6 words change `SLOTOF`'s ×4 stride and the −1/−2/−4 row offsets the scheduler uses. The
+or 6 words change `SLOTOF`'s Ã4 stride and the â1/â2/â4 row offsets the scheduler uses. The
 scheduler reads a point's `2CADR` through a new fixed-fixed routine, `RESUMEAT` (A = row, L =
 point; returns the `2CADR` in A, L, with FBANK as it was), about 12 words. `CHANJOB` (bank 03) and
 the restart walk (bank 01, which can't switch itself out) both call it.
@@ -174,7 +174,7 @@ The entries stay `2CADR`s: dispatch's `SUPDXCHZ` takes a `2CADR` whose `BBCON` c
 ### 3.5 Constants and CADRs
 
 `CAF`, `AD`, `MASK` and the rest address only the current bank and fixed-fixed. So:
-- a constant the runtime's fixed-fixed pool has is named there (`ONE`, `BIT14`, …): no copy;
+- a constant the runtime's fixed-fixed pool has is named there (`ONE`, `BIT14`, â¦): no copy;
 - every other constant goes in a pool per bank, deduplicated within the bank;
 - `CADRS`, the save routines' CADRs for `CAF` before `TC SAVE`, likewise go per bank.
 
@@ -223,8 +223,8 @@ Step 4b built 3.1 to 3.4 and 3.7 in one step (4b-1 and 4b-2 together), with thes
   `EXIT` are the template's 38 words of bank 02. Resume tables can't go in fixed-fixed either, for
   the same reason.
 - **`JOBTAB` keeps 4-word rows.** Its last word was the table's `GENADR`; it is now its `CADR`,
-  bank and address in one word, since a table is all in one bank. `RESUMEAT` (A = point − 1,
-  `SCHIDX` = 4 × row, 19 words in bank 03) switches to the table's bank, reads the `2CADR` and
+  bank and address in one word, since a table is all in one bank. `RESUMEAT` (A = point â 1,
+  `SCHIDX` = 4 Ã row, 19 words in bank 03) switches to the table's bank, reads the `2CADR` and
   switches back. `SLOTOF`'s stride and the row offsets don't change.
 - **A resume table is a unit of its own**, placed after its job's states and before its subs, not
   necessarily in the first state's bank.
@@ -270,7 +270,7 @@ Every word the compiler allocates is in one of five classes, by what it must sur
   words.
 - **Restart-live**: read after a GOJAM. A state's saved parameters, from the save that enters the
   state until the next save commits. The staging words, from their first write to the end of the
-  save that reads them. An arm's in-place captures, from their write, since the `goto … then`
+  save that reads them. An arm's in-place captures, from their write, since the `goto â¦ then`
   counts as a read of every capture of its site, until the save that leaves the last arm reading
   them (the last arm of a hand-on chain): a GOJAM inside an arm reruns it from its entry, and it
   reads them again.
@@ -385,7 +385,7 @@ can't hide in both.
 yields.rs must count as job switches what isn't a yield today:
 - every interpretive op (the interpreter's `DANZIG` tests `NEWJOB` between ops), from the
   interpreter step on;
-- an `@asm` block that names a job-switching runtime symbol (`CHANG1`, `SLEEPJOB`, `JOBSTOP`, …),
+- an `@asm` block that names a job-switching runtime symbol (`CHANG1`, `SLEEPJOB`, `JOBSTOP`, â¦),
   as aborts.rs already does for `SLEEPJOB`.
 
 The compiler **assumes**, and says so in the report's trusted list (semantics 12.5):
@@ -598,12 +598,12 @@ old program may run.
 ```
 Fixed: 3 of 27 banks, 2711 words
   bank 05: 1018 of 1024: GUIDANCE (14 states, 702), $nav::filter (shared, 88), constants 21, CADRs 14, far pairs 8
-  bank 06:  …
+  bank 06:  â¦
   fixed-fixed tables: 52 of 229
-  far transfers: 6 calls, 2 gotos (GUIDANCE.descend -> $nav::filter, …)
-Erasable: 412 of 626 words, 1031 before overlay (−60%)
+  far transfers: 6 calls, 2 gotos (GUIDANCE.descend -> $nav::filter, â¦)
+Erasable: 412 of 626 words, 1031 before overlay (â60%)
   permanent 96, vars 12, tests 19
-  MAIN: …  GUIDANCE: union 31 of 74 (states), subs 18 of 40, slot 6
+  MAIN: â¦  GUIDANCE: union 31 of 74 (states), subs 18 of 40, slot 6
   shared: transient pool 44 (7 subs), interrupt context 22
   saved by: state unions 43, call graph 22, shared subs 51, programs 140, slots 60
 ```
@@ -615,8 +615,8 @@ largest bodies (fixed), or the largest regions after overlay, each with its cont
 its states' and subs' workspace words, after and before overlay (a task's are "runs"):
 
 ```
-Erasable: 49 of 626 words, 88 before overlay (−44%): 10 in workspaces, 20 for the scheduler, …
-  MAIN: 29 words: 10 in workspaces (states 3 of 42, subs 7 of 7), 19 for the scheduler, …
+Erasable: 49 of 626 words, 88 before overlay (â44%): 10 in workspaces, 20 for the scheduler, â¦
+  MAIN: 29 words: 10 in workspaces (states 3 of 42, subs 7 of 7), 19 for the scheduler, â¦
 ```
 
 The JSON has `before_overlay`, and `states` and `subs` for each root. There's no "saved by" line
@@ -631,6 +631,13 @@ of them it shares with jobs other programs list, the words the overlay across pr
 ```
 
 The JSON has the same as `by_program`, each with `program`, `jobs`, `workspaces` and `shared`.
+
+*As built (8a1):* each program's line also gives its jobs' workspace words before overlay
+and the saving, and the JSON has `before_overlay` for each:
+
+```
+  program P63 (BRAKING): 10 words in workspaces, 12 before overlay (−17%), 8 of them shared with other programs' jobs
+```
 
 ## 7. Order, and what else changes
 

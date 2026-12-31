@@ -45,9 +45,9 @@
 //       BRAKING: 21 words: 10 in workspaces (states 10 of 11, subs 1 of 1), 10 for the scheduler, 1 for working copies
 //       APPROACH: 17 words: 8 in workspaces (states 8 of 10), 9 for the scheduler, 0 for working copies
 //       SAFING: 12 words: 2 in workspaces (states 2 of 2, subs 1 of 1), 10 for the scheduler, 0 for working copies
-//       program P63 (BRAKING): 10 words in workspaces, 8 of them shared with other programs' jobs
-//       program P64 (APPROACH): 8 words in workspaces, 8 of them shared with other programs' jobs
-//       program SAFE (SAFING): 2 words in workspaces, 2 of them shared with other programs' jobs
+//       program P63 (BRAKING): 10 words in workspaces, 12 before overlay (−17%), 8 of them shared with other programs' jobs
+//       program P64 (APPROACH): 8 words in workspaces, 10 before overlay (−20%), 8 of them shared with other programs' jobs
+//       program SAFE (SAFING): 2 words in workspaces, 3 before overlay (−33%), 2 of them shared with other programs' jobs
 //     Fixed: 462 of 29050 words of code, in 1 bank (05 462); 40 in bank 03 for the tables, 38 in bank 02
 
 var altitude: int = 3000;               // BRAKING's

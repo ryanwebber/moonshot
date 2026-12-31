@@ -347,14 +347,22 @@ fn shows_what_each_program_shares() {
     let entry = sources.add("main.moon", PROGRAMS);
     let c = compile(sources, entry, Options::default());
     assert!(!c.has_errors(), "{}", c.render_diagnostics());
-    let text = c.report().expect("the analyses ran").text();
+    let report = c.report().expect("the analyses ran");
+    let text = report.text();
     let programs: Vec<&str> = text.lines().filter(|l| l.starts_with("  program")).collect();
     assert_eq!(
         programs,
         [
-            "  program P63 (A, B): 16 words in workspaces, 8 of them shared with other programs' jobs",
-            "  program P64 (C): 8 words in workspaces, 8 of them shared with other programs' jobs",
+            "  program P63 (A, B): 16 words in workspaces, 17 before overlay (−6%), 8 of them shared with other programs' jobs",
+            "  program P64 (C): 8 words in workspaces, 8 before overlay (−0%), 8 of them shared with other programs' jobs",
         ],
         "{text}"
+    );
+    let json = report.json();
+    assert!(
+        json.contains(
+            r#""by_program": [{"program": "P63", "jobs": ["A", "B"], "workspaces": 16, "before_overlay": 17, "shared": 8}, {"program": "P64", "jobs": ["C"], "workspaces": 8, "before_overlay": 8, "shared": 8}]"#
+        ),
+        "{json}"
     );
 }

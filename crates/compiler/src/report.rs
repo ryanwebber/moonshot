@@ -115,6 +115,8 @@ pub struct ProgramErasableLine {
     pub program: String,
     pub jobs: Vec<String>,
     pub workspaces: u32,
+    /// What those workspaces would take with no overlay.
+    pub before_overlay: u32,
     /// The words of those other programs' jobs take too.
     pub shared: u32,
 }
@@ -126,6 +128,7 @@ impl ProgramErasableLine {
             program: interner.get(e.program).to_string(),
             jobs: e.jobs.iter().map(|&j| interner.get(j).to_string()).collect(),
             workspaces: e.workspaces,
+            before_overlay: e.unshared,
             shared: e.shared,
         }
     }
@@ -507,10 +510,12 @@ impl Report {
         for p in &self.by_program {
             let _ = writeln!(
                 out,
-                "  program {} ({}): {} words in workspaces, {} of them shared with other programs' jobs",
+                "  program {} ({}): {} words in workspaces, {} before overlay ({}), {} of them shared with other programs' jobs",
                 p.program,
                 p.jobs.join(", "),
                 p.workspaces,
+                p.before_overlay,
+                saving(p.before_overlay, p.workspaces),
                 p.shared
             );
         }
@@ -637,11 +642,12 @@ impl Report {
             let jobs: Vec<String> = p.jobs.iter().map(|j| string(j)).collect();
             let _ = write!(
                 out,
-                "{}{{\"program\": {}, \"jobs\": [{}], \"workspaces\": {}, \"shared\": {}}}",
+                "{}{{\"program\": {}, \"jobs\": [{}], \"workspaces\": {}, \"before_overlay\": {}, \"shared\": {}}}",
                 if i == 0 { "" } else { ", " },
                 string(&p.program),
                 jobs.join(", "),
                 p.workspaces,
+                p.before_overlay,
                 p.shared
             );
         }

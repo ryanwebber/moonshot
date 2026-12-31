@@ -1634,7 +1634,10 @@ part of a program is always visible and stays small.
   the report marks the block as trusted (section 12.5). The compiler also counts the block's cost
   when it has no backward jumps; a block with a loop needs a `@budget`, which is trusted too. The
   effect class can't be checked at all: only the author knows whether a write is absolute or
-  incremental. Today's single-instruction form, `@asm INSTR (operand)`, becomes this block form.
+  incremental. A skip out of the block must land on an instruction: what follows the block is
+  the compiler's code, so a `TS` that can overflow (after an add, a call or a label) or a `CCS`
+  whose skip would land on data or inside a two-word instruction is a compile error (E0305).
+  Today's single-instruction form, `@asm INSTR (operand)`, becomes this block form.
   Until then it takes the effect alone, `@asm(effect: repeatable) INSTR (operand)`, and a run of
   consecutive `@asm` lines counts as one block for the rule in section 6.4.
 

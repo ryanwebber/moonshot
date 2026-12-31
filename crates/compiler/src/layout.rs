@@ -90,13 +90,16 @@ impl RootErasable {
     }
 }
 
-/// What a program's jobs take of `FRAMES` (rule 5): the words their workspaces cover, and how
-/// many of those other programs' jobs also take, which programs that never run together save.
+/// What a program's jobs take of `FRAMES` (rule 5): the words their workspaces cover, what
+/// those workspaces would take with no overlay, and how many of the words other programs' jobs
+/// also take, which programs that never run together save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramErasable {
     pub program: Symbol,
     pub jobs: Vec<Symbol>,
     pub workspaces: u32,
+    /// The sum of its jobs' workspaces' sizes.
+    pub unshared: u32,
     pub shared: u32,
 }
 
@@ -202,6 +205,12 @@ impl Erasable {
                         })
                         .collect(),
                     workspaces: u32::try_from(own.len()).expect("a pool's worth"),
+                    unshared: lir
+                        .instances
+                        .iter()
+                        .filter(|body| matches!(body.context, Context::Job(row) if p.jobs.contains(&row)))
+                        .map(|body| body.frame.words())
+                        .sum(),
                     shared: u32::try_from(own.intersection(&others).count()).expect("a pool's worth"),
                 }
             })
