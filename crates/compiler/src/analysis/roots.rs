@@ -72,6 +72,8 @@ pub enum Writer {
 pub enum Output {
     /// The descent engine: `ENGINEON` and `ENGINOFF`, latched in `ENGONFLG`.
     Engine,
+    /// The throttle: `SETTHRST`, journaled in `THRJRNL`.
+    Thrust,
 }
 
 impl Output {
@@ -80,6 +82,7 @@ impl Output {
     pub fn of(symbol: Symbol) -> Option<Output> {
         match symbol {
             Symbol::Engineon | Symbol::Enginoff => Some(Output::Engine),
+            Symbol::Setthrst => Some(Output::Thrust),
             _ => None,
         }
     }
@@ -101,6 +104,7 @@ impl Output {
     pub fn describe(self) -> &'static str {
         match self {
             Output::Engine => "the engine (`$dps::engine_on` and `engine_off`)",
+            Output::Thrust => "the throttle (`$dps::set_thrust`)",
         }
     }
 }

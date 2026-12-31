@@ -1,0 +1,17 @@
+yaAGC: `inject 16 VALUE` raises KEYRUPT2, the LM's MARKRUPT.
+
+On the LM, channel 16's mark and ROD switch bits (3 to 7) raise KEYRUPT2,
+which Luminary calls MARKRUPT. The socket interface writes the channel and
+raises nothing, so `inject` raises it, as it raises KEYRUPT1 for 015.
+
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2124,6 +2124,8 @@
+   WriteIO (State, Channel, Value);
+   if (Channel == 015)
+     State->InterruptRequests[5] = 1;	// KEYRUPT1
++  else if (Channel == 016)
++    State->InterruptRequests[6] = 1;	// KEYRUPT2: the LM's MARKRUPT
+   else if (Channel == 0173)
+     {
+       State->Erasable[0][RegINLINK] = Value;

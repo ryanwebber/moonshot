@@ -4,12 +4,14 @@
 // its parameters: a restart anywhere in a pass reruns it from the same navigation, clicks seen
 // and mass, so every run ends with the values below, the switch's clicks counted once and each
 // pass's propellant burnt once. Passes are 1 cs apart; the stub calls each one 1 s of flight.
-// The slots are the commanded rate, navigation's rate in cm/s and altitude in metres, the thrust
-// in newtons and the mass in kg.
+// The throttle is $dps::set_thrust: each pass commands it, and since yaAGC never counts THRUST
+// down, the counter ends holding the last command, sent once. The slots are the commanded rate,
+// navigation's rate in cm/s and altitude in metres, the throttle counter in pulses and the mass
+// in kg.
 // expect: TESTW0 = -156
 // expect: TESTW1 = -134
 // expect: TESTW2 = 117
-// expect: TESTW3 = 11680
+// expect: TESTW3 = 932
 // expect: TESTW4 = 7494
 // restart-at: ROD.start.body, hit 1
 // restart-at: ROD::rodcomp.body, hit 2
@@ -70,7 +72,6 @@ sub integrate(nav: Nav, p: Pipa) -> Nav {
 }
 
 var nav: Nav = Nav { h: 0.0m, hdot: 0.0m/s, pipa: Pipa { pulses: 0, step: 0 } };   // MAIN's, as P64
-var thrust: Thrust = 12_000.0N;   // ROD's
 var vdg: Rate = 0.0m/s;           // ROD's
 var hdot_shown: Rate = 0.0m/s;    // ROD's: noun 60's rate
 var h_shown: Altitude = 0.0m;     // ROD's: noun 60's altitude
@@ -96,7 +97,7 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, pass: Pass)
     let measured = saturate((KPIP * wrap(n.pipa.pulses - nav.pipa.pulses) / dt) as Accel);
     let lagged = saturate((afc + (afc - measured) * LAG_TAU) as Accel);
     let f = saturate((mass * lagged) as Thrust);
-    thrust = f;
+    $dps::set_thrust(value: f);
     let m = saturate(mass - (f / VE * dt) as Mass);
 
     hdot_shown = saturate(n.hdot as Rate);
@@ -114,7 +115,10 @@ state finish (mass: Mass) {
     $tests::set_raw(slot: 0, value: (vdg * 100) as int);
     $tests::set_raw(slot: 1, value: (hdot_shown * 100) as int);
     $tests::set_raw(slot: 2, value: (h_shown as sp<B14, m>) as int);
-    $tests::set_raw(slot: 3, value: (thrust as sp<B16, N>) as int);
+    var pulses: int = 0;
+    @asm(effect: repeatable) CA THRUST;
+    @asm(effect: repeatable) TS (pulses);
+    $tests::set_raw(slot: 3, value: pulses);
     $tests::set_raw(slot: 4, value: (mass as sp<B15, kg>) as int);
     goto $tests::pass;
 }

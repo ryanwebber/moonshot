@@ -16,7 +16,7 @@
 //         it can be -1023.9375..1023.9375, and `sp<B9>` holds -511.96875..511.96875
 //     Erasable: 45 of 592 words, 61 before overlay (−26%): 14 in workspaces, 12 for the scheduler, 0 for vars and their working copies, 19 for tests
 //       MAIN: 23 words: 14 in workspaces (states 9 of 9, subs 5 of 21), 9 for the scheduler, 0 for working copies
-//     Fixed: 199 of 28184 words of code, in 1 bank (05 199); 12 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 199 of 28171 words of code, in 1 bank (05 199); 12 in bank 03 for the tables, 38 in bank 02
 //       bank 05: 199 of 1023: the fresh start 1, MAIN 187 (2 states, 5 subs), constants 10, CADRs 1
 //
 // Among the five it removed are the same subtraction in `change`, on rates the crew could

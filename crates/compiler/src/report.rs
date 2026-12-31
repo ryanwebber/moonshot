@@ -11,7 +11,10 @@
 
 mod timing;
 
-use std::{collections::HashMap, fmt::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
 use agc::Op;
 use syntax::{SourceMap, Span};
@@ -513,7 +516,8 @@ impl Report {
     /// LIR, `lir`, says what erasable it takes, and whose banks are `fixed`.
     ///
     /// A check whose test is made of several (both ends of a range) is one line: it's removed
-    /// when every part is, and always fails when some part does.
+    /// when every part is, and always fails when some part does. A stdlib body nothing reaches
+    /// isn't counted: it has no code, and its checks aren't the program's.
     #[must_use]
     #[expect(clippy::too_many_arguments, reason = "what each part of the report is made from")]
     pub fn new(
@@ -530,7 +534,11 @@ impl Report {
     ) -> Report {
         let mut sites: Vec<Site> = Vec::new();
         let mut index: HashMap<(BodyId, Span, Check), usize> = HashMap::new();
-        for record in facts.checks() {
+        let emitted: HashSet<BodyId> = lir.instances.iter().map(|instance| instance.body).collect();
+        let counted = |record: &&CheckRecord| {
+            emitted.contains(&record.body) || !sources.file(record.span.file).name.starts_with("<stdlib>/")
+        };
+        for record in facts.checks().iter().filter(counted) {
             let key = (record.body, record.span, record.check);
             match index.get(&key) {
                 Some(&i) => sites[i].add(record.outcome),

@@ -16,3 +16,18 @@ sub engine_off() {
     @asm(effect: repeatable) TC ENGINOFF;
     @asm(effect: repeatable) RELINT;
 }
+
+// The throttle (docs/proposals/hardware.md 2), up to FMAXPOS. It turns the newtons into pulses at
+// Luminary's BITPERF, 0.0797959872 a newton, and the runtime sends the difference from the last
+// command, staged so that a restart can't send it twice: a repeatable absolute command, like
+// `engine_on`. Its own output, so one writer a program (E0905).
+type Thrust = sp<B16, N> in 0.0N .. 43_400.0N;
+const BITPERF: sp<B-3> = ~0.0797959872;
+
+sub set_thrust(value: Thrust) {
+    var pulses: int = saturate(((value * BITPERF) as sp<B12, N>) as int);
+    @asm(effect: repeatable) CA (pulses);
+    @asm(effect: repeatable) INHINT;
+    @asm(effect: repeatable) TC SETTHRST;
+    @asm(effect: repeatable) RELINT;
+}

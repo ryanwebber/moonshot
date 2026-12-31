@@ -27,6 +27,10 @@
 //!
 //! - `// keys: V35E`: DSKY keys to press while it runs, from 0.1 s of AGC time on, one every
 //!   0.1 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
+//! - `// input: AT CHANNEL VALUE`: at `AT` of AGC time (`1.5s` or `150cs`), write `VALUE` to the
+//!   input channel `CHANNEL`, both octal, as the switch or panel behind it would, raising the
+//!   interrupt that goes with it: KEYRUPT1 for 15, MARKRUPT for 16 (the ROD switch is its bits 6
+//!   and 7), none for 30 to 33. It goes with any expectation of a run.
 //! - `// expect-dsky: FIELD SHOWS`: when the run ends, the DSKY field `FIELD` (`PROG`, `VERB`,
 //!   `NOUN`, `R1`, `R2` or `R3`) shows `SHOWS`: its digits, `_` for a blank one, and a
 //!   register's sign first (`+`, `-` or `_` for none), as `VERB 35` or `R1 +00123`; `blank` is a
@@ -132,10 +136,47 @@ pub struct TestPlan {
     pub restarts: Vec<RestartAt>,
     /// The keys its `keys:` lines press, in order.
     pub keys: Vec<Key>,
+    /// Its `input:` lines: a time in seconds, a channel and the value written to it.
+    pub inputs: Vec<Input>,
     /// Its `expect-lamps:` line: the lamps the lights word must light at `EXIT`.
     pub lamps: Option<u16>,
     /// Its `expect-dsky:` lines: a field and what it shows.
     pub dsky: Vec<(Field, String)>,
+}
+
+/// An `input:` line: `value` written to the input channel `channel` at `seconds` of AGC time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Input {
+    pub seconds: f64,
+    pub channel: u16,
+    pub value: u16,
+}
+
+impl Input {
+    /// `AT CHANNEL VALUE`: `AT` in `s` or `cs`, the others octal.
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut parts = text.split_whitespace();
+        let (Some(at), Some(channel), Some(value), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            return Err("needs `AT CHANNEL VALUE`, as `1.5s 16 00040`".into());
+        };
+        let seconds = match (at.strip_suffix("cs"), at.strip_suffix('s')) {
+            (Some(cs), _) => cs.parse::<f64>().map(|cs| cs / 100.0),
+            (None, Some(s)) => s.parse::<f64>(),
+            (None, None) => return Err(format!("`{at}` needs a unit, `s` or `cs`")),
+        }
+        .map_err(|e| format!("bad time `{at}`: {e}"))?;
+        let octal = |word: &str, max: u16| {
+            u16::from_str_radix(word, 8)
+                .ok()
+                .filter(|&n| n <= max)
+                .ok_or_else(|| format!("`{word}` isn't an octal number up to {max:o}"))
+        };
+        Ok(Self {
+            seconds,
+            channel: octal(channel, 0o777)?,
+            value: octal(value, 0o77777)?,
+        })
+    }
 }
 
 /// A `restart-at:` line: a GOJAM `after` MCTs past the `hit`th arrival at `point`.
@@ -197,6 +238,7 @@ impl TestPlan {
         let mut keys = Vec::new();
         let mut dsky = Vec::new();
         let mut lamps = None;
+        let mut inputs = Vec::new();
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -214,6 +256,8 @@ impl TestPlan {
                 restarts.push(RestartAt::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("keys:") {
                 keys.extend(parse_keys(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("input:") {
+                inputs.push(Input::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-lamps:") {
                 lamps = Some(parse_lamps(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-dsky:") {
@@ -238,8 +282,8 @@ impl TestPlan {
         if !restarts.is_empty() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`restart-at:` needs a program that runs to `EXIT`, which it must still do".into());
         }
-        if !(keys.is_empty() && dsky.is_empty()) && matches!(expectation, Expectation::Errors(_)) {
-            return Err("`keys:` and `expect-dsky:` need a program that runs".into());
+        if !(keys.is_empty() && dsky.is_empty() && inputs.is_empty()) && matches!(expectation, Expectation::Errors(_)) {
+            return Err("`keys:`, `input:` and `expect-dsky:` need a program that runs".into());
         }
         if lamps.is_some() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`expect-lamps:` needs a program that runs to `EXIT`".into());
@@ -250,6 +294,7 @@ impl TestPlan {
             alarms: alarms.unwrap_or_default(),
             restarts,
             keys,
+            inputs,
             lamps,
             dsky,
         })
@@ -279,7 +324,16 @@ impl TestPlan {
             Expectation::Timeout { seconds } => Script::to_exit().max_seconds(*seconds),
         };
         let script = if self.lamps.is_some() { script.read(LIGHTS) } else { script };
-        Some(script.keys(&self.keys))
+        let script = self.inputs.iter().fold(script.keys(&self.keys), |script, input| {
+            script.at(
+                When::Cycle(cycles(input.seconds)),
+                Action::Inject {
+                    channel: input.channel,
+                    value: input.value,
+                },
+            )
+        });
+        Some(script)
     }
 
     /// The script for each `restart-at:` line: the normal one, with its GOJAM. `points` are the
@@ -709,6 +763,31 @@ mod tests {
         p.check_run(&run).unwrap();
         let err = plan("// expect-dsky: VERB 35\n").unwrap().check_run(&run).unwrap_err();
         assert!(err.contains("the DSKY's Verb shows __, expected 35"), "{err}");
+    }
+
+    #[test]
+    fn parses_inputs() {
+        let p = plan("// expect: A = 1\n// input: 50cs 31 67777\n// input: 1.5s 16 00040\n").unwrap();
+        assert_eq!(
+            p.inputs,
+            vec![
+                Input {
+                    seconds: 0.5,
+                    channel: 0o31,
+                    value: 0o67777
+                },
+                Input {
+                    seconds: 1.5,
+                    channel: 0o16,
+                    value: 0o40
+                },
+            ]
+        );
+        assert!(plan("// input: 50 31 1\n").is_err());
+        assert!(plan("// input: 1s 31\n").is_err());
+        assert!(plan("// input: 1s 31 100000\n").is_err());
+        assert!(plan("// input: 1s 9 1\n").is_err());
+        assert!(plan("// input: 1s 31 1\n// expect-error: x\n").is_err());
     }
 
     #[test]

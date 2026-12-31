@@ -154,8 +154,8 @@ fn hir_the_entry_module_is_the_first() {
 
 #[test]
 fn hir_a_function_is_in_a_module() {
-    hir_breaks(TWICE, "its module mod7 doesn't exist", |h| {
-        fun(h, TWICE).module = ModuleId::new(7)
+    hir_breaks(TWICE, "its module mod70 doesn't exist", |h| {
+        fun(h, TWICE).module = ModuleId::new(70)
     });
 }
 
@@ -219,11 +219,11 @@ fn hir_a_local_use_has_its_type() {
 
 #[test]
 fn hir_a_callee_exists() {
-    hir_breaks(MAIN, "call to unknown fn9", |h| {
+    hir_breaks(MAIN, "call to unknown fn99", |h| {
         let ExprKind::Call { callee, .. } = &mut exit_call(h).kind else {
             unreachable!()
         };
-        *callee = FnId::new(9);
+        *callee = FnId::new(99);
     });
 }
 
@@ -721,11 +721,11 @@ fn mir_an_assignment_has_its_slots_type() {
 
 #[test]
 fn mir_a_callee_exists() {
-    mir_breaks(Some(MAIN), "call to unknown body9", |m| {
+    mir_breaks(Some(MAIN), "call to unknown body99", |m| {
         let Stmt::Call { callee, .. } = stmt(m, MAIN, 2) else {
             unreachable!()
         };
-        *callee = BodyId::new(9);
+        *callee = BodyId::new(99);
     });
 }
 

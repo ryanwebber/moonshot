@@ -1,6 +1,6 @@
 # Proposal: hardware modules — PIPA, IMU CDUs, ROD switch, ATT HOLD, throttle
 
-Status: **in review (31 Dec 2026)**, step 9f of the toolchain effort; one review round. It adds
+Status: **approved (31 Dec 2026)** by the toolchain coordinator's review (t:9f, m_a63dmeh8o3), step 9f. It adds
 the stdlib API P66 needs (9a's gap 3) and settles semantics 13 and 18 for these five.
 
 **Headline: five small stdlib calls, each a few `@asm` lines or one runtime routine.**
@@ -61,10 +61,13 @@ those two writes would send the difference twice when the job reruns. The runtim
 
 Step 2 only assigns, so running it twice is running it once. RELATCH, which every restart path
 ends in (and which sets THRUST DRIVE again), runs step 2 when `THRPEND` is set; a GOJAM in step
-1 leaves nothing pending and the job's rerun starts over. GOJAM keeps INHINT until RELATCH, so
-nothing drains the counter in between. A rerun after step 2 sends `new − journal = 0`. The
+1 leaves nothing pending and the job's rerun starts over. GOJAM clears channel 14, so THRUST DRIVE
+is off and nothing drains the counter until RELATCH. A rerun after step 2 sends `new − journal = 0`.
+INHINT does not stop the drain (counter cycles come between instructions), so a pulse sent between step 1's read of `THRUST` and
+step 2's end (`THRPEND := 0`) is sent twice, as with Luminary's `CA`/`AD`/`TS`. `SETTHRST` keeps that
+stretch to 16 MCT, under one pulse period (about 26 MCT at 3.2 kpps): at most one pulse. The
 words are runtime erasable, never overlaid, outside program erasable. A restart program sweeps
-GOJAM over every cycle of `set_thrust` and checks the pulses sent exactly.
+GOJAM over every cycle of `set_thrust` and checks the pulses sent exactly; its simulated world drains only while THRUST DRIVE is on.
 
 ## 3. Runtime, compiler and harness
 

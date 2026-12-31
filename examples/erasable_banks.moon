@@ -37,7 +37,7 @@
 //       TRACKER: 249 words: 240 in workspaces in E3 (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       RECORDER: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       SURVEYOR: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
-//     Fixed: 1615 of 28184 words of code, in 2 banks (05 903, 06 712); 33 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 1615 of 28171 words of code, in 2 banks (05 903, 06 712); 33 in bank 03 for the tables, 38 in bank 02
 //       bank 05: 903 of 1023: the fresh start 1, MAIN 86 (2 states), TRACKER 500 (4 states), RECORDER 299 (3 states), constants 8, CADRs 7, far pairs 2
 //       bank 06: 712 of 1023: RECORDER 205 (1 state), SURVEYOR 496 (4 states), constants 5, CADRs 4, far pairs 2
 //       far transfers: 0 calls, 2 gotos

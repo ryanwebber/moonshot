@@ -32,6 +32,24 @@ pub enum Symbol {
     /// `$dps::engine_on` and `$dps::engine_off`.
     Engineon,
     Enginoff,
+    /// `$dps::set_thrust`: the throttle command in pulses, in A, staged as docs/proposals/hardware.md
+    /// 2 says, under `INHINT`.
+    Setthrst,
+    /// The ATT HOLD discrete, channel 31 bit 13, in A: +0 in ATT HOLD (`$lm::att_hold`).
+    Atthold,
+    /// The hardware the stdlib's modules read with `@asm` (docs/proposals/hardware.md): the
+    /// mission clock's high word, the CDUs, the PIPAs, and the ROD switch's running total, which
+    /// the runtime's MARKRUPT counts.
+    Time2,
+    Cdux,
+    Cduy,
+    Cduz,
+    Pipax,
+    Pipay,
+    Pipaz,
+    Rodcount,
+    /// The throttle counter, which a test's world drains with `XCH` (yaAGC never counts it down).
+    Thrust,
     /// The journaled save, `$runtime::save`, which runs a save routine (docs/runtime.md, the
     /// scheduler).
     Save,
@@ -108,7 +126,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 40] = [
+    pub const ALL: [Symbol; 51] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -119,6 +137,17 @@ impl Symbol {
         Symbol::Alarm,
         Symbol::Engineon,
         Symbol::Enginoff,
+        Symbol::Setthrst,
+        Symbol::Atthold,
+        Symbol::Time2,
+        Symbol::Cdux,
+        Symbol::Cduy,
+        Symbol::Cduz,
+        Symbol::Pipax,
+        Symbol::Pipay,
+        Symbol::Pipaz,
+        Symbol::Rodcount,
+        Symbol::Thrust,
         Symbol::Save,
         Symbol::Swreturn,
         Symbol::Ownword,
@@ -165,6 +194,17 @@ impl Symbol {
             Symbol::Alarm => "ALARM",
             Symbol::Engineon => "ENGINEON",
             Symbol::Enginoff => "ENGINOFF",
+            Symbol::Setthrst => "SETTHRST",
+            Symbol::Atthold => "ATTHOLD",
+            Symbol::Time2 => "TIME2",
+            Symbol::Cdux => "CDUX",
+            Symbol::Cduy => "CDUY",
+            Symbol::Cduz => "CDUZ",
+            Symbol::Pipax => "PIPAX",
+            Symbol::Pipay => "PIPAY",
+            Symbol::Pipaz => "PIPAZ",
+            Symbol::Rodcount => "RODCOUNT",
+            Symbol::Thrust => "THRUST",
             Symbol::Save => "SAVE",
             Symbol::Swreturn => "SWRETURN",
             Symbol::Ownword => "OWNWORD",
@@ -221,7 +261,16 @@ impl Symbol {
             | Symbol::Tasknxt
             | Symbol::Testend
             | Symbol::Ovfind
-            | Symbol::Fbank => SymbolKind::Erasable,
+            | Symbol::Fbank
+            | Symbol::Time2
+            | Symbol::Cdux
+            | Symbol::Cduy
+            | Symbol::Cduz
+            | Symbol::Pipax
+            | Symbol::Pipay
+            | Symbol::Pipaz
+            | Symbol::Rodcount
+            | Symbol::Thrust => SymbolKind::Erasable,
             _ => SymbolKind::Code,
         }
     }
@@ -280,7 +329,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [990, 462, 968, 884, 1020];
+pub const RUNTIME_FIXED: [u32; 5] = [990, 474, 968, 918, 1021];
 
 /// The banks a program's code goes in: 05 to 37, then what the runtime leaves of 04 and 01. Bank
 /// 00 is the interpreter's, 02 and 03 (fixed-fixed) the runtime's, and 40 to 43 need the

@@ -20,6 +20,7 @@ $runtime/constants.agc
 $runtime/stubs.agc
 $runtime/adapted/t5disp.agc
 $runtime/adapted/latch.agc
+$runtime/hardware.agc
 $runtime/clock.agc
 $runtime/check.agc
 $runtime/abort.agc

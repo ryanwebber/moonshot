@@ -30,7 +30,9 @@ fn hir() {
     assert_eq!(
         dump(Stage::Hir),
         indoc! {"
-            job0: job MAIN(priority: 20) start fn7  // a fresh start starts it
+            const0: const BITPERF: sp<B-3> = 0.07979583740234375 sp<B-3>
+            const1: const LSB: sp<B-1, rev> = 0.000030517578125 sp<B-1>
+            job0: job MAIN(priority: 20) start fn13  // a fresh start starts it
             fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
@@ -55,7 +57,57 @@ fn hir() {
                 @asm(effect: repeatable) INHINT
                 @asm(effect: repeatable) TC ENGINOFF
                 @asm(effect: repeatable) RELINT
-            fn7: state MAIN.start()
+            fn7: sub $dps::set_thrust(l0 value: sp<B16, m*kg/s2> in 0..43400)
+                var l1 pulses: int = widen<int>(as<sp<B12, m*kg/s2>>((l0 * 0.07979583740234375 sp<B-3>)))
+                @asm(effect: repeatable) CA (l1)
+                @asm(effect: repeatable) INHINT
+                @asm(effect: repeatable) TC SETTHRST
+                @asm(effect: repeatable) RELINT
+            fn8: sub $pipa::read() -> Reading
+                var l0 x: int = 0
+                var l1 y: int = 0
+                var l2 z: int = 0
+                var l3 at: dp<B28, cs> = 0.0 dp<B28>
+                @asm(effect: repeatable) INHINT
+                @asm(effect: repeatable) CA PIPAX
+                @asm(effect: repeatable) TS (l0)
+                @asm(effect: repeatable) CA PIPAY
+                @asm(effect: repeatable) TS (l1)
+                @asm(effect: repeatable) CA PIPAZ
+                @asm(effect: repeatable) TS (l2)
+                @asm(effect: repeatable) DCA TIME2
+                @asm(effect: repeatable) DXCH (l3)
+                @asm(effect: repeatable) RELINT
+                return Reading { x: l0, y: l1, z: l2, at: l3 }
+            fn9: sub $imu::ones(l0 raw: sp<B-1, rev>) -> sp<B-1, rev>
+                if (l0 < 0.0 sp<B-1>) {
+                    return wrap(l0 - 0.000030517578125 sp<B-1>)
+                }
+                return l0
+            fn10: sub $imu::cdus() -> Cdus
+                var l0 x: sp<B-1, rev> = 0.0 sp<B-1>
+                var l1 y: sp<B-1, rev> = 0.0 sp<B-1>
+                var l2 z: sp<B-1, rev> = 0.0 sp<B-1>
+                @asm(effect: repeatable) INHINT
+                @asm(effect: repeatable) CA CDUX
+                @asm(effect: repeatable) TS (l0)
+                @asm(effect: repeatable) CA CDUY
+                @asm(effect: repeatable) TS (l1)
+                @asm(effect: repeatable) CA CDUZ
+                @asm(effect: repeatable) TS (l2)
+                @asm(effect: repeatable) RELINT
+                return Cdus { x: fn9 $imu::ones(raw: l0), y: fn9 $imu::ones(raw: l1), z: fn9 $imu::ones(raw: l2) }
+            fn11: sub $lm::rod_clicks() -> int
+                var l0 n: int = 0
+                @asm(effect: repeatable) CA RODCOUNT
+                @asm(effect: repeatable) TS (l0)
+                return l0
+            fn12: sub $lm::att_hold() -> bool
+                var l0 bits: int = 0
+                @asm(effect: repeatable) TC ATTHOLD
+                @asm(effect: repeatable) TS (l0)
+                return (l0 == 0)
+            fn13: state MAIN.start()
                 goto fn0 main()
         "}
     );
@@ -119,7 +171,119 @@ fn mir() {
                 asm(repeatable) TC ENGINOFF
                 asm(repeatable) RELINT
                 return
-            body7: state MAIN.start()  // start of job MAIN
+            body7: sub $dps::set_thrust(s0)
+                s0: sp<B16, m*kg/s2> in 0..43400  // param value
+                s1: int  // var pulses
+                s2: sp<B12, m*kg/s2>  // temp
+                s3: dp<B13, m*kg/s2>  // temp
+              bb0:
+                s3 = mul s0, 0.07979583740234375 sp<B-3>
+                s2 = convert.checked s3
+                s1 = convert s2
+                asm(repeatable) CA (s1)
+                asm(repeatable) INHINT
+                asm(repeatable) TC SETTHRST
+                asm(repeatable) RELINT
+                return
+            body8: sub $pipa::read() -> Reading
+                s0: int  // var x
+                s1: int  // var y
+                s2: int  // var z
+                s3: dp<B28, cs>  // var at
+                s4: Reading  // temp
+              bb0:
+                s0 = 0
+                s1 = 0
+                s2 = 0
+                s3 = 0.0 dp<B28>
+                asm(repeatable) INHINT
+                asm(repeatable) CA PIPAX
+                asm(repeatable) TS (s0)
+                asm(repeatable) CA PIPAY
+                asm(repeatable) TS (s1)
+                asm(repeatable) CA PIPAZ
+                asm(repeatable) TS (s2)
+                asm(repeatable) DCA TIME2
+                asm(repeatable) DXCH (s3)
+                asm(repeatable) RELINT
+                s4[0] = s0
+                s4[1] = s1
+                s4[2] = s2
+                s4[3] = s3
+                return s4
+              bb1:
+                unreachable
+            body9: sub $imu::ones(s0) -> sp<B-1, rev>
+                s0: sp<B-1, rev>  // param raw
+                s1: sp<B-1, rev>  // temp
+              bb0:
+                if s0 < 0.0 sp<B-1> goto bb1 else bb2
+              bb1:
+                s1 = sub.wrap s0, 0.000030517578125 sp<B-1>
+                return s1
+              bb2:
+                return s0
+              bb3:
+                goto bb2
+              bb4:
+                unreachable
+            body10: sub $imu::cdus() -> Cdus
+                s0: sp<B-1, rev>  // var x
+                s1: sp<B-1, rev>  // var y
+                s2: sp<B-1, rev>  // var z
+                s3: Cdus  // temp
+                s4: sp<B-1, rev>  // temp
+                s5: sp<B-1, rev>  // temp
+                s6: sp<B-1, rev>  // temp
+              bb0:
+                s0 = 0.0 sp<B-1>
+                s1 = 0.0 sp<B-1>
+                s2 = 0.0 sp<B-1>
+                asm(repeatable) INHINT
+                asm(repeatable) CA CDUX
+                asm(repeatable) TS (s0)
+                asm(repeatable) CA CDUY
+                asm(repeatable) TS (s1)
+                asm(repeatable) CA CDUZ
+                asm(repeatable) TS (s2)
+                asm(repeatable) RELINT
+                s4 = call body9 $imu::ones(s0)
+                s5 = call body9 $imu::ones(s1)
+                s6 = call body9 $imu::ones(s2)
+                s3[0] = s4
+                s3[1] = s5
+                s3[2] = s6
+                return s3
+              bb1:
+                unreachable
+            body11: sub $lm::rod_clicks() -> int
+                s0: int  // var n
+              bb0:
+                s0 = 0
+                asm(repeatable) CA RODCOUNT
+                asm(repeatable) TS (s0)
+                return s0
+              bb1:
+                unreachable
+            body12: sub $lm::att_hold() -> bool
+                s0: int  // var bits
+                s1: bool  // temp
+              bb0:
+                s0 = 0
+                asm(repeatable) TC ATTHOLD
+                asm(repeatable) TS (s0)
+                if s0 == 0 goto bb1 else bb2
+              bb1:
+                s1 = true
+                goto bb3
+              bb2:
+                s1 = false
+                goto bb3
+              bb3:
+                return s1
+              bb4:
+                unreachable
+            body13: state MAIN.start()  // start of job MAIN
               bb0:
                 goto state body0()
               bb1:
@@ -171,7 +335,7 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
-            i3: state MAIN.start  // body7, frame: 0 words, every instruction once: 13 MCT
+            i3: state MAIN.start  // body13, frame: 0 words, every instruction once: 13 MCT
               i3:
               i3.bb0.checkpoint:
                 INHINT

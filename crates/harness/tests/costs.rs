@@ -454,8 +454,10 @@ fn scenarios(g: &mut Gen) {
     // Fixed costs.
     g.op("INHINT", "");
     g.call(Symbol::Clocknow, "", &[], &[]);
+    g.call(Symbol::Atthold, "", &[], &[]);
     g.call(Symbol::Engineon, "", &[], &[]);
     g.call(Symbol::Enginoff, "", &[], &[]);
+    g.call(Symbol::Setthrst, "", &[], &[]);
     let period = g.constant("OCT\t37776".into());
     g.op("CAF", &period);
     g.call(Symbol::T5start, "", &["2CADR\tT5TASK".into()], &[]);

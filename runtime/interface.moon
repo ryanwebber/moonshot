@@ -26,6 +26,12 @@ extern fn alarm(code: int) {
     interrupts: releases, pass: { code: inline },
 }
 
+// The ATT HOLD discrete for `$lm::att_hold` (docs/proposals/hardware.md): +0 in A in ATT HOLD.
+extern fn $runtime::att_hold() -> int {
+    label: ATTHOLD, cost: 8mct, contexts: any,
+    interrupts: any, result: A,
+}
+
 // Outputs (semantics 13). Entries that name the same latch are one output, with one writer.
 
 extern output $dps::engine_on() {
@@ -36,6 +42,12 @@ extern output $dps::engine_on() {
 extern output $dps::engine_off() {
     label: ENGINOFF, cost: 19mct, contexts: [job, interrupt],
     interrupts: inhibited, latch: ENGONFLG,
+}
+
+// The throttle, in pulses in A: `$dps::set_thrust` converts the newtons (hardware.agc stages it).
+extern output $dps::set_thrust(pulses: int) {
+    label: SETTHRST, cost: 29mct, contexts: [job, interrupt],
+    interrupts: inhibited, pass: { pulses: A }, latch: THRJRNL,
 }
 
 // The calling sequences lowering uses. A program can't name `$runtime::`, so none says `once`:

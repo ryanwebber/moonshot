@@ -51,6 +51,9 @@ const STDLIB: &[(&str, &str, &str)] = &[
     ("$task", "<stdlib>/task.moon", include_str!("stdlib/task.moon")),
     ("$program", "<stdlib>/program.moon", include_str!("stdlib/program.moon")),
     ("$dps", "<stdlib>/dps.moon", include_str!("stdlib/dps.moon")),
+    ("$pipa", "<stdlib>/pipa.moon", include_str!("stdlib/pipa.moon")),
+    ("$imu", "<stdlib>/imu.moon", include_str!("stdlib/imu.moon")),
+    ("$lm", "<stdlib>/lm.moon", include_str!("stdlib/lm.moon")),
 ];
 
 /// The runtime library's waits, `wait` and `wait_until`: states named alone, as the entry file's
