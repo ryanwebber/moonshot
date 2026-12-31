@@ -190,15 +190,29 @@ pub struct InPlace {
 }
 
 impl Body {
-    /// Whether `stmt` runs on the interpreter: a product of two `dp`s.
+    /// What `stmt` does on the interpreter, as messages name it, if it runs there: a product of
+    /// two `dp`s, a division by a `dp`, or a dot product.
     #[must_use]
-    pub fn interprets(&self, stmt: &Stmt, types: &Types) -> bool {
+    pub fn interprets(&self, stmt: &Stmt, types: &Types) -> Option<&'static str> {
         let double = |op: &Operand| match op {
             Operand::Slot(s) => types.words(self.slots[*s].ty) == 2,
             Operand::Part(p) => types.words(p.ty) == 2,
             Operand::Const(c) => matches!(c.ty(), Ty::Num(n) if n.words() == 2),
         };
-        matches!(stmt, Stmt::Assign { rv: Rvalue::Mul { l, r }, .. } if double(l) && double(r))
+        match stmt {
+            Stmt::Assign {
+                rv: Rvalue::Mul { l, r },
+                ..
+            } if double(l) && double(r) => Some("`dp * dp`"),
+            Stmt::Assign {
+                rv: Rvalue::Div { r, .. },
+                ..
+            } if double(r) => Some("`/` by a `dp`"),
+            Stmt::Assign {
+                rv: Rvalue::Dot { .. }, ..
+            } => Some("`dot`"),
+            _ => None,
+        }
     }
 
     /// The parameters' slots, in declaration order.
@@ -532,6 +546,13 @@ pub enum Rvalue {
         l: Operand,
         r: Operand,
     },
+    /// `dot(l, r)` of two `vec<dp>`s: a `dp` at the sum of the scales, on the interpreter, whose
+    /// `DOT` truncates each product. It overflows if the sum of the first two components' products
+    /// does, or the whole sum: the overflow check is both.
+    Dot {
+        l: Operand,
+        r: Operand,
+    },
     /// The quotient, an `sp` at the destination's scale. The divisor is an `sp`. A divisor of
     /// ±0, or a quotient the destination doesn't hold, is handled as `guard` says.
     Div {
@@ -569,6 +590,7 @@ impl Rvalue {
                 r: f(r),
             },
             Rvalue::Mul { l, r } => Rvalue::Mul { l: f(l), r: f(r) },
+            Rvalue::Dot { l, r } => Rvalue::Dot { l: f(l), r: f(r) },
             Rvalue::Div { l, r, guard } => Rvalue::Div { l: f(l), r: f(r), guard },
             Rvalue::Convert { value, guard } => Rvalue::Convert { value: f(value), guard },
         }
@@ -935,6 +957,11 @@ impl Mir {
                 }
                 Rvalue::Mul { l, r } => format!(
                     "{dst} = mul {}, {}",
+                    operand_text(l, Some(names)),
+                    operand_text(r, Some(names))
+                ),
+                Rvalue::Dot { l, r } => format!(
+                    "{dst} = dot {}, {}",
                     operand_text(l, Some(names)),
                     operand_text(r, Some(names))
                 ),
@@ -1359,6 +1386,23 @@ impl BodyVerifier<'_> {
                     .is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale)
                 {
                     return Err(format!("the product into {dst} isn't a dp at B{scale}"));
+                }
+            }
+            Rvalue::Dot { l, r } => {
+                let lane = |op: &Operand| {
+                    match self.operand(op)? {
+                        Ty::Vec(lane) => self.types.get(lane).num().filter(|t| t.precision == Precision::Double),
+                        _ => None,
+                    }
+                    .ok_or_else(|| format!("{} isn't a vec<dp>", operand_text(op, None)))
+                };
+                let (a, b) = (lane(l)?, lane(r)?);
+                let scale = i32::from(a.scale.exponent()) + i32::from(b.scale.exponent());
+                if want
+                    .num()
+                    .is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale)
+                {
+                    return Err(format!("the dot product into {dst} isn't a dp at B{scale}"));
                 }
             }
             Rvalue::Div { l, r, .. } => {

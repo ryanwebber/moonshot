@@ -1,21 +1,33 @@
 error[E0922]: `dp * dp` after a committed action in `FIRE`
-  --> tests/programs/err_dp_times_dp_after_commit.moon:12:21
+  --> tests/programs/err_dp_times_dp_after_commit.moon:13:21
    |
-11 |         commit pulse();
+12 |         commit pulse();
    |         -------------- committed here
-12 |         let after = a * a;
+13 |         let after = a * a;
    |                     ^^^^^ this runs on the interpreter, which may yield between any two ops
    |
    = note: it may run after a committed action, before the state saves: a restart another job made at a yield there would run the action again
-   = help: move the product before the action, or into the next state, or multiply by an `sp` (`b as sp<…>`)
+   = help: move it before the action, or into the next state; `dp` times an `sp` doesn't run on the interpreter
+
+error[E0922]: `/` by a `dp` after a committed action in `FIRE`
+  --> tests/programs/err_dp_times_dp_after_commit.moon:14:17
+   |
+12 |         commit pulse();
+   |         -------------- committed here
+...
+14 |         let q = saturate(a / a);
+   |                 ^^^^^^^^^^^^^^^ this runs on the interpreter, which may yield between any two ops
+   |
+   = note: it may run after a committed action, before the state saves: a restart another job made at a yield there would run the action again
+   = help: move it before the action, or into the next state; `dp` times an `sp` doesn't run on the interpreter
 
 error[E0922]: `dp * dp` after a committed action in `FIRE`
-  --> tests/programs/err_dp_times_dp_after_commit.moon:23:16
+  --> tests/programs/err_dp_times_dp_after_commit.moon:25:16
    |
-23 |         return x * x;
+25 |         return x * x;
    |                ^^^^^ this runs on the interpreter, which may yield between any two ops
    |
    = note: `FIRE.square` is called after a committed action, before the state saves: a restart another job made at a yield there would run the action again
-   = help: move the product before the action, or into the next state, or multiply by an `sp` (`b as sp<…>`)
+   = help: move it before the action, or into the next state; `dp` times an `sp` doesn't run on the interpreter
 
-error: could not compile: 2 errors
+error: could not compile: 3 errors

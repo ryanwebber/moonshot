@@ -537,7 +537,12 @@ pub enum Interpretive {
     /// `DDV`: MPAC divided by a `dp` (`agc::interp::ddv`). A quotient that doesn't fit sets
     /// OVFIND.
     Ddv(Operand),
-    /// `STORE`: MPAC's `dp` into erasable.
+    /// `VLOAD`: a `vec<dp>` into MPAC, `vector` mode.
+    Vload(Operand),
+    /// `DOT`: the vector in MPAC dotted with a `vec<dp>` (`agc::interp::dot`), `dp` mode. A sum
+    /// that overflows sets OVFIND.
+    Dot(Operand),
+    /// `STORE`: MPAC into erasable, as its mode says: a `dp` or a vector.
     Store(Operand),
 }
 
@@ -545,7 +550,12 @@ impl Interpretive {
     #[must_use]
     pub fn operand(&self) -> &Operand {
         match self {
-            Interpretive::Dload(x) | Interpretive::Dmp(x) | Interpretive::Ddv(x) | Interpretive::Store(x) => x,
+            Interpretive::Dload(x)
+            | Interpretive::Dmp(x)
+            | Interpretive::Ddv(x)
+            | Interpretive::Vload(x)
+            | Interpretive::Dot(x)
+            | Interpretive::Store(x) => x,
         }
     }
 
@@ -562,6 +572,8 @@ impl Interpretive {
             Interpretive::Dload(_) => "DLOAD",
             Interpretive::Dmp(_) => "DMP",
             Interpretive::Ddv(_) => "DDV",
+            Interpretive::Vload(_) => "VLOAD",
+            Interpretive::Dot(_) => "DOT",
             Interpretive::Store(_) => "STORE",
         }
     }
@@ -574,6 +586,8 @@ impl Interpretive {
             Interpretive::Dload(_) => cost::DLOAD,
             Interpretive::Dmp(_) => cost::DMP,
             Interpretive::Ddv(_) => cost::DDV,
+            Interpretive::Vload(_) => cost::VLOAD,
+            Interpretive::Dot(_) => cost::DOT,
             Interpretive::Store(_) => cost::STORE,
         }
     }

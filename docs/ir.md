@@ -795,6 +795,9 @@ word of ±0 takes the lower one's sign); dividing, comparing and narrowing rely 
   divisor goes into scratch first: `DV` reads only erasable. By a `dp` it's the interpreter's
   `DLOAD`, `DDV`, `STORE`, with `AGREE` on the dividend before (`DDV` misreads a lower word of
   +0 under a negative upper one) and on the quotient after (`DDV`'s words may disagree).
+- **`dot`** is the interpreter's `VLOAD`, `DOT`, `STORE`, then `AGREE` on the result (`DOT`'s
+  words may disagree). An operand in the job's own frame is read in place; any other is copied
+  into the frame's scratch words first.
 - **`abs`** is `CCS`, which takes |x| − 1 into A and skips by the sign; a `dp` with an upper word
   of ±0 decides by its lower word. A comparison of `dp`s compares the upper words and, when
   they're equal, the lower words. These use `Label::Local`s, inside the statement's code.
@@ -815,6 +818,8 @@ when A is ±0) in both words, and the store takes what it needs.
   By a `dp`, the divisor's two words are tested for ±0 the same way; a dividend too large for
   its scale saturates, and `DDV` then finds the quotient too large: it leaves the largest of
   its sign and sets OVFIND, which the code clears and, when checked, fails on (03002).
+- **`dot`** fails on OVFIND, which `DOT` sets with the sign of an overflow of the first two
+  products' sum or of the whole (03001): the code clears it and saturates by its sign.
 - **A narrowing `Convert`** checks the bits it shifts out of the top, and the words it drops,
   are zero (03004). A constant folds, saturating.
 - **A check range analysis removed** lowers as the plain code, and an `sp` sum keeps `TS` (it's

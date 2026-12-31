@@ -1716,6 +1716,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             Rvalue::Mul { l, r } => self.mul(l, r, &to, span),
+            Rvalue::Dot { l, r } => self.dot(l, r, proven(Check::Overflow), &to, span),
             Rvalue::Div { l, r, guard } => {
                 let quotient = self.ty(&dst.operand()).num().expect("a quotient is a number");
                 let proven = Tests {
@@ -1930,6 +1931,56 @@ impl<'a> Lowerer<'a> {
             self.emit(Op::Dca, to, span);
             self.emit(Op::Dxch, dst.clone(), span);
         }
+    }
+
+    /// `dot(l, r)` on the interpreter: `VLOAD l`, `DOT r`, `STORE`, then `AGREE`, as the sum's
+    /// words need not agree. `DOT` sets OVFIND, with the overflow's sign, when the first two
+    /// products' sum or the whole one overflows: the check, unless `proven`, saturates to that
+    /// sign and fails.
+    fn dot(&mut self, l: &mir::Operand, r: &mir::Operand, proven: bool, dst: &Operand, span: Span) {
+        let l = self.interpretive_vec(l, 0, span);
+        let r = self.interpretive_vec(r, 6, span);
+        let own = matches!(dst, Operand::Slot(at) if at.instance == self.instance);
+        let to = if own { dst.clone() } else { self.scratch(12, 14) };
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Intpret), span);
+        self.items.push(Item::Interp(Region {
+            ops: vec![Interpretive::Vload(l), Interpretive::Dot(r), Interpretive::Store(to.clone())],
+        }));
+        self.emit(Op::Dca, to, span);
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
+        self.emit(Op::Dxch, dst.clone(), span);
+        if proven {
+            return;
+        }
+        let (over, done) = (self.local(), self.local());
+        let ovfind = Operand::Runtime(Symbol::Ovfind);
+        self.emit(Op::Ccs, ovfind.clone(), span);
+        self.emit(Op::Tcf, Operand::Label(over), span);
+        self.emit(Op::Tcf, Operand::Label(done), span);
+        self.emit(Op::Tcf, Operand::Label(over), span);
+        self.place(over);
+        // OVFIND's sign, for LIMIT, and OVFIND cleared.
+        let zero = self.zero();
+        self.emit(Op::Caf, zero, span);
+        self.emit(Op::Xch, ovfind, span);
+        self.limit(Guard::Checked, Check::Overflow, dst, true, span);
+        self.place(done);
+    }
+
+    /// A `vec<dp>` operand for an interpretive op: a slot of this body's frame, which the
+    /// interpreter reaches by address, or anything else copied first to scratch words `scratch`
+    /// and on.
+    fn interpretive_vec(&mut self, op: &mir::Operand, scratch: u8, span: Span) -> Operand {
+        let first = self.memory(op);
+        if matches!(&first, Operand::Slot(at) if at.instance == self.instance) {
+            return first;
+        }
+        let copy = self.scratch(scratch, scratch + 6);
+        for word in [0, 2, 4] {
+            self.emit(Op::Dca, at(&first, word), span);
+            self.emit(Op::Dxch, at(&copy, word), span);
+        }
+        copy
     }
 
     /// A `dp` operand for an interpretive op: a constant in the pool or a slot of this body's

@@ -27,6 +27,11 @@ pub mod cost {
     /// the return 3. costs.rs checks no measured case passes it.
     pub const DDV: u64 = 69 + 522;
     pub const STORE: u64 = 69;
+    pub const VLOAD: u64 = 99;
+    /// The dearest measured, 301 (costs.rs: a second vector in switched erasable, the first two
+    /// products' sum overflowing and then the whole sum, through OVERFLOW and SETOVF2), and 2 for
+    /// OVERFLOW's two `CAF ZERO`s, which no measured case may take.
+    pub const DOT: u64 = 301 + 2;
 }
 
 /// MPAC's first three words. A `dp` in MPAC is the first two; the third is what lies below it.
@@ -131,10 +136,7 @@ fn overflow(a: Register, mpac: &mut [Word; 3]) -> Option<Word> {
     let limit = machine::cs(Word::from_bits(if positive { 0o40000 } else { 0o37777 }));
     let buf = machine::ts(limit).stored;
     // AUG A: the limit one further from zero, which overflows A.
-    let a = machine::add(
-        limit,
-        Register::from_bits(if positive { 1 } else { 0o177776 }),
-    );
+    let a = machine::add(limit, Register::from_bits(if positive { 1 } else { 0o177776 }));
     // ADS MPAC+1; TS 7, which skips CAF ZERO when the sum overflowed, keeping its carry in A.
     let ts = machine::ts(ads(a, &mut mpac[1]));
     let a = if ts.skips { ts.a } else { Register::ZERO };
@@ -662,7 +664,10 @@ mod tests {
             }
             let q = i128::from(value(got.mpac.double()));
             let short = exact.abs() - q.abs();
-            assert!(q == 0 || exact == 0 || (q < 0) == (exact < 0), "{m:?} . {k:?}: {q} for {exact}");
+            assert!(
+                q == 0 || exact == 0 || (q < 0) == (exact < 0),
+                "{m:?} . {k:?}: {q} for {exact}"
+            );
             worst = worst.max(short.abs());
         }
         assert!(overflows > 1000 && worst <= DOT_ERROR.into());

@@ -3415,6 +3415,7 @@ impl<'ast> Resolver<'_, 'ast> {
         let Some(Def::Fn(callee)) = def else {
             let intrinsic = match (path.module.as_ref().map(|m| m.name.as_str()), path.name.name.as_str()) {
                 (None, "abs") => Some(Intrinsic::Abs),
+                (None, "dot") => Some(Intrinsic::Dot),
                 (None, "saturate") => Some(Intrinsic::Saturate),
                 (None, "wrap") => Some(Intrinsic::Wrap),
                 (None, "alarm") => Some(Intrinsic::Alarm),
@@ -4361,6 +4362,39 @@ impl<'ast> Resolver<'_, 'ast> {
                 },
                 Err(reported) => ExprKind::Error(reported),
             },
+            Intrinsic::Dot => {
+                let wrong = match args {
+                    [
+                        ast::Arg {
+                            name: None, value: a, ..
+                        },
+                        ast::Arg {
+                            name: None, value: b, ..
+                        },
+                    ] => {
+                        let lhs = Box::new(self.resolve_expr(scope, a));
+                        let rhs = Box::new(self.resolve_expr(scope, b));
+                        return ExprKind::Dot { lhs, rhs };
+                    }
+                    [_, _] => {
+                        let param = args.iter().find_map(|a| a.name.as_ref()).expect("one is named");
+                        Diagnostic::error(
+                            Code::UnknownArgument,
+                            format!("`dot` has no parameter `{}`", param.name),
+                            param.span,
+                            "write `dot(a, b)`, with no names",
+                        )
+                    }
+                    _ => Diagnostic::error(
+                        Code::MissingArgument,
+                        format!("`dot` takes two arguments, but this gives it {}", args.len()),
+                        span,
+                        "expected `dot(a, b)`",
+                    ),
+                };
+                self.resolve_args_for_errors(scope, args);
+                ExprKind::Error(self.error(wrong))
+            }
             Intrinsic::Saturate => match self.only_arg(scope, "saturate", "e", args, span) {
                 Ok(e) => self.handle_overflow(e, ArithMode::Saturate),
                 Err(reported) => ExprKind::Error(reported),
@@ -4887,6 +4921,8 @@ impl TestState {
 enum Intrinsic {
     /// `abs(x)`.
     Abs,
+    /// `dot(a, b)`.
+    Dot,
     /// `saturate(e)`: `e`'s outermost operation saturates.
     Saturate,
     /// `wrap(e)`: `e`'s outermost `+` or `-` wraps.

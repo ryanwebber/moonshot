@@ -374,17 +374,14 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
                      BUF\t\tERASE\t+2\nDOTINC\t\tERASE\nDOTRET\t\tERASE\nOVFIND\t\tERASE\n",
                 );
                 // OVERFLOW's table: POSMAX, LIMITS (NEG1/2), BIT15.
-                program
-                    .constants
-                    .insert_str(0, "POSMAX\t\tOCT\t37777\nLIMITS\t\tOCT\t57777\nBIT15\t\tOCT\t40000\nTWO\t\tOCT\t2\n");
+                program.constants.insert_str(
+                    0,
+                    "POSMAX\t\tOCT\t37777\nLIMITS\t\tOCT\t57777\nBIT15\t\tOCT\t40000\nTWO\t\tOCT\t2\n",
+                );
                 program.constant_words += 4;
             }
             let (m, k) = (vector(rng), vector(rng));
-            let case = format!(
-                "[{}] DOT [{}]",
-                m.map(octal).join(" "),
-                k.map(octal).join(" ")
-            );
+            let case = format!("[{}] DOT [{}]", m.map(octal).join(" "), k.map(octal).join(" "));
             for (c, at) in m.iter().zip(["MPAC", "MPAC +3", "MPAC +5"]) {
                 let km = program.double_constant(*c);
                 program.extended("DCA", &km);

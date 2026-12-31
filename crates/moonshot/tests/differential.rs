@@ -10,10 +10,14 @@
 //! A program that fails is saved as `tests/generated/seed_<n>.moon`, and `saved_programs` runs
 //! every program there each time, so a failure found by a sweep stays found. A saved program
 //! states the model's answer: if the model is what's wrong, fix it and save the program again.
+//!
+//! `dot_programs_match_the_model` does the same for `dot` of random vectors, which the generator
+//! doesn't make, against `agc::interp::dot`.
 
 mod common;
 
 use std::{
+    fmt::Write,
     path::Path,
     sync::{
         Mutex,
@@ -21,8 +25,18 @@ use std::{
     },
 };
 
+use agc::{
+    arith::{
+        fixed::{Fault, Fixed, Scale, Ty, Words, decimal},
+        machine::DoubleWord,
+    },
+    interp,
+};
 use common::REPO_ROOT;
-use harness::generate::{Program, Shape};
+use harness::{
+    generate::{Program, Shape, TEST_WORDS},
+    rng::Rng,
+};
 
 const SEED_ENV: &str = "MOONSHOT_SEED";
 const PROGRAMS_ENV: &str = "MOONSHOT_PROGRAMS";
@@ -123,6 +137,108 @@ fn check_seed(seed: u64) -> Result<(), String> {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, &source).unwrap();
         })
+}
+
+/// How many `dot` programs `cargo test` runs; `MOONSHOT_DOT_PROGRAMS` runs more, from
+/// `MOONSHOT_SEED`.
+const DOT_PROGRAMS: u64 = 12;
+const DOT_PROGRAMS_ENV: &str = "MOONSHOT_DOT_PROGRAMS";
+
+/// `dot(a, b)` of random vectors, `vec<sp>` and `vec<dp>` at random scales, against
+/// `agc::interp::dot`: the words `DOT` leaves when it doesn't set OVFIND, made to agree in sign,
+/// and otherwise the largest `dp` of OVFIND's sign and an overflow alarm.
+#[test]
+fn dot_programs_match_the_model() {
+    let first = env_u64(SEED_ENV, 0);
+    let count = env_u64(DOT_PROGRAMS_ENV, DOT_PROGRAMS);
+    let failures: Vec<String> = (first..first + count)
+        .filter_map(|seed| {
+            let name = format!("dot_seed_{seed}");
+            let relative = format!("{SAVED}/{name}.moon");
+            let source = dot_program(seed);
+            common::check_program(&name, &relative, &source).err().map(|e| {
+                let path = Path::new(REPO_ROOT).join(&relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, &source).unwrap();
+                format!("seed {seed}, saved as {relative}:\n{e}")
+            })
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// A program of `dot` cases, one result in each pair of test words.
+fn dot_program(seed: u64) -> String {
+    let mut rng = Rng::new(seed);
+    let (mut lets, mut stores, mut expects, mut faults) = (String::new(), String::new(), String::new(), Vec::new());
+    for case in 0..TEST_WORDS / 2 {
+        let (a, b) = (dot_vector(&mut rng), dot_vector(&mut rng));
+        let words = |v: &[Fixed; 3]| {
+            v.map(|c| match c.widen(Ty::dp(c.ty().scale)).words() {
+                Words::Double(words) => words,
+                Words::Single(_) => unreachable!(),
+            })
+        };
+        let dot = interp::dot(words(&a), words(&b));
+        let ty = Ty::dp(Scale::product(a[0].ty().scale, b[0].ty().scale));
+        let result = if dot.overflow() {
+            faults.push(compiler::alarm::Check::from(Fault::Overflow).code());
+            Fixed::limit(ty, dot.ovfind.is_negative())
+        } else {
+            Fixed::from_double(ty.scale, dot.mpac.double())
+        };
+        let Words::Double(DoubleWord { hi, lo }) = result.words() else {
+            unreachable!()
+        };
+        for (name, v) in [("a", &a), ("b", &b)] {
+            let lanes: Vec<String> = v.iter().map(|c| decimal(c.units(), c.ty().unit_exponent())).collect();
+            writeln!(lets, "        let {name}{case}: vec<{}> = [{}];", v[0].ty(), lanes.join(", ")).unwrap();
+        }
+        writeln!(
+            stores,
+            "        $tests::set_raw(slot: {}, value: dot(a{case}, b{case}));",
+            2 * case
+        )
+        .unwrap();
+        writeln!(expects, "// expect: TESTW{} = {}", 2 * case, hi.as_i16()).unwrap();
+        writeln!(expects, "// expect: TESTW{} = {}", 2 * case + 1, lo.as_i16()).unwrap();
+    }
+    let mut text = format!("// dot_programs_match_the_model, seed {seed}.\n");
+    let failreg = match *faults.as_slice() {
+        [] => vec![],
+        [first] => vec![first],
+        [first, second] => vec![first, second],
+        [first, second, .., last] => vec![first, second, last | if faults.len() > 3 { 0o40000 } else { 0 }],
+    };
+    if !failreg.is_empty() {
+        let codes: Vec<String> = failreg.iter().map(|code| format!("{code:05o}")).collect();
+        writeln!(text, "// expect-alarm: {}", codes.join(" ")).unwrap();
+    }
+    text.push_str(&expects);
+    text.push_str("job TEST (priority: 10, on_error: OnError::Continue) {\n    state start () {\n");
+    text.push_str(&lets);
+    text.push_str(&stores);
+    text.push_str("        done;\n    }\n}\n\nstate main () {\n    $core::start(TEST);\n    done;\n}\n");
+    text
+}
+
+/// A vector for `dot`: `sp` or `dp`, at a scale from B-6 to B14, its components of any size,
+/// near the largest or with a random number of bits, so some sums overflow.
+fn dot_vector(rng: &mut Rng) -> [Fixed; 3] {
+    let scale = Scale::new(rng.range(-6, 14) as i16);
+    let ty = if rng.one_in(3) { Ty::sp(scale) } else { Ty::dp(scale) };
+    let max = i64::from(ty.precision.max_units());
+    let near = rng.one_in(2);
+    std::array::from_fn(|_| {
+        let size = if near {
+            max - rng.below(max as u64 / 8) as i64
+        } else {
+            let bits = rng.range(1, 63 - i64::from(max.leading_zeros()));
+            rng.below(1 << bits) as i64
+        };
+        let units = if rng.one_in(2) { -size } else { size };
+        Fixed::from_units(ty, units as i32).unwrap()
+    })
 }
 
 /// Every program a run of the differential test has saved.

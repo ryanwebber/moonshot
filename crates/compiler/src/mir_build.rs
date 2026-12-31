@@ -1307,6 +1307,11 @@ impl Builder<'_> {
                 let r = self.value(rhs);
                 Rvalue::Mul { l, r }
             }
+            ExprKind::Dot { lhs, rhs } => {
+                let l = self.value(lhs);
+                let r = self.value(rhs);
+                Rvalue::Dot { l, r }
+            }
             ExprKind::Div { lhs, rhs, guard } => {
                 let l = self.value(lhs);
                 let r = self.value(rhs);

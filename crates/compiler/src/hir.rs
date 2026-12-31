@@ -8,7 +8,7 @@ use std::{cmp::Ordering, fmt::Write};
 pub use agc::runtime::TestEnd;
 use agc::{
     Op,
-    arith::{self, Fixed, Scale},
+    arith::{self, Fixed, Precision, Scale},
 };
 use syntax::{
     ErrorReported, FileId, Span, define_id,
@@ -751,6 +751,11 @@ pub enum ExprKind {
     },
     /// `a * b`, at least one of them an `sp`: a `dp` at the sum of their scales.
     Mul {
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// `dot(a, b)` of two `vec<dp>`s: a `dp` at the sum of their scales.
+    Dot {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
@@ -1500,6 +1505,13 @@ impl Dumper<'_> {
                 self.infix(lhs, op.symbol(), rhs);
             }
             ExprKind::Mul { lhs, rhs } => self.infix(lhs, "*", rhs),
+            ExprKind::Dot { lhs, rhs } => {
+                self.out.push_str("dot(");
+                self.expr(lhs);
+                self.out.push_str(", ");
+                self.expr(rhs);
+                self.out.push(')');
+            }
             ExprKind::Div { lhs, rhs, guard } => {
                 self.out.push_str(guard.intrinsic().unwrap_or(""));
                 self.infix(lhs, "/", rhs);
@@ -2154,6 +2166,15 @@ impl Verifier<'_> {
                 let want = agc::arith::Ty::dp(Scale::product(a.scale, b.scale));
                 if (va && vb) || self.lanes(e.ty) != Some((want, va || vb)) {
                     return Err("`*` has the wrong types".to_string());
+                }
+                both(lhs, rhs)
+            }
+            ExprKind::Dot { lhs, rhs } => {
+                let ((a, va), (b, vb)) = (lanes(lhs)?, lanes(rhs)?);
+                let double = a.precision == Precision::Double && b.precision == Precision::Double;
+                let want = agc::arith::Ty::dp(Scale::product(a.scale, b.scale));
+                if !(va && vb && double) || self.lanes(e.ty) != Some((want, false)) {
+                    return Err("`dot` has the wrong types".to_string());
                 }
                 both(lhs, rhs)
             }

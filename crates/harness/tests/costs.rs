@@ -909,6 +909,63 @@ fn interpretive(g: &mut Gen) {
             );
         }
     }
+    // DOT's paths: DMPSUB's for each product, the first two products' sum overflowing (TS
+    // OVFIND), the whole sum's (OVERFLOW, and SETOVF2 when it stays out), and both.
+    let dots: [(&'static str, [Dp; 3], [Dp; 3]); 8] = [
+        ("zero", [(0, 0); 3], [(0, 0); 3]),
+        (
+            "small",
+            [(1000, 1000), (2000, 2000), (-3000, -3000)],
+            [(4000, 4000), (-5000, -5000), (6000, 6000)],
+        ),
+        ("lower 0", [(5000, 0); 3], [(3000, 0); 3]),
+        ("x+y over", [(12000, 0); 3], [(12000, 0), (12000, 0), (-12000, 0)]),
+        ("total over", [(10362, 0); 3], [(10362, 0); 3]),
+        ("both over", [(12000, 0); 3], [(12000, 0); 3]),
+        ("both over -", [(12000, 0); 3], [(-12000, -1); 3]),
+        ("far over", [(16000, 0); 3], [(16000, 0); 3]),
+    ];
+    for (case, a, b) in dots {
+        g.quiet();
+        g.room(40);
+        for (k, (a, b)) in a.into_iter().zip(b).enumerate() {
+            g.al(a);
+            g.op("DXCH", &format!("IVX +{}D", 2 * k));
+            g.al(b);
+            g.op("DXCH", &format!("IVY +{}D", 2 * k));
+        }
+        g.op("TC", Symbol::Intpret.name());
+        for line in ["VLOAD", "IVX", "STORE\tISVX", "VLOAD", "IVY", "STORE\tISVY", "EXIT"] {
+            g.op("", line);
+        }
+        let vector = |g: &mut Gen, v: [Dp; 3]| {
+            let words: Vec<String> = v.iter().map(|(hi, lo)| format!("DEC\t{hi}\n\t\tDEC\t{lo}")).collect();
+            g.constant(words.join("\n\t\t"))
+        };
+        for place in ["e e", "s s", "f f"] {
+            // The constants after the room for them, in the bank of the code that reads them.
+            g.room(40);
+            let (x, y, out) = match place {
+                "e e" => ("IVX".to_string(), "IVY".to_string(), "IOUT"),
+                "s s" => ("ISVX".to_string(), "ISVY".to_string(), "ISOUT"),
+                _ => (vector(g, a), vector(g, b), "ISOUT"),
+            };
+            let (x, y) = (x.as_str(), y.as_str());
+            let variant: &'static str = Box::leak(format!("{case}, {place}").into_boxed_str());
+            g.region(&["VLOAD"], variant, &["VLOAD".into(), x.into(), "EXIT".into()]);
+            g.region(
+                &["VLOAD", "DOT", "STORE"],
+                variant,
+                &[
+                    "VLOAD\tDOT".into(),
+                    x.into(),
+                    y.into(),
+                    format!("STORE\t{out}"),
+                    "EXIT".into(),
+                ],
+            );
+        }
+    }
 }
 
 /// When MAIN, the first row, interprets, its slot has the interpreter's work area; the others' are
@@ -945,6 +1002,8 @@ fn program(size: Size) -> (String, Vec<Span>) {
         ("IVA", 2),
         ("IVB", 2),
         ("IOUT", 2),
+        ("IVX", 6),
+        ("IVY", 6),
         ("WDUE", 2),
         ("WARM", 1),
         ("WENT", 1),
@@ -1022,7 +1081,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         .replace("{job_words}", &words)
         .replace(
             "{data}",
-            "\n\t\tSETLOC\t2000\nISA\t\tERASE\t+1\nISB\t\tERASE\t+1\nISOUT\t\tERASE\t+1\n",
+            "\n\t\tSETLOC\t2000\nISA\t\tERASE\t+1\nISB\t\tERASE\t+1\nISOUT\t\tERASE\t+1\nISVX\t\tERASE\t+5\nISVY\t\tERASE\t+5\n",
         )
         .replace("{job_tables}", &tables)
         .replace("{code}", &g.code);
@@ -1112,6 +1171,8 @@ fn model(probe: Probe) -> Model {
         Probe::Call(Symbol::Selectp | Symbol::Selectt) => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
+        // DOT's dearest path is the dearest case's, plus what it could take that none does.
+        Probe::Region(ops) if ops.contains(&"DOT") => Model::Bound,
         _ => Model::Fixed,
     }
 }
@@ -1300,6 +1361,8 @@ fn declared(probe: Probe) -> Cost {
                 "DMP" => agc::interp::cost::DMP,
                 "DDV" => agc::interp::cost::DDV,
                 "STORE" => agc::interp::cost::STORE,
+                "VLOAD" => agc::interp::cost::VLOAD,
+                "DOT" => agc::interp::cost::DOT,
                 _ => unreachable!("{op}"),
             })
             .sum();

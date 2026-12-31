@@ -10,7 +10,7 @@
 //!   while the outputs are unsafe;
 //! - it has no `wait`, no action (a `once` call or a plain `@asm`, which only a `commit` makes)
 //!   and no check that can fail (E0916). A `requires` and `goto … else` are allowed: the check is
-//!   a branch, not a failure. Nor does it run on the interpreter (`dp * dp`), which may yield
+//!   a branch, not a failure. Nor does it run on the interpreter (`dp * dp`, `/` by a `dp`, `dot`), which may yield
 //!   between any two ops.
 //!
 //! A task in an abort program has none of these rules: it can't command an output (E0909 keeps
@@ -41,7 +41,8 @@ enum Forbidden {
     Wait,
     Action,
     Check,
-    Interpretive,
+    /// What runs on the interpreter, as messages name it.
+    Interpretive(&'static str),
 }
 
 /// Reports each abort job that doesn't outrank a job outside the abort programs (E0915), and
@@ -115,8 +116,8 @@ pub fn check_abort_jobs(
                         found.push((Forbidden::Check, stmt.span()));
                     } else if sleeps(stmt) && id == mir.jobs[job].start {
                         found.push((Forbidden::Wait, stmt.span()));
-                    } else if mir.bodies[id].interprets(stmt, types) {
-                        found.push((Forbidden::Interpretive, stmt.span()));
+                    } else if let Some(op) = mir.bodies[id].interprets(stmt, types) {
+                        found.push((Forbidden::Interpretive(op), stmt.span()));
                     }
                 }
                 // A wait is a state that sleeps, reported where the job's code enters it.
@@ -138,22 +139,22 @@ pub fn check_abort_jobs(
 fn forbidden_in_abort(forbidden: Forbidden, at: Span, job: &str, program: &str) -> Diagnostic {
     let (message, label, why) = match forbidden {
         Forbidden::Wait => (
-            "a wait in an abort program's job",
+            "a wait in an abort program's job".to_string(),
             "this sleeps",
             "it runs in one stretch, so it never sleeps while the outputs are unsafe",
         ),
         Forbidden::Action => (
-            "an action in an abort program's job",
+            "an action in an abort program's job".to_string(),
             "committed here",
             "a restart runs it again from its last save, so it may only repeat what's harmless to repeat",
         ),
         Forbidden::Check => (
-            "a check that can fail in an abort program's job",
+            "a check that can fail in an abort program's job".to_string(),
             "this can fail",
             "an abort while an abort program is selected keeps the selection, so the failure would leave the outputs unsafe",
         ),
-        Forbidden::Interpretive => (
-            "`dp * dp` in an abort program's job",
+        Forbidden::Interpretive(op) => (
+            format!("{op} in an abort program's job"),
             "this runs on the interpreter",
             "it runs in one stretch, and the interpreter may give way to another job between any two ops",
         ),
@@ -164,7 +165,7 @@ fn forbidden_in_abort(forbidden: Forbidden, at: Span, job: &str, program: &str) 
             Forbidden::Wait => "make the outputs safe at once, and wait after selecting the next program",
             Forbidden::Action => "make the outputs safe with absolute writes and repeatable outputs, which a restart can redo",
             Forbidden::Check => "use wrapping or saturating arithmetic, or types range analysis can prove",
-            Forbidden::Interpretive => "multiply by an `sp` (`b as sp<…>`)",
+            Forbidden::Interpretive(_) => "keep to `sp`s: `dp` times an `sp` doesn't run on the interpreter",
         })
 }
 

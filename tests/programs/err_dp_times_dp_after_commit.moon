@@ -1,8 +1,9 @@
 // The interpreter may yield between any two of its ops. So when another job can restart the
-// program, `dp * dp` can't run between a job's committed action and its save, nor in a sub called
-// there: the restart would resume the job from its last save and run the action again. Before
-// the action, or in the next state, it can.
+// program, interpreter code (`dp * dp`, `/` by a `dp`, `dot`) can't run between a job's
+// committed action and its save, nor in a sub called there: the restart would resume the job
+// from its last save and run the action again. Before the action, or in the next state, it can.
 // expect-error: error[E0922]: `dp * dp` after a committed action in `FIRE`
+// expect-error: error[E0922]: `/` by a `dp` after a committed action in `FIRE`
 // expect-error: error[E0922]: `dp * dp` after a committed action in `FIRE`
 job FIRE (priority: 5) {
     state start () {
@@ -10,6 +11,7 @@ job FIRE (priority: 5) {
         let before = a * a;
         commit pulse();
         let after = a * a;
+        let q = saturate(a / a);
         let s = square(x: a);
         goto next(x: a);
     }

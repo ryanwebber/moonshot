@@ -1,11 +1,12 @@
 // An abort program's job runs in one stretch and can't fail: no wait, no action and no check that
-// range analysis leaves in, and no `dp * dp`, which runs on the interpreter and may yield. A
+// range analysis leaves in, and no `dp * dp` or `/` by a `dp`, which run on the interpreter and may yield. A
 // `once` sub's action is reported where the job commits the call.
 // expect-error: error[E0916]: a check that can fail in an abort program's job
 // expect-error: error[E0916]: an action in an abort program's job
 // expect-error: error[E0916]: an action in an abort program's job
 // expect-error: error[E0916]: a wait in an abort program's job
 // expect-error: error[E0916]: `dp * dp` in an abort program's job
+// expect-error: error[E0916]: `/` by a `dp` in an abort program's job
 sub fire(n: int) once {
     commit {
         @asm CA (n);
@@ -32,6 +33,7 @@ job SAFING(priority: 30) {
     state settle (n: int) {
         let a: dp<B2> = 1.5;
         let b = a * a;
+        let c = saturate(a / a);
         goto wait(for: 1cs) then goto start;
     }
 }

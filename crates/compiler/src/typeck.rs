@@ -805,6 +805,7 @@ impl Checker<'_> {
             }
             ExprKind::Binary { op, mode, lhs, rhs } => self.sum(op, mode, *lhs, *rhs, span, hint.base()),
             ExprKind::Mul { lhs, rhs } => self.product(*lhs, *rhs, span),
+            ExprKind::Dot { lhs, rhs } => self.dot(*lhs, *rhs, span),
             ExprKind::Div { lhs, rhs, guard } => self.quotient(*lhs, *rhs, guard, span, hint.base()),
             ExprKind::Compare { op, lhs, rhs } => {
                 if let Some(none) = [&lhs, &rhs].into_iter().find(|side| matches!(side.kind, ExprKind::None)) {
@@ -1505,7 +1506,7 @@ impl Checker<'_> {
             let reported = self.error(
                 Diagnostic::error(Code::TypeMismatch, "`*` can't multiply two `vec`s", span, "two `vec`s")
                     .with_note("`*` multiplies a `vec` by a number, component by component")
-                    .with_help("multiply their components; `dot` and `cross` aren't supported yet"),
+                    .with_help("`dot(a, b)` is their dot product; for each component's product, multiply the components"),
             );
             return error_expr(reported, span);
         }
@@ -1525,6 +1526,46 @@ impl Checker<'_> {
         Expr {
             kind: ExprKind::Mul { lhs, rhs },
             ty: self.lanes_ty(Num::new(arith::Ty::dp(scale), unit), va || vb),
+            span,
+        }
+    }
+
+    /// `dot(a, b)` of two `vec`s: a `dp` at the sum of their scales, its unit theirs multiplied.
+    /// A `vec<sp>` is widened to a `vec<dp>`, as the interpreter's `DOT` takes them.
+    fn dot(&mut self, lhs: Expr, rhs: Expr, span: Span) -> Expr {
+        let lhs = self.value(lhs, Hint::Factor);
+        let rhs = self.value(rhs, Hint::Factor);
+        let [(a, va), (b, vb)] = match self.operand_nums(&lhs, &rhs, "dot") {
+            Ok(tys) => tys,
+            Err(reported) => return error_expr(reported, span),
+        };
+        if let Some(number) = [(&lhs, va), (&rhs, vb)].into_iter().find_map(|(e, v)| (!v).then_some(e.span)) {
+            let reported = self.error(
+                Diagnostic::error(Code::TypeMismatch, "`dot` takes two `vec`s", number, "a number")
+                    .with_help("multiply a `vec` by a number with `*`"),
+            );
+            return error_expr(reported, span);
+        }
+        let k = i64::from(a.repr.scale.exponent()) + i64::from(b.repr.scale.exponent());
+        let Some(scale) = scale_in_range(k) else {
+            let reported = self.error(scale_out_of_range(
+                format!("the dot product's scale, B{k}, is out of range"),
+                span,
+            ));
+            return error_expr(reported, span);
+        };
+        let Some(unit) = a.unit * b.unit else {
+            let reported = self.error(unit_too_large(span, a.unit, "times", b.unit));
+            return error_expr(reported, span);
+        };
+        let double = |this: &mut Self, e: Expr, n: Num| {
+            let to = this.lanes_ty(Num::new(arith::Ty::dp(n.repr.scale), n.unit), true);
+            if e.ty == to { e } else { this.widened(e, to) }
+        };
+        let (lhs, rhs) = (Box::new(double(self, lhs, a)), Box::new(double(self, rhs, b)));
+        Expr {
+            kind: ExprKind::Dot { lhs, rhs },
+            ty: self.lanes_ty(Num::new(arith::Ty::dp(scale), unit), false),
             span,
         }
     }
@@ -2144,6 +2185,11 @@ impl Checker<'_> {
             } => self.describe_at(operand, depth)?,
             ExprKind::Binary { op, lhs, rhs, .. } => format!("{} {} {}", side(lhs)?, op.symbol(), side(rhs)?),
             ExprKind::Mul { lhs, rhs } => format!("{} * {}", side(lhs)?, side(rhs)?),
+            ExprKind::Dot { lhs, rhs } => format!(
+                "dot({}, {})",
+                self.describe_at(lhs, depth + 1)?,
+                self.describe_at(rhs, depth + 1)?
+            ),
             ExprKind::Div { lhs, rhs, .. } => format!("{} / {}", side(lhs)?, side(rhs)?),
             ExprKind::Unary { op: UnOp::Neg, operand } => format!("-{}", side(operand)?),
             ExprKind::Call { callee, .. } => format!("{}(…)", self.name(self.fns[*callee].name)),

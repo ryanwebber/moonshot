@@ -10,7 +10,8 @@
 //
 // Each operation is the scalar one three times: basic instructions for sums and for anything
 // with an `sp` in it, and the interpreter for a `dp` times a `dp` (`DMP`) or divided by one
-// (`DDV`). Dot and cross products and lengths come with a later step.
+// (`DDV`). `dot(a, b)` is the dot product, a `dp` at the sum of their scales, from the
+// interpreter's `DOT`. Cross products and lengths come with a later step.
 
 type Position = vec<sp<B14, m>>;        // each component SCALED AT B14: +-16 km in whole metres
 type Velocity = vec<sp<B9, m/s>>;       // each SCALED AT B9
@@ -44,6 +45,12 @@ state main () {
     let mirrored = -r;
     if mirrored[2] != -280.0m {
         alarm(0o2);
+    }
+
+    // The velocity along a direction: B9 times B1 is B10, in m/s. Each product truncates.
+    let diagonal: vec<sp<B1>> = [0.5, 0.0, 0.5];
+    if dot(v, diagonal) != -20.0m/s {
+        alarm(0o4);
     }
 
     // A vector divided by a number, component by component.

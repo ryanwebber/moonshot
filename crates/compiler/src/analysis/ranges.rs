@@ -515,6 +515,43 @@ impl<'a> Analysis<'a> {
                 let products = corners(a, b).map(|(a, b)| i64::from(fixed(l_ty, a).product(fixed(r_ty, b)).units()));
                 Interval::of(products).expect("there are corners")
             }
+            // Each component is known by its type. DOT overflows if the first two products' sum
+            // does, or the whole sum: the check is proven only when neither can.
+            Rvalue::Dot { l, r } => {
+                let lane = |op: Operand| {
+                    let ty = match op {
+                        Operand::Slot(s) => self.ty(s),
+                        Operand::Part(p) => p.ty,
+                        Operand::Const(_) => unreachable!("the MIR verifier checked this is a vec"),
+                    };
+                    let Ty::Vec(lane) = self.types.get(ty) else {
+                        unreachable!("the MIR verifier checked this is a vec")
+                    };
+                    (
+                        self.types.get(lane).num().expect("a vec's lanes are numbers"),
+                        declared(self.types.get(lane)),
+                    )
+                };
+                let ((l_ty, a), (r_ty, b)) = (lane(l), lane(r));
+                let products = corners(a, b).map(|(a, b)| i64::from(fixed(l_ty, a).product(fixed(r_ty, b)).units()));
+                // A truncated product is within a unit of the exact one.
+                let product = Interval::of(products).expect("there are corners");
+                let product = Interval {
+                    lo: product.lo - 1,
+                    hi: product.hi + 1,
+                };
+                let times = |n: i64| Interval {
+                    lo: n * product.lo,
+                    hi: n * product.hi,
+                };
+                found(Check::Overflow, Guard::Checked, fits(times(2).hull(times(3)), repr()));
+                let sum = times(3);
+                Interval {
+                    lo: sum.lo - agc::interp::DOT_ERROR,
+                    hi: sum.hi + agc::interp::DOT_ERROR,
+                }
+                .clamped(full)
+            }
             Rvalue::Div { l, r, guard } => {
                 let (l_ty, r_ty) = (self.repr(l), self.repr(r));
                 let quotient = repr();
@@ -805,6 +842,7 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
     match *rv {
         Rvalue::Binary { mode, .. } => mode.guard().map(|g| (Check::Overflow, g)).into_iter().collect(),
         Rvalue::Div { guard, .. } => vec![(Check::DivideByZero, guard), (Check::Quotient, guard)],
+        Rvalue::Dot { .. } => vec![(Check::Overflow, Guard::Checked)],
         Rvalue::Convert { guard, .. } => guard.map(|g| (Check::Narrowing, g)).into_iter().collect(),
         Rvalue::Use(_) | Rvalue::Neg(_) | Rvalue::Abs(_) | Rvalue::Mul { .. } | Rvalue::Now | Rvalue::Global(_) => Vec::new(),
     }

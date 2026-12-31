@@ -142,7 +142,8 @@ impl<'a> Guards<'a> {
                     rhs: r2,
                 },
             ) => op == o2 && mode == m2 && same(lhs, l2) && same(rhs, r2),
-            (ExprKind::Mul { lhs, rhs }, ExprKind::Mul { lhs: l2, rhs: r2 }) => same(lhs, l2) && same(rhs, r2),
+            (ExprKind::Mul { lhs, rhs }, ExprKind::Mul { lhs: l2, rhs: r2 })
+            | (ExprKind::Dot { lhs, rhs }, ExprKind::Dot { lhs: l2, rhs: r2 }) => same(lhs, l2) && same(rhs, r2),
             (
                 ExprKind::Div { lhs, rhs, guard },
                 ExprKind::Div {
@@ -191,6 +192,7 @@ fn locals(e: &Expr, out: &mut Vec<LocalId>) {
         ExprKind::Call { args, .. } => args.iter().for_each(|a| locals(&a.value, out)),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Mul { lhs, rhs }
+        | ExprKind::Dot { lhs, rhs }
         | ExprKind::Div { lhs, rhs, .. }
         | ExprKind::Compare { lhs, rhs, .. }
         | ExprKind::Logic { lhs, rhs, .. } => {

@@ -791,11 +791,11 @@ impl Roots {
         for &id in &self.reached(Context::Interrupt).bodies {
             for b in mir.bodies[id].blocks.iter() {
                 for stmt in &b.stmts {
-                    if mir.bodies[id].interprets(stmt, types) {
+                    if let Some(op) = mir.bodies[id].interprets(stmt, types) {
                         diagnostics.emit(
                             Diagnostic::error(
                                 Code::InterpreterInInterrupt,
-                                "`dp * dp` in code a task reaches",
+                                format!("{op} in code a task reaches"),
                                 stmt.span(),
                                 format!(
                                     "this runs on the interpreter, and `{}` is reached from a task's `run`",
@@ -805,7 +805,7 @@ impl Roots {
                             .with_note(
                                 "a task runs in T3RUPT, inhibited, and the interpreter is the interrupted job's: it would use and switch away that job's state",
                             )
-                            .with_help("multiply by an `sp` (`b as sp<…>`), or compute the product in a job and publish it through a `var`"),
+                            .with_help("compute it in a job and publish it through a `var`; `dp` times an `sp` runs in a task"),
                         );
                     }
                     if let Stmt::Asm {
