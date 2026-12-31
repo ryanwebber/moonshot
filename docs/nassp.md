@@ -231,7 +231,7 @@ adds gap 5.
 | 12 | **Downlist**: ch34/35 words on DOWNRUPT, so NASSP's telemetry and the ground displays show our state. | runtime | 2 | no |
 | 13 | **FDAI needles**: attitude errors to 0174-0176 with ch12 bit 6. | stdlib | 1 | no |
 
-Total about 40-48 pieces; the P66 milestone is about 30. The landing-radar gap stays even with simple guidance: the state vector from PDI is off by thousands of feet in altitude, and only the LR corrects it. [I]
+Total about 40-48 pieces; the P66 milestone is about 25. The landing-radar gap stays even with simple guidance: the state vector from PDI is off by thousands of feet in altitude, and only the LR corrects it. [I]
 
 **Is GTS trim needed?** The DPS gimbal moves only on trim commands (DECA, ch12 bits 9-12). [V] Without
 them it stays where the scenario left it while the CoG moves as propellant burns, and the offset torque
