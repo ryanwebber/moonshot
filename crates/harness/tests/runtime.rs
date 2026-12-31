@@ -391,3 +391,73 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
     // Pinball's words are the rest of E7.
     assert_eq!(value("VERBREG"), "E7,1715");
 }
+
+/// yaAGC's alarm bits in channel 077.
+const RUPT_LOCK: u16 = 0o10;
+const NIGHT_WATCHMAN: u16 = 0o20;
+
+/// The margin `m` of the load check's alarm windows (docs/proposals/load.md 9.1): what the probes'
+/// sync to the scaler and their poll of channel 016 may add.
+const MARGIN_MS: f64 = 1.0;
+
+/// Runs `name` (rupt-lock or watchman), doing `action` `ms` past the first arrival at `sync`,
+/// and returns its restarts' alarms: `None` for a GOJAM, the channel 077 bits for an alarm.
+fn probe(name: &str, sync: &str, ms: f64, action: Action) -> Option<Vec<Option<u16>>> {
+    let when = When::Reached {
+        labels: vec![sync.to_string()],
+        hit: 1,
+        after: cycles(ms / 1000.0),
+    };
+    let script = Script::to_exit().max_seconds(3.0).at(when, action);
+    let observation = run(name, &script)?;
+    assert!(observation.exit.is_some(), "{observation:#?}");
+    Some(observation.restarts.iter().map(|restart| restart.alarm).collect())
+}
+
+const RELEASE: Action = Action::Inject { channel: 0o16, value: 1 };
+
+/// The Rupt Lock's window (load.md 9.1): from its set at phase 0400, 140 ms with no interrupt
+/// instruction trips it. A stretch released `m` short of that doesn't.
+#[test]
+fn the_rupt_lock_trips_on_140_ms_without_an_interrupt() {
+    let Some(under) = probe("rupt-lock", "RLSYNC", 140.0 - MARGIN_MS, RELEASE) else {
+        return;
+    };
+    assert_eq!(under, []);
+    let Some(over) = probe("rupt-lock", "RLSYNC", 140.0, RELEASE) else {
+        return;
+    };
+    assert_eq!(over, [Some(RUPT_LOCK)]);
+}
+
+/// A GOJAM in a stretch (load.md 9.1, check 1): it clears the pending interrupt, and interrupts
+/// come next at the restart's window, `restart.to_window` and at most 1 cs later. A stretch the
+/// check allows, `G = 100 ms` from the set and 2464 mct, cut at its end, doesn't trip the alarm.
+/// One cut 136 ms from the set does: the window's T3RUPT, which comes at a fixed scaler phase
+/// in this probe, is then past the check at 140 ms. (Here it flips between 134.5 and 135 ms.)
+#[test]
+fn a_gojam_in_a_stretch_leaves_the_rupt_lock_to_the_restart_window() {
+    let bound = 100.0 + 2464.0 * 1000.0 / harness::oracle::CYCLES_PER_SECOND;
+    let Some(cut) = probe("rupt-lock", "RLSYNC", bound, Action::Gojam) else {
+        return;
+    };
+    assert_eq!(cut, [None]);
+    let Some(late) = probe("rupt-lock", "RLSYNC", 136.0, Action::Gojam) else {
+        return;
+    };
+    assert_eq!(late, [None, Some(RUPT_LOCK)]);
+}
+
+/// The Night Watchman's window (load.md 9.2): from its set at phase 04000, 640 ms with no access
+/// to NEWJOB trips it, with interrupts running. A run released `m` short of that doesn't.
+#[test]
+fn the_night_watchman_trips_on_640_ms_without_newjob() {
+    let Some(under) = probe("watchman", "WMSYNC", 640.0 - MARGIN_MS, RELEASE) else {
+        return;
+    };
+    assert_eq!(under, []);
+    let Some(over) = probe("watchman", "WMSYNC", 640.0, RELEASE) else {
+        return;
+    };
+    assert_eq!(over, [Some(NIGHT_WATCHMAN)]);
+}

@@ -999,10 +999,14 @@ default `background: 0` that's the WCET. "Every stretch" means the runtime's too
    (8.1).
 
 E1009 reports the stretch or the handler, its bound and by how much it's over. It replaces 5a's
-rupt-lock warning. Its tests (11) include four yaAGC programs: a stretch just over check 1's bound,
-starting just before T5 comes due, which trips, and one just under it, which doesn't; and the
-GOJAM-cut pair, a stretch that a GOJAM cuts 29 ms after T5 comes due, which doesn't trip, and one
-cut just later, which does (select nit; round 3).
+rupt-lock warning. Its yaAGC probe, `tests/runtime/rupt-lock.agc` (commit 2c), syncs to the scaler
+so a stretch starts at the alarm's set, and the test ends it at an exact MCT
+(`runtime::the_rupt_lock_trips_on_140_ms_without_an_interrupt` and
+`a_gojam_in_a_stretch_leaves_the_rupt_lock_to_the_restart_window`). Released at 140 ms − m it
+doesn't trip, and at 140 ms it does. Cut by a GOJAM at check 1's bound, G + 2464 mct from the set
+(128.9 ms), it doesn't trip; cut at 136 ms, it does, as the restart window's T3RUPT comes after the
+check. The probe flips between 134.5 and 135 ms, so at this phase check 1's 1 cs for that T3RUPT
+holds about 6 ms of slack, and at the worst phase none (select nit; round 3).
 
 **What this finds.** Before 5's change: select_save, select_once and ex16_5 (5's table), and
 nothing else, as every other program's longest stretch is at most 2109 mct, under 2464. After it,
@@ -1049,7 +1053,10 @@ work across states, so a state entry comes at least every 640 ms (in a one-job p
 committed action), or let the job yield (a multi-job program yields at loop heads outside committed
 actions).
 
-E1010 names the run and the amount over. Its must-fail test is a one-job program whose one state
+E1010 names the run and the amount over. Its window is probed on yaAGC by
+`tests/runtime/watchman.agc` (`runtime::the_night_watchman_trips_on_640_ms_without_newjob`, commit
+2c): synced to the set at phase 04000, a run with interrupts on and no access to NEWJOB trips at
+640 ms and not at 640 ms − m. Its must-fail test is a one-job program whose one state
 runs a bounded loop of about 700 ms. On yaAGC that trips, and statically it fails E1010. Its
 passing twin, `watchman_split`, splits the loop across two states (`a → b → done`), and each entry
 gets the touch. This replaces semantics.md:1063's
@@ -1123,8 +1130,8 @@ pieces.
 | E1006 | each program's load ≤ its `load_limit`; `background < load_limit`; interrupt-level load < 100%; a select's `walk` bounded (5.5) | `err_overload` (13); `err_background_over_limit`; `err_interrupt_overload` (a 1 cs task whose run is over 1 cs) | `load_fits`, examples/load.moon; `select_once` (TOCK disarms itself, 6.1) |
 | E1007 | a job's response ≤ its `deadline` | `err_deadline` (blocked by a lower job's long run) "by N ms" | `deadline_met` |
 | E1008 | a periodic task's response ≤ its `every`; a declared-period job's ≤ its `period` | `err_task_overrun` "by N mct"; `err_period_overrun` | the task tests at their rates (12) |
-| E1009 | every stretch, the runtime's included, `G + S + to_window + 1cs + m < 140 ms`; the restart path; each handler run `< 140 ms − m`; a stretch into a restart (check 4); no `T5START` in `@asm` | `err_rupt_lock` "by N ms"; `err_rupt_lock_restart` (a long stretch ending in `restart`); `runtime/rupt-lock-over.agc` and `rupt-lock-gojam-late.agc` trip on yaAGC | `rupt_lock_margin`; `runtime/rupt-lock-under.agc` and `rupt-lock-gojam-cut.agc` don't trip |
-| E1010 | each job's `watch_run`, with interference, `< 640 ms − m` | `err_night_watchman` (one job, a 700 ms loop in one state) "by N ms", and its yaAGC twin that trips | `watchman_split` (the loop across two states); `slack_job` (gets its touch) |
+| E1009 | every stretch, the runtime's included, `G + S + to_window + 1cs + m < 140 ms`; the restart path; each handler run `< 140 ms − m`; a stretch into a restart (check 4); no `T5START` in `@asm` | `err_rupt_lock` "by N ms"; `err_rupt_lock_restart` (a long stretch ending in `restart`); `runtime/rupt-lock.agc` released at 140 ms, or cut by a GOJAM at 136 ms, trips on yaAGC | `rupt_lock_margin`; `runtime/rupt-lock.agc` released at 140 ms − m, or cut at check 1's bound, doesn't trip |
+| E1010 | each job's `watch_run`, with interference, `< 640 ms − m` | `err_night_watchman` (one job, a 700 ms loop in one state) "by N ms"; `runtime/watchman.agc` trips at 640 ms on yaAGC | `watchman_split` (the loop across two states); `slack_job` (gets its touch) |
 
 Every bound is strict: a check passes when its value is `<` the limit, and the limits above
 already take the margin. Every message gives the overrun as "over its X by N", with N in the unit
@@ -1309,7 +1316,7 @@ everything it needs.
 | Step | Commit | Why it's green |
 |---|---|---|
 | 1 | annotations in the grammar; `@budget` (E1001, E1002, with `TASKNEXT` at 4 steps); the header fields, stored; E1006's header half; `wait`'s `due` (16.1); semantics 1 and 12.2; diagnostics.md E1001, E1002 | budgets are opt-in, and no test has one yet |
-| 2 | the interface's interrupts, `idle`, `switch`, `restart`, `select_step` and counters, measured in costs.rs; the TC-trap verifier; the yaAGC probes of 9.1 and 9.2 (`rupt-lock-over/under.agc`, the GOJAM-cut pair `rupt-lock-gojam-cut/late.agc`, the watchman twin in `@asm`) | measurements and probes only; the verifier passes today's code |
+| 2 | the interface's interrupts, `idle`, `switch`, `restart`, `select_step` and counters, measured in costs.rs; the TC-trap verifier; the yaAGC probes of 9.1 and 9.2 (`tests/runtime/rupt-lock.agc`, released or cut by a GOJAM, and `watchman.agc`) | measurements and probes only; the verifier passes today's code |
 | 3 | the WCET fixes of 4 (own-root requests, `TASKNEXT`'s open `steps`, `Switch` pieces); `Timing` gains each job's longest run and the `for:` gap a `goto` records | bounds only fall; measured ≤ static holds |
 | 4 | the bounded select and the restart window (5); 5.6's tests (restart/select_steps, select_task_abort, select_twice, select_save's twin; select_idle; runtime/select-escalate.agc) and their `NEAR` labels; semantics 9.1 and 15's select text (16); docs/runtime.md; the jobs-proposal amendment; the two kb rewrites | the three select programs green, unedited; full sweep over the new steps |
 | 5 | `analysis::load`, all of it, as report findings, with 8.7's loop; the `Load:` section and `--json`; `watch_run` and the touch in yields.rs; the `expect-timing` header and the list of tests that take it (`task_staged`: E1006) and of programs whose fixpoint diverges; MAIN's `wait_until` programs moved into jobs; ex16_4's `period:`; the examples made to pass, and their quoted report output updated | nothing fails a build; the harness checks headers and that examples have no findings |
