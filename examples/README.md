@@ -63,3 +63,6 @@ cargo run -- report examples/control_flow.moon   # each state's and sub's worst-
   `goto $tests::fail(code: n)`, which the run reports, and what `// expect:` lines add.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
   together: time to the ground, the descent phase, and a bounded loop.
+- [p66.moon](p66.moon): a first P66 after Luminary's RODCOMP, in scalars: P64 hands over on a
+  ROD click in ATT HOLD, and every second the job moves the commanded rate by the clicks,
+  navigates from the PIPA, and commands the throttle; flown against a simulated LM.
