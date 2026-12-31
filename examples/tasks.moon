@@ -21,19 +21,24 @@
 // due at 0, 2 and 4 cs, since the timer runs whatever is due in order of due time, however late it runs them.
 // `main` waits until both are done, and checks.
 //
+// `@budget(12ms)` before `SAMPLE`'s `run` claims each run's WCET is at most 12 ms, and the build
+// fails (E1002) if it isn't. A run's WCET counts the runtime's calls too, at this program's sizes:
+// `TASKNEXT` putting the task back on its grid and `TASKAT` arming its timer are most of `SAMPLE`'s
+// 952 mct, against the 1024 its budget allows. `moonshot report` lists each task's WCET.
+//
 // `moonshot report examples/tasks.moon` shows the tasks' part of erasable on one line, since they
 // share one interrupt context: one workspace for the code they reach, whichever task reaches it,
 // beside each one's scheduler words (its timer entry and the words its requests take) and the
 // working copies of the `var`s they write.
 //
 //     Checks remaining: 2 (0 removed)
-//       examples/tasks.moon:51:29 in SAMPLE.run: overflow in `samples + 1` (alarm 03001)
+//       examples/tasks.moon:57:29 in SAMPLE.run: overflow in `samples + 1` (alarm 03001)
 //         it can be -16382..16384, and `int` holds -16383..16383
-//       examples/tasks.moon:67:43 in main: overflow in `now + 5cs` (alarm 03001)
+//       examples/tasks.moon:73:43 in main: overflow in `now + 5cs` (alarm 03001)
 //         it can be 5..268435460, and `dp<B28>` holds -268435455..268435455
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
-//         examples/tasks.moon:68:5 in main
+//         examples/tasks.moon:74:5 in main
 //     Erasable: 68 of 626 words, 78 before overlay (−13%): 16 in workspaces, 27 for the scheduler, 6 for vars and their working copies, 19 for tests
 //       MAIN: 27 words: 12 in workspaces (states 11 of 15, subs 4 of 4), 15 for the scheduler, 0 for working copies
 //       tasks (SAMPLE, MARK): 18 words: 4 in workspaces (runs 4 of 7), 11 for the scheduler, 3 for working copies
@@ -47,6 +52,7 @@ var samples: Count = 0;     // SAMPLE's
 var mark: Option<Count> = None;    // MARK's: `None` until it runs
 
 task SAMPLE (every: 2cs) {
+    @budget(12ms)
     sub run() {
         samples = saturate((samples + 1) as Count);
         if samples == 5 {

@@ -1,0 +1,81 @@
+error[E1001]: `count` is a `var`, and only a sub or a state has a budget
+  --> tests/programs/err_budget_place.moon:15:1
+   |
+15 | @budget(10ms)
+   | ^^^^^^^^^^^^^ not on a sub or a state
+   |
+   = help: put it before a sub or a state
+
+error[E1001]: `SLOW` is a job, and only a sub or a state has a budget
+  --> tests/programs/err_budget_place.moon:18:1
+   |
+18 | @budget(1ms)
+   | ^^^^^^^^^^^^ not on a sub or a state
+   |
+   = help: put it before a sub or a state
+
+error[E1001]: `start` has two budgets
+  --> tests/programs/err_budget_place.moon:21:5
+   |
+20 |     @budget(1ms)
+   |     ------------ the first
+21 |     @budget(2ms)
+   |     ^^^^^^^^^^^^ a second one
+
+error[E1001]: `TICK` is a task, and only a sub or a state has a budget
+  --> tests/programs/err_budget_place.moon:27:1
+   |
+27 | @budget(1cs)
+   | ^^^^^^^^^^^^ not on a sub or a state
+   |
+   = help: put it before the task's `sub run()`
+
+error[E1001]: unknown annotation `@deadline`
+  --> tests/programs/err_budget_place.moon:29:5
+   |
+29 |     @deadline(10cs)
+   |     ^^^^^^^^^ not an annotation
+   |
+   = help: the one annotation is `@budget`, before a sub or a state
+
+error[E1001]: a budget is one positive duration: this is zero
+  --> tests/programs/err_budget_place.moon:33:1
+   |
+33 | @budget(0mct)
+   | ^^^^^^^^^^^^^ not a budget
+   |
+   = help: write a literal in `mct`, `ms`, `cs` or `s`, such as `@budget(10ms)`
+
+error[E1001]: a budget is one positive duration: this isn't a duration
+  --> tests/programs/err_budget_place.moon:36:1
+   |
+36 | @budget(10m)
+   | ^^^^^^^^^^^^ not a budget
+   |
+   = help: write a literal in `mct`, `ms`, `cs` or `s`, such as `@budget(10ms)`
+
+error[E0209]: a budget is counted in thirds of an MCT, and this isn't a whole number of them
+  --> tests/programs/err_budget_place.moon:39:9
+   |
+39 | @budget(1.5mct)
+   |         ^^^^^^ not exact
+   |
+   = help: write `~` before it to round it down to a third
+
+error[E1001]: a budget is one positive duration: this isn't a literal
+  --> tests/programs/err_budget_place.moon:42:1
+   |
+42 | @budget(LIMIT)
+   | ^^^^^^^^^^^^^^ not a budget
+   |
+   = help: write a literal in `mct`, `ms`, `cs` or `s`, such as `@budget(10ms)`
+
+error[E1001]: a budget is one positive duration: this has 2 values
+  --> tests/programs/err_budget_place.moon:45:1
+   |
+45 | @budget(1ms, 2ms)
+   | ^^^^^^^^^^^^^^^^^ not a budget
+   |
+   = help: write a literal in `mct`, `ms`, `cs` or `s`, such as `@budget(10ms)`
+
+error: could not compile: 10 errors

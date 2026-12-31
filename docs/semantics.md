@@ -83,8 +83,8 @@ The whole list:
 Everything else is a name: intrinsics such as `saturate` and `clamp`, runtime functions such as
 `$clock::now`, and `Some` and `None`. `_` is the wildcard pattern in `match`.
 
-Annotations (`@budget`, `@deadline` and the rest, section 12.2) are written before the declaration
-they apply to.
+The one annotation, `@budget` (section 12.2), is written before the sub or state it applies to:
+`@budget(10ms)`.
 
 ## 2. Types and scaling
 
@@ -1522,7 +1522,7 @@ Static analysis answers "is there time?", with annotations for what the compiler
 
 | Annotation | On | Meaning |
 |---|---|---|
-| `@budget(t)` | task, verb, sub, state | WCET must be ≤ t (in `mct`, `ms` or `cs`); otherwise it's an error. On a state, it applies to each segment. |
+| `@budget(t)` | sub, state, a task's `sub run()` among them | each run of the sub, each segment of the state in every job's copy, and each run of the task has a WCET ≤ t, or it's an error (E1002), which lists the runtime's calls on the worst path. `t` is one literal duration in `mct`, `ms`, `cs` or `s`, counted in thirds of an MCT (1 mct is 3, 1 ms 256, 1 cs 2560): a fraction of a third needs a `~`, which rounds it down. The WCET includes the runtime's per-program terms (`dispatch` grows with the jobs, `TASKAT` with the timers), so adding a job or task can break a budget that held. A `run` without one has no budget: the load check and the task's response time still bound it. |
 | `@period(t)` | job | declares how often the job is activated, when the compiler can't work that out. A task's period is its `every` (section 8.2). |
 | `@deadline(t)` | job, state | each segment must finish within `t` of the job waking, including pre-emption by higher priorities |
 | `@load_limit(p)` | program | the total CPU load must be ≤ p |

@@ -337,6 +337,9 @@ pub struct Function {
     pub arm: Option<ArmOf>,
     /// Which of the runtime library's waits it is, if it's one.
     pub wait: Option<Wait>,
+    /// Its `@budget`, if it has one: the most each segment of the state, or each run of the sub,
+    /// may take (E1002).
+    pub budget: Option<Budget>,
     /// The block it's in, or that of the state it's an arm of. Nothing outside the block can
     /// name it.
     pub owner: Option<Owner>,
@@ -344,6 +347,17 @@ pub struct Function {
     pub body: Block,
     /// The function's name where it's defined.
     pub span: Span,
+}
+
+/// A `@budget(t)`: `t` in thirds of an MCT, where 1 mct is 3, 1 ms 256 and 1 cs 2560, so whole
+/// `mct`, `ms`, `cs` and `s` are exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    pub thirds: u64,
+    /// The annotation.
+    pub span: Span,
+    /// `t`, as written.
+    pub value: Span,
 }
 
 /// A wait from the runtime library (proposal state-exits, section 8): a state whose one parameter

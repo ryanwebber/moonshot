@@ -51,7 +51,7 @@ cargo run -- report examples/control_flow.moon   # each state's and sub's worst-
 - [tasks.moon](tasks.moon): tasks, which the timer runs when they're due: a periodic one armed
   with `$core::arm` that counts into a module-level `var` and disarms itself, a one-shot one
   scheduled with `$task::schedule_at` that stores an `Option`, the order they run in, the two
-  words a task's `var` can be, and the tasks' part of erasable.
+  words a task's `var` can be, a `@budget` on a run, and the tasks' part of erasable.
 - [programs.moon](programs.moon): programs, which jobs run together: P63 and P64 with a select
   between them, the engine as an output with one writer in each, and an abort into a `SAFE`
   program whose job shuts the engine down and selects `P00`; jobs of programs that never run

@@ -9,6 +9,7 @@
 //! stretch, from the instructions' and the runtime's costs.
 
 pub mod aborts;
+pub mod budgets;
 pub mod effects;
 pub mod ranges;
 pub mod roots;

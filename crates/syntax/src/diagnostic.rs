@@ -279,6 +279,13 @@ codes! {
     /// A module-level `var` over two words that a task stores to: a job's read of it could tear.
     TaskVarTooLong = "E0919",
 
+    // Timing: budgets, periods, deadlines and load (semantics 12.2).
+    /// An annotation that isn't `@budget` with one positive constant duration, once, on a sub or
+    /// a state.
+    BadAnnotation = "E1001",
+    /// A segment of a state, or a run of a sub or task, whose WCET is over its `@budget`.
+    OverBudget = "E1002",
+
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.
     CheckAlwaysFails = "W0002",

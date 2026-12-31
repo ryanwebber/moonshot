@@ -50,6 +50,7 @@ extern {
         "while" => Tok::While,
         "_" => Tok::Underscore,
         "@asm" => Tok::AtAsm,
+        "annotation" => Tok::Annotation(<&'input str>),
         "+" => Tok::Plus,
         "-" => Tok::Minus,
         "*" => Tok::Star,
@@ -87,8 +88,22 @@ pub Module: Module = {
     <items:Item*> => Module { items },
 }
 
+// An item and the annotations before it.
 Item: Item = {
+    <annotations:Annotation*> <item:BareItem> => Item { annotations, ..item },
+}
+
+Annotation: Annotation = {
+    <lo:@L> <name:"annotation"> <name_hi:@R> "(" <args:Comma<Expr>> ")" <hi:@R> => Annotation {
+        name: Ident { name: name.to_string(), span: Span::new(file, lo, name_hi) },
+        args,
+        span: Span::new(file, lo, hi),
+    },
+}
+
+BareItem: Item = {
     <lo:@L> "state" <name:Ident> "(" <params:Comma<Param>> ")" <clauses:StateClause*> <body:Block> <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: {
             let (mut requires, mut exits) = (Vec::new(), Vec::new());
             for clause in clauses {
@@ -102,42 +117,51 @@ Item: Item = {
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "sub" <name:Ident> "(" <params:Comma<Param>> ")" <effects:Ident*> <ret:("->" <TypeRef>)?> <body:Block> <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Sub { name, params, effects, ret, body },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "type" <name:Ident> "=" <ty:TypeRef> ";" <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Type { name, def: TypeDef::Alias(ty) },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "type" <name:Ident> "=" "{" <fields:Comma1<FieldDef>> "}" ";" <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Type { name, def: TypeDef::Record(fields) },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "const" <name:Ident> ":" <ty:TypeRef> "=" <value:Expr> ";" <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Const { name, ty, value },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "var" <name:Ident> ":" <ty:TypeRef> "=" <value:Expr> ";" <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Var { name, ty, value },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "enum" <name:Ident> "{" <first:Ident> <mut variants:("," <Ident>)*> ","? "}" <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Type { name, def: TypeDef::Enum({ variants.insert(0, first); variants }) },
         span: Span::new(file, lo, hi),
     },
     // The header is a call's argument list, so no space goes before its `(`.
     <lo:@L> "job" <name:Ident> "(" <header:Comma<Arg>> ")" "{" <items:Item*> "}" <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Job { name, header, items },
         span: Span::new(file, lo, hi),
     },
     // A task with nothing to say leaves its header out: `task STAMP {`.
     <lo:@L> "task" <name:Ident> <header:("(" <Comma<Arg>> ")")?> "{" <items:Item*> "}" <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Task { name, header: header.unwrap_or_default(), items },
         span: Span::new(file, lo, hi),
     },
     // A program's body lists its jobs and tasks, as an `enum`'s lists its variants, and may be
     // empty: `program P00(number: 0) {}`.
     <lo:@L> "program" <name:Ident> "(" <header:Comma<Arg>> ")" "{" <roots:Comma<Ident>> "}" <hi:@R> => Item {
+        annotations: Vec::new(),
         kind: ItemKind::Program { name, header, roots },
         span: Span::new(file, lo, hi),
     },

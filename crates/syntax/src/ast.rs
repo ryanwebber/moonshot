@@ -16,7 +16,20 @@ pub struct Module {
 
 #[derive(Debug, Clone)]
 pub struct Item {
+    /// The annotations written before it, in order: `@budget(10ms)`.
+    pub annotations: Vec<Annotation>,
     pub kind: ItemKind,
+    /// From its keyword, not its annotations.
+    pub span: Span,
+}
+
+/// `@budget(10ms)`: a name, and the values in its parentheses. `resolve` says which names there
+/// are, and where each can go.
+#[derive(Debug, Clone)]
+pub struct Annotation {
+    /// Without the `@`.
+    pub name: Ident,
+    pub args: Vec<Expr>,
     pub span: Span,
 }
 

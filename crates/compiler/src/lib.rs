@@ -566,7 +566,15 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     }
     // So does WCET: code it can't bound is the `@asm`'s it's in (E0306), or a compiler bug.
     match analysis::wcet::analyse(&lir, interface::interface(), options.wcet_mutation()) {
-        Ok(timing) => c.timing = Some(timing),
+        Ok(timing) => {
+            // A budget is a claim about the program as it flies: the checks `--verify-analyses`
+            // keeps and the words `--poison` writes aren't in it.
+            if !options.verify_analyses && !options.poison {
+                let hir = c.hir.as_ref().expect("lowered from HIR");
+                analysis::budgets::check(hir, mir, &lir, &timing, &c.sources, &c.interner, &mut c.diagnostics);
+            }
+            c.timing = Some(timing);
+        }
         Err(errors) => {
             let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
             if options.mutation().is_none() && options.wcet_mutation().is_none() {

@@ -115,6 +115,7 @@ pub fn resolve<'ast>(
     let mut fns = Vec::new();
     for (module, file) in files {
         for item in &file.ast.items {
+            cx.no_annotations(item);
             match &item.kind {
                 ast::ItemKind::Type { name, def } => cx.declare_type(module, name, def),
                 ast::ItemKind::Const { name, ty, value } => cx.declare_const(module, name, ty, value),
@@ -509,6 +510,7 @@ impl<'ast> Resolver<'_, 'ast> {
             _ => Effect::Repeatable,
         };
         let ret = if ret.is_some() { TyId::UNKNOWN } else { TyId::UNIT };
+        let budget = self.budget(item);
 
         let symbol = self.interner.intern(&name.name);
         self.fns.push(Function {
@@ -522,6 +524,7 @@ impl<'ast> Resolver<'_, 'ast> {
             exits: IndexVec::new(),
             arm: None,
             wait: None,
+            budget,
             owner,
             locals,
             body: hir::Block {
@@ -954,6 +957,7 @@ impl<'ast> Resolver<'_, 'ast> {
             ),
         };
         for item in items {
+            self.no_annotations(item);
             let what = match &item.kind {
                 ast::ItemKind::Sub { .. } => {
                     self.declare_in_block(module, owner, item, fns);
@@ -2561,6 +2565,150 @@ impl<'ast> Resolver<'_, 'ast> {
         ok.then(|| effect.map_or(Effect::Once, |(e, _)| e))
     }
 
+    /// The `@budget` before the sub or state `item`, if it has one (E1001 for any other
+    /// annotation, a second one, or a value that isn't a positive constant duration).
+    fn budget(&mut self, item: &ast::Item) -> Option<hir::Budget> {
+        let mut budget: Option<hir::Budget> = None;
+        for annotation in &item.annotations {
+            if annotation.name.name != "budget" {
+                self.unknown_annotation(annotation);
+                continue;
+            }
+            if let Some(earlier) = budget {
+                self.error(
+                    Diagnostic::error(
+                        Code::BadAnnotation,
+                        format!("`{}` has two budgets", item.name().name),
+                        annotation.span,
+                        "a second one",
+                    )
+                    .with_secondary(earlier.span, "the first"),
+                );
+                continue;
+            }
+            let Some(thirds) = self.budget_value(annotation) else {
+                continue;
+            };
+            let value = annotation.args[0].span;
+            budget = Some(hir::Budget {
+                thirds,
+                span: annotation.span,
+                value,
+            });
+        }
+        budget
+    }
+
+    /// The value of `@budget(t)` in thirds of an MCT, or `None` once it's reported.
+    fn budget_value(&mut self, annotation: &ast::Annotation) -> Option<u64> {
+        let bad = |what: &str| {
+            Diagnostic::error(
+                Code::BadAnnotation,
+                format!("a budget is one positive duration: {what}"),
+                annotation.span,
+                "not a budget",
+            )
+            .with_help("write a literal in `mct`, `ms`, `cs` or `s`, such as `@budget(10ms)`")
+        };
+        let [arg] = annotation.args.as_slice() else {
+            self.error(bad(&format!("this has {} values", annotation.args.len())));
+            return None;
+        };
+        let ast::ExprKind::Number(number) = &arg.kind else {
+            self.error(bad("this isn't a literal"));
+            return None;
+        };
+        let unit = match &number.unit {
+            Some(written) => unit_of(written, self.diagnostics).ok()?,
+            None => Unit::NONE,
+        };
+        // Thirds of an MCT: 3 a mct.
+        let Some(factor) = unit.factor_to(Unit::term("mct").expect("a unit")).and_then(|f| f.ratio()) else {
+            self.error(bad("this isn't a duration"));
+            return None;
+        };
+        let (num, den) = factor;
+        let ten = 10u128.checked_pow(number.value.frac_digits);
+        let exact = ten.and_then(|ten| {
+            let top = number.value.digits.checked_mul(num)?.checked_mul(3)?;
+            let bottom = den.checked_mul(ten)?;
+            Some((top / bottom, top % bottom == 0))
+        });
+        let Some((thirds, whole)) = exact else {
+            self.error(bad("this is too large"));
+            return None;
+        };
+        if !whole && !number.approx {
+            // Rounding down is the claim's safe side: a segment that fits it fits the budget.
+            self.error(
+                Diagnostic::error(
+                    Code::InexactLiteral,
+                    "a budget is counted in thirds of an MCT, and this isn't a whole number of them",
+                    arg.span,
+                    "not exact",
+                )
+                .with_help("write `~` before it to round it down to a third"),
+            );
+            return None;
+        }
+        match u64::try_from(thirds) {
+            Ok(0) => {
+                self.error(bad("this is zero"));
+                None
+            }
+            Ok(thirds) => Some(thirds),
+            Err(_) => {
+                self.error(bad("this is too large"));
+                None
+            }
+        }
+    }
+
+    /// E1001 for an annotation that names no annotation.
+    fn unknown_annotation(&mut self, annotation: &ast::Annotation) {
+        self.error(
+            Diagnostic::error(
+                Code::BadAnnotation,
+                format!("unknown annotation `@{}`", annotation.name.name),
+                annotation.name.span,
+                "not an annotation",
+            )
+            .with_help("the one annotation is `@budget`, before a sub or a state"),
+        );
+    }
+
+    /// E1001 for each annotation on `item`, which isn't a sub or a state.
+    fn no_annotations(&mut self, item: &ast::Item) {
+        let what = match item.kind {
+            ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => return,
+            ast::ItemKind::Type { .. } => "a type",
+            ast::ItemKind::Const { .. } => "a `const`",
+            ast::ItemKind::Var { .. } => "a `var`",
+            ast::ItemKind::Job { .. } => "a job",
+            ast::ItemKind::Task { .. } => "a task",
+            ast::ItemKind::Program { .. } => "a program",
+        };
+        for annotation in &item.annotations {
+            if annotation.name.name != "budget" {
+                self.unknown_annotation(annotation);
+                continue;
+            }
+            let help = match item.kind {
+                ast::ItemKind::Task { .. } => "put it before the task's `sub run()`",
+                _ => "put it before a sub or a state",
+            };
+            self.error(
+                Diagnostic::error(
+                    Code::BadAnnotation,
+                    format!("`{}` is {what}, and only a sub or a state has a budget", item.name().name),
+                    annotation.span,
+                    "not on a sub or a state",
+                )
+                .with_help(help),
+            );
+        }
+    }
+
     /// The effect a sub's signature declares: `once` if it says so (semantics 6.4). `once` is the
     /// only effect yet; later ones join the list, space-separated, in a fixed order.
     fn declared_effect(&mut self, effects: &[ast::Ident]) -> Effect {
@@ -3728,6 +3876,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 keeps_return: false,
             }),
             wait: None,
+            budget: None,
             owner: self.fns[caller].owner,
             locals,
             body: hir::Block { stmts: Vec::new(), end },

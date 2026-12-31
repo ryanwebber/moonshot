@@ -50,6 +50,8 @@ pub enum Tok<'input> {
     /// `_`, the wildcard pattern. A name that only starts with `_` is a name.
     Underscore,
     AtAsm,
+    /// `@budget`: an annotation on the item after it. It holds the name, without the `@`.
+    Annotation(&'input str),
 
     // Punctuation
     Plus,
@@ -140,6 +142,7 @@ impl fmt::Display for Tok<'_> {
             Tok::While => "while",
             Tok::Underscore => "_",
             Tok::AtAsm => "@asm",
+            Tok::Annotation(name) => return write!(f, "@{name}"),
             Tok::Plus => "+",
             Tok::Minus => "-",
             Tok::Star => "*",
@@ -310,18 +313,20 @@ impl<'input> Lexer<'input> {
             } else if c == '@' {
                 self.pos += 1;
                 self.eat_while(is_ident_continue);
-                if &self.text[start..self.pos] == "@asm" {
-                    self.push(start, Tok::AtAsm);
-                } else {
-                    self.diagnostics.emit(
-                        Diagnostic::error(
-                            Code::InvalidCharacter,
-                            format!("unknown attribute `{}`", &self.text[start..self.pos]),
-                            self.span(start),
-                            "not an attribute",
-                        )
-                        .with_help("the only attribute is `@asm`"),
-                    );
+                match &self.text[start + 1..self.pos] {
+                    "asm" => self.push(start, Tok::AtAsm),
+                    "" => {
+                        self.diagnostics.emit(
+                            Diagnostic::error(
+                                Code::InvalidCharacter,
+                                "unexpected character `@`",
+                                self.span(start),
+                                "not a token",
+                            )
+                            .with_help("an annotation is a name after the `@`: `@budget(10ms)`"),
+                        );
+                    }
+                    name => self.push(start, Tok::Annotation(name)),
                 }
             } else {
                 self.punctuation(start, c);
@@ -663,6 +668,27 @@ mod tests {
     }
 
     #[test]
+    fn annotations() {
+        assert_eq!(
+            tokens("@budget(10ms) sub"),
+            vec![
+                Tok::Annotation("budget"),
+                Tok::LParen,
+                Tok::Number(NumberTok {
+                    text: "10ms",
+                    value: Decimal {
+                        digits: 10,
+                        frac_digits: 0
+                    },
+                    unit: Some((2, "ms"))
+                }),
+                Tok::RParen,
+                Tok::Sub
+            ]
+        );
+    }
+
+    #[test]
     fn spans_are_byte_offsets() {
         let (tokens, _) = lex(FileId::new(0), "let é = 1;");
         let spans: Vec<(u32, u32)> = tokens.iter().map(|&(lo, _, hi)| (lo, hi)).collect();
@@ -671,7 +697,7 @@ mod tests {
 
     #[test]
     fn bad_characters_are_reported_and_skipped() {
-        let (tokens, diagnostics) = lex(FileId::new(0), "a # b ^ c @foo !");
+        let (tokens, diagnostics) = lex(FileId::new(0), "a # b ^ c @ !");
         let tokens: Vec<_> = tokens.into_iter().map(|(_, tok, _)| tok).collect();
         assert_eq!(tokens, vec![Tok::Ident("a"), Tok::Ident("b"), Tok::Ident("c")]);
         let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
@@ -680,7 +706,7 @@ mod tests {
             vec![
                 "unexpected character `#`",
                 "unexpected character `^`",
-                "unknown attribute `@foo`",
+                "unexpected character `@`",
                 "unexpected character `!`"
             ]
         );

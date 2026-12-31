@@ -1,0 +1,33 @@
+error[E1002]: task TICK's run: WCET 790 mct, over its budget of 5ms (426⅔ mct) by 363⅓ mct
+  --> tests/programs/err_budget.moon:13:9
+   |
+12 |     @budget(5ms)
+   |     ------------ its budget
+13 |     sub run() {
+   |         ^^^ WCET 790 mct
+   |
+   = note: its worst path calls the runtime, at this program's sizes: SAVE 47 mct, SWRETURN 37 mct, TASKAT 398 mct, TASKNEXT 250 mct
+   = help: make the code shorter, split it at a yield, or raise the budget
+
+error[E1002]: sub add: WCET 33 mct, over its budget of 10mct by 23 mct
+  --> tests/programs/err_budget.moon:19:5
+   |
+18 | @budget(10mct)
+   | -------------- its budget
+19 | sub add(a: Count, b: Count) -> Count {
+   |     ^^^ WCET 33 mct
+   |
+   = help: make the code shorter, split it at a yield, or raise the budget
+
+error[E1002]: job SLOW's state start, dispatched: WCET 753 mct, over its budget of 1ms (85⅓ mct) by 667⅔ mct
+  --> tests/programs/err_budget.moon:25:11
+   |
+24 |     @budget(1ms)
+   |     ------------ its budget
+25 |     state start () {
+   |           ^^^^^ WCET 753 mct
+   |
+   = note: its worst path calls the runtime, at this program's sizes: AGREE 20 mct, CHANG1 56 mct, CLOCKNOW 7 mct, OWNWORD 21 mct ×2, SAVE 47 mct, SWRETURN 37 mct, dispatch 218 mct ×2
+   = help: make the code shorter, split it at a yield, or raise the budget
+
+error: could not compile: 3 errors
