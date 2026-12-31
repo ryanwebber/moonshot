@@ -1400,6 +1400,7 @@ impl Builder<'_> {
             ExprKind::Error(_) => unreachable!("HIR with errors doesn't reach MIR"),
         };
         // Arithmetic on a `vec` is on each component: a copy, or a read of a `var`, is of the whole.
+        // So a `vec<dp>` times a `dp` truncates each component (DMP), where VXSC would round them.
         match self.types.get(e.ty) {
             Ty::Vec(c) if !matches!(rv, Rvalue::Use(_) | Rvalue::Global(_)) => self.per_component(dst, c, &rv, span),
             _ => self.push(Stmt::Assign { dst, rv, span }),

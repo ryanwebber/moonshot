@@ -332,7 +332,7 @@ S and D below stand for single and double precision. "Basic" means ordinary AGC 
 | S `/` D, D `/` D | `dp`, scaled the same way: within a few units of its last bit of the exact quotient (`agc::interp::DDV_ERROR`) | `DDV`. Interp. |
 | `-a`, `abs(a)` | the same type | `CS`, or `CCS`-based. Can't overflow. Basic. |
 | `a < b` and the other comparisons | `bool`. The operands must have the same unit. `−0` and `+0` compare equal. | basic |
-| element by element on a `vec`: `a + b`, `a - b`, `-v`, `v * s`, `v / s` | as for the scalar operation, per component | three of the scalar's: basic, or interp for a `dp * dp` or a `/` by a `dp` |
+| element by element on a `vec`: `a + b`, `a - b`, `-v`, `v * s`, `v / s` | as for the scalar operation, per component: a `vec<dp>` times a `dp` truncates each component, as `DMP` does | three of the scalar's: basic, or interp for a `dp * dp` or a `/` by a `dp` |
 | `mat`: the same, and `m * v` | as for `*`, at B(a+b), plus 2 for `m * v` (three terms summed) | Interp |
 | `dot(a, b)` | B(a+b), as the interpreter's `DOT` gives it: three products summed with no shift. Checked: an overflow (the interpreter's OVFIND) raises the overflow alarm. | Interp |
 | `cross(a, b)` | B(a+b+1): two products differenced | Interp |
