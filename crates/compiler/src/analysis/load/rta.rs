@@ -249,9 +249,6 @@ impl Check<'_> {
                 limit: item.limit,
             })
             .collect();
-        for r in &of {
-            self.miss(r);
-        }
         Responses {
             blocking,
             busy: last_sets,
@@ -261,6 +258,13 @@ impl Check<'_> {
     }
 
     /// E1007 or E1008 for a response over its limit or with no bound.
+    /// E1007 and E1008 for each response over its limit or with no bound.
+    pub(super) fn misses(&mut self, responses: &Responses) {
+        for r in &responses.of {
+            self.miss(r);
+        }
+    }
+
     /// A response with no bound after an E1006 or E1003 isn't reported again: that's its cause,
     /// or the first thing to fix (8.7).
     fn miss(&mut self, r: &Response) {

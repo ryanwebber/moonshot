@@ -5,13 +5,15 @@
 //! its starts, from its requesters' rates, and its wakes, from its sleeps' least gaps. Each
 //! start can bring one wake of its own (the first wake after a start comes as little as 1 cs
 //! short), so a job with starts `S` and a least gap `d` is released `2S + 1/d` times a cs at
-//! most. Every release pays two switches. That's simpler than load.md 6.6's cycle ratio, and
-//! looser, and sound: an activation is never longer than the longest one from its kind of
+//! most. Every release pays two switches, the first carrying the dispatch into it, which its
+//! activation counts too and the share counts once. That's simpler than load.md 6.6's cycle
+//! ratio, and looser, and sound: an activation is never longer than the longest one from its kind of
 //! release, and two releases of a job are never closer than its least gap, but for the wake a
 //! start brings.
 //!
-//! A task's share is its run, T3RUPT's way in for it and T3RUPT itself, times its rate: its
-//! `every`, plus its arms'. The interrupts and the counters take their own share; a program's
+//! A task's share is its run, at the `TASKNEXT` steps its response gives it (load.md 8.4),
+//! T3RUPT's way in for it and T3RUPT itself, times its rate: its `every`, plus its arms'. The
+//! interrupts and the counters take their own share; a program's
 //! `background` is the rest.
 //!
 //! What this can't bound is a finding: an untimed sleep or starts with no rate, and no `period:`
@@ -26,7 +28,7 @@ use crate::{
     analysis::{
         ranges::Facts,
         roots::{Context, Roots, Writer},
-        wcet::{SegmentKind, Timing},
+        wcet::{STEPS, SegmentKind, Timing},
     },
     hir::{Hir, JobId, Request, TaskId},
     interface::{Interface, Rupt},
@@ -171,11 +173,24 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
     c.sleeps(facts);
     c.slack = (0..lir.jobs.len()).map(|j| c.is_slack(j)).collect();
     let mut loads: Vec<RootLoad> = (0..lir.jobs.len()).map(|j| c.job(j, interface)).collect();
-    loads.extend((0..lir.tasks.len()).map(|t| c.task(t, interface)));
+    loads.extend((0..lir.tasks.len()).map(|t| c.task(t, interface, STEPS)));
     let interrupts = interrupts(interface);
-    let programs = c.programs(&loads, interrupts);
-    let sets: Vec<(Vec<usize>, u16)> = programs.iter().map(|p| (p.roots.clone(), p.background)).collect();
+    // The program sets first, for the responses; then each task's load at the `TASKNEXT` steps
+    // they give it (8.4), and the programs' loads with those.
+    let found = c.findings.len();
+    let sets: Vec<(Vec<usize>, u16)> = c
+        .programs(&loads, interrupts)
+        .iter()
+        .map(|p| (p.roots.clone(), p.background))
+        .collect();
+    c.findings.truncate(found);
     let responses = c.responses(interface, &sets);
+    let nj = lir.jobs.len();
+    for t in 0..lir.tasks.len() {
+        loads[nj + t] = c.task(t, interface, u64::from(responses.steps[t]));
+    }
+    let programs = c.programs(&loads, interrupts);
+    c.misses(&responses);
     Load {
         roots: loads,
         programs,
@@ -643,13 +658,16 @@ impl Check<'_> {
             };
         };
         let wakes = self.wakes(j, starts);
-        // A switch without the select walk, which comes once a select (`walks`).
+        // A switch without the select walk, which comes once a select (`walks`). The switch into
+        // a release carries its dispatch, so its activation's own isn't counted again.
+        let dispatch = self.timing.dispatch.1.get();
+        let (own_start, own_wake) = (start.get().saturating_sub(dispatch), wake.get().saturating_sub(dispatch));
         let switches = thirds(2 * (self.timing.switch.get() - self.timing.walk.get()));
         let t3 = interface.handler(Rupt::T3);
         let woken = thirds(self.timing.at(&t3.cost).get() + self.timing.at(&interface.per_due().wake).get());
         let selects = f64::from(self.burst(&self.roots.reached(Context::Job(j)).bodies, |m| m.select));
         let walks = thirds(self.timing.walk.get()) * selects * (starts + wakes);
-        let work = (thirds(start.get()) + switches) * starts + (thirds(wake.get()) + switches) * wakes + walks;
+        let work = (thirds(own_start) + switches) * starts + (thirds(own_wake) + switches) * wakes + walks;
         let interrupt = woken * wakes / CS;
         let how = match self.gaps[j] {
             Some(g) => format!("{} mct a start, {} mct a wake, every {g} cs", start.get(), wake.get()),
@@ -664,14 +682,15 @@ impl Check<'_> {
         }
     }
 
-    fn task(&mut self, t: usize, interface: &Interface) -> RootLoad {
+    /// Task `t`'s load, with `TASKNEXT` taking `steps` steps a run.
+    fn task(&mut self, t: usize, interface: &Interface, steps: u64) -> RootLoad {
         let task = &self.lir.tasks[t];
         let run = self
             .timing
             .segments
             .iter()
             .find(|s| s.kind == SegmentKind::Task(task.row))
-            .map_or(0, |s| s.wcet.get());
+            .map_or(0, |s| s.wcet_at(steps).get());
         let t3 = interface.handler(Rupt::T3);
         let each = run + self.timing.at(&t3.cost).get() + self.timing.at(&interface.per_due().task).get();
         let rate = self.task_rate(t);

@@ -50,11 +50,14 @@ fn by_hand(c: &Compilation, job: &str, starts: f64, sites: f64, gap: Option<f64>
     let (lir, timing) = (c.lir().unwrap(), c.timing().unwrap());
     let j = lir.jobs.iter().position(|j| c.interner.get(j.name) == job).expect("a job");
     let a = timing.activations[j];
+    // Two switches a release, the first carrying the dispatch its activation counts.
     let switches = 2.0 * (timing.switch.get() - timing.walk.get()) as f64;
+    let dispatch = timing.dispatch.1.get() as f64;
     let wakes = sites * starts + gap.map_or(0.0, |g| 1.0 / g);
     let i = crate::interface::interface();
     let t3 = timing.at(&i.handler(crate::interface::Rupt::T3).cost).get() + timing.at(&i.per_due().wake).get();
-    let mct = (a.start.unwrap().get() as f64 + switches) * starts + (a.wake.unwrap().get() as f64 + switches + t3 as f64) * wakes;
+    let mct = ((a.start.unwrap().get() as f64 - dispatch).max(0.0) + switches) * starts
+        + ((a.wake.unwrap().get() as f64 - dispatch).max(0.0) + switches + t3 as f64) * wakes;
     mct * 3.0 / 2560.0
 }
 
@@ -118,7 +121,10 @@ fn a_task_s_starts_come_at_its_rate_and_bring_a_wake_each() {
         .iter()
         .find(|s| s.kind == crate::analysis::wcet::SegmentKind::Task(lir.tasks[0].row))
         .unwrap();
-    let each = run.wcet.get() + timing.at(&i.handler(crate::interface::Rupt::T3).cost).get() + timing.at(&i.per_due().task).get();
+    // At the `TASKNEXT` steps its response gives it: one, as it's within its `every`.
+    assert_eq!(c.load().unwrap().responses.steps, [1]);
+    let each =
+        run.wcet_at(1).get() + timing.at(&i.handler(crate::interface::Rupt::T3).cost).get() + timing.at(&i.per_due().task).get();
     assert!((share(&c, "KICK") - each as f64 * 3.0 / 2560.0 / 20.0).abs() < 1e-9);
     // P00 runs MAIN and DSKY; P10 KICK and WORKER with them.
     let load = c.load().unwrap();
