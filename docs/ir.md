@@ -733,10 +733,12 @@ layout, never MIR.
   live block saves: per state and root, one list in site order (`lower::exit_tables`) is both the
   table's rows and the numbers, a site's number its place in it, as `Const::Site`'s words. Roots
   release an arm on the same rule (and only through a live exit, so a state that never takes its
-  exit has its sites numbered and no arms). `lower::verify_exits` checks the tables from the
-  emitted code alone: the numbers are what the save routines write into `$site`, one each from 0,
-  and an exit of 2 or more numbered sites has a table whose row `n` is the save of the `goto`
-  into the arm of the site numbered `n`, one of fewer none. With one, the exit is that site's
+  exit has its sites numbered and no arms). `lower::verify_exits` checks the tables against the
+  emitted code, not `exit_tables` (from MIR it takes only what each label's block ends in, the
+  arms, the `$site` parameters and which blocks are live): the numbers are what the save routines
+  write into `$site`, one each from 0; and a live exit of 2 or more numbered sites is lowered,
+  with a table `INDEX`ed by its state's `$site` whose row `n` is the save of the `goto` into the
+  arm of the site numbered `n`, one of fewer none. With one, the exit is that site's
   `goto`. With more, it's one dispatch, `INHINT; TC OWNWORD; INDEX $site; CAF TABLE; TC
   SAVE; TC OWNWORD; TCF RESUMEGO` (the rows after the calls are `Data`), and `TABLE` is a `Cadr`
   of each site's save routine. `INDEX` adds the site to the `CAF`, so `SAVE` runs that site's

@@ -479,7 +479,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     c.yields = Some(yields);
     let Ok(mut lir) = lowered else { return };
     verified(|| lir.verify());
-    verified(|| lower::verify_exits(&lir, mir));
+    verified(|| lower::verify_exits(&lir, mir, c.facts.as_ref().expect("analysed")));
     if options.poison {
         verify::overlay::poison(&mut lir);
         verified(|| lir.verify());

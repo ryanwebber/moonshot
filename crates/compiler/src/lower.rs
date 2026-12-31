@@ -249,15 +249,18 @@ fn exit_tables(mir: &Mir, facts: &Facts, instance_of: &Instances) -> HashMap<(Co
     tables
 }
 
-/// Checks each exit's dispatch against the numbers the emitted code writes, from the LIR alone
-/// and not from [`exit_tables`]: a `goto … then`'s save routine writes its site's number into
-/// the state's `$site` (a `CAF` of the constant, then an `XCH` or `TS` of the slot). In each
-/// context, each site of a state must get one number and the numbers must be 0 up; an exit of
-/// the state with 2 or more numbered sites dispatches through a table with a row for each, row
-/// `n` the save routine of the `goto` into the arm of the site numbered `n`, and one with fewer
-/// has no table. Each arm a context compiles is of a site it numbers. (A state that never takes
-/// its exit numbers sites with no arm: no exit dispatches on them.) A failure is a compiler bug.
-pub(crate) fn verify_exits(lir: &Lir, mir: &Mir) -> Vec<VerifyError> {
+/// Checks each exit's dispatch against the numbers the emitted code writes, not against
+/// [`exit_tables`]: it reads the LIR's code, and from MIR only which block each label is, the
+/// terminators' states, arms and `$site` parameters, and which blocks analysis found live. A
+/// `goto … then`'s save routine writes its site's number into the state's `$site` (a `CAF` of
+/// the constant, then an `XCH` or `TS` of the slot). In each context, each site of a state must
+/// get one number and the numbers must be 0 up; a live exit of the state with 2 or more numbered
+/// sites is lowered, as a dispatch through a table with a row for each, `INDEX`ed by the state's
+/// `$site`, row `n` the save routine of the `goto` into the arm of the site numbered `n`; one
+/// with fewer has no table. Each arm a context compiles is of a site it numbers. (A state that
+/// never takes its exit numbers sites with no arm: no exit dispatches on them.) A failure is a
+/// compiler bug.
+pub(crate) fn verify_exits(lir: &Lir, mir: &Mir, facts: &Facts) -> Vec<VerifyError> {
     let mut errors = Vec::new();
     // The number each site's saves write, by context and state.
     let mut numbers: HashMap<(lir::Context, BodyId), HashMap<SiteIdx, u16>> = HashMap::new();
@@ -367,7 +370,8 @@ pub(crate) fn verify_exits(lir: &Lir, mir: &Mir) -> Vec<VerifyError> {
             errors.push(fail(format!("an arm of {} of {}, which no save numbers", of.site, of.state)));
         }
         // An exit's code starts at its block's label, or at its checkpoint when it dispatches
-        // through a table. One with a single site may have neither, but then has no table.
+        // through a table. One of fewer than 2 sites may have neither, as its label goes when
+        // nothing jumps to it; one of more that is live must have its table's.
         for (block, b) in mir_body.blocks.iter_enumerated() {
             let Terminator::Exit { state, .. } = b.term else { continue };
             let emitted = [Label::Block(whose, block), Label::Checkpoint(whose, block)];
@@ -376,6 +380,12 @@ pub(crate) fn verify_exits(lir: &Lir, mir: &Mir) -> Vec<VerifyError> {
                 .iter()
                 .any(|item| matches!(item, Item::Label(label) if emitted.contains(label)))
             {
+                let numbered = numbers.get(&(body.context, state)).map_or(0, HashMap::len);
+                if numbered > 1 && facts.live(body.body, block) {
+                    errors.push(fail(format!(
+                        "the exit of {block} is live and {numbered} sites are numbered, but it isn't lowered"
+                    )));
+                }
                 continue;
             }
             let Some(sites) = by_number.get(&(body.context, state)) else {
@@ -403,6 +413,24 @@ pub(crate) fn verify_exits(lir: &Lir, mir: &Mir) -> Vec<VerifyError> {
                 }
                 (Some(rows), _) => rows,
             };
+            let (index, rows) = rows;
+            let site = mir.bodies[state].saved_params().last();
+            let indexes_site = match index {
+                Operand::Slot(SlotRef {
+                    instance,
+                    slot: FrameSlot::Mir(slot),
+                    word: 0,
+                }) => {
+                    let of = &lir.instances[instance];
+                    of.body == state && of.context == body.context && Some(slot) == site
+                }
+                _ => false,
+            };
+            if !indexes_site {
+                errors.push(fail(format!(
+                    "the exit of {block} indexes its table by {index:?}, not {state}'s $site"
+                )));
+            }
             if rows.len() != sites.len() {
                 errors.push(fail(format!(
                     "the exit of {block} has {} rows, but {} sites are numbered",
@@ -429,12 +457,12 @@ pub(crate) fn verify_exits(lir: &Lir, mir: &Mir) -> Vec<VerifyError> {
     errors
 }
 
-/// The rows of the table the exit whose checkpoint is `at` dispatches through, if it has one:
-/// the checkpoint's `INHINT`, `TC OWNWORD` and row, then `INDEX` of the site and `CAF` of the
-/// table's label, and the `CADR`s at that label.
-fn exit_rows(items: &[Item], at: Label) -> Option<Vec<Label>> {
+/// The table the exit whose checkpoint is `at` dispatches through, if it has one: what it's
+/// `INDEX`ed by and its rows. That's the checkpoint's `INHINT`, `TC OWNWORD` and row, then
+/// `INDEX` of the site and `CAF` of the table's label, and the `CADR`s at that label.
+fn exit_rows(items: &[Item], at: Label) -> Option<(Operand, Vec<Label>)> {
     let start = items.iter().position(|item| *item == Item::Label(at))?;
-    let table = match items.get(start + 1..start + 6)? {
+    let (index, table) = match items.get(start + 1..start + 6)? {
         [
             Item::Insn { op: Op::Inhint, .. },
             Item::Insn {
@@ -443,25 +471,28 @@ fn exit_rows(items: &[Item], at: Label) -> Option<Vec<Label>> {
                 ..
             },
             Item::Data(_),
-            Item::Insn { op: Op::Index, .. },
+            Item::Insn {
+                op: Op::Index,
+                operand: index,
+                ..
+            },
             Item::Insn {
                 op: Op::Caf,
                 operand: Operand::Label(table),
                 ..
             },
-        ] => *table,
+        ] => (index.clone(), *table),
         _ => return None,
     };
     let rows = items.iter().position(|item| *item == Item::Label(table))? + 1;
-    Some(
-        items[rows..]
-            .iter()
-            .map_while(|item| match item {
-                Item::Cadr(row) => Some(*row),
-                _ => None,
-            })
-            .collect(),
-    )
+    let rows = items[rows..]
+        .iter()
+        .map_while(|item| match item {
+            Item::Cadr(row) => Some(*row),
+            _ => None,
+        })
+        .collect();
+    Some((index, rows))
 }
 
 /// The program table, in row order: each program's number, its `abort`'s row, and the rows of

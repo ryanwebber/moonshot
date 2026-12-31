@@ -1557,7 +1557,7 @@ fn exits_break(what: &str, f: impl FnOnce(&mut Lir, InstanceId, &[usize], &[(Ins
     let mut c = two_sites();
     let mut lir = c.lir.take().unwrap();
     let mir = c.mir.as_ref().unwrap();
-    assert_eq!(crate::lower::verify_exits(&lir, mir), []);
+    assert_eq!(crate::lower::verify_exits(&lir, mir, c.facts.as_ref().unwrap()), []);
     let hold = lir
         .instances
         .iter_enumerated()
@@ -1599,7 +1599,7 @@ fn exits_break(what: &str, f: impl FnOnce(&mut Lir, InstanceId, &[usize], &[(Ins
         .collect();
     assert_eq!(writes.len(), 2, "a number a site");
     f(&mut lir, hold, &rows, &writes);
-    let errors = crate::lower::verify_exits(&lir, mir);
+    let errors = crate::lower::verify_exits(&lir, mir, c.facts.as_ref().unwrap());
     assert!(
         errors.iter().any(|e| e.what.contains(what)),
         "expected {what}, got {errors:#?}"
@@ -1625,6 +1625,41 @@ fn lir_an_exits_rows_are_its_numbered_sites() {
             .position(|item| matches!(item, Item::Insn { op: agc::Op::Index, .. }))
             .unwrap();
         items.remove(at);
+    });
+}
+
+#[test]
+fn lir_an_exit_indexes_its_table_by_site() {
+    // The table indexed by another of hold's words: its first parameter.
+    exits_break("indexes its table by", |lir, hold, _, _| {
+        let items = &mut lir.instances[hold].items;
+        let Some(Item::Insn {
+            op: agc::Op::Index,
+            operand: Operand::Slot(SlotRef { slot, .. }),
+            ..
+        }) = items
+            .iter_mut()
+            .find(|item| matches!(item, Item::Insn { op: agc::Op::Index, .. }))
+        else {
+            panic!("hold's exit indexes a slot")
+        };
+        *slot = FrameSlot::Mir(mir::SlotId::new(0));
+    });
+}
+
+#[test]
+fn lir_a_live_exit_is_lowered() {
+    // Hold's exit dropped: neither its block's label nor its checkpoint is in the code.
+    exits_break("but it isn't lowered", |lir, hold, _, _| {
+        let items = &mut lir.instances[hold].items;
+        let at = items
+            .iter()
+            .position(|item| matches!(item, Item::Insn { op: agc::Op::Index, .. }))
+            .unwrap();
+        let Item::Label(Label::Checkpoint(_, exit)) = items[at - 4] else {
+            panic!("hold's exit dispatches from its checkpoint")
+        };
+        items.retain(|item| !matches!(item, Item::Label(Label::Block(_, b) | Label::Checkpoint(_, b)) if *b == exit));
     });
 }
 
