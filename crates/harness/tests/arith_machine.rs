@@ -43,6 +43,8 @@ enum Instruction {
     Ddv,
     /// The interpreter's `DOT`, on any words in MPAC's vector and at ADDRWD.
     Dot,
+    /// The interpreter's `VXV`, on any words in MPAC's vector and at ADDRWD.
+    Vxv,
 }
 
 impl Instruction {
@@ -52,6 +54,7 @@ impl Instruction {
             Instruction::Dmp => 70,
             Instruction::Ddv => 34,
             Instruction::Dot => 24,
+            Instruction::Vxv => 16,
             _ => MAX_CASES,
         }
     }
@@ -110,6 +113,11 @@ fn ddv() {
 #[test]
 fn dot() {
     check(Instruction::Dot);
+}
+
+#[test]
+fn vxv() {
+    check(Instruction::Vxv);
 }
 
 /// A program under construction: code in fixed bank 02, constants in bank 03, erasables for the
@@ -410,6 +418,60 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
                 program.expect(copy, word, &format!("{case} [{i}]"));
             }
         }
+        Instruction::Vxv => {
+            if program.routines.is_empty() {
+                // VXV, with the routines it calls. DANZIG, the interpreter's next-op dispatch,
+                // returns to the case instead.
+                program.routines = luminary_routine("DMPSUB", "TC\tQ");
+                program.routines.push_str(&luminary_routine("VXV", "TCF\tENDVXV"));
+                program.routines.push_str(&luminary_routine("ENDVXV", "TCF\tDANZIG"));
+                program.routines.push_str(&luminary_routine("OVERFLWZ", "TCF\tSETOVF2"));
+                program.routines.push_str("SETOVF2\t\tTS\tOVFIND\n\t\tTC\tQ\n");
+                program.routines.push_str("DANZIG\t\tINDEX\tVXVRET\n\t\tTCF\t0\n");
+                program.erasable.insert_str(
+                    0,
+                    "A\t\t=\t0\nL\t\t=\t1\nQ\t\t=\t2\nMPAC\t\tERASE\t+6\nMPTEMP\t\tERASE\nADDRWD\t\tERASE\n\
+                     BUF\t\tERASE\t+2\nVBUF\t\tERASE\t+5\nVXVRET\t\tERASE\nOVFIND\t\tERASE\n",
+                );
+                // OVERFLOW's table: POSMAX, LIMITS (NEG1/2), BIT15.
+                program.constants.insert_str(
+                    0,
+                    "POSMAX\t\tOCT\t37777\nLIMITS\t\tOCT\t57777\nBIT15\t\tOCT\t40000\nTWO\t\tOCT\t2\n\
+                     THREE\t\tOCT\t3\nFIVE\t\tOCT\t5\n",
+                );
+                program.constant_words += 6;
+            }
+            let (m, k) = (cross_vector(rng), cross_vector(rng));
+            let case = format!("[{}] VXV [{}]", m.map(octal).join(" "), k.map(octal).join(" "));
+            for (c, at) in m.iter().zip(["MPAC", "MPAC +3", "MPAC +5"]) {
+                let km = program.double_constant(*c);
+                program.extended("DCA", &km);
+                program.op("DXCH", at);
+            }
+            let kk = program.double_constant(k[0]);
+            program.double_constant(k[1]);
+            program.double_constant(k[2]);
+            let back = program.label('R');
+            program.constant_words += 2;
+            let address = program.label('K');
+            writeln!(program.constants, "{address}\t\tADRES\t{kk}\n\t\tADRES\t{back}").unwrap();
+            program.op("CAF", &address);
+            program.op("TS", "ADDRWD");
+            program.op("CAF", &format!("{address} +1"));
+            program.op("TS", "VXVRET");
+            program.op("CA", "ZERO");
+            program.op("TS", "OVFIND");
+            program.op("TCF", "VXV");
+            program.code.push_str(&back);
+            let cross = interp::vxv(m, k);
+            let froms = ["MPAC", "MPAC +1", "MPAC +2", "MPAC +3", "MPAC +4", "MPAC +5", "MPAC +6", "OVFIND"];
+            for (i, (from, word)) in froms.into_iter().zip(cross.mpac.into_iter().chain([cross.ovfind])).enumerate() {
+                let copy = program.erasable();
+                program.op("CA", from);
+                program.op("TS", &copy);
+                program.expect(copy, word, &format!("{case} [{i}]"));
+            }
+        }
         Instruction::Ddv => {
             if program.routines.is_empty() {
                 // The divide, with the routines it calls. DANZIG, the interpreter's next-op
@@ -491,6 +553,20 @@ fn vector(rng: &mut Rng) -> [DoubleWord; 3] {
         if big {
             let size = (1i64 << 27) + rng.below(1 << 27) as i64;
             agreeing(if negative { -size } else { size })
+        } else {
+            double(rng)
+        }
+    })
+}
+
+/// A vector for `VXV`: any words, or components between a half and one of any signs, so the
+/// differences overflow often.
+fn cross_vector(rng: &mut Rng) -> [DoubleWord; 3] {
+    let big = rng.one_in(2);
+    std::array::from_fn(|_| {
+        if big {
+            let size = (1i64 << 27) + rng.below(1 << 27) as i64;
+            agreeing(if rng.one_in(2) { -size } else { size })
         } else {
             double(rng)
         }

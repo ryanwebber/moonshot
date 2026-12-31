@@ -126,11 +126,12 @@ fn ads(a: Register, k: &mut Word) -> Register {
     sum
 }
 
-/// `OVERFLOW` (INTERP:848-862) for a `dp` (L = 0), with A ±1 from the `TS` that overflowed.
+/// `OVERFLOW` (INTERP:848-862) for the `dp` at `mpac[at]` (L = `at`: 0, or 3 and 5 from
+/// `OVERFLWY` and `OVERFLWZ`), with A ±1 from the `TS` or `DAS` that overflowed.
 /// It adds the overflow's sign times 1 (2^14 to MPAC+1 and POSMAX to MPAC, with the carry
 /// between them), which takes a total that wrapped back to the true sum ∓1, and sets OVFIND, to
 /// ±1, only if that addition overflows in turn.
-fn overflow(a: Register, mpac: &mut [Word; 3]) -> Option<Word> {
+fn overflow(a: Register, mpac: &mut [Word], at: usize) -> Option<Word> {
     // INDEX A; CS LIMITS: CS BIT15 (POSMAX) for +1, CS POSMAX (NEGMAX) for −1; TS BUF.
     let positive = a.bits() == 1;
     let limit = machine::cs(Word::from_bits(if positive { 0o40000 } else { 0o37777 }));
@@ -138,11 +139,11 @@ fn overflow(a: Register, mpac: &mut [Word; 3]) -> Option<Word> {
     // AUG A: the limit one further from zero, which overflows A.
     let a = machine::add(limit, Register::from_bits(if positive { 1 } else { 0o177776 }));
     // ADS MPAC+1; TS 7, which skips CAF ZERO when the sum overflowed, keeping its carry in A.
-    let ts = machine::ts(ads(a, &mut mpac[1]));
+    let ts = machine::ts(ads(a, &mut mpac[at + 1]));
     let a = if ts.skips { ts.a } else { Register::ZERO };
     // AD BUF; ADS MPAC; TS 7: an overflow here skips to SETOVF2, which sets OVFIND.
     let a = machine::ad(a, buf);
-    let ts = machine::ts(ads(a, &mut mpac[0]));
+    let ts = machine::ts(ads(a, &mut mpac[at]));
     ts.skips.then(|| ts.a.corrected())
 }
 
@@ -187,7 +188,7 @@ pub fn dot(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Dot {
     let ts = machine::ts(machine::ad(machine::ad(das.a, mpac[0]), buf[0]));
     mpac[0] = ts.stored;
     if ts.skips
-        && let Some(set) = overflow(ts.a, &mut mpac)
+        && let Some(set) = overflow(ts.a, &mut mpac, 0)
     {
         ovfind = set;
     }
@@ -195,6 +196,74 @@ pub fn dot(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Dot {
         mpac: Triple(mpac),
         ovfind,
     }
+}
+
+/// What `VXV` leaves: the vector in MPAC (x in MPAC, +1, with a third word in MPAC+2, y in
+/// MPAC+3, +4 and z in MPAC+5, +6), and OVFIND, from +0: ±1 if it set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Cross {
+    pub mpac: [Word; 7],
+    pub ovfind: Word,
+}
+
+impl Cross {
+    /// Whether it set OVFIND.
+    #[must_use]
+    pub fn overflow(self) -> bool {
+        self.ovfind != Word::PLUS_ZERO
+    }
+
+    /// Component `i`, as MPAC holds it.
+    #[must_use]
+    pub fn component(self, i: usize) -> DoubleWord {
+        let at = [0, 3, 5][i];
+        DoubleWord {
+            hi: self.mpac[at],
+            lo: self.mpac[at + 1],
+        }
+    }
+}
+
+/// `VXV` (INTERP:1283-1333): the vector `m` in MPAC crossed with the vector `k`, `m × k`, from
+/// six `DMPSUB`s, each component the difference of two truncated products, made in the order z,
+/// y, x. A component's difference that overflows goes to `OVERFLOW`, as `DOT`'s total does.
+#[must_use]
+pub fn vxv(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Cross {
+    let mut ovfind = Word::PLUS_ZERO;
+    let mut mpac = [m[0].hi, m[0].lo, Word::PLUS_ZERO, m[1].hi, m[1].lo, m[2].hi, m[2].lo];
+    let upper = |t: Triple| DoubleWord { hi: t.0[0], lo: t.0[1] };
+    let neg = |d: DoubleWord| DoubleWord {
+        hi: machine::negate(d.hi),
+        lo: machine::negate(d.lo),
+    };
+    // A difference into mpac[at], +1 with DAS, through OVERFLWY, OVERFLWZ or OVERFLOW.
+    let mut das_at = |mpac: &mut [Word; 7], addend: DoubleWord, at: usize| {
+        let das = machine::das(machine::dca(addend), DoubleWord { hi: mpac[at], lo: mpac[at + 1] });
+        (mpac[at], mpac[at + 1]) = (das.stored.hi, das.stored.lo);
+        if das.a != Register::ZERO
+            && let Some(set) = overflow(das.a, mpac, at)
+        {
+            ovfind = set;
+        }
+    };
+    // m3·x1, kept in VBUF+2; −m2·x1 into MPAC+5; −m3·x2 in VBUF+4; m1·x2 added to MPAC+5: z.
+    let m3x1 = upper(dmp(m[2], k[0]));
+    mpac[5..7].copy_from_slice(&{
+        let t = upper(dmp(neg(m[1]), k[0]));
+        [t.hi, t.lo]
+    });
+    let neg_m3x2 = upper(dmp(neg(m[2]), k[1]));
+    let m1x2 = upper(dmp(m[0], k[1]));
+    das_at(&mut mpac, m1x2, 5);
+    // −m1·x3 added to m3·x1 in MPAC+3: y.
+    let neg_m1x3 = upper(dmp(neg(m[0]), k[2]));
+    (mpac[3], mpac[4]) = (m3x1.hi, m3x1.lo);
+    das_at(&mut mpac, neg_m1x3, 3);
+    // m2·x3, its triple in MPAC, and −m3·x2 added: x.
+    let t = dmp(m[1], k[2]);
+    mpac[..3].copy_from_slice(&t.0);
+    das_at(&mut mpac, neg_m3x2, 0);
+    Cross { mpac, ovfind }
 }
 
 /// What `DDV` leaves: MPAC's three words, and whether it set OVFIND.
@@ -353,6 +422,10 @@ pub const DDV_ERROR: i64 = 8;
 /// truncated toward zero. Sampled at most 1; the bound allows one for the triples' dropped words
 /// and one for the sum's.
 pub const DOT_ERROR: i64 = 2;
+
+/// How far a `VXV` component can be from the exact difference of its products, in units of its
+/// last bit: each of the two products truncates toward zero, by less than a unit.
+pub const CROSS_ERROR: i64 = 2;
 
 /// `DDV` (INTERP:1385-1396, 1809-2083): the `dp` in MPAC, MPAC+1 divided by the `dp`
 /// `divisor`, MPAC+2 being what lies below the dividend.
@@ -671,6 +744,61 @@ mod tests {
             worst = worst.max(short.abs());
         }
         assert!(overflows > 1000 && worst <= DOT_ERROR.into());
+    }
+
+    /// VXV of vectors with agreeing words: OVFIND is set when, and only when, a component's exact
+    /// value is out of range (to within the products' truncation), and each component it leaves
+    /// otherwise is within `CROSS_ERROR` units of the exact one.
+    #[test]
+    fn vxv_sets_ovfind_when_a_component_is_out_of_range_and_is_close_otherwise() {
+        let mut seed = 0x2545_f491_u64;
+        let mut next = |below: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 3) as i64 % below
+        };
+        let max = (1i64 << 28) - 1;
+        let (mut worst, mut overflows) = (0, 0);
+        for i in 0..300_000 {
+            let mut component = || {
+                let size = match i % 3 {
+                    0 => next(max + 1),
+                    1 => max - next(1 << 27),
+                    _ => {
+                        let bits = next(28) + 1;
+                        next(1 << bits).min(max)
+                    }
+                };
+                if next(2) == 0 { size } else { -size }
+            };
+            let (m, k): (Vec<i64>, Vec<i64>) = (0..3).map(|_| (component(), component())).unzip();
+            let got = vxv(
+                std::array::from_fn(|c| dp(m[c] as i32)),
+                std::array::from_fn(|c| dp(k[c] as i32)),
+            );
+            let product = |a: usize, b: usize| i128::from(m[a]) * i128::from(k[b]);
+            let exact: Vec<i128> = [(1, 2), (2, 0), (0, 1)]
+                .iter()
+                .map(|&(a, b)| (product(a, b) - product(b, a)) / (1 << 28))
+                .collect();
+            let limit = i128::from(max);
+            let slack = i128::from(CROSS_ERROR);
+            if exact.iter().any(|e| e.abs() > limit + slack) {
+                overflows += 1;
+                assert!(got.overflow(), "{m:?} x {k:?}: {exact:?} out of range but no OVFIND");
+                continue;
+            }
+            if got.overflow() {
+                assert!(exact.iter().any(|e| e.abs() >= limit - slack), "{m:?} x {k:?}: {exact:?} fits but OVFIND");
+                continue;
+            }
+            for (c, e) in exact.iter().enumerate() {
+                let q = i128::from(value(got.component(c)));
+                worst = worst.max((e - q).abs());
+            }
+        }
+        assert!(overflows > 1000 && worst <= CROSS_ERROR.into(), "{overflows} overflows, worst {worst}");
     }
 
     /// DDV's quotient of agreeing words, as DLOAD leaves them, against the exact one truncated
