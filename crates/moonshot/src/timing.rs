@@ -595,8 +595,8 @@ mod tests {
     use super::*;
 
     /// `main`'s entry to `exit_with`'s `TC EXIT` is one piece: `CAF; TS; TC` 5, `test`'s `EXTEND
-    /// QXCH; CAF; TS; CAF; XCH; EXTEND QXCH; RETURN` 16, `CAE; XCH; CAE; XCH; TC` 9 and
-    /// `exit_with`'s `EXTEND QXCH; CAE; XCH` 7.
+    /// QXCH; CAF; TS; CAF; XCH; EXTEND QXCH; RETURN` 16, `CAE; XCH; TC` 5 (`exit_with` reads its `value` by
+    /// reference, in `main`'s temporary) and `exit_with`'s `EXTEND QXCH; CAE; XCH` 7.
     const PROGRAM: &str = "
 state main () {
     $tests::exit_with(value: test());
@@ -607,7 +607,7 @@ sub test() -> int {
     return 5678;
 }
 ";
-    const PIECE: u64 = 37;
+    const PIECE: u64 = 33;
 
     fn compiled() -> Compilation {
         crate::compile_source(

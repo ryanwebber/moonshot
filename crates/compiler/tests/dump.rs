@@ -133,7 +133,7 @@ fn lir() {
     assert_eq!(
         dump(Stage::Lir),
         indoc! {"
-            i0: state main  // body0, frame: 3 words, every instruction once: 25 MCT
+            i0: state main  // body0, frame: 3 words, every instruction once: 17 MCT
               i0:
                 CAF k0
                 XCH i0.s0
@@ -141,21 +141,17 @@ fn lir() {
                 AD k1
                 ; fits
                 TS i0.s2
-                CAE i0.s2
-                XCH i1.s0
                 TC i1
                 CAE i1.rv
                 XCH i0.s1
-                CAE i0.s1
-                XCH i2.s0
                 TC i2
               i0.bb0.checkpoint:
                 TCF ENDOFJOB
-            i1: sub twice  // body1, frame: 4 words, every instruction once: 23 MCT
+            i1: sub twice  // body1, frame: 3 words, every instruction once: 23 MCT
               i1:
                 EXTEND QXCH i1.ra
-                CAE i1.s0
-                AD i1.s0
+                CAE i0.s2
+                AD i0.s2
                 TS i1.s1
                 TCF i1.l0
                 TC LIMIT
@@ -167,10 +163,10 @@ fn lir() {
                 XCH i1.rv
                 EXTEND QXCH i1.ra
                 RETURN
-            i2: sub $tests::exit_with  // body2, frame: 2 words, every instruction once: 13 MCT
+            i2: sub $tests::exit_with  // body2, frame: 1 words, every instruction once: 13 MCT
               i2:
                 EXTEND QXCH i2.ra
-                CAE i2.s0
+                CAE i0.s1
                 XCH ASSRTVAL
                 TC EXIT
                 EXTEND QXCH i2.ra
@@ -229,7 +225,7 @@ fn assembly() {
             JCOUNT		ERASE
             SLOT0001	ERASE	+5D		# MAIN'S SLOT
 
-            FRAMES		ERASE	+6D		# EVERY WORKSPACE: 7 WORDS
+            FRAMES		ERASE	+5D		# EVERY WORKSPACE: 6 WORDS
 
             # WORKSPACE :: STATE main (main.moon:1:7)
             		# LOCAL 'a': FRAMES +0
@@ -239,12 +235,12 @@ fn assembly() {
             # WORKSPACE :: SUB twice (main.moon:7:5)
             		# RETURN ADDRESS: FRAMES +3
             		# RETURN VALUE: FRAMES +4
-            		# PARAMETER 'n': FRAMES +5
-            		# TEMPORARY: FRAMES +6
+            		# PARAMETER 'n', READ IN PLACE
+            		# TEMPORARY: FRAMES +5
 
             # WORKSPACE :: SUB $tests::exit_with (<stdlib>/tests.moon:1:5)
             		# RETURN ADDRESS: FRAMES +3
-            		# PARAMETER 'value': FRAMES +4
+            		# PARAMETER 'value', READ IN PLACE
 
             # WORKSPACE :: STATE MAIN.start (<stdlib>/job.moon:8:11)
 
@@ -284,13 +280,9 @@ fn assembly() {
             		CAE	FRAMES +0
             		AD	BIT2
             		TS	FRAMES +2
-            		CAE	FRAMES +2
-            		XCH	FRAMES +5
             		TC	F0000001
             		CAE	FRAMES +4
             		XCH	FRAMES +1
-            		CAE	FRAMES +1
-            		XCH	FRAMES +4
             		TC	F0000002
             		# done;
             M0000001	EQUALS
@@ -330,19 +322,19 @@ fn assembly() {
             F0000001	EXTEND
             		QXCH	FRAMES +3
             		# return n + n;
-            		CAE	FRAMES +5
-            		AD	FRAMES +5
-            		TS	FRAMES +6
+            		CAE	FRAMES +2
+            		AD	FRAMES +2
+            		TS	FRAMES +5
             		TCF	L0000000
             M0000002	EQUALS
             		TC	LIMIT
             M0000003	EQUALS
-            		XCH	FRAMES +6
+            		XCH	FRAMES +5
             M0000004	EQUALS
             		TC	CHKFAIL
             		OCT	03001
             M0000005	EQUALS
-            L0000000	CAE	FRAMES +6
+            L0000000	CAE	FRAMES +5
             		XCH	FRAMES +4
             		EXTEND
             		QXCH	FRAMES +3
@@ -353,7 +345,7 @@ fn assembly() {
             F0000002	EXTEND
             		QXCH	FRAMES +3
             		# @asm(effect: repeatable) CAE (value);
-            		CAE	FRAMES +4
+            		CAE	FRAMES +1
             		# @asm(effect: repeatable) XCH ASSRTVAL;
             		XCH	ASSRTVAL
             		# @asm(effect: repeatable) TC EXIT;

@@ -324,6 +324,7 @@ job A(priority: 12) {
 
     state hold (t: int) {
         $tests::set_raw(slot: 0, value: twice(x: t));
+        $tests::set_raw(slot: 2, value: twice(x: 1));
         goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
     }
 }
@@ -335,6 +336,7 @@ job B(priority: 12) {
 
     state hold (t: int) {
         $tests::set_raw(slot: 1, value: twice(x: t));
+        $tests::set_raw(slot: 3, value: twice(x: 1));
         goto wait(for: 1cs) then goto hold(t: wrap(t + 1));
     }
 }
@@ -363,6 +365,82 @@ fn jobs_that_run_together_share_only_what_no_switch_keeps() {
         words(&c, "A.hold").is_disjoint(&words(&c, "B.hold")),
         "A's and B's `t` share a word"
     );
+}
+
+const SPANS: &str = "
+state main () {
+    $tests::set_raw(slot: 0, value: f(n: 3));
+    done;
+}
+
+sub f(n: int) -> int {
+    let a: int = wrap(n + 1);
+    $tests::set_raw(slot: 1, value: a);
+    let b: int = wrap(n + 2);
+    return b;
+}
+";
+
+#[test]
+fn a_sub_s_temporaries_share_where_their_uses_don_t_meet() {
+    let c = compiled(SPANS, None);
+    let frame = c.lir().unwrap().instances[instance(&c, "f")].frame.words();
+    assert!(words(&c, "f").len() < frame as usize, "f's {frame} words share none");
+    assert!(c.overlay_errors().is_empty());
+}
+
+#[test]
+fn a_sub_with_a_loop_keeps_its_temporaries_apart() {
+    let c = compiled(
+        "
+state main () {
+    $tests::set_raw(slot: 0, value: f(n: 3));
+    done;
+}
+
+sub f(n: int) -> int {
+    var s: int = 0;
+    for i in 1..3 {
+        let a: int = wrap(n + i);
+        s = wrap(s + a);
+    }
+    return s;
+}
+",
+        None,
+    );
+    let frame = c.lir().unwrap().instances[instance(&c, "f")].frame.words();
+    assert_eq!(words(&c, "f").len(), frame as usize);
+}
+
+#[test]
+fn a_sub_reads_by_reference_the_one_place_every_call_passes() {
+    let c = compiled(
+        "
+type P = { a: int, b: int };
+
+state main () {
+    let p = P { a: 1, b: 2 };
+    $tests::set_raw(slot: 0, value: once(p: p));
+    $tests::set_raw(slot: 1, value: twice(p: p));
+    $tests::set_raw(slot: 2, value: twice(p: P { a: 3, b: 4 }));
+    done;
+}
+
+sub once(p: P) -> int {
+    return wrap(p.a + p.b);
+}
+
+sub twice(p: P) -> int {
+    return wrap(p.a - p.b);
+}
+",
+        None,
+    );
+    let lir = c.lir().unwrap();
+    let param = |name: &str| lir.instances[instance(&c, name)].frame.slots[SlotId::new(0)].words;
+    assert_eq!(param("once"), 0, "once copies its argument in");
+    assert_eq!(param("twice"), 2, "twice reads one of two places");
 }
 
 /// Each mutation's layout, which the verifier must refuse.
@@ -487,5 +565,21 @@ state main () {
 ",
         Mutation::TemporaryOverTemporary,
         "i0.s1 is written while i0.s0 is live",
+    );
+    refused(
+        "
+state main () {
+    $tests::set_raw(slot: 0, value: f(n: 3));
+    done;
+}
+
+sub f(n: int) -> int {
+    let a: int = wrap(n + 1);
+    let b: int = wrap(n + 2);
+    return wrap(a + b);
+}
+",
+        Mutation::TemporaryOverTemporary,
+        "i1.s2 is written while i1.s1 is live",
     );
 }

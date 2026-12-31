@@ -881,13 +881,13 @@ fn each_undercount_fails_a_program_where_pinned() {
     // Under `MOONSHOT_SWEEP=full` the unpoisoned run comes first, and fails as the fourth says,
     // where that differs.
     let cases = [
-        // `CAF; TS` ×2 (poison), `CAF; XCH; CAE; AD; TS; CAE; XCH; TC` 23, then `exit_with`'s
-        // `EXTEND QXCH; CAE; XCH` 7 to its `TC EXIT`: three `CAE`s.
+        // `CAF; TS` ×2 (poison), `CAF; XCH; CAE; AD; TS; TC` 19, then `exit_with`'s
+        // `EXTEND QXCH; CAE; XCH` 7 to its `TC EXIT`: two `CAE`s (`value` is read by reference).
         (
             Wcet::CaeCostsOne,
             "addition",
-            "timing: piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 30 > static 27",
-            Some("timing: piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 22 > static 19"),
+            "timing: piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 26 > static 24",
+            Some("timing: piece main i0 (start) → $tests::exit_with i1+3 (EXIT call): measured 18 > static 16"),
         ),
         // Every loop's head is a mark, so its rounds are pieces each within its bound; only the
         // segment sums them. Its bound less the dispatch: 889 − 158, less 8 × 19, 69, 19, 5 × 19
@@ -895,16 +895,16 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::NoLoopMultiplier,
             "for_loop",
-            "timing: segment job MAIN, state main, dispatched: measured 681 > static 363",
-            Some("timing: segment job MAIN, state main, dispatched: measured 649 > static 331"),
+            "timing: segment job MAIN, state main, dispatched: measured 677 > static 363",
+            Some("timing: segment job MAIN, state main, dispatched: measured 645 > static 331"),
         ),
-        // `CAF; TS; TC` 5, `test`'s 16, `CAE; XCH; CAE; XCH; TC` 9 and `exit_with`'s 7: 37, less the
-        // subs' 23.
+        // `CAF; TS; TC` 5, `test`'s 16, `CAE; XCH; TC` 5 and `exit_with`'s 7: 33, less the subs'
+        // 23.
         (
             Wcet::NoSubCode,
             "function_call",
-            "timing: piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 37 > static 14",
-            Some("timing: piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 29 > static 10"),
+            "timing: piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 33 > static 10",
+            Some("timing: piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured 25 > static 6"),
         ),
         // From TESTW5's `LIMIT` back, through TESTW6's `EXTEND MP k6; EXTEND BZF i0.l10`, which
         // falls through, to the `TC LIMIT` at `i0.l9`.

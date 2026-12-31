@@ -17,9 +17,9 @@
 //
 //     Timing (MCT; 1 MCT = 11.72 µs):
 //       job MAIN
-//         state main, dispatched          3183 mct (37.3 ms)  dispatch 194 + 8 + 9 × 19 + 143 + ALARM 49 + 40 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 145 + 49 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
+//         state main, dispatched          3039 mct (35.6 ms)  dispatch 194 + 8 + 9 × 19 + 143 + ALARM 49 + 32 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 137 + 41 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
 //         state MAIN.start, dispatched     329 mct (3.86 ms)  dispatch 194 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2
-//       sub isqrt                         4428 mct (51.9 ms)  26 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 257 + 12 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
+//       sub isqrt                         4292 mct (50.3 ms)  18 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 249 + 12 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
 //       sub newton_step                    222 mct (2.60 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 18
 //       sub rate_limit                      25 mct (0.293 ms)  25
 //       sub $tests::exit_with                8 mct (0.094 ms)  8

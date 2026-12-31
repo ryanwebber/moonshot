@@ -19,13 +19,13 @@ error[E1002]: sub add: WCET 33 mct, over its budget of 10mct by 23 mct
    |
    = help: make the code shorter, split it at a yield, or raise the budget
 
-error[E1002]: job SLOW's state start, dispatched: WCET 831 mct, over its budget of 1ms (85⅓ mct) by 745⅔ mct
+error[E1002]: job SLOW's state start, dispatched: WCET 827 mct, over its budget of 1ms (85⅓ mct) by 741⅔ mct
   --> tests/programs/err_budget.moon:25:11
    |
 24 |     @budget(1ms)
    |     ------------ its budget
 25 |     state start () {
-   |           ^^^^^ WCET 831 mct
+   |           ^^^^^ WCET 827 mct
    |
    = note: its worst path calls the runtime, at this program's sizes: AGREE 20 mct, CHANG1 62 mct, CLOCKNOW 7 mct, OWNWORD 21 mct ×2, SAVE 47 mct, SWRETURN 37 mct, dispatch 254 mct ×2
    = help: make the code shorter, split it at a yield, or raise the budget

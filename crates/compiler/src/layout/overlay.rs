@@ -1,11 +1,14 @@
 //! The overlay allocator (proposal memory, 4.2): gives the workspace parts of one context offsets
 //! that share words where its rules say no two of them can hold a value at once. It works from the
-//! bodies' names and the call graph, not from liveness: the overlay verifier
-//! (crate::verify::overlay) works out liveness itself and checks the result.
+//! bodies' names, the call graph and, within a sub, where each slot's uses fall, not from
+//! liveness: the overlay verifier (crate::verify::overlay) works out liveness itself and checks
+//! the result.
 //!
 //! Within a context, two parts interfere, and get words of their own, when:
 //! - they are of one body: a state's parameters are restart-live through its body and its saves,
-//!   so nothing in it takes their words, and its temporaries keep theirs too;
+//!   so nothing in it takes their words, and its temporaries keep theirs too. A sub's locals and temporaries are the exception: where its code has no backward jump, the
+//!   items between a slot's first and last use hold all its values, so two whose spans don't
+//!   meet share words (rule 1b). A sub has no restart point, so none is restart-live;
 //! - their bodies are on one call chain (rule 2): a sub runs while every body that calls it,
 //!   directly or not, holds its values, and the call graph is acyclic (E0105), so the
 //!   workspaces stack;
@@ -34,7 +37,8 @@
 //! - two jobs that run together can share the parts of yield-free subs (rule 3): a sub that
 //!   nothing it reaches yields, saves or captures holds values only between its call and its
 //!   return, and lowering copies the arguments in right before the call and the result out right
-//!   after, so no switch to another job falls while they're held.
+//!   after, so no switch to another job falls while they're held. A parameter read by reference
+//!   has no words: it is the caller's, a part of the caller's job.
 //!
 //! A job whose words another context's code names (a task's `$core::*` on a job's word, say)
 //! shares nothing with other jobs.
@@ -43,7 +47,7 @@
 //! clear of every part it interferes with that is placed already (architecture 5.8):
 //! deterministic, in body and instance order on ties.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use agc::{isa::Op, runtime::Symbol};
 use syntax::index::IndexVec;
@@ -126,6 +130,15 @@ impl Frames {
             .flat_map(|&(owner, _, namer)| [owner, namer])
             .collect();
         let transient = transient(lir, &reach, captures, &crossing);
+        let spans = spans(lir, &named);
+        // Rule 1b: two of one sub's locals or temporaries whose spans don't meet.
+        let apart = |p: &Part, q: &Part| {
+            p.instance == q.instance
+                && match (spans.get(&(p.instance, p.slot)), spans.get(&(q.instance, q.slot))) {
+                    (Some(a), Some(b)) => a.1 < b.0 || b.1 < a.0,
+                    _ => false,
+                }
+        };
         let mut contexts: BTreeMap<Context, Vec<Part>> = BTreeMap::new();
         for (id, body) in lir.instances.iter_enumerated() {
             for (slot, words) in frame_parts(&body.frame).filter(|&(_, words)| words > 0) {
@@ -150,7 +163,7 @@ impl Frames {
                     (a, b) if a == b => {
                         p.pinned
                             || q.pinned
-                            || on_chain(p.instance, q.instance)
+                            || (on_chain(p.instance, q.instance) && !apart(p, q))
                             || named.contains(&(p.instance, p.slot, q.instance))
                             || named.contains(&(q.instance, q.slot, p.instance))
                     }
@@ -211,6 +224,58 @@ impl Frames {
         }
         frames
     }
+}
+
+/// The items from the first use to the last of each local and temporary of a sub whose code
+/// jumps only forward (rule 1b): every path from a write to a read stays between the two, so no
+/// value of the slot lives outside them. A part another body's code names (a slot a callee reads
+/// by reference) gets no span, nor does any of a sub with a loop.
+fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> HashMap<(InstanceId, FrameSlot), (usize, usize)> {
+    let mut spans = HashMap::new();
+    for (id, body) in lir.instances.iter_enumerated() {
+        if body.kind != BodyKind::Sub {
+            continue;
+        }
+        let at: HashMap<Label, usize> = body
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| match item {
+                Item::Label(label) => Some((*label, i)),
+                _ => None,
+            })
+            .collect();
+        let backward = body.items.iter().enumerate().any(|(i, item)| match item {
+            Item::Insn {
+                operand: Operand::Label(label),
+                ..
+            }
+            | Item::Cadr(label) => at.get(label).is_some_and(|&to| to <= i),
+            _ => false,
+        });
+        if backward {
+            continue;
+        }
+        let mut of: HashMap<FrameSlot, (usize, usize)> = HashMap::new();
+        for (i, item) in body.items.iter().enumerate() {
+            if let Item::Insn {
+                operand: Operand::Slot(slot),
+                ..
+            } = item
+                && slot.instance == id
+            {
+                of.entry(slot.slot).and_modify(|span| span.1 = i).or_insert((i, i));
+            }
+        }
+        for (slot, span) in of {
+            let FrameSlot::Mir(s) = slot else { continue };
+            let local = !matches!(body.frame.slots[s].what, SlotUse::Param(_));
+            if local && !named.iter().any(|&(owner, part, _)| owner == id && part == slot) {
+                spans.insert((id, slot), span);
+            }
+        }
+    }
+    spans
 }
 
 /// (part, the body naming it) for each part another body's code names.

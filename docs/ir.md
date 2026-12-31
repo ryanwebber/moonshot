@@ -673,7 +673,11 @@ parameters are what a restart keeps. Then come the scratch words its code needs,
 division keeps its dividend and a constant divisor there. Lowering sizes each part by its type, so LIR stands alone: emit reads only LIR and the
 layout, never MIR.
 - **A call** stores each argument straight into the callee's parameter slots, then does
-  `TC entry`. A result is copied out of the callee's return-value slot.
+  `TC entry`. A result is copied out of the callee's return-value slot. A parameter the sub
+  never writes, where every call of the instance passes the one place of a caller (a slot or a
+  part of one, a record's field say), takes no words: the sub's code reads that place, and the
+  call copies nothing (`lower::by_reference`). The caller is suspended for the call and no
+  other context writes its workspace, so the place keeps its value until the return.
 - **A sub's prologue** saves the return address: `EXTEND; QXCH ra`.
 - **A return** puts its value in `rv`, restores Q with `EXTEND; QXCH ra`, and does `RETURN`.
 - **A `goto`** (semantics 6.1, docs/runtime.md section 3) is a journaled save. The old state

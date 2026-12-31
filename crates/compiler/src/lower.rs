@@ -160,6 +160,7 @@ pub fn lower(
         rows,
         points,
         sites: exit_tables(mir, facts, &instance_of),
+        by_ref: by_reference(mir, facts, &instance_of),
     };
     let globals = mir
         .globals
@@ -199,7 +200,9 @@ pub fn lower(
                 context: lir_context(context),
                 kind: body.kind,
                 name: body.name,
-                frame: frame(body, types, scratch),
+                frame: frame(body, types, scratch, |s| {
+                    program.by_ref.contains_key(&(InstanceId::new(i), s))
+                }),
                 items,
                 loops: body
                     .loops
@@ -223,6 +226,77 @@ pub fn lower(
         consts: pool.consts,
         globals,
     })
+}
+
+/// The parameters each sub reads by reference: where every call of the instance passes the one
+/// place of a caller (a slot, or a part of one) and the sub never writes the parameter, the
+/// sub reads that place itself, and the parameter takes no words. The caller's code is
+/// suspended for the call, and no other context's code writes a workspace word, so the place
+/// keeps its value until the sub returns; a restart in the sub resumes the job where the call is
+/// made again. Chains resolve: a sub passing its own by-reference parameter on passes the
+/// place it reads.
+fn by_reference(mir: &Mir, facts: &Facts, instance_of: &Instances) -> HashMap<(InstanceId, SlotId), SlotRef> {
+    // Each (instance, parameter)'s one place, or `None` once two calls pass different ones or a
+    // call passes a constant.
+    let mut passed: HashMap<(InstanceId, SlotId), Option<SlotRef>> = HashMap::new();
+    for (caller, &(context, id)) in instance_of.0.iter_enumerated() {
+        let body = &mir.bodies[id];
+        // Only live blocks are lowered; a dead one's callee may have no instance here.
+        let live = body.blocks.iter_enumerated().filter(|&(b, _)| facts.live(id, b));
+        for stmt in live.flat_map(|(_, block)| &block.stmts) {
+            let Stmt::Call { callee, args, .. } = stmt else { continue };
+            let target = instance_of.of(context, *callee);
+            for (arg, param) in args.iter().zip(mir.bodies[*callee].params()) {
+                let place = match arg {
+                    mir::Operand::Slot(s) => Some((*s, 0)),
+                    mir::Operand::Part(p) => Some((p.slot, p.word)),
+                    mir::Operand::Const(_) => None,
+                };
+                let place = place.map(|(slot, word)| match body.in_place(slot) {
+                    Some(at) => SlotRef {
+                        instance: instance_of.of(context, at.body),
+                        slot: FrameSlot::Mir(at.slot),
+                        word,
+                    },
+                    None => SlotRef {
+                        instance: caller,
+                        slot: FrameSlot::Mir(slot),
+                        word,
+                    },
+                });
+                passed
+                    .entry((target, param))
+                    .and_modify(|seen| {
+                        if *seen != place {
+                            *seen = None;
+                        }
+                    })
+                    .or_insert(place);
+            }
+        }
+    }
+    let written: HashMap<BodyId, HashSet<SlotId>> = instance_of.0.iter().map(|&(_, id)| (id, mir.bodies[id].written())).collect();
+    let direct: HashMap<(InstanceId, SlotId), SlotRef> = passed
+        .into_iter()
+        .filter_map(|(key, place)| Some((key, place?)))
+        .filter(|&((target, param), _)| {
+            let id = instance_of.0[target].1;
+            mir.bodies[id].kind == BodyKind::Sub && !written[&id].contains(&param)
+        })
+        .collect();
+    // The call graph is acyclic (E0105), so each chain ends.
+    let resolve = |mut at: SlotRef| {
+        while let FrameSlot::Mir(slot) = at.slot
+            && let Some(next) = direct.get(&(at.instance, slot))
+        {
+            at = SlotRef {
+                word: next.word + at.word,
+                ..*next
+            };
+        }
+        at
+    };
+    direct.iter().map(|(&key, &place)| (key, resolve(place))).collect()
 }
 
 /// Each exit's table in each context: the sites of its state that the context's live blocks
@@ -638,6 +712,8 @@ struct Program<'a> {
     /// Each state's exit table in each context ([`exit_tables`]): the sites the context's code
     /// makes, whose places in it are their numbers.
     sites: HashMap<(Context, BodyId), Vec<SiteIdx>>,
+    /// The parameters subs read by reference, and the place each reads ([`by_reference`]).
+    by_ref: HashMap<(InstanceId, SlotId), SlotRef>,
 }
 
 impl Program<'_> {
@@ -658,7 +734,7 @@ impl Program<'_> {
 }
 
 /// The frame's parts, each as big as its type, and the scratch words its code uses.
-fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
+fn frame(body: &Body, types: &Types, scratch: u8, by_ref: impl Fn(SlotId) -> bool) -> Frame {
     let words = |ty: TyId| u8::try_from(types.words(ty)).expect("a value is at most 255 words (E0136)");
     let header = (body.kind == BodyKind::Sub).then(|| CallHeader {
         ret_words: words(body.ret),
@@ -667,9 +743,14 @@ fn frame(body: &Body, types: &Types, scratch: u8) -> Frame {
     let slots = body
         .slots
         .iter_enumerated()
-        // An arm's parameter read in place takes no words: it is its caller's slot.
+        // An arm's parameter read in place takes no words: it is its caller's slot. Nor does a
+        // sub's parameter read by reference.
         .map(|(s, decl)| FrameSlotInfo {
-            words: if body.in_place(s).is_some() { 0 } else { words(decl.ty) },
+            words: if body.in_place(s).is_some() || by_ref(s) {
+                0
+            } else {
+                words(decl.ty)
+            },
             what: match decl.kind {
                 SlotKind::Param(name) => SlotUse::Param(name),
                 SlotKind::Local(name) | SlotKind::Var(name) => SlotUse::Local(name),
@@ -1030,8 +1111,11 @@ impl<'a> Lowerer<'a> {
     }
 
     /// A slot of this body's frame, or, for an arm's parameter read in place, the caller's
-    /// slot it reads.
+    /// slot it reads, and for a sub's parameter read by reference, the place it reads.
     fn slot(&self, slot: SlotId) -> Operand {
+        if let Some(&at) = self.program.by_ref.get(&(self.instance, slot)) {
+            return Operand::Slot(at);
+        }
         match self.body.in_place(slot) {
             Some(at) => Operand::Slot(SlotRef {
                 instance: self.instance_of.of(self.context, at.body),
@@ -1236,7 +1320,9 @@ impl<'a> Lowerer<'a> {
                     })
                 };
                 for (arg, param) in args.iter().zip(self.mir.bodies[*callee].params()) {
-                    self.copy(arg, place(FrameSlot::Mir(param)), *span);
+                    if !self.program.by_ref.contains_key(&(target, param)) {
+                        self.copy(arg, place(FrameSlot::Mir(param)), *span);
+                    }
                 }
                 self.emit(Op::Tc, Operand::Label(Label::Entry(target)), *span);
                 if let Some(dst) = dst {

@@ -232,14 +232,14 @@ sub twice(n: int) -> int {
 }
 ";
 
-/// `second`: `CAE; XCH; TC` 5 into `twice`'s copy, whose `EXTEND QXCH; CAE; AD; TS` 9 can
+/// `second`: `TC` 1 into `twice`'s copy, which reads `n` by reference, whose `EXTEND QXCH; CAE; AD; TS` 9 can
 /// overflow onto `LIMIT` and `CHKFAIL`, which ends MAIN: the sub's entry isn't the end of the
 /// segment. On its own, the sub's `CHKFAIL` comes back: `CAE; XCH; EXTEND QXCH; RETURN` 9 more.
 #[test]
 fn a_sub_is_part_of_its_caller() {
     let c = compiled(SUB);
     let second = segment(&c, "second");
-    assert_eq!(second.wcet, Mct::new(194 + 14 + 13 + 2 + 60));
+    assert_eq!(second.wcet, Mct::new(194 + 10 + 13 + 2 + 60));
     let twice = segment(&c, "twice");
     assert_eq!(twice.kind, SegmentKind::Sub);
     assert_eq!(twice.wcet, Mct::new(9 + 13 + 2 + 60 + 9));

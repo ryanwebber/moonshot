@@ -75,7 +75,8 @@ pub fn emit(
                 FrameSlot::Mir(s) => slot_text(body.frame.slots[s].what, interner),
                 FrameSlot::Scratch => "SCRATCH".to_string(),
             };
-            // A part of no words is an arm's parameter, read in place from its caller's workspace.
+            // A part of no words is an arm's parameter, read in place from its caller's workspace, or a
+            // sub's read by reference.
             let text = match words {
                 0 => format!("# {what}, READ IN PLACE"),
                 1 => format!("# {what}: {}", address(&ws.pool(), at as usize)),
