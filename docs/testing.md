@@ -75,10 +75,11 @@ cargo test
   short what's under way, and checking starts again at the first job's resumed segment (the
   runtime's restart code before it, `REDOSAVS`'s saves included, isn't timed): a segment cut
   short, or one reached only after a restart, is marked so. The restart sweep's runs, the cost
-  tests in `programs.rs` and `moonshot run` are timed the same way. Each run writes what it measured beside each bound to
-  `target/tmp/timing/programs/`, one file a run named for the program's path
-  (`tests-programs-restart-ex16_2-verified-restart1.json`), and `scripts/timing-coverage.sh`
-  lists the segments no run reached (`--pieces` for pieces and yields too).
+  tests in `programs.rs` and `moonshot run` are timed the same way. Each run writes what it
+  measured beside each bound to `target/tmp/timing/programs/`, one file a run named for the
+  program's path (`tests-programs-restart-ex16_2-verified-restart1.json`), and
+  `scripts/timing-coverage.sh` lists the segments no run reached (`--pieces` for pieces, yields
+  and stretches too), or with `--tight` those some run took exactly their bound for.
   `each_undercount_fails_a_program_where_pinned` builds a program with
   `Options::wcet_mutation` undercounting one way, and checks the timing failure it pins.
 
