@@ -7,7 +7,7 @@
 //
 // The AGC has 2048 words of erasable. The first 768 (banks E0 to E2) are always there; the rest
 // are five banks of 256 at one address, 01400, and EBANK says which one is there. The runtime and
-// the scheduler's words take most of E0 to E2, and LST1 the first word of E3: a program has 626
+// the scheduler's words take most of E0 to E2, and LST1 the first word of E3: a program has 605
 // words unswitched, and 1279 in E3 to E7.
 //
 // Nothing in the language says where a workspace goes. While the unswitched words are too few, the
@@ -21,7 +21,7 @@
 //
 // Here three jobs each keep a log of 40 positions, 120 words, across a wait, and pass it on to
 // the next state: they run at the same time, so the words their logs hold can't be shared, and
-// their 720 don't fit in 626 beside the rest. The compiler moves the first one, TRACKER, to E3.
+// their 720 don't fit in 605 beside the rest. The compiler moves the first one, TRACKER, to E3.
 // `moonshot report examples/erasable_banks.moon` shows where each job's workspaces went: the
 // first line counts unswitched erasable, the next the switched banks' words.
 //
@@ -31,13 +31,13 @@
 //         examples/erasable_banks.moon:57:9 in TRACKER.start, reads `log` in place
 //         examples/erasable_banks.moon:72:9 in RECORDER.start, reads `log` in place
 //         examples/erasable_banks.moon:87:9 in SURVEYOR.start, reads `log` in place
-//     Erasable: 537 of 626 words, 897 before overlay (−13%): 480 in workspaces, 38 for the scheduler, 0 for vars and their working copies, 19 for tests
+//     Erasable: 537 of 605 words, 897 before overlay (−13%): 480 in workspaces, 38 for the scheduler, 0 for vars and their working copies, 19 for tests
 //     Switched erasable, for jobs' workspaces: E3 240 of 255 words
 //       MAIN: 10 words: 0 in workspaces, 10 for the scheduler, 0 for working copies
 //       TRACKER: 249 words: 240 in workspaces in E3 (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       RECORDER: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       SURVEYOR: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
-//     Fixed: 1612 of 29046 words of code, in 2 banks (05 902, 06 710); 31 in bank 03 for the tables, 38 in bank 02
+//     Fixed: 1615 of 28491 words of code, in 2 banks (05 903, 06 712); 31 in bank 03 for the tables, 38 in bank 02
 //
 // The examples test checks this report is still what the compiler says.
 

@@ -22,7 +22,7 @@ job NAP (priority: 10) {
 
 state main () {
     $core::start(NAP);
-    goto wait(for: 2cs) then goto halt;
+    goto wait(for: 3cs) then goto halt;
 }
 
 state halt () {

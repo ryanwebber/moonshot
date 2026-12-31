@@ -256,7 +256,8 @@ impl Gen {
         self.op("INDEX", "WENT");
         self.op("TS", "2");
         self.op("CA", "WENT");
-        self.op("TC", "TMRLINK");
+        self.op("TC", "BANKCALL"); // TMRLINK and SETT3 are in bank 04.
+        self.op("CADR", "TMRLINK");
         self.op("TC", "WQ");
         let clean = self.helper("CLEAN");
         self.line(&clean, "CA", "Q");
@@ -275,7 +276,8 @@ impl Gen {
         self.op("CAF", "ONE");
         self.op("TS", "SELPROG");
         self.clock((1, 100));
-        self.op("TC", "SETT3");
+        self.op("TC", "BANKCALL");
+        self.op("CADR", "SETT3");
         self.op("TC", "CLNQ");
     }
 

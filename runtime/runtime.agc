@@ -28,3 +28,4 @@ $runtime/sched/timers.agc
 $runtime/sched/select.agc
 $runtime/sched/save.agc
 $runtime/sched/restart.agc
+$runtime/luminary/INTERPRETER.agc

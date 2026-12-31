@@ -231,7 +231,7 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
-pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o216..0o1400;
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o243..0o1400;
 
 /// The switched erasable banks a program's workspaces can go in (proposal memory, 4.6): each
 /// bank, the yaYUL address of the first of its words the program has, and how many it has. That
@@ -255,14 +255,11 @@ pub const fn bank_words(bank: u8) -> u32 {
     if bank == 0o37 { 1022 } else { 1023 }
 }
 
-/// The words of each of banks 00 to 04 the runtime takes, as yaYUL's usage table counts them (not
-/// the bugger word after a bank's last): it fills each from the bank's start. Every program test
-/// checks a compiled program's banks against the table, these included.
-pub const RUNTIME_FIXED: [u32; 5] = [0, 450, 464, 831, 13];
-
-/// The words of bank 01 kept for the interpreter, which sets `FBANK` to bank 00 and 01 itself:
-/// Luminary has 157 of it there (proposal memory, 3.1).
-pub const INTERPRETER_BANK01: u32 = 157;
+/// The words of each of banks 00 to 04 the runtime takes, the interpreter's included, as yaYUL's
+/// usage table counts them (not the bugger word after a bank's last): it fills each from the
+/// bank's start. Every program test checks a compiled program's banks against the table, these
+/// included.
+pub const RUNTIME_FIXED: [u32; 5] = [989, 345, 952, 809, 830];
 
 /// The banks a program's code goes in: 05 to 37, then what the runtime leaves of 04 and 01. Bank
 /// 00 is the interpreter's, 02 and 03 (fixed-fixed) the runtime's, and 40 to 43 need the
@@ -272,8 +269,7 @@ pub const PROGRAM_BANKS: [u8; 29] = [
     0o32, 0o33, 0o34, 0o35, 0o36, 0o37, 0o04, 0o01,
 ];
 
-/// The words of `bank` a program can have: what the runtime leaves of it (and of bank 01, what the
-/// interpreter's share leaves too).
+/// The words of `bank` a program can have: what the runtime leaves of it.
 #[must_use]
 pub const fn program_words(bank: u8) -> u32 {
     let runtime = if (bank as usize) < RUNTIME_FIXED.len() {
@@ -281,8 +277,7 @@ pub const fn program_words(bank: u8) -> u32 {
     } else {
         0
     };
-    let interpreter = if bank == 0o01 { INTERPRETER_BANK01 } else { 0 };
-    bank_words(bank) - runtime - interpreter
+    bank_words(bank) - runtime
 }
 
 /// `FAILREG`'s three words: the first code, the second, the most recent. yaAGC's debugger prints a

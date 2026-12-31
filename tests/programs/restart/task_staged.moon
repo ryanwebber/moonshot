@@ -22,7 +22,7 @@ var mirror: int = 0;        // PAIR's: minus `runs`
 var stamp: time = 16383cs;  // PAIR's: 16383 cs and then 1 cs more each run
 var torn: Runs = 0;         // WATCH's: how many of its runs saw them disagree
 
-task PAIR (every: 2cs) {
+task PAIR (every: 4cs) {
     sub run() {
         mirror = 99;
         runs = saturate((runs + 1) as Runs);
@@ -34,7 +34,7 @@ task PAIR (every: 2cs) {
     }
 }
 
-task WATCH (every: 1cs) {
+task WATCH (every: 2cs) {
     sub run() {
         var expected: time = 16386cs;
         if runs == 0 {
@@ -53,8 +53,8 @@ task WATCH (every: 1cs) {
 state main () {
     let now = $clock::now();
     $core::arm(PAIR, at: now + 1cs);
-    $core::arm(WATCH, at: now + 1cs);
-    goto wait(for: 6cs) then goto check;
+    $core::arm(WATCH, at: now + 2cs);
+    goto wait(for: 10cs) then goto check;
 }
 
 state check () {

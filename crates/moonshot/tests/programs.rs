@@ -184,7 +184,7 @@ fn the_sweep_fails_a_task_whose_end_save_is_not_redone() {
 #[test]
 fn the_overlay_s_rules_each_fail_a_program_broken() {
     // Each with how its run fails: the first line of the failure, which is the poisoned run's, or
-    // under `MOONSHOT_SWEEP=full` the unpoisoned run's before it (`unpoisoned` below).
+    // the unpoisoned run's before it where poison lays the overlay out another way.
     let cases = [
         (
             Mutation::ParamToTemporary,
@@ -204,7 +204,8 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         (
             Mutation::TaskOverJob,
             "overlay_task_in_sub",
-            // SAMPLE's temporaries and MAIN's share words: the count of calls MAIN reports is wrong.
+            // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries
+            // and MAIN's share words, and the word MAIN counts the bad calls in reads -1.
             "TESTW0 = -1 (octal 77776), expected 0",
         ),
         (
@@ -228,12 +229,6 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
             "TESTW0 = 56 (octal 00070), expected 20",
         ),
     ];
-    // Unpoisoned, TaskOverJob's clobbered word sends `spin` on forever instead.
-    let full = std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full");
-    let unpoisoned = |mutation, fails| match mutation {
-        Mutation::TaskOverJob if full => "didn't reach EXIT",
-        _ => fails,
-    };
     for (mutation, file, fails) in cases {
         let relative = format!("tests/programs/restart/{file}.moon");
         let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
@@ -258,7 +253,6 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
             Ok(Some(_)) => panic!("{relative} passed with {mutation:?}"),
             Err(e) => {
                 let first = e.lines().next().unwrap_or("");
-                let fails = unpoisoned(mutation, fails);
                 assert!(first.contains(fails), "{relative} with {mutation:?} failed another way: {e}");
             }
         }
@@ -932,7 +926,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeYield,
             "jobs_preempt",
-            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 263 > static 0",
+            "timing: yield LOW.start i2.bb1+1 (CHANG1 call) → wait i5.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 277 > static 0",
             None,
         ),
         // The prelude's `MAIN.start`, which starts `main`: `INHINT`, then `OWNWORD`, `SAVE`,

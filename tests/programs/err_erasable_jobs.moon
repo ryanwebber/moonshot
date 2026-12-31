@@ -1,7 +1,7 @@
 // The program's erasable counts each job's own words: its slot and save words, the request words
 // of a job that starts others, and the working copy of a `var` it writes. MAIN alone fits here,
-// in 623 words; starting HELPER, which writes `level`, takes it past the 626.
-// expect-error: error[E0818]: the program needs 635 words of erasable, and it has 626
+// in 603 words; starting HELPER, which writes `level`, takes it past the 605.
+// expect-error: error[E0818]: the program needs 615 words of erasable, and it has 605
 var level: dp<B1> = 0.25;
 
 job HELPER (priority: 10) {
@@ -299,16 +299,6 @@ state main () {
         p283: 0.5,
         p284: 0.5,
         p285: 0.5,
-        p286: 0.5,
-        p287: 0.5,
-        p288: 0.5,
-        p289: 0.5,
-        p290: 0.5,
-        p291: 0.5,
-        p292: 0.5,
-        p293: 0.5,
-        p294: 0.5,
-        p295: 0.5,
     );
 }
 
@@ -598,16 +588,6 @@ state s (
     p283: dp<B1>,
     p284: dp<B1>,
     p285: dp<B1>,
-    p286: dp<B1>,
-    p287: dp<B1>,
-    p288: dp<B1>,
-    p289: dp<B1>,
-    p290: dp<B1>,
-    p291: dp<B1>,
-    p292: dp<B1>,
-    p293: dp<B1>,
-    p294: dp<B1>,
-    p295: dp<B1>,
 ) {
     $tests::exit_with(value: 1);
     done;

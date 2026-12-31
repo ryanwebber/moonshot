@@ -31,9 +31,10 @@ use crate::{
 };
 
 /// A job's slot: `LOC`, `BANKSET` and its wake entry, 6 words (docs/runtime.md, the job table).
-/// The runtime keeps the rest of the core set, in a 16-word slot, only for a job that can switch
-/// inside interpretive code, and the compiler emits none: a basic-code job switches only at a
-/// state entry or a loop head, holding nothing in A, L, Q or `MPAC`.
+/// The runtime keeps the rest of the core set and the interpreter's work area, in a 59-word slot,
+/// only for a job that can switch inside interpretive code, and the compiler emits none yet: a
+/// basic-code job switches only at a state entry or a loop head, holding nothing in A, L, Q or
+/// `MPAC`.
 pub const SLOT_WORDS: u32 = 6;
 
 /// A task's timer entry: due time, armed word, link and restart count (runtime/sched/timers.agc).

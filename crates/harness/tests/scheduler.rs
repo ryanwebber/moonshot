@@ -636,13 +636,27 @@ fn a_gojam_in_an_escalation_in_a_select_still_stops_the_old_rows() {
     });
 }
 
-/// A job's slot size is its row's: a 16-word slot keeps the whole core set across a switch, so
-/// MAIN reads back its own 5s after JOB2, with a 6-word slot, wrote 7s over them; and JOB2's
-/// switches copy 6 words, so the 3s in the words after its slot stay.
+/// Two interpretive jobs switch in the middle of interpretive code: MAIN starts INTB from an RTB,
+/// leaves through CHANG2 at the next DANZIG, and resumes through INTRSM with its own MPAC,
+/// push-down list and FIXLOC, while INTB writes its own work area. RESA and RESB are each 88 (in
+/// the low word of the double).
 #[test]
-fn a_16_word_slot_keeps_the_core_set_across_a_switch() {
+fn interpretive_jobs_switch_inside_interpretive_code() {
+    let script = read_all(read_all(Script::to_exit().max_seconds(1.0), &["RESA1", "RESB1"]), &FAILREGS);
+    let Some(observation) = run("jobs-interp", &script) else {
+        return;
+    };
+    ended_with(&observation, 0, &[("RESA1", 88..=88), ("RESB1", 88..=88)], [0, 0, 0]).unwrap();
+}
+
+/// A job's slot size is its row's: a 59-word slot keeps the whole core set across a switch, so
+/// MAIN reads back its own 5s after JOB2, with a 6-word slot, wrote 7s over them, gets OVFIND
+/// back from PUSHLOC's sign, and FIXLOC at its own work area; and JOB2's switches copy 6 words,
+/// so the 3s in the words after its slot stay.
+#[test]
+fn a_59_word_slot_keeps_the_core_set_and_work_area_across_a_switch() {
     let script = read_all(
-        read_all(Script::to_exit().max_seconds(1.0), &["SUM", "RAN2", "GSUM"]),
+        read_all(Script::to_exit().max_seconds(1.0), &["SUM", "RAN2", "GSUM", "OVF", "FIXOFF"]),
         &FAILREGS,
     );
     let Some(observation) = run("jobs-core", &script) else {
@@ -651,7 +665,13 @@ fn a_16_word_slot_keeps_the_core_set_across_a_switch() {
     ended_with(
         &observation,
         0,
-        &[("RAN2", 1..=1), ("SUM", 50..=50), ("GSUM", 30..=30)],
+        &[
+            ("RAN2", 1..=1),
+            ("SUM", 50..=50),
+            ("GSUM", 30..=30),
+            ("OVF", 1..=1),
+            ("FIXOFF", 16..=16),
+        ],
         [0, 0, 0],
     )
     .unwrap();

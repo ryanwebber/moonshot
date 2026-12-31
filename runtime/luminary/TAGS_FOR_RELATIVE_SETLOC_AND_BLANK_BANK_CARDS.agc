@@ -27,9 +27,10 @@
 ##    Assemble revision 001 of AGC program LMY99 by NASA 2021112-061
 ##    16:27 JULY 14, 1969
 ## MOONSHOT: cut to the tags the runtime uses, and repacked. Fixed-fixed (02 and 03) holds
-## the scheduler and everything called from interrupts, bank 01 the restart path, and bank
-## 04 T4RUPT and the DAP idler (Luminary had them in 12 and 16). Banks 05 to 43 are the
-## program's. See docs/runtime.md.
+## the interpreter and the runtime code a program calls or an interrupt enters, bank 00 and
+## 01 the rest of the interpreter, and bank 04 the timer list, T3RUPT, the select, the restart
+## path, T4RUPT and the DAP idler (Luminary had the last two in 12 and 16). Banks 05 to 43
+## are the program's. See docs/runtime.md.
 
 ## Page 28
  		COUNT	BANKSUM
@@ -44,7 +45,6 @@ FFTAG6		EQUALS
 		BNKSUM	03
 
 		BANK	01
-RESTART		EQUALS
 		BNKSUM	01
 
 		BANK	04

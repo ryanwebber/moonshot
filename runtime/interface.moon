@@ -67,12 +67,12 @@ extern fn $runtime::resume_go() {
 
 // The yield, after `CCS NEWJOB`: the job goes on when the scheduler next picks it.
 extern fn $runtime::yield() {
-    label: CHANG1, cost: 56mct, contexts: [job],
+    label: CHANG1, cost: 62mct, contexts: [job],
     interrupts: releases, yields, writes: [A, L],
 }
 
 extern fn $runtime::sleep_until(t: time) {
-    label: SLEEPJOB, cost: 123mct + 67mct * timers, contexts: [job],
+    label: SLEEPJOB, cost: 155mct + 67mct * timers, contexts: [job],
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
@@ -101,17 +101,17 @@ extern fn $runtime::job_stop(row: int) {
 }
 
 extern fn $runtime::task_arm(due: time, row: int) {
-    label: TASKARM, cost: 177mct + 67mct * timers, contexts: [job, interrupt],
+    label: TASKARM, cost: 203mct + 67mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { due: AL, row: inline },
 }
 
 extern fn $runtime::task_at(due: time, row: int) {
-    label: TASKAT, cost: 128mct + 90mct * timers, contexts: [job, interrupt],
+    label: TASKAT, cost: 152mct + 90mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { due: AL, row: inline },
 }
 
 extern fn $runtime::task_disarm(row: int) {
-    label: TASKDSRM, cost: 64mct + 23mct * timers, contexts: [job, interrupt],
+    label: TASKDSRM, cost: 90mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
@@ -122,7 +122,7 @@ extern fn $runtime::select(row: int) {
 
 // A periodic task's next due time, a period on from its last, into TASKNXT.
 extern fn $runtime::task_next(period: time) {
-    label: TASKNEXT, cost: 250mct, contexts: [interrupt],
+    label: TASKNEXT, cost: 274mct, contexts: [interrupt],
     interrupts: inhibited, pass: { period: AL },
 }
 
@@ -192,5 +192,5 @@ extern fn $runtime::exit() {
 // The scheduler's way into a job: from the job's last arrival at CHANJOB (a yield, a sleep, an end
 // or an interrupt's NOQRSM) to the job's next instruction, by its start, its resume or its wake.
 extern path dispatch {
-    cost: 98mct + 60mct * jobs,
+    cost: 134mct + 60mct * jobs,
 }

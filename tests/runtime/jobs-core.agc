@@ -1,9 +1,11 @@
-# A 16-word slot keeps the core set across a switch; a 6-word one keeps only LOC and BANKSET.
-# PROGINIT starts JOB2, which outranks MAIN and sleeps 1 cs. MAIN, with a 16-word slot, writes 5
-# in each word of the core set JOBOUT copies (MPAC to MPAC +7 and the PUSHLOC pair) and yields
-# until JOB2 has run. JOB2, with a 6-word slot, wakes, writes 7 in each, and ends. MAIN resumes
-# with its own words back: SUM, their sum, is 50. GUARD, the 10 words after JOB2's slot, holds
-# the 3s PROGINIT wrote, which a 6-word slot copied as 16 words would overwrite: GSUM is 30.
+# A 59-word slot keeps the core set and the interpretive work area across a switch; a 6-word one
+# keeps only LOC and BANKSET. PROGINIT starts JOB2, which outranks MAIN and sleeps 1 cs. MAIN,
+# with a 59-word slot, writes 5 in each word of the core set JOBOUT copies (MPAC to MPAC +7 and
+# the PUSHLOC pair) and in OVFIND, and yields until JOB2 has run. JOB2, with a 6-word slot, wakes,
+# writes 7 in each and in FIXLOC, and ends. MAIN resumes with its own words back: SUM, their
+# sum, is 50; OVFIND is 1 again, from PUSHLOC's sign; FIXLOC is its work area, 16D words into its
+# slot. GUARD, the 10 words after JOB2's slot, holds the 3s PROGINIT wrote, which a 6-word slot
+# copied as a larger one would overwrite: GSUM is 30.
 
 $runtime/runtime.agc
 
@@ -18,7 +20,7 @@ FAILREG2	EQUALS	FAILREG +2
 JWORD		ERASE	+1
 JSAVE		ERASE	+2
 JCOUNT		ERASE	+1
-SLOT1		ERASE	+15D
+SLOT1		ERASE	+58D
 SLOT2		ERASE	+5
 GUARD		ERASE	+9D
 GIDX		ERASE
@@ -26,6 +28,8 @@ GSUM		ERASE
 DUE		ERASE	+1
 RAN2		ERASE
 SUM		ERASE
+OVF		ERASE
+FIXOFF		ERASE
 
 		BLOCK	03
 		SETLOC	FFTAG6
@@ -36,7 +40,7 @@ JOBTAB		DEC	10
 		ADRES	SLOT1
 		DEC	1
 		CADR	RT1
-		DEC	16
+		DEC	59
 		DEC	20
 		ADRES	SLOT2
 		DEC	1
@@ -87,7 +91,10 @@ FILL		TS	MPAC
 		TS	MPAC	+7
 		TS	PUSHLOC
 		TS	PUSHLOC	+1
+		TS	OVFIND
 		TC	Q
+
+SLOT1A		ADRES	SLOT1
 
 MAIN		CAF	FIVE
 		TC	FILL
@@ -107,6 +114,11 @@ MAINWAIT	CCS	NEWJOB
 		AD	PUSHLOC
 		AD	PUSHLOC	+1
 		TS	SUM
+		CA	OVFIND
+		TS	OVF
+		CS	SLOT1A
+		AD	FIXLOC
+		TS	FIXOFF
 		CAF	NINE
 		TS	GIDX
 		CAF	ZERO
@@ -135,6 +147,7 @@ JOB2		INHINT
 		RELINT
 		CAF	SEVEN
 		TC	FILL
+		TS	FIXLOC
 		CAF	ONE
 		TS	RAN2
 		TC	ENDOFJOB

@@ -161,13 +161,13 @@ fn the_program_must_fit_in_fixed_memory() {
     assert_eq!(
         render(&heavy_chain(110, |i| 24 + (i * 5) % 17)),
         indoc! {"
-            error[E0819]: the program's code needs at least 30469 words of fixed memory, and it has 29046
-                --> main.moon:3133:7
+            error[E0819]: the program's code needs at least 30469 words of fixed memory, and it has 28491
+                --> main.moon:3062:7
                  |
-            3133 | state s88 (a: int) {
-                 |       ^^^ `s88` is the first part that doesn't fit
+            3062 | state s86 (a: int) {
+                 |       ^^^ `s86` is the first part that doesn't fit
                  |
-                 = note: the largest parts: `s27` 339 words, `s44` 339 words, `s78` 339 words, `s95` 339 words, `s10` 338 words, `s61` 338 words, `s20` 331 words, `s54` 331 words, `s71` 331 words, `s88` 331 words
+                 = note: the largest parts: `s27` 339 words, `s44` 339 words, `s78` 339 words, `s95` 339 words, `s10` 338 words, `s61` 338 words, `s3` 331 words, `s20` 331 words, `s54` 331 words, `s71` 331 words
 
             error: could not compile: 1 error
         "}
@@ -191,11 +191,11 @@ fn the_vars_first_values_must_fit_in_a_bank() {
     assert_eq!(
         render(&text),
         indoc! {"
-            error[E0819]: the vars' first values take 1163 words of fixed memory to set, more than a bank holds
-               --> main.moon:354:5
+            error[E0819]: the vars' first values take 1164 words of fixed memory to set, more than a bank holds
+               --> main.moon:353:5
                 |
-            354 | var g354: int = 354;
-                |     ^^^^ `g354` is the first var whose value doesn't fit
+            353 | var g353: int = 353;
+                |     ^^^^ `g353` is the first var whose value doesn't fit
                 |
                 = note: the fresh start sets every var to its first value, in one bank of 1023 words
 
@@ -218,11 +218,11 @@ fn the_tables_must_fit_in_fixed_fixed() {
     assert_eq!(
         render(&text),
         indoc! {"
-            error[E0819]: too many jobs, tasks and programs: their tables take 220 words of fixed-fixed memory, and there are 192
-              --> main.moon:32:16
+            error[E0819]: too many jobs, tasks and programs: their tables take 220 words of fixed-fixed memory, and there are 214
+              --> main.moon:36:16
                |
-            32 | task T31 { sub run() { } }
-               |                ^^^ `T31` is the first that doesn't fit
+            36 | task T35 { sub run() { } }
+               |                ^^^ `T35` is the first that doesn't fit
                |
                = note: a job takes 7 words of the tables, a task 6 and a program 3
 
