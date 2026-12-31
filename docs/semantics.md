@@ -557,7 +557,7 @@ the usual missing-argument error (E0203), whose help says to write them in paren
 - **The arguments are worked out first, in the old state.** That can fail. If it does, a restart
   runs the old state again, and nothing has been saved.
 - **A wait is a state of its own** (section 7): `goto wait(for: d) then goto S(…)` saves the
-  deadline, and once it has passed `wait` exits and its arm goes to `S`.
+  due time, and once it has passed `wait` exits and its arm goes to `S`.
 - **Repeating is a `goto` to the same state.** There's no loop-with-a-wait construct. A cycle that
   runs for ever, a counted sequence and a guidance loop are all a self-`goto`:
 
@@ -725,7 +725,7 @@ rule at the sub's caller covers the rest, where the call is the action).
   fail.
 - What can't: moves, comparisons, branches, arithmetic that range analysis proves safe, `saturate`
   and `wrap`, `alarm` (which never aborts), and calls to subs that can't fail. `wait(for: d)` can't fail (its
-  deadline wraps, as the mission clock does); `wait_until(time: t + 1s)` can.
+  due time wraps, as the mission clock does); `wait_until(time: t + 1s)` can.
 - The rule runs after range analysis, so it sees what range analysis proved: a branch that always
   goes one way is followed that way only.
 
@@ -979,15 +979,15 @@ goto wait(for: 50ms) then goto settle(samples: samples + 1);
 They're states with one exit each, declared in the compiler's `<stdlib>/waits.moon`:
 
 ```moonshot
-state wait (deadline: time) exits { elapsed, } { … }
+state wait (due: time) exits { elapsed, } { … }
 state wait_until (time: time) exits { reached, } { … }
 ```
 
-- `wait(for: d)` saves its deadline, `$clock::now() + d`, not `d`. The sum wraps as the mission
+- `wait(for: d)` saves its due time, `$clock::now() + d`, not `d`. The sum wraps as the mission
   clock does, at 2^28 cs (about 31 days), so it can't fail; `d` is a time (E0118). `for` is the
-  argument's name; inside, the parameter is `deadline`.
+  argument's name; inside, the parameter is `due`.
 - `wait_until(time: t)` takes a `time` (E0118), and saves it as it is.
-- **The deadline is the wait's parameter**, saved by the `goto` into it like any argument, with
+- **The due time is the wait's parameter**, saved by the `goto` into it like any argument, with
   the arm's site; the arm reads the caller's values in place (6.7). The wait's entry sleeps until
   it, through the scheduler's `SLEEPJOB`: it arms the job's own wake entry on the timer list for
   that time, and the job sleeps until T3RUPT wakes it. If the time has passed, the wait exits at
@@ -1646,7 +1646,7 @@ part of a program is always visible and stays small.
 | `vec<dp>`/`mat`, `D*D`, `D/D` and the math functions | interpretive: `TC INTPRET`, `VXM`, `MXV`, `DOT`, `UNIT`, `VXSC`, `DMP`, `DDV`, `SQRT`, `SIN`, `STORE`, `EXIT` |
 | `state` | one restart point, for its entry, in the job's resume table (a `2CADR` of the entry) |
 | `goto`: the save | stage, then `INHINT`, `OWNWORD`, `SAVE` (save-pending, copy, the resume word, clear), `OWNWORD`, `RELINT` |
-| `wait`/`wait_until` | states: a saved deadline, then at the entry `SLEEPJOB` (the job's wake entry on the timer list), then the exit |
+| `wait`/`wait_until` | states: a saved due time, then at the entry `SLEEPJOB` (the job's wake entry on the timer list), then the exit |
 | `done` | `ENDOFJOB`, which writes 0 in the job's resume word |
 | `job` / `start` | a job table row (priority, slot, resume table) and a resume word; a start writes `JSNEW` there in a save |
 | `task` / `schedule` | a task table row and a timer entry, armed in a save, and run from T3RUPT (`TASKNEXT`); an arm of a task some program lists does nothing unless the selected program lists it |
@@ -1847,15 +1847,15 @@ state settle (samples: int, start: time) {
 }
 ```
 
-What lies between two runs of `settle`: the `goto` into `wait` works out its deadline,
+What lies between two runs of `settle`: the `goto` into `wait` works out its due time,
 `$clock::now() + 50ms`, which wraps as the mission clock does and so can't fail. The save copies
 it into `wait`'s frame, with the values the arm reads, `samples` and `now`, then writes `wait`'s
-entry point in the job's resume word. The entry waits until the saved deadline (`DCA` it,
+entry point in the job's resume word. The entry waits until the saved due time (`DCA` it,
 `TC SLEEPJOB`), then exits
 `elapsed`: a save into the arm, which goes to `settle` with `samples + 1` and `now`.
 
 A restart at any point of the wait lands on `wait`'s entry, which waits again until the same saved
-deadline: the 50 ms aren't restarted from zero, so `elapsed` is still about 50 ms. A restart after
+due time: the 50 ms aren't restarted from zero, so `elapsed` is still about 50 ms. A restart after
 the exit's save lands in the arm, which doesn't wait. A count
 that carries over is a parameter, as `samples` is: nothing else survives a restart (6.1).
 
@@ -2071,7 +2071,7 @@ job T(priority: 10, on_error: OnError::Restart) {
 
 The body runs to completion 11 times, for `remaining` from 10 down to 0, so the right answer is 10
 whatever the restarts did. Each restart point exercises a different rule:
-- In the wait: its deadline is saved, and the wait is re-armed for what's left (section 7).
+- In the wait: its due time is saved, and the wait is re-armed for what's left (section 7).
 - After the unsaved increment: the working copy is thrown away (rule 3). Without rule 3 the test
   reads 11.
 - In the middle of the save: the journal rolls the save forward (rule 4).

@@ -351,7 +351,7 @@ pub struct Function {
 /// each the first time a `goto` names it, from `<stdlib>/waits.moon`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Wait {
-    /// `goto wait(for: d)`: the `goto` gives it the deadline `$clock::now() + d`, wrapped as the
+    /// `goto wait(for: d)`: the `goto` gives it the due time `$clock::now() + d`, wrapped as the
     /// clock wraps, so a restart while it waits waits only for what's left.
     For,
     /// `goto wait_until(time: t)`.
@@ -554,7 +554,7 @@ pub enum StmtKind {
     Done,
     /// `goto S(args)`: only in a state, and `state` is one. Every parameter is given once, as in
     /// a call; resolution gives each one `..` keeps as itself, and makes `goto wait(for: d)`'s
-    /// argument the deadline, `$clock::now() + d`.
+    /// argument the due time, `$clock::now() + d`.
     Goto {
         state: FnId,
         args: Vec<Arg>,

@@ -1,6 +1,6 @@
 // Two jobs waiting at once, each on its own pending arm (proposal jobs-and-scheduler, 3.4): a
 // restart while both sleep, while one wakes, or in either arm, arms each wait again from the
-// deadline its goto saved, and each arm runs once. MAIN waits the longer and checks both.
+// due time its goto saved, and each arm runs once. MAIN waits the longer and checks both.
 // restart-at: wait.entry, hit 1, after 500 cycles    # both asleep
 // restart-at: NAP::wait.entry, hit 1, after 200 cycles    # NAP's wait, MAIN's still to start
 // restart-at: NAP.start.then.elapsed.entry, hit 1    # NAP's arm, MAIN asleep

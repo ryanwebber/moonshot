@@ -1,4 +1,4 @@
-// A restart while the job waits in `wait(for: 6cs)` arms the wait again against the deadline the
+// A restart while the job waits in `wait(for: 6cs)` arms the wait again against the due time the
 // goto saved, now + 6 cs, not from the restart: the job still gets to `woke` 6 cs after the goto
 // (three centiseconds late at most: a GOJAM between the wake and the arm's save comes up to 300
 // cycles after the T3 tick that woke the job, and the restart takes about 1700 more, 2 cs, to

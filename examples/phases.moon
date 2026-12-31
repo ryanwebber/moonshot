@@ -66,7 +66,7 @@ state descent_burn (phase: Phase, left: int, lit: time, impulse: int) {
             }
             // Everything that can fail comes before the trim fires (restart_safety.moon). `left - 1`
             // can come after it: `left` is at least 1 here, so range analysis proves it can't overflow.
-            // The wait's deadline can't fail either.
+            // The wait's due time can't fail either.
             let pulses = trim_pulses(left: left);
             let next_left = left - 1;
             let next_impulse = impulse + 3;

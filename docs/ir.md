@@ -449,7 +449,7 @@ reports is about paths.
   restart is a failure, like a check (E0412 after a `commit`; `effects::Failure::Restart`).
 - **`wait` and `wait_until`** (semantics 7) are HIR states from `<stdlib>/waits.moon`, added to
   the program when a `goto` names one (`hir::Function::wait`), so a program that doesn't wait is
-  as it was. `wait(for: d)` gives its `deadline` `$clock::now() + d`, the sum wrapping (the clock
+  as it was. `wait(for: d)` gives its `due` `$clock::now() + d`, the sum wrapping (the clock
   does, every 2^28 cs), so the time is fixed when the `goto` is reached. Their bodies are two
   `@asm`s, `DCA` of the time and `TC SLEEPJOB`, which sleeps the job until then unless it has
   passed, and one `exit`. A restart while it sleeps runs the entry again, so it waits for what's

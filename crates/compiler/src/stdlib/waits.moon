@@ -3,9 +3,9 @@
 // parameter through the scheduler's `SLEEPJOB`, and a restart while it sleeps sleeps again for
 // what's left. Then it takes its exit, and the `goto`'s arm runs.
 
-// `goto wait(for: d)` gives it the deadline `$clock::now() + d`, not `d`.
-state wait (deadline: time) exits { elapsed, } {
-    @asm(effect: repeatable) DCA (deadline);
+// `goto wait(for: d)` gives it the due time `$clock::now() + d`, not `d`.
+state wait (due: time) exits { elapsed, } {
+    @asm(effect: repeatable) DCA (due);
     @asm(effect: repeatable) TC SLEEPJOB;
     exit elapsed;
 }

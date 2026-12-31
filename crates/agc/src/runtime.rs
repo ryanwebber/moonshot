@@ -47,7 +47,7 @@ pub enum Symbol {
     Chang1,
     /// The erasable word the scheduler sets when a job of higher priority is ready.
     Newjob,
-    /// Sleeps the running job until the deadline in A and L, a `time`, against the mission clock:
+    /// Sleeps the running job until the due time in A and L, a `time`, against the mission clock:
     /// what a wait does.
     Sleepjob,
     /// A save routine's requests (docs/runtime.md, the scheduler): `JOBSTART` puts the job of

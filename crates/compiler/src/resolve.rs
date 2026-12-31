@@ -3399,7 +3399,7 @@ impl<'ast> Resolver<'_, 'ast> {
         // A wait's definition is the runtime library's, which a note couldn't show.
         let defined = waits.is_none().then_some(self.fns[state].span);
         let names: Vec<Symbol> = match waits {
-            // `wait`'s parameter is its deadline, and the `goto` gives how long until it.
+            // `wait`'s parameter is its due time, and the `goto` gives how long until it.
             Some(Wait::For) => vec![self.interner.intern("for")],
             _ => {
                 let f = &self.fns[state];
@@ -3415,7 +3415,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 Arg {
                     param: ParamIdx::new(param),
                     value: match waits {
-                        Some(Wait::For) => deadline(arg, value),
+                        Some(Wait::For) => due(arg, value),
                         _ => value,
                     },
                 }
@@ -4714,10 +4714,10 @@ enum Intrinsic {
     Arm,
 }
 
-/// The deadline `goto wait(for: d)` saves, `$clock::now() + d`, from its argument `for: d`. It's
+/// The due time `goto wait(for: d)` saves, `$clock::now() + d`, from its argument `for: d`. It's
 /// wrapped as the mission clock wraps (at 2^28 cs, about 31 days), so that it can't fail: it may
 /// come after a `once` call.
-fn deadline(arg: &ast::Arg, d: Expr) -> Expr {
+fn due(arg: &ast::Arg, d: Expr) -> Expr {
     let now = Expr {
         kind: ExprKind::Now,
         ty: TyId::UNKNOWN,

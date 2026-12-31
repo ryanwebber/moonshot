@@ -1,5 +1,5 @@
 error[E0118]: `n` has no unit, but parameter `time` of `wait_until` is in `cs`
- --> tests/programs/err_goto_deadline.moon:9:31
+ --> tests/programs/err_wait_time.moon:9:31
   |
 9 |         goto wait_until(time: n) then goto main();
   |                               ^ this is `int`
@@ -8,7 +8,7 @@ error[E0118]: `n` has no unit, but parameter `time` of `wait_until` is in `cs`
   = help: if it is in `cs`, say so with `as dp<B28, cs>`
 
 error[E0115]: `time` takes no scale or unit
-  --> tests/programs/err_goto_deadline.moon:12:21
+  --> tests/programs/err_wait_time.moon:12:21
    |
 12 |         let t: time<cs> = $clock::now();
    |                     ^^ remove this
@@ -16,7 +16,7 @@ error[E0115]: `time` takes no scale or unit
    = note: `time` is `dp<B28, cs>`
 
 error[E0118]: can't add `cs` and `m`
-  --> tests/programs/err_goto_deadline.moon:16:19
+  --> tests/programs/err_wait_time.moon:16:19
    |
 16 |         goto wait(for: 3m) then goto main();
    |                   ^^^^^^^ different units

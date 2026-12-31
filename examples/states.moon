@@ -11,7 +11,7 @@
 //
 // Waiting is a state too. `goto wait(for: d) then goto S(…);` enters `S` once `d` has passed,
 // and `goto wait_until(time: t) then goto S(…);` at the mission time `t`. `wait` saves its
-// deadline, now plus `d`, so a restart while the job waits waits only for what's left, and a
+// due time, now plus `d`, so a restart while the job waits waits only for what's left, and a
 // restart after it woke doesn't wait again. Repeating is a `goto` to the same state, and `goto S(a: x, ..)` changes
 // some parameters and keeps the rest.
 // `$clock::now()` reads the mission clock, as a `time`, and a `time` plus a duration is a time.
