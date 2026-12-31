@@ -11,6 +11,9 @@
 //! release, and two releases of a job are never closer than its least gap, but for the wake a
 //! start brings.
 //!
+//! A job's requests and selects come once an activation from each state on a cycle of its
+//! states, and once a start from each state off every cycle, which a start passes once at most.
+//!
 //! A task's share is its run, at the `TASKNEXT` steps its response gives it (load.md 8.4),
 //! T3RUPT's way in for it and T3RUPT itself, times its rate: its `every`, plus its arms'. The
 //! interrupts and the counters take their own share; a program's
@@ -131,6 +134,8 @@ struct Check<'a> {
     untimed: Vec<bool>,
     /// Each job's sleeps off every cycle, at most: each sleeps once a start.
     sites: Vec<u32>,
+    /// Each job's states on a cycle of its states: those off every cycle run at most once a start.
+    cyclic: Vec<BTreeSet<BodyId>>,
     /// Each job's least `every` of the runtime entries its code calls, in cs: a rate it's trusted
     /// to keep.
     trusted: Vec<Option<u64>>,
@@ -165,6 +170,7 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
         untimed: Vec::new(),
         trusted: Vec::new(),
         sites: Vec::new(),
+        cyclic: Vec::new(),
         starts: BTreeMap::new(),
         tasks: BTreeMap::new(),
         slack: Vec::new(),
@@ -447,6 +453,8 @@ impl Check<'_> {
             self.gaps.push(gap);
             self.untimed.push(untimed);
             self.sites.push(sites);
+            self.cyclic
+                .push(reached.iter().copied().filter(|&b| graph.on_cycle(b)).collect());
             self.trusted.push(trusted);
         }
     }
@@ -479,6 +487,22 @@ impl Check<'_> {
             .iter()
             .filter(|b| matches!(self.mir.bodies[**b].kind, BodyKind::State | BodyKind::Run));
         u32::try_from(states.filter(|b| self.makes.get(b).is_some_and(&makes)).count()).expect("fewer than 2^32 states")
+    }
+
+    /// Job `j`'s states that may commit what `makes` says, as [`Self::burst`]: those on a cycle of
+    /// its states, at most once an activation, and those off every cycle, at most once a start.
+    fn job_burst(&self, j: usize, makes: impl Fn(&Makes) -> bool) -> (u32, u32) {
+        let bodies = &self.roots.reached(Context::Job(j)).bodies;
+        let (on, off): (Vec<BodyId>, Vec<BodyId>) = bodies.iter().partition(|b| self.cyclic[j].contains(b));
+        (self.burst(&on, &makes), self.burst(&off, &makes))
+    }
+
+    /// What job `r` commits a cs with `burst` from [`Self::job_burst`]: its releases times the
+    /// states on a cycle, and its starts times those off them.
+    fn committed(&mut self, r: usize, (on, off): (u32, u32)) -> Rate {
+        let releases = if on > 0 { self.releases(r)? } else { 0.0 };
+        let starts = if off > 0 { self.starts(r)? } else { 0.0 };
+        Some(f64::from(on) * releases + f64::from(off) * starts)
     }
 
     /// Job `j`'s releases a cs: its starts and its wakes.
@@ -520,9 +544,9 @@ impl Check<'_> {
         let mut rate = Some(0.0);
         for r in 0..self.lir.jobs.len() {
             let selects = self.selects(Writer::Job(r), j);
-            let burst = self.burst(&self.roots.reached(Context::Job(r)).bodies, makes(selects));
-            if burst > 0 {
-                rate = rate.zip(self.releases(r)).map(|(a, b)| a + f64::from(burst) * b);
+            let burst = self.job_burst(r, makes(selects));
+            if burst != (0, 0) {
+                rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
             }
         }
         for t in 0..self.lir.tasks.len() {
@@ -548,9 +572,9 @@ impl Check<'_> {
         let makes = |m: &Makes| m.arms.contains(&task) || m.any_arm;
         let mut rate = Some(self.lir.tasks[t].every.map_or(0.0, |e| 1.0 / f64::from(e)));
         for r in 0..self.lir.jobs.len() {
-            let burst = self.burst(&self.roots.reached(Context::Job(r)).bodies, makes);
-            if burst > 0 {
-                rate = rate.zip(self.releases(r)).map(|(a, b)| a + f64::from(burst) * b);
+            let burst = self.job_burst(r, makes);
+            if burst != (0, 0) {
+                rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
             }
         }
         for u in 0..self.lir.tasks.len() {
@@ -665,8 +689,9 @@ impl Check<'_> {
         let switches = thirds(2 * (self.timing.switch.get() - self.timing.walk.get()));
         let t3 = interface.handler(Rupt::T3);
         let woken = thirds(self.timing.at(&t3.cost).get() + self.timing.at(&interface.per_due().wake).get());
-        let selects = f64::from(self.burst(&self.roots.reached(Context::Job(j)).bodies, |m| m.select));
-        let walks = thirds(self.timing.walk.get()) * selects * (starts + wakes);
+        // A select off every cycle of its states walks at most once a start.
+        let (on, off) = self.job_burst(j, |m| m.select);
+        let walks = thirds(self.timing.walk.get()) * (f64::from(on) * (starts + wakes) + f64::from(off) * starts);
         let work = (thirds(own_start) + switches) * starts + (thirds(own_wake) + switches) * wakes + walks;
         let interrupt = woken * wakes / CS;
         let how = match self.gaps[j] {

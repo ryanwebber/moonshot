@@ -6,7 +6,8 @@
 //! which rounds up. Each count of releases in a window `w` is an upper bound:
 //! - a periodic task's grid comes `⌈w / every⌉` times;
 //! - a requester's requests come at most its releases in `w` widened by its response, times its
-//!   burst: a release at `t` commits its requests by `t + R`;
+//!   burst (its starts, for its states off every cycle): a release at `t` commits its requests by
+//!   `t + R`;
 //! - a job's starts are those requests, a select's its root's, or one if nothing requests it: MAIN's
 //!   fresh start, or an abort's, which is a failure (15);
 //! - a job's wakes are one a start for each sleep off every cycle, and on a cycle one more a start
@@ -25,7 +26,7 @@
 //! task's whole response rather than its response up to the call, and every program's highest
 //! `background` applies to a root in it.
 
-use super::{Check, Context, Interface, Rupt, Writer};
+use super::{Check, Interface, Rupt, Writer};
 use crate::analysis::wcet::{STEPS, SegmentKind};
 use crate::symbol::Symbol;
 use syntax::{Code, Diagnostic};
@@ -478,16 +479,15 @@ impl Check<'_> {
             lower = lower.max(3 * run.get() + switch);
         }
         let higher: Vec<usize> = jobs.iter().copied().filter(|&h| priority(h) >= priority(j)).collect();
-        let selectors: Vec<(usize, u64)> = with
+        let selectors: Vec<(usize, (u32, u32))> = with
             .iter()
             .filter_map(|&x| {
-                let bodies = if x < nj {
-                    &self.roots.reached(Context::Job(x)).bodies
+                let burst = if x < nj {
+                    self.job_burst(x, |m| m.select)
                 } else {
-                    &self.roots.task_reached(x - nj).bodies
+                    (self.burst(&self.roots.task_reached(x - nj).bodies, |m| m.select).min(1), 0)
                 };
-                let n = self.burst(bodies, |m| m.select);
-                (n > 0).then_some((x, u64::from(if x < nj { n } else { n.min(1) })))
+                (burst != (0, 0)).then_some((x, burst))
             })
             .collect();
         solve(start, limit, |w| {
@@ -495,8 +495,8 @@ impl Check<'_> {
             for &h in &higher {
                 sum += self.job_interference(h, w, state, switch)?;
             }
-            for &(x, n) in &selectors {
-                sum += n * self.releases_in(x, w + state.resp[x]?, state)? * walk;
+            for &(x, burst) in &selectors {
+                sum += self.committed_in(x, burst, w + state.resp[x]?, state, &mut Vec::new())? * walk;
             }
             sum += self.interrupt_work(interface, state, &with, None, w)?;
             Some(sum + (background * w).div_ceil(100))
@@ -552,29 +552,34 @@ impl Check<'_> {
             let selects = self.selects(writer, j);
             let makes = |m: &super::Makes| m.starts.contains(&job) || m.any_start || (selects && m.select);
             let burst = if r < nj {
-                self.burst(&self.roots.reached(Context::Job(r)).bodies, makes)
+                self.job_burst(r, makes)
             } else {
-                self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1)
+                (self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1), 0)
             };
-            if burst == 0 {
+            if burst == (0, 0) {
                 continue;
             }
             let window = w + state.resp[r]?;
-            let n = if r < nj {
-                if self.trusted[r].is_some()
-                    || self.timing.activations[r].start.is_none()
-                    || self.timing.activations[r].wake.is_none()
-                {
-                    return None;
-                }
-                self.starts_in(r, window, state, path)? + self.wakes_in(r, window, state)?
+            sum += if r < nj {
+                self.committed_in(r, burst, window, state, path)?
             } else {
-                self.runs_in(r - nj, window, state)?
+                u64::from(burst.0) * self.runs_in(r - nj, window, state)?
             };
-            sum += u64::from(burst) * n;
         }
         path.pop();
         Some(sum.max(1))
+    }
+
+    /// What job `r` commits in a window of `w` with `burst` from `job_burst`: its releases times
+    /// the states on a cycle, its starts times those off them. `None` for a job whose releases
+    /// have no bound.
+    fn committed_in(&self, r: usize, (on, off): (u32, u32), w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
+        if self.trusted[r].is_some() || self.timing.activations[r].start.is_none() || self.timing.activations[r].wake.is_none() {
+            return None;
+        }
+        let starts = self.starts_in(r, w, state, path)?;
+        let wakes = if on > 0 { self.wakes_in(r, w, state)? } else { 0 };
+        Some(u64::from(on) * (starts + wakes) + u64::from(off) * starts)
     }
 
     /// Task `t`'s runs in a window of `w`: its grid's, and one for each arm.
@@ -598,26 +603,19 @@ impl Check<'_> {
                 continue;
             }
             let burst = if r < nj {
-                self.burst(&self.roots.reached(Context::Job(r)).bodies, makes)
+                self.job_burst(r, makes)
             } else {
-                self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1)
+                (self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1), 0)
             };
-            if burst == 0 {
+            if burst == (0, 0) {
                 continue;
             }
             let window = w + state.resp[r]?;
-            let n = if r < nj {
-                if self.trusted[r].is_some()
-                    || self.timing.activations[r].start.is_none()
-                    || self.timing.activations[r].wake.is_none()
-                {
-                    return None;
-                }
-                self.starts_in(r, window, state, &mut Vec::new())? + self.wakes_in(r, window, state)?
+            sum += if r < nj {
+                self.committed_in(r, burst, window, state, &mut Vec::new())?
             } else {
-                self.runs_on(r - nj, window, state, path)?
+                u64::from(burst.0) * self.runs_on(r - nj, window, state, path)?
             };
-            sum += u64::from(burst) * n;
         }
         path.pop();
         Some(sum)
