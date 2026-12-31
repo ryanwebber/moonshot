@@ -432,7 +432,7 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 - Write up where Moonshot costs more and why. That's the input for the next round of
   optimisation and design.
 
-After that comes NASSP (the target in `notes/nassp.md`). It's a separate effort.
+After that comes NASSP (`docs/nassp.md` says what it needs). It's a separate effort.
 
 ---
 
