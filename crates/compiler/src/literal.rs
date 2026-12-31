@@ -187,12 +187,23 @@ fn rounds_up(numerator: u128, denominator: u128, ty: Ty) -> bool {
 /// [`MAX_SCALE`](crate::types::MAX_SCALE) holds it.
 #[must_use]
 pub fn smallest_sp(value: Decimal) -> Option<Ty> {
-    let fits = |k: i16| round(value, false, Ty::sp(Scale::new(k))).is_some();
-    if value.digits == 0 {
+    smallest_sp_ratio(value.digits, 10u128.pow(value.frac_digits))
+}
+
+/// `numerator / denominator` rounded to the `sp` with the smallest scale that holds it: the
+/// finest one-word constant for it, which a conversion between units multiplies by.
+#[must_use]
+pub fn nearest_sp(numerator: u128, denominator: u128) -> Option<Fixed> {
+    round_ratio(numerator, denominator, false, smallest_sp_ratio(numerator, denominator)?)
+}
+
+fn smallest_sp_ratio(numerator: u128, denominator: u128) -> Option<Ty> {
+    let fits = |k: i16| round_ratio(numerator, denominator, false, Ty::sp(Scale::new(k))).is_some();
+    if numerator == 0 {
         return Some(Ty::sp(Scale::new(0)));
     }
     // An estimate from the logarithm, then exact steps either way.
-    let exact = value.digits as f64 / 10f64.powi(value.frac_digits as i32);
+    let exact = numerator as f64 / denominator as f64;
     let mut k = (exact.log2().floor() as i16).saturating_add(1).clamp(-MAX_SCALE, MAX_SCALE);
     while k > -MAX_SCALE && fits(k - 1) {
         k -= 1;
@@ -339,6 +350,16 @@ mod tests {
         assert_eq!(smallest("1"), Some(1));
         // Rounds up to 1 at B0, so needs B1.
         assert_eq!(smallest("0.99999"), Some(1));
+    }
+
+    #[test]
+    fn a_factor_is_the_finest_sp_that_holds_it() {
+        let nearest = |n, d| nearest_sp(n, d).map(|f| (f.ty().scale.exponent(), f.units()));
+        // 1/100 at B-6: 10485.76 units, rounded up.
+        assert_eq!(nearest(1, 100), Some((-6, 10486)));
+        // 100 at B7 is exact: 12800 units.
+        assert_eq!(nearest(100, 1), Some((7, 12800)));
+        assert_eq!(nearest(1, 2), Some((0, 8192)));
     }
 
     /// `text` (with a `~` in front if it has one), in `from`, typed as a `ty` in `to`: its units,

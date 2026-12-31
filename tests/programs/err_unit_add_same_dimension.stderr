@@ -7,6 +7,6 @@ error[E0118]: can't subtract `ft` from `m`
   |                ----- this is `sp<B14, ft>`
   |
   = note: `m` and `ft` both measure length
-  = help: converting between them isn't supported yet: keep both in one unit
+  = help: convert one, as in `h as sp<B14, ft>`, which multiplies by the factor
 
 error: could not compile: 1 error

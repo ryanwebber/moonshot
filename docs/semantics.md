@@ -262,11 +262,25 @@ the same rule, whatever the conversion: `1ft` as an `sp<B0, m>` is 0.3048 m, so 
 - **`x as T`** is needed whenever range could be lost. It's checked at runtime: a value that doesn't
   fit fails the check (section 10). It costs nothing when the compiler can prove the value fits.
 - `as` also converts between units of the same dimension, such as `x as dp<B24, ft>` or `t as
-  sp<B14, s>` from `cs`. It inserts a multiply by the constant factor, and a range check if the
-  result could overflow. It never converts between dimensions: `m` to `m/s` is a compile error.
-  *Today* only a factor of exactly 1 converts (`m*rad` to `m`); any other is E0140, not
-  supported yet (ir.md lists the deferral). A literal converts to its place's unit exactly, at
-  compile time, so `let t: sp<B14, cs> = 2s;` is 200 cs.
+  sp<B7, s>` from `cs`. It never converts between dimensions: `m` to `m/s` is a compile error.
+  A factor of exactly 1 (`m*rad` to `m`) takes no code. Any other is one multiply by the factor,
+  as a constant: the `sp` with the smallest scale that holds it, rounded to the nearest. 1/100,
+  for `cs` to `s`, is 10486 at B-6; 100, for `s` to `cs`, is exact. The product, a `dp` at the
+  summed scale, then converts to `T` as any `as` does: truncated, and checked (or saturated) if
+  the range could be lost. Range analysis bounds it with the rounded factor, the one the code
+  multiplies by. So `250cs` held in a `cs` word is 2.5 s, and `100.0m` is 328 ft in an
+  `sp<B14, ft>`. **The error** is the factor's rounding, at most 1 part in 2^14 of the value,
+  and then the truncation into `T`, as for any product. A factor no `sp` holds, which takes units
+  with powers like `mct8`, is E0140. A literal converts to its place's unit exactly, at compile
+  time, so `let t: sp<B14, cs> = 2s;` is 200 cs.
+
+```moonshot
+// The time between two clock readings, in seconds: one multiply by ~0.01.
+sub seconds(from: sp<B14, cs>, to: sp<B14, cs>) -> sp<B7, s> {
+    return (to - from) as sp<B7, s>;
+}
+```
+
 - `as` may drop a unit when the target has none, as in `t as int`, and attach one to a value
   that has none, as in `n as sp<B14, cs>`: a word read from hardware, or a constant computed
   without units. Either is an ordinary `as`: checked if the range could be lost, free if not.

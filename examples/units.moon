@@ -37,10 +37,14 @@ state main () {
     }
 
     // The AGC counts time in centiseconds. A literal converts exactly to its place's unit, so
-    // 2s here is 200 cs; a value converts between units only by a factor of 1, today.
+    // 2s here is 200 cs. A value converts with `as`, which multiplies by the factor: 1/100 from
+    // cs to s, rounded to an `sp` constant, with the product truncated into the target.
     let settle: sp<B14, cs> = 2s;
     if settle != 200cs {
         alarm(0o2);
+    }
+    if settle as sp<B9, s> != 2s {
+        alarm(0o4);
     }
 
     // Angles are dimensionless but keep their name. CDU angles are fractions of a revolution;

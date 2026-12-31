@@ -106,9 +106,8 @@ codes! {
     VecLength = "E0135",
     /// A `var`, local, parameter or return value longer than the compiler addresses.
     ValueTooLong = "E0136",
-    /// An `as` between units of one dimension whose factor isn't 1, such as `ft` to `m`: not
-    /// supported yet.
-    UnsupportedUnitConversion = "E0140",
+    /// An `as` between units of one dimension whose factor no `sp` holds, even rounded.
+    ConversionFactorRange = "E0140",
 
     // Calls and returns.
     UnknownArgument = "E0201",

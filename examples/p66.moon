@@ -1,9 +1,9 @@
 // expect: TESTW0 = -203
 // expect: TESTW1 = -200
-// expect: TESTW2 = -202
+// expect: TESTW2 = -201
 // expect: TESTW3 = 107
 // expect: TESTW4 = 106
-// expect: TESTW5 = 12460
+// expect: TESTW5 = 12572
 //
 // P66, the rate of descent phase of the landing, after Luminary099's
 // LUNAR_LANDING_GUIDANCE_EQUATIONS.agc: GUILDENSTERN and STARTP66 (page 800), RODTASK and RODCOMP
@@ -23,7 +23,7 @@
 //     `unit` or `abval`, and no matrices for CDU*NBSM, so the PIPA's thrust axis stands for the
 //     |ΔV| Luminary measures;
 //   - the PIPA, the ROD switch, ATT HOLD and the throttle are module-level `var`s, not `$pipa`,
-//     `$lm` and `$dps::set_thrust`, and the PIPA's time is the count of PLANT's steps;
+//     `$lm` and `$dps::set_thrust`, and the PIPA's time is PLANT's own count, not TIME1;
 //   - no landing radar update of the altitude, no MINFORCE / MAXFORCE beyond the throttle's range,
 //     no PIPA bias, and noun 60 isn't shown.
 //
@@ -56,10 +56,10 @@ const LM_MASS:  Mass        = 7_500.0kg;
 
 // ── Hardware, stubbed ───────────────────────────────────────────────────────
 
-// PLANT's: PIPA X (the thrust axis), a running total of pulses, and the number of PLANT's steps
-// it counts: read together, as RODCOMP reads the PIPAs and TIME under INHINT.
-type Pipa = { pulses: int, step: int };
-var pipa: Pipa = Pipa { pulses: 0, step: 0 };
+// PLANT's: PIPA X (the thrust axis), a running total of pulses, and the time PLANT counts in cs,
+// wrapping as TIME1 does: read together, as RODCOMP reads the PIPAs and TIME under INHINT.
+type Pipa = { pulses: int, time: sp<B14, cs> };
+var pipa: Pipa = Pipa { pulses: 0, time: 0cs };
 var clicks_total: int = 0;    // CREW's: the ROD switch, +1 or −1 a click (DESCBITS' RODCOUNT)
 var att_hold: bool = true;    // the mode control switch: ATT HOLD, not AUTO (channel 31 bit 13)
 var cos_tilt: Frac = ~0.96;   // the IMU: the thrust axis's cosine with the local vertical
@@ -77,9 +77,9 @@ type Nav = {
     pipa:  Pipa,
 };
 
-// The time between two PIPA readings.
+// The time between two PIPA readings, in seconds: `as` converts the cs, multiplying by 1/100.
 sub elapsed(from: Pipa, to: Pipa) -> Step {
-    return saturate((PLANT_DT * wrap(to.step - from.step)) as Step);
+    return saturate(wrap(to.time - from.time) as Step);
 }
 
 // Bring `nav` up to the PIPA's last reading: its pulses since, along the thrust axis, and
@@ -99,13 +99,13 @@ sub integrate(nav: Nav) -> Nav {
 
 // ── P64, stubbed: navigation and the switch to P66 ──────────────────────────
 
-var nav: Nav = Nav { h: 120.0m, hdot: -1.0m/s, vh: 0.0m/s, pipa: Pipa { pulses: 0, step: 0 } };   // SERVICER's
+var nav: Nav = Nav { h: 120.0m, hdot: -1.0m/s, vh: 0.0m/s, pipa: Pipa { pulses: 0, time: 0cs } };   // SERVICER's
 var p64_clicks: int = 0;      // SERVICER's: the switch's total when P64 began
 
 job SERVICER (priority: 20) {
     state start () {
         p64_clicks = clicks_total;
-        let n = Nav { h: 120.0m, hdot: -1.0m/s, vh: 0.0m/s, pipa: Pipa { pulses: 0, step: 0 } };
+        let n = Nav { h: 120.0m, hdot: -1.0m/s, vh: 0.0m/s, pipa: Pipa { pulses: 0, time: 0cs } };
         goto pass(n: n, due: EPOCH + 203cs);
     }
 }
@@ -199,7 +199,7 @@ task PLANT (every: 10cs) {
         let dv = saturate(dv_left + a * PLANT_DT);
         let n = saturate((dv / KPIP) as int);
         dv_left = saturate((dv - KPIP * n) as dp<B-6, m/s>);
-        pipa = Pipa { pulses: wrap(pipa.pulses + n), step: wrap(pipa.step + 1) };
+        pipa = Pipa { pulses: wrap(pipa.pulses + n), time: wrap(pipa.time + 10cs) };
         true_hdot = saturate(true_hdot + a * PLANT_DT * cos_tilt - LUNAR_G * PLANT_DT);
         true_h = saturate(true_h + true_hdot * PLANT_DT);
     }

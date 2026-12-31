@@ -27,7 +27,7 @@ use crate::{
     resolve::handle_held,
     symbol::{Interner, Symbol},
     types::{self, Component, FieldIdx, Num, RecordId, Ty, TyId, Types, exact, scale_in_range},
-    units::{MAX_POWER, Unit},
+    units::{Factor, MAX_POWER, Unit},
 };
 
 /// Checks every body in `hir`, filling in the types `resolve` left unknown.
@@ -1773,9 +1773,10 @@ impl Checker<'_> {
         if from_vec != to_vec {
             return error_expr(self.bad_cast(value.ty, to, span), span);
         }
-        if let Err(reported) = self.cast_unit(from_num.unit, to_num.unit, span) {
-            return error_expr(reported, span);
-        }
+        let factor = match self.cast_unit(from_num.unit, to_num.unit, span) {
+            Ok(factor) => factor,
+            Err(reported) => return error_expr(reported, span),
+        };
         if guard == Guard::Saturate
             && of_division
             && from_num.repr == to_num.repr
@@ -1783,6 +1784,39 @@ impl Checker<'_> {
         {
             *g = guard;
         }
+        // Between units with a factor: the product with it, a `dp` at the summed scale, is what
+        // converts to `to`. The units are `to`'s from here.
+        let (value, from_num) = match factor {
+            None => (value, from_num),
+            Some(factor) => {
+                let k = i64::from(from_num.repr.scale.exponent()) + i64::from(factor.ty().scale.exponent());
+                let Some(scale) = scale_in_range(k) else {
+                    let reported = self.error(scale_out_of_range(
+                        format!(
+                            "converting `{}` to `{}` gives a product at B{k}, out of range",
+                            from_num.unit, to_num.unit
+                        ),
+                        span,
+                    ));
+                    return error_expr(reported, span);
+                };
+                let product = Num::new(arith::Ty::dp(scale), to_num.unit);
+                let constant = Expr {
+                    kind: ExprKind::Num(factor),
+                    ty: self.types.number(Num::new(factor.ty(), Unit::NONE)),
+                    span,
+                };
+                let value = Expr {
+                    kind: ExprKind::Mul {
+                        lhs: Box::new(value),
+                        rhs: Box::new(constant),
+                    },
+                    ty: self.lanes_ty(product, from_vec),
+                    span,
+                };
+                (value, product)
+            }
+        };
         if value.ty == to {
             return Expr { span, ..value };
         }
@@ -2045,15 +2079,20 @@ impl Checker<'_> {
             return d.with_help(format!("they differ only by `rad`, which is 1: convert it with `as {want}`"));
         }
         d.with_note(format!("`{from}` and `{to}` both measure {}", strip_article(&fd.describe())))
-            .with_help("converting between them isn't supported yet: keep both in one unit")
+            .with_help(match self.describe(e) {
+                Some(text) => format!("convert one, as in `{text} as {want}`, which multiplies by the factor"),
+                None => format!("convert one with `as {want}`, which multiplies by the factor"),
+            })
     }
 
-    /// Whether `as` may change `from` to `to` (semantics 2.4): it may give a plain number a unit
-    /// or take one away, and change between units whose factor is 1. Between units of one
-    /// dimension with another factor, it would multiply, which isn't supported yet.
-    fn cast_unit(&mut self, from: Unit, to: Unit, span: Span) -> Result<(), ErrorReported> {
+    /// What `as` multiplies by to change `from` to `to` (semantics 2.4): nothing to give a plain
+    /// number a unit, take one away, or change between units whose factor is 1, and otherwise
+    /// the factor as the finest `sp` that holds it, rounded to the nearest. A power of two is
+    /// exact that way too, and isn't made a scale change alone: only contrived units differ by
+    /// one (`cs*mct2*deg` and `ms3*rev` by 2^-18).
+    fn cast_unit(&mut self, from: Unit, to: Unit, span: Span) -> Result<Option<Fixed>, ErrorReported> {
         if from == to || from.is_none() || to.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         if from.dims() != to.dims() {
             return Err(self.error(
@@ -2070,24 +2109,26 @@ impl Checker<'_> {
                 )),
             ));
         }
-        match from.factor_to(to) {
-            Some(factor) if factor.is_one() => Ok(()),
-            factor => {
-                let d = Diagnostic::error(
-                    Code::UnsupportedUnitConversion,
-                    format!("converting `{from}` to `{to}` isn't supported yet"),
-                    span,
-                    "not supported yet",
-                );
-                let d = match factor.and_then(|f| Some((f, f.ratio()?))) {
-                    Some((factor, (num, den))) => {
-                        d.with_note(format!("it would multiply by {factor}, about {:.6}", num as f64 / den as f64))
-                    }
-                    None => d,
-                };
-                Err(self.error(d.with_help("keep the value in one unit; a literal converts, as in `2s` for 200 cs")))
-            }
+        let factor = from.factor_to(to);
+        if factor.is_some_and(Factor::is_one) {
+            return Ok(None);
         }
+        let constant = factor
+            .and_then(Factor::ratio)
+            .and_then(|(num, den)| literal::nearest_sp(num, den));
+        constant.map(Some).ok_or_else(|| {
+            let d = Diagnostic::error(
+                Code::ConversionFactorRange,
+                format!("can't convert `{from}` to `{to}`: the factor is too large or too small"),
+                span,
+                "factor out of range",
+            );
+            let d = match factor {
+                Some(factor) => d.with_note(format!("it would multiply by {factor}")),
+                None => d,
+            };
+            self.error(d.with_help("keep the value in one unit"))
+        })
     }
 
     /// `e` as the programmer might have written it, for messages: `h / v`. `None` for anything

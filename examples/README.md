@@ -15,8 +15,8 @@ cargo run -- report examples/control_flow.moon   # each state's and sub's worst-
 
 - [fixed_point.moon](fixed_point.moon): `sp` and `dp`, scales in the type ("SCALED AT B9"), and
   what products and quotients become.
-- [units.moon](units.moon): units on types and literals, how they combine, and `as` to drop or
-  attach one.
+- [units.moon](units.moon): units on types and literals, how they combine, and `as` to drop,
+  attach or convert one (cs to s).
 - [literals.moon](literals.moon): exact literals, `~` to accept rounding, octal alarm codes.
 - [control_flow.moon](control_flow.moon): `if`, `for`, and `while` with its `bound` and `else`,
   and the build report's timing: each loop charged its bound.

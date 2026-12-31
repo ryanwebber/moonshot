@@ -407,3 +407,36 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
     assert!(json.contains(r#""rupt_lock_margin": 10920}"#), "{json}");
     assert!(json.contains(r#""inhibited": [{"what": "in main", "wcet": 1501, "#), "{json}");
 }
+
+/// Range analysis bounds a conversion between units with the factor it multiplies by, rounded:
+/// 1/100 is a little over, so 100 cs is just over 1 s before it's truncated. To an `sp<B2>` that
+/// truncates to 1 s, inside `Step`; a `dp` keeps the excess, so its check stays.
+#[test]
+fn a_unit_conversion_is_bounded_with_its_rounded_factor() {
+    const CONVERT: &str = indoc! {"
+        type Ticks = sp<B14, cs> in 0cs .. 100cs;
+        type Step  = sp<B2, s> in 0.0s .. 1.0s;
+        type Fine  = dp<B2, s> in 0.0s .. 1.0s;
+
+        sub step(t: Ticks) -> Step {
+            return t as Step;
+        }
+
+        sub fine(t: Ticks) -> Fine {
+            return t as Fine;
+        }
+
+        state main () {
+            $tests::set_raw(slot: 0, value: step(t: 50cs));
+            $tests::set_raw(slot: 1, value: fine(t: 50cs));
+            done;
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", CONVERT);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let report = c.report().expect("the analyses ran");
+    let kept: Vec<(&str, &str)> = report.checks.iter().map(|c| (c.body.as_str(), c.source.as_str())).collect();
+    assert_eq!(kept, [("fine", "t as Fine")]);
+}

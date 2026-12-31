@@ -6,13 +6,12 @@ error[E0118]: a `for` range must be a plain number, but `3s` is in `s`
   |
   = help: write it without the unit: `3`
 
-error[E0140]: converting `m` to `ft` isn't supported yet
+error[E0140]: can't convert `mct8` to `s8`: the factor is too large or too small
  --> tests/programs/err_unit_conversion.moon:9:12
   |
-9 |     return h as sp<B14, ft>;
-  |            ^^^^^^^^^^^^^^^^ not supported yet
+9 |     return t as sp<B14, s8>;
+  |            ^^^^^^^^^^^^^^^^ factor out of range
   |
-  = note: it would multiply by 1250/381, about 3.280840
-  = help: keep the value in one unit; a literal converts, as in `2s` for 200 cs
+  = help: keep the value in one unit
 
 error: could not compile: 2 errors
