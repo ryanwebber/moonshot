@@ -17,7 +17,9 @@
 //!   it must take at most the switch ([`Timing::switch`]), and isn't the segment's. Another
 //!   switch must follow a call that may leave or sleep, or an interrupt in the job's last two
 //!   intervals (or, from the first job mark after a restart, since the restart): an interrupt's select that stops the job sends its `RESUME` to `OWNEND` (`RSMEND`),
-//!   which yaAGC logs as an arrival at the mark the job was interrupted before.
+//!   which yaAGC logs as an arrival at the mark the job was interrupted before. A job may also
+//!   give way inside interpretive code (between two ops, at `DANZIG`): from its `INTPRET` call
+//!   to the next job's first mark takes at most the call's piece and the switch.
 //! - A segment's measure is the sum of its job's intervals from its start to where it ends: the
 //!   next start, or a switch to another job. It must take at most the segment's WCET. One a restart
 //!   or the run's end cuts short is listed apart, and isn't measured.
@@ -321,6 +323,25 @@ impl Checker<'_> {
                 return self.close(from);
             }
             return Err(format!("unknown piece {} → {} (measured {time})", name(a), name(b)));
+        }
+        // Another job's mark from inside interpretive code: the interpreter gave way between two
+        // ops (`CHANG2` at `DANZIG`). It ran at most the call's piece before, then the switch; the
+        // segment goes on at the return, as past a yield.
+        if self.calls(a)?.iter().any(|(_, c)| c.interp) {
+            let piece = self
+                .timing
+                .pieces
+                .range((a, MarkId::new(0))..)
+                .take_while(|((x, _), _)| *x == a);
+            let bound = piece.map(|(_, m)| m.get()).max().unwrap_or(0) + self.timing.switch.get();
+            if time > bound {
+                return Err(format!(
+                    "switch inside {} → {}: measured {time} > static {bound}",
+                    name(a),
+                    name(b)
+                ));
+            }
+            return Ok(());
         }
         // Another job's mark: the last job left.
         let leaves = self.calls(a)?.iter().any(|(_, c)| {
