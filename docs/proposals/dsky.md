@@ -1,9 +1,9 @@
 # Proposal: the DSKY — nouns, verbs and crew dialogue
 
-Status: **draft, revision 2, for Ryan's review (30 Dec 2026)**, design step 7p of the toolchain
-effort; one review round folded in. Phase 7 builds on it. It settles semantics 9.2 to 9.4, which
-are unsettled; 9.1 (programs) is built. Semantics isn't edited until Ryan approves (section 9
-lists the edits).
+Status: **accepted (30 Dec 2026)**, design step 7p of the toolchain effort; one review round,
+then Ryan's decisions (section 9). Phase 7 builds on it. It settles semantics 9.2 to 9.4, which
+are unsettled; 9.1 (programs) is built. Semantics is edited with phase 7 (section 9 lists
+the edits).
 
 **Headline: pinball stays Luminary's, in the runtime; a program's DSKY is three ordinary subs.**
 - Pinball (keys, digits, flashing, the standard verbs, monitor, the please verbs) is imported
@@ -163,7 +163,7 @@ state change_program (number: ProgramNumber) {
   crew answers a flash.
 - **V37** is a program state, so the program chooses which numbers select what; abort programs
   are simply not listed. The alternative, the runtime selecting by the header's `number:` from
-  the program rows, needs a new `$core::` request that selects by number (question 3).
+  the program rows, needs a new `$core::` request that selects by number (decision 3).
 
 ## 5. The `DSKY` job and crew dialogue
 
@@ -243,9 +243,9 @@ state ask_gain (tries: Tries) {
 - **A restart flashes again.** The state is its parameters, so after a restart it runs from the
   top and asks again, as Luminary's restart groups do. An answer the crew gave after the last
   save is lost and they answer again; the restart sweep checks that nothing else is.
-- **One question at a time.** A `flash` while another job's is up sleeps until that one is
-  answered, then flashes. Luminary has no such queue (a second `GOFLASH` is 01502): it is new
-  runtime code, one entry per job that can flash (question 4).
+- **One question at a time.** A `flash` while another job's is up is alarm 01502 and an abort,
+  as a second `GOFLASH` is in Luminary: there is no queue. A program keeps its questions apart
+  (one asking job, or questions in sequence); the restart sweep and a test show the alarm.
 - `$dsky::display(verb: 16, noun: 63)` shows a verb and noun without flashing, so a program can
   start a monitor (Luminary's `NVSUB`). It writes at once and can be repeated; semantics 6.4
   already lists a display selection as a repeatable write.
@@ -285,13 +285,13 @@ Each is one merge, green, with a test that drives the keys.
    nouns (N09, N36).
 3. **The `DSKY` job**, the three compiler facilities, and `noun`/`load`/`verb`/`change_program`:
    V06 and V16 of a program's noun, V21 loads, extended verbs, V37, OPR ERR. examples/dsky.moon.
-4. **`$dsky::flash`** and `$dsky::display`: dialogue, the one-question queue, the restart sweep
+4. **`$dsky::flash`** and `$dsky::display`: dialogue, 01502 on a second flash, the restart sweep
    over a flash and a load. Risk: a `$`-module state with exits is untested so far.
 5. **Example 16.5 in full** with its `keys:` script (Checkpoint H).
 
 ## 8. The samples, and how they were checked
 
-Compiled with `moonshot report` and run with `moonshot run` at 6a5f623 (origin/toolchain), with
+Compiled with `moonshot report` and run with `moonshot run` at 2781d67 (origin/toolchain), with
 `$dsky::` and `$pinball::` entries as stand-in subs and states in the file (`dsky_set` for
 `$dsky::set`). They are in the task's notes, not the repo.
 
@@ -300,30 +300,29 @@ Compiled with `moonshot report` and run with `moonshot run` at 6a5f623 (origin/t
 | sections 3-5's nouns, load, verb, `change_program` and `DSKY` job (`nouns.moon`) | 0 checks remain (2 removed), runs to EXIT; the `DSKY` job takes 65 words of erasable, 54 in workspaces |
 | the same with a job in P66 also writing `rod_step` | E0905, both writers named |
 | section 5's dialogue with a stand-in `flash` (`dialogue.moon`) | 0 checks (6 removed); runs with each stand-in answer: V34 exits 34, V33 then a keyed R1 = 2 exits 2, V33 twice keeps gain 1, ENTER on V99 recycles three times then selects P00 |
-| N60 alone, as `$dsky::set` calls and as a returned `Readout` record of three `Option<Digits>` | both 0 checks; the `DSKY` job's workspaces are 31 and 79 words (question 2) |
+| N60 alone, as `$dsky::set` calls and as a returned `Readout` record of three `Option<Digits>` | both 0 checks; the `DSKY` job's workspaces are 31 and 79 words (decision 2) |
 
 Working them found: a record `const` is still E0125, and `match` has no integer patterns, so
 nouns use `if` chains. Neither blocks the design.
 
-## 9. For Ryan
+## 9. Decisions
 
-**Questions**
+Ryan decided all five on 30 Dec 2026: 1, 2, 3 and 5 as recommended, 4 as Luminary does.
 
-1. **How a program hands over its DSKY.** Recommended: subs and a state named in the entry
-   module, as `MAIN` names `main`; no new syntax. The other way is a table `const` of records
-   whose fields name subs, which needs sub references and record constants (new language
-   surface).
-2. **A noun's shape.** Recommended: a sub that calls `$dsky::set` for each register and returns
-   whether the noun exists: 31 words of workspace for N60 alone. The other way returns a
-   `Readout` value (three `Option<Digits>`), more value-like and easier to test: 79 words.
-3. **V37.** Recommended: the program's `change_program` state maps numbers to
-   `goto $program::select`. The other way: the runtime selects by the header's `number:`, which
-   needs a new `$core::` request.
-4. **Two questions at once.** Recommended: the second `flash` waits its turn (new runtime code).
-   The other way is Luminary's: abort 01502.
-5. **One set of nouns per build or per program.** Recommended: one build-wide set; a noun that
-   means nothing in this program shows blanks. The other way follows jobs-and-scheduler
-   5.2's sketch, each program its own noun sub, which makes the hooks per program.
+1. **How a program hands over its DSKY:** subs and a state named in the entry
+   module, as `MAIN` names `main`; no new syntax. Not a table `const` of records
+   naming subs, which would need sub references and record constants.
+2. **A noun's shape:** a sub that calls `$dsky::set` for each register and returns
+   whether the noun exists: 31 words of workspace for N60 alone. Not a returned `Readout`
+   value (three `Option<Digits>`): 79 words.
+3. **V37:** the program's `change_program` state maps numbers to
+   `goto $program::select`. Not the runtime selecting by the header's `number:`,
+   which would need a new `$core::` request.
+4. **Two questions at once:** Luminary's alarm 01502 and an abort. Not a queue in which the
+   second `flash` waits its turn (new runtime code).
+5. **Nouns per build or per program:** one build-wide set; a noun that
+   means nothing in this program shows blanks. Not jobs-and-scheduler 5.2's
+   sketch of a noun sub per program.
 
-**Semantics edits once approved:** 1.1 (its noun and verb keywords go), 8.4 (pinball as a
+**Semantics edits, made with phase 7:** 1.1 (its noun and verb keywords go), 8.4 (pinball as a
 context), 9.2-9.4 (from this proposal), 10.2 (`DSKY`'s fixed `on_error`).
