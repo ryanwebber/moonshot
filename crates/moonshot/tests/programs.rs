@@ -15,7 +15,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use common::{REPO_ROOT, locate_toolchain};
 use compiler::layout::overlay::Mutation;
-use harness::{Oracle, Script, TestPlan, WorkDir, YaAgc, plan::Expectation};
+use harness::{Observation, Oracle, Script, TestPlan, Toolchain, WorkDir, YaAgc, plan::Expectation};
 
 fn record_cycles(name: &str, cycles: Option<u64>) {
     let Some(cycles) = cycles else { return };
@@ -615,13 +615,10 @@ fn exit_idles_without_restarting() {
     let Some(toolchain) = locate_toolchain() else { return };
     let name = "exit_idles";
     let compilation = moonshot::compile_source("exit_idles.moon", "state main () { done; }\n", moonshot::Options::default());
-    let assembly = compilation.assembly().expect("it compiles");
     let dir = WorkDir::new(name).unwrap();
     let seconds = 0.2;
-    let observation = toolchain
-        .assemble(assembly, &dir, name)
-        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &Script::for_seconds(seconds).point(agc::runtime::ENDOFJOB)))
-        .unwrap_or_else(|e| panic!("{e:#}"));
+    let script = Script::for_seconds(seconds).point(agc::runtime::ENDOFJOB);
+    let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
     assert!(
         observation.hits.iter().any(|hit| hit.label == agc::runtime::ENDOFJOB),
         "never reached ENDOFJOB:\n{}",
@@ -703,13 +700,9 @@ fn straight_line_cost(name: &str, source: &str) {
     let expected = u64::from(compiler::lir::cost(&main.items));
     let entry = main_entry(&compilation);
 
-    let assembly = compilation.assembly().expect("it compiles");
     let dir = WorkDir::new(name).unwrap();
     let script = Script::for_seconds(0.1).point(&entry).point(agc::runtime::ENDOFJOB);
-    let observation = toolchain
-        .assemble(assembly, &dir, name)
-        .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &script))
-        .unwrap_or_else(|e| panic!("{e:#}"));
+    let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
     let measured = observation
         .code_cycles_between(&entry, agc::runtime::ENDOFJOB)
         .unwrap_or_else(|| panic!("didn't go from main's entry to ENDOFJOB:\n{}", observation.transcript));
@@ -775,9 +768,6 @@ fn check_costs_match_yaagc() {
              state main () {{ $core::start(CHECKS); done; }}\n"
         );
         let compilation = moonshot::compile_source(&format!("{name}.moon"), &source, moonshot::Options::default());
-        let assembly = compilation
-            .assembly()
-            .unwrap_or_else(|| panic!("{name}:\n{}", compilation.render_diagnostics()));
         let dir = WorkDir::new(name).unwrap();
         let point = compilation
             .restart_points()
@@ -785,10 +775,7 @@ fn check_costs_match_yaagc() {
             .find(|point| point.name == "CHECKS.start.entry");
         let entry = point.expect("CHECKS has an entry").labels[0].clone();
         let script = Script::for_seconds(0.1).point(&entry).point(agc::runtime::ENDOFJOB);
-        let observation = toolchain
-            .assemble(assembly, &dir, name)
-            .and_then(|rope| YaAgc::new(toolchain.clone()).run(&rope, &script))
-            .unwrap_or_else(|e| panic!("{e:#}"));
+        let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
         observation
             .code_cycles_between(&entry, agc::runtime::ENDOFJOB)
             .unwrap_or_else(|| {
@@ -918,4 +905,23 @@ fn each_undercount_fails_a_program_where_pinned() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Assembles `c` in `dir` and runs `script` on a yaAGC of `toolchain`'s, timed: its marks are
+/// checked against `c`'s bounds (proposal timing, 5.3), as every program run's are.
+pub fn run_timed(
+    toolchain: &Toolchain,
+    c: &moonshot::Compilation,
+    dir: &WorkDir,
+    name: &str,
+    script: Script,
+) -> Result<Observation, String> {
+    let assembly = c.assembly().ok_or_else(|| format!("{name}:\n{}", c.render_diagnostics()))?;
+    let rope = toolchain.assemble(assembly, dir, name).map_err(|e| format!("{e:#}"))?;
+    let script = moonshot::timing::marked(c, &rope, script)?;
+    let observation = YaAgc::new(toolchain.clone())
+        .run(&rope, &script)
+        .map_err(|e| format!("{e:#}"))?;
+    moonshot::timing::check(c, &observation).map_err(|e| format!("timing: {e}\n--- debugger\n{}", observation.transcript))?;
+    Ok(observation)
 }

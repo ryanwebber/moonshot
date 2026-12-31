@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use harness::{Action, CompileOutcome, Oracle, Script, TestPlan, When, WorkDir, sweep};
+use harness::{Action, CompileOutcome, Observation, Oracle, Script, TestPlan, When, WorkDir, sweep};
 
 use crate::common::{REPO_ROOT, SKIP_AGC_ENV, oracle, outcome};
 
@@ -72,8 +72,6 @@ pub fn sweep_program(
         eprintln!("{name}: sweep skipped: {SKIP_AGC_ENV}=1");
         return Ok(None);
     };
-    let script = plan.script().expect("a program that compiles has a script");
-
     let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
     if let Some(runtime) = runtime {
         dir.link("runtime", runtime).map_err(|e| format!("{e:#}"))?;
@@ -82,6 +80,15 @@ pub fn sweep_program(
         .toolchain
         .assemble(assembly, &dir, name)
         .map_err(|e| format!("{e:#}\n  (files kept in {})", dir.keep().display()))?;
+    // Every run is timed (proposal timing, 5.3), after its GOJAM too: the restart's resumed
+    // segments are measured as any others.
+    let script = plan.script().expect("a program that compiles has a script");
+    let script = moonshot::timing::marked(&compilation, &rope, script)?;
+    let timed = |observation: &Observation| -> Result<(), String> {
+        moonshot::timing::check(&compilation, observation)
+            .map(drop)
+            .map_err(|e| format!("timing: {e}"))
+    };
 
     // The undisturbed run, traced, stopping at the program's points, the runtime's in
     // `sweep::NEAR` and those its `restart-at:` lines name, to find the instructions to sweep.
@@ -100,7 +107,9 @@ pub fn sweep_program(
     let clean = oracle
         .run(&rope, &near.into_iter().fold(script.clone().traced(), Script::point))
         .map_err(|e| format!("{e:#}"))?;
-    plan.check_run(&clean).map_err(|e| format!("the undisturbed run: {e}"))?;
+    plan.check_run(&clean)
+        .and_then(|()| timed(&clean))
+        .map_err(|e| format!("the undisturbed run: {e}"))?;
     let end = clean.exit.expect("check_run saw it reach EXIT");
 
     // The cycle of each `restart-at:` line's GOJAM, which the sweep always takes: whatever
@@ -130,7 +139,7 @@ pub fn sweep_program(
         let script = script.clone().at(When::Cycle(cycle), Action::Gojam);
         let observation = oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))?;
         match observation.restarts.len() {
-            1 => plan.check_run(&observation),
+            1 => plan.check_run(&observation).and_then(|()| timed(&observation)),
             _ => Err(format!("restarts {:?}", observation.restarts)),
         }
     })

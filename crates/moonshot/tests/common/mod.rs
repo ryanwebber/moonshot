@@ -3,7 +3,7 @@
 
 use std::{path::Path, sync::OnceLock};
 
-use harness::{CompileOutcome, Diagnostic, Marks, Observation, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
+use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
 use moonshot::Compilation;
 
 pub const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -117,12 +117,7 @@ pub fn check_program_with(
             .assemble(assembly, &dir, name)
             .map_err(|e| format!("{e:#}"))
             .and_then(|rope| {
-                let file = rope.path.with_file_name("marks.txt");
-                std::fs::write(&file, c.mark_file()).map_err(|e| format!("writing {}: {e}", file.display()))?;
-                let script = script.clone().marked(Marks {
-                    file,
-                    word: Some(moonshot::timing::MARK_WORD.to_string()),
-                });
+                let script = moonshot::timing::marked(c, &rope, script.clone())?;
                 // Placement sized each bank as yaYUL fills it: a bank it got wrong could overflow
                 // with no error from yaYUL.
                 let assembled = rope.fixed_usage();

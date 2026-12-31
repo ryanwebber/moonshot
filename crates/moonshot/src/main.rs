@@ -88,13 +88,13 @@ fn build(args: &[String]) -> anyhow::Result<()> {
             Some(text) if !compilation.has_errors() => text,
             Some(text) => {
                 print!("{text}");
-                return moonshot::assembly(compilation).map(drop);
+                return moonshot::assembly(&compilation).map(drop);
             }
-            None => return moonshot::assembly(compilation).map(drop),
+            None => return moonshot::assembly(&compilation).map(drop),
         },
         None => {
             let report = compilation.report();
-            let text = moonshot::assembly(compilation)?;
+            let text = moonshot::assembly(&compilation)?;
             if let Some(report) = report {
                 eprint!("{}", report.summary());
                 eprintln!("`moonshot report {}` lists where each check is and why.", input.display());
@@ -142,7 +142,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         symbols.push(agc::runtime::ASSRTVAL.to_string());
     }
 
-    let assembly = moonshot::assembly(moonshot::compile_file(&input, options)?)?;
+    let compilation = moonshot::compile_file(&input, options)?;
+    let assembly = moonshot::assembly(&compilation)?;
     let oracle = YaAgc::new(Toolchain::locate()?);
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("program");
     let mut dir = WorkDir::new(name)?;
@@ -152,16 +153,18 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         .chain(agc::runtime::TEST_END_WORDS)
         .fold(Script::to_exit().max_seconds(seconds), Script::read);
 
-    let result = oracle
-        .toolchain
-        .assemble(&assembly, &dir, name)
-        .and_then(|rope| oracle.run(&rope, &script));
+    let result = oracle.toolchain.assemble(&assembly, &dir, name).and_then(|rope| {
+        let script = moonshot::timing::marked(&compilation, &rope, script).map_err(anyhow::Error::msg)?;
+        oracle.run(&rope, &script)
+    });
 
     if keep || result.is_err() {
         eprintln!("Files kept in {}", dir.keep().display());
     }
 
     let observation = result?;
+    // Every run is timed, as the tests' are (proposal timing, 5.3).
+    moonshot::timing::check(&compilation, &observation).map_err(|e| anyhow::anyhow!("timing: {e}"))?;
     let Some(exit) = observation.exit else {
         bail!("did not reach EXIT within {seconds} s of AGC time");
     };

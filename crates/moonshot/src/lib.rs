@@ -24,7 +24,7 @@ pub fn compile_file(path: &Path, options: Options) -> anyhow::Result<Compilation
 
 /// The assembly of a compiled program, or its diagnostics as an error whose text is exactly what the CLI prints.
 /// A program that compiles with warnings has them printed to stderr.
-pub fn assembly(compilation: Compilation) -> anyhow::Result<String> {
+pub fn assembly(compilation: &Compilation) -> anyhow::Result<String> {
     match compilation.assembly() {
         Some(assembly) if !compilation.has_errors() => {
             if !compilation.diagnostics().is_empty() {

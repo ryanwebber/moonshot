@@ -71,9 +71,11 @@ cargo test
   analysis's bound for that piece. A job's steps from a segment's start must take at most the
   segment's WCET, and a yield to another job at most the yield's piece. A step the analysis
   doesn't have fails, but for a call that may not return to a job's next start. Each inhibited
-  stretch must hold interrupts off, run no interrupt, and take at most its bound. Marks after a
-  run's first restart aren't checked: a segment they cut short, or one reached only after it,
-  is marked so. Each run writes what it measured beside each bound to
+  stretch must hold interrupts off, run no interrupt, and take at most its bound. A restart cuts
+  short what's under way, and checking starts again at the first job's resumed segment (the
+  runtime's restart code before it, `REDOSAVS`'s saves included, isn't timed): a segment cut
+  short, or one reached only after a restart, is marked so. The restart sweep's runs, the cost
+  tests in `programs.rs` and `moonshot run` are timed the same way. Each run writes what it measured beside each bound to
   `target/tmp/timing/programs/`, one file a run named for the program's path
   (`tests-programs-restart-ex16_2-verified-restart1.json`), and `scripts/timing-coverage.sh`
   lists the segments no run reached (`--pieces` for pieces and yields too).

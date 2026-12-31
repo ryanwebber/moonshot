@@ -7,6 +7,9 @@
 //! job's interval is its cycles less those counter increments stole and those interrupts took; an
 //! interrupt's, less those stolen.
 //!
+//! A restart ends every measure under way, as the run's end does, and checking starts afresh after
+//! it: the runtime's restart code, from the GOJAM to each job's resumed start, is the runtime's.
+//!
 //! - Two marks of the same job in a row are a piece, which must take at most its bound. One the
 //!   analysis has no piece for fails, unless the first mark is a runtime call that may not come
 //!   back (a sleep, a leave) and the second a segment's start: the job went out and came back in.
@@ -14,15 +17,14 @@
 //!   it must take at most what the yield costs to its own return, the dispatch included. Another
 //!   switch must follow a call that may leave or sleep, or an interrupt.
 //! - A segment's measure is the sum of its job's intervals from its start to where it ends: the
-//!   next start, or a switch to another job. It must take at most the segment's WCET. One the run's
-//!   first restart or its end cuts short is listed apart, and isn't measured.
+//!   next start, or a switch to another job. It must take at most the segment's WCET. One a restart
+//!   or the run's end cuts short is listed apart, and isn't measured.
 //! - An inhibited stretch runs from its `INHINT`'s mark to its `RELINT`'s, or to the return of a
 //!   call that lets interrupts in. It must take at most its bound, every mark in it must log
 //!   interrupts held off, and no interrupt may run in it. One that ends in the runtime, where the
 //!   job leaves or sleeps, is checked for interrupts up to its call, and isn't timed.
 //!
-//! Checking stops at the run's first restart. The runtime's code between marks is checked only as
-//! a call's piece, from the call to its return.
+//! The runtime's code between marks is checked only as a call's piece, from the call to its return.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -32,11 +34,22 @@ use compiler::{
     analysis::wcet::{MarkId, MarkKind, Segment, SegmentId, SegmentKind, Timing, WorstStep},
     interface::{Behaviour, Call, Interrupts, interface},
 };
-use harness::{Mark, Observation};
+use harness::{Mark, Marks, Observation, Rope, Script};
 use syntax::index::Idx;
 
 /// The erasable word each mark logs: the job that ran it.
 pub const MARK_WORD: &str = "CURJOB";
+
+/// `script`, logging `c`'s marks, whose file it writes beside `rope`: a run of it can be
+/// [`check`]ed.
+pub fn marked(c: &Compilation, rope: &Rope, script: Script) -> Result<Script, String> {
+    let file = rope.path.with_file_name("marks.txt");
+    std::fs::write(&file, c.mark_file()).map_err(|e| format!("writing {}: {e}", file.display()))?;
+    Ok(script.marked(Marks {
+        file,
+        word: Some(MARK_WORD.to_string()),
+    }))
+}
 
 /// What a run measured, each the largest of its kind.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -49,7 +62,7 @@ pub struct Measured {
     pub yields: BTreeMap<MarkId, u64>,
     /// Each inhibited stretch that was timed, by its `INHINT`'s mark.
     pub stretches: BTreeMap<MarkId, u64>,
-    /// Each measure the run's first restart or its end cut short, with what it had summed.
+    /// Each measure a restart or the run's end cut short, with what it had summed.
     pub cut_short: BTreeMap<SegmentId, u64>,
     /// The segments whose start the run reached only after its first restart.
     pub restart_only: BTreeSet<SegmentId>,
@@ -145,12 +158,37 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
         stretch: None,
         measured: Measured::default(),
     };
-    let end = observation.restarts.first().map_or(u64::MAX, |r| r.cycle);
+    let first_restart = observation.restarts.first().map_or(u64::MAX, |r| r.cycle);
+    let mut restarts = observation.restarts.iter().map(|r| r.cycle).peekable();
     let mut job: Option<&Mark> = None;
     let mut interrupt: HashMap<u8, &Mark> = HashMap::new();
     let mut last: HashMap<Context, MarkId> = HashMap::new();
-    for mark in observation.marks.iter().take_while(|m| m.cycle < end) {
+    let mut before: BTreeSet<SegmentId> = BTreeSet::new();
+    let mut after: BTreeSet<SegmentId> = BTreeSet::new();
+    let mut restarting = false;
+    for mark in &observation.marks {
+        // A restart ends every measure under way, and the runtime's restart code runs up to the
+        // first job's resumed start: its marks (the saves `REDOSAVS` reruns, under whatever
+        // `CURJOB` held) aren't a job's. Checking goes on afresh from that start.
+        if restarts.next_if(|&r| r <= mark.cycle).is_some() {
+            while restarts.next_if(|&r| r <= mark.cycle).is_some() {}
+            checker.end_all(&last)?;
+            checker.stretch = None;
+            job = None;
+            interrupt.clear();
+            last.clear();
+            restarting = true;
+        }
         let id = checker.id(mark)?;
+        if let Some(&segment) = checker.starts.get(&id) {
+            if mark.cycle < first_restart { &mut before } else { &mut after }.insert(segment);
+        }
+        if restarting {
+            if mark.rupt.is_some() || !checker.kinds(id).contains(&MarkKind::Start) {
+                continue;
+            }
+            restarting = false;
+        }
         checker.inhibited(mark, id)?;
         match mark.rupt {
             None => {
@@ -180,28 +218,26 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
             }
         }
     }
-    // A measure whose last mark went out of its code ended there; any other the run cut short.
-    let open: Vec<Context> = checker.open.keys().copied().collect();
-    for context in open {
-        if checker.goes_out(last[&context])? {
-            checker.close(context)?;
-        } else {
-            checker.cut_short(context)?;
-        }
-    }
-    for mark in observation.marks.iter().skip_while(|m| m.cycle < end) {
-        let Ok(id) = checker.id(mark) else { continue };
-        if let Some(&segment) = checker.starts.get(&id)
-            && !checker.measured.segments.contains_key(&segment)
-            && !checker.measured.cut_short.contains_key(&segment)
-        {
-            checker.measured.restart_only.insert(segment);
-        }
-    }
+    checker.end_all(&last)?;
+    checker.measured.restart_only = after.difference(&before).copied().collect();
     Ok(checker.measured)
 }
 
 impl Checker<'_> {
+    /// The run ends or restarts: a measure whose last mark (in `last`) went out of its code ended
+    /// there; any other is cut short.
+    fn end_all(&mut self, last: &HashMap<Context, MarkId>) -> Result<(), String> {
+        let open: Vec<Context> = self.open.keys().copied().collect();
+        for context in open {
+            if self.goes_out(last[&context])? {
+                self.close(context)?;
+            } else {
+                self.cut_short(context)?;
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self, mark: &Mark) -> Result<MarkId, String> {
         let id = MarkId::new(mark.index as usize);
         if id.index() < self.timing.marks.len() {
@@ -717,16 +753,26 @@ sub test() -> int {
     }
 
     #[test]
-    fn marks_after_a_restart_are_not_checked() {
+    fn a_restart_cuts_short_what_is_under_way_and_checking_goes_on_after_it() {
         let c = compiled();
         let (start, exit) = (mark(&c, "main i0 (start)"), mark(&c, "$tests::exit_with"));
         let mut observation = run(vec![at(start, 100, 0, 0), at(exit, 200 + PIECE, 0, 0)]);
         observation.restarts.push(Restart { cycle: 150, alarm: None });
         let measured = check(&c, &observation).unwrap();
         // Cut short by the restart: within its bound, but no measure.
-        assert!(measured.segments.is_empty());
+        assert!(measured.segments.is_empty() && measured.pieces.is_empty());
         assert_eq!(measured.cut_short.values().copied().collect::<Vec<_>>(), [0]);
         assert!(measured.restart_only.is_empty());
+        // After it, a piece is checked as before one.
+        let mut observation = run(vec![at(start, 200, 0, 0), at(exit, 201 + PIECE, 0, 0)]);
+        observation.restarts.push(Restart { cycle: 150, alarm: None });
+        assert_eq!(
+            check(&c, &observation),
+            Err(format!(
+                "piece main i0 (start) → $tests::exit_with i2+3 (EXIT call): measured {} > static {PIECE}",
+                PIECE + 1
+            ))
+        );
     }
 
     #[test]
@@ -736,7 +782,9 @@ sub test() -> int {
         let mut observation = run(vec![at(start, 200, 0, 0)]);
         observation.restarts.push(Restart { cycle: 150, alarm: None });
         let measured = check(&c, &observation).unwrap();
-        assert!(measured.segments.is_empty() && measured.cut_short.is_empty());
+        // The run ends inside it, after the restart: it is measured there, cut short.
+        assert!(measured.segments.is_empty());
+        assert_eq!(measured.cut_short.len(), 1);
         assert_eq!(measured.restart_only.len(), 1);
     }
 
