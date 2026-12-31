@@ -21,7 +21,7 @@ job X(priority: 12) {
     }
 }
 
-job B(priority: 13) {
+job B(priority: 13, period: 100cs) {
     state start () {
         b_runs = 1;
         goto $program::select(next: P2);

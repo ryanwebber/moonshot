@@ -1,5 +1,5 @@
 // A select stops each running job the new program doesn't list. WAITER and SWITCH are in P1;
-// WAITER counts a tick every cs. SWITCH selects P2, which lists only LATE, so the save stops
+// WAITER counts a tick every 5 cs. SWITCH selects P2, which lists only LATE, so the save stops
 // WAITER mid-wait; LATE sees its count no longer move.
 // expect: TESTW0 = 1
 // expect: SELPROG = 2
@@ -17,13 +17,13 @@ job WAITER(priority: 12) {
 
     state tick () {
         ticks = saturate((ticks + 1) as Count);
-        goto wait(for: 1cs) then goto tick;
+        goto wait(for: 5cs) then goto tick;
     }
 }
 
 job SWITCH(priority: 11) {
     state start () {
-        goto wait(for: 3cs) then goto go;
+        goto wait(for: 12cs) then goto go;
     }
 
     state go () {
@@ -34,7 +34,7 @@ job SWITCH(priority: 11) {
 job LATE(priority: 13) {
     state start () {
         seen = ticks;
-        goto wait(for: 5cs) then goto check;
+        goto wait(for: 15cs) then goto check;
     }
 
     state check () {

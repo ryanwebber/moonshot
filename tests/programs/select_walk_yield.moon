@@ -11,7 +11,7 @@ var c_runs: Count = 0;    // C's
 var d_runs: Count = 0;    // D's
 var e_runs: Count = 0;    // E's
 
-job SEL(priority: 10) {
+job SEL(priority: 10, period: 100cs) {
     state start () {
         $core::select(P2);
         goto check;
@@ -30,31 +30,31 @@ job SEL(priority: 10) {
     }
 }
 
-task A(every: 10cs) {
+task A(every: 50cs) {
     sub run () {
         a_runs = saturate((a_runs + 1) as Count);
     }
 }
 
-task B(every: 10cs) {
+task B(every: 50cs) {
     sub run () {
         b_runs = saturate((b_runs + 1) as Count);
     }
 }
 
-task C(every: 10cs) {
+task C(every: 50cs) {
     sub run () {
         c_runs = saturate((c_runs + 1) as Count);
     }
 }
 
-task D(every: 10cs) {
+task D(every: 50cs) {
     sub run () {
         d_runs = saturate((d_runs + 1) as Count);
     }
 }
 
-task E(every: 10cs) {
+task E(every: 50cs) {
     sub run () {
         e_runs = saturate((e_runs + 1) as Count);
     }

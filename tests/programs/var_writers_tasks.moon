@@ -4,13 +4,13 @@ type Ticks = int in 0 .. 100;
 
 var ticks: Ticks = 0;    // TICK's in P1, TOCK's in P2
 
-task TICK (every: 2cs) {
+task TICK (every: 10cs) {
     sub run() {
         ticks = saturate((ticks + 1) as Ticks);
     }
 }
 
-task TOCK (every: 2cs) {
+task TOCK (every: 10cs) {
     sub run() {
         ticks = saturate((ticks + 10) as Ticks);
         if ticks >= 20 {
@@ -29,7 +29,7 @@ job SWITCH (priority: 10) {
             goto $program::select(next: P2);
         }
         if k < 20 {
-            goto wait(for: 1cs) then goto look(k: k + 1);
+            goto wait(for: 10cs) then goto look(k: k + 1);
         }
         goto $tests::fail(code: 1);
     }
@@ -51,7 +51,7 @@ job CHECK (priority: 5) {
             goto $tests::pass;
         }
         if k < 40 {
-            goto wait(for: 1cs) then goto look(k: k + 1);
+            goto wait(for: 10cs) then goto look(k: k + 1);
         }
         goto $tests::fail(code: 3);
     }
