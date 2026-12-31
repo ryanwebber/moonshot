@@ -16,7 +16,7 @@ state fire (fired: int) {
     }
     let next = fired + 1;
     commit pulse();
-    goto wait(for: 2cs) then goto fire(fired: next);
+    goto wait(for: 3cs) then goto fire(fired: next);
 }
 
 state last () {
