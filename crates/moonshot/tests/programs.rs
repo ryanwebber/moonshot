@@ -465,6 +465,38 @@ fn report_sections(report: &str) -> Vec<String> {
     sections
 }
 
+/// A run on a pooled yaAGC, one `reset` after a run of the same rope, is the run a fresh yaAGC
+/// makes: the same values, the same cycle at EXIT and the same I/O. examples/p66 runs jobs, periodic tasks,
+/// waits and a program select against a simulated LM, so a reset that left any timer, counter or
+/// interrupt behind would show as a different descent.
+#[test]
+fn a_pooled_yaagc_runs_a_program_as_a_fresh_one() {
+    let Some(oracle) = common::oracle() else { return };
+    let relative = "examples/p66.moon";
+    let path = Path::new(REPO_ROOT).join(relative);
+    let source = std::fs::read_to_string(&path).unwrap();
+    let plan = TestPlan::parse(&path, &source).unwrap();
+    let compilation = moonshot::compile_source(relative, &source, moonshot::Options::default());
+    let assembly = compilation.assembly().expect("p66 compiles");
+    // Untraced: a traced run of p66 takes seconds. reset_matches_a_fresh_yaagc compares traces.
+    let script = plan.script().unwrap();
+    let dir = WorkDir::new("pooled-p66").unwrap();
+    let rope = oracle.toolchain.assemble(assembly, &dir, "pooled-p66").unwrap();
+    let seen = |mut observation: Observation| {
+        observation.transcript.clear();
+        observation
+    };
+    let fresh = seen(oracle.run(&rope, &script).unwrap());
+    for run in 1..=2 {
+        let pooled = seen(oracle.run(&rope, &script).unwrap());
+        assert!(format!("{rope:?}").contains("1 idle yaAGCs"), "run {run} reused the yaAGC");
+        assert_eq!(pooled.symbols, fresh.symbols, "pooled run {run}: the values");
+        assert_eq!(pooled.exit, fresh.exit, "pooled run {run}: EXIT's cycle");
+        assert_eq!(pooled.io, fresh.io, "pooled run {run}: the I/O");
+        assert_eq!(pooled.cycles, fresh.cycles, "pooled run {run}: the cycles");
+    }
+}
+
 mod example {
     include!(concat!(env!("OUT_DIR"), "/example_tests.rs"));
 }
