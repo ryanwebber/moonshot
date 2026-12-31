@@ -198,6 +198,21 @@ fn jobs_that_start_each_other_have_no_rate_without_a_period() {
 }
 
 #[test]
+fn a_period_bounds_the_responses_of_jobs_that_start_each_other() {
+    let c = compiled(
+        "state main () { $core::start(A); done; }\n\
+         job A(priority: 10, period: 100cs) { state start () { $core::start(B); goto wait(for: 2cs) then goto finish(); } state finish () { done; } }\n\
+         job B(priority: 9, period: 100cs) { state start () { $core::start(A); goto wait(for: 2cs) then goto finish(); } state finish () { done; } }\n",
+    );
+    assert!(findings(&c).is_empty(), "{:?}", findings(&c));
+    let load = c.load().unwrap();
+    for r in &load.responses.of {
+        assert!(matches!(r.bound, super::rta::Bound::Met(_)), "{r:?}");
+    }
+    assert!(load.responses.of.iter().any(|r| c.interner.get(r.name) == "B"));
+}
+
+#[test]
 fn an_overload_says_by_how_much() {
     // 1 cs is 853 mct: a task every 1 cs whose run is over 1 cs can't fit.
     let c = compiled(

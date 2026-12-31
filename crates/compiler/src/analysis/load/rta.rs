@@ -537,9 +537,19 @@ impl Check<'_> {
     }
 
     /// Job `j`'s starts in a window of `w`: its requesters' (a select is its root's request), or
-    /// one if it has none, MAIN's fresh start or an abort's (a failure, 15). `None` on a cycle of
-    /// requests, or a requester with no bound.
+    /// one if it has none, MAIN's fresh start or an abort's (a failure, 15). Where those have no
+    /// bound (a cycle of requests, or a requester with none), a declared `period:` bounds them, as
+    /// it does the load's; `None` without one.
     fn starts_in(&self, j: usize, w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
+        let declared = self.hir.jobs[self.roots.jobs[j]].period();
+        let depth = path.len();
+        let requested = self.requested_in(j, w, state, path);
+        path.truncate(depth);
+        requested.or_else(|| declared.map(|p| w.div_ceil(u64::from(p) * CS).max(1)))
+    }
+
+    /// [`Self::starts_in`] from its requesters alone.
+    fn requested_in(&self, j: usize, w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
         if path.contains(&j) {
             return None;
         }
