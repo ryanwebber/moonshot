@@ -8,7 +8,7 @@ use compiler::{
     analysis::ranges::Doubt,
     compile,
     hir::Guard,
-    report::{Fails, Location, Report},
+    report::{Fails, Location, Report, json},
 };
 use indoc::indoc;
 use syntax::SourceMap;
@@ -143,9 +143,12 @@ fn text() {
           longest inhibited                  141 mct (1.65 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
           inhibited, the longest in each:
             in MAIN.start    141 mct (1.65 ms), 138 ms under the rupt lock
-          trusted:
-            runtime: dispatch 137 + 60 × jobs + 67 × interpreting = 197 · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · ENDOFJOB 83 · CHKFAIL 60
-            ranges: 2 TS skips pruned (Fits)
+        Trusted (semantics 12.5):
+          from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
+          runtime calls, each repeatable, in mct: dispatch 137 + 60 × jobs + 67 × interpreting = 197 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · ENDOFJOB 83 · CHKFAIL 60
+          @asm: 1 block
+            <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable
+          ranges: 2 TS skips pruned (Fits)
         "#}
     );
 }
@@ -174,7 +177,8 @@ fn json() {
           "erasable": {"workspaces": 14, "before_overlay": 22, "scheduler": 12, "vars": 0, "tests": 19, "available": 592, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}], "by_program": []},
           "fixed": {"banks": [{"bank": "05", "words": 167, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 162, "states": 2, "subs": 2}], "constants": 3, "cadrs": 1, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 12, "bank02": 38, "available": 28115},
           "interpreter": {"regions": 0, "deepest": 0, "limit": 34, "at": null},
-          "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 476, "worst": "dispatch 197 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 338, "worst": "dispatch 197 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}], "longest_inhibited": {"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}, "inhibited": [{"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 11805}], "over_rupt_lock": [], "never_released": [], "dispatch": {"cost": "137 + 60 × jobs + 67 × interpreting", "mct": 197}, "runtime": [{"call": "AGREE", "cost": "20", "mct": 20, "leave": null}, {"call": "LIMIT", "cost": "13", "mct": 13, "leave": null}, {"call": "SAVE", "cost": "47", "mct": 47, "leave": null}, {"call": "SWRETURN", "cost": "37", "mct": 37, "leave": null}, {"call": "OWNWORD", "cost": "21", "mct": 21, "leave": {"cost": "29", "mct": 29}}, {"call": "ENDOFJOB", "cost": "83", "mct": 83, "leave": null}, {"call": "CHKFAIL", "cost": "60", "mct": 60, "leave": null}], "fits": 2}
+          "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 476, "worst": "dispatch 197 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 338, "worst": "dispatch 197 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}], "longest_inhibited": {"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}, "inhibited": [{"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 11805}], "over_rupt_lock": [], "never_released": []},
+          "trusted": {"luminary": [{"file": "runtime/luminary/TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS.agc", "copied": true}, {"file": "runtime/luminary/INTERRUPT_LEAD_INS.agc", "copied": true}, {"file": "runtime/luminary/T4RUPT_PROGRAM.agc", "copied": true}, {"file": "runtime/luminary/INTER-BANK_COMMUNICATION.agc", "copied": true}, {"file": "runtime/luminary/FIXED-FIXED_CONSTANT_POOL.agc", "copied": true}, {"file": "runtime/luminary/ALARM_AND_ABORT.agc", "copied": true}, {"file": "runtime/luminary/DAPIDLER_PROGRAM.agc", "copied": true}, {"file": "runtime/pinball/pinball.agc", "copied": false}, {"file": "runtime/adapted/t5disp.agc", "copied": false}, {"file": "runtime/adapted/latch.agc", "copied": false}, {"file": "runtime/luminary/INTERPRETER.agc", "copied": true}], "dispatch": {"cost": "137 + 60 × jobs + 67 × interpreting", "mct": 197}, "runtime": [{"call": "EXIT", "name": "$runtime::exit", "effect": "repeatable", "cost": null, "leave": null}, {"call": "AGREE", "name": "$runtime::agree", "effect": "repeatable", "cost": {"cost": "20", "mct": 20}, "leave": null}, {"call": "LIMIT", "name": "$runtime::limit", "effect": "repeatable", "cost": {"cost": "13", "mct": 13}, "leave": null}, {"call": "SAVE", "name": "$runtime::save", "effect": "repeatable", "cost": {"cost": "47", "mct": 47}, "leave": null}, {"call": "SWRETURN", "name": "$runtime::save_return", "effect": "repeatable", "cost": {"cost": "37", "mct": 37}, "leave": null}, {"call": "OWNWORD", "name": "$runtime::own_word", "effect": "repeatable", "cost": {"cost": "21", "mct": 21}, "leave": {"cost": "29", "mct": 29}}, {"call": "ENDOFJOB", "name": "$runtime::end_job", "effect": "repeatable", "cost": {"cost": "83", "mct": 83}, "leave": null}, {"call": "CHKFAIL", "name": "$runtime::check_failed", "effect": "repeatable", "cost": {"cost": "60", "mct": 60}, "leave": null}], "asm": [{"file": "<stdlib>/tests.moon", "line": 3, "column": 5, "body": "$tests::exit_with", "instructions": ["CAE value", "XCH ASSRTVAL", "TC EXIT"], "effect": "repeatable"}], "fits": 2}
         }
         "#}
     );
@@ -209,9 +213,12 @@ fn example_16_1() {
           longest inhibited                  141 mct (1.65 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
           inhibited, the longest in each:
             in MAIN.start    141 mct (1.65 ms), 138 ms under the rupt lock
-          trusted:
-            runtime: dispatch 137 + 60 × jobs + 67 × interpreting = 197 · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · ENDOFJOB 83
-            ranges: 2 TS skips pruned (Fits)
+        Trusted (semantics 12.5):
+          from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
+          runtime calls, each repeatable, in mct: dispatch 137 + 60 × jobs + 67 × interpreting = 197 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · ENDOFJOB 83
+          @asm: 1 block
+            <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable
+          ranges: 2 TS skips pruned (Fits)
         "}
     );
 }
@@ -298,12 +305,81 @@ fn lists_each_loop_without_a_yield() {
         .map(|l| (l.at.line, l.body.as_str(), l.job.as_str()))
         .collect();
     assert_eq!(quiet, [(8, "FIRE.start", "FIRE")]);
-    assert!(
-        report.text().contains(
-            "Loops without a yield: 1; no job of lower priority runs while one does\n  main.moon:8:9 in FIRE.start (FIRE)\n"
-        ),
-        "{}",
-        report.text()
+    let json = json::parse(&report.json()).expect("the report's JSON");
+    let loops: Vec<(Option<&str>, Option<u64>, Option<&str>)> = json["quiet_loops"]
+        .iter()
+        .map(|l| (l["file"].as_str(), l["line"].as_u64(), l["job"].as_str()))
+        .collect();
+    assert_eq!(loops, [(Some("main.moon"), Some(8), Some("FIRE"))]);
+}
+
+/// The trusted list: the Luminary files every program links, each runtime routine the program
+/// calls with its effect and cost, and each `@asm` block with what it declares, a plain one
+/// `once` and a marked one `repeatable`.
+#[test]
+fn lists_what_the_compiler_trusts() {
+    const ASM: &str = indoc! {"
+        state main () {
+            commit pulse();
+            $tests::exit_with(value: bit());
+            done;
+        }
+
+        sub pulse () once {
+            var x: int = 0;
+            commit {
+                @asm CA (x);
+                @asm TS (x);
+            }
+        }
+
+        sub bit () -> int {
+            var b: int = 1;
+            @asm(effect: repeatable) CA (b);
+            return b;
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", ASM);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let json = json::parse(&c.report().expect("the analyses ran").json()).expect("the report's JSON");
+    let trusted = &json["trusted"];
+
+    let luminary: Vec<(&str, bool)> = trusted["luminary"]
+        .iter()
+        .map(|f| (f["file"].as_str().unwrap(), f["copied"] == json::Value::Bool(true)))
+        .collect();
+    assert!(luminary.contains(&("runtime/luminary/INTERPRETER.agc", true)), "{luminary:?}");
+    assert!(luminary.contains(&("runtime/adapted/latch.agc", false)), "{luminary:?}");
+
+    let call = |name: &str| trusted["runtime"].iter().find(|c| c["call"].as_str() == Some(name)).cloned();
+    let exit = call("EXIT").expect("exit_with calls EXIT");
+    assert_eq!(exit["effect"].as_str(), Some("repeatable"));
+    assert_eq!(exit["cost"], json::Value::Null, "EXIT leaves and doesn't come back");
+    assert_eq!(call("SAVE").expect("main's done saves")["cost"]["mct"].as_u64(), Some(47));
+    assert!(call("SLEEPJOB").is_none(), "nothing waits");
+    assert_eq!(trusted["dispatch"]["mct"].as_u64(), Some(197));
+
+    let asm: Vec<(&str, u64, Vec<&str>, &str)> = trusted["asm"]
+        .iter()
+        .filter(|a| a["file"].as_str() == Some("main.moon"))
+        .map(|a| {
+            let instructions = a["instructions"].iter().map(|i| i.as_str().unwrap()).collect();
+            (
+                a["body"].as_str().unwrap(),
+                a["line"].as_u64().unwrap(),
+                instructions,
+                a["effect"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        asm,
+        [
+            ("pulse", 10, vec!["CA x", "TS x"], "once"),
+            ("bit", 17, vec!["CA b"], "repeatable")
+        ]
     );
 }
 
@@ -355,22 +431,24 @@ fn shows_what_each_program_shares() {
     let c = compile(sources, entry, Options::default());
     assert!(!c.has_errors(), "{}", c.render_diagnostics());
     let report = c.report().expect("the analyses ran");
-    let text = report.text();
-    let programs: Vec<&str> = text.lines().filter(|l| l.starts_with("  program")).collect();
+    let json = json::parse(&report.json()).expect("the report's JSON");
+    let programs: Vec<(&str, Vec<&str>, u64, u64, u64)> = json["erasable"]["by_program"]
+        .iter()
+        .map(|p| {
+            (
+                p["program"].as_str().unwrap(),
+                p["jobs"].iter().map(|j| j.as_str().unwrap()).collect(),
+                p["workspaces"].as_u64().unwrap(),
+                p["before_overlay"].as_u64().unwrap(),
+                p["shared"].as_u64().unwrap(),
+            )
+        })
+        .collect();
     assert_eq!(
         programs,
-        [
-            "  program P63 (A, B): 16 words in workspaces, 17 before overlay (−6%), 7 of them shared with other programs' jobs",
-            "  program P64 (C): 8 words in workspaces, 8 before overlay (−0%), 7 of them shared with other programs' jobs",
-        ],
-        "{text}"
-    );
-    let json = report.json();
-    assert!(
-        json.contains(
-            r#""by_program": [{"program": "P63", "jobs": ["A", "B"], "workspaces": 16, "before_overlay": 17, "shared": 7}, {"program": "P64", "jobs": ["C"], "workspaces": 8, "before_overlay": 8, "shared": 7}]"#
-        ),
-        "{json}"
+        [("P63", vec!["A", "B"], 16, 17, 7), ("P64", vec!["C"], 8, 8, 7)],
+        "{}",
+        report.json()
     );
 }
 
@@ -396,19 +474,26 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
             .iter()
             .any(|s| s.what == longest.what && s.wcet == longest.wcet)
     );
-    let text = report.text();
-    assert!(
-        text.contains("  task SAMPLE                              1092 mct (12.8 ms), 127 ms under the rupt lock  12 + "),
-        "{text}"
+    // In the JSON, as a tool reads it: 1092 mct is 127 ms under the rupt lock's 11946.
+    let json = json::parse(&report.json()).expect("the report's JSON");
+    let timing = &json["timing"];
+    let sample = timing["tasks"].iter().find(|t| t["what"].as_str() == Some("task SAMPLE"));
+    let sample = sample.expect("SAMPLE's run");
+    assert_eq!(
+        (sample["wcet"].as_u64(), sample["rupt_lock_margin"].as_u64()),
+        (Some(1092), Some(10854))
     );
-    assert!(
-        text.contains("    in check               2308 mct (27.0 ms), 113 ms under the rupt lock\n"),
-        "{text}"
-    );
-    let json = report.json();
-    assert!(json.contains(r#""what": "task SAMPLE", "wcet": 1092, "#), "{json}");
-    assert!(json.contains(r#""rupt_lock_margin": 10854}"#), "{json}");
-    assert!(json.contains(r#""inhibited": [{"what": "in main", "wcet": 2026, "#), "{json}");
+    let stretches: Vec<(&str, u64, u64)> = timing["inhibited"]
+        .iter()
+        .map(|s| {
+            (
+                s["what"].as_str().unwrap(),
+                s["wcet"].as_u64().unwrap(),
+                s["rupt_lock_margin"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(stretches[..2], [("in main", 2026, 9920), ("in check", 2308, 9638)]);
 }
 
 /// Range analysis bounds a conversion between units with the factor it multiplies by, rounded:

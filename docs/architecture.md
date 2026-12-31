@@ -494,6 +494,15 @@ working copies), and `by_root` each job's share of it and the tasks' together; `
 program's fixed memory, the words of each bank its code takes and the tables' in bank 03;
 `quiet_loops` lists the loops that don't yield (W0008), by job.
 
+*As built (8b):* `trusted` is the trusted list of semantics 12.5, in a section of its own: the
+Luminary files runtime.agc includes, copied or adapted; each runtime routine the program calls,
+in interface.moon's order, with its declared effect (`once` after the parameters, else
+repeatable) and its cost, and the dispatch formula; each `@asm` block (consecutive `@asm` lines
+are one) with its instructions and declared effect; and how many `TS` skips range analysis
+pruned. Tests read the JSON with `compiler::report::json`, a small reader that keeps a
+fractional number as its text, since the report writes values exactly; a snapshot of each
+rendering stays in `crates/compiler/tests/report.rs`, and each example's report must read back.
+
 ---
 
 ## 6. The analyses

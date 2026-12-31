@@ -26,9 +26,6 @@
 //       longest inhibited                  141 mct (1.65 ms), in MAIN.start  1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
 //       inhibited, the longest in each:
 //         in MAIN.start    141 mct (1.65 ms), 138 ms under the rupt lock
-//       trusted:
-//         runtime: dispatch 137 + 60 × jobs + 67 × interpreting = 197 · AGREE 20 · LIMIT 13 · ALARM 49 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · ENDOFJOB 83 · CHKFAIL 60
-//         ranges: 0 TS skips pruned (Fits)
 //
 // The examples test checks this report is still what the compiler says.
 

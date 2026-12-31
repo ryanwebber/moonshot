@@ -306,6 +306,7 @@ impl Compilation {
         let returns = report::returns(self.hir.as_ref()?, self.returns.as_ref()?, &self.interner, &self.sources);
         let fixed = report::Fixed::of(self.placement.as_ref()?, lir, &self.interner);
         let timing = report::TimingSection::of(self.timing.as_ref()?, lir, &self.interner);
+        let trusted = report::Trusted::of(self.timing.as_ref()?, mir, lir, &self.interner, &self.sources);
         Some(report::Report::new(
             facts,
             mir,
@@ -321,6 +322,7 @@ impl Compilation {
             ),
             fixed,
             timing,
+            trusted,
             &self.interner,
             &self.sources,
         ))
@@ -541,6 +543,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
                 "{} words in workspaces ({} before overlay), {} for the scheduler, {} for `var`s and their working copies, {} for tests",
                 erasable.workspaces, erasable.unshared, erasable.scheduler, erasable.vars, erasable.tests
             ))
+            .with_note(format!("the largest workspaces: {}", largest_workspaces(&lir, &frames, &c.interner)))
             .with_note(format!(
                 "by root: {}",
                 Erasable::by_root(&lir, &frames)
@@ -736,6 +739,24 @@ fn asm_skips(mir: &Mir, lir: &Lir, diagnostics: &mut Diagnostics) -> bool {
         diagnostics.emit(diagnostic);
     }
     !reported.is_empty()
+}
+
+/// E0818's list of what takes the most: the three largest workspaces in unswitched erasable,
+/// largest first, each with its words before overlay.
+fn largest_workspaces(lir: &lir::Lir, frames: &layout::Frames, interner: &Interner) -> String {
+    let mut sizes: Vec<(u32, &str)> = lir
+        .instances
+        .iter_enumerated()
+        .filter(|(id, body)| frames.workspaces[*id].ebank.is_none() && body.frame.words() > 0)
+        .map(|(_, body)| (body.frame.words(), interner.get(body.name)))
+        .collect();
+    sizes.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    sizes
+        .iter()
+        .take(3)
+        .map(|(words, name)| format!("`{name}` {words} words"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// E0819: the program's code doesn't fit in fixed memory.

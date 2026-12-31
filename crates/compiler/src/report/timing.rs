@@ -1,15 +1,16 @@
 //! The report's timing section (proposal timing, 7): each job segment's, task run's and sub's
-//! WCET with its worst path, the longest inhibited stretch, and what the bounds trust.
+//! WCET with its worst path, and the longest inhibited stretch. What the bounds trust is in the
+//! trusted part ([`super::Trusted`]).
 
 use std::fmt::Write;
 
 use agc::runtime::Symbol;
 
-use super::{plural, string};
+use super::string;
 use crate::{
     analysis::wcet::{self, SegmentKind, Start, WorstStep},
-    interface::{Cost, Mct},
-    lir::{Item, Lir},
+    interface::Mct,
+    lir::Lir,
     symbol::Interner,
 };
 
@@ -37,12 +38,6 @@ pub struct TimingSection {
     pub never_released: Vec<String>,
     /// Task runs and stretches over [`RUPT_LOCK`].
     pub over_rupt_lock: Vec<SegmentLine>,
-    /// What the bounds trust: the interface's dispatch, at this program's jobs.
-    pub dispatch: (Cost, Mct),
-    /// And each runtime call the code makes, in the order of `Symbol::ALL`.
-    pub runtime: Vec<wcet::CallCost>,
-    /// And range analysis: each `TS` it said can't overflow has no skip.
-    pub fits: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,12 +124,6 @@ impl TimingSection {
             .map(|s| instance(s.start))
             .collect();
         never_released.dedup();
-        let fits = lir
-            .instances
-            .iter()
-            .flat_map(|body| &body.items)
-            .filter(|item| matches!(item, Item::Fits))
-            .count();
         TimingSection {
             jobs,
             tasks,
@@ -143,9 +132,6 @@ impl TimingSection {
             inhibited,
             never_released,
             over_rupt_lock,
-            dispatch: timing.dispatch.clone(),
-            runtime: timing.calls.clone(),
-            fits,
         }
     }
 
@@ -210,28 +196,6 @@ impl TimingSection {
         for name in &self.never_released {
             let _ = writeln!(out, "  inhibited in {name}: no release on some way on");
         }
-        let mut runtime = vec![format!("dispatch {} = {}", self.dispatch.0, self.dispatch.1.get())];
-        runtime.extend(self.runtime.iter().map(|c| {
-            let at = |cost: &Cost, mct: Mct| {
-                if cost.terms.is_empty() && cost.square.is_none() {
-                    cost.to_string()
-                } else {
-                    format!("{cost} = {}", mct.get())
-                }
-            };
-            match &c.leave {
-                Some((leave, mct)) => format!("{} {}, leaves {}", c.symbol, at(&c.cost, c.at), at(leave, *mct)),
-                None => format!("{} {}", c.symbol, at(&c.cost, c.at)),
-            }
-        }));
-        let _ = writeln!(out, "  trusted:");
-        let _ = writeln!(out, "    runtime: {}", runtime.join(" · "));
-        let _ = writeln!(
-            out,
-            "    ranges: {} TS {} pruned (Fits)",
-            self.fits,
-            plural(self.fits, "skip", "skips")
-        );
     }
 
     pub(super) fn json(&self, out: &mut String) {
@@ -261,27 +225,10 @@ impl TimingSection {
             .map(|j| format!("{{\"job\": {}, \"segments\": [{}]}}", string(&j.job), lines(&j.segments)))
             .collect();
         let never: Vec<String> = self.never_released.iter().map(|n| string(n)).collect();
-        let runtime: Vec<String> = self
-            .runtime
-            .iter()
-            .map(|c| {
-                let leave = c.leave.as_ref().map_or_else(
-                    || "null".to_string(),
-                    |(cost, mct)| format!("{{\"cost\": {}, \"mct\": {}}}", string(&cost.to_string()), mct.get()),
-                );
-                format!(
-                    "{{\"call\": \"{}\", \"cost\": {}, \"mct\": {}, \"leave\": {leave}}}",
-                    c.symbol,
-                    string(&c.cost.to_string()),
-                    c.at.get()
-                )
-            })
-            .collect();
         let _ = write!(
             out,
             "\"timing\": {{\"jobs\": [{}], \"tasks\": [{}], \"subs\": [{}], \"longest_inhibited\": {}, \
-             \"inhibited\": [{}], \"over_rupt_lock\": [{}], \"never_released\": [{}], \"dispatch\": {{\"cost\": {}, \"mct\": {}}}, \
-             \"runtime\": [{}], \"fits\": {}}}",
+             \"inhibited\": [{}], \"over_rupt_lock\": [{}], \"never_released\": [{}]}}",
             jobs.join(", "),
             margined(&self.tasks),
             lines(&self.subs),
@@ -289,10 +236,6 @@ impl TimingSection {
             margined(&self.inhibited),
             lines(&self.over_rupt_lock),
             never.join(", "),
-            string(&self.dispatch.0.to_string()),
-            self.dispatch.1.get(),
-            runtime.join(", "),
-            self.fits
         );
     }
 }

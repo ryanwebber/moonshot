@@ -1,15 +1,19 @@
 //! The build report (architecture 5.9): what the analyses found, as data first. `text` and
-//! `json` are two renderings of the same `Report`, and tests read the struct.
+//! `json` are two renderings of the same `Report`; tests read the struct or, for what a tool
+//! would read, the JSON through [`json::parse`].
 //!
 //! Today it has the checks: each one range analysis couldn't remove, where it is, and why it
 //! stays (semantics 3.2), and the returns: what each `goto … then` saves with its target
 //! (proposal state-exits, 5), and the program's erasable: its workspaces, the jobs' words and the
 //! test words, the program's fixed memory: its code by bank and its tables, and the loops that
 //! don't yield (W0008, proposal jobs-and-scheduler 2.4), and each segment's WCET with what it
-//! trusts (proposal timing, 7). Response times, capacity and the full timing report are later
+//! trusts (proposal timing, 7), and the trusted part: what the compiler can't check (semantics
+//! 12.5). Response times, capacity and the full timing report are later
 //! phases'.
 
+pub mod json;
 mod timing;
+mod trusted;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -39,6 +43,7 @@ use crate::{
 
 pub(crate) use timing::how_text;
 pub use timing::{JobTiming, RUPT_LOCK, SegmentLine, TimingSection, worst};
+pub use trusted::{AsmBlock, LuminarySource, RuntimeCall, Trusted};
 
 /// What one build of a program found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,8 +66,10 @@ pub struct Report {
     pub quiet_loops: Vec<QuietLoopLine>,
     /// The interpretive regions, and the deepest push-down among them.
     pub interpreter: Interpreter,
-    /// Each segment's WCET, and what the bounds trust.
+    /// Each segment's WCET.
     pub timing: TimingSection,
+    /// What the compiler can't check and takes on trust (semantics 12.5).
+    pub trusted: Trusted,
 }
 
 /// The program's interpretive regions: how many, and the one that pushes deepest
@@ -529,6 +536,7 @@ impl Report {
         quiet_loops: Vec<QuietLoopLine>,
         fixed: Fixed,
         timing: TimingSection,
+        trusted: Trusted,
         interner: &Interner,
         sources: &SourceMap,
     ) -> Report {
@@ -589,6 +597,7 @@ impl Report {
             quiet_loops,
             interpreter: Interpreter::of(lir, interner, sources),
             timing,
+            trusted,
         }
     }
 
@@ -779,6 +788,7 @@ impl Report {
             );
         }
         self.timing.text(&mut out);
+        self.trusted.text(&mut out);
         out
     }
 
@@ -939,6 +949,8 @@ impl Report {
             pushdown::LIMIT
         );
         self.timing.json(&mut out);
+        out.push_str(",\n  ");
+        self.trusted.json(&mut out);
         out.push_str("\n}\n");
         out
     }

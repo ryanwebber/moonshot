@@ -176,6 +176,32 @@ fn the_sweep_fails_a_task_whose_end_save_is_not_redone() {
     );
 }
 
+/// Checkpoint I: the restart sweep runs over a program with heavy overlap. Like every restart
+/// program, overlay_heavy is run poisoned and swept (its own test); this checks, from the report's
+/// JSON, that it is heavy: the overlay keeps under a third of its workspace words, and its two
+/// programs' jobs share words.
+#[test]
+fn a_restart_program_overlaps_heavily() {
+    let relative = "tests/programs/restart/overlay_heavy.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let compilation = moonshot::compile_source(relative, &source, moonshot::Options::default());
+    let report = compiler::report::json::parse(&compilation.report().expect("it compiles").json()).unwrap();
+    let erasable = &report["erasable"];
+    let (after, before) = (
+        erasable["workspaces"].as_u64().unwrap(),
+        erasable["before_overlay"].as_u64().unwrap(),
+    );
+    let total = erasable["by_root"]
+        .iter()
+        .map(|root| root["workspaces"].as_u64().unwrap())
+        .sum::<u64>();
+    assert!(3 * after < before, "{after} words of {before} before overlay");
+    assert!(after < total, "the roots' {total} words share none");
+    for program in erasable["by_program"].iter() {
+        assert!(program["shared"].as_u64().unwrap() > 0, "{program:?} shares nothing");
+    }
+}
+
 /// The overlay's rules each matter (memory.md 5): for each [`Mutation`] (TaskOverJob's in its own
 /// test), a program whose layout it breaks. The program passes as laid out; the overlay verifier
 /// refuses the broken layout (it panics in a build without a mutation, so here its errors are
@@ -415,7 +441,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// Checks `examples/<name>.moon`, which build.rs generates one test per example to call. An
 /// example is a program test with more asked of it: it must run to `EXIT` as its header
 /// expects, compile with no warnings, and if it quotes its build report (an indented comment
-/// block that starts `//     Checks remaining:`, `//     Interpreter:` or `//     Timing`), each section it quotes must be
+/// block that starts `//     Checks remaining:`, `//     Interpreter:`, `//     Timing` or `//     Trusted`), each section it quotes must be
 /// what the compiler reports.
 fn run_example(name: &str) {
     let relative = format!("examples/{name}.moon");
@@ -433,6 +459,10 @@ fn run_example(name: &str) {
         "{relative}: an example must compile with no errors or warnings:\n{}",
         compilation.render_diagnostics()
     );
+    let json = compilation.report().expect("it compiled").json();
+    if let Err(e) = compiler::report::json::parse(&json) {
+        panic!("{relative}: the report's JSON doesn't read back: {e}\n{json}");
+    }
     if let Some(quoted) = quoted_report(&source) {
         let report = compilation.report().expect("it compiled").text();
         let mut sections = report_sections(&report).into_iter();
@@ -450,13 +480,13 @@ fn run_example(name: &str) {
 }
 
 /// The build report an example quotes: the comment lines indented by four more spaces, from the
-/// one that starts `Checks remaining:`, `Interpreter:` or `Timing` on, with the comment marks taken off.
+/// one that starts `Checks remaining:`, `Interpreter:`, `Timing` or `Trusted` on, with the comment marks taken off.
 fn quoted_report(source: &str) -> Option<String> {
     const INDENT: &str = "//     ";
     let mut lines = source
         .lines()
         .skip_while(|line| {
-            !["Checks remaining:", "Interpreter:", "Timing"]
+            !["Checks remaining:", "Interpreter:", "Timing", "Trusted"]
                 .iter()
                 .any(|s| line.starts_with(&format!("//     {s}")))
         })

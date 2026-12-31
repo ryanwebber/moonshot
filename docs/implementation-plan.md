@@ -407,13 +407,19 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 - Code placement over all the banks, and `EBANK=` handled by the compiler.
 - **The memory report**, and the build report as one document: checks remaining, memory, timing
   and capacity, and the trusted list (semantics 12.5). It comes in two forms, readable text and
-  JSON, and tests read the JSON.
+  JSON, and tests read the JSON. Built: tests read it with `compiler::report::json`, and
+  `lists_what_the_compiler_trusts` (crates/compiler/tests/report.rs) checks the trusted list.
 
 ### Checkpoint I
 
-- [ ] A program that's too big fails and lists its largest contributors.
-- [ ] Overlap is checked by a test that fills every overlapped region with a pattern on entry and
-      checks that no live value was hit. The restart sweep runs over a program with heavy overlap.
+- [x] A program that's too big fails and lists its largest contributors: E0819's note the largest
+      parts (`the_program_must_fit_in_fixed_memory`), E0818's the largest workspaces
+      (`err_erasable_full`, `err_erasable_jobs`).
+- [x] Overlap is checked by a test that fills every overlapped region with a pattern on entry and
+      checks that no live value was hit: every restart program runs poisoned (`sweep::poisoned`),
+      and `the_overlay_s_rules_each_fail_a_program_broken` shows each rule's breakage caught. The
+      restart sweep runs over a program with heavy overlap (`restart::overlay_heavy`, which
+      `a_restart_program_overlaps_heavily` checks keeps under a third of its words).
 
 ---
 

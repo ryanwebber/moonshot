@@ -12,7 +12,7 @@
 // task's end, an abort, a restart or the exit.
 //
 // An entry declares its effect as a sub does, between `)` and `->`: `extern fn f(…) once -> T`.
-// None is `once` yet, so none writes it.
+// None is `once` yet, so none writes it; the build report lists each with its effect.
 
 // Functions a program calls.
 

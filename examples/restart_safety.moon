@@ -17,6 +17,20 @@
 // trip, no call that can fail (E0412, "`fire_jets` could fire twice"). So work out what can fail
 // before the `commit`. Moves, comparisons, branches and arithmetic that range analysis proves
 // safe can come after it, and so can a `goto wait(for: d)`: its due time, now plus `d`, can't fail.
+//
+// The compiler can't see inside an `@asm` block or the runtime, so the build report lists them
+// as trusted, with the effect each declares: `moonshot report examples/restart_safety.moon` shows
+//
+//     Trusted (semantics 12.5):
+//       from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
+//       runtime calls, each repeatable, in mct: dispatch 137 + 60 × jobs + 67 × interpreting = 197 · EXIT, leaves · AGREE 20 · LIMIT 13 · CLOCKNOW 7 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · SLEEPJOB 162 + 67 × timers + 52 × interpreting = 229 · ENDOFJOB 83 · CHKFAIL 60
+//       @asm: 3 blocks
+//         examples/restart_safety.moon:39:9 in fire_jets: CA n, TS n; once
+//         <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable
+//         <stdlib>/waits.moon:8:5 in wait: DCA due, TC SLEEPJOB; repeatable
+//       ranges: 1 TS skip pruned (Fits)
+//
+// The examples test checks this report is still what the compiler says.
 
 // The jets: a stand-in for `$imu::torque`, which isn't built yet.
 sub fire_jets(pulses: int) once {

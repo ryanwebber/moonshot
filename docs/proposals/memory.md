@@ -644,6 +644,9 @@ Erasable: 49 of 626 words, 88 before overlay (â44%): 10 in workspaces, 20 f
 The JSON has `before_overlay`, and `states` and `subs` for each root. There's no "saved by" line
 yet; E0818's note gives the workspaces' words before overlay.
 
+*As built (8b):* E0818 also lists the three largest workspaces in unswitched erasable, each with
+its words before overlay: "the largest workspaces: `s` 600 words, `$tests::exit_with` 2 words".
+
 *As built (4m-3):* a line for each program with jobs gives its jobs' workspace words and how many
 of them it shares with jobs other programs list, the words the overlay across programs saves
 (what it shares with `MAIN` or a job in no program is rule 3's, and isn't counted):

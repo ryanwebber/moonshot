@@ -2,7 +2,7 @@
 //! interpretive code the compiler emits today pushes, so the regions past and at the limit are
 //! the program's own region with its depth set.
 
-use compiler::{Options, analysis::pushdown, compile};
+use compiler::{Options, analysis::pushdown, compile, report::json};
 use indoc::indoc;
 use syntax::SourceMap;
 
@@ -32,11 +32,13 @@ fn a_product_pushes_nothing() {
     let (c, regions) = compiled();
     assert_eq!(regions.len(), 1);
     assert_eq!(regions[0].deepest, 0);
-    let report = c.report().expect("compiled").text();
-    assert!(
-        report.contains("Interpreter: 1 region, deepest push-down 0 of 34 words (main.moon:4:13 in main)"),
-        "{report}"
+    let json = json::parse(&c.report().expect("compiled").json()).expect("the report's JSON");
+    let i = &json["interpreter"];
+    assert_eq!(
+        (i["regions"].as_u64(), i["deepest"].as_u64(), i["limit"].as_u64()),
+        (Some(1), Some(0), Some(34))
     );
+    assert_eq!((i["at"]["line"].as_u64(), i["at"]["body"].as_str()), (Some(4), Some("main")));
 }
 
 #[test]

@@ -9,6 +9,7 @@ it ended in `goto $tests::pass`. To run one yourself:
 cargo run -- run examples/units.moon             # prints ASSRTVAL, the result
 cargo run -- report examples/ranged_types.moon   # the checks that remain, and why
 cargo run -- report examples/control_flow.moon   # each state's and sub's worst-case time, too
+cargo run -- report --json examples/p66.moon     # the same report as JSON, which tests read
 ```
 
 [docs/semantics.md](../docs/semantics.md) is the language's design; section 15 says what's built.
@@ -33,7 +34,8 @@ cargo run -- report examples/control_flow.moon   # each state's and sub's worst-
   `wait(for: d)` and `wait_until(time: t)`, `goto S(a: x, ..)`, and `$clock::now()`.
 - [restart_safety.moon](restart_safety.moon): what a restart runs again, `once` in a signature,
   `commit`, and what the compiler proves: nothing after a committed action, before the `goto`,
-  can fail and make it happen twice.
+  can fail and make it happen twice. Its build report lists what the compiler trusts: the
+  Luminary code, the runtime calls and each `@asm` block, with their effects.
 - [phases.moon](phases.moon): a procedure in phases, as one state with an `enum` parameter that
   `match` takes apart, the shape of Luminary's restart tables.
 - [requires.moon](requires.moon): a state's `requires`, `goto … else` for when the arguments don't

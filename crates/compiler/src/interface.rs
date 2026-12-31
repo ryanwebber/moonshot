@@ -13,6 +13,8 @@ use std::{
 };
 
 use agc::runtime::{Symbol, SymbolKind};
+
+use crate::effect::Effect;
 use syntax::{
     FileId,
     index::Idx,
@@ -248,6 +250,9 @@ impl fmt::Display for Name {
 pub struct Call {
     pub name: Name,
     pub symbol: Symbol,
+    /// What it declares, as a sub does: `once` between `)` and `->`. The report lists it as
+    /// trusted (semantics 12.5).
+    pub effect: Effect,
     /// For an output, the erasable word or flag that holds the commanded value.
     pub latch: Option<String>,
     pub behaviour: Behaviour,
@@ -521,6 +526,12 @@ impl<'t> Parser<'t> {
                 break;
             }
         }
+        let effect = if self.peek() == Some(Tok::Ident("once")) {
+            self.pos += 1;
+            Effect::Once
+        } else {
+            Effect::Repeatable
+        };
         let returns_value = self.eat(Tok::Arrow);
         if returns_value {
             self.word()?;
@@ -560,6 +571,7 @@ impl<'t> Parser<'t> {
         Ok(Call {
             name,
             symbol,
+            effect,
             latch: entry.latch.map(str::to_owned),
             behaviour: entry.behaviour,
             reads,
