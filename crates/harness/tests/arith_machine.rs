@@ -45,6 +45,9 @@ enum Instruction {
     Dot,
     /// The interpreter's `VXV`, on any words in MPAC's vector and at ADDRWD.
     Vxv,
+    /// The interpreter's `MXV` and `VXM`, on any words in MPAC's vector and the matrix at
+    /// ADDRWD.
+    Mxv,
     /// The interpreter's `VAD` and `VSU`, on any words in MPAC's vector and at ADDRWD.
     Vad,
     /// The interpreter's `VXSC` with a vector in MPAC, on any words there and at ADDRWD.
@@ -63,6 +66,7 @@ impl Instruction {
             Instruction::Ddv => 34,
             Instruction::Dot => 24,
             Instruction::Vxv => 16,
+            Instruction::Mxv => 16,
             Instruction::Vad => 24,
             Instruction::Vxsc => 24,
             Instruction::Abval => 28,
@@ -130,6 +134,11 @@ fn dot() {
 #[test]
 fn vxv() {
     check(Instruction::Vxv);
+}
+
+#[test]
+fn mxv() {
+    check(Instruction::Mxv);
 }
 
 #[test]
@@ -502,6 +511,73 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
             for (i, (from, word)) in froms
                 .into_iter()
                 .zip(cross.mpac.into_iter().chain([cross.ovfind]))
+                .enumerate()
+            {
+                let copy = program.erasable();
+                program.op("CA", from);
+                program.op("TS", &copy);
+                program.expect(copy, word, &format!("{case} [{i}]"));
+            }
+        }
+        Instruction::Mxv => {
+            if program.routines.is_empty() {
+                // MXV and VXM, with the routines they call. DANZIG returns to the case.
+                program.routines = luminary_routine("DMPSUB", "TC\tQ");
+                program.routines.push_str(&luminary_routine("PREDOT", "TC\tOVERFLOW"));
+                program.routines.push_str("\t\tTC\tDOTRET\n");
+                program.routines.push_str(&luminary_routine("OVERFLOW", "TCF\tSETOVF2"));
+                program.routines.push_str("SETOVF2\t\tTS\tOVFIND\n\t\tTC\tQ\n");
+                program.routines.push_str(&luminary_routine("MXV", "TCF\tDANZIG"));
+                program.routines.push_str(&luminary_routine("MPACVBUF", "TC\tQ"));
+                program.routines.push_str("DANZIG\t\tINDEX\tVXVRET\n\t\tTCF\t0\n");
+                program.erasable.insert_str(
+                    0,
+                    "A\t\t=\t0\nL\t\t=\t1\nQ\t\t=\t2\nMPAC\t\tERASE\t+6\nMPTEMP\t\tERASE\nADDRWD\t\tERASE\n\
+                     BUF\t\tERASE\t+2\nBUF2\t\tERASE\t+1\nVBUF\t\tERASE\t+5\nDOTINC\t\tERASE\nMATINC\t\tERASE\n\
+                     DOTRET\t\tERASE\nVXVRET\t\tERASE\nOVFIND\t\tERASE\n",
+                );
+                // OVERFLOW's table: POSMAX, LIMITS (NEG1/2), BIT15; and MXV's and VXM's steps.
+                program.constants.insert_str(
+                    0,
+                    "POSMAX\t\tOCT\t37777\nLIMITS\t\tOCT\t57777\nBIT15\t\tOCT\t40000\nTWO\t\tOCT\t2\n\
+                     SIX\t\tOCT\t6\nTEN\t\tOCT\t12\n",
+                );
+                program.constant_words += 6;
+            }
+            let v = vector(rng);
+            let m: [[DoubleWord; 3]; 3] = std::array::from_fn(|_| vector(rng));
+            let columns = rng.one_in(2);
+            let op = if columns { "VXM" } else { "MXV" };
+            let rows = m.map(|row| row.map(octal).join(" "));
+            let case = format!("[{}] {op} [{}]", v.map(octal).join(" "), rows.join("; "));
+            for (c, at) in v.iter().zip(["MPAC", "MPAC +3", "MPAC +5"]) {
+                let kv = program.double_constant(*c);
+                program.extended("DCA", &kv);
+                program.op("DXCH", at);
+            }
+            let first = program.double_constant(m[0][0]);
+            for d in m.as_flattened().iter().skip(1) {
+                program.double_constant(*d);
+            }
+            let back = program.label('R');
+            program.constant_words += 2;
+            let address = program.label('K');
+            writeln!(program.constants, "{address}\t\tADRES\t{first}\n\t\tADRES\t{back}").unwrap();
+            program.op("CAF", &address);
+            program.op("TS", "ADDRWD");
+            program.op("CAF", &format!("{address} +1"));
+            program.op("TS", "VXVRET");
+            program.op("CA", "ZERO");
+            program.op("TS", "OVFIND");
+            program.op("TCF", op);
+            program.code.push_str(&back);
+            let product = if columns { interp::vxm(m, v) } else { interp::mxv(m, v) };
+            let froms = [
+                "MPAC", "MPAC +1", "MPAC +2", "MPAC +3", "MPAC +4", "MPAC +5", "MPAC +6", "OVFIND",
+            ];
+            for (i, (from, word)) in froms
+                .into_iter()
+                .zip(product.mpac.into_iter().chain([product.ovfind]))
                 .enumerate()
             {
                 let copy = program.erasable();

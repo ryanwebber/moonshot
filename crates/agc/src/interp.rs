@@ -37,6 +37,12 @@ pub mod cost {
     /// 2 for OVERFLOW's `CAF ZERO`, once in each overflowing component, which no measured case
     /// may take.
     pub const VXV: u64 = 510 + 2;
+    /// The dearest measured, 837 (costs.rs: `VXM` with each `DOT` on its dearest path, from
+    /// switched erasable), and 2 for each `DOT`'s `CAF ZERO`s in OVERFLOW, which no measured case
+    /// may take.
+    pub const MXV: u64 = 837 + 6;
+    /// `VXM`: `MXV`'s; it measures 1 MCT dearer, which `MXV`'s bound already counts.
+    pub const VXM: u64 = MXV;
     /// `STORE` in `vector` mode: its three `dp`s, 18 more than one.
     pub const VSTORE: u64 = 69 + 18;
     /// The dearest measured, 196 (costs.rs: the second vector in switched erasable, all three
@@ -310,6 +316,33 @@ pub fn vxv(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Vector {
     mpac[..3].copy_from_slice(&t.0);
     das_into(&mut mpac, machine::dca(neg_m3x2), 0, &mut ovfind);
     Vector { mpac, ovfind }
+}
+
+/// `MXV` (INTERP:1166-1210): the matrix `m`, rows of `dp`s, times the vector `v` in MPAC, `m v`:
+/// `v` dotted with each row by `DOTSUB`, as `DOT` dots it, x, y then z. Each `DOTSUB` that
+/// overflows sets OVFIND, and the last one to set it leaves its sign. MPAC+2 is left with z's
+/// third word.
+#[must_use]
+pub fn mxv(m: [[DoubleWord; 3]; 3], v: [DoubleWord; 3]) -> Vector {
+    let mut ovfind = Word::PLUS_ZERO;
+    let [x, y, z] = m.map(|row| {
+        let d = dot(v, row);
+        if d.overflow() {
+            ovfind = d.ovfind;
+        }
+        d.mpac.0
+    });
+    Vector {
+        mpac: [x[0], x[1], z[2], y[0], y[1], z[0], z[1]],
+        ovfind,
+    }
+}
+
+/// `VXM` (INTERP:1170-1210): the vector `v` in MPAC times the matrix `m`, `v m`, the transpose
+/// of `m` times `v`: `MXV`'s `DOTSUB`s down the columns instead of along the rows.
+#[must_use]
+pub fn vxm(m: [[DoubleWord; 3]; 3], v: [DoubleWord; 3]) -> Vector {
+    mxv(std::array::from_fn(|i| std::array::from_fn(|j| m[j][i])), v)
 }
 
 /// `VAD`, or `VSU` when `subtract` (INTERP:797-833): the vector `k` added to the vector `m` in

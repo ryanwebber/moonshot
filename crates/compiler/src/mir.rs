@@ -225,6 +225,8 @@ impl Body {
             } => Some(match op {
                 VecProduct::Dot => "`dot`",
                 VecProduct::Cross => "`cross`",
+                VecProduct::Mxv => "`m * v`",
+                VecProduct::Vxm => "`transpose(m) * v`",
             }),
             Stmt::Assign {
                 rv: Rvalue::VecArith { op: VecArith::Scale, .. },
@@ -1214,7 +1216,11 @@ impl Mir {
                 ),
                 Rvalue::VecProduct { op, l, r } => format!(
                     "{dst} = {} {}, {}",
-                    op.name(),
+                    match op {
+                        VecProduct::Mxv => "mxv",
+                        VecProduct::Vxm => "vxm",
+                        _ => op.name(),
+                    },
                     operand_text(l, Some(names)),
                     operand_text(r, Some(names))
                 ),
@@ -1661,12 +1667,24 @@ impl BodyVerifier<'_> {
                     }
                     .ok_or_else(|| format!("{} isn't a vec<dp>", operand_text(op, None)))
                 };
-                let (a, b) = (lane(l)?, lane(r)?);
+                let a = if op.matrix() {
+                    match self.operand(l)? {
+                        Ty::Mat(row) => match self.types.get(row) {
+                            Ty::Vec(lane) => self.types.get(lane).num(),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                    .ok_or_else(|| format!("{} isn't a mat", operand_text(l, None)))?
+                } else {
+                    lane(l)?
+                };
+                let b = lane(r)?;
                 let scale = i32::from(a.scale.exponent()) + i32::from(b.scale.exponent());
                 let result = match (op, want) {
                     (VecProduct::Dot, want) => want.num(),
-                    (VecProduct::Cross, Ty::Vec(lane)) => self.types.get(lane).num(),
-                    (VecProduct::Cross, _) => None,
+                    (_, Ty::Vec(lane)) => self.types.get(lane).num(),
+                    (_, _) => None,
                 };
                 if result.is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale) {
                     return Err(format!("the {} product into {dst} has the wrong type", op.name()));

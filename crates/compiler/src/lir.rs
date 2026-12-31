@@ -399,6 +399,7 @@ impl Lir {
                                 | Interpretive::Vad(_)
                                 | Interpretive::Vsu(_)
                                 | Interpretive::Vstore(_) => 6,
+                                Interpretive::Mxv(_) | Interpretive::Vxm(_) => 18,
                                 _ => 2,
                             };
                             if let Some(operand) = op.operand() {
@@ -683,6 +684,11 @@ pub enum Interpretive {
     /// `VXV`: the vector in MPAC crossed with a `vec<dp>` (`agc::interp::vxv`), `vector` mode. A
     /// component that overflows sets OVFIND.
     Vxv(Operand),
+    /// `MXV`: a `mat` times the vector in MPAC (`agc::interp::mxv`), `vector` mode; `VXM`: the
+    /// vector times it, the `mat`'s transpose times the vector (`agc::interp::vxm`). A
+    /// component's dot product that overflows sets OVFIND.
+    Mxv(Operand),
+    Vxm(Operand),
     /// `VAD`, `VSU`: the vector in MPAC plus or minus a `vec<dp>` (`agc::interp::vad`), `vector`
     /// mode. A component that overflows sets OVFIND, and is left wrapped.
     Vad(Operand),
@@ -715,6 +721,8 @@ impl Interpretive {
             | Interpretive::Vload(x)
             | Interpretive::Dot(x)
             | Interpretive::Vxv(x)
+            | Interpretive::Mxv(x)
+            | Interpretive::Vxm(x)
             | Interpretive::Vad(x)
             | Interpretive::Vsu(x)
             | Interpretive::Vxsc(x)
@@ -741,6 +749,8 @@ impl Interpretive {
             Interpretive::Vload(_) => "VLOAD",
             Interpretive::Dot(_) => "DOT",
             Interpretive::Vxv(_) => "VXV",
+            Interpretive::Mxv(_) => "MXV",
+            Interpretive::Vxm(_) => "VXM",
             Interpretive::Vad(_) => "VAD",
             Interpretive::Vsu(_) => "VSU",
             Interpretive::Vxsc(_) => "VXSC",
@@ -762,6 +772,8 @@ impl Interpretive {
             Interpretive::Vload(_) => cost::VLOAD,
             Interpretive::Dot(_) => cost::DOT,
             Interpretive::Vxv(_) => cost::VXV,
+            Interpretive::Mxv(_) => cost::MXV,
+            Interpretive::Vxm(_) => cost::VXM,
             Interpretive::Vad(_) => cost::VAD,
             Interpretive::Vsu(_) => cost::VSU,
             Interpretive::Vxsc(_) => cost::VXSC,

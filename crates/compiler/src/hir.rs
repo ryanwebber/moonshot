@@ -973,6 +973,10 @@ pub enum VecProduct {
     Dot,
     /// `cross(a, b)`: `VXV`, a `vec`.
     Cross,
+    /// `m * v`, a `mat` times a `vec`: `MXV`, a `vec`.
+    Mxv,
+    /// `transpose(m) * v`: `VXM` on `m`, a `vec`.
+    Vxm,
 }
 
 impl VecProduct {
@@ -982,7 +986,15 @@ impl VecProduct {
         match self {
             VecProduct::Dot => "dot",
             VecProduct::Cross => "cross",
+            VecProduct::Mxv => "m * v",
+            VecProduct::Vxm => "transpose(m) * v",
         }
+    }
+
+    /// Whether its left operand is a `mat`.
+    #[must_use]
+    pub fn matrix(self) -> bool {
+        matches!(self, VecProduct::Mxv | VecProduct::Vxm)
     }
 }
 
@@ -1539,6 +1551,18 @@ impl Dumper<'_> {
                 self.infix(lhs, op.symbol(), rhs);
             }
             ExprKind::Mul { lhs, rhs } => self.infix(lhs, "*", rhs),
+            ExprKind::VecProduct {
+                op: op @ (VecProduct::Mxv | VecProduct::Vxm),
+                lhs,
+                rhs,
+            } => {
+                let transpose = *op == VecProduct::Vxm;
+                self.out.push_str(if transpose { "(transpose(" } else { "(" });
+                self.expr(lhs);
+                self.out.push_str(if transpose { ") * " } else { " * " });
+                self.expr(rhs);
+                self.out.push(')');
+            }
             ExprKind::VecProduct { op, lhs, rhs } => {
                 self.out.push_str(op.name());
                 self.out.push('(');
@@ -2234,10 +2258,18 @@ impl Verifier<'_> {
                 both(lhs, rhs)
             }
             ExprKind::VecProduct { op, lhs, rhs } => {
-                let ((a, va), (b, vb)) = (lanes(lhs)?, lanes(rhs)?);
+                let left = if op.matrix() {
+                    match self.types.get(lhs.ty) {
+                        Ty::Mat(row) => self.lanes(row).ok_or_else(|| "a `mat`'s rows aren't vecs".to_string())?,
+                        _ => return Err(format!("`{}` of something that isn't a mat", op.name())),
+                    }
+                } else {
+                    lanes(lhs)?
+                };
+                let ((a, va), (b, vb)) = (left, lanes(rhs)?);
                 let double = a.precision == Precision::Double && b.precision == Precision::Double;
                 let want = agc::arith::Ty::dp(Scale::product(a.scale, b.scale));
-                if !(va && vb && double) || self.lanes(e.ty) != Some((want, *op == VecProduct::Cross)) {
+                if !(va && vb && double) || self.lanes(e.ty) != Some((want, *op != VecProduct::Dot)) {
                     return Err(format!("`{}` has the wrong types", op.name()));
                 }
                 both(lhs, rhs)

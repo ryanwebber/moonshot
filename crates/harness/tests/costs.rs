@@ -1535,6 +1535,69 @@ fn interpretive(g: &mut Gen) {
             );
         }
     }
+    // MXV's and VXM's paths: three DOTs, none overflowing, then the first's sum overflowing, and
+    // all three through DOT's dearest path. Each reads from switched erasable, the dearest place:
+    // the debugger has room for only so many breakpoints.
+    let big = [(12000, 12000), (12000, 12000), (0, 0)];
+    let none = [(0, 0); 3];
+    type Mat = [[Dp; 3]; 3];
+    let mats: [(&'static str, Mat, [Dp; 3]); 3] = [
+        (
+            "small",
+            [
+                [(1000, 1000), (2000, 2000), (-3000, -3000)],
+                [(4000, 4000), (-5000, -5000), (6000, 6000)],
+                [(-7000, -7000), (8000, 8000), (9000, 9000)],
+            ],
+            [(4000, 4000), (-5000, -5000), (6000, 6000)],
+        ),
+        ("x over", [big, none, none], big),
+        // DOT's dearest case ("far over": the whole sum overflowing, and staying out) in each.
+        ("all over", [[(16000, 0); 3]; 3], [(16000, 0); 3]),
+    ];
+    for (case, m, v) in mats {
+        g.quiet();
+        g.room(60);
+        for (r, row) in m.into_iter().enumerate() {
+            for (k, w) in row.into_iter().enumerate() {
+                g.al(w);
+                g.op("DXCH", &format!("IM +{}D", 6 * r + 2 * k));
+            }
+        }
+        for (k, w) in v.into_iter().enumerate() {
+            g.al(w);
+            g.op("DXCH", &format!("IVX +{}D", 2 * k));
+        }
+        g.op("TC", Symbol::Intpret.name());
+        for line in [
+            "VLOAD",
+            "IVX",
+            "STORE\tISVX",
+            "VLOAD",
+            "IM",
+            "STORE\tISM",
+            "VLOAD",
+            "IM +6",
+            "STORE\tISM +6",
+            "VLOAD",
+            "IM +12",
+            "STORE\tISM +12",
+            "EXIT",
+        ] {
+            g.op("", line);
+        }
+        g.room(40);
+        for (op, ops) in [("MXV", &["VLOAD", "MXV", "VSTORE"]), ("VXM", &["VLOAD", "VXM", "VSTORE"])] {
+            let lines = [
+                format!("VLOAD\t{op}"),
+                "ISVX".into(),
+                "ISM".into(),
+                "STORE\tISVOUT".into(),
+                "EXIT".into(),
+            ];
+            g.region(ops, case, &lines);
+        }
+    }
     // VAD's and VSU's paths: each component's sum overflowing (OVERFLWY, OVERFLWZ and ENDVXV's
     // SETOVF for x), up or down, and all three together.
     let sums: [(&'static str, [Dp; 3], [Dp; 3]); 9] = [
@@ -1811,6 +1874,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         ("IVX", 6),
         ("IVY", 6),
         ("IVOUT", 6),
+        ("IM", 18),
         ("WDUE", 2),
         ("WARM", 1),
         ("WENT", 1),
@@ -1908,7 +1972,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         .replace("{job_words}", &words)
         .replace(
             "{data}",
-            "\n\t\tSETLOC\t2000\nISA\t\tERASE\t+1\nISB\t\tERASE\t+1\nISOUT\t\tERASE\t+1\nISVX\t\tERASE\t+5\nISVY\t\tERASE\t+5\nISVOUT\t\tERASE\t+5\n",
+            "\n\t\tSETLOC\t2000\nISA\t\tERASE\t+1\nISB\t\tERASE\t+1\nISOUT\t\tERASE\t+1\nISVX\t\tERASE\t+5\nISVY\t\tERASE\t+5\nISVOUT\t\tERASE\t+5\nISM\t\tERASE\t+17\n",
         )
         .replace("{job_tables}", &tables)
         .replace("{code}", &g.code)
@@ -2028,6 +2092,8 @@ fn model(probe: Probe) -> Model {
         Probe::Region(ops) if ops.contains(&"ABVAL") => Model::Bound,
         // UNIT's likewise, through SQRT's loops and three divisions.
         Probe::Region(ops) if ops.contains(&"UNIT") => Model::Bound,
+        // MXV's and VXM's likewise, through three DOTs.
+        Probe::Region(ops) if ops.contains(&"MXV") || ops.contains(&"VXM") => Model::Bound,
         _ => Model::Fixed,
     }
 }
@@ -2239,6 +2305,8 @@ fn declared(probe: Probe) -> Cost {
                 "VXSC" => agc::interp::cost::VXSC,
                 "ABVAL" => agc::interp::cost::ABVAL,
                 "UNIT" => agc::interp::cost::UNIT,
+                "MXV" => agc::interp::cost::MXV,
+                "VXM" => agc::interp::cost::VXM,
                 "RTB" => agc::interp::cost::VAGREE,
                 _ => unreachable!("{op}"),
             })

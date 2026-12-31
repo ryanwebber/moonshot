@@ -7,6 +7,10 @@
 // is how Luminary's CGCALC builds a matrix a row at a time. A literal is three rows of one type.
 // A rotation matrix is dimensionless at B1, half scale, so each element, in [-1, 1], fits.
 // `transpose(m)` turns a rotation round the other way: its columns become its rows.
+//
+// `m * v` turns a vector: each component is a row's `dot` with it, so the result's scale is the
+// sum of the two and checked as `dot` is. `transpose(m) * v` turns it back without building the
+// transpose: the interpreter's `MXV` and `VXM`.
 
 type Rotation = mat<dp<B1>>;
 
@@ -28,6 +32,16 @@ state main () {
     // Each row of a rotation is a unit vector, and two different rows are perpendicular.
     if dot(back[0], back[0]) != 1.0 or dot(back[0], back[1]) != 0.0 {
         alarm(0o2);
+    }
+    // A quarter turn takes x to y, and the turn back takes y to x.
+    let x: vec<dp<B1>> = [1.0, 0.0, 0.0];
+    let y = turn * x;
+    if y[0] != 0.0 or y[1] != 1.0 or y[2] != 0.0 {
+        alarm(0o3);
+    }
+    let x_again = transpose(turn) * y;
+    if x_again[0] != 1.0 or x_again[1] != 0.0 {
+        alarm(0o4);
     }
     $tests::exit_with(value: 1);
     done;

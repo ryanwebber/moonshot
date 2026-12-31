@@ -193,10 +193,20 @@ fn unit_programs_match_the_model() {
     vec_programs_match_the_model(VecProduct::Unit);
 }
 
+/// `m * v` or `transpose(m) * v` of a random `mat<dp>` and vector, against `agc::interp::mxv`
+/// and `vxm`: the components `MXV` or `VXM` leaves, each made to agree in sign, with an overflow
+/// alarm when it sets OVFIND.
+#[test]
+fn mat_vec_programs_match_the_model() {
+    vec_programs_match_the_model(VecProduct::Matrix);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VecProduct {
     Dot,
     Cross,
+    /// `m * v`, or `transpose(m) * v`; `m`'s rows are `m{case}r0` to `r2`, the case's `a`'s type.
+    Matrix,
     Sum,
     Scale,
     Abs,
@@ -208,6 +218,7 @@ impl VecProduct {
         match self {
             VecProduct::Dot => "dot",
             VecProduct::Cross => "cross",
+            VecProduct::Matrix => "mat_vec",
             VecProduct::Sum => "vec_sum",
             VecProduct::Scale => "vec_scale",
             VecProduct::Abs => "abs",
@@ -249,7 +260,7 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
     };
     let width = match op {
         VecProduct::Dot | VecProduct::Abs => 2,
-        VecProduct::Cross | VecProduct::Sum | VecProduct::Scale | VecProduct::Unit => 6,
+        VecProduct::Cross | VecProduct::Matrix | VecProduct::Sum | VecProduct::Scale | VecProduct::Unit => 6,
     };
     for case in 0..TEST_WORDS / width {
         let (a, b) = match op {
@@ -260,6 +271,8 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
                 let a = dp_vector(&mut rng, None);
                 (a, dp_vector(&mut rng, Some(a[0].ty())))
             }
+            // `a` is the first row.
+            VecProduct::Matrix => (dp_vector(&mut rng, None), dot_vector(&mut rng)),
             // The scalar is `b[0]`.
             VecProduct::Scale => (dp_vector(&mut rng, None), dp_vector(&mut rng, None)),
         };
@@ -325,6 +338,37 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
                     writeln!(stores, "        $tests::set_raw(slot: {at}, value: c{case}[{i}]);").unwrap();
                 }
             }
+            VecProduct::Matrix => {
+                let rows = [a, dp_vector(&mut rng, Some(a[0].ty())), dp_vector(&mut rng, Some(a[0].ty()))];
+                let transpose = rng.one_in(2);
+                let m = rows.map(|row| words(&row));
+                let product = if transpose {
+                    interp::vxm(m, words(&b))
+                } else {
+                    interp::mxv(m, words(&b))
+                };
+                if product.overflow() {
+                    faults.push(compiler::alarm::Check::from(Fault::Overflow).code());
+                }
+                let literal: Vec<String> = rows
+                    .iter()
+                    .map(|row| {
+                        let lanes: Vec<String> = row.iter().map(|c| decimal(c.units(), c.ty().unit_exponent())).collect();
+                        format!("[{}]", lanes.join(", "))
+                    })
+                    .collect();
+                writeln!(lets, "        let m{case}: mat<{}> = [{}];", a[0].ty(), literal.join(", ")).unwrap();
+                let m = if transpose {
+                    format!("transpose(m{case})")
+                } else {
+                    format!("m{case}")
+                };
+                writeln!(stores, "        let c{case} = {m} * b{case};").unwrap();
+                for (i, at) in (0..3).zip((slot..).step_by(2)) {
+                    expect(at, Fixed::from_double(ty.scale, product.component(i)));
+                    writeln!(stores, "        $tests::set_raw(slot: {at}, value: c{case}[{i}]);").unwrap();
+                }
+            }
             VecProduct::Sum => {
                 let subtract = rng.one_in(2);
                 let sum = interp::vad(words(&a), words(&b), subtract);
@@ -350,7 +394,7 @@ fn vec_program(op: VecProduct, seed: u64) -> String {
         }
         for (name, v) in [("a", &a), ("b", &b)] {
             let lanes: Vec<String> = v.iter().map(|c| decimal(c.units(), c.ty().unit_exponent())).collect();
-            if matches!(op, VecProduct::Abs | VecProduct::Unit) && name == "b" {
+            if matches!(op, VecProduct::Abs | VecProduct::Unit) && name == "b" || op == VecProduct::Matrix && name == "a" {
                 continue;
             }
             if op == VecProduct::Scale && name == "b" {

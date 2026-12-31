@@ -1646,6 +1646,9 @@ impl Checker<'_> {
     fn product(&mut self, lhs: Expr, rhs: Expr, span: Span) -> Expr {
         let lhs = self.value(lhs, Hint::Factor);
         let rhs = self.value(rhs, Hint::Factor);
+        if matches!(self.types.get(lhs.ty), Ty::Mat(_)) {
+            return self.matrix_product(lhs, rhs, span);
+        }
         let [(a, va), (b, vb)] = match self.operand_nums(&lhs, &rhs, "*") {
             Ok(tys) => tys,
             Err(reported) => return error_expr(reported, span),
@@ -1717,7 +1720,67 @@ impl Checker<'_> {
         let (lhs, rhs) = (Box::new(double(self, lhs, a)), Box::new(double(self, rhs, b)));
         Expr {
             kind: ExprKind::VecProduct { op, lhs, rhs },
-            ty: self.lanes_ty(Num::new(arith::Ty::dp(scale), unit), op == VecProduct::Cross),
+            ty: self.lanes_ty(Num::new(arith::Ty::dp(scale), unit), op != VecProduct::Dot),
+            span,
+        }
+    }
+
+    /// `m * v`, a `mat` times a `vec`: a `vec<dp>` at the sum of their scales, its unit theirs
+    /// multiplied, on the interpreter's `MXV`. `transpose(m) * v` is `VXM` on `m`, which moves
+    /// nothing. A `vec<sp>` is widened to a `vec<dp>`, as both take one.
+    fn matrix_product(&mut self, lhs: Expr, rhs: Expr, span: Span) -> Expr {
+        let (op, lhs) = match lhs.kind {
+            ExprKind::Unary {
+                op: UnOp::Transpose,
+                operand,
+            } => (VecProduct::Vxm, *operand),
+            _ => (VecProduct::Mxv, lhs),
+        };
+        if let ExprKind::Error(reported) = rhs.kind {
+            return error_expr(reported, span);
+        }
+        let (a, _) = self
+            .types
+            .components(lhs.ty)
+            .and_then(|row| self.lanes(row))
+            .expect("a `mat`'s rows are `vec<dp>`s");
+        let b = match self.lanes(rhs.ty) {
+            Some((b, true)) => b,
+            _ => {
+                let got = self.types.display(rhs.ty);
+                let reported = self.error(
+                    Diagnostic::error(
+                        Code::TypeMismatch,
+                        "`*` multiplies a `mat` by a `vec`",
+                        rhs.span,
+                        format!("this is `{got}`"),
+                    )
+                    .with_help("for each element times a number, multiply the rows"),
+                );
+                return error_expr(reported, span);
+            }
+        };
+        let k = i64::from(a.repr.scale.exponent()) + i64::from(b.repr.scale.exponent());
+        let Some(scale) = scale_in_range(k) else {
+            let reported = self.error(scale_out_of_range(
+                format!("the product's scale, B{k}, is out of range"),
+                span,
+            ));
+            return error_expr(reported, span);
+        };
+        let Some(unit) = a.unit * b.unit else {
+            let reported = self.error(unit_too_large(span, a.unit, "times", b.unit));
+            return error_expr(reported, span);
+        };
+        let to = self.lanes_ty(Num::new(arith::Ty::dp(b.repr.scale), b.unit), true);
+        let rhs = if rhs.ty == to { rhs } else { self.widened(rhs, to) };
+        Expr {
+            kind: ExprKind::VecProduct {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            ty: self.lanes_ty(Num::new(arith::Ty::dp(scale), unit), true),
             span,
         }
     }
@@ -2349,6 +2412,16 @@ impl Checker<'_> {
             } => self.describe_at(operand, depth)?,
             ExprKind::Binary { op, lhs, rhs, .. } => format!("{} {} {}", side(lhs)?, op.symbol(), side(rhs)?),
             ExprKind::Mul { lhs, rhs } => format!("{} * {}", side(lhs)?, side(rhs)?),
+            ExprKind::VecProduct {
+                op: VecProduct::Mxv,
+                lhs,
+                rhs,
+            } => format!("{} * {}", side(lhs)?, side(rhs)?),
+            ExprKind::VecProduct {
+                op: VecProduct::Vxm,
+                lhs,
+                rhs,
+            } => format!("transpose({}) * {}", self.describe_at(lhs, depth + 1)?, side(rhs)?),
             ExprKind::VecProduct { op, lhs, rhs } => format!(
                 "{}({}, {})",
                 op.name(),

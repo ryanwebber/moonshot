@@ -527,7 +527,8 @@ impl<'a> Analysis<'a> {
             }
             // Each component is known by its type. DOT overflows if the first two products' sum
             // does, or the whole sum: the check is proven only when neither can. VXV overflows if
-            // a component's difference of two products does.
+            // a component's difference of two products does. MXV and VXM are a DOT for each
+            // component, of a `mat`'s rows or columns, whose elements are known by its type.
             Rvalue::VecProduct { op, l, r } => {
                 let lane = |op: Operand| {
                     let ty = match op {
@@ -535,8 +536,10 @@ impl<'a> Analysis<'a> {
                         Operand::Part(p) => p.ty,
                         Operand::Const(_) => unreachable!("the MIR verifier checked this is a vec"),
                     };
-                    let Ty::Vec(lane) = self.types.get(ty) else {
-                        unreachable!("the MIR verifier checked this is a vec")
+                    let lane = match self.types.get(ty) {
+                        Ty::Vec(lane) => lane,
+                        Ty::Mat(row) => self.types.components(row).expect("a mat's rows are vecs"),
+                        _ => unreachable!("the MIR verifier checked this is a vec or a mat"),
                     };
                     (
                         self.types.get(lane).num().expect("a vec's lanes are numbers"),
@@ -568,6 +571,15 @@ impl<'a> Analysis<'a> {
                     lo: n * product.lo,
                     hi: n * product.hi,
                 };
+                if op.matrix() {
+                    let Ty::Vec(lane) = self.types.get(dst) else {
+                        unreachable!("the MIR verifier checked this is a vec")
+                    };
+                    let lane = self.types.get(lane).num().expect("a vec's lanes are numbers");
+                    found(Check::Overflow, Guard::Checked, fits(times(2).hull(times(3)), lane));
+                    // Nothing follows a vec.
+                    return full;
+                }
                 found(Check::Overflow, Guard::Checked, fits(times(2).hull(times(3)), repr()));
                 let sum = times(3);
                 Interval {

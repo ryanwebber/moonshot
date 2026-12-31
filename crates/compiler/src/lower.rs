@@ -1939,6 +1939,7 @@ impl<'a> Lowerer<'a> {
                 l,
                 r,
             } => self.cross(l, r, proven(Check::Overflow), &to, span),
+            Rvalue::VecProduct { op, l, r } => self.matrix_product(*op, l, r, proven(Check::Overflow), &to, span),
             Rvalue::VecArith {
                 op: VecArith::Scale,
                 l,
@@ -2241,6 +2242,25 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// `m * v` on the interpreter: `VLOAD v`, `MXV m`, or `VXM m` for `transpose(m) * v`, then
+    /// `RTB VAGREE`, as a sum's words need not agree, and `STORE`. Each component is a `DOT`'s
+    /// sum (`agc::interp::mxv`), which sets OVFIND when it overflows, or its first two products'
+    /// sum does: the check, unless `proven`, fails, and the result under continue is what `MXV`
+    /// left.
+    fn matrix_product(&mut self, op: VecProduct, m: &mir::Operand, v: &mir::Operand, proven: bool, dst: &Operand, span: Span) {
+        let v = self.interpretive_vec(v, 0, span);
+        let m = self.interpretive_words(m, 6, 18, span);
+        let product = match op {
+            VecProduct::Mxv => Interpretive::Mxv(m),
+            VecProduct::Vxm => Interpretive::Vxm(m),
+            VecProduct::Dot | VecProduct::Cross => unreachable!("a `mat` product"),
+        };
+        self.vec_region([Interpretive::Vload(v), product], true, dst, span);
+        if !proven {
+            self.fail_on_ovfind(None, span);
+        }
+    }
+
     /// `unit(v)` on the interpreter: `VLOAD v`, `UNIT`, `RTB VAGREE`, as a zero component may
     /// keep a lower word of the other zero, and `STORE`. `UNIT` sets OVFIND when the sum of the
     /// squares overflows or its root is too small to divide by (`agc::interp::unit`), and leaves
@@ -2353,12 +2373,17 @@ impl<'a> Lowerer<'a> {
     /// interpreter reaches by address, or anything else copied first to scratch words `scratch`
     /// and on.
     fn interpretive_vec(&mut self, op: &mir::Operand, scratch: u8, span: Span) -> Operand {
+        self.interpretive_words(op, scratch, 6, span)
+    }
+
+    /// `interpretive_vec` for an operand of `words` words: a `vec<dp>`, or a `mat`'s 18.
+    fn interpretive_words(&mut self, op: &mir::Operand, scratch: u8, words: u8, span: Span) -> Operand {
         let first = self.memory(op);
         if matches!(&first, Operand::Slot(at) if at.instance == self.instance) {
             return first;
         }
-        let copy = self.scratch(scratch, scratch + 6);
-        for word in [0, 2, 4] {
+        let copy = self.scratch(scratch, scratch + words);
+        for word in (0..words).step_by(2) {
             self.emit(Op::Dca, at(&first, word), span);
             self.emit(Op::Dxch, at(&copy, word), span);
         }
