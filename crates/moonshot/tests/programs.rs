@@ -32,7 +32,7 @@ fn run_program(name: &str) {
 
 /// Checks `tests/programs/restart/<name>.moon`, a program about restarts, and sweeps it: it must
 /// survive a GOJAM at every instruction (see [`sweep::sweep_program`]), placed as it is and spread
-/// over the banks. build.rs generates one test per program there that calls this.
+/// over the banks, fixed and erasable. build.rs generates one test per program there that calls this.
 fn run_restart_program(file: &str) {
     let name = format!("restart_{file}");
     check_program_in("tests/programs/restart", file, &name);
@@ -40,6 +40,7 @@ fn run_restart_program(file: &str) {
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
     let spread = moonshot::Options {
         spread_banks: true,
+        spread_ebanks: true,
         ..sweep::poisoned()
     };
     for (suffix, options) in [("sweep", sweep::poisoned()), ("spread-sweep", spread)] {
@@ -203,8 +204,8 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
         (
             Mutation::TaskOverJob,
             "overlay_task_in_sub",
-            // Poisoned, SAMPLE's temporaries and MAIN's share words: the count MAIN reports is wrong.
-            "TESTW1 = 0 (octal 00000), expected 20",
+            // SAMPLE's temporaries and MAIN's share words: the count of calls MAIN reports is wrong.
+            "TESTW0 = -1 (octal 77776), expected 0",
         ),
         (
             Mutation::JobOverJob,
@@ -227,10 +228,10 @@ fn the_overlay_s_rules_each_fail_a_program_broken() {
             "TESTW0 = 56 (octal 00070), expected 20",
         ),
     ];
-    // Where the unpoisoned run fails another way: TaskOverJob's clobbered word reads -1, not poison.
+    // Unpoisoned, TaskOverJob's clobbered word sends `spin` on forever instead.
     let full = std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full");
     let unpoisoned = |mutation, fails| match mutation {
-        Mutation::TaskOverJob if full => "TESTW0 = -1 (octal 77776), expected 0",
+        Mutation::TaskOverJob if full => "didn't reach EXIT",
         _ => fails,
     };
     for (mutation, file, fails) in cases {
@@ -307,9 +308,54 @@ fn runtime_without_redosavs(dir: &str) -> std::path::PathBuf {
 
 /// The sweep of the program at `relative` on `runtime`; `None` without yaAGC.
 fn sweep_on(runtime: &Path, name: &str, relative: &str) -> Option<sweep::Swept> {
+    sweep_on_with(runtime, name, relative, sweep::poisoned())
+}
+
+fn sweep_on_with(runtime: &Path, name: &str, relative: &str, options: moonshot::Options) -> Option<sweep::Swept> {
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
-    let swept = sweep::sweep_program(name, relative, &source, Some(runtime), sweep::poisoned());
+    let swept = sweep::sweep_program(name, relative, &source, Some(runtime), options);
     swept.unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A save redone after a restart must run in its job's erasable bank (proposal memory, 4.6):
+/// with `--spread-ebanks`, COUNT's workspaces are in E4, and a `REDOSAVS` that left EBANK at the
+/// restart path's E3 would write its next state's parameters into E3's words. two_roots passes
+/// its counts in parameters, so a GOJAM in the middle of COUNT's save shows it.
+#[test]
+fn the_sweep_fails_a_runtime_that_redoes_saves_in_the_wrong_ebank() {
+    const SET: &str = "\t\tCA\tSAVEB\t\t# IN THE EBANK ITS CALLER HAD, AS SAVE RAN IT: SAVE\n\t\tTS\tEBANK\t";
+    let runtime = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-without-redosavs-ebank");
+    copy_dir(&Path::new(REPO_ROOT).join("runtime"), &runtime);
+    let save = runtime.join("sched/save.agc");
+    let text = std::fs::read_to_string(&save).unwrap();
+    assert_eq!(text.matches(SET).count(), 1, "REDOSAVS's EBANK moved: update this test");
+    // NOOPs, a word each, so that the runtime is the size placement counts.
+    std::fs::write(
+        &save,
+        text.replace(
+            SET,
+            "\t\tNOOP\t\t\t# IN THE EBANK ITS CALLER HAD, AS SAVE RAN IT: SAVE\n\t\tNOOP\t",
+        ),
+    )
+    .unwrap();
+    let options = moonshot::Options {
+        spread_ebanks: true,
+        ..sweep::poisoned()
+    };
+    let relative = "tests/programs/restart/two_roots.moon";
+    let Some(swept) = sweep_on_with(&runtime, "wrong-ebank-sweep", relative, options) else {
+        return;
+    };
+    assert!(
+        !swept.failures.is_empty(),
+        "every one of {} GOJAMs passed with REDOSAVS in E3",
+        swept.sweep.cycles.len()
+    );
+    eprintln!(
+        "{} of {} GOJAMs failed, as they should",
+        swept.failures.len(),
+        swept.sweep.cycles.len()
+    );
 }
 
 /// A run that ends in `$tests::fail` fails its test with the fail's code, though its `expect:`

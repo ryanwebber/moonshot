@@ -233,6 +233,20 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// assembled runtime is the start here.
 pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o216..0o1400;
 
+/// The switched erasable banks a program's workspaces can go in (proposal memory, 4.6): each
+/// bank, the yaYUL address of the first of its words the program has, and how many it has. That
+/// is E3 after `LST1`, the runtime's one word there, then E4 to E7 whole. Code reaches a bank's
+/// words at 01400 to 01777 with `EBANK` set to it; yaYUL numbers bank n's words from 0400 × n,
+/// and never checks an instruction's operand against `EBANK`. The harness checks the runtime takes
+/// nothing past `LST1`.
+pub const SWITCHED_ERASABLE: [(u8, u16, u32); 5] = [
+    (3, 0o1401, 255),
+    (4, 0o2000, 256),
+    (5, 0o2400, 256),
+    (6, 0o3000, 256),
+    (7, 0o3400, 256),
+];
+
 /// The words of fixed bank `bank` yaYUL lets code use: 1024, less the word it writes after the
 /// last one used, the bank's "bugger word" (a checksum); and in bank 37 one more, since a `CADR`
 /// of 37,3777 would be −0.
@@ -244,7 +258,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// The words of each of banks 00 to 04 the runtime takes, as yaYUL's usage table counts them (not
 /// the bugger word after a bank's last): it fills each from the bank's start. Every program test
 /// checks a compiled program's banks against the table, these included.
-pub const RUNTIME_FIXED: [u32; 5] = [0, 446, 464, 831, 13];
+pub const RUNTIME_FIXED: [u32; 5] = [0, 450, 464, 831, 13];
 
 /// The words of bank 01 kept for the interpreter, which sets `FBANK` to bank 00 and 01 itself:
 /// Luminary has 157 of it there (proposal memory, 3.1).

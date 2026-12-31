@@ -77,8 +77,19 @@ The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends b
 The compiler allocates the test words, each job's words (resume word, save word, count and slot)
 and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
 yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
-it. Switched-erasable banks are the program's, E3 after its first word; the compiler doesn't use
-them yet.
+it.
+
+The switched-erasable banks are the program's too: E3 after its first word (255 words), and E4
+to E7 (256 each), `agc::runtime::SWITCHED_ERASABLE`. Code reaches a bank at 01400-01777 with
+`EBANK` set to it, and yaYUL checks none of it: it assembles a basic instruction's address in a
+switched bank whatever `EBANK=` says, and an `EBANK=` applies only to the next `2CADR` or
+`BBCON`. So the compiler keeps each switched word to one job's code (memory proposal, 4.6): a
+job's own workspaces, its states' and subs', go whole in one bank's pool, `FRAMESn`, when
+unswitched erasable runs out, and the job runs with `EBANK` set to it from its resume table's
+2CADRs. The dispatcher sets it, the interrupt lead-ins save and restore it, and `REDOSAVS` redoes
+a pending save in `SAVEB`'s, the bank its job had. Tasks, the scheduler's words, `var`s and their
+working copies, and a job whose words another context names, stay unswitched, and the overlay
+verifier refuses a switched word that another context's code names.
 
 ## 3. What a program supplies
 
@@ -150,7 +161,9 @@ interrupts until `RESUME` whatever `RELINT` does.
 requests it makes of the scheduler, then the new restart point written in the job's resume word,
 then `TCF SWRETURN`. It must be straight-line and read no word it writes (section 7), lie in banks
 00-37 (a CADR reaches no further without a superbank) and not start at 37,3777, whose CADR is -0.
-It runs with the caller's EBANK, and may change it. A job saves with:
+It runs with the caller's EBANK, and may change it; after a restart, `REDOSAVS` redoes it in the
+caller's EBANK too, the one `SAVE` kept in `SAVEB` before it made the save pending. A job saves
+with:
 
 ```
 		INHINT			(STAGING IS COMPLETE)

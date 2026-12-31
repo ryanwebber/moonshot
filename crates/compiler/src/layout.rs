@@ -11,19 +11,21 @@
 //! ([`overlay`]) gives the offsets, and the overlay verifier (crate::verify::overlay) checks them
 //! in every build.
 //!
-//! All of it goes in the program's unswitched erasable, after the template's test words and the
-//! scheduler's words: [`Erasable`] counts it, and more than fits is an error (E0818).
+//! It goes in the program's unswitched erasable, after the template's test words and the
+//! scheduler's words: [`Erasable`] counts it, and more than fits is an error (E0818). While it
+//! doesn't fit, jobs' own workspaces move to the switched banks' pools, `FRAMESn` for En
+//! ([`Frames::laid_out`]).
 
 pub mod overlay;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use agc::arith::Words;
 use syntax::index::{Idx, IndexVec};
 
 use crate::{
     banks::{Bank, Placement},
-    lir::{ConstId, Context, Frame, FrameSlot, InstanceId, Item, Label, Lir, SlotRef, Writer},
+    lir::{ConstId, Context, Frame, FrameSlot, InstanceId, Item, Label, Lir, Row, SlotRef, Writer},
     mir::{BodyKind, SlotId},
     symbol::Symbol,
 };
@@ -39,7 +41,7 @@ pub const TASK_WORDS: u32 = 5;
 
 /// What a program takes of its unswitched erasable ([`agc::runtime::PROGRAM_ERASABLE`]), in the
 /// order the template allocates it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Erasable {
     /// The template's words for tests: `ASSRTVAL`, `TESTW0` to `TESTW15`, `TESTEND` and
     /// `TESTFAIL`.
@@ -54,6 +56,8 @@ pub struct Erasable {
     pub unshared: u32,
     /// Each module-level `var`, and its writer's working copy of it.
     pub vars: u32,
+    /// The words of each switched bank's workspaces, which unswitched erasable doesn't hold.
+    pub switched: BTreeMap<u8, u32>,
 }
 
 /// Whose part of [`Erasable`] a [`RootErasable`] is: a job's, or the tasks', which share the
@@ -70,6 +74,8 @@ pub enum RootName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootErasable {
     pub root: RootName,
+    /// The switched bank its states' and subs' workspaces are in, if they're in one.
+    pub ebank: Option<u8>,
     /// The words of `FRAMES` its copies of states and subs take.
     pub workspaces: u32,
     /// The words its states (or the tasks' `run`s) take, and what they'd take with no overlay.
@@ -115,6 +121,7 @@ impl Erasable {
             tests: Self::TESTS,
             scheduler: 1 + Self::by_root(lir, frames).iter().map(|root| root.scheduler).sum::<u32>(),
             workspaces: frames.words,
+            switched: frames.switched.clone(),
             unshared: lir.instances.iter().map(|body| body.frame.words()).sum(),
             vars: lir
                 .globals
@@ -141,7 +148,7 @@ impl Erasable {
         // The distinct words of `FRAMES` the bodies `which` picks take, and the sum of their sizes.
         let words = |which: &dyn Fn(&crate::lir::LirBody) -> bool| {
             let bodies = || lir.instances.iter_enumerated().filter(|(_, body)| which(body));
-            let words: BTreeSet<u32> = bodies().flat_map(|(id, _)| frames.workspaces[id].words()).collect();
+            let words: BTreeSet<(Option<u8>, u32)> = bodies().flat_map(|(id, _)| frames.workspaces[id].keys()).collect();
             let unshared = bodies().map(|(_, body)| body.frame.words()).sum();
             (u32::try_from(words.len()).expect("a pool's worth"), unshared)
         };
@@ -157,6 +164,7 @@ impl Erasable {
         };
         let jobs = lir.jobs.iter().map(|job| RootErasable {
             root: RootName::Job(job.name),
+            ebank: frames.ebanks.get(&job.row).copied(),
             workspaces: workspaces(Context::Job(job.row)),
             states: states(Context::Job(job.row)),
             subs: subs(Context::Job(job.row)),
@@ -165,6 +173,7 @@ impl Erasable {
         });
         let tasks = (!lir.tasks.is_empty()).then(|| RootErasable {
             root: RootName::Tasks(lir.tasks.iter().map(|task| task.name).collect()),
+            ebank: None,
             workspaces: workspaces(Context::Interrupt),
             states: states(Context::Interrupt),
             subs: subs(Context::Interrupt),
@@ -177,11 +186,11 @@ impl Erasable {
     /// Each program that lists a job, in row order.
     #[must_use]
     pub fn by_program(lir: &Lir, frames: &Frames) -> Vec<ProgramErasable> {
-        let words = |jobs: &dyn Fn(crate::lir::Row) -> bool| -> BTreeSet<u32> {
+        let words = |jobs: &dyn Fn(crate::lir::Row) -> bool| -> BTreeSet<(Option<u8>, u32)> {
             lir.instances
                 .iter_enumerated()
                 .filter(|(_, body)| matches!(body.context, Context::Job(row) if jobs(row)))
-                .flat_map(|(id, _)| frames.workspaces[id].words())
+                .flat_map(|(id, _)| frames.workspaces[id].keys())
                 .collect()
         };
         lir.programs
@@ -226,6 +235,7 @@ impl Erasable {
         frames
             .workspaces
             .iter_enumerated()
+            .filter(|(_, ws)| ws.ebank.is_none())
             .filter_map(|(id, ws)| ws.words().filter(|&w| w >= room).min().map(|w| (w, id)))
             .min()
             .map(|(_, id)| id)
@@ -259,14 +269,29 @@ pub struct Layout {
     pub pools: HashMap<Bank, Pools>,
 }
 
-/// The label of the pool of every workspace's words.
+/// The label of the pool of every unswitched workspace's words.
 pub const FRAMES: &str = "FRAMES";
 
-/// Where each instance's workspace is in `FRAMES`, and how many words that takes.
+/// The label of a pool: [`FRAMES`], or `FRAMESn` for the switched bank E*n*.
+#[must_use]
+pub fn pool_label_of(ebank: Option<u8>) -> String {
+    match ebank {
+        None => FRAMES.to_string(),
+        Some(bank) => format!("{FRAMES}{bank}"),
+    }
+}
+
+/// Where each instance's workspace is: in unswitched `FRAMES`, or in the pool of the switched bank
+/// its job is in (proposal memory, 4.6), and how many words each pool takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frames {
     pub workspaces: IndexVec<InstanceId, Workspace>,
+    /// The words of `FRAMES`, in unswitched erasable.
     pub words: u32,
+    /// The switched bank of each job whose own workspaces are in one: all its states' and subs'.
+    pub ebanks: BTreeMap<Row, u8>,
+    /// The words of each switched bank's pool, `FRAMESn` for E*n*.
+    pub switched: BTreeMap<u8, u32>,
 }
 
 impl Frames {
@@ -283,13 +308,96 @@ impl Frames {
                 ws
             })
             .collect();
-        Frames { workspaces, words }
+        Frames {
+            workspaces,
+            words,
+            ebanks: BTreeMap::new(),
+            switched: BTreeMap::new(),
+        }
+    }
+
+    /// The overlay (crate::layout::overlay), with jobs' own workspaces moved to switched banks
+    /// while unswitched erasable is short (proposal memory, 4.6): the switchable job that takes
+    /// the most unswitched words first, to the first bank it fits in, until the rest fits or no
+    /// job can move. With `spread`, for tests, every job that can goes in one, the next bank
+    /// round in turn, so that switched erasable runs in every program test.
+    #[must_use]
+    pub fn laid_out(
+        lir: &Lir,
+        captures: &std::collections::HashSet<(crate::mir::BodyId, SlotId)>,
+        spread: bool,
+        mutation: Option<overlay::Mutation>,
+    ) -> Self {
+        let overlay = |ebanks: &BTreeMap<Row, u8>| Frames::overlaid(lir, captures, ebanks, mutation);
+        let banks: Vec<u8> = agc::runtime::SWITCHED_ERASABLE.iter().map(|&(bank, _, _)| bank).collect();
+        let mut ebanks = BTreeMap::new();
+        let mut frames = overlay(&ebanks);
+        // Moves `row` to the first of `banks` from `from` on whose pool it fits in.
+        let move_job = |row: Row, from: usize, ebanks: &mut BTreeMap<Row, u8>, frames: &mut Frames| {
+            for k in 0..banks.len() {
+                ebanks.insert(row, banks[(from + k) % banks.len()]);
+                let moved = overlay(ebanks);
+                if moved.overfull().is_empty() {
+                    *frames = moved;
+                    return;
+                }
+            }
+            ebanks.remove(&row);
+        };
+        let mut candidates = overlay::switchable(lir);
+        if spread {
+            for (k, &row) in candidates.iter().enumerate() {
+                move_job(row, k, &mut ebanks, &mut frames);
+            }
+            return frames;
+        }
+        while Erasable::first_past_the_end(lir, &frames).is_some() {
+            let unswitched = |row: Row| {
+                let words: BTreeSet<u32> = lir
+                    .instances
+                    .iter_enumerated()
+                    .filter(|(id, body)| body.context == Context::Job(row) && frames.workspaces[*id].ebank.is_none())
+                    .flat_map(|(id, _)| frames.workspaces[id].words())
+                    .collect();
+                words.len()
+            };
+            // Largest first; the lowest row on ties.
+            let Some(k) = (0..candidates.len()).max_by_key(|&k| (unswitched(candidates[k]), std::cmp::Reverse(k))) else {
+                break;
+            };
+            if unswitched(candidates[k]) == 0 {
+                break;
+            }
+            let row = candidates.remove(k);
+            move_job(row, 0, &mut ebanks, &mut frames);
+        }
+        frames
+    }
+
+    /// The words of the switched bank `ebank` the program has (agc::runtime::SWITCHED_ERASABLE).
+    #[must_use]
+    pub fn switched_capacity(ebank: u8) -> u32 {
+        let bank = agc::runtime::SWITCHED_ERASABLE.iter().find(|&&(bank, _, _)| bank == ebank);
+        bank.unwrap_or_else(|| panic!("compiler bug: E{ebank} isn't a switched bank"))
+            .2
+    }
+
+    /// The switched banks whose pools hold more than the bank has.
+    #[must_use]
+    pub fn overfull(&self) -> Vec<u8> {
+        self.switched
+            .iter()
+            .filter(|&(&bank, &words)| words > Self::switched_capacity(bank))
+            .map(|(&bank, _)| bank)
+            .collect()
     }
 }
 
 /// A workspace: the offset in `FRAMES` of each part of a frame, and the frame's sizes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
+    /// The switched bank it's in, or `None` for unswitched `FRAMES`: its offsets are in that pool.
+    pub ebank: Option<u8>,
     /// The return address's offset, for a sub.
     pub ret_address: Option<u32>,
     /// The return value's offset, for a sub that returns one.
@@ -323,6 +431,7 @@ impl Workspace {
         let slots = frame.slots.iter().map(|s| place(u32::from(s.words))).collect();
         let scratch = (frame.scratch > 0).then(|| place(u32::from(frame.scratch)));
         let mut ws = Workspace {
+            ebank: None,
             ret_address,
             ret_value,
             slots,
@@ -350,9 +459,20 @@ impl Workspace {
         }
     }
 
-    /// The words of `FRAMES` it takes.
+    /// The words of its pool it takes.
     pub fn words(&self) -> impl Iterator<Item = u32> + '_ {
         self.parts.iter().flat_map(|&(_, at, words)| at..at + u32::from(words))
+    }
+
+    /// The words it takes, each with its pool's bank: words of two pools are never one word.
+    pub fn keys(&self) -> impl Iterator<Item = (Option<u8>, u32)> + '_ {
+        self.words().map(|w| (self.ebank, w))
+    }
+
+    /// The label of its pool: `FRAMES`, or `FRAMES4` for E4.
+    #[must_use]
+    pub fn pool(&self) -> String {
+        pool_label_of(self.ebank)
     }
 
     /// A slot's offset. The LIR verifier has checked the slot is in the frame.

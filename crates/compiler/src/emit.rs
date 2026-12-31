@@ -10,7 +10,7 @@ use crate::{
     analysis::wcet::{At, MarkId, Timing},
     banks::{Bank, Placement, Unit},
     hir::GlobalId,
-    layout::{FRAMES, Layout, SLOT_WORDS, TASK_WORDS, pool_label},
+    layout::{FRAMES, Layout, SLOT_WORDS, TASK_WORDS, pool_label, pool_label_of},
     lir::{
         self, Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer,
         words_text,
@@ -78,10 +78,30 @@ pub fn emit(
             // A part of no words is an arm's parameter, read in place from its caller's workspace.
             let text = match words {
                 0 => format!("# {what}, READ IN PLACE"),
-                1 => format!("# {what}: {}", address(FRAMES, at as usize)),
-                n => format!("# {what}: {}, {n} WORDS", address(FRAMES, at as usize)),
+                1 => format!("# {what}: {}", address(&ws.pool(), at as usize)),
+                n => format!("# {what}: {}, {n} WORDS", address(&ws.pool(), at as usize)),
             };
             line(&mut data, None, &text);
+        }
+    }
+
+    // The switched banks' pools (proposal memory, 4.6): code reaches each at 01400 with EBANK set.
+    for (&bank, &words) in &layout.frames.switched {
+        let &(_, at, _) = agc::runtime::SWITCHED_ERASABLE
+            .iter()
+            .find(|&&(b, _, _)| b == bank)
+            .expect("a switched bank");
+        data.push('\n');
+        line(&mut data, None, &format!("SETLOC\t{at:o}"));
+        let pool = pool_label_of(Some(bank));
+        if words == 0 {
+            line(&mut data, Some(&pool), &format!("EQUALS\t\t# E{bank}'S WORKSPACES: NONE"));
+        } else {
+            line(
+                &mut data,
+                Some(&pool),
+                &format!("{}\t\t# E{bank}'S WORKSPACES: {words} WORDS", erase(words as usize)),
+            );
         }
     }
 
@@ -498,9 +518,15 @@ impl Emitter<'_> {
                     interner.get(job.name)
                 );
                 end_line(out, start);
-                line(out, None, "EBANK=\tLST1");
+                // Each point's `2CADR` carries the bank its job's workspaces are in, which dispatch
+                // sets: yaYUL's `EBANK=` holds for the next `2CADR` only.
+                let ebank = match self.layout.frames.ebanks.get(&job.row) {
+                    Some(&bank) => pool_label_of(Some(bank)),
+                    None => "LST1".to_string(),
+                };
                 for (point, label) in job.resume.iter() {
                     let first = (point == lir::Point::START).then(|| format!("R{row:04}"));
+                    line(out, None, &format!("EBANK=\t{ebank}"));
                     line(
                         out,
                         first.as_deref(),
@@ -622,7 +648,10 @@ impl Emitter<'_> {
     fn operand(&self, operand: &Operand) -> String {
         match operand {
             Operand::None => String::new(),
-            Operand::Slot(slot) => address(FRAMES, self.layout.place(*slot) as usize),
+            Operand::Slot(slot) => address(
+                &self.layout.frames.workspaces[slot.instance].pool(),
+                self.layout.place(*slot) as usize,
+            ),
             Operand::Label(label) => self.label(label),
             Operand::Const(k) => address(&pool_label("CONSTS", self.bank), self.pools().consts[k] as usize),
             Operand::L => "L".to_string(),

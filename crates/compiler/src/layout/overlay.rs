@@ -98,27 +98,23 @@ struct Part {
 impl Frames {
     /// The overlay of `lir`'s workspaces, by the rules above; `captures` from [`captures`].
     #[must_use]
-    pub fn overlaid(lir: &Lir, captures: &HashSet<(BodyId, SlotId)>, mutation: Option<Mutation>) -> Self {
+    pub fn overlaid(
+        lir: &Lir,
+        captures: &HashSet<(BodyId, SlotId)>,
+        ebanks: &BTreeMap<Row, u8>,
+        mutation: Option<Mutation>,
+    ) -> Self {
+        let ebank = |id: InstanceId| match lir.instances[id].context {
+            Context::Job(row) => ebanks.get(&row).copied(),
+            Context::Interrupt => None,
+        };
         let reach = reach(lir);
         let on_chain = |a: InstanceId, b: InstanceId| match mutation {
             Some(Mutation::TemporaryOverTemporary) if a == b => false,
             Some(Mutation::CalleeOverCaller) => a == b,
             _ => a == b || reach[a].contains(&b) || reach[b].contains(&a),
         };
-        // (part, the body naming it) for each part another body's code names.
-        let mut named: HashSet<(InstanceId, FrameSlot, InstanceId)> = HashSet::new();
-        for (id, body) in lir.instances.iter_enumerated() {
-            for item in &body.items {
-                if let Item::Insn {
-                    operand: Operand::Slot(at),
-                    ..
-                } = item
-                    && at.instance != id
-                {
-                    named.insert((at.instance, at.slot, id));
-                }
-            }
-        }
+        let named = named(lir);
         let context = |id: InstanceId| lir.instances[id].context;
         let crossing: HashSet<InstanceId> = named
             .iter()
@@ -141,16 +137,20 @@ impl Frames {
             }
         }
         let together = together(lir, &named, mutation);
-        let interferes = |p: &Part, q: &Part| match (context(p.instance), context(q.instance)) {
-            (a, b) if a == b => {
-                p.pinned
-                    || q.pinned
-                    || on_chain(p.instance, q.instance)
-                    || named.contains(&(p.instance, p.slot, q.instance))
-                    || named.contains(&(q.instance, q.slot, p.instance))
-            }
-            (Context::Job(a), Context::Job(b)) => together(a, b) && !(p.transient && q.transient),
-            (Context::Interrupt, _) | (_, Context::Interrupt) => mutation != Some(Mutation::TaskOverJob),
+        // Words of two pools are never one word.
+        let interferes = |p: &Part, q: &Part| {
+            ebank(p.instance) == ebank(q.instance)
+                && match (context(p.instance), context(q.instance)) {
+                    (a, b) if a == b => {
+                        p.pinned
+                            || q.pinned
+                            || on_chain(p.instance, q.instance)
+                            || named.contains(&(p.instance, p.slot, q.instance))
+                            || named.contains(&(q.instance, q.slot, p.instance))
+                    }
+                    (Context::Job(a), Context::Job(b)) => together(a, b) && !(p.transient && q.transient),
+                    (Context::Interrupt, _) | (_, Context::Interrupt) => mutation != Some(Mutation::TaskOverJob),
+                }
         };
 
         let mut parts: Vec<&Part> = contexts.values().flatten().collect();
@@ -164,10 +164,18 @@ impl Frames {
                 p.instance,
             )
         });
-        let mut workspaces: IndexVec<InstanceId, Workspace> =
-            lir.instances.iter().map(|body| Workspace::new(0, &body.frame)).collect();
+        let mut workspaces: IndexVec<InstanceId, Workspace> = lir
+            .instances
+            .iter_enumerated()
+            .map(|(id, body)| Workspace {
+                ebank: ebank(id),
+                ..Workspace::new(0, &body.frame)
+            })
+            .collect();
         let mut placed: Vec<(&Part, u32)> = Vec::new();
         let mut words = 0;
+        // Every bank a job is in has a pool, even an empty one: its resume table names it.
+        let mut switched: BTreeMap<u8, u32> = ebanks.values().map(|&bank| (bank, 0)).collect();
         for part in parts {
             let at = lowest_clear(
                 part.words,
@@ -178,14 +186,59 @@ impl Frames {
             );
             workspaces[part.instance].move_part(part.slot, at);
             placed.push((part, at));
-            words = words.max(at + part.words);
+            let top = match ebank(part.instance) {
+                None => &mut words,
+                Some(bank) => switched.entry(bank).or_default(),
+            };
+            *top = (*top).max(at + part.words);
         }
-        let mut frames = Frames { workspaces, words };
+        let mut frames = Frames {
+            workspaces,
+            words,
+            ebanks: ebanks.clone(),
+            switched,
+        };
         if let Some(mutation) = mutation {
             mutate(lir, &mut frames, &contexts, mutation);
         }
         frames
     }
+}
+
+/// (part, the body naming it) for each part another body's code names.
+fn named(lir: &Lir) -> HashSet<(InstanceId, FrameSlot, InstanceId)> {
+    let mut named = HashSet::new();
+    for (id, body) in lir.instances.iter_enumerated() {
+        for item in &body.items {
+            if let Item::Insn {
+                operand: Operand::Slot(at),
+                ..
+            } = item
+                && at.instance != id
+            {
+                named.insert((at.instance, at.slot, id));
+            }
+        }
+    }
+    named
+}
+
+/// The jobs whose own workspaces can go in a switched bank (proposal memory, 4.6), in row order:
+/// those no other context's code names a word of, and whose code names no other context's. Every
+/// other context runs with another `EBANK`: a task in E3, another job in its own.
+#[must_use]
+pub fn switchable(lir: &Lir) -> Vec<Row> {
+    let context = |id: InstanceId| lir.instances[id].context;
+    let crossing: HashSet<Context> = named(lir)
+        .into_iter()
+        .filter(|&(owner, _, namer)| context(owner) != context(namer))
+        .flat_map(|(owner, _, namer)| [context(owner), context(namer)])
+        .collect();
+    lir.jobs
+        .iter()
+        .map(|job| job.row)
+        .filter(|&row| !crossing.contains(&Context::Job(row)))
+        .collect()
 }
 
 /// The lowest offset from 0 where `words` words clear every one of the ranges `taken`.

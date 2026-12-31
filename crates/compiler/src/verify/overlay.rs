@@ -38,7 +38,7 @@ use syntax::index::IndexVec;
 use super::{VerifyError, Where};
 use crate::{
     interface::{Behaviour, Reg, interface},
-    layout::{Frames, frame_parts},
+    layout::{Frames, frame_parts, pool_label_of},
     lir::{
         Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef,
         flow::{self, Edge, NodeId, entry_of},
@@ -52,8 +52,49 @@ pub fn check(lir: &Lir, frames: &Frames) -> Result<(), Vec<VerifyError>> {
     let graph = Graph::build(lir, &owners)?;
     let restarts = restarts(lir, &graph);
     let live = liveness(&graph, &owners, &restarts);
-    let errors = interference(lir, &graph, &owners, &live, &restarts);
+    let mut errors = interference(lir, &graph, &owners, &live, &restarts);
+    errors.extend(banked(lir, frames));
     if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// A word in a switched bank is reached only with `EBANK` set to it (proposal memory, 4.6): its
+/// job's code runs with its bank, and dispatch, interrupts and `REDOSAVS` keep it, but no other
+/// context's does. So every workspace in a switched bank must be its job's own, and only its
+/// job's code may name it.
+fn banked(lir: &Lir, frames: &Frames) -> Vec<VerifyError> {
+    let mut errors = Vec::new();
+    for (id, body) in lir.instances.iter_enumerated() {
+        let ebank = |id: InstanceId| frames.workspaces[id].ebank;
+        let own = match body.context {
+            Context::Job(row) => frames.ebanks.get(&row).copied(),
+            Context::Interrupt => None,
+        };
+        if ebank(id) != own {
+            errors.push(VerifyError::new(
+                Where::Lir(Some(id)),
+                format!(
+                    "its workspace is in {}, but its context's are in {}",
+                    pool_label_of(ebank(id)),
+                    pool_label_of(own)
+                ),
+            ));
+        }
+        for item in &body.items {
+            if let Item::Insn {
+                operand: Operand::Slot(at),
+                ..
+            } = item
+                && let Some(bank) = ebank(at.instance)
+                && lir.instances[at.instance].context != body.context
+            {
+                errors.push(VerifyError::new(
+                    Where::Lir(Some(id)),
+                    format!("it names {}, in E{bank}, from another context", Operand::Slot(*at)),
+                ));
+            }
+        }
+    }
+    errors
 }
 
 /// A request mask's bits are below the sign bit, so a mask is never negative.
@@ -126,6 +167,16 @@ pub fn poison(lir: &mut Lir) {
     }
 }
 
+/// A word of a workspace pool: its switched bank, or `None` for `FRAMES`, and its offset there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Address(Option<u8>, u32);
+
+impl std::fmt::Display for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} + {}", crate::layout::pool_label_of(self.0), self.1)
+    }
+}
+
 // The registers, the first owners.
 const A: usize = 0;
 const L: usize = 1;
@@ -137,7 +188,7 @@ const REGISTERS: usize = 3;
 struct Owners {
     first: HashMap<(InstanceId, FrameSlot), usize>,
     /// Each word's part, word and offset, from [`REGISTERS`] on.
-    words: Vec<(InstanceId, FrameSlot, u8, u32)>,
+    words: Vec<(InstanceId, FrameSlot, u8, Address)>,
     contexts: Vec<crate::lir::Context>,
 }
 
@@ -151,7 +202,7 @@ impl Owners {
             for (slot, n) in frame_parts(&body.frame) {
                 first.insert((id, slot), REGISTERS + words.len());
                 for w in 0..n {
-                    words.push((id, slot, w, ws.offset(slot) + u32::from(w)));
+                    words.push((id, slot, w, Address(ws.ebank, ws.offset(slot) + u32::from(w))));
                     contexts.push(body.context);
                 }
             }
@@ -195,7 +246,7 @@ impl Owners {
         }
     }
 
-    fn address(&self, owner: usize) -> Option<u32> {
+    fn address(&self, owner: usize) -> Option<Address> {
         owner.checked_sub(REGISTERS).map(|w| self.words[w].3)
     }
 }
@@ -553,7 +604,7 @@ fn apart<'a>(lir: &'a Lir, graph: &Graph, owners: &Owners) -> (impl Fn(Row, Row)
 }
 
 fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts: &[BTreeSet<NodeId>]) -> Vec<VerifyError> {
-    let mut sharing: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut sharing: HashMap<Address, Vec<usize>> = HashMap::new();
     for owner in REGISTERS..owners.len() {
         sharing.entry(owners.address(owner).expect("a word")).or_default().push(owner);
     }
@@ -631,7 +682,7 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts
                     errors.push(VerifyError::new(
                         Where::Lir(Some(owners.words[a - REGISTERS].0)),
                         format!(
-                            "{} and {} share FRAMES + {}, but {why}",
+                            "{} and {} share {}, but {why}",
                             owners.name(a),
                             owners.name(b),
                             owners.address(a).expect("a word")
@@ -654,7 +705,7 @@ fn interference(lir: &Lir, graph: &Graph, owners: &Owners, live: &Live, restarts
         errors.push(VerifyError::new(
             Where::Lir(Some(at.instance)),
             format!(
-                "{} and {} share FRAMES + {address}, but {what} at `{insn}`",
+                "{} and {} share {address}, but {what} at `{insn}`",
                 owners.name(a),
                 owners.name(b)
             ),

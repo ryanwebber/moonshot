@@ -521,6 +521,25 @@ unswitched runs out:
 Far calls (`DTCF`) don't touch `EBANK`, so a sub with a workspace in an E-bank is called only from
 its own job; shared subs (4.4) stay in unswitched. This is step 8a, when a program needs it.
 
+**As built (8a).** As above, but simpler in two places:
+- `REDOSAVS` sets `EBANK` from `SAVEB` before it redoes a save, instead of each save routine
+  setting its own: `SAVE` stores the caller's `EBANK` there before it makes the save pending, so a
+  redo runs in the bank the save first ran in. Save routines are unchanged, so placement doesn't
+  depend on where erasable goes. `the_sweep_fails_a_runtime_that_redoes_saves_in_the_wrong_ebank`
+  sweeps a job in E4 on a runtime without it.
+- A job's working copies stay unswitched with the `var`s; only its states' and subs' workspaces
+  move, into its bank's pool, `FRAMESn`. A job whose words another context names, or that names
+  another context's, stays unswitched (`overlay::switchable`).
+
+`Frames::laid_out` moves jobs while the unswitched words don't fit: the one with the most
+unswitched workspace words first, into the first bank it fits in whole. The overlay runs once
+per try, with parts in different banks never interfering. The overlay verifier checks that every
+workspace is in its context's bank and that no other context's code names a switched word.
+`--spread-ebanks` moves every job that can go, a bank each in turn, and every program test's
+spread run and every restart program's spread sweep use it. The report gives a line for the
+switched banks' words and the bank each job's workspaces are in; examples/erasable_banks.moon is
+a program that needs it.
+
 ## 5. Proof, not hope
 
 The allocator and the checker are separate code. **The overlay verifier** (verify/, beside the
@@ -542,7 +561,7 @@ tests/programs/restart/; those not there today move or get a swept twin.
 | interrupt context (rule 4) | verifier | a task pre-empting a job inside a sub with temporaries, swept; a task writing a var, its working copy a save input, swept; task_check_abort moved to restart/, an abort from the interrupt context, swept |
 | across programs (rule 5) | verifier; runtime contract | select_once, abort_once, and select_stops moved to restart/: a select and an abort between overlaid jobs, one asleep; overlay_programs, swept |
 | slot size (4.5) | LIR verifier: nothing live in A, L, Q or `MPAC` at a basic-code switch | a multi-job program whose jobs use `MPAC`-based intrinsics either side of a yield |
-| save routines set `EBANK` (4.6) | LIR verifier | a job outside E3, swept |
+| a redone save runs in its job's `EBANK` (4.6) | runtime (`REDOSAVS` from `SAVEB`); overlay verifier: switched words only in their job's code | every restart program's spread sweep, jobs in E3-E7; a runtime without it fails a job in E4, swept |
 
 **Mutation tests**, like `the_sweep_fails_a_runtime_that_forgets_pending_saves`: a test-only
 compiler option breaks one rule on purpose (a parameter's word given to its state's first

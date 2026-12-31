@@ -574,3 +574,49 @@ state main () {
         "row 2 and row 3 can run at once, and i3.s0 is live across a switch",
     );
 }
+
+fn spread_ebanks() -> Options {
+    Options {
+        spread_ebanks: true,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn words_in_different_banks_may_share_an_address() {
+    // A and B run together, but with each in a bank of its own, their words never meet.
+    let c = compiled_with(TWO_PROGRAMS, spread_ebanks());
+    let (a, b) = (instance(&c, "A.hold"), instance(&c, "B.hold"));
+    let frames = c.frames().unwrap();
+    assert!(frames.workspaces[a].ebank.is_some() && frames.workspaces[b].ebank.is_some());
+    assert_ne!(frames.workspaces[a].ebank, frames.workspaces[b].ebank);
+    shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0))).unwrap();
+}
+
+#[test]
+fn a_workspace_outside_its_job_s_bank_is_refused() {
+    let refused = changed(PROGRAM, spread_ebanks(), |c, frames| {
+        let twice = instance(c, "twice");
+        assert_eq!(frames.workspaces[twice].ebank, Some(3));
+        frames.workspaces[twice].ebank = Some(4);
+    });
+    assert_refused(refused, "its workspace is in FRAMES4, but its context's are in FRAMES3");
+}
+
+#[test]
+fn a_switched_word_another_context_names_is_refused() {
+    let refused = changed(TWO_PROGRAMS, spread_ebanks(), |c, _| {
+        let a = instance(c, "A.hold");
+        let items = items(c, "TICK.run");
+        let at = find(items, |_, operand| matches!(operand, Operand::Slot(_)));
+        let Item::Insn { operand, .. } = &mut items[at] else {
+            unreachable!()
+        };
+        *operand = Operand::Slot(SlotRef {
+            instance: a,
+            slot: slot(0),
+            word: 0,
+        });
+    });
+    assert_refused(refused, "from another context");
+}

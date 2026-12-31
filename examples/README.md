@@ -59,6 +59,8 @@ cargo run -- report examples/control_flow.moon   # each state's and sub's worst-
 - [banks.moon](banks.moon): fixed memory: how the compiler places code in banks, far gotos and
   calls between them, the build report's words by bank, and erasable: states' workspaces
   overlaid, and what that saves.
+- [erasable_banks.moon](erasable_banks.moon): switched erasable: jobs' workspaces moved to the
+  banks E3 to E7 when unswitched erasable is full, and the build report's words by bank.
 - [testing.moon](testing.moon): how a program test ends: `goto $tests::pass` and
   `goto $tests::fail(code: n)`, which the run reports, and what `// expect:` lines add.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above

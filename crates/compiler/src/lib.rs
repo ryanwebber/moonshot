@@ -75,6 +75,10 @@ pub struct Options {
     /// with room after the last one's, so that nearly every goto and call is far. For tests: a
     /// program that fits fits this way too.
     pub spread_banks: bool,
+    /// Puts every job's own workspaces that can go in a switched erasable bank in one, the next bank
+    /// round in turn (crate::layout::Frames::laid_out), not only when unswitched erasable is short.
+    /// For tests: every program then runs with jobs in switched banks.
+    pub spread_ebanks: bool,
     /// Poisons the workspaces (`verify::overlay::poison`): each body's entry writes a poison
     /// value over the words of its workspace that aren't live there. For tests: a broken overlay
     /// then reads poison at once. The test suite runs every program this way.
@@ -508,7 +512,12 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         return;
     }
     // After placement: a far call's return address is two words.
-    let frames = Frames::overlaid(&lir, &layout::overlay::captures(mir), options.mutation());
+    let frames = Frames::laid_out(
+        &lir,
+        &layout::overlay::captures(mir),
+        options.spread_ebanks,
+        options.mutation(),
+    );
     if let Some(past) = Erasable::first_past_the_end(&lir, &frames) {
         let erasable = Erasable::of(&lir, &frames);
         let body = &lir.instances[past];
@@ -534,7 +543,20 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
                     .map(|e| format!("{} {} words", report::root_name(&e.root, &c.interner, "`"), e.total()))
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
+            ))
+            .with_note(if erasable.switched.is_empty() {
+                "no job's workspaces could go in a switched bank (E3 to E7, 255 or 256 words each): a job's go there whole, and only if no other context names them; tasks' never do".to_string()
+            } else {
+                format!(
+                    "jobs' workspaces in switched banks: {}; no other job's fits in one",
+                    erasable
+                        .switched
+                        .iter()
+                        .map(|(bank, words)| format!("E{bank} {words} words"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }),
         );
         c.lir = Some(lir);
         return;

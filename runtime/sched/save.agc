@@ -30,7 +30,8 @@
 #			DEC	0
 #
 #		A routine runs with the EBANK its caller had and may change it:
-#		SAVE puts it back, and REDOSAVS sets E3. It must lie in banks 0-37
+#		SAVE puts it back, and REDOSAVS redoes it in SAVEB's, which SAVE
+#		sets before it makes the save pending. It must lie in banks 0-37
 #		and not start at 37,3777, as adapted/save.agc says.
 
 		BLOCK	03
@@ -105,6 +106,10 @@ REDOLOOP	TS	SAVGRP
 		CA	JSAVE
 		EXTEND
 		BZF	REDONEXT	# NONE PENDING.
+		TS	L
+		CA	SAVEB		# IN THE EBANK ITS CALLER HAD, AS SAVE RAN IT: SAVE
+		TS	EBANK		# SETS SAVEB BEFORE IT MAKES THE SAVE PENDING.
+		CA	L
 		TC	SWCALL		# REDO THE SAVE.
 		CAF	STARTEB		# THE RESTART PATH RUNS IN E3.
 		TS	EBANK

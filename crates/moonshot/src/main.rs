@@ -22,6 +22,8 @@ Usage:
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
 --spread-banks (build, run) spreads the code over the banks, a part a bank in turn, so nearly every
 goto and call is far: for testing banking.
+--spread-ebanks (build, run, report) puts every job's workspaces that can go in a switched erasable
+bank in one, the next bank in turn: for testing switched erasable.
 --verify-analyses (build, run, report) compiles the checks range analysis removed anyway, and the
 branches it decided, raising alarm 03077 if the analysis was wrong: a compiler bug.
 --poison (build, run, report) writes 52525 at each state's, sub's and run's entry over the words of its
@@ -75,6 +77,7 @@ fn build(args: &[String]) -> anyhow::Result<()> {
             "--verify-analyses" => options.verify_analyses = true,
             "--poison" => options.poison = true,
             "--spread-banks" => options.spread_banks = true,
+            "--spread-ebanks" => options.spread_ebanks = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
@@ -132,6 +135,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             "--verify-analyses" => options.verify_analyses = true,
             "--poison" => options.poison = true,
             "--spread-banks" => options.spread_banks = true,
+            "--spread-ebanks" => options.spread_ebanks = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }
@@ -190,6 +194,7 @@ fn report(args: &[String]) -> anyhow::Result<()> {
             "--verify-analyses" => options.verify_analyses = true,
             "--poison" => options.poison = true,
             "--spread-banks" => options.spread_banks = true,
+            "--spread-ebanks" => options.spread_ebanks = true,
             other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
             other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
         }

@@ -6,5 +6,6 @@ error[E0818]: the program needs 635 words of erasable, and it has 626
     |
     = note: 592 words in workspaces (592 before overlay), 20 for the scheduler, 4 for `var`s and their working copies, 19 for tests
     = note: by root: `MAIN` 602 words, `HELPER` 11 words
+    = note: no job's workspaces could go in a switched bank (E3 to E7, 255 or 256 words each): a job's go there whole, and only if no other context names them; tasks' never do
 
 error: could not compile: 1 error

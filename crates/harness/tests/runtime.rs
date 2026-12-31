@@ -208,4 +208,14 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
     let end_ue = u16::from_str_radix(value("END-UE"), 8).unwrap();
     assert_eq!(end_ue, agc::runtime::PROGRAM_ERASABLE.start, "END-UE is {end_ue:o}");
     assert_eq!(value("LST1"), format!("E3,{:o}", agc::runtime::PROGRAM_ERASABLE.end));
+    // And nothing of switched erasable past `LST1` (agc::runtime::SWITCHED_ERASABLE).
+    let switched: Vec<&&str> = tokens
+        .iter()
+        .filter(|t| t.len() > 3 && t.starts_with('E') && t.as_bytes()[2] == b',' && (b'3'..=b'7').contains(&t.as_bytes()[1]))
+        .filter(|t| **t != "E3,1400")
+        .collect();
+    assert!(
+        switched.is_empty(),
+        "the runtime takes switched erasable past LST1: {switched:?}"
+    );
 }

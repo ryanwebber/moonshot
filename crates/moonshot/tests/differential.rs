@@ -91,6 +91,7 @@ fn program(seed: u64) -> String {
         let options = moonshot::Options {
             verify_analyses: true,
             spread_banks: true,
+            spread_ebanks: true,
             poison: true,
             ..moonshot::Options::default()
         };

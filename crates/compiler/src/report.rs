@@ -100,6 +100,8 @@ impl Fixed {
 pub struct RootErasableLine {
     /// The job's name, or `tasks` and theirs.
     pub root: String,
+    /// The switched bank its workspaces are in, if they're in one.
+    pub ebank: Option<u8>,
     pub workspaces: u32,
     /// Its states' words (the tasks' `run`s'), and before overlay.
     pub states: (u32, u32),
@@ -156,6 +158,7 @@ impl RootErasableLine {
     pub fn of(e: &RootErasable, interner: &Interner) -> Self {
         RootErasableLine {
             root: root_name(&e.root, interner, ""),
+            ebank: e.ebank,
             workspaces: e.workspaces,
             states: e.states,
             subs: e.subs,
@@ -489,19 +492,28 @@ impl Report {
             e.total(),
             Erasable::AVAILABLE,
             e.unshared_total(),
-            saving(e.unshared_total(), e.total()),
+            saving(e.unshared_total(), e.total() + e.switched.values().sum::<u32>()),
             e.workspaces,
             e.scheduler,
             e.vars,
             e.tests
         );
+        if !e.switched.is_empty() {
+            let banks: Vec<String> = e
+                .switched
+                .iter()
+                .map(|(&bank, &words)| format!("E{bank} {words} of {}", Frames::switched_capacity(bank)))
+                .collect();
+            let _ = writeln!(out, "Switched erasable, for jobs' workspaces: {} words", banks.join(", "));
+        }
         for j in &self.by_root {
             let _ = writeln!(
                 out,
-                "  {}: {} words: {} in workspaces{}, {} for the scheduler, {} for working copies",
+                "  {}: {} words: {} in workspaces{}{}, {} for the scheduler, {} for working copies",
                 j.root,
                 j.total(),
                 j.workspaces,
+                j.ebank.map(|bank| format!(" in E{bank}")).unwrap_or_default(),
                 j.overlay(),
                 j.scheduler,
                 j.copies
@@ -614,20 +626,29 @@ impl Report {
         let e = &self.erasable;
         let _ = write!(
             out,
-            "],\n  \"erasable\": {{\"workspaces\": {}, \"before_overlay\": {}, \"scheduler\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}, \"by_root\": [",
+            "],\n  \"erasable\": {{\"workspaces\": {}, \"before_overlay\": {}, \"scheduler\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}, \"switched\": [{}], \"by_root\": [",
             e.workspaces,
             e.unshared,
             e.scheduler,
             e.vars,
             e.tests,
-            Erasable::AVAILABLE
+            Erasable::AVAILABLE,
+            e.switched
+                .iter()
+                .map(|(&bank, &words)| format!(
+                    "{{\"bank\": {bank}, \"words\": {words}, \"available\": {}}}",
+                    Frames::switched_capacity(bank)
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         for (i, j) in self.by_root.iter().enumerate() {
             let _ = write!(
                 out,
-                "{}{{\"root\": {}, \"workspaces\": {}, \"states\": {{\"words\": {}, \"before_overlay\": {}}}, \"subs\": {{\"words\": {}, \"before_overlay\": {}}}, \"scheduler\": {}, \"copies\": {}}}",
+                "{}{{\"root\": {}, \"ebank\": {}, \"workspaces\": {}, \"states\": {{\"words\": {}, \"before_overlay\": {}}}, \"subs\": {{\"words\": {}, \"before_overlay\": {}}}, \"scheduler\": {}, \"copies\": {}}}",
                 if i == 0 { "" } else { ", " },
                 string(&j.root),
+                j.ebank.map_or("null".to_string(), |bank| bank.to_string()),
                 j.workspaces,
                 j.states.0,
                 j.states.1,

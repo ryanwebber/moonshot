@@ -132,7 +132,7 @@ fn text() {
             it can be 0..16483, and `int` holds -16383..16383
         Erasable: 50 of 626 words, 52 before overlay (−4%): 21 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
           MAIN: 30 words: 21 in workspaces (states 1 of 1, subs 20 of 22), 9 for the scheduler, 0 for working copies
-        Fixed: 173 of 29050 words of code, in 1 bank (05 173); 10 in bank 03 for the tables, 38 in bank 02
+        Fixed: 173 of 29046 words of code, in 1 bank (05 173); 10 in bank 03 for the tables, 38 in bank 02
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
             state main, dispatched           437 mct (5.12 ms)  dispatch 158 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60
@@ -170,8 +170,8 @@ fn json() {
           "removed": 5,
           "returns": [],
           "quiet_loops": [],
-          "erasable": {"workspaces": 21, "before_overlay": 23, "scheduler": 10, "vars": 0, "tests": 19, "available": 626, "by_root": [{"root": "MAIN", "workspaces": 21, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 20, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
-          "fixed": {"banks": [{"bank": "05", "words": 173}], "tables": 10, "bank02": 38, "available": 29050},
+          "erasable": {"workspaces": 21, "before_overlay": 23, "scheduler": 10, "vars": 0, "tests": 19, "available": 626, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 21, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 20, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
+          "fixed": {"banks": [{"bank": "05", "words": 173}], "tables": 10, "bank02": 38, "available": 29046},
           "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 437, "worst": "dispatch 158 + 52 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 293, "worst": "dispatch 158 + 1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 21 + 2"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}], "longest_inhibited": {"what": "in MAIN.start", "wcet": 292, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 158"}, "inhibited": [{"what": "in MAIN.start", "wcet": 292, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 22 + dispatch 158", "rupt_lock_margin": 11654}], "over_rupt_lock": [], "never_released": [], "dispatch": {"cost": "98 + 60 × jobs", "mct": 158}, "runtime": [{"call": "AGREE", "cost": "20", "mct": 20, "leave": null}, {"call": "LIMIT", "cost": "13", "mct": 13, "leave": null}, {"call": "SAVE", "cost": "47", "mct": 47, "leave": null}, {"call": "SWRETURN", "cost": "37", "mct": 37, "leave": null}, {"call": "OWNWORD", "cost": "21", "mct": 21, "leave": {"cost": "22", "mct": 22}}, {"call": "ENDOFJOB", "cost": "76", "mct": 76, "leave": null}, {"call": "CHKFAIL", "cost": "60", "mct": 60, "leave": null}], "fits": 2}
         }
         "#}
@@ -195,7 +195,7 @@ fn example_16_1() {
             it can be -536870910..536870910, and `int` holds -16383..16383
         Erasable: 42 of 626 words, 48 before overlay (−13%): 13 in workspaces, 10 for the scheduler, 0 for vars and their working copies, 19 for tests
           MAIN: 22 words: 13 in workspaces (states 2 of 2, subs 11 of 17), 9 for the scheduler, 0 for working copies
-        Fixed: 167 of 29050 words of code, in 1 bank (05 167); 10 in bank 03 for the tables, 38 in bank 02
+        Fixed: 167 of 29046 words of code, in 1 bank (05 167); 10 in bank 03 for the tables, 38 in bank 02
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
             state main, dispatched           355 mct (4.16 ms)  dispatch 158 + 60 + AGREE 20 + 21 + LIMIT 13 + 83

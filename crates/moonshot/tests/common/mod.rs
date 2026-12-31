@@ -174,10 +174,12 @@ pub fn check_program_with(
     // traps, and the program must still do what its header says. A trap raises its own alarm,
     // which no header expects.
     // It's spread over the banks too (crate::banks), a part a bank in turn, so that the gotos and
-    // calls between its parts are far: every program tests banking.
+    // calls between its parts are far, and each job that can goes in a switched erasable bank:
+    // every program tests banking.
     let options = moonshot::Options {
         verify_analyses: true,
         spread_banks: true,
+        spread_ebanks: true,
         poison: true,
         ..options
     };

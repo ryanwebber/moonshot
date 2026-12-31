@@ -322,6 +322,7 @@ fn assembly() {
             # MAIN'S RESUME TABLE: WHERE EACH RESTART POINT RESUMES IT
             		EBANK=	LST1
             R0001		2CADR	S0000003	# POINT 1
+            		EBANK=	LST1
             		2CADR	S0000000	# POINT 2
 
             # SUB twice (main.moon:7:5)
