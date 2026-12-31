@@ -49,6 +49,8 @@ enum Instruction {
     Vad,
     /// The interpreter's `VXSC` with a vector in MPAC, on any words there and at ADDRWD.
     Vxsc,
+    /// The interpreter's `ABVAL`, `VSQSUB` then `SQRT`, on vectors of every size.
+    Abval,
 }
 
 impl Instruction {
@@ -61,6 +63,7 @@ impl Instruction {
             Instruction::Vxv => 16,
             Instruction::Vad => 24,
             Instruction::Vxsc => 24,
+            Instruction::Abval => 28,
             _ => MAX_CASES,
         }
     }
@@ -134,6 +137,11 @@ fn vad() {
 #[test]
 fn vxsc() {
     check(Instruction::Vxsc);
+}
+
+#[test]
+fn abval() {
+    check(Instruction::Abval);
 }
 
 /// A program under construction: code in fixed bank 02, constants in bank 03, erasables for the
@@ -580,6 +588,87 @@ fn case(instruction: Instruction, program: &mut Program, rng: &mut Rng) {
                 "MPAC", "MPAC +1", "MPAC +2", "MPAC +3", "MPAC +4", "MPAC +5", "MPAC +6", "OVFIND",
             ];
             for (i, (from, word)) in froms.into_iter().zip(got.mpac.into_iter().chain([got.ovfind])).enumerate() {
+                let copy = program.erasable();
+                program.op("CA", from);
+                program.op("TS", &copy);
+                program.expect(copy, word, &format!("{case} [{i}]"));
+            }
+        }
+        Instruction::Abval => {
+            if program.routines.is_empty() {
+                // ABVAL and SQRT, with the routines they call. DANZIG, the interpreter's next-op
+                // dispatch, returns to the case instead; SQRTABRT's POODOO1 and the rounding
+                // and right shifts SQRT can't take loop, so the program doesn't reach EXIT.
+                program.routines = luminary_routine("ABVAL\t", "TCF\tMPACSHR");
+                program.routines.push_str(&luminary_routine("DSQSUB", "TCF\tENDDOT"));
+                program.routines.push_str(&luminary_routine("ENDDOT", "TC\tOVERFLOW"));
+                program.routines.push_str("\t\tTC\tDOTRET\n");
+                program.routines.push_str(&luminary_routine("OVERFLOW", "TCF\tSETOVF2"));
+                program.routines.push_str("SETOVF2\t\tTS\tOVFIND\n\t\tTC\tQ\n");
+                program.routines.push_str(&luminary_routine("SQRTSUB", "TCF\tARGLO"));
+                program.routines.push_str(&luminary_routine("GENSCR", "TCF\tDANZIG"));
+                program.routines.push_str(&luminary_routine("DOSSHFT", "TCF\tMPACSHR"));
+                program.routines.push_str(&luminary_routine("MPACSHR", "TCF\tDANZIG"));
+                for stub in ["POODOO1", "ROUNDSUB", "RIGHTR"] {
+                    writeln!(program.routines, "{stub}\t\tTCF\t{stub}").unwrap();
+                }
+                program.routines.push_str("DANZIG\t\tINDEX\tVXVRET\n\t\tTCF\t0\n");
+                program.erasable.insert_str(
+                    0,
+                    "A\t\t=\t0\nL\t\t=\t1\nQ\t\t=\t2\nSR\t\t=\t21\nCYL\t\t=\t22\nMPAC\t\tERASE\t+6\n\
+                     MPTEMP\t\tERASE\nADDRWD\t\tERASE\nBUF\t\tERASE\t+2\nDOTRET\t\tERASE\nOVFIND\t\tERASE\n\
+                     MODE\t\tERASE\nFIXLOC\t\tERASE\nLVSQUARE\tERASE\t+1\nLOC\t\tERASE\t+1\nVXVRET\t\tERASE\n",
+                );
+                // OVERFLOW's table: POSMAX, LIMITS and BIT15, the start of the bit table that
+                // SQRT's shifts index; and SQRT's constants.
+                let bits: String = (1..=15).rev().map(|n| format!("BIT{n}\t\tOCT\t{:05o}\n", 1 << (n - 1))).collect();
+                program.constants.insert_str(
+                    0,
+                    &format!(
+                        "POSMAX\t\tOCT\t37777\nLIMITS\t\tOCT\t57777\n{bits}SEVEN\t\tOCT\t7\nNEGONE\t\tOCT\t77776\n\
+                         NEG12\t\tDEC\t-12\n-1/2+2\t\tOCT\t60001\nQUARTER\t\t=\tBIT13\nHALF\t\t=\tBIT14\n\
+                         SLOPELO\t\tDEC\t.8324\nBIASHI\t\tDEC\t.4192 B-1\nBIASLO\t\tDEC\t.2974 B-1\n"
+                    ),
+                );
+                program.constant_words += 2 + 15 + 6;
+            }
+            // Any words; big components, so the square overflows; and components of every
+            // size, down to ones whose square is all in MPAC+2 or below it.
+            let m = match rng.below(4) {
+                0 => std::array::from_fn(|_| double(rng)),
+                1 => cross_vector(rng),
+                _ => {
+                    let shift = rng.below(29);
+                    std::array::from_fn(|_| {
+                        let size = (rng.below(1 << 28) >> shift) as i64;
+                        agreeing(if rng.one_in(2) { -size } else { size })
+                    })
+                }
+            };
+            let case = format!("ABVAL [{}]", m.map(octal).join(" "));
+            for (c, at) in m.iter().zip(["MPAC", "MPAC +3", "MPAC +5"]) {
+                let km = program.double_constant(*c);
+                program.extended("DCA", &km);
+                program.op("DXCH", at);
+            }
+            let back = program.label('R');
+            program.constant_words += 1;
+            let address = program.label('K');
+            writeln!(program.constants, "{address}\t\tADRES\t{back}").unwrap();
+            program.op("CAF", &address);
+            program.op("TS", "VXVRET");
+            program.op("CA", "ZERO");
+            program.op("TS", "OVFIND");
+            program.op("TS", "FIXLOC");
+            program.op("TS", "ADDRWD");
+            program.op("TCF", "ABVAL");
+            program.code.push_str(&back);
+            let got = interp::abval(m);
+            for (i, (from, word)) in ["MPAC", "MPAC +1", "MPAC +2", "OVFIND"]
+                .into_iter()
+                .zip(got.mpac.0.into_iter().chain([got.ovfind]))
+                .enumerate()
+            {
                 let copy = program.erasable();
                 program.op("CA", from);
                 program.op("TS", &copy);

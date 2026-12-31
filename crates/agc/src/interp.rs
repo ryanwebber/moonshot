@@ -179,11 +179,15 @@ fn overflow(a: Register, mpac: &mut [Word], at: usize) -> Option<Word> {
 /// to `OVERFLOW`, which leaves MPAC near ±1 and may or may not set OVFIND.
 #[must_use]
 pub fn dot(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Dot {
+    sum_of(std::array::from_fn(|i| dmp(m[i], k[i]).0))
+}
+
+/// DOTSUB's sum, which `VSQSUB` ends in too: the triples of x and y summed into BUF, an overflow
+/// setting OVFIND and dropping its carry, then z's added in ENDDOT, through `OVERFLOW`.
+fn sum_of([x, y, z]: [[Word; 3]; 3]) -> Dot {
     let mut ovfind = Word::PLUS_ZERO;
-    // DMPSUB of x; the triple moves to BUF.
-    let mut buf = dmp(m[0], k[0]).0;
-    // DMPSUB of y; DXCH MPAC+1; DAS BUF+1; AD MPAC; AD BUF; TS BUF.
-    let y = dmp(m[1], k[1]).0;
+    let mut buf = x;
+    // DXCH MPAC+1; DAS BUF+1; AD MPAC; AD BUF; TS BUF.
     let das = machine::das(
         Pair {
             a: Register::load(y[1]),
@@ -197,8 +201,8 @@ pub fn dot(m: [DoubleWord; 3], k: [DoubleWord; 3]) -> Dot {
     if ts.skips {
         ovfind = ts.a.corrected();
     }
-    // DMPSUB of z; ENDDOT: DXCH BUF+1; DAS MPAC+1; AD MPAC; AD BUF; TS MPAC.
-    let mut mpac = dmp(m[2], k[2]).0;
+    // ENDDOT: DXCH BUF+1; DAS MPAC+1; AD MPAC; AD BUF; TS MPAC.
+    let mut mpac = z;
     let das = machine::das(
         Pair {
             a: Register::load(buf[1]),
@@ -346,6 +350,309 @@ pub fn vxsc(m: [DoubleWord; 3], s: DoubleWord) -> Vector {
         }
     }
     Vector { mpac: out, ovfind }
+}
+
+/// `DSQSUB` (INTERP:2476-2490): the `dp` in MPAC, MPAC+1 squared, a triple in MPAC: the minor
+/// squared's upper word, twice the cross term (`DDOUBL`) and the major squared, as `DMPSUB` of it
+/// by itself but for the doubling.
+fn dsq(m: DoubleWord) -> [Word; 3] {
+    let mut mpac = [m.hi, m.lo, Word::PLUS_ZERO];
+    // CA MPAC+1; SQUARE; TS MPAC+2.
+    let p = machine::mp(Register::load(mpac[1]), mpac[1]);
+    mpac[2] = machine::ts(p.a).stored;
+    // CAF ZERO; XCH MPAC+1; MP MPAC; DDOUBL; DAS MPAC+1.
+    let a = xch(Register::ZERO, &mut mpac[1]);
+    let p = ddoubl(machine::mp(a, mpac[0]));
+    let a = das(p, &mut mpac, 1);
+    // XCH MPAC; SQUARE; DAS MPAC.
+    let a = xch(a, &mut mpac[0]);
+    let p = machine::mp(a, a.corrected());
+    das(p, &mut mpac, 0);
+    mpac
+}
+
+/// `DDOUBL` (`DAS L`): A, L added to themselves, the lower word's overflow carried into A, which
+/// keeps its own.
+fn ddoubl(p: Pair) -> Pair {
+    let lo = machine::add(p.l, p.l);
+    let mut hi = machine::add(p.a, p.a);
+    match lo.overflow() {
+        Overflow::Positive => hi = machine::add(hi, Register::from_bits(1)),
+        Overflow::Negative => hi = machine::add(hi, Register::load(MINUS_ONE)),
+        Overflow::None => {}
+    }
+    Pair {
+        a: hi,
+        l: Register::load(lo.corrected()),
+    }
+}
+
+/// `VSQSUB` (INTERP:2492-2515): the vector `m` dotted with itself, each component's `DSQSUB`
+/// triple summed as `DOT` sums its products.
+#[must_use]
+pub fn vsq(m: [DoubleWord; 3]) -> Dot {
+    sum_of(m.map(dsq))
+}
+
+/// `ABVAL` (INTERP:2372-2378, then SQRT): the length of the vector `m`, `SQRT` of `VSQSUB`'s
+/// triple. OVFIND is `VSQSUB`'s: set when the square of the length overflows, as `DOT`'s is,
+/// and then the length is of what that left.
+#[must_use]
+pub fn abval(m: [DoubleWord; 3]) -> Dot {
+    let square = vsq(m);
+    let mpac = sqrt(square.mpac).expect("a sum of squares is never below -1 in MPAC, where SQRT aborts");
+    Dot {
+        mpac,
+        ovfind: square.ovfind,
+    }
+}
+
+/// `SQRTABRT`: `SQRT` of an argument below about −10⁻⁴, which aborts with alarm 01302.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqrtAbort;
+
+/// `SQRT` (INTERP:2402-2419): the square root of the triple in MPAC, which reads MPAC+2 when the
+/// upper words are small. `SQRTSUB` leaves the root normalized, with the right shift that
+/// undoes the normalization in MPTEMP, and SQRT shifts it back: by `MPACSHR`'s three
+/// multiplies for a shift of 13 or less, otherwise a word at a time first (`GENSCR`).
+pub fn sqrt(arg: Triple) -> Result<Triple, SqrtAbort> {
+    let mut s = Sqrt { mpac: arg.0, mptemp: 0 };
+    s.sub()?;
+    // CCS MPTEMP: no shift, or AD NEG12; BZMF SQRTSHFT.
+    let n = s.mptemp;
+    if n == 0 {
+        return Ok(Triple(s.mpac));
+    }
+    if n <= 13 {
+        // INDEX MPTEMP; CAF BIT15; TS MPTEMP; CAF ZERO; TCF MPACSHR +3.
+        s.shift_right(bit(15 - n), Word::PLUS_ZERO);
+        return Ok(Triple(s.mpac));
+    }
+    // ZL; LXCH ADDRWD (ADDRWD +0: no round); TCF GENSCR +4, A = MPTEMP − 13.
+    let mut a = n - 13;
+    loop {
+        // GENSCR +4: AD NEGONE; TS MPTEMP; and MPAC shifted a word right.
+        a -= 1;
+        s.mpac = [Word::PLUS_ZERO, s.mpac[0], s.mpac[1]];
+        // CCS MPTEMP: −0 (the count was 14) is done.
+        if a == 0 {
+            return Ok(Triple(s.mpac));
+        }
+        // TS MPTEMP (the count less one); GENSCR +1: AD NEG12; BZMF DOSSHFT.
+        let stored = a - 1;
+        if stored <= 12 {
+            // DOSSHFT: INDEX MPTEMP; CAF BIT14; TS MPTEMP; TCF MPACSHR.
+            let b = bit(14 - stored);
+            let low = machine::mp(Register::load(b), s.mpac[2]).a.corrected();
+            s.shift_right(b, low);
+            return Ok(Triple(s.mpac));
+        }
+        // AD NEGONE again at GENSCR +4, for another word.
+        a = stored - 12;
+    }
+}
+
+/// `BITn` from the constant pool: 2^(n−1).
+fn bit(n: u16) -> Word {
+    Word::from_bits(1 << (n - 1))
+}
+
+/// The registers `SQRTSUB` works in.
+struct Sqrt {
+    mpac: [Word; 3],
+    mptemp: u16,
+}
+
+const SLOPEHI: Word = Word::from_bits(0o22650);
+const SLOPELO: Word = Word::from_bits(0o32506);
+const BIASHI: Word = Word::from_bits(0o06552);
+const BIASLO: Word = Word::from_bits(0o04604);
+/// `-1/2+2` (INTERP:1879).
+const LESS_HALF: Word = Word::from_bits(0o60001);
+const QUARTER: Word = Word::from_bits(0o10000);
+
+impl Sqrt {
+    /// `MPACSHR +3` with A: A → MPAC+2, then MPAC, MPAC+1 times `b` (a right shift), the lower
+    /// word's product added in below.
+    fn shift_right(&mut self, b: Word, a: Word) {
+        self.mpac[2] = a;
+        let p = machine::mp(Register::load(b), self.mpac[0]);
+        let lo = self.mpac[1];
+        (self.mpac[0], self.mpac[1]) = (p.a.corrected(), p.l.corrected());
+        let p = machine::mp(Register::load(b), lo);
+        das(p, &mut self.mpac, 1);
+    }
+
+    /// `SQRTSUB` (INTERP:2520-2611).
+    fn sub(&mut self) -> Result<(), SqrtAbort> {
+        let (a, branch) = ccs(self.mpac[0]);
+        match branch {
+            0 => return Ok(self.positive(a)),
+            2 => return self.negative(a),
+            _ => {}
+        }
+        // MPAC is zero: XCH MPAC+2; XCH MPAC+1; TS MPAC, a shift left 14; CAF SEVEN; TS MPTEMP.
+        let a = xch(a, &mut self.mpac[2]);
+        let a = xch(a, &mut self.mpac[1]);
+        self.mpac[0] = machine::ts(a).stored;
+        self.mptemp = 7;
+        let (a, branch) = ccs(self.mpac[0]);
+        match branch {
+            0 => return Ok(self.positive(a)),
+            2 => return Ok(self.fix(Word::PLUS_ZERO)),
+            _ => {}
+        }
+        // Zero again: XCH MPAC+1; TS MPAC; CAF SEVEN; ADS MPTEMP.
+        let a = xch(a, &mut self.mpac[1]);
+        self.mpac[0] = machine::ts(a).stored;
+        self.mptemp += 7;
+        let (a, branch) = ccs(self.mpac[0]);
+        match branch {
+            0 => self.positive(a),
+            // SQRT(0) = 0, as MPAC is.
+            1 => {}
+            // ZEROANS, and FIXROOT so as not to leave −0.
+            _ => self.fix(Word::PLUS_ZERO),
+        }
+        Ok(())
+    }
+
+    /// `FIXROOT` with A: MPAC and MPAC+1.
+    fn fix(&mut self, a: Word) {
+        self.mpac[0] = a;
+        self.mpac[1] = a;
+    }
+
+    /// `SQRTNEG`, A |MPAC| − 1: an argument within one unit of MPAC below zero has the root zero.
+    fn negative(&mut self, a: Register) -> Result<(), SqrtAbort> {
+        if a.bits() != 0 {
+            return Err(SqrtAbort);
+        }
+        let (_, branch) = ccs(self.mpac[1]);
+        match branch {
+            // ZEROANS: CAF ZERO; TCF FIXROOT.
+            0 => self.fix(Word::PLUS_ZERO),
+            1 | 3 => self.fix(Word::PLUS_ZERO),
+            _ => return Err(SqrtAbort),
+        }
+        Ok(())
+    }
+
+    /// The `DXCH MPAC; LXCH SR; MP HALF; DXCH MPAC; XCH SR; ADS MPAC+1` that halves MPAC, MPAC+1.
+    fn halve(&mut self) {
+        let p = machine::mp(Register::load(self.mpac[0]), HALF);
+        let sr = sr(self.mpac[1]);
+        (self.mpac[0], self.mpac[1]) = (p.a.corrected(), p.l.corrected());
+        ads(Register::load(sr), &mut self.mpac[1]);
+    }
+
+    /// `SMPAC+`, A MPAC − 1, MPAC positive.
+    fn positive(&mut self, a: Register) {
+        // AD -1/2+2; BZMF SRTEST.
+        let a = machine::ad(a, LESS_HALF);
+        if !zero_or_minus(a) {
+            // At least a half: the root of MPAC/2, from ARGHI.
+            self.halve();
+            return self.root(SLOPEHI, BIASHI);
+        }
+        // SRTEST: AD QUARTER; BZMF SQRTNORM.
+        let a = machine::ad(a, QUARTER);
+        if !zero_or_minus(a) {
+            self.halve();
+            return self.root(SLOPELO, BIASLO);
+        }
+        // SQRTNORM, then NORMTEST, SQRTNM2 and SQRTNORM until MPAC is at least an eighth.
+        let mut first = true;
+        loop {
+            if !first {
+                self.double();
+            }
+            first = false;
+            self.mptemp += 1;
+            let a = self.double();
+            // DOUBLE; TS CYL; CCS CYL; CCS CYL: CYL cycles left as each writes it.
+            let c1 = cyl(machine::ts(machine::add(a, a)).stored);
+            let (_, branch) = ccs(c1);
+            match branch {
+                0 => {
+                    let c2 = cyl(c1);
+                    match ccs(c2).1 {
+                        0 => continue,
+                        1 => return self.root(SLOPEHI, BIASHI),
+                        _ => return self.root(SLOPELO, BIASLO),
+                    }
+                }
+                1 => continue,
+                2 => return self.root(SLOPEHI, BIASHI),
+                _ => return self.root(SLOPELO, BIASLO),
+            }
+        }
+    }
+
+    /// `DCA MPAC+1; DAS MPAC+1; AD MPAC; ADS MPAC`: MPAC's triple shifted left one. A is the new
+    /// MPAC.
+    fn double(&mut self) -> Register {
+        let p = machine::dca(DoubleWord {
+            hi: self.mpac[1],
+            lo: self.mpac[2],
+        });
+        let a = das(p, &mut self.mpac, 1);
+        let a = machine::ad(a, self.mpac[0]);
+        ads(a, &mut self.mpac[0])
+    }
+
+    /// ARGHI (or ARGLO, with its constants): a linear first guess X0/2 at the root of the
+    /// argument in MPAC, then two Newton steps, the first single precision, the second double.
+    fn root(&mut self, slope: Word, bias: Word) {
+        // CAF SLOPE; MP MPAC; AD BIAS; TS BUF.
+        let p = machine::mp(Register::load(slope), self.mpac[0]);
+        let mut buf = machine::ts(machine::ad(p.a, bias)).stored;
+        // CA MPAC; ZL; DV BUF; MP HALF; ADS BUF: X1.
+        let q = machine::dv(
+            Pair {
+                a: Register::load(self.mpac[0]),
+                l: Register::ZERO,
+            },
+            buf,
+        );
+        let p = machine::mp(q.a, HALF);
+        let a = ads(p.a, &mut buf);
+        // MP HALF; DXCH MPAC: X1/2 into MPAC, the argument into A, L.
+        let half = machine::mp(a, HALF);
+        let arg = Pair {
+            a: Register::load(self.mpac[0]),
+            l: Register::load(self.mpac[1]),
+        };
+        (self.mpac[0], self.mpac[1]) = (half.a.corrected(), half.l.corrected());
+        // DV BUF; TS BUF+1; CAF ZERO; XCH L; DV BUF; TS L; CA BUF+1; DAS MPAC.
+        let q = machine::dv(arg, buf);
+        let major = machine::ts(q.a).stored;
+        let r = machine::dv(Pair { a: q.l, l: Register::ZERO }, buf);
+        let a = das(
+            Pair {
+                a: Register::load(major),
+                l: r.a,
+            },
+            &mut self.mpac,
+            0,
+        );
+        // BZF TCQBNK00; CAF POSMAX; FIXROOT: an argument near POSMAX overflows.
+        if !zero(a) {
+            self.fix(POSMAX);
+        }
+    }
+}
+
+/// A write to SR: the word shifted right one, its sign kept.
+fn sr(w: Word) -> Word {
+    let b = w.bits() & 0o77777;
+    Word::from_bits((b >> 1) | (b & 0o40000))
+}
+
+/// A write to CYL: the word cycled left one.
+fn cyl(w: Word) -> Word {
+    let b = w.bits() & 0o77777;
+    Word::from_bits(((b << 1) & 0o77777) | (b >> 14))
 }
 
 /// What `DDV` leaves: MPAC's three words, and whether it set OVFIND.
@@ -512,6 +819,13 @@ pub const CROSS_ERROR: i64 = 2;
 /// How far a `VXSC` component can be from the exact product, in units of its last bit: `DMPSUB`'s
 /// triple is below it by less than one, and `VROUND` rounds it to the nearer `dp`.
 pub const SCALE_ERROR: i64 = 1;
+
+/// How far `ABVAL`'s length can be from the exact one truncated toward zero, in units of the
+/// `dp`'s last bit, when OVFIND is clear. `VSQSUB`'s triples drop what is below 2^-42, so the
+/// square can be 3 × 2^-42 short, and a short vector's length, whose square is all down there, up
+/// to √3 × 2^-21, 222 units: a vector of components below 2^-21 has the length zero. Above that
+/// SQRT's guess and two Newton steps were sampled at most 7 units over.
+pub const ABS_ERROR: i64 = 222 + 2 * 7;
 
 /// `DDV` (INTERP:1385-1396, 1809-2083): the `dp` in MPAC, MPAC+1 divided by the `dp`
 /// `divisor`, MPAC+2 being what lies below the dividend.
@@ -967,6 +1281,58 @@ mod tests {
             "worst {}",
             worst as f64 / f64::from(1 << 28)
         );
+    }
+
+    /// ABVAL of vectors with agreeing words: OVFIND is set when the exact square of the length
+    /// is out of range, and the length is within `ABS_ERROR` units of the exact one otherwise.
+    #[test]
+    fn abval_is_within_its_bound_of_the_exact_length() {
+        let mut component = components(0x51c3_77e1);
+        let (mut worst, mut overflows) = (0i128, 0);
+        for i in 0..300_000 {
+            // Every size of vector, down to ones whose square is only in MPAC+2 or below it.
+            let shift = (i / 3) % 29;
+            let m: Vec<i64> = (0..3).map(|_| component(i) >> shift).collect();
+            let got = abval(std::array::from_fn(|c| dp(m[c] as i32)));
+            let square: i128 = m.iter().map(|m| i128::from(*m) * i128::from(*m)).sum();
+            if got.overflow() {
+                overflows += 1;
+                assert!(square >= (1 << 56) - (1 << 30), "{m:?}: OVFIND, but |v|² is {square}");
+                continue;
+            }
+            assert!(square < 1 << 56, "{m:?}: no OVFIND, but |v|² is {square}");
+            let exact = isqrt(square as u128) as i128;
+            let error = (i128::from(value(got.mpac.double())) - exact).abs();
+            worst = worst.max(error);
+        }
+        assert!(overflows > 1000, "only {overflows} overflowed");
+        assert!(worst <= i128::from(ABS_ERROR), "worst {worst}");
+    }
+
+    /// ABVAL on any words at all never reaches SQRTABRT: `abval` would panic.
+    #[test]
+    fn abval_never_aborts() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut word = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            Word::from_bits((seed >> 20) as u16 & 0o77777)
+        };
+        for _ in 0..300_000 {
+            let _ = abval(std::array::from_fn(|_| DoubleWord { hi: word(), lo: word() }));
+        }
+    }
+
+    fn isqrt(n: u128) -> u128 {
+        let mut x = (n as f64).sqrt() as u128;
+        while x * x > n {
+            x -= 1;
+        }
+        while (x + 1) * (x + 1) <= n {
+            x += 1;
+        }
+        x
     }
 
     /// DDV's quotient of agreeing words, as DLOAD leaves them, against the exact one truncated
