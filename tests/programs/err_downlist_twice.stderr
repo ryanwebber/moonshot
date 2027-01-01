@@ -1,0 +1,10 @@
+error[E0143]: `TTF8` is filled twice
+  --> tests/programs/err_downlist_twice.moon:11:5
+   |
+ 7 |     TTF8: a,
+   |     ------- first filled here
+...
+11 |     TTF8: b,
+   |     ^^^^^^^ filled again here
+
+error: could not compile: 1 error

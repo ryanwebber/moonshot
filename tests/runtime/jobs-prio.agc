@@ -4,6 +4,7 @@
 # and comes after it in the table, so it runs only once MAIN ends.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	4

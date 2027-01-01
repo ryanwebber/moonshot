@@ -4,6 +4,7 @@
 # left and the idle loop ends the run at EXIT.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

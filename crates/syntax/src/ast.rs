@@ -85,6 +85,19 @@ pub enum ItemKind {
         header: Vec<Arg>,
         roots: Vec<Ident>,
     },
+    /// `downlist { RN: nav.r, TTF8: ttf }`: the module vars, or fields of them, that the program
+    /// puts in the runtime's downlist slots. `keyword` is the `downlist` word, the item's name.
+    Downlist { keyword: Ident, entries: Vec<DownlistEntry> },
+}
+
+/// One slot of a `downlist` block: `RN: nav.r`, the slot's name and the place that fills it.
+#[derive(Debug, Clone)]
+pub struct DownlistEntry {
+    pub slot: Ident,
+    pub var: Ident,
+    /// The fields after the var, in order: `nav.r` has `r`.
+    pub fields: Vec<Ident>,
+    pub span: Span,
 }
 
 impl Item {
@@ -98,7 +111,8 @@ impl Item {
             | ItemKind::Var { name, .. }
             | ItemKind::Job { name, .. }
             | ItemKind::Task { name, .. }
-            | ItemKind::Program { name, .. } => name,
+            | ItemKind::Program { name, .. }
+            | ItemKind::Downlist { keyword: name, .. } => name,
         }
     }
 }

@@ -5,6 +5,7 @@
 # so the abort ended only MAIN; and with nothing left the run ends at EXIT.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

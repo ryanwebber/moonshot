@@ -9,7 +9,8 @@ use syntax::{SourceMap, Span, index::Idx};
 use crate::{
     analysis::wcet::{At, MarkId, Timing},
     banks::{Bank, Placement, Unit},
-    hir::{GlobalId, Timer},
+    hir::{Downlisted, GlobalId, Timer},
+    interface::interface,
     layout::{FRAMES, Layout, TASK_WORDS, pool_label, pool_label_of},
     lir::{
         self, Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer,
@@ -292,6 +293,7 @@ pub fn emit(
         ntasks = lir.tasks.len(),
         nprogs = lir.programs.len(),
         nselw = lir.select_words(),
+        downlist = downlist(&lir.downlist),
         pad_words = pad_words,
         test_words = test_words(lir.test_words()),
         job_words = job_words,
@@ -426,6 +428,43 @@ fn resume_word(row: Row) -> String {
     format!("J{:04}", row.number())
 }
 
+/// `DNSnnn` for each downlist slot `extern downlist` names, which DNTAB (downlink.agc) has as
+/// `ECADR DNSnnn`: the address of the slot's pair plus one, in a `var` that `filled` puts there, or
+/// 0, which sends zeros. A `var`'s words are committed ones, so DOWNRUPT never reads a pair half
+/// written: only a save, under `INHINT`, writes them, or a task, which nothing interrupts.
+///
+/// DNDATA reads the pair with no E bank, so it must lie below `01400`: every `var` is in the
+/// program's unswitched erasable, which E0818 keeps it to.
+#[must_use]
+pub fn downlist(filled: &[Downlisted]) -> String {
+    const _: () = assert!(agc::runtime::PROGRAM_ERASABLE.end <= 0o1400, "DNDATA reads below 01400 only");
+    let mut out = String::new();
+    for slot in interface().downlist() {
+        for pair in 0..slot.pairs {
+            let label = format!("DNS{:03}", slot.slot + pair);
+            let what = if pair == 0 {
+                slot.name.clone()
+            } else {
+                format!("{} +{}", slot.name, 2 * pair)
+            };
+            let value = match filled.iter().find(|d| d.slot == slot.slot) {
+                Some(d) => address(&global_words(d.global), (d.offset + 2 * pair + 1) as usize),
+                None => "0".to_string(),
+            };
+            line(&mut out, Some(&label), &format!("EQUALS\t{value}\t\t# {what}"));
+        }
+    }
+    out
+}
+
+/// What runtime/downlist-none.agc has before [`downlist`]'s lines for no `downlist` block.
+#[cfg(test)]
+const DOWNLIST_NONE_HEADER: &str = "# Filename:\tdownlist-none.agc\n\
+# Purpose:\tThe DNSNNN symbols of a program that fills none of the downlist's\n\
+#\t\tslots (emit's downlist), for the hand-written runtime tests. The\n\
+#\t\tcompiler's test the_runtime_tests_downlist_is_an_empty_one keeps\n\
+#\t\tit in step.\n\n";
+
 /// The name of a module-level `var`'s words: `GVnnnn` for the nnnn-th.
 pub(crate) fn global_words(g: GlobalId) -> String {
     format!("GV{:04}", g.index() + 1)
@@ -534,7 +573,7 @@ fn line(out: &mut String, label: Option<&str>, text: &str) {
 /// the next line, parsed as code from column 1, so its first word is a label.
 const MAX_LINE: usize = 254;
 
-/// The program template [`emit`] fills: `{njobs}`, `{ntasks}`, `{nprogs}`, `{nselw}`, `{test_words}`,
+/// The program template [`emit`] fills: `{njobs}`, `{ntasks}`, `{nprogs}`, `{nselw}`, `{downlist}`, `{test_words}`,
 /// `{job_words}`, `{data}`,
 /// `{job_tables}`, `{code}`, and `{vagree}`, `{spsin}` and `{spsin_erasable}` for a program that calls them. The harness fills it by hand to measure the runtime's costs in the
 /// erasable and tables a compiled program has.
@@ -852,6 +891,19 @@ mod tests {
 
     /// A program that uses no `$tests` has no test words, and one that does has only those its
     /// code names: the harness finds them by label in the listing.
+    #[test]
+    fn the_runtime_tests_downlist_is_an_empty_one() {
+        // runtime/downlist-none.agc is what a program with no `downlist` block has, for the
+        // hand-written runtime tests: `MOONSHOT_BLESS=1` writes it again.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/downlist-none.agc");
+        let want = format!("{}{}", super::DOWNLIST_NONE_HEADER, super::downlist(&[]));
+        if std::env::var_os("MOONSHOT_BLESS").is_some() {
+            std::fs::write(path, &want).expect("write runtime/downlist-none.agc");
+        }
+        let have = std::fs::read_to_string(path).unwrap_or_default();
+        assert_eq!(have, want, "runtime/downlist-none.agc is stale: rerun with MOONSHOT_BLESS=1");
+    }
+
     #[test]
     fn only_a_program_that_tests_has_test_words() {
         let assembly = |body: &str| {

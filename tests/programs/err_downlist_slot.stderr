@@ -1,0 +1,31 @@
+error[E0144]: the downlist has no slot `RANGE`
+  --> tests/programs/err_downlist_slot.moon:13:5
+   |
+13 |     RANGE: nav.r,
+   |     ^^^^^ not a slot the runtime's list has
+   |
+   = note: a program may fill TEVENT, UNFC2, VGVECT, TTF8, DELTAH, RLS, X789, RN, VN, PIPTIME, RGU, VGU, LAND, AT, TLAND, FC, LEMMASS, TIG, PIPTIME1, DELV, TTOGO
+
+error[E0144]: the downlist has no slot `REDOCTR`
+  --> tests/programs/err_downlist_slot.moon:14:5
+   |
+14 |     REDOCTR: nav.at,
+   |     ^^^^^^^ not a slot the runtime's list has
+   |
+   = note: a program may fill TEVENT, UNFC2, VGVECT, TTF8, DELTAH, RLS, X789, RN, VN, PIPTIME, RGU, VGU, LAND, AT, TLAND, FC, LEMMASS, TIG, PIPTIME1, DELV, TTOGO
+
+error[E0104]: no module-level `var` `here`
+  --> tests/programs/err_downlist_slot.moon:15:9
+   |
+15 |     RN: here,
+   |         ^^^^ not a `var` or `pad var` of this module
+   |
+   = help: a downlist slot takes a module-level `var`, or a field of one
+
+error[E0127]: `nav` has no field `v`
+  --> tests/programs/err_downlist_slot.moon:16:13
+   |
+16 |     VN: nav.v,
+   |             ^ `nav` is a `Nav`
+
+error: could not compile: 4 errors

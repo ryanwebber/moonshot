@@ -176,6 +176,9 @@ var targets: Targets = Targets {
     low: Target { r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s] },
 };
 
+// The time left to the gate guidance steers to: GUIDE's, for the downlist.
+var ttf: Tgo = 0.0s;
+
 // The attitude the DAP holds: GUIDE's.
 var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
 
@@ -249,12 +252,14 @@ state steer (ignition: time, mass: Mass, ftp: bool, f: Thrust, due: time) {
     let braking: Tgo = (wrap(ignition + T_BRAKE - n.at) as dp<B17, cs>) as Tgo;
     var a: Accel = [0.0m/s2, 0.0m/s2, 0.0m/s2];
     if braking >= SWITCH {
+        ttf = braking;
         a = law(n: n, t: targets.high, tgo: braking);
     } else {
         let approach: Tgo = (wrap(ignition + T_LOW - n.at) as dp<B17, cs>) as Tgo;
         if approach < LOW_GATE {
             done;
         }
+        ttf = approach;
         a = law(n: n, t: targets.low, tgo: approach);
     }
     commanded = attitude(a: a, y: commanded.y);
@@ -411,6 +416,17 @@ task DAP (every: 10cs, timer: Timer::T5) {
         fired_v = v;
         $rcs::fire(yaw: torque(n: p), pitch: torque(n: clamp(u - v, lo: -2, hi: 2)), roll: torque(n: clamp(u + v, lo: -2, hi: 2)));
     }
+}
+
+// What the program puts on the LM descent list (semantics 9.5): navigation's state vector
+// and its time, the site, the mass and guidance's time to go. Ground sees them every 2 s.
+downlist {
+    RN: nav.r,
+    VN: nav.v,
+    PIPTIME: nav.at,
+    RLS: RLS,
+    LEMMASS: LEMMASS,
+    TTF8: ttf,
 }
 
 program P63 (number: 63) { SERVICER, GUIDE, DAP }

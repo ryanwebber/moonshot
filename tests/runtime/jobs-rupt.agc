@@ -9,6 +9,7 @@
 # interrupts land all over it. BADRET, a BANKCALL that returned out of step, is never reached.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

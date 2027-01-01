@@ -55,6 +55,8 @@ pub struct Mir {
     pub requires_checks: Vec<RequiresCheck>,
     /// The module-level `var`s, as HIR numbers them.
     pub globals: IndexVec<hir::GlobalId, Global>,
+    /// What the program puts on the downlist, as HIR has it.
+    pub downlist: Vec<hir::Downlisted>,
 }
 
 /// A module-level `var`: words the jobs share, which one root writes (proposal

@@ -733,9 +733,10 @@ fn the_downlist_sends_the_runtime_s_words_every_20_ms() {
     let spans: Vec<u64> = hits
         .windows(2)
         .filter(|w| w[0].label == "DODOWNTM" && w[1].label == "NOQRSM")
+        .filter(|w| !(w[0].cycle..w[1].cycle).contains(&restart))
         .map(|w| (w[1].cycle - w[0].cycle) - (w[1].timers - w[0].timers))
         .collect();
-    // All but one the GOJAM may cut before its NOQRSM.
+    // All but one the GOJAM may cut before its NOQRSM, which then pairs with the next run's.
     assert!(spans.len() + 1 >= pairs.len(), "{} runs, {} pairs", spans.len(), pairs.len());
     let longest = spans.iter().copied().max().unwrap();
     let cost = interface().handler(Rupt::Down).cost.base.get();

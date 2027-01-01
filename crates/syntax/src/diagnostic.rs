@@ -113,6 +113,12 @@ codes! {
     ConversionFactorRange = "E0140",
     /// A `pad var` whose type not every word the ground loads is a value of.
     PadType = "E0141",
+    /// A `downlist` slot filled by a place whose words aren't the slot's.
+    DownlistWords = "E0142",
+    /// A `downlist` slot filled twice.
+    DownlistTwice = "E0143",
+    /// A `downlist` entry naming a slot the runtime's list doesn't have.
+    UnknownDownlistSlot = "E0144",
 
     // Calls and returns.
     UnknownArgument = "E0201",

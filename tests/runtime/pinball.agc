@@ -3,6 +3,7 @@
 # yields forever, so the run never ends: the tests run for a fixed time and drive the keys.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

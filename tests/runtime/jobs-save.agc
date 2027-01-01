@@ -5,6 +5,7 @@
 # save resumes MAIN at point 1, which runs again. A fresh start counts BOOTS.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1

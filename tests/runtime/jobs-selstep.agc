@@ -6,6 +6,7 @@
 # one point, its start, so it runs and saves again; OLD is stopped before it runs, and NEW runs.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	0		# ONE GOJAM COUNTED AGAINST A ROOT ESCALATES.
 NJOBS		EQUALS	3

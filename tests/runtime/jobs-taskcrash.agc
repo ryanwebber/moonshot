@@ -5,6 +5,7 @@
 # disarms TSK1 through the abort path with alarm 1110; with nothing left the run ends at EXIT.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1

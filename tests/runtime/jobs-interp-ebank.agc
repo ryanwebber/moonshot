@@ -6,6 +6,7 @@
 # second word of a double at 01777 would be 02000, in fixed memory.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1

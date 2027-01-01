@@ -167,7 +167,7 @@ pub fn lower(
         .map(|(g, global)| {
             // A stdlib module's var no root touches, one the program doesn't use, takes no words.
             // The program's own keep theirs, so that a pad load (`pad_load`) lays them out alike.
-            let kept = !global.stdlib || roots.touched(g);
+            let kept = !global.stdlib || roots.touched(g) || mir.downlist.iter().any(|d| d.global == g);
             lir::Global {
                 name: global.name,
                 words: if kept {
@@ -255,6 +255,7 @@ pub fn lower(
         interrupt,
         consts: pool.consts,
         globals,
+        downlist: mir.downlist.clone(),
         stores_in_place: mutation == Some(Mutation::StoreInPlace),
     })
 }

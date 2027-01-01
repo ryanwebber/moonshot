@@ -1,6 +1,8 @@
 //! The telemetry downlist as NASSP receives it: each DOWNRUPT, one word pair on channels 034 and
 //! 035, with the word order code in channel 013 bit 7 (runtime/downlink.agc, docs/nassp.md 2).
 
+use std::collections::HashSet;
+
 use crate::Observation;
 
 /// The first channel of a pair (DNTM1).
@@ -25,14 +27,27 @@ pub struct Pair {
 
 /// The pairs a run sent, in order: each channel 034 write with the channel 035 write after it.
 /// One with no channel 035 write after it, the run's last, is left out, and so are a GOJAM's
-/// writes, which zero the channels at the restart's cycle.
+/// writes, which zero both channels on one cycle, as no code can: that drops a pair the GOJAM
+/// cut after its first word too. (The GOJAM's cycle is a few before the restart the harness
+/// sees, at `GOJAM`.)
 #[must_use]
 pub fn pairs(observation: &Observation) -> Vec<Pair> {
-    let gojam = |cycle| observation.restarts.iter().any(|r| r.cycle == cycle);
-    let writes = observation.io.iter().filter(|w| !gojam(w.cycle));
+    let cycles = |channel| -> HashSet<u64> {
+        observation
+            .io
+            .iter()
+            .filter(|w| w.channel == channel)
+            .map(|w| w.cycle)
+            .collect()
+    };
+    let resets: HashSet<u64> = cycles(DNTM1).intersection(&cycles(DNTM2)).copied().collect();
     let mut pairs = Vec::new();
     let (mut order, mut first) = (false, None);
-    for write in writes {
+    for write in &observation.io {
+        if resets.contains(&write.cycle) {
+            first = None;
+            continue;
+        }
         match write.channel {
             WORD_ORDER_CHANNEL => order = write.value & 0o100 != 0,
             DNTM1 => first = Some((write.cycle, write.value, order)),

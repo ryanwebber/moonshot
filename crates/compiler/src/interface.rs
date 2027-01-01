@@ -361,6 +361,19 @@ pub struct Counters {
     pub overflow: u64,
 }
 
+/// A run of the downlist's word pairs that a program may fill: `extern downlist`'s
+/// `RN: { slot: 50, pairs: 3 }`, Luminary's name for the words and where they go on the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownSlot {
+    pub name: String,
+    /// Its first slot, from 1.
+    pub slot: u32,
+    pub pairs: u32,
+}
+
+/// The slots a list has, the ID's aside (downlink.agc's DNTAB).
+pub const DOWNLIST_SLOTS: u32 = 98;
+
 pub struct Interface {
     calls: HashMap<Symbol, Call>,
     by_name: HashMap<Name, Symbol>,
@@ -369,6 +382,7 @@ pub struct Interface {
     handlers: HashMap<Rupt, Handler>,
     per_due: PerDue,
     counters: Counters,
+    downlist: Vec<DownSlot>,
 }
 
 impl Interface {
@@ -431,6 +445,12 @@ impl Interface {
     pub fn counters(&self) -> Counters {
         self.counters
     }
+
+    /// The downlist's slots a program may fill, in slot order: `extern downlist`.
+    #[must_use]
+    pub fn downlist(&self) -> &[DownSlot] {
+        &self.downlist
+    }
 }
 
 pub const SOURCE: &str = include_str!("../../../runtime/interface.moon");
@@ -479,6 +499,7 @@ pub fn parse(text: &str) -> Result<Interface, Error> {
     let mut handlers = HashMap::new();
     let mut per_due = None;
     let mut counters = None;
+    let mut downlist = None;
     while p.peek().is_some() {
         let line = p.line();
         let twice = |what: String| {
@@ -503,6 +524,11 @@ pub fn parse(text: &str) -> Result<Interface, Error> {
                 Item::Counters(c) => {
                     if counters.replace(c).is_some() {
                         return twice("extern counters".to_string());
+                    }
+                }
+                Item::Downlist(slots) => {
+                    if downlist.replace(slots).is_some() {
+                        return twice("extern downlist".to_string());
                     }
                 }
             }
@@ -543,6 +569,9 @@ pub fn parse(text: &str) -> Result<Interface, Error> {
     let Some(counters) = counters else {
         return Err(end("no `extern counters`".to_string()));
     };
+    let Some(downlist) = downlist else {
+        return Err(end("no `extern downlist`".to_string()));
+    };
     Ok(Interface {
         calls,
         by_name,
@@ -551,6 +580,7 @@ pub fn parse(text: &str) -> Result<Interface, Error> {
         handlers,
         per_due,
         counters,
+        downlist,
     })
 }
 
@@ -581,6 +611,7 @@ enum Item<'t> {
     Path(&'t str, Cost),
     Interrupt(Rupt, Box<Handler>, Option<PerDue>),
     Counters(Counters),
+    Downlist(Vec<DownSlot>),
 }
 
 impl<'t> Parser<'t> {
@@ -645,6 +676,7 @@ impl<'t> Parser<'t> {
         let start = self.pos;
         let kind = match (self.word(), self.word()) {
             (Ok("extern"), Ok(kind @ ("path" | "interrupt" | "counters"))) => kind,
+            (Ok("extern"), Ok("downlist")) => return self.downlist().map(|slots| Some(Item::Downlist(slots))),
             _ => {
                 self.pos = start;
                 return Ok(None);
@@ -737,6 +769,45 @@ impl<'t> Parser<'t> {
             ),
             None => unreachable!("an interrupt has its name"),
         }))
+    }
+
+    /// `extern downlist`'s body: `{ RN: { slot: 50, pairs: 3 }, … }`, each run of slots on the
+    /// list and in none of the others.
+    fn downlist(&mut self) -> Result<Vec<DownSlot>, Error> {
+        let mut slots: Vec<DownSlot> = Vec::new();
+        for (name, value) in self.map()? {
+            let Some(Value::Map(fields)) = value else {
+                return self.fail(format!("`{name}` takes `{{ slot: N, pairs: N }}`"));
+            };
+            let (mut slot, mut pairs) = (None, None);
+            for (field, value) in fields {
+                match (field, value) {
+                    ("slot", Value::Count(n)) if slot.is_none() => slot = u32::try_from(n).ok(),
+                    ("pairs", Value::Count(n)) if pairs.is_none() => pairs = u32::try_from(n).ok(),
+                    _ => return self.fail(format!("`{name}` takes `{{ slot: N, pairs: N }}`, not `{field}`")),
+                }
+            }
+            let (Some(slot), Some(pairs)) = (slot, pairs) else {
+                return self.fail(format!("`{name}` takes `{{ slot: N, pairs: N }}`"));
+            };
+            if slot == 0 || pairs == 0 || slot + pairs - 1 > DOWNLIST_SLOTS {
+                return self.fail(format!("`{name}`'s slots aren't in 1 to {DOWNLIST_SLOTS}"));
+            }
+            let ends = |s: &DownSlot| s.slot + s.pairs;
+            if let Some(other) = slots
+                .iter()
+                .find(|s| s.name == name || (s.slot < slot + pairs && slot < ends(s)))
+            {
+                return self.fail(format!("`{name}` and `{}` share a name or a slot", other.name));
+            }
+            slots.push(DownSlot {
+                name: name.to_owned(),
+                slot,
+                pairs,
+            });
+        }
+        slots.sort_by_key(|s| s.slot);
+        Ok(slots)
     }
 
     /// T3RUPT's `per_due: { wake: …, disarmed: …, task: … }`.

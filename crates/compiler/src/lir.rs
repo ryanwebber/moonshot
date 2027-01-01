@@ -45,6 +45,9 @@ pub struct Lir {
     pub consts: IndexVec<ConstId, Words>,
     /// The module-level `var`s, as HIR numbers them.
     pub globals: IndexVec<GlobalId, Global>,
+    /// What the program puts on the downlist, in slot order: DOWNRUPT reads each run's pairs
+    /// from its `var`'s committed words (emit's `DNSnnn`).
+    pub downlist: Vec<crate::hir::Downlisted>,
     /// Whether stores go straight to the `var`s, outside the saves: only
     /// `lower::Mutation::StoreInPlace` does that, and the verifier lets it.
     pub stores_in_place: bool,

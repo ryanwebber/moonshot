@@ -8,6 +8,7 @@
 # copied as a larger one would overwrite: GSUM is 30.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

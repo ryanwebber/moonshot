@@ -63,6 +63,20 @@ pub struct Hir {
     pub programs: IndexVec<ProgramId, Program>,
     /// `P00`, the idle program a fresh start selects, and every program's `abort` by default.
     pub idle: ProgramId,
+    /// The words the program puts on the runtime's downlist (`downlist { … }`), in slot order.
+    pub downlist: Vec<Downlisted>,
+}
+
+/// One run of the downlist's slots a `downlist` block fills: `RN: nav.r`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downlisted {
+    /// The run's first slot, from 1, and its word pairs: `extern downlist`'s.
+    pub slot: u32,
+    pub pairs: u32,
+    /// The `var` whose words fill it, from word `offset` of it: its field's.
+    pub global: GlobalId,
+    pub offset: u32,
+    pub span: Span,
 }
 
 /// The block a function is in: a job's or a task's. Nothing outside the block can name it.

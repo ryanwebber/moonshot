@@ -23,6 +23,7 @@ extern {
         "commit" => Tok::Commit,
         "const" => Tok::Const,
         "done" => Tok::Done,
+        "downlist" => Tok::Downlist,
         "else" => Tok::Else,
         "enum" => Tok::Enum,
         "exit" => Tok::Exit,
@@ -162,6 +163,16 @@ BareItem: Item = {
     <lo:@L> "task" <name:Ident> <header:("(" <Comma<Arg>> ")")?> "{" <items:Item*> "}" <hi:@R> => Item {
         annotations: Vec::new(),
         kind: ItemKind::Task { name, header: header.unwrap_or_default(), items },
+        span: Span::new(file, lo, hi),
+    },
+    // The program's words on the runtime's downlist: each slot the runtime names takes a module
+    // var, or a field of one: `downlist { RN: nav.r, TTF8: ttf }`.
+    <lo:@L> <kw_lo:@L> "downlist" <kw_hi:@R> "{" <entries:Comma<DownlistEntry>> "}" <hi:@R> => Item {
+        annotations: Vec::new(),
+        kind: ItemKind::Downlist {
+            keyword: Ident { name: "downlist".to_string(), span: Span::new(file, kw_lo, kw_hi) },
+            entries,
+        },
         span: Span::new(file, lo, hi),
     },
     // A program's body lists its jobs and tasks, as an `enum`'s lists its variants, and may be
@@ -567,4 +578,8 @@ Pattern: Pattern = {
     <lo:@L> "false" <hi:@R> => Pattern { kind: PatternKind::Bool(false), span: Span::new(file, lo, hi) },
     <lo:@L> <path:ValuePath> <hi:@R> => Pattern { kind: PatternKind::Path(path), span: Span::new(file, lo, hi) },
     <lo:@L> <path:Path> "(" <inner:Pattern> ")" <hi:@R> => Pattern { kind: PatternKind::Apply { path, inner: Box::new(inner) }, span: Span::new(file, lo, hi) },
+}
+
+DownlistEntry: DownlistEntry = {
+    <lo:@L> <slot:Ident> ":" <var:Ident> <fields:("." <Ident>)*> <hi:@R> => DownlistEntry { slot, var, fields, span: Span::new(file, lo, hi) },
 }

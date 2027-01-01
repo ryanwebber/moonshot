@@ -76,7 +76,7 @@ The whole list:
 
 | Kind | Keywords |
 |---|---|
-| Declarations | `type` `enum` `const` `shared` `pad` `sub` `state` `requires` `job` `task` `program` |
+| Declarations | `type` `enum` `const` `shared` `pad` `sub` `state` `requires` `job` `task` `program` `downlist` |
 | Statements | `let` `var` `if` `else` `match` `for` `in` `while` `bound` `return` `goto` `done` `start` |
 | Expressions | `as` `not` `and` `or` `true` `false` |
 
@@ -1463,6 +1463,40 @@ job BRAKING (priority: 25) {
   flash is up it is dropped, so that the crew sees the question.
 
 examples/dsky.moon runs this dialogue.
+
+### 9.5 The downlist
+
+The runtime sends Luminary's LM descent list to the ground, a word pair each DOWNRUPT (every
+20 ms, runtime/downlink.agc): the runtime's own words in their slots, and zeros in the slots a
+program may fill. A `downlist` block fills them, each slot from a module-level `var` or `pad var`,
+or a field of one:
+
+```moonshot
+downlist {
+    RN: nav.r,          // slots 50-52: the state vector's position
+    VN: nav.v,          // 53-55
+    PIPTIME: nav.at,    // 56
+    RLS: RLS,           // 22-24: a pad var
+    TTF8: ttf,          // 20: guidance's time to go
+}
+```
+
+- **The slots are the runtime's.** runtime/interface.moon's `extern downlist` names them, by
+  Luminary's names with `/` dropped (`TTF/8` is `TTF8`), each with its first slot and its word
+  pairs; a name it doesn't have is E0144.
+- **A place sends its words whole, as they are.** It has as many words as its slot's pairs
+  (E0142): a `dp` or `time` for one pair, a `vec` of `dp`s for three. The ground knows the scale
+  from the program's type.
+- **One place a slot**, across every block of the program (E0143). A block goes in any module.
+- **DOWNRUPT reads the `var`**, never a working copy: each value its writer committed at a save.
+  A pair is never torn, since stores are saves', which run inhibited, as tasks do; the pairs of
+  a longer value go out 20 ms apart and may straddle a save. A place is a reader only: the
+  one-writer rule is unchanged, and a `var` only the downlist reads is kept.
+- **It costs nothing at run time.** The compiler defines `DNSnnn`, for slot nnn, as the place's
+  pair's address plus one (0 for a slot left empty), and DNTAB reads it; no code, no words.
+
+examples/descent.moon puts its navigation state, the site, the mass and guidance's time to go
+on the list; docs/proposals/downlist.md has the design.
 
 ## 10. Alarms and error policy
 

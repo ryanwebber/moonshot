@@ -9,6 +9,7 @@
 # COUNTB 3, TDONE 1 and one fresh start (BOOTS 1), or two if the GOJAM came during the first.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

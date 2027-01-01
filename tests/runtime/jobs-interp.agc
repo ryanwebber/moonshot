@@ -6,6 +6,7 @@
 # FIXLOC, or INTB writing into MAIN's area, it would add 44s. RESB is 88.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

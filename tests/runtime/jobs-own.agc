@@ -5,6 +5,7 @@
 # all; each outranks the next, and MAIN comes last. No BADn label is ever reached.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	7

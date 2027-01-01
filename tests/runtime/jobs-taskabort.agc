@@ -5,6 +5,7 @@
 # alarm 1110 and selects SAFE, which starts SAFING: it counts its runs in SAFRUN and ends.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

@@ -9,6 +9,7 @@
 # GOJAM or an alarm goes straight to the wait.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1

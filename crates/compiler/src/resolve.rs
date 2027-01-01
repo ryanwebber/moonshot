@@ -175,6 +175,7 @@ pub fn resolve<'ast>(
     // Declarations are order-independent (semantics 2.1.1): every name is declared before any
     // type is resolved, and every type before any signature uses it.
     let mut fns = Vec::new();
+    let mut downlists = Vec::new();
     for (module, file) in files {
         for item in &file.ast.items {
             cx.no_annotations(item);
@@ -186,6 +187,7 @@ pub fn resolve<'ast>(
                 ast::ItemKind::Job { .. } => cx.declare_job(module, item, &mut fns),
                 ast::ItemKind::Task { .. } => cx.declare_task(module, item, &mut fns),
                 ast::ItemKind::Program { name, header, roots } => cx.declare_program(module, name, header, roots, item.span),
+                ast::ItemKind::Downlist { entries, .. } => downlists.extend(entries.iter().map(|e| (module, e))),
             }
         }
     }
@@ -198,6 +200,7 @@ pub fn resolve<'ast>(
         let _ = cx.const_of(id, None);
     }
     cx.resolve_globals();
+    let downlist = cx.resolve_downlist(&downlists);
     let headers: Vec<_> = cx.jobs.ids().map(|id| cx.job_header(id)).collect();
     let task_headers: Vec<_> = cx.tasks.ids().map(|id| cx.task_header(id)).collect();
     let programs: Vec<_> = cx.program_decls.ids().map(|id| cx.program(id)).collect();
@@ -286,6 +289,7 @@ pub fn resolve<'ast>(
         dsky,
         programs,
         idle,
+        downlist,
     })
 }
 
@@ -609,7 +613,8 @@ impl<'ast> Resolver<'_, 'ast> {
             | ast::ItemKind::Var { .. }
             | ast::ItemKind::Job { .. }
             | ast::ItemKind::Task { .. }
-            | ast::ItemKind::Program { .. } => {
+            | ast::ItemKind::Program { .. }
+            | ast::ItemKind::Downlist { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -628,7 +633,8 @@ impl<'ast> Resolver<'_, 'ast> {
             | ast::ItemKind::Var { .. }
             | ast::ItemKind::Job { .. }
             | ast::ItemKind::Task { .. }
-            | ast::ItemKind::Program { .. } => {
+            | ast::ItemKind::Program { .. }
+            | ast::ItemKind::Downlist { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -820,6 +826,112 @@ impl<'ast> Resolver<'_, 'ast> {
             self.globals[id].ty = ty;
             self.globals[id].value = value;
         }
+    }
+
+    /// What the `downlist` blocks put in the runtime's slots (semantics 9.5): for each entry, a
+    /// slot `extern downlist` names, at most once (E0143), and a `var` or a field of one whose
+    /// words fill its pairs exactly (E0142).
+    fn resolve_downlist(&mut self, entries: &[(ModuleId, &ast::DownlistEntry)]) -> Vec<hir::Downlisted> {
+        let mut downlist: Vec<hir::Downlisted> = Vec::new();
+        for &(module, entry) in entries {
+            let slots = interface().downlist();
+            let Some(slot) = slots.iter().find(|s| s.name == entry.slot.name) else {
+                let names: Vec<_> = slots.iter().map(|s| s.name.as_str()).collect();
+                self.error(
+                    Diagnostic::error(
+                        Code::UnknownDownlistSlot,
+                        format!("the downlist has no slot `{}`", entry.slot.name),
+                        entry.slot.span,
+                        "not a slot the runtime's list has",
+                    )
+                    .with_note(format!("a program may fill {}", names.join(", "))),
+                );
+                continue;
+            };
+            let symbol = self.interner.intern(&entry.var.name);
+            let Some(&Def::Global(global)) = self.defs.get(&(module, symbol)) else {
+                self.error(
+                    Diagnostic::error(
+                        Code::UnknownName,
+                        format!("no module-level `var` `{}`", entry.var.name),
+                        entry.var.span,
+                        "not a `var` or `pad var` of this module",
+                    )
+                    .with_help("a downlist slot takes a module-level `var`, or a field of one"),
+                );
+                continue;
+            };
+            let (mut ty, mut offset) = (self.globals[global].ty, 0);
+            let mut path = entry.var.name.clone();
+            let mut good = true;
+            for field in &entry.fields {
+                let found = match self.types.get(ty) {
+                    Ty::Record(r) => {
+                        let def = self.types.record_def(r);
+                        def.field(self.interner.intern(&field.name)).map(|i| def.fields[i])
+                    }
+                    _ => None,
+                };
+                let Some(found) = found else {
+                    let ty = self.types.display(ty);
+                    self.error(Diagnostic::error(
+                        Code::UnknownField,
+                        format!("`{path}` has no field `{}`", field.name),
+                        field.span,
+                        format!("`{path}` is a `{ty}`"),
+                    ));
+                    good = false;
+                    break;
+                };
+                ty = found.ty;
+                offset += found.offset;
+                path = format!("{path}.{}", field.name);
+            }
+            if !good || self.types.get(ty) == Ty::Error {
+                continue;
+            }
+            let words = self.types.words(ty);
+            if words != 2 * slot.pairs {
+                let display = self.types.display(ty);
+                self.error(
+                    Diagnostic::error(
+                        Code::DownlistWords,
+                        format!(
+                            "`{path}` is {}, and `{}` sends {}",
+                            counted(words),
+                            slot.name,
+                            counted(2 * slot.pairs)
+                        ),
+                        entry.span,
+                        format!("a `{display}`"),
+                    )
+                    .with_note("a slot sends its words whole, as they are, a pair every 20 ms"),
+                );
+                continue;
+            }
+            if let Some(earlier) = downlist.iter().find(|d| d.slot == slot.slot) {
+                let earlier = earlier.span;
+                self.error(
+                    Diagnostic::error(
+                        Code::DownlistTwice,
+                        format!("`{}` is filled twice", slot.name),
+                        entry.span,
+                        "filled again here",
+                    )
+                    .with_secondary(earlier, "first filled here"),
+                );
+                continue;
+            }
+            downlist.push(hir::Downlisted {
+                slot: slot.slot,
+                pairs: slot.pairs,
+                global,
+                offset,
+                span: entry.span,
+            });
+        }
+        downlist.sort_by_key(|d| d.slot);
+        downlist
     }
 
     /// A module-level `var`'s first value, or a part of it.
@@ -1138,6 +1250,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 ast::ItemKind::Job { .. } => "a job",
                 ast::ItemKind::Task { .. } => "a task",
                 ast::ItemKind::Program { .. } => "a program",
+                ast::ItemKind::Downlist { .. } => "a `downlist`",
             };
             self.error(
                 Diagnostic::error(
@@ -1762,7 +1875,8 @@ impl<'ast> Resolver<'_, 'ast> {
             | ast::ItemKind::Var { .. }
             | ast::ItemKind::Job { .. }
             | ast::ItemKind::Task { .. }
-            | ast::ItemKind::Program { .. } => {
+            | ast::ItemKind::Program { .. }
+            | ast::ItemKind::Downlist { .. } => {
                 unreachable!("only states and subs are functions")
             }
         };
@@ -2326,7 +2440,8 @@ impl<'ast> Resolver<'_, 'ast> {
             | ast::ItemKind::Var { .. }
             | ast::ItemKind::Job { .. }
             | ast::ItemKind::Task { .. }
-            | ast::ItemKind::Program { .. } => {
+            | ast::ItemKind::Program { .. }
+            | ast::ItemKind::Downlist { .. } => {
                 unreachable!("only a function has a body")
             }
         };
@@ -2930,6 +3045,7 @@ impl<'ast> Resolver<'_, 'ast> {
             ast::ItemKind::Job { .. } => "a job",
             ast::ItemKind::Task { .. } => "a task",
             ast::ItemKind::Program { .. } => "a program",
+            ast::ItemKind::Downlist { .. } => "a `downlist`",
         };
         for annotation in &item.annotations {
             if annotation.name.name != "budget" {
@@ -5243,4 +5359,9 @@ pub(crate) fn handle_held(span: Span, place: &str, handle: TyId) -> Diagnostic {
     .with_note(
         "a handle is a constant, a `let`, a parameter or an argument, so the roots code can name are known when it's compiled",
     )
+}
+
+/// `n` words, in words: "1 word", "6 words".
+fn counted(n: u32) -> String {
+    if n == 1 { "1 word".to_owned() } else { format!("{n} words") }
 }

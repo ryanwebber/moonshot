@@ -1869,3 +1869,42 @@ fn a_frame_read_before_it_is_written_reads_poison() {
     let failed = run(&poisoned, "poisoned").expect_err("poisoned, it read something other than poison");
     assert!(failed.contains("ASSRTVAL"), "it failed another way: {failed}");
 }
+
+/// A program's downlist block (semantics 8.4) puts its words in the LM descent list's slots:
+/// tests/programs/downlist_words.moon's r in RN's three pairs, and t, which FLIP writes A then B
+/// every 5 cs, in TTF8's one. Every pair TTF8 sends is a value t had, never half of one: a store
+/// is a save's, under INHINT, so DOWNRUPT can't land between its two words. Each slot's address
+/// is its pair's +1, in unswitched erasable, where downlink.agc's DNDATA reads it.
+#[test]
+fn the_downlist_sends_a_program_s_words() {
+    let Some(oracle) = common::oracle() else { return };
+    let relative = "tests/programs/downlist_words.moon";
+    let path = Path::new(REPO_ROOT).join(relative);
+    let source = std::fs::read_to_string(&path).unwrap();
+    let plan = TestPlan::parse(&path, &source).unwrap();
+    let compilation = moonshot::compile_source(relative, &source, moonshot::Options::default());
+    let assembly = compilation.assembly().expect("downlist_words compiles");
+    let dir = WorkDir::new("downlist-words").unwrap();
+    let rope = oracle.toolchain.assemble(assembly, &dir, "downlist-words").unwrap();
+    let address = |symbol: &str| rope.address(symbol).unwrap_or_else(|| panic!("no {symbol}"));
+    let rn = address("DNS050");
+    assert!(rn > 1 && rn < 0o1400, "RN's pair at {:o}", rn - 1);
+    assert_eq!([address("DNS051"), address("DNS052")], [rn + 2, rn + 4]);
+    assert_eq!(address("DNS053"), 0, "VN, which the program leaves empty");
+    let observation = oracle.run(&rope, &plan.script().unwrap()).unwrap();
+    let pairs = harness::downlist::pairs(&observation);
+    let lists = harness::downlist::lists(&pairs);
+    assert!(lists.len() >= 9, "{} lists", lists.len());
+    // A, B and 1 m in dp<B24, m>: their words, ones' complement.
+    let (a, b) = ([3, 5], [0o77770, 0o77766]);
+    let mut seen = BTreeSet::new();
+    for list in &lists[1..] {
+        assert_eq!(list.len(), harness::downlist::SLOTS);
+        assert_eq!([list[50].words, list[51].words, list[52].words], [a, b, [0, 16]], "RN");
+        assert_eq!(list[53].words, [0, 0], "VN");
+        let t = list[20].words;
+        assert!(t == a || t == b, "TTF8 sent {t:?}, neither A nor B");
+        seen.insert(t);
+    }
+    assert_eq!(seen.len(), 2, "TTF8 sent only {seen:?}");
+}

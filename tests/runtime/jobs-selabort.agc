@@ -7,6 +7,7 @@
 # runs, and NEW runs.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	3

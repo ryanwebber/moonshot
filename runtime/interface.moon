@@ -451,6 +451,34 @@ extern interrupt DOWNRUPT {
     cost: 86mct, every: 2cs,
 }
 
+// The downlist's slots a program fills with its own words (downlink.agc's DNTAB, semantics 9.5):
+// Luminary's name for each run of them on LMDSASDL, its first slot and its word pairs. A
+// program's `downlist { RN: nav.r }` puts a module var's words there; a slot no program fills
+// sends zeros.
+extern downlist {
+    TEVENT: { slot: 13, pairs: 1 },
+    UNFC2: { slot: 14, pairs: 3 },
+    VGVECT: { slot: 17, pairs: 3 },
+    TTF8: { slot: 20, pairs: 1 },
+    DELTAH: { slot: 21, pairs: 1 },
+    RLS: { slot: 22, pairs: 3 },
+    X789: { slot: 26, pairs: 2 },
+    RN: { slot: 50, pairs: 3 },
+    VN: { slot: 53, pairs: 3 },
+    PIPTIME: { slot: 56, pairs: 1 },
+    RGU: { slot: 65, pairs: 3 },
+    VGU: { slot: 68, pairs: 3 },
+    LAND: { slot: 71, pairs: 3 },
+    AT: { slot: 74, pairs: 1 },
+    TLAND: { slot: 75, pairs: 1 },
+    FC: { slot: 76, pairs: 1 },
+    LEMMASS: { slot: 78, pairs: 1 },
+    TIG: { slot: 80, pairs: 1 },
+    PIPTIME1: { slot: 93, pairs: 1 },
+    DELV: { slot: 94, pairs: 3 },
+    TTOGO: { slot: 98, pairs: 1 },
+}
+
 // T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT and RADARUPT, which come when they come. T6RUPT's
 // run, whose lead-in is the longest, is 40 mct. KEYRUPT1 queues the key and starts the DSKY job
 // (pinball.agc), or, with a key's answer waiting for the display slot, only queues it: at most 73

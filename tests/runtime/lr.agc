@@ -4,6 +4,7 @@
 # and after a GOJAM in the wait checks RELATCH set channel 12 bit 13 again before MAIN's rerun.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1

@@ -3,6 +3,7 @@
 # MAIN at its start, as its word stays 1, and the save it made zeroed its count.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1

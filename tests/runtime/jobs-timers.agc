@@ -6,6 +6,7 @@
 # so never runs. MAIN ends at once, and with nothing left armed the run ends at EXIT.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1

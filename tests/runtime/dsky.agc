@@ -5,6 +5,7 @@
 # the run ends at EXIT. Without an ENTER it polls for ever.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1

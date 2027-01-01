@@ -5,6 +5,7 @@
 # with alarm 1110. J2, which MAIN outranks, then runs, and with nothing left the run ends at EXIT.
 
 $runtime/runtime.agc
+$runtime/downlist-none.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	2

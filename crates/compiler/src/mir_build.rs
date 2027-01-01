@@ -124,6 +124,7 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
         idle: hir.idle,
         requires_checks,
         globals,
+        downlist: hir.downlist.clone(),
     }
 }
 
