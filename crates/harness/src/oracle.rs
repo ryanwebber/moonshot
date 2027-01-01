@@ -18,7 +18,7 @@ use anyhow::{Context, bail};
 
 use crate::{
     Rope, Toolchain,
-    debugger::Debugger,
+    debugger::{Debugger, PROMPT},
     dsky::{self, Display, Key},
     world::{self, Frame, Lm, World},
 };
@@ -546,8 +546,13 @@ fn run_once(
             reset.trim()
         );
     };
-    if let Some(at) = observation.transcript.rfind(log) {
-        observation.transcript.replace_range(at..at + log.len(), "");
+    // The transcript ends with the answer and its prompt.
+    let transcript = &mut observation.transcript;
+    let at = log.as_ptr() as usize - reset.as_ptr() as usize;
+    if let Some(answer) = transcript.len().checked_sub(reset.len() + PROMPT.len())
+        && transcript.get(answer + at..answer + at + log.len()) == Some(log)
+    {
+        transcript.replace_range(answer + at..answer + at + log.len(), "");
     }
     let log = log.to_string();
     Ok((observation, log, answers.pop().unwrap_or_default()))

@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, bail};
 
-const PROMPT: &str = "(agc) ";
+pub(crate) const PROMPT: &str = "(agc) ";
 
 pub struct Debugger {
     child: Child,
@@ -102,14 +102,21 @@ impl Debugger {
     }
 
     fn read_answer(&mut self) -> anyhow::Result<String> {
+        // Where the prompt can start in what hasn't been searched: an answer can be a run's whole
+        // I/O log, in many chunks, and each is searched once.
+        let mut from = 0;
         loop {
-            if let Some(end) = self.pending.windows(PROMPT.len()).position(|w| w == PROMPT.as_bytes()) {
+            let found = self.pending[from..]
+                .windows(PROMPT.len())
+                .position(|w| w == PROMPT.as_bytes());
+            if let Some(end) = found.map(|at| from + at) {
                 let answer = String::from_utf8_lossy(&self.pending[..end]).into_owned();
                 let rest = self.pending.split_off(end + PROMPT.len());
                 self.transcript.push_str(&String::from_utf8_lossy(&self.pending));
                 self.pending = rest;
                 return Ok(answer);
             }
+            from = self.pending.len().saturating_sub(PROMPT.len() - 1);
             match self
                 .output
                 .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))

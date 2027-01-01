@@ -151,6 +151,10 @@ fn io_log_records_output_writes() {
     let writes: Vec<_> = observation.writes_to(0o10).collect();
     assert_eq!(writes.len(), 1, "{:?}", observation.io);
     assert_eq!(writes[0].value, 0o12345);
+    assert!(
+        observation.transcript.contains(" bytes.\nReset."),
+        "the transcript keeps only the log's length"
+    );
     let wrote = observation.hits.iter().find(|hit| hit.label == "WROTE").unwrap().cycle;
     assert!(
         writes[0].cycle <= wrote && wrote - writes[0].cycle <= 2,
