@@ -169,8 +169,11 @@ way. The real LM sends these as pulses at 3.2 kpps. Upstream 0cfe36b doesn't dra
 Both yaAGCs model the Night Watchman, Rupt Lock and TC trap. [V]
 
 **Landing radar readings** (`lm_lr.cpp`, `LEMcomputer.cpp`):
-- Select codes in ch13 bits 1-3: 1 LR velocity X, 3 LR velocity Z, 5 LR velocity Y, 7 LR range; 2 RR
-  rate and 4 RR range.
+- Select codes, as ch13 bits 1-3 read (bit 1 = 1): 4 LR velocity X, 5 LR velocity Y, 6 LR velocity Z,
+  7 LR range; 1 RR range, 2 RR rate; Luminary's LRVELX-LRALT write `OCT 14`-`17` with the activity
+  bit (P20-P25.agc:2735-2745). NASSP's `radarBits` numbers them the other way round, ch13 bit 3 as 1
+  (`apolloguidance.cpp` RadarRead, `ioChannels.h` RangeUnitSelectC = 0), so its `GetRadarData` cases
+  read 1 X, 5 Y, 3 Z, 7 range, 4 RR range, 2 RR rate. [V]
 - Range is 5.395 ft a count at 2500 ft and above (low scale off), 1.079 ft below.
 - Velocity counts are offset from 12288:
   - X: 12288 − v/0.643966;
