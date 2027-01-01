@@ -2,7 +2,7 @@
 //!
 //! [`YaAgc`] is the only [`Oracle`] today. It drives yaAGC's debugger with the patches in
 //! `scripts/yaagc-patches/`: `info cycles`, `until-cycle`, `--fast`, `gojam`, `inject`,
-//! `--io-log`, `reset` and marks.
+//! `at-cycle`, `--io-log`, `reset` and marks.
 
 use std::{
     path::{Path, PathBuf},
@@ -189,7 +189,8 @@ pub struct Event {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum When {
-    /// At the first instruction boundary at or after this cycle.
+    /// At the first instruction boundary at or after this cycle. At one cycle a GOJAM comes
+    /// first, then the rest in the script's order.
     Cycle(u64),
     /// The `hit`th time (counting from 1) the program reaches `label`.
     Point { label: String, hit: usize },
@@ -481,8 +482,10 @@ impl std::fmt::Debug for Idle {
 
 /// Runs `script`, then sends `last`, and returns its answer with the observation.
 ///
-/// Commands go in batches, one a stop: what to do at it, the next stop cycle, `cont` and
-/// `info cycles`. A round trip to yaAGC costs more than most of the commands in it.
+/// Commands go in batches, one a stop: what to do at it, the next stop cycle (a world's frame),
+/// `cont` and `info cycles`. A round trip to yaAGC costs more than most of the commands in it,
+/// so timed events don't stop the run: yaAGC queues them (`at-cycle`) and takes each at its
+/// cycle.
 fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last: &str) -> anyhow::Result<(Observation, String)> {
     let mut observation = Observation::default();
     let mut batch = Batch::default();
@@ -528,25 +531,18 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
         batch.push(format!("break {label}"), "Breakpoint ");
     }
 
-    // The timed events still to come, the next last. A `Reached` event with an `after` adds one
-    // when its point is reached.
-    let mut cycle_events: Vec<(u64, Action)> = script
-        .events
-        .iter()
-        .filter_map(|event| match event.when {
-            When::Cycle(cycle) => Some((cycle, event.action)),
-            When::Point { .. } | When::Reached { .. } => None,
-        })
-        .collect();
-    let sort = |events: &mut Vec<(u64, Action)>| events.sort_by_key(|(cycle, _)| std::cmp::Reverse(*cycle));
-    sort(&mut cycle_events);
-
-    // yaAGC keeps one stop cycle: the next timed event or frame, or the end of the run.
-    let stop_at_next = |batch: &mut Batch, next_event: Option<u64>, next_frame: Option<u64>| {
-        let target = next_event.into_iter().chain(next_frame).fold(script.max_cycles, u64::min);
+    // A `Reached` event with an `after` is queued when its point is reached.
+    for event in &script.events {
+        if let When::Cycle(cycle) = event.when {
+            batch.queue(cycle, event.action);
+        }
+    }
+    // yaAGC keeps one stop cycle: the next frame, or the end of the run.
+    let stop_at_next = |batch: &mut Batch, next_frame: Option<u64>| {
+        let target = next_frame.map_or(script.max_cycles, |frame| frame.min(script.max_cycles));
         batch.push(format!("until-cycle {target}"), "");
     };
-    stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle), next_frame);
+    stop_at_next(&mut batch, next_frame);
     batch.push("run".to_string(), "");
 
     let finish = loop {
@@ -591,7 +587,6 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
                 break batch;
             }
             let hits = |labels: &[String]| observation.hits.iter().filter(|h| labels.contains(&h.label)).count();
-            let mut scheduled = false;
             for event in &script.events {
                 match &event.when {
                     When::Cycle(_) => {}
@@ -605,25 +600,16 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
                             if *after == 0 {
                                 batch.act(event.action);
                             } else {
-                                cycle_events.push((cycle + after, event.action));
-                                scheduled = true;
+                                batch.queue(cycle + after, event.action);
                             }
                         }
                     }
                 }
             }
-            if scheduled {
-                sort(&mut cycle_events);
-                stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle), next_frame);
-            }
         }
         if stopped {
             if cycle >= script.max_cycles {
                 break batch;
-            }
-            while cycle_events.last().is_some_and(|(at, _)| *at <= cycle) {
-                let (_, action) = cycle_events.pop().expect("just looked");
-                batch.act(action);
             }
             if let (Some(world), Some(at)) = (&mut world, next_frame)
                 && cycle >= at
@@ -633,7 +619,7 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
                 stepped = Some((pulses, thrust));
                 next_frame = Some((cycle / world::FRAME + 1) * world::FRAME);
             }
-            stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle), next_frame);
+            stop_at_next(&mut batch, next_frame);
         }
         batch.push("cont".to_string(), "");
     };
@@ -673,6 +659,14 @@ impl Batch {
         match action {
             Action::Gojam => self.push("gojam".to_string(), "GOJAM"),
             Action::Inject { channel, value } => self.push(format!("inject {channel:o} {value:o}"), "Injected"),
+        }
+    }
+
+    /// `action` at the first instruction at or after `cycle`, without a stop there.
+    fn queue(&mut self, cycle: u64, action: Action) {
+        match action {
+            Action::Gojam => self.push(format!("at-cycle {cycle} gojam"), "Queued"),
+            Action::Inject { channel, value } => self.push(format!("at-cycle {cycle} inject {channel:o} {value:o}"), "Queued"),
         }
     }
 

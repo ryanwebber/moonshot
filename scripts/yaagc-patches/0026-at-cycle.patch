@@ -1,0 +1,233 @@
+yaAGC: add `at-cycle N gojam` and `at-cycle N inject CHANNEL VALUE`.
+
+The harness stopped at each timed event of a script (a key, a GOJAM) to
+send it, a round trip each, and a run of a program with a dozen keys
+cost more in round trips than in AGC cycles. `at-cycle` queues the
+action instead, for the first instruction at or after cycle N, where
+`until-cycle N` would stop, and the run takes it there without
+stopping. A run that stops at that instruction anyway (a breakpoint)
+takes the actions due there as it goes on, after the commands given at
+the stop, as the harness did; those include one queued at the stop for
+a cycle already come. At one cycle a GOJAM comes first, then the rest in
+the order queued. `reset` empties the queue.
+
+A speed feature for the harness: see docs/architecture.md 11.4.
+
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -96,6 +96,7 @@ int NumFromFiles = 1;
+ static char s1[129], s2[129], s3[129], s4[129], s5[129];
+ static int BreakPending = 0;
+ uint64_t DbgStopCycle = 0;	// moonshot: see `until-cycle`
++static int StoppedAtInstruction = 0;	// moonshot: see `at-cycle`
+ int DbgTrace = 0;		// moonshot: see `trace`
+ 
+ /* Prompt String
+@@ -248,6 +249,12 @@ DbgHasBreakEvent ()
+ 		      (unsigned long long) Debugger.State->CycleCounter);
+ 	      BreakFlag = 1;
+ 	    }
++	  /* moonshot: the actions `at-cycle` queued for this instruction come now, or
++	     if it stops here, when it goes on: then those queued at the stop too. */
++	  if (BreakFlag || BreakPending)
++	    StoppedAtInstruction = 1;
++	  else if (DbgTimedDue ())
++	    DbgTakeTimed ();
+ 	}
+     }
+   if (BreakPending)
+@@ -1477,6 +1484,11 @@ DbgExecute ()
+ 	    }
+ 	}
+ 
++      if (StoppedAtInstruction)
++	{
++	  StoppedAtInstruction = 0;
++	  DbgTakeTimed ();
++	}
+       DbgProcessLog ();
+     }
+ 
+--- a/yaAGC/agc_debugger.h
++++ b/yaAGC/agc_debugger.h
+@@ -74,6 +74,8 @@ extern char agcPrompt[16];
+ extern int LogCount;
+ extern uint64_t DbgStopCycle;   /* moonshot */
+ extern int DbgTrace;            /* moonshot */
++extern void DbgTakeTimed (void);  /* moonshot: see `at-cycle` */
++extern int DbgTimedDue (void);    /* moonshot */
+ 
+ extern unsigned short DbgGetWatch (agc_t* State, Breakpoint_t * bp);
+ extern int DbgGetFromZ (agc_t * State);
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2104,6 +2104,25 @@ GdbmiHandleGojam (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: writes an input channel and raises the interrupt the socket
++ * interface would for the same packet.
++ */
++static void
++DbgInject (int Channel, int Value)
++{
++  WriteIO (State, Channel, Value);
++  if (Channel == 015)
++    State->InterruptRequests[5] = 1;	// KEYRUPT1
++  else if (Channel == 016)
++    State->InterruptRequests[6] = 1;	// KEYRUPT2: the LM's MARKRUPT
++  else if (Channel == 0173)
++    {
++      State->Erasable[0][RegINLINK] = Value;
++      State->InterruptRequests[7] = 1;	// UPRUPT
++    }
++}
++
+ /**
+  * moonshot: inject CHANNEL VALUE (both octal). Writes an input channel and
+  * raises the interrupt the socket interface would for the same packet, so
+@@ -2121,20 +2140,106 @@ GdbmiHandleInject (int i)
+       return (GdbmiCmdDone);
+     }
+   Value &= 077777;
+-  WriteIO (State, Channel, Value);
+-  if (Channel == 015)
+-    State->InterruptRequests[5] = 1;	// KEYRUPT1
+-  else if (Channel == 016)
+-    State->InterruptRequests[6] = 1;	// KEYRUPT2: the LM's MARKRUPT
+-  else if (Channel == 0173)
++  DbgInject (Channel, Value);
++  printf ("Injected %o = %05o\n", Channel, Value);
++  return (GdbmiCmdDone);
++}
++
++/* moonshot: the actions `at-cycle` queued, in the order they are due: by
++   cycle, a GOJAM first at one cycle, then the rest in the order queued.
++   Channel -1 is a GOJAM. */
++#define MAX_TIMED 256
++static struct
++{
++  uint64_t Cycle;
++  int Channel, Value;
++} Timed[MAX_TIMED];
++static int NumTimed = 0;
++
++/**
++ * moonshot: at-cycle N gojam | at-cycle N inject CHANNEL VALUE. Queues the
++ * action for the first instruction at or after cycle N, where `until-cycle N`
++ * would stop: the run takes it there without stopping, as `gojam` or `inject`
++ * at that stop would, and prints nothing. If the run stops at that instruction
++ * anyway (a breakpoint), the action comes when it goes on, after the commands
++ * given at the stop. One queued at a stop for a cycle already come is taken as
++ * the run goes on, before the instruction it stopped at. `reset` empties the
++ * queue.
++ */
++static GdbmiResult
++GdbmiHandleAtCycle (int i)
++{
++  unsigned long long Cycle;
++  int Channel, Value, n = 0, At;
++  char Action[16];
++
++  if (2 != sscanf (s + i, "%llu %15s %n", &Cycle, Action, &n))
++    n = 0;
++  else if (!strcmp (Action, "GOJAM"))
++    Channel = -1, Value = 0;
++  else if (strcmp (Action, "INJECT")
++	   || 2 != sscanf (s + i + n, "%o %o", &Channel, &Value)
++	   || Channel < 0 || Channel > 0777)
++    n = 0;
++  if (n == 0)
+     {
+-      State->Erasable[0][RegINLINK] = Value;
+-      State->InterruptRequests[7] = 1;	// UPRUPT
++      printf ("Usage: at-cycle N gojam | at-cycle N inject CHANNEL VALUE (octal).\n");
++      return (GdbmiCmdDone);
+     }
+-  printf ("Injected %o = %05o\n", Channel, Value);
++  if (NumTimed == MAX_TIMED)
++    {
++      printf ("Too many actions queued.\n");
++      return (GdbmiCmdDone);
++    }
++  for (At = NumTimed; At > 0; At--)
++    {
++      if (Timed[At - 1].Cycle < Cycle)
++	break;
++      if (Timed[At - 1].Cycle == Cycle
++	  && (Channel != -1 || Timed[At - 1].Channel == -1))
++	break;
++    }
++  memmove (&Timed[At + 1], &Timed[At], (NumTimed - At) * sizeof (Timed[0]));
++  Timed[At].Cycle = Cycle;
++  Timed[At].Channel = Channel;
++  Timed[At].Value = Value & 077777;
++  NumTimed++;
++  printf ("Queued at cycle %llu.\n", Cycle);
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: takes the queued actions due at this instruction (see `at-cycle`).
++ */
++void
++DbgTakeTimed (void)
++{
++  int Due = 0;
++
++  while (Due < NumTimed && Timed[Due].Cycle <= State->CycleCounter)
++    {
++      if (Timed[Due].Channel == -1)
++	agc_gojam (State);
++      else
++	DbgInject (Timed[Due].Channel, Timed[Due].Value);
++      Due++;
++    }
++  if (Due)
++    {
++      NumTimed -= Due;
++      memmove (&Timed[0], &Timed[Due], NumTimed * sizeof (Timed[0]));
++    }
++}
++
++/**
++ * moonshot: whether an action is due at this instruction.
++ */
++int
++DbgTimedDue (void)
++{
++  return (NumTimed && Timed[0].Cycle <= State->CycleCounter);
++}
++
+ /**
+  * moonshot: poke ADDRESS VALUE (both octal). Writes one word of erasable, at
+  * its flat address: bank x 0400 + offset, as a NASSP scenario's EMEM lines
+@@ -2159,7 +2264,7 @@ GdbmiHandlePoke (int i)
+ 
+ /**
+  * moonshot: reset [IOLOG]. Starts the AGC again as yaAGC started it: the rope's
+- * power-on state, with no breakpoints, stop cycle or trace. With IOLOG, closes
++ * power-on state, with no breakpoints, stop cycle, queued actions or trace. With IOLOG, closes
+  * the I/O log (so it can be read) and starts a new one there. A driver can run
+  * the rope again this way without starting another yaAGC.
+  */
+@@ -2183,6 +2288,7 @@ GdbmiHandleReset (int i)
+   NumBreakpoints = 0;
+   gdbmi_break_id = 0;
+   DbgStopCycle = 0;
++  NumTimed = 0;
+   DbgTrace = 0;
+   MarksOn = 0;	// moonshot: marks are a run's, like its breakpoints
+   DrainOn = 0;	// moonshot: so is the drain, and what it drained
+@@ -2345,8 +2451,9 @@ GdbmiHandleWorld (int i)
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[44] =
++GdbmiCommands_t GdbmiConsoleRootCommands[45] =
+   {
++    { "AT-CYCLE ", GdbmiHandleAtCycle },
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
+     { "TRACE", GdbmiHandleTrace },

@@ -860,3 +860,100 @@ fn poke_writes_a_word_of_erasable() {
     }
     debugger.quit().unwrap();
 }
+
+/// Patch 26, `at-cycle`: a run that queues its keys and GOJAMs is the run that stops at each
+/// one's cycle to send it, instruction for instruction, mark for mark and to the last word of
+/// erasable. The GOJAMs come at sampled instructions, inside multi-MCT ones, at the cycle of a
+/// key and at a breakpoint's instruction, where the queued action comes after the stop.
+#[test]
+fn queued_actions_are_the_stepped_ones() {
+    let Some((toolchain, rope, mut dir)) = assemble("marks") else {
+        return;
+    };
+    let work = rope.path.parent().unwrap().to_owned();
+    mark_file("marks", &work);
+    let yaagc = YaAgc::new(toolchain.clone());
+    let traced = yaagc.run(&rope, &Script::to_exit().point("TOP").traced()).unwrap();
+    let top = traced.hits[3].cycle;
+    let key = traced.trace[500].cycle;
+    let mut gojams: Vec<u64> = traced
+        .trace
+        .iter()
+        .step_by(traced.trace.len() / 12)
+        .map(|step| step.cycle + 1)
+        .collect();
+    gojams.extend(traced.trace.iter().step_by(traced.trace.len() / 12).map(|step| step.cycle));
+    gojams.extend([key, top, key + 1]);
+    let press = |value| Action::Inject { channel: 0o15, value };
+
+    let mut run = 0;
+    let mut observe = |events: &[(u64, Action)], queued: bool| {
+        run += 1;
+        let log = work.join(format!("run-{run}.log"));
+        let mut debugger = Debugger::start(&toolchain.yaagc, &rope.path, Some(&log), Duration::from_secs(30)).unwrap();
+        let act = |action: Action| match action {
+            Action::Gojam => "gojam".to_string(),
+            Action::Inject { channel, value } => format!("inject {channel:o} {value:o}"),
+        };
+        let setup = [
+            "trace",
+            "mark-file marks.txt",
+            "mark-word CURWORD",
+            "marks on",
+            "break GOJAM",
+            "break TOP",
+            "break EXIT",
+        ];
+        debugger.commands(&setup).unwrap();
+        let mut go = "run";
+        if queued {
+            for &(cycle, action) in events {
+                assert!(
+                    debugger
+                        .command(&format!("at-cycle {cycle} {}", act(action)))
+                        .unwrap()
+                        .contains("Queued")
+                );
+            }
+        } else {
+            // At one cycle a GOJAM first, then the rest in order; all those due at a stop there.
+            let mut events = events.to_vec();
+            events.sort_by_key(|&(cycle, action)| (cycle, action != Action::Gojam));
+            let mut events = events.into_iter().peekable();
+            while let Some(&(cycle, _)) = events.peek() {
+                debugger.command(&format!("until-cycle {cycle}")).unwrap();
+                let stopped = loop {
+                    let answer = debugger.command(go).unwrap();
+                    go = "cont";
+                    if let Some((_, rest)) = answer.split_once("Stopped at cycle ") {
+                        break rest.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().unwrap();
+                    }
+                    assert!(!answer.contains("EXIT"), "the run ended before {cycle}");
+                };
+                while let Some((_, action)) = events.next_if(|&(at, _)| at <= stopped) {
+                    debugger.command(&act(action)).unwrap();
+                }
+            }
+        }
+        while !debugger.command(go).unwrap().contains("EXIT") {
+            go = "cont";
+        }
+        let end = agc_state(&mut debugger);
+        debugger.quit().unwrap();
+        (end, std::fs::read_to_string(&log).unwrap())
+    };
+    for gojam in gojams {
+        let events = [(key, press(1)), (gojam, Action::Gojam), (key + 100, press(2))];
+        let (queued, queued_log) = observe(&events, true);
+        let (stepped, stepped_log) = observe(&events, false);
+        assert!(
+            stepped_log.lines().filter(|l| l.starts_with("M ")).count() > 10,
+            "a GOJAM at {gojam}: marked"
+        );
+        if queued_log != stepped_log || queued != stepped {
+            let what = format!("a GOJAM at {gojam} ({})", dir.keep().display());
+            assert_same(&format!("{what}: the I/O log"), &[queued_log], &[stepped_log]);
+            assert_same(&format!("{what}: the end"), &queued, &stepped);
+        }
+    }
+}

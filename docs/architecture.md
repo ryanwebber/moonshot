@@ -820,8 +820,9 @@ connect to it.
 (`nbfgets`) that reads a line, hands it to the debugger and waits for the debugger to take it
 before it reads the next, so a driver can send several commands at once. A round trip to yaAGC
 costs more than most commands, so the harness sends a run's setup in one batch and each stop's
-commands in another (the actions there, the next `until-cycle`, `cont` and `info cycles`), and
-splits the answers at the `(agc) ` prompts.
+commands in another (the actions there, `cont` and `info cycles`), and splits the answers at the
+`(agc) ` prompts. A run stops only at breakpoints and its end: yaAGC queues the timed actions
+(`at-cycle`, patch 26).
 
 The reader had two faults, each seen about once in a few hundred runs:
 - A line written in two pieces could arrive as two commands, the second an empty line. The
@@ -925,6 +926,15 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   stand in for the world themselves (p66's PLANT) still read THRUST. `tests/agc/thrust.agc`
   writes THRUST before and after it sets THRUST DRIVE, and the tests run it with and without a
   world.
+- `0026-at-cycle.patch`: `at-cycle N gojam` and `at-cycle N inject CHANNEL VALUE` queue the
+  action for the instruction where `until-cycle N` would stop, and the run takes it there without
+  stopping. A run stopped at that instruction anyway takes it as it goes on, after the commands
+  given at the stop. The harness stopped for each of a script's keys and GOJAMs, a round trip
+  each; a sweep run of `ex16_5` went from about 20 round trips to 4, and its sampled sweep from
+  1.3 s to 0.75 s. `queued_actions_are_the_stepped_ones` checks a queued run's I/O log, marks,
+  trace and end state against a run stopped at each action's cycle. Forking yaAGC at each GOJAM
+  instead of starting the run again was tried and measured slower: `fork()` costs about 0.65 ms
+  on macOS, more than the half run it saves.
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 
