@@ -840,7 +840,7 @@ fn the_world_drains_thrust_and_counts_the_pipas() {
     );
 }
 
-/// Patch 28 and `harness::world`: `jets.agc` fires B3A and A1F, a couple about body X, for its
+/// Patch 29 and `harness::world`: `jets.agc` fires B3A and A1F, a couple about body X, for its
 /// first second. The world sees them on channel 6 from the first frame, fires them as NASSP's
 /// ATCA does (thrust from 19 ms after the frame that saw them to 15 ms after the one that saw
 /// them stop), and turns the LM at torque over inertia; CDUX counts the yaw it turned, worked out

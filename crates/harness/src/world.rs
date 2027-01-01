@@ -2,7 +2,7 @@
 //! (docs/nassp.md sections 1 and 2), so the rope a test flies here is the one that flies there.
 //!
 //! The harness runs the AGC a frame at a time, [`FRAME`] MCTs (NASSP at 60 fps), and after each
-//! one makes a single `world` exchange with yaAGC (patches 0025 and 0028):
+//! one makes a single `world` exchange with yaAGC (patches 0025 and 0029):
 //!
 //! 1. The LM moves and turns over the frame under the thrust the DECA commanded and the jets
 //!    the ATCA sampled at the end of the last one. Its gimbal angles go into CDUX, CDUY and CDUZ

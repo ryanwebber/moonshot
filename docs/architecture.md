@@ -949,7 +949,7 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   injects and a T3 task, rewound against fresh at GOJAMs at, beside and between checkpoints. A
   static a checkpoint missed shows there: leaving out `TimerCycles` fails it. The whole
   `MOONSHOT_SWEEP=full` went from 353 s to 229 s under the lease (load 16 to 29).
-- `0028-world-cdus-and-jets.patch`: the rest of the world's frame. `world DX,DY,DZ CX,CY,CZ`
+- `0029-world-cdus-and-jets.patch`: the rest of the world's frame. `world DX,DY,DZ CX,CY,CZ`
   also writes CX-CZ (octal) straight into CDUX-Z before the PIPA pulses, as NASSP's IMU writes its
   gimbal angles, and its answer adds the RCS jet channels 5 and 6. Commas, not spaces: the
   debugger keeps only the first five words of a command.

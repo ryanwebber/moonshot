@@ -1,5 +1,5 @@
 # Fires the RCS jets B3A and A1F (channel 6 bits 1 and 3, a couple about body X) for the world
-# tests (patch 0028): it writes channel 6 at the start and clears it at 1 s (TIME1 = 100). Then it
+# tests (patch 0029): it writes channel 6 at the start and clears it at 1 s (TIME1 = 100). Then it
 # spins, with a T3RUPT every 40 ms as spin.agc does.
 NEWJOB		=	67
 TIME1		=	25
