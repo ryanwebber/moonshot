@@ -822,7 +822,7 @@ before it reads the next, so a driver can send several commands at once. A round
 costs more than most commands, so the harness sends a run's setup in one batch and each stop's
 commands in another (the actions there, `cont` and `info cycles`), and splits the answers at the
 `(agc) ` prompts. A run stops only at breakpoints and its end: yaAGC queues the timed actions
-(`at-cycle`, patch 26).
+(`at-cycle`, patch 26), and a sweep run starts at a checkpoint before its GOJAM (patch 27).
 
 The reader had two faults, each seen about once in a few hundred runs:
 - A line written in two pieces could arrive as two commands, the second an empty line. The
@@ -935,6 +935,20 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   trace and end state against a run stopped at each action's cycle. Forking yaAGC at each GOJAM
   instead of starting the run again was tried and measured slower: `fork()` costs about 0.65 ms
   on macOS, more than the half run it saves.
+- `0027-checkpoints.patch`: `checkpoint-every N` makes a run take a checkpoint at the first
+  instruction at or after each multiple of cycle N that it doesn't stop at, up to 64: the AGC,
+  the engine statics that `agc_power_on` resets or the run changes, the queued actions and the
+  I/O log's length. `reset` keeps them; `rewind K` puts the AGC back at one, stopped at its
+  instruction with its actions still to come, and `checkpoints` lists them. Each sweep run is the
+  undisturbed run until its GOJAM, so the sweep marks its script `rewinding` and the harness
+  starts each run at the last checkpoint before the GOJAM, taking the log, hits and restarts
+  before it from the checkpointed run (`Script::rewinding`). A yaAGC keeps the checkpoints of the
+  last script it checkpointed, and the harness gives a rewinding run a yaAGC that holds its
+  script's. `a_rewound_run_goes_on_as_the_checkpointed_one` checks the end state and I/O log of a
+  run rewound to each checkpoint; `a_rewound_run_is_the_fresh_one` checks 16.5, with keys,
+  injects and a T3 task, rewound against fresh at GOJAMs at, beside and between checkpoints. A
+  static a checkpoint missed shows there: leaving out `TimerCycles` fails it. The whole
+  `MOONSHOT_SWEEP=full` went from 353 s to 229 s under the lease (load 16 to 29).
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 

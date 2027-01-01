@@ -1,0 +1,295 @@
+yaAGC: add `checkpoint-every N`, `checkpoints` and `rewind K`.
+
+The restart sweep runs a program once for each instruction, each run
+the undisturbed one up to its GOJAM, and spent most of its time
+repeating that prefix. `checkpoint-every N` makes the run take a
+checkpoint at the first instruction at or after each multiple of cycle
+N that it doesn't stop at, before the actions queued for it, up to 64:
+the AGC, the engine's statics that agc_power_on resets or the run
+changes, the queued actions and the I/O log's length. `reset` stops
+taking them but keeps them. `rewind K` puts the AGC back at checkpoint
+K, stopped at its instruction with its queued actions still to come, so
+`cont` goes on exactly as the run that took it did; the I/O log gets
+only what comes after. `checkpoints` lists them.
+
+A speed feature for the harness: see docs/architecture.md 11.4.
+
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -97,6 +97,14 @@ static char s1[129], s2[129], s3[129], s4[129], s5[129];
+ static int BreakPending = 0;
+ uint64_t DbgStopCycle = 0;	// moonshot: see `until-cycle`
+ static int StoppedAtInstruction = 0;	// moonshot: see `at-cycle`
++
++/* moonshot: `rewind` leaves the AGC stopped at the checkpoint's instruction,
++   its queued actions still to come. */
++void
++DbgRewound (void)
++{
++  StoppedAtInstruction = 1;
++}
+ int DbgTrace = 0;		// moonshot: see `trace`
+ 
+ /* Prompt String
+@@ -253,8 +261,12 @@ DbgHasBreakEvent ()
+ 	     if it stops here, when it goes on: then those queued at the stop too. */
+ 	  if (BreakFlag || BreakPending)
+ 	    StoppedAtInstruction = 1;
+-	  else if (DbgTimedDue ())
+-	    DbgTakeTimed ();
++	  else
++	    {
++	      DbgTakeCheckpoint ();
++	      if (DbgTimedDue ())
++		DbgTakeTimed ();
++	    }
+ 	}
+     }
+   if (BreakPending)
+--- a/yaAGC/agc_debugger.h
++++ b/yaAGC/agc_debugger.h
+@@ -76,6 +76,8 @@ extern uint64_t DbgStopCycle;   /* moonshot */
+ extern int DbgTrace;            /* moonshot */
+ extern void DbgTakeTimed (void);  /* moonshot: see `at-cycle` */
+ extern int DbgTimedDue (void);    /* moonshot */
++extern void DbgTakeCheckpoint (void);
++extern void DbgRewound (void);
+ 
+ extern unsigned short DbgGetWatch (agc_t* State, Breakpoint_t * bp);
+ extern int DbgGetFromZ (agc_t * State);
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -418,6 +418,7 @@
+ //#include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>	// moonshot: memset in agc_power_on
++#include <stdlib.h>	// moonshot: malloc in agc_checkpoint
+ #ifdef WIN32
+ typedef unsigned short uint16_t;
+ typedef int int32_t;
+@@ -3629,3 +3630,79 @@ agc_power_on (agc_t * State)
+   StolenCycles = IsrCycles = 0;	// moonshot: marks
+   IsrOpen = 0;
+ }
++
++//-----------------------------------------------------------------------------
++// moonshot: checkpoints (see `checkpoint-every`): the AGC and every static of this file that
++// agc_power_on resets, or that the run changes, so that a run rewound to one goes on exactly
++// as the run that took it did.
++
++typedef struct
++{
++  agc_t State;
++  int TrapPIPA;
++  CduFifo_t CduFifos[NUM_CDU_FIFOS];
++  int CduChecker;
++  int CountCDUX, CountCDUY, CountCDUZ;
++  unsigned GyroCount, OldChannel14, GyroTimer;
++  uint64_t ImuCduCount;
++  unsigned ImuChannel14;
++  int InstructionStarted;
++  uint64_t TimerCycles, StolenCycles, IsrCycles;
++  int IsrOpen;
++  uint64_t IsrStart, IsrStolenStart;
++  int DrainedThrust, DrainedAltm;
++} Checkpoint_t;
++
++static Checkpoint_t *Checkpoints[AGC_CHECKPOINTS];
++
++int
++agc_checkpoint (const agc_t * State, int Slot)
++{
++  Checkpoint_t *c;
++
++  if (Slot < 0 || Slot >= AGC_CHECKPOINTS)
++    return (0);
++  if (Checkpoints[Slot] == NULL)
++    Checkpoints[Slot] = malloc (sizeof (Checkpoint_t));
++  c = Checkpoints[Slot];
++  if (c == NULL)
++    return (0);
++  c->State = *State;
++  c->TrapPIPA = TrapPIPA;
++  memcpy (c->CduFifos, CduFifos, sizeof (CduFifos));
++  c->CduChecker = CduChecker;
++  c->CountCDUX = CountCDUX, c->CountCDUY = CountCDUY, c->CountCDUZ = CountCDUZ;
++  c->GyroCount = GyroCount, c->OldChannel14 = OldChannel14, c->GyroTimer = GyroTimer;
++  c->ImuCduCount = ImuCduCount;
++  c->ImuChannel14 = ImuChannel14;
++  c->InstructionStarted = InstructionStarted;
++  c->TimerCycles = TimerCycles, c->StolenCycles = StolenCycles, c->IsrCycles = IsrCycles;
++  c->IsrOpen = IsrOpen;
++  c->IsrStart = IsrStart, c->IsrStolenStart = IsrStolenStart;
++  c->DrainedThrust = DrainedThrust, c->DrainedAltm = DrainedAltm;
++  return (1);
++}
++
++int
++agc_rewind (agc_t * State, int Slot)
++{
++  Checkpoint_t *c;
++
++  if (Slot < 0 || Slot >= AGC_CHECKPOINTS || Checkpoints[Slot] == NULL)
++    return (0);
++  c = Checkpoints[Slot];
++  *State = c->State;
++  TrapPIPA = c->TrapPIPA;
++  memcpy (CduFifos, c->CduFifos, sizeof (CduFifos));
++  CduChecker = c->CduChecker;
++  CountCDUX = c->CountCDUX, CountCDUY = c->CountCDUY, CountCDUZ = c->CountCDUZ;
++  GyroCount = c->GyroCount, OldChannel14 = c->OldChannel14, GyroTimer = c->GyroTimer;
++  ImuCduCount = c->ImuCduCount;
++  ImuChannel14 = c->ImuChannel14;
++  InstructionStarted = c->InstructionStarted;
++  TimerCycles = c->TimerCycles, StolenCycles = c->StolenCycles, IsrCycles = c->IsrCycles;
++  IsrOpen = c->IsrOpen;
++  IsrStart = c->IsrStart, IsrStolenStart = c->IsrStolenStart;
++  DrainedThrust = c->DrainedThrust, DrainedAltm = c->DrainedAltm;
++  return (1);
++}
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -547,6 +547,9 @@ int agc_engine (agc_t * State);
+ void agc_gojam (agc_t * State);   /* moonshot */
+ void agc_save_power_on (const agc_t * State);  /* moonshot: see `reset` */
+ void agc_power_on (agc_t * State);             /* moonshot: see `reset` */
++#define AGC_CHECKPOINTS 64                       /* moonshot: see `checkpoint-every` */
++int agc_checkpoint (const agc_t * State, int Slot);
++int agc_rewind (agc_t * State, int Slot);
+ extern FILE *IoLog;               /* moonshot: --io-log */
+ extern int InstructionStarted;     /* moonshot: an instruction began since the last breakpoint */
+ extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments took */
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2208,6 +2208,109 @@ GdbmiHandleAtCycle (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: checkpoint-every N. From here the run takes a checkpoint at the
++ * first instruction at or after each multiple of cycle N that it doesn't stop
++ * at, before the actions queued for it, up to AGC_CHECKPOINTS of them: the
++ * AGC, the engine's run state, the queued actions and where the I/O log is.
++ * It forgets those taken before. `reset` stops taking them but keeps them, so
++ * that the runs after it can start at one (`rewind`). `checkpoints` lists them.
++ */
++static uint64_t CheckpointEvery = 0, NextCheckpoint = 0;
++static int NumCheckpoints = 0;
++static struct
++{
++  uint64_t Cycle;
++  long LogOffset;
++  int NumTimed;
++  struct
++  {
++    uint64_t Cycle;
++    int Channel, Value;
++  } Timed[MAX_TIMED];
++} Checkpoint[AGC_CHECKPOINTS];
++
++static GdbmiResult
++GdbmiHandleCheckpointEvery (int i)
++{
++  unsigned long long Every;
++
++  if (1 != sscanf (s + i, "%llu", &Every) || Every == 0)
++    {
++      printf ("Usage: checkpoint-every N (cycles, not 0).\n");
++      return (GdbmiCmdDone);
++    }
++  CheckpointEvery = NextCheckpoint = Every;
++  NumCheckpoints = 0;
++  printf ("Checkpoints every %llu.\n", Every);
++  return (GdbmiCmdDone);
++}
++
++/**
++ * moonshot: checkpoints. One line a checkpoint: its number, its instruction's
++ * cycle and the I/O log's length then, which a run rewound to it doesn't log.
++ */
++static GdbmiResult
++GdbmiHandleCheckpoints (int i)
++{
++  int k;
++
++  for (k = 0; k < NumCheckpoints; k++)
++    printf ("Checkpoint %d at cycle %llu log %ld\n", k,
++	    (unsigned long long) Checkpoint[k].Cycle, Checkpoint[k].LogOffset);
++  printf ("Checkpoints: %d.\n", NumCheckpoints);
++  return (GdbmiCmdDone);
++}
++
++/**
++ * moonshot: rewind K. Puts the AGC back at checkpoint K, stopped at its
++ * instruction with the actions queued then (and none since), so `cont` goes
++ * on as the run that took it did. Breakpoints, marks and the I/O log are the
++ * run's own, set as that run's were: the log gets only what comes after.
++ */
++static GdbmiResult
++GdbmiHandleRewind (int i)
++{
++  int k;
++
++  if (1 != sscanf (s + i, "%d", &k) || k < 0 || k >= NumCheckpoints
++      || !agc_rewind (State, k))
++    {
++      printf ("Usage: rewind K (a checkpoint, 0 to %d).\n", NumCheckpoints - 1);
++      return (GdbmiCmdDone);
++    }
++  NumTimed = Checkpoint[k].NumTimed;
++  memcpy (Timed, Checkpoint[k].Timed, NumTimed * sizeof (Timed[0]));
++  DbgRewound ();
++  printf ("Rewound to cycle %llu.\n", (unsigned long long) State->CycleCounter);
++  return (GdbmiCmdDone);
++}
++
++/**
++ * moonshot: takes a checkpoint at this instruction if one is due (see
++ * `checkpoint-every`).
++ */
++void
++DbgTakeCheckpoint (void)
++{
++  int k = NumCheckpoints;
++
++  if (!CheckpointEvery || State->CycleCounter < NextCheckpoint)
++    return;
++  while (NextCheckpoint <= State->CycleCounter)
++    NextCheckpoint += CheckpointEvery;
++  if (k == AGC_CHECKPOINTS || !agc_checkpoint (State, k))
++    {
++      CheckpointEvery = 0;
++      return;
++    }
++  Checkpoint[k].Cycle = State->CycleCounter;
++  Checkpoint[k].LogOffset = IoLog != NULL ? ftell (IoLog) : 0;
++  Checkpoint[k].NumTimed = NumTimed;
++  memcpy (Checkpoint[k].Timed, Timed, NumTimed * sizeof (Timed[0]));
++  NumCheckpoints++;
++}
++
+ /**
+  * moonshot: takes the queued actions due at this instruction (see `at-cycle`).
+  */
+@@ -2289,6 +2392,7 @@ GdbmiHandleReset (int i)
+   gdbmi_break_id = 0;
+   DbgStopCycle = 0;
+   NumTimed = 0;
++  CheckpointEvery = 0;	// moonshot: but the checkpoints stay, for `rewind`
+   DbgTrace = 0;
+   MarksOn = 0;	// moonshot: marks are a run's, like its breakpoints
+   DrainOn = 0;	// moonshot: so is the drain, and what it drained
+@@ -2451,9 +2555,12 @@ GdbmiHandleWorld (int i)
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[45] =
++GdbmiCommands_t GdbmiConsoleRootCommands[48] =
+   {
+     { "AT-CYCLE ", GdbmiHandleAtCycle },
++    { "CHECKPOINT-EVERY ", GdbmiHandleCheckpointEvery },
++    { "CHECKPOINTS", GdbmiHandleCheckpoints },
++    { "REWIND ", GdbmiHandleRewind },
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
+     { "TRACE", GdbmiHandleTrace },

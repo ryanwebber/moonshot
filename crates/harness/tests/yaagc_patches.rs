@@ -957,3 +957,78 @@ fn queued_actions_are_the_stepped_ones() {
         }
     }
 }
+
+/// Patch 27: a run rewound to a checkpoint goes on as the run that took it did, to the same end
+/// and the same I/O log after the checkpoint's length, with the actions queued then still to
+/// come, though `reset` came between.
+#[test]
+fn a_rewound_run_goes_on_as_the_checkpointed_one() {
+    let Some((toolchain, rope, _dir)) = assemble("marks") else {
+        return;
+    };
+    let work = rope.path.parent().unwrap().to_owned();
+    mark_file("marks", &work);
+    let yaagc = YaAgc::new(toolchain.clone());
+    let traced = yaagc.run(&rope, &Script::to_exit().traced()).unwrap();
+    let key = traced.trace[traced.trace.len() / 2].cycle;
+    let end = traced.exit.unwrap();
+    let setup = ["trace", "mark-file marks.txt", "mark-word CURWORD", "marks on", "break EXIT"];
+    let queue = [format!("at-cycle {key} inject 15 1"), format!("at-cycle {} gojam", key + 50)];
+
+    let log = work.join("base.log");
+    let mut debugger = Debugger::start(&toolchain.yaagc, &rope.path, Some(&log), Duration::from_secs(30)).unwrap();
+    debugger.commands(&setup).unwrap();
+    let every = end / 10;
+    assert!(
+        debugger
+            .command(&format!("checkpoint-every {every}"))
+            .unwrap()
+            .contains("Checkpoints every")
+    );
+    for command in &queue {
+        debugger.command(command).unwrap();
+    }
+    assert!(debugger.command("run").unwrap().contains("EXIT"));
+    let base = agc_state(&mut debugger);
+    let listed = debugger.command("checkpoints").unwrap();
+    let checkpoints: Vec<(u64, usize)> = listed
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.strip_prefix("Checkpoint ")?.split_once(" at cycle ")?;
+            let (cycle, length) = rest.split_once(" log ")?;
+            Some((cycle.parse().unwrap(), length.parse().unwrap()))
+        })
+        .collect();
+    assert!(listed.contains(&format!("Checkpoints: {}.", checkpoints.len())), "{listed}");
+    assert!(checkpoints.len() >= 10, "{listed}");
+    for (k, &(cycle, _)) in checkpoints.iter().enumerate() {
+        assert!(
+            cycle >= every * (k as u64 + 1) && cycle < every * (k as u64 + 1) + 100,
+            "{listed}"
+        );
+    }
+    for (k, &(cycle, _)) in checkpoints.iter().enumerate() {
+        assert!(
+            debugger
+                .command(&format!("reset rewound-{k}.log"))
+                .unwrap()
+                .contains("Reset.")
+        );
+        debugger.commands(&setup).unwrap();
+        let answer = debugger.command(&format!("rewind {k}")).unwrap();
+        assert!(answer.contains(&format!("Rewound to cycle {cycle}.")), "{answer}");
+        assert!(debugger.command("cont").unwrap().contains("EXIT"), "rewound to {cycle}");
+        assert_eq!(agc_state(&mut debugger), base, "rewound to {cycle}: the end");
+    }
+    debugger.quit().unwrap();
+    let base_log = std::fs::read_to_string(&log).unwrap();
+    assert!(base_log.lines().filter(|l| l.starts_with("M ")).count() > 10, "marked");
+    for (k, &(cycle, length)) in checkpoints.iter().enumerate() {
+        let rewound = std::fs::read_to_string(work.join(format!("rewound-{k}.log"))).unwrap();
+        assert_same(
+            &format!("rewound to {cycle}: the I/O log"),
+            &[rewound],
+            &[base_log[length..].to_string()],
+        );
+    }
+}

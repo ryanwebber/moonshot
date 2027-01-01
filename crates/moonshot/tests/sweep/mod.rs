@@ -182,6 +182,9 @@ pub fn sweep_program(
         sweep::Mode::Sample(_) => sweep.cycles.len(),
     };
     check_budget(relative, sweep.instructions, sampled, end)?;
+    // Each run is the undisturbed one until its GOJAM, so it starts at the last checkpoint
+    // before it (see `Script::rewinding`): at most 64 of them, one every `end / 63` cycles.
+    let script = script.rewinding(end / 63 + 1);
     let failures: Vec<(u64, String)> = sweep::each(&sweep.cycles, |cycle| {
         let script = script.clone().at(When::Cycle(cycle), Action::Gojam);
         let observation = oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))?;
@@ -210,4 +213,57 @@ fn a_program_past_the_sweep_budget_fails() {
     assert!(e.contains("long.moon") && e.contains("full sweep"), "{e}");
     let e = check_budget("looped.moon", 20_000, 8_000, 60_000).unwrap_err();
     assert!(e.contains("looped.moon") && e.contains("sampled sweep"), "{e}");
+}
+
+/// A rewound run is the fresh one (`Script::rewinding`): 16.5 with the crew's keys, the ROD
+/// switch's injects and READ_RADAR, a T3 task, all running when the GOJAMs come, so a checkpoint
+/// that missed some of yaAGC's state would show in what the program writes, marks or reads. The
+/// GOJAMs come at and beside checkpoints, at a key's and an inject's cycle, and between.
+#[test]
+fn a_rewound_run_is_the_fresh_one() {
+    let relative = "tests/programs/ex16_5.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let plan = TestPlan::parse(&Path::new(REPO_ROOT).join(relative), &source).unwrap();
+    let compilation = moonshot::compile_source(relative, &source, poisoned());
+    let CompileOutcome::Compiled { assembly, .. } = &outcome(&compilation) else {
+        panic!("{relative} compiles");
+    };
+    let Some(oracle) = oracle() else {
+        eprintln!("rewind: skipped: {SKIP_AGC_ENV}=1");
+        return;
+    };
+    let dir = WorkDir::new("rewind").unwrap();
+    let rope = oracle.toolchain.assemble(assembly, &dir, "rewind").unwrap();
+    let script = plan.script().unwrap().loaded(compilation.pad_load(&plan.pad).unwrap());
+    let script = moonshot::timing::marked(&compilation, &rope, script).unwrap();
+    assert!(
+        !plan.keys.is_empty() && script.events.len() > plan.keys.len(),
+        "keys and injects"
+    );
+    let end = oracle.run(&rope, &script).unwrap().exit.expect("it reaches EXIT");
+    let every = end / 63 + 1;
+    let rewinding = script.clone().rewinding(every);
+    let mut cycles: Vec<u64> = (1..63)
+        .step_by(7)
+        .flat_map(|k| [k * every - 1, k * every, k * every + 1])
+        .collect();
+    cycles.extend(script.events.iter().filter_map(|event| match event.when {
+        When::Cycle(cycle) => Some(cycle),
+        _ => None,
+    }));
+    cycles.extend((1..8).map(|k| end * k / 8 + 17));
+    let seen = |o: &Observation| format!("{:?}", (o.exit, o.cycles, &o.symbols, &o.hits, &o.restarts, &o.io, &o.marks));
+    let mut rewound = 0;
+    for cycle in cycles {
+        let fresh = oracle
+            .run(&rope, &script.clone().at(When::Cycle(cycle), Action::Gojam))
+            .unwrap();
+        let run = oracle
+            .run(&rope, &rewinding.clone().at(When::Cycle(cycle), Action::Gojam))
+            .unwrap();
+        assert_eq!(seen(&run), seen(&fresh), "a GOJAM at cycle {cycle}");
+        assert_eq!(run.restarts.len(), 1, "a GOJAM at cycle {cycle}");
+        rewound += usize::from(run.transcript.contains("Rewound to cycle"));
+    }
+    assert!(rewound > 20, "only {rewound} runs rewound");
 }
