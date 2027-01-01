@@ -1151,3 +1151,89 @@ fn a_log_in_memory_comes_back_with_reset() {
     std::fs::write(&marks, "TOP 2\n").unwrap();
     assert!(run(2).iter().all(|m| m == "2"), "the rewritten file's table");
 }
+
+/// The RADARUPT handler's words in radar.agc, per reading: RNRAD, channel 13 and channel 33.
+fn radar_readings(observation: &Observation) -> Vec<[u16; 3]> {
+    let word = |name: String| observation.value(&name).unwrap().bits();
+    let n = word("N".into());
+    (1..=n)
+        .map(|i| {
+            [
+                word(format!("GOT{i}")),
+                word(format!("GOTCHA{i}")),
+                word(format!("GOTCHB{i}")),
+            ]
+        })
+        .collect()
+}
+
+fn radar_script(seconds: f64) -> Script {
+    let mut script = Script::for_seconds(seconds).point("RADAR").read("N");
+    for i in 1..=3 {
+        script = script
+            .read(format!("GOT{i}"))
+            .read(format!("GOTCHA{i}"))
+            .read(format!("GOTCHB{i}"));
+    }
+    script
+}
+
+/// Patch 28: about 90 ms after the rope sets channel 13 bit 4 (9 TIME5 ticks and part of a
+/// tenth, 80 to 100 ms), RADARUPT comes with bit 4 clear and RNRAD loaded with the reading for
+/// the select in bits 1-3; a select with no reading leaves RNRAD as it was. `radar` sets
+/// channel 33's LR discretes, all six words of it.
+#[test]
+fn radarupt_loads_rnrad_90_ms_after_the_request() {
+    use harness::world::Radar;
+    let radar = Radar {
+        velocity: [Some(12288), Some(12300), None],
+        range: Some(476),
+        discretes: Some(0o40),
+    };
+    let Some(observation) = run("radar", &radar_script(1.2).with_radar(radar)) else {
+        return;
+    };
+    let transcript = &observation.transcript;
+    let readings = radar_readings(&observation);
+    assert_eq!(readings.len(), 3, "{transcript}");
+    assert_eq!(readings.iter().map(|r| r[0]).collect::<Vec<_>>(), [476, 12300, 12300]);
+    for (reading, select) in readings.iter().zip([7, 5, 6]) {
+        assert_eq!(reading[1] & 0o17, select, "bit 4 clear, the select kept: {reading:?}");
+        assert_eq!(reading[2] & 0o760, 0o40, "{reading:?}\n{transcript}");
+    }
+
+    // Each RADARUPT 80 to 100 ms after its request's write of bit 4.
+    let requests: Vec<_> = observation
+        .writes_to(0o13)
+        .filter(|w| w.value & 0o10 != 0)
+        .map(|w| w.cycle)
+        .collect();
+    let rupts: Vec<_> = observation
+        .hits
+        .iter()
+        .filter(|hit| hit.label == "RADAR")
+        .map(|hit| hit.cycle)
+        .collect();
+    assert_eq!(requests.len(), 3, "{:?}", observation.io);
+    assert_eq!(rupts.len(), 3, "{:?}", observation.hits);
+    for (request, rupt) in requests.iter().zip(&rupts) {
+        let after = rupt - request;
+        assert!((cycles(0.08)..cycles(0.1)).contains(&after), "{after} MCT after the request");
+    }
+}
+
+/// Patch 28 with the world: RNRAD gets the world's range count as of the last frame.
+#[test]
+fn radarupt_reads_the_world() {
+    use harness::world::Lm;
+    let Some(observation) = run("radar", &radar_script(0.7).with_world(Lm::default())) else {
+        return;
+    };
+    let readings = radar_readings(&observation);
+    assert!(!readings.is_empty(), "{}", observation.transcript);
+    let rupt = observation.hits.iter().find(|hit| hit.label == "RADAR").unwrap().cycle;
+    let frame = observation.world.iter().rev().find(|f| f.cycle < rupt).unwrap();
+    assert_eq!(Some(readings[0][0]), frame.radar.range, "{frame:?}");
+    assert!((400..480).contains(&readings[0][0]), "low scale, about 150 m: {readings:?}");
+    assert_eq!(readings[0][2] & 0o760, 0o40, "good, low scale, position 2");
+}

@@ -32,6 +32,12 @@ extern fn $runtime::att_hold() -> int {
     interrupts: any, result: A,
 }
 
+// Channel 33 as it is now, in A, for `$lr::antenna`.
+extern fn $runtime::lr_antenna() -> int {
+    label: LRANT, cost: 6mct, contexts: any,
+    interrupts: any, result: A,
+}
+
 // Outputs (semantics 13). Entries that name the same latch are one output, with one writer.
 
 extern output $dps::engine_on() {
@@ -56,6 +62,20 @@ extern output $dps::set_thrust(pulses: int) {
 extern output $rcs::set_jets(ch5: int, ch6: int) {
     label: SETJETS, cost: 11mct, contexts: [job, interrupt],
     interrupts: any, pass: { ch5: A, ch6: L }, latch: CHAN5,
+}
+
+// The landing radar (hardware.agc): a request for the beam whose select code, with the activity
+// bit, is in A, which clears the last reading (`LRSTAT`) and returns +0 in A when one is in flight;
+// and the antenna, +0 (position 1) or BIT13 (position 2) in A, journaled in LRPOSJ. Both run in bank
+// 01 by BANKCALL, which uses BUF2: so only a job calls them.
+extern output $lr::request(select: int) -> int {
+    label: LRREQ, cost: 66mct, contexts: [job],
+    interrupts: inhibited, pass: { select: A }, result: A, writes: [L], latch: LRSTAT,
+}
+
+extern output $lr::move_antenna(bits: int) {
+    label: LRMOVE, cost: 53mct, contexts: [job],
+    interrupts: inhibited, pass: { bits: A }, writes: [L], latch: LRPOSJ,
 }
 
 // The calling sequences lowering uses. A program can't name `$runtime::`, so none says `once`:
@@ -389,6 +409,7 @@ extern interrupt T5RUPT {
 // run, whose lead-in is the longest, is 40 mct. KEYRUPT1 queues the key and starts the DSKY job
 // (pinball.agc), or, with a key's answer waiting for the display slot, only queues it: at most 70
 // mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 110.
+// RADARUPT's RADAREAD, which keeps a landing radar reading (hardware.agc), takes 49 of the 70.
 extern interrupt stub {
     cost: 110mct,
 }

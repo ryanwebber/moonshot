@@ -9,6 +9,7 @@ use harness::{
     Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc,
     dsky::{Display, Field, parse_keys},
     oracle::cycles,
+    world::Radar,
 };
 
 const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -570,4 +571,84 @@ fn the_night_watchman_trips_on_640_ms_without_newjob() {
         return;
     };
     assert_eq!(over, [Some(NIGHT_WATCHMAN)]);
+}
+
+/// The landing radar (hardware.agc): LRREQ asks and refuses a second request while the first is in
+/// flight, RADARUPT's handler RADAREAD keeps the reading, and its run, RADAREAD to NOQRSM (where
+/// KEYRUPT1's RESUME goes on), fits the 70 mct that runtime/interface.moon's stub interrupt allows
+/// past the lead-in.
+#[test]
+fn radaread_keeps_the_reading_a_request_asked_for() {
+    const RADAREAD_MCT: u64 = 70;
+    let radar = Radar {
+        velocity: [None; 3],
+        range: Some(476),
+        discretes: Some(0o40),
+    };
+    let script = ["ASKED", "AGAIN", "LRSTAT", "LRCOUNT", "LRSEL", "LR33", "LRPOSJ"]
+        .iter()
+        .fold(Script::to_exit().with_radar(radar), |script, symbol| script.read(*symbol))
+        .point("RADAREAD")
+        .point("NOQRSM");
+    let Some(observation) = run("lr", &script) else { return };
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_ne!(value("ASKED"), 0, "the first request was refused");
+    assert_eq!(value("AGAIN"), 0, "a second request went out while the first was in flight");
+    // A reading is in: select 7, the range, with channel 33 as the radar gave it (RADAREAD judges
+    // nothing), and the antenna commanded to position 2.
+    assert_eq!(["LRSTAT", "LRCOUNT", "LRSEL", "LRPOSJ"].map(value), [1, 476, 7, 0o10000]);
+    assert_eq!(value("LR33") & 0o760, 0o40, "channel 33's radar bits");
+    let hits = &observation.hits;
+    let spans: Vec<u64> = hits
+        .windows(2)
+        .filter(|w| w[0].label == "RADAREAD" && w[1].label == "NOQRSM")
+        .map(|w| (w[1].cycle - w[0].cycle) - (w[1].timers - w[0].timers))
+        .collect();
+    assert_eq!(spans.len(), 1, "{hits:?}");
+    eprintln!("RADAREAD to NOQRSM: {} MCT", spans[0]);
+    assert!(
+        spans[0] <= RADAREAD_MCT,
+        "RADAREAD took {} MCT, more than {RADAREAD_MCT}",
+        spans[0]
+    );
+}
+
+/// A restart clears channel 12: RSTHW2 sets the antenna's bit 13 again from LRPOSJ before any job
+/// runs, so a GOJAM while MAIN waits for its reading leaves the antenna commanded to position 2.
+#[test]
+fn a_restart_keeps_the_antenna_commanded() {
+    let radar = Radar {
+        velocity: [None; 3],
+        range: Some(476),
+        discretes: Some(0o40),
+    };
+    let gojam = cycles(0.05);
+    let script = Script::for_seconds(0.3)
+        .with_radar(radar)
+        .point("LRWAIT")
+        .point("MAIN")
+        .at(When::Cycle(gojam), Action::Gojam);
+    let Some(observation) = run("lr", &script) else { return };
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let restart = observation.restarts[0].cycle;
+    let waited = observation
+        .hits
+        .iter()
+        .any(|hit| hit.label == "LRWAIT" && hit.cycle < restart);
+    assert!(waited, "MAIN wasn't waiting when the GOJAM came: {:?}", observation.hits);
+    let rerun = observation
+        .hits
+        .iter()
+        .find(|hit| hit.label == "MAIN" && hit.cycle > restart)
+        .map_or(u64::MAX, |hit| hit.cycle);
+    let relatched = observation
+        .writes_to(0o12)
+        .any(|write| write.cycle > restart && write.cycle < rerun && write.value & 0o10000 != 0);
+    let writes: Vec<_> = observation.writes_to(0o12).collect();
+    assert!(
+        relatched,
+        "no channel 12 write with bit 13 between the GOJAM and MAIN: {writes:?}"
+    );
 }

@@ -20,7 +20,7 @@ use crate::{
     Rope, Toolchain,
     debugger::{Debugger, PROMPT},
     dsky::{self, Display, Key},
-    world::{self, Frame, Lm, World},
+    world::{self, Frame, Lm, Radar, World},
 };
 
 /// The AGC's memory cycle time (MCT) is 12 cycles of its 1.024 MHz clock.
@@ -64,6 +64,9 @@ pub struct Script {
     /// is ([`crate::world`]), with the THRUST and ALTM drain on; its frames are in
     /// [`Observation::world`]. Without one the counters aren't drained.
     pub world: Option<Lm>,
+    /// What the landing radar answers the whole run (patch 0028's `radar`), for a test with no
+    /// world; a world answers from its model, each frame.
+    pub radar: Option<Radar>,
     /// Words to poke into erasable before the run starts, each its flat address and value: a
     /// pad load (docs/proposals/pad-load.md 4). Each run starts from power-on erasable, a fresh
     /// yaAGC's or a `reset` one's, so each loads them again.
@@ -101,6 +104,7 @@ impl Script {
             trace: false,
             marks: None,
             world: None,
+            radar: None,
             pad: Vec::new(),
             rewind: None,
         }
@@ -143,6 +147,7 @@ impl Script {
             && self.points == base.points
             && self.marks == base.marks
             && self.pad == base.pad
+            && self.radar == base.radar
             && self.events.starts_with(&base.events);
         if !same {
             return None;
@@ -181,6 +186,12 @@ impl Script {
     /// Flies `lm` in the world ([`Self::world`]).
     pub fn with_world(mut self, lm: Lm) -> Self {
         self.world = Some(lm);
+        self
+    }
+
+    /// Answers every radar reading with `radar` ([`Self::radar`]).
+    pub fn with_radar(mut self, radar: Radar) -> Self {
+        self.radar = Some(radar);
         self
     }
 
@@ -697,6 +708,11 @@ fn run_script(
             batch.push(format!("inject 30 {:o}", world::ARMED_CHANNEL30), "Injected");
         }
     }
+    // The radar's first answer: the world's at the start, or the script's for the whole run.
+    let radar = world.as_ref().map(World::radar).or(script.radar);
+    if let Some(radar) = radar {
+        batch.push(radar.command(), "Radar CH12 ");
+    }
     let stop = script.stop.as_deref();
     let mut labels: Vec<&str> = std::iter::once(GOJAM).chain(stop).collect();
     for point in &script.points {
@@ -751,6 +767,11 @@ fn run_script(
                 .find_map(|answer| world::parse_answer(answer))
                 .context("the batch had a `world` exchange but no answer to it (is .agc-tools stale?)")?;
             world.exchange(&answer);
+            let channel12 = answers
+                .iter()
+                .find_map(|answer| world::parse_radar_answer(answer))
+                .context("the batch had a `radar` exchange but no answer to it")?;
+            world.antenna_command(channel12);
             observation.world.push(world.frame(pulses, cdus, thrust, answer.thrust));
         }
         // A breakpoint and the stop cycle can fall on the same instruction: yaAGC reports both.
@@ -807,6 +828,7 @@ fn run_script(
                 let cdus = world.cdus();
                 let [cx, cy, cz] = cdus;
                 batch.push(format!("world {x},{y},{z} {cx:o},{cy:o},{cz:o}"), "World THRUST ");
+                batch.push(world.radar().command(), "Radar CH12 ");
                 stepped = Some((pulses, cdus, thrust));
                 next_frame = Some((cycle / world::FRAME + 1) * world::FRAME);
             }

@@ -53,6 +53,17 @@
 //! Left out: the DPS's minimum throttle and response lag, gimbal trim, gyro drift, the moving
 //! CoG, RCS propellant, failed jets (channel 32), the ATCA's power and its AGS path, and gimbal
 //! lock.
+//!
+//! The landing radar is NASSP's `LEM_LR` (docs/nassp.md section 2): after each frame the
+//! harness sends yaAGC (patch 0028, `radar`) the RNRAD counts the next RADARUPT loads for each
+//! LR select, with channel 33's LR discretes, from [`World::radar`]: the range along the
+//! range beam down to a flat Moon, the radar's altitude over the cosine of the beam's angle
+//! from the vertical, at 1.079 ft a count below 2500 ft (low scale) and 5.395 ft above; the
+//! ground velocity along the three velocity beams, offset from 12288 counts; both good from 10
+//! to 50 000 ft of range. The beams are fixed to the antenna, which is fixed to the body and
+//! turns with it. The antenna starts in position 1 or 2 and moves to 2 at 2.4°/s while channel
+//! 12 bit 13 is set; clear, it stays where it is, as NASSP's with the LDG ANT switch in AUTO
+//! (the rope can't send it back to 1).
 
 use crate::oracle::CYCLES_PER_SECOND;
 
@@ -144,6 +155,113 @@ pub fn jet_bit(name: &str) -> Option<u16> {
     JETS.iter().position(|jet| jet.name == name).map(|n| 1 << n)
 }
 
+/// NASSP's landing radar: the beams, in degrees, as `LEM_LR::Timestep` builds them.
+const LR_ALPHA: f64 = -6.0;
+/// The range beam's angle from the antenna's −X axis, toward −Z.
+const LR_RANGE_BEAM: f64 = 20.38;
+/// The antenna's tilt at position 1 (it is 0 at position 2), and its drive rate, °/s.
+const LR_POSITION1: f64 = 24.0;
+const LR_DRIVE_RATE: f64 = 2.4;
+/// The radar sits this far below the LM's reference point, m.
+const LR_BELOW: f64 = 3.0;
+const FEET: f64 = 0.3048;
+/// Range, ft a count, at low scale (below [`LR_LOW_SCALE_BELOW`] ft) and high.
+pub const LR_LOW_SCALE_FT: f64 = 1.079;
+pub const LR_HIGH_SCALE_FT: f64 = 5.395;
+pub const LR_LOW_SCALE_BELOW: f64 = 2500.0;
+/// The velocity counts' zero, and ft/s a count along X (sign reversed), Y and Z.
+pub const LR_VELOCITY_ZERO: f64 = 12288.0;
+pub const LR_VELOCITY_FPS: [f64; 3] = [-0.643_966, 1.211_975, 0.866_807];
+/// Channel 33's LR discretes, as the AGC reads them (inverted: clear means true).
+pub const LR_DATA_GOOD: u16 = 0o20;
+pub const LR_POSITION_1: u16 = 0o40;
+pub const LR_POSITION_2: u16 = 0o100;
+pub const LR_VELOCITY_GOOD: u16 = 0o200;
+pub const LR_LOW_SCALE: u16 = 0o400;
+pub const LR_DISCRETES: u16 = 0o760;
+/// Channel 12 bit 13: the LR position command, set for position 2.
+const LR_POSITION_COMMAND: u16 = 0o10000;
+
+/// What the landing radar answers: the RNRAD count the next RADARUPT loads for each LR select
+/// (`None` leaves RNRAD as it was), and channel 33's LR discretes (bits 5-9, as the AGC reads
+/// them; `None` leaves them). Patch 0028's `radar` command, from the world each frame or from a
+/// test's `// radar:` line once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Radar {
+    /// Selects 4, 5 and 6: velocity X, Y and Z.
+    pub velocity: [Option<u16>; 3],
+    /// Select 7.
+    pub range: Option<u16>,
+    pub discretes: Option<u16>,
+}
+
+impl Radar {
+    /// The `radar` command.
+    #[must_use]
+    pub fn command(&self) -> String {
+        let count = |count: Option<u16>| count.map_or(-1, i32::from);
+        let mut command = format!(
+            "radar {} {} {} {}",
+            count(self.velocity[0]),
+            count(self.velocity[1]),
+            count(self.velocity[2]),
+            count(self.range)
+        );
+        if let Some(bits) = self.discretes {
+            command.push_str(&format!(" {:o}", bits & LR_DISCRETES));
+        }
+        command
+    }
+
+    /// Reads a `// radar:` line: comma-separated clauses, each optional: `range N`,
+    /// `velocity X Y Z` (counts, decimal), `discretes B` (channel 33 bits 5-9 as the AGC
+    /// reads them, octal: 0 is data good, velocity good, position 1 and 2 and low scale).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut radar = Self::default();
+        for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
+            let (key, value) = clause.split_once(' ').unwrap_or((clause, ""));
+            let bad = || format!("radar: bad clause `{clause}`");
+            match key {
+                "range" => radar.range = Some(value.trim().parse().map_err(|_| bad())?),
+                "velocity" => {
+                    let counts: Vec<u16> = value
+                        .split_whitespace()
+                        .map(str::parse)
+                        .collect::<Result<_, _>>()
+                        .map_err(|_| bad())?;
+                    let counts: [u16; 3] = counts.try_into().map_err(|_| bad())?;
+                    radar.velocity = counts.map(Some);
+                }
+                "discretes" => {
+                    let bits = u16::from_str_radix(value.trim(), 8).map_err(|_| bad())?;
+                    if bits & !LR_DISCRETES != 0 {
+                        return Err(format!("radar: `{clause}` has bits outside 5-9 (0o760)"));
+                    }
+                    radar.discretes = Some(bits);
+                }
+                _ => return Err(format!("radar: unknown clause `{clause}`")),
+            }
+        }
+        Ok(radar)
+    }
+}
+
+/// Reads yaAGC's answer to `radar`: `Radar CH12 C CH13 C CH33 C`, octal. Returns channel 12.
+pub(crate) fn parse_radar_answer(answer: &str) -> Option<u16> {
+    let line = answer.lines().find(|line| line.starts_with("Radar CH12 "))?;
+    match line.split_whitespace().collect::<Vec<_>>()[..] {
+        ["Radar", "CH12", ch12, "CH13", _, "CH33", _] => u16::from_str_radix(ch12, 8).ok(),
+        _ => None,
+    }
+}
+
+/// The LR's antenna position at the start of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Antenna {
+    One,
+    Two,
+}
+
 /// The LM at the start of a run: a test's `// world:` header line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lm {
@@ -179,11 +297,14 @@ pub struct Lm {
     /// Each PIPA's bias, m/s², and its scale error, parts a million.
     pub pipa_bias: [f64; 3],
     pub pipa_scale: [f64; 3],
+    /// Where the landing radar's antenna starts.
+    pub antenna: Antenna,
 }
 
 impl Default for Lm {
     /// Hovering at low gate: 150 m, still, 7 000 kg, level (the gimbals at 0, so body and
-    /// stable member agree), thrusting straight up, armed.
+    /// stable member agree), thrusting straight up, armed, the LR
+    /// antenna in position 2.
     fn default() -> Self {
         Self {
             altitude: 150.0,
@@ -203,6 +324,7 @@ impl Default for Lm {
             central: false,
             pipa_bias: [0.0; 3],
             pipa_scale: [0.0; 3],
+            antenna: Antenna::Two,
         }
     }
 }
@@ -214,6 +336,7 @@ impl Lm {
     /// (body X, Y, Z), `pmi 2.3 2.5 2.8 m2`, `jet 445N`, `quads 1.68m`, `rcs-height 1.05m`,
     /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z),
     /// `gravity central`, `pipa-bias 0.4 -0.3 0.5 cm/s2`, `pipa-scale 300 -200 500 ppm`.
+    /// `antenna 1` (or `2`).
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lm = Self::default();
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
@@ -259,6 +382,8 @@ impl Lm {
                         })
                         .ok_or_else(|| format!("world: `{clause}` needs two numbers in m"))?;
                 }
+                "antenna" if value == "1" => lm.antenna = Antenna::One,
+                "antenna" if value == "2" => lm.antenna = Antenna::Two,
                 _ => return Err(format!("world: unknown clause `{clause}`")),
             }
         }
@@ -401,6 +526,11 @@ pub struct World {
     pub jet_time: f64,
     /// Each jet's firing, if it has one.
     firings: [Option<Firing>; 16],
+    /// The LR antenna's tilt, degrees: [`LR_POSITION1`] at position 1, 0 at position 2.
+    pub antenna_angle: f64,
+    /// Whether the rope commands the antenna to position 2 (channel 12 bit 13), as of the last
+    /// exchange.
+    pub antenna_to_two: bool,
     /// PIPA counts not yet sent: each under a pulse.
     remainder: [f64; 3],
     lm: Lm,
@@ -433,6 +563,20 @@ pub struct Frame {
     pub volts: f64,
     /// The jets' thrusting time so far, s, summed over the jets.
     pub jet_time: f64,
+    /// What the landing radar answered at the frame's end, and what it saw then.
+    pub radar: Radar,
+    pub lr: Lr,
+}
+
+/// What the landing radar sees, before it turns it into counts.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Lr {
+    /// Along the range beam, ft.
+    pub range: f64,
+    /// Along the velocity beams X, Y and Z, ft/s.
+    pub velocity: [f64; 3],
+    pub range_good: bool,
+    pub velocity_good: bool,
 }
 
 /// yaAGC's answer to `world`.
@@ -476,6 +620,11 @@ impl World {
             jets: 0,
             firings: [None; 16],
             jet_time: 0.0,
+            antenna_angle: match lm.antenna {
+                Antenna::One => LR_POSITION1,
+                Antenna::Two => 0.0,
+            },
+            antenna_to_two: false,
             remainder: [0.0; 3],
             lm: lm.clone(),
             cycle: 0,
@@ -592,6 +741,11 @@ impl World {
             }
         }
 
+        // The LR antenna drives to position 2 while the rope commands it.
+        if self.antenna_to_two {
+            self.antenna_angle = (self.antenna_angle - LR_DRIVE_RATE * dt).max(0.0);
+        }
+
         let mut pulses = [0; 3];
         for axis in 0..3 {
             let counted = self.lm.pipa_bias[axis] * dt + sensed[axis] * (1.0 - self.lm.pipa_scale[axis] * 1e-6);
@@ -645,6 +799,79 @@ impl World {
         self.jets = jets;
     }
 
+    /// The rope's LR antenna command, from channel 12 as the last exchange read it.
+    pub fn antenna_command(&mut self, channel12: u16) {
+        self.antenna_to_two = channel12 & LR_POSITION_COMMAND != 0;
+    }
+
+    /// The antenna's beam axes X, Y and Z in the LM's body axes, as NASSP builds them for the
+    /// antenna's tilt: each a column of the antenna-to-body matrix.
+    fn beams(&self) -> [[f64; 3]; 3] {
+        let (sa, ca) = LR_ALPHA.to_radians().sin_cos();
+        let (sb, cb) = (-self.antenna_angle).to_radians().sin_cos();
+        [[cb, sa * sb, -sb * ca], [0.0, ca, sa], [sb, -sa * cb, cb * ca]]
+    }
+
+    /// What the landing radar sees now: NASSP's `LEM_LR::Timestep` over a flat Moon, the beams
+    /// turned with the body.
+    #[must_use]
+    pub fn lr(&self) -> Lr {
+        let [x, y, z] = self.beams().map(|axis| apply_transposed(&self.attitude, axis));
+        let (sr, cr) = LR_RANGE_BEAM.to_radians().sin_cos();
+        // The range beam, −cos X − sin Z in antenna axes, in the stable member's; its cosine
+        // from the downward vertical (−X). The radar is LR_BELOW down the body's −X.
+        let beam = [0, 1, 2].map(|i| -cr * x[i] - sr * z[i]);
+        let cos = -beam[0];
+        let height = self.position[0] - LR_BELOW * self.attitude[0][0];
+        let mut range = height / cos / FEET;
+        if range < 0.0 {
+            range = 1_000_000.0;
+        }
+        let along = |axis: [f64; 3]| axis.iter().zip(&self.velocity).map(|(a, v)| a * v).sum::<f64>() / FEET;
+        let good = range > 10.0 && range < 50_000.0;
+        Lr {
+            range,
+            velocity: [along(x), along(y), along(z)],
+            range_good: good,
+            velocity_good: good,
+        }
+    }
+
+    /// What the landing radar answers now, as NASSP's LR: the counts (truncated, as its
+    /// `(int16_t)` casts do) and the discretes, inverted.
+    #[must_use]
+    pub fn radar(&self) -> Radar {
+        let lr = self.lr();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = |value: f64| Some(value.clamp(0.0, 32767.0) as u16);
+        let scale = if lr.range >= LR_LOW_SCALE_BELOW {
+            LR_HIGH_SCALE_FT
+        } else {
+            LR_LOW_SCALE_FT
+        };
+        let mut discretes = LR_DISCRETES;
+        if lr.range_good {
+            discretes &= !LR_DATA_GOOD;
+            if lr.range < LR_LOW_SCALE_BELOW {
+                discretes &= !LR_LOW_SCALE;
+            }
+        }
+        if lr.velocity_good {
+            discretes &= !LR_VELOCITY_GOOD;
+        }
+        if self.antenna_angle >= LR_POSITION1 {
+            discretes &= !LR_POSITION_1;
+        }
+        if self.antenna_angle <= 0.0 {
+            discretes &= !LR_POSITION_2;
+        }
+        Radar {
+            velocity: [0, 1, 2].map(|i| count(LR_VELOCITY_ZERO + lr.velocity[i] / LR_VELOCITY_FPS[i])),
+            range: count(lr.range / scale),
+            discretes: Some(discretes),
+        }
+    }
+
     /// A frame's record, after [`Self::step`] and [`Self::exchange`].
     #[must_use]
     pub fn frame(&self, pulses: [i32; 3], cdus: [u16; 3], thrust: f64, drained: i32) -> Frame {
@@ -662,6 +889,8 @@ impl World {
             mass: self.mass,
             volts: self.volts,
             jet_time: self.jet_time,
+            radar: self.radar(),
+            lr: self.lr(),
         }
     }
 }
@@ -1102,5 +1331,148 @@ mod tests {
                 "{total:?}, expected {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_lr_ranges_along_its_beam_at_low_scale_below_2500_ft() {
+        // Position 2, upright: the range beam is 20.38° off the vertical, from 3 m below.
+        let world = World::new(&Lm::default());
+        let lr = world.lr();
+        let expected = 147.0 / 20.38_f64.to_radians().cos() / 0.3048;
+        assert!((lr.range - expected).abs() < 1e-9, "{}", lr.range);
+        assert!(lr.range_good && lr.velocity_good);
+        let radar = world.radar();
+        assert_eq!(radar.range, Some(476), "{expected} ft at 1.079 ft a count");
+        assert_eq!(radar.velocity, [Some(12288); 3], "still");
+        // Everything good, position 2, low scale: only position 1's bit stays set.
+        assert_eq!(radar.discretes, Some(LR_POSITION_1));
+    }
+
+    #[test]
+    fn above_2500_ft_the_range_is_at_high_scale() {
+        let world = World::new(&Lm {
+            altitude: 2000.0,
+            ..Lm::default()
+        });
+        let range = 1997.0 / 20.38_f64.to_radians().cos() / 0.3048;
+        let radar = world.radar();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = (range / 5.395) as u16;
+        assert_eq!(radar.range, Some(count));
+        assert_eq!(radar.discretes, Some(LR_POSITION_1 | LR_LOW_SCALE));
+    }
+
+    #[test]
+    fn out_of_range_the_data_is_bad() {
+        for altitude in [5.0, 20_000.0] {
+            let world = World::new(&Lm {
+                altitude,
+                ..Lm::default()
+            });
+            let lr = world.lr();
+            assert!(!lr.range_good && !lr.velocity_good, "{altitude} m: {} ft", lr.range);
+            assert_eq!(world.radar().discretes, Some(LR_DISCRETES & !LR_POSITION_2));
+        }
+    }
+
+    #[test]
+    fn the_velocity_beams_at_position_2() {
+        // Descending at 3 m/s and moving 2 m/s along +Z: the beams tilt 6° about Y.
+        let world = World::new(&Lm {
+            velocity: [-3.0, 0.0, 2.0],
+            ..Lm::default()
+        });
+        let lr = world.lr();
+        let (s, c) = (-6.0_f64).to_radians().sin_cos();
+        let expected = [-3.0 / 0.3048, 2.0 * s / 0.3048, 2.0 * c / 0.3048];
+        for (got, want) in lr.velocity.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-9, "{:?}, expected {expected:?}", lr.velocity);
+        }
+        let radar = world.radar();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let counts = [0, 1, 2].map(|i| Some((12288.0 + expected[i] / LR_VELOCITY_FPS[i]) as u16));
+        assert_eq!(radar.velocity, counts);
+        assert!(radar.velocity[0].unwrap() > 12288, "descent counts up along X");
+    }
+
+    #[test]
+    fn the_beams_turn_with_the_lm() {
+        // Rolled 90° about X (the outer gimbal), body Y is the stable member's Z: the LR sees a
+        // drift along Z as an upright LM sees one along Y, at the same range.
+        let rolled = World::new(&Lm {
+            attitude: [90f64.to_radians(), 0.0, 0.0],
+            velocity: [-3.0, 0.0, 2.0],
+            ..Lm::default()
+        });
+        let upright = World::new(&Lm {
+            velocity: [-3.0, 2.0, 0.0],
+            ..Lm::default()
+        });
+        let (a, b) = (rolled.lr(), upright.lr());
+        assert!((a.range - b.range).abs() < 1e-9, "{a:?} {b:?}");
+        assert!(close(a.velocity, b.velocity, 1e-9), "{a:?} {b:?}");
+        // Upside down (180° about Y), the range beam points up: no range, data bad, and the
+        // radar is above the reference point.
+        let flipped = World::new(&Lm {
+            attitude: [0.0, 180f64.to_radians(), 0.0],
+            ..Lm::default()
+        });
+        let lr = flipped.lr();
+        assert!(!lr.range_good && !lr.velocity_good, "{lr:?}");
+    }
+
+    #[test]
+    fn the_antenna_moves_to_position_2_only_when_commanded() {
+        let mut world = World::new(&Lm {
+            antenna: Antenna::One,
+            ..Lm::default()
+        });
+        assert_eq!(world.radar().discretes, Some(LR_POSITION_2));
+        // At position 1 the range beam is 24° further from the vertical.
+        let tilted = world.lr().range;
+        assert!(tilted > World::new(&Lm::default()).lr().range);
+        world.step(60 * FRAME);
+        assert_eq!(world.antenna_angle, 24.0, "it stays without the command");
+        world.antenna_command(0o10000);
+        world.step(120 * FRAME);
+        assert!((world.antenna_angle - (24.0 - 2.4 * 60.0 * frame_seconds())).abs() < 1e-9);
+        let positions = |world: &World| world.radar().discretes.map(|bits| bits & (LR_POSITION_1 | LR_POSITION_2));
+        assert_eq!(positions(&world), Some(LR_POSITION_1 | LR_POSITION_2), "moving");
+        world.step(1200 * FRAME);
+        assert_eq!(world.antenna_angle, 0.0);
+        assert_eq!(
+            positions(&world),
+            Some(LR_POSITION_1),
+            "it falls meanwhile, so only the positions"
+        );
+        world.antenna_command(0);
+        world.step(1800 * FRAME);
+        assert_eq!(world.antenna_angle, 0.0, "the rope can't send it back");
+    }
+
+    #[test]
+    fn radar_commands_and_answers() {
+        let radar = Radar {
+            velocity: [Some(12288), None, Some(1)],
+            range: Some(476),
+            discretes: Some(0o40),
+        };
+        assert_eq!(radar.command(), "radar 12288 -1 1 476 40");
+        assert_eq!(Radar::default().command(), "radar -1 -1 -1 -1");
+        assert_eq!(
+            Radar::parse("range 476, velocity 12288 12300 12200, discretes 400").unwrap(),
+            Radar {
+                velocity: [Some(12288), Some(12300), Some(12200)],
+                range: Some(476),
+                discretes: Some(0o400),
+            }
+        );
+        assert!(Radar::parse("discretes 1").is_err());
+        assert!(Radar::parse("velocity 1 2").is_err());
+        assert!(Radar::parse("bearing 3").is_err());
+        assert_eq!(parse_radar_answer("Radar CH12 10000 CH13 00017 CH33 77057\n"), Some(0o10000));
+        assert_eq!(parse_radar_answer("Usage: radar VX VY VZ RANGE [BITS]\n"), None);
+        assert_eq!(Lm::parse("antenna 1").unwrap().antenna, Antenna::One);
+        assert!(Lm::parse("antenna 3").is_err());
     }
 }

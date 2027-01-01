@@ -1245,7 +1245,7 @@ job COUNTER (priority: 5) {
   records, `vec`s and `mat`s of them, since the ground can load any word (E0141). Otherwise it
   is a `var`: one writer, stores at the save, a working copy loaded from it at each entry. A read
   of one is its type's full range, whatever its writer stores. Pad vars are the first of the
-  program's erasable, at `END-UE` (0255), in declaration order, and the build report's Pad load
+  program's erasable, at `END-UE` (0270), in declaration order, and the build report's Pad load
   section (`--json`'s `pad`) gives each number's address, E-bank, scale and unit. A constant the
   ground never changes is a `const` (docs/proposals/pad-load.md).
 - **Writes are transactional.** A store to a `var` takes effect at the writer's next save (a
@@ -1718,11 +1718,12 @@ part of a program is always visible and stays small.
 - Hardware is reached only through typed runtime modules (section 18): `$imu`, `$pipa`, `$lr`
   (landing radar), `$dps` (descent engine), `$rcs` (jets), `$dsky`, `$clock`, `$lm` (switches) and `$program`.
   They wrap counters such as `THRUST`, `CDUX` and `PIPAX`, and the I/O channels. They return
-  scaled, typed values, for example `$lr::velocity_z() -> Option<Rate>`, and declare their effect
+  scaled, typed values, for example `$lr::range() -> Option<$lr::Range>`, and declare their effect
   class and cost.
-- **Radar readings arrive asynchronously.** The landing radar is sampled over RADARUPT: about 95 ms
-  for an altitude, and about 500 ms for a velocity (5 samples). `$lr::…` functions return the runtime's last sample, or `None`
-  when it's stale. They're repeatable.
+- **Radar readings arrive asynchronously.** A job asks for one beam with `$lr::request`, and
+  about 90 ms later RADARUPT brings the reading, which the runtime keeps. `$lr::range` and
+  `$lr::velocity` return it, or `None` when no reading of that kind is in or the radar said its
+  data wasn't good. They're repeatable. A restart loses a reading in flight, and the job asks again.
 - **One writer per output.** Each output has exactly one writer context in each program, as shared
   data does (section 8.3). An output is the throttle, an RCS jet channel, or a discrete. The
   compiler finds every call to an output function, and two contexts commanding the same output is
@@ -2186,8 +2187,8 @@ program P66(number: 66, abort: P66_SAFE, load_limit: 85, background: 15) { ROD_G
 
 The tests run it as it stands: `tests/programs/ex16_5.moon` with the crew's keys (V16 N60 ENTR and
 ROD clicks, checking N60 on the display and the throttle), and `tests/programs/restart/ex16_5.moon`
-with a restart at every instruction. Each adds `velocity_z`, standing in for `$lr::velocity_z`:
-the stdlib has no landing radar yet. The load check bounds `ROD_GUIDANCE`'s response to a wake at
+with a restart at every instruction. Each adds `velocity_z`, standing in for the landing radar
+(`$lr`, which `examples/landing_radar.moon` shows). The load check bounds `ROD_GUIDANCE`'s response to a wake at
 about 150 ms and to its start at about 220 ms, within the 250 ms deadline: each release counts the
 radar task's runs, T4RUPT, the 15% background and the DSKY job's run going on to its next switch
 point, and the start, whose release is P66's select, the select's walk besides. Below the DSKY
@@ -2420,7 +2421,7 @@ Each decision is reflected in the sections given.
    difference from the last command, so it doesn't depend on the accelerometer data. Luminary
    instead sends commanded minus *measured* thrust each pass, which also corrects for the
    engine's lag. A program that wants that can compute it itself.
-2. **Landing radar in tests** gets a fifth yaAGC patch (architecture.md 11.4), by phase 9.
+2. **Landing radar in tests** is yaAGC patch 0028 (architecture.md 11.4).
 
 Nothing is open now but 17.3.
 
@@ -2450,7 +2451,9 @@ with `commit` (6.4).
 | `$dsky::refresh()` | repeatable | update the current display |
 | `$dsky::flash(verb: int, noun: Noun) -> Key` | (open: 9.4) | flash and wait |
 | `$pipa::read() -> Reading` | repeatable | the PIPA counters, unzeroed, and the time, read together: `{ x, y, z: int, at: time }` |
-| `$lr::velocity_z() -> Option<Rate>` | repeatable | the last landing radar sample, or `None` if stale |
+| `$lr::request(beam: Beam) -> bool` | output | ask the landing radar for one beam's reading; false while one is in flight |
+| `$lr::range() -> Option<Range>`, `$lr::velocity() -> Option<Velocity>` | repeatable | the last reading of that kind, with its time, CDUs and antenna position, or `None` |
+| `$lr::antenna() -> Option<Antenna>`, `$lr::move_antenna(to: Antenna)` | repeatable, output | the antenna's position from ch33, and the command to move it (ch12 bit 13) |
 | `$lm::rod_clicks() -> int` | repeatable | the running total of ROD switch clicks, +1 or −1 each, which MARKRUPT counts; wraps |
 | `$lm::att_hold() -> bool` | repeatable | the mode control switch is in ATT HOLD (channel 31 bit 13 clear) |
 | `$dps::set_thrust(value: Thrust)` | repeatable | the throttle command, absolute, 0 to 43 400 N. The runtime journals it and sends the change (section 13). |

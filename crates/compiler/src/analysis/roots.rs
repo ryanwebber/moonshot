@@ -76,6 +76,11 @@ pub enum Output {
     Thrust,
     /// The RCS jets: `SETJETS`, held by channels 5 and 6 alone.
     Jets,
+    /// The landing radar's requests: `LRREQ`, which nothing latches (a restart loses a reading in
+    /// flight, and the rerun asks again).
+    Radar,
+    /// The landing radar antenna's position: `LRMOVE`, journaled in `LRPOSJ`.
+    LrAntenna,
 }
 
 impl Output {
@@ -86,6 +91,8 @@ impl Output {
             Symbol::Engineon | Symbol::Enginoff => Some(Output::Engine),
             Symbol::Setthrst => Some(Output::Thrust),
             Symbol::Setjets => Some(Output::Jets),
+            Symbol::Lrreq => Some(Output::Radar),
+            Symbol::Lrmove => Some(Output::LrAntenna),
             _ => None,
         }
     }
@@ -109,6 +116,8 @@ impl Output {
             Output::Engine => "the engine (`$dps::engine_on` and `engine_off`)",
             Output::Thrust => "the throttle (`$dps::set_thrust`)",
             Output::Jets => "the RCS jets (`$rcs::fire` and `off`)",
+            Output::Radar => "the landing radar's requests (`$lr::request`)",
+            Output::LrAntenna => "the landing radar antenna (`$lr::move_antenna`)",
         }
     }
 }

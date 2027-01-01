@@ -15,6 +15,11 @@ sub ones(raw: Angle) -> Angle {
     return raw;
 }
 
+// Three CDU words as read, two's complement, as `Cdus`: for a reading the runtime kept ($lr).
+sub from_counts(x: Angle, y: Angle, z: Angle) -> Cdus {
+    return Cdus { x: ones(raw: x), y: ones(raw: y), z: ones(raw: z) };
+}
+
 sub cdus() -> Cdus {
     var x: Angle = 0.0rev;
     var y: Angle = 0.0rev;
@@ -27,7 +32,7 @@ sub cdus() -> Cdus {
     @asm(effect: repeatable) CA CDUZ;
     @asm(effect: repeatable) TS (z);
     @asm(effect: repeatable) RELINT;
-    return Cdus { x: ones(raw: x), y: ones(raw: y), z: ones(raw: z) };
+    return from_counts(x: x, y: y, z: z);
 }
 
 // `cdus` for a task (Luminary's DAP reads CDUX/Y/Z the same way): a task runs with interrupts

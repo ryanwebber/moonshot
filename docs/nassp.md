@@ -167,7 +167,7 @@ with a world turns on (`crates/harness/src/world.rs`, a program's `// world:` he
 | T5RUPT | engine | the program's T5 task (`timer: Timer::T5`), through T5ADR (`runtime/adapted/t5disp.agc`) |
 | T6RUPT | engine, when ch13 bit 15 is set | stub (DOT6RUPT only resumes) |
 | KEYRUPT1/2 | `SetInputChannel` on ch15/16 | DSKY keys; ROD and marks (MARKRUPT) |
-| RADARUPT | engine: about 90 ms after ch13 bit 4 is set (RadarGateCounter on TIME5 ticks reaches 9), clears bit 4, puts the reading in RNRAD | stub (RADAREAD only resumes) |
+| RADARUPT | engine: about 90 ms after ch13 bit 4 is set (RadarGateCounter on TIME5 ticks reaches 9), clears bit 4, puts the reading in RNRAD | RADAREAD keeps the reading, with the clock, the CDUs and ch33, for `$lr` (`runtime/hardware.agc`) |
 | DOWNRUPT | `LM_PCM::generate_stream_hbr`, 50 a second (`lm_telecom.cpp:813`); the engine's own is commented out | stub; fine |
 | UPRUPT | uplink socket | stub |
 
@@ -184,6 +184,10 @@ Both yaAGCs model the Night Watchman, Rupt Lock and TC trap. [V]
   - X: 12288 − v/0.643966;
   - Y: 12288 + v/1.211975;
   - Z: 12288 + v/0.866807 (v in ft/s).
+- The harness models them: patch 0028 raises RADARUPT as NASSP's engine does, and its world
+  (`crates/harness/src/world.rs`, `World::radar`) gives the LR's counts and ch33 discretes from
+  `LEM_LR::Timestep`'s beams over a flat Moon, a frame at a time. The rope can't drive the
+  antenna back to position 1: NASSP's LDG ANT switch in AUTO only moves it to 2. [V the test]
 
 **Jets are frame-sampled.** NASSP looks at ch5/6 once a frame and applies a 13 ms minimum impulse.
 A jet the rope turns on and off within one AGC burst (about 16 ms at 60 fps) is never fired. Luminary's
@@ -232,7 +236,7 @@ adds gap 5.
 | 1a | **Minimal DAP**: attitude hold and rate damping on T5 (100 ms) from the CDUs; a phase-plane jet law; fixed jet selection by axis (the U/D/F/A/L/R quads, pitch/roll and yaw); attitude commands from guidance. Firings last whole 100 ms cycles, so no T6 and no RHC. Needs CDU-to-body maths (6a's vectors, sin/cos). Done (10c10): the DAP is program code, a T5 task in examples/p66.moon that both programs list, reading the CDUs with `$imu::task_cdus`; tests/programs/dap_hold.moon and restart::dap test it. | program + stdlib (`$rcs`, `$imu`) | 5-7 | yes |
 | 1b | **Rest of the DAP**: T6 one-shot for firings shorter than a cycle (a runtime T6 facility; DOT6RUPT is a stub today), RHC rate command in ATT HOLD, failed pairs from ch32, GTS trim (below). | runtime + stdlib | 4-6 | GTS only |
 | 2 | **SERVICER on real PIPAs**: READACCS every 2 s with PIPA bias and scale compensation; average-G integration with lunar gravity in a REFSMMAT frame; the state vector as dp vectors; LR incorporation (weighting, the update tests). p66's SERVICER job is the skeleton. Done but LR (10c11): examples/servicer.moon reads the PIPAs every 2 s, compensates PBIAS and PIPASCF from the pad, and integrates average-G about a round Moon in REFSMMAT's stable-member axes from the pad state vector, in dp vectors; flown for 2 min in a world with PIPA bias and scale errors and central gravity, within 12 m and 0.15 m/s (`expect-world: position … velocity … at …`). LR incorporation is 10c12. | stdlib + program | 5-6 | yes |
-| 3 | **Landing radar**: a `$lr` module (select, activity, read RNRAD on RADARUPT, data-good from ch33, antenna position, low scale); a RADARUPT handler in the runtime; a yaAGC patch for the harness that generates RADARUPT and RNRAD as NASSP does. | stdlib + runtime + tool | 3-4 | yes |
+| 3 | **Landing radar**: a `$lr` module (select, activity, read RNRAD on RADARUPT, data-good from ch33, antenna position, low scale); a RADARUPT handler in the runtime; a yaAGC patch for the harness that generates RADARUPT and RNRAD as NASSP does. Done (10c7): patch 0028, `World::radar`, RADAREAD and `$lr` (`examples/landing_radar.moon`). | stdlib + runtime + tool | 3-4 | yes |
 | 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. New language surface, so a short proposal first (speed rule 2). | lang | proposal + 2-3 | yes |
 | 5 | **Descent guidance, PDI to low gate**: a simpler law than Luminary's quartic is fine. For example, an explicit two-target law (braking to a high gate state, then approach to a low gate a few hundred feet above the site), re-solved each SERVICER pass, with throttle-up from the fixed throttle point and attitude commands to the DAP. No LPD redesignation. Show at least N63-style altitude and rate on the DSKY. | program (+ stdlib) | 4-6 | no |
 | 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no `$tests`, no CHECK job, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
@@ -263,7 +267,7 @@ than it] So P66's two minutes cost 2-6 kg of RCS propellant without T6 or GTS, o
 the LM carries. [I] The DAP's run takes 33 ms of its 100 ms, all of it with interrupts off, and
 is the program's longest inhibited stretch. [V, the load report]
 
-**Known costs that may bite** (from 9a's list): erasable (595 words, E0818), fixed memory 3-4× Luminary
+**Known costs that may bite** (from 9a's list): erasable (584 words, E0818), fixed memory 3-4× Luminary
 before 8d, and select's INHINT (5b-sel). A select now steps its rows with interrupts on between
 steps, so a T5 task waits for at most one interrupts-off stretch (under 28.9 ms, by the Rupt Lock check) or
 one other handler's run: 10c8 measured its worst lateness at 2.5 ms over 9 selects, against
@@ -391,9 +395,9 @@ What holds today [V]:
   test checks the LM's end state with `expect-world:`.
 
 What breaks it today:
-1. **The harness's yaAGC differs from NASSP's.** It has no RADARUPT generation, and drains THRUST and
-   ALTM only in a run with a world (p66 has one). [V] A rope tuned to the one may
-   misbehave on the other. Fix: gap 7, and gap 3's patch.
+1. **The harness's yaAGC differs from NASSP's.** It drains THRUST and ALTM only in a run with a world (p66
+   has one). [V] A rope tuned to the one may misbehave on the other. Fix: gap 7. (RADARUPT
+   matches: patch 0028.)
 2. **Test scaffolding in the program.** `$tests` words and the CHECK job are only emitted when used,
    but p66 uses them. A program whose jobs all end spins in EXIT (`CA NEWJOB; TCF EXIT`), which is fine
    on yaAGC and in NASSP, but gives no DSKY sign. [V] Fix: gap 6.

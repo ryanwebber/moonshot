@@ -637,6 +637,18 @@ fn scenarios(g: &mut Gen) {
             g.call(symbol, variant, &[], &[]);
         }
     }
+    // The radar: a request asked, then one refused while it's in flight, then channel 13's bits
+    // 1-4 cleared so that no RADARUPT comes. LRANT reads channel 33.
+    g.op("CAF", "LOW4");
+    g.call(Symbol::Lrreq, "asked", &[], &[]);
+    g.op("CAF", "LOW4");
+    g.call(Symbol::Lrreq, "refused", &[], &[]);
+    g.op("CS", "LOW4");
+    g.op("EXTEND", "");
+    g.op("WAND", "CHAN13");
+    g.call(Symbol::Lrant, "", &[], &[]);
+    g.op("CAF", "BIT13");
+    g.call(Symbol::Lrmove, "", &[], &[]);
     for (variant, value) in [
         ("+ +", (5, 7)),
         ("+ -", (5, -7)),

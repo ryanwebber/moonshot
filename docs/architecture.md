@@ -949,10 +949,20 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   injects and a T3 task, rewound against fresh at GOJAMs at, beside and between checkpoints. A
   static a checkpoint missed shows there: leaving out `TimerCycles` fails it. The whole
   `MOONSHOT_SWEEP=full` went from 353 s to 229 s under the lease (load 16 to 29).
+- `0028-radarupt.patch`: RADARUPT, as NASSP's yaAGC raises it. While channel 13 bit 4 (radar
+  activity) is set, each TIME5 tick counts a radar gate counter; at 9, about 90 ms after the bit
+  was set, yaAGC zeroes the counter, clears the bit, loads RNRAD with the landing radar's reading
+  for the select in bits 1-3 and requests RADARUPT. A GOJAM clears channel 13 but not the
+  counter, as in NASSP. `radar VX VY VZ RANGE [BITS]` sets the readings (RNRAD counts for
+  selects 4-7, -1 for none, which leaves RNRAD) and channel 33's LR discretes (bits 5-9), and
+  answers with channels 12, 13 and 33; the harness sends one a frame from its world
+  (`World::radar`), or once from a test's `// radar:` line. The debugger kept five words of a
+  command line, one fewer than `radar` with BITS; it keeps six. `tests/agc/radar.agc` makes
+  three requests and records each RADARUPT's RNRAD and channels.
 - `0029-world-cdus-and-jets.patch`: the rest of the world's frame. `world DX,DY,DZ CX,CY,CZ`
   also writes CX-CZ (octal) straight into CDUX-Z before the PIPA pulses, as NASSP's IMU writes its
   gimbal angles, and its answer adds the RCS jet channels 5 and 6. Commas, not spaces: the
-  debugger keeps only the first five words of a command.
+  debugger keeps only the first six words of a command.
 - `0030-fast-runs.patch`: a sweep run was mostly kernel time, not simulation: it created and
   wrote an I/O log file, reparsed the mark file, and polled ten listening sockets at every
   debugger command, and with a few dozen yaAGCs at once the file system serialised them, so more

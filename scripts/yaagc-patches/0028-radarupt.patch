@@ -1,0 +1,219 @@
+yaAGC: RADARUPT as NASSP's yaAGC makes it, and `radar` for what the radar answers.
+
+Upstream never raises RADARUPT. NASSP's yaAGC counts TIME5 ticks in a
+radar gate counter while channel 13 bit 4 (radar activity) is set, and at
+the 9th, just before the next TIME5 tick (about 90 ms after the bit was
+set), zeroes the counter, clears bit 4, has the LM load RNRAD with the
+reading for the select in channel 13 bits 1-3 and requests RADARUPT. This
+does the same. A GOJAM clears channel 13 and the pending RADARUPT but not
+the counter, as in NASSP; power-on and `reset` zero it.
+
+`radar VX VY VZ RANGE [BITS]` is what the LM's landing radar answers:
+the RNRAD counts (decimal) for the LR selects 4 (velocity X), 5 (Y), 6
+(Z) and 7 (range), -1 for none, which leaves RNRAD as it was (so do the
+rendezvous radar's selects); BITS (octal), if given, are the new channel
+33 bits 5-9 (LR data good, antenna positions 1 and 2, velocity good,
+range low scale, all inverted), the other bits kept. The answer is
+`Radar CH12 C CH13 C CH33 C` (octal). The harness sends one a frame from
+its world (crates/harness/src/world.rs), or once with a test's fixed
+reading. Reset forgets the counts; a checkpoint (patch 0027) keeps them.
+Written from NASSP's behaviour (docs/nassp.md section 2), not its code.
+The debugger kept only the first five words of a command line, and
+`radar` with BITS has six: it keeps six now.
+
+diff --git a/yaAGC/agc_debugger.c b/yaAGC/agc_debugger.c
+index 727cdd3..b60f562 100644
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -93,7 +93,7 @@ int NumFromFiles = 1;
+ #define INT_RADAR  9
+ #define INT_JOYSTK 10
+ 
+-static char s1[129], s2[129], s3[129], s4[129], s5[129];
++static char s1[129], s2[129], s3[129], s4[129], s5[129], s6[129];	// moonshot: s6 for radar
+ static int BreakPending = 0;
+ uint64_t DbgStopCycle = 0;	// moonshot: see `until-cycle`
+ static int StoppedAtInstruction = 0;	// moonshot: see `at-cycle`
+@@ -318,7 +318,7 @@ DbgNormalizeCmdString (char *s)
+ 
+   /* Normalize the strings by getting rid of leading, trailing
+    or duplicated spaces. */
+-  i = sscanf (s, "%s%s%s%s%s", s1, s2, s3, s4, s5);
++  i = sscanf (s, "%s%s%s%s%s%s", s1, s2, s3, s4, s5, s6);
+   if (i == 1)
+     strcpy (s, s1);
+   else if (i == 2)
+@@ -329,6 +329,8 @@ DbgNormalizeCmdString (char *s)
+     sprintf (s, "%s %s %s %s", s1, s2, s3, s4);
+   else if (i == 5)
+     sprintf (s, "%s %s %s %s %s", s1, s2, s3, s4, s5);
++  else if (i == 6)	// moonshot: radar VX VY VZ RANGE BITS
++    sprintf (s, "%s %s %s %s %s %s", s1, s2, s3, s4, s5, s6);
+   else
+     s[0] = 0;
+ 
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+index 865b1fd..010ae30 100644
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -544,6 +544,10 @@ static uint64_t IsrStart, IsrStolenStart;
+ int DrainOn = 0;
+ int DrainedThrust = 0, DrainedAltm = 0;
+ 
++// moonshot: what the radar answers (`radar`, reset clears it): RNRAD's count for each select
++// (channel 13 bits 1-3), or -1 for none, which leaves RNRAD as it was.
++int RadarCount[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
++
+ // Sends the whole of the counter at Address out on Channel and zeroes it, if channel 14's
+ // DriveBit is set and it holds anything: it logs the value, ones' complement as it was, and
+ // adds it to *Sum as a signed number.
+@@ -2289,6 +2293,10 @@ agc_engine (agc_t * State)
+ 	      State->ExtraDelay++;
+ 	      if (CounterPINC (&c(RegTIME5)))
+ 	        State->InterruptRequests[2] = 1;
++	      // moonshot: as NASSP, the radar gate counter counts TIME5 ticks while the
++	      // radar activity bit (channel 13 bit 4) is set.
++	      if (State->InputChannel[013] & 010)
++	        State->RadarGateCounter++;
+ 	    }
+           // TIME4 is the same as TIME3, but 7.5ms out of phase
+           if (010 == (037 & State->InputChannel[ChanSCALER1]))
+@@ -2332,6 +2340,22 @@ agc_engine (agc_t * State)
+               State->Trap32 = 0;
+               State->InterruptRequests[10] = 1;
+             }
++
++          // moonshot: a radar cycle ends as NASSP's does, at the 9th gate count, just
++          // before the next TIME5 tick (about 90 ms after the activity bit was set): the
++          // counter goes back to 0, the activity bit is cleared, RNRAD gets the reading
++          // for the select in channel 13 bits 1-3 (if `radar` gave one) and RADARUPT is
++          // requested.
++          if (State->RadarGateCounter == 9 && 036 == (037 & State->InputChannel[ChanSCALER1]))
++            {
++              int Count = RadarCount[State->InputChannel[013] & 07];
++
++              State->RadarGateCounter = 0;
++              State->InputChannel[013] &= ~010;
++              if (Count >= 0)
++                State->Erasable[0][RegRNRAD] = Count & 077777;
++              State->InterruptRequests[9] = 1;
++            }
+         }
+ 
+ 
+@@ -3651,6 +3675,7 @@ typedef struct
+   int IsrOpen;
+   uint64_t IsrStart, IsrStolenStart;
+   int DrainedThrust, DrainedAltm;
++  int RadarCount[8];
+ } Checkpoint_t;
+ 
+ static Checkpoint_t *Checkpoints[AGC_CHECKPOINTS];
+@@ -3680,6 +3705,7 @@ agc_checkpoint (const agc_t * State, int Slot)
+   c->IsrOpen = IsrOpen;
+   c->IsrStart = IsrStart, c->IsrStolenStart = IsrStolenStart;
+   c->DrainedThrust = DrainedThrust, c->DrainedAltm = DrainedAltm;
++  memcpy (c->RadarCount, RadarCount, sizeof (RadarCount));
+   return (1);
+ }
+ 
+@@ -3704,5 +3730,6 @@ agc_rewind (agc_t * State, int Slot)
+   IsrOpen = c->IsrOpen;
+   IsrStart = c->IsrStart, IsrStolenStart = c->IsrStolenStart;
+   DrainedThrust = c->DrainedThrust, DrainedAltm = c->DrainedAltm;
++  memcpy (RadarCount, c->RadarCount, sizeof (RadarCount));
+   return (1);
+ }
+diff --git a/yaAGC/agc_engine.h b/yaAGC/agc_engine.h
+index 1fb7d9e..bb5959d 100644
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -394,6 +394,7 @@ typedef struct
+   unsigned Trap31A:1;           // Enable flag for Trap 31A
+   unsigned Trap31B:1;           // Enable flag for Trap 31B
+   unsigned Trap32:1;            // Enable flag for Trap 32
++  unsigned RadarGateCounter:4;  // moonshot: TIME5 ticks with ch13 bit 4 set, as NASSP counts them
+   uint32_t WarningFilter;       // Current voltage of the AGC warning filter
+   uint64_t /*unsigned long long */ DownruptTime;	// Time when next DOWNRUPT occurs.
+   int Downlink;
+@@ -556,6 +557,7 @@ extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments
+ extern uint16_t MarkTable[0200000]; /* moonshot: marks, see `mark-file` */
+ extern int MarksOn, MarkWord;
+ extern int DrainOn, DrainedThrust, DrainedAltm;	/* moonshot: `drain`, `world` */
++extern int RadarCount[8];	/* moonshot: `radar`, RNRAD for each select */
+ extern uint64_t StolenCycles, IsrCycles;
+ int agc_engine_init (agc_t * State, const char *RomImage,
+ 		     const char *CoreDump, int AllOrErasable);
+diff --git a/yaAGC/agc_engine_init.c b/yaAGC/agc_engine_init.c
+index 4c99f4c..c749dbb 100644
+--- a/yaAGC/agc_engine_init.c
++++ b/yaAGC/agc_engine_init.c
+@@ -310,6 +310,7 @@ agc_engine_init (agc_t * State, const char *RomImage, const char *CoreDump,
+   State->Trap31A = 0;
+   State->Trap31B = 0;
+   State->Trap32 = 0;
++  State->RadarGateCounter = 0;
+ 
+   if (initializeSunburst37)
+     {
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index b238299..1b64e20 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2398,6 +2398,8 @@ GdbmiHandleReset (int i)
+   DrainOn = 0;	// moonshot: so is the drain, and what it drained
+   DrainedThrust = 0;
+   DrainedAltm = 0;
++  for (int Select = 0; Select < 8; Select++)	// moonshot: and what the radar answers
++    RadarCount[Select] = -1;
+   MarkWord = -1;
+   memset (MarkTable, 0, sizeof (MarkTable));
+   printf ("Reset.\n");
+@@ -2552,10 +2554,38 @@ GdbmiHandleWorld (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: radar C4 C5 C6 C7 [BITS]. What the landing radar answers, as NASSP's LM_LR gives
++ * it: the RNRAD count (decimal) the next RADARUPT loads for each LR select in channel 13 bits
++ * 1-3, 4 velocity X, 5 Y, 6 Z and 7 range; -1 leaves RNRAD as it was. BITS (octal), if given,
++ * are the new channel 33 bits 5-9 (LR data good, antenna positions 1 and 2, velocity good,
++ * range low scale, all inverted); the others stay. The answer is `Radar CH12 C CH13 C CH33 C`
++ * (octal), for the antenna's position command.
++ */
++static GdbmiResult
++GdbmiHandleRadar (int i)
++{
++  int Counts[4], Bits, n;
++
++  n = sscanf (s + i, "%d %d %d %d %o", &Counts[0], &Counts[1], &Counts[2], &Counts[3], &Bits);
++  if (n < 4)
++    {
++      printf ("Usage: radar VX VY VZ RANGE [CH33-BITS] (RNRAD counts, -1 for none).\n");
++      return (GdbmiCmdDone);
++    }
++  for (int Select = 4; Select < 8; Select++)
++    RadarCount[Select] = Counts[Select - 4];
++  if (n == 5)
++    State->InputChannel[033] = (State->InputChannel[033] & ~0760) | (Bits & 0760);
++  printf ("Radar CH12 %05o CH13 %05o CH33 %05o\n", State->InputChannel[012] & 077777,
++	  State->InputChannel[013] & 077777, State->InputChannel[033] & 077777);
++  return (GdbmiCmdDone);
++}
++
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[48] =
++GdbmiCommands_t GdbmiConsoleRootCommands[49] =
+   {
+     { "AT-CYCLE ", GdbmiHandleAtCycle },
+     { "CHECKPOINT-EVERY ", GdbmiHandleCheckpointEvery },
+@@ -2573,6 +2603,7 @@ GdbmiCommands_t GdbmiConsoleRootCommands[48] =
+     { "MARKS ", GdbmiHandleMarks },
+     { "DRAIN ", GdbmiHandleDrain },
+     { "WORLD ", GdbmiHandleWorld },
++    { "RADAR ", GdbmiHandleRadar },
+     { "SET ", GdbmiHandleSet },
+     { "START", GdbmiHandleStart },
+     { "SHOW", GdbmiHandleShow },

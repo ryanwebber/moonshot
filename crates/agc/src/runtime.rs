@@ -62,6 +62,24 @@ pub enum Symbol {
     Rodcount,
     /// The throttle counter, which yaAGC drains only in a harness world (`harness::world`).
     Thrust,
+    /// The landing radar (`$lr`, runtime/hardware.agc): `LRREQ` asks for the beam whose select
+    /// code, with the activity bit, is in A, under `INHINT`, and returns +0 if a reading is in
+    /// flight; `LRANT` returns channel 33 now, whose bits 6 and 7 `$lr` reads the antenna's position from; `LRMOVE` commands it,
+    /// +0 or `BIT13` in A, under `INHINT`.
+    Lrreq,
+    Lrant,
+    Lrmove,
+    /// The last reading RADAREAD stored: `LRSTAT` 1 when one is in, +0 none; channel 33 at the
+    /// request; the reading's count, select code, channel 33, clock and CDUs.
+    Lrstat,
+    Lrreq33,
+    Lrcount,
+    Lrsel,
+    Lr33,
+    Lrtime,
+    Lrcdux,
+    Lrcduy,
+    Lrcduz,
     /// The journaled save, `$runtime::save`, which runs a save routine (docs/runtime.md, the
     /// scheduler).
     Save,
@@ -174,7 +192,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 69] = [
+    pub const ALL: [Symbol; 81] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -200,6 +218,18 @@ impl Symbol {
         Symbol::Pipaz,
         Symbol::Rodcount,
         Symbol::Thrust,
+        Symbol::Lrreq,
+        Symbol::Lrant,
+        Symbol::Lrmove,
+        Symbol::Lrstat,
+        Symbol::Lrcount,
+        Symbol::Lrsel,
+        Symbol::Lrreq33,
+        Symbol::Lr33,
+        Symbol::Lrtime,
+        Symbol::Lrcdux,
+        Symbol::Lrcduy,
+        Symbol::Lrcduz,
         Symbol::Save,
         Symbol::Swreturn,
         Symbol::Ownword,
@@ -275,6 +305,18 @@ impl Symbol {
             Symbol::Pipaz => "PIPAZ",
             Symbol::Rodcount => "RODCOUNT",
             Symbol::Thrust => "THRUST",
+            Symbol::Lrreq => "LRREQ",
+            Symbol::Lrant => "LRANT",
+            Symbol::Lrmove => "LRMOVE",
+            Symbol::Lrstat => "LRSTAT",
+            Symbol::Lrcount => "LRCOUNT",
+            Symbol::Lrsel => "LRSEL",
+            Symbol::Lrreq33 => "LRREQ33",
+            Symbol::Lr33 => "LR33",
+            Symbol::Lrtime => "LRTIME",
+            Symbol::Lrcdux => "LRCDUX",
+            Symbol::Lrcduy => "LRCDUY",
+            Symbol::Lrcduz => "LRCDUZ",
             Symbol::Save => "SAVE",
             Symbol::Swreturn => "SWRETURN",
             Symbol::Ownword => "OWNWORD",
@@ -359,6 +401,15 @@ impl Symbol {
             | Symbol::Pipaz
             | Symbol::Rodcount
             | Symbol::Thrust
+            | Symbol::Lrstat
+            | Symbol::Lrcount
+            | Symbol::Lrsel
+            | Symbol::Lrreq33
+            | Symbol::Lr33
+            | Symbol::Lrtime
+            | Symbol::Lrcdux
+            | Symbol::Lrcduy
+            | Symbol::Lrcduz
             | Symbol::Pinarg
             | Symbol::Pinval => SymbolKind::Erasable,
             _ => SymbolKind::Code,
@@ -398,7 +449,7 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
-pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o255..0o1400;
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o270..0o1400;
 
 /// The switched erasable banks a program's workspaces can go in (proposal memory, 4.6): each
 /// bank, the yaYUL address of the first of its words the program has, and how many it has. That
@@ -426,7 +477,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 701, 960, 888, 1017];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 758, 960, 901, 1020];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.

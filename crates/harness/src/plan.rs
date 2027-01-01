@@ -68,6 +68,11 @@
 //!   that distance of the world's position or velocity. `at TESTW6 cs` says when the estimate
 //!   is for, in the rope's centiseconds: the world's state then, between its frames, rather
 //!   than at the end (where the rope has run on since it wrote the words).
+//! - `// radar: range 476, velocity 12288 12288 12288, discretes 0`: what the landing radar
+//!   answers the whole run, for a test with no world (a world's radar answers from its model):
+//!   the RNRAD count each RADARUPT loads for the range and the three velocity selects, and
+//!   channel 33's LR bits 5-9 as the AGC reads them (octal; 0 is all good), as
+//!   [`Radar::parse`] reads them. Each clause is optional. It goes with any expectation of a run.
 //! - `// expect-channel: CHANNEL MASK VALUE`, all octal: when the run ends, the last write to the
 //!   output channel `CHANNEL`, masked with `MASK`, is `VALUE` (+0 if nothing wrote it), as
 //!   `11 30000 20000` for the engine off. Repeat the line for more channels or bits. It goes
@@ -91,7 +96,7 @@ use agc::runtime::{FAILREG_WORDS, TEST_END_WORDS, TestEnd};
 use crate::{
     dsky::{self, CHANNEL_LIGHTS, Field, Key, lamp_names, names, parse_keys, parse_lamps, parse_names},
     oracle::{Action, Observation, Script, When, cycles},
-    world::{self, Frame, Lm},
+    world::{self, Frame, Lm, Radar},
 };
 
 pub const BLESS_ENV: &str = "MOONSHOT_BLESS";
@@ -193,6 +198,8 @@ pub struct TestPlan {
     pub world_end: Option<WorldBounds>,
     /// Its `world:` lines: the LM the run starts with.
     pub world: Option<Lm>,
+    /// Its `radar:` line: what the landing radar answers.
+    pub radar: Option<Radar>,
     /// Its `pad:` lines: a pad var's name and the value the ground loads, as source.
     pub pad: Vec<(String, String)>,
     /// Its `max-time:` line: the AGC seconds a run to `EXIT` may take.
@@ -584,6 +591,7 @@ impl TestPlan {
         let mut channels = Vec::new();
         let mut world: Option<String> = None;
         let mut world_end: Option<WorldBounds> = None;
+        let mut radar = None;
         let mut pad = Vec::new();
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
@@ -631,6 +639,11 @@ impl TestPlan {
                     Some(clauses) => format!("{clauses}, {}", rest.trim()),
                     None => rest.trim().to_string(),
                 });
+            } else if let Some(rest) = line.strip_prefix("radar:") {
+                if radar.is_some() {
+                    return Err("one `radar:` line at most".into());
+                }
+                radar = Some(Radar::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-timing:") {
                 for code in rest.split_whitespace() {
                     if !TIMING_NOTES.contains(&code) {
@@ -680,8 +693,11 @@ impl TestPlan {
             .map(|clauses| Lm::parse(&clauses))
             .transpose()
             .map_err(|e| format!("bad `world:`: {e}"))?;
-        if world.is_some() && matches!(expectation, Expectation::Errors(_)) {
-            return Err("`world:` needs a program that runs".into());
+        if (world.is_some() || radar.is_some()) && matches!(expectation, Expectation::Errors(_)) {
+            return Err("`world:` and `radar:` need a program that runs".into());
+        }
+        if world.is_some() && radar.is_some() {
+            return Err("a `world:` has its own radar: `radar:` is for a test without one".into());
         }
         if world_end.is_some() && world.is_none() {
             return Err("`expect-world:` needs a `world:`".into());
@@ -707,6 +723,7 @@ impl TestPlan {
             timing,
             world,
             world_end,
+            radar,
             pad,
             max_seconds,
         })
@@ -747,6 +764,10 @@ impl TestPlan {
             None => script,
         };
         let script = self.world_end.iter().flat_map(WorldBounds::words).fold(script, Script::read);
+        let script = match self.radar {
+            Some(radar) => script.with_radar(radar),
+            None => script,
+        };
         let script = self
             .inputs
             .iter()
@@ -1129,6 +1150,23 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_radar_line() {
+        let p = plan("// radar: range 476, velocity 12288 12289 12290, discretes 20\n").unwrap();
+        let radar = p.radar.unwrap();
+        assert_eq!(radar.range, Some(476));
+        assert_eq!(radar.velocity, [Some(12288), Some(12289), Some(12290)]);
+        assert_eq!(radar.discretes, Some(0o20));
+        assert_eq!(radar.command(), "radar 12288 12289 12290 476 20");
+        assert_eq!(p.script().unwrap().radar, Some(radar));
+        assert_eq!(Radar::parse("range 5").unwrap().command(), "radar -1 -1 -1 5");
+        assert!(plan("// radar: discretes 1\n").is_err(), "bit 1 isn't the radar's");
+        assert!(plan("// radar: velocity 1 2\n").is_err());
+        assert!(plan("// radar: range 1\n// radar: range 2\n").is_err());
+        assert!(plan("// radar: range 1\n// world: altitude 10m\n").is_err());
+        assert!(plan("// radar: range 1\n// expect-error: nope\n").is_err());
+    }
+
+    #[test]
     fn parses_world_lines_which_add_up() {
         let p = plan("// world: altitude 100m\n// world: mass 6500kg, disarmed\n").unwrap();
         let lm = p.world.clone().unwrap();
@@ -1178,6 +1216,8 @@ mod tests {
             rate: [0.0; 3],
             mass: 7000.0,
             volts: 0.0,
+            radar: Radar::default(),
+            lr: crate::world::Lr::default(),
         };
         // The last frame counts.
         run.world = vec![frame(92.0, -1.7), frame(96.0, -1.0)];
@@ -1222,6 +1262,8 @@ mod tests {
             rate: [0.0; 3],
             mass: 7000.0,
             volts: 0.0,
+            radar: Radar::default(),
+            lr: crate::world::Lr::default(),
         };
         let mut run = Observation {
             exit: Some(100),
@@ -1309,6 +1351,8 @@ mod tests {
             mass: 7000.0,
             volts: 0.0,
             jet_time: 0.0,
+            radar: Radar::default(),
+            lr: crate::world::Lr::default(),
         };
         let run = |words: [i16; 6]| Observation {
             exit: Some(100),
