@@ -627,3 +627,30 @@ fn a_switched_word_another_context_names_is_refused() {
     });
     assert_refused(refused, "from another context");
 }
+
+// `f` copies `R` into its workspace (`s3`, 18 words) and `v` into its scratch (6 words), and
+// `MXV` reads every word of the copy.
+const MAT_VAR_IN_SUB: &str = "
+var R: mat<dp<B1>> = [[0.0, 0.5, 0.0], [-0.5, 0.0, 0.0], [0.0, 0.0, 0.5]];
+
+sub f(v: vec<dp<B24, m>>) -> vec<dp<B24, m>> {
+    return saturate(R * v);
+}
+
+state main () {
+    let s = f(v: [1.0m, 2.0m, 3.0m]);
+    done;
+}
+";
+
+#[test]
+fn an_interpretive_op_reads_every_word_at_its_address() {
+    let c = compiled(MAT_VAR_IN_SUB);
+    check(c.lir().unwrap(), c.frames().unwrap()).unwrap();
+    // The scratch onto the copy's last row: writing `v` there clobbers words only `MXV` reads.
+    let mut frames = c.frames().unwrap().clone();
+    let f = instance(&c, "f");
+    let to = frames.workspaces[f].offset(slot(3)) + 12;
+    frames.workspaces[f].move_part(FrameSlot::Scratch, to);
+    assert_refused(check(c.lir().unwrap(), &frames), "i0.s3+12");
+}

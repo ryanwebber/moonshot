@@ -517,22 +517,21 @@ fn effects(lir: &Lir, owners: &Owners, node: &mut Node, errors: &mut Vec<VerifyE
             node.writes.push(Q);
         }
         (Op::Tc, Operand::Runtime(Symbol::Intpret)) => {
-            // The region after it: each op reads its operand's pair, each store writes its own.
-            // The job can give way between any two ops, so the call is a yield too.
+            // The region after it: each op reads the words at its operand (a `dp`'s, a
+            // vector's or a `mat`'s), each store writes its own. The job can give way between
+            // any two ops, so the call is a yield too.
             node.writes.extend([A, L, Q]);
             node.yields = true;
             let Some(Item::Interp(region)) = lir.instances[instance].items.get(node.item + 1) else {
                 unreachable!("the LIR verifier puts a region after each `TC INTPRET`")
             };
             for i in &region.ops {
-                let Some(x) = i.operand() else { continue };
-                let [w, w2] = owners.of(Op::Dca, x);
-                if let Operand::Slot(_) = x
-                    && (w.is_none() || w2.is_none())
-                {
-                    fail(format!("`{i}` names no pair of a workspace"));
+                let Some(Operand::Slot(slot)) = i.operand() else { continue };
+                let words: Vec<Option<usize>> = (0..i.words()).map(|k| owners.of_slot(*slot, k)).collect();
+                if words.iter().any(Option::is_none) {
+                    fail(format!("`{i}` names no {} words of a workspace", i.words()));
                 }
-                let words = w.into_iter().chain(w2);
+                let words = words.into_iter().flatten();
                 if i.stores() {
                     node.writes.extend(words)
                 } else {

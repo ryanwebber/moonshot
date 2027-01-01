@@ -742,6 +742,27 @@ impl Interpretive {
         })
     }
 
+    /// How many words at its address the op reads or writes: a `dp`'s two, a vector's six, a
+    /// `mat`'s eighteen. An `RTB`'s address is a routine's, which it runs rather than reads.
+    #[must_use]
+    pub fn words(&self) -> u8 {
+        match self {
+            Interpretive::Dload(_)
+            | Interpretive::Dmp(_)
+            | Interpretive::Ddv(_)
+            | Interpretive::Vxsc(_)
+            | Interpretive::Store(_) => 2,
+            Interpretive::Vload(_)
+            | Interpretive::Dot(_)
+            | Interpretive::Vxv(_)
+            | Interpretive::Vad(_)
+            | Interpretive::Vsu(_)
+            | Interpretive::Vstore(_) => 6,
+            Interpretive::Mxv(_) | Interpretive::Vxm(_) => 18,
+            Interpretive::Abval | Interpretive::Unit | Interpretive::Rtb(_) => 0,
+        }
+    }
+
     /// Whether the op writes its operand rather than reading it.
     #[must_use]
     pub fn stores(&self) -> bool {
