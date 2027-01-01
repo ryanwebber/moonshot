@@ -359,14 +359,14 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &[&str]) -> bool {
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
     // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries and
     // MAIN's share words, MAIN's writes overflow SAMPLE's sums (alarm 3001), and its count never
-    // gets to the 60 that `check` waits for, or a sum reads -1 where 0 is expected. Where the restarts land moves with every cycle the
+    // gets to the 30 that `check` waits for, or a sum reads -1 where 0 is expected. Where the restarts land moves with every cycle the
     // interrupts and the restart path take, and some timings leave MAIN short of EXIT instead, or
     // have every `mix` read its clobbered sum as no sample taken, so `spin` fails with code 1.
     overlay_case_fails(
         Mutation::TaskOverJob,
         "overlay_task_in_sub",
         &[
-            "TESTW1 = 0 (octal 00000), expected 60",
+            "TESTW1 = 0 (octal 00000), expected 30",
             "TESTW0 = -1 (octal 77776), expected 0",
             "didn't reach EXIT",
             "goto $tests::fail(code: 1)",
