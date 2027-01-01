@@ -152,8 +152,51 @@ pub(super) struct State {
 }
 
 impl Check<'_> {
+    /// Works out [`super::Check`]'s `requesters` and `armers`: who may start each job and arm each
+    /// task, and with what burst, which every step of a fixpoint below asks.
+    fn bursts(&mut self) {
+        let (nj, nt) = (self.lir.jobs.len(), self.lir.tasks.len());
+        let burst = |r: usize, makes: &dyn Fn(&super::Makes) -> bool| {
+            if r < nj {
+                self.job_burst(r, makes)
+            } else {
+                (self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1), 0)
+            }
+        };
+        let requesters = (0..nj)
+            .map(|j| {
+                let job = self.roots.jobs[j];
+                (0..nj + nt)
+                    .filter_map(|r| {
+                        let writer = if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) };
+                        let selects = self.selects(writer, j);
+                        let b = burst(r, &|m| m.starts.contains(&job) || m.any_start || (selects && m.select));
+                        (b != (0, 0)).then_some((r, b))
+                    })
+                    .collect()
+            })
+            .collect();
+        let armers = (0..nt)
+            .map(|t| {
+                let task = self.roots.tasks[t];
+                let every = self.lir.tasks[t].every;
+                (0..nj + nt)
+                    // A task arming itself in its run's save moves nothing while it's armed.
+                    .filter(|&r| r != nj + t || every.is_none())
+                    .filter_map(|r| {
+                        let b = burst(r, &|m| m.arms.contains(&task) || m.any_arm);
+                        (b != (0, 0)).then_some((r, b))
+                    })
+                    .collect()
+            })
+            .collect();
+        self.requesters = requesters;
+        self.armers = armers;
+    }
+
     /// The response times, with the roots each program set holds (`sets`, as [`super::ProgramLoad::roots`]).
     pub(super) fn responses(&mut self, interface: &Interface, sets: &[(Vec<usize>, u16)]) -> Responses {
+        self.bursts();
         let (nj, nt) = (self.lir.jobs.len(), self.lir.tasks.len());
         let at = |c| 3 * self.timing.at(c).get();
         // A select's walk is a step a row a program lists, each its own stretch, and the last
@@ -816,21 +859,9 @@ impl Check<'_> {
             return None;
         }
         path.push(j);
-        let job = self.roots.jobs[j];
         let nj = self.lir.jobs.len();
         let mut sum = 0;
-        for r in 0..nj + self.lir.tasks.len() {
-            let writer = if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) };
-            let selects = self.selects(writer, j);
-            let makes = |m: &super::Makes| m.starts.contains(&job) || m.any_start || (selects && m.select);
-            let burst = if r < nj {
-                self.job_burst(r, makes)
-            } else {
-                (self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1), 0)
-            };
-            if burst == (0, 0) {
-                continue;
-            }
+        for &(r, burst) in &self.requesters[j] {
             let window = w + state.resp[r]?;
             sum += if r < nj {
                 self.committed_in(r, burst, window, state, path)?
@@ -877,23 +908,9 @@ impl Check<'_> {
             return None;
         }
         path.push(nj + t);
-        let task = self.roots.tasks[t];
         let every = self.lir.tasks[t].every;
-        let makes = |m: &super::Makes| m.arms.contains(&task) || m.any_arm;
         let mut sum = every.map_or(0, |e| w.div_ceil(u64::from(e) * CS));
-        for r in 0..nj + self.lir.tasks.len() {
-            // A task arming itself in its run's save moves nothing while it's armed.
-            if r == nj + t && every.is_some() {
-                continue;
-            }
-            let burst = if r < nj {
-                self.job_burst(r, makes)
-            } else {
-                (self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1), 0)
-            };
-            if burst == (0, 0) {
-                continue;
-            }
+        for &(r, burst) in &self.armers[t] {
             let window = w + state.resp[r]?;
             sum += if r < nj {
                 self.committed_in(r, burst, window, state, path)?

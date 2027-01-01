@@ -163,6 +163,11 @@ struct Check<'a> {
     starts: BTreeMap<usize, Result<Rate, ()>>,
     tasks: BTreeMap<usize, Result<Rate, ()>>,
     slack: Vec<bool>,
+    /// Each job's requesters for the response times, worked out once (`rta::bursts`): the
+    /// roots, jobs and then tasks, whose states may start it, each with its burst.
+    requesters: Vec<Vec<(usize, (u32, u32))>>,
+    /// Each task's armers, the same way.
+    armers: Vec<Vec<(usize, (u32, u32))>>,
     findings: Vec<Diagnostic>,
 }
 
@@ -195,6 +200,8 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
         starts: BTreeMap::new(),
         tasks: BTreeMap::new(),
         slack: Vec::new(),
+        requesters: Vec::new(),
+        armers: Vec::new(),
         findings: Vec::new(),
     };
     c.sleeps(facts);
