@@ -685,7 +685,7 @@ fn semantics_16_7_is_what_the_goto_becomes() {
     // The arm's goto, from its source comment to the jump into the new state; then the save
     // routine it names, which may follow it straight away.
     let (_, goto) = assembly
-        .split_once("\n# STATE countdown.then.reached ")
+        .split_once("\n# STATE COUNTER.countdown.then.reached ")
         .and_then(|(_, arm)| {
             arm.split_once(
                 "# goto wait_until(time: tick_at) then goto countdown(remaining: remaining - 1, tick_at: tick_at + 2cs);",

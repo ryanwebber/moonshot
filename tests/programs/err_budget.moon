@@ -24,7 +24,7 @@ job SLOW (priority: 20) {
     @budget(1ms)
     state start () {
         holds = add(a: holds, b: 1);
-        goto wait(for: 1cs) then goto start;
+        goto wait(for: 10cs) then goto start;
     }
 }
 

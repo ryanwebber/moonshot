@@ -3,7 +3,8 @@
 // state selects P2, whose save stops COUNT and starts MORE, so MORE's entry loads what COUNT last
 // committed. A restart anywhere redoes from the last save: a store COUNT made since is dropped,
 // and the select's save, redone from the top, publishes the same count again. KEEP, in no
-// program, only reads it, and sees the count only grow.
+// program, only reads it, and sees the count only grow. It polls every 5 cs above COUNT, so COUNT,
+// the lowest job, may loop without sleeping.
 // restart-at: COUNT.tally.body, hit 2    # stored, not yet saved
 // restart-at: COUNT.tally.save, hit 2, after 4 cycles    # mid-save
 // restart-at: SELECTP, hit 1, after 3 cycles    # the select's save, after the publish
@@ -38,7 +39,7 @@ job MORE (priority: 11) {
     }
 }
 
-job KEEP (priority: 5) {
+job KEEP (priority: 12) {
     state start () {
         goto look(last: 0, k: 0);
     }
@@ -53,7 +54,7 @@ job KEEP (priority: 5) {
             done;
         }
         if k < 20 {
-            goto wait(for: 1cs) then goto look(last: now, k: k + 1);
+            goto wait(for: 5cs) then goto look(last: now, k: k + 1);
         }
         goto $tests::fail(code: 2);    // MORE never ran
     }

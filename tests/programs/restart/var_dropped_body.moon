@@ -27,7 +27,7 @@ job TALLY (priority: 10) {
     }
 }
 
-job LOOK (priority: 15) {
+job LOOK (priority: 15, period: 100cs) {
     state start () {
         $tests::set_raw(slot: 1, value: count);
         done;

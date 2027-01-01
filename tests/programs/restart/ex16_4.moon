@@ -13,6 +13,9 @@
 //   - cycles every 2 cs, not every 2 s (`2cs` and `~0.02s` for `2s`, `~0.01s` for `1s`), so
 //     that the sweep stays short, and passes after 3 cycles, where 16.4 cycles for ever:
 //     `integrate` counts them in `cycles`.
+//   - declares `period: 2cs`, the gap of its `wait_until` loop, which the load check can't work
+//     out from `due + 2cs`, and a deadline of `2cs`, where 16.4 has `1500ms` (a deadline counts
+//     whole cs).
 //   - makes the scales and checks fit the one bank of code a program has until code banking
 //     (phase 4b): PIPA_SCALE is `sp<B-5>`, so a product is at velocity's scale already, `was`
 //     reads `nav` once, and only x counts.
@@ -60,7 +63,7 @@ sub gravity(at: Position) -> vec<sp<B14, m/s2>> {
     return [0.0m/s2, 0.0m/s2, -1.0m/s2];
 }
 
-job SERVICER(priority: 20, deadline: 1500ms, on_error: OnError::Restart) {
+job SERVICER(priority: 20, period: 2cs, deadline: 2cs, on_error: OnError::Restart) {
     state start () {
         goto first_interval;
     }

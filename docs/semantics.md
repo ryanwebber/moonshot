@@ -2218,10 +2218,10 @@ copies `tick_at` into `wait_until`'s `time`, and the site's number into its site
 `countdown.then.reached`, which reads `remaining` and `tick_at` in place, from `countdown`'s
 workspace: nothing writes it while the job waits (6.7). The second `goto`, in the arm, is the one
 below, in generated assembly: what the compiler makes of tests/programs/restart/ex16_2.moon,
-16.2's form under one job (which adds 2 cs, not 1 s), with readable labels in place of its
-generated ones (a test checks the two match, but for the labels). The job is `MAIN`, row 1 of the
-job table; the program has one other, `DSKY`, row 2, which every program has, so each state
-entry is a yield. The
+16.2's form (which adds 2 cs, not 1 s), with readable labels in place of its generated ones (a
+test checks the two match, but for the labels). The job is `COUNTER`, row 3 of the job table;
+the program has two others, `MAIN`, row 1, which starts it, and `DSKY`, row 2, which every
+program has, so each state entry is a yield. The
 `CA`/`TS` pair that copies `display_value` is 16.2's shared data, which ex16_2 doesn't have; the
 test leaves those two lines out, by name.
 
@@ -2254,12 +2254,12 @@ ARM.AGREE       EXTEND
                 #    routine below, then clears the mark
 ARM.CHECK       INHINT                         # the goto's checkpoint (countdown.then.reached.body)
                 TC      OWNWORD                # stopped or sent to start? then don't save
-                OCT     00001                  # job row 1, MAIN
+                OCT     00003                  # job row 3, COUNTER
                 CAF     ARM.SAVCADR            # CADR ARM.SAVE
                 TC      SAVE
-                OCT     00001
+                OCT     00003
                 TC      OWNWORD                # again: did its own save stop it?
-                OCT     00001
+                OCT     00003
                 RELINT
 
                 # 3. enter the new state
@@ -2273,14 +2273,14 @@ ARM.SAVE        CAE     ARM.ARG.REMAINING
                 DXCH    CDWN.TICKAT
                 CA      G1.WC.DISPVAL          # shared data's working copy -> display_value
                 TS      DISPLAY_VALUE
-                CAF     CDWN.POINT             # countdown's entry: point 3 of MAIN's resume table
-                TS      MAIN.WORD              # MAIN's resume word
+                CAF     CDWN.POINT             # countdown's entry, a point of COUNTER's resume table
+                TS      COUNTER.WORD           # COUNTER's resume word
                 TCF     SWRETURN
 ```
 
-Point 2 of `MAIN`'s resume table is `CDWN.ENTRY`. On a restart, before anything else, the runtime
+`CDWN.ENTRY` is a point of `COUNTER`'s resume table. On a restart, before anything else, the runtime
 checks each job's save-pending word, which `SAVE` set to `ARM.SAVE`'s `CADR`. If it's set, the
-runtime runs the routine again, the copy and the resume word, then resumes `MAIN` at the point
+runtime runs the routine again, the copy and the resume word, then resumes `COUNTER` at the point
 its word now holds (rule 4). The routine can run twice, and the second time does what the first
 did: it reads only staging words and constants, never a word it writes. A restart while the job
 sleeps lands on `wait_until`'s entry, whose point the first `goto`'s save set, and re-arms the

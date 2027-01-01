@@ -5,6 +5,8 @@
 // back into its code. WATCH, in no program, goes on, and sees SPIN's count stand still after the
 // abort. A restart in the abort's select (SELECTP), in its step of SPIN (SELDJOFF) or in CHANJOB's
 // steps redoes or goes on with it.
+// SPIN is the lowest job, so its loop without a sleep starves nothing the load check counts. FAIL
+// waits 6 cs: after a restart WATCH runs before SPIN, and SPIN must still get a count in first.
 // expect-alarm: 05001
 // expect: SELPROG = 0
 // restart-at: SELECTP, hit 2
@@ -17,7 +19,7 @@ var spins: Count = 0;    // SPIN's
 
 job SPIN(priority: 12) {
     state start () {
-        $task::schedule_at(which: FAIL, time: $clock::now() + 4cs);    // past a restart
+        $task::schedule_at(which: FAIL, time: $clock::now() + 6cs);    // past a restart
         goto spin(n: 1);
     }
 
@@ -37,9 +39,9 @@ task FAIL {
     }
 }
 
-job WATCH(priority: 10) {
+job WATCH(priority: 14) {
     state start () {
-        goto wait(for: 7cs) then goto look;
+        goto wait(for: 12cs) then goto look;
     }
 
     state look () {
