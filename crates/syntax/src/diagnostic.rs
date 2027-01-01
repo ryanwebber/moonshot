@@ -311,6 +311,11 @@ codes! {
     DeadlineMissed = "E1007",
     /// A task's response over its `every`, or a job's over its `period:` with no `deadline:`.
     PeriodOverrun = "E1008",
+    /// An interrupts-off stretch or a handler run the Rupt Lock would restart the computer on, or
+    /// an `@asm` T5 task it can't be checked with.
+    RuptLock = "E1009",
+    /// A job run with no switch point long enough for the Night Watchman to restart the computer.
+    NightWatchman = "E1010",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

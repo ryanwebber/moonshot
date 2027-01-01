@@ -40,10 +40,12 @@ use crate::{
     symbol::{Interner, Symbol},
 };
 
+mod alarms;
 mod rta;
 #[cfg(test)]
 mod tests;
 
+pub use alarms::{Alarms, HANDLER, STRETCH, WATCH};
 pub use rta::{Bound, Limit, Release, Response, Responses};
 
 /// Thirds of an MCT in a centisecond: 1 cs is 2560/3 MCT.

@@ -554,13 +554,14 @@ fn run_example(name: &str) {
 }
 
 /// The build report an example quotes: the comment lines indented by four more spaces, from the
-/// one that starts `Checks remaining:`, `Interpreter:`, `Timing` or `Trusted` on, with the comment marks taken off.
+/// one that starts `Checks remaining:`, `Interpreter:`, `Timing`, `Trusted` or `Load` on, with the comment
+/// marks taken off.
 fn quoted_report(source: &str) -> Option<String> {
     const INDENT: &str = "//     ";
     let mut lines = source
         .lines()
         .skip_while(|line| {
-            !["Checks remaining:", "Interpreter:", "Timing", "Trusted"]
+            !["Checks remaining:", "Interpreter:", "Timing", "Trusted", "Load"]
                 .iter()
                 .any(|s| line.starts_with(&format!("//     {s}")))
         })

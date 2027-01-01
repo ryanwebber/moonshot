@@ -10,8 +10,8 @@ The hundreds group codes by the phase that reports them. Errors stop the build a
 phase: syntax errors stop it before names are resolved, and name and type errors stop it before
 the analyses.
 
-A test built to stress the runtime (a task every 1 cs, a 1 cs poll) may name E1006, E1007 or
-E1008 in an `expect-timing:` line (`harness::plan`): its build doesn't make those findings
+A test built to stress the runtime (a task every 1 cs, a 1 cs poll) may name E1006 to
+E1009 in an `expect-timing:` line (`harness::plan`): its build doesn't make those findings
 errors, and the test fails unless each one named is found.
 
 | Code | Rule | Test |
@@ -152,6 +152,8 @@ errors, and the test fails unless each one named is found.
 | E1006 | A program's `background` is below its `load_limit` (100 when left out), so its jobs and tasks have room to run. Each program's worst-case load, its jobs', tasks', interrupts' and `background` shares summed, is within its `load_limit`, and its interrupts alone leave the jobs some of the CPU; the error says by how much it's over (load.md 7). `load_fits` is within its limit | `err_overload`, `err_interrupt_overload`, `err_background_over_limit`, `load::an_overload_says_by_how_much` |
 | E1007 | A job that declares `deadline:` responds to each start and each wake within it: from the release to the end of the activation it starts, counting what can run first (higher jobs, every task and interrupt, the select walks, one lower job's run to its next switch point, the longest interrupts-off stretch) and the program's `background` (load.md 8). The error says by how much it's over, or that the response has no bound, which isn't reported again after an E1006 or E1003. `deadline_met` holds | `err_deadline`, `load::a_deadline_a_higher_job_holds_up`, `load::responses_within_their_limits` |
 | E1008 | A task's run ends within its `every` of its due tick, and a job that declares `period:` with no `deadline:` responds to each wake within its period (load.md 8.2, 8.3). The error says by how much it's over, or that the response has no bound. `timing_header` holds its period | `err_task_overrun`, `err_period_overrun`, `load::a_task_another_task_holds_up`, `load::a_period_jobs_and_interrupts_hold_up` |
+| E1009 | The Rupt Lock (load.md 9.1). Each stretch with interrupts off, the runtime's included, ends within 2464 mct, with the program's `background`: it can start as T5RUPT comes due, 100 ms after the last interrupt, and must end, with a restart it makes, within 140 ms of it. Each interrupt's run, T3RUPT's with every task and wake that can come due in it, ends within 139 ms. A stretch that never ends, and an `@asm` that starts a T5 task, are errors too. The error says by how much it's over. `rupt_lock_arms` and `rupt_lock_tasks` hold | `err_rupt_lock`, `err_rupt_lock_tasks` |
+| E1010 | The Night Watchman (load.md 9.2): each job's longest run between switch points (a yield, a sleep, its end), with the interrupts that come in it and the `background`, ends within 639 ms. Loops yield, except after a committed action in a job another can restart (W0008). The error says by how much it's over. `night_watchman_loop` holds | `err_night_watchman` |
 | **Warnings** | | |
 | W0002 | A check range analysis proves fails every time it runs: an add that always overflows, a divisor that is always 0, a value never in the range it's converted to (semantics 3.2). The check stays in | `warn_check_always_fails` |
 | W0003 | A `~` is on a literal its type holds exactly (`~0.25` as an `sp<B0>`), so it accepts no rounding | `warn_tilde_unneeded` |

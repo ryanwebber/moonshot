@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use super::string;
 use crate::{
-    analysis::load::{Bound, Load, Release, RootKind},
+    analysis::load::{Bound, HANDLER, Load, Release, RootKind, STRETCH, WATCH},
     symbol::Interner,
 };
 
@@ -15,6 +15,12 @@ pub struct LoadSection {
     /// The longest interrupts-off stretch, in MCT.
     pub blocking: u64,
     pub responses: Vec<ResponseLine>,
+    /// The hardware alarms' margins (load.md 9), in MCT, rounded up: `None` where a value has no
+    /// bound. The longest interrupts-off stretch, the longest interrupt handler's run, and the job
+    /// with the longest run between switch points, with it.
+    pub stretch: Option<u64>,
+    pub handler: Option<u64>,
+    pub watch: Option<(String, Option<u64>)>,
     /// What the check would report, as `E1006: …`.
     pub findings: Vec<String>,
 }
@@ -131,10 +137,20 @@ impl LoadSection {
                 steps: (r.root >= nj).then(|| load.responses.steps[r.root - nj]),
             })
             .collect();
+        let alarms = &load.responses.alarms;
+        let watch = alarms
+            .watch
+            .iter()
+            .enumerate()
+            .max_by_key(|&(_, w)| w.unwrap_or(u64::MAX))
+            .map(|(j, w)| (interner.get(load.roots[j].name).to_string(), w.map(|w| w.div_ceil(3))));
         LoadSection {
             programs,
             blocking: load.responses.blocking.div_ceil(3),
             responses,
+            stretch: alarms.stretch.map(|s| s.div_ceil(3)),
+            handler: alarms.handler.map(|h| h.div_ceil(3)),
+            watch,
             findings,
         }
     }
@@ -200,6 +216,18 @@ impl LoadSection {
             }
             let _ = writeln!(out, "{line}");
         }
+        let bound = |v: Option<u64>| v.map_or_else(|| "no bound".to_string(), |v| format!("{v} mct"));
+        let _ = writeln!(
+            out,
+            "  rupt lock: longest stretch {} of {}, longest interrupt {} of {}",
+            bound(self.stretch),
+            STRETCH / 3,
+            bound(self.handler),
+            HANDLER / 3
+        );
+        if let Some((job, run)) = &self.watch {
+            let _ = writeln!(out, "  night watchman: longest run {} of {} ({job})", bound(*run), WATCH / 3);
+        }
         for f in &self.findings {
             let _ = writeln!(out, "  finding: {f}");
         }
@@ -257,12 +285,20 @@ impl LoadSection {
             })
             .collect();
         let findings: Vec<String> = self.findings.iter().map(|f| string(f)).collect();
+        let watch = self.watch.as_ref().map_or_else(
+            || "null".to_string(),
+            |(job, run)| format!("{{\"job\": {}, \"mct\": {}}}", string(job), opt(*run)),
+        );
         let _ = write!(
             out,
-            "\"load\": {{\"programs\": [{}], \"blocking\": {}, \"responses\": [{}], \"findings\": [{}]}}",
+            "\"load\": {{\"programs\": [{}], \"blocking\": {}, \"responses\": [{}], \"stretch\": {}, \"handler\": {}, \"watch\": {}, \
+             \"findings\": [{}]}}",
             programs.join(", "),
             self.blocking,
             responses.join(", "),
+            opt(self.stretch),
+            opt(self.handler),
+            watch,
             findings.join(", ")
         );
     }

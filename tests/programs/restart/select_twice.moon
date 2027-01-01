@@ -9,7 +9,7 @@
 // restart-at: SELMWORD, hit 3
 // restart-at: CHJSTEP, hit 1
 // restart-at: CHJSTEP, hit 2, after 3 cycles
-// expect-timing: E1006
+// expect-timing: E1006 E1009
 
 type Count = int in 0 .. 100;
 

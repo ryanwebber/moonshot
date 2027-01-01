@@ -1,0 +1,9 @@
+warning[W0008]: this loop doesn't yield in `FIRE`
+ --> tests/programs/night_watchman_loop.moon:9:9
+  |
+9 |         for i in 1..2000 {
+  |         ^^^^^^^^^^^^^^^^^^ no job of lower priority runs while it does
+  |
+  = note: it may run after a committed action, before the state saves: a restart another job made there would run the action again
+  = help: move the loop before the action, or into the next state
+

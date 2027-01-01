@@ -44,7 +44,7 @@
 //!   expectation of a run.
 //! - `// expect-timing: E1006 E1008`: the load check finds these (a worst case that really is
 //!   too much, in a test that stresses the runtime), which are then notes and not errors. Only
-//!   E1006, E1007 and E1008 may be named, each must be found, and every other finding is still an
+//!   E1006 to E1009 may be named, each must be found, and every other finding is still an
 //!   error. It goes with any expectation.
 //! - `// expect-channel: CHANNEL MASK VALUE`, all octal: when the run ends, the last write to the
 //!   output channel `CHANNEL`, masked with `MASK`, is `VALUE` (+0 if nothing wrote it), as
@@ -158,7 +158,7 @@ pub struct TestPlan {
     pub channels: Vec<ChannelBits>,
     /// Its `expect-dsky:` lines: a field and what it shows.
     pub dsky: Vec<(Field, String)>,
-    /// The codes its `expect-timing:` line names: E1006 to E1008.
+    /// The codes its `expect-timing:` line names: E1006 to E1009.
     pub timing: Vec<String>,
 }
 
@@ -272,7 +272,7 @@ impl RestartAt {
 
 /// The load check's codes an `expect-timing:` line may name: the ones a worst case that really is
 /// too much makes (load.md 17), not declarations or unbounded rates.
-pub const TIMING_NOTES: [&str; 3] = ["E1006", "E1007", "E1008"];
+pub const TIMING_NOTES: [&str; 4] = ["E1006", "E1007", "E1008", "E1009"];
 
 impl TestPlan {
     pub fn parse(path: &Path, source: &str) -> Result<Self, String> {

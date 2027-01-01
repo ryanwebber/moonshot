@@ -35,8 +35,8 @@
 //       sub verb                                12 mct (0.141 ms)  12
 //       longest inhibited                      145 mct (1.70 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 47 + 8 + SWRETURN 37 + OWNWORD 29
 //       inhibited, the longest in each:
-//         in MAIN.start    141 mct (1.65 ms), 138 ms under the rupt lock
-//         in DSKY.start    145 mct (1.70 ms), 138 ms under the rupt lock
+//         in MAIN.start    141 mct (1.65 ms), 27.2 ms under the rupt lock
+//         in DSKY.start    145 mct (1.70 ms), 27.2 ms under the rupt lock
 //
 // The examples test checks this report is still what the compiler says.
 

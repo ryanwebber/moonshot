@@ -922,7 +922,7 @@ called `Unbounded`, never accepted.
 Each check comes from yaAGC's model of the alarm (agc_engine.c 1990-2110, 3440, checked against
 virtualagc 0cfe36b). The scaler ticks every 0.3125 ms. These are **hardware limits, not
 policies**: the computer restarts when one trips, whatever the program wanted. So the checks are
-errors everywhere, with no header and no exemption.
+errors everywhere, with no exemption (but a test's E1009 note, 9.4).
 
 ### 9.1 Rupt Lock (E1009)
 
@@ -1078,6 +1078,29 @@ checked by running: the harness runs yaAGC with the alarms on, so a trip is a re
 the test. A violation in the compiler's code is a compiler bug, not a diagnostic. In `@asm` it is
 E0308, beside E0306 and E0307: the block is refused.
 
+### 9.4 What's built
+
+`analysis/load/alarms.rs` runs after 8.7's loop, with these choices:
+- **Rupt Lock checks 1, 3 and 4** are built: each stretch, the runtime's dispatch, idle and one
+  select step among them, against 2464 mct; each handler run against 139 ms; a stretch into a
+  restart ends with the restart's cost, so check 4 is check 1. Check 2, the restart path's own
+  stretch, is left to the running tests. Stretches are divided by `1 − background / 100`, with
+  the largest `background` of any program.
+- **The T3RUPT batch** runs each task due in it once, and once more every `every` after (a task
+  has one timer entry, so an arm made before the batch moves only its first run), plus once for
+  each run in the batch of a task that arms it; it wakes each job at most once, since a job has
+  one sleep at a time. The counters count; T4RUPT, T5RUPT and the stub don't come in it. With
+  an interrupt-level load of 100% or more the batch has no bound, and that is E1006's.
+- **E1009 as a test's note.** `restart/select_twice` needs a save that outlasts a centisecond,
+  four arms and a select, which is over the Rupt Lock's bound in the worst case and far under
+  it on the run. It takes `expect-timing: E1006 E1009`: E1009 is the one alarm a test may name.
+- **Night Watchman:** `watch_run` is `Timing::runs`, each job's longest run between switch
+  points, since every switch point accesses NEWJOB. The touch is not built: every program has the
+  DSKY job, so state entries yield outside committed actions, and `night_watchman_loop` and
+  `err_night_watchman` test the one place a run goes long, a loop after an action (W0008).
+- **TC Trap:** the verifier's 410 mct limit isn't yet shortened by `background`. That is a later
+  step, with the restart path's check 2.
+
 ## 10. The report
 
 `moonshot report` gains a `Load:` section after `Timing:`, for each checked program. `--json` emits
@@ -1162,10 +1185,11 @@ A load check fails a build only from commit 6.
   // expect-timing: E1006 E1008
   ```
   It asserts that each named code occurs, and fails on a stale header (a named code that doesn't)
-  or on any other timing code. Only E1006-E1008 may be named. E1001-E1005, E1009 and E1010 are
-  errors everywhere: they're declarations, unbounded rates or hardware alarms. A test built to
-  stress the runtime (a task every 1 cs, a 1 cs poll) may name E1006-E1008, because the worst case
-  really is too much. `task_staged` (WATCH and PAIR every 1-2 cs) takes `expect-timing: E1006`:
+  or on any other timing code. Only E1006-E1009 may be named. E1001-E1005 and E1010 are errors
+  everywhere: they're declarations, unbounded rates or the Night Watchman. A test built to stress
+  the runtime (a task every 1 cs, a 1 cs poll, a save made long on purpose) may name E1006-E1009,
+  because the worst case really is too much: select_twice's four arms and select in one save
+  take E1009. `task_staged` (WATCH and PAIR every 1-2 cs) takes `expect-timing: E1006`:
   its interrupt-level load is over 100%, so 8.7 diverges (B-1). Its periods stay as they are, and
   so do `select_once`'s, whose TOCK is one-shot by 6.1. Commit 5 lists every test that takes the
   header, with its codes, and every program whose fixpoint diverges. The harness also asserts that

@@ -1,0 +1,19 @@
+error[E1010]: job FIRE can run for at least 1053.8 ms without a switch point, over the Night Watchman's 639.0 ms by 414.8 ms
+ --> tests/programs/err_night_watchman.moon:5:1
+  |
+5 | job FIRE (priority: 5) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ its longest run is 80486 mct, with the interrupts that come in it
+  |
+  = note: yaAGC restarts the computer when 640 ms pass with no access to NEWJOB, which a job makes where it yields, sleeps or ends
+  = help: split the work across states, or wait in it: a restartable job's loops after an action have no yield (W0008)
+
+warning[W0008]: this loop doesn't yield in `FIRE`
+ --> tests/programs/err_night_watchman.moon:9:9
+  |
+9 |         for i in 1..5000 {
+  |         ^^^^^^^^^^^^^^^^^^ no job of lower priority runs while it does
+  |
+  = note: it may run after a committed action, before the state saves: a restart another job made there would run the action again
+  = help: move the loop before the action, or into the next state
+
+error: could not compile: 1 error

@@ -1638,6 +1638,23 @@ deadlines it runs a standard response-time analysis over the priorities: a job t
 E1008. Each is an error. The report shows the load, the margin and each response time per
 program.
 
+**The hardware's alarms.** yaAGC restarts the computer on three alarms, and the load check holds
+the program to two of them, each an error:
+- the Rupt Lock (E1009), when 140 ms pass with no interrupt, or inside one. A stretch with
+  interrupts off, the runtime's own included (its dispatch, its idle, a select's step), can start
+  as T5RUPT comes due, up to 100 ms after the last interrupt, so it must end within 2464 mct (28.9
+  ms), with the program's `background`. An interrupt's run must end within 139 ms: T3RUPT's with
+  every task and wake that can come due while it runs. A stretch that never ends (a loop with
+  interrupts off) is an error too, and so is an `@asm` that starts a T5 task;
+- the Night Watchman (E1010), when 640 ms pass without a job reaching a switch point: a yield, a
+  sleep or its end. Each job's longest run between them, with the interrupts that come in it
+  and the `background`, must end within 639 ms. A loop has a yield, unless it runs after a
+  committed action in a job another can restart (W0008), so that is where this check bites.
+
+The verifier checks the TC Trap's 5 ms runs in every program, though not yet shortened by its
+`background`, and an `@asm` that breaks them is E0308.
+The report's Load section shows each alarm's margin.
+
 **Time with interrupts off.** While interrupts are inhibited, nothing else runs: not T5RUPT and
 the DAP, not T3RUPT's tasks, not RADARUPT or the keyboard. So the longest inhibited stretch anywhere
 in the program or the runtime is added, as blocking time, to the response time of every interrupt

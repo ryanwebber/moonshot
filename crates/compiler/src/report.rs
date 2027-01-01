@@ -44,7 +44,7 @@ use crate::{
 
 pub use load::{LoadSection, ProgramLine, ResponseLine, RootLine};
 pub(crate) use timing::how_text;
-pub use timing::{JobTiming, RUPT_LOCK, SegmentLine, TimingSection, worst};
+pub use timing::{JobTiming, RUN_BOUND, STRETCH_BOUND, SegmentLine, TimingSection, worst};
 pub use trusted::{AsmBlock, LuminarySource, RuntimeCall, Trusted};
 
 /// What one build of a program found.

@@ -119,6 +119,8 @@ pub struct Responses {
     pub of: Vec<Response>,
     /// `TASKNEXT`'s steps, 1 to 4, for each task in `Lir::tasks` order (8.4).
     pub steps: Vec<u8>,
+    /// The hardware alarms' checks (load.md 9).
+    pub alarms: super::Alarms,
 }
 
 /// One response to solve: its root, release and limit.
@@ -129,12 +131,12 @@ struct Item {
 }
 
 /// What a round reads: the last round's values.
-struct State {
+pub(super) struct State {
     /// Each root's busy period: the longest of the sets it's in.
     busy: Vec<Option<u64>>,
     /// Each root's longest response, any release: `None` where it has no bound or is over.
     resp: Vec<Option<u64>>,
-    steps: Vec<u64>,
+    pub(super) steps: Vec<u64>,
 }
 
 impl Check<'_> {
@@ -238,6 +240,7 @@ impl Check<'_> {
             last_sets.fill(None);
             state.steps.fill(STEPS);
         }
+        let alarms = self.alarms(interface, settled.then_some(&state), sets, &last_sets);
         let of: Vec<Response> = items
             .iter()
             .zip(&bounds)
@@ -258,6 +261,7 @@ impl Check<'_> {
             busy: last_sets,
             of,
             steps: state.steps.iter().map(|&k| u8::try_from(k).expect("1 to 4")).collect(),
+            alarms,
         }
     }
 
@@ -371,7 +375,28 @@ impl Check<'_> {
     }
     /// The work at interrupt level that can come in a window of `w`: `roots`' tasks' runs and
     /// jobs' wakes (but `except`'s), the interrupts, and the counters.
-    fn interrupt_work(
+    pub(super) fn interrupt_work(
+        &self,
+        interface: &Interface,
+        state: &State,
+        roots: &[usize],
+        except: Option<usize>,
+        w: u64,
+    ) -> Option<u64> {
+        let mut sum = self.due_work(interface, state, roots, except, w)?;
+        for rupt in [Rupt::T4, Rupt::T5] {
+            let h = interface.handler(rupt);
+            if let Some(every) = h.every {
+                sum += w.div_ceil(every * CS) * 3 * self.timing.at(&h.cost).get();
+            }
+        }
+        sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
+        Some(sum + counters_in(interface, w))
+    }
+
+    /// The T3RUPT work that can come due in a window of `w`: `roots`' tasks' runs and jobs'
+    /// wakes, but `except`'s, each with T3RUPT's own cost.
+    pub(super) fn due_work(
         &self,
         interface: &Interface,
         state: &State,
@@ -395,20 +420,11 @@ impl Check<'_> {
                 sum += self.runs_in(t, w, state)? * (self.task_run(t, state.steps[t]) + t3 + task);
             }
         }
-        for rupt in [Rupt::T4, Rupt::T5] {
-            let h = interface.handler(rupt);
-            if let Some(every) = h.every {
-                sum += w.div_ceil(every * CS) * 3 * self.timing.at(&h.cost).get();
-            }
-        }
-        sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
-        let c = interface.counters();
-        sum += (w.div_ceil(c.every * CS) * c.clocks + w.div_ceil(c.overflow * CS)) * 3 * c.cost.get();
         Some(sum)
     }
 
     /// Task `t`'s run at `steps` of `TASKNEXT`, in thirds.
-    fn task_run(&self, t: usize, steps: u64) -> u64 {
+    pub(super) fn task_run(&self, t: usize, steps: u64) -> u64 {
         let row = self.lir.tasks[t].row;
         let run = self.timing.segments.iter().find(|s| s.kind == SegmentKind::Task(row));
         3 * run.map_or(0, |s| s.wcet_at(steps).get())
@@ -641,9 +657,15 @@ impl Check<'_> {
     }
 }
 
+/// The counters' increments in a window of `w`, in thirds.
+pub(super) fn counters_in(interface: &Interface, w: u64) -> u64 {
+    let c = interface.counters();
+    (w.div_ceil(c.every * CS) * c.clocks + w.div_ceil(c.overflow * CS)) * 3 * c.cost.get()
+}
+
 /// The least fixpoint of `f` from `start`, by iterating: `Over` once it passes `limit`,
 /// `Unbounded` if `f` has none.
-fn solve(start: u64, limit: u64, mut f: impl FnMut(u64) -> Option<u64>) -> Bound {
+pub(super) fn solve(start: u64, limit: u64, mut f: impl FnMut(u64) -> Option<u64>) -> Bound {
     let mut w = start;
     for _ in 0..100_000 {
         let Some(next) = f(w) else {

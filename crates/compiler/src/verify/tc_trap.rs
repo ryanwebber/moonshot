@@ -30,7 +30,7 @@ use crate::{
 /// The longest a run of either kind may take: the window's 426 mct, less 5 for the counter
 /// increments it can hold (at most 4 clock increments and a TIME2 overflow in 5 ms), less 11 for
 /// the longest instruction that straddles its ends and the rounding. That is with no background: a
-/// program's `background` load shortens it (load.md 9.3), which [`runs`] leaves to the load check.
+/// program's `background` load shortens it (load.md 9.3), which nothing checks yet (9.4).
 pub const LIMIT: u32 = 410;
 
 /// The two kinds of run the trap watches for.
