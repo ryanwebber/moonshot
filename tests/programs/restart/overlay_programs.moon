@@ -1,13 +1,15 @@
 // Jobs of programs that never run together share words (rule 5); jobs of one program don't.
 // P63 lists FIRST and SECOND, which each hold a tag across their waits; FIRST then selects P64,
 // while SECOND sleeps, and the select stops SECOND. P64's THIRD holds its own tag across its
-// waits in the words FIRST's and SECOND's held. A tag that isn't its own fails the test.
+// waits in the words FIRST's and SECOND's held. A tag that isn't its own fails the test. The select
+// comes at SECOND's 16th step spread over the banks, and a GOJAM can put it off to the 19th, so
+// SECOND counts to 40 before it says the select never came.
 // expect: TESTW0 = 3
 // expect: TESTW1 = 300
 // expect: MODREG = 64
 // expect-timing: E1006
 
-type Count = int in 0 .. 20;
+type Count = int in 0 .. 50;
 
 job FIRST(priority: 12) {
     state start () {
@@ -35,7 +37,7 @@ job SECOND(priority: 13) {
         if tag != 200 {
             goto $tests::fail(code: 2);
         }
-        if n < 19 {
+        if n < 40 {
             goto wait(for: 1cs) then goto step(n: (n + 1) as Count, tag: tag);
         }
         goto $tests::fail(code: 3);    // the select never stopped it
