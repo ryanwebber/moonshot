@@ -49,8 +49,10 @@ pub enum Symbol {
     Setjets,
     /// `$dps::trim`: the trim gimbal drive, channel 12 bits 9-12 in A; the channel's other bits stay.
     Settrim,
-    /// The ATT HOLD discrete, channel 31 bit 13, in A: +0 in ATT HOLD (`$lm::att_hold`).
-    Atthold,
+    /// Channels 31 and 32 as they are now, in A: the ATT HOLD discrete and the RHC (`$lm::att_hold`,
+    /// `$lm::rhc`), and the jets' isolation valves (`$rcs::open`). Their logic is inverted.
+    Read31,
+    Read32,
     /// The hardware the stdlib's modules read with `@asm` (docs/proposals/hardware.md): the
     /// mission clock's high word, the CDUs, the PIPAs, and the ROD switch's running total, which
     /// the runtime's MARKRUPT counts.
@@ -205,7 +207,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 88] = [
+    pub const ALL: [Symbol; 89] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -222,7 +224,8 @@ impl Symbol {
         Symbol::Setthrst,
         Symbol::Setjets,
         Symbol::Settrim,
-        Symbol::Atthold,
+        Symbol::Read31,
+        Symbol::Read32,
         Symbol::Time2,
         Symbol::Cdux,
         Symbol::Cduy,
@@ -316,7 +319,8 @@ impl Symbol {
             Symbol::Setthrst => "SETTHRST",
             Symbol::Setjets => "SETJETS",
             Symbol::Settrim => "SETTRIM",
-            Symbol::Atthold => "ATTHOLD",
+            Symbol::Read31 => "READ31",
+            Symbol::Read32 => "READ32",
             Symbol::Time2 => "TIME2",
             Symbol::Cdux => "CDUX",
             Symbol::Cduy => "CDUY",
@@ -508,7 +512,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 933, 960, 915, 1020];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 933, 960, 917, 1020];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.

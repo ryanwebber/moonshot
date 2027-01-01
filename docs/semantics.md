@@ -2462,11 +2462,13 @@ with `commit` (6.4).
 | `$lr::antenna() -> Option<Antenna>`, `$lr::move_antenna(to: Antenna)` | repeatable, output | the antenna's position from ch33, and the command to move it (ch12 bit 13) |
 | `$lm::rod_clicks() -> int` | repeatable | the running total of ROD switch clicks, +1 or −1 each, which MARKRUPT counts; wraps |
 | `$lm::att_hold() -> bool` | repeatable | the mode control switch is in ATT HOLD (channel 31 bit 13 clear) |
+| `$lm::rhc_out() -> bool`, `$lm::rhc() -> Rhc` | repeatable | the rotational hand controller is out of detent (channel 31 bit 15 clear), and which way about each axis, `{ pitch, yaw, roll: int in -1 .. 1 }` from bits 1-6 |
 | `$dps::set_thrust(value: Thrust)` | repeatable | the throttle command, absolute, 0 to 43 400 N. The runtime journals it and sends the change (section 13). |
 | `$dps::trim(pitch, roll: Drive)` | repeatable | the DPS trim gimbal's drive each axis (`Minus`, `Hold`, `Plus`), channel 12 bits 9-12, 0.2 deg/s while set; keeps the channel's other bits. A restart stops the drive until the next call. |
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
 | `$imu::cdus() -> Cdus` | repeatable | the gimbal angles, read together: `{ x, y, z: sp<B-1, rev> }` |
 | `$rcs::fire(yaw, pitch, roll: Torque)` | repeatable | the RCS jets for a torque each axis (`Minus`, `None`, `Plus`), Luminary's selection, written to channels 5 and 6 whole: an absolute command. `$rcs::off()` turns them all off. A restart turns them off, and nothing fires them again until a state does. |
+| `$rcs::open() -> Jets`, `$rcs::fire_axes(jets: Jets, p, u, v: Torque)` | repeatable | the jets channel 32's isolation valves leave, `{ ch5, ch6: int }` as channel words (a yaw couple only whole), and a firing about Luminary's P, U and V axes with only those jets |
 | `$att::gimbal_to_body(cdus: Cdus) -> Gp` | repeatable | the DAP's gimbal-to-body elements, Luminary's GPMATRIX: `{ m11, m21, m31, m22, m32: sp<B0> }`, from four `sp` sines and cosines, about 300 MCT, basic |
 | `$att::to_body(m: Gp, d: Cdus) -> Body` | repeatable | a CDU difference in body axes, `{ p, q, r: Angle }`, as DAPIDLER turns it; each sum saturates |
 | `$att::smnb(cdus: Cdus) -> mat<dp<B1>>` | repeatable | the stable-member-to-navigation-base matrix, FLESHPOT's XNB, Rx(x) Rz(z) Ry(y) from the `sp` sines, built in basic code; `smnb * v` is CDU*SMNB |

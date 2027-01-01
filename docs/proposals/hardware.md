@@ -152,8 +152,8 @@ ch5 bits 1-8 B4U, A4D, A3U, B3D, B2U, A2D, A1U, B1D; ch6 bits 1-8 B3A, B4F, A1F,
   next T5 cycle commands them again, so a restart costs at most one cycle (100 ms) with jets off.
   RELATCH doesn't touch ch5/6. A restart test checks both channels read 0 after a GOJAM at every
   cycle of `fire`.
-- Not here: translation (ullage, the THC), the T6 one-shot for firings shorter than a cycle, and
-  failed pairs from ch32 bits 1-8 (gap 1b). NASSP samples ch5/6 once a frame (nassp.md 2), which a
+- Not here: translation (ullage, the THC) and the T6 one-shot for firings shorter than a cycle
+  (gap 1b); the isolation valves are section 7. NASSP samples ch5/6 once a frame (nassp.md 2), which a
   whole-cycle firing doesn't mind.
 
 ### 5.2 `$lr`: the landing radar
@@ -295,3 +295,45 @@ $dps::trim(pitch: $dps::Drive::Plus, roll: $dps::Drive::Hold);   // drive + pitc
   `// expect-world: trim-pitch LO .. HI deg, trim-roll LO .. HI deg` check the end angles.
 - **Not here:** the trim law. Luminary's is in its DAP; ours is program code (examples/trim.moon),
   since the facility is the channel and the policy is the program's.
+
+## 7. Addendum (step 10e8): the RHC and the isolation valves
+
+Status: **implemented with step 10e8, in review (speed rule 3)**, for gap 1b of docs/nassp.md
+section 3.
+
+```moonshot
+if $lm::rhc_out() {                      // channel 31 bit 15 clear: out of detent
+    let s = $lm::rhc();                  // s.pitch, s.yaw, s.roll: int in -1 .. 1
+}
+let jets = $rcs::open();                 // the jets channel 32's valves leave
+$rcs::fire_axes(jets: jets, p: $rcs::Torque::Plus, u: $rcs::Torque::None, v: $rcs::Torque::Minus);
+```
+
+- **`$lm::rhc_out() -> bool`**: channel 31 bit 15 (ACA out of detent) is clear. Luminary tests it
+  before it reads the stick; a DAP can too, so the stick costs it only while it moves (39 MCT).
+- **`$lm::rhc() -> Rhc`**, `Rhc = { pitch, yaw, roll: int in -1 .. 1 }`: channel 31 bits 1-6, the
+  stick's direction switches (+/- pitch, yaw, roll), 0 on an axis with both or neither. Only the
+  direction: Luminary's proportional command reads the RHC's counters (RHCP/Y/R through channel
+  13 bits 8-9), which the runtime doesn't. Both through the runtime's `READ31`, channel 31
+  as it is (6 MCT), which `$lm::att_hold` reads too (so `ATTHOLD` went: the two cost 6 words of
+  bank 03, not 8), complemented in the stdlib, so bit 15 is the sign. Repeatable.
+- **`$rcs::open() -> Jets`**, `Jets = { ch5, ch6: int }`: the jets the isolation valves leave, as
+  channel 5 and 6 words (a set bit is a jet that may fire). Each of channel 32 bits 1-8 clear
+  closes one channel 5 jet and one channel 6 jet, Luminary's 5FAILTAB and 6FAILTAB
+  (RCS_FAILURE_MONITOR.agc): 1 A4D A4R, 2 A3U A3R, 3 B4U B4F, 4 B3D B3A, 5 B1D B1L, 6 A1U A1F,
+  7 B2U B2L, 8 A2D A2A. Channel 5 loses each closed jet; channel 6 each yaw couple with a closed
+  jet (+P B3A-A1F and B2L-A4R, -P B4F-A2A and A3R-B1L), so a yaw never pushes. Through the
+  runtime's `READ32` (channel 32, 6 MCT), then about 300 MCT of
+  stdlib: a program calls it as seldom as Luminary's RCSMON does (every 480 ms), not every DAP
+  cycle. Repeatable.
+- **`$rcs::fire_axes(jets: Jets, p: Torque, u: Torque, v: Torque)`**: fires about Luminary's P,
+  U and V axes, the pairs of section 5.1, with only the jets in `jets`, and turns the rest off.
+  A U or V pair with a closed jet fires its other jet alone (half the torque, and a push); P
+  fires the couples left. It saves a DAP that works in U and V, as Luminary's does, `fire`'s
+  pitch and roll conversion. Reselection against a closed jet is this mask, not Luminary's
+  policy tables; which jet to lean on more is the program's.
+- **Harness:** `harness::world` reads channel 32 from the script's inputs and fires only the
+  jets the valves leave, counting each request of a closed jet;
+  `// expect-world: isolated-requests LO .. HI` checks the count, and
+  `turns P Q R deg/s within D deg/s from T s [to U s]` the body rate, as `holds` the attitude.
+- **Not here:** the THC (translation), the RHC's counters, and alarms for an axis with no jets.

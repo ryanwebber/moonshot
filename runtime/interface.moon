@@ -26,15 +26,22 @@ extern fn alarm(code: int) {
     interrupts: releases, pass: { code: inline },
 }
 
-// The ATT HOLD discrete for `$lm::att_hold` (docs/proposals/hardware.md): +0 in A in ATT HOLD.
-extern fn $runtime::att_hold() -> int {
-    label: ATTHOLD, cost: 8mct, contexts: any,
-    interrupts: any, result: A,
-}
-
 // Channel 33 as it is now, in A, for `$lr::antenna`.
 extern fn $runtime::lr_antenna() -> int {
     label: LRANT, cost: 6mct, contexts: any,
+    interrupts: any, result: A,
+}
+
+// Channel 31 as it is now, in A, for `$lm`: the ATT HOLD discrete and the RHC, inverted.
+extern fn $runtime::channel31() -> int {
+    label: READ31, cost: 6mct, contexts: any,
+    interrupts: any, result: A,
+}
+
+// Channel 32 as it is now, in A, for `$rcs::open`: bits 1-8 clear for each pair of jets whose
+// isolation valves are closed.
+extern fn $runtime::channel32() -> int {
+    label: READ32, cost: 6mct, contexts: any,
     interrupts: any, result: A,
 }
 

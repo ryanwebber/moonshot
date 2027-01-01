@@ -1514,6 +1514,45 @@ fn rcs_fires_the_selection_table() {
     assert_eq!(fired, &want[..], "every write to channels 5 and 6: {jets:?}");
 }
 
+/// `$rcs::open` and `fire_axes` fire only the jets channel 32's valves leave (hardware_valves.moon),
+/// by the world's own valve table: channel 5 loses each closed jet, and channel 6 each yaw couple
+/// with a closed jet, so a yaw never pushes.
+#[test]
+fn rcs_fires_only_the_jets_the_valves_leave() {
+    let relative = "tests/programs/hardware_valves.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let Some(observation) = common::check_program("rcs_valves", relative, &source).unwrap_or_else(|e| panic!("{e}")) else {
+        return;
+    };
+    let couples = [0o005, 0o120, 0o012, 0o240];
+    let mut want: Vec<(u16, u16)> = Vec::new();
+    for channel32 in [
+        0o77777, 0o77776, 0o77775, 0o77773, 0o77767, 0o77757, 0o77737, 0o77677, 0o77577, 0o77736, 0o77400,
+    ] {
+        let closed = harness::world::closed_jets(channel32);
+        let (closed5, closed6) = (closed & 0o377, closed >> 8);
+        for (ch5, ch6) in [(0o245, 0o125), (0o132, 0o252)] {
+            let kept6 = couples
+                .iter()
+                .filter(|&&c| c & ch6 == c && c & closed6 == 0)
+                .fold(0, |w, c| w | c);
+            want.push((5, ch5 & !closed5));
+            want.push((6, kept6));
+        }
+    }
+    want.extend([(5, 0), (6, 0)]);
+    // Valve 1 alone closes A4D (channel 5 bit 2) and A4R, which takes +P's B2L-A4R couple.
+    assert_eq!(want[4..6], [(5, 0o245 & !0o002), (6, 0o005)]);
+    let jets: Vec<(u16, u16)> = observation
+        .io
+        .iter()
+        .filter(|w| w.channel == 5 || w.channel == 6)
+        .map(|w| (w.channel, w.value))
+        .collect();
+    let fired = &jets[jets.len().saturating_sub(want.len())..];
+    assert_eq!(fired, &want[..], "every write to channels 5 and 6: {jets:?}");
+}
+
 /// A restart turns the jets off, and nothing but a state's `fire` turns them on again
 /// (restart/jets.moon): a GOJAM at points across the wait between its two fires clears channels 5
 /// and 6, and the next write of a jet is `last`'s own, from its SETJETS, after the wait: the wait

@@ -294,6 +294,19 @@ pub enum Action {
     Inject { channel: u16, value: u16 },
 }
 
+/// Channel 32 as the script's inputs at cycles have left it by `cycle`, for the world's
+/// isolation valves: yaAGC starts it at 077777, nothing pressed or closed.
+fn channel32(events: &[Event], cycle: u64) -> u16 {
+    events
+        .iter()
+        .filter_map(|event| match (&event.when, event.action) {
+            (When::Cycle(at), Action::Inject { channel: 0o32, value }) if *at <= cycle => Some((*at, value)),
+            _ => None,
+        })
+        .max_by_key(|(at, _)| *at)
+        .map_or(0o77777, |(_, value)| value)
+}
+
 /// Everything a run showed, for the tests to compare with what they expect.
 #[derive(Debug, Clone, Default)]
 pub struct Observation {
@@ -790,6 +803,7 @@ fn run_script(
                 .iter()
                 .find_map(|answer| world::parse_answer(answer))
                 .context("the batch had a `world` exchange but no answer to it (is .agc-tools stale?)")?;
+            world.valves(channel32(&script.events, cycle));
             world.exchange(&answer);
             let channel12 = answers
                 .iter()

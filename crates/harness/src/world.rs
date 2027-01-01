@@ -56,8 +56,14 @@
 //! plus (1 − ppm/10⁶) of what it sensed.
 //!
 //! Left out: the DPS's minimum throttle and response lag, the trim gimbal's power and its ATCA
-//! path, gyro drift, the moving CoG, RCS propellant, failed jets (channel 32), the ATCA's power
-//! and its AGS path, and gimbal lock.
+//! path, gyro drift, the moving CoG, RCS propellant, the ATCA's power and its AGS path, and gimbal
+//! lock.
+//!
+//! **Isolated jets**: channel 32 bits 1-8 are the crew's RCS isolation valves, each closing a
+//! pair of jets ([`VALVES`]), as Luminary's RCSMON reads them. A bit clear (the discretes are
+//! inverted) closes its pair: the ATCA no longer fires it, whatever the rope requests, and the
+//! world counts the frames whose request includes a closed jet. The harness sets the valves from
+//! the script's inputs on channel 32 at cycles.
 //!
 //! The landing radar is NASSP's `LEM_LR` (docs/nassp.md section 2): after each frame the
 //! harness sends yaAGC (patch 0028, `radar`) the RNRAD counts the next RADARUPT loads for each
@@ -175,6 +181,31 @@ pub const JETS: [Jet; 16] = [
     jet("A4R", [1.0, 1.0], [0.0, 0.25, -4.6], [0.0, -1.0, 0.0]),
     jet("B1L", [-1.0, 1.0], [0.0, -0.25, -4.6], [0.0, 1.0, 0.0]),
 ];
+
+/// The jets each isolation valve closes, channel 32 bits 1-8 in order: one in channel 5 and one
+/// in channel 6 (Luminary's 5FAILTAB and 6FAILTAB, RCS_FAILURE_MONITOR.agc).
+pub const VALVES: [[&str; 2]; 8] = [
+    ["A4D", "A4R"],
+    ["A3U", "A3R"],
+    ["B4U", "B4F"],
+    ["B3D", "B3A"],
+    ["B1D", "B1L"],
+    ["A1U", "A1F"],
+    ["B2U", "B2L"],
+    ["A2D", "A2A"],
+];
+
+/// The jets channel 32's valves close, as [`JETS`] bits: each of bits 1-8 clear closes
+/// [`VALVES`]'s pair.
+#[must_use]
+pub fn closed_jets(channel32: u16) -> u16 {
+    VALVES
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| channel32 & 1 << n == 0)
+        .flat_map(|(_, pair)| pair.iter().map(|name| jet_bit(name).expect("a valve's jet is a jet")))
+        .fold(0, |closed, bit| closed | bit)
+}
 
 /// The bit for a jet in `channel5 | channel6 << 8`, by its name.
 #[must_use]
@@ -571,8 +602,13 @@ pub struct World {
     pub engine_on: bool,
     /// Whether the engine arm switch was on at the last exchange.
     pub armed: bool,
-    /// The jets the ATCA saw requested at the last exchange, as [`JETS`] bits.
+    /// The jets the ATCA saw requested at the last exchange and the valves let fire, as
+    /// [`JETS`] bits.
     pub jets: u16,
+    /// The jets the isolation valves close ([`closed_jets`]), and how many exchanges have
+    /// requested one.
+    pub closed: u16,
+    pub isolated_requests: u32,
     /// The jets' thrusting time so far, s, summed over the jets: RCS use.
     pub jet_time: f64,
     /// The trim gimbal's pitch and roll, rad, and the drive on each (-1, 0 or +1) from
@@ -608,8 +644,10 @@ pub struct Frame {
     pub cdus: [u16; 3],
     /// What THRUST drained during the frame, signed pulses.
     pub drained: i32,
-    /// The jets requested at the frame's end, as [`JETS`] bits.
+    /// The jets requested at the frame's end that the valves let fire, as [`JETS`] bits.
     pub jets: u16,
+    /// The exchanges so far whose request included a jet the valves closed.
+    pub isolated_requests: u32,
     /// The state at the frame's end.
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -686,6 +724,8 @@ impl World {
             engine_on: false,
             armed: lm.armed,
             jets: 0,
+            closed: 0,
+            isolated_requests: 0,
             firings: [None; 16],
             gimbal: lm.gimbal,
             trim: [0.0; 2],
@@ -890,9 +930,19 @@ impl World {
         };
     }
 
+    /// The isolation valves, from channel 32 ([`closed_jets`]).
+    pub fn valves(&mut self, channel32: u16) {
+        self.closed = closed_jets(channel32);
+    }
+
     /// The ATCA samples the jet requests, as [`JETS`] bits: a jet that comes on starts a
-    /// firing now, and one that goes off ends it, at least [`JET_MINIMUM`] after its start.
-    pub fn atca(&mut self, jets: u16) {
+    /// firing now, and one that goes off ends it, at least [`JET_MINIMUM`] after its start. A
+    /// jet the valves close never fires.
+    pub fn atca(&mut self, requested: u16) {
+        if requested & self.closed != 0 {
+            self.isolated_requests += 1;
+        }
+        let jets = requested & !self.closed;
         let now = seconds(self.cycle);
         for (n, firing) in self.firings.iter_mut().enumerate() {
             let (was, is) = (self.jets & 1 << n != 0, jets & 1 << n != 0);
@@ -992,6 +1042,7 @@ impl World {
             cdus,
             drained,
             jets: self.jets,
+            isolated_requests: self.isolated_requests,
             position: self.position,
             velocity: self.velocity,
             altitude,
@@ -1309,6 +1360,30 @@ mod tests {
             channel30: ARMED_CHANNEL30,
             needles: [0; 3],
         }
+    }
+
+    #[test]
+    fn a_closed_valve_keeps_its_pair_from_firing_and_counts_the_request() {
+        // Each valve closes one jet of channel 5 and one of channel 6, the 16 jets once each.
+        let all: Vec<u16> = (0..8).map(|n| closed_jets(!(1 << n) & 0o77777)).collect();
+        assert!(
+            all.iter()
+                .all(|pair| pair.count_ones() == 2 && pair & 0o377 != 0 && pair >> 8 != 0),
+            "{all:?}"
+        );
+        assert_eq!(all.iter().fold(0, |a, b| a | b), 0o177777);
+        assert_eq!(closed_jets(0o77777), 0);
+        // Valve 1 (channel 32 bit 1 clear) closes A4D (channel 5 bit 2) and A4R (channel 6 bit 7).
+        let mut world = World::new(&Lm::default());
+        world.valves(0o77776);
+        assert_eq!(world.closed, 0o2 | 0o100 << 8);
+        world.atca(0o22);
+        assert_eq!((world.jets, world.isolated_requests), (0o20, 1));
+        world.atca(0o20);
+        assert_eq!((world.jets, world.isolated_requests), (0o20, 1));
+        world.valves(0o77777);
+        world.atca(0o22);
+        assert_eq!((world.jets, world.isolated_requests), (0o22, 1));
     }
 
     #[test]

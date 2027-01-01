@@ -614,7 +614,6 @@ fn scenarios(g: &mut Gen) {
     // Fixed costs.
     g.op("INHINT", "");
     g.call(Symbol::Clocknow, "", &[], &[]);
-    g.call(Symbol::Atthold, "", &[], &[]);
     g.call(Symbol::Engineon, "", &[], &[]);
     g.call(Symbol::Enginoff, "", &[], &[]);
     g.call(Symbol::Setthrst, "", &[], &[]);
@@ -655,6 +654,9 @@ fn scenarios(g: &mut Gen) {
     g.call(Symbol::Needset, "", &[], &[]);
     g.call(Symbol::Needbit, "", &[], &[]);
     g.call(Symbol::Needgo, "", &[], &[]);
+    // The ATT HOLD discrete and the RHC, and the isolation valves.
+    g.call(Symbol::Read31, "", &[], &[]);
+    g.call(Symbol::Read32, "", &[], &[]);
     g.op("CAF", "BIT13");
     g.call(Symbol::Lrmove, "", &[], &[]);
     for (variant, value) in [

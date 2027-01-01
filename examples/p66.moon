@@ -11,7 +11,8 @@
 // the thrust that gives it at the LM's mass, which it then lowers by the propellant that burnt.
 // Noun 60 is a `var`, which both programs write, as Luminary sets HDOTDISP in P64 and P66: their
 // jobs never run together. The hardware is the stdlib's: `$pipa::read` for the PIPA and the time
-// it was read, `$lm` for the ROD switch and ATT HOLD, and `$dps` for the engine and the throttle.
+// it was read, `$lm` for the ROD switch, ATT HOLD and the RHC, `$rcs` for the jets and the
+// isolation valves, and `$dps` for the engine and the throttle.
 //
 // Simplified against Luminary, until the language and the test world have what they need:
 //   - the thrust axis is vertical, stable-member X, as the harness's world flies it: no
@@ -91,6 +92,9 @@ job SERVICER (priority: 20, period: 200cs) {
         $dps::engine_on();
         $dps::set_thrust(value: 12_000.0N);
         p64_clicks = $lm::rod_clicks();
+        let open = $rcs::open();
+        jets5 = open.ch5;
+        jets6 = open.ch6;
         commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
         goto pass(n: nav, due: 200cs);
     }
@@ -101,6 +105,9 @@ job SERVICER (priority: 20, period: 200cs) {
 state pass (n: Nav, due: time) {
     let next = integrate(nav: n);
     nav = next;
+    let open = $rcs::open();
+    jets5 = open.ch5;
+    jets6 = open.ch6;
     n60 = N60 { vh: saturate(next.vh as Rate), hdot: saturate(next.hdot as Rate), h: next.h };
     if $lm::att_hold() and $lm::rod_clicks() != p64_clicks {
         goto $program::select(next: P66);
@@ -122,6 +129,9 @@ job ROD (priority: 25, period: 100cs) {
     state start () {
         let n = nav;
         commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
+        let open = $rcs::open();
+        jets5 = open.ch5;
+        jets6 = open.ch6;
         goto wait_until(time: 300cs) then goto rodcomp(
             nav: n, vdgvert: saturate((n.hdot as Rate) as Cmd), clicks_seen: p64_clicks,
             mass: LM_MASS, due: 300cs);
@@ -151,6 +161,9 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, due: time) 
 
     n60 = N60 { vh: saturate(n.vh as Rate), hdot: saturate(n.hdot as Rate), h: n.h };
     vdg = cmd;
+    let open = $rcs::open();
+    jets5 = open.ch5;
+    jets6 = open.ch6;
 
     goto wait_until(time: due + 100cs) then goto rodcomp(
         nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, due: due + 100cs);
@@ -171,13 +184,18 @@ job SAFING (priority: 30) {
 // The digital autopilot's attitude hold, a T5 task every 100 ms that both programs list
 // (tests/programs/dap_hold.moon tests it alone, and says how it works). Guidance commands the
 // attitude: here P64 and P66 both hold the thrust axis vertical, stable-member X, as the
-// simplifications above need.
+// simplifications above need. With the RHC out of detent the crew commands a rate instead, a
+// fixed one about each axis the stick is pushed along, as Luminary's ATT HOLD does with the
+// stick's switches (its proportional rate reads the RHC's counters, which we don't), and once
+// it is let go the DAP holds the attitude it was at. It fires only the jets the isolation
+// valves leave: a U or V pair with a jet closed fires the other alone.
 
 type Angle = $imu::Angle;
 type Cdus  = $imu::Cdus;
+type Jets  = $rcs::Jets;
 type Turn  = sp<B-4, rev/s>;
 type Gain  = sp<B7, s2/rev>;
-type Fire  = int in -1 .. 1;
+type Fire  = $rcs::Torque;
 
 const PER_CYCLE: sp<B4, Hz> = 10.0Hz;
 const LEAD:      sp<B0, s> = ~0.2s;
@@ -191,42 +209,100 @@ const UV_BAND:   Angle = ~0.5deg;
 const UV_OVER:   Turn  = ~2.23deg/s;
 const UV_UNDER:  Turn  = ~1.77deg/s;
 const UV_BRAKE:  Gain  = ~78.3s2/rev;
+// The RHC commands 2 deg/s about P, and about U and V 1 deg/s for each of pitch and roll (halved,
+// as U and V are), held to within half a kick.
+const P_RHC:     Turn  = ~2.0deg/s;
+const P_SLACK:   Turn  = ~0.53deg/s;
+const UV_RHC:    Turn  = ~1.0deg/s;
+const UV_SLACK:  Turn  = ~0.23deg/s;
 
 var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };   // SERVICER's in P64, ROD's in P66
 var last_x: Angle = 0.0rev;   // DAP's: the last cycle's CDUs and time
 var last_y: Angle = 0.0rev;
 var last_z: Angle = 0.0rev;
 var last_at: time = 0cs;
-var fired_p: Fire = 0;        // DAP's: what each axis fired last cycle
-var fired_u: Fire = 0;
-var fired_v: Fire = 0;
+var fired_p: bool = false;   // DAP's: whether each axis fired last cycle
+var fired_u: bool = false;
+var fired_v: bool = false;
+var hold_x: Angle = 0.0rev;   // DAP's: the CDUs where the crew last let the RHC go
+var hold_y: Angle = 0.0rev;
+var hold_z: Angle = 0.0rev;
+var manual: bool = false;     // DAP's: whether the crew has steered, so the DAP holds there
+// The jets the crew's isolation valves leave (channel 32), which the DAP fires with: SERVICER
+// reads them each pass and ROD each second, as Luminary's RCSMON does every 480 ms. Decoding them
+// in the DAP every cycle, or in a task of its own, would take ROD's wake past its second.
+var jets5: int = 0o377;       // SERVICER's in P64, ROD's in P66
+var jets6: int = 0o377;
 
 sub decide(e: Angle, w: Turn, over: Turn, under: Turn, brake: Gain, band: Angle) -> Fire {
     if w > over {
-        return -1;
+        return Fire::Minus;
     }
     if w < -over {
-        return 1;
+        return Fire::Plus;
     }
     let braked = saturate(e - saturate((w * abs(w) * brake) as Angle));
     let ahead = saturate(braked - saturate((w * LEAD) as Angle));
     if ahead > band and w <= under {
-        return 1;
+        return Fire::Plus;
     }
     if ahead < -band and w >= -under {
-        return -1;
+        return Fire::Minus;
     }
-    return 0;
+    return Fire::None;
 }
 
-sub torque(n: int in -2 .. 2) -> $rcs::Torque {
+// The RHC's rate command: fire to bring the rate `w` to `n` times `rate`, once it is more than
+// `slack` off.
+sub chase(w: Turn, n: int in -2 .. 2, rate: Turn, slack: Turn) -> Fire {
+    var want: Turn = 0.0rev/s;
     if n > 0 {
-        return $rcs::Torque::Plus;
+        want = rate;
     }
     if n < 0 {
-        return $rcs::Torque::Minus;
+        want = -rate;
     }
-    return $rcs::Torque::None;
+    if n > 1 or n < -1 {
+        want = saturate(want + want);
+    }
+    let off = saturate(w - want);
+    if off > slack {
+        return Fire::Minus;
+    }
+    if off < -slack {
+        return Fire::Plus;
+    }
+    return Fire::None;
+}
+
+// Out of detent: the stick's rate, and the attitude to hold once it's let go.
+sub steer(c: Cdus, wp: Turn, wu: Turn, wv: Turn) {
+    let s = $lm::rhc();
+    hold_x = c.x;
+    hold_y = c.y;
+    hold_z = c.z;
+    manual = true;
+    var p = Fire::None;
+    var u = Fire::None;
+    var v = Fire::None;
+    if not fired_p {
+        p = chase(w: wp, n: s.yaw, rate: P_RHC, slack: P_SLACK);
+    }
+    if not fired_u {
+        u = chase(w: wu, n: clamp(s.pitch + s.roll, lo: -2, hi: 2), rate: UV_RHC, slack: UV_SLACK);
+    }
+    if not fired_v {
+        v = chase(w: wv, n: clamp(s.roll - s.pitch, lo: -2, hi: 2), rate: UV_RHC, slack: UV_SLACK);
+    }
+    fire(p: p, u: u, v: v);
+}
+
+// Fires what the cycle chose, with the jets the valves leave, and keeps it for the next cycle.
+sub fire(p: Fire, u: Fire, v: Fire) {
+    fired_p = p != Fire::None;
+    fired_u = u != Fire::None;
+    fired_v = v != Fire::None;
+    $rcs::fire_axes(jets: Jets { ch5: jets5, ch6: jets6 }, p: p, u: u, v: v);
 }
 
 task DAP (every: 10cs, timer: Timer::T5) {
@@ -240,36 +316,43 @@ task DAP (every: 10cs, timer: Timer::T5) {
         last_z = c.z;
         last_at = at;
         if gap < 9cs or gap > 11cs {
-            fired_p = 0;
-            fired_u = 0;
-            fired_v = 0;
+            fired_p = false;
+            fired_u = false;
+            fired_v = false;
             $rcs::off();
             return;
         }
-        let want = commanded;
         let m = $att::gimbal_to_body(cdus: c);
-        let e = $att::to_body(m: m, d: Cdus { x: wrap(want.x - c.x), y: wrap(want.y - c.y), z: wrap(want.z - c.z) });
         let d = $att::to_body(m: m, d: Cdus { x: wrap(c.x - before.x), y: wrap(c.y - before.y), z: wrap(c.z - before.z) });
-        var p: Fire = 0;
-        var u: Fire = 0;
-        var v: Fire = 0;
-        if fired_p == 0 {
-            p = decide(e: e.p, w: saturate((d.p * PER_CYCLE) as Turn), over: P_OVER, under: P_UNDER, brake: P_BRAKE, band: P_BAND);
-        }
-        let eu: Angle = e.q / 2 + e.r / 2;   // U and V: body Y and Z turned 45°, halved
-        let ev: Angle = e.r / 2 - e.q / 2;
-        let du: Angle = d.q / 2 + d.r / 2;
+        let wp = saturate((d.p * PER_CYCLE) as Turn);
+        let du: Angle = d.q / 2 + d.r / 2;   // U and V: body Y and Z turned 45°, halved
         let dv: Angle = d.r / 2 - d.q / 2;
-        if fired_u == 0 {
-            u = decide(e: eu, w: saturate((du * PER_CYCLE) as Turn), over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        let wu = saturate((du * PER_CYCLE) as Turn);
+        let wv = saturate((dv * PER_CYCLE) as Turn);
+        if $lm::rhc_out() {
+            steer(c: c, wp: wp, wu: wu, wv: wv);
+            return;
         }
-        if fired_v == 0 {
-            v = decide(e: ev, w: saturate((dv * PER_CYCLE) as Turn), over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        var p = Fire::None;
+        var u = Fire::None;
+        var v = Fire::None;
+        var want = commanded;
+        if manual {
+            want = Cdus { x: hold_x, y: hold_y, z: hold_z };
         }
-        fired_p = p;
-        fired_u = u;
-        fired_v = v;
-        $rcs::fire(yaw: torque(n: p), pitch: torque(n: clamp(u - v, lo: -2, hi: 2)), roll: torque(n: clamp(u + v, lo: -2, hi: 2)));
+        let e = $att::to_body(m: m, d: Cdus { x: wrap(want.x - c.x), y: wrap(want.y - c.y), z: wrap(want.z - c.z) });
+        if not fired_p {
+            p = decide(e: e.p, w: wp, over: P_OVER, under: P_UNDER, brake: P_BRAKE, band: P_BAND);
+        }
+        let eu: Angle = e.q / 2 + e.r / 2;
+        let ev: Angle = e.r / 2 - e.q / 2;
+        if not fired_u {
+            u = decide(e: eu, w: wu, over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        }
+        if not fired_v {
+            v = decide(e: ev, w: wv, over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        }
+        fire(p: p, u: u, v: v);
     }
 }
 
