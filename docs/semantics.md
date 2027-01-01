@@ -893,9 +893,9 @@ goto restart(alarm: ALM_SENSOR_HUNG);  // record the alarm and restart the compu
 - **Both end a path,** so a `goto … else` block (section 6.5) may end in either.
 
 With no root running (a check failing in `PROGINIT`), an abort is of the whole program
-(`ABTALL`): the restart finishes it by ending every job and task and selecting P00. A test
-program ends at the test runtime's `EXIT` once nothing is left to run, as after `done`
-(docs/runtime.md, section 6).
+(`ABTALL`): the restart finishes it by ending every job and task and selecting P00. A program
+ends at `EXIT` once nothing is left to run, as after `done`: a test stops there, and the rope
+selects P00 and idles with the DSKY live (docs/runtime.md, section 6).
 `alarm(code)` and `check` stay what they were: they record an alarm and the state goes on (or not,
 by the error policy), where `goto abort` and `goto restart` always leave the state.
 
@@ -1087,6 +1087,8 @@ job ROD(priority: ROD_PRIORITY, on_error: OnError::Restart) {
   handles come with the intrinsics.
 - **`MAIN`** is every program's first job, declared in the prelude (`<stdlib>/job.moon`) at
   priority 20. Its `start` goes to `main`, so a program's `state main` is where it runs (E0109).
+  A test build (docs/testing.md) joins a test side to the entry module, and its `MAIN` goes to
+  the test side's `state test` instead, which starts the test's jobs and goes to `main`.
   A fresh start selects P00 (section 9.1) and starts `MAIN` and nothing else.
 - **Starting and stopping.** `$core::start(J)` and `$core::stop(J)` make their requests in the body
   and take effect in the next save, with the state's own (proposal, 3.2). Starting a job that's

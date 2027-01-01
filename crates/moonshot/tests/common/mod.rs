@@ -109,16 +109,33 @@ pub fn check_program_with(
     source: &str,
     options: moonshot::Options,
 ) -> Result<Option<Observation>, String> {
-    let path = Path::new(REPO_ROOT).join(relative);
-    let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
+    check_split_program(name, relative, source, None, options)
+}
+
+/// [`check_program_with`] of a program with a test side (docs/testing.md), `test`: its
+/// repo-relative path and text. The header is the test side's, and every build is the test build.
+pub fn check_split_program(
+    name: &str,
+    relative: &str,
+    source: &str,
+    test: Option<(&str, &str)>,
+    options: moonshot::Options,
+) -> Result<Option<Observation>, String> {
+    let (header_relative, header) = test.unwrap_or((relative, source));
+    let path = Path::new(REPO_ROOT).join(header_relative);
+    let plan = TestPlan::parse(&path, header).map_err(|e| format!("{header_relative}: {e}"))?;
+    let compile = |options| match test {
+        Some(test) => moonshot::compile_test_source(relative, source, test, options),
+        None => moonshot::compile_source(relative, source, options),
+    };
     let options = moonshot::Options {
         timing_notes: timing_notes(&plan),
         ..options
     };
 
-    let compilation = moonshot::compile_source(relative, source, options);
+    let compilation = compile(options);
     check_timing(&plan, &compilation).map_err(|e| format!("{relative}: {e}"))?;
-    let again = moonshot::compile_source(relative, source, options);
+    let again = compile(options);
     if compilation.assembly() != again.assembly() {
         return Err("compiled to different assembly on a second run".into());
     }
@@ -192,7 +209,7 @@ pub fn check_program_with(
     // which gives its return address two words and lays the overlay out another way: then the
     // program runs unpoisoned too, so that the layout that ships is run. Under
     // `MOONSHOT_SWEEP=full` it always does.
-    let poisoned = moonshot::compile_source(relative, source, moonshot::Options { poison: true, ..options });
+    let poisoned = compile(moonshot::Options { poison: true, ..options });
     if poisoned.frames() != compilation.frames() || std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full") {
         run_checked("-unpoisoned", &compilation, &script, &|o| plan.check_run(o))?;
     }
@@ -227,7 +244,7 @@ pub fn check_program_with(
     };
     // Its restart tests run spread too: a GOJAM between banks, and the resume tables and save
     // routines away from the code they go to.
-    let verified = moonshot::compile_source(relative, source, options);
+    let verified = compile(options);
     let CompileOutcome::Compiled { points, .. } = outcome(&verified) else {
         return Err(format!(
             "didn't compile with --verify-analyses --poison:\n{}",

@@ -131,6 +131,16 @@ cargo test
   16.7's listing isn't what the compiler makes of `tests/programs/restart/ex16_2.moon`'s `goto`,
   but for the names of labels and addresses (and the two lines that copy 16.2's shared data,
   which it names).
+- **A flight program and its test side.** A program that flies (examples/p66.moon) keeps its test
+  apart, in `<name>.test.moon` beside it: the header, the jobs that check the run, and `state test
+  ()`. The flight build is the program alone; the test build, `--test <name>.test.moon` to
+  `moonshot build`, `run` or `report`, joins the test side's items to the program's module (they
+  see each other's names) and makes `MAIN` go to `test` instead of `main`, so `test` starts the
+  checking jobs and goes to `main`. The flight code is the same in both. `example::<name>` tests
+  an example with a test side in its test build, and checks that its flight build compiles with
+  no warnings and has none of `$tests`' words (`ASSRTVAL`, `TESTEND`, `TESTFAIL`, the slots).
+  When every job has ended, the tests stop at `EXIT`; the rope goes on to P00, PROG 00, with the
+  DSKY live (`a_finished_program_goes_to_p00_with_the_dsky_live`).
 
 To add a test, drop a `.moon` file into `tests/programs/`; there's no list to update. A program
 that checks things for itself ends in `goto $tests::pass;` when they hold, and in
@@ -219,6 +229,7 @@ The tools are found, in order, through `MOONSHOT_YAYUL` / `MOONSHOT_YAAGC`,
 cargo run -- run examples/units.moon                # ASSRTVAL = 105 (octal 00151)
 cargo run -- run prog.moon --print ASSRTVAL --print FAILREG --keep
 cargo run -- build prog.moon -o prog.agc
+cargo run -- report examples/p66.moon --test examples/p66.test.moon   # the test build
 ```
 
 ## Virtual AGC version

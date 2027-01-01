@@ -1,13 +1,3 @@
-// world: altitude 120m, velocity -1 0 0 m/s, mass 7500kg, attitude 2 -1 0 deg, rate 0.5 0.3 -0.2 deg/s, cog 0.02 0.01 m
-// expect-world: rate -2.05 .. -1.8 m/s, altitude 104 .. 110 m, holds 0 0 0 deg within 1.2 deg from 3s, jet-time 3.5 .. 6.5 s
-// input: 10cs 31 67777
-// input: 120cs 16 00100
-// input: 125cs 16 00000
-// input: 320cs 16 00100
-// input: 325cs 16 00000
-// input: 420cs 16 00100
-// input: 425cs 16 00000
-//
 // P66, the rate of descent phase of the landing, after Luminary099's
 // LUNAR_LANDING_GUIDANCE_EQUATIONS.agc: GUILDENSTERN and STARTP66 (page 800), RODTASK and RODCOMP
 // (pages 816-819). A first cut, written with what the language has today, to find what P66 needs.
@@ -32,18 +22,10 @@
 //   - no landing radar update of the altitude, no MINFORCE / MAXFORCE beyond the throttle's range,
 //     no PIPA bias, and noun 60 isn't shown.
 //
-// The test flies the descent in the harness's world (crates/harness/src/world.rs), outside the
-// rope: the LM starts 120 m up, descending at 1 m/s, 2 deg and 1 deg off level and turning slowly,
-// with its CoG 2 cm and 1 cm off the thrust axis; the throttle's pulses drive its engine, its
-// PIPAs count what it senses, and the DAP holds it level within 1.2 deg from 3 s on, with 3.5 to
-// 6.5 jet-s of RCS (4.65 measured). The `input:` lines are the crew: ATT HOLD from 0.1 s, and the
-// ROD switch clicked down at 1.2 s, which enters P66 at P64's pass at 2 s, and at 3.2 s and 4.2 s.
-// At 8.75 s `finish` checks that navigation's rate is within 0.125 m/s of the commanded rate,
-// about 1 m/s at the entry less 3 ft/s, and the `expect-world:` line that the LM truly descends
-// at it, at the altitude the flight gives. The slots, for a look, are the commanded rate and
-// navigation's rate in cm/s and navigation's altitude in metres. They aren't `expect:`ed: a PIPA
-// reading is timed by the clock, in whole cs, and the cs a job reads it in moves with how long the
-// code before took, so two builds (poisoned and not) navigate a few cm/s apart.
+// This file is the flight program: `moonshot build --rope p66.bin examples/p66.moon` builds the
+// rope NASSP flies, with no test code in it. Its test is p66.test.moon, the test side, which the
+// test build adds to this same code (docs/testing.md): the harness's world, the crew's inputs and
+// the check.
 
 type Rate     = sp<B9, m/s>;                  // HDOTDISP, VDGVERT
 type Vel      = dp<B9, m/s>;                  // the velocity navigation integrates
@@ -171,9 +153,13 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, due: time) 
         nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, due: due + 100cs);
 }
 
+// The abort program, which a failed check in P64 or P66 selects: it holds the throttle at about
+// the hover thrust, the least harm with no guidance, and ends. The alarm shows on the DSKY, and
+// with every job ended the rope goes to P00.
 job SAFING (priority: 30) {
     state start () {
-        goto $tests::fail(code: 9);
+        $dps::set_thrust(value: 12_000.0N);
+        done;
     }
 }
 
@@ -289,29 +275,6 @@ program P64 (number: 64, abort: SAFE) { SERVICER, DAP }
 program P66 (number: 66, abort: SAFE) { ROD, DAP }
 program SAFE (number: 71) { SAFING }
 
-// ── The check ───────────────────────────────────────────────────────────────
-
-job CHECK (priority: 10) {
-    state start () {
-        goto wait_until(time: 875cs) then goto finish;
-    }
-}
-
-// At 8.75 s, 4.5 s after the last click: navigation has the LM descending at the commanded
-// rate. The world's truth is the `expect-world:` line's to check: the rope can't read it.
-state finish () {
-    $tests::set_raw(slot: 0, value: (vdg * 100) as int);
-    $tests::set_raw(slot: 1, value: (n60.hdot * 100) as int);
-    $tests::set_raw(slot: 2, value: (n60.h as sp<B14, m>) as int);
-    $core::stop(ROD);
-    $core::disarm(DAP);
-    if abs(n60.hdot - vdg) > 0.125m/s {
-        goto $tests::fail(code: 1);
-    }
-    goto $tests::pass;
-}
-
 state main () {
-    $core::start(CHECK);
     goto $program::select(next: P64);
 }

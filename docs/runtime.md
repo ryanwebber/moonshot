@@ -127,7 +127,7 @@ and then defines:
 | `NSELW`, `SELALL`, `LISTED` | The select's masks, one bit a row: job row N is row R = N - 1 and task row M is R = `NJOBS` + M - 1, in word R / 14 at `BIT(14 - R mod 14)`. `NSELW` is an `EQUALS`, the words a mask takes, 1 at least. In fixed-fixed: `SELALL`, the rows some program lists; `LISTED`, `NSELW` words a program row, the rows it lists. |
 | `SELTODO`, `SELSTOP` | `NSELW` words each of unswitched erasable: the rows a select has still to step, and those to stop first, because a select since their last step didn't list them (section 7). |
 | `TASKPER` | In fixed-fixed: a word a task row, 1 for a periodic task and 0 for a one-shot one: a select arms a periodic task it lists at now, and leaves a one-shot one for its arm. With no tasks, a bare `TASKPER EQUALS`. |
-| `EXIT` | Where the run ends, with no job ready, the timer list empty and the T5 task, if any, disarmed. The harness stops there. In fixed-fixed: the idle loop ends with `TCF EXIT`, and so does compiled code from any bank. |
+| `EXIT` | Where the run ends, with no job ready, the timer list empty and the T5 task, if any, disarmed. The harness stops there. The rope goes on to P00, as Luminary's `GOTOPOOH` does: `EXIT` selects row 0 (unless P00 is selected already), so PROG shows 00, and goes back to the idle loop through `CHANJOB`, where the DSKY job still takes keys; the idle loop comes back to `EXIT` each time round. In fixed-fixed: the idle loop ends with `TCF EXIT`, and so does compiled code from any bank. |
 
 The tables but the resume tables must be in fixed-fixed because the dispatch and the restart path
 read them with `INDEX` from banks 02, 03 and 01.

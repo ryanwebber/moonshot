@@ -202,7 +202,7 @@ fn convert_and_fly(name: &str, from: &str, toolchain: &Toolchain, luminary: &Lum
     }
 
     // Every word is a counter, Z or the program's pad, and every pad word is there.
-    let compilation = compile_file(&source, Options::default()).unwrap();
+    let compilation = compile_file(&source, None, Options::default()).unwrap();
     let report = moonshot::report(&compilation).unwrap();
     let map: Vec<(String, String)> = MAP.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
     let loaded = scenario::pad_load(&report.pad, &map, luminary, &old).unwrap();

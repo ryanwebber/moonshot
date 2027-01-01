@@ -8,7 +8,7 @@ const USAGE: &str = "\
 Usage:
   moonshot <file.moon> [--dump=STAGE]
                                         Compile to yaYUL assembly on stdout
-  moonshot build <file.moon> [-o FILE] [--rope FILE.bin] [--dump=STAGE]
+  moonshot build <file.moon> [-o FILE] [--rope FILE.bin] [--test FILE] [--dump=STAGE]
                                         Compile to yaYUL assembly (stdout unless -o or --rope). It
                                         includes $runtime/runtime.agc: assemble it beside a runtime/
                                         link. A summary of the checks that remain goes to stderr
@@ -34,6 +34,8 @@ Usage:
                                         scripts/install-agc-tools.sh keeps). It prints each pad
                                         number it loads to stderr
 
+--test FILE.test.moon (build, run, report) builds the test build: the program with its test side,
+whose `state test ()` the program starts in (docs/testing.md). Without it, the flight build.
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
 --spread-banks (build, run) spreads the code over the banks, a part a bank in turn, so nearly every
 goto and call is far: for testing banking.
@@ -81,6 +83,7 @@ fn build(args: &[String]) -> anyhow::Result<()> {
     let mut input = None;
     let mut output = None;
     let mut rope = None;
+    let mut test: Option<PathBuf> = None;
     let mut dump = None;
     let mut options = Options::default();
     let mut args = args.iter();
@@ -88,6 +91,7 @@ fn build(args: &[String]) -> anyhow::Result<()> {
         match arg.as_str() {
             "-o" | "--output" => output = Some(PathBuf::from(args.next().context("-o needs a file name")?)),
             "--rope" => rope = Some(PathBuf::from(args.next().context("--rope needs a file name")?)),
+            "--test" => test = Some(PathBuf::from(args.next().context("--test needs a file name")?)),
             other if other.starts_with("--dump=") => {
                 let stage = &other["--dump=".len()..];
                 dump = Some(Stage::from_name(stage).with_context(|| format!("--dump takes hir, mir or lir, not `{stage}`"))?);
@@ -106,7 +110,7 @@ fn build(args: &[String]) -> anyhow::Result<()> {
         dump.is_none() || rope.is_none(),
         "--rope assembles the program: it can't be given with --dump"
     );
-    let compilation = moonshot::compile_file(&input, options)?;
+    let compilation = moonshot::compile_file(&input, test.as_deref(), options)?;
     let text = match dump {
         // A layer that was built is printed even if a later phase failed: that's when it helps.
         Some(stage) => match compilation.dump(stage) {
@@ -158,6 +162,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let mut symbols = Vec::new();
     let mut seconds = 10.0;
     let mut keep = false;
+    let mut test: Option<PathBuf> = None;
     let mut options = Options::default();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -171,6 +176,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
                     .context("--timeout")?;
             }
             "--keep" => keep = true,
+            "--test" => test = Some(PathBuf::from(args.next().context("--test needs a file name")?)),
             "--verify-analyses" => options.verify_analyses = true,
             "--poison" => options.poison = true,
             "--spread-banks" => options.spread_banks = true,
@@ -182,7 +188,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
 
     let input = input.context("run needs a source file")?;
 
-    let compilation = moonshot::compile_file(&input, options)?;
+    let compilation = moonshot::compile_file(&input, test.as_deref(), options)?;
     let assembly = moonshot::assembly(&compilation)?;
     let oracle = YaAgc::new(Toolchain::locate()?);
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("program");
@@ -234,10 +240,13 @@ fn run(args: &[String]) -> anyhow::Result<()> {
 fn report(args: &[String]) -> anyhow::Result<()> {
     let mut input = None;
     let mut json = false;
+    let mut test: Option<PathBuf> = None;
     let mut options = Options::default();
-    for arg in args {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--test" => test = Some(PathBuf::from(args.next().context("--test needs a file name")?)),
             "--verify-analyses" => options.verify_analyses = true,
             "--poison" => options.poison = true,
             "--spread-banks" => options.spread_banks = true,
@@ -248,7 +257,7 @@ fn report(args: &[String]) -> anyhow::Result<()> {
     }
 
     let input = input.context("report needs a source file")?;
-    let report = moonshot::report(&moonshot::compile_file(&input, options)?)?;
+    let report = moonshot::report(&moonshot::compile_file(&input, test.as_deref(), options)?)?;
     print!("{}", if json { report.json() } else { report.text() });
     Ok(())
 }
@@ -290,7 +299,7 @@ fn scenario(args: &[String]) -> anyhow::Result<()> {
     )
     .with_context(|| listing.display().to_string())?;
     let text = std::fs::read_to_string(&from).with_context(|| format!("reading {}", from.display()))?;
-    let report = moonshot::report(&moonshot::compile_file(&input, options)?)?;
+    let report = moonshot::report(&moonshot::compile_file(&input, None, options)?)?;
     let memory = scenario::lm_memory(&text)?;
     let loaded = scenario::pad_load(&report.pad, &map, &luminary, &memory)?;
     for l in &loaded {

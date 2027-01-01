@@ -239,7 +239,7 @@ adds gap 5.
 | 3 | **Landing radar**: a `$lr` module (select, activity, read RNRAD on RADARUPT, data-good from ch33, antenna position, low scale); a RADARUPT handler in the runtime; a yaAGC patch for the harness that generates RADARUPT and RNRAD as NASSP does. Done (10c7): patch 0028, `World::radar`, RADAREAD and `$lr` (`examples/landing_radar.moon`). | stdlib + runtime + tool | 3-4 | yes |
 | 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. New language surface, so a short proposal first (speed rule 2). | lang | proposal + 2-3 | yes |
 | 5 | **Descent guidance, PDI to low gate**: a simpler law than Luminary's quartic is fine. For example, an explicit two-target law (braking to a high gate state, then approach to a low gate a few hundred feet above the site), re-solved each SERVICER pass, with throttle-up from the fixed throttle point and attitude commands to the DAP. No LPD redesignation. Show at least N63-style altitude and rate on the DSKY. | program (+ stdlib) | 4-6 | no |
-| 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no `$tests`, no CHECK job, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
+| 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no `$tests`, no CHECK job, no EXIT spin at program end (section 5). Done (10c13): examples/p66.moon is the flight program alone, and its test, the header, CHECK and `state test`, is p66.test.moon, which the test build (`--test`) joins to the program's module with no new syntax (docs/testing.md); the example test checks the flight build has no `$tests` words. A rope whose jobs have all ended goes to P00, PROG 00, with the DSKY live. | lang/tool | 1-2 | yes |
 | 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Done: patch 0025's drain and `harness::world`, an LM in lunar gravity that turns the drained pulses into thrust through the DECA and counts the PIPAs a frame at a time (10c4); rotation, the RCS jets from ch5/6 and the CDUs (patch 0029, 10c5); examples/p66.moon and restart::p66_rod fly on it, with an `expect-world:` test header for the truth the rope can't read (10c6); opt-in central gravity and PIPA bias and scale errors (NASSP's imu.cpp model), the rope's position and velocity checked against the world at its own time, and `max-time:` for longer flights (10c11). | tool + runtime | 3-4 | yes |
 | 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. Done (10d1): it writes the rope and `out.lst` beside it, checked byte for byte against the harness rope (`crates/moonshot/tests/rope.rs`). | tool | 1 | yes |
 | 9 | **Scenario AGC-block generator** (section 4). Done (10d2): `moonshot scenario` turns a Luminary099 scenario into ours, with the pad load converted from Luminary's REFSMMAT, LM state vector, RLS and TLAND; a test flies examples/pad_load.moon on its block in the harness (`crates/moonshot/tests/scenario.rs`). | tool | 2-3 | yes |
@@ -393,15 +393,15 @@ What holds today [V]:
   (yaAGC patch 0020).
 - `examples/p66.moon` has no test world in the rope: it flies the harness's world (gap 7), and its
   test checks the LM's end state with `expect-world:`.
+- `examples/p66.moon` has no test code in the rope either: its test is p66.test.moon, built in only
+  by `--test`, and its flight build has none of `$tests`' words and no CHECK job (gap 6). A program
+  whose jobs all end selects P00, so PROG shows 00 and the DSKY takes keys. [V]
 
 What breaks it today:
 1. **The harness's yaAGC differs from NASSP's.** It drains THRUST and ALTM only in a run with a world (p66
    has one). [V] A rope tuned to the one may misbehave on the other. Fix: gap 7. (RADARUPT
    matches: patch 0028.)
-2. **Test scaffolding in the program.** `$tests` words and the CHECK job are only emitted when used,
-   but p66 uses them. A program whose jobs all end spins in EXIT (`CA NEWJOB; TCF EXIT`), which is fine
-   on yaAGC and in NASSP, but gives no DSKY sign. [V] Fix: gap 6.
-3. **The fresh start keys on REDOCTR, not ch33 bit 14.** That is fine for NASSP, because the generator
+2. **The fresh start keys on REDOCTR, not ch33 bit 14.** That is fine for NASSP, because the generator
    leaves REDOCTR at 0. A scenario saved by NASSP mid-run and reloaded is a restart, not a fresh start,
    which is correct. [V for our code; I for NASSP]
 

@@ -1,6 +1,6 @@
 // What every program has in its entry module (proposal jobs-and-scheduler, section 2): the job a
 // fresh start starts, the program it selects, what a failed check in a job's code does
-// (semantics 10.2), and the DSKY job (proposal dsky, section 5).
+// (semantics 10.2), and the DSKY job (proposal dsky, section 5). A test build goes to `test`.
 
 enum OnError { Restart, Abort, Continue }
 

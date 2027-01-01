@@ -102,7 +102,9 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   programs list the DAP, a T5 task that reads the CDUs (`$imu::task_cdus`), works out the
   attitude error and rate in body axes, and fires whole 100 ms cycles of yaw, U and V jets by a
   phase-plane law, holding the attitude guidance commands against a CoG offset: `holds` and
-  `jet-time` in `expect-world:` check the attitude and the RCS it used.
+  `jet-time` in `expect-world:` check the attitude and the RCS it used. It is the flight program
+  alone, with no test code in its rope; its test is [p66.test.moon](p66.test.moon), the test
+  side that `--test` builds in (docs/testing.md).
 - [servicer.moon](servicer.moon): SERVICER's navigation on vectors, after Luminary's: the pad
   load's state vector turned into stable-member axes with REFSMMAT, the PIPAs read every 2 s
   and compensated for their bias and scale factor (1/PIPA), and average-G integration with the

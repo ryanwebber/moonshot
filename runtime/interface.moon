@@ -357,7 +357,7 @@ extern fn $runtime::limit(value: int) -> int {
     interrupts: any, pass: { value: A }, result: A,
 }
 
-// Where a finished program goes: the idle loop the harness stops at.
+// Where a finished program goes: the harness stops there, and the rope selects P00 and idles.
 extern fn $runtime::exit() {
     label: EXIT, contexts: any, leaves,
 }

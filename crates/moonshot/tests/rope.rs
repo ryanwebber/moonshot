@@ -32,7 +32,7 @@ fn build_rope_is_the_harness_rope() {
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     assert!(built.stdout.is_empty(), "--rope without -o prints no assembly");
 
-    let compilation = compile_file(&source, Options::default()).unwrap();
+    let compilation = compile_file(&source, None, Options::default()).unwrap();
     let assembly = moonshot::assembly(&compilation).unwrap();
     let dir = WorkDir::new("p66").unwrap();
     let rope = toolchain.assemble(&assembly, &dir, "p66").unwrap();

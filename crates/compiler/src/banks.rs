@@ -48,7 +48,7 @@ pub type Bank = u8;
 
 /// The template's code in bank 02: `AGREE`, `LIMIT` and `EXIT` (program.agc.in), which compiled
 /// code reaches with `TC` from any bank, and the runtime with `TCF EXIT`.
-pub const TEMPLATE_BANK02: u32 = 38;
+pub const TEMPLATE_BANK02: u32 = 43;
 
 /// `VAGREE`'s words (vagree.agc), in bank 02 after the template's when the program calls it.
 pub const VAGREE_WORDS: u32 = 17;

@@ -520,17 +520,43 @@ fn copy_dir(from: &Path, to: &Path) {
 /// expects, compile with no warnings, and if it quotes its build report (an indented comment
 /// block that starts `//     Checks remaining:`, `//     Interpreter:`, `//     Timing` or `//     Trusted`), each section it quotes must be
 /// what the compiler reports.
+///
+/// An example with a test side, `<name>.test.moon` beside it (docs/testing.md), is a flight
+/// program: its header is the test side's, and it's tested in its test build. Its flight build,
+/// the program alone, must compile with no warnings and have none of `$tests`' words.
 fn run_example(name: &str) {
     let relative = format!("examples/{name}.moon");
     let path = Path::new(REPO_ROOT).join(&relative);
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{relative}: {e}"));
-    let plan = TestPlan::parse(&path, &source).unwrap_or_else(|e| panic!("{relative}: {e}"));
+    let test_relative = format!("examples/{name}.test.moon");
+    let test_path = Path::new(REPO_ROOT).join(&test_relative);
+    let test_source = test_path.exists().then(|| std::fs::read_to_string(&test_path).unwrap());
+    let test = test_source.as_deref().map(|text| (test_relative.as_str(), text));
+    let (header_path, header) = test.map_or((&path, source.as_str()), |(_, text)| (&test_path, text));
+    let plan = TestPlan::parse(header_path, header).unwrap_or_else(|e| panic!("{relative}: {e}"));
     assert!(
         matches!(plan.expectation, Expectation::Values(_) | Expectation::Pass),
         "{relative}: an example must run to `EXIT`, to the result its `// expect:` lines give or to `goto $tests::pass`"
     );
     let options = moonshot::Options::default();
-    let compilation = moonshot::compile_source(&relative, &source, options);
+    let flight = moonshot::compile_source(&relative, &source, options);
+    if test.is_some() {
+        assert!(
+            flight.diagnostics().is_empty(),
+            "{relative}: its flight build must compile with no errors or warnings:\n{}",
+            flight.render_diagnostics()
+        );
+        let words = test_words(flight.assembly().expect("it compiled"));
+        assert_eq!(words, Vec::<&str>::new(), "{relative}: its flight build has test words");
+    }
+    let tested;
+    let compilation = match test {
+        Some(test) => {
+            tested = moonshot::compile_test_source(&relative, &source, test, options);
+            &tested
+        }
+        None => &flight,
+    };
     assert!(
         compilation.diagnostics().is_empty(),
         "{relative}: an example must compile with no errors or warnings:\n{}",
@@ -541,7 +567,8 @@ fn run_example(name: &str) {
         panic!("{relative}: the report's JSON doesn't read back: {e}\n{json}");
     }
     if let Some(quoted) = quoted_report(&source) {
-        let report = compilation.report().expect("it compiled").text();
+        // A program quotes its own build's report: the flight build's, when it has a test side.
+        let report = flight.report().expect("it compiled").text();
         let mut sections = report_sections(&report).into_iter();
         for quote in report_sections(&quoted) {
             assert!(
@@ -550,10 +577,24 @@ fn run_example(name: &str) {
             );
         }
     }
-    match common::check_program(name, &relative, &source) {
+    match common::check_split_program(name, &relative, &source, test, options) {
         Ok(observation) => record_cycles(&format!("example_{name}"), observation.and_then(|o| o.exit)),
         Err(e) => panic!("{e}"),
     }
+}
+
+/// The words of `$tests` an assembly defines: `ASSRTVAL`, and `TESTEND`, `TESTFAIL` and the
+/// slots (`lir::TestWords`).
+fn test_words(assembly: &str) -> Vec<&str> {
+    assembly
+        .lines()
+        .filter_map(|line| {
+            line.split_whitespace()
+                .next()
+                .filter(|_| !line.starts_with(char::is_whitespace))
+        })
+        .filter(|label| label.starts_with("TEST") || *label == agc::runtime::ASSRTVAL)
+        .collect()
 }
 
 /// The build report an example quotes: the comment lines indented by four more spaces, from the
@@ -851,6 +892,43 @@ fn exit_idles_without_restarting() {
     );
     assert_eq!(observation.restarts, [], "restarted after EXIT:\n{}", observation.transcript);
     assert!(observation.cycles >= harness::oracle::cycles(seconds));
+}
+
+/// When every job has ended the rope goes to P00, as `GOTOPOOH` does: `EXIT` selects P00's row, so
+/// PROG shows 00, and the AGC idles with the DSKY live, taking keys, and nothing restarts it.
+#[test]
+fn a_finished_program_goes_to_p00_with_the_dsky_live() {
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "end_p00";
+    let source = "program P01 (number: 1) { J }\n\
+                  job J (priority: 10) { state start () { done; } }\n\
+                  state main () { goto $program::select(next: P01); }\n";
+    let compilation = moonshot::compile_source("end_p00.moon", source, moonshot::Options::default());
+    let dir = WorkDir::new(name).unwrap();
+    let seconds = 2.0;
+    let keys = harness::dsky::parse_keys("V06N36").unwrap();
+    let script = Script::for_seconds(seconds)
+        .point(agc::runtime::ENDOFJOB)
+        .keys(&keys, harness::dsky::KEY_INTERVAL)
+        .read("SELPROG");
+    let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        observation.hits.iter().any(|hit| hit.label == agc::runtime::ENDOFJOB),
+        "never reached ENDOFJOB:\n{}",
+        observation.transcript
+    );
+    assert_eq!(
+        observation.restarts,
+        [],
+        "restarted after the end:\n{}",
+        observation.transcript
+    );
+    assert!(observation.cycles >= harness::oracle::cycles(seconds));
+    assert_eq!(observation.value("SELPROG").map(agc::Word::bits), Some(0), "SELPROG");
+    let display = observation.display();
+    assert_eq!(display.field(harness::dsky::Field::Prog), "00", "{display}");
+    assert_eq!(display.field(harness::dsky::Field::Verb), "06", "{display}");
+    assert_eq!(display.field(harness::dsky::Field::Noun), "36", "{display}");
 }
 
 /// A select's walk steps only the rows some program lists, as the analysis charges it

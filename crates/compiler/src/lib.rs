@@ -73,6 +73,9 @@ const WAITS: (&str, &str) = ("<stdlib>/waits.moon", include_str!("stdlib/waits.m
 /// What every program has in its entry module: `MAIN`, the job a fresh start starts, and `OnError`.
 const PRELUDE: (&str, &str) = ("<stdlib>/job.moon", include_str!("stdlib/job.moon"));
 
+/// `MAIN`'s `goto` in the prelude, which a test build makes `goto test;`.
+const MAIN_GOES_TO_MAIN: &str = "goto main;";
+
 /// The DSKY job's `noun`, `load`, `verb` and `change_program` for a program that defines none of
 /// them, which resolution adds to its entry module.
 const DSKY_HOOKS: (&str, &str) = ("<stdlib>/dsky_hooks.moon", include_str!("stdlib/dsky_hooks.moon"));
@@ -198,6 +201,9 @@ pub struct Compilation {
     sources: SourceMap,
     /// The entry file, in `sources`.
     entry: FileId,
+    /// A test build's test side, in `sources`: a file whose items join the entry module's, and
+    /// whose `test` state `MAIN` goes to instead of `main` ([`compile_test`]).
+    test: Option<FileId>,
     interner: Interner,
     types: Types,
     diagnostics: Diagnostics,
@@ -429,7 +435,14 @@ impl Compilation {
         }
         let mut sources = SourceMap::new();
         let entry = sources.add(self.sources.file(self.entry).name.clone(), text);
-        let loaded = compile(sources, entry, Options::default());
+        let loaded = match self.test {
+            Some(test) => {
+                let file = self.sources.file(test);
+                let test = sources.add(file.name.clone(), file.text.clone());
+                compile_test(sources, entry, test, Options::default())
+            }
+            None => compile(sources, entry, Options::default()),
+        };
         let Some(loaded_lir) = loaded.lir.as_ref().filter(|_| !loaded.has_errors()) else {
             return Err(format!(
                 "the pad values don't compile as first values:\n{}",
@@ -493,9 +506,23 @@ impl Compilation {
 /// library is added to the source map.
 #[must_use]
 pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilation {
+    compile_with(sources, entry, None, options)
+}
+
+/// Compiles the test build of the program whose entry point is `entry`: the program, and `test`,
+/// its test side (docs/testing.md), whose items join the entry module's. `MAIN` goes to the test
+/// side's `state test ()`, which starts what the test needs and goes to the program's `main`. The
+/// program's own code is the same as in its flight build, [`compile`] of `entry` alone.
+#[must_use]
+pub fn compile_test(sources: SourceMap, entry: FileId, test: FileId, options: Options) -> Compilation {
+    compile_with(sources, entry, Some(test), options)
+}
+
+fn compile_with(sources: SourceMap, entry: FileId, test: Option<FileId>, options: Options) -> Compilation {
     let mut c = Compilation {
         sources,
         entry,
+        test,
         interner: Interner::default(),
         types: Types::default(),
         diagnostics: Diagnostics::new(),
@@ -515,18 +542,26 @@ pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilati
         assembly: None,
         points: Vec::new(),
     };
-    run(&mut c, entry, options);
+    run(&mut c, entry, test, options);
     c.diagnostics.sort();
     c
 }
 
-fn run(c: &mut Compilation, entry: FileId, options: Options) {
+fn run(c: &mut Compilation, entry: FileId, test: Option<FileId>, options: Options) {
     // Parse. Every file is parsed, whatever the errors in the others.
     let stdlib: Vec<(&str, FileId)> = STDLIB
         .iter()
         .map(|&(module, name, text)| (module, c.sources.add(name, text)))
         .collect();
-    let prelude = c.sources.add(PRELUDE.0, PRELUDE.1);
+    let prelude = match test {
+        None => c.sources.add(PRELUDE.0, PRELUDE.1),
+        // A test build's `MAIN` goes to the test side's `test`, which goes to `main`.
+        Some(_) => {
+            let text = PRELUDE.1.replacen(MAIN_GOES_TO_MAIN, "goto test;", 1);
+            assert_ne!(text, PRELUDE.1, "<stdlib>/job.moon's MAIN goes to `main`");
+            c.sources.add(PRELUDE.0, text)
+        }
+    };
     let waits = c.sources.add(WAITS.0, WAITS.1);
     let hooks = c.sources.add(DSKY_HOOKS.0, DSKY_HOOKS.1);
     let mut parse = |file| {
@@ -535,6 +570,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         ast
     };
     let entry_ast = parse(entry);
+    let test_ast = test.map(&mut parse);
     let stdlib_asts: Vec<_> = stdlib.iter().map(|&(_, file)| parse(file)).collect();
     let prelude_ast = parse(prelude);
     let waits_ast = parse(waits);
@@ -549,6 +585,7 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
         file: entry,
         ast: &entry_ast,
     };
+    let test = test.zip(test_ast.as_ref()).map(|(file, ast)| ParsedFile { file, ast });
     let stdlib: Vec<(&str, ParsedFile)> = stdlib
         .iter()
         .zip(&stdlib_asts)
@@ -569,7 +606,12 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
     let Some(mut hir) = resolve::resolve(
         entry,
         &stdlib,
-        resolve::EntryFiles { prelude, waits, hooks },
+        resolve::EntryFiles {
+            test,
+            prelude,
+            waits,
+            hooks,
+        },
         &mut c.interner,
         &mut c.types,
         &mut c.diagnostics,

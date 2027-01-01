@@ -16,11 +16,27 @@ pub fn compile_source(name: &str, text: &str, options: Options) -> Compilation {
     compiler::compile(sources, entry, options)
 }
 
-/// Compiles the program whose entry point is `path`. Diagnostics name the file as `path` is
-/// written.
-pub fn compile_file(path: &Path, options: Options) -> anyhow::Result<Compilation> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(compile_source(&path.display().to_string(), &text, options))
+/// Compiles the test build of a program held in memory: `text`, named `name`, with the test side
+/// `test`, a name and its text (docs/testing.md). The program's code is what [`compile_source`]
+/// of `text` alone builds for flight.
+#[must_use]
+pub fn compile_test_source(name: &str, text: &str, test: (&str, &str), options: Options) -> Compilation {
+    let mut sources = SourceMap::new();
+    let entry = sources.add(name, text);
+    let test = sources.add(test.0, test.1);
+    compiler::compile_test(sources, entry, test, options)
+}
+
+/// Compiles the program whose entry point is `path`, with the test side `test` if it's given.
+/// Diagnostics name the files as the paths are written.
+pub fn compile_file(path: &Path, test: Option<&Path>, options: Options) -> anyhow::Result<Compilation> {
+    let read = |path: &Path| std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()));
+    let text = read(path)?;
+    let name = path.display().to_string();
+    Ok(match test {
+        Some(test) => compile_test_source(&name, &text, (&test.display().to_string(), &read(test)?), options),
+        None => compile_source(&name, &text, options),
+    })
 }
 
 /// The assembly of a compiled program, or its diagnostics as an error whose text is exactly what the CLI prints.

@@ -20,6 +20,8 @@ fn generate_tests(dir: &str, runner: &str, file: &str) {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "moon"))
         .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+        // `p66.test.moon` is `p66.moon`'s test side (docs/testing.md), which its test reads.
+        .filter(|name| !name.ends_with(".test"))
         .collect();
     names.sort();
 

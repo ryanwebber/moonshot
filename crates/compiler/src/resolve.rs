@@ -81,6 +81,9 @@ const DSKY_HOOKS: [DskyHook; 4] = [
 
 /// The stdlib files whose items go in the entry module rather than a `$` module of their own.
 pub struct EntryFiles<'a> {
+    /// A test build's test side (docs/testing.md): its items are the entry module's, as the
+    /// program's are, and `MAIN` goes to its `test`.
+    pub test: Option<ParsedFile<'a>>,
     /// What every program has in its entry module: `MAIN`, `DSKY`, `P00` and `OnError`.
     pub prelude: ParsedFile<'a>,
     /// The runtime library's waits, which go in the entry module of a program that names them.
@@ -94,7 +97,12 @@ pub struct EntryFiles<'a> {
 pub fn resolve<'ast>(
     entry: ParsedFile<'ast>,
     stdlib: &[(&str, ParsedFile<'ast>)],
-    EntryFiles { prelude, waits, hooks }: EntryFiles<'ast>,
+    EntryFiles {
+        test,
+        prelude,
+        waits,
+        hooks,
+    }: EntryFiles<'ast>,
     interner: &mut Interner,
     types: &mut Types,
     diagnostics: &mut Diagnostics,
@@ -139,6 +147,7 @@ pub fn resolve<'ast>(
     let entry_module = cx.add_module(ModuleName::Entry, entry);
     debug_assert_eq!(entry_module, ModuleId::ENTRY);
     let mut files = vec![(entry_module, entry)];
+    files.extend(test.map(|test| (entry_module, test)));
     for &(name, file) in stdlib {
         let name = ModuleName::Named(cx.interner.intern(name));
         files.push((cx.add_module(name, file), file));
@@ -199,17 +208,9 @@ pub fn resolve<'ast>(
     for &(id, item) in &fns {
         cx.resolve_requires(id, item);
     }
-    let main_symbol = cx.interner.intern("main");
-    let main_is_good = match cx.defs.get(&(ModuleId::ENTRY, main_symbol)) {
-        Some(&Def::Fn(f)) => cx.check_main(f),
-        Some(Def::Type(_) | Def::Const(_) | Def::Global(_) | Def::Job(_) | Def::Task(_) | Def::Program(_)) | None => {
-            cx.diagnostics.emit(
-                Diagnostic::unlabelled(Code::NoMain, "the program has no `main`", Span::new(entry.file, 0, 0))
-                    .with_help("add `state main () { … }`, where the program starts"),
-            );
-            false
-        }
-    };
+    // `MAIN` goes to `main`, or in a test build to the test side's `test`, which goes to `main`.
+    let main_is_good = cx.check_start("main", "the program", entry.file)
+        & test.is_none_or(|test| cx.check_start("test", "the test side", test.file));
     let hooks_are_good = !defines_hook || cx.check_hooks(entry.file);
     for (id, item) in fns {
         // `MAIN` goes to `main`, and `DSKY` to the hooks, which have been reported if they can't.
@@ -509,18 +510,30 @@ impl<'ast> Resolver<'_, 'ast> {
 
     /// The program starts in `main` with nothing to give it, so it must be a state with no
     /// parameters.
-    fn check_main(&mut self, main: FnId) -> bool {
-        let f = &self.fns[main];
+    /// That `file` (the program, or a test build's test side) defines the state `name` that
+    /// `MAIN` goes to, with no parameters or exits.
+    fn check_start(&mut self, name: &str, file_is: &str, file: FileId) -> bool {
+        let symbol = self.interner.intern(name);
+        let Some(&Def::Fn(start)) = self.defs.get(&(ModuleId::ENTRY, symbol)) else {
+            self.diagnostics.emit(
+                Diagnostic::unlabelled(Code::NoMain, format!("{file_is} has no `{name}`"), Span::new(file, 0, 0))
+                    .with_help(format!("add `state {name} () {{ … }}`, where {file_is} starts")),
+            );
+            return false;
+        };
+        let f = &self.fns[start];
         let problem = match (f.kind, f.param_count) {
-            (FnKind::State, 0) if !f.exits.is_empty() => "`main` has exits, but nothing goes to it to say what happens on them",
+            (FnKind::State, 0) if !f.exits.is_empty() => {
+                format!("`{name}` has exits, but nothing goes to it to say what happens on them")
+            }
             (FnKind::State, 0) => return true,
-            (FnKind::Sub, _) => "`main` is a sub, but the program starts in a state",
-            (FnKind::State, _) => "`main` has parameters, but nothing gives them values",
+            (FnKind::Sub, _) => format!("`{name}` is a sub, but {file_is} starts in a state"),
+            (FnKind::State, _) => format!("`{name}` has parameters, but nothing gives them values"),
         };
         let span = f.span;
         self.error(
-            Diagnostic::error(Code::BadMain, problem, span, "the program starts here")
-                .with_help("declare it `state main () { … }`"),
+            Diagnostic::error(Code::BadMain, problem, span, format!("{file_is} starts here"))
+                .with_help(format!("declare it `state {name} () {{ … }}`")),
         );
         false
     }
