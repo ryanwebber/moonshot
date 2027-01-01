@@ -71,7 +71,8 @@
 //!   three words, read at the end as signed whole metres (altitude, Y, Z) or cm/s, are within
 //!   that distance of the world's position or velocity. `at TESTW6 cs` says when the estimate
 //!   is for, in the rope's centiseconds: the world's state then, between its frames, rather
-//!   than at the end (where the rope has run on since it wrote the words).
+//!   than at the end (where the rope has run on since it wrote the words); `at TESTW6 cs from
+//!   690 s` counts them from 690 s, for a flight longer than a word's 163 s.
 //! - `// radar: range 476, velocity 12288 12288 12288, discretes 0`: what the landing radar
 //!   answers the whole run, for a test with no world (a world's radar answers from its model):
 //!   the RNRAD count each RADARUPT loads for the range and the three velocity selects, and
@@ -260,8 +261,9 @@ pub struct WorldBounds {
     /// The rope's position, in m, and velocity, in cm/s, against the world's.
     pub position: Option<Estimate>,
     pub velocity: Option<Estimate>,
-    /// The word holding the time the estimate is for, cs; the end without it.
-    pub at: Option<String>,
+    /// The word holding the time the estimate is for, cs, and the seconds it counts from; the
+    /// end without it.
+    pub at: Option<(String, f64)>,
 }
 
 /// Three words holding the rope's estimate of a world vector, and how far off it may be.
@@ -388,11 +390,18 @@ impl WorldBounds {
                 continue;
             }
             if key == "at" {
-                let word = value
+                let (word, from) = match value.split_once(" from ") {
+                    Some((word, from)) => (word, from.trim().strip_suffix('s').and_then(|s| s.trim().parse::<f64>().ok())),
+                    None => (value, Some(0.0)),
+                };
+                let word = word
                     .strip_suffix("cs")
                     .map(str::trim)
                     .filter(|word| !word.is_empty() && !word.contains(' '));
-                self.at = Some(word.ok_or_else(|| format!("`{clause}` needs `at WORD cs`"))?.to_string());
+                let (Some(word), Some(from)) = (word, from) else {
+                    return Err(format!("`{clause}` needs `at WORD cs` or `at WORD cs from T s`"));
+                };
+                self.at = Some((word.to_string(), from));
                 continue;
             }
             let (estimate, unit, limit) = match key {
@@ -431,7 +440,7 @@ impl WorldBounds {
             .into_iter()
             .flatten()
             .flat_map(|estimate| estimate.words.iter().map(String::as_str))
-            .chain(self.at.as_deref())
+            .chain(self.at.as_ref().map(|(word, _)| word.as_str()))
     }
 
     /// The last frame's state against the ranges, every frame's attitude against the hold, and
@@ -478,13 +487,14 @@ impl WorldBounds {
         }
         let (position, velocity, when) = match &self.at {
             None => (last.position, last.velocity, "at the end".to_string()),
-            Some(word) => {
+            Some((word, from)) => {
                 let cs = observation
                     .value(word)
                     .ok_or_else(|| format!("`{word}` wasn't read"))?
                     .as_i16();
-                let (position, velocity) = world_at(frames, f64::from(cs) / 100.0)?;
-                (position, velocity, format!("at {cs} cs"))
+                let at = from + f64::from(cs) / 100.0;
+                let (position, velocity) = world_at(frames, at)?;
+                (position, velocity, format!("at {at:.2} s"))
             }
         };
         for (name, estimate, scale, truth, unit) in [
@@ -1270,7 +1280,8 @@ mod tests {
             jet_time: 0.0,
             position: [altitude, 0.0, 0.0],
             velocity: [rate, 0.0, 0.0],
-            altitude, climb: rate,
+            altitude,
+            climb: rate,
             attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             rate: [0.0; 3],
             gimbal: [0.0; 2],
@@ -1315,7 +1326,8 @@ mod tests {
             jet_time,
             position: [100.0, 0.0, 0.0],
             velocity: [0.0; 3],
-            altitude: 100.0, climb: 0.0,
+            altitude: 100.0,
+            climb: 0.0,
             attitude: if tilted {
                 [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]]
             } else {
@@ -1462,7 +1474,8 @@ mod tests {
             jets: 0,
             position: [92.0, 30.0, -4.0],
             velocity: [-1.5, 2.0, 0.0],
-            altitude: 92.0, climb: -1.5,
+            altitude: 92.0,
+            climb: -1.5,
             attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             rate: [0.0; 3],
             mass: 7000.0,
@@ -1531,13 +1544,18 @@ mod tests {
         let frames = vec![Frame { cycle, ..frame.clone() }, later];
         p.check_run(&run([91, 35, -4, 75], frames.clone())).unwrap();
         let err = p.check_run(&run([92, 30, -4, 75], frames.clone())).unwrap_err();
-        assert!(err.contains("from the world's (91.00, 35.00, -4.00) at 75 cs"), "{err}");
+        assert!(err.contains("from the world's (91.00, 35.00, -4.00) at 0.75 s"), "{err}");
         assert!(
-            p.check_run(&run([90, 40, -4, 110], frames))
+            p.check_run(&run([90, 40, -4, 110], frames.clone()))
                 .unwrap_err()
                 .contains("ended before")
         );
+        // `from` counts the word from a time: 0.25 s and 50 cs.
+        let from =
+            plan("// world: altitude 100m\n// expect-world: position A B C m within 0.5 m, at T cs from 0.25 s\n").unwrap();
+        from.check_run(&run([91, 35, -4, 50], frames)).unwrap();
         assert!(plan("// world: mass 7000kg\n// expect-world: at T\n").is_err());
+        assert!(plan("// world: mass 7000kg\n// expect-world: at T cs from 1\n").is_err());
     }
 
     #[test]
@@ -1557,7 +1575,8 @@ mod tests {
             jet_time: 0.0,
             position: [100.0, 0.0, 0.0],
             velocity: [0.0; 3],
-            altitude: 100.0, climb: 0.0,
+            altitude: 100.0,
+            climb: 0.0,
             attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             rate: [0.0; 3],
             gimbal: [pitch.to_radians(), roll.to_radians()],
