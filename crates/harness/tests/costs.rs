@@ -2102,6 +2102,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         .replace("{ntasks}", &tasks.to_string())
         .replace("{nprogs}", "3")
         .replace("{nselw}", &nselw.to_string())
+        .replace("{pad_words}", "")
         .replace("{test_words}", "")
         .replace("{job_words}", &words)
         .replace(
