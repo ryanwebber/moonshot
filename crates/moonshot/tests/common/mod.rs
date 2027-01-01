@@ -1,9 +1,9 @@
 //! What the integration tests share: adapting a compilation for the harness, and finding the AGC
 //! tools.
 
-use std::{path::Path, sync::OnceLock};
+use std::{cell::RefCell, path::Path, sync::OnceLock};
 
-use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
+use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Rope, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
 use moonshot::Compilation;
 
 pub const SKIP_AGC_ENV: &str = "MOONSHOT_SKIP_AGC";
@@ -156,18 +156,31 @@ pub fn check_split_program(
     let program = relative.trim_end_matches(".moon").replace('/', "-");
     // A mutated build's bounds are wrong on purpose: its runs leave no coverage.
     let mutated = options.mutation.is_some() || options.wcet_mutation.is_some();
+    // Each build is assembled once: its runs after the first (its restarts) reuse the rope, and the
+    // yaAGCs idle on it.
+    let ropes: RefCell<Vec<(String, WorkDir, Rope)>> = RefCell::default();
     let run_checked = |run: &str, c: &Compilation, script: &Script, check: &dyn Fn(&Observation) -> Result<(), String>| {
         let name = &format!("{name}{run}");
         let assembly = c.assembly().expect("a program that runs compiled");
         let usage = c.fixed_usage();
-        let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
-        oracle
-            .toolchain
-            .assemble(assembly, &dir, name)
-            .map_err(|e| format!("{e:#}"))
+        let mut ropes = ropes.borrow_mut();
+        let at = match ropes.iter().position(|(built, ..)| built == assembly) {
+            Some(at) => at,
+            None => {
+                let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
+                let rope = oracle
+                    .toolchain
+                    .assemble(assembly, &dir, name)
+                    .map_err(|e| format!("{e:#}\n  (files kept in {})", dir.keep().display()))?;
+                ropes.push((assembly.to_owned(), dir, rope));
+                ropes.len() - 1
+            }
+        };
+        let (_, dir, rope) = &mut ropes[at];
+        Ok(&*rope)
             .and_then(|rope| {
                 let script = script.clone().loaded(c.pad_load(&plan.pad)?);
-                let script = moonshot::timing::marked(c, &rope, script)?;
+                let script = moonshot::timing::marked(c, rope, script)?;
                 // Placement sized each bank as yaYUL fills it: a bank it got wrong could overflow
                 // with no error from yaYUL.
                 let assembled = rope.fixed_usage();
@@ -191,7 +204,7 @@ pub fn check_split_program(
                         ));
                     }
                 }
-                oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))
+                oracle.run(rope, &script).map_err(|e| format!("{e:#}"))
             })
             .and_then(|observation| {
                 check(&observation).map_err(|e| format!("{e}\n--- debugger\n{}", observation.transcript))?;
