@@ -1,8 +1,8 @@
-error[E1006]: program P1's load is 338.8%, over its load_limit of 100% by 238.8%
+error[E1006]: program P1's load is 336.2%, over its load_limit of 100% by 236.2%
   --> tests/programs/err_interrupt_overload.moon:12:1
    |
 12 | program P1(number: 1) { BUSY }
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 338.8% in the worst case
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 336.2% in the worst case
    |
    = help: make the code shorter, run it less often, or raise the load_limit
 

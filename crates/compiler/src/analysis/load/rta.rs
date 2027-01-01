@@ -26,11 +26,14 @@
 //! task's whole response rather than its response up to the call, and every program's highest
 //! `background` applies to a root in it.
 //!
-//! What inflates a job's bound most, in a small program: MAIN's start and the walk of its select,
-//! counted in every window though they come once, and the DSKY job's run.
+//! A wake's T3 latency is in the interrupt-level work counted from its release, so its jitter is
+//! only the blocking, which a lower job's run may already hold. A select that comes once, before
+//! the job's first start and its only way to start (MAIN's, in most programs), is in the start's
+//! window and none of the wakes'. What inflates a job's bound most, in a small program, is then
+//! the DSKY job's trusted round and, for a start, the walk and MAIN's run.
 
 use super::{Check, Interface, Rupt, Writer};
-use crate::analysis::wcet::{STEPS, SegmentKind};
+use crate::analysis::wcet::{SELSTEP_WORD, STEPS, SegmentKind};
 use crate::symbol::Symbol;
 use syntax::{Code, Diagnostic};
 
@@ -144,9 +147,12 @@ impl Check<'_> {
     pub(super) fn responses(&mut self, interface: &Interface, sets: &[(Vec<usize>, u16)]) -> Responses {
         let (nj, nt) = (self.lir.jobs.len(), self.lir.tasks.len());
         let at = |c| 3 * self.timing.at(c).get();
-        // A select's walk is a step a row, each its own stretch: a share of the walk is at least
-        // the longest step. A switch's yield is in its job's stretch, and its dispatch apart.
-        let step = self.timing.walk.get().div_ceil(u64::try_from(nj + nt).expect("rows fit"));
+        // A select's walk is a step a row a program lists, each its own stretch, and the last
+        // word scan (wcet::select_walk). A switch's yield is in its job's stretch, and its
+        // dispatch apart.
+        let words = SELSTEP_WORD * u64::try_from(self.lir.select_words()).expect("words fit");
+        let rows = u64::try_from(self.lir.listed_rows().max(1)).expect("rows fit");
+        let step = self.timing.walk.get().saturating_sub(words) / rows;
         let blocking = self
             .timing
             .stretches
@@ -516,9 +522,9 @@ impl Check<'_> {
         sets: &[(Vec<usize>, u16)],
         last: Bound,
     ) -> Bound {
-        let Some(busy) = busy else {
+        if busy.is_none() {
             return Bound::Unbounded;
-        };
+        }
         let nj = self.lir.jobs.len();
         let limit = item.limit.map_or(LIMIT, |l| u64::from(l.cs()) * CS);
         // The roots that can run with it, and the most background of a program it's in.
@@ -556,9 +562,9 @@ impl Check<'_> {
         let (Some(c_start), Some(c_wake)) = (a.start, a.wake) else {
             return Bound::Unbounded;
         };
-        let (c, jitter) = match item.release {
-            Release::Wake => (3 * c_wake.get(), busy),
-            _ => (3 * c_start.get(), 0),
+        let c = 3 * match item.release {
+            Release::Wake => c_wake.get(),
+            _ => c_start.get(),
         };
         let switch = 3 * (self.timing.switch.get() - self.timing.walk.get());
         let walk = 3 * self.timing.walk.get();
@@ -573,6 +579,11 @@ impl Check<'_> {
             };
             lower = lower.max(3 * run.get() + switch);
         }
+        // A wake's T3 latency is in the interrupt-level work counted from the release: what the
+        // busy period adds besides is its blocking.
+        if item.release == Release::Wake {
+            lower = lower.max(blocking);
+        }
         let higher: Vec<usize> = jobs.iter().copied().filter(|&h| priority(h) >= priority(j)).collect();
         let selectors: Vec<(usize, (u32, u32))> = with
             .iter()
@@ -585,8 +596,14 @@ impl Check<'_> {
                 (burst != (0, 0)).then_some((x, burst))
             })
             .collect();
+        // A wake comes after the job's first start: a select that must come before it isn't in
+        // a wake's window.
+        let selectors: Vec<(usize, (u32, u32))> = selectors
+            .into_iter()
+            .filter(|&(x, _)| item.release != Release::Wake || !self.selects_before_start(x, j))
+            .collect();
         solve(start, limit, |w| {
-            let mut sum = jitter + lower + c;
+            let mut sum = lower + c;
             for &h in &higher {
                 sum += self.job_interference(h, w, state, switch)?;
             }
@@ -602,6 +619,34 @@ impl Check<'_> {
             sum += self.interrupt_work(interface, state, &with, None, w)?;
             Some(sum + (background * w).div_ceil(100))
         })
+    }
+
+    /// Whether job `x` selects once in the program's life, and that select is the only way job
+    /// `j` starts: `x` runs once (nothing requests it, as with MAIN, and it never sleeps), its one
+    /// select is off every cycle, and nothing else requests `j`, nor `x` but through that select.
+    /// Then the select's walk ends before `j`'s first start runs, so before any wake of `j`.
+    fn selects_before_start(&self, x: usize, j: usize) -> bool {
+        let nj = self.lir.jobs.len();
+        if x >= nj || x == j || self.sites[x] > 0 || self.gaps[x].is_some() || self.trusted[x].is_some() {
+            return false;
+        }
+        if self.job_burst(x, |m| m.select) != (0, 1) {
+            return false;
+        }
+        let (job_x, job_j) = (self.roots.jobs[x], self.roots.jobs[j]);
+        let requests = |r: usize, of: usize, job| {
+            let writer = if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) };
+            let selects = self.selects(writer, of);
+            let makes = |m: &super::Makes| m.starts.contains(&job) || m.any_start || (selects && m.select);
+            if r < nj {
+                self.job_burst(r, makes) != (0, 0)
+            } else {
+                self.burst(&self.roots.task_reached(r - nj).bodies, makes) > 0
+            }
+        };
+        let starts_j = |m: &super::Makes| m.starts.contains(&job_j) || m.any_start;
+        (0..nj + self.lir.tasks.len()).all(|r| !requests(r, x, job_x) && (r == x || !requests(r, j, job_j)))
+            && self.job_burst(x, starts_j) == (0, 0)
     }
 
     /// What higher job `h` can take from a window of `w`: each release's longest activation and

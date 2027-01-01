@@ -2166,8 +2166,9 @@ The tests run it as it stands: `tests/programs/ex16_5.moon` with the crew's keys
 ROD clicks, checking N60 on the display and the throttle), and `tests/programs/restart/ex16_5.moon`
 with a restart at every instruction. Each adds `velocity_z`, standing in for `$lr::velocity_z`:
 the stdlib has no landing radar yet. The load check's bound on `ROD_GUIDANCE`'s response is over
-its 150 ms deadline today (E1007), as it counts MAIN's start, its select and the DSKY job in every
-window, so both tests name E1007 in their `expect-timing:` line.
+its 150 ms deadline today (E1007): each release counts the DSKY job's trusted round, the radar
+task's runs, T4RUPT and the 15% background, and a start MAIN's run and its select's walk besides.
+So both tests name E1007 in their `expect-timing:` line.
 
 What the compiler checks in this program:
 - **Units.** `CLICK * new_clicks` is m/s, `err * INV_TAU` is m/s², and `mass * a` is N.

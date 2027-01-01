@@ -1,6 +1,6 @@
-// err_select_storm.moon's PICK every 12 cs, longer than its select's walk: each select's walk ends
+// err_select_storm.moon's PICK every 8 cs, longer than its select's walk: each select's walk ends
 // before the next can come, so SHOW is dispatched, disarms PICK and passes.
-task PICK (every: 12cs) {
+task PICK (every: 8cs) {
     sub run () {
         $core::select(P1);
     }

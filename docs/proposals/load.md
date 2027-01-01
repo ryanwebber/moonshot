@@ -916,6 +916,14 @@ called `Unbounded`, never accepted.
 - **Background.** `background × R` is rounded up to whole thirds of an MCT. A root takes the
   largest `background` of the programs it's in.
 - **`R_N(T)`** is taken as the whole `R(T)`, which is no smaller.
+- **A wake's jitter.** `J_a` isn't added: the wake's own T3RUPT work and every other interrupt's
+  are already in the window's interrupt-level sum, counted from the due tick, so adding
+  `I_busy` counted them twice. What's left of it is `B_int`, which a lower job's run may hold.
+- **The walk's rows.** A walk steps only the rows some program lists (`SELALL`): a row in no
+  program has no bits. `walk` counts those rows, and blocks as one of their steps.
+- **A select before the first start.** A job that runs once (nothing requests it and it never
+  sleeps, as MAIN), selects once off every cycle, and is the only way the job starts, selects
+  before the job's first start: its walk is in the start's window and not in any wake's.
 
 ## 9. The hardware alarms
 

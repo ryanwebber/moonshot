@@ -849,6 +849,88 @@ fn exit_idles_without_restarting() {
     assert!(observation.cycles >= harness::oracle::cycles(seconds));
 }
 
+/// A select's walk steps only the rows some program lists, as the analysis charges it
+/// (`Lir::listed_rows`): select_walk_unlisted.moon has ten rows, three of them listed (SEL, A and
+/// B), and selects three times, so `SELDO`, a row's step, runs three times a walk, where walks of
+/// every row would run it thirty times.
+#[test]
+fn a_select_walk_steps_only_the_listed_rows() {
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "select_walk_steps";
+    let relative = "tests/programs/select_walk_unlisted.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let compilation = moonshot::compile_source(relative, &source, header_options(relative, &source));
+    let dir = WorkDir::new(name).unwrap();
+    let script = Script::to_exit().point("SELDO");
+    let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
+    let steps = observation.hits.iter().filter(|hit| hit.label == "SELDO").count();
+    assert!(observation.exit.is_some(), "never reached EXIT:\n{}", observation.transcript);
+    assert_eq!(steps, 9, "SELDO's runs");
+}
+
+/// The load check's responses cover what a run takes: W's start from MAIN's select (the release)
+/// to its first sleep, and each wake from its due to the next sleep, the due taken at its earliest,
+/// 19 cs after the sleep before (a wait's first wake may come 1 cs early). W is above L, the
+/// slack, whose runs are in the way of each release but the last; W is the only job that sleeps.
+#[test]
+fn a_run_s_responses_are_within_their_bounds() {
+    use compiler::analysis::load::{Bound, Release};
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "response_bounds";
+    let source = "var wakes: int in 0 .. 10 = 0;\n\
+                  job W(priority: 30) {\n\
+                  \x20   state start () { goto wait(for: 20cs) then goto woke; }\n\
+                  \x20   state woke () {\n\
+                  \x20       wakes = saturate((wakes + 1) as int in 0 .. 10);\n\
+                  \x20       if wakes == 5 { goto $tests::pass; }\n\
+                  \x20       goto wait(for: 20cs) then goto woke;\n\
+                  \x20   }\n\
+                  }\n\
+                  job L(priority: 10) {\n\
+                  \x20   state start () { if wakes < 4 { goto start; } done; }\n\
+                  }\n\
+                  program P1(number: 1) { W, L }\n\
+                  state main () { goto $program::select(next: P1); }\n";
+    let compilation = moonshot::compile_source("response_bounds.moon", source, moonshot::Options::default());
+    let load = compilation
+        .load()
+        .unwrap_or_else(|| panic!("{}", compilation.render_diagnostics()));
+    let jobs = &compilation.lir().unwrap().jobs;
+    let bound = |release| {
+        // W is the job at priority 30.
+        let w = |r: &&compiler::analysis::load::Response| r.root < jobs.len() && jobs[r.root].priority == 30;
+        let r = load.responses.of.iter().filter(w).find(|r| r.release == release).unwrap();
+        let Bound::Met(thirds) = r.bound else { panic!("{r:?}") };
+        thirds / 3
+    };
+    let (start, wake) = (bound(Release::Start), bound(Release::Wake));
+    let dir = WorkDir::new(name).unwrap();
+    let script = Script::to_exit().point("SELECTP").point("SLEEPJOB");
+    let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
+    let at = |label: &str| -> Vec<u64> {
+        observation
+            .hits
+            .iter()
+            .filter(|h| h.label == label)
+            .map(|h| h.cycle)
+            .collect()
+    };
+    // Each activation ends at a sleep, the last at EXIT: `$tests::pass` ends the program.
+    let (select, ends) = (at("SELECTP"), [at("SLEEPJOB"), at("EXIT")].concat());
+    let (select, first) = (select[0], ends[0]);
+    assert!(
+        first - select <= start,
+        "W's start took {} mct, over its bound of {start}",
+        first - select
+    );
+    let early = harness::oracle::cycles(0.19);
+    let wakes: Vec<u64> = ends.windows(2).map(|w| w[1] - w[0] - early).collect();
+    assert_eq!(wakes.len(), 5, "{:?}", observation.hits);
+    for took in wakes {
+        assert!(took <= wake, "a wake of W took {took} mct, over its bound of {wake}");
+    }
+}
+
 /// For code with no branches or calls (so `wrap`, which has no check) but the yield at entry, the LIR's static cost
 /// (each instruction once, as the `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
 /// against yaAGC: from `main`'s entry to `ENDOFJOB`, where its `done` goes, is `main`.

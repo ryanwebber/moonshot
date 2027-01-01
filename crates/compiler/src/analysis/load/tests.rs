@@ -334,3 +334,31 @@ fn a_select_off_every_cycle_walks_once_a_start() {
         share(&c, "WORKER")
     );
 }
+
+#[test]
+fn a_wake_is_not_charged_the_select_that_comes_before_its_first_start() {
+    // MAIN's one select starts W, and nothing else does: its walk is in W's start, not its wakes.
+    let c = compiled(
+        "task T1 { sub run () { } }\n\
+         task T2 { sub run () { } }\n\
+         task T3 { sub run () { } }\n\
+         task T4 { sub run () { } }\n\
+         job W(priority: 30) { state start () { goto wait(for: 20cs) then goto start; } }\n\
+         program P1(number: 1) { W, T1, T2, T3, T4 }\n\
+         state main () { goto $program::select(next: P1); }\n",
+    );
+    let load = c.load().unwrap();
+    let bound = |release| {
+        let r = load
+            .responses
+            .of
+            .iter()
+            .find(|r| c.interner.get(r.name) == "W" && r.release == release)
+            .unwrap();
+        let super::rta::Bound::Met(v) = r.bound else { panic!("{r:?}") };
+        v
+    };
+    let (start, wake) = (bound(super::rta::Release::Start), bound(super::rta::Release::Wake));
+    let walk = 3 * c.timing().unwrap().walk.get();
+    assert!(wake + walk <= start, "start {start}, wake {wake}, walk {walk}");
+}

@@ -479,6 +479,15 @@ impl Lir {
         }
     }
 
+    /// The rows some program lists (`SELALL`, runtime/sched/select.agc): the rows a select's
+    /// walk steps. A row in no program has no bits, so no select touches it.
+    #[must_use]
+    pub fn listed_rows(&self) -> usize {
+        let jobs: std::collections::BTreeSet<Row> = self.programs.iter().flat_map(|p| p.jobs.iter().copied()).collect();
+        let tasks: std::collections::BTreeSet<TaskRow> = self.programs.iter().flat_map(|p| p.tasks.iter().copied()).collect();
+        jobs.len() + tasks.len()
+    }
+
     /// The words each of the select's row masks takes (`NSELW`, runtime/sched/select.agc): a bit
     /// a job row and a task row, 14 a word, at least one word.
     #[must_use]

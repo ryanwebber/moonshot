@@ -1016,16 +1016,17 @@ impl<'a> Analysis<'a> {
     }
 
     /// A select's walk, which `CHANJOB` steps before it dispatches the next job, so a yield's switch
-    /// may carry all of it (load.md 5.5): every row, each a step. A step is at most `TASKARM`'s
-    /// bound, which holds a task row's stop and arm at now (a job row's stop and start cost less),
-    /// plus its scan, `SELSTEP_SCAN` and `SELSTEP_WORD` for each mask word; then the scan that finds
-    /// none left, `SELSTEP_WORD` a word. Nothing in a program that never selects.
+    /// may carry all of it (load.md 5.5): every row some program lists, each a step (a row in no
+    /// program has no bits, so no walk steps it). A step is at most `TASKARM`'s bound, which holds
+    /// a task row's stop and arm at now (a job row's stop and start cost less), plus its scan,
+    /// `SELSTEP_SCAN` and `SELSTEP_WORD` for each mask word; then the scan that finds none left,
+    /// `SELSTEP_WORD` a word. Nothing in a program that never selects.
     fn select_walk(&self) -> Mct {
         let selects = (0..self.graph.nodes.len()).any(|n| matches!(self.call(n), Some((Symbol::Selectp | Symbol::Selectt, _))));
         if !selects {
             return Mct::new(0);
         }
-        let rows = (self.lir.jobs.len() + self.lir.tasks.len()) as u64;
+        let rows = self.lir.listed_rows() as u64;
         let words = SELSTEP_WORD * self.lir.select_words() as u64;
         let step = self
             .at(self.entry(Symbol::Taskarm).behaviour.cost().expect("TASKARM has a cost"))
