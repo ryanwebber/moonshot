@@ -1737,9 +1737,10 @@ part of a program is always visible and stays small.
     been sent yet. So `$dps::set_thrust` journals the commanded total in erasable that is never
     overlaid (`THRJRNL`), and writes the counter as what's still unsent plus the difference from
     the old total; the runtime keeps THRUST DRIVE on from every start and restart. Repeating it
-    sends nothing more. It does this under INHINT in two steps, and a restart between them
-    finishes the second (`THRFIN`, runtime/hardware.agc), so a GOJAM can send at most one pulse
-    twice. This differs from Luminary, which
+    sends nothing more. It does this under INHINT in two steps with THRUST DRIVE off, so the
+    counter holds still, and a restart between them finishes the second (`THRFIN`,
+    runtime/hardware.agc): a GOJAM sends no pulse twice and loses none, even where the hardware
+    drains the whole counter at once, as NASSP's does. This differs from Luminary, which
     works out the change from thrust *measured* by the accelerometers (`PIF = FC - FP`), and so
     also corrects for the engine's response (section 17.2).
   - GOJAM zeroes channels 5, 6 and 10 to 14: the RCS jets, the engine on/off discretes, and

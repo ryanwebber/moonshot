@@ -153,10 +153,11 @@ with a world turns on (`crates/harness/src/world.rs`, a program's `// world:` he
   arithmetic on V numbers]
 - The DECA resets the LGC command to 0 whenever the engine isn't armed. Our THRJRNL journal then
   disagrees with it, which Luminary also lives with. [V for the reset; I for the effect]
-- **Restart hole, NASSP only:** SETTHRST writes THRUST, then clears THRPEND. A GOJAM between the two
-  makes THRFIN resend the whole step. In NASSP the first copy has already been drained, so the DECA
-  gets it twice. On the real LM at most one 3.2 kpps pulse would be repeated, which is the bound
-  `runtime/hardware.agc` assumes. [I from both sources; untested]
+- **Restarts in SETTHRST:** SETTHRST turns THRUST DRIVE off while it stages and writes a command, so
+  the counter holds still until RELATCH turns the drive on again: a GOJAM between its TS THRUST and
+  the clearing of THRPEND can't have THRFIN resend a step NASSP has already drained.
+  `tests/programs/restart/throttle_world.moon` sweeps it against the world; with the drive left on
+  it failed (the step sent twice). [V]
 
 ### Interrupts
 | Interrupt | Source in NASSP | Our runtime today |
@@ -235,7 +236,7 @@ adds gap 5.
 | 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. New language surface, so a short proposal first (speed rule 2). | lang | proposal + 2-3 | yes |
 | 5 | **Descent guidance, PDI to low gate**: a simpler law than Luminary's quartic is fine. For example, an explicit two-target law (braking to a high gate state, then approach to a low gate a few hundred feet above the site), re-solved each SERVICER pass, with throttle-up from the fixed throttle point and attitude commands to the DAP. No LPD redesignation. Show at least N63-style altitude and rate on the DSKY. | program (+ stdlib) | 4-6 | no |
 | 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no PLANT task, no `$tests`, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
-| 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). Done so far: patch 0025's drain and `harness::world`, an LM in lunar gravity that turns the drained pulses into thrust through the DECA and counts the PIPAs a frame at a time (10c4); rotation, the RCS jets from ch5/6 and the CDUs (patch 0029, 10c5). Still to do: p66 on the world (10c6), the restart hole. | tool + runtime | 3-4 | yes |
+| 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Done so far: patch 0025's drain and `harness::world`, an LM in lunar gravity that turns the drained pulses into thrust through the DECA and counts the PIPAs a frame at a time (10c4); rotation, the RCS jets from ch5/6 and the CDUs (patch 0029, 10c5). Still to do: p66 on the world (10c6). | tool + runtime | 3-4 | yes |
 | 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. Done (10d1): it writes the rope and `out.lst` beside it, checked byte for byte against the harness rope (`crates/moonshot/tests/rope.rs`). | tool | 1 | yes |
 | 9 | **Scenario AGC-block generator** (section 4). | tool | 2-3 | yes |
 | 10 | **IMU monitor**: turn-on (ch12 bit 15 after the ISS turn-on request), CDU fail and IMU fail alarms. Only needed when a scenario starts with the IMU off. | runtime | 2 | no |

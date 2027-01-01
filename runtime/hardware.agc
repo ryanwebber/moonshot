@@ -26,15 +26,17 @@
 #		proposal's section 2). Step 1 computes THRUST's new value and the
 #		journal's into THRW and THRJ, then sets THRPEND; step 2 stores them
 #		and clears THRPEND. Step 2 only assigns, so THRFIN, which every
-#		restart passes, finishes a staged command once more and harmlessly: a
-#		restart can't send a difference twice. The hardware drains THRUST
-#		between instructions even under INHINT, so a pulse sent between the
-#		AD THRUST and the TS THRUST is sent twice, as with Luminary's own
-#		CA/AD/TS of THRUST, and so is one sent between the TS THRUST and a
-#		GOJAM before step 2 clears THRPEND, which THRFIN redoes. The whole
-#		stretch is 16 MCT, under the 26 MCT between two pulses at 3.2 KPPS:
-#		at most one pulse. A restart clears THRUST DRIVE (GOJAM clears
-#		channel 14, RSTHW too), so the counter holds still until RELATCH.
+#		restart passes, finishes a staged command once more and harmlessly.
+#		That holds only while nothing drains THRUST between the TS THRUST
+#		and the clearing of THRPEND: NASSP's yaAGC (and the harness's, with
+#		a world) drains the whole counter at the next instruction, so a
+#		GOJAM there would have THRFIN send the drained step again. So
+#		SETTHRST turns THRUST DRIVE (CHANNEL 14 BIT 4) off for the whole
+#		stretch: the counter holds still, nothing is sent twice or lost, on
+#		NASSP or the real LM, and tests/programs/restart/throttle_world.moon
+#		sweeps it. A GOJAM clears channel 14 (RSTHW too), so THRFIN also runs
+#		with the drive off. Both end in RELATCH, which turns it on again and
+#		re-issues the engine's latch from ENGONFLG, unchanged.
 
 		BLOCK	03
 		SETLOC	FFTAG6
@@ -51,26 +53,24 @@ ATTHOLD		CAF	BIT13
 		RAND	CHAN31
 		TC	Q
 
-SETTHRST	TS	THRJ		# STEP 1: THE JOURNAL'S NEW VALUE,
-		CS	THRJRNL
+SETTHRST	TS	THRJ		# THE JOURNAL'S NEW VALUE.
+		CS	BIT4		# THRUST DRIVE OFF: NOTHING DRAINS
+		EXTEND			#   UNTIL THE COMMAND IS SENT.
+		WAND	CHAN14
+		CS	THRJRNL		# STEP 1: THE COUNTER'S NEW VALUE,
 		AD	THRJ
-		AD	THRUST		# THE COUNTER'S, WITH WHAT IT HASN'T SENT YET.
+		AD	THRUST		#   WITH WHAT IT HASN'T SENT YET.
 		TS	THRW
 		CAF	ONE
 		TS	THRPEND		# STAGED.
-		CA	THRW		# STEP 2.
-		TS	THRUST
-		CA	THRJ
-		TS	THRJRNL
-		CAF	ZERO
-		TS	THRPEND
-		TC	Q
+		TCF	THRSTEP2
 
 THRFIN		CCS	THRPEND		# A COMMAND STAGED WHEN THE RESTART CAME?
-		TCF	+2
+		TCF	THRSTEP2	# YES: ITS STEP 2.
 		TCF	RELATCH		# NO.
-		CA	THRW		# YES: ITS STEP 2, THEN RELATCH.
-		TS	THRUST
+
+THRSTEP2	CA	THRW		# STEP 2, THEN RELATCH, WHICH TURNS THRUST
+		TS	THRUST		#   DRIVE ON AGAIN AND RETURNS.
 		CA	THRJ
 		TS	THRJRNL
 		CAF	ZERO

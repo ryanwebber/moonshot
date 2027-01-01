@@ -46,7 +46,7 @@ extern output $dps::engine_off() {
 
 // The throttle, in pulses in A: `$dps::set_thrust` converts the newtons (hardware.agc stages it).
 extern output $dps::set_thrust(pulses: int) {
-    label: SETTHRST, cost: 29mct, contexts: [job, interrupt],
+    label: SETTHRST, cost: 53mct, contexts: [job, interrupt],
     interrupts: inhibited, pass: { pulses: A }, latch: THRJRNL,
 }
 

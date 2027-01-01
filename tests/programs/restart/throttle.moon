@@ -2,10 +2,9 @@
 // up to 20,000 N, then down to 10,000 N, each 1 cs apart, checking the counter after each. yaAGC
 // drains THRUST only in a world, so it holds every pulse the commands sent, and after each it must be
 // the command itself (rounded down: 957, 1595, 797 pulses): a restart that sent a difference
-// twice, or lost one, leaves it off. The hardware's drain doesn't matter to a restart: GOJAM and
-// RSTHW clear THRUST DRIVE, so the counter holds still until RELATCH, after the staged write is
-// finished. The slots are the counter after each command; a run that finds it off fails at once
-// with code 1, 2 or 3.
+// twice, or lost one, leaves it off. throttle_world.moon checks the same against the world, which
+// drains the counter. The slots are the counter after each command; a run that finds it off
+// fails at once with code 1, 2 or 3.
 // expect: TESTW0 = 957
 // expect: TESTW1 = 1595
 // expect: TESTW2 = 797
