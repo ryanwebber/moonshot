@@ -29,12 +29,12 @@
 //
 //     Load (worst case, of the CPU):
 //       P00: 19.3% of its load_limit 100%
-//         MAIN        job    2163 mct a start                                   0.0%
+//         MAIN        job    2189 mct a start                                   0.0%
 //         DSKY        job    6759 mct a second (trusted)                        8.0%
 //         interrupts         T4RUPT, T5RUPT, counters                          11.4%
 //         at interrupt level: 11.4%, busy period 1425 mct
 //       P1: 41.1% of its load_limit 80%
-//         MAIN        job    2163 mct a start                                   0.0%
+//         MAIN        job    2189 mct a start                                   0.0%
 //         DSKY        job    6759 mct a second (trusted)                        8.0%
 //         STEER       job    898 mct a start, 1504 mct a wake, every 50 cs      5.2%
 //         SAMPLE      task   1125 mct every 20 cs                               6.6%
@@ -43,9 +43,9 @@
 //         at interrupt level: 18.5%, busy period 5360 mct
 //       responses: blocking 1077 mct
 //         SAMPLE  run         4507 mct  within every 20 cs  TASKNEXT k=1
-//         MAIN    start      25503 mct
-//         STEER   start      26054 mct  within deadline 50 cs
-//         STEER   wake       33500 mct  within deadline 50 cs
+//         MAIN    start      25560 mct
+//         STEER   start      26083 mct  within deadline 50 cs
+//         STEER   wake       33529 mct  within deadline 50 cs
 //       rupt lock: longest stretch 1197 mct of 2464, longest interrupt 1688 mct of 11861
 //       night watchman: longest run 13147 mct of 54527 (DSKY)
 //

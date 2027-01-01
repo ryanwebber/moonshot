@@ -96,7 +96,7 @@ unless marked.
 - NASSP starts the CPU at whatever Z the scenario saved (`EMEM0005`). A scenario written for us sets
   Z = 04000 (the GOJAM vector), so our GOPROG runs first. [V]
 - Our fresh-start test is REDOCTR == 0 (`runtime/sched/restart.agc`); we don't read ch33 bit 14. A
-  scenario that writes no EMEM line for our REDOCTR therefore gets a fresh start (FRESH2, HWFRESH,
+  scenario that writes no EMEM line for our REDOCTR therefore gets a fresh start (FRESH2, FRESHGO,
   PROGINIT). That is what the generator in section 4 does. [V for our code; I for the NASSP run]
 - **Inverted inputs:** NASSP's `SetInputChannel` stores channels 030-034 inverted (`val ^= 077777`).
   The rope sees a 0 bit for a true discrete, as on the real LM. [V] Our runtime already reads them

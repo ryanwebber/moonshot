@@ -64,7 +64,7 @@
 #
 #		The select is in bank 04, with the timer list; SELECTP and SELBACK,
 #		in fixed-fixed, switch FBANK to it and back, as CHANJOB's stub does
-#		for SELSTEP (sched.agc). The row tests and clears are in fixed-fixed.
+#		for SELSTEP (sched.agc). The row tests and clears are in bank 04 too.
 
 		BLOCK	03
 		SETLOC	FFTAG6
@@ -86,8 +86,14 @@ SELBACK		CA	SELFB		# DONE: BACK TO THE CALLER'S BANK.
 		TS	FBANK
 		TC	SELSQ
 
-# IN FIXED-FIXED TOO, AS THEY TOUCH ONLY ERASABLE: THE ROW TESTS AND CLEARS, FOR JOBSTOP FROM ANY
-# BANK.
+		BANK	04
+		SETLOC	T4RUP
+		BANK
+
+		COUNT*	$$/SELECT
+
+# THE ROW TESTS AND CLEARS, WHICH TOUCH ONLY ERASABLE. JOBSTOP (SCHED.AGC) REACHES SJCLEAR THROUGH
+# ITS STUB, AS THE TIMER STUBS DO STCLEAR.
 
 SELN13		DEC	-13
 
@@ -163,12 +169,6 @@ SELWB2		INDEX	SELB
 		CAF	BIT14
 		TS	SELB
 		TC	Q
-
-		BANK	04
-		SETLOC	T4RUP
-		BANK
-
-		COUNT*	$$/SELECT
 
 SCHNSELW	GENADR	NSELW
 SEL14		DEC	14

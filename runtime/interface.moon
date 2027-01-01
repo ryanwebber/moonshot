@@ -190,7 +190,7 @@ extern fn $runtime::job_start(row: int) {
 }
 
 extern fn $runtime::job_stop(row: int) {
-    label: JOBSTOP, cost: 152mct + 23mct * timers, contexts: [job, interrupt],
+    label: JOBSTOP, cost: 178mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 

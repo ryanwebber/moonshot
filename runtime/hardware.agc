@@ -2,8 +2,9 @@
 # Filename:	hardware.agc
 # Purpose:	The hardware modules' runtime (docs/proposals/hardware.md): the ROD
 #		switch's MARKRUPT, the ATT HOLD discrete, the staged throttle command,
-#		and the zeroing of their words on a fresh start. The PIPAs and CDUs
-#		need no runtime code: the stdlib reads the counters with @asm.
+#		and their words, which FRESHGO (restart.agc) zeroes on a fresh start.
+#		The PIPAs and CDUs need no runtime code: the stdlib reads the
+#		counters with @asm.
 #
 #		MARKRUPT counts the ROD switch as Luminary's DESCBITS does
 #		(LUNAR_LANDING_GUIDANCE_EQUATIONS.agc), +1 for bit 6 of channel 16
@@ -17,8 +18,6 @@
 #
 #			CA	PULSES
 #			TC	SETTHRST	(UNDER INHINT)
-#
-#			TC	HWFRESH		(UNDER INHINT, ON A FRESH START)
 #
 #			TCF	THRFIN		(ENDING A RESTART, IN PLACE OF TCF RELATCH)
 #
@@ -50,13 +49,6 @@
 ATTHOLD		CAF	BIT13
 		EXTEND
 		RAND	CHAN31
-		TC	Q
-
-HWFRESH		CAF	ZERO
-		TS	RODCOUNT
-		TS	THRUST		# THE THROTTLE AS AT POWER-UP: NOTHING TO SEND,
-		TS	THRJRNL		# AND NOTHING SENT.
-		TS	THRPEND
 		TC	Q
 
 SETTHRST	TS	THRJ		# STEP 1: THE JOURNAL'S NEW VALUE,

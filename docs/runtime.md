@@ -51,7 +51,7 @@ dispatch (Luminary's `INTERPRETER.agc`), beside the program's job, task and prog
 (section 3). Bank 00 and part of bank 01 hold the rest of the interpreter, which switches `FBANK`
 to them itself. Bank 01 also holds the scheduler's dispatch (`CHANJOB`, `JOBIN`/`JOBOUT` and the
 idle loop) and T4RUPT with the display's `DSPOUT`, and bank 04 the timer list, `T3RUPT`, the select and
-its steps, the restart path, `REDOSAVS` and the DAP idler; fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC
+its steps and row clears, the restart path, `REDOSAVS` and the DAP idler, and bank 01 the fresh start's zeroing (`FRESHGO`), reached with `POSTJUMP`; fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC
 and WAITLIST. Pinball has banks 40 and 41 to itself (`agc::runtime::PINBALL_FIXED`), reached by setting
 the superbank bit in channel 7: the DSKY job calls it through `PINJKEY` (`PINCALL`) in fixed-fixed, which
 switches to it, and `PINRTN` switches back. The program has banks 05 to 37 and what's left of 01 for its code (the runtime fills 04), and room in
@@ -388,7 +388,7 @@ calling sequences compiled code uses.
 | `sched/sched.agc` | Dispatch: `CHANJOB`, the yield, sleeps, `OWNWORD`, the end of a job, the requests a save applies to jobs, the idle loop. |
 | `sched/timers.agc` | The timer list on T3: task requests, `SLEEPJOB`, `T3RUPT`, `TASKOVER`, and `RESUME`, the exit of every interrupt. |
 | `sched/save.agc` | `SAVE` and `REDOSAVS`, with a save-pending word per job. |
-| `sched/restart.agc` | The restart and fresh-start paths and the abort path. |
+| `sched/restart.agc` | The restart and fresh-start paths and the abort path; the fresh start zeroes the scheduler's and hardware words in bank 01 (`FRESHGO`). |
 | `sched/select.agc` | `SELECTP`: the select of a program, which a save routine and the abort path call, in steps: it writes the program and the masks and steps at most two rows; `SELSTEP`, `CHANJOB`'s, steps the rest one a stretch, the catch-ups (`STCATCH`, `SELCATCH`) step a row before `TASKARM` or T3RUPT changes it, and `JOBSTOP` and `TASKDSRM` drop a row's pending step (`SJCLEAR`, `STCLEAR`). |
 
 ### The words
