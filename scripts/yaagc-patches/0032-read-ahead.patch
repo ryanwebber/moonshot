@@ -1,0 +1,111 @@
+yaAGC: the stdin reader reads ahead, up to 64 lines.
+
+The debugger's reader thread read one line and then slept until the
+main thread took it, so every line of a batch cost two thread switches:
+the reader waking to read the next, and the main thread waking when it
+had. The harness sends a frame's world exchange as one batch of five
+lines, a few hundred thousand lines a test, and with a few dozen
+yaAGCs at once the switches were most of a world program's kernel time.
+
+The reader now queues lines in a ring of 64 and waits only when the
+ring is full; `nbfgets` takes the oldest. At the end of stdin the
+reader waits up to a second for the main thread to take what is
+queued, then gives a `quit` its second as before.
+
+A speed feature for the harness: see docs/architecture.md 11.4.
+
+--- a/yaAGC/nbfgets.c
++++ b/yaAGC/nbfgets.c
+@@ -72,8 +72,13 @@
+ 
+ #define MAX_NBFGETS 256
+ static int nbfgetsInitialized = 0;
+-static volatile int nbfgetsReady = 0;
+ static char nbfgetsBuffer[MAX_NBFGETS];
++// moonshot: the lines read and not yet taken, a ring of NBFGETS_QUEUE. The reader thread reads
++// ahead as far as the ring allows, so a batch of commands costs the main thread one wakeup, not
++// two thread switches a line.
++#define NBFGETS_QUEUE 64
++static char nbfgetsQueue[NBFGETS_QUEUE][MAX_NBFGETS];
++static int nbfgetsHead = 0, nbfgetsCount = 0;
+ static pthread_cond_t nbfgetsCond = PTHREAD_COND_INITIALIZER;
+ //static pthread_mutex_t nbfgetsMutex;
+ static pthread_mutex_t nbfgetsMutex= PTHREAD_MUTEX_INITIALIZER;
+@@ -266,6 +271,15 @@
+ 	  // to finish its exit, then go, rather than run on with no one to answer to.
+ 	  if (feof (stdin))
+ 	    {
++	      // The lines read before the end are the main thread's to take first.
++	      struct timespec until;
++	      clock_gettime (CLOCK_REALTIME, &until);
++	      until.tv_sec += 1;
++	      pthread_mutex_lock (&nbfgetsMutex);
++	      while (nbfgetsCount > 0)
++	        if (pthread_cond_timedwait (&nbfgetsCond, &nbfgetsMutex, &until) != 0)
++	          break;
++	      pthread_mutex_unlock (&nbfgetsMutex);
+ 	      req.tv_sec = 1;
+ 	      req.tv_nsec = 0;
+ 	      nanosleep (&req, &rem);
+@@ -278,17 +292,17 @@
+            continue;
+        }
+ 		
+-      // Go to sleep until the string has been processed. The flag is the condition: a
+-      // wakeup that comes before the wait starts is otherwise lost, and the thread then
+-      // sleeps for good with the next command unread.
++      // moonshot: queue the line, first waiting for room if the ring is full. The count is
++      // the condition: a wakeup that comes before the wait starts is otherwise lost.
+       pthread_mutex_lock(&nbfgetsMutex);
+-      nbfgetsReady = 1;
+-      pthread_cond_broadcast (&nbfgetsCond);	// moonshot: wakes nbfgets_wait
+-      while (nbfgetsReady)
++      while (nbfgetsCount == NBFGETS_QUEUE)
+         {
+           if (pthread_cond_wait (&nbfgetsCond, &nbfgetsMutex) != 0)
+             fputs("pthread error\n",stderr);
+         }
++      strcpy (nbfgetsQueue[(nbfgetsHead + nbfgetsCount) % NBFGETS_QUEUE], nbfgetsBuffer);
++      nbfgetsCount++;
++      pthread_cond_broadcast (&nbfgetsCond);	// wakes nbfgets_wait
+       pthread_mutex_unlock(&nbfgetsMutex);
+     }
+   // This function doesn't actually return, but I've
+@@ -320,7 +334,7 @@
+   until.tv_sec += until.tv_nsec / 1000000000;
+   until.tv_nsec %= 1000000000;
+   pthread_mutex_lock(&nbfgetsMutex);
+-  while (!nbfgetsReady)
++  while (nbfgetsCount == 0)
+     if (pthread_cond_timedwait (&nbfgetsCond, &nbfgetsMutex, &until) != 0)
+       break;
+   pthread_mutex_unlock(&nbfgetsMutex);
+@@ -340,7 +354,7 @@
+ #endif      
+       
+       // We haven't started the other thread yet.  Better do that.
+-      nbfgetsReady = 0;
++      nbfgetsHead = nbfgetsCount = 0;
+       pthread_cond_init (&nbfgetsCond,NULL);
+       pthread_mutex_init (&nbfgetsMutex,NULL);
+       pthread_create (&nbfgetsThread, NULL, nbfgetsThreadFunction, NULL);
+@@ -351,15 +365,16 @@
+   if (Length < 1)
+     return (NULL);
+   pthread_mutex_lock(&nbfgetsMutex);
+-  if (!nbfgetsReady)
++  if (nbfgetsCount == 0)
+     {
+       pthread_mutex_unlock(&nbfgetsMutex);
+       return (NULL);		// No string ready yet.
+     }
+   Length--;
+-  strncpy (Buffer, nbfgetsBuffer, Length);
++  strncpy (Buffer, nbfgetsQueue[nbfgetsHead], Length);
+   Buffer[Length] = 0;		// Make sure nul-terminated.
+-  nbfgetsReady = 0;
++  nbfgetsHead = (nbfgetsHead + 1) % NBFGETS_QUEUE;
++  nbfgetsCount--;
+ #ifndef USE_READLINE  
+   // Tell the other thread to wake up and get another string.
+   pthread_cond_broadcast (&nbfgetsCond);

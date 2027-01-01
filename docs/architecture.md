@@ -977,6 +977,10 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   time from 31 s to 5 s. `a_log_in_memory_comes_back_with_reset` checks the log and the table.
 - `0031-world-channel-12.patch`: the `world` answer adds output channel 12, whose bits 9-12
   drive the DPS trim gimbal (NASSP's DECA reads them the same way).
+- `0032-read-ahead.patch`: the debugger's stdin reader queues up to 64 lines instead of sleeping
+  until the main thread takes each one, so a batch costs one wakeup, not two thread switches a
+  line. A world program sends five lines a frame; restart::dap_trim's kernel time went from 45 s
+  to 12 s. `a_batch_longer_than_the_ring_answers_every_command` checks a batch past the ring.
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 

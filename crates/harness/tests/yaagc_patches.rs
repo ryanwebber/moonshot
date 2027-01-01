@@ -1237,3 +1237,35 @@ fn radarupt_reads_the_world() {
     assert!((400..480).contains(&readings[0][0]), "low scale, about 150 m: {readings:?}");
     assert_eq!(readings[0][2] & 0o760, 0o40, "good, low scale, position 2");
 }
+
+/// Patch 32, the ring of lines read ahead: a batch longer than the ring (64 lines) gets every
+/// answer, in order, and the ring's wait for room loses none.
+#[test]
+fn a_batch_longer_than_the_ring_answers_every_command() {
+    let Some((toolchain, rope, _dir)) = assemble("spin") else {
+        return;
+    };
+    let mut debugger = Debugger::start(&toolchain.yaagc, &rope.path, None, Duration::from_secs(30)).unwrap();
+    let go = |i: u64| if i == 1 { "run" } else { "cont" };
+    let commands: Vec<String> = (1..=200)
+        .flat_map(|i| [format!("until-cycle {}", i * 100), go(i).into(), "info cycles".into()])
+        .collect();
+    let answers = debugger.commands(&commands).unwrap();
+    debugger.quit().unwrap();
+    assert_eq!(answers.len(), commands.len());
+    let cycles: Vec<u64> = answers
+        .iter()
+        .skip(2)
+        .step_by(3)
+        .map(|answer| {
+            answer
+                .split_whitespace()
+                .find_map(|word| word.parse().ok())
+                .unwrap_or_else(|| panic!("no count: {answer}"))
+        })
+        .collect();
+    for (i, &cycle) in cycles.iter().enumerate() {
+        let at = (i as u64 + 1) * 100;
+        assert!((at..at + 3).contains(&cycle), "info cycles {} answered {cycle}", i + 1);
+    }
+}
