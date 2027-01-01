@@ -6,7 +6,7 @@
 // back up and MAIN barely moves; at 2 cs, or 3 cs with 10 samples, some restarts phase-lock SAMPLE
 // to `spin`'s save, where interrupts are off, and it never lands inside `mix`.
 // expect: TESTW0 = 0
-// expect: TESTW1 = 60
+// expect: TESTW1 = 20
 // restart-at: SAMPLE.run.body, hit 5
 // restart-at: SAMPLE.run.save, hit 7, after 4 cycles
 // restart-at: spin.save, hit 30, after 4 cycles
@@ -31,7 +31,7 @@ task SAMPLE (every: 3cs) {
         let i: int = h + 1;
         let j: int = i + 1;
         samples = saturate((j - 8) as Count);
-        if samples == 60 {
+        if samples == 20 {
             $core::disarm(SAMPLE);
         }
     }
@@ -45,7 +45,7 @@ state main () {
 // At least 40 calls, and on until SAMPLE has pre-empted one or disarmed. `sound` counts the calls
 // whose temporaries held, `inside` those SAMPLE pre-empted.
 state spin (i: int, sound: int, inside: int) {
-    if i >= 40 and (inside > 0 or samples == 60) {
+    if i >= 40 and (inside > 0 or samples == 20) {
         if inside == 0 {
             goto $tests::fail(code: 1);
         }
@@ -54,7 +54,7 @@ state spin (i: int, sound: int, inside: int) {
     }
     let ran: int = mix(n: i);
     var held: int = 0;
-    if ran >= 0 and ran <= 60 {
+    if ran >= 0 and ran <= 20 {
         held = 1;
     }
     var seen: int = 0;
@@ -67,7 +67,7 @@ state spin (i: int, sound: int, inside: int) {
 // Polls until SAMPLE has disarmed, however late a restart has made it, and fails if it hasn't
 // in a second: SAMPLE's count went wrong.
 state check (polls: int) {
-    if samples < 60 {
+    if samples < 20 {
         if polls >= 100 {
             goto $tests::fail(code: 2);
         }

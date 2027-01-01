@@ -47,6 +47,29 @@ impl Swept {
     }
 }
 
+/// What a full sweep of one program may cost, in instructions swept times cycles to `EXIT`: each
+/// instruction is a run, and each run goes to `EXIT`, so the cost grows with the square of the
+/// program's length. At about 0.1 µs a cycle on a loaded Mac this is some 7 CPU-minutes for each of
+/// the three ways a program is swept; the largest program now is ex16_5, at about 3e9.
+const SWEEP_BUDGET: u64 = 4_000_000_000;
+
+/// Fails when a program's full sweep would cost more than [`SWEEP_BUDGET`], which every mode
+/// checks, so that a program that grows fails the default suite too, not only a slow full sweep.
+fn check_budget(relative: &str, instructions: usize, end: u64) -> Result<(), String> {
+    let cost = instructions as u64 * end;
+    if cost <= SWEEP_BUDGET {
+        return Ok(());
+    }
+    Err(format!(
+        "{relative}: a full sweep would run {instructions} times to EXIT at cycle {end}, \
+         {cost:.1e} cycles against a budget of {SWEEP_BUDGET:.0e}: the cost grows with the square \
+         of the program's length, so shorten it (fewer samples, longer task periods, shorter \
+         waits) or split it",
+        cost = cost as f64,
+        SWEEP_BUDGET = SWEEP_BUDGET as f64,
+    ))
+}
+
 /// The restart sweep (implementation plan, Checkpoint D) of `source`, a program with a header that
 /// expects values: one run for each instruction [`sweep::plan`] picks from power-up to `EXIT` (every
 /// one with `MOONSHOT_SWEEP=full`, see [`harness::sweep`]), each with a GOJAM there, must leave what
@@ -135,6 +158,7 @@ pub fn sweep_program(
     let always: Vec<u64> = restart_at.iter().map(|(_, cycle)| *cycle).collect();
     let sweep = sweep::plan(sweep::Mode::from_env(name), 1..end, &clean, &always);
     eprintln!("{name}: {sweep}");
+    check_budget(relative, sweep.instructions, end)?;
     let failures: Vec<(u64, String)> = sweep::each(&sweep.cycles, |cycle| {
         let script = script.clone().at(When::Cycle(cycle), Action::Gojam);
         let observation = oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))?;
@@ -154,4 +178,11 @@ pub fn sweep_program(
         failures,
         restart_at,
     }))
+}
+
+#[test]
+fn a_program_past_the_sweep_budget_fails() {
+    assert!(check_budget("fits.moon", 40_000, 70_000).is_ok());
+    let e = check_budget("long.moon", 54_000, 96_000).unwrap_err();
+    assert!(e.contains("long.moon") && e.contains("budget"), "{e}");
 }
