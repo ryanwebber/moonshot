@@ -679,6 +679,25 @@ fn time_to_ground_is_semantics_16_1() {
         "examples/time_to_ground.moon and semantics.md 16.1 differ"
     );
 }
+/// semantics.md 16.5 is what tests/programs/ex16_5.moon runs with the crew's keys and
+/// restart/ex16_5.moon sweeps: each has the section's code block as it stands, then its test part.
+#[test]
+fn ex16_5_is_semantics_16_5() {
+    let doc = std::fs::read_to_string(Path::new(REPO_ROOT).join("docs/semantics.md")).unwrap();
+    let block = doc
+        .split_once("\n### 16.5 ")
+        .and_then(|(_, section)| section.split_once("```moonshot\n"))
+        .and_then(|(_, rest)| rest.split_once("\n```"))
+        .map(|(block, _)| block)
+        .expect("semantics.md has a section 16.5 with a moonshot code block");
+    for file in ["tests/programs/ex16_5.moon", "tests/programs/restart/ex16_5.moon"] {
+        let program = std::fs::read_to_string(Path::new(REPO_ROOT).join(file)).unwrap();
+        assert!(
+            program.contains(block),
+            "{file} doesn't have semantics.md 16.5's code as it stands"
+        );
+    }
+}
 /// semantics.md 16.7 shows what the `goto` in the arm of 16.2's wait becomes, and it's what
 /// the compiler makes of tests/programs/restart/ex16_2.moon (16.2's phase-3 form): the same
 /// instructions with the same operands, but for the names of labels and addresses, which the doc

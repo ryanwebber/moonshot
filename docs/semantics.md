@@ -2063,31 +2063,41 @@ type Thrust = sp<B16, N> in 4_500.0N .. 27_000.0N;  // about 10% to 60% of the D
 const CLICK:   sp<B0, m/s> = ~0.3048m/s;     // 1 ft/s; B0 resolves it to about 0.003%
 const INV_TAU: sp<B0, Hz>  = ~0.6667Hz;      // 1 / 1.5 s response time: multiply, don't divide
 const LUNAR_G: Accel       = ~1.62m/s2;      // illustrative: the real law uses local gravity
+const ALM_RADAR_DATA_BAD: int = 0o1520;      // illustrative: the alarm for a cycle with no radar data
 
 var altitude_rate: Option<Rate> = None;    // written by the READ_RADAR task
 var lm_mass: sp<B15, kg> = 15_000.0kg;     // written by a mass-estimation job (not shown)
 
-// V16 N60: the altitude rate in R2, in tenths of ft/s, blank when None (section 9.2's hooks; `load`, `verb` and
-// `change_program` refuse, as in 16.2).
+// ── The crew's DSKY (section 9.2's hooks) ───────────────────────────────────
+
+// V16 N60: the altitude rate in R2, in tenths of ft/s, blank when None.
 sub noun(number: $dsky::NounNumber) -> bool {
     if number != 60 {
         return $dsky::standard(number: number);
     }
     $dsky::set(register: 1, value: None);
     match altitude_rate {
-        Some(v) => { $dsky::set(register: 2, value: Some(saturate((v * 10 / CLICK) as $dsky::Digits))); }
+        Some(v) => {
+            let tenths = v * 10 / CLICK;    // B13: a quotient straight into Digits would be sp<B28>
+            $dsky::set(register: 2, value: Some(saturate(tenths as $dsky::Digits)));
+        }
         None => { $dsky::set(register: 2, value: None); }
     }
     $dsky::set(register: 3, value: None);
     return true;
 }
 
+// No loads, extended verbs or V37 here: each lights OPR ERR.
+sub load(number: $dsky::NounNumber) -> bool { return false; }
+sub verb(number: $dsky::VerbNumber) -> bool { return false; }
+state change_program (number: $dsky::ProgramNumber) { $dsky::oper_err(); done; }
+
 // ── Interrupt level ─────────────────────────────────────────────────────────
 
 task READ_RADAR (every: 10cs) {
     @budget(15ms)
     sub run() {
-        altitude_rate = $lr::velocity_z();    // repeatable: the last RADARUPT sample, None if stale
+        altitude_rate = velocity_z();    // repeatable: the last RADARUPT sample, None if stale
     }
 }
 
@@ -2136,6 +2146,13 @@ program P66_SAFE(number: 71) { P66_SAFING }
 // 15% for counter increments and downlink
 program P66(number: 66, abort: P66_SAFE, load_limit: 85, background: 15) { ROD_GUIDANCE, READ_RADAR }
 ```
+
+The tests run it as it stands: `tests/programs/ex16_5.moon` with the crew's keys (V16 N60 ENTR and
+ROD clicks, checking N60 on the display and the throttle), and `tests/programs/restart/ex16_5.moon`
+with a restart at every instruction. Each adds `velocity_z`, standing in for `$lr::velocity_z`:
+the stdlib has no landing radar yet. The load check's bound on `ROD_GUIDANCE`'s response is over
+its 150 ms deadline today (E1007), as it counts MAIN's start, its select and the DSKY job in every
+window, so both tests name E1007 in their `expect-timing:` line.
 
 What the compiler checks in this program:
 - **Units.** `CLICK * new_clicks` is m/s, `err * INV_TAU` is m/s², and `mass * a` is N.

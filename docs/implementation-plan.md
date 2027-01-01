@@ -393,10 +393,13 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 
 ### Checkpoint H
 
-- [ ] Example 16.5 runs in full, with crew input from the `keys:` script.
-- [ ] A program change GOJAMed at each instruction of its commit lands in one program or the
-      other, never in between.
-- [ ] An abort leaves the outputs in the `safe:` state, checked by reading the output channels.
+- [x] Example 16.5 runs in full, with crew input from the `keys:` script: `program::ex16_5`
+      (V16 N60 and ROD clicks), swept by `restart::ex16_5`; `ex16_5_is_semantics_16_5` checks
+      both are semantics 16.5's code.
+- [x] A program change GOJAMed at each instruction of its commit lands in one program or the
+      other, never in between: `restart::select_once` and `restart::select_save`.
+- [x] An abort leaves the outputs in the `safe:` state, checked by reading the output channels:
+      `restart::abort_safe`, with `expect-channel:` on channel 11 and the THRUST counter.
 
 ---
 
