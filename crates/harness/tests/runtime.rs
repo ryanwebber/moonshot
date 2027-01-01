@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use agc::runtime::{Symbol, SymbolKind};
-use compiler::interface::interface;
+use compiler::interface::{Rupt, interface};
 use harness::{
-    Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc,
+    Action, Observation, Oracle, Rope, Script, Toolchain, When, WorkDir, YaAgc, downlist,
     dsky::{Display, Field, parse_keys},
     oracle::cycles,
     world::Radar,
@@ -560,10 +560,14 @@ fn a_gojam_in_a_stretch_leaves_the_rupt_lock_to_the_restart_window() {
 }
 
 /// The Night Watchman's window (load.md 9.2): from its set at phase 04000, 640 ms with no access
-/// to NEWJOB trips it, with interrupts running. A run released `m` short of that doesn't.
+/// to NEWJOB trips it, with interrupts running. A run released `m` short of that doesn't, with
+/// 1 ms more for the interrupts that may hold off the poll's access once released: T4RUPT's
+/// display pass and DOWNRUPT, both every 20 ms, can come together there. (The load check counts
+/// that preemption in a watch run's time.)
 #[test]
 fn the_night_watchman_trips_on_640_ms_without_newjob() {
-    let Some(under) = probe("watchman", "WMSYNC", 640.0 - MARGIN_MS, RELEASE) else {
+    const POLL_MS: f64 = 1.0;
+    let Some(under) = probe("watchman", "WMSYNC", 640.0 - MARGIN_MS - POLL_MS, RELEASE) else {
         return;
     };
     assert_eq!(under, []);
@@ -650,5 +654,94 @@ fn a_restart_keeps_the_antenna_commanded() {
     assert!(
         relatched,
         "no channel 12 write with bit 13 between the GOJAM and MAIN: {writes:?}"
+    );
+}
+
+/// The downlist (downlink.agc): a word pair every 20 ms, 99 pairs a list from the ID, the word
+/// order code 0 for the ID and TIME2/TIME1 alone, the runtime's words in their LMDSASDL slots, and
+/// the list again from its ID after a restart, with DOWNRUPT on through the GOJAM. Its run,
+/// DODOWNTM to NOQRSM, fits DOWNRUPT's cost in runtime/interface.moon with the lead-in and resume
+/// the stub's allows (43 mct: 113 less RADAREAD's 70).
+#[test]
+fn the_downlist_sends_the_runtime_s_words_every_20_ms() {
+    const LEAD_IN_AND_RESUME_MCT: u64 = 43;
+    let gojam = cycles(2.5);
+    let symbols = ["REDOCTR", "FAILREG", "STATE", "DSPTAB"];
+    let script = symbols
+        .iter()
+        .fold(Script::for_seconds(5.0), |script, symbol| script.read(*symbol))
+        .point("DODOWNTM")
+        .point("NOQRSM")
+        .at(When::Cycle(gojam), Action::Gojam);
+    let Some(observation) = run("t5", &script) else { return };
+    assert_eq!(observation.restarts.len(), 1, "{:?}", observation.restarts);
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    let pairs = downlist::pairs(&observation);
+    // Every 20 ms from the start (patch 0034), each a little after its request: later when
+    // T4RUPT and T5RUPT, on the same 20 ms, run first. The first waits for the fresh start.
+    let period = cycles(1.0) / 50;
+    for pair in &pairs[1..] {
+        let late = (pair.cycle + 100) % period;
+        assert!(late < 600, "a pair {late} cycles late at {}", pair.cycle);
+    }
+    assert!(
+        pairs.len() as u64 >= observation.cycles / period,
+        "a DOWNRUPT lost: {} pairs",
+        pairs.len()
+    );
+    let lists = downlist::lists(&pairs);
+    // The list before the restart, the one it cut, and the one after it.
+    assert_eq!(lists.len(), 3, "{pairs:?}");
+    assert!(lists[1].len() < downlist::SLOTS);
+    for list in [lists[0], lists[2]] {
+        assert_eq!(list.len(), downlist::SLOTS);
+        for (slot, pair) in list.iter().enumerate() {
+            assert_eq!(pair.order, !matches!(slot, 0 | 49), "slot {slot}'s word order: {pair:?}");
+        }
+        // TIME2/TIME1, in centiseconds from the start.
+        let time = list[49];
+        let cs = u64::from(time.words[0]) << 14 | u64::from(time.words[1]);
+        assert!(
+            cs.abs_diff(time.cycle / cycles(0.01)) <= 1,
+            "TIME2/TIME1 {cs} cs at {}",
+            time.cycle
+        );
+        // Channels 32 and 33 as yaAGC starts them, nothing pressed or held; 13 with the order bit.
+        assert_eq!(list[92].words[0], 0o77777, "channel 32");
+        assert_ne!(list[90].words[0] & 0o100, 0, "channel 13");
+        for slot in (1..=98).filter(|s| {
+            ![
+                28, 35, 36, 37, 38, 39, 43, 44, 45, 46, 47, 48, 49, 60, 61, 85, 86, 89, 90, 91, 92,
+            ]
+            .contains(s)
+        }) {
+            assert_eq!(list[slot].words, [0, 0], "slot {slot}");
+        }
+    }
+    // The list after the restart, from its ID at the first DOWNRUPT after the GOJAM.
+    let restart = observation.restarts[0].cycle;
+    let first = pairs.iter().position(|p| p.cycle > restart).unwrap();
+    assert_eq!(pairs[first].words, downlist::ID, "the first pair after the restart");
+    let after = lists[2];
+    assert!(after[0].cycle > restart);
+    assert_eq!(after[28].words, [value("REDOCTR"), value("FAILREG")]);
+    assert_eq!(after[60].words, [value("REDOCTR"), value("FAILREG")]);
+    assert_eq!(after[37].words[0], value("STATE"));
+    assert_eq!(after[43].words[0], value("DSPTAB"));
+    // Each run, DODOWNTM to NOQRSM, the counters' increments aside.
+    let hits = &observation.hits;
+    let spans: Vec<u64> = hits
+        .windows(2)
+        .filter(|w| w[0].label == "DODOWNTM" && w[1].label == "NOQRSM")
+        .map(|w| (w[1].cycle - w[0].cycle) - (w[1].timers - w[0].timers))
+        .collect();
+    // All but one the GOJAM may cut before its NOQRSM.
+    assert!(spans.len() + 1 >= pairs.len(), "{} runs, {} pairs", spans.len(), pairs.len());
+    let longest = spans.iter().copied().max().unwrap();
+    let cost = interface().handler(Rupt::Down).cost.base.get();
+    eprintln!("DODOWNTM to NOQRSM: at most {longest} MCT");
+    assert!(
+        longest + LEAD_IN_AND_RESUME_MCT <= cost,
+        "DOWNRUPT took {longest} MCT, more than {cost} less {LEAD_IN_AND_RESUME_MCT}"
     );
 }

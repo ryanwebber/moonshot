@@ -67,6 +67,10 @@ pub struct Script {
     /// What the landing radar answers the whole run (patch 0028's `radar`), for a test with no
     /// world; a world answers from its model, each frame.
     pub radar: Option<Radar>,
+    /// Whether DOWNRUPT comes, every 20 ms as NASSP's telemetry raises it (patch 0034): off
+    /// ([`Self::without_downrupt`]) only for the cost measurements, whose spans must have no
+    /// interrupt in them.
+    pub downrupt: bool,
     /// Words to poke into erasable before the run starts, each its flat address and value: a
     /// pad load (docs/proposals/pad-load.md 4). Each run starts from power-on erasable, a fresh
     /// yaAGC's or a `reset` one's, so each loads them again.
@@ -105,6 +109,7 @@ impl Script {
             marks: None,
             world: None,
             radar: None,
+            downrupt: true,
             pad: Vec::new(),
             rewind: None,
         }
@@ -148,6 +153,7 @@ impl Script {
             && self.marks == base.marks
             && self.pad == base.pad
             && self.radar == base.radar
+            && self.downrupt == base.downrupt
             && self.events.starts_with(&base.events);
         if !same {
             return None;
@@ -192,6 +198,12 @@ impl Script {
     /// Answers every radar reading with `radar` ([`Self::radar`]).
     pub fn with_radar(mut self, radar: Radar) -> Self {
         self.radar = Some(radar);
+        self
+    }
+
+    /// Runs with DOWNRUPT held back ([`Self::downrupt`]).
+    pub fn without_downrupt(mut self) -> Self {
+        self.downrupt = false;
         self
     }
 
@@ -685,6 +697,9 @@ fn run_script(
 
     for &(address, value) in &script.pad {
         batch.push(format!("poke {address:o} {value:o}"), "Poked");
+    }
+    if !script.downrupt {
+        batch.push("downrupt off".to_string(), "Downrupt off.");
     }
     if script.trace {
         batch.push("trace".to_string(), "Tracing");

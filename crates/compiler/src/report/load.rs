@@ -170,7 +170,7 @@ impl LoadSection {
             .iter()
             .flat_map(|p| &p.roots)
             .map(|r| r.how.chars().count())
-            .chain(["T4RUPT, T5RUPT, counters".len()])
+            .chain(["T4RUPT, T5RUPT, DOWNRUPT, counters".len()])
             .max()
             .unwrap_or(0);
         for p in &self.programs {
@@ -185,7 +185,7 @@ impl LoadSection {
                 "    {:name$}  {:5}  {:how$}  {:>8}",
                 "interrupts",
                 "",
-                "T4RUPT, T5RUPT, counters",
+                "T4RUPT, T5RUPT, DOWNRUPT, counters",
                 percent(p.interrupts)
             );
             if p.background > 0 {

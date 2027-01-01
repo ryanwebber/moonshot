@@ -114,7 +114,9 @@ type N60 = { vh: Rate, hdot: Rate, h: Altitude };
 var n60: N60 = N60 { vh: 0.0m/s, hdot: 0.0m/s, h: 0.0m };   // SERVICER's in P64, ROD's in P66: noun 60
 var vdg: Rate = 0.0m/s;      // ROD's: VDGVERT, the commanded rate, for the downlink
 
-job ROD (priority: 22, period: 100cs) {
+// Above the DSKY job (24): below it, a key's work and DOWNRUPT's 5% hold ROD's wake past its
+// 100 cs period (E1008).
+job ROD (priority: 25, period: 100cs) {
     // STARTP66: hold the rate it's descending at. The click that entered P66 counts, since
     // RODCOMP adds RODCOUNT, which P64 didn't zero.
     state start () {

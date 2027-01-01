@@ -1,0 +1,152 @@
+yaAGC: DOWNRUPT every 20 ms, as NASSP's telemetry raises it.
+
+Upstream requests DOWNRUPT once at power-on and then 20 ms after each
+time the rope has written both channel 34 and channel 35; a GOJAM, which
+clears both, stops it for good. NASSP's yaAGC doesn't do that: its LM PCM
+raises DOWNRUPT at the start of each telemetry frame, 50 a second, whatever
+the rope writes (docs/nassp.md section 2). This does the same, from the
+cycle count: every AGC_PER_SECOND / 50 cycles (20 ms) from power-on, through
+a GOJAM, whose clearing of the interrupt requests drops only one that is
+pending. So every run carries the rope's downlink program (runtime/
+downlink.agc) at NASSP's rate, and the load it costs. DownruptTime is in
+the AGC state, which a checkpoint and `reset` copy.
+the AGC state, which a checkpoint and `reset` copy.
+
+`downrupt off` holds DOWNRUPT back, its 20 ms going on, and `downrupt
+on` lets it come again; reset turns it on. The cost measurements
+(crates/harness/tests/costs.rs) run with it off: their spans must have
+no interrupt in them.
+Written from NASSP's behaviour, not its code.
+
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+index e61f67e..67d6b61 100644
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -583,6 +583,9 @@ static uint64_t IsrStart, IsrStolenStart;
+ int DrainOn = 0;
+ int DrainedThrust = 0, DrainedAltm = 0;
+ 
++// moonshot: `downrupt off` holds DOWNRUPT back, its 20 ms kept (reset turns it on again).
++int DownruptOff = 0;
++
+ // moonshot: what the radar answers (`radar`, reset clears it): RNRAD's count for each select
+ // (channel 13 bits 1-3), or -1 for none, which leaves RNRAD as it was.
+ int RadarCount[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+@@ -765,21 +768,8 @@ CpuWriteIO (agc_t * State, int Address, int Value)
+     fprintf (IoLog, FORMAT_64U " %o %05o\n", State->CycleCounter, Address,
+              Value & 077777);
+ 
+-  // 2005-06-25 RSB.  DOWNRUPT stuff.  I assume that the 20 ms. between
+-  // downlink transmissions is due to the time needed for transmitting,
+-  // so I don't interrupt at a regular rate,  Instead, I make sure that
+-  // there are 20 ms. between transmissions
+-  if (Address == 034)
+-    State->Downlink |= 1;
+-  else if (Address == 035)
+-    State->Downlink |= 2;
+-  if (State->Downlink == 3)
+-    {
+-      //State->InterruptRequests[8] = 1;	// DOWNRUPT.
+-      State->DownruptTimeValid = 1;
+-      State->DownruptTime = State->CycleCounter + (AGC_PER_SECOND / 50);
+-      State->Downlink = 0;
+-    }
++  // moonshot: no DOWNRUPT 20 ms after the rope writes channels 34 and 35:
++  // it comes every 20 ms whatever the rope does (agc_engine).
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -2032,10 +2022,9 @@ agc_gojam (agc_t * State)
+   // Clear the UPLINK TOO FAST bit (11) in channel 33
+   State->InputChannel[033] |= 002000;
+ 
+-  // Clear channels 34 and 35, and don't let doing so generate a downrupt
++  // Clear channels 34 and 35. moonshot: DOWNRUPT keeps its 20 ms (agc_engine).
+   CpuWriteIO(State, 034, 0);
+   CpuWriteIO(State, 035, 0);
+-  State->DownruptTimeValid = 0;
+ 
+   // Light the RESTART light on the DSKY, if we're not going into standby
+   if (!State->Standby)
+@@ -2067,11 +2056,15 @@ agc_engine (agc_t * State)
+ 
+   sExtraCode = 0;
+ 
+-  // For DOWNRUPT
+-  if (State->DownruptTimeValid && State->CycleCounter >= State->DownruptTime)
++  // moonshot: DOWNRUPT every 20 ms, as NASSP's PCM raises it (50 a second,
++  // from the telemetry frame, whatever the rope writes to channels 34 and 35
++  // and through a GOJAM), not 20 ms after each write of both, which stops for
++  // good at a GOJAM.
++  if (State->CycleCounter >= State->DownruptTime)
+     {
+-      State->InterruptRequests[8] = 1;	// Request DOWNRUPT
+-      State->DownruptTimeValid = 0;
++      if (!DownruptOff)
++	State->InterruptRequests[8] = 1;	// Request DOWNRUPT
++      State->DownruptTime += AGC_PER_SECOND / 50;
+     }
+ 
+   // The first time through the loop, light up the DSKY RESTART light
+diff --git a/yaAGC/agc_engine.h b/yaAGC/agc_engine.h
+index c812e68..d25dc64 100644
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -560,6 +560,7 @@ extern uint16_t MarkTable[0200000]; /* moonshot: marks, see `mark-file` */
+ extern int MarksOn, MarkWord;
+ extern int DrainOn, DrainedThrust, DrainedAltm;	/* moonshot: `drain`, `world` */
+ extern int NeedlePulses[3];	/* moonshot: `world` */
++extern int DownruptOff;	/* moonshot: `downrupt` */
+ extern int RadarCount[8];	/* moonshot: `radar`, RNRAD for each select */
+ extern uint64_t StolenCycles, IsrCycles;
+ int agc_engine_init (agc_t * State, const char *RomImage,
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 2ab8bf7..df268f9 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2396,6 +2396,7 @@ GdbmiHandleReset (int i)
+   DbgTrace = 0;
+   MarksOn = 0;	// moonshot: marks are a run's, like its breakpoints
+   DrainOn = 0;	// moonshot: so is the drain, and what it drained
++  DownruptOff = 0;	// moonshot: and DOWNRUPT comes
+   DrainedThrust = 0;
+   DrainedAltm = 0;
+   for (int Select = 0; Select < 8; Select++)	// moonshot: and what the radar answers
+@@ -2559,6 +2560,29 @@ GdbmiHandleDrain (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: downrupt on|off. Off, DOWNRUPT isn't requested, though its 20 ms go on: for the
++ * cost measurements, whose spans must be free of interrupts, as NASSP's PCM would not leave
++ * them. Reset turns it on.
++ */
++static GdbmiResult
++GdbmiHandleDownrupt (int i)
++{
++  GdbmiAdjustCmdPtr (i);
++  GdbmiSkipSpace ();
++  if (!strcmp (s, "ON"))
++    DownruptOff = 0;
++  else if (!strcmp (s, "OFF"))
++    DownruptOff = 1;
++  else
++    {
++      printf ("Usage: downrupt on|off\n");
++      return (GdbmiCmdDone);
++    }
++  printf ("Downrupt %s.\n", DownruptOff ? "off" : "on");
++  return (GdbmiCmdDone);
++}
++
+ /**
+  * moonshot: world DX,DY,DZ CX,CY,CZ. One exchange with a world outside the AGC, as NASSP's LM
+  * makes once a frame: CX, CY and CZ (octal) straight into CDUX, CDUY and CDUZ, as NASSP's IMU
+@@ -2645,6 +2669,7 @@ GdbmiCommands_t GdbmiConsoleRootCommands[49] =
+     { "MARK-WORD ", GdbmiHandleMarkWord },
+     { "MARKS ", GdbmiHandleMarks },
+     { "DRAIN ", GdbmiHandleDrain },
++    { "DOWNRUPT ", GdbmiHandleDownrupt },
+     { "WORLD ", GdbmiHandleWorld },
+     { "RADAR ", GdbmiHandleRadar },
+     { "SET ", GdbmiHandleSet },

@@ -123,9 +123,9 @@ The PDI T-15m scenario holds ch33 = 077755: bits 2 and 5 low. [V]
 | 10 | DSKY relay words |
 | 11 | 13 engine on, 14 engine off (DECA); also lamps |
 | 12 | 6 enable the CDU error counters (FDAI needles); 9/10 +/− pitch trim, 11/12 +/− roll trim (DECA, unless K13/K14 put the ATCA in charge); 13 LR position command; 15 ISS turn-on delay complete |
-| 13 | 1-3 radar select, 4 radar activity, 8/9 RHC counter enable / read, 11 standby, 12-14 trap resets, 15 T6 enable |
+| 13 | 1-3 radar select, 4 radar activity, 7 the downlist's word order, 8/9 RHC counter enable / read, 11 standby, 12-14 trap resets, 15 T6 enable |
 | 14 | 2 altitude rate (else altitude) to the tape, 3 altitude meter drive, 4 thrust drive, 6-10 gyro, 11-15 CDU drive (also to the IMU) |
-| 34, 35 | downlist words, read by the PCM on DOWNRUPT |
+| 34, 35 | downlist words, read by the PCM on DOWNRUPT (runtime/downlink.agc sends them) |
 
 ### Counters
 | Address | Counter | How NASSP drives it |
@@ -168,7 +168,7 @@ with a world turns on (`crates/harness/src/world.rs`, a program's `// world:` he
 | T6RUPT | engine, when ch13 bit 15 is set | stub (DOT6RUPT only resumes) |
 | KEYRUPT1/2 | `SetInputChannel` on ch15/16 | DSKY keys; ROD and marks (MARKRUPT) |
 | RADARUPT | engine: about 90 ms after ch13 bit 4 is set (RadarGateCounter on TIME5 ticks reaches 9), clears bit 4, puts the reading in RNRAD | RADAREAD keeps the reading, with the clock, the CDUs and ch33, for `$lr` (`runtime/hardware.agc`) |
-| DOWNRUPT | `LM_PCM::generate_stream_hbr`, 50 a second (`lm_telecom.cpp:813`); the engine's own is commented out | stub; fine |
+| DOWNRUPT | `LM_PCM::generate_stream_hbr`, 50 a second (`lm_telecom.cpp:813`); the engine's own is commented out | DODOWNTM (downlink.agc); yaAGC raises it every 20 ms too (patch 0034) |
 | UPRUPT | uplink socket | stub |
 
 Both yaAGCs model the Night Watchman, Rupt Lock and TC trap. [V]
@@ -245,7 +245,7 @@ adds gap 5.
 | 9 | **Scenario AGC-block generator** (section 4). Done (10d2): `moonshot scenario` turns a Luminary099 scenario into ours, with the pad load converted from Luminary's REFSMMAT, LM state vector, RLS and TLAND; a test flies examples/pad_load.moon on its block in the harness (`crates/moonshot/tests/scenario.rs`). | tool | 2-3 | yes |
 | 10 | **IMU monitor**: turn-on (ch12 bit 15 after the ISS turn-on request), CDU fail and IMU fail alarms. Only needed when a scenario starts with the IMU off. | runtime | 2 | no |
 | 11 | **DSKY for the crew**: V37 to select a program, V06 N60/N63 monitors, PRO (ch32 bit 14). The first show can select P66 at fresh start instead. Done but V37 in p66 (10e3): pinball's 120 ms tick polls PRO (ch32 bit 14, `PROSEEN` for Luminary's `IMODES33`) and queues it as V33, the harness keys it as `P`; examples/p66.moon shows N60 and N63 with the `noun` hook (+0.5% DSKY load), checked by p66.test.moon's `keys: V16N60E`. V37 works (examples/dsky.moon), but its select charge takes P66 to 101% load, so p66 refuses it and selects P64 at fresh start. | stdlib | 3-4 | no |
-| 12 | **Downlist**: ch34/35 words on DOWNRUPT, so NASSP's telemetry and the ground displays show our state. | runtime | 2 | no |
+| 12 | **Downlist**: ch34/35 words on DOWNRUPT, so NASSP's telemetry and the ground displays show our state. Done (10e4): runtime/downlink.agc sends Luminary's LM descent list (LMDSASDL, ID 77773) a pair each DOWNRUPT, word order in ch13 bit 7, with the runtime's words in their slots (REDOCTR, FAILREG, the CDUs, STATE, DSPTAB, TIME2/TIME1, channels 11-14 and 30-33) and zeros in the rest; patch 0034 raises DOWNRUPT every 20 ms as NASSP does, and `harness::downlist` decodes it. The load check charges DOWNRUPT 86 mct every 20 ms (5% of the CPU). Program words (RN, VN, VGU, the guidance state) on the list wait for a stdlib API. | runtime | 2 | yes |
 | 13 | **FDAI needles**: attitude errors to 0174-0176 with ch12 bit 6. Done (10e5): `$fdai::show`, NEEDLER's sequence through the runtime's channel routines (NEEDSET, which is the trim's SETTRIM, NEEDBIT and NEEDGO: 8 words of bank 03); patch 0033 counts the pulses the harness's world reads, as NASSP does, only while bit 6 is set and bit 4 clear, and `needles` in `expect-world:` checks them; examples/fdai.moon and tests/programs/dap_hold.moon. p66 doesn't show them: its ROD job's response is too near its limit for the 300 mct a DAP cycle. | stdlib | 1 | no |
 
 Total about 40-48 pieces; the P66 milestone is about 25. The landing-radar gap stays even with simple guidance: the state vector from PDI is off by thousands of feet in altitude, and only the LR corrects it. [I]

@@ -361,7 +361,7 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &[&str]) -> bool {
 #[test]
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
     // SAMPLE's temporaries and MAIN's share words: MAIN's writes overflow SAMPLE's sums (alarm
-    // 3001), and its count never gets to the 12 that `check` waits for, or a sum reads what
+    // 3001), and its count never gets to the 18 that `check` waits for, or a sum reads what
     // SAMPLE's temporaries left (-1 or 8 where 0 is expected). Where the restarts land moves with every cycle the
     // interrupts and the restart path take, and some timings leave MAIN short of EXIT instead, or
     // have every `mix` read its clobbered sum as no sample taken, so `spin` fails with code 1.
@@ -369,7 +369,7 @@ fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
         Mutation::TaskOverJob,
         "overlay_task_in_sub",
         &[
-            "TESTW1 = 0 (octal 00000), expected 12",
+            "TESTW1 = 0 (octal 00000), expected 18",
             "TESTW0 = -1 (octal 77776), expected 0",
             "TESTW0 = 8 (octal 00010), expected 0",
             "didn't reach EXIT",
@@ -896,13 +896,18 @@ fn exit_idles_without_restarting() {
 }
 
 /// When every job has ended the rope goes to P00, as `GOTOPOOH` does: `EXIT` selects P00's row, so
-/// PROG shows 00, and the AGC idles with the DSKY live, taking keys, and nothing restarts it.
+/// PROG shows 00, and the AGC idles with the DSKY live, taking keys, and nothing restarts it. J
+/// runs 30 cs, so that a 120 ms tick of pinball's sees P01 and PROG shows it: a program that
+/// comes and goes between two leaves PROG blank, as a fresh start does.
 #[test]
 fn a_finished_program_goes_to_p00_with_the_dsky_live() {
     let Some(toolchain) = locate_toolchain() else { return };
     let name = "end_p00";
     let source = "program P01 (number: 1) { J }\n\
-                  job J (priority: 10) { state start () { done; } }\n\
+                  job J (priority: 10) {\n\
+                  state start () { goto wait(for: 30cs) then goto finish; }\n\
+                  state finish () { done; }\n\
+                  }\n\
                   state main () { goto $program::select(next: P01); }\n";
     let compilation = moonshot::compile_source("end_p00.moon", source, moonshot::Options::default());
     let dir = WorkDir::new(name).unwrap();
@@ -1164,7 +1169,10 @@ fn straight_line_cost(name: &str, source: &str) {
     let entry = main_entry(&compilation);
 
     let dir = WorkDir::new(name).unwrap();
-    let script = Script::for_seconds(0.1).point(&entry).point(agc::runtime::ENDOFJOB);
+    let script = Script::for_seconds(0.1)
+        .without_downrupt()
+        .point(&entry)
+        .point(agc::runtime::ENDOFJOB);
     let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
     let measured = observation
         .code_cycles_between(&entry, agc::runtime::ENDOFJOB)
@@ -1225,7 +1233,7 @@ fn check_costs_match_yaagc() {
     ];
     // In a job of its own, so that a failed check goes on: measured from its start to its end.
     // Started 3 cs in, past T4RUPT's first run (RSTHW sets it 2-3 cs away), and 12 cs before its
-    // next, so no interrupt but T3RUPT's lands in a case.
+    // next, and with DOWNRUPT off, so no interrupt but T3RUPT's lands in a case.
     let run = |name: &str, prelude: &str, setup: &str, body: &str| {
         let source = format!(
             "{prelude}job CHECKS (priority: 10, on_error: OnError::Continue) {{\n\
@@ -1240,7 +1248,10 @@ fn check_costs_match_yaagc() {
             .iter()
             .find(|point| point.name == "CHECKS.start.entry");
         let entry = point.expect("CHECKS has an entry").labels[0].clone();
-        let script = Script::for_seconds(0.1).point(&entry).point(agc::runtime::ENDOFJOB);
+        let script = Script::for_seconds(0.1)
+            .without_downrupt()
+            .point(&entry)
+            .point(agc::runtime::ENDOFJOB);
         let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
         observation
             .code_cycles_between(&entry, agc::runtime::ENDOFJOB)

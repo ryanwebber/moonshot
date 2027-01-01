@@ -10,6 +10,7 @@
 //! [`CompileOutcome`].
 
 pub mod debugger;
+pub mod downlist;
 pub mod dsky;
 pub mod generate;
 pub mod oracle;

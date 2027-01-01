@@ -1,4 +1,4 @@
-error[E1010]: job FIRE can run for at least 1048.2 ms without a switch point, over the Night Watchman's 639.0 ms by 409.2 ms
+error[E1010]: job FIRE can run for at least 1096.5 ms without a switch point, over the Night Watchman's 639.0 ms by 457.6 ms
  --> tests/programs/err_night_watchman.moon:5:1
   |
 5 | job FIRE (priority: 5) {

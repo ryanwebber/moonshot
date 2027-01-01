@@ -2268,10 +2268,12 @@ fn measure_size(toolchain: &Toolchain, size: Size) -> Vec<Measured> {
     labels.sort_unstable();
     labels.dedup();
     // The program's quiet() waits make it long in AGC time: past the default 10 s, the run
-    // stops short of its last spans.
+    // stops short of its last spans. DOWNRUPT is held back: quiet() can't keep it out of a span.
     let script = labels
         .iter()
-        .fold(Script::to_exit().max_seconds(30.0), |script, label| script.point(*label));
+        .fold(Script::to_exit().max_seconds(30.0).without_downrupt(), |script, label| {
+            script.point(*label)
+        });
     let observation: Observation = oracle
         .run(&rope, &script)
         .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
@@ -2748,7 +2750,8 @@ fn the_runtime_costs_what_the_interface_declares() {
     let probes = probes(all);
     assert!(probes.contains(&Probe::Dispatch));
     assert!(probes.contains(&Probe::Idle));
-    for rupt in Rupt::ALL {
+    // DOWNRUPT is measured in tests/runtime.rs, whose downlist test runs it with the runtime.
+    for rupt in Rupt::ALL.into_iter().filter(|&rupt| rupt != Rupt::Down) {
         assert!(probes.contains(&Probe::Rupt(rupt)), "{} isn't measured", rupt.name());
     }
     assert!(probes.contains(&Probe::T5Task), "T5RUPT's task isn't measured");

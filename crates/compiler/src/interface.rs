@@ -291,18 +291,19 @@ pub struct Items {
     pub lights: u32,
 }
 
-/// The interrupts the runtime takes: `extern interrupt`. `Stub` is every one whose handler only
-/// returns (T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT, RADARUPT), which come when they come.
+/// The interrupts the runtime takes: `extern interrupt`. `Stub` is every one that comes when it
+/// comes (T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, RADARUPT); DOWNRUPT comes every 20 ms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Rupt {
     T3,
     T4,
     T5,
+    Down,
     Stub,
 }
 
 impl Rupt {
-    pub const ALL: [Rupt; 4] = [Rupt::T3, Rupt::T4, Rupt::T5, Rupt::Stub];
+    pub const ALL: [Rupt; 5] = [Rupt::T3, Rupt::T4, Rupt::T5, Rupt::Down, Rupt::Stub];
 
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -310,6 +311,7 @@ impl Rupt {
             Rupt::T3 => "T3RUPT",
             Rupt::T4 => "T4RUPT",
             Rupt::T5 => "T5RUPT",
+            Rupt::Down => "DOWNRUPT",
             Rupt::Stub => "stub",
         }
     }
@@ -659,7 +661,9 @@ impl<'t> Parser<'t> {
             }
             _ => {
                 self.pos -= 1;
-                return self.fail(format!("no interrupt `{name}`: they are T3RUPT, T4RUPT, T5RUPT and stub"));
+                return self.fail(format!(
+                    "no interrupt `{name}`: they are T3RUPT, T4RUPT, T5RUPT, DOWNRUPT and stub"
+                ));
             }
         }
         let allowed: &[&str] = match (kind, rupt) {
@@ -668,6 +672,7 @@ impl<'t> Parser<'t> {
             (_, Some(Rupt::T3)) => &["cost", "per_due"],
             (_, Some(Rupt::Stub)) => &["cost"],
             (_, Some(Rupt::T5)) => &["cost", "every", "task"],
+            (_, Some(Rupt::Down)) => &["cost", "every"],
             _ => &["cost", "every", "pass", "tick"],
         };
         let mut fields: HashMap<&str, Value<'t>> = HashMap::new();
@@ -1323,6 +1328,7 @@ mod tests {
         assert_eq!(interface.dispatch().at(|_| 3), Mct(140 + 180 + 201));
         assert_eq!(interface.handler(Rupt::T4).every, Some(2));
         assert_eq!(interface.handler(Rupt::Stub).every, None);
+        assert_eq!(interface.handler(Rupt::Down).every, Some(2));
         assert_eq!(interface.handler(Rupt::T4).tick.map(|t| t.every), Some(12));
         assert_eq!(interface.counters().overflow, 16384);
 

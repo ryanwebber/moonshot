@@ -7,10 +7,10 @@ error[E1008]: task DAP's response has no bound, so it can't be shown within its 
    = note: something it waits on has no bound: a response past its limit, or work that never settles
    = help: make the code it waits on shorter, or run it less often
 
-error[E1008]: task SLOW's response has no bound, so it can't be shown within its every of 20 cs
+error[E1008]: task SLOW's response has no bound, so it can't be shown within its every of 30 cs
   --> tests/programs/err_t5_select_miss.moon:16:1
    |
-16 | task SLOW(every: 20cs) {
+16 | task SLOW(every: 30cs) {
    | ^^^^^^^^^^^^^^^^^^^^^^^^ no bound
    |
    = note: something it waits on has no bound: a response past its limit, or work that never settles

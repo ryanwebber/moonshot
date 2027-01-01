@@ -8,9 +8,9 @@
 //!   100 ms after the last) waits for it, or a GOJAM cuts it and interrupts come at the restart's
 //!   window, 1 cs after its `TS TIME3`. A stretch that ends in a restart is bounded to `RSTHW`;
 //!   one round a loop with interrupts off has no bound;
-//! - each handler run is under 139 ms: T4RUPT, T5RUPT and the stub, and a T3RUPT batch with every
-//!   task and wake that can come due while it runs (that needs interrupt-level load under 100%,
-//!   or it's E1006);
+//! - each handler run is under 139 ms: T4RUPT, T5RUPT, DOWNRUPT and the stub, and a T3RUPT
+//!   batch with every task and wake that can come due while it runs (that needs interrupt-level
+//!   load under 100%, or it's E1006);
 //! - no `@asm` starts a T5 task, whose period and cost the compiler can't see.
 //!
 //! The Night Watchman trips on 640 ms with no access to `NEWJOB`, which every switch point makes:
@@ -175,7 +175,7 @@ impl Check<'_> {
         busy: &[Option<u64>],
         background: u64,
     ) -> Option<u64> {
-        let mut longest = [Rupt::T4, Rupt::T5, Rupt::Stub]
+        let mut longest = [Rupt::T4, Rupt::T5, Rupt::Down, Rupt::Stub]
             .into_iter()
             .map(|r| 3 * self.timing.at(&interface.handler(r).cost).get())
             .max()

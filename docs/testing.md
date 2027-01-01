@@ -200,8 +200,8 @@ catches it alone).
 Two things in yaAGC catch hand-written programs out:
 - **`CS` counts as a `TC` for the TC trap.** A loop of `CS X` / `TCF loop` trips it within about
   10 ms and the AGC restarts. Use `CA`.
-- **Fill the whole interrupt vector table** (04000 to 04053). An interrupt you didn't expect, such
-  as DOWNRUPT, otherwise lands in whatever code follows the vectors.
+- **Fill the whole interrupt vector table** (04000 to 04053). DOWNRUPT comes every 20 ms (patch
+  0034), and an interrupt without its vector lands in whatever code follows the vectors.
 
 And in yaYUL, and its symbols in the debugger:
 - **The last two words of every fixed bank are its checksum** (05776 and 05777 in bank 02).

@@ -347,17 +347,20 @@ fn mark_file(name: &str, dir: &Path) {
     std::fs::write(dir.join("marks.txt"), text).unwrap();
 }
 
-/// The run each yaAGC makes after the dirty one: traced and marked, stopping at the first
-/// instruction and at every restart, to EXIT or 30000 MCTs.
+/// The run each yaAGC makes after the dirty one: traced and marked, with a GOJAM at its first stop
+/// (15000 MCTs, or a restart or EXIT before), and on to the next (a restart, EXIT or 30000 MCTs).
+/// The GOJAM is the debugger's: DOWNRUPT comes every 20 ms (patch 32), so a program idling with
+/// interrupts on never trips the Rupt Lock.
 const CLEAN: &[&str] = &[
     "trace",
     "mark-file marks.txt",
     "marks on",
     "break GOJAM",
     "break EXIT",
-    "until-cycle 30000",
+    "until-cycle 15000",
     "run",
-    "cont",
+    "gojam",
+    "until-cycle 30000",
     "cont",
     "delete",
 ];

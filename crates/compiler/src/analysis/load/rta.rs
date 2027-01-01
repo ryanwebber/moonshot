@@ -540,8 +540,16 @@ impl Check<'_> {
         }
         let (every, cost) = self.t5rupt(interface);
         sum += w.div_ceil(every * CS) * 3 * cost;
+        sum += self.downrupt_in(interface, w);
         sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
         Some(sum + counters_in(interface, w))
+    }
+
+    /// DOWNRUPT's runs in a window of `w`, one each 20 ms.
+    pub(super) fn downrupt_in(&self, interface: &Interface, w: u64) -> u64 {
+        let down = interface.handler(Rupt::Down);
+        let every = down.every.expect("DOWNRUPT always comes");
+        w.div_ceil(every * CS) * 3 * self.timing.at(&down.cost).get()
     }
 
     /// The T3RUPT work that can come due in a window of `w`: `roots`' tasks' runs and jobs'
@@ -732,7 +740,7 @@ impl Check<'_> {
         let own = self.task_run(t, state.steps[t]) + 3 * self.t5rupt(interface).1;
         let wait = blocking.max(t4).max(batch) + stub + own;
         solve(start, limit, |w| {
-            Some(wait + counters_in(interface, w) + (background * w).div_ceil(100))
+            Some(wait + self.downrupt_in(interface, w) + counters_in(interface, w) + (background * w).div_ceil(100))
         })
     }
 

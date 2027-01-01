@@ -483,16 +483,17 @@ pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o270..0o1400;
 
 /// The switched erasable banks a program's workspaces can go in (proposal memory, 4.6): each
 /// bank, the yaYUL address of the first of its words the program has, and how many it has. That
-/// is E3 after `LST1`, the runtime's one word there, E4 to E6 whole, and E7 below pinball's words
-/// at its top (runtime/erasable.agc). Code reaches a bank's words at 01400 to 01777 with `EBANK`
-/// set to it; yaYUL numbers bank n's words from 0400 × n, and never checks an instruction's
-/// operand against `EBANK`. The harness checks the runtime takes none of these words.
+/// is E3 after `LST1`, the runtime's one word there, E4 to E6 whole, and E7 below the downlist's
+/// index and pinball's words at its top (runtime/erasable.agc). Code reaches a bank's words at
+/// 01400 to 01777 with `EBANK` set to it; yaYUL numbers bank n's words from 0400 × n, and never
+/// checks an instruction's operand against `EBANK`. The harness checks the runtime takes none of
+/// these words.
 pub const SWITCHED_ERASABLE: [(u8, u16, u32); 5] = [
     (3, 0o1401, 255),
     (4, 0o2000, 256),
     (5, 0o2400, 256),
     (6, 0o3000, 256),
-    (7, 0o3400, 189),
+    (7, 0o3400, 188),
 ];
 
 /// The words of fixed bank `bank` yaYUL lets code use: 1024, less the word it writes after the
@@ -507,7 +508,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 778, 960, 915, 1020];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 933, 960, 915, 1020];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.

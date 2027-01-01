@@ -4,7 +4,7 @@
 // t5_select_late.moon is the same shape with nothing that long: it passes. Neither
 // has a bound here: a late DAP delays MAIN, whose selects each bring the DSKY job a PROG.
 // expect-error: 11:1 error[E1008]: task DAP's response has no bound, so it can't be shown within its every of 2 cs
-// expect-error: 16:1 error[E1008]: task SLOW's response has no bound, so it can't be shown within its every of 20 cs
+// expect-error: 16:1 error[E1008]: task SLOW's response has no bound, so it can't be shown within its every of 30 cs
 
 type Count = int in 0 .. 100;
 
@@ -13,7 +13,7 @@ task DAP (every: 2cs, timer: Timer::T5) {
     }
 }
 
-task SLOW(every: 20cs) {
+task SLOW(every: 30cs) {
     sub run () {
         for i in 1..120 {
             $tests::set_raw(slot: 0, value: i);

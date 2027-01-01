@@ -438,7 +438,13 @@ extern interrupt T5RUPT {
     cost: 54mct, every: 10cs, task: 472mct,
 }
 
-// T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT and RADARUPT, which come when they come. T6RUPT's
+// DOWNRUPT sends the downlist, a word pair each 20 ms (downlink.agc): at most 43 mct, DODOWNTM to
+// NOQRSM (runtime.rs measures it), and the 43 for its lead-in and resume that the stub allows.
+extern interrupt DOWNRUPT {
+    cost: 86mct, every: 2cs,
+}
+
+// T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT and RADARUPT, which come when they come. T6RUPT's
 // run, whose lead-in is the longest, is 40 mct. KEYRUPT1 queues the key and starts the DSKY job
 // (pinball.agc), or, with a key's answer waiting for the display slot, only queues it: at most 73
 // mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 113.

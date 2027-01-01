@@ -1,8 +1,9 @@
 # The Night Watchman's window, for the load check's E1010 (docs/proposals/load.md 9.2). yaAGC sets
 # NightWatchman at scaler phase 04000 of every 1.28 s, clears it on any access to NEWJOB (067), and
 # trips if it is still set at phase 0, 640 ms later. MAIN waits for SCALER1 (channel 4) to read
-# 03777, touching NEWJOB as it waits, then stops touching it and waits with interrupts inhibited
-# for the step to 04000, so the window starts with WMSYNC and nothing has touched NEWJOB in it.
+# 03700 to 03777 (not 03777 alone, whose 0.3 ms a DOWNRUPT can take whole), touching NEWJOB as it
+# waits, then stops touching it and waits with interrupts inhibited for the step to 04000, so the
+# window starts with WMSYNC and nothing has touched NEWJOB in it.
 # From WMSYNC MAIN spins with interrupts on and no access to NEWJOB until channel 016 reads
 # nonzero, then touches it. The test injects on channel 016 at an exact MCT past WMSYNC and reads
 # the restarts. MAIN then waits 5 cs and ends. PROBED makes the probe run once: the restart after
@@ -72,41 +73,38 @@ WMPROBE		INCR	PROBED
 WMNEAR		CA	NEWJOB
 		EXTEND
 		READ	4
-		MASK	WMLOW12
-		AD	WMM3777
+		MASK	WMHI6
+		AD	WMM3700
 		EXTEND
 		BZF	+2
 		TCF	WMNEAR
 		INHINT
 		EXTEND
 		READ	4
-		MASK	WMLOW12
-		AD	WMM3777
+		MASK	WMHI6
+		AD	WMM3700
 		EXTEND
 		BZF	WMAT
-		TCF	WMRETRY
+		RELINT
+		TCF	WMNEAR
 WMAT		EXTEND
 		READ	4
 		MASK	WMLOW12
-		AD	WMM3777
+		AD	WMM4000
 		EXTEND
-		BZF	WMSTILL
-		AD	NEGONE
-		EXTEND
-		BZF	WMGO
-WMRETRY		RELINT
-		TCF	WMNEAR
-WMSTILL		TCF	WMAT
-WMGO		RELINT
+		BZF	WMSYNC
+		TCF	WMAT
 
-# THE RUN: NO ACCESS TO NEWJOB UNTIL CHANNEL 016 READS NONZERO.
-WMSYNC		EXTEND
+# THE RUN, FROM THE STEP TO 04000 (PENDING INTERRUPTS RUN PAST WMSYNC): NO ACCESS TO NEWJOB
+# UNTIL CHANNEL 016 READS NONZERO.
+WMSYNC		RELINT
+WMPOLL		EXTEND
 		READ	16
 		EXTEND
 		BZF	WMHOLD
 		CA	NEWJOB
 		TCF	WMDONE
-WMHOLD		TCF	WMSYNC
+WMHOLD		TCF	WMPOLL
 
 # 5 CS, THEN THE END OF THE RUN.
 WMDONE		CA	TIME1
@@ -119,7 +117,9 @@ WMDWAIT		CS	TIME1
 		TCF	WMDWAIT
 
 WMLOW12		OCT	7777
-WMM3777		OCT	74000		# -03777.
+WMHI6		OCT	7700
+WMM3700		OCT	74077		# -03700.
+WMM4000		OCT	73777		# -04000.
 
 # EXIT, IN FIXED-FIXED: THE RUNTIME ENDS THE RUN WITH TCF EXIT.
 

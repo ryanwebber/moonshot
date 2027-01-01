@@ -2,13 +2,14 @@
 // `mix` among the rest, and the temporaries SAMPLE writes take none of the words MAIN holds.
 // `mix` counts the samples taken while it ran, and `spin` fails unless that happened at least
 // once: each restart below shifts when SAMPLE runs, so each run checks it again. `spin` calls
-// `mix` twelve times between saves, so most of its time is inside `mix` and 12 samples are enough.
+// `mix` twelve times between saves, so most of its time is inside `mix`, and 18 samples are
+// enough (12 weren't for a restart 7850 cycles in, once DOWNRUPT came every 2 cs).
 // The period is tuned against the sweep: at 1 cs SAMPLE takes most of the CPU, so after a restart
 // its late runs back up and MAIN barely moves; at 2 cs some restarts phase-lock SAMPLE to `spin`'s
 // save, where interrupts are off, and it never lands inside `mix`, and so do some with eight calls
 // between saves.
 // expect: TESTW0 = 0
-// expect: TESTW1 = 12
+// expect: TESTW1 = 18
 // restart-at: SAMPLE.run.body, hit 5
 // restart-at: SAMPLE.run.save, hit 7, after 4 cycles
 // restart-at: spin.save, hit 3, after 4 cycles
@@ -33,7 +34,7 @@ task SAMPLE (every: 3cs) {
         let i: int = h + 1;
         let j: int = i + 1;
         samples = saturate((j - 8) as Count);
-        if samples == 12 {
+        if samples == 18 {
             $core::disarm(SAMPLE);
         }
     }
@@ -47,7 +48,7 @@ state main () {
 // At least 40 calls, twelve a visit, and on until SAMPLE has pre-empted one or disarmed. `sound`
 // counts the calls whose temporaries held, `inside` those SAMPLE pre-empted.
 state spin (i: int, sound: int, inside: int) {
-    if i >= 40 and (inside > 0 or samples == 12) {
+    if i >= 40 and (inside > 0 or samples == 18) {
         if inside == 0 {
             goto $tests::fail(code: 1);
         }
@@ -58,7 +59,7 @@ state spin (i: int, sound: int, inside: int) {
     var inside_now: int = inside;
     for k in 0..11 {
         let ran: int = mix(n: i + k);
-        if ran >= 0 and ran <= 12 {
+        if ran >= 0 and ran <= 18 {
             sound_now = sound_now + 1;
         }
         if ran > 0 {
@@ -71,7 +72,7 @@ state spin (i: int, sound: int, inside: int) {
 // Polls until SAMPLE has disarmed, however late a restart has made it, and fails if it hasn't
 // in a second: SAMPLE's count went wrong.
 state check (polls: int) {
-    if samples < 12 {
+    if samples < 18 {
         if polls >= 100 {
             goto $tests::fail(code: 2);
         }

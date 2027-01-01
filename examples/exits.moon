@@ -47,7 +47,7 @@
 //     Erasable: 44 of 584 words, 88 before overlay (−50%): 22 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
 //       MAIN: 23 words: 14 in workspaces (states 14 of 27, subs 5 of 8), 9 for the scheduler, 0 for working copies
 //       DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
-//     Fixed: 601 of 27868 words of code, in 1 bank (05 601); 22 in bank 03 for the tables (86 left), 43 in bank 02 (20 left)
+//     Fixed: 601 of 27713 words of code, in 1 bank (05 601); 22 in bank 03 for the tables (86 left), 43 in bank 02 (20 left)
 //       bank 05: 601 of 1023: the fresh start 1, MAIN 331 (10 states, 3 subs), DSKY 246 (4 states, 7 subs), constants 10, CADRs 13
 //
 // The examples test checks this report is still what the compiler says.
