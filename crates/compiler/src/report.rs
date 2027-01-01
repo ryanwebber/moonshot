@@ -13,6 +13,7 @@
 
 pub mod json;
 mod load;
+mod pad;
 mod timing;
 mod trusted;
 
@@ -43,6 +44,7 @@ use crate::{
 };
 
 pub use load::{LoadSection, ProgramLine, ResponseLine, RootLine};
+pub use pad::PadLine;
 pub(crate) use timing::how_text;
 pub use timing::{JobTiming, RUN_BOUND, STRETCH_BOUND, SegmentLine, TimingSection, worst};
 pub use trusted::{AsmBlock, LuminarySource, RuntimeCall, Trusted};
@@ -62,6 +64,8 @@ pub struct Report {
     pub by_root: Vec<RootErasableLine>,
     /// Each program that lists a job, in row order: its jobs' workspaces, and what it shares.
     pub by_program: Vec<ProgramErasableLine>,
+    /// Each number of each pad var, for the ground's load.
+    pub pad: Vec<PadLine>,
     /// The program's fixed memory, the runtime's not part of it.
     pub fixed: Fixed,
     /// The loops that don't yield, by job, in source order in each.
@@ -613,6 +617,7 @@ impl Report {
                 .iter()
                 .map(|e| ProgramErasableLine::of(e, interner))
                 .collect(),
+            pad: pad::lines(lir, interner),
             fixed,
             quiet_loops,
             interpreter: Interpreter::of(lir, interner, sources),
@@ -764,6 +769,7 @@ impl Report {
                 p.shared
             );
         }
+        pad::text(&self.pad, &mut out);
         let f = &self.fixed;
         let banks: Vec<String> = f
             .banks
@@ -946,7 +952,8 @@ impl Report {
         let banks: Vec<String> = f.banks.iter().map(BankLine::json).collect();
         let _ = write!(
             out,
-            "]}},\n  \"fixed\": {{\"banks\": [{}], \"far_calls\": {}, \"far_gotos\": {}, \"tables\": {}, \"tables_left\": {}, \"bank02\": {}, \"bank02_left\": {}, \"available\": {}}},\n  ",
+            "]}},\n  \"pad\": {},\n  \"fixed\": {{\"banks\": [{}], \"far_calls\": {}, \"far_gotos\": {}, \"tables\": {}, \"tables_left\": {}, \"bank02\": {}, \"bank02_left\": {}, \"available\": {}}},\n  ",
+            pad::json(&self.pad),
             banks.join(", "),
             f.far_calls,
             f.far_gotos,

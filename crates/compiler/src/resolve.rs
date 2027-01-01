@@ -172,7 +172,7 @@ pub fn resolve<'ast>(
             match &item.kind {
                 ast::ItemKind::Type { name, def } => cx.declare_type(module, name, def),
                 ast::ItemKind::Const { name, ty, value } => cx.declare_const(module, name, ty, value),
-                ast::ItemKind::Var { name, ty, value } => cx.declare_global(module, name, ty, value),
+                ast::ItemKind::Var { name, ty, value } => cx.declare_global(module, name, ty, value.as_ref()),
                 ast::ItemKind::State { .. } | ast::ItemKind::Sub { .. } => fns.push((cx.declare(module, item), item)),
                 ast::ItemKind::Job { .. } => cx.declare_job(module, item, &mut fns),
                 ast::ItemKind::Task { .. } => cx.declare_task(module, item, &mut fns),
@@ -400,7 +400,7 @@ struct Resolver<'a, 'ast> {
     /// The module-level `var`s, and the type and value each declares, resolved once every `const`
     /// is.
     globals: IndexVec<GlobalId, Global>,
-    global_decls: Vec<(GlobalId, ModuleId, &'ast ast::TypeRef, &'ast ast::Expr)>,
+    global_decls: Vec<(GlobalId, ModuleId, &'ast ast::TypeRef, Option<&'ast ast::Expr>)>,
     /// Every module's definitions, by name.
     defs: HashMap<(ModuleId, Symbol), Def>,
     /// The modules a path can name: all but the entry file's.
@@ -771,15 +771,17 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// Declares a module-level `var`. Its type and value are resolved later, by `resolve_globals`.
-    fn declare_global(&mut self, module: ModuleId, name: &'ast ast::Ident, ty: &'ast ast::TypeRef, value: &'ast ast::Expr) {
+    fn declare_global(
+        &mut self,
+        module: ModuleId,
+        name: &'ast ast::Ident,
+        ty: &'ast ast::TypeRef,
+        value: Option<&'ast ast::Expr>,
+    ) {
         let id = self.globals.push(Global {
             name: self.interner.intern(&name.name),
             ty: TyId::UNKNOWN,
-            value: Expr {
-                kind: ExprKind::Bool(false),
-                ty: TyId::UNKNOWN,
-                span: value.span,
-            },
+            value: None,
             span: name.span,
         });
         self.global_decls.push((id, module, ty, value));
@@ -791,7 +793,7 @@ impl<'ast> Resolver<'_, 'ast> {
     fn resolve_globals(&mut self) {
         for (id, module, ty, value) in std::mem::take(&mut self.global_decls) {
             let ty = self.resolve_type(module, ty);
-            let value = self.global_value(module, value);
+            let value = value.map(|value| self.global_value(module, value));
             self.globals[id].ty = ty;
             self.globals[id].value = value;
         }

@@ -111,6 +111,8 @@ codes! {
     BadDskyHook = "E0137",
     /// An `as` between units of one dimension whose factor no `sp` holds, even rounded.
     ConversionFactorRange = "E0140",
+    /// A `pad var` whose type not every word the ground loads is a value of.
+    PadType = "E0141",
 
     // Calls and returns.
     UnknownArgument = "E0201",

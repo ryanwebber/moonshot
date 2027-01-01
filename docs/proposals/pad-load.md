@@ -20,9 +20,8 @@ report lists its addresses, and a test must load it.
 
 ## 1. The samples
 
-The types are the program's. The `pad var` lines are proposed syntax. The rest was checked on
-toolchain c9e474a with each `pad var` written as a `var` with a zero first value: it compiles, runs,
-and the report counts 40 words for the four.
+The types are the program's. Piece 1 built `pad var`: this sample compiles and runs as it is,
+and the report counts 40 words for the four. The `// pad:` lines wait for piece 2.
 
 ```moonshot
 type Rotation = mat<dp<B1>>;                 // REFSMMAT, scaled as Luminary's
@@ -101,7 +100,9 @@ exact unless it opts into rounding with `~`:
   it reads with a checked `as` (`TLAND as Window`). Two loads can still be out of the program's
   expectations (−0, a `dp` whose words have opposite signs); piece 2 adds a test that loads and reads both.
 - **Where it lives.** Unswitched erasable, as every `var` (E0818 counts its words, twice with a
-  working copy). It is never overlaid.
+  working copy). It is never overlaid. The pad vars come first, at `END-UE` (0260), in
+  declaration order, so their addresses change only when the pad vars do, not with the jobs or
+  the test words (piece 1 settled this).
 - **Throttle and guidance constants stay `const`.** Luminary pad-loads some (the throttle limits,
   the guidance targets) so the ground can change them without a new rope. Each of ours is built
   for its scenario, so a `const` costs no erasable and keeps its exact value for range analysis.
@@ -117,15 +118,16 @@ section with one line for each number in each pad var:
 
 ```
 Pad load: 40 words, unswitched; PROGINIT, fresh starts and restarts leave them
-  REFSMMAT[0][0]   E1,0254 (EMEM 0654)  2 words  dp<B1>          read only
+  REFSMMAT[0][0]   E0,1660 (EMEM 0260)  2 words  dp<B1>        read only
   …
-  nav.position[0]  E1,0276 (EMEM 0676)  2 words  dp<B24, m>      SERVICER, no working copy
+  nav.position[0]  E0,1702 (EMEM 0302)  2 words  dp<B24, m>    SERVICER, no working copy
   …
-  TLAND            E1,0334 (EMEM 0734)  2 words  dp<B28, cs>     read only
+  TLAND            E0,1726 (EMEM 0326)  2 words  dp<B28, cs>   read only
 ```
 
 `moonshot report --json` has the same as a `pad` array: `name`, `address` (the flat `EMEM`
-address, bank × 0400 + offset), `ebank`, `offset`, `words`, `type`, `scale` and `unit`. One entry a
+address, bank × 0400 + offset), `ebank`, `offset`, `words`, `type`, `scale`, `unit`, `writers`
+and `copy`. One entry a
 number, so the generator never has to know how records are laid out. In the emitted `.agc` a pad
 var is a `GVnnnn` as any `var`, its `ERASE` commented `# PAD nav` where a var's says `# VAR x`, so
 the listing agrees with the report.

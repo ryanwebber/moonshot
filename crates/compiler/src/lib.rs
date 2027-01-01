@@ -365,6 +365,20 @@ impl Compilation {
         lir.instances.iter().find(|body| self.interner.get(body.name) == name)
     }
 
+    /// Each pad var's label in the assembly and the address [`lir::Lir::pad_address`] gives it,
+    /// which the report gives the ground: empty unless the program compiled. A test checks it
+    /// against yaYUL's symbol table.
+    #[must_use]
+    pub fn pad_addresses(&self) -> Vec<(String, u16)> {
+        let (Some(lir), Some(_)) = (&self.lir, &self.assembly) else {
+            return Vec::new();
+        };
+        lir.globals
+            .iter_enumerated()
+            .filter_map(|(g, _)| Some((emit::global_words(g), lir.pad_address(g)?)))
+            .collect()
+    }
+
     /// The build report, if the program compiled.
     #[must_use]
     pub fn report(&self) -> Option<report::Report> {

@@ -1,0 +1,25 @@
+error[E0141]: `pad var armed` can't be of type `bool`: the ground can load words that are no `bool`
+ --> tests/programs/err_pad_type.moon:9:9
+  |
+9 | pad var armed: bool;
+  |         ^^^^^ a pad var is made of numbers: `sp`, `dp`, `int` and `time`, and records, `vec`s and `mat`s of them
+
+error[E0141]: `pad var site` can't be of type `Site`, which holds a `Mode`: the ground can load words that are no `Mode`
+  --> tests/programs/err_pad_type.moon:10:9
+   |
+10 | pad var site: Site;
+   |         ^^^^ a pad var is made of numbers: `sp`, `dp`, `int` and `time`, and records, `vec`s and `mat`s of them
+
+error[E0141]: `pad var throttle` can't be of type `sp<B0> in 0.25..0.75`: the ground can load words that are no `sp<B0> in 0.25..0.75`
+  --> tests/programs/err_pad_type.moon:11:9
+   |
+11 | pad var throttle: sp<B0> in 0.25..0.75;
+   |         ^^^^^^^^ a pad var is made of numbers: `sp`, `dp`, `int` and `time`, and records, `vec`s and `mat`s of them
+
+error[E0141]: `pad var fallback` can't be of type `Option<dp<B28, cs>>`: the ground can load words that are no `Option<dp<B28, cs>>`
+  --> tests/programs/err_pad_type.moon:12:9
+   |
+12 | pad var fallback: Option<time>;
+   |         ^^^^^^^^ a pad var is made of numbers: `sp`, `dp`, `int` and `time`, and records, `vec`s and `mat`s of them
+
+error: could not compile: 4 errors

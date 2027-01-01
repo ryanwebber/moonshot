@@ -624,7 +624,7 @@ struct Lir { instances: IndexVec<InstanceId, LirBody>, jobs: Vec<Job>, consts: I
              globals: IndexVec<GlobalId, Global> }
 struct Job { name: Symbol, row: Row, priority: u16, on_error: hir::OnError,   // jobs in row order, MAIN's (Row::MAIN) first
              requests: Requests, resume: ResumeTable }                       // requests: which kinds (start, stop) its code makes
-struct Global { name: Symbol, words: u8, init: ConstId, writer: Option<Row> } // a module-level var; init is PROGINIT's
+struct Global { name: Symbol, words: u8, init: ConstId, writer: Option<Row>, pad: Option<Vec<PadNumber>> } // a module-level var; init is PROGINIT's, empty for a pad var
 struct ResumeTable(Vec<Label>);   // point 1 (Point::START) the job's start, then each state's entry; at most Point::MAX
 struct LirBody { body: BodyId, row: Row, kind: BodyKind, name: Symbol, frame: Frame, items: Vec<Item>,
                  loops: Vec<LoopBound>, span: Span }
@@ -1019,7 +1019,9 @@ program must (docs/runtime.md section 3); emit fills in:
   `JOBPOL` (its `on_error`), and its resume table (`Rnnnn`, a `2CADR` a point).
 - Each module-level `var` (`GVnnnn`) and its writer's working copy (`GWnnnn`) if it has one, and `PROGINIT`,
   which the fresh start runs: it gives each `var` its first value, a word (`CAF`/`TS`) or two
-  (`DCA`/`DXCH`) at a time, and does `TCF SWRETURN`.
+  (`DCA`/`DXCH`) at a time, and does `TCF SWRETURN`. A `pad var` has no first value
+  (`Global.pad`, its numbers for the report): its `GVnnnn` is commented `# PAD`, and the pad vars
+  come first at `END-UE`, before the test words, at the addresses `Lir::pad_address` gives.
 - The workspaces as `ERASE` lines (`ERASE +N` for a slot of more than one word), each commented
   with its slot and offset (`# PARAMETER 'n' (+2)`).
 - Each body, with its source line as a comment before the first instruction from that line.

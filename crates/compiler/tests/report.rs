@@ -202,6 +202,7 @@ fn json() {
           "returns": [],
           "quiet_loops": [],
           "erasable": {"workspaces": 20, "before_overlay": 50, "scheduler": 21, "vars": 0, "tests": 1, "available": 592, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}, {"root": "DSKY", "ebank": null, "workspaces": 11, "states": {"words": 6, "before_overlay": 6}, "subs": {"words": 6, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
+          "pad": [],
           "fixed": {"banks": [{"bank": "05", "words": 349, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 166, "states": 2, "subs": 2}, {"part": "DSKY", "words": 176, "states": 2, "subs": 7}], "constants": 3, "cadrs": 3, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 20, "tables_left": 136, "bank02": 38, "bank02_left": 19, "available": 27966},
           "interpreter": {"regions": 0, "deepest": 0, "limit": 34, "at": null},
           "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 541, "worst": "dispatch 260 + 54 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 403, "worst": "dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}]}, {"job": "DSKY", "segments": [{"what": "state DSKY.start, dispatched", "wcet": 4501, "worst": "dispatch 260 + 16 + PINJKEY 800 + 63 + PINSTD 162 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}, {"what": "state change_program, dispatched", "wcet": 448, "worst": "dispatch 260 + 12 + OPERERR 88 + 5 + ENDOFJOB 83"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}, {"what": "sub $dsky::standard", "wcet": 196, "worst": "13 + PINSTD 162 + 21"}, {"what": "sub $dsky::oper_err", "wcet": 102, "worst": "9 + OPERERR 88 + 5"}, {"what": "sub $pinball::next", "wcet": 839, "worst": "13 + PINJKEY 800 + 26"}, {"what": "sub $pinball::show", "wcet": 3019, "worst": "14 + PINSHOW 3000 + 5"}, {"what": "sub noun", "wcet": 213, "worst": "17 + PINSTD 162 + 34"}, {"what": "sub load", "wcet": 12, "worst": "12"}, {"what": "sub verb", "wcet": 12, "worst": "12"}], "longest_inhibited": {"what": "in DSKY.start", "wcet": 145, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 8 + SWRETURN 37 + OWNWORD 29"}, "inhibited": [{"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 2323}, {"what": "in DSKY.start", "wcet": 145, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 8 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 2319}], "never_released": []},
@@ -589,4 +590,67 @@ fn a_unit_conversion_is_bounded_with_its_rounded_factor() {
     let report = c.report().expect("the analyses ran");
     let kept: Vec<(&str, &str)> = report.checks.iter().map(|c| (c.body.as_str(), c.source.as_str())).collect();
     assert_eq!(kept, [("fine", "t as Fine")]);
+}
+
+/// A pad var's words are the ground's, so range analysis takes nothing from its writer's stores:
+/// a read of one is its type's full range, and `k + k` keeps its check though MAIN stores only 1.
+/// The report lists each number with its address, first at `END-UE`, in declaration order.
+#[test]
+fn lists_each_pad_number_and_takes_its_range_from_its_type() {
+    const PAD: &str = indoc! {"
+        type Nav = { position: vec<dp<B24, m>>, at: time };
+        pad var nav: Nav;
+        pad var k: int;
+
+        state main () {
+            k = 1;
+            let y = k + k;
+            $tests::set_raw(slot: 0, value: y);
+            $tests::set_raw(slot: 1, value: saturate((nav.at / 100) as int));
+            done;
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", PAD);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let report = c.report().expect("the analyses ran");
+    let kept: Vec<&str> = report.checks.iter().map(|c| c.source.as_str()).collect();
+    assert!(kept.contains(&"k + k"), "{kept:?}");
+    let pad: Vec<String> = report
+        .pad
+        .iter()
+        .map(|p| {
+            let (name, ty, unit, writers) = (&p.name, &p.ty, &p.unit, p.writers.join(","));
+            format!("{name} {:o} {} {ty} B{} {unit:?} [{writers}]", p.address, p.words, p.scale)
+        })
+        .collect();
+    assert_eq!(
+        pad,
+        [
+            "nav.position[0] 260 2 dp<B24, m> B24 \"m\" []",
+            "nav.position[1] 262 2 dp<B24, m> B24 \"m\" []",
+            "nav.position[2] 264 2 dp<B24, m> B24 \"m\" []",
+            "nav.at 266 2 dp<B28, cs> B28 \"cs\" []",
+            "k 270 1 int B14 \"\" [MAIN]",
+        ]
+    );
+    assert_eq!(
+        c.pad_addresses(),
+        [("GV0001".to_string(), 0o260), ("GV0002".to_string(), 0o270)]
+    );
+    let text = report.text();
+    let section = &text[text.find("Pad load").expect("a Pad load section")..];
+    assert_eq!(
+        section.lines().take(3).collect::<Vec<_>>(),
+        [
+            "Pad load: 9 words, unswitched; PROGINIT, fresh starts and restarts leave them",
+            "  nav.position[0]  E0,1660 (EMEM 0260)  2 words  dp<B24, m>   read only",
+            "  nav.position[1]  E0,1662 (EMEM 0262)  2 words  dp<B24, m>   read only",
+        ]
+    );
+    json::parse(&report.json()).expect("the report's JSON parses");
+    assert!(report.json().contains(
+        r#"{"name": "k", "address": 184, "ebank": 0, "offset": 184, "words": 1, "type": "int", "scale": 14, "unit": "", "writers": ["MAIN"], "copy": "#
+    ));
 }

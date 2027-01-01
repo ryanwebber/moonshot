@@ -185,6 +185,16 @@ impl Rope {
             .contains(symbol)
     }
 
+    /// The address the listing's symbol table gives `symbol`, if it's an unswitched erasable or
+    /// fixed-fixed one, written as a plain octal number there.
+    #[must_use]
+    pub fn address(&self, symbol: &str) -> Option<u16> {
+        let at = self.listing.find("Symbol Table")?;
+        let words: Vec<&str> = self.listing[at..].split_whitespace().collect();
+        let pair = words.windows(3).find(|w| w[0].ends_with(':') && w[1] == symbol)?;
+        u16::from_str_radix(pair[2], 8).ok()
+    }
+
     /// The words of each fixed bank in use, from the listing's "Usage Table for Fixed-Memory
     /// Banks": every bank, in order, the bugger word yaYUL adds after a bank's last word counted.
     #[must_use]

@@ -166,20 +166,30 @@ pub fn lower(
         .map(|(g, global)| lir::Global {
             name: global.name,
             words: u8::try_from(types.words(global.ty)).expect("a `var` is at most 255 words (E0136)"),
-            init: init_words(global, types, &program.rows)
-                .chunks(2)
-                .map(|chunk| {
-                    let words = match *chunk {
-                        [hi, lo] => Words::Double(DoubleWord { hi, lo }),
-                        [word] => Words::Single(word),
-                        _ => unreachable!("chunks of 2"),
-                    };
-                    match pool.get(words) {
-                        Operand::Const(k) => k,
-                        _ => unreachable!("the pool gives a constant"),
-                    }
-                })
-                .collect(),
+            // A pad var's words are the ground's: the fresh start stores none of them.
+            init: if global.pad {
+                Vec::new()
+            } else {
+                init_words(global, types, &program.rows)
+            }
+            .chunks(2)
+            .map(|chunk| {
+                let words = match *chunk {
+                    [hi, lo] => Words::Double(DoubleWord { hi, lo }),
+                    [word] => Words::Single(word),
+                    _ => unreachable!("chunks of 2"),
+                };
+                match pool.get(words) {
+                    Operand::Const(k) => k,
+                    _ => unreachable!("the pool gives a constant"),
+                }
+            })
+            .collect(),
+            pad: global.pad.then(|| {
+                let mut numbers = Vec::new();
+                pad_numbers(interner.get(global.name), global.ty, 0, types, interner, &mut numbers);
+                numbers
+            }),
             copy: roots.writers(g).next().is_some() && program.copies.copied(g),
             writers: roots
                 .writers(g)
@@ -1244,6 +1254,30 @@ fn at(operand: &Operand, word: u8) -> Operand {
 }
 
 /// A module-level `var`'s first value, word by word.
+/// The numbers a pad var of type `ty`, `name`, is made of (E0141), from word `offset`.
+fn pad_numbers(name: &str, ty: TyId, offset: u32, types: &Types, interner: &Interner, out: &mut Vec<lir::PadNumber>) {
+    match types.get(ty) {
+        Ty::Num(num) => out.push(lir::PadNumber {
+            name: name.to_string(),
+            offset,
+            num,
+        }),
+        Ty::Vec(lane) | Ty::Mat(lane) => {
+            let words = types.words(lane);
+            for i in 0..3 {
+                pad_numbers(&format!("{name}[{i}]"), lane, offset + i * words, types, interner, out);
+            }
+        }
+        Ty::Record(r) => {
+            for field in types.record_def(r).fields.iter() {
+                let name = format!("{name}.{}", interner.get(field.name));
+                pad_numbers(&name, field.ty, offset + field.offset, types, interner, out);
+            }
+        }
+        _ => unreachable!("typeck checked a pad var is made of numbers (E0141)"),
+    }
+}
+
 fn init_words(global: &mir::Global, types: &Types, rows: &Rows) -> Vec<Word> {
     let mut words = vec![Word::from_bits(0); types.words(global.ty) as usize];
     for &(at, c) in &global.init {

@@ -61,6 +61,7 @@ errors, and the test fails unless each one named is found.
 | E0136 | A value is at most 255 words: each module-level `var`, local, parameter and return value, and every value an expression makes, such as a record only a field of is read. The MIR and LIR address a word of a value with a byte | `err_value_too_long` |
 | E0137 | A program that defines any of `noun`, `load`, `verb` and `change_program` defines all four, as the DSKY job calls them: `sub noun(number: $dsky::NounNumber) -> bool`, `sub load(number: $dsky::NounNumber) -> bool`, `sub verb(number: $dsky::VerbNumber) -> bool` and `state change_program (number: $dsky::ProgramNumber)` with no exits. A program that defines none gets the runtime's nouns and OPR ERR for the rest | `err_dsky_hooks` |
 | E0140 | `as` between two units of one dimension whose factor no `sp` holds, even rounded (`mct8` to `s8`) | `err_unit_conversion` |
+| E0141 | A `pad var` is made of numbers, `sp`, `dp`, `int` and `time`, and records, `vec`s and `mat`s of them: no `bool`, enum, `Option`, handle or ranged number, since the ground can load any word | `err_pad_type` |
 | **Calls and returns** | | |
 | E0201 | An argument names a parameter of the callee, and a job's header a field of a job | `err_unknown_argument`, `err_clamp_and_check_arguments`, `err_job_header` |
 | E0202 | An argument is given once, and a job's field too | `err_duplicate_argument`, `err_job_header` |

@@ -164,15 +164,18 @@ pub fn emit(
     for (context, staging, whose) in contexts {
         staging_words(&mut job_words, lir, context, staging, &whose);
     }
-    // Each module-level `var`, and its writer's working copy.
+    // Each module-level `var`, and its writer's working copy. The pad vars are first in the
+    // program's erasable, where `Lir::pad_address` says.
+    let mut pad_words = String::new();
     for (g, global) in lir.globals.iter_enumerated() {
         let name = interner.get(global.name);
         let words = usize::from(global.words);
-        line(
-            &mut job_words,
-            Some(&global_words(g)),
-            &format!("{}\t\t# VAR {name}", erase(words)),
-        );
+        let (out, what) = if global.pad.is_some() {
+            (&mut pad_words, "PAD")
+        } else {
+            (&mut job_words, "VAR")
+        };
+        line(out, Some(&global_words(g)), &format!("{}\t\t# {what} {name}", erase(words)));
         if global.copy {
             let name_of = |writer: &Writer| {
                 match *writer {
@@ -277,6 +280,7 @@ pub fn emit(
         ntasks = lir.tasks.len(),
         nprogs = lir.programs.len(),
         nselw = lir.select_words(),
+        pad_words = pad_words,
         test_words = test_words(lir.test_words()),
         job_words = job_words,
         data = data,
@@ -409,7 +413,7 @@ fn resume_word(row: Row) -> String {
 }
 
 /// The name of a module-level `var`'s words: `GVnnnn` for the nnnn-th.
-fn global_words(g: GlobalId) -> String {
+pub(crate) fn global_words(g: GlobalId) -> String {
     format!("GV{:04}", g.index() + 1)
 }
 

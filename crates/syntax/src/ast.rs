@@ -60,8 +60,9 @@ pub enum ItemKind {
     Type { name: Ident, def: TypeDef },
     /// `const X: T = …;`: a named value, known at compile time.
     Const { name: Ident, ty: TypeRef, value: Expr },
-    /// `var X: T = …;` at module level: data the module's jobs share, with one writer.
-    Var { name: Ident, ty: TypeRef, value: Expr },
+    /// `var X: T = …;` at module level: data the module's jobs share, with one writer. `pad var X:
+    /// T;` has no value: the ground loads it (proposal pad-load).
+    Var { name: Ident, ty: TypeRef, value: Option<Expr> },
     /// `job NAME(priority: 20) { … }`: a job, its header the values of its fields and its block
     /// its states and subs. The parser takes any items in the block, for resolve to report.
     Job {

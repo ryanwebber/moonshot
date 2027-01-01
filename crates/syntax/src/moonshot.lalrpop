@@ -37,6 +37,7 @@ extern {
         "match" => Tok::Match,
         "not" => Tok::Not,
         "or" => Tok::Or,
+        "pad" => Tok::Pad,
         "requires" => Tok::Requires,
         "program" => Tok::Program,
         "return" => Tok::Return,
@@ -138,7 +139,12 @@ BareItem: Item = {
     },
     <lo:@L> "var" <name:Ident> ":" <ty:TypeRef> "=" <value:Expr> ";" <hi:@R> => Item {
         annotations: Vec::new(),
-        kind: ItemKind::Var { name, ty, value },
+        kind: ItemKind::Var { name, ty, value: Some(value) },
+        span: Span::new(file, lo, hi),
+    },
+    <lo:@L> "pad" "var" <name:Ident> ":" <ty:TypeRef> ";" <hi:@R> => Item {
+        annotations: Vec::new(),
+        kind: ItemKind::Var { name, ty, value: None },
         span: Span::new(file, lo, hi),
     },
     <lo:@L> "enum" <name:Ident> "{" <first:Ident> <mut variants:("," <Ident>)*> ","? "}" <hi:@R> => Item {
@@ -486,10 +492,11 @@ Arg: Arg = {
     <lo:@L> <name:(<ArgName> ":")?> <value:Value> <hi:@R> => Arg { name, value, span: Span::new(file, lo, hi) },
 }
 
-// An argument's name: `for` too, though it's a keyword, as in `goto wait(for: 2s)`.
+// An argument's name: `for` and `pad` too, though they're keywords, as in `goto wait(for: 2s)`.
 ArgName: Ident = {
     Ident,
     <lo:@L> "for" <hi:@R> => Ident { name: "for".to_string(), span: Span::new(file, lo, hi) },
+    <lo:@L> "pad" <hi:@R> => Ident { name: "pad".to_string(), span: Span::new(file, lo, hi) },
 }
 
 Path: Path = {

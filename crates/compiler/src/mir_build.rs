@@ -102,9 +102,12 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
             ty: g.ty,
             init: {
                 let mut parts = Vec::new();
-                init_parts(&g.value, 0, types, &mut parts);
+                if let Some(value) = &g.value {
+                    init_parts(value, 0, types, &mut parts);
+                }
                 parts
             },
+            pad: g.value.is_none(),
             span: g.span,
         })
         .collect();

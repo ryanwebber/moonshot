@@ -8,7 +8,10 @@ use std::{
 };
 
 use agc::{Op, OperandKind, Word, arith::Words, runtime::SymbolKind};
-use syntax::{Span, define_id, index::IndexVec};
+use syntax::{
+    Span, define_id,
+    index::{Idx, IndexVec},
+};
 
 use crate::{
     TEST_WORDS,
@@ -73,7 +76,7 @@ pub struct Global {
     pub name: Symbol,
     pub words: u8,
     /// Its first value, which the fresh start (`PROGINIT`) gives it: constants of a word or two,
-    /// in order.
+    /// in order. Empty for a pad var.
     pub init: Vec<ConstId>,
     /// The jobs or the tasks that store to it, in row order: one in each program at most
     /// (E0905), and all jobs or all tasks. They share its one working copy, since no two of them
@@ -82,6 +85,20 @@ pub struct Global {
     /// Whether its writers keep a working copy of it: when some store to it can't wait for the
     /// writer's save, which then commits the stored value itself (`copies`).
     pub copy: bool,
+    /// A `pad var`'s numbers, which the ground loads, in word order: `None` for a `var`. Pad vars
+    /// come first in the program's erasable, at `END-UE`, so each has the address
+    /// [`Lir::pad_address`] gives it.
+    pub pad: Option<Vec<PadNumber>>,
+}
+
+/// One number in a pad var, as the report lists it for the ground.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PadNumber {
+    /// The var's name with the path to the number: `nav.position[0]`.
+    pub name: String,
+    /// Its first word's offset from the var's.
+    pub offset: u32,
+    pub num: crate::types::Num,
 }
 
 /// A job's row in the job table, from 1: `JOBTAB +5(N-1)`. It numbers the job's words too: its
@@ -350,6 +367,21 @@ pub struct Job {
 }
 
 impl Lir {
+    /// The flat address of pad var `g`'s first word: the pad vars are the first of the program's
+    /// erasable, in declaration order (emit). `None` for a `var`.
+    #[must_use]
+    pub fn pad_address(&self, g: GlobalId) -> Option<u16> {
+        self.globals[g].pad.as_ref()?;
+        let before: u16 = self
+            .globals
+            .iter()
+            .take(g.index())
+            .filter(|global| global.pad.is_some())
+            .map(|global| u16::from(global.words))
+            .sum();
+        Some(agc::runtime::PROGRAM_ERASABLE.start + before)
+    }
+
     /// The words `row`'s slot takes (docs/runtime.md, the job table): a job whose code calls the
     /// interpreter keeps the rest of the core set and its interpreter work area there too.
     #[must_use]
@@ -1207,12 +1239,16 @@ impl Lir {
                 let copy = if global.copy { "" } else { ", no copy" };
                 format!(", written by {}{copy}", names.join(", "))
             };
+            let init = if global.pad.is_some() {
+                "pad".to_string()
+            } else {
+                global.init.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+            };
             let _ = writeln!(
                 out,
-                "  {g} {}: {} words = {}{writer}",
+                "  {g} {}: {} words = {init}{writer}",
                 interner.get(global.name),
-                global.words,
-                global.init.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+                global.words
             );
         }
         out.push_str("consts:\n");
@@ -1246,7 +1282,9 @@ impl Lir {
                 None => None,
             });
             let fits = words.sum::<Option<u8>>() == Some(global.words);
-            if !fits {
+            if global.pad.is_some() && !global.init.is_empty() {
+                errors.push(program_wide(format!("{g} is a pad var with a first value")));
+            } else if global.pad.is_none() && !fits {
                 errors.push(program_wide(format!("{g}'s first value isn't a constant of its words")));
             }
             let exists = |writer: Writer| match writer {
@@ -1665,7 +1703,6 @@ pub fn cost(items: &[Item]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syntax::index::Idx;
 
     fn points(n: usize) -> Vec<Label> {
         vec![Label::Entry(InstanceId::new(0)); n]

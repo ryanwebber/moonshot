@@ -65,6 +65,8 @@ pub struct Global {
     /// Its value when the program starts: each part's word offset and constant, in order. A word
     /// no part covers, a tagged `None`'s payload, is +0.
     pub init: Vec<(u32, Const)>,
+    /// A `pad var`: the ground loads it, and the fresh start leaves it alone (`init` is empty).
+    pub pad: bool,
     pub span: Span,
 }
 

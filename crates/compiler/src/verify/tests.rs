@@ -636,6 +636,7 @@ fn add_global(m: &mut Mir, ty: TyId) {
         ty,
         init: Vec::new(),
         span,
+        pad: false,
     });
 }
 
@@ -1299,6 +1300,7 @@ fn add_lir_global(l: &mut Lir, writer: Option<lir::Writer>) {
         init: vec![ConstId::new(0)],
         copy: writer.is_some(),
         writers: writer.into_iter().collect(),
+        pad: None,
     });
 }
 
@@ -1390,6 +1392,14 @@ fn lir_a_task_s_var_is_at_most_two_words() {
         let global = &mut l.globals[hir::GlobalId::new(0)];
         global.words = 3;
         global.init = vec![ConstId::new(0); 3];
+    });
+}
+
+#[test]
+fn lir_a_pad_var_has_no_first_value() {
+    lir_breaks(None, "global0 is a pad var with a first value", |l| {
+        add_lir_global(l, None);
+        l.globals[hir::GlobalId::new(0)].pad = Some(Vec::new());
     });
 }
 

@@ -356,7 +356,9 @@ pub struct ConstDef {
 pub struct Global {
     pub name: Symbol,
     pub ty: TyId,
-    pub value: Expr,
+    /// Its first value, which the fresh start gives it; `None` for a `pad var`, which the ground
+    /// loads and the fresh start leaves alone.
+    pub value: Option<Expr>,
     pub span: Span,
 }
 
@@ -1201,8 +1203,15 @@ impl Hir {
             d.out.push('\n');
         }
         for (id, g) in self.globals.iter_enumerated() {
-            let _ = write!(d.out, "{id}: var {}: {} = ", interner.get(g.name), types.display(g.ty));
-            d.expr(&g.value);
+            match &g.value {
+                Some(value) => {
+                    let _ = write!(d.out, "{id}: var {}: {} = ", interner.get(g.name), types.display(g.ty));
+                    d.expr(value);
+                }
+                None => {
+                    let _ = write!(d.out, "{id}: pad var {}: {}", interner.get(g.name), types.display(g.ty));
+                }
+            }
             d.out.push('\n');
         }
         for (id, job) in self.jobs.iter_enumerated() {
@@ -1778,7 +1787,7 @@ impl Hir {
             }
         }
         for (id, g) in self.globals.iter_enumerated() {
-            if !folded(types, &g.value, g.ty) {
+            if g.value.as_ref().is_some_and(|value| !folded(types, value, g.ty)) {
                 program_wide(&mut errors, format!("{id}'s value isn't one of its type"));
             }
         }

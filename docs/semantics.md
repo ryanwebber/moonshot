@@ -76,7 +76,7 @@ The whole list:
 
 | Kind | Keywords |
 |---|---|
-| Declarations | `type` `enum` `const` `shared` `sub` `state` `requires` `job` `task` `program` |
+| Declarations | `type` `enum` `const` `shared` `pad` `sub` `state` `requires` `job` `task` `program` |
 | Statements | `let` `var` `if` `else` `match` `for` `in` `while` `bound` `return` `goto` `done` `start` |
 | Expressions | `as` `not` `and` `or` `true` `false` |
 
@@ -1230,6 +1230,15 @@ job COUNTER (priority: 5) {
   field, component or row of one is read, never assigned (E0131). The fresh start gives it that value
   (`PROGINIT`, before `MAIN` starts). After that it keeps its value across
   restarts. A program that needs a fresh value sets it itself.
+- **A pad var is the ground's.** `pad var TLAND: time;` has no first value: the ground loads its
+  words (a scenario's `EMEM` lines; a test's `// pad:` lines), and the fresh start, `PROGINIT`
+  and restarts leave them alone. It is made of numbers, `sp`, `dp`, `int` and `time`, and
+  records, `vec`s and `mat`s of them, since the ground can load any word (E0141). Otherwise it
+  is a `var`: one writer, stores at the save, a working copy loaded from it at each entry. A read
+  of one is its type's full range, whatever its writer stores. Pad vars are the first of the
+  program's erasable, at `END-UE` (0260), in declaration order, and the build report's Pad load
+  section (`--json`'s `pad`) gives each number's address, E-bank, scale and unit. A constant the
+  ground never changes is a `const` (docs/proposals/pad-load.md).
 - **Writes are transactional.** A store to a `var` takes effect at the writer's next save (a
   `goto`'s, a `done`'s or a task's end), as rule 3 saves parameters. So a reader sees only what a
   save committed, and a restart, which resumes the writer at its last save, drops what the body
@@ -1564,6 +1573,7 @@ same way, before any root's count, and past `RSTLIMIT` aborts the whole program 
 |---|---|---|---|
 | Code, constants, noun tables | fixed memory (36 banks) | forever | none |
 | `shared` | erasable, unswitched when possible | forever: initialised at a fresh start | none. Its writer works on a copy of its own (sections 8.2, 8.3) |
+| `pad var` | unswitched erasable, first, at `END-UE` | forever: the ground loads it; nothing in the rope initialises it | none. Its writer's working copy as any `var`'s (section 8.3) |
 | Job parameters (all its states, waits included) | erasable | while the job runs | **one union across the job's states**; across programs |
 | The job's staging area | erasable | during a `goto` or `start` | shared by all the job's states |
 | Working copies (`shared` data that a body assigns) | erasable | during one run of a body | can share with the staging area when they're never needed at the same time |

@@ -164,6 +164,15 @@ pub fn check_program_with(
                         .collect();
                     return Err(format!("fixed memory isn't as placement counted it: {}", differ.join("; ")));
                 }
+                // The report gives the ground each pad var's address: it must be yaYUL's.
+                for (label, expected) in c.pad_addresses() {
+                    if rope.address(&label) != Some(expected) {
+                        return Err(format!(
+                            "pad var {label} is at {:?} in the listing, the report says {expected:o}",
+                            rope.address(&label).map(|a| format!("{a:o}"))
+                        ));
+                    }
+                }
                 oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))
             })
             .and_then(|observation| {

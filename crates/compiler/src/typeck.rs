@@ -68,16 +68,15 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         hir.consts[id].value = value;
     }
     let start = hir.jobs[hir.main].start;
-    // A module-level `var`'s first value is what a `const`'s may be, folded the same way.
+    // A module-level `var`'s first value is what a `const`'s may be, folded the same way. A `pad
+    // var` has none: the ground loads it, so its type must hold whatever words it loads (E0141).
     for id in hir.globals.ids() {
         let g = &mut hir.globals[id];
         let (name, ty, span) = (g.name, g.ty, g.span);
-        let placeholder = Expr {
-            kind: ExprKind::Bool(false),
-            ty: TyId::UNKNOWN,
-            span,
+        let Some(value) = g.value.take() else {
+            check_pad_type(name, ty, span, interner, types, diagnostics);
+            continue;
         };
-        let value = mem::replace(&mut g.value, placeholder);
         let value = Checker {
             fns: &hir.fns,
             params: &params,
@@ -90,7 +89,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             locals: &mut IndexVec::new(),
         }
         .const_value(value, name, ty);
-        hir.globals[id].value = value;
+        hir.globals[id].value = Some(value);
     }
     // The jobs', tasks' and programs' headers, which name only `const`s (a program's `abort` is
     // resolved already).
@@ -238,6 +237,39 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
 
 /// The most words a value may take: the MIR and LIR address a value's words with a byte.
 pub const MAX_VALUE_WORDS: u32 = 255;
+
+/// Reports a `pad var` whose type says more than any words the ground loads can keep to (E0141):
+/// one that is or holds a ranged type, a `bool`, an enum, an `Option` or a handle. Numbers, and
+/// records, `vec`s and `mat`s of them, are what it may be: every word is one of their values.
+fn check_pad_type(name: Symbol, ty: TyId, span: Span, interner: &Interner, types: &Types, diagnostics: &mut Diagnostics) {
+    /// The part of `ty` no loaded word is sure to be, if there is one.
+    fn unloadable(ty: TyId, types: &Types) -> Option<TyId> {
+        match types.get(ty) {
+            Ty::Error | Ty::Unknown => None,
+            Ty::Num(num) => num.range.map(|_| ty),
+            Ty::Vec(of) | Ty::Mat(of) => unloadable(of, types),
+            Ty::Record(id) => types.record_def(id).fields.iter().find_map(|f| unloadable(f.ty, types)),
+            Ty::Unit | Ty::Bool | Ty::Enum(_) | Ty::Option(_) | Ty::Job | Ty::Task | Ty::Program => Some(ty),
+        }
+    }
+    if let Some(part) = unloadable(ty, types) {
+        let what = if part == ty {
+            format!("`{}`", types.display(ty))
+        } else {
+            format!("`{}`, which holds a `{}`", types.display(ty), types.display(part))
+        };
+        diagnostics.emit(Diagnostic::error(
+            Code::PadType,
+            format!(
+                "`pad var {}` can't be of type {what}: the ground can load words that are no `{}`",
+                interner.get(name),
+                types.display(part)
+            ),
+            span,
+            "a pad var is made of numbers: `sp`, `dp`, `int` and `time`, and records, `vec`s and `mat`s of them",
+        ));
+    }
+}
 
 /// Reports each module-level `var`, local, parameter and return value longer than
 /// [`MAX_VALUE_WORDS`] (E0136). `Checker::expr` reports any other value.

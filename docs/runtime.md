@@ -135,7 +135,7 @@ A compiled program gets these from the compiler's template, `crates/compiler/src
 `RSTLIMIT` 3, a job row for each root (`MAIN`, row 1, then each job a `$core::start` reaches,
 semantics 8) at the priority its declaration gives, with its `on_error` in `JOBPOL`, a task row
 for each task a `$core::arm` reaches (jobs proposal, 1.4), its `on_error` in `TASKPOL`, a
-`PROGINIT` that gives each module-level `var` its first value, a program row for `P00` and each
+`PROGINIT` that gives each module-level `var` but a `pad var` its first value, a program row for `P00` and each
 program declared, with each root's membership mask, and each job row's resume table: point 1 its start,
 then each state's entry (arms' and waits' too) in the order the compiler numbers them, a job
 having its own copy of every state it reaches. Tasks have no resume table: a restart in one runs
