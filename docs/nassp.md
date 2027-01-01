@@ -260,9 +260,10 @@ before 8d, and select's INHINT (5b-sel). A select now steps its rows with interr
 steps, so a T5 task waits for at most one interrupts-off stretch (under 28.9 ms, by the Rupt Lock check) or
 one other handler's run: 10c8 measured its worst lateness at 2.5 ms over 9 selects, against
 30.4 ms, the longest of either in that program (programs.rs, `the_t5_task_waits_for_at_most_one_interrupts_off_stretch`).
-[V] What may bite instead is the load check's response bound for a task, which adds every interrupt
-due while it waits: with a select between programs it puts the T5 task over its 10 cs (E1008),
-though T5RUPT, above every interrupt but T6RUPT, waits for one. [V]
+[V] The load check bounds the T5 task's response the same way: one wait, the longest stretch or
+other handler's run (T5RUPT is above every interrupt but T6RUPT's stub), then its run, so an
+autopilot that runs beside program selects passes it (`t5_select_late.moon`; `err_t5_select_miss.moon`
+truly misses). [V]
 
 ## 4. Tools
 

@@ -924,6 +924,13 @@ called `Unbounded`, never accepted.
 - **A select before the first start.** A job that runs once (nothing requests it and it never
   sleeps, as MAIN), selects once off every cycle, and is the only way the job starts, selects
   before the job's first start: its walk is in the start's window and not in any wake's.
+- **A job's wakes, one entry.** A job has one wake entry, armed only by a sleep after it last
+  fired. Where every sleep it has is a `wait(for:)` of at least 2 cs, its wakes are due at least
+  that less 1 cs apart, so a window and the busy period before it hold at most
+  `1 + (R + I_busy) / spacing` of them, however many starts the requests count.
+- **The T5 task.** T5RUPT is above every interrupt the runtime takes but T6RUPT's stub, and
+  handlers don't nest: `R(T5) = max(B_int, T4RUPT, a T3RUPT batch) + stub + work(T5) +
+  counters(R) + background × R`, the batch as the Rupt Lock check bounds it (9.1).
 
 ## 9. The hardware alarms
 

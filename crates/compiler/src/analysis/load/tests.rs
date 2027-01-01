@@ -362,3 +362,30 @@ fn a_wake_is_not_charged_the_select_that_comes_before_its_first_start() {
     let walk = 3 * c.timing().unwrap().walk.get();
     assert!(wake + walk <= start, "start {start}, wake {wake}, walk {walk}");
 }
+
+#[test]
+fn a_job_restarted_by_every_select_still_wakes_once_a_least_sleep() {
+    // MAIN selects P1 and P2 in turn, each select starting J again, so J's starts in a window
+    // widened by MAIN's response are many. J has one wake entry and sleeps 60 cs at least, so
+    // it wakes at most once a 59 cs in A's window however often it starts: A's bound is its own
+    // run and a wake or two, within half its 20 cs.
+    let c = compiled(
+        "type Count = int in 0 .. 100;\n\
+         task A(every: 20cs) { sub run () { } }\n\
+         job J(priority: 1) { state start () { goto wait(for: 60cs) then goto start; } }\n\
+         program P1(number: 1) { J }\n\
+         program P2(number: 2) { J, A }\n\
+         state main () { goto to_two(n: 0); }\n\
+         state to_two (n: Count) { $core::select(P2); goto wait(for: 73cs) then goto to_one(n: n); }\n\
+         state to_one (n: Count) {\n\
+             $core::select(P1);\n\
+             if n < 3 { goto wait(for: 73cs) then goto to_two(n: saturate((n + 1) as Count)); }\n\
+             done;\n\
+         }\n",
+    );
+    assert!(findings(&c).is_empty(), "{:?}", findings(&c));
+    let load = c.load().unwrap();
+    let a = load.responses.of.iter().find(|r| c.interner.get(r.name) == "A").unwrap();
+    let super::rta::Bound::Met(v) = a.bound else { panic!("{a:?}") };
+    assert!(v < 20 * 2560 / 2, "A's response {} mct", v / 3);
+}

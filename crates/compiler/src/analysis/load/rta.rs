@@ -12,7 +12,13 @@
 //!   fresh start, or an abort's, which is a failure (15);
 //! - a job's wakes are one a start for each sleep off every cycle, and on a cycle one more a start
 //!   (the first wake may come 1 cs early, 6.3) and `⌈(w + I_busy) / gap⌉`: wakes on a cycle are a
-//!   gap apart at their ticks, and run up to the busy period after them.
+//!   gap apart at their ticks, and run up to the busy period after them. A job has one wake entry,
+//!   re-armed only by a sleep after it fires, so where every sleep it has is a `wait(for:)` of at
+//!   least 2 cs its wakes are at most `1 + (w + I_busy) / (least - 1 cs)`, whatever its starts.
+//!
+//! The T5 task is above every interrupt but T6RUPT's stub, and handlers don't nest: it waits for
+//! one of the blocking stretch, T4RUPT or a T3 batch, then the stub, its own run and T5RUPT's, and
+//! the counters.
 //!
 //! Interrupts-off stretches block everything: the longest one of the job code's, and the
 //! runtime's dispatch, idle loop and select steps (each row of a walk is its own). A stretch that
@@ -573,13 +579,10 @@ impl Check<'_> {
         };
         if item.root >= nj {
             let t = item.root - nj;
-            // A T5 task's own T5RUPT, besides those that come in the window.
-            let t5 = if self.lir.tasks[t].timer == Timer::T5 {
-                self.t5rupt(interface).1
-            } else {
-                0
-            };
-            let own = self.task_run(t, state.steps[t]) + 3 * (self.task_entry(interface, t) + t5);
+            if self.lir.tasks[t].timer == Timer::T5 {
+                return self.t5_response(interface, state, t, (blocking, &with, background), (start, limit));
+            }
+            let own = self.task_run(t, state.steps[t]) + 3 * self.task_entry(interface, t);
             return solve(start, limit, |w| {
                 let others = self.interrupt_work(interface, state, &with, Some(item.root), w)?;
                 Some(blocking + own + others + (background * w).div_ceil(100))
@@ -649,6 +652,32 @@ impl Check<'_> {
         })
     }
 
+    /// The T5 task's response: T5RUPT is above every interrupt the runtime takes but T6RUPT's
+    /// stub, and handlers don't nest, so it waits for one thing at most besides the stub: an
+    /// interrupts-off stretch (a select's step among them) or another handler's run, T4RUPT's or
+    /// a T3RUPT batch of the sets it's in. Then its own T5RUPT run, and the counters throughout.
+    fn t5_response(
+        &self,
+        interface: &Interface,
+        state: &State,
+        t: usize,
+        (blocking, with, background): (u64, &[usize], u64),
+        (start, limit): (u64, u64),
+    ) -> Bound {
+        let all: Vec<usize> = (0..self.lir.jobs.len() + self.lir.tasks.len()).collect();
+        let roots = if with.is_empty() { &all[..] } else { with };
+        let Bound::Met(batch) = self.t3_batch(interface, state, roots, background) else {
+            return Bound::Unbounded;
+        };
+        let t4 = 3 * self.timing.at(&interface.handler(Rupt::T4).cost).get();
+        let stub = 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
+        let own = self.task_run(t, state.steps[t]) + 3 * self.t5rupt(interface).1;
+        let wait = blocking.max(t4).max(batch) + stub + own;
+        solve(start, limit, |w| {
+            Some(wait + counters_in(interface, w) + (background * w).div_ceil(100))
+        })
+    }
+
     /// Whether job `x` selects once in the program's life, and that select is the only way job
     /// `j` starts: `x` runs once (nothing requests it, as with MAIN, and it never sleeps), its one
     /// select is off every cycle, and nothing else requests `j`, nor `x` but through that select.
@@ -713,7 +742,13 @@ impl Check<'_> {
             Some(g) => starts + (w + busy).div_ceil(u64::from(g) * CS),
             None => 0,
         };
-        Some(u64::from(self.sites[j]) * starts + cycle)
+        let counted = u64::from(self.sites[j]) * starts + cycle;
+        // One wake entry, re-armed only by a sleep after it fires: wakes due at least `spacing`
+        // apart, in the window and the busy period before it.
+        Some(match self.spacing[j] {
+            Some(g) => counted.min(1 + (w + busy) / (u64::from(g) * CS)),
+            None => counted,
+        })
     }
 
     /// Job `j`'s starts in a window of `w`: its requesters' (a select is its root's request), or

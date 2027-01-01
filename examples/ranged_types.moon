@@ -17,7 +17,7 @@
 //     Erasable: 42 of 595 words, 80 before overlay (−48%): 20 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
 //       MAIN: 23 words: 14 in workspaces (states 9 of 9, subs 5 of 21), 9 for the scheduler, 0 for working copies
 //       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
-//     Fixed: 381 of 27972 words of code, in 1 bank (05 381); 22 in bank 03 for the tables (113 left), 38 in bank 02 (25 left)
+//     Fixed: 381 of 27963 words of code, in 1 bank (05 381); 22 in bank 03 for the tables (113 left), 38 in bank 02 (25 left)
 //       bank 05: 381 of 1023: the fresh start 1, MAIN 191 (2 states, 5 subs), DSKY 176 (2 states, 7 subs), constants 10, CADRs 3
 //
 // Among the five it removed are the same subtraction in `change`, on rates the crew could

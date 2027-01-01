@@ -175,9 +175,6 @@ impl Check<'_> {
         busy: &[Option<u64>],
         background: u64,
     ) -> Option<u64> {
-        let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
-        let wake = 3 * self.timing.at(&interface.per_due().wake).get();
-        let nj = self.lir.jobs.len();
         let mut longest = [Rupt::T4, Rupt::T5, Rupt::Stub]
             .into_iter()
             .map(|r| 3 * self.timing.at(&interface.handler(r).cost).get())
@@ -217,29 +214,7 @@ impl Check<'_> {
             if busy.is_none() {
                 return None;
             }
-            // The batch runs every task due while it runs, and wakes each job at most once: a job
-            // has one sleep at a time, and none again until it runs. No other interrupt comes in
-            // it, but the counters do.
-            let woken = roots
-                .iter()
-                .filter(|&&j| j < nj && (self.sites[j] > 0 || self.gaps[j].is_some() || self.untimed[j]))
-                .count();
-            let wakes = u64::try_from(woken).expect("rows fit") * (t3 + wake);
-            let tasks: Vec<usize> = roots
-                .iter()
-                .filter(|&&r| r >= nj)
-                .map(|&r| r - nj)
-                .filter(|&t| Some(t) != t5)
-                .collect();
-            let batch = solve(t3, HANDLER, |b| {
-                let mut work = t3 + wakes + counters_in(interface, b);
-                for &t in &tasks {
-                    let runs = self.batch_runs(t, &tasks, b, &mut Vec::new())?;
-                    work += runs * (self.task_run(t, state.steps[t]) + 3 * self.task_entry(interface, t));
-                }
-                Some(at_background(work, background))
-            });
-            match batch {
+            match self.t3_batch(interface, state, roots, background) {
                 Bound::Met(b) => longest = longest.max(b),
                 // At interrupt-level load of 100% or more it's E1006, not this (load.md 9.1).
                 Bound::Unbounded => return None,
@@ -264,6 +239,35 @@ impl Check<'_> {
             }
         }
         Some(longest)
+    }
+
+    /// A T3RUPT batch's longest run with the roots `roots` of a program set: it runs every task due
+    /// while it runs, and wakes each job at most once: a job has one sleep at a time, and none
+    /// again until it runs. No other interrupt comes in it, but the counters do. The T5 task runs
+    /// in T5RUPT, not in it.
+    pub(super) fn t3_batch(&self, interface: &Interface, state: &State, roots: &[usize], background: u64) -> Bound {
+        let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
+        let wake = 3 * self.timing.at(&interface.per_due().wake).get();
+        let nj = self.lir.jobs.len();
+        let woken = roots
+            .iter()
+            .filter(|&&j| j < nj && (self.sites[j] > 0 || self.gaps[j].is_some() || self.untimed[j]))
+            .count();
+        let wakes = u64::try_from(woken).expect("rows fit") * (t3 + wake);
+        let tasks: Vec<usize> = roots
+            .iter()
+            .filter(|&&r| r >= nj)
+            .map(|&r| r - nj)
+            .filter(|&t| self.lir.tasks[t].timer == Timer::T3)
+            .collect();
+        solve(t3, HANDLER, |b| {
+            let mut work = t3 + wakes + counters_in(interface, b);
+            for &t in &tasks {
+                let runs = self.batch_runs(t, &tasks, b, &mut Vec::new())?;
+                work += runs * (self.task_run(t, state.steps[t]) + 3 * self.task_entry(interface, t));
+            }
+            Some(at_background(work, background))
+        })
     }
 
     /// Task `t`'s runs in a T3RUPT batch of `b`, with the tasks `tasks` of its program set: one,

@@ -136,6 +136,10 @@ struct Check<'a> {
     untimed: Vec<bool>,
     /// Each job's sleeps off every cycle, at most: each sleeps once a start.
     sites: Vec<u32>,
+    /// Each job's least sleep, in cs, of all its sleeps, on a cycle or off: `None` where one is
+    /// untimed or can be under 2 cs. Its wake entry is one, re-armed only by a sleep after it
+    /// fires, so its wakes come at least this less 1 cs apart.
+    spacing: Vec<Option<u32>>,
     /// Each job's states on a cycle of its states: those off every cycle run at most once a start.
     cyclic: Vec<BTreeSet<BodyId>>,
     /// Each job's least `every` of the runtime entries its code calls, in cs: a rate it's trusted
@@ -172,6 +176,7 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
         untimed: Vec::new(),
         trusted: Vec::new(),
         sites: Vec::new(),
+        spacing: Vec::new(),
         cyclic: Vec::new(),
         starts: BTreeMap::new(),
         tasks: BTreeMap::new(),
@@ -393,6 +398,9 @@ impl Check<'_> {
             let mut gap: Option<u32> = None;
             let mut untimed = false;
             let mut sites = 0;
+            // The least sleep of them all, and whether one has no least time.
+            let mut least: Option<u32> = None;
+            let mut timeless = false;
             let trusted = reached
                 .iter()
                 .flat_map(|&body| self.mir.bodies[body].blocks.iter().flat_map(|b| &b.stmts))
@@ -410,6 +418,10 @@ impl Check<'_> {
                     let Terminator::GotoState { state, .. } = self.mir.bodies[body].blocks[*block].term else {
                         continue;
                     };
+                    match u32::try_from(values.interval.lo()) {
+                        Ok(lo) if lo >= 2 => least = Some(least.map_or(lo, |l| l.min(lo))),
+                        _ => timeless = true,
+                    }
                     if !graph.goto_on_cycle(body, state) {
                         continue;
                     }
@@ -423,6 +435,7 @@ impl Check<'_> {
                     if sleeper(state) {
                         sites += 1;
                         if !waits.contains(&state) {
+                            timeless = true;
                             untimed |= graph.goto_on_cycle(body, state);
                         }
                     }
@@ -430,6 +443,7 @@ impl Check<'_> {
                 // A state that sleeps in its own code, which `goto`s into it don't cover.
                 if sleeper(body) && !waits.contains(&body) {
                     sites += 1;
+                    timeless = true;
                     untimed |= graph.on_cycle(body);
                 }
             }
@@ -463,6 +477,7 @@ impl Check<'_> {
             self.gaps.push(gap);
             self.untimed.push(untimed);
             self.sites.push(sites);
+            self.spacing.push(if timeless { None } else { least.map(|l| l - 1) });
             self.cyclic
                 .push(reached.iter().copied().filter(|&b| graph.on_cycle(b)).collect());
             self.trusted.push(trusted);

@@ -43,7 +43,7 @@
 //       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
 //       GUIDANCE: 21 words: 12 in workspaces (states 12 of 13), 9 for the scheduler, 0 for working copies
 //       DISPLAY: 19 words: 10 in workspaces (states 10 of 10, subs 1 of 1), 9 for the scheduler, 0 for working copies
-//     Fixed: 507 of 27972 words of code, in 1 bank (05 507); 36 in bank 03 for the tables (99 left), 38 in bank 02 (25 left)
+//     Fixed: 507 of 27963 words of code, in 1 bank (05 507); 36 in bank 03 for the tables (99 left), 38 in bank 02 (25 left)
 //       bank 05: 507 of 1023: the fresh start 4, MAIN 58 (2 states), DSKY 176 (2 states, 7 subs), GUIDANCE 134 (4 states), DISPLAY 113 (4 states, 1 sub), constants 9, CADRs 13
 //
 // The examples test checks this report is still what the compiler says.

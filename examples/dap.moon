@@ -4,7 +4,8 @@
 // T3 list. It's armed and disarmed like any task, with `$core::arm` and `$core::disarm`, but its
 // run doesn't wait for T3: every T5RUPT, whatever T3 has due, runs it while it's armed. A build
 // has at most one T5 task, and its `every`, which is T5's period, is at most 10 cs (E0924). A restart keeps it armed
-// and T5 comes back with it, so it runs again from its next period.
+// and T5 comes back with it, so it runs again from its next period. While it's armed the program goes
+// on, even with every job ended and the T3 list empty.
 //
 // Here `DAP` counts its runs into `cycles`, from when `main` arms it, and disarms itself at 4:
 // `main` waits 60 cs and checks it got there. The load check counts `DAP` as an interrupt: its
@@ -13,7 +14,8 @@
 //
 // `moonshot report examples/dap.moon` shows it in the load, as a root of its own, beside the
 // interrupts: T5RUPT's share there is its own, with the task run apart. Its response is its
-// run with T5RUPT's, whatever interrupts come while it waits, within its 10 cs.
+// run with T5RUPT's after one wait at most, for an interrupts-off stretch or another handler's
+// run (T5RUPT is above every other interrupt, and handlers don't nest), within its 10 cs.
 //
 //     Load (worst case, of the CPU):
 //       P00: 25.9% of its load_limit 100%
@@ -23,7 +25,7 @@
 //         interrupts         T4RUPT, T5RUPT, counters        16.3%
 //         at interrupt level: 20.6%, busy period 2661 mct
 //       responses: blocking 766 mct
-//         DAP   run         2768 mct  within every 10 cs
+//         DAP   run         1726 mct  within every 10 cs
 //         MAIN  start      10145 mct
 //         MAIN  wake       10568 mct
 //       rupt lock: longest stretch 766 mct of 2464, longest interrupt 842 mct of 11861

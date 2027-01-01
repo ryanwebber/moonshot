@@ -1,10 +1,10 @@
 // T5RUPT waits for a select's inhibited steps: DAP, the T5 task, runs every 10 cs while MAIN
 // selects back and forth between P1 and P2, each select stepping the rows of two sleeping jobs
 // (J1 and J2) and two T3 tasks, A and B. programs.rs measures how late DAP's runs come against
-// the longest interrupts-off stretch; here DAP only counts, and MAIN checks it ran. The load
-// check bounds a task's response with every interrupt that comes due while it waits, which
-// for the T5 task over-counts: DAP's bound passes its 10 cs, and A's and B's pass theirs.
-// expect-timing: E1008
+// the longest interrupts-off stretch; here DAP only counts, and MAIN checks it ran. It passes
+// the load check: DAP waits for one stretch or handler run at most, and J1 and J2, with one
+// wake entry each, wake at most once a 59 cs in A's and B's windows, however often MAIN
+// selects. t5_select_miss.moon is a program that truly misses.
 
 type Count = int in 0 .. 1000;
 

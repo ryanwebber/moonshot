@@ -116,10 +116,10 @@ fn responses(c: &Compilation) -> Vec<String> {
 
 #[test]
 fn a_deadline_a_higher_job_holds_up() {
-    // Each activation of MID runs about 7 cs before it sleeps, and HI waits for all of it: MID's
+    // Each activation of MID runs about 12 cs before it sleeps, and HI waits for all of it: MID's
     // loop yields, but only to a higher job. HI also waits for DSKY's run, about 8 cs, and the
     // interrupts. With MID's loop 1 round, HI is within 40 cs.
-    let c = compiled(&deadline_program(300));
+    let c = compiled(&deadline_program(500));
     let found = findings(&c);
     assert_eq!(found.len(), 2, "{found:?}");
     for (f, release) in found.iter().zip(["start", "wake"]) {

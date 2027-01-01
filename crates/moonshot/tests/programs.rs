@@ -940,8 +940,8 @@ fn a_run_s_responses_are_within_their_bounds() {
 /// the one before, less the 10 cs, is how late that T5RUPT was taken (give or take TIME5's 10 ms
 /// tick). T5RUPT is above every other interrupt the AGC takes, so it waits for at most one
 /// stretch with interrupts off: the longest of the job code's and of the other handlers' runs.
-/// (The load check's response bound for a task sums every interrupt due in the window instead,
-/// which over-counts a T5 task: that program gets E1008.)
+/// The load check's bound for DAP's response is the same wait, with DAP's run and T5RUPT's:
+/// the program passes it.
 #[test]
 fn the_t5_task_waits_for_at_most_one_interrupts_off_stretch() {
     let Some(toolchain) = locate_toolchain() else { return };
@@ -952,6 +952,20 @@ fn the_t5_task_waits_for_at_most_one_interrupts_off_stretch() {
     let responses = &compilation.load().expect("the load check ran").responses;
     let handler = responses.alarms.handler.expect("the handlers' runs have a bound");
     let bound = responses.blocking.max(handler).div_ceil(3);
+    // The load check's bound for DAP's response, from its due tick to its run's end.
+    let lir = compilation.lir().expect("lowered");
+    let t5 = |r: &&compiler::analysis::load::Response| {
+        r.root >= lir.jobs.len() && lir.tasks[r.root - lir.jobs.len()].timer == compiler::hir::Timer::T5
+    };
+    let dap = responses.of.iter().find(t5);
+    let Some(compiler::analysis::load::Bound::Met(response)) = dap.map(|r| r.bound) else {
+        panic!("DAP's response: {dap:?}")
+    };
+    let response = response.div_ceil(3);
+    assert!(
+        response <= harness::oracle::cycles(0.1),
+        "DAP's response {response} mct, over its 10 cs"
+    );
     let point = compilation
         .restart_points()
         .iter()
@@ -989,6 +1003,10 @@ fn the_t5_task_waits_for_at_most_one_interrupts_off_stretch() {
     assert!(
         worst <= bound,
         "a T5 run {worst} mct late, over the longest interrupts-off stretch, {bound}: {late:?}"
+    );
+    assert!(
+        worst <= response,
+        "a T5 run {worst} mct late, over the load check's response {response}"
     );
 }
 
