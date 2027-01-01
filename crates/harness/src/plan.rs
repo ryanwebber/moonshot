@@ -30,6 +30,8 @@
 //!   or none.
 //! - `// keys: V35E`: DSKY keys to press while it runs, from 0.1 s of AGC time on, one every
 //!   0.2 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
+//!   `// keys: at 35s +00500E` presses its keys from that time on instead, for a key the crew
+//!   keys only once the DSKY asks for it; the lines after it follow on from its keys.
 //! - `// key-gap: 6cs`: press them that far apart instead (`s` or `cs`): faster than the crew's least
 //!   gap, for a restart test that the sweep's budget keeps short, whose keys never wait behind a
 //!   key's answer (runtime/pinball/pinball.agc, KEYRUPT1), or the queue overflows.
@@ -189,6 +191,8 @@ pub struct TestPlan {
     pub restarts: Vec<RestartAt>,
     /// The keys its `keys:` lines press, in order.
     pub keys: Vec<Key>,
+    /// Where a `keys: at T` line's keys start in `keys`, and its `T` in seconds.
+    pub key_times: Vec<(usize, f64)>,
     /// Its `key-gap:` line: the seconds from one key to the next.
     pub key_gap: f64,
     /// Its `input:` lines: a time in seconds, a channel and the value written to it.
@@ -711,6 +715,7 @@ impl TestPlan {
         let mut alarms = None;
         let mut restarts = Vec::new();
         let mut keys = Vec::new();
+        let mut key_times = Vec::new();
         let mut key_gap = None;
         let mut dsky = Vec::new();
         let mut lamps = None;
@@ -745,6 +750,14 @@ impl TestPlan {
             } else if let Some(rest) = line.strip_prefix("restart-at:") {
                 restarts.push(RestartAt::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("keys:") {
+                let rest = match rest.trim_start().strip_prefix("at ") {
+                    Some(timed) => {
+                        let (at, rest) = timed.trim_start().split_once(' ').unwrap_or((timed, ""));
+                        key_times.push((keys.len(), seconds(at).map_err(|e| format!("bad `{line}`: {e}"))?));
+                        rest
+                    }
+                    None => rest,
+                };
                 keys.extend(parse_keys(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("key-gap:") {
                 key_gap = Some(seconds(rest.trim()).map_err(|e| format!("bad `{line}`: {e}"))?);
@@ -851,6 +864,7 @@ impl TestPlan {
             alarms: alarms.unwrap_or_default(),
             restarts,
             keys,
+            key_times,
             key_gap,
             inputs,
             lamps,
@@ -870,6 +884,15 @@ impl TestPlan {
     #[must_use]
     pub fn runs(&self) -> bool {
         !matches!(self.expectation, Expectation::Errors(_))
+    }
+
+    /// Adds its keys to `script`: from [`dsky::FIRST_KEY`], and each `keys: at T` line's from `T`.
+    fn press(&self, script: Script) -> Script {
+        let starts = std::iter::once((0, dsky::FIRST_KEY)).chain(self.key_times.iter().copied());
+        let ends = self.key_times.iter().map(|&(i, _)| i).chain(std::iter::once(self.keys.len()));
+        starts.zip(ends).fold(script, |script, ((from, at), to)| {
+            script.keys_from(at, &self.keys[from..to], self.key_gap)
+        })
     }
 
     /// The script that runs it, or `None` if it shouldn't compile.
@@ -905,18 +928,15 @@ impl TestPlan {
             Some(radar) => script.with_radar(radar),
             None => script,
         };
-        let script = self
-            .inputs
-            .iter()
-            .fold(script.keys(&self.keys, self.key_gap), |script, input| {
-                script.at(
-                    When::Cycle(cycles(input.seconds)),
-                    Action::Inject {
-                        channel: input.channel,
-                        value: input.value,
-                    },
-                )
-            });
+        let script = self.inputs.iter().fold(self.press(script), |script, input| {
+            script.at(
+                When::Cycle(cycles(input.seconds)),
+                Action::Inject {
+                    channel: input.channel,
+                    value: input.value,
+                },
+            )
+        });
         Some(script)
     }
 
@@ -1847,6 +1867,21 @@ mod tests {
             ]
         );
         assert!(plan("// keys: PP\n").is_err());
+
+        // A `keys: at` line starts its keys at its time; the next line follows on from them.
+        let p = plan("// keys: V\n// keys: at 3s EE\n// keys: 1\n").unwrap();
+        let at: Vec<u64> = p
+            .script()
+            .unwrap()
+            .events
+            .iter()
+            .map(|e| match e.when.clone() {
+                When::Cycle(c) => c,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(at, [cycles(0.1), cycles(3.0), cycles(3.2), cycles(3.4)]);
+        assert!(plan("// keys: at 3 E\n").is_err());
         assert!(plan("// keys: PP\n// key-gap: 30cs\n").is_ok());
 
         for bad in [

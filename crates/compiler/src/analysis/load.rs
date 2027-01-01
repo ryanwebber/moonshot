@@ -135,6 +135,10 @@ struct Dsky {
     costs: Result<(u64, u64), &'static str>,
 }
 
+/// How many of a job's states may commit a request, as [`Check::job_burst`] splits them: those on a
+/// cycle, those off every cycle, and the DSKY job's gated ones. A task's is `(n, 0, 0)`.
+type Burst = (u32, u32, u32);
+
 struct Check<'a> {
     hir: &'a Hir,
     mir: &'a Mir,
@@ -159,15 +163,19 @@ struct Check<'a> {
     cyclic: Vec<BTreeSet<BodyId>>,
     /// The DSKY job's costs, for the job whose code calls the entry with `items`.
     dsky: Vec<Option<Dsky>>,
+    /// The DSKY job's states that only a key's answer selecting a program reaches: its
+    /// `change_program` and where that goes, short of the states that take items. Pinball gives
+    /// that answer at most once each `select` of its `items`, so what they commit comes that often.
+    gated: Vec<BTreeSet<BodyId>>,
     /// Each job's starts a cs, worked out once: `Err(())` while it's being worked out.
     starts: BTreeMap<usize, Result<Rate, ()>>,
     tasks: BTreeMap<usize, Result<Rate, ()>>,
     slack: Vec<bool>,
     /// Each job's requesters for the response times, worked out once (`rta::bursts`): the
     /// roots, jobs and then tasks, whose states may start it, each with its burst.
-    requesters: Vec<Vec<(usize, (u32, u32))>>,
+    requesters: Vec<Vec<(usize, Burst)>>,
     /// Each task's armers, the same way.
-    armers: Vec<Vec<(usize, (u32, u32))>>,
+    armers: Vec<Vec<(usize, Burst)>>,
     findings: Vec<Diagnostic>,
 }
 
@@ -194,6 +202,7 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
         gaps: Vec::new(),
         untimed: Vec::new(),
         dsky: Vec::new(),
+        gated: Vec::new(),
         sites: Vec::new(),
         spacing: Vec::new(),
         cyclic: Vec::new(),
@@ -528,7 +537,13 @@ impl Check<'_> {
             self.cyclic
                 .push(reached.iter().copied().filter(|&b| graph.on_cycle(b)).collect());
             let dsky = self.dsky_costs(j, &graph, reached);
+            let gated = if dsky.is_some() {
+                self.gated_states(&graph, reached)
+            } else {
+                BTreeSet::new()
+            };
             self.dsky.push(dsky);
+            self.gated.push(gated);
         }
     }
 
@@ -628,6 +643,37 @@ impl Check<'_> {
         Some(Dsky { items, costs })
     }
 
+    /// The DSKY job's states reached only from `change_program`, which only a key's answer that
+    /// selects a program enters (<stdlib>/job.moon): where `change_program` goes, short of the
+    /// states that take items, less what the job's other states reach the same way.
+    fn gated_states(&self, graph: &Graph, reached: &[BodyId]) -> BTreeSet<BodyId> {
+        let takes = |b: &BodyId| self.makes.get(b).is_some_and(|m| m.items.is_some());
+        let hook = |b: &BodyId| {
+            self.mir.bodies[*b].kind == BodyKind::State && self.interner.get(self.mir.bodies[*b].name) == "change_program"
+        };
+        let walk = |from: Vec<BodyId>| {
+            let mut seen = BTreeSet::new();
+            let mut stack = from;
+            while let Some(b) = stack.pop() {
+                if !takes(&b) && seen.insert(b) {
+                    stack.extend(graph.next.get(&b).into_iter().flatten().filter(|n| !hook(n)));
+                }
+            }
+            seen
+        };
+        let gated = walk(reached.iter().copied().filter(|b| hook(b)).collect());
+        let others = walk(
+            reached
+                .iter()
+                .filter(|b| takes(b))
+                .flat_map(|b| graph.next.get(b).into_iter().flatten())
+                .copied()
+                .filter(|b| !hook(b))
+                .collect(),
+        );
+        gated.difference(&others).copied().collect()
+    }
+
     /// The program sets a job is in: `P00`'s (the roots in no program) and each named program's.
     fn sets(&self) -> Vec<Vec<usize>> {
         let unlisted: Vec<usize> = (0..self.lir.jobs.len()).filter(|j| !self.listed.contains(j)).collect();
@@ -661,24 +707,43 @@ impl Check<'_> {
     /// Job `j`'s states that may commit what `makes` says, as [`Self::burst`]: those on a cycle of
     /// its states, at most once an activation, and those off every cycle, at most once a start.
     /// The DSKY job's split by the rounds they run in instead: those that show a noun, in every
-    /// round, and the rest, which answer only a key, in the display slot.
-    fn job_burst(&self, j: usize, makes: impl Fn(&Makes) -> bool) -> (u32, u32) {
+    /// round; the gated ones, once each `select`; and the rest, which answer only a key, in the
+    /// display slot.
+    fn job_burst(&self, j: usize, makes: impl Fn(&Makes) -> bool) -> Burst {
         let bodies = &self.roots.reached(Context::Job(j)).bodies;
-        let (on, off): (Vec<BodyId>, Vec<BodyId>) = if self.dsky.get(j).is_some_and(Option::is_some) {
-            bodies.iter().partition(|b| self.makes.get(b).is_some_and(|m| m.dsky_show))
-        } else {
-            bodies.iter().partition(|b| self.cyclic[j].contains(b))
-        };
-        (self.burst(&on, &makes), self.burst(&off, &makes))
+        if self.dsky.get(j).is_some_and(Option::is_some) {
+            let (on, rest): (Vec<BodyId>, Vec<BodyId>) =
+                bodies.iter().partition(|b| self.makes.get(b).is_some_and(|m| m.dsky_show));
+            let (gated, off): (Vec<BodyId>, Vec<BodyId>) = rest.iter().partition(|b| self.gated[j].contains(b));
+            return (self.burst(&on, &makes), self.burst(&off, &makes), self.burst(&gated, &makes));
+        }
+        let (on, off): (Vec<BodyId>, Vec<BodyId>) = bodies.iter().partition(|b| self.cyclic[j].contains(b));
+        (self.burst(&on, &makes), self.burst(&off, &makes), 0)
+    }
+
+    /// [`Self::job_burst`] of job `j`'s states that make what `makes` says or, with `selects`, a
+    /// select. A job some program lists, whose selects name none that lists it, stops itself with
+    /// each select it commits (the select stops the roots the program it selects doesn't list), so
+    /// a state that only selects commits at most once a start, even on a cycle of its states.
+    fn request_burst(&self, j: usize, makes: impl Fn(&Makes) -> bool, selects: bool) -> Burst {
+        let all = self.job_burst(j, |m| makes(m) || (selects && m.select));
+        let stops_itself = self.listed.contains(&j) && !self.selects(Writer::Job(j), j);
+        if !selects || !stops_itself || self.dsky[j].is_some() {
+            return all;
+        }
+        let on = self.job_burst(j, &makes).0;
+        (on, all.0 - on + all.1, 0)
     }
 
     /// What job `r` commits a cs with `burst` from [`Self::job_burst`]: its releases times the
     /// states on a cycle, and its starts times those off them; the DSKY job's rounds times those
-    /// that show a noun, and its display slots times the rest.
-    fn committed(&mut self, r: usize, (on, off): (u32, u32)) -> Rate {
+    /// that show a noun, its display slots times the rest, and each `select` times the gated.
+    fn committed(&mut self, r: usize, (on, off, gated): Burst) -> Rate {
         if let Some(d) = self.dsky[r] {
             let rounds = if on > 0 { self.dsky_rounds(r)? } else { 0.0 };
-            return Some(f64::from(on) * rounds + f64::from(off) / f64::from(d.items.slot));
+            return Some(
+                f64::from(on) * rounds + f64::from(off) / f64::from(d.items.slot) + f64::from(gated) / f64::from(d.items.select),
+            );
         }
         let releases = if on > 0 { self.releases(r)? } else { 0.0 };
         let starts = if off > 0 { self.starts(r)? } else { 0.0 };
@@ -720,18 +785,20 @@ impl Check<'_> {
         self.starts.insert(j, Err(()));
         let job = self.roots.jobs[j];
         // A select starts the jobs listed by the programs its root names.
-        let makes = |selects: bool| move |m: &Makes| m.starts.contains(&job) || m.any_start || (selects && m.select);
+        let makes = |m: &Makes| m.starts.contains(&job) || m.any_start;
         let mut rate = Some(0.0);
         for r in 0..self.lir.jobs.len() {
             let selects = self.selects(Writer::Job(r), j);
-            let burst = self.job_burst(r, makes(selects));
-            if burst != (0, 0) {
+            let burst = self.request_burst(r, makes, selects);
+            if burst != (0, 0, 0) {
                 rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
             }
         }
         for t in 0..self.lir.tasks.len() {
             let selects = self.selects(Writer::Task(t), j);
-            let burst = self.burst(&self.roots.task_reached(t).bodies, makes(selects)).min(1);
+            let burst = self
+                .burst(&self.roots.task_reached(t).bodies, |m| makes(m) || (selects && m.select))
+                .min(1);
             if burst > 0 {
                 rate = rate.zip(self.task_rate(t)).map(|(a, b)| a + b);
             }
@@ -753,7 +820,7 @@ impl Check<'_> {
         let mut rate = Some(self.lir.tasks[t].every.map_or(0.0, |e| 1.0 / f64::from(e)));
         for r in 0..self.lir.jobs.len() {
             let burst = self.job_burst(r, makes);
-            if burst != (0, 0) {
+            if burst != (0, 0, 0) {
                 rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
             }
         }
@@ -777,21 +844,22 @@ impl Check<'_> {
         let mut rate = Some(1.0 / f64::from(self.dsky[j]?.items.slot));
         for r in (0..self.lir.jobs.len()).filter(|&r| r != j) {
             let burst = self.job_burst(r, |m| m.dsky_round);
-            if burst != (0, 0) {
+            if burst != (0, 0, 0) {
                 rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
             }
         }
         rate
     }
 
-    /// The DSKY job's items a cs besides its rounds: a key each least gap, the lights test's end,
-    /// and each select's PROG.
+    /// The DSKY job's items a cs besides its rounds: a key each `refill` (pinball's bucket takes
+    /// no more, past a first `burst` that adds nothing over time), the lights test's end, and each
+    /// select's PROG.
     fn dsky_items(&mut self, j: usize) -> Rate {
         let items = self.dsky[j]?.items;
-        let mut rate = Some(1.0 / f64::from(items.key) + 1.0 / f64::from(items.lights));
+        let mut rate = Some(1.0 / f64::from(items.refill) + 1.0 / f64::from(items.lights));
         for r in 0..self.lir.jobs.len() {
-            let burst = self.job_burst(r, |m| m.select);
-            if burst != (0, 0) {
+            let burst = self.request_burst(r, |_| false, true);
+            if burst != (0, 0, 0) {
                 rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
             }
         }
@@ -833,22 +901,41 @@ impl Check<'_> {
             return unbounded("no bound: what brings it items has no rate".to_string());
         };
         let switches = thirds(2 * (self.timing.switch.get() - self.timing.walk.get()));
-        let (on, off) = self.job_burst(j, |m| m.select);
-        let selects = f64::from(on) * rounds + f64::from(off) / f64::from(d.items.slot);
+        let (on, off, gated) = self.job_burst(j, |m| m.select);
+        let selects =
+            f64::from(on) * rounds + f64::from(off) / f64::from(d.items.slot) + f64::from(gated) / f64::from(d.items.select);
         let walks = thirds(self.timing.walk.get()) * selects;
         let work = (thirds(item) + switches) * items + (thirds(round) + switches) * rounds + walks;
-        let Items { key, slot, lights } = d.items;
+        let Items {
+            key,
+            refill,
+            burst,
+            slot,
+            lights,
+            select,
+        } = d.items;
+        // What comes on top of the job's own items and slot, as the gap between two: a select
+        // another job makes, a round a job asks for.
         let more = |n: f64, base: f64, what: &str| {
             if n - base > 1e-12 {
-                format!(", {:.3} {what} a cs", n - base)
+                format!(", {what} each {:.0} cs", 1.0 / (n - base))
             } else {
                 String::new()
             }
         };
+        let v37 = if gated > 0 {
+            format!(", V37 each {select} cs")
+        } else {
+            String::new()
+        };
         let how = format!(
-            "{item} mct a key each {key} cs or lights each {lights} cs{}, {round} a round each {slot} cs{}",
-            more(items, 1.0 / f64::from(key) + 1.0 / f64::from(lights), "selects"),
-            more(rounds, 1.0 / f64::from(slot), "asked"),
+            "{item} mct a key each {refill} cs ({burst} at {key} cs) or lights each {lights} cs{v37}{}, {round} a round each {slot} cs{}",
+            more(
+                items,
+                1.0 / f64::from(refill) + 1.0 / f64::from(lights) + f64::from(gated) / f64::from(select),
+                "a select"
+            ),
+            more(rounds, 1.0 / f64::from(slot), "a round asked"),
         );
         RootLoad {
             name,
@@ -945,7 +1032,7 @@ impl Check<'_> {
         let t3 = interface.handler(Rupt::T3);
         let woken = thirds(self.timing.at(&t3.cost).get() + self.timing.at(&interface.per_due().wake).get());
         // A select off every cycle of its states walks at most once a start.
-        let (on, off) = self.job_burst(j, |m| m.select);
+        let (on, off, _) = self.request_burst(j, |_| false, true);
         let walks = thirds(self.timing.walk.get()) * (f64::from(on) * (starts + wakes) + f64::from(off) * starts);
         let work = (thirds(own_start) + switches) * starts + (thirds(own_wake) + switches) * wakes + walks;
         let interrupt = woken * wakes / CS;

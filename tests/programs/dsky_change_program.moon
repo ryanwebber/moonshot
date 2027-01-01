@@ -1,5 +1,6 @@
 // V37 63 E: the program's `change_program` selects P63, whose job runs; PROG shows 63.
 // keys: V37E63E
+// max-time: 38s
 // expect-dsky: PROG 63
 // expect-lights: none
 // expect: TESTW0 = 63
@@ -34,7 +35,7 @@ job BRAKING (priority: 25) {
 program P63 (number: 63) { BRAKING }
 
 state main () {
-    goto wait(for: 3s) then goto finish;
+    goto wait(for: 33s) then goto finish;
 }
 
 state finish () {

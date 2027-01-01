@@ -290,13 +290,13 @@ fn a_restart_clears_pinballs_words() {
 /// and a monitor's tick (V16 N36), which also redisplays the verb and noun. In an interrupt a key
 /// only queues (KEYRUPT1 to RESUME) and a tick only counts (PINT4 to RESUME); the work is the job's,
 /// PINCALL (PINJKEY) to PINRTN, and PINSHOW to PINRTN once the noun hook has said yes, whose bound is their
-/// runtime/interface.moon entries (3000 mct: an interrupt the job takes in a call counts here too). docs/runtime.md section 6 quotes the worst; a change that
+/// runtime/interface.moon entries (2800 mct: an interrupt the job takes in a call counts here too). docs/runtime.md section 6 quotes the worst; a change that
 /// makes one more must change the doc.
 #[test]
 fn pinballs_worst_key_and_tick() {
-    const KEY_MCT: u64 = 73;
+    const KEY_MCT: u64 = 85;
     const TICK_MCT: u64 = 89;
-    const JOB_MCT: u64 = 3000;
+    const JOB_MCT: u64 = 2800;
     let Some(program) = Program::assemble("pinball") else { return };
     let worst = |keys: &str, from: &str, to: &str| {
         // A call that answers nothing ends the job (PJMORE), where the next start calls again.
@@ -363,10 +363,11 @@ fn a_burst_of_enters_gets_one_display_round_each_slot() {
             gap >= cycles(SLOT_CS / 100.0),
             "two rounds {gap} MCT apart, under {SLOT_CS} cs: {at:?}"
         );
-        // At most a tick (12 cs) late, and the job's start after it.
+        // At most two ticks (24 cs) late, and the job's start after it: the count runs out on one
+        // tick and the next starts the job (PT4SLOT).
         assert!(
-            gap <= cycles((SLOT_CS + 14.0) / 100.0),
-            "a round waited {gap} MCT, over a slot and a tick: {at:?}"
+            gap <= cycles((SLOT_CS + 26.0) / 100.0),
+            "a round waited {gap} MCT, over a slot and two ticks: {at:?}"
         );
     }
 }
@@ -529,7 +530,7 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
         "the runtime takes switched erasable the program has: {switched:?}"
     );
     // Pinball's words are the rest of E7.
-    assert_eq!(value("VERBREG"), "E7,1675");
+    assert_eq!(value("VERBREG"), "E7,1661");
 }
 
 /// yaAGC's alarm bits in channel 077.

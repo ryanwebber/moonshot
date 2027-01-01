@@ -1,6 +1,7 @@
 // Extended verbs are the program's `verb`: V59 is refused, OPR ERR; V58 sets `rod_step`, which
 // V06 N40 E then shows.
 // keys: V59E V58E V06N40E
+// max-time: 30s
 // expect-dsky: VERB 06
 // expect-dsky: NOUN 40
 // expect-dsky: R1 +00058
@@ -36,7 +37,7 @@ state change_program (number: $dsky::ProgramNumber) {
 }
 
 state main () {
-    goto wait(for: 5s) then goto finish;
+    goto wait(for: 25s) then goto finish;
 }
 
 state finish () {

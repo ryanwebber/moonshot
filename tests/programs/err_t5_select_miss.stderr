@@ -1,19 +1,9 @@
-error[E1008]: task DAP's response has no bound, so it can't be shown within its every of 2 cs
-  --> tests/programs/err_t5_select_miss.moon:11:1
-   |
-11 | task DAP (every: 2cs, timer: Timer::T5) {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no bound
-   |
-   = note: something it waits on has no bound: a response past its limit, or work that never settles
-   = help: make the code it waits on shorter, or run it less often
+error[E1008]: task DAP's response is over its every of 2 cs by at least 1922 mct
+ --> tests/programs/err_t5_select_miss.moon:9:1
+  |
+9 | task DAP (every: 2cs, timer: Timer::T5) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ past its limit
+  |
+  = help: make the code it waits on shorter, or run it less often
 
-error[E1008]: task SLOW's response has no bound, so it can't be shown within its every of 30 cs
-  --> tests/programs/err_t5_select_miss.moon:16:1
-   |
-16 | task SLOW(every: 30cs) {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^ no bound
-   |
-   = note: something it waits on has no bound: a response past its limit, or work that never settles
-   = help: make the code it waits on shorter, or run it less often
-
-error: could not compile: 2 errors
+error: could not compile: 1 error

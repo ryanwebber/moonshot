@@ -1,10 +1,8 @@
 // A T5 task that truly misses: DAP runs every 2 cs while MAIN selects P2 in and out, and P2's
 // SLOW, a T3 task, runs a loop of some 2200 mct at interrupt level. T5RUPT can't come in a
 // T3RUPT run, so a DAP due as SLOW starts waits for all of it, past its 2 cs (1707 mct).
-// t5_select_late.moon is the same shape with nothing that long: it passes. Neither
-// has a bound here: a late DAP delays MAIN, whose selects each bring the DSKY job a PROG.
-// expect-error: 11:1 error[E1008]: task DAP's response has no bound, so it can't be shown within its every of 2 cs
-// expect-error: 16:1 error[E1008]: task SLOW's response has no bound, so it can't be shown within its every of 30 cs
+// t5_select_late.moon is the same shape with nothing that long: it passes.
+// expect-error: 9:1 error[E1008]: task DAP's response is over its every of 2 cs by at least 1922 mct
 
 type Count = int in 0 .. 100;
 

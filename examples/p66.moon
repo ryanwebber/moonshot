@@ -411,9 +411,11 @@ sub verb(number: $dsky::VerbNumber) -> bool {
     return false;
 }
 
-// V37: none. A select from the DSKY is charged to every program as if the crew keyed one each
-// second, which takes P66 past 100% (E1006), so V37 lights OPR ERR and `main` selects P64.
+// V37 64 or 66 selects that program; any other lights OPR ERR. Pinball runs a V37 at most once
+// each 30 s after any select: one keyed sooner waits, its verb and noun held on the DSKY.
 state change_program (number: $dsky::ProgramNumber) {
+    if number == 64 { goto $program::select(next: P64); }
+    if number == 66 { goto $program::select(next: P66); }
     $dsky::oper_err();
     done;
 }

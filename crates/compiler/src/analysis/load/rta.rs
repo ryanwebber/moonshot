@@ -156,11 +156,12 @@ impl Check<'_> {
     /// task, and with what burst, which every step of a fixpoint below asks.
     fn bursts(&mut self) {
         let (nj, nt) = (self.lir.jobs.len(), self.lir.tasks.len());
-        let burst = |r: usize, makes: &dyn Fn(&super::Makes) -> bool| {
+        let burst = |r: usize, makes: &dyn Fn(&super::Makes) -> bool, selects: bool| {
             if r < nj {
-                self.job_burst(r, makes)
+                self.request_burst(r, makes, selects)
             } else {
-                (self.burst(&self.roots.task_reached(r - nj).bodies, makes).min(1), 0)
+                let b = self.burst(&self.roots.task_reached(r - nj).bodies, |m| makes(m) || (selects && m.select));
+                (b.min(1), 0, 0)
             }
         };
         let requesters = (0..nj)
@@ -170,8 +171,8 @@ impl Check<'_> {
                     .filter_map(|r| {
                         let writer = if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) };
                         let selects = self.selects(writer, j);
-                        let b = burst(r, &|m| m.starts.contains(&job) || m.any_start || (selects && m.select));
-                        (b != (0, 0)).then_some((r, b))
+                        let b = burst(r, &|m| m.starts.contains(&job) || m.any_start, selects);
+                        (b != (0, 0, 0)).then_some((r, b))
                     })
                     .collect()
             })
@@ -184,8 +185,8 @@ impl Check<'_> {
                     // A task arming itself in its run's save moves nothing while it's armed.
                     .filter(|&r| r != nj + t || every.is_none())
                     .filter_map(|r| {
-                        let b = burst(r, &|m| m.arms.contains(&task) || m.any_arm);
-                        (b != (0, 0)).then_some((r, b))
+                        let b = burst(r, &|m| m.arms.contains(&task) || m.any_arm, false);
+                        (b != (0, 0, 0)).then_some((r, b))
                     })
                     .collect()
             })
@@ -682,20 +683,20 @@ impl Check<'_> {
             lower = lower.max(blocking);
         }
         let higher: Vec<usize> = jobs.iter().copied().filter(|&h| priority(h) >= priority(j)).collect();
-        let selectors: Vec<(usize, (u32, u32))> = with
+        let selectors: Vec<(usize, super::Burst)> = with
             .iter()
             .filter_map(|&x| {
                 let burst = if x < nj {
-                    self.job_burst(x, |m| m.select)
+                    self.request_burst(x, |_| false, true)
                 } else {
-                    (self.burst(&self.roots.task_reached(x - nj).bodies, |m| m.select).min(1), 0)
+                    (self.burst(&self.roots.task_reached(x - nj).bodies, |m| m.select).min(1), 0, 0)
                 };
-                (burst != (0, 0)).then_some((x, burst))
+                (burst != (0, 0, 0)).then_some((x, burst))
             })
             .collect();
         // A wake comes after the job's first start: a select that must come before it isn't in
         // a wake's window.
-        let selectors: Vec<(usize, (u32, u32))> = selectors
+        let selectors: Vec<(usize, super::Burst)> = selectors
             .into_iter()
             .filter(|&(x, _)| item.release != Release::Wake || !self.selects_before_start(x, j))
             .collect();
@@ -704,15 +705,17 @@ impl Check<'_> {
             for &h in &higher {
                 sum += self.job_interference(h, w, state, switch)?;
             }
+            let mut selects = Vec::new();
             for &(x, burst) in &selectors {
                 let window = w + state.resp[x]?;
-                let selects = if x < nj {
+                let n = if x < nj {
                     self.committed_in(x, burst, window, state, &mut Vec::new())?
                 } else {
                     u64::from(burst.0) * self.runs_in(x - nj, window, state)?
                 };
-                sum += selects * walk;
+                selects.push((x, burst, window, n));
             }
+            sum += self.apart(&selects, state)? * walk;
             sum += self.interrupt_work(interface, state, &with, None, w)?;
             Some(sum + (background * w).div_ceil(100))
         })
@@ -753,7 +756,7 @@ impl Check<'_> {
         if x >= nj || x == j || self.sites[x] > 0 || self.gaps[x].is_some() || self.dsky[x].is_some() {
             return false;
         }
-        if self.job_burst(x, |m| m.select) != (0, 1) {
+        if self.job_burst(x, |m| m.select) != (0, 1, 0) {
             return false;
         }
         let (job_x, job_j) = (self.roots.jobs[x], self.roots.jobs[j]);
@@ -762,14 +765,50 @@ impl Check<'_> {
             let selects = self.selects(writer, of);
             let makes = |m: &super::Makes| m.starts.contains(&job) || m.any_start || (selects && m.select);
             if r < nj {
-                self.job_burst(r, makes) != (0, 0)
+                self.job_burst(r, makes) != (0, 0, 0)
             } else {
                 self.burst(&self.roots.task_reached(r - nj).bodies, makes) > 0
             }
         };
         let starts_j = |m: &super::Makes| m.starts.contains(&job_j) || m.any_start;
         (0..nj + self.lir.tasks.len()).all(|r| !requests(r, x, job_x) && (r == x || !requests(r, j, job_j)))
-            && self.job_burst(x, starts_j) == (0, 0)
+            && self.job_burst(x, starts_j) == (0, 0, 0)
+    }
+
+    /// The sum of roots' counts (root, its burst, its window, its count), but for MAIN's select
+    /// and the DSKY's V37s, which are 30 s apart (the `select` gap): every select starts V37's
+    /// gap, and the fresh start does, so no V37 comes in the gap after MAIN's select nor before
+    /// it, where MAIN selects within its response of the fresh start. Where both windows are
+    /// shorter than the gap, only the larger of the two counts. MAIN here is a job as
+    /// [`Self::selects_before_start`] takes one: nothing requests it, it runs once and selects
+    /// once, off its cycle. A restart that runs MAIN's select again comes within its response too.
+    fn apart(&self, counts: &[(usize, super::Burst, u64, u64)], state: &State) -> Option<u64> {
+        let sum = counts.iter().map(|c| c.3).sum();
+        let gated = counts.iter().find(|&&(r, (on, off, gated), _, _)| {
+            self.dsky.get(r).is_some_and(Option::is_some) && (on, off) == (0, 0) && gated > 0
+        });
+        let Some(&(d, _, window_d, n_d)) = gated else {
+            return Some(sum);
+        };
+        let gap = u64::from(self.dsky[d]?.items.select) * CS;
+        let main = counts.iter().find(|&&(x, _, window, _)| {
+            window.max(window_d) < gap && self.runs_once(x) && state.resp[x].is_some_and(|r| r < gap)
+        });
+        Some(match main {
+            Some(&(_, _, _, n_x)) => sum - n_x - n_d + n_x.max(n_d),
+            None => sum,
+        })
+    }
+
+    /// Whether job `x` runs once and selects once, off its cycle: nothing requests it, as MAIN.
+    fn runs_once(&self, x: usize) -> bool {
+        let nj = self.lir.jobs.len();
+        x < nj
+            && self.sites[x] == 0
+            && self.gaps[x].is_none()
+            && self.dsky[x].is_none()
+            && self.job_burst(x, |m| m.select) == (0, 1, 0)
+            && self.requesters[x].is_empty()
     }
 
     /// What higher job `h` can take from a window of `w`: each release's longest activation and
@@ -786,18 +825,25 @@ impl Check<'_> {
         Some(self.releases_in(h, w, state)? * (longest + 2 * switch))
     }
 
-    /// The DSKY job's items in a window of `w` besides its rounds: a key each least gap, the
-    /// lights test's end, and each select's PROG, counted as [`Self::committed_in`] does.
+    /// The DSKY job's items in a window of `w` besides its rounds: a key each least gap, no more
+    /// than pinball's bucket takes, the lights test's end, and each select's PROG, counted as [`Self::committed_in`] does.
     fn dsky_items_in(&self, j: usize, w: u64, state: &State) -> Option<u64> {
         let items = self.dsky[j]?.items;
-        let mut n = w.div_ceil(u64::from(items.key) * CS) + w.div_ceil(u64::from(items.lights) * CS);
+        // Keys at the crew's least gap, but past the bucket's first `burst`, one each `refill`.
+        let keys = w
+            .div_ceil(u64::from(items.key) * CS)
+            .min(u64::from(items.burst) + w.div_ceil(u64::from(items.refill) * CS));
+        let mut n = keys + w.div_ceil(u64::from(items.lights) * CS);
         let nj = self.lir.jobs.len();
+        let mut selects = Vec::new();
         for r in 0..nj {
-            let burst = self.job_burst(r, |m| m.select);
-            if burst != (0, 0) {
-                n += self.committed_in(r, burst, w + state.resp[r]?, state, &mut Vec::new())?;
+            let burst = self.request_burst(r, |_| false, true);
+            if burst != (0, 0, 0) {
+                let window = w + state.resp[r]?;
+                selects.push((r, burst, window, self.committed_in(r, burst, window, state, &mut Vec::new())?));
             }
         }
+        n += self.apart(&selects, state)?;
         for t in 0..self.lir.tasks.len() {
             if self.burst(&self.roots.task_reached(t).bodies, |m| m.select) > 0 {
                 n += self.runs_in(t, w + state.resp[nj + t]?, state)?;
@@ -816,7 +862,7 @@ impl Check<'_> {
         let mut n = w.div_ceil(u64::from(self.dsky[j]?.items.slot) * CS);
         for r in (0..self.lir.jobs.len()).filter(|&r| r != j) {
             let burst = self.job_burst(r, |m| m.dsky_round);
-            if burst != (0, 0) {
+            if burst != (0, 0, 0) {
                 n += self.committed_in(r, burst, w + state.resp[r]?, state, path)?;
             }
         }
@@ -876,24 +922,32 @@ impl Check<'_> {
         }
         path.push(j);
         let nj = self.lir.jobs.len();
-        let mut sum = 0;
+        let mut requests = Vec::new();
         for &(r, burst) in &self.requesters[j] {
             let window = w + state.resp[r]?;
-            sum += if r < nj {
+            let n = if r < nj {
                 self.committed_in(r, burst, window, state, path)?
             } else {
                 u64::from(burst.0) * self.runs_on(r - nj, window, state, path)?
             };
+            requests.push((r, burst, window, n));
         }
         path.pop();
-        Some(sum.max(1))
+        Some(self.apart(&requests, state)?.max(1))
     }
 
     /// What job `r` commits in a window of `w` with `burst` from `job_burst`: its releases times
     /// the states on a cycle, its starts times those off them; the DSKY job's rounds times those
-    /// that show a noun, and its display slots times the rest. `None` for a job whose releases
+    /// that show a noun, its display slots times the rest, and each `select` times the gated. `None` for a job whose releases
     /// have no bound.
-    fn committed_in(&self, r: usize, (on, off): (u32, u32), w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
+    fn committed_in(
+        &self,
+        r: usize,
+        (on, off, gated): super::Burst,
+        w: u64,
+        state: &State,
+        path: &mut Vec<usize>,
+    ) -> Option<u64> {
         if let Some(d) = self.dsky[r] {
             let rounds = if on > 0 {
                 let depth = path.len();
@@ -903,7 +957,11 @@ impl Check<'_> {
             } else {
                 0
             };
-            return Some(u64::from(on) * rounds + u64::from(off) * w.div_ceil(u64::from(d.items.slot) * CS));
+            return Some(
+                u64::from(on) * rounds
+                    + u64::from(off) * w.div_ceil(u64::from(d.items.slot) * CS)
+                    + u64::from(gated) * w.div_ceil(u64::from(d.items.select) * CS),
+            );
         }
         if self.timing.activations[r].start.is_none() || self.timing.activations[r].wake.is_none() {
             return None;

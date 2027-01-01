@@ -1111,21 +1111,73 @@ fn scenarios(g: &mut Gen) {
     }
     // The same two words with pinball's tick at its dearest, T4RUPT's dearest run: the lights
     // test's 5 s and the monitor's second both run out, and each starts the DSKY job (row 2, here
-    // OTHER's), PRO up; or PRO goes down (channel 32 bit 14 clear, after PROSEEN saw it up), a tick
-    // that only queues it. Then passes: each count counting, the display slot's too, none run out.
-    for (probe, variant, words, chan32, count) in [
+    // OTHER's), PRO up; or the lights test's start with the display slot busy, and the key bucket's
+    // debt falling to 63 with a key waiting, the job's second start; or PRO goes down (channel 32
+    // bit 14 clear, after PROSEEN saw it up), a tick that only queues it. Then passes: each count
+    // counting, the display slot's, the key bucket's and V37's gap too, none run out; the slot free
+    // with only a V37 answer waiting, in its gap (ENTDUE 4 X 128 + 64), or with nothing due; and the
+    // monitor's second running out with the slot busy. None starts the job. The passes but one
+    // are 120 ms sends: a 20 ms send's worst round can be a DSPOUT scan, not pinball's tick.
+    // Each sets TSTCNT, MONCNT and HVYCNT (from `count`), then `pinball`'s words.
+    const NONE: &[(&str, i32)] = &[];
+    const KEYS: &[(&str, i32)] = &[("HVYCNT", 2), ("KEYDEBT", 64), ("KEYN", 1), ("SELCNT", 5)];
+    const COUNTING: &[(&str, i32)] = &[("KEYDEBT", 5), ("SELCNT", 5)];
+    const GATED: &[(&str, i32)] = &[("HVYCNT", 0), ("ENTDUE", 576), ("KEYDEBT", 5), ("SELCNT", 5)];
+    const SECOND: &[(&str, i32)] = &[("MONCNT", 1), ("KEYDEBT", 5), ("SELCNT", 5)];
+    const FREE: &[(&str, i32)] = &[("HVYCNT", 0), ("KEYDEBT", 5), ("SELCNT", 5)];
+    for (probe, variant, words, chan32, count, pinball) in [
         (
             Probe::Rupt(Rupt::T4),
             "two words, lights test and monitor",
             display[0],
             0o77777,
             1,
+            NONE,
         ),
-        (Probe::Rupt(Rupt::T4), "two words, PRO pressed", display[0], 0o57777, 1),
-        (Probe::T4Pass, "two words, the counts counting", display[0], 0o77777, 3),
-        (Probe::T4Pass, "120 ms send, the counts counting", display[2], 0o77777, 3),
+        (Probe::Rupt(Rupt::T4), "two words, PRO pressed", display[0], 0o57777, 1, NONE),
+        (
+            Probe::T4Pass,
+            "two words, the counts counting",
+            display[0],
+            0o77777,
+            3,
+            COUNTING,
+        ),
+        (
+            Probe::T4Pass,
+            "120 ms send, the counts counting",
+            display[2],
+            0o77777,
+            3,
+            COUNTING,
+        ),
+        (Probe::T4Pass, "120 ms send, V37 in its gap", display[2], 0o77777, 3, GATED),
+        (
+            Probe::T4Pass,
+            "120 ms send, the slot free with nothing for it",
+            display[2],
+            0o77777,
+            3,
+            FREE,
+        ),
+        (
+            Probe::T4Pass,
+            "120 ms send, the monitor's second with the slot busy",
+            display[2],
+            0o77777,
+            3,
+            SECOND,
+        ),
+        (
+            Probe::Rupt(Rupt::T4),
+            "two words, lights test and a key",
+            display[0],
+            0o77777,
+            1,
+            KEYS,
+        ),
     ] {
-        g.spin_for(2000, Some((probe, variant)), 30, |g| {
+        g.spin_for(2000, Some((probe, variant)), 50, |g| {
             g.op("INHINT", "");
             g.op("CA", "EBANK");
             g.op("TS", "PSAV");
@@ -1141,6 +1193,9 @@ fn scenarios(g: &mut Gen) {
             g.set("HVYCNT", count - 1);
             g.set("PROSEEN", 0);
             g.set("KEYN", 0);
+            for &(word, value) in pinball {
+                g.set(word, value);
+            }
             g.set("A", chan32);
             g.op("EXTEND", "");
             g.op("WRITE", "CHAN32");
@@ -1148,7 +1203,9 @@ fn scenarios(g: &mut Gen) {
             g.relint();
         });
         g.op("INHINT", "");
-        for word in ["TSTDUE", "MONDUE", "MONSAVE", "KEYN", "MMDUE", "TSTCNT", "HVYCNT"] {
+        for word in [
+            "TSTDUE", "MONDUE", "MONSAVE", "MONCNT", "KEYN", "MMDUE", "TSTCNT", "HVYCNT", "ENTDUE", "KEYDEBT", "SELCNT",
+        ] {
             g.set(word, 0);
         }
     }
@@ -1259,9 +1316,16 @@ fn scenarios(g: &mut Gen) {
         ("N4", "KEYQ", 0o04),
         ("N0", "KEYQ", 0o20),
         ("ENTR again", "KEYQ", 0o34),
+        ("VERB 37", "KEYQ", 0o21),
+        ("V3", "KEYQ", 0o03),
+        ("V7", "KEYQ", 0o07),
+        ("ENTR 37", "KEYQ", 0o34),
+        ("P6", "KEYQ", 0o06),
+        ("P4", "KEYQ", 0o04),
+        ("ENTR 64", "KEYQ", 0o34),
     ] {
         g.quiet();
-        g.room(20);
+        g.room(26);
         g.op("CA", "EBANK");
         g.op("TS", "PSAV");
         g.op("CAF", "EBANK7");
@@ -1272,6 +1336,9 @@ fn scenarios(g: &mut Gen) {
         // the display slot free, so that each answer is given at once (PJSLOT).
         g.set("KEYN", 2);
         g.set("HVYCNT", 0);
+        // The ring from its first word, and the key bucket full.
+        g.set("KEYHEAD", 0);
+        g.set("KEYDEBT", 0);
         g.op("CAF", "ZERO");
         g.call(Symbol::Pinjkey, variant, &[], &[]);
         g.code.push_str("\t\tEBANK=\tLST1\n");

@@ -283,12 +283,17 @@ pub struct Call {
 }
 
 /// How often the DSKY job's items come at most, each in centiseconds: a key, at the crew's least
-/// gap; a round in the display slot, which may ask the hooks; the lights test's end.
+/// gap, but past the first `burst` only one each `refill` (pinball's key bucket); a round in the
+/// display slot, which may ask the hooks; the lights test's end; a key's answer that selects a
+/// program (V37), one each `select` (pinball holds one that comes sooner).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Items {
     pub key: u32,
+    pub refill: u32,
+    pub burst: u32,
     pub slot: u32,
     pub lights: u32,
+    pub select: u32,
 }
 
 /// The interrupts the runtime takes: `extern interrupt`. `Stub` is every one that comes when it
@@ -1206,26 +1211,48 @@ impl<'t> Entry<'t> {
                     _ => return Err("`gap` takes a time, `Ncs`".to_string()),
                 },
                 "items" => {
+                    const SHAPE: &str =
+                        "`items` takes `{ key: Ncs, refill: Ncs, burst: N, slot: Ncs, lights: Ncs, select: Ncs }`";
                     let Some(Value::Map(map)) = value else {
-                        return Err("`items` takes `{ key: Ncs, slot: Ncs, lights: Ncs }`".to_string());
+                        return Err(SHAPE.to_string());
                     };
-                    let mut cs = HashMap::new();
+                    let mut given = HashMap::new();
                     for (kind, value) in map {
-                        match (kind, value) {
-                            ("key" | "slot" | "lights", Value::Centis(n)) if n > 0 => {
-                                let n = u32::try_from(n).map_err(|_| format!("`{kind}` is too long"))?;
-                                if cs.insert(kind, n).is_some() {
-                                    return Err(format!("`{kind}` is given twice"));
-                                }
+                        let n = match (kind, value) {
+                            ("key" | "refill" | "slot" | "lights" | "select", Value::Centis(n)) | ("burst", Value::Count(n))
+                                if n > 0 =>
+                            {
+                                u32::try_from(n).map_err(|_| format!("`{kind}` is too long"))?
                             }
-                            ("key" | "slot" | "lights", _) => return Err(format!("`{kind}` takes a time, `Ncs`")),
+                            ("key" | "refill" | "slot" | "lights" | "select", _) => {
+                                return Err(format!("`{kind}` takes a time, `Ncs`"));
+                            }
+                            ("burst", _) => return Err("`burst` takes a count of keys".to_string()),
                             _ => return Err(format!("`items` has no `{kind}`")),
+                        };
+                        if given.insert(kind, n).is_some() {
+                            return Err(format!("`{kind}` is given twice"));
                         }
                     }
-                    let [Some(&key), Some(&slot), Some(&lights)] = ["key", "slot", "lights"].map(|k| cs.get(k)) else {
-                        return Err("`items` takes `{ key: Ncs, slot: Ncs, lights: Ncs }`".to_string());
+                    let [
+                        Some(&key),
+                        Some(&refill),
+                        Some(&burst),
+                        Some(&slot),
+                        Some(&lights),
+                        Some(&select),
+                    ] = ["key", "refill", "burst", "slot", "lights", "select"].map(|k| given.get(k))
+                    else {
+                        return Err(SHAPE.to_string());
                     };
-                    entry.items = Some(Items { key, slot, lights });
+                    entry.items = Some(Items {
+                        key,
+                        refill,
+                        burst,
+                        slot,
+                        lights,
+                        select,
+                    });
                 }
                 "writes" => {
                     let Some(Value::List(words)) = value else {
@@ -1299,8 +1326,11 @@ mod tests {
             interface.call(Symbol::Pinjkey).unwrap().items,
             Some(Items {
                 key: 20,
+                refill: 100,
+                burst: 8,
                 slot: 96,
-                lights: 500
+                lights: 500,
+                select: 3000,
             })
         );
         assert_eq!(interface.call(Symbol::Ownword).unwrap().items, None);
@@ -1417,10 +1447,10 @@ mod tests {
             ),
             (
                 "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, items: { key: 2cs },",
-                "`items` takes `{ key: Ncs, slot: Ncs, lights: Ncs }`",
+                "`items` takes `{ key: Ncs, refill: Ncs, burst: N, slot: Ncs, lights: Ncs, select: Ncs }`",
             ),
             (
-                "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, items: { key: 2cs, slot: 9cs, lights: 5cs, pro: 1cs },",
+                "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, items: { key: 2cs, refill: 9cs, burst: 8, slot: 9cs, lights: 5cs, select: 9cs, pro: 1cs },",
                 "`items` has no `pro`",
             ),
             ("label: FAILREG, contexts: any, leaves,", "isn't code"),

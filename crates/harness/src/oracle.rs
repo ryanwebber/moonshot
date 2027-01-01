@@ -221,9 +221,14 @@ impl Script {
     /// Presses `keys` on the DSKY, from [`dsky::FIRST_KEY`] on, one every `gap` seconds, as
     /// [`dsky::KEY_INTERVAL`]. PRO is held on channel 032 for [`dsky::PRO_HOLD`].
     pub fn keys(self, keys: &[Key], gap: f64) -> Self {
+        self.keys_from(dsky::FIRST_KEY, keys, gap)
+    }
+
+    /// Presses `keys` as [`Script::keys`] does, the first at `start` seconds.
+    pub fn keys_from(self, start: f64, keys: &[Key], gap: f64) -> Self {
         keys.iter().enumerate().fold(self, |script, (i, key)| {
             #[allow(clippy::cast_precision_loss)]
-            let at = dsky::FIRST_KEY + gap * i as f64;
+            let at = start + gap * i as f64;
             if *key == Key::Proceed {
                 let inject = |value| Action::Inject {
                     channel: dsky::PRO_CHANNEL,

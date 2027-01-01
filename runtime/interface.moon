@@ -176,16 +176,19 @@ extern fn $runtime::end_job() {
 // The DSKY job's work (runtime/pinball/pinball.agc): one of what's due, the lights test's end, the
 // monitor's display, a key's answer or a queued key; it ends the job when nothing is. Its return is
 // a bound, not a measured worst: pinball has more ways than costs.rs runs. The worst the dsky
-// program tests have found, as they check every call against these bounds, is 638 mct; PINSHOW's
-// below, 2574 mct in dsky_monitor; PINNOSHW's under 700. `items` is how often each kind comes at
-// most, which the load check charges the job at (docs/proposals/load.md 15): a key at the crew's
-// least gap, 20 cs; a round that asks the job's hooks, the monitor's or a key's answer, only in
-// the display slot, one each 96 cs (PINT4); the lights test's end each 5 s. A select's PROG and a
-// job's PINDISP or PINFLASH (`dsky_round`) are each one more, counted from what makes them.
+// program tests have found, as they check every call against these bounds, is under 700 mct;
+// PINSHOW's below, under 2800; PINNOSHW's under 700. `items` is how often each kind comes at most,
+// which the load check charges the job at (docs/proposals/load.md 15): keys from the key bucket,
+// `burst` of them at the crew's least gap, `key`, then one each `refill` (PINT4 pays the bucket's
+// debt, 9 a key, one a tick: 108 cs); a round that asks the job's hooks, the monitor's or a key's
+// answer, only in the display slot, one each 96 cs (PINT4); the lights test's end each 5 s; a V37
+// that selects, once each `select`, the gap every select and the fresh start begin (SELCNT). A
+// select's PROG and a job's PINDISP or PINFLASH (`dsky_round`) are each one more, counted from
+// what makes them.
 extern fn $runtime::dsky_work() {
-    label: PINJKEY, cost: { ret: 800mct, leave: 144mct }, contexts: [job],
+    label: PINJKEY, cost: { ret: 700mct, leave: 150mct }, contexts: [job],
     interrupts: releases, returns_or_leaves, writes: [A, L],
-    items: { key: 20cs, slot: 96cs, lights: 500cs },
+    items: { key: 20cs, refill: 100cs, burst: 8, slot: 96cs, lights: 500cs, select: 3000cs },
 }
 
 // The DSKY job's answers to PINJKEY's keys (<stdlib>/pinball.moon, <stdlib>/dsky.moon), each a
@@ -196,7 +199,7 @@ extern fn $runtime::dsky_work() {
 // A job's display or flash asks the DSKY job's hooks for nothing but the noun it shows, through
 // PINSHOW (`dsky_show`): the job's other hooks answer only a key, in the display slot.
 extern fn $runtime::dsky_show() {
-    label: PINSHOW, cost: 3000mct, contexts: [job], interrupts: releases, writes: [A, L],
+    label: PINSHOW, cost: 2800mct, contexts: [job], interrupts: releases, writes: [A, L],
     dsky_show,
 }
 
@@ -295,7 +298,7 @@ extern fn $runtime::task_disarm(row: int) {
 // and the step of the job's own row, at its worst a stop walking the whole timer list (JOBSTOP's
 // 23 a timer). Every other row is stepped later, one a stretch (docs/runtime.md 7).
 extern fn $runtime::select(row: int) {
-    label: SELECTP, cost: 290mct + 2mct * jobs + 2mct * tasks + 23mct * timers,
+    label: SELECTP, cost: 308mct + 2mct * jobs + 2mct * tasks + 23mct * timers,
     contexts: [job], interrupts: inhibited, pass: { row: A },
 }
 
@@ -305,7 +308,7 @@ extern fn $runtime::select(row: int) {
 // job's two stops, each walking the whole timer list at its routine's rate (TASKDSRM 23,
 // TASKARM 67, JOBSTOP 23 a timer).
 extern fn $runtime::select_task(row: int) {
-    label: SELECTT, cost: 611mct + 2mct * jobs + 2mct * tasks + 136mct * timers,
+    label: SELECTT, cost: 629mct + 2mct * jobs + 2mct * tasks + 136mct * timers,
     contexts: [interrupt], interrupts: inhibited, pass: { row: A },
 }
 
@@ -329,7 +332,7 @@ extern fn $runtime::abort() {
     // and SELECTP's cost added for the select (costs.rs measures both and the sum). A mct a row
     // for the select masks' word of a row past the 14th. A select cut by a GOJAM (SELBUSY) is the
     // restart's, not this; with no root running (PROGINIT) it is BAILOUT's path, which costs less.
-    label: ABTGO, cost: 516mct + 3mct * jobs + 3mct * tasks + 46mct * timers,
+    label: ABTGO, cost: 534mct + 3mct * jobs + 3mct * tasks + 46mct * timers,
     contexts: [job, interrupt], leaves,
 }
 
@@ -424,18 +427,20 @@ extern interrupt T3RUPT {
 }
 
 // T4RUPT_PROGRAM.agc sets TIME4 for 120 ms, or 20 ms while a display goes out; the cost is a
-// run of DSPOUT that sends a display word, then pinball's tick (PINT4) at its dearest, 95 mct: PRO
-// goes down (channel 32 bit 14), and the tick queues it and starts the DSKY job. Its dearest other
-// run, the lights test's 5 s and the monitor's 0.96 s both running out, each starting the job, is
-// 48 (costs.rs measures them and the 20 ms passes). It measures 221 mct, with the DSKY row in a
-// program, which can refuse the start; 9 more is for a row in none, whose start goes on to set its
-// word (sched.agc JOBSTRTA). Pinball's work is the DSKY job's. Only a tick that
-// starts the job or queues PRO costs more than `pass`, and the tick comes at most every 120 ms, so
-// `pass` is every other run at its dearest (a 120 ms send whose tick only counts the lights test
-// and the monitor down) and `tick`, 12 cs, the least time between two dear runs: the load check
-// charges `pass` every 2 cs and the rest of `cost` every 12 cs.
+// run of DSPOUT that sends a display word, then pinball's tick (PINT4) at its dearest: PRO goes
+// down (channel 32 bit 14), and the tick queues it and starts the DSKY job; or the lights test
+// starts while a key waits on the key bucket, whose debt falls to 63, and the tick starts the job.
+// costs.rs measures them, the lights test's 5 s and the monitor's 0.96 s both running out, and the
+// 20 ms passes. The dearest measures 221 mct, with the DSKY row in a program, which can refuse the
+// start; 9 more is for a row in none, whose start goes on to set its word (sched.agc JOBSTRTA).
+// Pinball's work is the DSKY job's. Only a tick that starts the job or queues PRO costs more than
+// `pass`, and the tick comes at most every 120 ms, so `pass` is every other run at its dearest (a
+// 120 ms send whose tick counts down the lights test, the monitor, the display slot, V37's gap and
+// the key bucket's debt; or whose tick finds the slot free with a V37 answer in its gap, or with
+// nothing for it) and `tick`, 12 cs, the least time between two dear runs: the load check charges
+// `pass` every 2 cs and the rest of `cost` every 12 cs.
 extern interrupt T4RUPT {
-    cost: 230mct, every: 2cs, pass: 152mct, tick: 12cs,
+    cost: 230mct, every: 2cs, pass: 153mct, tick: 12cs,
 }
 
 // T5DISP (adapted/t5disp.agc) sets TIME5 on every run: to the T5 task's `every`, or 100 ms with
@@ -508,11 +513,11 @@ extern downlist {
 
 // T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT and RADARUPT, which come when they come. T6RUPT's
 // run, whose lead-in is the longest, is 40 mct. KEYRUPT1 queues the key and starts the DSKY job
-// (pinball.agc), or, with a key's answer waiting for the display slot, only queues it: at most 73
-// mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 113.
+// (pinball.agc), or, with a key's answer waiting for the display slot or the key bucket full, only
+// queues it: at most 85 mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 125.
 // RADARUPT's RADAREAD, which keeps a landing radar reading (hardware.agc), takes 49 of the 73.
 extern interrupt stub {
-    cost: 113mct,
+    cost: 125mct,
 }
 
 // TIME1, TIME3, TIME4 and TIME5 each take a cycle every centisecond, and TIME1's overflow into

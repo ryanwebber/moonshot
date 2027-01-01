@@ -149,10 +149,10 @@ state main () {
 }
 
 // In no program: it ends the run after the crew's display has been sent: the monitor's first,
-// a display slot after its ENTER at 1.3 s (docs/proposals/dsky.md).
+// a display slot after its ENTER at 1.3 s, and a tick (docs/proposals/dsky.md).
 job END(priority: 5) {
     state start () {
-        goto wait(for: 2600ms) then goto finish;
+        goto wait(for: 2800ms) then goto finish;
     }
 }
 

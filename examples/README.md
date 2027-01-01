@@ -107,7 +107,8 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   ROD click in ATT HOLD, and every second the job moves the commanded rate by the clicks,
   navigates from the PIPA, and commands the throttle, all through the stdlib's `$lm`, `$pipa`
   and `$dps::set_thrust`; noun 60 is a `var` with a writer in each program, since they never
-  run together, and the crew sees it with V06 N60 or N63 through the `noun` hook; flown in the
+  run together, and the crew sees it with V06 N60 or N63 through the `noun` hook; V37 selects
+  P64 or P66, at most once each 30 s after any select (one keyed sooner waits); flown in the
   harness's world, outside the rope, with the crew's switches as `// input:` lines, the keys as
   `// keys:` and the LM's true rate and altitude checked by `// expect-world:`. Both
   programs list the DAP, a T5 task that reads the CDUs (`$imu::task_cdus`), works out the

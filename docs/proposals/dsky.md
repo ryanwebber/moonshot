@@ -364,12 +364,14 @@ Where piece 4 differs from section 5:
   some program lists, and the crew can still answer it (tests/programs/dsky_flash_busy.moon).
 - **`$dsky::flash` sleeps on `JOBSLEEP`, whose wakes are at least 20 cs apart**: each answer is a
   key, and the crew can't key faster. The load check charges the `DSKY` job what it can do: a key's
-  pass each 20 cs, the lights test's end each 5 s, and a round that asks the hooks (the monitor's
-  display or a key's answer) once each 96 cs display slot, plus one item for each select's PROG and
-  one round for each `flash` or `display` a job can make. In a program with only `MAIN` that's
-  1366 mct a key and 4749 a round, about 20% of the CPU (19.0% in crates/compiler/tests/report.rs).
+  pass each 100 cs (the key bucket's rate, with a burst of 8 at 20 cs), the lights test's end each
+  5 s, a round that asks the hooks (the monitor's display or a key's answer) once each 96 cs
+  display slot, and a V37 that selects once each 30 s, plus one item for each select's PROG and
+  one round for each `flash` or `display` a job can make (load.md section 15). In a program with
+  only `MAIN` that's 1272 mct a key and 4356 a round, about 9% of the CPU (8.9% in
+  crates/compiler/tests/report.rs).
 - **ENTER waits for the display slot**: a key's answer that asks the hooks runs at once if no round
-  ran in the last 0.96 s, and otherwise in the next slot, 0.96-1.08 s after the last round. A burst
+  ran in the last 0.96 s, and otherwise in the next slot, 0.96-1.20 s after the last round. A burst
   of ENTERs gets one round a slot (runtime.rs `a_burst_of_enters_gets_one_display_round_each_slot`).
   A monitor verb's ENTER is such a round, as it asks the noun hook, so the monitor's first display
   comes a slot later, about a second after the ENTER (tests/programs/ex16_5.moon waits for it).

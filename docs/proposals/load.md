@@ -1283,9 +1283,20 @@ The report lists each of these, and nothing checks them:
   task's period;
 - an entry's `gap` and `items` in the interface. `JOBSLEEP`'s `gap: 20cs` is the crew's least gap
   between two keys, which bounds how often a flash's answer wakes a job. `PINJKEY`'s `items` are
-  how often the DSKY job's work comes at most: a key each 20 cs, the lights test's end each 5 s,
-  and the display slot each 96 cs (PINT4). A select's PROG is one more item, and each `dsky_round`
-  call (`PINDISP`, `PINFLASH`) a job makes is one more round, at the rate of the job that makes it.
+  how often the DSKY job's work comes at most: keys from the key bucket, the lights test's end each
+  5 s, the display slot each 96 cs (PINT4), and a V37 that selects once each 30 s. The bucket
+  (KEYDEBT) takes a key only under 64 and each key adds 9, one paid off a 12 cs tick: 8 keys at the
+  crew's 20 cs gap, then one each 108 cs. The check charges the sustained rate, one each 100 cs
+  (`refill`), and the burst of 8 once, as a one-off of the job's response; a key past the bucket
+  waits in the 16-deep ring, and a seventeenth lights OPR ERR. Every select (`SELECTP`) and the
+  fresh start set V37's gap (SELCNT) to 30 s, and a V37 keyed inside it waits, its verb and noun
+  held on the DSKY, so the check charges one each 3000 cs (`select`) in the programs whose states
+  can select from the change_program hook. A select's PROG is one more item, and each
+  `dsky_round` call (`PINDISP`, `PINFLASH`) a job makes is one more round, at the rate of the job
+  that makes it. A job's select that stops that job is once a start, not a rate: the job can't
+  select again until something starts it. MAIN's one select at the start and the DSKY's V37s are
+  at least 30 s apart, so where both fit in a response window under 30 s the check charges only
+  the larger count (rta.rs `apart`).
   An item costs the job's pass through `start`; a round costs its longest chain through the
   states after it, where `show` (a `dsky_show` call) comes in any round and
   `answer` only in the slot. (Until 7f the job declared one round a second and was listed as

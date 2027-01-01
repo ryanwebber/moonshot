@@ -497,7 +497,7 @@ pub const SWITCHED_ERASABLE: [(u8, u16, u32); 5] = [
     (4, 0o2000, 256),
     (5, 0o2400, 256),
     (6, 0o3000, 256),
-    (7, 0o3400, 188),
+    (7, 0o3400, 174),
 ];
 
 /// The words of fixed bank `bank` yaYUL lets code use: 1024, less the word it writes after the
@@ -512,12 +512,12 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 814, 960, 879, 1020];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 835, 960, 890, 1022];
 
 /// The runtime's banks that need the superbank bit, and the words of each it takes: pinball's
 /// (runtime/pinball/pinball.agc), 40 and 41, and 42, the job-context code reached by `SUPCALL`
 /// and `JOBPARK` (the dispatch, the landing radar's requests). They are in no program's banks.
-pub const SUPER_FIXED: [(u8, u32); 3] = [(0o40, 1023), (0o41, 359), (0o42, 179)];
+pub const SUPER_FIXED: [(u8, u32); 3] = [(0o40, 1019), (0o41, 406), (0o42, 179)];
 
 /// The words of fixed bank `bank` the runtime takes: [`RUNTIME_FIXED`] for 00 to 04,
 /// [`SUPER_FIXED`] for its superbank banks.

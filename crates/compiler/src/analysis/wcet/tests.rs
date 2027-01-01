@@ -343,7 +343,7 @@ fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
 }
 
 /// `goto abort`: `INHINT` 1, `ABTSTAGE` 49 with its code word, then `ABTGO`, which leaves with its
-/// cost, 516 + 3 a job + 46 a timer with MAIN and DSKY, so the stretch ends there and counts it.
+/// cost, 534 + 3 a job + 46 a timer with MAIN and DSKY, so the stretch ends there and counts it.
 #[test]
 fn a_leave_with_a_cost_ends_its_stretch_and_counts_it() {
     let c = compiled(
@@ -355,8 +355,8 @@ fn a_leave_with_a_cost_ends_its_stretch_and_counts_it() {
     );
     let i = instance(&c, "main");
     let stretch = c.timing().unwrap().stretches.iter().find(|s| s.start.instance == i).unwrap();
-    assert_eq!(stretch.wcet, Some(Mct::new(1 + 49 + 568)));
-    assert_eq!(stretch.worst, [code(1), call(Symbol::Abtstage, 49), call(Symbol::Abtgo, 568)]);
+    assert_eq!(stretch.wcet, Some(Mct::new(1 + 49 + 586)));
+    assert_eq!(stretch.worst, [code(1), call(Symbol::Abtstage, 49), call(Symbol::Abtgo, 586)]);
 }
 
 /// The graph is built with the interface the analysis is given: with `SLEEPJOB` one that leaves,

@@ -1,5 +1,6 @@
 // V37 12 E: a number `change_program` has no program for lights OPR ERR, and P00 stays, its PROG blank as after the start.
 // keys: V37E12E
+// max-time: 38s
 // expect-dsky: PROG __
 // expect-lights: OPRERR
 // expect: TESTW0 = 0
@@ -34,7 +35,7 @@ job BRAKING (priority: 25) {
 program P63 (number: 63) { BRAKING }
 
 state main () {
-    goto wait(for: 3s) then goto finish;
+    goto wait(for: 33s) then goto finish;
 }
 
 state finish () {

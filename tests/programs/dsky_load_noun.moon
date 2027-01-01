@@ -1,6 +1,9 @@
 // V25 N40 E loads a program's noun: three decimal words, which `load` keeps; V06 N40 E shows them.
-// A register's sign is keyed first, then all five digits. The keys take 3.3 s.
+// A register's sign is keyed first, then all five digits. The 35 keys go a second apart, the key
+// bucket's sustained pace (runtime/pinball/pinball.agc): at 0.2 s they would overflow the queue.
 // keys: V25N40E +12345E -00042E +00007E V06N40E
+// key-gap: 1s
+// max-time: 45s
 // expect-dsky: VERB 06
 // expect-dsky: NOUN 40
 // expect-dsky: R1 +12345
@@ -53,7 +56,7 @@ state change_program (number: $dsky::ProgramNumber) {
 }
 
 state main () {
-    goto wait(for: 9s) then goto finish;
+    goto wait(for: 40s) then goto finish;
 }
 
 state finish () {

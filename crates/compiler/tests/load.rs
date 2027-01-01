@@ -244,7 +244,7 @@ fn load_lines(c: &Compilation, root: &str) -> Vec<String> {
 
 #[test]
 fn the_dsky_job_is_charged_a_key_each_gap_and_a_round_each_slot() {
-    // No job asks the DSKY anything: its keys at the crew's least gap and the lights test's end
+    // No job asks the DSKY anything: its keys at the key bucket's rate and the lights test's end
     // are items, the monitor's and the keys' answers one round each display slot.
     let c = compiled("state main () { done; }\n");
     assert_eq!(findings(&c), Vec::<String>::new());
@@ -252,7 +252,10 @@ fn the_dsky_job_is_charged_a_key_each_gap_and_a_round_each_slot() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     let line = &lines[0];
     assert!(line.starts_with("DSKY job "), "{line}");
-    assert!(line.contains(" mct a key each 20 cs or lights each 500 cs, "), "{line}");
+    assert!(
+        line.contains(" mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, "),
+        "{line}"
+    );
     assert!(line.contains(" a round each 96 cs "), "{line}");
     assert!(!line.contains("trusted"), "{line}");
 }
@@ -272,7 +275,11 @@ fn a_job_s_displays_are_more_dsky_rounds() {
     assert_eq!(findings(&c), Vec::<String>::new());
     let lines = load_lines(&c, "DSKY");
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains(" a round each 96 cs, 0.020 asked a cs "), "{}", lines[0]);
+    assert!(
+        lines[0].contains(" a round each 96 cs, a round asked each 50 cs "),
+        "{}",
+        lines[0]
+    );
 }
 
 #[test]
@@ -292,7 +299,61 @@ fn a_select_is_one_more_dsky_item() {
     let lines = load_lines(&c, "DSKY");
     assert_eq!(lines.len(), 2, "{lines:?}");
     for line in &lines {
-        assert!(line.contains(" lights each 500 cs, 0.062 selects a cs, "), "{line}");
+        assert!(line.contains(" lights each 500 cs, a select each 16 cs, "), "{line}");
+    }
+}
+
+#[test]
+fn a_v37_that_selects_is_one_select_each_30_s() {
+    // change_program selects P1: the crew's V37 is an item, and a walk, at most once each 30 s
+    // (pinball's gap, which every select starts), not once each key.
+    let c = compiled(indoc! {"
+        sub noun(number: $dsky::NounNumber) -> bool { return $dsky::standard(number: number); }
+        sub load(number: $dsky::NounNumber) -> bool { return false; }
+        sub verb(number: $dsky::VerbNumber) -> bool { return false; }
+        state change_program (number: $dsky::ProgramNumber) {
+            if number == 1 { goto $program::select(next: P1); }
+            $dsky::oper_err();
+            done;
+        }
+        job HI (priority: 20) {
+            state start () { goto wait(for: 50cs) then goto start(); }
+        }
+        program P1 (number: 1) { HI }
+        state main () { goto $program::select(next: P1); }
+    "});
+    assert_eq!(findings(&c), Vec::<String>::new());
+    let lines = load_lines(&c, "DSKY");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert!(line.contains(" lights each 500 cs, V37 each 3000 cs, "), "{line}");
+        assert!(!line.contains("a select each"), "{line}");
+    }
+}
+
+#[test]
+fn a_select_that_stops_its_job_is_once_a_start() {
+    // WATCH's select of P2, on its cycle, stops WATCH: it selects at most once each time it
+    // starts, and only MAIN's select starts it, so its loop every 20 cs adds no select.
+    let c = compiled(indoc! {"
+        job WATCH (priority: 20) {
+            state start () {
+                if $clock::now() > 0cs { $core::select(P2); }
+                goto wait(for: 20cs) then goto start();
+            }
+        }
+        job IDLE (priority: 10) {
+            state start () { done; }
+        }
+        program P1 (number: 1) { WATCH }
+        program P2 (number: 2) { IDLE }
+        state main () { goto $program::select(next: P1); }
+    "});
+    assert_eq!(findings(&c), Vec::<String>::new());
+    let lines = load_lines(&c, "DSKY");
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for line in &lines {
+        assert!(!line.contains("a select each"), "{line}");
     }
 }
 
