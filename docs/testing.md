@@ -25,6 +25,7 @@ cargo test
   | `// keys: V35E` | Press these DSKY keys, one every 0.1 s from 0.1 s in: digits, `V`erb, `N`oun, `E`nter, `C`lear, `R`eset, `K`ey release, `+`, `-` (spaces are ignored; PRO isn't supported). Each is a code on channel 015 and a KEYRUPT1. |
   | `// expect-dsky: VERB 35` | At the end of the run the DSKY (channel 010 as DSPOUT drove it) must show this: `PROG`, `VERB`, `NOUN` two digits, `R1`..`R3` a sign (`+`, `-`, `_`) and five digits, `_` a blank digit, or `blank` for the whole field. Repeat the line for more fields. |
   | `// expect-lights: OPRERR` | At the end of the run, channel 011's last write must light exactly these of the DSKY's lights there: `UPLINK`, `KEYREL`, `FLASH` (VERB and NOUN flashing), `OPRERR`, or `none`. |
+  | `// expect-channel: 11 30000 20000` | At the end of the run, the last write to this output channel, masked, must be the value (all octal; +0 if nothing wrote it): here the descent engine off, bit 14 of channel 011 and not bit 13. Repeat the line for more channels or bits. |
   | `// restart-at: count.body, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a wait, or the middle of a save routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
 
   Whatever the header says, a run that ends in `goto $tests::fail(code: n)` fails the test, and

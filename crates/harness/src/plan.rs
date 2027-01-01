@@ -46,6 +46,10 @@
 //!   too much, in a test that stresses the runtime), which are then notes and not errors. Only
 //!   E1006, E1007 and E1008 may be named, each must be found, and every other finding is still an
 //!   error. It goes with any expectation.
+//! - `// expect-channel: CHANNEL MASK VALUE`, all octal: when the run ends, the last write to the
+//!   output channel `CHANNEL`, masked with `MASK`, is `VALUE` (+0 if nothing wrote it), as
+//!   `11 30000 20000` for the engine off. Repeat the line for more channels or bits. It goes
+//!   with any expectation of a run.
 //!
 //! A program with none of the `expect` lines must end in `goto $tests::pass`. Whatever its
 //! header says, a run that ends in `goto $tests::fail(code: n)` fails the test with the code.
@@ -150,10 +154,42 @@ pub struct TestPlan {
     pub lamps: Option<u16>,
     /// Its `expect-lights:` line: the lights channel 011 must light at the end.
     pub lights: Option<u16>,
+    /// Its `expect-channel:` lines.
+    pub channels: Vec<ChannelBits>,
     /// Its `expect-dsky:` lines: a field and what it shows.
     pub dsky: Vec<(Field, String)>,
     /// The codes its `expect-timing:` line names: E1006 to E1008.
     pub timing: Vec<String>,
+}
+
+/// An `expect-channel:` line: the last write to `channel`, masked with `mask`, is `value`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelBits {
+    pub channel: u16,
+    pub mask: u16,
+    pub value: u16,
+}
+
+impl ChannelBits {
+    /// `CHANNEL MASK VALUE`, all octal.
+    fn parse(text: &str) -> Result<Self, String> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let [channel, mask, value] = words[..] else {
+            return Err("needs `CHANNEL MASK VALUE`, all octal, as `11 30000 20000`".into());
+        };
+        let (channel, mask, value) = (octal(channel, 0o777)?, octal(mask, 0o77777)?, octal(value, 0o77777)?);
+        if value & !mask != 0 {
+            return Err(format!("`{value:o}` has bits outside the mask `{mask:o}`"));
+        }
+        Ok(Self { channel, mask, value })
+    }
+}
+
+fn octal(word: &str, max: u16) -> Result<u16, String> {
+    u16::from_str_radix(word, 8)
+        .ok()
+        .filter(|&n| n <= max)
+        .ok_or_else(|| format!("`{word}` isn't an octal number up to {max:o}"))
 }
 
 /// An `input:` line: `value` written to the input channel `channel` at `seconds` of AGC time.
@@ -177,12 +213,6 @@ impl Input {
             (None, None) => return Err(format!("`{at}` needs a unit, `s` or `cs`")),
         }
         .map_err(|e| format!("bad time `{at}`: {e}"))?;
-        let octal = |word: &str, max: u16| {
-            u16::from_str_radix(word, 8)
-                .ok()
-                .filter(|&n| n <= max)
-                .ok_or_else(|| format!("`{word}` isn't an octal number up to {max:o}"))
-        };
         Ok(Self {
             seconds,
             channel: octal(channel, 0o777)?,
@@ -257,6 +287,7 @@ impl TestPlan {
         let mut inputs = Vec::new();
         let mut lights = None;
         let mut timing = Vec::new();
+        let mut channels = Vec::new();
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -280,6 +311,8 @@ impl TestPlan {
                 lamps = Some(parse_lamps(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-lights:") {
                 lights = Some(parse_names(&CHANNEL_LIGHTS, rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("expect-channel:") {
+                channels.push(ChannelBits::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-dsky:") {
                 dsky.push(parse_dsky(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-timing:") {
@@ -309,10 +342,12 @@ impl TestPlan {
         if !restarts.is_empty() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`restart-at:` needs a program that runs to `EXIT`, which it must still do".into());
         }
-        if !(keys.is_empty() && dsky.is_empty() && inputs.is_empty() && lights.is_none())
+        if !(keys.is_empty() && dsky.is_empty() && inputs.is_empty() && lights.is_none() && channels.is_empty())
             && matches!(expectation, Expectation::Errors(_))
         {
-            return Err("`keys:`, `input:`, `expect-dsky:` and `expect-lights:` need a program that runs".into());
+            return Err(
+                "`keys:`, `input:`, `expect-dsky:`, `expect-lights:` and `expect-channel:` need a program that runs".into(),
+            );
         }
         if lamps.is_some() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`expect-lamps:` needs a program that runs to `EXIT`".into());
@@ -326,6 +361,7 @@ impl TestPlan {
             inputs,
             lamps,
             lights,
+            channels,
             dsky,
             timing,
         })
@@ -467,7 +503,33 @@ impl TestPlan {
         }?;
         self.check_lamps(observation)?;
         self.check_lights(observation)?;
+        self.check_channels(observation)?;
         self.check_dsky(observation)
+    }
+
+    /// Checks the `expect-channel:` lines against each channel's last write.
+    fn check_channels(&self, observation: &Observation) -> Result<(), String> {
+        let mismatches: Vec<String> = self
+            .channels
+            .iter()
+            .filter_map(|want| {
+                let got = observation.writes_to(want.channel).last().map_or(0, |write| write.value);
+                (got & want.mask != want.value).then(|| {
+                    format!(
+                        "channel {:03o} was last written {got:05o}: under {:05o} that's {:05o}, expected {:05o}",
+                        want.channel,
+                        want.mask,
+                        got & want.mask,
+                        want.value
+                    )
+                })
+            })
+            .collect();
+        if mismatches.is_empty() {
+            Ok(())
+        } else {
+            Err(mismatches.join("\n  "))
+        }
     }
 
     /// Checks the `expect-lamps:` line against the lights word at `EXIT`, sent to the DSKY or not.
@@ -838,6 +900,54 @@ mod tests {
         assert!(plan("// input: 1s 31 100000\n").is_err());
         assert!(plan("// input: 1s 9 1\n").is_err());
         assert!(plan("// input: 1s 31 1\n// expect-error: x\n").is_err());
+    }
+
+    #[test]
+    fn checks_channels() {
+        let p = plan("// expect-channel: 11 30000 20000\n// expect-channel: 14 10 0\n").unwrap();
+        assert_eq!(
+            p.channels,
+            [
+                ChannelBits {
+                    channel: 0o11,
+                    mask: 0o30000,
+                    value: 0o20000
+                },
+                ChannelBits {
+                    channel: 0o14,
+                    mask: 0o10,
+                    value: 0
+                },
+            ]
+        );
+        for bad in [
+            "// expect-channel: 11 30000\n",
+            "// expect-channel: 11 30000 40000\n",
+            "// expect-channel: 9 1 1\n",
+            "// expect-channel: 11 1 1\n// expect-error: x\n",
+        ] {
+            assert!(plan(bad).is_err(), "{bad}");
+        }
+        // The last write counts, and a channel nothing wrote reads +0.
+        let mut run = Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .collect(),
+            ..Observation::default()
+        };
+        let write = |cycle, value| crate::oracle::IoWrite {
+            cycle,
+            channel: 0o11,
+            value,
+        };
+        run.io = vec![write(10, 0o20100), write(20, 0o10100)];
+        let err = p.check_run(&run).unwrap_err();
+        assert!(err.contains("channel 011 was last written 10100"), "{err}");
+        run.io.push(write(30, 0o20000));
+        p.check_run(&run).unwrap();
     }
 
     #[test]
