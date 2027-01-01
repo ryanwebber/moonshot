@@ -905,6 +905,11 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   run `tests/agc/marks.agc`: each step between marks costs its hand count less the time taken
   out, through T3RUPT and T5RUPT and with KEYRUPT1 raised at each instruction of one pass, and
   a breakpoint at a mark logs it once.
+- `0022-no-mark-for-a-replaced-resume.patch`: an interrupt that ends the job it interrupted puts
+  its own instruction in `BRUPT` (the runtime's `RSMEND`), and its `RESUME` runs that with `Z`
+  still at the interrupted instruction. That instruction's mark no longer logs then, as if the
+  job had gone on into it. `tests/agc/resume_elsewhere.agc` raises KEYRUPT1 at each instruction
+  of a loop and sends the `RESUME` elsewhere.
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 

@@ -1,0 +1,28 @@
+yaAGC: no mark when a RESUME runs a replaced BRUPT.
+
+An interrupt can end the job it interrupted by putting its own
+instruction in BRUPT (the runtime's RSMEND puts TC OWNEND there). The
+RESUME then runs that instruction with Z still at the interrupted
+instruction, and 0019 logged that instruction's mark, as if the job had
+gone on into it. When an interrupt came at the first instruction of a
+state and ended its job, the harness saw the job start the state and
+then another job run, and failed the timing check.
+
+This logs a mark after a RESUME only if BRUPT holds the instruction at
+Z. An INDEXed marked instruction interrupted before it ran would lose
+its mark too; no mark is on one.
+
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -2574,7 +2574,10 @@
+ 
+   // moonshot: a marked instruction logs its mark as it arrives, when it begins: an interrupt
+   // taken here returns above, and a multi-MCT instruction comes here again with PendFlag set.
+-  if (MarksOn && IoLog != NULL && !State->PendFlag)
++  // A RESUME whose BRUPT an interrupt replaced (the runtime's RSMEND, ending the job it
++  // interrupted) runs that instruction instead, at Z: no marked instruction arrives then.
++  if (MarksOn && IoLog != NULL && !State->PendFlag
++      && !(State->SubstituteInstruction && Instruction != (*WhereWord & 077777)))
+     LogMark (State, ProgramCounter, CurrentBB);
+ 
+   // Add delay for multi-MCT instructions.  Works for all instructions 

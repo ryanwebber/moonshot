@@ -706,3 +706,34 @@ fn a_yaagc_exits_once_its_stdin_ends() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Patch 22: KEYRUPT1 at each instruction of `resume_elsewhere.agc`'s loop sends its RESUME to
+/// AWAY. TOP logs no mark after it, even when the interrupt came at TOP: the RESUME runs TC AWAY
+/// there, not TOP's instruction.
+#[test]
+fn a_resume_that_runs_a_replaced_brupt_logs_no_mark_at_z() {
+    let Some((toolchain, rope, mut dir)) = assemble("resume_elsewhere") else {
+        return;
+    };
+    let file = rope.path.with_file_name("marks.txt");
+    std::fs::write(&file, "TOP 0\nKEYRUPT 1\nAWAY 2\n").unwrap();
+    let yaagc = YaAgc::new(toolchain);
+    let mut seen = std::collections::BTreeSet::new();
+    for cycle in 40..46 {
+        let script = Script::to_exit()
+            .at(When::Cycle(cycle), Action::Inject { channel: 0o15, value: 1 })
+            .marked(harness::Marks {
+                file: file.clone(),
+                word: Some("SEEN".to_string()),
+            });
+        let observation = yaagc
+            .run(&rope, &script)
+            .unwrap_or_else(|e| panic!("{e:#}\n({})", dir.keep().display()));
+        let marks: Vec<_> = observation.marks.iter().map(|mark| mark.index).collect();
+        let keyrupt = marks.iter().position(|&index| index == 1).expect("KEYRUPT1 ran");
+        assert_eq!(&marks[keyrupt..], [1, 2], "KEYRUPT1 at {cycle}: {marks:?}");
+        seen.insert(observation.marks.last().unwrap().word);
+    }
+    // The interrupt came at both of the loop's instructions, TOP among them.
+    assert_eq!(seen.len(), 2, "{seen:?}");
+}

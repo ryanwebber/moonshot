@@ -1,0 +1,70 @@
+# A RESUME that runs a replaced BRUPT (patch 0022): TOP loops until KEYRUPT1, which keeps ZRUPT
+# in SEEN and puts TC AWAY in BRUPT, so its RESUME goes to AWAY and not back into the loop.
+ZRUPT		=	15
+BRUPT		=	17
+NEWJOB		=	67
+		SETLOC	68
+SEEN		ERASE
+
+		SETLOC	4000
+GOJAM		INHINT		# 4000, then one vector of four words per interrupt
+		TCF	START
+		NOOP
+		NOOP
+		RESUME		# T6RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# T5RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# T3RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# T4RUPT
+		NOOP
+		NOOP
+		NOOP
+KEYRUPT		TCF	KEYH	# KEYRUPT1
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# KEYRUPT2
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# UPRUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# DOWNRUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# RADARUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# RUPT10
+		NOOP
+		NOOP
+		NOOP
+
+START		RELINT
+TOP		CA	ONE
+		TCF	TOP
+
+KEYH		CA	ZRUPT
+		TS	SEEN
+		CAF	TCAWAY
+		TS	BRUPT
+		RESUME
+
+AWAY		CA	NEWJOB
+EXIT		CA	NEWJOB
+		TCF	EXIT
+
+ONE		OCT	1
+TCAWAY		TC	AWAY
