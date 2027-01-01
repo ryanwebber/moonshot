@@ -16,7 +16,7 @@
 // for overflow, so the compiler refuses code that would push past them (E0923). The product
 // and the quotient below push nothing:
 //
-//     Interpreter: 2 regions, deepest push-down 0 of 34 words (examples/fixed_point.moon:62:18 in main)
+//     Interpreter: 2 regions, deepest push-down 0 of 34 words (examples/fixed_point.moon:68:18 in main)
 
 type Altitude = dp<B24, m>;     // two words, SCALED AT B24: +-16,777 km in steps of 1/16 m
 type Rate     = sp<B9, m/s>;    // one word, SCALED AT B9: +-512 m/s in steps of 1/32 m/s
@@ -54,6 +54,12 @@ state main () {
     // 1210 m / 23.25 m/s is 52.04 s, and a quotient drops its bits towards zero.
     if t_go != 52.0s {
         alarm(0o1);
+    }
+    // Into a dp the same quotient keeps 14 more bits: two DVs, the second dividing the
+    // first's remainder. It is still truncated toward zero, 52.04296875 s of 52.0430107...
+    let t_fine: dp<B14, s> = h1 / -hdot1;
+    if t_fine != 52.04296875s {
+        alarm(0o4);
     }
     // A dp times a dp is too long for basic code: it runs on the interpreter, Luminary's DMP,
     // which keeps the top two words of the product, truncated toward zero. A job that does this

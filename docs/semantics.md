@@ -332,7 +332,7 @@ S and D below stand for single and double precision. "Basic" means ordinary AGC 
 | S `*` S | `dp<B(a+b)>`; units multiply | `MP`, which gives the double-length product. Basic. |
 | D `*` S | `dp<B(a+b)>` | two `MP`s and an add, through a small runtime routine. Basic. |
 | D `*` D | `dp<B(a+b)>` | `DMP`. Interp. |
-| S `/` S, D `/` S | `sp`; units divide. The scale comes from context (below). | `DV` divides a double-length dividend in A and L by a single-length divisor, giving a single-length quotient. Basic. |
+| S `/` S, D `/` S | `sp`, or `dp` where a `dp` goes (`let q: dp<B28> = x / y`, `(x / y) as Seconds` of a `dp` type); units divide. The scale comes from context (below). A `dp` quotient is the exact one truncated toward zero. | `DV` divides a double-length dividend in A and L by a single-length divisor, giving a single-length quotient and its remainder in L; a `dp` quotient is two `DV`s, the second dividing the first's remainder and the dividend's next word. Basic, so it runs anywhere. |
 | S `/` D, D `/` D | `dp`, scaled the same way: within a few units of its last bit of the exact quotient (`agc::interp::DDV_ERROR`) | `DDV`. Interp. |
 | `-a`, `abs(a)` | the same type | `CS`, or `CCS`-based. Can't overflow. Basic. |
 | `a < b` and the other comparisons | `bool`. The operands must have the same unit. `−0` and `+0` compare equal. | basic |
@@ -2095,10 +2095,7 @@ sub noun(number: $dsky::NounNumber) -> bool {
     }
     $dsky::set(register: 1, value: None);
     match altitude_rate {
-        Some(v) => {
-            let tenths = v * 10 / CLICK;    // B13: a quotient straight into Digits would be sp<B28>
-            $dsky::set(register: 2, value: Some(saturate(tenths as $dsky::Digits)));
-        }
+        Some(v) => { $dsky::set(register: 2, value: Some(saturate((v * 10 / CLICK) as $dsky::Digits))); }
         None => { $dsky::set(register: 2, value: None); }
     }
     $dsky::set(register: 3, value: None);

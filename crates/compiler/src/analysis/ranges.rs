@@ -671,9 +671,8 @@ impl<'a> Analysis<'a> {
                 let negative = Interval::new(divisor.lo, divisor.hi.min(-1));
                 let positive = Interval::new(divisor.lo.max(1), divisor.hi);
                 let ideal = Interval::of([negative, positive].into_iter().flatten().flat_map(|part| {
-                    corners(dividend, part).map(|(a, b)| {
-                        exact_quotient(fixed(l_ty, a), fixed(r_ty, b), quotient.scale).expect("the divisor isn't zero")
-                    })
+                    corners(dividend, part)
+                        .map(|(a, b)| exact_quotient(fixed(l_ty, a), fixed(r_ty, b), quotient).expect("the divisor isn't zero"))
                 }));
                 let mut result = match ideal {
                     Some(ideal) => {

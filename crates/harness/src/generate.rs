@@ -62,8 +62,8 @@ pub enum Expr {
     Sub(Box<Expr>, Box<Expr>, Overflow),
     /// `a * b`: with `b` single precision, basic code; with both double, the interpreter's `DMP`.
     Mul(Box<Expr>, Box<Expr>),
-    /// `(a / b) as T`: `T` is an `sp` at `scale` for an `sp` `b` (basic code's `DV`) and a `dp`
-    /// for a `dp` one (the interpreter's `DDV`), as `quotient` says.
+    /// `(a / b) as T`: for an `sp` `b`, `T` is an `sp` (basic code's `DV`) or a `dp` (two `DV`s);
+    /// for a `dp` one it is a `dp` (the interpreter's `DDV`).
     Div {
         dividend: Box<Expr>,
         divisor: Box<Expr>,
@@ -138,10 +138,10 @@ impl Expr {
             } => {
                 let a = dividend.eval(vars, faults);
                 let b = divisor.eval(vars, faults);
-                let scale = quotient.scale;
-                let substitute = Fixed::saturating_div(a, b, scale);
+                let into = *quotient;
+                let substitute = Fixed::saturating_div(a, b, into);
                 match guard {
-                    Guard::Checked => checked(faults, Fixed::checked_div(a, b, scale), substitute),
+                    Guard::Checked => checked(faults, Fixed::checked_div(a, b, into), substitute),
                     Guard::Saturate => substitute,
                 }
             }
@@ -612,7 +612,8 @@ impl Generator<'_> {
     }
 
     /// A division into a scale that, three times in four, holds the quotient. Its divisor is a
-    /// `dp` half the time when the quotient may be one (`DDV`).
+    /// `dp` half the time when the quotient may be one (`DDV`), and by an `sp` the quotient is a
+    /// `dp` half the time.
     fn div(&mut self, depth: u32, sp: bool) -> Expr {
         let dividend = self.expr(depth, false);
         let divisor = if sp || self.rng.one_in(2) {
@@ -635,10 +636,13 @@ impl Generator<'_> {
             (Some(ea), Some(eb)) => ea - eb + self.rng.range(-3, 0) as i32,
             _ => i32::from(Scale::quotient(self.ty(&dividend).scale, self.ty(&divisor).scale).exponent()),
         };
+        let scale = Scale::new(scale.clamp(-14, 28) as i16);
+        // By an `sp`, where a `dp` may go, half the quotients are `dp`s.
+        let double = b.ty().precision == Precision::Double || (!sp && self.rng.one_in(2));
         Expr::Div {
             dividend: Box::new(dividend),
             divisor: Box::new(divisor),
-            quotient: agc::arith::fixed::quotient_ty(b, Scale::new(scale.clamp(-14, 28) as i16)),
+            quotient: if double { Ty::dp(scale) } else { Ty::sp(scale) },
             guard: self.guard(),
         }
     }
@@ -839,7 +843,7 @@ mod tests {
     /// comparison comes out both ways, and some compare equal values.
     #[test]
     fn programs_cover_the_arithmetic() {
-        let mut kinds = [0usize; 11];
+        let mut kinds = [0usize; 12];
         let mut faults = [0usize; 4];
         // For each comparison, how often it fails and holds; how many compare equal values, and
         // how many an `sp` with a `dp`.
@@ -847,7 +851,7 @@ mod tests {
         let (mut equal, mut mixed) = (0, 0);
         let mut passing = 0;
         let mut total = 0;
-        for seed in 0..200 {
+        for seed in 0..300 {
             let program = Program::generate(seed, Shape::default());
             let is_dp = |e: &Expr| e.evaluate(program.vars()).value.ty().precision == Precision::Double;
             for case in &program.cases {
@@ -882,7 +886,7 @@ mod tests {
         assert!((0.5..0.9).contains(&share), "{passing} of {total} pass");
     }
 
-    fn count_kinds(e: &Expr, kinds: &mut [usize; 11], is_dp: &impl Fn(&Expr) -> bool) {
+    fn count_kinds(e: &Expr, kinds: &mut [usize; 12], is_dp: &impl Fn(&Expr) -> bool) {
         let (kind, children): (usize, Vec<&Expr>) = match e {
             Expr::Var(_) => (0, vec![]),
             Expr::Neg(a) => (1, vec![a]),
@@ -892,6 +896,12 @@ mod tests {
             Expr::Mul(a, b) if is_dp(b) => (9, vec![a, b]),
             Expr::Mul(a, b) => (5, vec![a, b]),
             Expr::Div { dividend, divisor, .. } if is_dp(divisor) => (10, vec![dividend, divisor]),
+            Expr::Div {
+                dividend,
+                divisor,
+                quotient,
+                ..
+            } if quotient.precision == Precision::Double => (11, vec![dividend, divisor]),
             Expr::Div { dividend, divisor, .. } => (6, vec![dividend, divisor]),
             Expr::Convert(a, ..) => (7, vec![a]),
             Expr::Clamp { value, lo, hi } => (8, vec![value, lo, hi]),

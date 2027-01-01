@@ -15,8 +15,8 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
 [docs/semantics.md](../docs/semantics.md) is the language's design; section 15 says what's built.
 
 - [fixed_point.moon](fixed_point.moon): `sp` and `dp`, scales in the type ("SCALED AT B9"), and
-  what products and quotients become, with `dp * dp` and `dp / dp` on the interpreter and its
-  push-down depth in the build report.
+  what products and quotients become (a quotient by an `sp` into a `dp` is two `DV`s), with
+  `dp * dp` and `dp / dp` on the interpreter and its push-down depth in the build report.
 - [units.moon](units.moon): units on types and literals, how they combine, and `as` to drop,
   attach or convert one (cs to s).
 - [literals.moon](literals.moon): exact literals, `~` to accept rounding, octal alarm codes.

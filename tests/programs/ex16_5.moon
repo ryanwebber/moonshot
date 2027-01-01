@@ -62,10 +62,7 @@ sub noun(number: $dsky::NounNumber) -> bool {
     }
     $dsky::set(register: 1, value: None);
     match altitude_rate {
-        Some(v) => {
-            let tenths = v * 10 / CLICK;    // B13: a quotient straight into Digits would be sp<B28>
-            $dsky::set(register: 2, value: Some(saturate(tenths as $dsky::Digits)));
-        }
+        Some(v) => { $dsky::set(register: 2, value: Some(saturate((v * 10 / CLICK) as $dsky::Digits))); }
         None => { $dsky::set(register: 2, value: None); }
     }
     $dsky::set(register: 3, value: None);

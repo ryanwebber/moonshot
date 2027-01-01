@@ -1743,8 +1743,11 @@ impl BodyVerifier<'_> {
             Rvalue::Div { l, r, .. } => {
                 self.num(l)?;
                 let precision = self.num(r)?.precision;
-                if want.num().is_none_or(|t| t.precision != precision) {
-                    return Err(format!("the quotient into {dst} isn't its divisor's precision"));
+                if want
+                    .num()
+                    .is_none_or(|t| precision == Precision::Double && t.precision != precision)
+                {
+                    return Err(format!("the quotient into {dst} isn't a number, or is an sp by a dp"));
                 }
             }
             Rvalue::Convert { value, guard } => {

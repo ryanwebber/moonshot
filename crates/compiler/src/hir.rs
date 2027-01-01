@@ -2278,8 +2278,9 @@ impl Verifier<'_> {
                 let (_, vector) = lanes(lhs)?;
                 let divisor = num(rhs)?;
                 let (quotient, vq) = lanes(e)?;
-                // A quotient has its divisor's precision.
-                if divisor.precision != quotient.precision || vq != vector {
+                // A quotient by a `dp` is a `dp`; one by an `sp` may be either, but a `vec`'s has its divisor's.
+                let sp_of_dp = divisor.precision == Precision::Double && quotient.precision == Precision::Single;
+                if sp_of_dp || (vector && divisor.precision != quotient.precision) || vq != vector {
                     return Err("`/` has the wrong types".to_string());
                 }
                 both(lhs, rhs)

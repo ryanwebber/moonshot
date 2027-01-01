@@ -1000,11 +1000,12 @@ struct Lowerer<'a> {
     tables: Vec<Item>,
 }
 
-/// The scratch words a division uses: the dividend's two, then the divisor's, then
-/// the divisor's magnitude less one, for the guard.
+/// The scratch words a division uses: the dividend's two, then the divisor's, then the divisor's
+/// magnitude less one, for the guard, then for a `dp` quotient by an `sp` the dividend's third word.
 const DIVIDEND: u8 = 0;
 const DIVISOR: u8 = 2;
 const BOUND: u8 = 3;
+const THIRD: u8 = 4;
 
 /// The tests before a `DV` that range analysis proved can't fail.
 #[derive(Clone, Copy)]
@@ -2414,8 +2415,9 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// `l / r` to an `sp` at `quotient`'s scale. `DV` divides two words by one, so the dividend
-    /// goes to the `dp` scale that makes the quotient's: `B(q + b)` over a divisor at `Bb`.
+    /// `l / r` by an `sp`, to an `sp` or a `dp` at `quotient`'s scale. `DV` divides two words by
+    /// one, so the dividend goes to the `dp` scale that makes the quotient's: `B(q + b)` over a
+    /// divisor at `Bb`. A `dp` quotient divides again for its lower word ([`Self::quotient_words`]).
     ///
     /// `DV` gives nonsense for a divisor of ±0 or a quotient that doesn't fit, so both are tested
     /// first, and a quotient that wouldn't fit saturates with `guard`. With agreeing words, the
@@ -2439,9 +2441,10 @@ impl<'a> Lowerer<'a> {
             return self.div_interpreted(l, r, quotient, guard, proven, dst, span);
         }
         let done = self.local();
+        let double = quotient.precision == Precision::Double;
         // `DV` takes its divisor from erasable. `bound` is |divisor| − 1, when it's tested.
         let (divisor, bound) = match r {
-            mir::Operand::Const(Const::Num(d)) if d.is_zero() => return self.by_zero(l, guard, dst, false, span),
+            mir::Operand::Const(Const::Num(d)) if d.is_zero() => return self.by_zero(l, guard, dst, double, span),
             mir::Operand::Const(Const::Num(d)) => {
                 let scratch = self.scratch(DIVISOR, DIVISOR + 1);
                 self.load(r, span);
@@ -2477,7 +2480,7 @@ impl<'a> Lowerer<'a> {
                         self.emit(Op::Tcf, Operand::Label(zero), span);
                         self.emit(Op::Tcf, Operand::Label(nonzero), span);
                         self.place(zero);
-                        self.by_zero(l, guard, dst, false, span);
+                        self.by_zero(l, guard, dst, double, span);
                         self.emit(Op::Tcf, Operand::Label(done), span);
                     }
                     self.place(nonzero);
@@ -2497,13 +2500,14 @@ impl<'a> Lowerer<'a> {
         // A quotient proved to fit shifts no bits out of the dividend.
         let shifted_out = (bound.is_some() && narrows(self.num(l), dividend_ty)).then(|| self.local());
         self.convert(l, dividend_ty, &dividend, shifted_out, span);
+        let third = double.then(|| self.third_word(l, dividend_ty, span));
         // `DV` needs words that agree, and so does the guard. An upper word of +0 under a
         // negative lower one counts: see yaAGC's quirk in the channel notes.
         self.emit(Op::Dca, dividend.clone(), span);
         self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
         let Some(bound) = bound else {
-            self.emit(Op::Dv, divisor, span);
-            self.emit(Op::Xch, dst.clone(), span);
+            self.emit(Op::Dv, divisor.clone(), span);
+            self.quotient_words(&divisor, third, dst, span);
             return self.place(done);
         };
         self.emit(Op::Dxch, dividend.clone(), span);
@@ -2523,7 +2527,7 @@ impl<'a> Lowerer<'a> {
         self.place(fits);
         self.emit(Op::Dca, dividend.clone(), span);
         self.emit(Op::Dv, divisor.clone(), span);
-        self.emit(Op::Xch, dst.clone(), span);
+        self.quotient_words(&divisor, third, dst, span);
         self.emit(Op::Tcf, Operand::Label(done), span);
 
         // Too large: the quotient's sign is the product's of the upper word (or the bits shifted
@@ -2534,8 +2538,67 @@ impl<'a> Lowerer<'a> {
             self.place(shifted_out);
         }
         self.emit(Op::Mp, divisor, span);
-        self.limit(guard, Check::Quotient, dst, false, span);
+        self.limit(guard, Check::Quotient, dst, double, span);
         self.place(done);
+    }
+
+    /// After `DV`, the quotient in A and the remainder in L, into `dst`. For an `sp` (`third`
+    /// `None`), A. For a `dp`, A is its upper word, and its lower word is the remainder and the
+    /// dividend's third word (`Some(None)` for +0) divided again: the remainder is smaller than
+    /// the divisor, so that `DV` always fits, and the two truncations make the exact quotient's.
+    fn quotient_words(&mut self, divisor: &Operand, third: Option<Option<Operand>>, dst: &Operand, span: Span) {
+        self.emit(Op::Xch, dst.clone(), span);
+        let Some(third) = third else { return };
+        match third {
+            Some(third) => {
+                self.emit(Op::Lxch, third.clone(), span);
+                self.emit(Op::Cae, third, span);
+            }
+            None => {
+                let zero = self.zero();
+                self.emit(Op::Caf, zero, span);
+                self.emit(Op::Xch, Operand::L, span);
+            }
+        }
+        // The remainder has the dividend's sign, and so has the third word, but either may be a
+        // zero of the other sign.
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
+        self.emit(Op::Dv, divisor.clone(), span);
+        self.emit(Op::Xch, at(dst, 1), span);
+        // A zero upper word may have the other sign than the lower: as memory holds a `dp`.
+        self.emit(Op::Dca, dst.clone(), span);
+        self.emit(Op::Tc, Operand::Runtime(Symbol::Agree), span);
+        self.emit(Op::Dxch, dst.clone(), span);
+    }
+
+    /// The third word of `value` as a triple-length dividend at `into` (a `dp` scale), the bits
+    /// below `into`'s two words, in scratch; `None` when it has none there (it's +0). A `dp`
+    /// shifted right by `s` of 1 to 13 leaves the lower word's low bits in L after `MP`; by 14,
+    /// they're the lower word; past 14 the upper word is zero, and the value at `into` less 14
+    /// is the other two.
+    fn third_word(&mut self, value: &mir::Operand, into: arith::Ty, span: Span) -> Option<Operand> {
+        let from = self.num(value);
+        let shift = i32::from(into.scale.exponent()) - i32::from(from.scale.exponent());
+        let double = from.precision == Precision::Double;
+        if shift <= 0 || (!double && shift <= 14) {
+            return None;
+        }
+        let third = self.scratch(THIRD, THIRD + 2);
+        if shift > 14 {
+            let lower = arith::Ty::dp(Scale::new(into.scale.exponent() - 14));
+            self.convert(value, lower, &third, None, span);
+            return Some(at(&third, 1));
+        }
+        let lo = self.word(value, 1);
+        self.load_word(lo, span);
+        if shift == 14 {
+            self.emit(Op::Xch, third.clone(), span);
+        } else {
+            let k = self.power_of_two(14 - shift);
+            self.emit(Op::Mp, k, span);
+            self.emit(Op::Lxch, third.clone(), span);
+        }
+        Some(third)
     }
 
     /// `l / r` by a `dp`, to a `dp` at `quotient`'s scale, on the interpreter: `DLOAD` the

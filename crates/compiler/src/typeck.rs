@@ -1786,7 +1786,8 @@ impl Checker<'_> {
     }
 
     /// `a / b`: at the scale of what the quotient goes into, or B(a−b) (semantics 3.1); an `sp`,
-    /// or a `dp` for a `dp` divisor. A `vec<sp>` divided by an `sp` divides each component.
+    /// or a `dp` for a `dp` divisor or where a `dp` goes. A `vec<sp>` divided by an `sp` divides
+    /// each component.
     fn quotient(&mut self, lhs: Expr, rhs: Expr, guard: Guard, span: Span, hint: Hint) -> Expr {
         let lhs = self.value(lhs, Hint::Factor);
         let rhs = self.value(rhs, Hint::Factor);
@@ -1822,18 +1823,15 @@ impl Checker<'_> {
             return error_expr(reported, span);
         };
         let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
+        // A scalar quotient that goes into a `dp` is one, by an `sp` too: an `sp` at a `dp`'s
+        // scale would keep only its upper word.
+        let precision = match hint {
+            Hint::Num(ty) if !va && ty.repr.precision == Precision::Double => Precision::Double,
+            _ => b.repr.precision,
+        };
         Expr {
             kind: ExprKind::Div { lhs, rhs, guard },
-            ty: self.lanes_ty(
-                Num::new(
-                    arith::Ty {
-                        precision: b.repr.precision,
-                        scale,
-                    },
-                    unit,
-                ),
-                va,
-            ),
+            ty: self.lanes_ty(Num::new(arith::Ty { precision, scale }, unit), va),
             span,
         }
     }
