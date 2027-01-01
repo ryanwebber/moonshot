@@ -1,0 +1,10 @@
+error[E1003]: job CHECK's starts have no rate the compiler can bound, so it needs a `period:`
+  --> tests/programs/err_request_cycle_task.moon:11:1
+   |
+11 | job CHECK(priority: 10) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ no `period:`
+   |
+   = note: what starts it is in a cycle of requests, or never sleeps
+   = help: declare `period:`, the least time between two of its starts
+
+error: could not compile: 1 error

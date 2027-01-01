@@ -61,9 +61,9 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   program whose job shuts the engine down and selects `P00`; jobs of programs that never run
   together sharing erasable, and the build report's words by program.
 - [load.moon](load.moon): is there time? A task's `@budget`, a job's `period:` and `deadline:`, a
-  program's `load_limit` and `background`, the Rupt Lock and Night Watchman checks, and the build
-  report's load, response times and alarm margins, with why a response bound is far longer than
-  the job's own work.
+  program's `load_limit` and `background`, the Rupt Lock, Night Watchman and select-storm
+  checks, and the build report's load, response times and alarm margins, with why a response
+  bound is far longer than the job's own work.
 - [banks.moon](banks.moon): fixed memory: how the compiler places code in banks, far gotos and
   calls between them, the build report's words by bank, and erasable: states' workspaces
   overlaid, and what that saves.

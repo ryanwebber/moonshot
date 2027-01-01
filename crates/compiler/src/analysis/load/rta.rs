@@ -240,6 +240,9 @@ impl Check<'_> {
             last_sets.fill(None);
             state.steps.fill(STEPS);
         }
+        if settled {
+            self.storms(interface, &state, sets);
+        }
         let alarms = self.alarms(interface, settled.then_some(&state), sets, &last_sets);
         let of: Vec<Response> = items
             .iter()
@@ -265,7 +268,80 @@ impl Check<'_> {
         }
     }
 
-    /// E1007 or E1008 for a response over its limit or with no bound.
+    /// E1005 for a task that can select again before a select's walk ends (load.md 5.5): a select
+    /// that lands mid-walk refills it, so selects coming faster than walks would keep `CHANJOB`
+    /// from ever dispatching. A walk is its steps and the interrupt-level work that comes while
+    /// they run. Only a task can select mid-walk: no job runs until the walk ends. A walk with no
+    /// bound is the busy period's E1006.
+    fn storms(&mut self, interface: &Interface, state: &State, sets: &[(Vec<usize>, u16)]) {
+        let nj = self.lir.jobs.len();
+        let steps = 3 * self.timing.walk.get();
+        for t in 0..self.lir.tasks.len() {
+            if self.burst(&self.roots.task_reached(t).bodies, |m| m.select) == 0 {
+                continue;
+            }
+            let mut with: Vec<usize> = sets
+                .iter()
+                .filter(|(s, _)| s.contains(&(nj + t)))
+                .flat_map(|(s, _)| s.iter().copied())
+                .collect();
+            if with.is_empty() {
+                with = (0..nj + self.lir.tasks.len()).collect();
+            }
+            with.sort_unstable();
+            with.dedup();
+            let walk = solve(steps, LIMIT, |w| {
+                Some(steps + self.interrupt_work(interface, state, &with, None, w)?)
+            });
+            let Bound::Met(walk) = walk else { continue };
+            let Some(runs) = self.storm_runs(t, walk, state, &mut Vec::new()) else {
+                continue;
+            };
+            if runs < 2 {
+                continue;
+            }
+            let task = &self.hir.tasks[self.roots.tasks[t]];
+            let d = Diagnostic::error(
+                Code::NeverSleeps,
+                format!(
+                    "task {} can select again before its select's walk ends: it can run {runs} times in a walk of {} mct",
+                    self.interner.get(self.lir.tasks[t].name),
+                    walk.div_ceil(3)
+                ),
+                task.span,
+                "it selects",
+            )
+            .with_note("a select mid-walk starts the walk again, so no job would run")
+            .with_help("run it less often, or select from a job");
+            self.findings.push(d);
+        }
+    }
+
+    /// Task `t`'s runs in a walk of `w` that interrupts alone can bring: its grid's, and one for
+    /// each arm by a task. A job's arm can't come in a walk, as no job runs, so an arm made before
+    /// it adds at most one select, which ends. `None` where tasks arm each other round.
+    fn storm_runs(&self, t: usize, w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
+        if path.contains(&t) {
+            return None;
+        }
+        path.push(t);
+        let nj = self.lir.jobs.len();
+        let task = self.roots.tasks[t];
+        let every = self.lir.tasks[t].every;
+        let mut sum = every.map_or(0, |e| w.div_ceil(u64::from(e) * CS));
+        for r in 0..self.lir.tasks.len() {
+            if r == t && every.is_some() {
+                continue;
+            }
+            let arms = self.burst(&self.roots.task_reached(r).bodies, |m| m.arms.contains(&task) || m.any_arm);
+            if arms > 0 {
+                sum += self.storm_runs(r, w + state.resp[nj + r]?, state, path)?;
+            }
+        }
+        path.pop();
+        Some(sum)
+    }
+
     /// E1007 and E1008 for each response over its limit or with no bound.
     pub(super) fn misses(&mut self, responses: &Responses) {
         for r in &responses.of {
@@ -552,8 +628,14 @@ impl Check<'_> {
 
     /// Job `j`'s wakes in a window of `w` (see the module's doc).
     fn wakes_in(&self, j: usize, w: u64, state: &State) -> Option<u64> {
+        self.wakes_on(j, w, state, &mut Vec::new())
+    }
+
+    /// [`Self::wakes_in`] on `path`: the roots whose requests are being counted, jobs by index
+    /// and tasks after them. A root on it requests itself round, which has no bound.
+    fn wakes_on(&self, j: usize, w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
         let busy = state.busy[j]?;
-        let starts = self.starts_in(j, w, state, &mut Vec::new())?;
+        let starts = self.starts_in(j, w, state, path)?;
         let cycle = match self.gaps[j] {
             Some(g) => starts + (w + busy).div_ceil(u64::from(g) * CS),
             None => 0,
@@ -598,7 +680,7 @@ impl Check<'_> {
             sum += if r < nj {
                 self.committed_in(r, burst, window, state, path)?
             } else {
-                u64::from(burst.0) * self.runs_in(r - nj, window, state)?
+                u64::from(burst.0) * self.runs_on(r - nj, window, state, path)?
             };
         }
         path.pop();
@@ -613,7 +695,7 @@ impl Check<'_> {
             return None;
         }
         let starts = self.starts_in(r, w, state, path)?;
-        let wakes = if on > 0 { self.wakes_in(r, w, state)? } else { 0 };
+        let wakes = if on > 0 { self.wakes_on(r, w, state, path)? } else { 0 };
         Some(u64::from(on) * (starts + wakes) + u64::from(off) * starts)
     }
 
@@ -623,11 +705,11 @@ impl Check<'_> {
     }
 
     fn runs_on(&self, t: usize, w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
-        if path.contains(&t) {
+        let nj = self.lir.jobs.len();
+        if path.contains(&(nj + t)) {
             return None;
         }
-        path.push(t);
-        let nj = self.lir.jobs.len();
+        path.push(nj + t);
         let task = self.roots.tasks[t];
         let every = self.lir.tasks[t].every;
         let makes = |m: &super::Makes| m.arms.contains(&task) || m.any_arm;
@@ -647,7 +729,7 @@ impl Check<'_> {
             }
             let window = w + state.resp[r]?;
             sum += if r < nj {
-                self.committed_in(r, burst, window, state, &mut Vec::new())?
+                self.committed_in(r, burst, window, state, path)?
             } else {
                 u64::from(burst.0) * self.runs_on(r - nj, window, state, path)?
             };

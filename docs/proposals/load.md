@@ -1100,6 +1100,12 @@ E0308, beside E0306 and E0307: the block is refused.
   `err_night_watchman` test the one place a run goes long, a loop after an action (W0008).
 - **TC Trap:** the verifier's 410 mct limit isn't yet shortened by `background`. That is a later
   step, with the restart path's check 2.
+- **The select storm (5.5)** is checked only for tasks, since no job runs during a walk: a job's
+  next select needs a dispatch, which comes after the walk. A task's runs in a walk count its grid
+  and the arms of tasks, not of jobs: a job's arm made before the walk adds one select, and the
+  walk it starts ends. `walk` is the fixpoint of 5.5 over the roots of the task's programs. In
+  practice it fires near E1006: a task that selects every `g` cs makes a load of about the walk's
+  steps over `g`, so a walk over `g` is close to 100%. `err_select_storm` is the case between.
 
 ## 10. The report
 

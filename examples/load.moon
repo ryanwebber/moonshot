@@ -20,6 +20,8 @@
 //
 // The computer restarts itself when interrupts stay off too long or a job runs too long without
 // yielding (the Rupt Lock and the Night Watchman), so those are checked too, with the background.
+// A select walks every row before the next job is dispatched, so a task that selects more often
+// than a walk takes would keep every job from running (E1005).
 //
 // `moonshot report examples/load.moon` shows each program's load, line by line, the response
 // times, with the blocking from interrupts-off stretches (a task's run, a save) charged to each,

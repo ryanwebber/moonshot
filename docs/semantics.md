@@ -1628,7 +1628,8 @@ For each program, the compiler adds up:
   job's cycle counts once a release. Where the rate can't be worked out, such as a job started by
   a crew verb or a loop in `main`, the job needs `period:`, or it's an error (E1003); `main` comes
   from the prelude and can't declare one, so such a loop moves into a job that does. A job that
-  can loop without sleeping starves every job below it (E1005);
+  can loop without sleeping starves every job below it (E1005), as does a task that can select
+  again before its select's walk ends, since no job is dispatched during a walk;
 - the runtime's interrupt handlers;
 - `background`.
 
