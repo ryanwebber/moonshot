@@ -17,3 +17,9 @@ anyhow = "1.0.105"
 lalrpop = "0.23.2"
 lalrpop-util = { version = "0.23.2", features = ["lexer"] }
 indoc = "2.0.9"
+
+[profile.dev.package.harness]
+opt-level = 2
+
+[profile.dev.package.moonshot]
+opt-level = 2

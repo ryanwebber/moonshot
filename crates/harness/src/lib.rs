@@ -21,9 +21,13 @@ pub use oracle::{Action, Mark, Marks, Observation, Oracle, Place, Script, Step, 
 pub use plan::{CompileOutcome, Diagnostic, RestartAt, Severity, TestPlan};
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use anyhow::{Context, bail};
@@ -114,6 +118,7 @@ impl Toolchain {
         Ok(Rope {
             path,
             listing,
+            symbols: Arc::default(),
             idle: oracle::Idle::default(),
         })
     }
@@ -153,6 +158,9 @@ fn locate_tool(name: &str, env: &str) -> anyhow::Result<PathBuf> {
 pub struct Rope {
     pub path: PathBuf,
     pub listing: String,
+    /// The names the listing's symbol table defines, read from it the first time they're asked
+    /// for: a sweep asks on every run.
+    symbols: Arc<OnceLock<HashSet<String>>>,
     /// yaAGCs that have run this rope and wait, reset, for the next run. Dropping the last
     /// clone of the rope stops them.
     idle: oracle::Idle,
@@ -162,16 +170,19 @@ impl Rope {
     /// Whether the listing's symbol table defines `symbol`.
     #[must_use]
     pub fn defines(&self, symbol: &str) -> bool {
-        let Some(at) = self.listing.find("Symbol Table") else {
-            return false;
-        };
-        let mut words = self.listing[at..].split_whitespace();
-        let mut last = "";
-        words.any(|word| {
-            let found = word == symbol && last.ends_with(':');
-            last = word;
-            found
-        })
+        self.symbols
+            .get_or_init(|| {
+                let Some(at) = self.listing.find("Symbol Table") else {
+                    return HashSet::new();
+                };
+                let words: Vec<&str> = self.listing[at..].split_whitespace().collect();
+                words
+                    .windows(2)
+                    .filter(|pair| pair[0].ends_with(':'))
+                    .map(|pair| pair[1].to_owned())
+                    .collect()
+            })
+            .contains(symbol)
     }
 
     /// The words of each fixed bank in use, from the listing's "Usage Table for Fixed-Memory
