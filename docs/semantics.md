@@ -30,7 +30,7 @@ Facts about Luminary's internals were checked against the source in [luminary-no
 12. [Timing, load and capacity analysis](#12-timing-load-and-capacity-analysis)
 13. [Hardware access and `@asm`](#13-hardware-access-and-asm)
 14. [Lowering summary](#14-lowering-summary)
-15. [Implementation status and order of work](#15-implementation-status-and-order-of-work)
+15. [Implementation status](#15-implementation-status)
 16. [Complete examples](#16-complete-examples)
 17. [Decisions and open questions](#17-decisions-and-open-questions)
 18. [Appendix: runtime modules used in this document](#18-appendix-runtime-modules-used-in-this-document)
@@ -1844,40 +1844,12 @@ part of a program is always visible and stays small.
 | `goto restart(alarm: c)` | `TC BAILOUT` with the code after it |
 | A cross-bank `goto` or call | `EXTEND; DCA FARSnn +k; DXCH FBANK`, a `2FCADR` of the target in the bank's table, chosen by the placement pass; a far sub returns with `DXCH FBANK` too |
 
-## 15. Implementation status and order of work
+## 15. Implementation status
 
-Today the compiler has:
-- `state` and `sub` bodies, `let`, `+`, named-argument calls and `return`;
-- `$tests::`, single-instruction `@asm`, and the type `WORD`;
-- checks for recursion, for unknown, duplicate and missing arguments, for a missing or duplicate
-  `main`, and for literal range;
-- `sp`, `dp` and `int` with scales, checked arithmetic, `clamp`, and units (section 2.2), except
-  conversions between units by a factor other than 1.
-
-It also has states with parameters, `goto`, waits, `done`, the journaled save and restarts
-(phase 3), and the scheduler runtime with several jobs and tasks: `job` and `task` declarations,
-`$core::start`, `$core::stop`, `$core::arm`, `$core::disarm` and `$task::schedule_at`, yields,
-per-root `on_error`, and module-level `var` with one writer (phase 4 steps 1 to 3),
-programs: `program` declarations, `goto $program::select`, abort programs and the abort path
-(phase 4 step 4), and code banking: placement over the banks, far gotos and calls, and resume
-tables in any bank (phase 4b).
-
-The order of work, in outline. [implementation-plan.md](implementation-plan.md) has the full plan: phases, checkpoints and testing guidelines. Each step lands with test programs (`// expect:` headers, run on yaAGC).
-
-1. **An expression IR and control flow:** comparisons, `-`, `var`, `if`, `match`, `for`, bounded
-   `while`. Every later step needs the IR.
-2. **Types and checked arithmetic:** `sp`/`dp` with scales and units, literals, conversions,
-   intrinsics, the overflow and division checks, and range analysis.
-3. **States properly:** parameters, staging, the journaled save, `goto` and its waits, `done`
-   and restart phases. The harness gains **restart tests** (section 16.6), which force a GOJAM at
-   chosen points in yaAGC and check that the program resumes correctly.
-4. **A first real measurement:** port one Luminary routine, such as the P66 rate-of-descent loop,
-   and compare its fixed-memory size and cycle count with the original on the same inputs.
-5. **The runtime:** its own scheduler and restart path, and Luminary's alarms. Then `job`, `task`,
-   `start`, `shared` with its working copies and untorn reads, and per-context workspace copies.
-6. **The interpreter:** lowering `vec`, `mat`, `D*D` and `D/D` onto Luminary's interpreter.
-7. **The DSKY:** pinball, the `DSKY` job and its hooks, V37, and flash dialogues (9.4).
-8. **Memory overlap, code banking, and the memory, timing and capacity reports.**
+Sections 1 to 14 describe the language as it's built; a part that isn't built yet says so where
+it's described, and section 17 lists what's still open.
+[implementation-plan.md](implementation-plan.md) has the phases, their checkpoints and what each
+left, and [examples/](../examples/README.md) has a tested program for each feature.
 
 ## 16. Complete examples
 

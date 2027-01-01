@@ -185,7 +185,7 @@ restarts at instructions, not cycles: every cycle inside one instruction gives t
   soak run (`while MOONSHOT_SWEEP=random cargo test restart; do :; done`).
 - **`MOONSHOT_SWEEP=full`** restarts at every instruction: the exhaustive sweep, about four times
   the runs of the sample. Run it before merging any change to the runtime (`runtime/`) or to
-  how saves, restarts, phases or waits lower, and as a soak run. It takes about a minute on
+  how saves, restarts, phases or waits lower, and as a soak run. It takes about five minutes on
   this Mac's 18 cores. CI runs it on every push, in its own Ubuntu job (`full-sweep`), beside
   the default run on Ubuntu and macOS: the default seed is fixed, so only this run reaches the
   visits the sample skips.

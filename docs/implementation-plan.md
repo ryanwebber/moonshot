@@ -1,24 +1,43 @@
-# Moonshot implementation plan (draft)
+# Moonshot implementation plan
 
 This turns the design in [semantics.md](semantics.md) into a sequence of buildable steps. Each
 phase ends in something that runs on yaAGC and a checkpoint that has to hold before the next
-phase leans on it. It replaces the short list in section 15 of the semantics doc.
-[architecture.md](architecture.md) describes the toolchain this plan builds, and how each phase
-grows it.
+phase leans on it. [architecture.md](architecture.md) describes the toolchain this plan builds,
+and how each phase grows it.
 
-## Where we start
+## Status (1 Jan 2027)
 
-The compiler is about 2,800 lines of Rust:
+Phases 0 to 9 are built, on the `toolchain` branch. Each checkpoint below is ticked with the
+test that shows it, or says what changed or what's left. Two things the plan called for were
+done differently:
+- **The runtime is Moonshot's own scheduler, not Luminary's Executive and Waitlist.** Phase 2
+  extracted them with their restart tables; phase 4 replaced them with `runtime/sched/`
+  ([runtime.md](runtime.md) section 7), and the adaptations that served them went with them.
+  Pinball, the interpreter, alarms and the interrupt handlers are still Luminary's.
+- **Phase 9 is a P66 that flies, not yet a measured comparison.** `examples/p66.moon` runs
+  Luminary's rate-of-descent law on the PIPAs and the throttle, with the DAP holding attitude,
+  flown in yaAGC against the harness's world, and `restart::p66_rod` sweeps it. The side-by-side
+  with Luminary's P66 (memory and cycles per pass) and `tests/bench/` aren't done.
+
+After phase 9 comes flying in NASSP ([nassp.md](nassp.md)). Built: P63 descent guidance
+(`examples/descent.moon`), SERVICER on the PIPAs and landing radar (`examples/servicer.moon`), the
+rest of the DAP, the DSKY for the crew, the downlist, the FDAI and the rope and scenario tools.
+Not yet: P66 from low gate to touchdown with SERVICER beside the DAP, P64's approach, and the
+flights in Orbiter.
+
+## Where we started (26 Dec 2026)
+
+The compiler was about 2,800 lines of Rust:
 - a LALRPOP grammar (`src/moonshot.lalrpop`) using LALRPOP's built-in lexer;
 - `compiler.rs`, which walks the AST and writes assembly text straight away through
-  `generator.rs`. There's no IR between them;
+  `generator.rs`. There was no IR between them;
 - one type, `WORD`, and a call graph used only to reject recursion;
 - a 126-line hand-written runtime (`src/embed.agc.in`): a GOJAM entry, a T3RUPT clock and `EXIT`;
-- a harness (`tests/programs.rs`, `src/toolchain.rs`) that assembles with yaYUL, runs yaAGC
-  under its debugger to a breakpoint at `EXIT`, and reads erasable symbols. It runs 22 programs,
+- a harness (`tests/programs.rs`, `src/toolchain.rs`) that assembled with yaYUL, ran yaAGC
+  under its debugger to a breakpoint at `EXIT`, and read erasable symbols. It ran 22 programs,
   in parallel.
 
-Almost everything in the design sits on three things that don't exist yet:
+Almost everything in the design sat on three things that didn't exist yet:
 1. **An IR.** Range analysis, effects, contexts, the one-writer checks and WCET are all analyses
    over code. They can't be done on a direct AST-to-text compiler.
 2. **Luminary's runtime.** States, jobs, tasks, restarts, alarms, the interpreter and pinball all
@@ -129,11 +148,13 @@ The facts are:
 
 ### Checkpoint A
 
-- [ ] The 22 programs pass through HIR → MIR → LIR, and the old code path is gone.
-- [ ] Every existing error has a span, and the snapshot tests show it.
-- [ ] `docs/ir.md` describes the three IRs, at about a page each, and is reviewed by a fresh
+- [x] The 22 programs pass through HIR → MIR → LIR, and the old code path is gone.
+- [x] Every existing error has a span, and the snapshot tests show it (the `.stderr` beside
+      each `tests/programs/err_*.moon`, and `crates/compiler/tests/diagnostics.rs`).
+- [x] `docs/ir.md` describes the three IRs, at about a page each, and is reviewed by a fresh
       agent and by Ryan. The IR is the decision that's most expensive to change later.
-- [ ] `luminary-notes.md` covers every item in 17.2, and the semantics doc is updated.
+      (The fresh-agent review is in; Ryan's is his at the merge.)
+- [x] `luminary-notes.md` covers every item in 17.2, and the semantics doc is updated.
 
 ---
 
@@ -172,12 +193,14 @@ specification in executable form, and it's what the tests compare against (below
 
 ### Checkpoint B
 
-- [ ] Example 16.1 compiles and runs, and its report lists exactly the checks the doc expects.
-- [ ] A differential test passes. It generates random expressions over random scales, compiles
+- [x] Example 16.1 compiles and runs, and its report lists exactly the checks the doc expects
+      (`examples/time_to_ground.moon`; `example_16_1` in `crates/compiler/tests/report.rs`).
+- [x] A differential test passes. It generates random expressions over random scales, compiles
       and runs them on yaAGC, and compares each result, or the failed check, with the Rust model.
-      Thousands of cases, in seconds.
-- [ ] Straight-line LIR has a static cycle count, and it matches the measured count exactly.
-      Branchy code is bounded by it.
+      Thousands of cases, in seconds (`crates/moonshot/tests/differential.rs`).
+- [x] Straight-line LIR has a static cycle count, and it matches the measured count exactly
+      (`straight_line_cost_matches_yaagc` and its record and vec forms). Branchy code is bounded
+      by it (Checkpoint F's timing check).
 
 ---
 
@@ -212,10 +235,17 @@ the biggest unknown in the plan.
 
 ### Checkpoint C
 
-- [ ] A hand-written assembly program with two jobs and a task survives a GOJAM at every
+- [x] A hand-written assembly program with two jobs and a task survives a GOJAM at every
       instruction in a chosen range (the restart sweep, below), with Luminary's restart tables.
-- [ ] Every adaptation has its own commit, with a test that fails on unmodified Luminary.
-- [ ] The interface format is written down and reviewed.
+      Now on the scheduler that replaced them:
+      `two_jobs_and_a_task_survive_a_gojam_at_every_instruction`
+      (`crates/harness/tests/scheduler.rs`, on `tests/runtime/jobs-sweep.agc`).
+- [x] Every adaptation has its own commit, with a test that fails on unmodified Luminary. The
+      scheduler removed the ones for `PHASCHNG`, the commit-pending check and escalation, whose
+      jobs it now does (escalation is tested in `scheduler.rs`); T5RUPT dispatch and the latched
+      discretes keep theirs in `crates/harness/tests/runtime.rs`.
+- [x] The interface format is written down and reviewed (`runtime/interface.moon`,
+      [runtime.md](runtime.md) section 5; `the_interface_matches_the_runtime` checks it).
 
 ---
 
@@ -338,11 +368,15 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 
 ### Checkpoint F
 
-- [ ] Every test that runs on yaAGC also checks measured ≤ static for every segment it reached.
-      This now runs automatically, not as a separate test.
+- [x] Every test that runs on yaAGC also checks measured ≤ static for every segment it reached.
+      This now runs automatically, not as a separate test (`moonshot::timing::check`, on every
+      run in `crates/moonshot/tests/common`).
 - [ ] The report for 16.5 shows numbers that a hand count of the generated listing agrees with.
-- [ ] A program built to overload, with an undeclared background load, fails to compile, and the
-      message says by how much.
+      Not done for 16.5: hand counts are checked only for small programs
+      (`crates/compiler/src/analysis/wcet/tests.rs`), and every run of 16.5 checks its measured
+      times against the report's.
+- [x] A program built to overload, with an undeclared background load, fails to compile, and the
+      message says by how much (`tests/programs/err_overload.moon`, E1006).
 
 ---
 
@@ -357,11 +391,15 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 
 ### Checkpoint G
 
-- [ ] The servicer example (16.4) runs with real `vec<dp>` arithmetic, and the Rust model agrees
-      with it.
-- [ ] Interpretive math in a task is a compile error, with a test that it rejects it (3.4).
-- [ ] The push-down check rejects an expression that would overflow, with a message that says
-      where to split it.
+- [x] The servicer example (16.4) runs with real `vec<dp>` arithmetic, and the Rust model agrees
+      with it. `examples/servicer.moon` navigates in `dp` vectors on the interpreter, checked
+      against the harness's world; the differential test's vector cases check the operations
+      against the model. `restart::ex16_4` is still its phase-4 form, in `sp`.
+- [x] Interpretive math in a task is a compile error, with a test that it rejects it (3.4):
+      `err_dp_times_dp_in_task` (E0921).
+- [x] The push-down check rejects an expression that would overflow, with a message that says
+      where to split it: `a_region_past_the_limit_is_refused` (E0923,
+      `crates/compiler/tests/pushdown.rs`).
 
 ---
 
@@ -436,7 +474,8 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 - Write up where Moonshot costs more and why. That's the input for the next round of
   optimisation and design.
 
-After that comes NASSP (`docs/nassp.md` says what it needs). It's a separate effort.
+After that comes flying in NASSP (`docs/nassp.md` says what it needs), in the same effort: the
+status at the top says where it stands.
 
 ---
 
@@ -486,7 +525,7 @@ commented, one topic a file and listed in `examples/README.md`, each run by `car
 - **The trusted base stays small and listed:** the runtime, the interface file, and `@asm`. Every
   addition to the runtime goes through the same review as the design.
 - **The semantics doc stays true.** When building shows the design is wrong, fix the doc in the
-  same change, and keep section 15's status current.
+  same change, and keep the status at the top of this plan current.
 - **No speculative generality.** Each phase builds what its checkpoint needs. The plan says what
   comes later, so no phase has to prepare for it.
 
@@ -503,9 +542,7 @@ expensive to undo later.
 
 ## Running it as mini2 work
 
-One effort, "Moonshot toolchain", with a task per phase, or per half-phase where a phase is big:
-- 0d and phase 2 suit one task each;
-- 0a to 0c could be one task.
-
-Each task branches from the design branch, and Ryan merges at each checkpoint. Phases 1 and 2
-can run at the same time in separate tasks. They touch different files: `src/` and `runtime/`.
+One effort, "Moonshot toolchain", with a task for each step of a phase, each mergeable in an hour
+or two; a big feature lands as several. Each task branches from `toolchain` and merges back into
+it when its tests are green; Ryan merges `toolchain` into `main`. Tasks that run at the same time
+own disjoint files.

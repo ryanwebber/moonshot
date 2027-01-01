@@ -1,9 +1,10 @@
-# Moonshot architecture (draft)
+# Moonshot architecture
 
-This is the target architecture for the whole toolchain: everything [semantics.md](semantics.md)
+This is the architecture of the whole toolchain: everything [semantics.md](semantics.md)
 designs. It also says how the architecture grows, phase by phase, through
 [implementation-plan.md](implementation-plan.md). The semantics doc says *what* the language
-means. This doc says *how the toolchain is built* to deliver it.
+means. This doc says *how the toolchain is built* to deliver it. Phases 0 to 9 of the plan are
+built; where the code differs from the shapes sketched here, [ir.md](ir.md) says so.
 
 Contents:
 1. [Goals and constraints](#1-goals-and-constraints)
@@ -97,23 +98,25 @@ crate.
 moonshot/
 ├── Cargo.toml                 workspace
 ├── crates/
-│   ├── agc/                   the AGC model: isa.rs, cost.rs, arith.rs, interp.rs
-│   ├── syntax/                lexer, LALRPOP grammar, AST, spans, source map
-│   ├── compiler/              HIR, types, MIR, analyses, LIR, layout, emit, reports
-│   ├── harness/               test plans, yaAGC driver, sweeps, keys, observations
-│   └── moonshot/              the CLI binary; thin
+│   ├── agc/                   the AGC model: isa.rs (instructions and costs), arith/, interp.rs, word.rs
+│   ├── syntax/                lexer, LALRPOP grammar, AST, spans, source map, diagnostics
+│   ├── compiler/              HIR, types, MIR, analyses, LIR, layout, emit, reports; stdlib/
+│   ├── harness/               test plans, yaAGC driver, sweeps, DSKY, downlist, world model
+│   └── moonshot/              the CLI binary; thin. Its tests run the programs and examples
 ├── runtime/
 │   ├── luminary/              extracted Luminary source, as close to the original as possible
-│   ├── adapted/               our changes, one file per adaptation
+│   ├── pinball/               Luminary's pinball (the DSKY), cut down, run in the DSKY job
+│   ├── adapted/               our changes to Luminary's code, one file per adaptation
+│   ├── sched/                 the scheduler: jobs, tasks, saves, restarts, select
 │   ├── interface.moon         what the compiler knows about each runtime routine
 │   └── erasable.agc           the runtime's erasable map
 ├── tests/
-│   ├── programs/              run tests and error tests, by area: arith/, states/, restart/ …
-│   ├── diagnostics/           .moon + .stderr snapshot pairs
-│   ├── runtime/               assembly-only tests of the runtime
-│   └── generated/             seeds and saved failing cases for the generated tests
-├── docs/                      semantics, architecture, implementation plan, testing, luminary notes
-└── scripts/                   tool installation, nightly sweeps
+│   ├── programs/              run tests and error tests (.moon with .stderr snapshots); restart/
+│   ├── runtime/               assembly-only tests of the runtime and the scheduler
+│   └── generated/             saved failing cases from the differential test
+├── examples/                  one tested program per feature
+├── docs/                      semantics, architecture, IR, runtime, testing, plan, proposals
+└── scripts/                   AGC tool installation, the Virtual AGC pin and yaAGC patches
 ```
 
 | Crate | Depends on |
@@ -121,7 +124,7 @@ moonshot/
 | `agc` | nothing |
 | `syntax` | nothing (`lalrpop-util`) |
 | `compiler` | `agc`, `syntax` |
-| `harness` | `agc` (to decode words), and the compiler only through its public `compile()` and `Output` |
+| `harness` | `agc` (to decode words); not the compiler: its tests adapt the compiler's output |
 | `moonshot` (CLI) | all of them |
 
 The harness doesn't reach into compiler internals. It sees a rope, a listing, a symbol table and
@@ -151,7 +154,7 @@ inside without touching them.
                                  │ WCET · inhibited stretches · @asm checks
                                  ▼
                               Layout     erasable allocation and overlay, bank placement,
-                                 │       restart tables, noun tables
+                                 │       job, task and resume tables, noun tables
                                  ▼
                                emit ──► program.agc + runtime ──► yaYUL ──► rope + listing
                                                                               │
@@ -194,7 +197,7 @@ These are sketches. The shapes and ownership matter; the exact fields will move.
 
 - **Arenas and typed indices**, not `Rc` graphs. `IndexVec<StateId, State>`, `IndexVec<SlotId,
   Slot>`. Ids are `u32` newtypes. Cross-references are ids, so the structures are plain data:
-  easy to dump, to compare and to test. Today's `Rc<Function>` call graph is replaced by this.
+  easy to dump, to compare and to test.
 - **Interned names**: one `Symbol(u32)` per distinct identifier, in an interner owned by the
   compilation.
 - **Spans everywhere**: `Span { file: FileId, lo: u32, hi: u32 }`. Every HIR node and every MIR
@@ -735,11 +738,10 @@ trusted. They're listed in every report, and kept small.
                               Oracle::run(rope, Script) ──► Observation ──► assertions
 ```
 
-- **`TestPlan`** comes from the header lines:
-  - `expect:`, `expect-error:` (with a location), and `expect-alarm:`;
-  - `restart-at:`, `sweep:` and `keys:`;
-  - `expect-report:` (JSON paths, e.g. `checks.remaining = 1`);
-  - `timeout:`.
+- **`TestPlan`** comes from the header lines ([testing.md](testing.md) has them all):
+  - `expect:`, `expect-error:` (with a location), `expect-alarm:` and `expect-timeout:`;
+  - `restart-at:`, `keys:`, `input:`, `pad:` and `world:`;
+  - `expect-dsky:`, `expect-lamps:`, `expect-lights:`, `expect-channel:` and `expect-world:`.
 - **`Script`** is what to do to the running machine: GOJAM at a point, keys to press, symbols to
   read, segments to time.
 - **`Oracle`** is a trait with one implementation today: yaAGC with our patches (11.4), driven
@@ -753,16 +755,16 @@ trusted. They're listed in every report, and kept small.
 | Kind | Lives in | Runs |
 |---|---|---|
 | Unit tests | each crate | every `cargo test` |
-| Run, error and report tests | `tests/programs/<area>/` | every `cargo test`, in parallel |
-| Diagnostic snapshots | `tests/diagnostics/` | every `cargo test`; `MOONSHOT_BLESS=1` rewrites them |
+| Run, error and report tests | `tests/programs/`, `examples/` | every `cargo test`, in parallel |
+| Diagnostic snapshots | a `.stderr` beside each error test | every `cargo test`; `MOONSHOT_BLESS=1` rewrites them |
 | IR snapshots | a few, for the trickiest lowerings | every `cargo test` |
 | Runtime tests (assembly only) | `tests/runtime/` | every `cargo test` |
-| Differential (model vs yaAGC, programs vs model) | generated, seeded | a small run always; a large run nightly |
-| Restart sweeps | `tests/programs/restart/`, with a `sweep:` header | a sample by address always; every instruction before merging a runtime or save change |
+| Differential (model vs yaAGC, programs vs model) | generated, seeded | a small run always; a larger one by hand (`MOONSHOT_PROGRAMS`) |
+| Restart sweeps | `tests/programs/restart/` | a sample by address always; every instruction with `MOONSHOT_SWEEP=full`, in CI and before merging a runtime or save change |
 | Verification mode | every run test, a second time | always |
-| Luminary comparison (P66) | `tests/bench/` | nightly; the numbers are kept in the report history |
+| Timing | every yaAGC run: measured against the static bounds | always |
 
-**The restart sweep.** For a program with a `sweep:` header:
+**The restart sweep.** For each program in `tests/programs/restart/`:
 1. Run it once to record every instruction it executes, with its cycle and address.
 2. Then run it again with a GOJAM at each of a sample of them: one at each address, at one of
    the times it runs there drawn with a seed made from the program's name, and the
@@ -779,8 +781,8 @@ This is the strongest test of the save protocol, and it's embarrassingly paralle
 - Every bug fixed gets the test that would have caught it.
 - Generated tests print their seed, and a failing seed is saved under `tests/generated/` as a
   fixed test.
-- CI stays under about 5 minutes. The rest runs nightly (`scripts/nightly.sh`, and a scheduled
-  workflow).
+- CI stays under about 5 minutes: fmt, clippy and the default suite on Ubuntu and macOS, and
+  `MOONSHOT_SWEEP=full` in a job of its own.
 
 ### 11.4 What yaAGC gives the harness, and the patches it needs
 
@@ -1054,20 +1056,25 @@ builds the parts it needs, in their final shape but with only the cases it needs
 Checkpoint A (the end of phase 0) is when the shapes in section 5 are fixed for real. Later
 phases add variants and fields, not new layers.
 
+Phases 0 to 9 are built ([implementation-plan.md](implementation-plan.md) has the status). Two
+rows came out differently: phase 2's Luminary Executive, Waitlist and restart tables gave way in
+phase 4 to the scheduler in `runtime/sched/` (with job, task and resume tables in layout, not
+restart tables), and phase 9's `tests/bench/` and report history aren't built.
+
 ---
 
 ## 14. Decisions to make, and when
 
 | Decision | Recommendation | Decide by |
 |---|---|---|
-| Keep LALRPOP, or write a parser by hand | Keep LALRPOP behind our own lexer. Revisit only if its error recovery gives poor messages, which phase 0's snapshots will show. | checkpoint A |
-| The IR shapes in section 5 | As sketched, written up in `docs/ir.md` and reviewed | checkpoint A |
-| How much of Luminary to extract | **Decided (Ryan, 26 Dec):** copy each piece into `runtime/` when a phase first needs it, since we will change it. Only what the design lowers onto. Never a rewrite. | phase 2 start |
-| The runtime interface format | **Reviewed by the coordinator; Ryan reviews it at checkpoint C:** `interface.moon` with `extern fn` and `extern output` (section 8, docs/runtime.md section 5) | checkpoint C |
-| An in-process AGC simulator | **Decided (Ryan, 26 Dec): not yet.** yaAGC stays the oracle, patched to run unpaced (11.4). If sweeps or generated tests are too slow with yaAGC, write a small Rust simulator behind the `Oracle` trait, using `agc`'s ISA table, and cross-check it against yaAGC on every program in the suite. The trigger is a measured number, not a guess: say, a full sweep of the phase 3 tests taking over 10 minutes. | after phase 3, on measurements |
+| Keep LALRPOP, or write a parser by hand | **Kept**, behind our own lexer. | checkpoint A |
+| The IR shapes in section 5 | **Done:** written up in `docs/ir.md` and reviewed; it lists where the code differs from section 5. | checkpoint A |
+| How much of Luminary to extract | **Decided (Ryan, 26 Dec):** copy each piece into `runtime/` when a phase first needs it, since we will change it. Only what the design lowers onto. Never a rewrite. The scheduler is the exception: written new (docs/proposals/jobs-and-scheduler.md). | phase 2 start |
+| The runtime interface format | **Done:** `interface.moon` with `extern fn` and `extern output` (section 8, docs/runtime.md section 5), checked against the runtime by a test. Reviewed by the coordinator; Ryan reviews it at the merge. | checkpoint C |
+| An in-process AGC simulator | **Decided (Ryan, 26 Dec): not yet.** yaAGC stays the oracle, patched to run unpaced (11.4). If sweeps or generated tests are too slow with yaAGC, write a small Rust simulator behind the `Oracle` trait, using `agc`'s ISA table, and cross-check it against yaAGC on every program in the suite. The trigger is a measured number, not a guess: say, a full sweep of the restart programs taking over 10 minutes. It hasn't been met: the whole full sweep takes about 5. | on measurements |
 | Our own assembler instead of yaYUL | **No.** yaYUL is the reference assembler for this code, and the runtime is written for it. | — |
-| Multi-file programs and modules | One module system with `use`, resolved in HIR; whole-program compilation always | phase 1 |
-| Report history across commits | A JSON file per bench run, kept in the repo or as a CI artifact | phase 9 |
+| Multi-file programs and modules | **Built as far as needed:** a program is one file, with the stdlib's modules (`$m::`) and, in a test build, its test side; names resolved in HIR, whole-program compilation always. No `use` of the programmer's own modules yet. | phase 1 |
+| Report history across commits | A JSON file per bench run, kept in the repo or as a CI artifact. Not built. | phase 9 |
 
 Also decided on 26 Dec:
 - The Cargo workspace and crate split (section 3) happen in phase 0.
