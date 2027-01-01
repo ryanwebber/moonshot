@@ -2115,65 +2115,77 @@ fn program(size: Size) -> (String, Vec<Span>) {
 }
 
 /// Every span of every size, measured: `None` when the tools are missing and
-/// `MOONSHOT_SKIP_AGC=1` is set.
+/// `MOONSHOT_SKIP_AGC=1` is set. The sizes run at once, a yaAGC each.
 fn measure() -> Option<BTreeMap<Size, Vec<Measured>>> {
     let toolchain = match Toolchain::locate() {
         Ok(toolchain) => toolchain,
         Err(_) if std::env::var_os(SKIP_AGC_ENV).is_some_and(|v| v == "1") => return None,
         Err(e) => panic!("{e:#}\n\nTo skip the tests that need yaAGC, set {SKIP_AGC_ENV}=1."),
     };
-    let oracle = YaAgc::new(toolchain.clone());
-    let mut all = BTreeMap::new();
-    for size in SIZES {
-        let name = format!(
-            "costs-{}-{}{}",
-            size.jobs,
-            size.tasks,
-            if size.interpreting { "-i" } else { "" }
-        );
-        let (source, spans) = program(size);
-        let mut dir = WorkDir::new(&name).unwrap();
-        let rope = toolchain
-            .assemble(&source, &dir, &name)
-            .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
-        let mut labels: Vec<&str> = vec!["CHJREL", "NOQRSM", "T4RUPT"];
-        for span in &spans {
-            labels.extend([span.from.as_str(), span.to.as_str()]);
-            labels.extend(span.parts.iter().copied());
-            labels.extend(span.after.as_deref());
-        }
-        labels.sort_unstable();
-        labels.dedup();
-        // The program's quiet() waits make it long in AGC time: past the default 10 s, the run
-        // stops short of its last spans.
-        let script = labels
-            .iter()
-            .fold(Script::to_exit().max_seconds(30.0), |script, label| script.point(*label));
-        let observation: Observation = oracle
-            .run(&rope, &script)
-            .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
-        assert!(
-            observation.exit.is_some(),
-            "{size:?}: didn't reach EXIT in {} cycles\n(files kept in {})",
-            observation.cycles,
-            dir.keep().display()
-        );
-        assert!(
-            observation.restarts.is_empty(),
-            "{size:?}: {:?}\n(files kept in {})",
-            observation.restarts,
-            dir.keep().display()
-        );
-        let measured = spans
-            .iter()
-            .map(|span| {
-                span.measure(&observation.hits)
-                    .unwrap_or_else(|| panic!("{size:?}: {span:?} never ran\n(files kept in {})", dir.keep().display()))
+    let all = std::thread::scope(|scope| {
+        let runs: Vec<_> = SIZES
+            .map(|size| {
+                let toolchain = &toolchain;
+                scope.spawn(move || (size, measure_size(toolchain, size)))
             })
+            .into_iter()
             .collect();
-        all.insert(size, measured);
-    }
+        runs.into_iter()
+            .map(|run| run.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
     Some(all)
+}
+
+/// Every span of one size, measured in one run.
+fn measure_size(toolchain: &Toolchain, size: Size) -> Vec<Measured> {
+    let oracle = YaAgc::new(toolchain.clone());
+    let name = format!(
+        "costs-{}-{}{}",
+        size.jobs,
+        size.tasks,
+        if size.interpreting { "-i" } else { "" }
+    );
+    let (source, spans) = program(size);
+    let mut dir = WorkDir::new(&name).unwrap();
+    let rope = toolchain
+        .assemble(&source, &dir, &name)
+        .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
+    let mut labels: Vec<&str> = vec!["CHJREL", "NOQRSM", "T4RUPT"];
+    for span in &spans {
+        labels.extend([span.from.as_str(), span.to.as_str()]);
+        labels.extend(span.parts.iter().copied());
+        labels.extend(span.after.as_deref());
+    }
+    labels.sort_unstable();
+    labels.dedup();
+    // The program's quiet() waits make it long in AGC time: past the default 10 s, the run
+    // stops short of its last spans.
+    let script = labels
+        .iter()
+        .fold(Script::to_exit().max_seconds(30.0), |script, label| script.point(*label));
+    let observation: Observation = oracle
+        .run(&rope, &script)
+        .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
+    assert!(
+        observation.exit.is_some(),
+        "{size:?}: didn't reach EXIT in {} cycles\n(files kept in {})",
+        observation.cycles,
+        dir.keep().display()
+    );
+    assert!(
+        observation.restarts.is_empty(),
+        "{size:?}: {:?}\n(files kept in {})",
+        observation.restarts,
+        dir.keep().display()
+    );
+    spans
+        .iter()
+        .map(|span| {
+            span.measure(&observation.hits)
+                .unwrap_or_else(|| panic!("{size:?}: {span:?} never ran\n(files kept in {})", dir.keep().display()))
+        })
+        .collect()
 }
 
 /// How a probe's declared cost follows from what it measured.
