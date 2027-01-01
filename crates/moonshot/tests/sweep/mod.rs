@@ -49,25 +49,41 @@ impl Swept {
 
 /// What a full sweep of one program may cost, in instructions swept times cycles to `EXIT`: each
 /// instruction is a run, and each run goes to `EXIT`, so the cost grows with the square of the
-/// program's length. At about 0.1 µs a cycle on a loaded Mac this is some 7 CPU-minutes for each of
-/// the three ways a program is swept; the largest program now is ex16_5, at about 3e9.
+/// program's length. At about 0.1 µs a cycle on a loaded Mac this is some 6 CPU-minutes for each
+/// layout a program is swept in; the largest now is overlay_task_in_sub, at 3.5e9, then ex16_5 at
+/// 1.6e9.
 const SWEEP_BUDGET: u64 = 4_000_000_000;
 
+/// What a sampled sweep, the default suite's, may cost in the same units: the largest now are
+/// overlay_task_in_sub, at 3.1e8, and many_states, at 2.5e8. Many programs near it would still
+/// make a slow default suite, so keep the rest well under it.
+const SAMPLE_BUDGET: u64 = 400_000_000;
+
 /// Fails when a program's full sweep would cost more than [`SWEEP_BUDGET`], which every mode
-/// checks, so that a program that grows fails the default suite too, not only a slow full sweep.
-fn check_budget(relative: &str, instructions: usize, end: u64) -> Result<(), String> {
+/// checks, so that a program that grows fails the default suite too, not only a slow full sweep,
+/// or when its sampled sweep, of `sampled` runs, would cost more than [`SAMPLE_BUDGET`].
+fn check_budget(relative: &str, instructions: usize, sampled: usize, end: u64) -> Result<(), String> {
+    let advice = "the cost grows with the square of the program's length, so shorten it (fewer \
+                  samples, longer task periods, shorter waits) or split it";
     let cost = instructions as u64 * end;
-    if cost <= SWEEP_BUDGET {
-        return Ok(());
+    if cost > SWEEP_BUDGET {
+        return Err(format!(
+            "{relative}: a full sweep would run {instructions} times to EXIT at cycle {end}, \
+             {cost:.1e} cycles against a budget of {SWEEP_BUDGET:.0e}: {advice}",
+            cost = cost as f64,
+            SWEEP_BUDGET = SWEEP_BUDGET as f64,
+        ));
     }
-    Err(format!(
-        "{relative}: a full sweep would run {instructions} times to EXIT at cycle {end}, \
-         {cost:.1e} cycles against a budget of {SWEEP_BUDGET:.0e}: the cost grows with the square \
-         of the program's length, so shorten it (fewer samples, longer task periods, shorter \
-         waits) or split it",
-        cost = cost as f64,
-        SWEEP_BUDGET = SWEEP_BUDGET as f64,
-    ))
+    let cost = sampled as u64 * end;
+    if cost > SAMPLE_BUDGET {
+        return Err(format!(
+            "{relative}: a sampled sweep would run {sampled} times to EXIT at cycle {end}, \
+             {cost:.1e} cycles against a budget of {SAMPLE_BUDGET:.0e}: {advice}",
+            cost = cost as f64,
+            SAMPLE_BUDGET = SAMPLE_BUDGET as f64,
+        ));
+    }
+    Ok(())
 }
 
 /// The restart sweep (implementation plan, Checkpoint D) of `source`, a program with a header that
@@ -158,7 +174,11 @@ pub fn sweep_program(
     let always: Vec<u64> = restart_at.iter().map(|(_, cycle)| *cycle).collect();
     let sweep = sweep::plan(sweep::Mode::from_env(name), 1..end, &clean, &always);
     eprintln!("{name}: {sweep}");
-    check_budget(relative, sweep.instructions, end)?;
+    let sampled = match sweep.mode {
+        sweep::Mode::Full => 0,
+        sweep::Mode::Sample(_) => sweep.cycles.len(),
+    };
+    check_budget(relative, sweep.instructions, sampled, end)?;
     let failures: Vec<(u64, String)> = sweep::each(&sweep.cycles, |cycle| {
         let script = script.clone().at(When::Cycle(cycle), Action::Gojam);
         let observation = oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))?;
@@ -182,7 +202,9 @@ pub fn sweep_program(
 
 #[test]
 fn a_program_past_the_sweep_budget_fails() {
-    assert!(check_budget("fits.moon", 40_000, 70_000).is_ok());
-    let e = check_budget("long.moon", 54_000, 96_000).unwrap_err();
-    assert!(e.contains("long.moon") && e.contains("budget"), "{e}");
+    assert!(check_budget("fits.moon", 30_000, 3_000, 50_000).is_ok());
+    let e = check_budget("long.moon", 54_000, 0, 96_000).unwrap_err();
+    assert!(e.contains("long.moon") && e.contains("full sweep"), "{e}");
+    let e = check_budget("looped.moon", 20_000, 8_000, 60_000).unwrap_err();
+    assert!(e.contains("looped.moon") && e.contains("sampled sweep"), "{e}");
 }

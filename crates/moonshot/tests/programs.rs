@@ -32,7 +32,10 @@ fn run_program(name: &str) {
 
 /// Checks `tests/programs/restart/<name>.moon`, a program about restarts, and sweeps it: it must
 /// survive a GOJAM at every instruction (see [`sweep::sweep_program`]), placed as it is and spread
-/// over the banks, fixed and erasable. build.rs generates one test per program there that calls this.
+/// over the banks, fixed and erasable, and, where poisoning moved the overlay, in the layout that
+/// ships. `MOONSHOT_SWEEP=full` sweeps every layout; a sampled sweep, the default suite's quick
+/// check, sweeps one, picked by the program's name so a seed replays the same one. build.rs
+/// generates one test per program there that calls this.
 fn run_restart_program(file: &str) {
     let name = format!("restart_{file}");
     check_program_in("tests/programs/restart", file, &name);
@@ -44,22 +47,22 @@ fn run_restart_program(file: &str) {
         spread_ebanks: true,
         ..sweep::poisoned()
     };
-    for (suffix, options) in [("sweep", sweep::poisoned()), ("spread-sweep", spread)] {
+    let mut layouts = vec![("sweep", sweep::poisoned()), ("spread-sweep", spread)];
+    if !poisoned_layout_ships(&relative, &source, shipped) {
+        layouts.push(("sweep-unpoisoned", shipped));
+    }
+    if harness::sweep::Mode::from_env(&name) != harness::sweep::Mode::Full {
+        let pick = file.bytes().map(usize::from).sum::<usize>() % layouts.len();
+        layouts = vec![layouts.swap_remove(pick)];
+    }
+    for (suffix, options) in layouts {
         let swept = sweep::sweep_program(&format!("{name}-{suffix}"), &relative, &source, None, options);
         if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
             swept.check().unwrap_or_else(|e| panic!("{relative} ({suffix}): {e}"));
         }
     }
-    // Where poisoning moved the overlay, the layout that ships is swept too.
-    if !poisoned_layout_ships(&relative, &source, shipped) {
-        let swept = sweep::sweep_program(&format!("{name}-sweep-unpoisoned"), &relative, &source, None, shipped);
-        if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
-            swept.check().unwrap_or_else(|e| panic!("{relative} unpoisoned: {e}"));
-        }
-    }
 }
 
-/// The options a test's header asks for: its `expect-timing:` codes as notes.
 fn header_options(relative: &str, source: &str) -> moonshot::Options {
     let plan = TestPlan::parse(&Path::new(REPO_ROOT).join(relative), source).unwrap_or_else(|e| panic!("{relative}: {e}"));
     moonshot::Options {

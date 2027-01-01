@@ -48,9 +48,11 @@ cargo test
   also swept, poisoned (`sweep::sweep_program` in `crates/moonshot/tests/sweep`): run many times from power-up to `EXIT`, each
   with a GOJAM at one instruction, it must still meet its `expect:` lines (or end in `$tests::pass`). Which instructions
   is below ([Restart sweeps](#restart-sweeps)); the GOJAM of each `restart-at:` line is always one of them, so the
-  hand-picked lines can't drift out of the sweep when codegen moves them. Each is swept twice, placed as it is
-  and spread over the banks (`--spread-banks`), so GOJAMs land in far transfers and far returns. Keep restart
-  programs short in cycles: a full sweep is a run per instruction. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
+  hand-picked lines can't drift out of the sweep when codegen moves them. `MOONSHOT_SWEEP=full` sweeps each in
+  every layout: placed as it is, spread over the banks (`--spread-banks`) so GOJAMs land in far transfers and far
+  returns, and unpoisoned where poisoning moved the overlay. A sampled sweep sweeps one layout, picked by the
+  program's name. Keep restart programs short in cycles: a full sweep is a run per instruction, each to `EXIT`, so
+  its cost grows with the square of the program's length, and a program over the sweep's budget fails. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
   `ex16_6` against a runtime without the save-pending check, and must see it fail, its own
   mid-save `restart-at:` line included (Checkpoint D).
 
@@ -91,8 +93,8 @@ cargo test
   Each program is also
   compiled twice, and the two outputs must be identical. Its runs are compiled with `--poison`
   (architecture 10): each body's entry writes `52525` over the workspace words not live there,
-  so a word the overlay shared wrongly reads as poison; under `MOONSHOT_SWEEP=full` it's run
-  unpoisoned too. `the_overlay_s_rules_each_fail_a_program_broken` compiles one restart program
+  so a word the overlay shared wrongly reads as poison; a restart program is also swept
+  unpoisoned, one of its layouts above. `the_overlay_s_rules_each_fail_a_program_broken` compiles one restart program
   per overlay rule with `Options::mutation` breaking that rule, and checks that the overlay
   verifier refuses it and that the program then fails at run time (memory.md 5). A program that runs is run a second time compiled with `--verify-analyses`
   (architecture 10) and spread over the banks, and must meet its header the same way, its

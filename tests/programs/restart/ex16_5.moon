@@ -1,8 +1,10 @@
 // Semantics 16.5 in full, as it stands in docs/semantics.md (ex16_5_is_semantics_16_5 checks that
 // it's the same code), swept with a restart at every instruction. ../ex16_5.moon runs it with the
 // crew's keys and checks N60 on the display; a restart clears pinball and blanks the display, so
-// this one has no keys, only the ROD switch: eight clicks up on channel 16 from 0.3 s, one more
-// than saturating the command takes, so a click a restart drops still saturates it. The test part
+// this one has no keys, only the ROD switch: eight clicks up on channel 16 from 0.08 s, one more
+// than saturating the command takes, so a click a restart drops still saturates it (3 cs apart: at
+// 2 cs a restart can drop two, and from 0.05 s a restart can put off ROD_GUIDANCE's start, which
+// reads the total, past the first). The test part
 // after it stands in for the landing radar and adds CHECK, in no program, which watches the
 // throttle settle where the law puts it for the 0.25 m/s error (the THRUST counter, which yaAGC
 // never counts down, at 2137 pulses) and stay there past rod_hold's next run, then stops P66's
@@ -11,22 +13,22 @@
 // that cycle: CHECK checks the first and clears both (a third can't come, as each run restarts
 // once). The load check's bound on ROD_GUIDANCE's response is over its deadline (semantics 16.5
 // says why), and CHECK's polls take P66's load over its limit.
-// input: 30cs 16 00040
-// input: 31cs 16 00000
-// input: 33cs 16 00040
-// input: 34cs 16 00000
-// input: 36cs 16 00040
-// input: 37cs 16 00000
-// input: 39cs 16 00040
-// input: 40cs 16 00000
-// input: 42cs 16 00040
-// input: 43cs 16 00000
-// input: 45cs 16 00040
-// input: 46cs 16 00000
-// input: 48cs 16 00040
-// input: 49cs 16 00000
-// input: 51cs 16 00040
-// input: 52cs 16 00000
+// input: 8cs 16 00040
+// input: 9cs 16 00000
+// input: 11cs 16 00040
+// input: 12cs 16 00000
+// input: 14cs 16 00040
+// input: 15cs 16 00000
+// input: 17cs 16 00040
+// input: 18cs 16 00000
+// input: 20cs 16 00040
+// input: 21cs 16 00000
+// input: 23cs 16 00040
+// input: 24cs 16 00000
+// input: 26cs 16 00040
+// input: 27cs 16 00000
+// input: 29cs 16 00040
+// input: 30cs 16 00000
 // expect: THRUST = 2137
 // expect-timing: E1006 E1007
 // restart-at: ROD_GUIDANCE::rod_hold.body, hit 2    # the command worked out, the thrust set
@@ -159,14 +161,14 @@ job CHECK(priority: 10) {
         goto watch(polls: 0, steady: 0);
     }
 
-    // Every 10 cs: the throttle must reach the law's thrust within 20 polls, then stay there for
-    // 3 more, 30 cs, past rod_hold's next run.
+    // Every 11 cs: the throttle must reach the law's thrust within 20 polls, then stay there for
+    // 2 more, 22 cs, past rod_hold's next run.
     state watch (polls: Polls, steady: Polls) {
         let at_law = counter() == 2137;
         if steady > 0 and not at_law {
             goto $tests::fail(code: 2);
         }
-        if steady == 3 {
+        if steady == 2 {
             goto finish;
         }
         if polls == 20 {
@@ -176,7 +178,7 @@ job CHECK(priority: 10) {
         if at_law {
             next = saturate((steady + 1) as Polls);
         }
-        goto wait(for: 10cs) then goto watch(polls: saturate((polls + 1) as Polls), steady: next);
+        goto wait(for: 11cs) then goto watch(polls: saturate((polls + 1) as Polls), steady: next);
     }
 
     state finish () {
