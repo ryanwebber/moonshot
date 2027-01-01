@@ -2,7 +2,7 @@
 //! (docs/nassp.md sections 1 and 2), so the rope a test flies here is the one that flies there.
 //!
 //! The harness runs the AGC a frame at a time, [`FRAME`] MCTs (NASSP at 60 fps), and after each
-//! one makes a single `world` exchange with yaAGC (patches 0025, 0029 and 0031):
+//! one makes a single `world` exchange with yaAGC (patches 0025, 0029, 0031 and 0033):
 //!
 //! 1. The LM moves and turns over the frame under the thrust the DECA commanded and the jets
 //!    the ATCA sampled at the end of the last one. Its gimbal angles go into CDUX, CDUY and CDUZ
@@ -68,8 +68,21 @@
 //! turns with it. The antenna starts in position 1 or 2 and moves to 2 at 2.4°/s while channel
 //! 12 bit 13 is set; clear, it stays where it is, as NASSP's with the LDG ANT switch in AUTO
 //! (the rope can't send it back to 1).
+//!
+//! The FDAI's error needles are NASSP's (`LEMcomputer::ProcessIMUCDUErrorCount`, docs/nassp.md
+//! section 2), counted in yaAGC (patch 0033) and read at each exchange: the CDU command pulses
+//! the rope sends out on 0174, 0175 and 0176 (CDUXCMD-CDUZCMD while channel 14 bits 15-13 are
+//! set) add up, axis by axis, while channel 12 bit 6 is set and bit 4 (coarse align) clear, and
+//! any change of bit 6 zeroes them. A pulse is [`NEEDLE_STEP`]; X shows the P error, Y the Q
+//! error and Z the R error, as the rope turns them ([`body_error`]). NASSP draws X as the yaw
+//! needle, Y as pitch and Z, negated, as roll, pegged past about 5 deg.
 
 use crate::oracle::CYCLES_PER_SECOND;
+
+/// An FDAI needle pulse, deg: 5 × 2^-14 rev, Luminary's NEEDLER's AK × 0.1 with AK at 180 deg.
+pub const NEEDLE_STEP: f64 = 1800.0 / 16384.0;
+/// The most pulses NEEDLER commands a needle either way.
+pub const NEEDLE_LIMIT: f64 = 384.0;
 
 /// MCTs a frame: 1/60 s, NASSP's AGC burst at 60 fps (`LEMcomputer::agcTimestep`).
 pub const FRAME: u64 = 1422;
@@ -450,6 +463,25 @@ pub fn gimbals(body: &Matrix) -> [f64; 3] {
     [outer, inner, middle]
 }
 
+/// The error of `attitude` to the gimbal angles `commanded` (rad) in body axes, P, Q and R, rad:
+/// each gimbal's error, commanded less the LM's, within half a turn, turned as Luminary's DAP
+/// turns it (`$att::to_body`): p = dx + sin z · dy, q = cos z cos x · dy + sin x · dz and
+/// r = −cos z sin x · dy + cos x · dz, at the LM's gimbal angles.
+#[must_use]
+pub fn body_error(attitude: &Matrix, commanded: [f64; 3]) -> [f64; 3] {
+    let now = gimbals(attitude);
+    let [x, _, z] = now;
+    let [dx, dy, dz] = std::array::from_fn(|i| {
+        let turn = std::f64::consts::TAU;
+        (commanded[i] - now[i] + turn / 2.0).rem_euclid(turn) - turn / 2.0
+    });
+    [
+        dx + z.sin() * dy,
+        z.cos() * x.cos() * dy + x.sin() * dz,
+        -z.cos() * x.sin() * dy + x.cos() * dz,
+    ]
+}
+
 /// A gimbal angle as its CDU's word: 2^15 a revolution, truncated, two's complement.
 #[must_use]
 pub fn cdu_word(angle: f64) -> u16 {
@@ -553,6 +585,8 @@ pub struct World {
     /// Whether the rope commands the antenna to position 2 (channel 12 bit 13), as of the last
     /// exchange.
     pub antenna_to_two: bool,
+    /// What the FDAI error needles showed at the last exchange, pulses ([`NEEDLE_STEP`]).
+    pub needles: [i32; 3],
     /// PIPA counts not yet sent: each under a pulse.
     remainder: [f64; 3],
     lm: Lm,
@@ -590,6 +624,8 @@ pub struct Frame {
     /// What the landing radar answered at the frame's end, and what it saw then.
     pub radar: Radar,
     pub lr: Lr,
+    /// What the FDAI error needles showed at the frame's end, pulses.
+    pub needles: [i32; 3],
 }
 
 /// What the landing radar sees, before it turns it into counts.
@@ -613,6 +649,8 @@ pub struct Answer {
     pub channel11: u16,
     pub channel12: u16,
     pub channel30: u16,
+    /// What the FDAI error needles show, signed CDU command pulses for X, Y and Z (0174-0176).
+    pub needles: [i32; 3],
 }
 
 impl Answer {
@@ -652,6 +690,7 @@ impl World {
                 Antenna::Two => 0.0,
             },
             antenna_to_two: false,
+            needles: [0; 3],
             remainder: [0.0; 3],
             lm: lm.clone(),
             cycle: 0,
@@ -808,6 +847,7 @@ impl World {
             let bit = |k: usize| f64::from(u8::from(answer.channel12 & TRIM_BITS[k] != 0));
             bit(n) - bit(n + 1)
         });
+        self.needles = answer.needles;
     }
 
     /// The DECA takes what THRUST drained, with channels 11 and 30 as they are now.
@@ -937,12 +977,13 @@ impl World {
             gimbal: self.gimbal,
             radar: self.radar(),
             lr: self.lr(),
+            needles: self.needles,
         }
     }
 }
 
-/// Reads yaAGC's answer to `world`: `World THRUST T ALTM A CH5 C CH6 C CH11 C CH12 C CH30 C`, counts
-/// in decimal and channels in octal.
+/// Reads yaAGC's answer to `world`: `World THRUST T ALTM A CH5 C CH6 C CH11 C CH12 C CH30 C
+/// NEEDLES X,Y,Z`, counts in decimal and channels in octal.
 pub(crate) fn parse_answer(answer: &str) -> Option<Answer> {
     let line = answer.lines().find(|line| line.starts_with("World THRUST "))?;
     let octal = |word: &str| u16::from_str_radix(word, 8).ok();
@@ -963,6 +1004,8 @@ pub(crate) fn parse_answer(answer: &str) -> Option<Answer> {
             ch12,
             "CH30",
             ch30,
+            "NEEDLES",
+            needles,
         ] => Some(Answer {
             thrust: thrust.parse().ok()?,
             channel5: octal(ch5)?,
@@ -970,6 +1013,10 @@ pub(crate) fn parse_answer(answer: &str) -> Option<Answer> {
             channel11: octal(ch11)?,
             channel12: octal(ch12)?,
             channel30: octal(ch30)?,
+            needles: {
+                let needles: Vec<i32> = needles.split(',').map(str::parse).collect::<Result<_, _>>().ok()?;
+                needles.try_into().ok()?
+            },
         }),
         _ => None,
     }
@@ -1026,7 +1073,7 @@ mod tests {
     #[test]
     fn reads_the_answer() {
         assert_eq!(
-            parse_answer("World THRUST -12 ALTM 0 CH5 00101 CH6 00002 CH11 10000 CH12 01400 CH30 37773\n"),
+            parse_answer("World THRUST -12 ALTM 0 CH5 00101 CH6 00002 CH11 10000 CH12 01400 CH30 37773 NEEDLES 5,-46,0\n"),
             Some(Answer {
                 thrust: -12,
                 channel5: 0o101,
@@ -1034,7 +1081,13 @@ mod tests {
                 channel11: 0o10000,
                 channel12: 0o1400,
                 channel30: 0o37773,
+                needles: [5, -46, 0],
             })
+        );
+        assert_eq!(
+            parse_answer("World THRUST -12 ALTM 0 CH5 00101 CH6 00002 CH11 10000 CH12 01400 CH30 37773\n"),
+            None,
+            "a stale yaAGC, without patch 0033"
         );
         assert_eq!(parse_answer("Usage: world DX,DY,DZ CX,CY,CZ\n"), None);
     }
@@ -1227,6 +1280,7 @@ mod tests {
             channel11: 0,
             channel12,
             channel30: ARMED_CHANNEL30,
+            needles: [0; 3],
         }
     }
 

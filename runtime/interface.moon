@@ -86,6 +86,26 @@ extern output $dps::set_trim(keep: int, bits: int) {
     interrupts: any, pass: { keep: A, bits: L }, latch: CHAN12,
 }
 
+// The FDAI error needles (hardware.agc, as Luminary's NEEDLER): channel 12 bit 6 cleared and set
+// (`needles_set` is SETTRIM: it keeps the bits in `keep` and sets `bits`), and read, and channel 14
+// bits 13-15 set, which drives what `$fdai::show` added to CDUXCMD-CDUZCMD out to the CDU error
+// counters. GOJAM clears channels 12 and 14, and the next `show` starts again: the channel is the
+// latch.
+extern output $fdai::needles_set(keep: int, bits: int) {
+    label: NEEDSET, cost: 11mct, contexts: [job, interrupt],
+    interrupts: any, pass: { keep: A, bits: L }, latch: CHAN12,
+}
+
+extern fn $fdai::needles_enabled() -> int {
+    label: NEEDBIT, cost: 8mct, contexts: any,
+    interrupts: any, result: A,
+}
+
+extern output $fdai::needles_go() {
+    label: NEEDGO, cost: 8mct, contexts: [job, interrupt],
+    interrupts: any, latch: CHAN12,
+}
+
 // The calling sequences lowering uses. A program can't name `$runtime::`, so none says `once`:
 // the analyses see the start, goto or done they lower, not the call.
 

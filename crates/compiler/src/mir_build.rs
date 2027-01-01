@@ -109,6 +109,7 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
                 parts
             },
             pad: g.value.is_none(),
+            stdlib: g.module != hir::ModuleId::ENTRY,
             span: g.span,
         })
         .collect();

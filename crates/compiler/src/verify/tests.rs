@@ -628,8 +628,8 @@ fn mir_a_body_has_an_entry_block() {
     });
 }
 
-/// Adds `var g0: ty = +0` to the program.
-fn add_global(m: &mut Mir, ty: TyId) {
+/// Adds a `var` of type `ty` to the program, after the stdlib's, and returns it.
+fn add_global(m: &mut Mir, ty: TyId) -> hir::GlobalId {
     let span = m.bodies[BodyId::new(MAIN)].span;
     m.globals.push(mir::Global {
         name: Symbol::new(0),
@@ -637,15 +637,16 @@ fn add_global(m: &mut Mir, ty: TyId) {
         init: Vec::new(),
         span,
         pad: false,
-    });
+        stdlib: false,
+    })
 }
 
 #[test]
 fn mir_a_var_first_value_is_of_its_parts() {
     let first = |init: Vec<(u32, mir::Const)>| {
         move |m: &mut Mir| {
-            add_global(m, TyId::INT);
-            m.globals[hir::GlobalId::new(0)].init = init;
+            let g = add_global(m, TyId::INT);
+            m.globals[g].init = init;
         }
     };
     let what = "first value has";
@@ -667,35 +668,31 @@ fn mir_a_var_first_value_is_of_its_parts() {
 
 #[test]
 fn mir_a_store_to_a_var_has_its_type() {
-    mir_breaks(Some(MAIN), "the store to global0 has the wrong type", |m| {
-        add_global(m, TyId::INT);
+    mir_breaks(Some(MAIN), "has the wrong type", |m| {
+        let g = add_global(m, TyId::INT);
         let span = m.bodies[BodyId::new(MAIN)].span;
         let value = mir::Operand::Const(mir::Const::Bool(true));
-        body(m, MAIN).blocks[mir::BlockId::new(0)].stmts.insert(
-            0,
-            Stmt::StoreGlobal {
-                global: hir::GlobalId::new(0),
-                value,
-                span,
-            },
-        );
+        body(m, MAIN).blocks[mir::BlockId::new(0)]
+            .stmts
+            .insert(0, Stmt::StoreGlobal { global: g, value, span });
     });
 }
 
 #[test]
 fn mir_a_read_of_a_var_has_its_type() {
     mir_breaks(Some(MAIN), "assignment to s0 has the wrong type", |m| {
-        add_global(m, TyId::BOOL);
+        let g = add_global(m, TyId::BOOL);
         let Stmt::Assign { rv, .. } = stmt(m, MAIN, 0) else {
             unreachable!()
         };
-        *rv = Rvalue::Global(hir::GlobalId::new(0));
+        *rv = Rvalue::Global(g);
     });
-    mir_breaks(Some(MAIN), "no global0", |m| {
+    mir_breaks(Some(MAIN), "no global", |m| {
+        let none = hir::GlobalId::new(m.globals.len());
         let Stmt::Assign { rv, .. } = stmt(m, MAIN, 0) else {
             unreachable!()
         };
-        *rv = Rvalue::Global(hir::GlobalId::new(0));
+        *rv = Rvalue::Global(none);
     });
 }
 
@@ -1292,8 +1289,8 @@ fn lir_only_a_save_routine_writes_a_resume_word() {
     lir_breaks(Some(MAIN), what, |l| insert(l, agc::Op::Ts, Operand::ResumeWord(Row::MAIN)));
 }
 
-/// Adds a one-word `var g0` to the program, written by `writer`.
-fn add_lir_global(l: &mut Lir, writer: Option<lir::Writer>) {
+/// Adds a one-word `var` to the program, after the stdlib's, written by `writer`; returns it.
+fn add_lir_global(l: &mut Lir, writer: Option<lir::Writer>) -> hir::GlobalId {
     l.globals.push(lir::Global {
         name: Symbol::new(0),
         words: 1,
@@ -1301,24 +1298,17 @@ fn add_lir_global(l: &mut Lir, writer: Option<lir::Writer>) {
         copy: writer.is_some(),
         writers: writer.into_iter().collect(),
         pad: None,
-    });
+    })
 }
 
 #[test]
 fn lir_only_the_writer_uses_a_working_copy() {
-    let what = "`CA COPY(global0)+0`, another context's working copy";
+    let what = "+0`, another context's working copy";
     lir_breaks(Some(MAIN), what, |l| {
         // MAIN writes it, and its code is moved to the interrupt context.
-        add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
+        let g = add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
         l.instances[InstanceId::new(MAIN)].context = lir::Context::Interrupt;
-        insert(
-            l,
-            agc::Op::Ca,
-            Operand::WorkingCopy {
-                global: hir::GlobalId::new(0),
-                word: 0,
-            },
-        );
+        insert(l, agc::Op::Ca, Operand::WorkingCopy { global: g, word: 0 });
     });
 }
 
@@ -1387,9 +1377,9 @@ fn lir_a_shared_sub_never_yields() {
 
 #[test]
 fn lir_a_task_s_var_is_at_most_two_words() {
-    lir_breaks(None, "global0 is a task's, and 3 words", |l| {
-        add_lir_global(l, Some(lir::Writer::Task(lir::TaskRow::of(0))));
-        let global = &mut l.globals[hir::GlobalId::new(0)];
+    lir_breaks(None, "is a task's, and 3 words", |l| {
+        let g = add_lir_global(l, Some(lir::Writer::Task(lir::TaskRow::of(0))));
+        let global = &mut l.globals[g];
         global.words = 3;
         global.init = vec![ConstId::new(0); 3];
     });
@@ -1397,35 +1387,26 @@ fn lir_a_task_s_var_is_at_most_two_words() {
 
 #[test]
 fn lir_a_pad_var_has_no_first_value() {
-    lir_breaks(None, "global0 is a pad var with a first value", |l| {
-        add_lir_global(l, None);
-        l.globals[hir::GlobalId::new(0)].pad = Some(Vec::new());
+    lir_breaks(None, "is a pad var with a first value", |l| {
+        let g = add_lir_global(l, None);
+        l.globals[g].pad = Some(Vec::new());
     });
 }
 
 #[test]
 fn lir_a_var_s_writers_are_all_jobs_or_all_tasks() {
-    lir_breaks(None, "global0 is written by both jobs and tasks", |l| {
-        add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
-        l.globals[hir::GlobalId::new(0)]
-            .writers
-            .push(lir::Writer::Task(lir::TaskRow::of(0)));
+    lir_breaks(None, "is written by both jobs and tasks", |l| {
+        let g = add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
+        l.globals[g].writers.push(lir::Writer::Task(lir::TaskRow::of(0)));
     });
 }
 
 #[test]
 fn lir_only_a_save_routine_writes_a_var() {
-    let what = "`TS global0+0`, but only its writer's save routines write a `var`";
+    let what = "+0`, but only its writer's save routines write a `var`";
     lir_breaks(Some(MAIN), what, |l| {
-        add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
-        insert(
-            l,
-            agc::Op::Ts,
-            Operand::Global {
-                global: hir::GlobalId::new(0),
-                word: 0,
-            },
-        );
+        let g = add_lir_global(l, Some(lir::Writer::Job(Row::MAIN)));
+        insert(l, agc::Op::Ts, Operand::Global { global: g, word: 0 });
     });
 }
 

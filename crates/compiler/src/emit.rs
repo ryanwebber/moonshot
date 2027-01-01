@@ -167,7 +167,7 @@ pub fn emit(
     // Each module-level `var`, and its writer's working copy. The pad vars are first in the
     // program's erasable, where `Lir::pad_address` says.
     let mut pad_words = String::new();
-    for (g, global) in lir.globals.iter_enumerated() {
+    for (g, global) in lir.globals.iter_enumerated().filter(|(_, g)| g.words > 0) {
         let name = interner.get(global.name);
         let words = usize::from(global.words);
         let (out, what) = if global.pad.is_some() {

@@ -1718,7 +1718,7 @@ part of a program is always visible and stays small.
 ## 13. Hardware access and `@asm`
 
 - Hardware is reached only through typed runtime modules (section 18): `$imu`, `$pipa`, `$lr`
-  (landing radar), `$dps` (descent engine), `$rcs` (jets), `$dsky`, `$clock`, `$lm` (switches) and `$program`.
+  (landing radar), `$dps` (descent engine), `$rcs` (jets), `$fdai` (the error needles), `$dsky`, `$clock`, `$lm` (switches) and `$program`.
   They wrap counters such as `THRUST`, `CDUX` and `PIPAX`, and the I/O channels. They return
   scaled, typed values, for example `$lr::range() -> Option<$lr::Range>`, and declare their effect
   class and cost.
@@ -2441,7 +2441,7 @@ and line, are in [luminary-notes.md](luminary-notes.md).
 ## 18. Appendix: runtime modules used in this document
 
 Most of these signatures are illustrative, and the real set comes from the runtime work. `$pipa`,
-`$imu`, `$lm`, `$rcs`, `$att`, `$dps::set_thrust` and `$dps::trim` are the stdlib's (crates/compiler/src/stdlib, designed in
+`$imu`, `$lm`, `$rcs`, `$att`, `$fdai`, `$dps::set_thrust` and `$dps::trim` are the stdlib's (crates/compiler/src/stdlib, designed in
 docs/proposals/hardware.md). A `once` one is
 declared with `once` in its signature, `extern fn $imu::torque(pulses: vec<int>) once`, and called
 with `commit` (6.4).
@@ -2466,6 +2466,7 @@ with `commit` (6.4).
 | `$att::gimbal_to_body(cdus: Cdus) -> Gp` | repeatable | the DAP's gimbal-to-body elements, Luminary's GPMATRIX: `{ m11, m21, m31, m22, m32: sp<B0> }`, from four `sp` sines and cosines, about 300 MCT, basic |
 | `$att::to_body(m: Gp, d: Cdus) -> Body` | repeatable | a CDU difference in body axes, `{ p, q, r: Angle }`, as DAPIDLER turns it; each sum saturates |
 | `$att::smnb(cdus: Cdus) -> mat<dp<B1>>` | repeatable | the stable-member-to-navigation-base matrix, FLESHPOT's XNB, Rx(x) Rz(z) Ry(y) from the `sp` sines, built in basic code; `smnb * v` is CDU*SMNB |
+| `$fdai::show(e: Body)` | repeatable | the FDAI's attitude error needles, as Luminary's NEEDLER drives them: each DAP cycle, the change from what they show goes to the CDU error counters (CDUXCMD-Z, channel 14 bits 13-15) in steps of 5 × 2^-14 rev, each error limited to ±384 steps. An output: one writer a program. Its first two calls enable the counters (channel 12 bit 6); a restart zeroes the needles, and the next two enable them again. |
 | `$task::schedule_at(which: Task, time: time)` | (saved: 17.3) | run a one-shot task once at `time`, made at the caller's next save (section 8.2) |
 | `$program::select(next: P)` | (a state: saved) | select `P`, in the caller's save (section 9.1) |
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |

@@ -82,6 +82,17 @@ pub enum Symbol {
     Lrcdux,
     Lrcduy,
     Lrcduz,
+    /// The FDAI error needles (`$fdai`, runtime/hardware.agc): `NEEDSET`, which is `SETTRIM`, keeps the bits
+    /// of channel 12 in A and sets those in L, so it clears and sets bit 6, which enables the CDU
+    /// error counters; `NEEDBIT` returns bit 6 in A; and `NEEDGO` drives the commands in `CDUXCMD`-`CDUZCMD` out to the
+    /// counters (channel 14 bits 13-15).
+    Needset,
+    Needbit,
+    Needgo,
+    /// The CDU error counters' commands, which `$fdai` adds to and `NEEDGO` drives.
+    Cduxcmd,
+    Cduycmd,
+    Cduzcmd,
     /// The journaled save, `$runtime::save`, which runs a save routine (docs/runtime.md, the
     /// scheduler).
     Save,
@@ -194,7 +205,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 82] = [
+    pub const ALL: [Symbol; 88] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -233,6 +244,12 @@ impl Symbol {
         Symbol::Lrcdux,
         Symbol::Lrcduy,
         Symbol::Lrcduz,
+        Symbol::Needset,
+        Symbol::Needbit,
+        Symbol::Needgo,
+        Symbol::Cduxcmd,
+        Symbol::Cduycmd,
+        Symbol::Cduzcmd,
         Symbol::Save,
         Symbol::Swreturn,
         Symbol::Ownword,
@@ -312,6 +329,12 @@ impl Symbol {
             Symbol::Lrreq => "LRREQ",
             Symbol::Lrant => "LRANT",
             Symbol::Lrmove => "LRMOVE",
+            Symbol::Needset => "NEEDSET",
+            Symbol::Needbit => "NEEDBIT",
+            Symbol::Needgo => "NEEDGO",
+            Symbol::Cduxcmd => "CDUXCMD",
+            Symbol::Cduycmd => "CDUYCMD",
+            Symbol::Cduzcmd => "CDUZCMD",
             Symbol::Lrstat => "LRSTAT",
             Symbol::Lrcount => "LRCOUNT",
             Symbol::Lrsel => "LRSEL",
@@ -414,6 +437,9 @@ impl Symbol {
             | Symbol::Lrcdux
             | Symbol::Lrcduy
             | Symbol::Lrcduz
+            | Symbol::Cduxcmd
+            | Symbol::Cduycmd
+            | Symbol::Cduzcmd
             | Symbol::Pinarg
             | Symbol::Pinval => SymbolKind::Erasable,
             _ => SymbolKind::Code,
@@ -481,7 +507,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 778, 960, 907, 1020];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 778, 960, 915, 1020];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.

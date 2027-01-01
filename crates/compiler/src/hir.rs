@@ -390,6 +390,8 @@ pub struct ConstDef {
 /// puts in it.
 pub struct Global {
     pub name: Symbol,
+    /// The module that declares it: the entry's, or a stdlib module's.
+    pub module: ModuleId,
     pub ty: TyId,
     /// Its first value, which the fresh start gives it; `None` for a `pad var`, which the ground
     /// loads and the fresh start leaves alone.

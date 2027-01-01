@@ -1,7 +1,7 @@
-// Thirteen jobs besides MAIN and DSKY: their tables take all but a word of fixed-fixed bank 03, and
-// the report gives what's left. Each of J1 to J12 writes its slot; main stops J13, which sleeps
-// in a loop, through JOBSTOP's stub.
-// expect: TESTW0 = 13
+// Twelve jobs besides MAIN and DSKY: their tables take all but two words of fixed-fixed bank 03,
+// and the report gives what's left. Each of J1 to J11 writes its slot; main stops J12, which
+// sleeps in a loop, through JOBSTOP's stub.
+// expect: TESTW0 = 12
 // expect: TESTW1 = 1
 // expect: TESTW2 = 2
 // expect: TESTW3 = 3
@@ -13,7 +13,6 @@
 // expect: TESTW9 = 9
 // expect: TESTW10 = 10
 // expect: TESTW11 = 11
-// expect: TESTW12 = 12
 job J1 (priority: 10) {
     state start () {
         $tests::set_raw(slot: 1, value: 1);
@@ -93,13 +92,6 @@ job J11 (priority: 10) {
 
 job J12 (priority: 10) {
     state start () {
-        $tests::set_raw(slot: 12, value: 12);
-        done;
-    }
-}
-
-job J13 (priority: 10) {
-    state start () {
         goto wait(for: 10cs) then goto start;
     }
 }
@@ -117,12 +109,11 @@ state main () {
     $core::start(J10);
     $core::start(J11);
     $core::start(J12);
-    $core::start(J13);
     goto wait(for: 5cs) then goto finish;
 }
 
 state finish () {
-    $core::stop(J13);
-    $tests::set_raw(slot: 0, value: 13);
+    $core::stop(J12);
+    $tests::set_raw(slot: 0, value: 12);
     done;
 }

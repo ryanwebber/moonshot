@@ -62,7 +62,10 @@
 //!   rate, the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`), and
 //!   the trim gimbal's angles (`trim-pitch 0.5 .. 1 deg`, `trim-roll -1 .. 0 deg`);
 //!   and `holds 0 10 0 deg within 1.5 deg from 8s`, that in every frame from 8 s on each gimbal
-//!   angle is within 1.5 deg of its own. A clause is optional; several lines add up. For the
+//!   angle is within 1.5 deg of its own; `needles 0 10 0 deg within 0.5 deg from 2s`, that in
+//!   every frame from 2 s on each FDAI error needle shows the error of the LM's attitude to that
+//!   one, in body axes as the rope turns it, within 0.5 deg (see [`crate::world`]; an error past
+//!   the rope's limit of 384 pulses shows as the limit). A clause is optional; several lines add up. For the
 //!   truth the rope can't read. `position TESTW0 TESTW1 TESTW2 m within 30 m` and `velocity
 //!   TESTW3 TESTW4 TESTW5 cm/s within 0.3 m/s` check the rope's own estimate against it: the
 //!   three words, read at the end as signed whole metres (altitude, Y, Z) or cm/s, are within
@@ -252,6 +255,8 @@ pub struct WorldBounds {
     pub jet_time: Option<(f64, f64)>,
     /// An attitude the LM holds from a time on.
     pub holds: Option<Hold>,
+    /// An attitude whose error the FDAI's needles show from a time on.
+    pub needles: Option<Hold>,
     /// The rope's position, in m, and velocity, in cm/s, against the world's.
     pub position: Option<Estimate>,
     pub velocity: Option<Estimate>,
@@ -335,6 +340,31 @@ impl Hold {
             })
             .max_by(|a, b| a.2.total_cmp(&b.2))
     }
+
+    /// As a `needles` clause: the frame from `from` on whose needle is furthest from the error
+    /// of its attitude to the one held, in body axes and limited as the rope limits it
+    /// ([`world::body_error`], [`world::NEEDLE_LIMIT`]): its time, the axis, what the needle
+    /// shows and the error, deg.
+    fn worst_needle(&self, frames: &[Frame]) -> Option<(f64, usize, f64, f64)> {
+        let commanded = self.attitude.map(f64::to_radians);
+        let limit = world::NEEDLE_LIMIT * world::NEEDLE_STEP;
+        frames
+            .iter()
+            .filter(|frame| cycle_seconds(frame.cycle) >= self.from)
+            .flat_map(|frame| {
+                let error = world::body_error(&frame.attitude, commanded);
+                (0..3).map(move |axis| {
+                    let shows = f64::from(frame.needles[axis]) * world::NEEDLE_STEP;
+                    (
+                        cycle_seconds(frame.cycle),
+                        axis,
+                        shows,
+                        error[axis].to_degrees().clamp(-limit, limit),
+                    )
+                })
+            })
+            .max_by(|a, b| (a.2 - a.3).abs().total_cmp(&(b.2 - b.3).abs()))
+    }
 }
 
 fn cycle_seconds(cycle: u64) -> f64 {
@@ -346,15 +376,15 @@ fn cycle_seconds(cycle: u64) -> f64 {
 impl WorldBounds {
     /// Comma-separated clauses, `altitude LO .. HI m`, `rate LO .. HI m/s`, `jet-time LO .. HI s`,
     /// `trim-pitch LO .. HI deg`, `trim-roll LO .. HI deg`, `holds X Y Z deg within D deg from T
-    /// s`, `position A B C m within N m`, `velocity A B C cm/s within N m/s` and `at WORD cs`;
-    /// several lines add up.
+    /// s`, `needles X Y Z deg within D deg from T s`, `position A B C m within N m`, `velocity A B
+    /// C cm/s within N m/s` and `at WORD cs`; several lines add up.
     fn parse(&mut self, text: &str) -> Result<(), String> {
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
             let (key, value) = clause.split_once(' ').unwrap_or((clause, ""));
-            if key == "holds" {
+            if key == "holds" || key == "needles" {
                 let hold =
-                    Hold::parse(value).ok_or_else(|| format!("`{clause}` needs `holds X Y Z deg within D deg from T s`"))?;
-                self.holds = Some(hold);
+                    Hold::parse(value).ok_or_else(|| format!("`{clause}` needs `{key} X Y Z deg within D deg from T s`"))?;
+                *if key == "holds" { &mut self.holds } else { &mut self.needles } = Some(hold);
                 continue;
             }
             if key == "at" {
@@ -431,6 +461,17 @@ impl WorldBounds {
                     ["outer", "inner", "middle"][axis],
                     hold.attitude[axis],
                     hold.within
+                )),
+                Some(_) => {}
+            }
+        }
+        if let Some(needles) = &self.needles {
+            match needles.worst_needle(frames) {
+                None => mismatches.push(format!("the run ended before {} s, where the needles start", needles.from)),
+                Some((at, axis, shows, error)) if (shows - error).abs() > needles.within => mismatches.push(format!(
+                    "at {at:.2} s the {} needle shows {shows:.2} deg for an error of {error:.2} deg, more than {} deg off",
+                    ["P", "Q", "R"][axis],
+                    needles.within
                 )),
                 Some(_) => {}
             }
@@ -1236,6 +1277,7 @@ mod tests {
             volts: 0.0,
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
+            needles: [0; 3],
         };
         // The last frame counts.
         run.world = vec![frame(92.0, -1.7), frame(96.0, -1.0)];
@@ -1283,6 +1325,7 @@ mod tests {
             volts: 0.0,
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
+            needles: [0; 3],
         };
         let mut run = Observation {
             exit: Some(100),
@@ -1308,6 +1351,56 @@ mod tests {
         run.world = vec![frame(0.5, false, 3.0)];
         let err = p.check_run(&run).unwrap_err();
         assert!(err.contains("ended before 1 s"), "{err}");
+    }
+
+    #[test]
+    fn checks_the_needles() {
+        let p = plan("// world: altitude 100m\n// expect-world: needles 0 0 0 deg within 0.3 deg from 1s\n").unwrap();
+        assert!(p.world_end.as_ref().unwrap().needles.is_some());
+        assert!(plan("// world: mass 7000kg\n// expect-world: needles 0 0 deg within 1 deg from 1s\n").is_err());
+        // Tilted 2 deg about the inner gimbal (Y): a Q error of -2 deg, -18.2 pulses.
+        let (c, s) = (2f64.to_radians().cos(), 2f64.to_radians().sin());
+        let frame = |at: f64, needles| Frame {
+            cycle: (at * crate::oracle::CYCLES_PER_SECOND) as u64,
+            thrust: 0.0,
+            pulses: [0; 3],
+            cdus: [0; 3],
+            drained: 0,
+            jets: 0,
+            jet_time: 0.0,
+            position: [100.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            attitude: [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]],
+            rate: [0.0; 3],
+            gimbal: [0.0; 2],
+            mass: 7000.0,
+            volts: 0.0,
+            radar: Radar::default(),
+            lr: crate::world::Lr::default(),
+            needles,
+        };
+        let mut run = Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .collect(),
+            ..Observation::default()
+        };
+        // Before 1 s the needles may show anything.
+        run.world = vec![frame(0.5, [0, 0, 0]), frame(1.5, [0, -18, 0]), frame(2.0, [1, -17, -2])];
+        p.check_run(&run).unwrap();
+        run.world.push(frame(2.5, [0, 18, 0]));
+        let err = p.check_run(&run).unwrap_err();
+        assert!(
+            err.contains("at 2.50 s the Q needle shows 1.98 deg for an error of -2.00 deg"),
+            "{err}"
+        );
+        // An error past the rope's limit shows as the limit, 42.19 deg.
+        let p = plan("// world: altitude 100m\n// expect-world: needles 0 60 0 deg within 0.3 deg from 1s\n").unwrap();
+        run.world = vec![frame(1.5, [0, 384, 0])];
+        p.check_run(&run).unwrap();
     }
 
     #[test]
@@ -1373,6 +1466,7 @@ mod tests {
             gimbal: [0.0; 2],
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
+            needles: [0; 3],
         };
         let run = |words: [i16; 6]| Observation {
             exit: Some(100),
@@ -1465,6 +1559,7 @@ mod tests {
             volts: 0.0,
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
+            needles: [0; 3],
         };
         let mut run = Observation {
             exit: Some(100),

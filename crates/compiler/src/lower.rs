@@ -164,41 +164,50 @@ pub fn lower(
     let globals = mir
         .globals
         .iter_enumerated()
-        .map(|(g, global)| lir::Global {
-            name: global.name,
-            words: u8::try_from(types.words(global.ty)).expect("a `var` is at most 255 words (E0136)"),
-            // A pad var's words are the ground's: the fresh start stores none of them.
-            init: if global.pad {
-                Vec::new()
-            } else {
-                init_words(global, types, &program.rows)
-            }
-            .chunks(2)
-            .map(|chunk| {
-                let words = match *chunk {
-                    [hi, lo] => Words::Double(DoubleWord { hi, lo }),
-                    [word] => Words::Single(word),
-                    _ => unreachable!("chunks of 2"),
-                };
-                match pool.get(words) {
-                    Operand::Const(k) => k,
-                    _ => unreachable!("the pool gives a constant"),
+        .map(|(g, global)| {
+            // A stdlib module's var no root touches, one the program doesn't use, takes no words.
+            // The program's own keep theirs, so that a pad load (`pad_load`) lays them out alike.
+            let kept = !global.stdlib || roots.touched(g);
+            lir::Global {
+                name: global.name,
+                words: if kept {
+                    u8::try_from(types.words(global.ty)).expect("a `var` is at most 255 words (E0136)")
+                } else {
+                    0
+                },
+                // A pad var's words are the ground's: the fresh start stores none of them.
+                init: if global.pad || !kept {
+                    Vec::new()
+                } else {
+                    init_words(global, types, &program.rows)
                 }
-            })
-            .collect(),
-            pad: global.pad.then(|| {
-                let mut numbers = Vec::new();
-                pad_numbers(interner.get(global.name), global.ty, 0, types, interner, &mut numbers);
-                numbers
-            }),
-            copy: roots.writers(g).next().is_some() && program.copies.copied(g),
-            writers: roots
-                .writers(g)
-                .map(|w| match w {
-                    Writer::Job(i) => lir::Writer::Job(Row::of(i)),
-                    Writer::Task(i) => lir::Writer::Task(TaskRow::of(i)),
+                .chunks(2)
+                .map(|chunk| {
+                    let words = match *chunk {
+                        [hi, lo] => Words::Double(DoubleWord { hi, lo }),
+                        [word] => Words::Single(word),
+                        _ => unreachable!("chunks of 2"),
+                    };
+                    match pool.get(words) {
+                        Operand::Const(k) => k,
+                        _ => unreachable!("the pool gives a constant"),
+                    }
                 })
                 .collect(),
+                pad: global.pad.then(|| {
+                    let mut numbers = Vec::new();
+                    pad_numbers(interner.get(global.name), global.ty, 0, types, interner, &mut numbers);
+                    numbers
+                }),
+                copy: roots.writers(g).next().is_some() && program.copies.copied(g),
+                writers: roots
+                    .writers(g)
+                    .map(|w| match w {
+                        Writer::Job(i) => lir::Writer::Job(Row::of(i)),
+                        Writer::Task(i) => lir::Writer::Task(TaskRow::of(i)),
+                    })
+                    .collect(),
+            }
         })
         .collect();
     let mut instances: IndexVec<InstanceId, LirBody> = instance_of

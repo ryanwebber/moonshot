@@ -67,6 +67,8 @@ pub struct Global {
     pub init: Vec<(u32, Const)>,
     /// A `pad var`: the ground loads it, and the fresh start leaves it alone (`init` is empty).
     pub pad: bool,
+    /// A stdlib module's: one no root touches takes no words.
+    pub stdlib: bool,
     pub span: Span,
 }
 

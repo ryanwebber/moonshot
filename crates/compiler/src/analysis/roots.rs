@@ -83,6 +83,10 @@ pub enum Output {
     LrAntenna,
     /// The DPS trim gimbal: `SETTRIM`, held by channel 12 bits 9-12.
     Trim,
+    /// The FDAI error needles: `NEEDSET` (channel 12 bit 6) and `NEEDGO`, held by channel 12 and
+    /// the CDU error counters alone. `NEEDSET` is `SETTRIM`, under another name: the trim's bits
+    /// and bit 6 are two outputs.
+    Needles,
 }
 
 impl Output {
@@ -96,6 +100,7 @@ impl Output {
             Symbol::Lrreq => Some(Output::Radar),
             Symbol::Lrmove => Some(Output::LrAntenna),
             Symbol::Settrim => Some(Output::Trim),
+            Symbol::Needset | Symbol::Needgo => Some(Output::Needles),
             _ => None,
         }
     }
@@ -122,6 +127,7 @@ impl Output {
             Output::Radar => "the landing radar's requests (`$lr::request`)",
             Output::LrAntenna => "the landing radar antenna (`$lr::move_antenna`)",
             Output::Trim => "the trim gimbal (`$dps::trim`)",
+            Output::Needles => "the FDAI error needles (`$fdai::show`)",
         }
     }
 }
@@ -645,6 +651,12 @@ impl Roots {
             Writer::Task(i) => self.jobs.len() + i,
         };
         self.stores[i].contains_key(&global) || self.reads[i].contains(&global)
+    }
+
+    /// Whether any root's code reads or stores to `global`: one none does takes no erasable.
+    #[must_use]
+    pub fn touched(&self, global: GlobalId) -> bool {
+        self.every_root().any(|w| self.touches(w, global))
     }
 
     /// The roots that store to `global`, jobs then tasks: [`Roots::check_writers`] has kept them

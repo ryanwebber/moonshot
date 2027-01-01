@@ -99,6 +99,10 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   toward the side they fired on, for a time that falls with the thrust, until the thrust passes
   through an offset CoG; `trim-pitch` and `trim-roll` in `expect-world:` check where the gimbal
   ends, and `jet-time` that the jets fire less than without it. What the trim costs the DAP.
+- [fdai.moon](fdai.moon): the FDAI's attitude error needles through `$fdai::show`, as
+  Luminary's NEEDLER drives them: an error in body axes each DAP cycle, limited to ±42 deg, the
+  needles as an output with one writer, and `needles` in `expect-world:`, which checks what they
+  show against the world's attitude.
 - [p66.moon](p66.moon): a first P66 after Luminary's RODCOMP, in scalars: P64 hands over on a
   ROD click in ATT HOLD, and every second the job moves the commanded rate by the clicks,
   navigates from the PIPA, and commands the throttle, all through the stdlib's `$lm`, `$pipa`

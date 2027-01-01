@@ -802,6 +802,7 @@ impl<'ast> Resolver<'_, 'ast> {
     ) {
         let id = self.globals.push(Global {
             name: self.interner.intern(&name.name),
+            module,
             ty: TyId::UNKNOWN,
             value: None,
             span: name.span,

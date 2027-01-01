@@ -32,14 +32,19 @@ fn hir() {
         indoc! {"
             const0: const BITPERF: sp<B-3> = 0.07979583740234375 sp<B-3>
             const1: const LSB: sp<B-1, rev> = 0.000030517578125 sp<B-1>
-            const2: const LOW_SCALE: sp<B1, ft> = 1.0789794921875 sp<B1>
-            const3: const HIGH_SCALE: sp<B3, ft> = 5.39501953125 sp<B3>
-            const4: const VX_SCALE: sp<B0, ft/s> = -0.64398193359375 sp<B0>
-            const5: const VY_SCALE: sp<B1, ft/s> = 1.2119140625 sp<B1>
-            const6: const VZ_SCALE: sp<B0, ft/s> = 0.8668212890625 sp<B0>
-            const7: const BIAS: int = 12288
-            job0: job MAIN(priority: 20) start fn45  // a fresh start starts it
-            job1: job DSKY(priority: 24, on_error: OnError::Continue) start fn46
+            const2: const PER_REV: sp<B12> = 3276.75 sp<B12>
+            const3: const LOW_SCALE: sp<B1, ft> = 1.0789794921875 sp<B1>
+            const4: const HIGH_SCALE: sp<B3, ft> = 5.39501953125 sp<B3>
+            const5: const VX_SCALE: sp<B0, ft/s> = -0.64398193359375 sp<B0>
+            const6: const VY_SCALE: sp<B1, ft/s> = 1.2119140625 sp<B1>
+            const7: const VZ_SCALE: sp<B0, ft/s> = 0.8668212890625 sp<B0>
+            const8: const BIAS: int = 12288
+            global0: var step: int in 0..2 = 0
+            global1: var shown_x: int = 0
+            global2: var shown_y: int = 0
+            global3: var shown_z: int = 0
+            job0: job MAIN(priority: 20) start fn47  // a fresh start starts it
+            job1: job DSKY(priority: 24, on_error: OnError::Continue) start fn48
             fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
@@ -226,7 +231,62 @@ fn hir() {
                 return widen<dp<B1>>((l0 * l1))
             fn26: sub $att::times3(l0 a: sp<B0>, l1 b: sp<B0>, l2 c: sp<B0>) -> dp<B1>
                 return fn25 $att::times(a: as<sp<B0>>((l0 * l1)), b: l2)
-            fn27: sub $lr::request(l0 beam: Beam) -> bool
+            fn27: sub $fdai::steps(l0 e: sp<B-1, rev>) -> int
+                let l1 n: int = as<int>((l0 * 3276.75 sp<B12>))
+                if (l1 > 384) {
+                    return 384
+                }
+                if (l1 < -384) {
+                    return -384
+                }
+                return l1
+            fn28: sub $fdai::show(l0 e: Body)
+                if (widen<int>(global0) == 1) {
+                    let l1 keep: int = -32
+                    var l2 bits: int = 32
+                    @asm(effect: repeatable) CA (l1)
+                    @asm(effect: repeatable) LXCH (l2)
+                    @asm(effect: repeatable) TC NEEDSET
+                    global0 = 2
+                    return
+                }
+                var l3 on: int = 0
+                if (widen<int>(global0) == 2) {
+                    @asm(effect: repeatable) TC NEEDBIT
+                    @asm(effect: repeatable) TS (l3)
+                }
+                if (l3 == 0) {
+                    @asm(effect: repeatable) CA (l3)
+                    @asm(effect: repeatable) TS CDUXCMD
+                    @asm(effect: repeatable) TS CDUYCMD
+                    @asm(effect: repeatable) TS CDUZCMD
+                    let l4 keep: int = -32
+                    @asm(effect: repeatable) CA (l4)
+                    @asm(effect: repeatable) LXCH (l3)
+                    @asm(effect: repeatable) TC NEEDSET
+                    global0 = 1
+                    global1 = 0
+                    global2 = 0
+                    global3 = 0
+                    return
+                }
+                let l5 x: int = fn27 $fdai::steps(e: l0.p)
+                let l6 y: int = fn27 $fdai::steps(e: l0.q)
+                let l7 z: int = fn27 $fdai::steps(e: l0.r)
+                let l8 dx: int = wrap(l5 - global1)
+                let l9 dy: int = wrap(l6 - global2)
+                let l10 dz: int = wrap(l7 - global3)
+                @asm(effect: repeatable) CA (l8)
+                @asm(effect: repeatable) ADS CDUXCMD
+                @asm(effect: repeatable) CA (l9)
+                @asm(effect: repeatable) ADS CDUYCMD
+                @asm(effect: repeatable) CA (l10)
+                @asm(effect: repeatable) ADS CDUZCMD
+                @asm(effect: repeatable) TC NEEDGO
+                global1 = l5
+                global2 = l6
+                global3 = l7
+            fn29: sub $lr::request(l0 beam: Beam) -> bool
                 var l1 select: int = 15
                 match l0 {
                     Beam::VelX => {
@@ -248,7 +308,7 @@ fn hir() {
                 @asm(effect: repeatable) RELINT
                 @asm(effect: repeatable) TS (l2)
                 return (l2 != 0)
-            fn28: sub $lr::last() -> Raw
+            fn30: sub $lr::last() -> Raw
                 var l0 status: int = 0
                 var l1 count: int = 0
                 var l2 select: int = 0
@@ -280,38 +340,38 @@ fn hir() {
                 @asm(effect: repeatable) RELINT
                 let l9 cdus: Cdus = fn11 $imu::from_counts(x: l6, y: l7, z: l8)
                 return Raw { status: l0, count: l1, select: l2, now: l3, asked: l4, at: l5, cdus: l9 }
-            fn29: sub $lr::clear(l0 word: int, l1 bit: int) -> bool
+            fn31: sub $lr::clear(l0 word: int, l1 bit: int) -> bool
                 var l2 v: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) MASK (l1)
                 @asm(effect: repeatable) TS (l2)
                 return (l2 == 0)
-            fn30: sub $lr::judge(l0 r: Raw, l1 good: int) -> Option<Antenna>
-                if (((l0.status == 0) or not fn29 $lr::clear(word: l0.now, bit: l1)) or not fn29 $lr::clear(word: l0.asked, bit: l1)) {
+            fn32: sub $lr::judge(l0 r: Raw, l1 good: int) -> Option<Antenna>
+                if (((l0.status == 0) or not fn31 $lr::clear(word: l0.now, bit: l1)) or not fn31 $lr::clear(word: l0.asked, bit: l1)) {
                     return None
                 }
-                let l2 low: bool = fn29 $lr::clear(word: l0.now, bit: 256)
-                if (l2 != fn29 $lr::clear(word: l0.asked, bit: 256)) {
+                let l2 low: bool = fn31 $lr::clear(word: l0.now, bit: 256)
+                if (l2 != fn31 $lr::clear(word: l0.asked, bit: 256)) {
                     return None
                 }
-                return fn31 $lr::position(word: l0.now)
-            fn31: sub $lr::position(l0 word: int) -> Option<Antenna>
-                if fn29 $lr::clear(word: l0, bit: 32) {
+                return fn33 $lr::position(word: l0.now)
+            fn33: sub $lr::position(l0 word: int) -> Option<Antenna>
+                if fn31 $lr::clear(word: l0, bit: 32) {
                     return Some(Antenna::One)
                 }
-                if fn29 $lr::clear(word: l0, bit: 64) {
+                if fn31 $lr::clear(word: l0, bit: 64) {
                     return Some(Antenna::Two)
                 }
                 return None
-            fn32: sub $lr::range() -> Option<Range>
-                let l0 r: Raw = fn28 $lr::last()
+            fn34: sub $lr::range() -> Option<Range>
+                let l0 r: Raw = fn30 $lr::last()
                 if (l0.select != 7) {
                     return None
                 }
-                match fn30 $lr::judge(r: l0, good: 16) {
+                match fn32 $lr::judge(r: l0, good: 16) {
                     Some(l1) => {
                         var l2 ft: dp<B18, ft> = widen<dp<B18, ft>>((5.39501953125 sp<B3> * l0.count))
-                        if fn29 $lr::clear(word: l0.now, bit: 256) {
+                        if fn31 $lr::clear(word: l0.now, bit: 256) {
                             l2 = widen<dp<B18, ft>>((1.0789794921875 sp<B1> * l0.count))
                         }
                         return Some(Range { ft: l2, at: l0.at, cdus: l0.cdus, antenna: l1 })
@@ -320,12 +380,12 @@ fn hir() {
                         return None
                     }
                 }
-            fn33: sub $lr::velocity() -> Option<Velocity>
-                let l0 r: Raw = fn28 $lr::last()
+            fn35: sub $lr::velocity() -> Option<Velocity>
+                let l0 r: Raw = fn30 $lr::last()
                 if ((l0.select < 4) or (l0.select > 6)) {
                     return None
                 }
-                match fn30 $lr::judge(r: l0, good: 128) {
+                match fn32 $lr::judge(r: l0, good: 128) {
                     Some(l1) => {
                         let l2 counts: int = wrap(l0.count - 12288)
                         var l3 beam: Beam = Beam::VelX
@@ -345,12 +405,12 @@ fn hir() {
                         return None
                     }
                 }
-            fn34: sub $lr::antenna() -> Option<Antenna>
+            fn36: sub $lr::antenna() -> Option<Antenna>
                 var l0 now: int = 0
                 @asm(effect: repeatable) TC LRANT
                 @asm(effect: repeatable) TS (l0)
-                return fn31 $lr::position(word: l0)
-            fn35: sub $lr::move_antenna(l0 to: Antenna)
+                return fn33 $lr::position(word: l0)
+            fn37: sub $lr::move_antenna(l0 to: Antenna)
                 var l1 bits: int = 0
                 if (l0 == Antenna::Two) {
                     l1 = 4096
@@ -359,7 +419,7 @@ fn hir() {
                 @asm(effect: repeatable) INHINT
                 @asm(effect: repeatable) TC LRMOVE
                 @asm(effect: repeatable) RELINT
-            fn36: sub $dsky::set(l0 register: int in 1..3, l1 value: Option<dp<B28> in -99999..99999>)
+            fn38: sub $dsky::set(l0 register: int in 1..3, l1 value: Option<dp<B28> in -99999..99999>)
                 var l2 zero: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TS PINARG
@@ -375,7 +435,7 @@ fn hir() {
                         @asm(effect: repeatable) TC PINBLANK
                     }
                 }
-            fn37: sub $dsky::set_octal(l0 register: int in 1..3, l1 value: int)
+            fn39: sub $dsky::set_octal(l0 register: int in 1..3, l1 value: int)
                 var l2 zero: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TS PINARG
@@ -383,7 +443,7 @@ fn hir() {
                 @asm(effect: repeatable) TS PINVAL
                 @asm(effect: repeatable) CA (l2)
                 @asm(effect: repeatable) TC PINSETO
-            fn38: sub $dsky::keyed(l0 register: int in 1..3) -> Option<dp<B28> in -99999..99999>
+            fn40: sub $dsky::keyed(l0 register: int in 1..3) -> Option<dp<B28> in -99999..99999>
                 var l1 value: dp<B28> in -99999..99999 = 0.0 dp<B28>
                 var l2 asked: int = 0
                 @asm(effect: repeatable) CA (l0)
@@ -397,7 +457,7 @@ fn hir() {
                     return None
                 }
                 return Some(l1)
-            fn39: sub $dsky::standard(l0 number: int in 0..99) -> bool
+            fn41: sub $dsky::standard(l0 number: int in 0..99) -> bool
                 var l1 found: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TS PINARG
@@ -405,11 +465,11 @@ fn hir() {
                 @asm(effect: repeatable) TC PINSTD
                 @asm(effect: repeatable) TS (l1)
                 return (l1 != 0)
-            fn40: sub $dsky::oper_err()
+            fn42: sub $dsky::oper_err()
                 var l0 zero: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TC OPERERR
-            fn41: sub $dsky::display(l0 verb: int in 0..99, l1 noun: int in 0..99)
+            fn43: sub $dsky::display(l0 verb: int in 0..99, l1 noun: int in 0..99)
                 var l2 zero: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TS PINARG
@@ -417,7 +477,7 @@ fn hir() {
                 @asm(effect: repeatable) TS PINVAL
                 @asm(effect: repeatable) CA (l2)
                 @asm(effect: repeatable) TC PINDISP
-            fn42: state $dsky::flash(l0 verb: int in 0..99, l1 noun: int in 0..99) exits { exit0 proceeded(), exit1 terminated(), exit2 entered(r1: Option<dp<B28> in -99999..99999>, r2: Option<dp<B28> in -99999..99999>, r3: Option<dp<B28> in -99999..99999>) }
+            fn44: state $dsky::flash(l0 verb: int in 0..99, l1 noun: int in 0..99) exits { exit0 proceeded(), exit1 terminated(), exit2 entered(r1: Option<dp<B28> in -99999..99999>, r2: Option<dp<B28> in -99999..99999>, r3: Option<dp<B28> in -99999..99999>) }
                 var l2 zero: int = 0
                 var l3 answer: int = 0
                 @asm(effect: repeatable) CA (l0)
@@ -440,8 +500,8 @@ fn hir() {
                 if (l3 == 2) {
                     exit exit1 terminated()
                 }
-                exit exit2 entered(r1: fn38 $dsky::keyed(register: 1), r2: fn38 $dsky::keyed(register: 2), r3: fn38 $dsky::keyed(register: 3))
-            fn43: sub $pinball::next() -> Request
+                exit exit2 entered(r1: fn40 $dsky::keyed(register: 1), r2: fn40 $dsky::keyed(register: 2), r3: fn40 $dsky::keyed(register: 3))
+            fn45: sub $pinball::next() -> Request
                 var l0 key: Key = Key::Idle
                 var l1 number: int in 0..99 = 0
                 @asm(effect: repeatable) CA (l0)
@@ -450,7 +510,7 @@ fn hir() {
                 @asm(effect: repeatable) CA PINARG
                 @asm(effect: repeatable) TS (l1)
                 return Request { key: l0, number: l1 }
-            fn44: sub $pinball::show(l0 found: bool)
+            fn46: sub $pinball::show(l0 found: bool)
                 var l1 zero: int = 0
                 if l0 {
                     @asm(effect: repeatable) CA (l1)
@@ -459,51 +519,51 @@ fn hir() {
                     @asm(effect: repeatable) CA (l1)
                     @asm(effect: repeatable) TC PINNOSHW
                 }
-            fn45: state MAIN.start()
+            fn47: state MAIN.start()
                 goto fn0 main()
-            fn46: state DSKY.start()
-                let l0 request: Request = fn43 $pinball::next()
+            fn48: state DSKY.start()
+                let l0 request: Request = fn45 $pinball::next()
                 match l0.key {
                     Key::Idle => {
                     }
                     Key::Display => {
-                        goto fn47 DSKY.show(number: l0.number)
+                        goto fn49 DSKY.show(number: l0.number)
                     }
                     _ => {
-                        goto fn48 DSKY.answer(request: l0)
+                        goto fn50 DSKY.answer(request: l0)
                     }
                 }
-                goto fn46 DSKY.start()
-            fn47: state DSKY.show(l0 number: int in 0..99)
-                fn44 $pinball::show(found: fn49 noun(number: l0))
-                goto fn46 DSKY.start()
-            fn48: state DSKY.answer(l0 request: Request)
+                goto fn48 DSKY.start()
+            fn49: state DSKY.show(l0 number: int in 0..99)
+                fn46 $pinball::show(found: fn51 noun(number: l0))
+                goto fn48 DSKY.start()
+            fn50: state DSKY.answer(l0 request: Request)
                 match l0.key {
                     Key::Load => {
-                        if not fn50 load(number: l0.number) {
-                            fn40 $dsky::oper_err()
+                        if not fn52 load(number: l0.number) {
+                            fn42 $dsky::oper_err()
                         }
                     }
                     Key::Extended => {
-                        if not fn51 verb(number: l0.number) {
-                            fn40 $dsky::oper_err()
+                        if not fn53 verb(number: l0.number) {
+                            fn42 $dsky::oper_err()
                         }
                     }
                     Key::Program => {
-                        goto fn52 change_program(number: l0.number)
+                        goto fn54 change_program(number: l0.number)
                     }
                     _ => {
                     }
                 }
-                goto fn46 DSKY.start()
-            fn49: sub noun(l0 number: int in 0..99) -> bool
-                return fn39 $dsky::standard(number: l0)
-            fn50: sub load(l0 number: int in 0..99) -> bool
+                goto fn48 DSKY.start()
+            fn51: sub noun(l0 number: int in 0..99) -> bool
+                return fn41 $dsky::standard(number: l0)
+            fn52: sub load(l0 number: int in 0..99) -> bool
                 return false
-            fn51: sub verb(l0 number: int in 0..99) -> bool
+            fn53: sub verb(l0 number: int in 0..99) -> bool
                 return false
-            fn52: state change_program(l0 number: int in 0..99)
-                fn40 $dsky::oper_err()
+            fn54: state change_program(l0 number: int in 0..99)
+                fn42 $dsky::oper_err()
                 done
         "}
     );
@@ -514,6 +574,10 @@ fn mir() {
     assert_eq!(
         dump(Stage::Mir),
         indoc! {"
+            global0: var step: int in 0..2 = 0
+            global1: var shown_x: int = 0
+            global2: var shown_y: int = 0
+            global3: var shown_z: int = 0
             body0: state main()
                 s0: int  // local a
                 s1: int  // temp
@@ -1007,7 +1071,106 @@ fn mir() {
                 return s3
               bb1:
                 unreachable
-            body27: sub $lr::request(s0) -> bool
+            body27: sub $fdai::steps(s0) -> int
+                s0: sp<B-1, rev>  // param e
+                s1: int  // local n
+                s2: dp<B11, rev>  // temp
+              bb0:
+                s2 = mul s0, 3276.75 sp<B12>
+                s1 = convert.checked s2
+                if s1 > 384 goto bb1 else bb2
+              bb1:
+                return 384
+              bb2:
+                if s1 < -384 goto bb4 else bb5
+              bb3:
+                goto bb2
+              bb4:
+                return -384
+              bb5:
+                return s1
+              bb6:
+                goto bb5
+              bb7:
+                unreachable
+            body28: sub $fdai::show(s0)
+                s0: Body  // param e
+                s1: int in 0..2  // temp
+                s2: int  // local keep
+                s3: int  // var bits
+                s4: int  // var on
+                s5: int in 0..2  // temp
+                s6: int  // local keep
+                s7: int  // local x
+                s8: int  // local y
+                s9: int  // local z
+                s10: int  // local dx
+                s11: int  // temp
+                s12: int  // local dy
+                s13: int  // temp
+                s14: int  // local dz
+                s15: int  // temp
+              bb0:
+                s1 = step
+                if s1 == 1 goto bb1 else bb2
+              bb1:
+                s2 = -32
+                s3 = 32
+                asm(repeatable) CA (s2)
+                asm(repeatable) LXCH (s3)
+                asm(repeatable) TC NEEDSET
+                step = 2
+                return
+              bb2:
+                s4 = 0
+                s5 = step
+                if s5 == 2 goto bb4 else bb5
+              bb3:
+                goto bb2
+              bb4:
+                asm(repeatable) TC NEEDBIT
+                asm(repeatable) TS (s4)
+                goto bb5
+              bb5:
+                if s4 == 0 goto bb6 else bb7
+              bb6:
+                asm(repeatable) CA (s4)
+                asm(repeatable) TS CDUXCMD
+                asm(repeatable) TS CDUYCMD
+                asm(repeatable) TS CDUZCMD
+                s6 = -32
+                asm(repeatable) CA (s6)
+                asm(repeatable) LXCH (s4)
+                asm(repeatable) TC NEEDSET
+                step = 1
+                shown_x = 0
+                shown_y = 0
+                shown_z = 0
+                return
+              bb7:
+                s7 = call body27 $fdai::steps(s0[0])
+                s8 = call body27 $fdai::steps(s0[1])
+                s9 = call body27 $fdai::steps(s0[2])
+                s11 = shown_x
+                s10 = sub.wrap s7, s11
+                s13 = shown_y
+                s12 = sub.wrap s8, s13
+                s15 = shown_z
+                s14 = sub.wrap s9, s15
+                asm(repeatable) CA (s10)
+                asm(repeatable) ADS CDUXCMD
+                asm(repeatable) CA (s12)
+                asm(repeatable) ADS CDUYCMD
+                asm(repeatable) CA (s14)
+                asm(repeatable) ADS CDUZCMD
+                asm(repeatable) TC NEEDGO
+                shown_x = s7
+                shown_y = s8
+                shown_z = s9
+                return
+              bb8:
+                goto bb7
+            body29: sub $lr::request(s0) -> bool
                 s0: Beam  // param beam
                 s1: int  // var select
                 s2: int  // var asked
@@ -1048,7 +1211,7 @@ fn mir() {
                 return s3
               bb11:
                 unreachable
-            body28: sub $lr::last() -> Raw
+            body30: sub $lr::last() -> Raw
                 s0: int  // var status
                 s1: int  // var count
                 s2: int  // var select
@@ -1101,7 +1264,7 @@ fn mir() {
                 return s10
               bb1:
                 unreachable
-            body29: sub $lr::clear(s0, s1) -> bool
+            body31: sub $lr::clear(s0, s1) -> bool
                 s0: int  // param word
                 s1: int  // param bit
                 s2: int  // var v
@@ -1122,7 +1285,7 @@ fn mir() {
                 return s3
               bb4:
                 unreachable
-            body30: sub $lr::judge(s0, s1) -> Option<Antenna>
+            body32: sub $lr::judge(s0, s1) -> Option<Antenna>
                 s0: Raw  // param r
                 s1: int  // param good
                 s2: bool  // temp
@@ -1135,40 +1298,40 @@ fn mir() {
               bb1:
                 return None
               bb2:
-                s4 = call body29 $lr::clear(s0[3], 256)
-                s5 = call body29 $lr::clear(s0[4], 256)
+                s4 = call body31 $lr::clear(s0[3], 256)
+                s5 = call body31 $lr::clear(s0[4], 256)
                 if s4 != s5 goto bb6 else bb7
               bb3:
-                s3 = call body29 $lr::clear(s0[4], s1)
+                s3 = call body31 $lr::clear(s0[4], s1)
                 if s3 goto bb2 else bb1
               bb4:
-                s2 = call body29 $lr::clear(s0[3], s1)
+                s2 = call body31 $lr::clear(s0[3], s1)
                 if s2 goto bb3 else bb1
               bb5:
                 goto bb2
               bb6:
                 return None
               bb7:
-                s6 = call body31 $lr::position(s0[3])
+                s6 = call body33 $lr::position(s0[3])
                 return s6
               bb8:
                 goto bb7
               bb9:
                 unreachable
-            body31: sub $lr::position(s0) -> Option<Antenna>
+            body33: sub $lr::position(s0) -> Option<Antenna>
                 s0: int  // param word
                 s1: bool  // temp
                 s2: Option<Antenna>  // temp
                 s3: bool  // temp
                 s4: Option<Antenna>  // temp
               bb0:
-                s1 = call body29 $lr::clear(s0, 32)
+                s1 = call body31 $lr::clear(s0, 32)
                 if s1 goto bb1 else bb2
               bb1:
                 s2[0] = Antenna::One
                 return s2
               bb2:
-                s3 = call body29 $lr::clear(s0, 64)
+                s3 = call body31 $lr::clear(s0, 64)
                 if s3 goto bb4 else bb5
               bb3:
                 goto bb2
@@ -1181,7 +1344,7 @@ fn mir() {
                 goto bb5
               bb7:
                 unreachable
-            body32: sub $lr::range() -> Option<Range>
+            body34: sub $lr::range() -> Option<Range>
                 s0: Raw  // local r
                 s1: Option<Range>  // temp
                 s2: Option<Antenna>  // temp
@@ -1194,7 +1357,7 @@ fn mir() {
                 s9: Range  // temp
                 s10: Option<Range>  // temp
               bb0:
-                s0 = call body28 $lr::last()
+                s0 = call body30 $lr::last()
                 if s0[2] != 7 goto bb1 else bb2
               bb1:
                 s1[0] = 0.0 dp<B18>
@@ -1206,7 +1369,7 @@ fn mir() {
                 s1[8] = false
                 return s1
               bb2:
-                s2 = call body30 $lr::judge(s0, 16)
+                s2 = call body32 $lr::judge(s0, 16)
                 if s2 == None goto bb6 else bb5
               bb3:
                 goto bb2
@@ -1216,7 +1379,7 @@ fn mir() {
                 s3 = s2[0]
                 s5 = mul 5.39501953125 sp<B3>, s0[1]
                 s4 = convert s5
-                s6 = call body29 $lr::clear(s0[3], 256)
+                s6 = call body31 $lr::clear(s0[3], 256)
                 if s6 goto bb7 else bb8
               bb6:
                 s10[0] = 0.0 dp<B18>
@@ -1243,7 +1406,7 @@ fn mir() {
                 goto bb4
               bb10:
                 goto bb4
-            body33: sub $lr::velocity() -> Option<Velocity>
+            body35: sub $lr::velocity() -> Option<Velocity>
                 s0: Raw  // local r
                 s1: Option<Velocity>  // temp
                 s2: Option<Antenna>  // temp
@@ -1257,7 +1420,7 @@ fn mir() {
                 s10: Velocity  // temp
                 s11: Option<Velocity>  // temp
               bb0:
-                s0 = call body28 $lr::last()
+                s0 = call body30 $lr::last()
                 if s0[2] < 4 goto bb1 else bb3
               bb1:
                 s1[0] = Beam::VelX
@@ -1270,7 +1433,7 @@ fn mir() {
                 s1[9] = false
                 return s1
               bb2:
-                s2 = call body30 $lr::judge(s0, 128)
+                s2 = call body32 $lr::judge(s0, 128)
                 if s2 == None goto bb7 else bb6
               bb3:
                 if s0[2] > 6 goto bb1 else bb2
@@ -1321,18 +1484,18 @@ fn mir() {
                 goto bb5
               bb14:
                 goto bb5
-            body34: sub $lr::antenna() -> Option<Antenna>
+            body36: sub $lr::antenna() -> Option<Antenna>
                 s0: int  // var now
                 s1: Option<Antenna>  // temp
               bb0:
                 s0 = 0
                 asm(repeatable) TC LRANT
                 asm(repeatable) TS (s0)
-                s1 = call body31 $lr::position(s0)
+                s1 = call body33 $lr::position(s0)
                 return s1
               bb1:
                 unreachable
-            body35: sub $lr::move_antenna(s0)
+            body37: sub $lr::move_antenna(s0)
                 s0: Antenna  // param to
                 s1: int  // var bits
               bb0:
@@ -1347,7 +1510,7 @@ fn mir() {
                 asm(repeatable) TC LRMOVE
                 asm(repeatable) RELINT
                 return
-            body36: sub $dsky::set(s0, s1)
+            body38: sub $dsky::set(s0, s1)
                 s0: int in 1..3  // param register
                 s1: Option<dp<B28> in -99999..99999>  // param value
                 s2: int  // var zero
@@ -1370,7 +1533,7 @@ fn mir() {
                 asm(repeatable) CA (s2)
                 asm(repeatable) TC PINBLANK
                 goto bb1
-            body37: sub $dsky::set_octal(s0, s1)
+            body39: sub $dsky::set_octal(s0, s1)
                 s0: int in 1..3  // param register
                 s1: int  // param value
                 s2: int  // var zero
@@ -1383,7 +1546,7 @@ fn mir() {
                 asm(repeatable) CA (s2)
                 asm(repeatable) TC PINSETO
                 return
-            body38: sub $dsky::keyed(s0) -> Option<dp<B28> in -99999..99999>
+            body40: sub $dsky::keyed(s0) -> Option<dp<B28> in -99999..99999>
                 s0: int in 1..3  // param register
                 s1: dp<B28> in -99999..99999  // var value
                 s2: int  // var asked
@@ -1412,7 +1575,7 @@ fn mir() {
                 goto bb2
               bb4:
                 unreachable
-            body39: sub $dsky::standard(s0) -> bool
+            body41: sub $dsky::standard(s0) -> bool
                 s0: int in 0..99  // param number
                 s1: int  // var found
                 s2: bool  // temp
@@ -1434,14 +1597,14 @@ fn mir() {
                 return s2
               bb4:
                 unreachable
-            body40: sub $dsky::oper_err()
+            body42: sub $dsky::oper_err()
                 s0: int  // var zero
               bb0:
                 s0 = 0
                 asm(repeatable) CA (s0)
                 asm(repeatable) TC OPERERR
                 return
-            body41: sub $dsky::display(s0, s1)
+            body43: sub $dsky::display(s0, s1)
                 s0: int in 0..99  // param verb
                 s1: int in 0..99  // param noun
                 s2: int  // var zero
@@ -1454,7 +1617,7 @@ fn mir() {
                 asm(repeatable) CA (s2)
                 asm(repeatable) TC PINDISP
                 return
-            body42: state $dsky::flash(s0, s1, s2)
+            body44: state $dsky::flash(s0, s1, s2)
                 s0: int in 0..99  // param verb
                 s1: int in 0..99  // param noun
                 s2: int  // param $site
@@ -1493,15 +1656,15 @@ fn mir() {
               bb7:
                 done
               bb8:
-                s5 = call body38 $dsky::keyed(1)
-                s6 = call body38 $dsky::keyed(2)
-                s7 = call body38 $dsky::keyed(3)
+                s5 = call body40 $dsky::keyed(1)
+                s6 = call body40 $dsky::keyed(2)
+                s7 = call body40 $dsky::keyed(3)
                 done
               bb9:
                 goto bb8
               bb10:
                 unreachable
-            body43: sub $pinball::next() -> Request
+            body45: sub $pinball::next() -> Request
                 s0: Key  // var key
                 s1: int in 0..99  // var number
                 s2: Request  // temp
@@ -1518,7 +1681,7 @@ fn mir() {
                 return s2
               bb1:
                 unreachable
-            body44: sub $pinball::show(s0)
+            body46: sub $pinball::show(s0)
                 s0: bool  // param found
                 s1: int  // var zero
               bb0:
@@ -1534,101 +1697,101 @@ fn mir() {
                 asm(repeatable) CA (s1)
                 asm(repeatable) TC PINNOSHW
                 goto bb2
-            body45: state MAIN.start()  // start of job MAIN
+            body47: state MAIN.start()  // start of job MAIN
               bb0:
                 goto state body0()
               bb1:
                 unreachable
-            body46: state DSKY.start()  // start of job DSKY
+            body48: state DSKY.start()  // start of job DSKY
                 s0: Request  // local request
               bb0:
-                s0 = call body43 $pinball::next()
+                s0 = call body45 $pinball::next()
                 if s0[0] == Key::Idle goto bb2 else bb3
               bb1:
-                goto state body46()
+                goto state body48()
               bb2:
                 goto bb1
               bb3:
                 if s0[0] == Key::Display goto bb4 else bb5
               bb4:
-                goto state body47(s0[1])
+                goto state body49(s0[1])
               bb5:
-                goto state body48(s0)
+                goto state body50(s0)
               bb6:
                 goto bb1
               bb7:
                 goto bb1
               bb8:
                 unreachable
-            body47: state DSKY.show(s0)
+            body49: state DSKY.show(s0)
                 s0: int in 0..99  // param number
                 s1: bool  // temp
               bb0:
-                s1 = call body49 noun(s0)
-                call body44 $pinball::show(s1)
-                goto state body46()
+                s1 = call body51 noun(s0)
+                call body46 $pinball::show(s1)
+                goto state body48()
               bb1:
                 unreachable
-            body48: state DSKY.answer(s0)
+            body50: state DSKY.answer(s0)
                 s0: Request  // param request
                 s1: bool  // temp
                 s2: bool  // temp
               bb0:
                 if s0[0] == Key::Load goto bb2 else bb3
               bb1:
-                goto state body46()
+                goto state body48()
               bb2:
-                s1 = call body50 load(s0[1])
+                s1 = call body52 load(s0[1])
                 if s1 goto bb5 else bb4
               bb3:
                 if s0[0] == Key::Extended goto bb6 else bb7
               bb4:
-                call body40 $dsky::oper_err()
+                call body42 $dsky::oper_err()
                 goto bb5
               bb5:
                 goto bb1
               bb6:
-                s2 = call body51 verb(s0[1])
+                s2 = call body53 verb(s0[1])
                 if s2 goto bb9 else bb8
               bb7:
                 if s0[0] == Key::Program goto bb10 else bb11
               bb8:
-                call body40 $dsky::oper_err()
+                call body42 $dsky::oper_err()
                 goto bb9
               bb9:
                 goto bb1
               bb10:
-                goto state body52(s0[1])
+                goto state body54(s0[1])
               bb11:
                 goto bb1
               bb12:
                 goto bb1
               bb13:
                 unreachable
-            body49: sub noun(s0) -> bool
+            body51: sub noun(s0) -> bool
                 s0: int in 0..99  // param number
                 s1: bool  // temp
               bb0:
-                s1 = call body39 $dsky::standard(s0)
+                s1 = call body41 $dsky::standard(s0)
                 return s1
               bb1:
                 unreachable
-            body50: sub load(s0) -> bool
+            body52: sub load(s0) -> bool
                 s0: int in 0..99  // param number
               bb0:
                 return false
               bb1:
                 unreachable
-            body51: sub verb(s0) -> bool
+            body53: sub verb(s0) -> bool
                 s0: int in 0..99  // param number
               bb0:
                 return false
               bb1:
                 unreachable
-            body52: state change_program(s0)
+            body54: state change_program(s0)
                 s0: int in 0..99  // param number
               bb0:
-                call body40 $dsky::oper_err()
+                call body42 $dsky::oper_err()
                 done
               bb1:
                 unreachable
@@ -1681,7 +1844,7 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
-            i3: state MAIN.start  // body45, frame: 0 words, every instruction once: 16 MCT
+            i3: state MAIN.start  // body47, frame: 0 words, every instruction once: 16 MCT
               i3:
                 CCS NEWJOB
                 TC CHANG1
@@ -1700,7 +1863,7 @@ fn lir() {
                 CAF k1
                 TS JWORD(1)
                 TCF SWRETURN
-            i4: sub $dsky::standard  // body39, row 2, frame: 4 words, every instruction once: 38 MCT
+            i4: sub $dsky::standard  // body41, row 2, frame: 4 words, every instruction once: 38 MCT
               i4:
                 EXTEND QXCH i4.ra
                 CAF k2
@@ -1723,7 +1886,7 @@ fn lir() {
                 XCH i4.rv
                 EXTEND QXCH i4.ra
                 RETURN
-            i5: sub $dsky::oper_err  // body40, row 2, frame: 2 words, every instruction once: 15 MCT
+            i5: sub $dsky::oper_err  // body42, row 2, frame: 2 words, every instruction once: 15 MCT
               i5:
                 EXTEND QXCH i5.ra
                 CAF k2
@@ -1732,7 +1895,7 @@ fn lir() {
                 TC OPERERR
                 EXTEND QXCH i5.ra
                 RETURN
-            i6: sub $pinball::next  // body43, row 2, frame: 7 words, every instruction once: 40 MCT
+            i6: sub $pinball::next  // body45, row 2, frame: 7 words, every instruction once: 40 MCT
               i6:
                 EXTEND QXCH i6.ra
                 CAF k2
@@ -1752,7 +1915,7 @@ fn lir() {
                 DXCH i6.rv
                 EXTEND QXCH i6.ra
                 RETURN
-            i7: sub $pinball::show  // body44, row 2, frame: 2 words, every instruction once: 23 MCT
+            i7: sub $pinball::show  // body46, row 2, frame: 2 words, every instruction once: 23 MCT
               i7:
                 EXTEND QXCH i7.ra
                 CAF k2
@@ -1768,7 +1931,7 @@ fn lir() {
               i7.bb2:
                 EXTEND QXCH i7.ra
                 RETURN
-            i8: state DSKY.start  // body46, row 2, frame: 2 words, every instruction once: 74 MCT
+            i8: state DSKY.start  // body48, row 2, frame: 2 words, every instruction once: 74 MCT
               i8:
                 CCS NEWJOB
                 TC CHANG1
@@ -1837,7 +2000,7 @@ fn lir() {
                 CAF k4
                 TS JWORD(2)
                 TCF SWRETURN
-            i9: state DSKY.show  // body47, row 2, frame: 2 words, every instruction once: 22 MCT
+            i9: state DSKY.show  // body49, row 2, frame: 2 words, every instruction once: 22 MCT
               i9:
                 CCS NEWJOB
                 TC CHANG1
@@ -1860,7 +2023,7 @@ fn lir() {
                 CAF k0
                 TS JWORD(2)
                 TCF SWRETURN
-            i10: state DSKY.answer  // body48, row 2, frame: 4 words, every instruction once: 79 MCT
+            i10: state DSKY.answer  // body50, row 2, frame: 4 words, every instruction once: 79 MCT
               i10:
                 CCS NEWJOB
                 TC CHANG1
@@ -1936,7 +2099,7 @@ fn lir() {
                 CAF k7
                 TS JWORD(2)
                 TCF SWRETURN
-            i11: sub noun  // body49, row 2, frame: 3 words, every instruction once: 17 MCT
+            i11: sub noun  // body51, row 2, frame: 3 words, every instruction once: 17 MCT
               i11:
                 EXTEND QXCH i11.ra
                 TC i4
@@ -1946,21 +2109,21 @@ fn lir() {
                 XCH i11.rv
                 EXTEND QXCH i11.ra
                 RETURN
-            i12: sub load  // body50, row 2, frame: 2 words, every instruction once: 12 MCT
+            i12: sub load  // body52, row 2, frame: 2 words, every instruction once: 12 MCT
               i12:
                 EXTEND QXCH i12.ra
                 CAF k2
                 XCH i12.rv
                 EXTEND QXCH i12.ra
                 RETURN
-            i13: sub verb  // body51, row 2, frame: 2 words, every instruction once: 12 MCT
+            i13: sub verb  // body53, row 2, frame: 2 words, every instruction once: 12 MCT
               i13:
                 EXTEND QXCH i13.ra
                 CAF k2
                 XCH i13.rv
                 EXTEND QXCH i13.ra
                 RETURN
-            i14: state change_program  // body52, row 2, frame: 1 words, every instruction once: 5 MCT
+            i14: state change_program  // body54, row 2, frame: 1 words, every instruction once: 5 MCT
               i14:
                 CCS NEWJOB
                 TC CHANG1
@@ -1976,6 +2139,11 @@ fn lir() {
                 2 -> i9
                 3 -> i10
                 4 -> i14
+            globals:
+              global0 step: 0 words = 
+              global1 shown_x: 0 words = 
+              global2 shown_y: 0 words = 
+              global3 shown_z: 0 words = 
             consts:
               k0 = 1
               k1 = 2

@@ -111,6 +111,7 @@ task DAP (every: 10cs, timer: Timer::T5) {
         fired_u = u;
         fired_v = v;
         $rcs::fire(yaw: torque(n: p), pitch: torque(n: clamp(u - v, lo: -2, hi: 2)), roll: torque(n: clamp(u + v, lo: -2, hi: 2)));
+        $fdai::show(e: e);
     }
 }
 

@@ -1,0 +1,128 @@
+yaAGC: the FDAI error needles, in the `world` answer.
+
+Luminary's NEEDLER shows the attitude errors on the FDAI through the
+CDU error counters: it sets channel 12 bit 6 (enable the error
+counters), puts the signed counts into CDUXCMD, CDUYCMD and CDUZCMD
+and sets channel 14 bits 13-15, and yaAGC's BurstOutput pulses them
+out on the fictitious channels 0174, 0175 and 0176.
+
+NeedlePulses sums those pulses, axis by axis, as NASSP's LM does
+(written from its behaviour, not its code: LEMcomputer's
+ProcessIMUCDUErrorCount): only while channel 12 bit 6 is set and bit
+4 (coarse align) is clear, and any change of bit 6 (a write, or a
+GOJAM clearing channel 12) zeroes all three. Checkpoints keep them;
+reset zeroes them. `world` answers them last, after channel 30, as `NEEDLES X,Y,Z`.
+
+For the harness's `needles` clause: see crates/harness/src/world.rs.
+
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+index cfccffe..e61f67e 100644
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -587,6 +587,12 @@ int DrainedThrust = 0, DrainedAltm = 0;
+ // (channel 13 bits 1-3), or -1 for none, which leaves RNRAD as it was.
+ int RadarCount[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+ 
++// moonshot: the FDAI error needles, as NASSP's LM drives them: the signed CDU command pulses
++// put out on 0174, 0175 and 0176 (CDUXCMD, CDUYCMD, CDUZCMD) while channel 12 bit 6 (error
++// counters enabled) is set and bit 4 (coarse align) is clear. Any change of bit 6 zeroes them.
++// `world` reports them; reset zeroes them.
++int NeedlePulses[3] = { 0, 0, 0 };
++
+ // Sends the whole of the counter at Address out on Channel and zeroes it, if channel 14's
+ // DriveBit is set and it holds anything: it logs the value, ones' complement as it was, and
+ // adds it to *Sum as a signed number.
+@@ -748,6 +754,9 @@ CpuWriteIO (agc_t * State, int Address, int Value)
+       State->RestartLight = 0;
+     }
+ 
++  if (Address == 012 && ((State->InputChannel[012] ^ Value) & 040))
++    NeedlePulses[0] = NeedlePulses[1] = NeedlePulses[2] = 0;	// moonshot: the needles
++
+   WriteIO (State, Address, Value);
+   ChannelOutput (State, Address, Value & 077777);
+ 
+@@ -1771,6 +1780,8 @@ BurstOutput (agc_t *State, int DriveBitMask, int CounterRegister, int Channel)
+   if (Delta > 0)
+     {
+       ChannelOutput (State, Channel, Direction | Delta);
++      if ((State->InputChannel[012] & 050) == 040)	// moonshot: the needles
++        NeedlePulses[Channel - 0174] += Direction ? -Delta : Delta;
+       DriveCountSaved -= Delta;
+     }
+   if (Direction)
+@@ -3684,6 +3695,7 @@ agc_power_on (agc_t * State)
+   memset (CduFifos, 0, sizeof (CduFifos));
+   CduChecker = 0;
+   CountCDUX = CountCDUY = CountCDUZ = 0;
++  memset (NeedlePulses, 0, sizeof (NeedlePulses));
+   GyroCount = 0;
+   OldChannel14 = GyroTimer = 0;
+   ImuCduCount = 0;
+@@ -3715,6 +3727,7 @@ typedef struct
+   uint64_t IsrStart, IsrStolenStart;
+   int DrainedThrust, DrainedAltm;
+   int RadarCount[8];
++  int NeedlePulses[3];
+ } Checkpoint_t;
+ 
+ static Checkpoint_t *Checkpoints[AGC_CHECKPOINTS];
+@@ -3745,6 +3758,7 @@ agc_checkpoint (const agc_t * State, int Slot)
+   c->IsrStart = IsrStart, c->IsrStolenStart = IsrStolenStart;
+   c->DrainedThrust = DrainedThrust, c->DrainedAltm = DrainedAltm;
+   memcpy (c->RadarCount, RadarCount, sizeof (RadarCount));
++  memcpy (c->NeedlePulses, NeedlePulses, sizeof (NeedlePulses));
+   return (1);
+ }
+ 
+@@ -3770,5 +3784,6 @@ agc_rewind (agc_t * State, int Slot)
+   IsrStart = c->IsrStart, IsrStolenStart = c->IsrStolenStart;
+   DrainedThrust = c->DrainedThrust, DrainedAltm = c->DrainedAltm;
+   memcpy (RadarCount, c->RadarCount, sizeof (RadarCount));
++  memcpy (NeedlePulses, c->NeedlePulses, sizeof (NeedlePulses));
+   return (1);
+ }
+diff --git a/yaAGC/agc_engine.h b/yaAGC/agc_engine.h
+index 0298c9e..c812e68 100644
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -559,6 +559,7 @@ extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments
+ extern uint16_t MarkTable[0200000]; /* moonshot: marks, see `mark-file` */
+ extern int MarksOn, MarkWord;
+ extern int DrainOn, DrainedThrust, DrainedAltm;	/* moonshot: `drain`, `world` */
++extern int NeedlePulses[3];	/* moonshot: `world` */
+ extern int RadarCount[8];	/* moonshot: `radar`, RNRAD for each select */
+ extern uint64_t StolenCycles, IsrCycles;
+ int agc_engine_init (agc_t * State, const char *RomImage,
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 1aaa19d..2ab8bf7 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2564,9 +2564,10 @@ GdbmiHandleDrain (int i)
+  * makes once a frame: CX, CY and CZ (octal) straight into CDUX, CDUY and CDUZ, as NASSP's IMU
+  * writes its gimbal angles; DX, DY and DZ (decimal) pulses into PIPAX, PIPAY and PIPAZ (PINC for
+  * a positive count, MINC for a negative); then the answer: what THRUST and ALTM drained since the
+- * last `world` (signed, decimal) and channels 5, 6, 11, 12 and 30 (octal), as `World THRUST T
+- * ALTM A CH5 C CH6 C CH11 C CH12 C CH30 C`. Commas, not spaces, between the numbers: the
+- * debugger keeps only the first five words of a command (DbgNormalizeCmdString).
++ * last `world` (signed, decimal), channels 5, 6, 11, 12 and 30 (octal) and the FDAI needles
++ * (NeedlePulses: signed CDU command pulses, decimal), as `World THRUST T ALTM A CH5 C CH6 C CH11
++ * C CH12 C CH30 C NEEDLES X,Y,Z`. Commas, not spaces, between the numbers: the debugger keeps
++ * only the first five words of a command (DbgNormalizeCmdString).
+  */
+ static GdbmiResult
+ GdbmiHandleWorld (int i)
+@@ -2586,10 +2587,11 @@ GdbmiHandleWorld (int i)
+   for (Axis = 0; Axis < 3; Axis++)
+     for (n = 0; n < abs (Pulses[Axis]); n++)
+       UnprogrammedIncrement (State, RegPIPAX + Axis, Pulses[Axis] < 0 ? 2 : 0);
+-  printf ("World THRUST %d ALTM %d CH5 %05o CH6 %05o CH11 %05o CH12 %05o CH30 %05o\n",
++  printf ("World THRUST %d ALTM %d CH5 %05o CH6 %05o CH11 %05o CH12 %05o CH30 %05o NEEDLES %d,%d,%d\n",
+ 	  DrainedThrust, DrainedAltm, State->InputChannel[05] & 077777,
+ 	  State->InputChannel[06] & 077777, State->InputChannel[011] & 077777,
+-	  State->InputChannel[012] & 077777, State->InputChannel[030] & 077777);
++	  State->InputChannel[012] & 077777, State->InputChannel[030] & 077777,
++	  NeedlePulses[0], NeedlePulses[1], NeedlePulses[2]);
+   DrainedThrust = 0;
+   DrainedAltm = 0;
+   return (GdbmiCmdDone);

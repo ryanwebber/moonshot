@@ -651,6 +651,10 @@ fn scenarios(g: &mut Gen) {
     g.op("EXTEND", "");
     g.op("WAND", "CHAN13");
     g.call(Symbol::Lrant, "", &[], &[]);
+    // The FDAI needles: bit 6 set (as SETTRIM), read, and driven.
+    g.call(Symbol::Needset, "", &[], &[]);
+    g.call(Symbol::Needbit, "", &[], &[]);
+    g.call(Symbol::Needgo, "", &[], &[]);
     g.op("CAF", "BIT13");
     g.call(Symbol::Lrmove, "", &[], &[]);
     for (variant, value) in [
