@@ -1601,7 +1601,13 @@ impl Checker<'_> {
             };
         }
         let ty = self.lanes_ty(num.base(), vector);
-        let operand = Box::new(operand);
+        // The result drops a range (`-` and `abs` of an `int in -40 .. 40` are `int`s), so the
+        // operand widens to it first.
+        let operand = Box::new(if operand.ty == ty {
+            operand
+        } else {
+            self.widened(operand, ty)
+        });
         Expr {
             kind: ExprKind::Unary { op, operand },
             ty,

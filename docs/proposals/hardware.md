@@ -269,3 +269,29 @@ and 6: basic SPSIN/SPCOS, `sp<B0>`), which toolchain has not got yet: step 10c9 
 
 Semantics 13's radar bullet ("returns the runtime's last sample") changes to the request and read of
 5.2 when piece 4 lands.
+
+## 6. Addendum (step 10e1): the trim gimbal
+
+Status: **implemented with step 10e1, in review (speed rule 3)**, for gap 1b of docs/nassp.md
+section 3.
+
+```moonshot
+$dps::trim(pitch: $dps::Drive::Plus, roll: $dps::Drive::Hold);   // drive + pitch, stop roll
+```
+
+- **`$dps::trim(pitch: Drive, roll: Drive)`**, `enum Drive { Minus, Hold, Plus }`: channel 12 bits
+  9/10 drive the DPS gimbal + and − in pitch, 11/12 in roll, at 0.2 deg/s while set, to the 6 deg
+  stops (nassp.md 2; Luminary's WRCHN12 under BGIM, 07400, TRIM_GIMBAL_CONTROL_SYSTEM.agc). A +
+  pitch drive turns the LM + about body Y (Q), a + roll one + about Z (R). Each call sets both
+  axes and keeps channel 12's other bits.
+- **Runtime:** `SETTRIM` in hardware.agc, in fixed-fixed beside `SETJETS`: `WAND` then `WOR` on
+  channel 12, each atomic, so any context calls it with interrupts on (11 mct). Six words of bank
+  03, where the job and task tables are: the caller builds the mask, so it needs no constant. An
+  output (`Output::Trim`) with one writer a program (E0905), repeatable: a restart clears channel
+  12 (GOJAM), which stops the drive, and the next call sets it again.
+- **Harness:** patch 0031 puts channel 12 in the world's answer; `harness::world` turns the gimbal
+  at its rate to its stops and tilts the thrust about a pivot 1.49 m below the CoG, so an offset
+  CoG (`// world: cog`) and a start angle (`gimbal P R deg`) torque the LM as they would.
+  `// expect-world: trim-pitch LO .. HI deg, trim-roll LO .. HI deg` check the end angles.
+- **Not here:** the trim law. Luminary's is in its DAP; ours is program code (examples/trim.moon),
+  since the facility is the channel and the policy is the program's.

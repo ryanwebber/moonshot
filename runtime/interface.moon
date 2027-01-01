@@ -78,6 +78,14 @@ extern output $lr::move_antenna(bits: int) {
     interrupts: inhibited, pass: { bits: A }, writes: [L], latch: LRPOSJ,
 }
 
+// The trim gimbal's drive: in A the bits of channel 12 to keep, every bit but 9-12's and the new
+// ones, and in L the new bits 9-12; `$dps::trim` builds both. Like the jets, nothing re-issues it
+// on a restart: GOJAM clears channel 12.
+extern output $dps::set_trim(keep: int, bits: int) {
+    label: SETTRIM, cost: 11mct, contexts: [job, interrupt],
+    interrupts: any, pass: { keep: A, bits: L }, latch: CHAN12,
+}
+
 // The calling sequences lowering uses. A program can't name `$runtime::`, so none says `once`:
 // the analyses see the start, goto or done they lower, not the call.
 

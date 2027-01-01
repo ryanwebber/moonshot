@@ -81,6 +81,8 @@ pub enum Output {
     Radar,
     /// The landing radar antenna's position: `LRMOVE`, journaled in `LRPOSJ`.
     LrAntenna,
+    /// The DPS trim gimbal: `SETTRIM`, held by channel 12 bits 9-12.
+    Trim,
 }
 
 impl Output {
@@ -93,6 +95,7 @@ impl Output {
             Symbol::Setjets => Some(Output::Jets),
             Symbol::Lrreq => Some(Output::Radar),
             Symbol::Lrmove => Some(Output::LrAntenna),
+            Symbol::Settrim => Some(Output::Trim),
             _ => None,
         }
     }
@@ -118,6 +121,7 @@ impl Output {
             Output::Jets => "the RCS jets (`$rcs::fire` and `off`)",
             Output::Radar => "the landing radar's requests (`$lr::request`)",
             Output::LrAntenna => "the landing radar antenna (`$lr::move_antenna`)",
+            Output::Trim => "the trim gimbal (`$dps::trim`)",
         }
     }
 }

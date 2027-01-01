@@ -47,6 +47,8 @@ pub enum Symbol {
     /// `$rcs::fire` and `$rcs::off`: the RCS jets, the channel 5 word in A and the channel 6 word in L,
     /// written whole (docs/proposals/hardware.md 5.1).
     Setjets,
+    /// `$dps::trim`: the trim gimbal drive, channel 12 bits 9-12 in A; the channel's other bits stay.
+    Settrim,
     /// The ATT HOLD discrete, channel 31 bit 13, in A: +0 in ATT HOLD (`$lm::att_hold`).
     Atthold,
     /// The hardware the stdlib's modules read with `@asm` (docs/proposals/hardware.md): the
@@ -192,7 +194,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 81] = [
+    pub const ALL: [Symbol; 82] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -208,6 +210,7 @@ impl Symbol {
         Symbol::Enginoff,
         Symbol::Setthrst,
         Symbol::Setjets,
+        Symbol::Settrim,
         Symbol::Atthold,
         Symbol::Time2,
         Symbol::Cdux,
@@ -295,6 +298,7 @@ impl Symbol {
             Symbol::Enginoff => "ENGINOFF",
             Symbol::Setthrst => "SETTHRST",
             Symbol::Setjets => "SETJETS",
+            Symbol::Settrim => "SETTRIM",
             Symbol::Atthold => "ATTHOLD",
             Symbol::Time2 => "TIME2",
             Symbol::Cdux => "CDUX",
@@ -477,7 +481,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 758, 960, 901, 1020];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 758, 960, 907, 1020];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.

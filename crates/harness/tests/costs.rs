@@ -616,6 +616,7 @@ fn scenarios(g: &mut Gen) {
     g.call(Symbol::Enginoff, "", &[], &[]);
     g.call(Symbol::Setthrst, "", &[], &[]);
     g.call(Symbol::Setjets, "", &[], &[]);
+    g.call(Symbol::Settrim, "", &[], &[]);
     // SPSIN and SPCOS on each path: either side of every quarter turn, where DOUBLE and TS
     // overflow and ARG90 takes the limit, halfway between, and −0.
     let mut angles = vec![("-0".to_string(), "OCT\t77777".to_string())];

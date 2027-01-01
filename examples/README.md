@@ -93,6 +93,11 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   together: time to the ground, the descent phase, and a bounded loop.
 - [jets.moon](jets.moon): the RCS jets through `$rcs`: `fire` with a `Torque` an axis, Luminary's jet
   selection, `off`, the jets as an output with one writer, and what a restart does to them.
+- [trim.moon](trim.moon): the DPS's trim gimbal through `$dps::trim` (a `Drive` an axis, channel 12
+  bits 9-12): the DAP counts its pitch and roll firings over a 2 s window and drives the gimbal
+  toward the side they fired on, for a time that falls with the thrust, until the thrust passes
+  through an offset CoG; `trim-pitch` and `trim-roll` in `expect-world:` check where the gimbal
+  ends, and `jet-time` that the jets fire less than without it. What the trim costs the DAP.
 - [p66.moon](p66.moon): a first P66 after Luminary's RODCOMP, in scalars: P64 hands over on a
   ROD click in ATT HOLD, and every second the job moves the commanded rate by the clicks,
   navigates from the PIPA, and commands the throttle, all through the stdlib's `$lm`, `$pipa`

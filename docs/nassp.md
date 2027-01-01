@@ -234,7 +234,7 @@ adds gap 5.
 | # | Gap | Tag | Pieces | P66 |
 |---|---|---|---|---|
 | 1a | **Minimal DAP**: attitude hold and rate damping on T5 (100 ms) from the CDUs; a phase-plane jet law; fixed jet selection by axis (the U/D/F/A/L/R quads, pitch/roll and yaw); attitude commands from guidance. Firings last whole 100 ms cycles, so no T6 and no RHC. Needs CDU-to-body maths (6a's vectors, sin/cos). Done (10c10): the DAP is program code, a T5 task in examples/p66.moon that both programs list, reading the CDUs with `$imu::task_cdus`; tests/programs/dap_hold.moon and restart::dap test it. | program + stdlib (`$rcs`, `$imu`) | 5-7 | yes |
-| 1b | **Rest of the DAP**: T6 one-shot for firings shorter than a cycle (a runtime T6 facility; DOT6RUPT is a stub today), RHC rate command in ATT HOLD, failed pairs from ch32, GTS trim (below). | runtime + stdlib | 4-6 | GTS only |
+| 1b | **Rest of the DAP**: T6 one-shot for firings shorter than a cycle (a runtime T6 facility; DOT6RUPT is a stub today), RHC rate command in ATT HOLD, failed pairs from ch32, GTS trim (below). GTS done (10e1): `$dps::trim` drives the gimbal through ch12 bits 9-12 (`SETTRIM`), the harness's world turns it and tilts the thrust (patch 0031), and examples/trim.moon's DAP trims an offset CoG out; restart::dap_trim tests it across restarts. T6 waits: 10c10 measured whole-cycle firings at 2-6 kg of RCS for P66. | runtime + stdlib | 4-6 | GTS only |
 | 2 | **SERVICER on real PIPAs**: READACCS every 2 s with PIPA bias and scale compensation; average-G integration with lunar gravity in a REFSMMAT frame; the state vector as dp vectors; LR incorporation (weighting, the update tests). p66's SERVICER job is the skeleton. Done but LR (10c11): examples/servicer.moon reads the PIPAs every 2 s, compensates PBIAS and PIPASCF from the pad, and integrates average-G about a round Moon in REFSMMAT's stable-member axes from the pad state vector, in dp vectors; flown for 2 min in a world with PIPA bias and scale errors and central gravity, within 12 m and 0.15 m/s (`expect-world: position … velocity … at …`). LR incorporation done (10c12): an LRREAD job reads one range and one velocity beam every 2 s, and SERVICER weights them in with the POSUPDAT/VELUPDAT reasonableness tests, converging from a pad state vector 1200 ft high and 3 m/s off to within 15 m and 0.4 m/s by 60 s; what it simplifies is listed in the program. SERVICER+LR in p66 is 10c18, after 10c15-10c17. | stdlib + program | 5-6 | yes |
 | 3 | **Landing radar**: a `$lr` module (select, activity, read RNRAD on RADARUPT, data-good from ch33, antenna position, low scale); a RADARUPT handler in the runtime; a yaAGC patch for the harness that generates RADARUPT and RNRAD as NASSP does. Done (10c7): patch 0028, `World::radar`, RADAREAD and `$lr` (`examples/landing_radar.moon`). | stdlib + runtime + tool | 3-4 | yes |
 | 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. New language surface, so a short proposal first (speed rule 2). | lang | proposal + 2-3 | yes |
@@ -266,6 +266,18 @@ world, in t:10c10-minimal-dap-gap-1a's notes; over the same 9 s the rope's own r
 than it] So P66's two minutes cost 2-6 kg of RCS propellant without T6 or GTS, of the about 290 kg
 the LM carries. [I] The DAP's run takes 33 ms of its 100 ms, all of it with interrupts off, and
 is the program's longest inhibited stretch. [V, the load report]
+
+GTS, measured (10e1, examples/trim.moon's law: net pitch and roll firings over a 2 s window, a drive
+of half what a firing is worth at the thrust, about 4 cycles a firing at hover's 12 kN and 1.2 at
+40 kN): at hover with the CoG 2 cm and 1 cm off, 3.8 jet-seconds in 30 s against 9.7 untrimmed, the
+gimbal within 0.1 deg of the 0.38 and -0.77 deg that trim it; over 9 s, 1.9 against 2.8. At 40 kN and
+15 t, as from PDI, with the CoG 1 cm and 0.5 cm off, 8.6 jet-seconds in 30 s and the gimbal on its
+trim; with 2 cm and 1 cm off there the attitude diverges past 8 deg, trimmed or not: the offset
+torque then is more than whole-cycle U and V firings hold on 15 t before the gimbal, at 0.2 deg/s,
+catches up. So from PDI the trim must start at the scenario's gimbal angles, or the DAP needs T6 or
+the P axis's help. [V: harness runs, t:10e1-rest-dap-gts-trim] The trim costs the DAP 687 mct a run
+(2840 to 3527), which examples/p66.moon can't afford yet: its ROD job's response bound has about
+9000 mct to spare in 100 cs. [V, the load report]
 
 **Known costs that may bite** (from 9a's list): erasable (584 words, E0818), fixed memory 3-4× Luminary
 before 8d, and select's INHINT (5b-sel). A select now steps its rows with interrupts on between

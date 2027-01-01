@@ -31,3 +31,33 @@ sub set_thrust(value: Thrust) {
     @asm(effect: repeatable) TC SETTHRST;
     @asm(effect: repeatable) RELINT;
 }
+
+// The trim gimbal (GTS), which tilts the engine to put its thrust through the centre of gravity as
+// it moves. Channel 12 bits 9 and 10 drive it + and − in pitch, 11 and 12 in roll, at 0.2 deg/s
+// each while set, to its 6 deg stops (docs/nassp.md 2): Luminary's WRCHN12 writes them, masked by
+// BGIM, 07400 (TRIM_GIMBAL_CONTROL_SYSTEM.agc). A + pitch drive turns the LM + about body Y (Q),
+// a + roll one + about Z (R). `trim` sets both axes' drive and keeps channel 12's other bits. An
+// output with one writer a program (E0905), repeatable, and, like the jets, no INHINT, so a task
+// may drive it. A restart stops the drive (GOJAM clears channel 12) until the next call.
+
+enum Drive { Minus, Hold, Plus }
+
+sub trim(pitch: Drive, roll: Drive) {
+    var bits: int = 0;
+    match pitch {
+        Drive::Plus => { bits = 0o400; }
+        Drive::Minus => { bits = 0o1000; }
+        Drive::Hold => {}
+    }
+    match roll {
+        Drive::Plus => { bits = bits + 0o2000; }
+        Drive::Minus => { bits = bits + 0o4000; }
+        Drive::Hold => {}
+    }
+    // What SETTRIM keeps of channel 12: every bit but BGIM's and the new ones, ~(07400 & ~bits),
+    // which in ones' complement is -(07400 - bits).
+    let keep: int = bits - 0o7400;
+    @asm(effect: repeatable) CA (keep);
+    @asm(effect: repeatable) LXCH (bits);
+    @asm(effect: repeatable) TC SETTRIM;
+}

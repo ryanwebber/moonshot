@@ -2441,7 +2441,7 @@ and line, are in [luminary-notes.md](luminary-notes.md).
 ## 18. Appendix: runtime modules used in this document
 
 Most of these signatures are illustrative, and the real set comes from the runtime work. `$pipa`,
-`$imu`, `$lm`, `$rcs`, `$att` and `$dps::set_thrust` are the stdlib's (crates/compiler/src/stdlib, designed in
+`$imu`, `$lm`, `$rcs`, `$att`, `$dps::set_thrust` and `$dps::trim` are the stdlib's (crates/compiler/src/stdlib, designed in
 docs/proposals/hardware.md). A `once` one is
 declared with `once` in its signature, `extern fn $imu::torque(pulses: vec<int>) once`, and called
 with `commit` (6.4).
@@ -2459,6 +2459,7 @@ with `commit` (6.4).
 | `$lm::rod_clicks() -> int` | repeatable | the running total of ROD switch clicks, +1 or −1 each, which MARKRUPT counts; wraps |
 | `$lm::att_hold() -> bool` | repeatable | the mode control switch is in ATT HOLD (channel 31 bit 13 clear) |
 | `$dps::set_thrust(value: Thrust)` | repeatable | the throttle command, absolute, 0 to 43 400 N. The runtime journals it and sends the change (section 13). |
+| `$dps::trim(pitch, roll: Drive)` | repeatable | the DPS trim gimbal's drive each axis (`Minus`, `Hold`, `Plus`), channel 12 bits 9-12, 0.2 deg/s while set; keeps the channel's other bits. A restart stops the drive until the next call. |
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
 | `$imu::cdus() -> Cdus` | repeatable | the gimbal angles, read together: `{ x, y, z: sp<B-1, rev> }` |
 | `$rcs::fire(yaw, pitch, roll: Torque)` | repeatable | the RCS jets for a torque each axis (`Minus`, `None`, `Plus`), Luminary's selection, written to channels 5 and 6 whole: an absolute command. `$rcs::off()` turns them all off. A restart turns them off, and nothing fires them again until a state does. |

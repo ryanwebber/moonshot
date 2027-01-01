@@ -59,7 +59,8 @@
 //!   with any expectation of a run.
 //! - `// expect-world: rate -2.1 .. -1.9 m/s, altitude 100 .. 110 m`: with a `world:`, the LM
 //!   ends the run in these ranges (inclusive): its altitude (stable-member X) and its vertical
-//!   rate, and the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`);
+//!   rate, the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`), and
+//!   the trim gimbal's angles (`trim-pitch 0.5 .. 1 deg`, `trim-roll -1 .. 0 deg`);
 //!   and `holds 0 10 0 deg within 1.5 deg from 8s`, that in every frame from 8 s on each gimbal
 //!   angle is within 1.5 deg of its own. A clause is optional; several lines add up. For the
 //!   truth the rope can't read. `position TESTW0 TESTW1 TESTW2 m within 30 m` and `velocity
@@ -244,6 +245,9 @@ pub struct WorldBounds {
     pub altitude: Option<(f64, f64)>,
     /// The vertical rate, m/s: the velocity's X.
     pub rate: Option<(f64, f64)>,
+    /// The trim gimbal's pitch and roll angles, deg.
+    pub trim_pitch: Option<(f64, f64)>,
+    pub trim_roll: Option<(f64, f64)>,
     /// The jets' thrusting time over the run, s, summed over the jets.
     pub jet_time: Option<(f64, f64)>,
     /// An attitude the LM holds from a time on.
@@ -340,9 +344,10 @@ fn cycle_seconds(cycle: u64) -> f64 {
 }
 
 impl WorldBounds {
-    /// Comma-separated clauses, `altitude LO .. HI m`, `rate LO .. HI m/s`, `jet-time LO .. HI s`
-    /// `holds X Y Z deg within D deg from T s`, `position A B C m within N m`,
-    /// `velocity A B C cm/s within N m/s` and `at WORD cs`; several lines add up.
+    /// Comma-separated clauses, `altitude LO .. HI m`, `rate LO .. HI m/s`, `jet-time LO .. HI s`,
+    /// `trim-pitch LO .. HI deg`, `trim-roll LO .. HI deg`, `holds X Y Z deg within D deg from T
+    /// s`, `position A B C m within N m`, `velocity A B C cm/s within N m/s` and `at WORD cs`;
+    /// several lines add up.
     fn parse(&mut self, text: &str) -> Result<(), String> {
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
             let (key, value) = clause.split_once(' ').unwrap_or((clause, ""));
@@ -381,6 +386,8 @@ impl WorldBounds {
                 "altitude" => (&mut self.altitude, "m"),
                 "rate" => (&mut self.rate, "m/s"),
                 "jet-time" => (&mut self.jet_time, "s"),
+                "trim-pitch" => (&mut self.trim_pitch, "deg"),
+                "trim-roll" => (&mut self.trim_roll, "deg"),
                 _ => return Err(format!("unknown clause `{clause}`")),
             };
             *slot = Some(range(unit).ok_or_else(|| format!("`{clause}` needs `LO .. HI {unit}`, LO at most HI"))?);
@@ -406,6 +413,8 @@ impl WorldBounds {
             ("altitude", self.altitude, last.position[0], "m"),
             ("rate", self.rate, last.velocity[0], "m/s"),
             ("jet time", self.jet_time, last.jet_time, "s"),
+            ("trim pitch", self.trim_pitch, last.gimbal[0].to_degrees(), "deg"),
+            ("trim roll", self.trim_roll, last.gimbal[1].to_degrees(), "deg"),
         ]
         .into_iter()
         .filter_map(|(name, range, got, unit)| {
@@ -1422,6 +1431,48 @@ mod tests {
                 .contains("ended before")
         );
         assert!(plan("// world: mass 7000kg\n// expect-world: at T\n").is_err());
+    }
+
+    #[test]
+    fn checks_the_trim_gimbal_at_the_end() {
+        let p =
+            plan("// world: cog 0.02 0.01 m\n// expect-world: trim-pitch 0.1 .. 0.5 deg, trim-roll -0.8 .. -0.3 deg\n").unwrap();
+        let bounds = p.world_end.as_ref().unwrap();
+        assert_eq!((bounds.trim_pitch, bounds.trim_roll), (Some((0.1, 0.5)), Some((-0.8, -0.3))));
+        assert!(plan("// world: mass 7000kg\n// expect-world: trim-yaw 0 .. 1 deg\n").is_err());
+        let frame = |pitch: f64, roll: f64| Frame {
+            cycle: 1000,
+            thrust: 0.0,
+            pulses: [0; 3],
+            cdus: [0; 3],
+            drained: 0,
+            jets: 0,
+            jet_time: 0.0,
+            position: [100.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            rate: [0.0; 3],
+            gimbal: [pitch.to_radians(), roll.to_radians()],
+            mass: 7000.0,
+            volts: 0.0,
+            radar: Radar::default(),
+            lr: crate::world::Lr::default(),
+        };
+        let mut run = Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .collect(),
+            ..Observation::default()
+        };
+        // Only the last frame counts.
+        run.world = vec![frame(0.0, 0.0), frame(0.3, -0.5)];
+        p.check_run(&run).unwrap();
+        run.world.push(frame(0.3, 0.5));
+        let err = p.check_run(&run).unwrap_err();
+        assert!(err.contains("trim roll at the end is 0.500 deg"), "{err}");
     }
 
     #[test]

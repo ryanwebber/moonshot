@@ -1,10 +1,10 @@
 # Copyright:	Public domain.
 # Filename:	hardware.agc
 # Purpose:	The hardware modules' runtime (docs/proposals/hardware.md): the ROD
-#		switch's MARKRUPT, the ATT HOLD discrete, the RCS jets, the staged
-#		throttle command, the landing radar's request, RADARUPT and antenna,
-#		and their words, which FRESHGO (restart.agc) zeroes on a fresh start.
-#		The PIPAs and CDUs need no runtime code: the stdlib reads the
+#		switch's MARKRUPT, the ATT HOLD discrete, the RCS jets, the trim gimbal,
+#		the staged throttle command, the landing radar's request, RADARUPT and
+#		antenna, and their words, which FRESHGO (restart.agc) zeroes on a fresh
+#		start. The PIPAs and CDUs need no runtime code: the stdlib reads the
 #		counters with @asm.
 #
 #		MARKRUPT counts the ROD switch as Luminary's DESCBITS does
@@ -20,6 +20,9 @@
 #			CA	CH5WORD
 #			LXCH	CH6WORD
 #			TC	SETJETS		(ANY CONTEXT, NO INHINT NEEDED)
+#
+#			CA	TRIMWORD	(CHANNEL 12 BITS 9-12)
+#			TC	SETTRIM		(ANY CONTEXT, NO INHINT NEEDED)
 #
 #			CA	PULSES
 #			TC	SETTHRST	(UNDER INHINT)
@@ -94,6 +97,22 @@ SETJETS		EXTEND			# THE CHANNEL 5 WORD IN A,
 		LXCH	A		# THE CHANNEL 6 WORD IN L.
 		EXTEND
 		WRITE	CHAN6
+		TC	Q
+
+# THE DPS TRIM GIMBAL (GTS): CHANNEL 12 BITS 9/10 DRIVE PITCH +/-, 11/12 ROLL +/-, AT 0.2
+# DEG/S, WHILE SET (DOCS/NASSP.MD 2). A HOLDS THE BITS TO KEEP, EVERY BIT BUT BGIM'S 07400
+# AND THE NEW ONES, AND L THE NEW BITS: THE OTHER BITS OF CHANNEL 12 STAY, AS LUMINARY'S
+# WRCHN12 KEEPS THEM (TRIM_GIMBAL_CONTROL_SYSTEM.AGC). THE CALLER BUILDS THE MASK SO THE
+# ROUTINE NEEDS NO CONSTANT: SIX WORDS OF BANK 03, WHICH THE JOB AND TASK TABLES SHARE.
+# WAND AND WOR ARE ONE INSTRUCTION EACH, SO NO INHINT: AN INTERRUPT BETWEEN THEM SEES THE OLD
+# DRIVE OFF AND THE NEW NOT YET ON. GOJAM CLEARS CHANNEL 12, STOPPING THE DRIVE, AND
+# NOTHING WRITES THE BITS AGAIN BUT THE PROGRAM.
+
+SETTRIM		EXTEND
+		WAND	CHAN12
+		LXCH	A		# THE NEW BITS.
+		EXTEND
+		WOR	CHAN12
 		TC	Q
 
 SETTHRST	TS	THRJ		# THE JOURNAL'S NEW VALUE.
