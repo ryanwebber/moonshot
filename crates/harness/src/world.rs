@@ -24,7 +24,9 @@
 //! DECA's latch is on (channel 11 bit 13 latches it on, bit 14 off) and propellant is left. It
 //! burns propellant at F/(Isp·g₀), and each frame's velocity change is the rocket equation's. At
 //! X = 0 the LM is on the surface: it stops moving and turning, and the PIPAs then count the
-//! ground's push as well.
+//! ground's push as well. With `gravity central` gravity is instead the Moon's as the rope models
+//! it, [`MU`] over the distance squared towards a centre [`MOON_RADIUS`] below X = 0 (the
+//! surface is still the plane X = 0, a metre or two off the sphere over a few kilometres).
 //!
 //! **Rotation** is a rigid body with a fixed CoG, under the torque of the 16 RCS jets, which
 //! push it as well. Body axes are the LM's: X up the thrust axis, Y right, Z forward. The
@@ -44,8 +46,11 @@
 //! sit off the thrust axis (`cog`): the DPS then turns the LM as well, as it does in NASSP while
 //! nothing trims the gimbal, and the RCS must hold against it.
 //!
-//! Left out: the DPS's minimum throttle and response lag, gimbal trim, PIPA bias and scale
-//! errors, gyro drift, the moving CoG, RCS propellant, failed jets (channel 32), the ATCA's
+//! **PIPAs** count what they sense, thrust and the ground's push, with NASSP's errors if a test
+//! gives them (`imu.cpp`, `PIPA_Bias`, `PIPA_ScalePPM`): an axis counts its bias times the time
+//! plus (1 − ppm/10⁶) of what it sensed.
+//!
+//! Left out: the DPS's minimum throttle and response lag, gimbal trim, gyro drift, the moving CoG, RCS propellant, failed jets (channel 32), the ATCA's
 //! power and its AGS path, and gimbal lock.
 
 use crate::oracle::CYCLES_PER_SECOND;
@@ -54,6 +59,10 @@ use crate::oracle::CYCLES_PER_SECOND;
 pub const FRAME: u64 = 1422;
 /// Lunar gravity, m/s².
 pub const LUNAR_G: f64 = 1.62;
+/// The Moon's gravitational parameter, m³/s², and its radius, m, for `gravity central`: the
+/// rope's (Luminary's MUM and RPAD's sphere).
+pub const MU: f64 = 4.902_777_9e12;
+pub const MOON_RADIUS: f64 = 1_737_400.0;
 /// Standard gravity, m/s², for Isp.
 const G0: f64 = 9.80665;
 /// A PIPA pulse, m/s: Luminary's KPIP for the LM's PIPAs.
@@ -164,6 +173,11 @@ pub struct Lm {
     pub rcs_height: f64,
     /// The CoG's offset from the thrust axis in body Y and Z, m.
     pub cog: [f64; 2],
+    /// Whether gravity is the Moon's central field rather than [`LUNAR_G`] along −X.
+    pub central: bool,
+    /// Each PIPA's bias, m/s², and its scale error, parts a million.
+    pub pipa_bias: [f64; 3],
+    pub pipa_scale: [f64; 3],
 }
 
 impl Default for Lm {
@@ -185,6 +199,9 @@ impl Default for Lm {
             quad_arm: 66.1 * INCH,
             rcs_height: 1.05,
             cog: [0.0; 2],
+            central: false,
+            pipa_bias: [0.0; 3],
+            pipa_scale: [0.0; 3],
         }
     }
 }
@@ -194,7 +211,8 @@ impl Lm {
     /// `altitude 150m`, `velocity -1 0 2 m/s` (X up, Y, Z), `mass 7000kg`, `propellant 300kg`,
     /// `isp 311s`, `disarmed`, `attitude 0 10 0 deg` (CDUX, CDUY, CDUZ), `rate 0 1 0 deg/s`
     /// (body X, Y, Z), `pmi 2.3 2.5 2.8 m2`, `jet 445N`, `quads 1.68m`, `rcs-height 1.05m`,
-    /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z).
+    /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z),
+    /// `gravity central`, `pipa-bias 0.4 -0.3 0.5 cm/s2`, `pipa-scale 300 -200 500 ppm`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lm = Self::default();
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
@@ -228,6 +246,9 @@ impl Lm {
                 "jet" => lm.jet_thrust = number("N")?,
                 "quads" => lm.quad_arm = number("m")?,
                 "rcs-height" => lm.rcs_height = number("m")?,
+                "gravity" if value == "central" => lm.central = true,
+                "pipa-bias" => lm.pipa_bias = three("cm/s2")?.map(|bias| bias / 100.0),
+                "pipa-scale" => lm.pipa_scale = three("ppm")?,
                 "cog" => {
                     lm.cog = value
                         .strip_suffix("m")
@@ -471,6 +492,17 @@ impl World {
         }
     }
 
+    /// Gravity at `position`, m/s², stable-member axes.
+    #[must_use]
+    pub fn gravity(&self, position: [f64; 3]) -> [f64; 3] {
+        if !self.lm.central {
+            return [-LUNAR_G, 0.0, 0.0];
+        }
+        let from_centre = [position[0] + MOON_RADIUS, position[1], position[2]];
+        let distance = from_centre.iter().map(|x| x * x).sum::<f64>().sqrt();
+        from_centre.map(|x| -MU * x / distance.powi(3))
+    }
+
     /// The CDUs' words for the attitude now.
     #[must_use]
     pub fn cdus(&self) -> [u16; 3] {
@@ -536,11 +568,13 @@ impl World {
         let mean: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| (before[i][j] + self.attitude[i][j]) / 2.0));
         let mut sensed = apply_transposed(&mean, dv_body);
 
-        let mut dv = sensed;
-        dv[0] -= LUNAR_G * dt;
+        // Gravity at the middle of the step.
+        let middle: [f64; 3] = std::array::from_fn(|i| self.position[i] + self.velocity[i] * dt / 2.0);
+        let gravity = self.gravity(middle);
+        let dv: [f64; 3] = std::array::from_fn(|i| sensed[i] + gravity[i] * dt);
         if on_ground && self.velocity[0] + dv[0] <= 0.0 {
             // The ground holds it still, so thrust and ground together cancel gravity.
-            sensed = [LUNAR_G * dt, 0.0, 0.0];
+            sensed = gravity.map(|g| -g * dt);
             self.velocity = [0.0; 3];
             self.position[0] = 0.0;
             self.rate = [0.0; 3];
@@ -559,7 +593,8 @@ impl World {
 
         let mut pulses = [0; 3];
         for axis in 0..3 {
-            let counts = self.remainder[axis] + sensed[axis] / PIPA_PULSE;
+            let counted = self.lm.pipa_bias[axis] * dt + sensed[axis] * (1.0 - self.lm.pipa_scale[axis] * 1e-6);
+            let counts = self.remainder[axis] + counted / PIPA_PULSE;
             #[allow(clippy::cast_possible_truncation)]
             let whole = counts.trunc() as i32;
             pulses[axis] = whole;
@@ -693,6 +728,11 @@ mod tests {
         assert!(Lm::parse("cog 0.02 m").is_err());
         assert_eq!(Lm::parse("").unwrap(), Lm::default());
         assert!(Lm::parse("altitude 150ft").is_err());
+        let lm = Lm::parse("gravity central, pipa-bias 0.4 -0.3 0.5 cm/s2, pipa-scale 300 -200 500 ppm").unwrap();
+        assert!(lm.central);
+        assert!(close(lm.pipa_bias, [0.004, -0.003, 0.005], 1e-12));
+        assert_eq!(lm.pipa_scale, [300.0, -200.0, 500.0]);
+        assert!(Lm::parse("gravity flat").is_err());
         assert!(Lm::parse("velocity 1 2 m/s").is_err());
         assert!(Lm::parse("attitude 1 2 x deg").is_err());
         assert!(Lm::parse("spin 3").is_err());
@@ -1009,5 +1049,57 @@ mod tests {
         assert!((f64::from(total) - expected).abs() <= 1.0, "{total}, expected {expected}");
         assert_eq!(world.position[0], 0.0);
         assert_eq!(world.velocity, [0.0; 3]);
+    }
+
+    #[test]
+    fn central_gravity_pulls_towards_the_centre() {
+        let lm = Lm {
+            altitude: 3000.0,
+            velocity: [0.0, 20.0, 0.0],
+            central: true,
+            ..Lm::default()
+        };
+        let mut world = World::new(&lm);
+        let frames = 600;
+        for frame in 1..=frames {
+            assert_eq!(world.step(frame * FRAME).0, [0; 3], "free fall counts nothing");
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let t = frames as f64 * frame_seconds();
+        let distance = MOON_RADIUS + 3000.0;
+        let g = MU / (distance * distance);
+        assert!((world.velocity[0] + g * t).abs() < 1e-3, "{:?}", world.velocity);
+        // Moving along Y, the pull turns towards −Y by the angle travelled.
+        let turned = -g * (20.0 * t * t / 2.0) / distance;
+        assert!((world.velocity[1] - 20.0 - turned).abs() < 1e-5, "{:?}", world.velocity);
+        assert!(world.velocity[1] < 20.0);
+    }
+
+    #[test]
+    fn the_pipas_count_their_bias_and_scale() {
+        let lm = Lm {
+            altitude: 0.0,
+            pipa_bias: [0.0, 0.004, -0.005],
+            pipa_scale: [500.0, 0.0, 0.0],
+            ..Lm::default()
+        };
+        let mut world = World::new(&lm);
+        let frames = 600;
+        let mut total = [0; 3];
+        for frame in 1..=frames {
+            let (pulses, _) = world.step(frame * FRAME);
+            for axis in 0..3 {
+                total[axis] += pulses[axis];
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let t = frames as f64 * frame_seconds();
+        let expected = [LUNAR_G * t * (1.0 - 500e-6), 0.004 * t, -0.005 * t].map(|dv| dv / PIPA_PULSE);
+        for axis in 0..3 {
+            assert!(
+                (f64::from(total[axis]) - expected[axis]).abs() <= 1.0,
+                "{total:?}, expected {expected:?}"
+            );
+        }
     }
 }

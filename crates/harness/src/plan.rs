@@ -25,6 +25,9 @@
 //!   `state.body`, `state.save`: see the compiler's
 //!   `points` module) or a label of the runtime, such as `T3WAKE`. The GOJAM must happen.
 //!
+//! - `// max-time: 130s`: a run that ends at `EXIT` may take up to this much AGC time, rather
+//!   than 10 s, before it fails for not reaching it: for a flight. It goes with `expect:` lines
+//!   or none.
 //! - `// keys: V35E`: DSKY keys to press while it runs, from 0.1 s of AGC time on, one every
 //!   0.2 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
 //! - `// key-gap: 6cs`: press them that far apart instead (`s` or `cs`): faster than the crew's least
@@ -59,7 +62,12 @@
 //!   rate, and the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`);
 //!   and `holds 0 10 0 deg within 1.5 deg from 8s`, that in every frame from 8 s on each gimbal
 //!   angle is within 1.5 deg of its own. A clause is optional; several lines add up. For the
-//!   truth the rope can't read.
+//!   truth the rope can't read. `position TESTW0 TESTW1 TESTW2 m within 30 m` and `velocity
+//!   TESTW3 TESTW4 TESTW5 cm/s within 0.3 m/s` check the rope's own estimate against it: the
+//!   three words, read at the end as signed whole metres (altitude, Y, Z) or cm/s, are within
+//!   that distance of the world's position or velocity. `at TESTW6 cs` says when the estimate
+//!   is for, in the rope's centiseconds: the world's state then, between its frames, rather
+//!   than at the end (where the rope has run on since it wrote the words).
 //! - `// expect-channel: CHANNEL MASK VALUE`, all octal: when the run ends, the last write to the
 //!   output channel `CHANNEL`, masked with `MASK`, is `VALUE` (+0 if nothing wrote it), as
 //!   `11 30000 20000` for the engine off. Repeat the line for more channels or bits. It goes
@@ -187,6 +195,8 @@ pub struct TestPlan {
     pub world: Option<Lm>,
     /// Its `pad:` lines: a pad var's name and the value the ground loads, as source.
     pub pad: Vec<(String, String)>,
+    /// Its `max-time:` line: the AGC seconds a run to `EXIT` may take.
+    pub max_seconds: Option<f64>,
 }
 
 /// An `expect-channel:` line: the last write to `channel`, masked with `mask`, is `value`.
@@ -221,7 +231,7 @@ fn octal(word: &str, max: u16) -> Result<u16, String> {
 
 /// An `expect-world:` line: where the world's LM is when the run ends, each clause a range, and
 /// how it held its attitude and what RCS it used on the way.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct WorldBounds {
     /// Altitude, m: stable-member X.
     pub altitude: Option<(f64, f64)>,
@@ -231,6 +241,50 @@ pub struct WorldBounds {
     pub jet_time: Option<(f64, f64)>,
     /// An attitude the LM holds from a time on.
     pub holds: Option<Hold>,
+    /// The rope's position, in m, and velocity, in cm/s, against the world's.
+    pub position: Option<Estimate>,
+    pub velocity: Option<Estimate>,
+    /// The word holding the time the estimate is for, cs; the end without it.
+    pub at: Option<String>,
+}
+
+/// Three words holding the rope's estimate of a world vector, and how far off it may be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Estimate {
+    pub words: [String; 3],
+    /// The distance allowed, m or m/s.
+    pub within: f64,
+}
+
+impl Estimate {
+    /// `A B C UNIT within N LIMIT`.
+    fn parse(value: &str, unit: &str, limit: &str) -> Option<Self> {
+        let (words, within) = value.split_once(" within ")?;
+        let words: Vec<&str> = words.trim().strip_suffix(unit)?.split_whitespace().collect();
+        let within = within
+            .trim()
+            .strip_suffix(limit)?
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| *n >= 0.0)?;
+        let words = <[&str; 3]>::try_from(words).ok()?.map(str::to_string);
+        Some(Self { words, within })
+    }
+
+    /// The words, each `scale` of the world's unit.
+    fn read(&self, observation: &Observation, scale: f64) -> Result<[f64; 3], String> {
+        let mut got = [0.0; 3];
+        for (got, word) in got.iter_mut().zip(&self.words) {
+            *got = f64::from(
+                observation
+                    .value(word)
+                    .ok_or_else(|| format!("`{word}` wasn't read"))?
+                    .as_i16(),
+            ) * scale;
+        }
+        Ok(got)
+    }
 }
 
 /// `holds X Y Z deg within D deg from T s`: in every frame from `T` s on, each gimbal angle is
@@ -280,7 +334,8 @@ fn cycle_seconds(cycle: u64) -> f64 {
 
 impl WorldBounds {
     /// Comma-separated clauses, `altitude LO .. HI m`, `rate LO .. HI m/s`, `jet-time LO .. HI s`
-    /// and `holds X Y Z deg within D deg from T s`; several lines add up.
+    /// `holds X Y Z deg within D deg from T s`, `position A B C m within N m`,
+    /// `velocity A B C cm/s within N m/s` and `at WORD cs`; several lines add up.
     fn parse(&mut self, text: &str) -> Result<(), String> {
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
             let (key, value) = clause.split_once(' ').unwrap_or((clause, ""));
@@ -288,6 +343,26 @@ impl WorldBounds {
                 let hold =
                     Hold::parse(value).ok_or_else(|| format!("`{clause}` needs `holds X Y Z deg within D deg from T s`"))?;
                 self.holds = Some(hold);
+                continue;
+            }
+            if key == "at" {
+                let word = value
+                    .strip_suffix("cs")
+                    .map(str::trim)
+                    .filter(|word| !word.is_empty() && !word.contains(' '));
+                self.at = Some(word.ok_or_else(|| format!("`{clause}` needs `at WORD cs`"))?.to_string());
+                continue;
+            }
+            let (estimate, unit, limit) = match key {
+                "position" => (&mut self.position, "m", "m"),
+                "velocity" => (&mut self.velocity, "cm/s", "m/s"),
+                _ => (&mut None, "", ""),
+            };
+            if !unit.is_empty() {
+                *estimate = Some(
+                    Estimate::parse(value, unit, limit)
+                        .ok_or_else(|| format!("`{clause}` needs `A B C {unit} within N {limit}`"))?,
+                );
                 continue;
             }
             let range = |unit: &str| {
@@ -306,8 +381,19 @@ impl WorldBounds {
         Ok(())
     }
 
-    /// The last frame's state against the ranges, and every frame's attitude against the hold.
-    fn check(&self, frames: &[Frame]) -> Result<(), String> {
+    /// The words the checks read.
+    fn words(&self) -> impl Iterator<Item = &str> {
+        [&self.position, &self.velocity]
+            .into_iter()
+            .flatten()
+            .flat_map(|estimate| estimate.words.iter().map(String::as_str))
+            .chain(self.at.as_deref())
+    }
+
+    /// The last frame's state against the ranges, every frame's attitude against the hold, and
+    /// the rope's estimate against the world.
+    fn check(&self, observation: &Observation) -> Result<(), String> {
+        let frames = &observation.world;
         let last = frames.last().ok_or("`expect-world:`: the world never stepped")?;
         let mut mismatches: Vec<String> = [
             ("altitude", self.altitude, last.position[0], "m"),
@@ -333,12 +419,64 @@ impl WorldBounds {
                 Some(_) => {}
             }
         }
+        let (position, velocity, when) = match &self.at {
+            None => (last.position, last.velocity, "at the end".to_string()),
+            Some(word) => {
+                let cs = observation
+                    .value(word)
+                    .ok_or_else(|| format!("`{word}` wasn't read"))?
+                    .as_i16();
+                let (position, velocity) = world_at(frames, f64::from(cs) / 100.0)?;
+                (position, velocity, format!("at {cs} cs"))
+            }
+        };
+        for (name, estimate, scale, truth, unit) in [
+            ("position", &self.position, 1.0, position, "m"),
+            ("velocity", &self.velocity, 0.01, velocity, "m/s"),
+        ] {
+            let Some(estimate) = estimate else { continue };
+            let got = estimate.read(observation, scale)?;
+            let miss = got
+                .iter()
+                .zip(truth)
+                .map(|(got, truth)| (got - truth).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if miss > estimate.within {
+                let [a, b, c] = got;
+                let [x, y, z] = truth;
+                mismatches.push(format!(
+                    "the rope's {name} ({a:.2}, {b:.2}, {c:.2}) is {miss:.3} {unit} from the world's \
+                     ({x:.2}, {y:.2}, {z:.2}) {when}, expected within {} {unit}",
+                    estimate.within
+                ));
+            }
+        }
         if mismatches.is_empty() {
             Ok(())
         } else {
             Err(mismatches.join("\n  "))
         }
     }
+}
+
+/// The world's position and velocity at `seconds`, straight between the frames either side.
+fn world_at(frames: &[Frame], seconds: f64) -> Result<([f64; 3], [f64; 3]), String> {
+    let after = frames
+        .iter()
+        .position(|frame| cycle_seconds(frame.cycle) >= seconds)
+        .ok_or_else(|| format!("the world ended before {seconds} s"))?;
+    let later = &frames[after];
+    let Some(earlier) = after.checked_sub(1).map(|i| &frames[i]) else {
+        return Ok((later.position, later.velocity));
+    };
+    let (from, to) = (cycle_seconds(earlier.cycle), cycle_seconds(later.cycle));
+    let part = (seconds - from) / (to - from);
+    let between = |a: [f64; 3], b: [f64; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
+    Ok((
+        between(earlier.position, later.position),
+        between(earlier.velocity, later.velocity),
+    ))
 }
 
 /// An `input:` line: `value` written to the input channel `channel` at `seconds` of AGC time.
@@ -433,6 +571,7 @@ impl TestPlan {
         let mut values = Vec::new();
         let mut errors = Vec::new();
         let mut timeout = None;
+        let mut max_seconds = None;
         let mut alarms = None;
         let mut restarts = Vec::new();
         let mut keys = Vec::new();
@@ -457,6 +596,13 @@ impl TestPlan {
             } else if let Some(rest) = line.strip_prefix("expect-timeout:") {
                 let seconds: f64 = rest.trim().parse().map_err(|e| format!("bad timeout in `{line}`: {e}"))?;
                 timeout = Some(seconds);
+            } else if let Some(rest) = line.strip_prefix("max-time:") {
+                let seconds = rest
+                    .trim()
+                    .strip_suffix('s')
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|s| *s > 0.0);
+                max_seconds = Some(seconds.ok_or_else(|| format!("bad `{line}`: needs seconds, as `130s`"))?);
             } else if let Some(rest) = line.strip_prefix("expect-alarm:") {
                 alarms = Some(parse_alarms(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("restart-at:") {
@@ -540,6 +686,9 @@ impl TestPlan {
         if world_end.is_some() && world.is_none() {
             return Err("`expect-world:` needs a `world:`".into());
         }
+        if max_seconds.is_some() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
+            return Err("`max-time:` needs a program that runs to `EXIT`".into());
+        }
         if lamps.is_some() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`expect-lamps:` needs a program that runs to `EXIT`".into());
         }
@@ -559,6 +708,7 @@ impl TestPlan {
             world,
             world_end,
             pad,
+            max_seconds,
         })
     }
 
@@ -587,11 +737,16 @@ impl TestPlan {
             Expectation::Values(_) | Expectation::Pass => TEST_END_WORDS.into_iter().fold(script, Script::read_if_defined),
             Expectation::Errors(_) | Expectation::Timeout { .. } => script,
         };
+        let script = match self.max_seconds {
+            Some(seconds) => script.max_seconds(seconds),
+            None => script,
+        };
         let script = if self.lamps.is_some() { script.read(LIGHTS) } else { script };
         let script = match &self.world {
             Some(lm) => script.with_world(lm.clone()),
             None => script,
         };
+        let script = self.world_end.iter().flat_map(WorldBounds::words).fold(script, Script::read);
         let script = self
             .inputs
             .iter()
@@ -707,7 +862,7 @@ impl TestPlan {
         self.check_lights(observation)?;
         self.check_channels(observation)?;
         if let Some(bounds) = &self.world_end {
-            bounds.check(&observation.world)?;
+            bounds.check(observation)?;
         }
         self.check_dsky(observation)
     }
@@ -988,7 +1143,7 @@ mod tests {
     fn checks_where_the_world_ends() {
         let p = plan("// world: altitude 100m\n// expect-world: rate -2 .. -1.5 m/s\n// expect-world: altitude 90 .. 95 m\n")
             .unwrap();
-        let bounds = p.world_end.unwrap();
+        let bounds = p.world_end.clone().unwrap();
         assert_eq!((bounds.rate, bounds.altitude), (Some((-2.0, -1.5)), Some((90.0, 95.0))));
         for bad in [
             "// expect-world: rate -1 .. -2 m/s\n// world: mass 7000kg\n",
@@ -1092,6 +1247,134 @@ mod tests {
         run.world = vec![frame(0.5, false, 3.0)];
         let err = p.check_run(&run).unwrap_err();
         assert!(err.contains("ended before 1 s"), "{err}");
+    }
+
+    #[test]
+    fn a_flight_can_run_longer() {
+        let p = plan("// max-time: 130s\n").unwrap();
+        assert_eq!(p.max_seconds, Some(130.0));
+        assert_eq!(p.script().unwrap().max_cycles, cycles(130.0));
+        assert_eq!(plan("").unwrap().script().unwrap().max_cycles, cycles(10.0));
+        for bad in [
+            "// max-time: 2m\n",
+            "// max-time: 0s\n",
+            "// max-time: 20s\n// expect-timeout: 2\n",
+        ] {
+            assert!(plan(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn checks_the_ropes_estimate_against_the_world() {
+        let p = plan(
+            "// world: altitude 100m
+// expect-world: position A B C m within 5 m, velocity D E F cm/s within 0.5 m/s
+",
+        )
+        .unwrap();
+        let bounds = p.world_end.clone().unwrap();
+        assert_eq!(
+            bounds.position.as_ref().map(|e| (e.words.clone(), e.within)),
+            Some((["A", "B", "C"].map(String::from), 5.0))
+        );
+        let script = format!("{:?}", p.script().unwrap());
+        assert!(["\"A\"", "\"F\""].iter().all(|word| script.contains(word)), "{script}");
+        for bad in [
+            "// world: mass 7000kg
+// expect-world: position A B m within 5 m
+",
+            "// world: mass 7000kg
+// expect-world: position A B C cm within 5 m
+",
+            "// world: mass 7000kg
+// expect-world: velocity A B C cm/s within -1 m/s
+",
+            "// world: mass 7000kg
+// expect-world: velocity A B C cm/s
+",
+        ] {
+            assert!(plan(bad).is_err(), "{bad}");
+        }
+        let frame = Frame {
+            cycle: 0,
+            thrust: 0.0,
+            pulses: [0; 3],
+            cdus: [0; 3],
+            drained: 0,
+            jets: 0,
+            position: [92.0, 30.0, -4.0],
+            velocity: [-1.5, 2.0, 0.0],
+            attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            rate: [0.0; 3],
+            mass: 7000.0,
+            volts: 0.0,
+            jet_time: 0.0,
+        };
+        let run = |words: [i16; 6]| Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .chain(
+                    ["A", "B", "C", "D", "E", "F"]
+                        .into_iter()
+                        .zip(words)
+                        .map(|(s, n)| (s.to_string(), Word::from_i16(n).unwrap())),
+                )
+                .collect(),
+            world: vec![frame.clone()],
+            ..Observation::default()
+        };
+        p.check_run(&run([95, 34, -4, -150, 230, 0])).unwrap();
+        let err = p.check_run(&run([95, 35, -4, -150, 260, 0])).unwrap_err();
+        assert!(
+            err.contains("is 5.831 m from the world's (92.00, 30.00, -4.00) at the end")
+                && err.contains("is 0.600 m/s from the world's"),
+            "{err}"
+        );
+
+        // With `at`, the world between the frames either side of the rope's time.
+        let p = plan(
+            "// world: altitude 100m
+// expect-world: position A B C m within 0.5 m, at T cs
+",
+        )
+        .unwrap();
+        let (cycle, later) = (
+            cycles(0.5),
+            Frame {
+                cycle: cycles(1.0),
+                position: [90.0, 40.0, -4.0],
+                ..frame.clone()
+            },
+        );
+        let run = |words: [i16; 4], world: Vec<Frame>| Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .chain(
+                    ["A", "B", "C", "T"]
+                        .into_iter()
+                        .zip(words)
+                        .map(|(s, n)| (s.to_string(), Word::from_i16(n).unwrap())),
+                )
+                .collect(),
+            world,
+            ..Observation::default()
+        };
+        let frames = vec![Frame { cycle, ..frame.clone() }, later];
+        p.check_run(&run([91, 35, -4, 75], frames.clone())).unwrap();
+        let err = p.check_run(&run([92, 30, -4, 75], frames.clone())).unwrap_err();
+        assert!(err.contains("from the world's (91.00, 35.00, -4.00) at 75 cs"), "{err}");
+        assert!(
+            p.check_run(&run([90, 40, -4, 110], frames))
+                .unwrap_err()
+                .contains("ended before")
+        );
+        assert!(plan("// world: mass 7000kg\n// expect-world: at T\n").is_err());
     }
 
     #[test]
