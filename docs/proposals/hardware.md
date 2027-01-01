@@ -88,7 +88,7 @@ landing radar and the gimbal-angle matrices (CDU*NBSM) are proposed in section 5
 
 ## 5. Addendum (step 10c2): the jets, the landing radar and the attitude maths
 
-Status: **draft (1 Jan 2027)**, step 10c2, for gaps 1a and 3 of docs/nassp.md section 3. T5RUPT
+Status: **accepted (1 Jan 2027, one review round)**, step 10c2, for gaps 1a and 3 of docs/nassp.md section 3. T5RUPT
 for the DAP is not here: a task's `timer:` argument is already decided (jobs-and-scheduler 2.2, 10).
 
 **Headline: two hardware modules and two maths subs, each naming its channel, bit and scale.**
@@ -98,10 +98,10 @@ $rcs::fire(yaw: $rcs::Torque::Plus, pitch: $rcs::Torque::None, roll: $rcs::Torqu
 $rcs::off();
 
 let asked = $lr::request(beam: $lr::Beam::Range);  // bool: false while a reading is in flight
-goto wait(for: 10cs) then goto read();             // … and in state read:
+goto wait(for: 12cs) then goto read();             // … and in state read:
 match $lr::range() {                               // Option<$lr::Range>
     Some(r) => { … r.ft … }                        // r.ft: dp<B18, ft>, r.at: time, r.cdus, r.antenna
-    None => {}                                     // not answered yet, not good, or stale
+    None => {}                                     // not yet (request() still false), not good, or stale
 }
 let v = $lr::velocity();                           // Option<$lr::Velocity>: .beam, .fps: dp<B15, ft/s>
 
@@ -138,8 +138,9 @@ ch5 bits 1-8 B4U, A4D, A3U, B3D, B2U, A2D, A1U, B1D; ch6 bits 1-8 B3A, B4F, A1F,
 - **`$rcs::off()`**: writes 0 to both.
 - Lowering: the runtime's `SETJETS` (A = the ch5 word, L = the ch6 word) does `WRITE CHAN5` and
   `WRITE CHAN6` (`@asm` has no channel ops). The words are constants per (yaw, pitch, roll), a
-  27-entry table or a few `if`s in the stdlib sub. No INHINT: nothing else writes the channels, so
-  a task can call it too, which the DAP on T5 needs.
+  27-entry table or a few `if`s in the stdlib sub: the selection is policy, so it is stdlib, and
+  `SETJETS` stays a raw two-word write. A rope test checks all 27 words against this section. No
+  INHINT: nothing else writes the channels, so a task can call it too, which the DAP on T5 needs.
 - **One writer** (semantics 13): `Output::Jets`, one context a program (E0905), the DAP task.
   Repeatable: the words are absolute.
 - **What a restart does to jets that were on**: they go off. GOJAM clears channels 5 and 6 in both
@@ -193,15 +194,21 @@ bit 4; nassp.md 2).
   latched: GOJAM clears ch12 and STARTSB2's mask leaves bit 13 clear, which would swing the antenna
   back to position 1 at every restart. So the runtime journals it (`LRPOSJ`) and RELATCH writes it
   again, as it does the engine's discretes (runtime.md 4).
+  `move_antenna` does `WOR`/`WAND` on ch12, whose other bits are the engine's, so it runs under
+  INHINT and in jobs only, as `request` and `engine_on` do. It is its own output,
+  `Output::LrAntenna` (one writer a program), apart from `Output::Radar`. Repeatable.
 - **How a job waits for a reading**: it sleeps with the stdlib's `wait` and then reads.
   ```moonshot
   state measure () {
       if not $lr::request(beam: $lr::Beam::Range) { goto wait(for: 2cs) then goto measure(); }
-      goto wait(for: 10cs) then goto read();   // RADARUPT comes about 9 cs after the request
+      goto wait(for: 12cs) then goto read();   // RADARUPT comes 9 TIME5 ticks after the request
   }
   ```
+  The wait is 12 cs, not 10: the clock counts whole cs, so a 10 cs wait can end before the 9th
+  TIME5 tick (kb timing-tests-with-tasks). If `range()` is `None` and `request()` still returns
+  false, the reading is not in yet: the job waits and reads again, in the same loop, with no new type.
   No new wait: a reading is a value in erasable, as a PIPA count is. Luminary's RADSTALL sleeps the
-  job and RADARUPT wakes it (IMU_MODE_SWITCHING_ROUTINES.agc:809); that saves the 10 ms of slack
+  job and RADARUPT wakes it (IMU_MODE_SWITCHING_ROUTINES.agc:809); that saves the 30 ms of slack
   but needs a wake from an interrupt, which the runtime doesn't have yet. It is a follow-up if a
   SERVICER pass needs the time. Averaging (Luminary takes 5 velocity samples, SRV:1482-1500) is the
   program's choice: it asks five times.
@@ -212,6 +219,9 @@ bit 4; nassp.md 2).
   counter (its `agc_engine.c`, the 9-tick count and the RADARUPT request), and a header line
   `// radar: <select> <count>` (and `inject 46`) gives the test world the count the next RADARUPT
   for that select loads, so the same rope sees the same reading on yaAGC and in NASSP.
+  `// radar:` is for fixed-value tests only. In a descent the count comes from 10c4's world: range
+  from the altitude, velocity from the LM's state along each beam's axis. 10c7 builds the harness
+  that way, with the patch as 0026.
 - **Fixed in nassp.md 2** with this step: its select codes "1 LR velocity X, 3 Z, 5 Y, 7 range;
   2 RR rate, 4 RR range" were NASSP's `radarBits`, which counts ch13 bit 3 as 1 and bit 1 as 4
   (apolloguidance.cpp:820-823 and ioChannels.h's RangeUnitSelectC = 0). As ch13 bits 1-3 they are
@@ -222,7 +232,7 @@ bit 4; nassp.md 2).
 Two forms, because Luminary has two: the DAP's single-precision gimbal-to-body elements, in basic
 code at interrupt level, and SERVICER's matrix, for the interpreter. Both are stdlib subs on the
 CDUs (`$imu::Cdus`, `Angle = sp<B-1, rev>`), on `sin` and `cos` of an `sp` (vectors-and-maths 3.2
-and 6: basic SPSIN/SPCOS, `sp<B0>`), so they need that piece of phase 6 first.
+and 6: basic SPSIN/SPCOS, `sp<B0>`), which toolchain has not got yet: step 10c9 builds them first.
 
 - **`$att::gimbal_to_body(cdus: Cdus) -> Gp`**, `Gp = { m11, m21, m31, m22, m32: sp<B0> }`:
   Luminary's GPMATRIX (T4:1318-1361), which T4RUPT runs 4 times a second. With x, y, z the outer,
@@ -252,7 +262,7 @@ and 6: basic SPSIN/SPCOS, `sp<B0>`), so they need that piece of phase 6 first.
 
 1. `$rcs` and `SETJETS`, with the restart test. 1 piece.
 2. `$att::gimbal_to_body`, `to_body`, `smnb`, once `sp` sin/cos land. 1-2 pieces.
-3. The RADARUPT yaAGC patch and `// radar:`. 1 piece.
+3. The RADARUPT yaAGC patch (0026) and `// radar:`. 1 piece.
 4. `$lr` and `RADAREAD`, `LRREQ`, `LRPOSJ` in RELATCH, a program test per good/bad case. 1-2 pieces.
 
 Semantics 13's radar bullet ("returns the runtime's last sample") changes to the request and read of
