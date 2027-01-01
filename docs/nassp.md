@@ -229,7 +229,7 @@ adds gap 5.
 
 | # | Gap | Tag | Pieces | P66 |
 |---|---|---|---|---|
-| 1a | **Minimal DAP**: attitude hold and rate damping on T5 (100 ms) from the CDUs; a phase-plane jet law; fixed jet selection by axis (the U/D/F/A/L/R quads, pitch/roll and yaw); attitude commands from guidance. Firings last whole 100 ms cycles, so no T6 and no RHC. Needs CDU-to-body maths (6a's vectors, sin/cos). | runtime + stdlib (`$rcs`, `$dap`) | 5-7 | yes |
+| 1a | **Minimal DAP**: attitude hold and rate damping on T5 (100 ms) from the CDUs; a phase-plane jet law; fixed jet selection by axis (the U/D/F/A/L/R quads, pitch/roll and yaw); attitude commands from guidance. Firings last whole 100 ms cycles, so no T6 and no RHC. Needs CDU-to-body maths (6a's vectors, sin/cos). Done (10c10): the DAP is program code, a T5 task in examples/p66.moon that both programs list, reading the CDUs with `$imu::task_cdus`; tests/programs/dap_hold.moon and restart::dap test it. | program + stdlib (`$rcs`, `$imu`) | 5-7 | yes |
 | 1b | **Rest of the DAP**: T6 one-shot for firings shorter than a cycle (a runtime T6 facility; DOT6RUPT is a stub today), RHC rate command in ATT HOLD, failed pairs from ch32, GTS trim (below). | runtime + stdlib | 4-6 | GTS only |
 | 2 | **SERVICER on real PIPAs**: READACCS every 2 s with PIPA bias and scale compensation; average-G integration with lunar gravity in a REFSMMAT frame; the state vector as dp vectors; LR incorporation (weighting, the update tests). p66's SERVICER job is the skeleton; its PIPA counts come from the harness's world today, along a vertical thrust axis. | stdlib + program | 5-6 | yes |
 | 3 | **Landing radar**: a `$lr` module (select, activity, read RNRAD on RADARUPT, data-good from ch33, antenna position, low scale); a RADARUPT handler in the runtime; a yaAGC patch for the harness that generates RADARUPT and RNRAD as NASSP does. | stdlib + runtime + tool | 3-4 | yes |
@@ -252,8 +252,16 @@ falls on the RCS. [V for the wiring; I for the effect] The RCS can hold against 
 with whole-cycle firings making the cost worse: acceptable for P66's two minutes from low gate, doubtful
 for the twelve minutes from PDI. So GTS (a simple trim drive that walks the gimbal toward the side the
 pitch and roll jets keep firing on, 1-2 pieces of 1b) comes before the full landing, not before P66. [I]
-Whole-cycle firings hold attitude with a wider limit cycle and more RCS use; T6 waits until that is
-measured to be too costly. [I]
+Whole-cycle firings hold attitude with a wider limit cycle and more RCS use. Measured (10c10, a 1 deg
+deadband): the attitude stays within about 1 deg (1.2 stated in the tests), and a single firing is
+the limit cycle's rate step, about 1 deg/s in yaw and 0.46 deg/s on a U or V pair, so the LM rocks
+at up to 0.9 deg/s. Undisturbed it costs 6-9 jet-seconds a minute, 1-1.4 kg of RCS propellant;
+with the CoG 2 cm and 1 cm off the thrust axis at hover, about 19 jet-seconds a minute, 3 kg, the
+extra spent holding against the offset torque. [V: a 60 s run of the same law on the harness's
+world, in t:10c10-minimal-dap-gap-1a's notes; over the same 9 s the rope's own runs use 15-25% less
+than it] So P66's two minutes cost 2-6 kg of RCS propellant without T6 or GTS, of the about 290 kg
+the LM carries. [I] The DAP's run takes 33 ms of its 100 ms, all of it with interrupts off, and
+is the program's longest inhibited stretch. [V, the load report]
 
 **Known costs that may bite** (from 9a's list): erasable (595 words, E0818), fixed memory 3-4× Luminary
 before 8d, and select's INHINT (5b-sel). A select now steps its rows with interrupts on between
@@ -374,7 +382,7 @@ test's world (the simulated LM) lives outside the program, or in code a flight b
 the rope that passes the tests on yaAGC is the rope that flies in NASSP.
 
 What holds today [V]:
-- `$pipa::read` (PIPAX-Z, 037-041), `$imu::cdus` (CDUX-Z, 032-034), `$dps` (THRUST 055 with ch14
+- `$pipa::read` (PIPAX-Z, 037-041), `$imu::cdus` and `task_cdus` (CDUX-Z, 032-034), `$dps` (THRUST 055 with ch14
   bit 4, engine on/off on ch11 bits 13/14) and `$lm` (ATT HOLD on inverted ch31 bit 13, the ROD switch
   on ch16 bits 6/7 through KEYRUPT2) all use Luminary's addresses and bits.
 - The harness's `input:` lines and `inject 16` match what NASSP does for ch16 (KEYRUPT2) and ch31

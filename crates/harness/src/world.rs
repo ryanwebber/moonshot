@@ -40,7 +40,9 @@
 //! of request (NASSP's minimum impulse): so one frame's request (about 16.7 ms) is 12.7 ms of
 //! thrust, starting 19 ms late. The inertia is NASSP's descent-stage PMI (`src_lm/LEM.cpp`
 //! `CalculatePMIandCOG`), m² a kilogram, times the mass; the RCS plane is 1.05 m above the CoG,
-//! NASSP's descent-stage CoG with 500 kg of DPS propellant left in a 7 000 kg LM.
+//! NASSP's descent-stage CoG with 500 kg of DPS propellant left in a 7 000 kg LM. The CoG may
+//! sit off the thrust axis (`cog`): the DPS then turns the LM as well, as it does in NASSP while
+//! nothing trims the gimbal, and the RCS must hold against it.
 //!
 //! Left out: the DPS's minimum throttle and response lag, gimbal trim, PIPA bias and scale
 //! errors, gyro drift, the moving CoG, RCS propellant, failed jets (channel 32), the ATCA's
@@ -160,6 +162,8 @@ pub struct Lm {
     pub quad_arm: f64,
     /// The RCS plane's height above the CoG, m.
     pub rcs_height: f64,
+    /// The CoG's offset from the thrust axis in body Y and Z, m.
+    pub cog: [f64; 2],
 }
 
 impl Default for Lm {
@@ -180,6 +184,7 @@ impl Default for Lm {
             jet_thrust: JET_THRUST,
             quad_arm: 66.1 * INCH,
             rcs_height: 1.05,
+            cog: [0.0; 2],
         }
     }
 }
@@ -188,7 +193,8 @@ impl Lm {
     /// Reads a `// world:` line: comma-separated clauses, each optional, in any order:
     /// `altitude 150m`, `velocity -1 0 2 m/s` (X up, Y, Z), `mass 7000kg`, `propellant 300kg`,
     /// `isp 311s`, `disarmed`, `attitude 0 10 0 deg` (CDUX, CDUY, CDUZ), `rate 0 1 0 deg/s`
-    /// (body X, Y, Z), `pmi 2.3 2.5 2.8 m2`, `jet 445N`, `quads 1.68m`, `rcs-height 1.05m`.
+    /// (body X, Y, Z), `pmi 2.3 2.5 2.8 m2`, `jet 445N`, `quads 1.68m`, `rcs-height 1.05m`,
+    /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z).
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lm = Self::default();
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
@@ -222,6 +228,15 @@ impl Lm {
                 "jet" => lm.jet_thrust = number("N")?,
                 "quads" => lm.quad_arm = number("m")?,
                 "rcs-height" => lm.rcs_height = number("m")?,
+                "cog" => {
+                    lm.cog = value
+                        .strip_suffix("m")
+                        .and_then(|numbers| {
+                            let parts: Vec<f64> = numbers.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+                            parts.try_into().ok()
+                        })
+                        .ok_or_else(|| format!("world: `{clause}` needs two numbers in m"))?;
+                }
                 _ => return Err(format!("world: unknown clause `{clause}`")),
             }
         }
@@ -360,6 +375,8 @@ pub struct World {
     pub armed: bool,
     /// The jets the ATCA saw requested at the last exchange, as [`JETS`] bits.
     pub jets: u16,
+    /// The jets' thrusting time so far, s, summed over the jets: RCS use.
+    pub jet_time: f64,
     /// Each jet's firing, if it has one.
     firings: [Option<Firing>; 16],
     /// PIPA counts not yet sent: each under a pulse.
@@ -392,6 +409,8 @@ pub struct Frame {
     pub mass: f64,
     /// The DECA's command after the frame's drain, V.
     pub volts: f64,
+    /// The jets' thrusting time so far, s, summed over the jets.
+    pub jet_time: f64,
 }
 
 /// yaAGC's answer to `world`.
@@ -434,6 +453,7 @@ impl World {
             armed: lm.armed,
             jets: 0,
             firings: [None; 16],
+            jet_time: 0.0,
             remainder: [0.0; 3],
             lm: lm.clone(),
             cycle: 0,
@@ -482,6 +502,7 @@ impl World {
         for (jet, firing) in JETS.iter().zip(&mut self.firings) {
             let Some(on) = firing else { continue };
             let time = on.overlap(from, to);
+            self.jet_time += time;
             let torque = self.lm.jet_torque(jet);
             for axis in 0..3 {
                 impulse[axis] += jet.push[axis] * self.lm.jet_thrust * time;
@@ -491,6 +512,10 @@ impl World {
                 *firing = None;
             }
         }
+        // The DPS's torque about a CoG off its axis: the thrust line is at -cog from it.
+        let [cog_y, cog_z] = self.lm.cog;
+        angular[1] -= cog_z * thrust * dt;
+        angular[2] += cog_y * thrust * dt;
         let mass = self.mass;
         self.mass -= burn;
         let dv_body = [dv_thrust + impulse[0] / mass, impulse[1] / mass, impulse[2] / mass];
@@ -600,6 +625,7 @@ impl World {
             rate: self.rate,
             mass: self.mass,
             volts: self.volts,
+            jet_time: self.jet_time,
         }
     }
 }
@@ -655,12 +681,16 @@ mod tests {
         assert_eq!(lm.mass, 7327.0);
         assert_eq!(lm.propellant, Some(300.0));
         assert!(!lm.armed);
-        let lm =
-            Lm::parse("attitude 90 0 -45 deg, rate 0 1 0 deg/s, pmi 1 2 3 m2, jet 400N, quads 1.5m, rcs-height 0.9m").unwrap();
+        let lm = Lm::parse(
+            "attitude 90 0 -45 deg, rate 0 1 0 deg/s, pmi 1 2 3 m2, jet 400N, quads 1.5m, rcs-height 0.9m, cog 0.02 -0.01 m",
+        )
+        .unwrap();
         assert!(close(lm.attitude, [90f64.to_radians(), 0.0, (-45f64).to_radians()], 1e-12));
         assert!(close(lm.rate, [0.0, 1f64.to_radians(), 0.0], 1e-12));
         assert_eq!(lm.pmi, [1.0, 2.0, 3.0]);
         assert_eq!((lm.jet_thrust, lm.quad_arm, lm.rcs_height), (400.0, 1.5, 0.9));
+        assert_eq!(lm.cog, [0.02, -0.01]);
+        assert!(Lm::parse("cog 0.02 m").is_err());
         assert_eq!(Lm::parse("").unwrap(), Lm::default());
         assert!(Lm::parse("altitude 150ft").is_err());
         assert!(Lm::parse("velocity 1 2 m/s").is_err());
@@ -825,8 +855,42 @@ mod tests {
         }
         assert!(expected[1].abs() > 0.0 && expected[2].abs() > 0.0 && expected[0] == 0.0);
         assert_eq!(pulses, [0; 3], "a couple pushes nothing");
+        assert!(
+            (world.jet_time - 2.0 * thrusting).abs() < 1e-9,
+            "{} jet-seconds",
+            world.jet_time
+        );
         // The mass doesn't change with jets only, and the position only falls.
         assert_eq!(world.mass, lm.mass);
+    }
+
+    #[test]
+    fn a_cog_off_the_thrust_axis_turns_the_lm() {
+        // The CoG 2 cm toward +Y and 1 cm toward -Z: the thrust line passes -Y, +Z of it, so the
+        // DPS turns the LM about +Z and +Y.
+        let lm = Lm {
+            cog: [0.02, -0.01],
+            ..Lm::default()
+        };
+        let mut world = World::new(&lm);
+        world.deca(1000, ENGINE_ON, 0);
+        let mut impulse = 0.0;
+        for n in 1..=60 {
+            let before = world.cycle;
+            let (_, thrust) = world.step(n * FRAME);
+            impulse += thrust * seconds(n * FRAME - before);
+        }
+        assert!(impulse > 0.0);
+        let inertia = lm.pmi.map(|k| k * lm.mass);
+        let expected = [0.0, 0.01 * impulse / inertia[1], 0.02 * impulse / inertia[2]];
+        for axis in 0..3 {
+            assert!(
+                (world.rate[axis] - expected[axis]).abs() <= expected[2] * 0.02,
+                "{:?} against {expected:?}",
+                world.rate
+            );
+        }
+        assert_eq!(world.jet_time, 0.0);
     }
 
     #[test]

@@ -31,6 +31,8 @@ Sources: Luminary099 in Virtual AGC 0cfe36b. `LLGE` is LUNAR_LANDING_GUIDANCE_EQ
   revolution; the call turns them into ones' complement (a negative gains −1 LSB), so the
   angles are in −0.5 rev .. +0.5 rev and the one CDU value −0.5 rev reads as +0.5 rev − 1 LSB.
   Repeatable.
+- **`$imu::task_cdus() -> Cdus`**: the same read with no INHINT, for a task (the DAP), which runs
+  with interrupts off already and can't `RELINT` (E0909). Luminary's DAP reads CDUX/Y/Z so. Repeatable.
 - **`$lm::rod_clicks() -> int`**: a running total, +1 for each click up (channel 16 bit 6),
   −1 for each click down (bit 7), as DESCBITS adds to RODCOUNT. The runtime's MARKRUPT handler
   counts; the total is never zeroed but by a fresh start, and wraps, so the call is repeatable

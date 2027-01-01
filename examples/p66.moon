@@ -1,5 +1,5 @@
-// world: altitude 120m, velocity -1 0 0 m/s, mass 7500kg
-// expect-world: rate -2.05 .. -1.8 m/s, altitude 104 .. 110 m
+// world: altitude 120m, velocity -1 0 0 m/s, mass 7500kg, attitude 2 -1 0 deg, rate 0.5 0.3 -0.2 deg/s, cog 0.02 0.01 m
+// expect-world: rate -2.05 .. -1.8 m/s, altitude 104 .. 110 m, holds 0 0 0 deg within 1.2 deg from 3s, jet-time 3.5 .. 6.5 s
 // input: 10cs 31 67777
 // input: 120cs 16 00100
 // input: 125cs 16 00000
@@ -26,14 +26,17 @@
 // Simplified against Luminary, until the language and the test world have what they need:
 //   - the thrust axis is vertical, stable-member X, as the harness's world flies it: no
 //     vectors, `dot`, `unit` or `abval`, and no sines, cosines or matrices for CDU*NBSM, so
-//     `$imu::cdus` isn't read, there's no division by the thrust axis's cosine with the vertical,
-//     and PIPA X stands for the |ΔV| Luminary measures; noun 60's horizontal rate is PIPA Y's;
+//     navigation doesn't read the CDUs (only the DAP does), there's no division by the thrust
+//     axis's cosine with the vertical, and PIPA X stands for the |ΔV| Luminary measures; noun
+//     60's horizontal rate is PIPA Y's;
 //   - no landing radar update of the altitude, no MINFORCE / MAXFORCE beyond the throttle's range,
 //     no PIPA bias, and noun 60 isn't shown.
 //
 // The test flies the descent in the harness's world (crates/harness/src/world.rs), outside the
-// rope: the LM starts 120 m up, descending at 1 m/s, the throttle's pulses drive its engine, and
-// its PIPAs count what it senses. The `input:` lines are the crew: ATT HOLD from 0.1 s, and the
+// rope: the LM starts 120 m up, descending at 1 m/s, 2 deg and 1 deg off level and turning slowly,
+// with its CoG 2 cm and 1 cm off the thrust axis; the throttle's pulses drive its engine, its
+// PIPAs count what it senses, and the DAP holds it level within 1.2 deg from 3 s on, with 3.5 to
+// 6.5 jet-s of RCS (4.65 measured). The `input:` lines are the crew: ATT HOLD from 0.1 s, and the
 // ROD switch clicked down at 1.2 s, which enters P66 at P64's pass at 2 s, and at 3.2 s and 4.2 s.
 // At 8.75 s `finish` checks that navigation's rate is within 0.125 m/s of the commanded rate,
 // about 1 m/s at the entry less 3 ft/s, and the `expect-world:` line that the LM truly descends
@@ -105,6 +108,7 @@ job SERVICER (priority: 20, period: 200cs) {
         $dps::engine_on();
         $dps::set_thrust(value: 12_000.0N);
         p64_clicks = $lm::rod_clicks();
+        commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
         goto pass(n: nav, due: 200cs);
     }
 }
@@ -132,6 +136,7 @@ job ROD (priority: 22, period: 100cs) {
     // RODCOMP adds RODCOUNT, which P64 didn't zero.
     state start () {
         let n = nav;
+        commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
         goto wait_until(time: 300cs) then goto rodcomp(
             nav: n, vdgvert: saturate((n.hdot as Rate) as Cmd), clicks_seen: p64_clicks,
             mass: LM_MASS, due: 300cs);
@@ -172,8 +177,116 @@ job SAFING (priority: 30) {
     }
 }
 
-program P64 (number: 64, abort: SAFE) { SERVICER }
-program P66 (number: 66, abort: SAFE) { ROD }
+// ── The DAP ─────────────────────────────────────────────────────────────────
+
+// The digital autopilot's attitude hold, a T5 task every 100 ms that both programs list
+// (tests/programs/dap_hold.moon tests it alone, and says how it works). Guidance commands the
+// attitude: here P64 and P66 both hold the thrust axis vertical, stable-member X, as the
+// simplifications above need.
+
+type Angle = $imu::Angle;
+type Cdus  = $imu::Cdus;
+type Turn  = sp<B-4, rev/s>;
+type Gain  = sp<B7, s2/rev>;
+type Fire  = int in -1 .. 1;
+
+const PER_CYCLE: sp<B4, Hz> = 10.0Hz;
+const LEAD:      sp<B0, s> = ~0.2s;
+// P: 4 jets, a kick of 1.06 deg/s a firing; U and V: 2 jets, 0.46 deg/s. MAX_RATE is 2 deg/s,
+// and OVER and UNDER are it plus and less half a kick. BRAKE is 1/(2 · the kick's deg/s²).
+const P_BAND:    Angle = ~1.0deg;
+const P_OVER:    Turn  = ~2.53deg/s;
+const P_UNDER:   Turn  = ~1.47deg/s;
+const P_BRAKE:   Gain  = ~33.6s2/rev;
+const UV_BAND:   Angle = ~0.5deg;
+const UV_OVER:   Turn  = ~2.23deg/s;
+const UV_UNDER:  Turn  = ~1.77deg/s;
+const UV_BRAKE:  Gain  = ~78.3s2/rev;
+
+var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };   // SERVICER's in P64, ROD's in P66
+var last_x: Angle = 0.0rev;   // DAP's: the last cycle's CDUs and time
+var last_y: Angle = 0.0rev;
+var last_z: Angle = 0.0rev;
+var last_at: time = 0cs;
+var fired_p: Fire = 0;        // DAP's: what each axis fired last cycle
+var fired_u: Fire = 0;
+var fired_v: Fire = 0;
+
+sub decide(e: Angle, w: Turn, over: Turn, under: Turn, brake: Gain, band: Angle) -> Fire {
+    if w > over {
+        return -1;
+    }
+    if w < -over {
+        return 1;
+    }
+    let braked = saturate(e - saturate((w * abs(w) * brake) as Angle));
+    let ahead = saturate(braked - saturate((w * LEAD) as Angle));
+    if ahead > band and w <= under {
+        return 1;
+    }
+    if ahead < -band and w >= -under {
+        return -1;
+    }
+    return 0;
+}
+
+sub torque(n: int in -2 .. 2) -> $rcs::Torque {
+    if n > 0 {
+        return $rcs::Torque::Plus;
+    }
+    if n < 0 {
+        return $rcs::Torque::Minus;
+    }
+    return $rcs::Torque::None;
+}
+
+task DAP (every: 10cs, timer: Timer::T5) {
+    sub run() {
+        let c = $imu::task_cdus();
+        let at = $clock::now();
+        let before = Cdus { x: last_x, y: last_y, z: last_z };
+        let gap = wrap(at - last_at);
+        last_x = c.x;
+        last_y = c.y;
+        last_z = c.z;
+        last_at = at;
+        if gap < 9cs or gap > 11cs {
+            fired_p = 0;
+            fired_u = 0;
+            fired_v = 0;
+            $rcs::off();
+            return;
+        }
+        let want = commanded;
+        let m = $att::gimbal_to_body(cdus: c);
+        let e = $att::to_body(m: m, d: Cdus { x: wrap(want.x - c.x), y: wrap(want.y - c.y), z: wrap(want.z - c.z) });
+        let d = $att::to_body(m: m, d: Cdus { x: wrap(c.x - before.x), y: wrap(c.y - before.y), z: wrap(c.z - before.z) });
+        var p: Fire = 0;
+        var u: Fire = 0;
+        var v: Fire = 0;
+        if fired_p == 0 {
+            p = decide(e: e.p, w: saturate((d.p * PER_CYCLE) as Turn), over: P_OVER, under: P_UNDER, brake: P_BRAKE, band: P_BAND);
+        }
+        let eu: Angle = e.q / 2 + e.r / 2;   // U and V: body Y and Z turned 45°, halved
+        let ev: Angle = e.r / 2 - e.q / 2;
+        let du: Angle = d.q / 2 + d.r / 2;
+        let dv: Angle = d.r / 2 - d.q / 2;
+        if fired_u == 0 {
+            u = decide(e: eu, w: saturate((du * PER_CYCLE) as Turn), over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        }
+        if fired_v == 0 {
+            v = decide(e: ev, w: saturate((dv * PER_CYCLE) as Turn), over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        }
+        fired_p = p;
+        fired_u = u;
+        fired_v = v;
+        $rcs::fire(yaw: torque(n: p), pitch: torque(n: clamp(u - v, lo: -2, hi: 2)), roll: torque(n: clamp(u + v, lo: -2, hi: 2)));
+    }
+}
+
+
+program P64 (number: 64, abort: SAFE) { SERVICER, DAP }
+program P66 (number: 66, abort: SAFE) { ROD, DAP }
 program SAFE (number: 71) { SAFING }
 
 // ── The check ───────────────────────────────────────────────────────────────
@@ -191,6 +304,7 @@ state finish () {
     $tests::set_raw(slot: 1, value: (n60.hdot * 100) as int);
     $tests::set_raw(slot: 2, value: (n60.h as sp<B14, m>) as int);
     $core::stop(ROD);
+    $core::disarm(DAP);
     if abs(n60.hdot - vdg) > 0.125m/s {
         goto $tests::fail(code: 1);
     }

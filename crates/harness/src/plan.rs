@@ -56,7 +56,10 @@
 //!   with any expectation of a run.
 //! - `// expect-world: rate -2.1 .. -1.9 m/s, altitude 100 .. 110 m`: with a `world:`, the LM
 //!   ends the run in these ranges (inclusive): its altitude (stable-member X) and its vertical
-//!   rate. A clause is optional; several lines add up. For the truth the rope can't read.
+//!   rate, and the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`);
+//!   and `holds 0 10 0 deg within 1.5 deg from 8s`, that in every frame from 8 s on each gimbal
+//!   angle is within 1.5 deg of its own. A clause is optional; several lines add up. For the
+//!   truth the rope can't read.
 //! - `// expect-channel: CHANNEL MASK VALUE`, all octal: when the run ends, the last write to the
 //!   output channel `CHANNEL`, masked with `MASK`, is `VALUE` (+0 if nothing wrote it), as
 //!   `11 30000 20000` for the engine off. Repeat the line for more channels or bits. It goes
@@ -80,7 +83,7 @@ use agc::runtime::{FAILREG_WORDS, TEST_END_WORDS, TestEnd};
 use crate::{
     dsky::{self, CHANNEL_LIGHTS, Field, Key, lamp_names, names, parse_keys, parse_lamps, parse_names},
     oracle::{Action, Observation, Script, When, cycles},
-    world::{Frame, Lm},
+    world::{self, Frame, Lm},
 };
 
 pub const BLESS_ENV: &str = "MOONSHOT_BLESS";
@@ -216,20 +219,77 @@ fn octal(word: &str, max: u16) -> Result<u16, String> {
         .ok_or_else(|| format!("`{word}` isn't an octal number up to {max:o}"))
 }
 
-/// An `expect-world:` line: where the world's LM is when the run ends, each clause a range.
+/// An `expect-world:` line: where the world's LM is when the run ends, each clause a range, and
+/// how it held its attitude and what RCS it used on the way.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WorldBounds {
     /// Altitude, m: stable-member X.
     pub altitude: Option<(f64, f64)>,
     /// The vertical rate, m/s: the velocity's X.
     pub rate: Option<(f64, f64)>,
+    /// The jets' thrusting time over the run, s, summed over the jets.
+    pub jet_time: Option<(f64, f64)>,
+    /// An attitude the LM holds from a time on.
+    pub holds: Option<Hold>,
+}
+
+/// `holds X Y Z deg within D deg from T s`: in every frame from `T` s on, each gimbal angle is
+/// within `D` of its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hold {
+    /// The gimbal angles, deg: outer (CDUX), inner (CDUY), middle (CDUZ).
+    pub attitude: [f64; 3],
+    pub within: f64,
+    pub from: f64,
+}
+
+impl Hold {
+    fn parse(value: &str) -> Option<Self> {
+        let (attitude, rest) = value.split_once("deg within ")?;
+        let (within, from) = rest.split_once("deg from ")?;
+        let attitude: Vec<f64> = attitude.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+        Some(Self {
+            attitude: attitude.try_into().ok()?,
+            within: within.trim().parse().ok().filter(|within: &f64| *within >= 0.0)?,
+            from: from.strip_suffix('s')?.trim().parse().ok()?,
+        })
+    }
+
+    /// The frame from `from` on whose attitude is furthest from the one held: its time, the
+    /// gimbal and how far, deg.
+    fn worst(&self, frames: &[Frame]) -> Option<(f64, usize, f64)> {
+        frames
+            .iter()
+            .filter(|frame| cycle_seconds(frame.cycle) >= self.from)
+            .flat_map(|frame| {
+                let gimbals = world::gimbals(&frame.attitude);
+                (0..3).map(move |axis| {
+                    let off = (gimbals[axis].to_degrees() - self.attitude[axis] + 180.0).rem_euclid(360.0) - 180.0;
+                    (cycle_seconds(frame.cycle), axis, off.abs())
+                })
+            })
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+    }
+}
+
+fn cycle_seconds(cycle: u64) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let cycle = cycle as f64;
+    cycle / crate::oracle::CYCLES_PER_SECOND
 }
 
 impl WorldBounds {
-    /// Comma-separated clauses, `altitude LO .. HI m` and `rate LO .. HI m/s`; several lines add up.
+    /// Comma-separated clauses, `altitude LO .. HI m`, `rate LO .. HI m/s`, `jet-time LO .. HI s`
+    /// and `holds X Y Z deg within D deg from T s`; several lines add up.
     fn parse(&mut self, text: &str) -> Result<(), String> {
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
             let (key, value) = clause.split_once(' ').unwrap_or((clause, ""));
+            if key == "holds" {
+                let hold =
+                    Hold::parse(value).ok_or_else(|| format!("`{clause}` needs `holds X Y Z deg within D deg from T s`"))?;
+                self.holds = Some(hold);
+                continue;
+            }
             let range = |unit: &str| {
                 let (lo, hi) = value.strip_suffix(unit).and_then(|range| range.split_once(".."))?;
                 let (lo, hi) = (lo.trim().parse::<f64>().ok()?, hi.trim().parse::<f64>().ok()?);
@@ -238,6 +298,7 @@ impl WorldBounds {
             let (slot, unit) = match key {
                 "altitude" => (&mut self.altitude, "m"),
                 "rate" => (&mut self.rate, "m/s"),
+                "jet-time" => (&mut self.jet_time, "s"),
                 _ => return Err(format!("unknown clause `{clause}`")),
             };
             *slot = Some(range(unit).ok_or_else(|| format!("`{clause}` needs `LO .. HI {unit}`, LO at most HI"))?);
@@ -245,12 +306,13 @@ impl WorldBounds {
         Ok(())
     }
 
-    /// The last frame's state against the ranges.
+    /// The last frame's state against the ranges, and every frame's attitude against the hold.
     fn check(&self, frames: &[Frame]) -> Result<(), String> {
         let last = frames.last().ok_or("`expect-world:`: the world never stepped")?;
-        let mismatches: Vec<String> = [
+        let mut mismatches: Vec<String> = [
             ("altitude", self.altitude, last.position[0], "m"),
             ("rate", self.rate, last.velocity[0], "m/s"),
+            ("jet time", self.jet_time, last.jet_time, "s"),
         ]
         .into_iter()
         .filter_map(|(name, range, got, unit)| {
@@ -259,6 +321,18 @@ impl WorldBounds {
                 .then(|| format!("the world's {name} at the end is {got:.3} {unit}, expected {lo} .. {hi} {unit}"))
         })
         .collect();
+        if let Some(hold) = &self.holds {
+            match hold.worst(frames) {
+                None => mismatches.push(format!("the run ended before {} s, where the hold starts", hold.from)),
+                Some((at, axis, off)) if off > hold.within => mismatches.push(format!(
+                    "at {at:.2} s the {} gimbal is {off:.2} deg from {} deg, more than {} deg",
+                    ["outer", "inner", "middle"][axis],
+                    hold.attitude[axis],
+                    hold.within
+                )),
+                Some(_) => {}
+            }
+        }
         if mismatches.is_empty() {
             Ok(())
         } else {
@@ -942,6 +1016,7 @@ mod tests {
             cdus: [0; 3],
             drained: 0,
             jets: 0,
+            jet_time: 0.0,
             position: [altitude, 0.0, 0.0],
             velocity: [rate, 0.0, 0.0],
             attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
@@ -958,6 +1033,65 @@ mod tests {
         );
         run.world.push(frame(92.0, -1.7));
         p.check_run(&run).unwrap();
+    }
+
+    #[test]
+    fn checks_a_hold_and_the_jet_time() {
+        let p =
+            plan("// world: altitude 100m\n// expect-world: holds 0 0 0 deg within 1 deg from 1s, jet-time 2 .. 4 s\n").unwrap();
+        let bounds = p.world_end.as_ref().unwrap();
+        assert_eq!(bounds.jet_time, Some((2.0, 4.0)));
+        for bad in [
+            "// world: mass 7000kg\n// expect-world: holds 0 0 deg within 1 deg from 1s\n",
+            "// world: mass 7000kg\n// expect-world: holds 0 0 0 deg within 1 deg\n",
+            "// world: mass 7000kg\n// expect-world: jet-time 2 s\n",
+        ] {
+            assert!(plan(bad).is_err(), "{bad}");
+        }
+        let (c, s) = (2f64.to_radians().cos(), 2f64.to_radians().sin());
+        let frame = |at: f64, tilted: bool, jet_time| Frame {
+            cycle: (at * crate::oracle::CYCLES_PER_SECOND) as u64,
+            thrust: 0.0,
+            pulses: [0; 3],
+            cdus: [0; 3],
+            drained: 0,
+            jets: 0,
+            jet_time,
+            position: [100.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            attitude: if tilted {
+                [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]]
+            } else {
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            },
+            rate: [0.0; 3],
+            mass: 7000.0,
+            volts: 0.0,
+        };
+        let mut run = Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .collect(),
+            ..Observation::default()
+        };
+        // Off by 2 deg before the hold starts counts for nothing.
+        run.world = vec![frame(0.5, true, 0.0), frame(1.5, false, 1.0), frame(2.0, false, 3.0)];
+        p.check_run(&run).unwrap();
+        run.world.push(frame(2.5, false, 5.0));
+        let err = p.check_run(&run).unwrap_err();
+        assert!(err.contains("jet time at the end is 5.000 s"), "{err}");
+        run.world[3] = frame(2.5, true, 3.0);
+        let err = p.check_run(&run).unwrap_err();
+        assert!(
+            err.contains("at 2.50 s the") && err.contains("is 2.00 deg from 0 deg"),
+            "{err}"
+        );
+        run.world = vec![frame(0.5, false, 3.0)];
+        let err = p.check_run(&run).unwrap_err();
+        assert!(err.contains("ended before 1 s"), "{err}");
     }
 
     #[test]

@@ -94,4 +94,8 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   navigates from the PIPA, and commands the throttle, all through the stdlib's `$lm`, `$pipa`
   and `$dps::set_thrust`; noun 60 is a `var` with a writer in each program, since they never
   run together; flown in the harness's world, outside the rope, with the crew's switches as
-  `// input:` lines and the LM's true rate and altitude checked by `// expect-world:`.
+  `// input:` lines and the LM's true rate and altitude checked by `// expect-world:`. Both
+  programs list the DAP, a T5 task that reads the CDUs (`$imu::task_cdus`), works out the
+  attitude error and rate in body axes, and fires whole 100 ms cycles of yaw, U and V jets by a
+  phase-plane law, holding the attitude guidance commands against a CoG offset: `holds` and
+  `jet-time` in `expect-world:` check the attitude and the RCS it used.

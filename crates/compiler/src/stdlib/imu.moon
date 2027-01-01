@@ -29,3 +29,18 @@ sub cdus() -> Cdus {
     @asm(effect: repeatable) RELINT;
     return Cdus { x: ones(raw: x), y: ones(raw: y), z: ones(raw: z) };
 }
+
+// `cdus` for a task (Luminary's DAP reads CDUX/Y/Z the same way): a task runs with interrupts
+// off, so the three reads already belong together, and it can't give them back (E0909).
+sub task_cdus() -> Cdus {
+    var x: Angle = 0.0rev;
+    var y: Angle = 0.0rev;
+    var z: Angle = 0.0rev;
+    @asm(effect: repeatable) CA CDUX;
+    @asm(effect: repeatable) TS (x);
+    @asm(effect: repeatable) CA CDUY;
+    @asm(effect: repeatable) TS (y);
+    @asm(effect: repeatable) CA CDUZ;
+    @asm(effect: repeatable) TS (z);
+    return Cdus { x: ones(raw: x), y: ones(raw: y), z: ones(raw: z) };
+}
