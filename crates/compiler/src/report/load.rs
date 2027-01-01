@@ -201,7 +201,7 @@ impl LoadSection {
             let _ = writeln!(out, "{line}");
         }
         for f in &self.findings {
-            let _ = writeln!(out, "  would fail: {f}");
+            let _ = writeln!(out, "  finding: {f}");
         }
     }
 

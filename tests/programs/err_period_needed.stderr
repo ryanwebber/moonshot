@@ -1,0 +1,28 @@
+error[E1003]: job STEER sleeps for a time the compiler can't bound, so it needs a `period:`
+ --> tests/programs/err_period_needed.moon:7:1
+  |
+7 | job STEER(priority: 20) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ no `period:`
+  |
+  = note: a cycle of its states passes a `wait_until`, a `wait(for:)` that can be under 1 cs, or a sleep in `@asm`, which have no gap the compiler knows
+  = help: declare `period:`, the least time between two of its releases, or wait `for:` a time of 1 cs or more
+
+error[E1003]: job PING's starts have no rate the compiler can bound, so it needs a `period:`
+  --> tests/programs/err_period_needed.moon:13:1
+   |
+13 | job PING(priority: 12) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^ no `period:`
+   |
+   = note: what starts it is in a cycle of requests, or never sleeps
+   = help: declare `period:`, the least time between two of its starts
+
+error[E1003]: job PONG's starts have no rate the compiler can bound, so it needs a `period:`
+  --> tests/programs/err_period_needed.moon:24:1
+   |
+24 | job PONG(priority: 11) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^ no `period:`
+   |
+   = note: what starts it is in a cycle of requests, or never sleeps
+   = help: declare `period:`, the least time between two of its starts
+
+error: could not compile: 3 errors

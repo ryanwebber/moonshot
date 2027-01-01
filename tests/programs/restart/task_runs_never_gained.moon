@@ -4,6 +4,7 @@
 // expect: TESTW0 = 1
 // restart-at: TICK.run.save, hit 3
 // restart-at: TICK.run.body, hit 5
+// expect-timing: E1008
 type Count = int in 0 .. 200;
 
 var runs: Count = 0;     // TICK's

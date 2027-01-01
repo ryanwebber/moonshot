@@ -6,7 +6,7 @@ fn compiled(source: &str) -> Compilation {
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", source);
     let c = compile(sources, entry, Options::default());
-    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    assert!(!c.has_untimed_errors(), "{}", c.render_diagnostics());
     c
 }
 

@@ -1,0 +1,28 @@
+error[E1005]: job SPIN can go round its code without sleeping
+ --> tests/programs/err_never_sleeps.moon:7:1
+  |
+7 | job SPIN(priority: 12) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ it never has to sleep
+  |
+  = note: its load has no bound, and no job below it would run
+  = help: wait in the loop, or make it the lowest job of every program it runs in
+
+error[E1005]: job TIE can go round its code without sleeping
+  --> tests/programs/err_never_sleeps.moon:23:1
+   |
+23 | job TIE(priority: 5) {
+   | ^^^^^^^^^^^^^^^^^^^^^^ it never has to sleep
+   |
+   = note: its load has no bound, and no job below it would run
+   = help: wait in the loop, or make it the lowest job of every program it runs in
+
+error[E1005]: job TIE2 can go round its code without sleeping
+  --> tests/programs/err_never_sleeps.moon:29:1
+   |
+29 | job TIE2(priority: 5) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^ it never has to sleep
+   |
+   = note: its load has no bound, and no job below it would run
+   = help: wait in the loop, or make it the lowest job of every program it runs in
+
+error: could not compile: 3 errors

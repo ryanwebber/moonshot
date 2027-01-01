@@ -18,6 +18,7 @@
 // restart-at: ROD::rodcomp.save, hit 2, after 6 cycles
 // restart-at: ROD::rodcomp.then.elapsed.body, hit 1
 // restart-at: $program::select.save, hit 1, after 6 cycles
+// expect-timing: E1006
 
 type Rate     = sp<B9, m/s>;
 type Vel      = dp<B9, m/s>;

@@ -28,6 +28,7 @@
 // restart-at: SERVICER::integrate.body, hit 2    # nav written, not yet saved
 // restart-at: SERVICER::integrate.save, hit 2, after 10 cycles    # mid save: nav and the next cycle
 // restart-at: PIPAS.run.save, hit 5    # a count mid save
+// expect-timing: E1006
 
 type Position = vec<sp<B4, m>>;               // ±16 m
 type Velocity = vec<sp<B9, m/s>>;             // ±512 m/s

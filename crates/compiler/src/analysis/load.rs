@@ -445,6 +445,12 @@ impl Check<'_> {
                         )
                         .with_note("a cycle of its states passes a `wait_until`, a `wait(for:)` that can be under 1 cs, or a sleep in `@asm`, which have no gap the compiler knows")
                         .with_help("declare `period:`, the least time between two of its releases, or wait `for:` a time of 1 cs or more");
+                        // MAIN, first in Roots::jobs, comes from the prelude and can't declare one.
+                        let d = if j == 0 {
+                            d.with_note("MAIN comes from the prelude and can't declare `period:`: move the loop into a job that declares one, and start that job from `main`")
+                        } else {
+                            d
+                        };
                         self.findings.push(d);
                     }
                     None => {}

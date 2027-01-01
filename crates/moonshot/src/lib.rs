@@ -3,7 +3,7 @@ pub mod timing;
 use std::{fmt, path::Path};
 
 use anyhow::Context;
-pub use compiler::{Compilation, Options, Stage, report::Report};
+pub use compiler::{Compilation, Options, Stage, TimingNotes, report::Report};
 use syntax::SourceMap;
 
 /// Compiles a single-file program held in memory. `name` names the source in diagnostics and

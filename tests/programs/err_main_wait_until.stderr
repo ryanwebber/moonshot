@@ -1,0 +1,11 @@
+error[E1003]: job MAIN sleeps for a time the compiler can't bound, so it needs a `period:`
+ --> <stdlib>/job.moon:7:1
+  |
+7 | job MAIN(priority: 20) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ no `period:`
+  |
+  = note: a cycle of its states passes a `wait_until`, a `wait(for:)` that can be under 1 cs, or a sleep in `@asm`, which have no gap the compiler knows
+  = note: MAIN comes from the prelude and can't declare `period:`: move the loop into a job that declares one, and start that job from `main`
+  = help: declare `period:`, the least time between two of its releases, or wait `for:` a time of 1 cs or more
+
+error: could not compile: 1 error

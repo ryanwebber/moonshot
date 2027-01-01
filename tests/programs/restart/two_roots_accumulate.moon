@@ -9,6 +9,7 @@
 // restart-at: tick.save, hit 2, after 4 cycles
 // expect: TESTW0 = 6
 // expect: TESTW1 = 12
+// expect-timing: E1006
 
 var seen: int = 0;   // MAIN's
 var total: int = 0;  // COUNT's

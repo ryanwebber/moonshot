@@ -7,6 +7,7 @@
 // restart-at: poll.entry, hit 3, after 10 cycles    # in `spread`
 // restart-at: poll.save, hit 2, after 3 cycles
 // restart-at: main.then.ready.save, hit 1, after 2 cycles
+// expect-timing: E1006
 state main () {
     let mark: int = 7;
     goto poll(n: 0) then {

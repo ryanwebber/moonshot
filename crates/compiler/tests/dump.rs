@@ -1501,7 +1501,7 @@ fn a_task_never_yields() {
             return m;
         }
 
-        task TICK (every: 2cs) {
+        task TICK (every: 10cs) {
             sub run() {
                 for i in 1..3 {
                     n = wrap(n + i);
@@ -1602,17 +1602,17 @@ fn loops() {
 #[test]
 fn a_task_save_tests_only_its_own_rows() {
     const PROGRAM: &str = indoc! {"
-        task BLINK (every: 4cs) {
+        task BLINK (every: 40cs) {
             sub run() {}
         }
 
-        task KICK (every: 2cs) {
+        task KICK (every: 20cs) {
             sub run() {
                 $core::arm(BLINK, at: $clock::now());
             }
         }
 
-        task QUIET (every: 3cs) {
+        task QUIET (every: 30cs) {
             sub run() {}
         }
 

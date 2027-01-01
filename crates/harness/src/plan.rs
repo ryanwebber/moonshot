@@ -42,6 +42,10 @@
 //!   exactly these of the lights the computer drives itself (see
 //!   [`crate::dsky::CHANNEL_LIGHTS`]; `none` for none, or no write). It goes with any
 //!   expectation of a run.
+//! - `// expect-timing: E1006 E1008`: the load check finds these (a worst case that really is
+//!   too much, in a test that stresses the runtime), which are then notes and not errors. Only
+//!   E1006, E1007 and E1008 may be named, each must be found, and every other finding is still an
+//!   error. It goes with any expectation.
 //!
 //! A program with none of the `expect` lines must end in `goto $tests::pass`. Whatever its
 //! header says, a run that ends in `goto $tests::fail(code: n)` fails the test with the code.
@@ -148,6 +152,8 @@ pub struct TestPlan {
     pub lights: Option<u16>,
     /// Its `expect-dsky:` lines: a field and what it shows.
     pub dsky: Vec<(Field, String)>,
+    /// The codes its `expect-timing:` line names: E1006 to E1008.
+    pub timing: Vec<String>,
 }
 
 /// An `input:` line: `value` written to the input channel `channel` at `seconds` of AGC time.
@@ -234,6 +240,10 @@ impl RestartAt {
     }
 }
 
+/// The load check's codes an `expect-timing:` line may name: the ones a worst case that really is
+/// too much makes (load.md 17), not declarations or unbounded rates.
+pub const TIMING_NOTES: [&str; 3] = ["E1006", "E1007", "E1008"];
+
 impl TestPlan {
     pub fn parse(path: &Path, source: &str) -> Result<Self, String> {
         let mut values = Vec::new();
@@ -246,6 +256,7 @@ impl TestPlan {
         let mut lamps = None;
         let mut inputs = Vec::new();
         let mut lights = None;
+        let mut timing = Vec::new();
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -271,6 +282,13 @@ impl TestPlan {
                 lights = Some(parse_names(&CHANNEL_LIGHTS, rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-dsky:") {
                 dsky.push(parse_dsky(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("expect-timing:") {
+                for code in rest.split_whitespace() {
+                    if !TIMING_NOTES.contains(&code) {
+                        return Err(format!("bad `{line}`: only {} may be named", TIMING_NOTES.join(", ")));
+                    }
+                    timing.push(code.to_string());
+                }
             }
         }
 
@@ -309,6 +327,7 @@ impl TestPlan {
             lamps,
             lights,
             dsky,
+            timing,
         })
     }
 

@@ -25,6 +25,9 @@
 //! Simpler than load.md 8 in two ways, both conservative: `TASKNEXT`'s lateness is taken as the
 //! task's whole response rather than its response up to the call, and every program's highest
 //! `background` applies to a root in it.
+//!
+//! What inflates a job's bound most, in a small program: MAIN's start and the walk of its select,
+//! counted in every window though they come once, and the DSKY job's run.
 
 use super::{Check, Interface, Rupt, Writer};
 use crate::analysis::wcet::{STEPS, SegmentKind};

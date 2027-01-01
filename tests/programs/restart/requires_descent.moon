@@ -8,6 +8,7 @@
 // restart-at: descent.then.elapsed.body, hit 2    # the check has failed, `hold`'s save not started
 // restart-at: descent.save, hit 2, after 6 cycles
 // restart-at: hold.save, hit 1, after 6 cycles
+// expect-timing: E1006
 sub descending(rate: int) -> bool {
     return rate < 0;
 }

@@ -20,6 +20,7 @@
 // restart-at: SELDJOFF, hit 1, after 2 cycles
 // restart-at: SELDTOFF, hit 1, after 2 cycles
 // restart-at: CHJSTEP, hit 2
+// expect-timing: E1006
 
 type Starts = int in 0 .. 10;
 

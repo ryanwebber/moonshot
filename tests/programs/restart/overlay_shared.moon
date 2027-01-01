@@ -4,6 +4,7 @@
 // one job waits, the other calls `twice`: had its words taken the waiting job's, a check fails.
 // expect: TESTW0 = 2
 // expect: TESTW1 = 2
+// expect-timing: E1006
 
 type Count = int in 0 .. 3;
 

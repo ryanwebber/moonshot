@@ -15,6 +15,7 @@
 // restart-at: PAIR.run.body, hit 2    # all three stored, not yet saved
 // restart-at: PAIR.run.save, hit 1, after 4 cycles    # mid end save, stamp crossing the word
 // restart-at: PAIR.run.save, hit 3, after 8 cycles    # mid the save that disarms it
+// expect-timing: E1006
 
 type Runs = int in 0 .. 10;
 

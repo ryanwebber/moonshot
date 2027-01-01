@@ -4,6 +4,7 @@
 // a two-word `var` a task writes with one `DCA`, which T3RUPT can't split, so it sees one value or
 // the other, never the upper word of one with the lower word of the other (0 cs or 32767 cs); and
 // it sees the value change, since TICK runs while MAIN loops.
+// expect-timing: E1006
 
 type Count = int in 0 .. 1000;
 

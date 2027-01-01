@@ -104,8 +104,38 @@ pub struct Options {
     pub wcet_mutation: Option<analysis::wcet::Mutation>,
     /// Breaks a rule of lowering on purpose, for the tests that show it matters: only a build
     /// with the `mutation` feature has it.
+    /// The load check's findings a test's `expect-timing:` header names, which are then kept in
+    /// [`Compilation::load`] and not made errors: only the codes [`TimingNotes::with`] takes. For
+    /// the tests that stress the runtime past what the check bounds, not a CLI flag.
+    pub timing_notes: TimingNotes,
     #[cfg(any(test, feature = "mutation"))]
     pub lower_mutation: Option<lower::Mutation>,
+}
+
+/// Which of the load check's findings are notes, not errors (load.md 17): of E1006 to E1008 only,
+/// the codes a worst case that really is too much makes. A test that stresses the runtime (a task
+/// every 1 cs) names them; the others, declarations and unbounded rates, are errors everywhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimingNotes(u8);
+
+impl TimingNotes {
+    const CODES: [Code; 3] = [Code::Overload, Code::DeadlineMissed, Code::PeriodOverrun];
+
+    /// These and `code`, or `None` for a code that can't be a note.
+    #[must_use]
+    pub fn with(self, code: Code) -> Option<Self> {
+        let i = Self::CODES.iter().position(|&c| c == code)?;
+        Some(Self(self.0 | 1 << i))
+    }
+
+    /// Whether a finding with `code` is a note.
+    #[must_use]
+    pub fn allows(self, code: Code) -> bool {
+        Self::CODES
+            .iter()
+            .position(|&c| c == code)
+            .is_some_and(|i| self.0 & 1 << i != 0)
+    }
 }
 
 impl Options {
@@ -191,6 +221,14 @@ impl Compilation {
     #[must_use]
     pub fn has_errors(&self) -> bool {
         self.diagnostics.has_errors()
+    }
+
+    /// Whether it has errors other than the load check's: for the tests of other passes, whose
+    /// small programs needn't be ones the CPU could run.
+    #[cfg(test)]
+    pub(crate) fn has_untimed_errors(&self) -> bool {
+        let timed = |d: &Diagnostic| self.load.as_ref().is_some_and(|l| l.findings.contains(d));
+        self.diagnostics.iter().any(|d| d.is_error() && !timed(d))
     }
 
     /// The diagnostics as the CLI prints them.
@@ -669,7 +707,11 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
                 let hir = c.hir.as_ref().expect("lowered from HIR");
                 analysis::budgets::check(hir, mir, &lir, &timing, &c.sources, &c.interner, &mut c.diagnostics);
                 let (facts, roots) = (c.facts.as_ref().expect("analysed"), c.roots.as_ref().expect("found"));
-                c.load = Some(analysis::load::check(hir, mir, facts, roots, &lir, &timing, &c.interner));
+                let load = analysis::load::check(hir, mir, facts, roots, &lir, &timing, &c.interner);
+                for d in load.findings.iter().filter(|d| !options.timing_notes.allows(d.code)) {
+                    c.diagnostics.emit(d.clone());
+                }
+                c.load = Some(load);
             }
             c.timing = Some(timing);
         }

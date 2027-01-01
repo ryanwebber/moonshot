@@ -289,7 +289,7 @@ fn an_arm_knows_its_captures_as_the_caller_did() {
                 $tests::exit_with(value: m);
                 done;
             }
-            goto wait(for: 2cs) then goto count(n: n - 1, m: m - 1);
+            goto wait(for: 10cs) then goto count(n: n - 1, m: m - 1);
         }
     "};
     let mut sources = SourceMap::new();
@@ -445,7 +445,7 @@ fn shows_what_each_program_shares() {
             }
 
             state hold (t: int) {
-                goto wait(for: 1cs) then goto $program::select(next: P64);
+                goto wait(for: 10cs) then goto $program::select(next: P64);
             }
         }
 
@@ -455,7 +455,7 @@ fn shows_what_each_program_shares() {
             }
 
             state hold (t: int) {
-                goto wait(for: 1cs) then goto hold(t: t);
+                goto wait(for: 10cs) then goto hold(t: t);
             }
         }
 
@@ -465,7 +465,7 @@ fn shows_what_each_program_shares() {
             }
 
             state hold (t: int) {
-                goto wait(for: 1cs) then goto hold(t: t);
+                goto wait(for: 10cs) then goto hold(t: t);
             }
         }
 

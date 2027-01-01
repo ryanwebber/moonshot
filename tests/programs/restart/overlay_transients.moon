@@ -4,6 +4,7 @@
 // words overlay; the tags don't. A wrong sum or a tag that isn't its own fails the test.
 // expect: TESTW0 = 3
 // expect: TESTW1 = 4
+// expect-timing: E1006
 
 type Count = int in 0 .. 4;
 

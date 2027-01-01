@@ -1770,7 +1770,7 @@ fn exits_report(source: &str, what: &str, f: impl FnOnce(&mut Lir, &Mir)) {
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", source);
     let mut c = compile(sources, entry, Options::default());
-    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    assert!(!c.has_untimed_errors(), "{}", c.render_diagnostics());
     let mut lir = c.lir.take().unwrap();
     let (mir, facts) = (c.mir.as_ref().unwrap(), c.facts.as_ref().unwrap());
     assert_eq!(crate::lower::verify_exits(&lir, mir, facts), []);

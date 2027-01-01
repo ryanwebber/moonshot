@@ -10,6 +10,7 @@
 // restart-at: TICKER::wait_until.save, hit 2, after 6 cycles    # the time copied, the phase not yet changed
 // restart-at: TICKER.tick.then.reached.save, hit 2, after 6 cycles    # `runs` copied, nothing else
 // restart-at: TICKER::wait_until.entry, hit 3, after 2000 cycles    # sleeping
+// expect-timing: E1008
 
 job TICKER(priority: 10, period: 5cs) {
     state start () {

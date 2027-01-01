@@ -26,6 +26,7 @@
 // restart-at: ROD_GUIDANCE::rod_hold.save, hit 4, after 3 cycles    # mid save: the next cycle
 // restart-at: READ_RADAR.run.save, hit 7    # a sample mid save
 // restart-at: CREW.run.save, hit 4    # a click mid save
+// expect-timing: E1006
 
 type Rate   = sp<B9, m/s>;
 type Cmd    = Rate in -10.0m/s .. 1.0m/s;

@@ -1,5 +1,4 @@
-//! The load check's findings, one program for each, and how the report shows them. The report
-//! lists them as what would fail until the check's errors are turned on (load.md 17, commit 6).
+//! The load check's findings, one program for each: each is an error, and the report lists it.
 
 use compiler::{Compilation, Options, compile};
 use indoc::indoc;
@@ -8,12 +7,10 @@ use syntax::SourceMap;
 fn compiled(text: &str) -> Compilation {
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", text);
-    let c = compile(sources, entry, Options::default());
-    assert!(!c.has_errors(), "{}", c.render_diagnostics());
-    c
+    compile(sources, entry, Options::default())
 }
 
-/// Each finding, and that the report lists it.
+/// Each finding, and that it's an error, the only ones, and that the report lists it.
 fn findings(c: &Compilation) -> Vec<String> {
     let found: Vec<String> = c
         .load()
@@ -22,9 +19,16 @@ fn findings(c: &Compilation) -> Vec<String> {
         .iter()
         .map(|d| format!("{}: {}", d.code.as_str(), d.message))
         .collect();
+    let errors: Vec<String> = c
+        .diagnostics()
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| format!("{}: {}", d.code.as_str(), d.message))
+        .collect();
+    assert_eq!(errors, found, "{}", c.render_diagnostics());
     let text = c.report().expect("a report").text();
     for f in &found {
-        assert!(text.contains(&format!("would fail: {f}")), "{f} isn't in the report:\n{text}");
+        assert!(text.contains(&format!("finding: {f}")), "{f} isn't in the report:\n{text}");
     }
     found
 }

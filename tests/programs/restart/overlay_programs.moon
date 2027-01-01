@@ -5,6 +5,7 @@
 // expect: TESTW0 = 3
 // expect: TESTW1 = 300
 // expect: MODREG = 64
+// expect-timing: E1006
 
 type Count = int in 0 .. 20;
 

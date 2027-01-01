@@ -10,6 +10,7 @@
 // came mid-loop.
 // expect-alarm: 03001 03001 43001
 // expect: ASSRTVAL = 1
+// expect-timing: E1006
 type Pass = int in 0 .. 41;
 type Wakes = int in 0 .. 31;
 

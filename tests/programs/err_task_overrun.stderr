@@ -1,0 +1,9 @@
+error[E1008]: task FAST's response is over its every of 5 cs by at least 1365 mct
+ --> tests/programs/err_task_overrun.moon:4:1
+  |
+4 | task FAST (every: 5cs) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ past its limit
+  |
+  = help: make the code it waits on shorter, or run it less often
+
+error: could not compile: 1 error

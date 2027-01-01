@@ -1,0 +1,9 @@
+error[E1004]: job STEER's `period:` declares nothing: the compiler times its every release
+ --> tests/programs/err_period_unneeded.moon:4:1
+  |
+4 | job STEER(priority: 20, period: 30cs) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a `period:` of 30 cs
+  |
+  = help: remove it
+
+error: could not compile: 1 error

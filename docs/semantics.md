@@ -1623,14 +1623,20 @@ A budget is an annotation; the rest are header fields.
 For each program, the compiler adds up:
 - WCET / period for each periodic task;
 - WCET / period for each job. A job's activation rate is worked out from what wakes it: its own
-  cycle through `wait` or `wait_until`, or the rate of the task or job that starts it. Where that
-  can't be worked out, such as a job started by a crew verb, the job needs `period:`, or it's an
-  error;
+  cycle through `wait` or `wait_until`, or the rate of the task or job that starts it (a job's
+  `period:` bounds how often it starts others, too). A state that isn't on every pass of the
+  job's cycle counts once a release. Where the rate can't be worked out, such as a job started by
+  a crew verb or a loop in `main`, the job needs `period:`, or it's an error (E1003); `main` comes
+  from the prelude and can't declare one, so such a loop moves into a job that does. A job that
+  can loop without sleeping starves every job below it (E1005);
 - the runtime's interrupt handlers;
 - `background`.
 
-It compares the total with `load_limit`. For deadlines it runs a standard response-time analysis
-over the priorities. The report shows the margin per program.
+It compares the total with `load_limit` (E1006, which says by how much the load is over). For
+deadlines it runs a standard response-time analysis over the priorities: a job that misses its
+`deadline:` is E1007, and a task or a job with `period:` that can't finish within its period is
+E1008. Each is an error. The report shows the load, the margin and each response time per
+program.
 
 **Time with interrupts off.** While interrupts are inhibited, nothing else runs: not T5RUPT and
 the DAP, not T3RUPT's tasks, not RADARUPT or the keyboard. So the longest inhibited stretch anywhere

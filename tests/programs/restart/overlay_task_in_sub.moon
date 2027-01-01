@@ -11,6 +11,7 @@
 // restart-at: SAMPLE.run.save, hit 7, after 4 cycles
 // restart-at: spin.save, hit 30, after 4 cycles
 // restart-at: wait.entry, hit 1, after 500 cycles
+// expect-timing: E1008
 
 type Count = int in 0 .. 100;
 

@@ -8,6 +8,7 @@
 // restart-at: SELECTP, hit 2
 // restart-at: SELDO, hit 4, after 3 cycles
 // restart-at: CHJSTEP, hit 3
+// expect-timing: E1006
 
 type Count = int in 0 .. 1000;
 

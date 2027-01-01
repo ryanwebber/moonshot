@@ -15,6 +15,7 @@
 // restart-at: COUNTER::wait_until.entry, hit 2, after 1000 cycles    # waiting to enter
 // restart-at: COUNTER.countdown.body, hit 3    # the goto's arguments worked out, not yet saved
 // restart-at: COUNTER.countdown.save, hit 3, after 6 cycles    # during the save
+// expect-timing: E1006 E1008
 
 job COUNTER(priority: 10, period: 2cs) {
     state start () {

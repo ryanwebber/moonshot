@@ -43,7 +43,7 @@ fn compiled_with(source: &str, options: Options) -> Compilation {
     let mut sources = SourceMap::new();
     let entry = sources.add("main.moon", source);
     let c = compile(sources, entry, options);
-    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    assert!(!c.has_untimed_errors(), "{}", c.render_diagnostics());
     c
 }
 

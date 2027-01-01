@@ -74,6 +74,33 @@ pub fn check_program(name: &str, relative: &str, source: &str) -> Result<Option<
     check_program_with(name, relative, source, moonshot::Options::default())
 }
 
+/// The load check's findings `plan`'s `expect-timing:` line names, as notes.
+pub fn timing_notes(plan: &TestPlan) -> moonshot::TimingNotes {
+    plan.timing.iter().fold(moonshot::TimingNotes::default(), |notes, code| {
+        let code = syntax::Code::ALL
+            .iter()
+            .find(|c| c.as_str() == code)
+            .expect("a code the plan checked");
+        notes.with(*code).expect("a code that can be a note")
+    })
+}
+
+/// That the load check found each code `plan`'s `expect-timing:` line names: a stale line fails.
+fn check_timing(plan: &TestPlan, compilation: &Compilation) -> Result<(), String> {
+    if plan.timing.is_empty() {
+        return Ok(());
+    }
+    let Some(load) = compilation.load() else {
+        return Err("`expect-timing:` needs a program the load check reaches".into());
+    };
+    for code in &plan.timing {
+        if !load.findings.iter().any(|d| d.code.as_str() == code) {
+            return Err(format!("`expect-timing:` names {code}, which the load check doesn't find"));
+        }
+    }
+    Ok(())
+}
+
 /// [`check_program`], with `options` under every build it makes: a mutation (memory.md 5, proposal
 /// timing 8) breaks each the same way.
 pub fn check_program_with(
@@ -84,8 +111,13 @@ pub fn check_program_with(
 ) -> Result<Option<Observation>, String> {
     let path = Path::new(REPO_ROOT).join(relative);
     let plan = TestPlan::parse(&path, source).map_err(|e| format!("{relative}: {e}"))?;
+    let options = moonshot::Options {
+        timing_notes: timing_notes(&plan),
+        ..options
+    };
 
     let compilation = moonshot::compile_source(relative, source, options);
+    check_timing(&plan, &compilation).map_err(|e| format!("{relative}: {e}"))?;
     let again = moonshot::compile_source(relative, source, options);
     if compilation.assembly() != again.assembly() {
         return Err("compiled to different assembly on a second run".into());

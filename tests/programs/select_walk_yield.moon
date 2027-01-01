@@ -2,6 +2,7 @@
 // P1 doesn't, so CHANJOB steps their rows, arming each at now, at the yield as SEL enters its next
 // state, before it dispatches SEL again (load.md 5.5). The run checks that yield against the
 // static switch, which bounds every step of the walk.
+// expect-timing: E1008
 
 type Count = int in 0 .. 1000;
 

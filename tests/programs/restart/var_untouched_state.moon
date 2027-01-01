@@ -8,6 +8,7 @@
 // restart-at: COUNTER.pass.save, hit 2, after 4 cycles    # its save, which commits no `var`
 // restart-at: COUNTER.check.entry, hit 2, after 6 cycles    # reads what BUMP committed
 // expect: TESTW0 = 6
+// expect-timing: E1006
 
 type Step = int in 1 .. 3;
 

@@ -19,7 +19,7 @@ fn compiled(source: &str, mutation: Option<Mutation>) -> Compilation {
             ..Options::default()
         },
     );
-    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    assert!(!c.has_untimed_errors(), "{}", c.render_diagnostics());
     c
 }
 

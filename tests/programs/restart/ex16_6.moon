@@ -20,6 +20,7 @@
 // restart-at: countdown.save, hit 3, after 5 cycles    # remaining copied, seen not yet
 // restart-at: countdown.entry, hit 1
 // restart-at: main.body, hit 1
+// expect-timing: E1006
 
 state main () {
     goto countdown(remaining: 3, seen: 0);

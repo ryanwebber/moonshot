@@ -38,6 +38,7 @@ fn run_restart_program(file: &str) {
     check_program_in("tests/programs/restart", file, &name);
     let relative = format!("tests/programs/restart/{file}.moon");
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
+    let shipped = header_options(&relative, &source);
     let spread = moonshot::Options {
         spread_banks: true,
         spread_ebanks: true,
@@ -50,31 +51,27 @@ fn run_restart_program(file: &str) {
         }
     }
     // Where poisoning moved the overlay, the layout that ships is swept too.
-    if !poisoned_layout_ships(&relative, &source) {
-        let swept = sweep::sweep_program(
-            &format!("{name}-sweep-unpoisoned"),
-            &relative,
-            &source,
-            None,
-            Default::default(),
-        );
+    if !poisoned_layout_ships(&relative, &source, shipped) {
+        let swept = sweep::sweep_program(&format!("{name}-sweep-unpoisoned"), &relative, &source, None, shipped);
         if let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) {
             swept.check().unwrap_or_else(|e| panic!("{relative} unpoisoned: {e}"));
         }
     }
 }
 
-/// Whether `--poison` lays out `source`'s overlay as an unpoisoned build does.
-fn poisoned_layout_ships(relative: &str, source: &str) -> bool {
-    let plain = moonshot::compile_source(relative, source, moonshot::Options::default());
-    let poisoned = moonshot::compile_source(
-        relative,
-        source,
-        moonshot::Options {
-            poison: true,
-            ..moonshot::Options::default()
-        },
-    );
+/// The options a test's header asks for: its `expect-timing:` codes as notes.
+fn header_options(relative: &str, source: &str) -> moonshot::Options {
+    let plan = TestPlan::parse(&Path::new(REPO_ROOT).join(relative), source).unwrap_or_else(|e| panic!("{relative}: {e}"));
+    moonshot::Options {
+        timing_notes: common::timing_notes(&plan),
+        ..moonshot::Options::default()
+    }
+}
+
+/// Whether `--poison` lays out `source`'s overlay as the `shipped` build does.
+fn poisoned_layout_ships(relative: &str, source: &str, shipped: moonshot::Options) -> bool {
+    let plain = moonshot::compile_source(relative, source, shipped);
+    let poisoned = moonshot::compile_source(relative, source, moonshot::Options { poison: true, ..shipped });
     plain.frames() == poisoned.frames()
 }
 
@@ -301,7 +298,7 @@ fn a_var_s_stores_fail_the_sweep_unless_they_wait_for_the_save() {
         let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(&relative)).unwrap();
         let options = moonshot::Options {
             lower_mutation: Some(compiler::lower::Mutation::StoreInPlace),
-            ..moonshot::Options::default()
+            ..header_options(&relative, &source)
         };
         let swept = sweep::sweep_program(&format!("stores-in-place-{file}"), &relative, &source, None, options);
         let Some(swept) = swept.unwrap_or_else(|e| panic!("{e}")) else {
@@ -468,6 +465,36 @@ fn a_test_fails_on_tests_fail() {
         panic!("a test with no header passed without $tests::pass");
     };
     assert!(e.starts_with("ended without `goto $tests::pass`"), "{e}");
+}
+
+/// An `expect-timing:` line turns the findings it names into notes, and fails a test whose load
+/// check doesn't find one of them, or finds another.
+#[test]
+fn an_expect_timing_line_fails_on_a_code_not_found() {
+    let busy = "job BUSY(priority: 10) {\n\
+                \x20   state start () {\n\
+                \x20       goto wait(for: 1cs) then goto start;\n\
+                \x20   }\n\
+                }\n\
+                state main () {\n\
+                \x20   $core::start(BUSY);\n\
+                \x20   goto $tests::pass;\n\
+                }\n";
+    let noted = format!("// expect-timing: E1006\n{busy}");
+    if let Err(e) = common::check_program("timing_noted", "tests/timing_noted.moon", &noted) {
+        assert!(!e.contains("failed to compile") && !e.contains("expect-timing"), "{e}");
+    }
+
+    let Err(e) = common::check_program("timing_unnamed", "tests/timing_unnamed.moon", busy) else {
+        panic!("an overloaded test with no `expect-timing:` compiled");
+    };
+    assert!(e.contains("error[E1006]"), "{e}");
+
+    let stale = format!("// expect-timing: E1007\n{noted}");
+    let Err(e) = common::check_program("timing_stale", "tests/timing_stale.moon", &stale) else {
+        panic!("a stale `expect-timing:` line passed");
+    };
+    assert!(e.contains("names E1007, which the load check doesn't find"), "{e}");
 }
 
 /// Copies the directory `from` to `to`, replacing what was there.
@@ -680,7 +707,7 @@ fn semantics_16_7_is_what_the_goto_becomes() {
 
     let relative = "tests/programs/restart/ex16_2.moon";
     let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
-    let compilation = moonshot::compile_source(relative, &source, moonshot::Options::default());
+    let compilation = moonshot::compile_source(relative, &source, header_options(relative, &source));
     let assembly = compilation.assembly().expect("ex16_2 compiles");
     // The arm's goto, from its source comment to the jump into the new state; then the save
     // routine it names, which may follow it straight away.

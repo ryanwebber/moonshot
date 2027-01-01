@@ -12,6 +12,7 @@
 // restart-at: pair.save, hit 2
 // restart-at: pair.save, hit 2, after 4 cycles
 // restart-at: pair.save, hit 2, after 8 cycles
+// expect-timing: E1006
 state main () {
     goto pair(a: 1, b: 2, c: 7, swapped: false);
 }

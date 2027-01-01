@@ -1044,7 +1044,7 @@ mod tests {
              state fixed () { goto wait(for: 5cs) then goto fixed(); }\n\
              state never (d: Gap) { if d > 7cs { goto wait(for: d) then goto never(d: 2cs); } done; }\n",
         );
-        assert!(!c.diagnostics.has_errors(), "{:?}", c.diagnostics);
+        assert!(!c.has_untimed_errors(), "{:?}", c.diagnostics);
         // A `time` is whole centiseconds, so past `d > 3cs`, `d` is 4cs or more.
         assert_eq!(waits(&c, "pause"), ["5..8", "2..3"]);
         assert_eq!(waits(&c, "fixed"), ["5"]);
