@@ -149,7 +149,8 @@ pub fn check_program_with(
             .assemble(assembly, &dir, name)
             .map_err(|e| format!("{e:#}"))
             .and_then(|rope| {
-                let script = moonshot::timing::marked(c, &rope, script.clone())?;
+                let script = script.clone().loaded(c.pad_load(&plan.pad)?);
+                let script = moonshot::timing::marked(c, &rope, script)?;
                 // Placement sized each bank as yaYUL fills it: a bank it got wrong could overflow
                 // with no error from yaYUL.
                 let assembled = rope.fixed_usage();

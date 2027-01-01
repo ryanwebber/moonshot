@@ -33,6 +33,10 @@ pub mod types;
 pub mod units;
 pub mod verify;
 
+use agc::{
+    Word,
+    arith::{Words, machine::DoubleWord},
+};
 use syntax::{Code, Diagnostic, Diagnostics, FileId, SourceMap, diagnostic::render_all};
 
 use crate::{
@@ -189,6 +193,8 @@ impl Stage {
 /// as far as building.
 pub struct Compilation {
     sources: SourceMap,
+    /// The entry file, in `sources`.
+    entry: FileId,
     interner: Interner,
     types: Types,
     diagnostics: Diagnostics,
@@ -379,6 +385,66 @@ impl Compilation {
             .collect()
     }
 
+    /// The words a pad load puts in erasable, at their addresses: `loads` gives each pad var's
+    /// value, by its name, as the `// pad: NAME = VALUE` lines of a test do. A value is what it
+    /// would be as the var's first value: the program is compiled again with each `pad var X: T;`
+    /// read as `var X: T = VALUE;`, and its errors are the value's. A pad var with no value, or a
+    /// value for a name that isn't one, is an error naming it: an unloaded pad would fly as zeros.
+    pub fn pad_load(&self, loads: &[(String, String)]) -> Result<Vec<(u16, u16)>, String> {
+        let (Some(hir), Some(lir)) = (&self.hir, &self.lir) else {
+            return Err("the program didn't compile".into());
+        };
+        let pads: Vec<_> = lir
+            .globals
+            .iter_enumerated()
+            .filter(|(_, global)| global.pad.is_some())
+            .collect();
+        let named = |g| self.interner.get(hir.globals[g].name);
+        if let Some((name, _)) = loads.iter().find(|(name, _)| !pads.iter().any(|&(g, _)| named(g) == name)) {
+            return Err(format!("`pad: {name} = …` loads no pad var of the program"));
+        }
+        if pads.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut text = self.sources.file(self.entry).text.clone();
+        // From the last, so that each span still holds when its turn comes.
+        for &(g, _) in pads.iter().rev() {
+            let span = hir.globals[g].span;
+            assert_eq!(span.file, self.entry, "a pad var is in the entry file");
+            let Some((_, value)) = loads.iter().find(|(name, _)| name == named(g)) else {
+                return Err(format!(
+                    "pad var `{}` isn't loaded: it needs a `// pad: {0} = …` line",
+                    named(g)
+                ));
+            };
+            // The span is the name's: `pad` comes before it, and the type runs to the `;`.
+            let (lo, hi) = (span.lo as usize, span.hi as usize);
+            let pad = text[..lo].rfind("pad").expect("`pad var` comes before a pad var's name");
+            let end = hi + text[hi..].find(';').expect("a pad var's type ends at a `;`");
+            let declared = format!("var {}{} = {value};", &text[lo..hi], &text[hi..end]);
+            text.replace_range(pad..=end, &declared);
+        }
+        let mut sources = SourceMap::new();
+        let entry = sources.add(self.sources.file(self.entry).name.clone(), text);
+        let loaded = compile(sources, entry, Options::default());
+        let Some(loaded_lir) = loaded.lir.as_ref().filter(|_| !loaded.has_errors()) else {
+            return Err(format!(
+                "the pad values don't compile as first values:\n{}",
+                loaded.render_diagnostics()
+            ));
+        };
+        let mut words = Vec::new();
+        for (g, _) in pads {
+            let address = lir.pad_address(g).expect("a pad var has an address");
+            let values = loaded_lir.globals[g].init.iter().flat_map(|&k| match loaded_lir.consts[k] {
+                Words::Single(word) => vec![word],
+                Words::Double(DoubleWord { hi, lo }) => vec![hi, lo],
+            });
+            words.extend((address..).zip(values.map(Word::bits)));
+        }
+        Ok(words)
+    }
+
     /// The build report, if the program compiled.
     #[must_use]
     pub fn report(&self) -> Option<report::Report> {
@@ -426,6 +492,7 @@ impl Compilation {
 pub fn compile(sources: SourceMap, entry: FileId, options: Options) -> Compilation {
     let mut c = Compilation {
         sources,
+        entry,
         interner: Interner::default(),
         types: Types::default(),
         diagnostics: Diagnostics::new(),

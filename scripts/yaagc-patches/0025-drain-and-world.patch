@@ -151,8 +151,8 @@ index 6fb7d92..5c7daa9 100644
  /**
   * GDB/MI Root Table of Commands and associated handlers.
   */
--GdbmiCommands_t GdbmiConsoleRootCommands[41] =
-+GdbmiCommands_t GdbmiConsoleRootCommands[43] =
+-GdbmiCommands_t GdbmiConsoleRootCommands[42] =
++GdbmiCommands_t GdbmiConsoleRootCommands[44] =
    {
      { "INFO ", GdbmiHandleInfo },
      { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },

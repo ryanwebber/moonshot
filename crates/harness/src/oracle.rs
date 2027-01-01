@@ -67,6 +67,10 @@ pub struct Script {
     /// is ([`crate::world`]), with the THRUST and ALTM drain on; its frames are in
     /// [`Observation::world`]. Without one the counters aren't drained.
     pub world: Option<Lm>,
+    /// Words to poke into erasable before the run starts, each its flat address and value: a
+    /// pad load (docs/proposals/pad-load.md 4). Each run starts from power-on erasable, a fresh
+    /// yaAGC's or a `reset` one's, so each loads them again.
+    pub pad: Vec<(u16, u16)>,
 }
 
 impl Script {
@@ -90,6 +94,7 @@ impl Script {
             trace: false,
             marks: None,
             world: None,
+            pad: Vec::new(),
         }
     }
 
@@ -122,6 +127,12 @@ impl Script {
     /// Flies `lm` in the world ([`Self::world`]).
     pub fn with_world(mut self, lm: Lm) -> Self {
         self.world = Some(lm);
+        self
+    }
+
+    /// Loads the pad, `words` each a flat address and its value, before the run starts.
+    pub fn loaded(mut self, words: Vec<(u16, u16)>) -> Self {
+        self.pad = words;
         self
     }
 
@@ -476,6 +487,9 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
     let mut observation = Observation::default();
     let mut batch = Batch::default();
 
+    for &(address, value) in &script.pad {
+        batch.push(format!("poke {address:o} {value:o}"), "Poked");
+    }
     if script.trace {
         batch.push("trace".to_string(), "Tracing");
     }

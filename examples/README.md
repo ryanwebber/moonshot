@@ -24,6 +24,9 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   and the build report's timing: each loop charged its bound.
 - [subs_and_consts.moon](subs_and_consts.moon): subs with named arguments, and `const`s.
 - [records.moon](records.moon): records, nested, copied and written a field at a time.
+- [pad_load.moon](pad_load.moon): `pad var`, the words the ground loads (REFSMMAT, the state
+  vector, the landing site and TLAND), which no fresh start or restart touches; where the build
+  report puts them; and the `// pad:` test header that loads them.
 - [enums_and_option.moon](enums_and_option.moon): `enum`, `Option` and `match`.
 - [vectors.moon](vectors.moon): `vec` arithmetic, components, literals, `dot`, `cross`, `abs` and `unit`, on `vec<sp>` and `vec<dp>`.
 - [matrices.moon](matrices.moon): `mat`, its rows and elements, literals, `transpose`, and turning a vector with `m * v` and `transpose(m) * v`.

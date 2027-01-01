@@ -121,7 +121,10 @@ pub fn sweep_program(
         .map_err(|e| format!("{e:#}\n  (files kept in {})", dir.keep().display()))?;
     // Every run is timed (proposal timing, 5.3), after its GOJAM too: the restart's resumed
     // segments are measured as any others.
-    let script = plan.script().expect("a program that compiles has a script");
+    let script = plan
+        .script()
+        .expect("a program that compiles has a script")
+        .loaded(compilation.pad_load(&plan.pad).map_err(|e| format!("{relative}: {e}"))?);
     let script = moonshot::timing::marked(&compilation, &rope, script)?;
     let timed = |observation: &Observation| -> Result<(), String> {
         moonshot::timing::check(&compilation, observation)

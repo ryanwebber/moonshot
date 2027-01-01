@@ -54,6 +54,10 @@
 //!   output channel `CHANNEL`, masked with `MASK`, is `VALUE` (+0 if nothing wrote it), as
 //!   `11 30000 20000` for the engine off. Repeat the line for more channels or bits. It goes
 //!   with any expectation of a run.
+//! - `// pad: NAME = VALUE`: before each run, the pad var `NAME` holds `VALUE`, as the ground
+//!   would load it (docs/proposals/pad-load.md 4): the compiler turns `VALUE` into words as it
+//!   would the var's first value, and the harness pokes them. A program that runs needs one for
+//!   each of its pad vars.
 //!
 //! A program with none of the `expect` lines must end in `goto $tests::pass`. Whatever its
 //! header says, a run that ends in `goto $tests::fail(code: n)` fails the test with the code.
@@ -167,6 +171,8 @@ pub struct TestPlan {
     pub timing: Vec<String>,
     /// Its `world:` lines: the LM the run starts with.
     pub world: Option<Lm>,
+    /// Its `pad:` lines: a pad var's name and the value the ground loads, as source.
+    pub pad: Vec<(String, String)>,
 }
 
 /// An `expect-channel:` line: the last write to `channel`, masked with `mask`, is `value`.
@@ -296,6 +302,7 @@ impl TestPlan {
         let mut timing = Vec::new();
         let mut channels = Vec::new();
         let mut world: Option<String> = None;
+        let mut pad = Vec::new();
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -335,6 +342,16 @@ impl TestPlan {
                     }
                     timing.push(code.to_string());
                 }
+            } else if let Some(rest) = line.strip_prefix("pad:") {
+                let (name, value) = rest.split_once('=').ok_or_else(|| format!("bad `pad:` line: {line}"))?;
+                let (name, value) = (name.trim(), value.trim());
+                if name.is_empty() || value.is_empty() {
+                    return Err(format!("bad `pad:` line: {line}"));
+                }
+                if pad.iter().any(|(loaded, _)| loaded == name) {
+                    return Err(format!("`{name}` has two `pad:` lines"));
+                }
+                pad.push((name.to_string(), value.to_string()));
             }
         }
 
@@ -355,11 +372,12 @@ impl TestPlan {
         if !restarts.is_empty() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`restart-at:` needs a program that runs to `EXIT`, which it must still do".into());
         }
-        if !(keys.is_empty() && dsky.is_empty() && inputs.is_empty() && lights.is_none() && channels.is_empty())
+        if !(keys.is_empty() && dsky.is_empty() && inputs.is_empty() && lights.is_none() && channels.is_empty() && pad.is_empty())
             && matches!(expectation, Expectation::Errors(_))
         {
             return Err(
-                "`keys:`, `input:`, `expect-dsky:`, `expect-lights:` and `expect-channel:` need a program that runs".into(),
+                "`keys:`, `input:`, `pad:`, `expect-dsky:`, `expect-lights:` and `expect-channel:` need a program that runs"
+                    .into(),
             );
         }
         let world = world
@@ -385,6 +403,7 @@ impl TestPlan {
             dsky,
             timing,
             world,
+            pad,
         })
     }
 
@@ -911,6 +930,22 @@ mod tests {
         p.check_run(&run).unwrap();
         let err = plan("// expect-dsky: VERB 35\n").unwrap().check_run(&run).unwrap_err();
         assert!(err.contains("the DSKY's Verb shows __, expected 35"), "{err}");
+    }
+
+    #[test]
+    fn parses_pad_loads() {
+        let p = plan("// pad: nav = Nav { at: [1.0m, 0.0m, 0.0m], t: 5cs }\n// pad: k = -2\n").unwrap();
+        assert_eq!(
+            p.pad,
+            [
+                ("nav".to_string(), "Nav { at: [1.0m, 0.0m, 0.0m], t: 5cs }".to_string()),
+                ("k".to_string(), "-2".to_string())
+            ]
+        );
+        assert!(plan("// pad: k = 1\n// pad: k = 2\n").is_err());
+        assert!(plan("// pad: k\n").is_err());
+        assert!(plan("// pad: k =\n").is_err());
+        assert!(plan("// pad: k = 1\n// expect-error: nope\n").is_err());
     }
 
     #[test]

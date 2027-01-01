@@ -654,3 +654,55 @@ fn lists_each_pad_number_and_takes_its_range_from_its_type() {
         r#"{"name": "k", "address": 184, "ebank": 0, "offset": 184, "words": 1, "type": "int", "scale": 14, "unit": "", "writers": ["MAIN"], "copy": "#
     ));
 }
+
+/// A pad load's words are what the value would be as the var's first value, at the pad var's
+/// addresses. A pad var with no load, a load of no pad var and a value that isn't one are errors
+/// that say which.
+#[test]
+fn a_pad_load_is_the_words_of_each_value_at_its_address() {
+    const PAD: &str = indoc! {"
+        type Site = { at: vec<dp<B24, m>>, time: time };
+        pad var site: Site;
+        pad var k: int;
+
+        state main () {
+            $tests::set_raw(slot: 0, value: k);
+            done;
+        }
+    "};
+    let mut sources = SourceMap::new();
+    let entry = sources.add("main.moon", PAD);
+    let c = compile(sources, entry, Options::default());
+    assert!(!c.has_errors(), "{}", c.render_diagnostics());
+    let load = |lines: &[(&str, &str)]| {
+        let lines: Vec<(String, String)> = lines.iter().map(|&(n, v)| (n.to_string(), v.to_string())).collect();
+        c.pad_load(&lines)
+    };
+    let site = ("site", "Site { at: [-1.5m, 1024.0m, 0.0m], time: 100cs }");
+    // -1.5m at B24 is -24 sixteenths of a metre, all in the low word: the high one is −0.
+    assert_eq!(
+        load(&[site, ("k", "-2")]),
+        Ok(vec![
+            (0o260, 0o77777),
+            (0o261, 0o77747),
+            (0o262, 0o00001),
+            (0o263, 0o00000),
+            (0o264, 0),
+            (0o265, 0),
+            (0o266, 0),
+            (0o267, 0o144),
+            (0o270, 0o77775),
+        ])
+    );
+    assert_eq!(
+        load(&[site]),
+        Err("pad var `k` isn't loaded: it needs a `// pad: k = …` line".into())
+    );
+    assert_eq!(
+        load(&[site, ("k", "1"), ("K", "1")]),
+        Err("`pad: K = …` loads no pad var of the program".into())
+    );
+    let wrong = load(&[site, ("k", "1.5")]).unwrap_err();
+    assert!(wrong.starts_with("the pad values don't compile as first values:"), "{wrong}");
+    assert!(wrong.contains("main.moon:3:"), "{wrong}");
+}

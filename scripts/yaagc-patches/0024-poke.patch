@@ -1,0 +1,57 @@
+yaAGC: `poke ADDRESS VALUE` writes one word of erasable.
+
+The debugger's `set`, `edit` and `set var` parse but change nothing, so a
+test had no way to load words the way the ground does. `poke` takes a flat
+erasable address (bank x 0400 + offset, as a NASSP scenario's EMEM lines
+give it) and a 15-bit word, both octal. The harness pokes each pad var's
+words after yaAGC starts and after every `reset`, which restores power-on
+erasable. Only tests use it: NASSP loads the pad from the scenario.
+
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2135,6 +2135,28 @@ GdbmiHandleInject (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: poke ADDRESS VALUE (both octal). Writes one word of erasable, at
++ * its flat address: bank x 0400 + offset, as a NASSP scenario's EMEM lines
++ * give it. A test loads what the ground would (a pad load) this way; the
++ * debugger's set, edit and set var change nothing.
++ */
++static GdbmiResult
++GdbmiHandlePoke (int i)
++{
++  int Address, Value;
++
++  if (2 != sscanf (s + i, "%o %o", &Address, &Value) || Address < 0
++      || Address > 03777 || Value < 0 || Value > 077777)
++    {
++      printf ("Usage: poke ADDRESS VALUE (both octal, ADDRESS erasable).\n");
++      return (GdbmiCmdDone);
++    }
++  State->Erasable[Address / 0400][Address % 0400] = Value;
++  printf ("Poked %04o = %05o\n", Address, Value);
++  return (GdbmiCmdDone);
++}
++
+ /**
+  * moonshot: reset [IOLOG]. Starts the AGC again as yaAGC started it: the rope's
+  * power-on state, with no breakpoints, stop cycle or trace. With IOLOG, closes
+@@ -2271,7 +2293,7 @@ GdbmiHandleMarks (int i)
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[41] =
++GdbmiCommands_t GdbmiConsoleRootCommands[42] =
+   {
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
+@@ -2279,6 +2301,7 @@ GdbmiCommands_t GdbmiConsoleRootCommands[41] =
+     { "GOJAM", GdbmiHandleGojam },
+     { "INJECT", GdbmiHandleInject },
+     { "RESET", GdbmiHandleReset },
++    { "POKE ", GdbmiHandlePoke },
+     { "MARK-FILE ", GdbmiHandleMarkFile },
+     { "MARK-WORD ", GdbmiHandleMarkWord },
+     { "MARKS ", GdbmiHandleMarks },

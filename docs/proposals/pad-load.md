@@ -1,6 +1,6 @@
 # Proposal: pad load — words the ground loads
 
-Status: **approved (1 Jan 2027)** by the toolchain coordinator's review (m_dtb66owy08), step 10c1,
+Status: **implemented (1 Jan 2027)**: pieces 1 and 2 are on toolchain; piece 3 is gap 9's. Approved by the toolchain coordinator's review (m_dtb66owy08), step 10c1,
 with its five points folded in. It closes gap 4 of docs/nassp.md: REFSMMAT, the LM state vector,
 the landing site and TLAND come from the scenario, not from the rope, and survive every restart
 and fresh start.
@@ -20,8 +20,8 @@ report lists its addresses, and a test must load it.
 
 ## 1. The samples
 
-The types are the program's. Piece 1 built `pad var`: this sample compiles and runs as it is,
-and the report counts 40 words for the four. The `// pad:` lines wait for piece 2.
+The types are the program's. This sample compiles and runs as it is (examples/pad_load.moon is a
+tested version, with its test header), and the report counts 40 words for the four.
 
 ```moonshot
 type Rotation = mat<dp<B1>>;                 // REFSMMAT, scaled as Luminary's
@@ -135,12 +135,11 @@ the listing agrees with the report.
 ## 4. Tests
 
 - **`// pad: NAME = VALUE`**, one a pad var, as in section 1. The compiler turns the value into
-  words at the pad var's addresses (the literal rules, literal.rs). A test that doesn't load one of
+  words at the pad var's addresses: it compiles the program again with each `pad var X: T;` read as `var X: T = VALUE;`, so a value's rules and errors are a first value's (`Compilation::pad_load`). A test that doesn't load one of
   its program's pad vars is a harness error naming the var, before it runs: an unloaded pad is what
-  would fly as zeros. (Until piece 2 there is no `pad:` line, so piece 1's tests read zeros; piece 2
-  deletes that allowance outright, with no flag to keep it.)
+  would fly as zeros.
 - **Loading.** yaAGC's debugger can't write erasable today (`set var` is ignored: checked on the
-  patched 0cfe36b). Piece 2 adds patch 0023: `poke ADDR VALUE`, octal, a flat address. The harness
+  patched 0cfe36b). Patch 0024 adds `poke ADDR VALUE`, octal, a flat address: for tests only (NASSP loads the pad through a scenario's `EMEM` lines). The harness
   pokes every pad word after yaAGC starts and after every `reset` (patch 0015 restores power-on
   erasable), before `run`. Then every restart-sweep variant starts with the pad loaded, and the
   rope runs as it would in NASSP: erasable preloaded, REDOCTR zero, a fresh start.
@@ -154,7 +153,7 @@ the listing agrees with the report.
   milestone: REFSMMAT 18, the state vector 14 (two dp vecs and a time), the site 6, TLAND 2: 40 of
   592 words. SERVICER's whole-record store, as 16.4's, needs no working copy. p66 uses 381 today.
 - **Fixed and time:** less than a `var`'s, since PROGINIT stores nothing for it.
-- **`poke` is test-only.** Patch 0023 is in the harness's yaAGC alone, as every patch in
+- **`poke` is test-only.** Patch 0024 is in the harness's yaAGC alone, as every patch in
   scripts/yaagc-patches. NASSP loads the pad through the scenario's `EMEM` lines (nassp.md
   section 4), with no poke and nothing in the rope.
 
@@ -181,7 +180,7 @@ would be a writer in the program, a DSKY load or an uplink job, under the one-wr
    report's Pad load section and `--json`, the full-range test. Error tests; `pad var` in
    semantics 8.3 and 11, `pad` in 1.1's keywords. Its program tests can't load a pad yet, so they
    read zeros: allowed until piece 2.
-2. **Harness** (1-2 h): patch 0023 `poke`, the `pad:` header, loading after start and `reset`,
+2. **Harness** (1-2 h): patch 0024 `poke`, the `pad:` header, loading after start and `reset`,
    the missing-line error, examples/pad_load.moon (in examples/README.md) and a restart program.
 3. **Generator** (gap 9): reads `report --json`'s `pad` and writes the `EMEM` lines, converting
    from Luminary's words in the same scenario.

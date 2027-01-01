@@ -88,7 +88,8 @@ pub(super) fn text(lines: &[PadLine], out: &mut String) {
     let words: u32 = lines.iter().map(|line| line.words).sum();
     let _ = writeln!(
         out,
-        "Pad load: {words} words, unswitched; PROGINIT, fresh starts and restarts leave them"
+        "Pad load: {words} word{}, unswitched; PROGINIT, fresh starts and restarts leave them",
+        if words == 1 { "" } else { "s" }
     );
     let name = lines.iter().map(|line| line.name.len()).max().unwrap_or(0);
     let ty = lines.iter().map(|line| line.ty.len()).max().unwrap_or(0);

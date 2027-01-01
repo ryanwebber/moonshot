@@ -268,6 +268,7 @@ fn agc_state(debugger: &mut Debugger) -> Vec<String> {
 /// Runs that leave behind what a reset must clear, each with trace on: (what it ends in, the
 /// program, its debugger commands).
 const DIRTY: &[(&str, &str, &[&str])] = &[
+    ("a pad load", "restart", &["poke 260 12345", "poke 3777 77777"]),
     ("an alarm", "hang", &["trace", "until-cycle 30000", "run"]),
     (
         "a GOJAM",
@@ -837,4 +838,25 @@ fn the_world_drains_thrust_and_counts_the_pipas() {
         after.iter().all(|f| f.volts == 0.0 && f.thrust == 0.0 && f.pulses == [0; 3]),
         "{after:?}"
     );
+}
+
+/// Patch 24, `poke`: a word of erasable, at its flat address, holds what the harness pokes, as a
+/// pad load would leave it; an address outside erasable or a value wider than a word is refused.
+/// `reset_matches_a_fresh_yaagc` shows a reset undoes a poke, which is why each run pokes again.
+#[test]
+fn poke_writes_a_word_of_erasable() {
+    let Some((toolchain, rope, _dir)) = assemble("spin") else {
+        return;
+    };
+    let mut debugger = Debugger::start(&toolchain.yaagc, &rope.path, None, Duration::from_secs(30)).unwrap();
+    let read = |debugger: &mut Debugger| debugger.command("x/2048xh 0").unwrap();
+    let before = read(&mut debugger);
+    assert!(debugger.command("poke 3777 54321").unwrap().contains("Poked 3777 = 54321"));
+    assert_ne!(read(&mut debugger), before, "the poke changed erasable");
+    assert!(debugger.command("poke 3777 0").unwrap().contains("Poked 3777 = 00000"));
+    assert_eq!(read(&mut debugger), before, "a word pokes back");
+    for wrong in ["poke 4000 1", "poke 260 100000", "poke 260"] {
+        assert!(debugger.command(wrong).unwrap().contains("Usage: poke"), "{wrong}");
+    }
+    debugger.quit().unwrap();
 }
