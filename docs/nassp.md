@@ -144,6 +144,10 @@ The PDI T-15m scenario holds ch33 = 077755: bits 2 and 5 low. [V]
 **Burst drain.** On every engine step NASSP's yaAGC outputs the whole of THRUST as channel 0142 and
 zeroes it, while ch14 bit 4 is set (`agc_engine.c:2418-2422`). ALTM and the CDU commands work the same
 way. The real LM sends these as pulses at 3.2 kpps. Upstream 0cfe36b doesn't drain them at all. [V]
+The harness's yaAGC drains THRUST and ALTM the same way with `drain on` (patch 0025), which a run
+with a world turns on (`crates/harness/src/world.rs`, a program's `// world:` header). [V]
+- Our runtime sets THRUST DRIVE in RELATCH, at every restart, and keeps it through the fresh
+  start. Luminary's DOFSTART clears it, and P40ZOOM sets it again at ignition. [V]
 - The DECA adds 0.0035 V a pulse to its LGC thrust command, clamped to 0..12 V. Our full-scale
   `$dps::set_thrust` (43 400 N × BITPERF ≈ 3463 pulses ≈ 12.1 V) agrees with that to within 1%. [I
   arithmetic on V numbers]
@@ -226,7 +230,7 @@ adds gap 5.
 | 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. New language surface, so a short proposal first (speed rule 2). | lang | proposal + 2-3 | yes |
 | 5 | **Descent guidance, PDI to low gate**: a simpler law than Luminary's quartic is fine. For example, an explicit two-target law (braking to a high gate state, then approach to a low gate a few hundred feet above the site), re-solved each SERVICER pass, with throttle-up from the fixed throttle point and attitude commands to the DAP. No LPD redesignation. Show at least N63-style altitude and rate on the DSKY. | program (+ stdlib) | 4-6 | no |
 | 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no PLANT task, no `$tests`, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
-| 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). | tool + runtime | 3-4 | yes |
+| 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). Done so far (10c4): patch 0025's drain and `harness::world`, a point-mass LM in lunar gravity that turns the drained pulses into thrust through the DECA and counts the PIPAs a frame at a time. Still to do: rotation and the CDUs (10c5), p66 on the world (10c6), the restart hole. | tool + runtime | 3-4 | yes |
 | 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. | tool | 1 | yes |
 | 9 | **Scenario AGC-block generator** (section 4). | tool | 2-3 | yes |
 | 10 | **IMU monitor**: turn-on (ch12 bit 15 after the ISS turn-on request), CDU fail and IMU fail alarms. Only needed when a scenario starts with the IMU off. | runtime | 2 | no |
@@ -331,8 +335,9 @@ What breaks it today:
    and writes PIPAX with `@asm`. [V] In NASSP the hardware does both, and drains THRUST on the step
    after it is written. PLANT would read 0, and its PIPAX writes would corrupt real counts. [I] Fix:
    gap 6 (build without it) and gap 7 (move the world into the harness).
-2. **The harness's yaAGC differs from NASSP's.** It has no THRUST/ALTM burst drain and no RADARUPT
-   generation. [V] A rope tuned to the one may misbehave on the other. Fix: gap 7, and gap 3's patch.
+2. **The harness's yaAGC differs from NASSP's.** It has no RADARUPT generation, and drains THRUST and
+   ALTM only in a run with a world, which p66 doesn't have yet. [V] A rope tuned to the one may
+   misbehave on the other. Fix: gap 7, and gap 3's patch.
 3. **Test scaffolding in the program.** `$tests` words and the CHECK job are only emitted when used,
    but p66 uses them. A program whose jobs all end spins in EXIT (`CA NEWJOB; TCF EXIT`), which is fine
    on yaAGC and in NASSP, but gives no DSKY sign. [V] Fix: gap 6.

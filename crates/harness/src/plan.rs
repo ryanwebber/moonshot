@@ -46,6 +46,10 @@
 //!   too much, in a test that stresses the runtime), which are then notes and not errors. Only
 //!   E1006 to E1009 may be named, each must be found, and every other finding is still an
 //!   error. It goes with any expectation.
+//! - `// world: altitude 100m, mass 7000kg`: the run has a world (see [`crate::world`]): the LM
+//!   starts from this state, THRUST drains into its descent engine and the PIPAs count what it
+//!   senses, a frame at a time. The clauses are [`Lm::parse`]'s; several lines add up. It goes
+//!   with any expectation of a run.
 //! - `// expect-channel: CHANNEL MASK VALUE`, all octal: when the run ends, the last write to the
 //!   output channel `CHANNEL`, masked with `MASK`, is `VALUE` (+0 if nothing wrote it), as
 //!   `11 30000 20000` for the engine off. Repeat the line for more channels or bits. It goes
@@ -65,6 +69,7 @@ use agc::runtime::{FAILREG_WORDS, TEST_END_WORDS, TestEnd};
 use crate::{
     dsky::{CHANNEL_LIGHTS, Field, Key, lamp_names, names, parse_keys, parse_lamps, parse_names},
     oracle::{Action, Observation, Script, When, cycles},
+    world::Lm,
 };
 
 pub const BLESS_ENV: &str = "MOONSHOT_BLESS";
@@ -160,6 +165,8 @@ pub struct TestPlan {
     pub dsky: Vec<(Field, String)>,
     /// The codes its `expect-timing:` line names: E1006 to E1009.
     pub timing: Vec<String>,
+    /// Its `world:` lines: the LM the run starts with.
+    pub world: Option<Lm>,
 }
 
 /// An `expect-channel:` line: the last write to `channel`, masked with `mask`, is `value`.
@@ -288,6 +295,7 @@ impl TestPlan {
         let mut lights = None;
         let mut timing = Vec::new();
         let mut channels = Vec::new();
+        let mut world: Option<String> = None;
         for line in source.lines().map_while(|line| line.trim().strip_prefix("//")) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("expect:") {
@@ -315,6 +323,11 @@ impl TestPlan {
                 channels.push(ChannelBits::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-dsky:") {
                 dsky.push(parse_dsky(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("world:") {
+                world = Some(match world {
+                    Some(clauses) => format!("{clauses}, {}", rest.trim()),
+                    None => rest.trim().to_string(),
+                });
             } else if let Some(rest) = line.strip_prefix("expect-timing:") {
                 for code in rest.split_whitespace() {
                     if !TIMING_NOTES.contains(&code) {
@@ -349,6 +362,13 @@ impl TestPlan {
                 "`keys:`, `input:`, `expect-dsky:`, `expect-lights:` and `expect-channel:` need a program that runs".into(),
             );
         }
+        let world = world
+            .map(|clauses| Lm::parse(&clauses))
+            .transpose()
+            .map_err(|e| format!("bad `world:`: {e}"))?;
+        if world.is_some() && matches!(expectation, Expectation::Errors(_)) {
+            return Err("`world:` needs a program that runs".into());
+        }
         if lamps.is_some() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`expect-lamps:` needs a program that runs to `EXIT`".into());
         }
@@ -364,6 +384,7 @@ impl TestPlan {
             channels,
             dsky,
             timing,
+            world,
         })
     }
 
@@ -393,6 +414,10 @@ impl TestPlan {
             Expectation::Errors(_) | Expectation::Timeout { .. } => script,
         };
         let script = if self.lamps.is_some() { script.read(LIGHTS) } else { script };
+        let script = match &self.world {
+            Some(lm) => script.with_world(lm.clone()),
+            None => script,
+        };
         let script = self.inputs.iter().fold(script.keys(&self.keys), |script, input| {
             script.at(
                 When::Cycle(cycles(input.seconds)),
@@ -766,6 +791,17 @@ mod tests {
         // No header: it must end in `goto $tests::pass`.
         assert_eq!(plan("fn main() {}\n").unwrap().expectation, Expectation::Pass);
         assert!(plan("// restart-at: T3WAKE, hit 1\n").is_ok());
+    }
+
+    #[test]
+    fn parses_world_lines_which_add_up() {
+        let p = plan("// world: altitude 100m\n// world: mass 6500kg, disarmed\n").unwrap();
+        let lm = p.world.clone().unwrap();
+        assert_eq!((lm.altitude, lm.mass, lm.armed), (100.0, 6500.0, false));
+        assert_eq!(p.script().unwrap().world, Some(lm));
+        assert!(plan("fn main() {}\n").unwrap().world.is_none());
+        assert!(plan("// world: altitude high\n").is_err());
+        assert!(plan("// world: altitude 100m\n// expect-error: Unknown type\n").is_err());
     }
 
     #[test]

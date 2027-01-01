@@ -1,6 +1,6 @@
 // $dps::set_thrust across restarts (docs/proposals/hardware.md 2): the throttle up to 12,000 N,
 // up to 20,000 N, then down to 10,000 N, each 1 cs apart, checking the counter after each. yaAGC
-// never counts THRUST down, so it holds every pulse the commands sent, and after each it must be
+// drains THRUST only in a world, so it holds every pulse the commands sent, and after each it must be
 // the command itself (rounded down: 957, 1595, 797 pulses): a restart that sent a difference
 // twice, or lost one, leaves it off. The hardware's drain doesn't matter to a restart: GOJAM and
 // RSTHW clear THRUST DRIVE, so the counter holds still until RELATCH, after the staged write is

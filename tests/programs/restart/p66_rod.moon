@@ -4,8 +4,8 @@
 // its parameters: a restart anywhere in a pass reruns it from the same navigation, clicks seen
 // and mass, so every run ends with the values below, the switch's clicks counted once and each
 // pass's propellant burnt once. Passes are 1 cs apart; the stub calls each one 1 s of flight.
-// The throttle is $dps::set_thrust: each pass commands it, and since yaAGC never counts THRUST
-// down, the counter ends holding the last command, sent once. The slots are the commanded rate,
+// The throttle is $dps::set_thrust: each pass commands it, and since yaAGC drains THRUST
+// only in a world, the counter ends holding the last command, sent once. The slots are the commanded rate,
 // navigation's rate in cm/s and altitude in metres, the throttle counter in pulses and the mass
 // in kg.
 // expect: TESTW0 = -156

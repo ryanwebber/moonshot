@@ -737,3 +737,104 @@ fn a_resume_that_runs_a_replaced_brupt_logs_no_mark_at_z() {
     // The interrupt came at both of the loop's instructions, TOP among them.
     assert_eq!(seen.len(), 2, "{seen:?}");
 }
+
+/// Patch 25 off: without `drain on`, THRUST keeps what `thrust.agc` wrote and ALTM too, and
+/// nothing goes out on channels 0142 or 0143.
+#[test]
+fn thrust_keeps_its_count_without_the_drain() {
+    let script = Script::for_seconds(2.0).read("THRUST").read("ALTM");
+    let Some(observation) = run("thrust", &script) else { return };
+    assert_eq!(
+        observation.value("THRUST").unwrap().bits(),
+        0o77157,
+        "{}",
+        observation.transcript
+    );
+    assert_eq!(observation.value("ALTM").unwrap().bits(), 7);
+    assert_eq!(observation.writes_to(0o142).count(), 0, "{:?}", observation.io);
+    assert_eq!(observation.writes_to(0o143).count(), 0, "{:?}", observation.io);
+}
+
+/// Patch 25 and `harness::world`: THRUST drains to channel 0142 only once THRUST DRIVE is on, the
+/// DECA turns it into thrust from the next frame, and the PIPAs count what the model says, in one
+/// lump a frame. Disarming the engine (channel 30 bit 3 set) drops the DECA to 0 V.
+#[test]
+fn the_world_drains_thrust_and_counts_the_pipas() {
+    use harness::world::{Lm, VOLTS_PER_PULSE};
+    let disarm = cycles(2.5);
+    let script = Script::for_seconds(3.0)
+        .with_world(Lm::default())
+        .read("THRUST")
+        .read("ALTM")
+        .read("PIPAX")
+        .read("PIPAY")
+        .read("PIPAZ")
+        .at(
+            When::Cycle(disarm),
+            Action::Inject {
+                channel: 0o30,
+                value: 0o37777,
+            },
+        );
+    let Some(observation) = run("thrust", &script) else { return };
+    let transcript = &observation.transcript;
+
+    // THRUST went out when THRUST DRIVE came on at 0.5 s, and again at 1.5 s (TIME1 ticks its
+    // first 10 ms a little early); ALTM with it.
+    let thrust: Vec<_> = observation.writes_to(0o142).collect();
+    assert_eq!(
+        thrust.iter().map(|w| w.value).collect::<Vec<_>>(),
+        [0o1750, 0o77157],
+        "{transcript}"
+    );
+    assert!((cycles(0.49)..cycles(0.51)).contains(&thrust[0].cycle), "{thrust:?}");
+    assert!((cycles(1.49)..cycles(1.51)).contains(&thrust[1].cycle), "{thrust:?}");
+    let altm: Vec<_> = observation.writes_to(0o143).map(|w| w.value).collect();
+    assert_eq!(altm, [7]);
+    assert_eq!(observation.value("THRUST").unwrap().bits(), 0);
+    assert_eq!(observation.value("ALTM").unwrap().bits(), 0);
+
+    // Frames every 1422 MCT, each at the first instruction boundary past its due cycle; the drains
+    // land in the frames that hold them.
+    let frames = &observation.world;
+    assert!(frames.len() >= 60 * 3 - 1, "{} frames", frames.len());
+    for (n, frame) in frames.iter().enumerate() {
+        let due = (n as u64 + 1) * harness::world::FRAME;
+        assert!((due..due + 8).contains(&frame.cycle), "frame {n}: {frame:?}");
+    }
+    let drains: Vec<_> = frames.iter().filter(|f| f.drained != 0).map(|f| f.drained).collect();
+    assert_eq!(drains, [1000, -400]);
+
+    // The DECA's volts act from the frame after: no thrust before the first drain's next frame.
+    let first = frames.iter().position(|f| f.drained == 1000).unwrap();
+    assert!(frames[..=first].iter().all(|f| f.thrust == 0.0 && f.pulses == [0; 3]));
+    assert!((frames[first].volts - 1000.0 * VOLTS_PER_PULSE).abs() < 1e-9);
+    let second = frames.iter().position(|f| f.drained == -400).unwrap();
+    assert!((frames[second].volts - 600.0 * VOLTS_PER_PULSE).abs() < 1e-9);
+    for frame in &frames[first + 1..=second] {
+        assert!(frame.thrust > 0.0 && frame.thrust == frames[first + 1].thrust, "{frame:?}");
+    }
+    assert!(frames[second + 1].thrust < frames[second].thrust);
+
+    // The PIPAs hold every frame's pulses: X only, as the thrust axis is up.
+    let sum: i32 = frames.iter().map(|f| f.pulses[0]).sum();
+    let pipax = i32::from(observation.value("PIPAX").unwrap().bits());
+    assert_eq!(pipax, sum, "{transcript}");
+    assert_eq!(observation.value("PIPAY").unwrap().bits(), 0);
+    assert_eq!(observation.value("PIPAZ").unwrap().bits(), 0);
+
+    // And they count the rocket equation's velocity, to the pulse: Isp g0 ln(m0 / m).
+    let lm = Lm::default();
+    let mass = frames.last().unwrap().mass;
+    let dv = lm.isp * 9.806_65 * (lm.mass / mass).ln();
+    assert!((f64::from(pipax) * 0.01 - dv).abs() <= 0.01, "PIPAX {pipax}, dv {dv}");
+    assert!(pipax > 100, "PIPAX {pipax}");
+
+    // Disarmed at 2.5 s: the DECA drops to 0 V and the thrust stops a frame later.
+    let after: Vec<_> = frames.iter().filter(|f| f.cycle > disarm + harness::world::FRAME).collect();
+    assert!(!after.is_empty());
+    assert!(
+        after.iter().all(|f| f.volts == 0.0 && f.thrust == 0.0 && f.pulses == [0; 3]),
+        "{after:?}"
+    );
+}

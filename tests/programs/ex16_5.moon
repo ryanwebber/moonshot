@@ -5,7 +5,7 @@
 // for two samples, then 0.75 m/s), and ends the run once the display has been sent. At the end:
 //   - the first cycle had no radar data, so FAILREG has ALM_RADAR_DATA_BAD, once;
 //   - the clicks saturated the command at 1 m/s, and the throttle holds the law's thrust for the
-//     0.25 m/s error, 26,800 N: the THRUST counter, which yaAGC never counts down, holds
+//     0.25 m/s error, 26,800 N: the THRUST counter, which yaAGC drains only in a world, holds
 //     2137 pulses (rounded down);
 //   - N60 shows the radar's rate, 0.75 m/s, as 24 tenths of ft/s.
 // restart/ex16_5.moon sweeps the same program with a restart at every instruction. The load

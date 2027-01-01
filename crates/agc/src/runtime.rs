@@ -51,7 +51,7 @@ pub enum Symbol {
     Pipay,
     Pipaz,
     Rodcount,
-    /// The throttle counter, which a test's world drains with `XCH` (yaAGC never counts it down).
+    /// The throttle counter, which yaAGC drains only in a harness world (`harness::world`).
     Thrust,
     /// The journaled save, `$runtime::save`, which runs a save routine (docs/runtime.md, the
     /// scheduler).
@@ -402,7 +402,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 683, 966, 867, 1017];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 684, 966, 867, 1017];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.

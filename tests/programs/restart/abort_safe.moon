@@ -2,8 +2,8 @@
 // the outputs themselves. BURN, in P63, turns the descent engine on and throttles to 20,000 N,
 // and once WATCH has seen the counter there, aborts; P63's abort program SAFE runs SAFING, which
 // turns the engine off and the throttle to 0 N, then selects P00. At the end, channel 11's last
-// write has the engine off (bit 14, not 13), and the THRUST counter, which yaAGC never counts
-// down, holds the last command: 0 pulses (-0, from 1595 - 1595). A restart anywhere must leave
+// write has the engine off (bit 14, not 13), and the THRUST counter, which yaAGC drains only in
+// a world, holds the last command: 0 pulses (-0, from 1595 - 1595). A restart anywhere must leave
 // the same, since every restart re-issues the engine latch and finishes a staged throttle write.
 // expect: THRUST = 0
 // expect: SELPROG = 0

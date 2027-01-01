@@ -23,6 +23,7 @@ use crate::{
     Rope, Toolchain,
     debugger::Debugger,
     dsky::{self, Display, Key},
+    world::{self, Frame, Lm, World},
 };
 
 /// The AGC's memory cycle time (MCT) is 12 cycles of its 1.024 MHz clock.
@@ -62,6 +63,10 @@ pub struct Script {
     /// Marks to log as the run arrives at them, in [`Observation::marks`]: for the timing checks
     /// (docs/proposals/timing.md 5.3).
     pub marks: Option<Marks>,
+    /// The LM a world outside the rope flies, coupled to the AGC a frame at a time as NASSP's
+    /// is ([`crate::world`]), with the THRUST and ALTM drain on; its frames are in
+    /// [`Observation::world`]. Without one the counters aren't drained.
+    pub world: Option<Lm>,
 }
 
 impl Script {
@@ -84,6 +89,7 @@ impl Script {
             events: Vec::new(),
             trace: false,
             marks: None,
+            world: None,
         }
     }
 
@@ -110,6 +116,12 @@ impl Script {
 
     pub fn marked(mut self, marks: Marks) -> Self {
         self.marks = Some(marks);
+        self
+    }
+
+    /// Flies `lm` in the world ([`Self::world`]).
+    pub fn with_world(mut self, lm: Lm) -> Self {
+        self.world = Some(lm);
         self
     }
 
@@ -203,6 +215,8 @@ pub struct Observation {
     pub trace: Vec<Step>,
     /// With [`Script::marks`], every arrival at a mark, in order.
     pub marks: Vec<Mark>,
+    /// With [`Script::world`], the world's every frame, in order.
+    pub world: Vec<Frame>,
     /// The debugger conversation, for failure messages.
     pub transcript: String,
 }
@@ -478,6 +492,17 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
         }
         batch.push("marks on".to_string(), "Marks on.");
     }
+    // The world steps at the end of each frame, at the first stop at or after it, and its
+    // `world` exchange goes with the `cont` after that stop.
+    let mut world = script.world.as_ref().map(World::new);
+    let mut next_frame = world.as_ref().map(|_| world::FRAME);
+    let mut stepped: Option<([i32; 3], f64)> = None;
+    if let Some(lm) = &script.world {
+        batch.push("drain on".to_string(), "Drain on.");
+        if lm.armed {
+            batch.push(format!("inject 30 {:o}", world::ARMED_CHANNEL30), "Injected");
+        }
+    }
     let stop = script.stop.as_deref();
     let mut labels: Vec<&str> = std::iter::once(GOJAM).chain(stop).collect();
     for point in &script.points {
@@ -502,12 +527,12 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
     let sort = |events: &mut Vec<(u64, Action)>| events.sort_by_key(|(cycle, _)| std::cmp::Reverse(*cycle));
     sort(&mut cycle_events);
 
-    // yaAGC keeps one stop cycle: the next timed event, or the end of the run.
-    let stop_at_next = |batch: &mut Batch, next_event: Option<u64>| {
-        let target = next_event.map_or(script.max_cycles, |cycle| cycle.min(script.max_cycles));
+    // yaAGC keeps one stop cycle: the next timed event or frame, or the end of the run.
+    let stop_at_next = |batch: &mut Batch, next_event: Option<u64>, next_frame: Option<u64>| {
+        let target = next_event.into_iter().chain(next_frame).fold(script.max_cycles, u64::min);
         batch.push(format!("until-cycle {target}"), "");
     };
-    stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle));
+    stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle), next_frame);
     batch.push("run".to_string(), "");
 
     let finish = loop {
@@ -522,7 +547,14 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
             )
         })?;
         observation.cycles = cycle;
-
+        if let (Some(world), Some((pulses, thrust))) = (&mut world, stepped.take()) {
+            let (drained, channel11, channel30) = answers
+                .iter()
+                .find_map(|answer| world::parse_answer(answer))
+                .context("the batch had a `world` exchange but no answer to it")?;
+            world.deca(drained, channel11, channel30);
+            observation.world.push(world.frame(pulses, thrust, drained));
+        }
         // A breakpoint and the stop cycle can fall on the same instruction: yaAGC reports both.
         let label = breakpoint_label(&answer);
         let stopped = answer.contains("Stopped at cycle");
@@ -568,7 +600,7 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
             }
             if scheduled {
                 sort(&mut cycle_events);
-                stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle));
+                stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle), next_frame);
             }
         }
         if stopped {
@@ -579,7 +611,15 @@ fn run_script(debugger: &mut Debugger, script: &Script, symbols: &[String], last
                 let (_, action) = cycle_events.pop().expect("just looked");
                 batch.act(action);
             }
-            stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle));
+            if let (Some(world), Some(at)) = (&mut world, next_frame)
+                && cycle >= at
+            {
+                let (pulses, thrust) = world.step(cycle);
+                batch.push(format!("world {} {} {}", pulses[0], pulses[1], pulses[2]), "World THRUST ");
+                stepped = Some((pulses, thrust));
+                next_frame = Some((cycle / world::FRAME + 1) * world::FRAME);
+            }
+            stop_at_next(&mut batch, cycle_events.last().map(|(cycle, _)| *cycle), next_frame);
         }
         batch.push("cont".to_string(), "");
     };

@@ -7,7 +7,7 @@
 // reads the total, past the first). The test part
 // after it stands in for the landing radar and adds CHECK, in no program, which watches the
 // throttle settle where the law puts it for the 0.25 m/s error (the THRUST counter, which yaAGC
-// never counts down, at 2137 pulses) and stay there past rod_hold's next run, then stops P66's
+// drains only in a world, at 2137 pulses) and stay there past rod_hold's next run, then stops P66's
 // roots and passes. The radar has data from its first sample, but rod_hold's first cycle comes
 // before it, so FAILREG's first code is ALM_RADAR_DATA_BAD, and its second too if a restart reruns
 // that cycle: CHECK checks the first and clears both (a third can't come, as each run restarts

@@ -1,0 +1,167 @@
+yaAGC: add `drain on|off` and `world DX DY DZ`, NASSP's LM coupling.
+
+NASSP's yaAGC drains THRUST and ALTM in one lump an engine step: the
+whole of THRUST goes out as channel 0142 and THRUST is zeroed while
+channel 14 bit 4 (THRUST DRIVE) is set, and ALTM goes to 0143 while
+bit 3 is. Upstream never drains them. `drain on` turns that drain on
+(reset turns it off, so a rope that reads THRUST back itself still
+runs as before); each drain is logged as a write to its channel.
+
+`world DX DY DZ` is one frame's exchange with a world outside the
+rope: DX, DY and DZ pulses go into PIPAX, PIPAY and PIPAZ (PINC, or
+MINC for a negative count), as NASSP's IMU sends them in one lump a
+frame, and the answer is what THRUST and ALTM drained since the last
+`world`, summed as signed numbers, with channels 11 and 30:
+`World THRUST T ALTM A CH11 C CH30 C` (counts decimal, channels
+octal). The harness's world model (crates/harness/src/world.rs) makes
+one a frame. Written from NASSP's behaviour (docs/nassp.md section 2),
+not its code.
+
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+index 6241fb7..2b35902 100644
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -538,6 +538,28 @@ uint64_t IsrCycles = 0;
+ static int IsrOpen = 0;
+ static uint64_t IsrStart, IsrStolenStart;
+ 
++// moonshot: the output counters' burst drain (`drain on`, reset turns it off). DrainedThrust and
++// DrainedAltm sum the signed values drained since `world` last read them.
++int DrainOn = 0;
++int DrainedThrust = 0, DrainedAltm = 0;
++
++// Sends the whole of the counter at Address out on Channel and zeroes it, if channel 14's
++// DriveBit is set and it holds anything: it logs the value, ones' complement as it was, and
++// adds it to *Sum as a signed number.
++static void
++DrainCounter (agc_t * State, int Address, int DriveBit, int Channel, int *Sum)
++{
++  int Value = State->Erasable[0][Address] & 077777;
++
++  if (Value == 0 || Value == 077777 || 0 == (State->InputChannel[014] & DriveBit))
++    return;
++  State->Erasable[0][Address] = 0;
++  ChannelOutput (State, Channel, Value);
++  if (IoLog != NULL)
++    fprintf (IoLog, FORMAT_64U " %o %05o\n", State->CycleCounter, Channel, Value);
++  *Sum += (Value & 040000) ? -(Value ^ 077777) : Value;
++}
++
+ static void
+ LogMark (agc_t * State, int Z, int BB)
+ {
+@@ -2464,7 +2486,17 @@ agc_engine (agc_t * State)
+       State->Erasable[0][RegOPTY] = 0;
+     }
+ 
+-  //----------------------------------------------------------------------  
++  // moonshot: with `drain on`, THRUST and ALTM go out in one lump a step, as
++  // NASSP's LM has it: THRUST (055) to channel 0142 while channel 14 bit 4
++  // (THRUST DRIVE) is set, ALTM (060) to 0143 while bit 3 (ALTITUDE METER) is.
++  // Each drain is logged as a write to its channel and summed for `world`.
++  if (DrainOn)
++    {
++      DrainCounter (State, 055, 010, 0142, &DrainedThrust);
++      DrainCounter (State, RegALTM, 04, 0143, &DrainedAltm);
++    }
++
++  //----------------------------------------------------------------------
+   // Okay, here's the stuff that actually has to do with decoding instructions.
+ 
+   // Store the current value of several registers.
+diff --git a/yaAGC/agc_engine.h b/yaAGC/agc_engine.h
+index 98d57c0..070b9b5 100644
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -552,6 +552,7 @@ extern int InstructionStarted;     /* moonshot: an instruction began since the l
+ extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments took */
+ extern uint16_t MarkTable[0200000]; /* moonshot: marks, see `mark-file` */
+ extern int MarksOn, MarkWord;
++extern int DrainOn, DrainedThrust, DrainedAltm;	/* moonshot: `drain`, `world` */
+ extern uint64_t StolenCycles, IsrCycles;
+ int agc_engine_init (agc_t * State, const char *RomImage,
+ 		     const char *CoreDump, int AllOrErasable);
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 6fb7d92..5c7daa9 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2163,6 +2163,9 @@ GdbmiHandleReset (int i)
+   DbgStopCycle = 0;
+   DbgTrace = 0;
+   MarksOn = 0;	// moonshot: marks are a run's, like its breakpoints
++  DrainOn = 0;	// moonshot: so is the drain, and what it drained
++  DrainedThrust = 0;
++  DrainedAltm = 0;
+   MarkWord = -1;
+   memset (MarkTable, 0, sizeof (MarkTable));
+   printf ("Reset.\n");
+@@ -2268,10 +2271,59 @@ GdbmiHandleMarks (int i)
+   return (GdbmiCmdDone);
+ }
+ 
++/**
++ * moonshot: drain on|off. Turns on (or off) the burst drain NASSP's LM has: THRUST to channel
++ * 0142 while channel 14 bit 4 is set, ALTM to 0143 while bit 3 is. Reset turns it off.
++ */
++static GdbmiResult
++GdbmiHandleDrain (int i)
++{
++  GdbmiAdjustCmdPtr (i);
++  GdbmiSkipSpace ();
++  if (!strcmp (s, "ON"))
++    DrainOn = 1;
++  else if (!strcmp (s, "OFF"))
++    DrainOn = 0;
++  else
++    {
++      printf ("Usage: drain on|off\n");
++      return (GdbmiCmdDone);
++    }
++  printf ("Drain %s.\n", DrainOn ? "on" : "off");
++  return (GdbmiCmdDone);
++}
++
++/**
++ * moonshot: world DX DY DZ (decimal). One exchange with a world outside the AGC, as NASSP's
++ * LM makes once a frame: DX, DY and DZ pulses into PIPAX, PIPAY and PIPAZ (PINC for a positive
++ * count, MINC for a negative), then the answer: what THRUST and ALTM drained since the last
++ * `world` (signed, decimal) and channels 11 and 30 (octal), as `World THRUST T ALTM A CH11 C
++ * CH30 C`.
++ */
++static GdbmiResult
++GdbmiHandleWorld (int i)
++{
++  int Pulses[3], Axis, n;
++
++  if (3 != sscanf (s + i, "%d %d %d", &Pulses[0], &Pulses[1], &Pulses[2]))
++    {
++      printf ("Usage: world DX DY DZ (decimal pulses into PIPAX, PIPAY, PIPAZ).\n");
++      return (GdbmiCmdDone);
++    }
++  for (Axis = 0; Axis < 3; Axis++)
++    for (n = 0; n < abs (Pulses[Axis]); n++)
++      UnprogrammedIncrement (State, RegPIPAX + Axis, Pulses[Axis] < 0 ? 2 : 0);
++  printf ("World THRUST %d ALTM %d CH11 %05o CH30 %05o\n", DrainedThrust, DrainedAltm,
++	  State->InputChannel[011] & 077777, State->InputChannel[030] & 077777);
++  DrainedThrust = 0;
++  DrainedAltm = 0;
++  return (GdbmiCmdDone);
++}
++
+ /**
+  * GDB/MI Root Table of Commands and associated handlers.
+  */
+-GdbmiCommands_t GdbmiConsoleRootCommands[41] =
++GdbmiCommands_t GdbmiConsoleRootCommands[43] =
+   {
+     { "INFO ", GdbmiHandleInfo },
+     { "UNTIL-CYCLE ", GdbmiHandleUntilCycle },
+@@ -2282,6 +2334,8 @@ GdbmiCommands_t GdbmiConsoleRootCommands[41] =
+     { "MARK-FILE ", GdbmiHandleMarkFile },
+     { "MARK-WORD ", GdbmiHandleMarkWord },
+     { "MARKS ", GdbmiHandleMarks },
++    { "DRAIN ", GdbmiHandleDrain },
++    { "WORLD ", GdbmiHandleWorld },
+     { "SET ", GdbmiHandleSet },
+     { "START", GdbmiHandleStart },
+     { "SHOW", GdbmiHandleShow },

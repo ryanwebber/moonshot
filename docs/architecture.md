@@ -910,6 +910,16 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   still at the interrupted instruction. That instruction's mark no longer logs then, as if the
   job had gone on into it. `tests/agc/resume_elsewhere.agc` raises KEYRUPT1 at each instruction
   of a loop and sends the `RESUME` elsewhere.
+- `0025-drain-and-world.patch`: the THRUST and ALTM drain, and the harness world's frame (see
+  `crates/harness/src/world.rs` and docs/nassp.md section 2). With `drain on`, yaAGC does as
+  NASSP's does after every instruction: while channel 14 bit 4 (THRUST DRIVE) is set it outputs
+  THRUST whole as channel 0142 and zeroes it, and ALTM as 0143 while bit 3 is set, logging each
+  to the I/O log. `world DX DY DZ` counts PIPAX-Z that many PINCs or MINCs at once and answers
+  with what drained since the last one and channels 11 and 30. `reset` turns the drain off,
+  which is where a run starts: the drain is on only in a run with a world, so the programs that
+  stand in for the world themselves (p66's PLANT) still read THRUST. `tests/agc/thrust.agc`
+  writes THRUST before and after it sets THRUST DRIVE, and the tests run it with and without a
+  world.
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 
