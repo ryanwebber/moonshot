@@ -21,10 +21,10 @@ state a (x: R) {
     goto wait(for: 10cs) then goto a(x: R { a: x.a + 1.0m, b: x.b, c: x.c });
 }
 
-job B (priority: 22, period: 25cs) {
+job B (priority: 22, period: 30cs) {
     state start () {
         let n = v;
-        goto wait_until(time: $clock::now() + 25cs) then goto b(x: n, k: 0);
+        goto wait_until(time: $clock::now() + 30cs) then goto b(x: n, k: 0);
     }
 }
 
@@ -34,7 +34,7 @@ state b (x: R, k: int) {
         goto $tests::pass;
     }
     let y = R { a: x.a + 1.0m, b: x.b, c: x.c };
-    goto wait_until(time: $clock::now() + 25cs) then goto b(x: y, k: wrap(k + 1));
+    goto wait_until(time: $clock::now() + 30cs) then goto b(x: y, k: wrap(k + 1));
 }
 
 program P1 (number: 1) { A }

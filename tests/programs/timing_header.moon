@@ -6,7 +6,7 @@
 
 type Steps = int in 0 .. 3;
 
-job STEER(priority: 20, period: 30cs, deadline: 25cs, on_error: OnError::Abort) {
+job STEER(priority: 20, period: 30cs, deadline: 35cs, on_error: OnError::Abort) {
     state start () {
         goto step(n: 0);
     }
