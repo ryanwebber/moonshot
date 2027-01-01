@@ -2134,6 +2134,75 @@ impl Checker<'_> {
         })
     }
 
+    /// W0009: `value`, a `from`, converts to `to` through `product`, the `dp` its multiply by the
+    /// factor gives, and that product's last bit is coarser than `from`'s, in one unit, and more
+    /// than one bit coarser than `to`'s. Both are needed: a `dp` operand's product always drops
+    /// under a bit of it, and a `to` no finer than the product can't keep what it drops. The
+    /// help narrows `value` first, in its own unit, to the finest scale that holds `to`'s range.
+    fn lossy_conversion(&mut self, value: &Expr, from: Num, to: Num, product: Num, want: TyId, span: Span) {
+        let vector = self.lanes(want).is_some_and(|(_, vector)| vector);
+        let Some((num, den)) = from.unit.factor_to(to.unit).and_then(Factor::ratio) else {
+            return;
+        };
+        let (p, o, t) = (
+            product.repr.unit_exponent(),
+            from.repr.unit_exponent(),
+            to.repr.unit_exponent(),
+        );
+        // In `to`'s unit, `from`'s last bit is 2^o · num/den.
+        if compare_pow2(p - o, den, num) != Ordering::Greater || p <= t + 1 {
+            return;
+        }
+        // The smallest scale whose largest value, converted, reaches `to`'s: 2^s · num/den >= 2^k.
+        let k = i32::from(to.repr.scale.exponent());
+        let Some(m) = (-200..=200).find(|&m| compare_pow2(m, num, den) != Ordering::Less) else {
+            return;
+        };
+        let scale = (k + m).min(i32::from(from.repr.scale.exponent()));
+        let narrow = Num::new(
+            arith::Ty {
+                precision: to.repr.precision,
+                scale: arith::fixed::Scale::new(scale as i16),
+            },
+            from.unit,
+        );
+        let lanes = |n: Num| if vector { format!("vec<{n}>") } else { n.to_string() };
+        let (narrow, want) = (lanes(narrow), self.types.display(want));
+        let help = match self.describe(value) {
+            Some(text) if compound(value) => format!("narrow it first, in `{}`: `(({text}) as {narrow}) as {want}`", from.unit),
+            Some(text) => format!("narrow it first, in `{}`: `({text} as {narrow}) as {want}`", from.unit),
+            None => format!(
+                "narrow it first, in `{}`, to `{narrow}`, then convert it to `{want}`",
+                from.unit
+            ),
+        };
+        let step = |exponent: i32, unit: Unit| match exponent {
+            e if e.abs() > 60 => format!("2^{e} {unit}"),
+            e if e >= 0 => format!("{} {unit}", 1u128 << e),
+            e => format!("1/{} {unit}", 1u128 << -e),
+        };
+        self.diagnostics.warn(
+            Diagnostic::warning(
+                Code::LossyConversion,
+                format!(
+                    "converting `{}` to `{want}` loses precision: the product, a `{}`, counts in steps of {}",
+                    lanes(from),
+                    lanes(product),
+                    step(p, to.unit)
+                ),
+                span,
+                format!("steps of {}", step(p, to.unit)),
+            )
+            .with_note(format!(
+                "`{}` counts in steps of {}, and `{want}` in steps of {}",
+                lanes(from),
+                step(o, from.unit),
+                step(t, to.unit)
+            ))
+            .with_help(help),
+        );
+    }
+
     /// `value as to`: a conversion between numbers, checked when it can lose range (semantics
     /// 2.4). `resolve` has reported a `to` that failed to resolve.
     fn cast(&mut self, value: Expr, to: TyId, guard: Guard, span: Span) -> Expr {
@@ -2185,6 +2254,7 @@ impl Checker<'_> {
                     return error_expr(reported, span);
                 };
                 let product = Num::new(arith::Ty::dp(scale), to_num.unit);
+                self.lossy_conversion(&value, from_num, to_num, product, to, span);
                 let constant = Expr {
                     kind: ExprKind::Num(factor),
                     ty: self.types.number(Num::new(factor.ty(), Unit::NONE)),
@@ -2527,7 +2597,7 @@ impl Checker<'_> {
         }
         let side = |e: &Expr| {
             let text = self.describe_at(e, depth + 1)?;
-            let compound = matches!(e.kind, ExprKind::Binary { .. } | ExprKind::Mul { .. } | ExprKind::Div { .. });
+            let compound = compound(e);
             Some(if compound { format!("({text})") } else { text })
         };
         Some(match &e.kind {
@@ -2541,7 +2611,14 @@ impl Checker<'_> {
                 operand,
                 kind: Conversion::Widen,
             } => self.describe_at(operand, depth)?,
-            ExprKind::Binary { op, lhs, rhs, .. } => format!("{} {} {}", side(lhs)?, op.symbol(), side(rhs)?),
+            ExprKind::Binary { op, mode, lhs, rhs } => {
+                let text = format!("{} {} {}", side(lhs)?, op.symbol(), side(rhs)?);
+                match mode {
+                    ArithMode::Checked => text,
+                    ArithMode::Saturate => format!("saturate({text})"),
+                    ArithMode::Wrap => format!("wrap({text})"),
+                }
+            }
             ExprKind::Mul { lhs, rhs } => format!("{} * {}", side(lhs)?, side(rhs)?),
             ExprKind::VecProduct {
                 op: VecProduct::Mxv,
@@ -2625,6 +2702,28 @@ fn unit_name(unit: Unit) -> String {
 /// "a length" without its article, for "both measure length".
 fn strip_article(text: &str) -> &str {
     text.strip_prefix("an ").or_else(|| text.strip_prefix("a ")).unwrap_or(text)
+}
+
+/// Whether `e`, as [`Checker::describe`] writes it, needs parentheses as an operand.
+fn compound(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Binary {
+            mode: ArithMode::Checked,
+            ..
+        } | ExprKind::Mul { .. }
+            | ExprKind::Div { .. }
+    )
+}
+
+/// 2^a · x against y, for positive x and y, exactly.
+fn compare_pow2(a: i32, x: u128, y: u128) -> Ordering {
+    let shifted = |v: u128, by: u32| (by < v.leading_zeros()).then(|| v << by);
+    if a >= 0 {
+        shifted(x, a.unsigned_abs()).map_or(Ordering::Greater, |x| x.cmp(&y))
+    } else {
+        shifted(y, a.unsigned_abs()).map_or(Ordering::Less, |y| x.cmp(&y))
+    }
 }
 
 fn unit_too_large(span: Span, a: Unit, op: &str, b: Unit) -> Diagnostic {

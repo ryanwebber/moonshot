@@ -246,12 +246,12 @@ job GUIDE (priority: 25, period: 400cs) {
 state steer (ignition: time, mass: Mass, ftp: bool, f: Thrust, due: time) {
     let n = nav;
     let m = saturate(mass - ((f / VE) as sp<B5, kg/s>) * PASS);
-    let braking: Tgo = (wrap(ignition + T_BRAKE - n.at)) as Tgo;
+    let braking: Tgo = (wrap(ignition + T_BRAKE - n.at) as dp<B17, cs>) as Tgo;
     var a: Accel = [0.0m/s2, 0.0m/s2, 0.0m/s2];
     if braking >= SWITCH {
         a = law(n: n, t: targets.high, tgo: braking);
     } else {
-        let approach: Tgo = (wrap(ignition + T_LOW - n.at)) as Tgo;
+        let approach: Tgo = (wrap(ignition + T_LOW - n.at) as dp<B17, cs>) as Tgo;
         if approach < LOW_GATE {
             done;
         }
@@ -291,8 +291,8 @@ state steer (ignition: time, mass: Mass, ftp: bool, f: Thrust, due: time) {
 sub noun(number: $dsky::NounNumber) -> bool {
     if number == 63 {
         let n = n63;
-        let rate: dp<B14, ft/s> = n.hdot as dp<B14, ft/s>;
-        let h: dp<B24, ft> = n.h as dp<B24, ft>;
+        let rate: dp<B16, ft/s> = n.hdot as dp<B16, ft/s>;
+        let h: dp<B26, ft> = n.h as dp<B26, ft>;
         $dsky::set(register: 1, value: None);
         $dsky::set(register: 2, value: Some(saturate((rate * 10 / 1ft/s) as $dsky::Digits)));
         $dsky::set(register: 3, value: Some(saturate((h / 1ft) as $dsky::Digits)));

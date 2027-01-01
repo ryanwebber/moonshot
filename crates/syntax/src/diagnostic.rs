@@ -335,6 +335,9 @@ codes! {
     ElseNeverRuns = "W0007",
     /// A loop with no yield point, between an action and its save: while it runs, no other job does.
     LoopWithoutYield = "W0008",
+    /// A unit conversion whose product, a `dp` from a multiply by the factor, is coarser than both
+    /// the value converted and, by more than a bit, the type it converts to.
+    LossyConversion = "W0009",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

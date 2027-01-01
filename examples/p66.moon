@@ -57,9 +57,10 @@ type Nav = {
     at:     time,
 };
 
-// The time between two PIPA readings, in seconds: `as` converts the cs, multiplying by 1/100.
+// The time between two PIPA readings, in seconds: `as` converts the cs, multiplying by 1/100,
+// through sp<B14, cs> first, since the dp<B22, s> product of a dp<B28, cs> counts 1/64 s (W0009).
 sub elapsed(from: time, to: time) -> Step {
-    return saturate(wrap(to - from) as Step);
+    return saturate(saturate(wrap(to - from) as sp<B14, cs>) as Step);
 }
 
 // Bring `nav` up to the PIPA: its pulses since, and gravity's part.

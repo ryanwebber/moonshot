@@ -43,7 +43,7 @@ const LM_MASS:  Mass        = 7_500.0kg;
 type Nav = { h: Altitude, hdot: Vel, pulses: int, at: time };
 
 sub elapsed(from: time, to: time) -> Step {
-    return saturate(wrap(to - from) as Step);
+    return saturate(saturate(wrap(to - from) as sp<B14, cs>) as Step);
 }
 
 sub integrate(nav: Nav) -> Nav {

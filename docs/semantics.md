@@ -277,6 +277,10 @@ the same rule, whatever the conversion: `1ft` as an `sp<B0, m>` is 0.3048 m, so 
   and then the truncation into `T`, as for any product. A factor no `sp` holds, which takes units
   with powers like `mct8`, is E0140. A literal converts to its place's unit exactly, at compile
   time, so `let t: sp<B14, cs> = 2s;` is 200 cs.
+- The product of a `dp` and the factor keeps only a `dp`'s bits, so it counts coarser than the
+  value did: a `dp<B28, cs>` times 0.01 is a `dp<B22, s>`, whose last bit is 1/64 s, where the
+  value's was 1 cs. When it's also more than one bit coarser than `T`, that's W0009, whose help
+  narrows the value first, in its own unit: `(t as sp<B9, cs>) as sp<B2, s>`.
 
 ```moonshot
 // The time between two clock readings, in seconds: one multiply by ~0.01.

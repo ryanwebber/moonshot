@@ -1,0 +1,9 @@
+warning[W0009]: converting `dp<B28, cs>` to `sp<B2, s>` loses precision: the product, a `dp<B22, s>`, counts in steps of 1/64 s
+  --> tests/programs/warn_lossy_conversion.moon:11:29
+   |
+11 |     let coarse: sp<B2, s> = wrap(to - from) as sp<B2, s>;
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ steps of 1/64 s
+   |
+   = note: `dp<B28, cs>` counts in steps of 1 cs, and `sp<B2, s>` in steps of 1/4096 s
+   = help: narrow it first, in `cs`: `(wrap(to - from) as sp<B9, cs>) as sp<B2, s>`
+
