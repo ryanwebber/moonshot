@@ -133,16 +133,16 @@ fn text() {
         Erasable: 41 of 584 words, 75 before overlay (−45%): 19 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
           MAIN: 23 words: 14 in workspaces (states 1 of 1, subs 13 of 21), 9 for the scheduler, 0 for working copies
           DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
-        Fixed: 424 of 27713 words of code, in 1 bank (05 424); 22 in bank 03 for the tables (84 left), 43 in bank 02 (20 left)
+        Fixed: 424 of 27651 words of code, in 1 bank (05 424); 22 in bank 03 for the tables (149 left), 43 in bank 02 (20 left)
           bank 05: 424 of 1023: the fresh start 1, MAIN 166 (2 states, 2 subs), DSKY 246 (4 states, 7 subs), constants 4, CADRs 7
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
             state main, dispatched               541 mct (6.34 ms)  dispatch 260 + 54 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60
-            state MAIN.start, dispatched         403 mct (4.72 ms)  dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+            state MAIN.start, dispatched         415 mct (4.86 ms)  dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
           job DSKY
-            state DSKY.start, dispatched        1271 mct (14.9 ms)  dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29
-            state DSKY.show, dispatched         3644 mct (42.7 ms)  dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
-            state DSKY.answer, dispatched        544 mct (6.38 ms)  dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+            state DSKY.start, dispatched        1283 mct (15.0 ms)  dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29
+            state DSKY.show, dispatched         3656 mct (42.8 ms)  dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
+            state DSKY.answer, dispatched        556 mct (6.52 ms)  dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
             state change_program, dispatched     450 mct (5.27 ms)  dispatch 260 + 12 + OPERERR 90 + 5 + ENDOFJOB 83
           sub f                                  868 mct (10.2 ms)  13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9
           sub $tests::exit_with                    8 mct (0.094 ms)  8
@@ -153,25 +153,25 @@ fn text() {
           sub noun                               215 mct (2.52 ms)  17 + PINSTD 164 + 34
           sub load                                12 mct (0.141 ms)  12
           sub verb                                12 mct (0.141 ms)  12
-          longest inhibited                      148 mct (1.73 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29
+          longest inhibited                      160 mct (1.88 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29
           inhibited, the longest in each:
-            in MAIN.start     141 mct (1.65 ms), 27.2 ms under the rupt lock
-            in DSKY.start     148 mct (1.73 ms), 27.1 ms under the rupt lock
-            in DSKY.show      141 mct (1.65 ms), 27.2 ms under the rupt lock
-            in DSKY.answer    145 mct (1.70 ms), 27.2 ms under the rupt lock
+            in MAIN.start     153 mct (1.79 ms), 27.1 ms under the rupt lock
+            in DSKY.start     160 mct (1.88 ms), 27.0 ms under the rupt lock
+            in DSKY.show      153 mct (1.79 ms), 27.1 ms under the rupt lock
+            in DSKY.answer    157 mct (1.84 ms), 27.0 ms under the rupt lock
         Load (worst case, of the CPU):
-          P00: 34.8% of its load_limit 100%
-            MAIN        job    678 mct a start                                                               0.0%
-            DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4750 a round each 96 cs     19.0%
+          P00: 35.0% of its load_limit 100%
+            MAIN        job    690 mct a start                                                               0.0%
+            DSKY        job    1390 mct a key each 20 cs or lights each 500 cs, 4786 a round each 96 cs     19.2%
             interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                           15.9%
             at interrupt level: 15.9%, busy period 748 mct
           responses: blocking 260 mct
-            MAIN  start      12476 mct
+            MAIN  start      12590 mct
           rupt lock: longest stretch 260 mct of 2464, longest interrupt 230 mct of 11861
-          night watchman: longest run 4626 mct of 54527 (DSKY)
+          night watchman: longest run 4638 mct of 54527 (DSKY)
         Trusted (semantics 12.5):
           from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
-          runtime calls, each repeatable, in mct: dispatch 140 + 60 × jobs + 67 × interpreting = 260 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · CHANG1 69 + 52 × interpreting = 69 · ENDOFJOB 83 · PINJKEY 800, leaves 144 · PINSHOW 3000 · PINNOSHW 800 · PINSTD 164 · OPERERR 90 · CHKFAIL 60
+          runtime calls, each repeatable, in mct: dispatch 140 + 60 × jobs + 67 × interpreting = 260 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 54 · SWRETURN 42 · OWNWORD 21, leaves 29 · CHANG1 72 + 52 × interpreting = 72 · ENDOFJOB 83 · PINJKEY 800, leaves 144 · PINSHOW 3000 · PINNOSHW 800 · PINSTD 164 · OPERERR 90 · CHKFAIL 60
           @asm: 6 blocks
             <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable
             <stdlib>/dsky.moon:65:5 in $dsky::standard: CA number, TS PINARG, CA found, TC PINSTD, TS found; repeatable
@@ -207,11 +207,11 @@ fn json() {
           "quiet_loops": [],
           "erasable": {"workspaces": 19, "before_overlay": 53, "scheduler": 21, "vars": 0, "tests": 1, "spsin": 0, "available": 584, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}, {"root": "DSKY", "ebank": null, "workspaces": 8, "states": {"words": 5, "before_overlay": 9}, "subs": {"words": 7, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
           "pad": [],
-          "fixed": {"banks": [{"bank": "05", "words": 424, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 166, "states": 2, "subs": 2}, {"part": "DSKY", "words": 246, "states": 4, "subs": 7}], "constants": 4, "cadrs": 7, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 22, "tables_left": 84, "bank02": 43, "bank02_left": 20, "available": 27713},
+          "fixed": {"banks": [{"bank": "05", "words": 424, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 166, "states": 2, "subs": 2}, {"part": "DSKY", "words": 246, "states": 4, "subs": 7}], "constants": 4, "cadrs": 7, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 22, "tables_left": 149, "bank02": 43, "bank02_left": 20, "available": 27651},
           "interpreter": {"regions": 0, "deepest": 0, "limit": 34, "at": null},
-          "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 541, "worst": "dispatch 260 + 54 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 403, "worst": "dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}]}, {"job": "DSKY", "segments": [{"what": "state DSKY.start, dispatched", "wcet": 1271, "worst": "dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29"}, {"what": "state DSKY.show, dispatched", "wcet": 3644, "worst": "dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}, {"what": "state DSKY.answer, dispatched", "wcet": 544, "worst": "dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29"}, {"what": "state change_program, dispatched", "wcet": 450, "worst": "dispatch 260 + 12 + OPERERR 90 + 5 + ENDOFJOB 83"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}, {"what": "sub $dsky::standard", "wcet": 198, "worst": "13 + PINSTD 164 + 21"}, {"what": "sub $dsky::oper_err", "wcet": 104, "worst": "9 + OPERERR 90 + 5"}, {"what": "sub $pinball::next", "wcet": 839, "worst": "13 + PINJKEY 800 + 26"}, {"what": "sub $pinball::show", "wcet": 3020, "worst": "14 + PINSHOW 3000 + 6"}, {"what": "sub noun", "wcet": 215, "worst": "17 + PINSTD 164 + 34"}, {"what": "sub load", "wcet": 12, "worst": "12"}, {"what": "sub verb", "wcet": 12, "worst": "12"}], "longest_inhibited": {"what": "in DSKY.start", "wcet": 148, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29"}, "inhibited": [{"what": "in MAIN.start", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 2323}, {"what": "in DSKY.start", "wcet": 148, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 2316}, {"what": "in DSKY.show", "wcet": 141, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 2323}, {"what": "in DSKY.answer", "wcet": 145, "worst": "1 + OWNWORD 21 + 2 + SAVE 47 + 8 + SWRETURN 37 + OWNWORD 29", "rupt_lock_margin": 2319}], "never_released": []},
-          "load": {"programs": [{"name": "P00", "limit": 100, "background": 0, "total": 34.8, "interrupt": 15.9, "interrupts": 15.9, "busy": 748, "roots": [{"name": "MAIN", "kind": "job", "how": "678 mct a start", "share": 0.0}, {"name": "DSKY", "kind": "job", "how": "1366 mct a key each 20 cs or lights each 500 cs, 4750 a round each 96 cs", "share": 19.0}]}], "blocking": 260, "responses": [{"name": "MAIN", "release": "start", "mct": 12476, "over": false, "limit": null, "steps": null}], "stretch": 260, "handler": 230, "watch": {"job": "DSKY", "mct": 4626}, "findings": []},
-          "trusted": {"luminary": [{"file": "runtime/luminary/TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS.agc", "copied": true}, {"file": "runtime/luminary/INTERRUPT_LEAD_INS.agc", "copied": true}, {"file": "runtime/luminary/T4RUPT_PROGRAM.agc", "copied": true}, {"file": "runtime/luminary/INTER-BANK_COMMUNICATION.agc", "copied": true}, {"file": "runtime/luminary/FIXED-FIXED_CONSTANT_POOL.agc", "copied": true}, {"file": "runtime/luminary/ALARM_AND_ABORT.agc", "copied": true}, {"file": "runtime/luminary/DAPIDLER_PROGRAM.agc", "copied": true}, {"file": "runtime/pinball/pinball.agc", "copied": false}, {"file": "runtime/adapted/t5disp.agc", "copied": false}, {"file": "runtime/adapted/latch.agc", "copied": false}, {"file": "runtime/luminary/INTERPRETER.agc", "copied": true}], "dispatch": {"cost": "140 + 60 × jobs + 67 × interpreting", "mct": 260}, "runtime": [{"call": "EXIT", "name": "$runtime::exit", "effect": "repeatable", "cost": null, "leave": null}, {"call": "AGREE", "name": "$runtime::agree", "effect": "repeatable", "cost": {"cost": "20", "mct": 20}, "leave": null}, {"call": "LIMIT", "name": "$runtime::limit", "effect": "repeatable", "cost": {"cost": "13", "mct": 13}, "leave": null}, {"call": "SAVE", "name": "$runtime::save", "effect": "repeatable", "cost": {"cost": "47", "mct": 47}, "leave": null}, {"call": "SWRETURN", "name": "$runtime::save_return", "effect": "repeatable", "cost": {"cost": "37", "mct": 37}, "leave": null}, {"call": "OWNWORD", "name": "$runtime::own_word", "effect": "repeatable", "cost": {"cost": "21", "mct": 21}, "leave": {"cost": "29", "mct": 29}}, {"call": "CHANG1", "name": "$runtime::yield", "effect": "repeatable", "cost": {"cost": "69 + 52 × interpreting", "mct": 69}, "leave": null}, {"call": "ENDOFJOB", "name": "$runtime::end_job", "effect": "repeatable", "cost": {"cost": "83", "mct": 83}, "leave": null}, {"call": "PINJKEY", "name": "$runtime::dsky_work", "effect": "repeatable", "cost": {"cost": "800", "mct": 800}, "leave": {"cost": "144", "mct": 144}}, {"call": "PINSHOW", "name": "$runtime::dsky_show", "effect": "repeatable", "cost": {"cost": "3000", "mct": 3000}, "leave": null}, {"call": "PINNOSHW", "name": "$runtime::dsky_refuse", "effect": "repeatable", "cost": {"cost": "800", "mct": 800}, "leave": null}, {"call": "PINSTD", "name": "$runtime::dsky_standard", "effect": "repeatable", "cost": {"cost": "164", "mct": 164}, "leave": null}, {"call": "OPERERR", "name": "$runtime::oper_err", "effect": "repeatable", "cost": {"cost": "90", "mct": 90}, "leave": null}, {"call": "CHKFAIL", "name": "$runtime::check_failed", "effect": "repeatable", "cost": {"cost": "60", "mct": 60}, "leave": null}], "asm": [{"file": "<stdlib>/tests.moon", "line": 3, "column": 5, "body": "$tests::exit_with", "instructions": ["CAE value", "XCH ASSRTVAL", "TC EXIT"], "effect": "repeatable"}, {"file": "<stdlib>/dsky.moon", "line": 65, "column": 5, "body": "$dsky::standard", "instructions": ["CA number", "TS PINARG", "CA found", "TC PINSTD", "TS found"], "effect": "repeatable"}, {"file": "<stdlib>/dsky.moon", "line": 76, "column": 5, "body": "$dsky::oper_err", "instructions": ["CA zero", "TC OPERERR"], "effect": "repeatable"}, {"file": "<stdlib>/pinball.moon", "line": 18, "column": 5, "body": "$pinball::next", "instructions": ["CA key", "TC PINJKEY", "TS key", "CA PINARG", "TS number"], "effect": "repeatable"}, {"file": "<stdlib>/pinball.moon", "line": 31, "column": 9, "body": "$pinball::show", "instructions": ["CA zero", "TC PINSHOW"], "effect": "repeatable"}, {"file": "<stdlib>/pinball.moon", "line": 34, "column": 9, "body": "$pinball::show", "instructions": ["CA zero", "TC PINNOSHW"], "effect": "repeatable"}], "fits": 2}
+          "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 541, "worst": "dispatch 260 + 54 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 415, "worst": "dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29"}]}, {"job": "DSKY", "segments": [{"what": "state DSKY.start, dispatched", "wcet": 1283, "worst": "dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29"}, {"what": "state DSKY.show, dispatched", "wcet": 3656, "worst": "dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29"}, {"what": "state DSKY.answer, dispatched", "wcet": 556, "worst": "dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29"}, {"what": "state change_program, dispatched", "wcet": 450, "worst": "dispatch 260 + 12 + OPERERR 90 + 5 + ENDOFJOB 83"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}, {"what": "sub $dsky::standard", "wcet": 198, "worst": "13 + PINSTD 164 + 21"}, {"what": "sub $dsky::oper_err", "wcet": 104, "worst": "9 + OPERERR 90 + 5"}, {"what": "sub $pinball::next", "wcet": 839, "worst": "13 + PINJKEY 800 + 26"}, {"what": "sub $pinball::show", "wcet": 3020, "worst": "14 + PINSHOW 3000 + 6"}, {"what": "sub noun", "wcet": 215, "worst": "17 + PINSTD 164 + 34"}, {"what": "sub load", "wcet": 12, "worst": "12"}, {"what": "sub verb", "wcet": 12, "worst": "12"}], "longest_inhibited": {"what": "in DSKY.start", "wcet": 160, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29"}, "inhibited": [{"what": "in MAIN.start", "wcet": 153, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29", "rupt_lock_margin": 2311}, {"what": "in DSKY.start", "wcet": 160, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29", "rupt_lock_margin": 2304}, {"what": "in DSKY.show", "wcet": 153, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29", "rupt_lock_margin": 2311}, {"what": "in DSKY.answer", "wcet": 157, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 8 + SWRETURN 42 + OWNWORD 29", "rupt_lock_margin": 2307}], "never_released": []},
+          "load": {"programs": [{"name": "P00", "limit": 100, "background": 0, "total": 35.0, "interrupt": 15.9, "interrupts": 15.9, "busy": 748, "roots": [{"name": "MAIN", "kind": "job", "how": "690 mct a start", "share": 0.0}, {"name": "DSKY", "kind": "job", "how": "1390 mct a key each 20 cs or lights each 500 cs, 4786 a round each 96 cs", "share": 19.2}]}], "blocking": 260, "responses": [{"name": "MAIN", "release": "start", "mct": 12590, "over": false, "limit": null, "steps": null}], "stretch": 260, "handler": 230, "watch": {"job": "DSKY", "mct": 4638}, "findings": []},
+          "trusted": {"luminary": [{"file": "runtime/luminary/TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS.agc", "copied": true}, {"file": "runtime/luminary/INTERRUPT_LEAD_INS.agc", "copied": true}, {"file": "runtime/luminary/T4RUPT_PROGRAM.agc", "copied": true}, {"file": "runtime/luminary/INTER-BANK_COMMUNICATION.agc", "copied": true}, {"file": "runtime/luminary/FIXED-FIXED_CONSTANT_POOL.agc", "copied": true}, {"file": "runtime/luminary/ALARM_AND_ABORT.agc", "copied": true}, {"file": "runtime/luminary/DAPIDLER_PROGRAM.agc", "copied": true}, {"file": "runtime/pinball/pinball.agc", "copied": false}, {"file": "runtime/adapted/t5disp.agc", "copied": false}, {"file": "runtime/adapted/latch.agc", "copied": false}, {"file": "runtime/luminary/INTERPRETER.agc", "copied": true}], "dispatch": {"cost": "140 + 60 × jobs + 67 × interpreting", "mct": 260}, "runtime": [{"call": "EXIT", "name": "$runtime::exit", "effect": "repeatable", "cost": null, "leave": null}, {"call": "AGREE", "name": "$runtime::agree", "effect": "repeatable", "cost": {"cost": "20", "mct": 20}, "leave": null}, {"call": "LIMIT", "name": "$runtime::limit", "effect": "repeatable", "cost": {"cost": "13", "mct": 13}, "leave": null}, {"call": "SAVE", "name": "$runtime::save", "effect": "repeatable", "cost": {"cost": "54", "mct": 54}, "leave": null}, {"call": "SWRETURN", "name": "$runtime::save_return", "effect": "repeatable", "cost": {"cost": "42", "mct": 42}, "leave": null}, {"call": "OWNWORD", "name": "$runtime::own_word", "effect": "repeatable", "cost": {"cost": "21", "mct": 21}, "leave": {"cost": "29", "mct": 29}}, {"call": "CHANG1", "name": "$runtime::yield", "effect": "repeatable", "cost": {"cost": "72 + 52 × interpreting", "mct": 72}, "leave": null}, {"call": "ENDOFJOB", "name": "$runtime::end_job", "effect": "repeatable", "cost": {"cost": "83", "mct": 83}, "leave": null}, {"call": "PINJKEY", "name": "$runtime::dsky_work", "effect": "repeatable", "cost": {"cost": "800", "mct": 800}, "leave": {"cost": "144", "mct": 144}}, {"call": "PINSHOW", "name": "$runtime::dsky_show", "effect": "repeatable", "cost": {"cost": "3000", "mct": 3000}, "leave": null}, {"call": "PINNOSHW", "name": "$runtime::dsky_refuse", "effect": "repeatable", "cost": {"cost": "800", "mct": 800}, "leave": null}, {"call": "PINSTD", "name": "$runtime::dsky_standard", "effect": "repeatable", "cost": {"cost": "164", "mct": 164}, "leave": null}, {"call": "OPERERR", "name": "$runtime::oper_err", "effect": "repeatable", "cost": {"cost": "90", "mct": 90}, "leave": null}, {"call": "CHKFAIL", "name": "$runtime::check_failed", "effect": "repeatable", "cost": {"cost": "60", "mct": 60}, "leave": null}], "asm": [{"file": "<stdlib>/tests.moon", "line": 3, "column": 5, "body": "$tests::exit_with", "instructions": ["CAE value", "XCH ASSRTVAL", "TC EXIT"], "effect": "repeatable"}, {"file": "<stdlib>/dsky.moon", "line": 65, "column": 5, "body": "$dsky::standard", "instructions": ["CA number", "TS PINARG", "CA found", "TC PINSTD", "TS found"], "effect": "repeatable"}, {"file": "<stdlib>/dsky.moon", "line": 76, "column": 5, "body": "$dsky::oper_err", "instructions": ["CA zero", "TC OPERERR"], "effect": "repeatable"}, {"file": "<stdlib>/pinball.moon", "line": 18, "column": 5, "body": "$pinball::next", "instructions": ["CA key", "TC PINJKEY", "TS key", "CA PINARG", "TS number"], "effect": "repeatable"}, {"file": "<stdlib>/pinball.moon", "line": 31, "column": 9, "body": "$pinball::show", "instructions": ["CA zero", "TC PINSHOW"], "effect": "repeatable"}, {"file": "<stdlib>/pinball.moon", "line": 34, "column": 9, "body": "$pinball::show", "instructions": ["CA zero", "TC PINNOSHW"], "effect": "repeatable"}], "fits": 2}
         }
         "#}
     );
@@ -235,16 +235,16 @@ fn example_16_1() {
         Erasable: 40 of 584 words, 72 before overlay (−44%): 18 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
           MAIN: 22 words: 13 in workspaces (states 2 of 2, subs 11 of 17), 9 for the scheduler, 0 for working copies
           DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
-        Fixed: 420 of 27713 words of code, in 1 bank (05 420); 22 in bank 03 for the tables (84 left), 43 in bank 02 (20 left)
+        Fixed: 420 of 27651 words of code, in 1 bank (05 420); 22 in bank 03 for the tables (149 left), 43 in bank 02 (20 left)
           bank 05: 420 of 1023: the fresh start 1, MAIN 159 (2 states, 3 subs), DSKY 246 (4 states, 7 subs), constants 7, CADRs 7
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
             state main, dispatched               459 mct (5.38 ms)  dispatch 260 + 62 + AGREE 20 + 21 + LIMIT 13 + 83
-            state MAIN.start, dispatched         403 mct (4.72 ms)  dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+            state MAIN.start, dispatched         415 mct (4.86 ms)  dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
           job DSKY
-            state DSKY.start, dispatched        1271 mct (14.9 ms)  dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29
-            state DSKY.show, dispatched         3644 mct (42.7 ms)  dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
-            state DSKY.answer, dispatched        544 mct (6.38 ms)  dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+            state DSKY.start, dispatched        1283 mct (15.0 ms)  dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29
+            state DSKY.show, dispatched         3656 mct (42.8 ms)  dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
+            state DSKY.answer, dispatched        556 mct (6.52 ms)  dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
             state change_program, dispatched     450 mct (5.27 ms)  dispatch 260 + 12 + OPERERR 90 + 5 + ENDOFJOB 83
           sub time_to_ground                     113 mct (1.32 ms)  48 + AGREE 20 + 21 + LIMIT 13 + 11
           sub classify                            35 mct (0.410 ms)  35
@@ -256,25 +256,25 @@ fn example_16_1() {
           sub noun                               215 mct (2.52 ms)  17 + PINSTD 164 + 34
           sub load                                12 mct (0.141 ms)  12
           sub verb                                12 mct (0.141 ms)  12
-          longest inhibited                      148 mct (1.73 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29
+          longest inhibited                      160 mct (1.88 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29
           inhibited, the longest in each:
-            in MAIN.start     141 mct (1.65 ms), 27.2 ms under the rupt lock
-            in DSKY.start     148 mct (1.73 ms), 27.1 ms under the rupt lock
-            in DSKY.show      141 mct (1.65 ms), 27.2 ms under the rupt lock
-            in DSKY.answer    145 mct (1.70 ms), 27.2 ms under the rupt lock
+            in MAIN.start     153 mct (1.79 ms), 27.1 ms under the rupt lock
+            in DSKY.start     160 mct (1.88 ms), 27.0 ms under the rupt lock
+            in DSKY.show      153 mct (1.79 ms), 27.1 ms under the rupt lock
+            in DSKY.answer    157 mct (1.84 ms), 27.0 ms under the rupt lock
         Load (worst case, of the CPU):
-          P00: 34.8% of its load_limit 100%
-            MAIN        job    596 mct a start                                                               0.0%
-            DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4750 a round each 96 cs     19.0%
+          P00: 35.0% of its load_limit 100%
+            MAIN        job    608 mct a start                                                               0.0%
+            DSKY        job    1390 mct a key each 20 cs or lights each 500 cs, 4786 a round each 96 cs     19.2%
             interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                           15.9%
             at interrupt level: 15.9%, busy period 748 mct
           responses: blocking 260 mct
-            MAIN  start      12394 mct
+            MAIN  start      12508 mct
           rupt lock: longest stretch 260 mct of 2464, longest interrupt 230 mct of 11861
-          night watchman: longest run 4626 mct of 54527 (DSKY)
+          night watchman: longest run 4638 mct of 54527 (DSKY)
         Trusted (semantics 12.5):
           from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
-          runtime calls, each repeatable, in mct: dispatch 140 + 60 × jobs + 67 × interpreting = 260 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · CHANG1 69 + 52 × interpreting = 69 · ENDOFJOB 83 · PINJKEY 800, leaves 144 · PINSHOW 3000 · PINNOSHW 800 · PINSTD 164 · OPERERR 90
+          runtime calls, each repeatable, in mct: dispatch 140 + 60 × jobs + 67 × interpreting = 260 · EXIT, leaves · AGREE 20 · LIMIT 13 · SAVE 54 · SWRETURN 42 · OWNWORD 21, leaves 29 · CHANG1 72 + 52 × interpreting = 72 · ENDOFJOB 83 · PINJKEY 800, leaves 144 · PINSHOW 3000 · PINNOSHW 800 · PINSTD 164 · OPERERR 90
           @asm: 6 blocks
             <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable
             <stdlib>/dsky.moon:65:5 in $dsky::standard: CA number, TS PINARG, CA found, TC PINSTD, TS found; repeatable
@@ -421,7 +421,7 @@ fn lists_what_the_compiler_trusts() {
     let exit = call("EXIT").expect("exit_with calls EXIT");
     assert_eq!(exit["effect"].as_str(), Some("repeatable"));
     assert_eq!(exit["cost"], json::Value::Null, "EXIT leaves and doesn't come back");
-    assert_eq!(call("SAVE").expect("main's done saves")["cost"]["mct"].as_u64(), Some(47));
+    assert_eq!(call("SAVE").expect("main's done saves")["cost"]["mct"].as_u64(), Some(54));
     assert!(call("SLEEPJOB").is_none(), "nothing waits");
     assert_eq!(trusted["dispatch"]["mct"].as_u64(), Some(260));
 
@@ -547,14 +547,14 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
             .iter()
             .any(|s| s.what == longest.what && s.wcet == longest.wcet)
     );
-    // In the JSON, as a tool reads it: 623 mct is 131 ms under the 139 ms a task can run, 11861 mct; a stretch is held to 2464.
+    // In the JSON, as a tool reads it: 631 mct is 131 ms under the 139 ms a task can run, 11861 mct; a stretch is held to 2464.
     let json = json::parse(&report.json()).expect("the report's JSON");
     let timing = &json["timing"];
     let sample = timing["tasks"].iter().find(|t| t["what"].as_str() == Some("task SAMPLE"));
     let sample = sample.expect("SAMPLE's run");
     assert_eq!(
         (sample["wcet"].as_u64(), sample["rupt_lock_margin"].as_u64()),
-        (Some(623), Some(11238))
+        (Some(631), Some(11230))
     );
     let stretches: Vec<(&str, u64, u64)> = timing["inhibited"]
         .iter()
@@ -566,7 +566,7 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
             )
         })
         .collect();
-    assert_eq!(stretches[..2], [("in main", 1974, 490), ("in check", 460, 2004)]);
+    assert_eq!(stretches[..2], [("in main", 1982, 482), ("in check", 470, 1994)]);
 }
 
 /// Range analysis bounds a conversion between units with the factor it multiplies by, rounded:

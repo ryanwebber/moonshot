@@ -175,10 +175,10 @@ fn an_untimed_sleep_needs_a_period_and_a_timed_one_has_none_to_declare() {
 fn a_period_times_an_untimed_sleep() {
     let c = compiled(
         "state main () { $core::start(UNTIL); done; }\n\
-         job UNTIL(priority: 10, period: 20cs) { state start () { goto wait_until(time: $clock::now() + 3cs) then goto start(); } }\n",
+         job UNTIL(priority: 10, period: 25cs) { state start () { goto wait_until(time: $clock::now() + 3cs) then goto start(); } }\n",
     );
     assert!(findings(&c).is_empty(), "{:?}", findings(&c));
-    let expected = by_hand(&c, "UNTIL", 0.0, 1.0, Some(20.0));
+    let expected = by_hand(&c, "UNTIL", 0.0, 1.0, Some(25.0));
     assert!((share(&c, "UNTIL") - expected).abs() < 1e-9);
 }
 
