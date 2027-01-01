@@ -32,8 +32,8 @@ fn hir() {
         indoc! {"
             const0: const BITPERF: sp<B-3> = 0.07979583740234375 sp<B-3>
             const1: const LSB: sp<B-1, rev> = 0.000030517578125 sp<B-1>
-            job0: job MAIN(priority: 20) start fn28  // a fresh start starts it
-            job1: job DSKY(priority: 24, on_error: OnError::Continue) start fn29
+            job0: job MAIN(priority: 20) start fn33  // a fresh start starts it
+            job1: job DSKY(priority: 24, on_error: OnError::Continue) start fn34
             fn0: state main()
                 let l0 a: int = 1
                 fn2 $tests::exit_with(value: fn1 twice(n: (l0 + 2)))
@@ -162,7 +162,26 @@ fn hir() {
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) LXCH (l2)
                 @asm(effect: repeatable) TC SETJETS
-            fn19: sub $dsky::set(l0 register: int in 1..3, l1 value: Option<dp<B28> in -99999..99999>)
+            fn19: sub $att::gimbal_to_body(l0 cdus: Cdus) -> Gp
+                let l1 sx: sp<B0> = sin(l0.x)
+                let l2 cx: sp<B0> = cos(l0.x)
+                let l3 cz: sp<B0> = cos(l0.z)
+                return Gp { m11: sin(l0.z), m21: as<sp<B0>>((l3 * l2)), m31: -as<sp<B0>>((l3 * l1)), m22: l1, m32: l2 }
+            fn20: sub $att::to_body(l0 m: Gp, l1 d: Cdus) -> Body
+                return Body { p: as<sp<B-1, rev>>(saturate(widen<dp<B-1, rev>>(l1.x) + (l0.m11 * l1.y))), q: as<sp<B-1, rev>>(saturate((l0.m21 * l1.y) + (l0.m22 * l1.z))), r: as<sp<B-1, rev>>(saturate((l0.m31 * l1.y) + (l0.m32 * l1.z))) }
+            fn21: sub $att::smnb(l0 cdus: Cdus) -> mat<dp<B1>>
+                let l1 sx: sp<B0> = sin(l0.x)
+                let l2 cx: sp<B0> = cos(l0.x)
+                let l3 sy: sp<B0> = sin(l0.y)
+                let l4 cy: sp<B0> = cos(l0.y)
+                let l5 sz: sp<B0> = sin(l0.z)
+                let l6 cz: sp<B0> = cos(l0.z)
+                return [[fn22 $att::times(a: l4, b: l6), widen<dp<B1>>(l5), -fn22 $att::times(a: l3, b: l6)], [saturate(fn22 $att::times(a: l1, b: l3) - fn23 $att::times3(a: l2, b: l5, c: l4)), fn22 $att::times(a: l2, b: l6), saturate(fn23 $att::times3(a: l2, b: l5, c: l3) + fn22 $att::times(a: l1, b: l4))], [saturate(fn23 $att::times3(a: l1, b: l5, c: l4) + fn22 $att::times(a: l2, b: l3)), -fn22 $att::times(a: l1, b: l6), saturate(fn22 $att::times(a: l2, b: l4) - fn23 $att::times3(a: l1, b: l5, c: l3))]]
+            fn22: sub $att::times(l0 a: sp<B0>, l1 b: sp<B0>) -> dp<B1>
+                return widen<dp<B1>>((l0 * l1))
+            fn23: sub $att::times3(l0 a: sp<B0>, l1 b: sp<B0>, l2 c: sp<B0>) -> dp<B1>
+                return fn22 $att::times(a: as<sp<B0>>((l0 * l1)), b: l2)
+            fn24: sub $dsky::set(l0 register: int in 1..3, l1 value: Option<dp<B28> in -99999..99999>)
                 var l2 zero: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TS PINARG
@@ -178,7 +197,7 @@ fn hir() {
                         @asm(effect: repeatable) TC PINBLANK
                     }
                 }
-            fn20: sub $dsky::set_octal(l0 register: int in 1..3, l1 value: int)
+            fn25: sub $dsky::set_octal(l0 register: int in 1..3, l1 value: int)
                 var l2 zero: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TS PINARG
@@ -186,7 +205,7 @@ fn hir() {
                 @asm(effect: repeatable) TS PINVAL
                 @asm(effect: repeatable) CA (l2)
                 @asm(effect: repeatable) TC PINSETO
-            fn21: sub $dsky::keyed(l0 register: int in 1..3) -> Option<dp<B28> in -99999..99999>
+            fn26: sub $dsky::keyed(l0 register: int in 1..3) -> Option<dp<B28> in -99999..99999>
                 var l1 value: dp<B28> in -99999..99999 = 0.0 dp<B28>
                 var l2 asked: int = 0
                 @asm(effect: repeatable) CA (l0)
@@ -200,7 +219,7 @@ fn hir() {
                     return None
                 }
                 return Some(l1)
-            fn22: sub $dsky::standard(l0 number: int in 0..99) -> bool
+            fn27: sub $dsky::standard(l0 number: int in 0..99) -> bool
                 var l1 found: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TS PINARG
@@ -208,11 +227,11 @@ fn hir() {
                 @asm(effect: repeatable) TC PINSTD
                 @asm(effect: repeatable) TS (l1)
                 return (l1 != 0)
-            fn23: sub $dsky::oper_err()
+            fn28: sub $dsky::oper_err()
                 var l0 zero: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TC OPERERR
-            fn24: sub $dsky::display(l0 verb: int in 0..99, l1 noun: int in 0..99)
+            fn29: sub $dsky::display(l0 verb: int in 0..99, l1 noun: int in 0..99)
                 var l2 zero: int = 0
                 @asm(effect: repeatable) CA (l0)
                 @asm(effect: repeatable) TS PINARG
@@ -220,7 +239,7 @@ fn hir() {
                 @asm(effect: repeatable) TS PINVAL
                 @asm(effect: repeatable) CA (l2)
                 @asm(effect: repeatable) TC PINDISP
-            fn25: state $dsky::flash(l0 verb: int in 0..99, l1 noun: int in 0..99) exits { exit0 proceeded(), exit1 terminated(), exit2 entered(r1: Option<dp<B28> in -99999..99999>, r2: Option<dp<B28> in -99999..99999>, r3: Option<dp<B28> in -99999..99999>) }
+            fn30: state $dsky::flash(l0 verb: int in 0..99, l1 noun: int in 0..99) exits { exit0 proceeded(), exit1 terminated(), exit2 entered(r1: Option<dp<B28> in -99999..99999>, r2: Option<dp<B28> in -99999..99999>, r3: Option<dp<B28> in -99999..99999>) }
                 var l2 zero: int = 0
                 var l3 answer: int = 0
                 @asm(effect: repeatable) CA (l0)
@@ -243,8 +262,8 @@ fn hir() {
                 if (l3 == 2) {
                     exit exit1 terminated()
                 }
-                exit exit2 entered(r1: fn21 $dsky::keyed(register: 1), r2: fn21 $dsky::keyed(register: 2), r3: fn21 $dsky::keyed(register: 3))
-            fn26: sub $pinball::next() -> Request
+                exit exit2 entered(r1: fn26 $dsky::keyed(register: 1), r2: fn26 $dsky::keyed(register: 2), r3: fn26 $dsky::keyed(register: 3))
+            fn31: sub $pinball::next() -> Request
                 var l0 key: Key = Key::Idle
                 var l1 number: int in 0..99 = 0
                 @asm(effect: repeatable) CA (l0)
@@ -253,7 +272,7 @@ fn hir() {
                 @asm(effect: repeatable) CA PINARG
                 @asm(effect: repeatable) TS (l1)
                 return Request { key: l0, number: l1 }
-            fn27: sub $pinball::show(l0 found: bool)
+            fn32: sub $pinball::show(l0 found: bool)
                 var l1 zero: int = 0
                 if l0 {
                     @asm(effect: repeatable) CA (l1)
@@ -262,39 +281,39 @@ fn hir() {
                     @asm(effect: repeatable) CA (l1)
                     @asm(effect: repeatable) TC PINNOSHW
                 }
-            fn28: state MAIN.start()
+            fn33: state MAIN.start()
                 goto fn0 main()
-            fn29: state DSKY.start()
-                let l0 request: Request = fn26 $pinball::next()
+            fn34: state DSKY.start()
+                let l0 request: Request = fn31 $pinball::next()
                 match l0.key {
                     Key::Idle => {
                     }
                     Key::Display => {
-                        fn27 $pinball::show(found: fn30 noun(number: l0.number))
+                        fn32 $pinball::show(found: fn35 noun(number: l0.number))
                     }
                     Key::Load => {
-                        if not fn31 load(number: l0.number) {
-                            fn23 $dsky::oper_err()
+                        if not fn36 load(number: l0.number) {
+                            fn28 $dsky::oper_err()
                         }
                     }
                     Key::Extended => {
-                        if not fn32 verb(number: l0.number) {
-                            fn23 $dsky::oper_err()
+                        if not fn37 verb(number: l0.number) {
+                            fn28 $dsky::oper_err()
                         }
                     }
                     Key::Program => {
-                        goto fn33 change_program(number: l0.number)
+                        goto fn38 change_program(number: l0.number)
                     }
                 }
-                goto fn29 DSKY.start()
-            fn30: sub noun(l0 number: int in 0..99) -> bool
-                return fn22 $dsky::standard(number: l0)
-            fn31: sub load(l0 number: int in 0..99) -> bool
+                goto fn34 DSKY.start()
+            fn35: sub noun(l0 number: int in 0..99) -> bool
+                return fn27 $dsky::standard(number: l0)
+            fn36: sub load(l0 number: int in 0..99) -> bool
                 return false
-            fn32: sub verb(l0 number: int in 0..99) -> bool
+            fn37: sub verb(l0 number: int in 0..99) -> bool
                 return false
-            fn33: state change_program(l0 number: int in 0..99)
-                fn23 $dsky::oper_err()
+            fn38: state change_program(l0 number: int in 0..99)
+                fn28 $dsky::oper_err()
                 done
         "}
     );
@@ -576,7 +595,156 @@ fn mir() {
                 asm(repeatable) LXCH (s2)
                 asm(repeatable) TC SETJETS
                 return
-            body19: sub $dsky::set(s0, s1)
+            body19: sub $att::gimbal_to_body(s0) -> Gp
+                s0: Cdus  // param cdus
+                s1: sp<B0>  // local sx
+                s2: sp<B0>  // local cx
+                s3: sp<B0>  // local cz
+                s4: Gp  // temp
+                s5: sp<B0>  // temp
+                s6: sp<B0>  // temp
+                s7: dp<B0>  // temp
+                s8: sp<B0>  // temp
+                s9: sp<B0>  // temp
+                s10: dp<B0>  // temp
+              bb0:
+                s1 = sin s0[0]
+                s2 = cos s0[0]
+                s3 = cos s0[2]
+                s4[0] = sin s0[2]
+                s7 = mul s3, s2
+                s4[1] = convert.checked s7
+                s10 = mul s3, s1
+                s9 = convert.checked s10
+                s4[2] = neg s9
+                s4[3] = s1
+                s4[4] = s2
+                return s4
+              bb1:
+                unreachable
+            body20: sub $att::to_body(s0, s1) -> Body
+                s0: Gp  // param m
+                s1: Cdus  // param d
+                s2: Body  // temp
+                s3: sp<B-1, rev>  // temp
+                s4: dp<B-1, rev>  // temp
+                s5: dp<B-1, rev>  // temp
+                s6: dp<B-1, rev>  // temp
+                s7: sp<B-1, rev>  // temp
+                s8: dp<B-1, rev>  // temp
+                s9: dp<B-1, rev>  // temp
+                s10: dp<B-1, rev>  // temp
+                s11: sp<B-1, rev>  // temp
+                s12: dp<B-1, rev>  // temp
+                s13: dp<B-1, rev>  // temp
+                s14: dp<B-1, rev>  // temp
+              bb0:
+                s5 = convert s1[0]
+                s6 = mul s0[0], s1[1]
+                s4 = add.saturate s5, s6
+                s2[0] = convert.checked s4
+                s9 = mul s0[1], s1[1]
+                s10 = mul s0[3], s1[2]
+                s8 = add.saturate s9, s10
+                s2[1] = convert.checked s8
+                s13 = mul s0[2], s1[1]
+                s14 = mul s0[4], s1[2]
+                s12 = add.saturate s13, s14
+                s2[2] = convert.checked s12
+                return s2
+              bb1:
+                unreachable
+            body21: sub $att::smnb(s0) -> mat<dp<B1>>
+                s0: Cdus  // param cdus
+                s1: sp<B0>  // local sx
+                s2: sp<B0>  // local cx
+                s3: sp<B0>  // local sy
+                s4: sp<B0>  // local cy
+                s5: sp<B0>  // local sz
+                s6: sp<B0>  // local cz
+                s7: mat<dp<B1>>  // temp
+                s8: vec<dp<B1>>  // temp
+                s9: dp<B1>  // temp
+                s10: dp<B1>  // temp
+                s11: dp<B1>  // temp
+                s12: dp<B1>  // temp
+                s13: vec<dp<B1>>  // temp
+                s14: dp<B1>  // temp
+                s15: dp<B1>  // temp
+                s16: dp<B1>  // temp
+                s17: dp<B1>  // temp
+                s18: dp<B1>  // temp
+                s19: dp<B1>  // temp
+                s20: dp<B1>  // temp
+                s21: vec<dp<B1>>  // temp
+                s22: dp<B1>  // temp
+                s23: dp<B1>  // temp
+                s24: dp<B1>  // temp
+                s25: dp<B1>  // temp
+                s26: dp<B1>  // temp
+                s27: dp<B1>  // temp
+                s28: dp<B1>  // temp
+                s29: dp<B1>  // temp
+              bb0:
+                s1 = sin s0[0]
+                s2 = cos s0[0]
+                s3 = sin s0[1]
+                s4 = cos s0[1]
+                s5 = sin s0[2]
+                s6 = cos s0[2]
+                s9 = call body22 $att::times(s4, s6)
+                s8[2] = convert s5
+                s12 = call body22 $att::times(s3, s6)
+                s8[4] = neg s12
+                s8[0] = s9
+                s15 = call body22 $att::times(s1, s3)
+                s16 = call body23 $att::times3(s2, s5, s4)
+                s13[0] = sub.saturate s15, s16
+                s17 = call body22 $att::times(s2, s6)
+                s19 = call body23 $att::times3(s2, s5, s3)
+                s20 = call body22 $att::times(s1, s4)
+                s13[4] = add.saturate s19, s20
+                s13[2] = s17
+                s23 = call body23 $att::times3(s1, s5, s4)
+                s24 = call body22 $att::times(s2, s3)
+                s21[0] = add.saturate s23, s24
+                s26 = call body22 $att::times(s1, s6)
+                s21[2] = neg s26
+                s28 = call body22 $att::times(s2, s4)
+                s29 = call body23 $att::times3(s1, s5, s3)
+                s21[4] = sub.saturate s28, s29
+                s7[0] = s8
+                s7[6] = s13
+                s7[12] = s21
+                return s7
+              bb1:
+                unreachable
+            body22: sub $att::times(s0, s1) -> dp<B1>
+                s0: sp<B0>  // param a
+                s1: sp<B0>  // param b
+                s2: dp<B1>  // temp
+                s3: dp<B0>  // temp
+              bb0:
+                s3 = mul s0, s1
+                s2 = convert s3
+                return s2
+              bb1:
+                unreachable
+            body23: sub $att::times3(s0, s1, s2) -> dp<B1>
+                s0: sp<B0>  // param a
+                s1: sp<B0>  // param b
+                s2: sp<B0>  // param c
+                s3: dp<B1>  // temp
+                s4: sp<B0>  // temp
+                s5: dp<B0>  // temp
+              bb0:
+                s5 = mul s0, s1
+                s4 = convert.checked s5
+                s3 = call body22 $att::times(s4, s2)
+                return s3
+              bb1:
+                unreachable
+            body24: sub $dsky::set(s0, s1)
                 s0: int in 1..3  // param register
                 s1: Option<dp<B28> in -99999..99999>  // param value
                 s2: int  // var zero
@@ -599,7 +767,7 @@ fn mir() {
                 asm(repeatable) CA (s2)
                 asm(repeatable) TC PINBLANK
                 goto bb1
-            body20: sub $dsky::set_octal(s0, s1)
+            body25: sub $dsky::set_octal(s0, s1)
                 s0: int in 1..3  // param register
                 s1: int  // param value
                 s2: int  // var zero
@@ -612,7 +780,7 @@ fn mir() {
                 asm(repeatable) CA (s2)
                 asm(repeatable) TC PINSETO
                 return
-            body21: sub $dsky::keyed(s0) -> Option<dp<B28> in -99999..99999>
+            body26: sub $dsky::keyed(s0) -> Option<dp<B28> in -99999..99999>
                 s0: int in 1..3  // param register
                 s1: dp<B28> in -99999..99999  // var value
                 s2: int  // var asked
@@ -641,7 +809,7 @@ fn mir() {
                 goto bb2
               bb4:
                 unreachable
-            body22: sub $dsky::standard(s0) -> bool
+            body27: sub $dsky::standard(s0) -> bool
                 s0: int in 0..99  // param number
                 s1: int  // var found
                 s2: bool  // temp
@@ -663,14 +831,14 @@ fn mir() {
                 return s2
               bb4:
                 unreachable
-            body23: sub $dsky::oper_err()
+            body28: sub $dsky::oper_err()
                 s0: int  // var zero
               bb0:
                 s0 = 0
                 asm(repeatable) CA (s0)
                 asm(repeatable) TC OPERERR
                 return
-            body24: sub $dsky::display(s0, s1)
+            body29: sub $dsky::display(s0, s1)
                 s0: int in 0..99  // param verb
                 s1: int in 0..99  // param noun
                 s2: int  // var zero
@@ -683,7 +851,7 @@ fn mir() {
                 asm(repeatable) CA (s2)
                 asm(repeatable) TC PINDISP
                 return
-            body25: state $dsky::flash(s0, s1, s2)
+            body30: state $dsky::flash(s0, s1, s2)
                 s0: int in 0..99  // param verb
                 s1: int in 0..99  // param noun
                 s2: int  // param $site
@@ -722,15 +890,15 @@ fn mir() {
               bb7:
                 done
               bb8:
-                s5 = call body21 $dsky::keyed(1)
-                s6 = call body21 $dsky::keyed(2)
-                s7 = call body21 $dsky::keyed(3)
+                s5 = call body26 $dsky::keyed(1)
+                s6 = call body26 $dsky::keyed(2)
+                s7 = call body26 $dsky::keyed(3)
                 done
               bb9:
                 goto bb8
               bb10:
                 unreachable
-            body26: sub $pinball::next() -> Request
+            body31: sub $pinball::next() -> Request
                 s0: Key  // var key
                 s1: int in 0..99  // var number
                 s2: Request  // temp
@@ -747,7 +915,7 @@ fn mir() {
                 return s2
               bb1:
                 unreachable
-            body27: sub $pinball::show(s0)
+            body32: sub $pinball::show(s0)
                 s0: bool  // param found
                 s1: int  // var zero
               bb0:
@@ -763,48 +931,48 @@ fn mir() {
                 asm(repeatable) CA (s1)
                 asm(repeatable) TC PINNOSHW
                 goto bb2
-            body28: state MAIN.start()  // start of job MAIN
+            body33: state MAIN.start()  // start of job MAIN
               bb0:
                 goto state body0()
               bb1:
                 unreachable
-            body29: state DSKY.start()  // start of job DSKY
+            body34: state DSKY.start()  // start of job DSKY
                 s0: Request  // local request
                 s1: bool  // temp
                 s2: bool  // temp
                 s3: bool  // temp
               bb0:
-                s0 = call body26 $pinball::next()
+                s0 = call body31 $pinball::next()
                 if s0[0] == Key::Idle goto bb2 else bb3
               bb1:
-                goto state body29()
+                goto state body34()
               bb2:
                 goto bb1
               bb3:
                 if s0[0] == Key::Display goto bb4 else bb5
               bb4:
-                s1 = call body30 noun(s0[1])
-                call body27 $pinball::show(s1)
+                s1 = call body35 noun(s0[1])
+                call body32 $pinball::show(s1)
                 goto bb1
               bb5:
                 if s0[0] == Key::Load goto bb6 else bb7
               bb6:
-                s2 = call body31 load(s0[1])
+                s2 = call body36 load(s0[1])
                 if s2 goto bb9 else bb8
               bb7:
                 if s0[0] == Key::Extended goto bb10 else bb11
               bb8:
-                call body23 $dsky::oper_err()
+                call body28 $dsky::oper_err()
                 goto bb9
               bb9:
                 goto bb1
               bb10:
-                s3 = call body32 verb(s0[1])
+                s3 = call body37 verb(s0[1])
                 if s3 goto bb13 else bb12
               bb11:
-                goto state body33(s0[1])
+                goto state body38(s0[1])
               bb12:
-                call body23 $dsky::oper_err()
+                call body28 $dsky::oper_err()
                 goto bb13
               bb13:
                 goto bb1
@@ -812,30 +980,30 @@ fn mir() {
                 goto bb1
               bb15:
                 unreachable
-            body30: sub noun(s0) -> bool
+            body35: sub noun(s0) -> bool
                 s0: int in 0..99  // param number
                 s1: bool  // temp
               bb0:
-                s1 = call body22 $dsky::standard(s0)
+                s1 = call body27 $dsky::standard(s0)
                 return s1
               bb1:
                 unreachable
-            body31: sub load(s0) -> bool
+            body36: sub load(s0) -> bool
                 s0: int in 0..99  // param number
               bb0:
                 return false
               bb1:
                 unreachable
-            body32: sub verb(s0) -> bool
+            body37: sub verb(s0) -> bool
                 s0: int in 0..99  // param number
               bb0:
                 return false
               bb1:
                 unreachable
-            body33: state change_program(s0)
+            body38: state change_program(s0)
                 s0: int in 0..99  // param number
               bb0:
-                call body23 $dsky::oper_err()
+                call body28 $dsky::oper_err()
                 done
               bb1:
                 unreachable
@@ -888,7 +1056,7 @@ fn lir() {
                 TC EXIT
                 EXTEND QXCH i2.ra
                 RETURN
-            i3: state MAIN.start  // body28, frame: 0 words, every instruction once: 16 MCT
+            i3: state MAIN.start  // body33, frame: 0 words, every instruction once: 16 MCT
               i3:
                 CCS NEWJOB
                 TC CHANG1
@@ -907,7 +1075,7 @@ fn lir() {
                 CAF k1
                 TS JWORD(1)
                 TCF SWRETURN
-            i4: sub $dsky::standard  // body22, row 2, frame: 4 words, every instruction once: 38 MCT
+            i4: sub $dsky::standard  // body27, row 2, frame: 4 words, every instruction once: 38 MCT
               i4:
                 EXTEND QXCH i4.ra
                 CAF k2
@@ -930,7 +1098,7 @@ fn lir() {
                 XCH i4.rv
                 EXTEND QXCH i4.ra
                 RETURN
-            i5: sub $dsky::oper_err  // body23, row 2, frame: 2 words, every instruction once: 15 MCT
+            i5: sub $dsky::oper_err  // body28, row 2, frame: 2 words, every instruction once: 15 MCT
               i5:
                 EXTEND QXCH i5.ra
                 CAF k2
@@ -939,7 +1107,7 @@ fn lir() {
                 TC OPERERR
                 EXTEND QXCH i5.ra
                 RETURN
-            i6: sub $pinball::next  // body26, row 2, frame: 7 words, every instruction once: 40 MCT
+            i6: sub $pinball::next  // body31, row 2, frame: 7 words, every instruction once: 40 MCT
               i6:
                 EXTEND QXCH i6.ra
                 CAF k2
@@ -959,7 +1127,7 @@ fn lir() {
                 DXCH i6.rv
                 EXTEND QXCH i6.ra
                 RETURN
-            i7: sub $pinball::show  // body27, row 2, frame: 2 words, every instruction once: 23 MCT
+            i7: sub $pinball::show  // body32, row 2, frame: 2 words, every instruction once: 23 MCT
               i7:
                 EXTEND QXCH i7.ra
                 CAF k2
@@ -975,7 +1143,7 @@ fn lir() {
                 CA i7.s1
                 TC PINNOSHW
                 TCF i7.bb2
-            i8: state DSKY.start  // body29, row 2, frame: 5 words, every instruction once: 99 MCT
+            i8: state DSKY.start  // body34, row 2, frame: 5 words, every instruction once: 99 MCT
               i8:
                 CCS NEWJOB
                 TC CHANG1
@@ -1064,7 +1232,7 @@ fn lir() {
                 CAF k1
                 TS JWORD(2)
                 TCF SWRETURN
-            i9: sub noun  // body30, row 2, frame: 3 words, every instruction once: 17 MCT
+            i9: sub noun  // body35, row 2, frame: 3 words, every instruction once: 17 MCT
               i9:
                 EXTEND QXCH i9.ra
                 TC i4
@@ -1074,21 +1242,21 @@ fn lir() {
                 XCH i9.rv
                 EXTEND QXCH i9.ra
                 RETURN
-            i10: sub load  // body31, row 2, frame: 2 words, every instruction once: 12 MCT
+            i10: sub load  // body36, row 2, frame: 2 words, every instruction once: 12 MCT
               i10:
                 EXTEND QXCH i10.ra
                 CAF k2
                 XCH i10.rv
                 EXTEND QXCH i10.ra
                 RETURN
-            i11: sub verb  // body32, row 2, frame: 2 words, every instruction once: 12 MCT
+            i11: sub verb  // body37, row 2, frame: 2 words, every instruction once: 12 MCT
               i11:
                 EXTEND QXCH i11.ra
                 CAF k2
                 XCH i11.rv
                 EXTEND QXCH i11.ra
                 RETURN
-            i12: state change_program  // body33, row 2, frame: 1 words, every instruction once: 5 MCT
+            i12: state change_program  // body38, row 2, frame: 1 words, every instruction once: 5 MCT
               i12:
                 CCS NEWJOB
                 TC CHANG1

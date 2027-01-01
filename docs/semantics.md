@@ -2437,7 +2437,7 @@ and line, are in [luminary-notes.md](luminary-notes.md).
 ## 18. Appendix: runtime modules used in this document
 
 Most of these signatures are illustrative, and the real set comes from the runtime work. `$pipa`,
-`$imu`, `$lm`, `$rcs` and `$dps::set_thrust` are the stdlib's (crates/compiler/src/stdlib, designed in
+`$imu`, `$lm`, `$rcs`, `$att` and `$dps::set_thrust` are the stdlib's (crates/compiler/src/stdlib, designed in
 docs/proposals/hardware.md). A `once` one is
 declared with `once` in its signature, `extern fn $imu::torque(pulses: vec<int>) once`, and called
 with `commit` (6.4).
@@ -2456,6 +2456,9 @@ with `commit` (6.4).
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
 | `$imu::cdus() -> Cdus` | repeatable | the gimbal angles, read together: `{ x, y, z: sp<B-1, rev> }` |
 | `$rcs::fire(yaw, pitch, roll: Torque)` | repeatable | the RCS jets for a torque each axis (`Minus`, `None`, `Plus`), Luminary's selection, written to channels 5 and 6 whole: an absolute command. `$rcs::off()` turns them all off. A restart turns them off, and nothing fires them again until a state does. |
+| `$att::gimbal_to_body(cdus: Cdus) -> Gp` | repeatable | the DAP's gimbal-to-body elements, Luminary's GPMATRIX: `{ m11, m21, m31, m22, m32: sp<B0> }`, from four `sp` sines and cosines, about 300 MCT, basic |
+| `$att::to_body(m: Gp, d: Cdus) -> Body` | repeatable | a CDU difference in body axes, `{ p, q, r: Angle }`, as DAPIDLER turns it; each sum saturates |
+| `$att::smnb(cdus: Cdus) -> mat<dp<B1>>` | repeatable | the stable-member-to-navigation-base matrix, FLESHPOT's XNB, Rx(x) Rz(z) Ry(y) from the `sp` sines, built in basic code; `smnb * v` is CDU*SMNB |
 | `$task::schedule_at(which: Task, time: time)` | (saved: 17.3) | run a one-shot task once at `time`, made at the caller's next save (section 8.2) |
 | `$program::select(next: P)` | (a state: saved) | select `P`, in the caller's save (section 9.1) |
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |

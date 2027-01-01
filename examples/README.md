@@ -31,6 +31,7 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
 - [vectors.moon](vectors.moon): `vec` arithmetic, components, literals, `dot`, `cross`, `abs` and `unit`, on `vec<sp>` and `vec<dp>`.
 - [matrices.moon](matrices.moon): `mat`, its rows and elements, literals, `transpose`, and turning a vector with `m * v` and `transpose(m) * v`.
 - [trig.moon](trig.moon): `sin` and `cos` of an `sp<B-1, rev>` angle, Luminary's single-precision `SPSIN` and `SPCOS` in basic code.
+- [attitude.moon](attitude.moon): `$att`, the attitude maths on the CDUs: the DAP's gimbal-to-body elements in a task, a CDU error in body axes, and the stable-member-to-navigation-base matrix.
 - [checks_and_alarms.moon](checks_and_alarms.moon): checked arithmetic, `saturate`, `wrap`,
   `check`, `alarm`, and a job with `on_error: OnError::Continue`.
 - [ranged_types.moon](ranged_types.moon): ranged types, `clamp`, and the checks range analysis

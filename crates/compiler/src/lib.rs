@@ -60,6 +60,7 @@ const STDLIB: &[(&str, &str, &str)] = &[
     ("$imu", "<stdlib>/imu.moon", include_str!("stdlib/imu.moon")),
     ("$lm", "<stdlib>/lm.moon", include_str!("stdlib/lm.moon")),
     ("$rcs", "<stdlib>/rcs.moon", include_str!("stdlib/rcs.moon")),
+    ("$att", "<stdlib>/att.moon", include_str!("stdlib/att.moon")),
     ("$dsky", "<stdlib>/dsky.moon", include_str!("stdlib/dsky.moon")),
     ("$pinball", "<stdlib>/pinball.moon", include_str!("stdlib/pinball.moon")),
 ];

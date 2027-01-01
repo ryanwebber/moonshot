@@ -1534,3 +1534,154 @@ fn sin_and_cos_match_known_angles() {
 
 /// How far `SPSIN` and `SPCOS` may be from the rounded sine and cosine, in units of `sp<B0>`.
 const TRIG_LSBS: u32 = 2;
+
+/// `$att`'s three subs against hardware.md 5.3's formulas, at a grid of CDU angles: `gimbal_to_body`
+/// in a job and a task, `to_body` on a small CDU difference, and `smnb`, whose rows are also unit
+/// and perpendicular, and which is the identity at (0, 0, 0). Within 3 units of `sp<B0>`'s last bit of the exact
+/// elements, 2 of an angle's for `to_body` and 8 for `smnb`'s, from the `sp` sines' 2 (TRIG_LSBS)
+/// and the products' rounding.
+#[test]
+fn att_matches_the_formulas() {
+    let rev = 2f64.powi(-15);
+    // Outer, inner and middle gimbal angles, in units of 2^-15 rev: zero, the ends, the middle
+    // gimbal near its lock at a quarter turn, and a spread between.
+    let mut cdus: Vec<[i32; 3]> = vec![
+        [0, 0, 0],
+        [4096, 2048, -1024],
+        [16383, -16383, 7000],
+        [-16383, 16383, -7000],
+        [-8192, 8192, 8000],
+        [12288, -4096, -8000],
+    ];
+    let mut seed: u32 = 12345;
+    for _ in 0..2 {
+        let mut angle = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            i32::try_from((seed >> 8) % 32767).unwrap() - 16383
+        };
+        cdus.push([angle(), angle(), angle()]);
+    }
+    let gp_tol = 3.0 / 16384.0;
+    let body_tol = 2.0 * rev;
+    let nb_tol = 8.0 / 16384.0;
+    let mut code = 0;
+    // The wanted value at the type's own bits (B0: 14, a B-1 angle: 15, a `dp<B1>` 27 and a `dp<B2>`
+    // 26), and the tolerance, which is a whole number of them.
+    let mut fail = |checks: &mut String, got: &str, want: f64, tol: f64, bits: u32, max: i64| {
+        code += 1;
+        let unit = if bits == 15 { "rev" } else { "" };
+        let (want, tol) = (exact(want, bits, max), exact(tol, bits, max));
+        checks.push_str(&format!(
+            "    if abs({got} - {want}{unit}) > {tol}{unit} {{ goto $tests::fail(code: {code}); }}\n"
+        ));
+    };
+    let count = cdus.len();
+    let mut states = String::new();
+    let mut gp_in_task = String::new();
+    for (i, &[x, y, z]) in cdus.iter().enumerate() {
+        let turn = |k: i32| f64::from(k) * rev * std::f64::consts::TAU;
+        let (sx, cx, sy, cy, sz, cz) = (
+            turn(x).sin(),
+            turn(x).cos(),
+            turn(y).sin(),
+            turn(y).cos(),
+            turn(z).sin(),
+            turn(z).cos(),
+        );
+        let gp = [("m11", sz), ("m21", cz * cx), ("m31", -cz * sx), ("m22", sx), ("m32", cx)];
+        // A small difference, as a DAP cycle's error is.
+        let d = [x / 64, y / 64, z / 64].map(|k| f64::from(k) * rev);
+        let body = [
+            ("p", d[0] + sz * d[1]),
+            ("q", cz * cx * d[1] + sx * d[2]),
+            ("r", -cz * sx * d[1] + cx * d[2]),
+        ];
+        let nb = [
+            [cy * cz, sz, -sy * cz],
+            [sx * sy - cx * sz * cy, cx * cz, cx * sz * sy + sx * cy],
+            [sx * sz * cy + cx * sy, -sx * cz, cx * cy - sx * sz * sy],
+        ];
+        let cdus = format!(
+            "Cdus {{ x: {}rev, y: {}rev, z: {}rev }}",
+            f64::from(x) * rev,
+            f64::from(y) * rev,
+            f64::from(z) * rev
+        );
+        let mut checks = String::new();
+        for (field, want) in gp {
+            fail(&mut checks, &format!("g.{field}"), want, gp_tol, 14, 16383);
+        }
+        for (field, want) in body {
+            fail(&mut checks, &format!("b.{field}"), want, body_tol, 15, 16383);
+        }
+        states.push_str(&format!(
+            "state gp{i}() {{\n    let g = $att::gimbal_to_body(cdus: {cdus});\n    \
+             let b = $att::to_body(m: g, d: Cdus {{ x: {}rev, y: {}rev, z: {}rev }});\n{checks}    goto nb{i};\n}}\n",
+            d[0], d[1], d[2]
+        ));
+        let mut checks = String::new();
+        for (r, row) in nb.iter().enumerate() {
+            for (c, &want) in row.iter().enumerate() {
+                fail(&mut checks, &format!("m[{r}][{c}]"), want, nb_tol, 27, (1 << 28) - 1);
+            }
+        }
+        let rows = checks.len();
+        for (a, b, want) in [(0, 0, 1.0), (1, 1, 1.0), (2, 2, 1.0), (0, 1, 0.0), (1, 2, 0.0), (0, 2, 0.0)] {
+            fail(
+                &mut checks,
+                &format!("dot(m[{a}], m[{b}])"),
+                want,
+                2.0 * nb_tol,
+                26,
+                (1 << 28) - 1,
+            );
+        }
+        let next = if i + 1 == count {
+            "in_a_task".to_string()
+        } else {
+            format!("gp{}", i + 1)
+        };
+        // The elements in one state and the rows' dots in the next, each in a bank.
+        let (elements, dots) = checks.split_at(rows);
+        states.push_str(&format!(
+            "state nb{i}() {{\n    let m = $att::smnb(cdus: {cdus});\n{elements}    goto rot{i};\n}}\n"
+        ));
+        states.push_str(&format!(
+            "state rot{i}() {{\n    let m = $att::smnb(cdus: {cdus});\n{dots}    goto {next};\n}}\n"
+        ));
+        if i == 1 {
+            gp_in_task = format!("        m21 = $att::gimbal_to_body(cdus: {cdus}).m21;\n");
+        }
+    }
+    // cdus[1]'s m21, cos z cos x, in a task, which calls SPSIN without INHINT.
+    let m21 = (f64::from(-1024) * rev * std::f64::consts::TAU).cos() * (f64::from(4096) * rev * std::f64::consts::TAU).cos();
+    let (m21, gp_tol) = (exact(m21, 14, 16383), exact(gp_tol, 14, 16383));
+    let source = format!(
+        "// `$att` at {count} CDU angles, generated by att_matches_the_formulas.\n\
+         type Cdus = $imu::Cdus;\n\
+         var m21: sp<B0> = 0.0; // CHECK's\n\
+         task CHECK {{\n    sub run() {{\n{gp_in_task}    }}\n}}\n\
+         state main() {{\n    $task::schedule_at(which: CHECK, time: $clock::now() + 1cs);\n    goto gp0;\n}}\n\
+         state in_a_task() {{\n    if abs(m21 - {m21}) > {gp_tol} {{ goto $tests::fail(code: 999); }}\n    goto $tests::pass;\n}}\n{states}"
+    );
+    if let Err(e) = common::check_program("att", "tests/generated/att.moon", &source) {
+        panic!("{e}\n{source}");
+    }
+}
+
+/// `value` rounded to a multiple of 2^-bits and clamped to `max` such multiples each way, written
+/// out exactly, as a literal the compiler takes with no `~`.
+fn exact(value: f64, bits: u32, max: i64) -> String {
+    #[allow(clippy::cast_possible_truncation)]
+    let k = ((value * 2f64.powi(i32::try_from(bits).unwrap())).round() as i64).clamp(-max, max);
+    let digits = u128::from(k.unsigned_abs()) * 5u128.pow(bits);
+    let text = format!("{digits:0>width$}", width = bits as usize + 1);
+    let (whole, fraction) = text.split_at(text.len() - bits as usize);
+    let fraction = fraction.trim_end_matches('0');
+    let sign = if k < 0 { "-" } else { "" };
+    if fraction.is_empty() {
+        format!("{sign}{whole}.0")
+    } else {
+        format!("{sign}{whole}.{fraction}")
+    }
+}
