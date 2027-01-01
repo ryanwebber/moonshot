@@ -67,12 +67,13 @@ pub struct Hir {
     pub downlist: Vec<Downlisted>,
 }
 
-/// One run of the downlist's slots a `downlist` block fills: `RN: nav.r`.
+/// One run of the downlist's slots, or one word of a slot, that a `downlist` block fills:
+/// `RN: nav.r`, `CDUXD: dap.x`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Downlisted {
-    /// The run's first slot, from 1, and its word pairs: `extern downlist`'s.
+    /// The run's first slot, from 1, and what of it it fills: `extern downlist`'s.
     pub slot: u32,
-    pub pairs: u32,
+    pub fill: crate::interface::Fill,
     /// The `var` whose words fill it, from word `offset` of it: its field's.
     pub global: GlobalId,
     pub offset: u32,

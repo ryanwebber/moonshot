@@ -29,7 +29,7 @@ use crate::{
         ModuleName, OnError, Owner, ParamIdx, Program, ProgramId, Request, RuntimeState, Stmt, StmtKind, Task, TaskId, TestEnd,
         UnOp, VecProduct, Wait,
     },
-    interface::interface,
+    interface::{Fill, interface},
     literal::{self, Literal},
     symbol::{Interner, Symbol},
     typeck::{self, scale_out_of_range},
@@ -830,7 +830,7 @@ impl<'ast> Resolver<'_, 'ast> {
 
     /// What the `downlist` blocks put in the runtime's slots (semantics 9.5): for each entry, a
     /// slot `extern downlist` names, at most once (E0143), and a `var` or a field of one whose
-    /// words fill its pairs exactly (E0142).
+    /// words fill its pairs, or its one word, exactly (E0142).
     fn resolve_downlist(&mut self, entries: &[(ModuleId, &ast::DownlistEntry)]) -> Vec<hir::Downlisted> {
         let mut downlist: Vec<hir::Downlisted> = Vec::new();
         for &(module, entry) in entries {
@@ -891,7 +891,7 @@ impl<'ast> Resolver<'_, 'ast> {
                 continue;
             }
             let words = self.types.words(ty);
-            if words != 2 * slot.pairs {
+            if words != slot.words() {
                 let display = self.types.display(ty);
                 self.error(
                     Diagnostic::error(
@@ -900,16 +900,19 @@ impl<'ast> Resolver<'_, 'ast> {
                             "`{path}` is {}, and `{}` sends {}",
                             counted(words),
                             slot.name,
-                            counted(2 * slot.pairs)
+                            counted(slot.words())
                         ),
                         entry.span,
                         format!("a `{display}`"),
                     )
-                    .with_note("a slot sends its words whole, as they are, a pair every 20 ms"),
+                    .with_note(match slot.fill {
+                        Fill::Pairs(_) => "a slot sends its words whole, as they are, a pair every 20 ms",
+                        Fill::Word(_) => "a slot that packs two words sends each as it is, with the other, every 20 ms",
+                    }),
                 );
                 continue;
             }
-            if let Some(earlier) = downlist.iter().find(|d| d.slot == slot.slot) {
+            if let Some(earlier) = downlist.iter().find(|d| d.slot == slot.slot && d.fill == slot.fill) {
                 let earlier = earlier.span;
                 self.error(
                     Diagnostic::error(
@@ -924,13 +927,13 @@ impl<'ast> Resolver<'_, 'ast> {
             }
             downlist.push(hir::Downlisted {
                 slot: slot.slot,
-                pairs: slot.pairs,
+                fill: slot.fill,
                 global,
                 offset,
                 span: entry.span,
             });
         }
-        downlist.sort_by_key(|d| d.slot);
+        downlist.sort_by_key(|d| (d.slot, d.fill == Fill::Word(2)));
         downlist
     }
 

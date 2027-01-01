@@ -116,7 +116,9 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   `jet-time` in `expect-world:` check the attitude and the RCS it used. With the RHC out of
   detent (`$lm::rhc_out`, `$lm::rhc`) it holds the stick's rate instead, which `turns` checks,
   and it fires only the jets the isolation valves leave (`$rcs::open`, `$rcs::fire_axes`), which
-  `isolated-requests` checks with a valve closed. It is the flight program
+  `isolated-requests` checks with a valve closed. A `downlist` block sends the DAP's words,
+  each a word of a slot: the attitude it holds (CDUXD, CDUYD, CDUZD) and the body rates
+  (OMEGAP, OMEGAQ, OMEGAR), two of them through a stub the compiler writes. It is the flight program
   alone, with no test code in its rope; its test is [p66.test.moon](p66.test.moon), the test
   side that `--test` builds in (docs/testing.md).
 - [servicer.moon](servicer.moon): SERVICER's navigation on vectors, after Luminary's: the pad
@@ -134,7 +136,8 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   to FTP 26 s later, the throttle-down once guidance asks for less than 62 %; each pass an
   attitude command to the DAP (the gimbal angles that put body X along the thrust) and a thrust
   to `$dps::set_thrust`, and noun 63 on the DSKY. A `downlist` block puts the state vector, the
-  site, the mass and the time to go in the LM descent list's slots. Its test, [descent.test.moon](descent.test.moon),
+  site, the mass, the time to go and the DAP's words (the attitude it holds, a CDU a word, and
+  the body's turn each cycle) in the LM descent list's slots. Its test, [descent.test.moon](descent.test.moon),
   flies 700 s from 15 km in the world's central gravity and checks with `// expect-world:` that
   the LM reaches low gate (altitude and rate over the Moon's sphere) and that the rope's
   velocity is the world's, at a time the rope reports (`at TESTW6 cs from 690 s`).

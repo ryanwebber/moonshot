@@ -452,9 +452,11 @@ extern interrupt DOWNRUPT {
 }
 
 // The downlist's slots a program fills with its own words (downlink.agc's DNTAB, semantics 9.5):
-// Luminary's name for each run of them on LMDSASDL, its first slot and its word pairs. A
-// program's `downlist { RN: nav.r }` puts a module var's words there; a slot no program fills
-// sends zeros.
+// Luminary's name for each run of them on LMDSASDL, its first slot and its pairs, or, for a slot
+// that packs two single words, the word: CDUXD is slot 33's first, CDUYD its second. A
+// program's `downlist { RN: nav.r, CDUXD: dap.x }` puts a module var's words there; a slot or
+// word no program fills sends zeros. Slots 81 to 84 send what 31 to 34 do, as Luminary's common
+// lists have them twice; a word Luminary leaves as garbage has no name.
 extern downlist {
     TEVENT: { slot: 13, pairs: 1 },
     UNFC2: { slot: 14, pairs: 3 },
@@ -477,6 +479,31 @@ extern downlist {
     PIPTIME1: { slot: 93, pairs: 1 },
     DELV: { slot: 94, pairs: 3 },
     TTOGO: { slot: 98, pairs: 1 },
+    // The DAP's: body rates, desired CDUs and rates, accelerations, jet torques, RHC commands.
+    OMEGAP: { slot: 31, word: 1 },
+    OMEGAQ: { slot: 31, word: 2 },
+    OMEGAR: { slot: 32, word: 1 },
+    CDUXD: { slot: 33, word: 1 },
+    CDUYD: { slot: 33, word: 2 },
+    CDUZD: { slot: 34, word: 1 },
+    OMEGAPD: { slot: 57, word: 1 },
+    OMEGAQD: { slot: 57, word: 2 },
+    OMEGARD: { slot: 58, word: 1 },
+    RADMODES: { slot: 62, word: 1 },
+    DAPBOOLS: { slot: 62, word: 2 },
+    POSTORKU: { slot: 63, word: 1 },
+    NEGTORKU: { slot: 63, word: 2 },
+    POSTORKV: { slot: 64, word: 1 },
+    NEGTORKV: { slot: 64, word: 2 },
+    LASTYCMD: { slot: 77, word: 1 },
+    LASTXCMD: { slot: 77, word: 2 },
+    IMODES30: { slot: 79, word: 1 },
+    IMODES33: { slot: 79, word: 2 },
+    ALPHAQ: { slot: 87, word: 1 },
+    ALPHAR: { slot: 87, word: 2 },
+    POSTORKP: { slot: 88, word: 1 },
+    NEGTORKP: { slot: 88, word: 2 },
+    PSEUDO55: { slot: 97, word: 1 },
 }
 
 // T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT and RADARUPT, which come when they come. T6RUPT's

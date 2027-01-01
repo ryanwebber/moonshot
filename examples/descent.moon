@@ -419,7 +419,8 @@ task DAP (every: 10cs, timer: Timer::T5) {
 }
 
 // What the program puts on the LM descent list (semantics 9.5): navigation's state vector
-// and its time, the site, the mass and guidance's time to go. Ground sees them every 2 s.
+// and its time, the site, the mass and guidance's time to go, and the attitude the DAP holds,
+// a CDU a word (p66.moon sends the DAP's body rates too). Ground sees them every 2 s.
 downlist {
     RN: nav.r,
     VN: nav.v,
@@ -427,6 +428,9 @@ downlist {
     RLS: RLS,
     LEMMASS: LEMMASS,
     TTF8: ttf,
+    CDUXD: commanded.x,
+    CDUYD: commanded.y,
+    CDUZD: commanded.z,
 }
 
 program P63 (number: 63) { SERVICER, GUIDE, DAP }

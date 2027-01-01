@@ -1,17 +1,25 @@
 error[E0142]: `n` is 1 word, and `TTF8` sends 2 words
-  --> tests/programs/err_downlist_words.moon:11:5
+  --> tests/programs/err_downlist_words.moon:13:5
    |
-11 |     TTF8: n,
+13 |     TTF8: n,
    |     ^^^^^^^ a `int`
    |
    = note: a slot sends its words whole, as they are, a pair every 20 ms
 
 error[E0142]: `nav.at` is 2 words, and `RN` sends 6 words
-  --> tests/programs/err_downlist_words.moon:12:5
+  --> tests/programs/err_downlist_words.moon:14:5
    |
-12 |     RN: nav.at,
+14 |     RN: nav.at,
    |     ^^^^^^^^^^ a `dp<B28, cs>`
    |
    = note: a slot sends its words whole, as they are, a pair every 20 ms
 
-error: could not compile: 2 errors
+error[E0142]: `nav.at` is 2 words, and `CDUXD` sends 1 word
+  --> tests/programs/err_downlist_words.moon:16:5
+   |
+16 |     CDUXD: nav.at,
+   |     ^^^^^^^^^^^^^ a `dp<B28, cs>`
+   |
+   = note: a slot that packs two words sends each as it is, with the other, every 20 ms
+
+error: could not compile: 3 errors

@@ -1891,10 +1891,33 @@ fn the_downlist_sends_a_program_s_words() {
     assert!(rn > 1 && rn < 0o1400, "RN's pair at {:o}", rn - 1);
     assert_eq!([address("DNS051"), address("DNS052")], [rn + 2, rn + 4]);
     assert_eq!(address("DNS053"), 0, "VN, which the program leaves empty");
-    let observation = oracle.run(&rope, &plan.script().unwrap()).unwrap();
+    // The DAP's slots: 33 and 32 as pairs in erasable, 31 and 57 through stubs in bank 03.
+    assert_eq!(address("DNS033"), address("GV0003") + 1, "CDUXD, CDUYD: cdus");
+    assert!(address("DNS032") < 0o1400, "OMEGAR's pair");
+    assert_eq!(address("DNS031"), address("DNW031") + 1, "OMEGAP, OMEGAQ: a stub");
+    assert_eq!(address("DNS057"), address("DNW057") + 1, "OMEGAQD: a stub");
+    assert_eq!(address("DNS034"), 0, "CDUZD, which the program leaves empty");
+    let script = plan.script().unwrap().point("DODOWNTM").point("NOQRSM");
+    let observation = oracle.run(&rope, &script).unwrap();
     let pairs = harness::downlist::pairs(&observation);
     let lists = harness::downlist::lists(&pairs);
     assert!(lists.len() >= 9, "{} lists", lists.len());
+    // A stub's run is no longer than the channels': DOWNRUPT's cost holds, with the lead-in
+    // and resume runtime.rs's downlist test allows.
+    let longest = observation
+        .hits
+        .windows(2)
+        .filter(|w| w[0].label == "DODOWNTM" && w[1].label == "NOQRSM")
+        .map(|w| (w[1].cycle - w[0].cycle) - (w[1].timers - w[0].timers))
+        .max()
+        .unwrap();
+    eprintln!("DODOWNTM to NOQRSM: at most {longest} MCT");
+    let cost = compiler::interface::interface()
+        .handler(compiler::interface::Rupt::Down)
+        .cost
+        .base
+        .get();
+    assert!(longest + 43 <= cost, "DOWNRUPT took {longest} MCT, more than {cost} less 43");
     // A, B and 1 m in dp<B24, m>: their words, ones' complement.
     let (a, b) = ([3, 5], [0o77770, 0o77766]);
     let mut seen = BTreeSet::new();
@@ -1902,6 +1925,14 @@ fn the_downlist_sends_a_program_s_words() {
         assert_eq!(list.len(), harness::downlist::SLOTS);
         assert_eq!([list[50].words, list[51].words, list[52].words], [a, b, [0, 16]], "RN");
         assert_eq!(list[53].words, [0, 0], "VN");
+        assert_eq!(list[31].words, [3_101, 3_102], "OMEGAP, OMEGAQ");
+        assert_eq!(list[32].words[0], 3_201, "OMEGAR");
+        assert_eq!(list[33].words, [3_301, 3_302], "CDUXD, CDUYD");
+        assert_eq!(list[34].words, [0, 0], "CDUZD");
+        assert_eq!(list[57].words, [0, 5_702], "OMEGAQD");
+        for slot in 31..=34 {
+            assert_eq!(list[slot + 50].words, list[slot].words, "slot {} repeats {slot}", slot + 50);
+        }
         let t = list[20].words;
         assert!(t == a || t == b, "TTF8 sent {t:?}, neither A nor B");
         seen.insert(t);

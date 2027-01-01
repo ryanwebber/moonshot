@@ -1483,20 +1483,23 @@ downlist {
 
 - **The slots are the runtime's.** runtime/interface.moon's `extern downlist` names them, by
   Luminary's names with `/` dropped (`TTF/8` is `TTF8`), each with its first slot and its word
-  pairs; a name it doesn't have is E0144.
+  pairs, or one word of a slot that packs two (CDUXD and CDUYD are slot 33's); a name it
+  doesn't have is E0144.
 - **A place sends its words whole, as they are.** It has as many words as its slot's pairs
-  (E0142): a `dp` or `time` for one pair, a `vec` of `dp`s for three. The ground knows the scale
-  from the program's type.
-- **One place a slot**, across every block of the program (E0143). A block goes in any module.
+  (E0142): a `dp` or `time` for one pair, a `vec` of `dp`s for three, one word for a single word.
+  The ground knows the scale from the program's type.
+- **One place a slot**, or a word of one, across every block of the program (E0143). A block goes in any module.
 - **DOWNRUPT reads the `var`**, never a working copy: each value its writer committed at a save.
   A pair is never torn, since stores are saves', which run inhibited, as tasks do; the pairs of
   a longer value go out 20 ms apart and may straddle a save. A place is a reader only: the
   one-writer rule is unchanged, and a `var` only the downlist reads is kept.
 - **It costs nothing at run time.** The compiler defines `DNSnnn`, for slot nnn, as the place's
-  pair's address plus one (0 for a slot left empty), and DNTAB reads it; no code, no words.
+  pair's address plus one (0 for a slot left empty), and DNTAB reads it; no code, no erasable.
+  A slot's two single words that aren't one var's consecutive words go out through a 5-word
+  stub the compiler puts in fixed memory, as fast as a pair.
 
-examples/descent.moon puts its navigation state, the site, the mass and guidance's time to go
-on the list; docs/proposals/downlist.md has the design.
+examples/descent.moon puts its navigation state, the site, the mass, guidance's time to go and
+the DAP's commanded CDUs on the list, and examples/p66.moon the DAP's CDUs and body rates; docs/proposals/downlist.md has the design.
 
 ## 10. Alarms and error policy
 

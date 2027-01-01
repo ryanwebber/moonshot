@@ -344,10 +344,16 @@ fn insn_words(op: Op) -> u32 {
 /// The words the tables in bank 03 take (emit.rs): `DSKYROW`, `T5ROW` and `T5SET`; per job its row of `JOBTAB` (5), `JOBPOL` and
 /// `JOBPRGS`; per task its row of `TASKTAB` (3), `TASKPOL`, `TASKPRGS` and `TASKPER`; per program
 /// `PROGNUM`, `PROGBIT` and `PROGABT`; and the select's row masks, `SELALL` and each program's
-/// `LISTED`, [`Lir::select_words`] each; and `SPSIN`'s code, if the program calls it.
+/// `LISTED`, [`Lir::select_words`] each; the downlist's stubs (emit's `downlist_stubs`); and
+/// `SPSIN`'s code, if the program calls it.
 #[must_use]
 pub fn table_words(lir: &Lir) -> u32 {
+    let stubs = crate::emit::word_slots(&lir.downlist)
+        .iter()
+        .filter(|(.., read)| matches!(read, crate::emit::WordSlot::Stub(..)))
+        .count();
     3 + JOB_TABLE_WORDS * count(lir.jobs.len())
+        + crate::emit::STUB_WORDS * count(stubs)
         + TASK_TABLE_WORDS * count(lir.tasks.len())
         + PROGRAM_TABLE_WORDS * count(lir.programs.len())
         + count(lir.select_words()) * (1 + count(lir.programs.len()))

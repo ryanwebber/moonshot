@@ -53,7 +53,7 @@
 //       program P63 (BRAKING): 10 words in workspaces, 12 before overlay (−17%), 7 of them shared with other programs' jobs
 //       program P64 (APPROACH): 8 words in workspaces, 10 before overlay (−20%), 7 of them shared with other programs' jobs
 //       program SAFE (SAFING): 2 words in workspaces, 3 before overlay (−33%), 2 of them shared with other programs' jobs
-//     Fixed: 678 of 27653 words of code, in 1 bank (05 678); 55 in bank 03 for the tables (116 left), 43 in bank 02 (20 left)
+//     Fixed: 678 of 27647 words of code, in 1 bank (05 678); 55 in bank 03 for the tables (116 left), 43 in bank 02 (20 left)
 //       bank 05: 678 of 1023: the fresh start 3, MAIN 64 (3 states), DSKY 246 (4 states, 7 subs), BRAKING 165 (5 states, 1 sub), APPROACH 109 (4 states), SAFING 60 (2 states, 1 sub), constants 10, CADRs 21
 
 var altitude: int = 3000;               // BRAKING's

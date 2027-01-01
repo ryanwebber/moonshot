@@ -161,7 +161,7 @@ fn the_program_must_fit_in_fixed_memory() {
     assert_eq!(
         render(&heavy_chain(110, |i| 24 + (i * 5) % 17)),
         indoc! {"
-            error[E0819]: the program's code needs at least 30949 words of fixed memory, and it has 27653
+            error[E0819]: the program's code needs at least 30949 words of fixed memory, and it has 27647
                 --> main.moon:2994:7
                  |
             2994 | state s84 (a: int) {

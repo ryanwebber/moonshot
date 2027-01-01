@@ -10,7 +10,7 @@ use crate::{
     analysis::wcet::{At, MarkId, Timing},
     banks::{Bank, Placement, Unit},
     hir::{Downlisted, GlobalId, Timer},
-    interface::interface,
+    interface::{Fill, interface},
     layout::{FRAMES, Layout, TASK_WORDS, pool_label, pool_label_of},
     lir::{
         self, Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer,
@@ -275,6 +275,7 @@ pub fn emit(
     );
     job_tables.push_str(&task_tables);
     program_tables(&mut job_tables, lir, interner);
+    downlist_stubs(&mut job_tables, &lir.downlist);
     let mut code = String::new();
     for bank in &placement.banks {
         let e = Emitter { bank: bank.bank, ..e };
@@ -429,19 +430,21 @@ fn resume_word(row: Row) -> String {
 }
 
 /// `DNSnnn` for each downlist slot `extern downlist` names, which DNTAB (downlink.agc) has as
-/// `ECADR DNSnnn`: the address of the slot's pair plus one, in a `var` that `filled` puts there, or
-/// 0, which sends zeros. A `var`'s words are committed ones, so DOWNRUPT never reads a pair half
-/// written: only a save, under `INHINT`, writes them, or a task, which nothing interrupts.
+/// `GENADR DNSnnn`: the address of the slot's pair plus one, in a `var` that `filled` puts there,
+/// the address of its [`WordSlot::Stub`] plus one, or 0, which sends zeros. A `var`'s words are
+/// committed ones, so DOWNRUPT never reads a pair half written: only a save, under `INHINT`,
+/// writes them, or a task, which nothing interrupts.
 ///
 /// DNDATA reads the pair with no E bank, so it must lie below `01400`: every `var` is in the
-/// program's unswitched erasable, which E0818 keeps it to.
+/// program's unswitched erasable, which E0818 keeps it to. It tells a stub from a pair by bit 12
+/// of the address, which no erasable address has and every bank 03 one does.
 #[must_use]
 pub fn downlist(filled: &[Downlisted]) -> String {
     const _: () = assert!(agc::runtime::PROGRAM_ERASABLE.end <= 0o1400, "DNDATA reads below 01400 only");
-    let mut out = String::new();
+    let mut lines = Vec::new();
     for slot in interface().downlist() {
-        for pair in 0..slot.pairs {
-            let label = format!("DNS{:03}", slot.slot + pair);
+        let Fill::Pairs(pairs) = slot.fill else { continue };
+        for pair in 0..pairs {
             let what = if pair == 0 {
                 slot.name.clone()
             } else {
@@ -451,10 +454,107 @@ pub fn downlist(filled: &[Downlisted]) -> String {
                 Some(d) => address(&global_words(d.global), (d.offset + 2 * pair + 1) as usize),
                 None => "0".to_string(),
             };
-            line(&mut out, Some(&label), &format!("EQUALS\t{value}\t\t# {what}"));
+            lines.push((slot.slot + pair, value, what));
         }
     }
+    for (slot, names, read) in word_slots(filled) {
+        let value = match read {
+            WordSlot::Zeros => "0".to_string(),
+            WordSlot::Pair(pair) => pair,
+            WordSlot::Stub(..) => format!("{} +1", stub_label(slot)),
+        };
+        lines.push((slot, value, names));
+    }
+    lines.sort_by_key(|&(slot, ..)| slot);
+    let mut out = String::new();
+    for (slot, value, what) in lines {
+        line(
+            &mut out,
+            Some(&format!("DNS{slot:03}")),
+            &format!("EQUALS\t{value}\t\t# {what}"),
+        );
+    }
     out
+}
+
+/// How DOWNRUPT reads a slot that packs two single words (`extern downlist`'s `word: 1` and
+/// `word: 2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WordSlot {
+    /// Neither word is filled: zeros.
+    Zeros,
+    /// A pair, at this address plus one: the two words are one `var`'s, one after the other, or
+    /// the second is one Luminary sends as garbage, and so is the word after the first.
+    Pair(String),
+    /// Anything else: `DNWnnn`, a stub in bank 03 that writes each word to its channel, from these
+    /// addresses, `ZERO` for a word the program leaves empty ([`downlist_stubs`]).
+    Stub(String, String),
+}
+
+/// The words of bank 03 a program's downlist stubs take ([`downlist_stubs`]).
+pub const STUB_WORDS: u32 = 5;
+
+/// Each slot that packs two single words, in slot order, with its words' names and how
+/// DOWNRUPT reads it.
+#[must_use]
+pub fn word_slots(filled: &[Downlisted]) -> Vec<(u32, String, WordSlot)> {
+    let slots = interface().downlist();
+    let mut numbers: Vec<u32> = slots
+        .iter()
+        .filter(|s| matches!(s.fill, Fill::Word(_)))
+        .map(|s| s.slot)
+        .collect();
+    numbers.dedup();
+    numbers
+        .into_iter()
+        .map(|number| {
+            let named = |word| slots.iter().find(|s| s.slot == number && s.fill == Fill::Word(word));
+            let place = |word| {
+                filled
+                    .iter()
+                    .find(|d| d.slot == number && d.fill == Fill::Word(word))
+                    .map(|d| (d.global, d.offset))
+            };
+            let names = [1, 2]
+                .iter()
+                .filter_map(|&w| named(w).map(|s| s.name.clone()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let read = match (place(1), place(2)) {
+                (None, None) => WordSlot::Zeros,
+                (Some((g, o)), second) if second == Some((g, o + 1)) || (second.is_none() && named(2).is_none()) => {
+                    WordSlot::Pair(address(&global_words(g), (o + 1) as usize))
+                }
+                (first, second) => {
+                    let word = |p: Option<(GlobalId, u32)>| {
+                        p.map_or_else(|| "ZERO".to_string(), |(g, o)| address(&global_words(g), o as usize))
+                    };
+                    WordSlot::Stub(word(first), word(second))
+                }
+            };
+            (number, names, read)
+        })
+        .collect()
+}
+
+/// `DNWnnn`, slot nnn's stub.
+fn stub_label(slot: u32) -> String {
+    format!("DNW{slot:03}")
+}
+
+/// The stubs in bank 03 for the slots whose two words DOWNRUPT reads apart ([`WordSlot::Stub`]).
+/// DNDATA jumps to one with `INDEX L` / `TCF 0`, in bank 01, and it writes the first word to
+/// channel 34 itself, then goes on at DNSEND2 to write the second to 35: as long as the channels'
+/// pairs take, so DOWNRUPT's longest run is as before.
+fn downlist_stubs(out: &mut String, filled: &[Downlisted]) {
+    for (slot, names, read) in word_slots(filled) {
+        let WordSlot::Stub(first, second) = read else { continue };
+        line(out, Some(&stub_label(slot)), &format!("CA\t{first}\t\t# {names}"));
+        line(out, None, "EXTEND");
+        line(out, None, "WRITE\tDNTM1");
+        line(out, None, &format!("CA\t{second}"));
+        line(out, None, "TCF\tDNSEND2");
+    }
 }
 
 /// What runtime/downlist-none.agc has before [`downlist`]'s lines for no `downlist` block.

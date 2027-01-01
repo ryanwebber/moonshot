@@ -228,6 +228,9 @@ var hold_x: Angle = 0.0rev;   // DAP's: the CDUs where the crew last let the RHC
 var hold_y: Angle = 0.0rev;
 var hold_z: Angle = 0.0rev;
 var manual: bool = false;     // DAP's: whether the crew has steered, so the DAP holds there
+var rate_p: Turn = 0.0rev/s;  // DAP's: the body rates, for the downlist
+var rate_q: Turn = 0.0rev/s;
+var rate_r: Turn = 0.0rev/s;
 // The jets the crew's isolation valves leave (channel 32), which the DAP fires with: SERVICER
 // reads them each pass and ROD each second, as Luminary's RCSMON does every 480 ms. Decoding them
 // in the DAP every cycle, or in a task of its own, would take ROD's wake past its second.
@@ -329,6 +332,9 @@ task DAP (every: 10cs, timer: Timer::T5) {
         let dv: Angle = d.r / 2 - d.q / 2;
         let wu = saturate((du * PER_CYCLE) as Turn);
         let wv = saturate((dv * PER_CYCLE) as Turn);
+        rate_p = wp;
+        rate_q = saturate((d.q * PER_CYCLE) as Turn);
+        rate_r = saturate((d.r * PER_CYCLE) as Turn);
         if $lm::rhc_out() {
             steer(c: c, wp: wp, wu: wu, wv: wv);
             return;
@@ -360,6 +366,18 @@ task DAP (every: 10cs, timer: Timer::T5) {
 program P64 (number: 64, abort: SAFE) { SERVICER, DAP }
 program P66 (number: 66, abort: SAFE) { ROD, DAP }
 program SAFE (number: 71) { SAFING }
+
+// What the DAP puts on the LM descent list (semantics 9.5), a word each: the attitude it holds
+// and the body rates it measured. OMEGAP and OMEGAQ share a slot but not a var, so the
+// compiler sends them through a stub of its own.
+downlist {
+    CDUXD: commanded.x,
+    CDUYD: commanded.y,
+    CDUZD: commanded.z,
+    OMEGAP: rate_p,
+    OMEGAQ: rate_q,
+    OMEGAR: rate_r,
+}
 
 // ── The DSKY ────────────────────────────────────────────────────────────────
 

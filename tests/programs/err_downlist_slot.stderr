@@ -4,7 +4,7 @@ error[E0144]: the downlist has no slot `RANGE`
 13 |     RANGE: nav.r,
    |     ^^^^^ not a slot the runtime's list has
    |
-   = note: a program may fill TEVENT, UNFC2, VGVECT, TTF8, DELTAH, RLS, X789, RN, VN, PIPTIME, RGU, VGU, LAND, AT, TLAND, FC, LEMMASS, TIG, PIPTIME1, DELV, TTOGO
+   = note: a program may fill TEVENT, UNFC2, VGVECT, TTF8, DELTAH, RLS, X789, OMEGAP, OMEGAQ, OMEGAR, CDUXD, CDUYD, CDUZD, RN, VN, PIPTIME, OMEGAPD, OMEGAQD, OMEGARD, RADMODES, DAPBOOLS, POSTORKU, NEGTORKU, POSTORKV, NEGTORKV, RGU, VGU, LAND, AT, TLAND, FC, LASTYCMD, LASTXCMD, LEMMASS, IMODES30, IMODES33, TIG, ALPHAQ, ALPHAR, POSTORKP, NEGTORKP, PIPTIME1, DELV, PSEUDO55, TTOGO
 
 error[E0144]: the downlist has no slot `REDOCTR`
   --> tests/programs/err_downlist_slot.moon:14:5
@@ -12,7 +12,7 @@ error[E0144]: the downlist has no slot `REDOCTR`
 14 |     REDOCTR: nav.at,
    |     ^^^^^^^ not a slot the runtime's list has
    |
-   = note: a program may fill TEVENT, UNFC2, VGVECT, TTF8, DELTAH, RLS, X789, RN, VN, PIPTIME, RGU, VGU, LAND, AT, TLAND, FC, LEMMASS, TIG, PIPTIME1, DELV, TTOGO
+   = note: a program may fill TEVENT, UNFC2, VGVECT, TTF8, DELTAH, RLS, X789, OMEGAP, OMEGAQ, OMEGAR, CDUXD, CDUYD, CDUZD, RN, VN, PIPTIME, OMEGAPD, OMEGAQD, OMEGARD, RADMODES, DAPBOOLS, POSTORKU, NEGTORKU, POSTORKV, NEGTORKV, RGU, VGU, LAND, AT, TLAND, FC, LASTYCMD, LASTXCMD, LEMMASS, IMODES30, IMODES33, TIG, ALPHAQ, ALPHAR, POSTORKP, NEGTORKP, PIPTIME1, DELV, PSEUDO55, TTOGO
 
 error[E0104]: no module-level `var` `here`
   --> tests/programs/err_downlist_slot.moon:15:9

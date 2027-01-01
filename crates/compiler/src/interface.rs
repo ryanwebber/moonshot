@@ -361,14 +361,44 @@ pub struct Counters {
     pub overflow: u64,
 }
 
-/// A run of the downlist's word pairs that a program may fill: `extern downlist`'s
-/// `RN: { slot: 50, pairs: 3 }`, Luminary's name for the words and where they go on the list.
+/// A run of the downlist's word pairs that a program may fill, `extern downlist`'s
+/// `RN: { slot: 50, pairs: 3 }`, or one word of a slot's pair, `CDUXD: { slot: 33, word: 1 }`:
+/// Luminary's name for the words and where they go on the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownSlot {
     pub name: String,
     /// Its first slot, from 1.
     pub slot: u32,
-    pub pairs: u32,
+    pub fill: Fill,
+}
+
+/// What of the list a [`DownSlot`] fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fill {
+    /// Its slot and the pairs after it, whole.
+    Pairs(u32),
+    /// The first (1) or second (2) word of its slot's pair.
+    Word(u32),
+}
+
+impl DownSlot {
+    /// The words a place that fills it has.
+    #[must_use]
+    pub fn words(&self) -> u32 {
+        match self.fill {
+            Fill::Pairs(pairs) => 2 * pairs,
+            Fill::Word(_) => 1,
+        }
+    }
+
+    /// The slots it is in.
+    #[must_use]
+    pub fn slots(&self) -> std::ops::Range<u32> {
+        match self.fill {
+            Fill::Pairs(pairs) => self.slot..self.slot + pairs,
+            Fill::Word(_) => self.slot..self.slot + 1,
+        }
+    }
 }
 
 /// The slots a list has, the ID's aside (downlink.agc's DNTAB).
@@ -771,42 +801,46 @@ impl<'t> Parser<'t> {
         }))
     }
 
-    /// `extern downlist`'s body: `{ RN: { slot: 50, pairs: 3 }, … }`, each run of slots on the
-    /// list and in none of the others.
+    /// `extern downlist`'s body: `{ RN: { slot: 50, pairs: 3 }, CDUXD: { slot: 33, word: 1 }, … }`.
+    /// A run of pairs shares its slots with no other entry; a word shares its slot only with the
+    /// slot's other word.
     fn downlist(&mut self) -> Result<Vec<DownSlot>, Error> {
+        const FORM: &str = "`{ slot: N, pairs: N }` or `{ slot: N, word: 1 }`";
         let mut slots: Vec<DownSlot> = Vec::new();
         for (name, value) in self.map()? {
             let Some(Value::Map(fields)) = value else {
-                return self.fail(format!("`{name}` takes `{{ slot: N, pairs: N }}`"));
+                return self.fail(format!("`{name}` takes {FORM}"));
             };
-            let (mut slot, mut pairs) = (None, None);
+            let (mut slot, mut fill) = (None, None);
             for (field, value) in fields {
                 match (field, value) {
                     ("slot", Value::Count(n)) if slot.is_none() => slot = u32::try_from(n).ok(),
-                    ("pairs", Value::Count(n)) if pairs.is_none() => pairs = u32::try_from(n).ok(),
-                    _ => return self.fail(format!("`{name}` takes `{{ slot: N, pairs: N }}`, not `{field}`")),
+                    ("pairs", Value::Count(n)) if fill.is_none() => fill = u32::try_from(n).ok().map(Fill::Pairs),
+                    ("word", Value::Count(n @ (1 | 2))) if fill.is_none() => fill = u32::try_from(n).ok().map(Fill::Word),
+                    _ => return self.fail(format!("`{name}` takes {FORM}, not `{field}`")),
                 }
             }
-            let (Some(slot), Some(pairs)) = (slot, pairs) else {
-                return self.fail(format!("`{name}` takes `{{ slot: N, pairs: N }}`"));
+            let (Some(slot), Some(fill)) = (slot, fill) else {
+                return self.fail(format!("`{name}` takes {FORM}"));
             };
-            if slot == 0 || pairs == 0 || slot + pairs - 1 > DOWNLIST_SLOTS {
-                return self.fail(format!("`{name}`'s slots aren't in 1 to {DOWNLIST_SLOTS}"));
-            }
-            let ends = |s: &DownSlot| s.slot + s.pairs;
-            if let Some(other) = slots
-                .iter()
-                .find(|s| s.name == name || (s.slot < slot + pairs && slot < ends(s)))
-            {
-                return self.fail(format!("`{name}` and `{}` share a name or a slot", other.name));
-            }
-            slots.push(DownSlot {
+            let new = DownSlot {
                 name: name.to_owned(),
                 slot,
-                pairs,
-            });
+                fill,
+            };
+            if slot == 0 || new.slots().is_empty() || new.slots().end - 1 > DOWNLIST_SLOTS {
+                return self.fail(format!("`{name}`'s slots aren't in 1 to {DOWNLIST_SLOTS}"));
+            }
+            let clash = |s: &DownSlot| match (s.fill, new.fill) {
+                (Fill::Word(a), Fill::Word(b)) => s.slot == slot && a == b,
+                _ => s.slots().start < new.slots().end && new.slots().start < s.slots().end,
+            };
+            if let Some(other) = slots.iter().find(|s| s.name == name || clash(s)) {
+                return self.fail(format!("`{name}` and `{}` share a name or a slot", other.name));
+            }
+            slots.push(new);
         }
-        slots.sort_by_key(|s| s.slot);
+        slots.sort_by_key(|s| (s.slot, s.fill == Fill::Word(2)));
         Ok(slots)
     }
 
@@ -1276,6 +1310,47 @@ mod tests {
         assert!(!interface.call(Symbol::Pinflash).unwrap().dsky_show);
         assert_eq!(interface.call(Symbol::Jobsleep).unwrap().gap, Some(20));
         assert_eq!(interface.call(Symbol::Sleepjob).unwrap().gap, None);
+    }
+
+    /// `extern downlist`: runs of pairs and single words, a slot's two words in order, and the
+    /// shapes and clashes it refuses.
+    #[test]
+    fn the_downlist_has_pairs_and_single_words() {
+        let slots = interface().downlist();
+        let find = |name: &str| slots.iter().find(|s| s.name == name).unwrap();
+        assert_eq!((find("RN").fill, find("RN").words()), (Fill::Pairs(3), 6));
+        assert_eq!(
+            (find("CDUYD").slot, find("CDUYD").fill, find("CDUYD").words()),
+            (33, Fill::Word(2), 1)
+        );
+        let at = |name: &str| slots.iter().position(|s| s.name == name).unwrap();
+        assert_eq!(at("CDUXD") + 1, at("CDUYD"));
+        let list = |body: &str| {
+            let start = SOURCE.find("extern downlist {").unwrap();
+            let end = start + SOURCE[start..].find("\n}\n").unwrap() + 3;
+            parse(&format!(
+                "{}extern downlist {{ {body} }}\n{}",
+                &SOURCE[..start],
+                &SOURCE[end..]
+            ))
+        };
+        assert!(list("A: { slot: 33, word: 1 }, B: { slot: 33, word: 2 },").is_ok());
+        for (body, why) in [
+            (
+                "A: { slot: 33, word: 1 }, B: { slot: 33, word: 1 },",
+                "share a name or a slot",
+            ),
+            (
+                "A: { slot: 32, pairs: 2 }, B: { slot: 33, word: 2 },",
+                "share a name or a slot",
+            ),
+            ("A: { slot: 33, word: 3 },", "takes"),
+            ("A: { slot: 33, word: 1, pairs: 1 },", "takes"),
+            ("A: { slot: 99, word: 1 },", "aren't in 1 to"),
+        ] {
+            let Err(e) = list(body) else { panic!("{body}: parsed") };
+            assert!(e.to_string().contains(why), "{body}: {e}");
+        }
     }
 
     /// The interface with `fields` in place of `$runtime::oper_err`'s.
