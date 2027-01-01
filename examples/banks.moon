@@ -22,15 +22,15 @@
 // and bank 03's, which holds the job, task and program tables.
 //
 // Erasable memory is shared out too. A job runs one state at a time, so its states' workspaces
-// overlay: the sixteen checks' 48 words of workspace take 3, the largest one's. Subs overlay
-// along the call graph, each above whatever calls it. The overlay verifier checks every build's
+// overlay, and within one the temporaries whose uses don't meet share words: the sixteen checks'
+// 48 words of workspace take 2. Subs overlay along the call graph, each above whatever calls it. The overlay verifier checks every build's
 // overlay from its code alone: a word two parts share must never hold both their values at once,
 // and a restart, which reruns a state from its entry, must find its parameters as they were. The
 // report gives what the overlay saved:
 //
 //     Checks remaining: 0 (0 removed)
-//     Erasable: 38 of 584 words, 109 before overlay (−65%): 15 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 2 for tests
-//       MAIN: 19 words: 10 in workspaces (states 3 of 48, subs 7 of 7), 9 for the scheduler, 0 for working copies
+//     Erasable: 37 of 584 words, 109 before overlay (−66%): 14 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 2 for tests
+//       MAIN: 18 words: 9 in workspaces (states 2 of 48, subs 7 of 7), 9 for the scheduler, 0 for working copies
 //       DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
 //     Fixed: 1468 of 27832 words of code, in 2 banks (05 994, 06 474); 22 in bank 03 for the tables (122 left), 43 in bank 02 (20 left)
 //       bank 05: 994 of 1023: the fresh start 1, MAIN 913 (15 states), constants 61, CADRs 15, far pairs 4

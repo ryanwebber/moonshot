@@ -6,9 +6,11 @@
 //!
 //! Within a context, two parts interfere, and get words of their own, when:
 //! - they are of one body: a state's parameters are restart-live through its body and its saves,
-//!   so nothing in it takes their words, and its temporaries keep theirs too. A sub's locals and temporaries are the exception: where its code has no backward jump, the
-//!   items between a slot's first and last use hold all its values, so two whose spans don't
-//!   meet share words (rule 1b). A sub has no restart point, so none is restart-live;
+//!   so nothing in it takes their words. Its locals and temporaries, and a sub's or a task's, are
+//!   the exception: the items between a slot's first and last use, widened over each loop they
+//!   meet, hold all its values, so two whose spans don't meet share words (rule 1b). A restart
+//!   resumes a state at its entry, before every span, or reruns a save routine, whose slots get
+//!   no span; a task runs again from its start;
 //! - their bodies are on one call chain (rule 2): a sub runs while every body that calls it,
 //!   directly or not, holds its values, and the call graph is acyclic (E0105), so the
 //!   workspaces stack;
@@ -141,7 +143,7 @@ impl Frames {
         let runs_in = lir.runs_in();
         let transient = transient(lir, &reach, captures, &crossing);
         let spans = spans(lir, &named);
-        // Rule 1b: two of one sub's locals or temporaries whose spans don't meet.
+        // Rule 1b: two of one body's locals or temporaries whose spans don't meet.
         let apart = |p: &Part, q: &Part| {
             p.instance == q.instance
                 && match (spans.get(&(p.instance, p.slot)), spans.get(&(q.instance, q.slot))) {
@@ -257,17 +259,20 @@ impl Frames {
     }
 }
 
-/// The items from the first use to the last of each local and temporary of a sub whose code
-/// jumps only forward (rule 1b): every path from a write to a read stays between the two, so no
-/// value of the slot lives outside them. A part another body's code names (a slot a callee reads
-/// by reference) gets no span, nor does any of a sub with a loop. The poison's writes at the entry
+/// The items from the first use to the last of each local and temporary of a body (rule 1b),
+/// widened over every loop it meets: on a path from a write to a read, the code between the two
+/// and any loop the path goes round, so no value of the slot lives outside the span. Two
+/// temporaries whose spans don't meet never hold a value at once.
+///
+/// A state's and a task's code restarts too: at the body's entry, where a path to a temporary's
+/// read passes its write, or at a save routine's top while its save is pending, rerunning the
+/// routine. So a slot a save routine names gets no span, and the routines, which are entered by
+/// `TC SAVE` and return past it, touch no slot that has one. A part another body's code names
+/// (a slot a callee reads by reference) gets no span. The poison's writes at the entry
 /// (`LirBody::poisoned`) aren't uses: they go where the words hold nothing yet.
 fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> HashMap<(InstanceId, FrameSlot), (usize, usize)> {
     let mut spans = HashMap::new();
     for (id, body) in lir.instances.iter_enumerated() {
-        if body.kind != BodyKind::Sub {
-            continue;
-        }
         let at: HashMap<Label, usize> = body
             .items
             .iter()
@@ -277,19 +282,35 @@ fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> Has
                 _ => None,
             })
             .collect();
-        let backward = body.items.iter().enumerate().any(|(i, item)| match item {
-            Item::Insn {
-                operand: Operand::Label(label),
-                ..
-            }
-            | Item::Cadr(label) => at.get(label).is_some_and(|&to| to <= i),
-            _ => false,
-        });
-        if backward {
-            continue;
-        }
+        // Each backward jump, as the items it goes round. A save's CADR isn't a jump: its routine
+        // touches no spanned slot.
+        let loops: Vec<(usize, usize)> = body
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                match item {
+                    Item::Insn {
+                        operand: Operand::Label(label),
+                        ..
+                    } => Some(label),
+                    Item::Cadr(label) if !matches!(label, Label::Save(..)) => Some(label),
+                    _ => None,
+                }
+                .and_then(|label| at.get(label))
+                .filter(|&&to| to <= i)
+                .map(|&to| (to, i))
+            })
+            .collect();
         let mut of: HashMap<FrameSlot, (usize, usize)> = HashMap::new();
+        let mut saved: HashSet<FrameSlot> = HashSet::new();
+        let mut in_save = false;
         for (i, item) in body.items.iter().enumerate() {
+            match item {
+                Item::Label(Label::Save(..)) => in_save = true,
+                Item::Label(Label::Entry(_) | Label::Block(..) | Label::Checkpoint(..)) => in_save = false,
+                _ => {}
+            }
             if body.poisoned.contains(&i) {
                 continue;
             }
@@ -302,16 +323,26 @@ fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> Has
                 if let Operand::Slot(slot) = operand
                     && slot.instance == id
                 {
+                    if in_save {
+                        saved.insert(slot.slot);
+                    }
                     of.entry(slot.slot).and_modify(|span| span.1 = i).or_insert((i, i));
                 }
             }
         }
-        for (slot, span) in of {
+        for (slot, mut span) in of {
             let FrameSlot::Mir(s) = slot else { continue };
             let local = !matches!(body.frame.slots[s].what, SlotUse::Param(_));
-            if local && !named.iter().any(|&(owner, part, _)| owner == id && part == slot) {
-                spans.insert((id, slot), span);
+            if !local || saved.contains(&slot) || named.iter().any(|&(owner, part, _)| owner == id && part == slot) {
+                continue;
             }
+            while let Some(&(to, from)) = loops
+                .iter()
+                .find(|&&(to, from)| to <= span.1 && from >= span.0 && (to < span.0 || from > span.1))
+            {
+                span = (span.0.min(to), span.1.max(from));
+            }
+            spans.insert((id, slot), span);
         }
     }
     spans

@@ -436,8 +436,11 @@ result.
 over every context. Within a context, two parts interfere when they're of one body, when their
 bodies are on one call chain, when one body's code names the other's part (a save writing the
 target's parameters reads the old state's words), or when one is a capture (a slot an arm reads in
-place, or a pending return handed on), which interferes with everything in its context. That's
-body granularity: a body's own parts never share with each other, though liveness would let some.
+place, or a pending return handed on), which interferes with everything in its context. Within
+one body, a local or temporary's span (its first use to its last, widened over each loop it meets)
+holds all its values, so two whose spans don't meet share words (rule 1b); a parameter, a slot a
+save routine or another body names, and a capture get no span. A state restarts at its entry or
+reruns a pending save routine, so that holds for states and tasks as for subs.
 Across contexts, a task's part interferes with every job's (rule 4); two jobs' parts interfere if
 the jobs can run together (rule 5: unless both are in programs and no program lists both; a
 capture, which the verifier sees live at its job's start through a shared exit state's other arms,

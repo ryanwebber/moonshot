@@ -1276,9 +1276,9 @@ fn lower_body(
 
 /// `order`, the blocks to lower, put so that every jump goes forward if the sub has no loop: a
 /// block after all those that jump to it, the lowest-numbered first, so an order that is already
-/// forward stays as it is. Only then can the overlay share a sub's locals by where their uses
-/// fall (rule 1b); `if not a or b` numbers a block before one that jumps to it. A sub with a loop
-/// keeps `order`.
+/// forward stays as it is. The overlay shares a sub's locals by where their uses fall, widened
+/// over every backward jump they meet (rule 1b); `if not a or b` numbers a block before one that
+/// jumps to it, which would look like a loop round all between. A sub with a loop keeps `order`.
 fn forward(body: &Body, order: Vec<BlockId>) -> Vec<BlockId> {
     let lowered: HashSet<BlockId> = order.iter().copied().collect();
     let mut preds: HashMap<BlockId, usize> = order.iter().map(|&b| (b, 0)).collect();

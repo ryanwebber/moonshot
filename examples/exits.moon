@@ -44,8 +44,8 @@
 //         examples/exits.moon:83:5 in descent, reads `alt` in place
 //       wait:
 //         examples/exits.moon:105:5 in await_lock, reads `until`, `polls`, the return of `await_lock` in place
-//     Erasable: 44 of 584 words, 88 before overlay (−50%): 22 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
-//       MAIN: 23 words: 14 in workspaces (states 14 of 27, subs 5 of 8), 9 for the scheduler, 0 for working copies
+//     Erasable: 43 of 584 words, 88 before overlay (−51%): 21 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
+//       MAIN: 22 words: 13 in workspaces (states 13 of 27, subs 5 of 8), 9 for the scheduler, 0 for working copies
 //       DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
 //     Fixed: 601 of 27832 words of code, in 1 bank (05 601); 22 in bank 03 for the tables (122 left), 43 in bank 02 (20 left)
 //       bank 05: 601 of 1023: the fresh start 1, MAIN 331 (10 states, 3 subs), DSKY 246 (4 states, 7 subs), constants 10, CADRs 13

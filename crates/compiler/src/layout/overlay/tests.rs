@@ -469,8 +469,11 @@ sub f(n: int) -> int {
     assert!(c.overlay_errors().is_empty(), "{:?}", c.overlay_errors());
 }
 
+/// A loop widens the spans it meets: `s`, `i` and `a`, used round the loop, keep apart, but
+/// `before`, used only ahead of it, takes the words of `s`, first written after it, and `after`
+/// the words of `i`, last read in it.
 #[test]
-fn a_sub_with_a_loop_keeps_its_temporaries_apart() {
+fn a_loop_keeps_apart_only_what_it_goes_round() {
     let c = compiled(
         "
 state main () {
@@ -479,18 +482,72 @@ state main () {
 }
 
 sub f(n: int) -> int {
+    let before: int = wrap(n + 5);
+    $tests::set_raw(slot: 1, value: before);
     var s: int = 0;
     for i in 1..3 {
         let a: int = wrap(n + i);
         s = wrap(s + a);
     }
+    let after: int = wrap(s + 1);
+    $tests::set_raw(slot: 2, value: after);
     return s;
 }
 ",
         None,
     );
-    let frame = c.lir().unwrap().instances[instance(&c, "f")].frame.words();
-    assert_eq!(words(&c, "f").len(), frame as usize);
+    let slot = |name: &str| {
+        c.lir().unwrap().instances[instance(&c, "f")]
+            .frame
+            .slots
+            .iter_enumerated()
+            .find(|(_, s)| matches!(s.what, SlotUse::Local(n) if c.interner.get(n) == name))
+            .unwrap_or_else(|| panic!("no slot {name}"))
+            .0
+            .index()
+    };
+    let [before, s, i, a, after] = ["before", "s", "i", "a", "after"].map(|n| part(&c, "f", slot(n)));
+    for (x, y, what) in [(&s, &i, "`s` and `i`"), (&s, &a, "`s` and `a`"), (&i, &a, "`i` and `a`")] {
+        assert!(x.is_disjoint(y), "the loop's {what} share");
+    }
+    assert!(!before.is_disjoint(&s), "`before` shares nothing the loop uses");
+    assert!(!after.is_disjoint(&i), "`after` shares nothing the loop used");
+    assert!(c.overlay_errors().is_empty(), "{:?}", c.overlay_errors());
+}
+
+const STATE: &str = "
+state main () {
+    goto go(n: 3);
+}
+
+state go (n: int) {
+    let a: int = wrap(n + 1);
+    $tests::set_raw(slot: 1, value: a);
+    let b: int = wrap(n + 2);
+    $tests::set_raw(slot: 2, value: b);
+    let c: int = wrap(n + 3);
+    goto next(m: c);
+}
+
+state next (m: int) {
+    $tests::set_raw(slot: 0, value: m);
+    done;
+}
+";
+
+/// A state's temporaries share as a sub's do (rule 1b): a restart resumes it at its entry,
+/// before every span. Its parameter `n` (s0) and `c` (s3), which the goto's save routine reads
+/// and a restart in it reads again, keep words of their own.
+#[test]
+fn a_state_s_temporaries_share_but_not_a_save_s_inputs() {
+    let c = compiled(STATE, None);
+    let [n, a, b, c3] = [0, 1, 2, 3].map(|s| part(&c, "go", s));
+    assert_eq!(a, b, "`a` and `b` don't share");
+    for (name, other) in [("n", &n), ("a", &a)] {
+        assert!(c3.is_disjoint(other), "the save input `c` shares {name}'s words");
+    }
+    assert!(n.is_disjoint(&a), "the parameter shares a temporary's words");
+    assert!(c.overlay_errors().is_empty(), "{:?}", c.overlay_errors());
 }
 
 #[test]
