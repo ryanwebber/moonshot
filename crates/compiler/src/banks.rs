@@ -22,6 +22,11 @@
 //! `CAF` and the like reach only the bank they are in and fixed-fixed, so each bank has its own
 //! constants, save routines' CADRs and far pairs, after its units. A one-word constant the
 //! runtime's fixed-fixed pool has is named there instead ([`runtime_constant`]): no copy.
+//!
+//! An interpretive operand names fixed memory by its address in the interpretive code's half of
+//! memory, and the interpreter takes every address below 04000 as erasable: the first two banks of
+//! each half (00 and 01, 20 and 21) it can't reach. A unit whose interpretive code has constants
+//! goes in another bank ([`interp_reaches`]).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -124,6 +129,17 @@ struct Needs {
     consts: Vec<ConstId>,
     cadrs: Vec<Label>,
     fars: Vec<InstanceId>,
+    /// Its interpretive code names constants, which its bank's pool must hold where the
+    /// interpreter reaches ([`interp_reaches`]).
+    interp_consts: bool,
+}
+
+/// Whether the interpreter reaches `bank`'s words from interpretive code in its half of memory:
+/// it takes the half's addresses 00000 to 03777 (banks 00 and 01, or 20 and 21) as erasable
+/// (`IERASTST` in INTERPRETER.agc).
+#[must_use]
+pub const fn interp_reaches(bank: Bank) -> bool {
+    bank % 0o20 >= 2
 }
 
 /// A bank being filled.
@@ -164,7 +180,7 @@ impl Open {
     }
 
     fn fits(&self, lir: &Lir, needs: &Needs) -> bool {
-        self.used + self.cost(lir, needs) <= self.room
+        (!needs.interp_consts || interp_reaches(self.bank)) && self.used + self.cost(lir, needs) <= self.room
     }
 
     fn add(&mut self, lir: &Lir, needs: &Needs) {
@@ -444,6 +460,7 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
         consts: Vec::new(),
         cadrs: Vec::new(),
         fars: Vec::new(),
+        interp_consts: false,
     };
     match unit {
         Unit::Init => {
@@ -465,11 +482,11 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
                     Item::Interp(region) => {
                         needs.code += region.words();
                         for op in &region.ops {
-                            if let Some(Operand::Const(k)) = op.operand()
-                                && !needs.consts.contains(k)
-                                && runtime_constant(lir, *k).is_none()
-                            {
-                                needs.consts.push(*k);
+                            if let Some(Operand::Const(k)) = op.operand() {
+                                needs.interp_consts = true;
+                                if !needs.consts.contains(k) && runtime_constant(lir, *k).is_none() {
+                                    needs.consts.push(*k);
+                                }
                             }
                         }
                     }
@@ -753,7 +770,8 @@ impl Placement {
     }
 
     /// Checks what emit relies on, once [`Placement::apply`] has run: code reaches another bank
-    /// only through a far transfer, and a far sub is entered only that way. Whether every bank fits
+    /// only through a far transfer, a far sub is entered only that way, and interpretive code's
+    /// constants are where the interpreter reaches ([`interp_reaches`]). Whether every bank fits
     /// is [`Placement::overflows`].
     #[must_use]
     pub fn verify(&self, lir: &Lir) -> Vec<VerifyError> {
@@ -764,6 +782,16 @@ impl Placement {
         for (id, body) in lir.instances.iter_enumerated() {
             let fail = |what: String| VerifyError::new(Where::Lir(Some(id)), what);
             let far = body.frame.header.is_some_and(|h| h.far);
+            let pooled = body.items.iter().any(|item| match item {
+                Item::Interp(region) => region.ops.iter().any(|op| matches!(op.operand(), Some(Operand::Const(_)))),
+                _ => false,
+            });
+            if pooled && !interp_reaches(self.instances[id]) {
+                errors.push(fail(format!(
+                    "interpretive constants in bank {:02o}, which the interpreter can't reach",
+                    self.instances[id]
+                )));
+            }
             let mut items = body.items.iter().filter(|item| !matches!(item, Item::Label(_))).peekable();
             while let Some(item) = items.next() {
                 let Item::Insn { op, operand, .. } = item else { continue };
