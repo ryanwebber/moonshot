@@ -357,6 +357,20 @@ pub fn table_room() -> u32 {
     runtime::bank_words(0o03) - runtime::RUNTIME_FIXED[0o03]
 }
 
+/// The words of bank 02 the template's code and `VAGREE` can have. Nothing a program declares
+/// grows them, so no diagnostic names them: `the_largest_bank02_fits` fails instead when the
+/// runtime's code there grows past them.
+#[must_use]
+pub fn bank02_room() -> u32 {
+    runtime::bank_words(0o02) - runtime::RUNTIME_FIXED[0o02]
+}
+
+/// The program's words of bank 02: the template's code, and `VAGREE`'s if it calls it.
+#[must_use]
+pub fn bank02_words(lir: &Lir) -> u32 {
+    TEMPLATE_BANK02 + if lir.calls_vagree() { VAGREE_WORDS } else { 0 }
+}
+
 /// The units in the order they are placed.
 fn order(lir: &Lir) -> Vec<Unit> {
     let mut units = vec![Unit::Init];
@@ -717,8 +731,7 @@ impl Placement {
     /// bank 03, then each bank placement filled. In bank order.
     #[must_use]
     pub fn used(&self, lir: &Lir) -> Vec<(Bank, u32)> {
-        let bank02 = TEMPLATE_BANK02 + if lir.calls_vagree() { VAGREE_WORDS } else { 0 };
-        let mut used = vec![(0o02, bank02), (0o03, table_words(lir))];
+        let mut used = vec![(0o02, bank02_words(lir)), (0o03, table_words(lir))];
         used.extend(self.banks.iter().map(|code| (code.bank, Self::bank_words(lir, code))));
         used.sort_unstable();
         used

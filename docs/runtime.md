@@ -69,7 +69,7 @@ the bank and jumps at once. A sub that any caller reaches from another bank is f
 keeps the caller's bank and return (`DXCH`) and it returns with the same `DXCH FBANK`. yaYUL
 refuses a CADR of fixed-fixed, so code in fixed-fixed is reached with a plain `TC` or `TCF` from
 any bank. A program that doesn't fit is E0819, from the compiler, with its largest parts; a job
-has at most 511 restart points, a bank's worth of 2CADRs (E0817).
+has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the tightest: the report's `Fixed:` line gives the words its tables have left, and bank 02's, and a program past either is E0819 too.
 
 **Erasable memory.** The runtime takes:
 - unswitched erasable from 0 up to `END-UE` (0260 today): the hardware registers, the interrupt
@@ -352,7 +352,7 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   arguments in `PINARG` and `PINVAL` (`MPAC`, `MPAC +1` and `+2`). The entries in fixed-fixed are a
   chain of `AD ONE` words falling into `PINCALL`, which so counts which was called, from 0
   (`PINJKEY`) to 11 (`PINANSR`): a word an entry, since bank 03's room is shared with the program's
-  tables; `PINJAD` and `PINRTN` are in bank 02 for the same reason, which leaves bank 02 2 words. `PINCALL` switches to bank 40 (superbank 0o100); `CHJSTART` and `DSPRST` write the superbank back to 0, since the job can end inside pinball, and `PJFAR` takes the calls whose code is in bank 41 there.
+  tables; `PINJAD` and `PINRTN` are in bank 02 for the same reason, which leaves the program 57 words of bank 02. `PINCALL` switches to bank 40 (superbank 0o100); `CHJSTART` and `DSPRST` write the superbank back to 0, since the job can end inside pinball, and `PJFAR` takes the calls whose code is in bank 41 there.
   A job asks the crew (proposal dsky.md section 5, semantics 9.4) with `PINFLASH`, the verb in
   `PINARG` and the noun in `PINVAL`: it returns +0 if a flash is up already or the DSKY job asks
   (`$dsky::flash` raises 01502), else sets `CADRSTOR` to the running job's row, leaves the verb

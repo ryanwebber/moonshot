@@ -256,3 +256,16 @@ fn a_run_the_tc_trap_would_restart_on_is_refused() {
     );
     assert!(render(&asm("XCH", 206)).contains("found a run of 415 mct of only instructions that set the TC Trap's flag"));
 }
+
+/// Bank 02 has the runtime's code, then the template's and, in a program that calls it, `VAGREE`:
+/// nothing a program declares grows it, so no diagnostic covers it, and yaYUL writes what doesn't
+/// fit over the bank's start with no error. This fails first when the runtime grows there.
+#[test]
+fn the_largest_bank02_fits() {
+    use compiler::banks::{TEMPLATE_BANK02, VAGREE_WORDS, bank02_room};
+    assert!(
+        TEMPLATE_BANK02 + VAGREE_WORDS <= bank02_room(),
+        "bank 02 has {} words for the template's {TEMPLATE_BANK02} and VAGREE's {VAGREE_WORDS}",
+        bank02_room()
+    );
+}

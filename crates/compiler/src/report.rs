@@ -187,6 +187,19 @@ impl Fixed {
         }
     }
 
+    /// The words of bank 02 left after the runtime's and the program's. yaYUL doesn't stop at a
+    /// fixed-fixed bank's end: it writes on over its start (the harness refuses that).
+    #[must_use]
+    pub fn bank02_left(&self) -> u32 {
+        crate::banks::bank02_room().saturating_sub(self.bank02)
+    }
+
+    /// The words of bank 03 left after the runtime's and the tables'.
+    #[must_use]
+    pub fn tables_left(&self) -> u32 {
+        crate::banks::table_room().saturating_sub(self.tables)
+    }
+
     /// The words of the switched banks the code takes.
     #[must_use]
     pub fn code(&self) -> u32 {
@@ -759,14 +772,16 @@ impl Report {
             .collect();
         let _ = writeln!(
             out,
-            "Fixed: {} of {} words of code, in {} {} ({}); {} in bank 03 for the tables, {} in bank 02",
+            "Fixed: {} of {} words of code, in {} {} ({}); {} in bank 03 for the tables ({} left), {} in bank 02 ({} left)",
             f.code(),
             f.available,
             f.banks.len(),
             plural(f.banks.len(), "bank", "banks"),
             banks.join(", "),
             f.tables,
-            f.bank02
+            f.tables_left(),
+            f.bank02,
+            f.bank02_left()
         );
         for line in &f.banks {
             let _ = writeln!(out, "  {}", line.text());
@@ -931,12 +946,14 @@ impl Report {
         let banks: Vec<String> = f.banks.iter().map(BankLine::json).collect();
         let _ = write!(
             out,
-            "]}},\n  \"fixed\": {{\"banks\": [{}], \"far_calls\": {}, \"far_gotos\": {}, \"tables\": {}, \"bank02\": {}, \"available\": {}}},\n  ",
+            "]}},\n  \"fixed\": {{\"banks\": [{}], \"far_calls\": {}, \"far_gotos\": {}, \"tables\": {}, \"tables_left\": {}, \"bank02\": {}, \"bank02_left\": {}, \"available\": {}}},\n  ",
             banks.join(", "),
             f.far_calls,
             f.far_gotos,
             f.tables,
+            f.tables_left(),
             f.bank02,
+            f.bank02_left(),
             f.available
         );
         let i = &self.interpreter;
