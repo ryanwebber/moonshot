@@ -50,8 +50,9 @@
 //! gives them (`imu.cpp`, `PIPA_Bias`, `PIPA_ScalePPM`): an axis counts its bias times the time
 //! plus (1 − ppm/10⁶) of what it sensed.
 //!
-//! Left out: the DPS's minimum throttle and response lag, gimbal trim, gyro drift, the moving CoG, RCS propellant, failed jets (channel 32), the ATCA's
-//! power and its AGS path, and gimbal lock.
+//! Left out: the DPS's minimum throttle and response lag, gimbal trim, gyro drift, the moving
+//! CoG, RCS propellant, failed jets (channel 32), the ATCA's power and its AGS path, and gimbal
+//! lock.
 
 use crate::oracle::CYCLES_PER_SECOND;
 
