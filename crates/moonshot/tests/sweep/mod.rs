@@ -49,15 +49,15 @@ impl Swept {
 
 /// What a full sweep of one program may cost, in instructions swept times cycles to `EXIT`: each
 /// instruction is a run, and each run goes to `EXIT`, so the cost grows with the square of the
-/// program's length. At about 0.1 µs a cycle on a loaded Mac this is some 6 CPU-minutes for each
-/// layout a program is swept in; the largest now is overlay_task_in_sub, at 3.5e9, then ex16_5 at
-/// 1.6e9.
-const SWEEP_BUDGET: u64 = 4_000_000_000;
+/// program's length. At about 0.1 µs a cycle on a loaded Mac this is some 3 CPU-minutes for each
+/// layout a program is swept in; the largest now is ex16_5, at 1.6e9, then dsky_flash_load,
+/// many_states and overlay_programs, at about 1e9.
+const SWEEP_BUDGET: u64 = 2_000_000_000;
 
-/// What a sampled sweep, the default suite's, may cost in the same units: the largest now are
-/// overlay_task_in_sub, at 3.1e8, and many_states, at 2.5e8. Many programs near it would still
-/// make a slow default suite, so keep the rest well under it.
-const SAMPLE_BUDGET: u64 = 400_000_000;
+/// What a sampled sweep, the default suite's, may cost in the same units: the largest now is
+/// many_states, at 2.6e8. Many programs near it would still make a slow default suite, so keep the
+/// rest well under it.
+const SAMPLE_BUDGET: u64 = 300_000_000;
 
 /// Fails when a program's full sweep would cost more than [`SWEEP_BUDGET`], which every mode
 /// checks, so that a program that grows fails the default suite too, not only a slow full sweep,
