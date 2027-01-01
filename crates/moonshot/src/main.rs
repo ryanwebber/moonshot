@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use harness::{Oracle, Script, Toolchain, WorkDir, YaAgc};
-use moonshot::{CompileFailed, Options, Stage};
+use moonshot::{CompileFailed, Options, Stage, scenario};
 
 const USAGE: &str = "\
 Usage:
@@ -21,11 +21,23 @@ Usage:
   moonshot report <file.moon> [--json]
                                         Compile, and print the build report: the checks that
                                         remain, where they are and why. --json for the same as JSON
+  moonshot scenario <file.moon> --from IN.scn [-o OUT.scn] --pad NAME=QUANTITY...
+                                        Turn a NASSP scenario flown with Luminary099 into one that
+                                        flies the program (docs/nassp.md, 4): the LM's AGC block
+                                        keeps the counters and channels, loses Luminary's erasable
+                                        and starts at 04000, with the pad load converted from
+                                        Luminary's words. Each --pad names a pad var or part of one
+                                        and the quantity it loads from: refsmmat, lm.position,
+                                        lm.velocity, lm.time, site (RLS) or tland. --luminary FILE
+                                        names the yaYUL listing of Luminary099 whose symbols it
+                                        reads (default MOONSHOT_LUMINARY, or the one
+                                        scripts/install-agc-tools.sh keeps). It prints each pad
+                                        number it loads to stderr
 
 --dump=hir|mir|lir prints that layer of the compiler instead of the assembly.
 --spread-banks (build, run) spreads the code over the banks, a part a bank in turn, so nearly every
 goto and call is far: for testing banking.
---spread-ebanks (build, run, report) puts every job's workspaces that can go in a switched erasable
+--spread-ebanks (build, run, report, scenario) puts every job's workspaces that can go in a switched erasable
 bank in one, the next bank in turn: for testing switched erasable.
 --verify-analyses (build, run, report) compiles the checks range analysis removed anyway, and the
 branches it decided, raising alarm 03077 if the analysis was wrong: a compiler bug.
@@ -59,6 +71,7 @@ fn try_main(args: Vec<String>) -> anyhow::Result<()> {
         Some("build") => build(&args[1..]),
         Some("run") => run(&args[1..]),
         Some("report") => report(&args[1..]),
+        Some("scenario") => scenario(&args[1..]),
         Some(file) if !file.starts_with('-') => build(&args),
         Some(_) => bail!("unrecognised arguments: {}\n\n{USAGE}", args.join(" ")),
     }
@@ -238,4 +251,64 @@ fn report(args: &[String]) -> anyhow::Result<()> {
     let report = moonshot::report(&moonshot::compile_file(&input, options)?)?;
     print!("{}", if json { report.json() } else { report.text() });
     Ok(())
+}
+
+fn scenario(args: &[String]) -> anyhow::Result<()> {
+    let mut input = None;
+    let mut from = None;
+    let mut output = None;
+    let mut listing = None;
+    let mut map = Vec::new();
+    let mut options = Options::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--from" => from = Some(PathBuf::from(args.next().context("--from needs a scenario")?)),
+            "-o" | "--output" => output = Some(PathBuf::from(args.next().context("-o needs a file name")?)),
+            "--luminary" => listing = Some(PathBuf::from(args.next().context("--luminary needs a listing")?)),
+            "--pad" => {
+                let pair = args.next().context("--pad needs NAME=QUANTITY")?;
+                let (name, quantity) = pair
+                    .split_once('=')
+                    .with_context(|| format!("--pad {pair}: write NAME=QUANTITY"))?;
+                map.push((name.to_string(), quantity.to_string()));
+            }
+            "--spread-ebanks" => options.spread_ebanks = true,
+            other if input.is_none() && !other.starts_with('-') => input = Some(PathBuf::from(other)),
+            other => bail!("unexpected argument `{other}`\n\n{USAGE}"),
+        }
+    }
+
+    let input = input.context("scenario needs a source file")?;
+    let from = from.context("scenario needs --from SCENARIO.scn")?;
+    let listing = match listing {
+        Some(path) => path,
+        None => Toolchain::luminary_listing()?,
+    };
+    let luminary = scenario::Luminary::from_listing(
+        &std::fs::read_to_string(&listing).with_context(|| format!("reading {}", listing.display()))?,
+    )
+    .with_context(|| listing.display().to_string())?;
+    let text = std::fs::read_to_string(&from).with_context(|| format!("reading {}", from.display()))?;
+    let report = moonshot::report(&moonshot::compile_file(&input, options)?)?;
+    let memory = scenario::lm_memory(&text)?;
+    let loaded = scenario::pad_load(&report.pad, &map, &luminary, &memory)?;
+    for l in &loaded {
+        let words: Vec<String> = l.words.iter().map(|(a, v)| format!("EMEM{a:04o} {v:05o}")).collect();
+        let unit = if l.unit.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", l.unit)
+        };
+        eprintln!("{} = {}{unit} ({}): {}", l.name, l.value, l.from, words.join(", "));
+    }
+    let words: Vec<(u16, u16)> = loaded.iter().flat_map(|l| l.words.iter().copied()).collect();
+    let converted = scenario::convert(&text, &words)?;
+    match output {
+        Some(path) => std::fs::write(&path, converted).with_context(|| format!("writing {}", path.display())),
+        None => {
+            print!("{converted}");
+            Ok(())
+        }
+    }
 }

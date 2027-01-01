@@ -202,8 +202,8 @@ safe, and the sizes below assume that.
 
 **Start conditions** come from NASSP's own Apollo 11 scenario "Apollo 11 - PDI T-15m" (Eagle in its
 descent orbit, IMU aligned, Luminary099 running), through the generator in section 4. That scenario's
-Luminary erasable gives the REFSMMAT, the LM state vector and the landing site. [V the scenario; I the
-symbols]
+Luminary erasable gives the REFSMMAT, the LM state vector, the landing site and TLAND. [V the scenario
+and the symbols, 10d2]
 
 **Reference data**, cited and not copied into the repo:
 - [jumpjack/Apollo11LEMdata](https://github.com/jumpjack/Apollo11LEMdata): Apollo 11's descent,
@@ -238,7 +238,7 @@ adds gap 5.
 | 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no `$tests`, no CHECK job, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
 | 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Done: patch 0025's drain and `harness::world`, an LM in lunar gravity that turns the drained pulses into thrust through the DECA and counts the PIPAs a frame at a time (10c4); rotation, the RCS jets from ch5/6 and the CDUs (patch 0029, 10c5); examples/p66.moon and restart::p66_rod fly on it, with an `expect-world:` test header for the truth the rope can't read (10c6). | tool + runtime | 3-4 | yes |
 | 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. Done (10d1): it writes the rope and `out.lst` beside it, checked byte for byte against the harness rope (`crates/moonshot/tests/rope.rs`). | tool | 1 | yes |
-| 9 | **Scenario AGC-block generator** (section 4). | tool | 2-3 | yes |
+| 9 | **Scenario AGC-block generator** (section 4). Done (10d2): `moonshot scenario` turns a Luminary099 scenario into ours, with the pad load converted from Luminary's REFSMMAT, LM state vector, RLS and TLAND; a test flies examples/pad_load.moon on its block in the harness (`crates/moonshot/tests/scenario.rs`). | tool | 2-3 | yes |
 | 10 | **IMU monitor**: turn-on (ch12 bit 15 after the ISS turn-on request), CDU fail and IMU fail alarms. Only needed when a scenario starts with the IMU off. | runtime | 2 | no |
 | 11 | **DSKY for the crew**: V37 to select a program, V06 N60/N63 monitors, PRO (ch32 bit 14). The first show can select P66 at fresh start instead. | stdlib | 3-4 | no |
 | 12 | **Downlist**: ch34/35 words on DOWNRUPT, so NASSP's telemetry and the ground displays show our state. | runtime | 2 | no |
@@ -277,32 +277,71 @@ truly misses). [V]
 ### A generator for the scenario's AGC block
 The scenario's LM AGC block (`apolloguidance.cpp` SaveState/LoadState) is text: [V]
 - `EMEM%04o <value>`: octal address = E-bank × 0400 + offset (banks 0-7), octal value. Only non-zero
-  words are written, plus Z (`EMEM0005`) always. The Apollo 11 PDI T-15m scenario has about 1575 of
+  words are written, plus Z (`EMEM0005`) always. The Apollo 11 PDI T-15m scenario's LM has 1511 of
   them.
 - `VICHAN%03d` / `OCHAN%03d`: the channel number is decimal (VICHAN024-027 are channels 030-033), and
   so is the value, stored inverted as the engine holds it.
-- `STATE`, `STATE2` (radar gate counter), `NEXTZ`, `IDXV`, `SCALERCOUNTER`, `CRCOUNT`, `ONAME`,
-  `PROGALARM` and more: the CPU's flags and hidden state.
+- `STATE` (a bitfield: Reset, isFirstTimestep, ExtraCode, AllowInterrupt, InIsr,
+  SubstituteInstruction, PendFlag, PendDelay (3 bits), ExtraDelay (3), DownruptTimeValid, PadLoaded,
+  then yaAGC's watchdog, standby, parity and trap flags), `STATE2` (radar gate counter), `NEXTZ`,
+  `IDXV`, `VOC7` (the superbank), `VINTnnn` (interrupt requests; 000 is the one in progress),
+  `SCALERCOUNTER`, `CRCOUNT`, `V10CHAN` (the DSKY relay rows), `ONAME`, `PROGALARM` and more.
 
-The generator, `moonshot scenario` or a script [I, design]:
-1. Read a real Luminary099 scenario at the chosen point (pre-PDI for P63, low gate for P66).
-2. Keep everything outside the LM AGC block, and the block's `VICHAN` lines (switches and hardware
-   inputs).
-3. Drop every Luminary `EMEM`, but keep the hardware counters: TIME1-6 (024-031), CDUX-Z (032-034,
-   which must match the IMU's gimbal state), the PIPAs (037-041). Set `EMEM0005 4000` and leave `STATE`
-   with interrupts allowed and no ISR in progress.
-4. Write our pad load (gap 4) at the addresses in our listing, in our types' scales:
-   - REFSMMAT, the LM state vector, the landing site and TLAND, converted from the Luminary words in
-     the same scenario;
-   - read through Luminary099's symbol table, from assembling Luminary099 with yaYUL.
+`moonshot scenario` is the generator (gap 9): [V, `crates/moonshot/tests/scenario.rs`]
 
-   Which Luminary symbols hold them (REFSMMAT, RN/VN or the LM state vector's own, RLS, TLAND) is to be
-   confirmed against the symbol table. [I]
-5. Write no word for REDOCTR, so the run starts fresh.
-6. Change `APOLLONO` to `Moonshot`.
+```
+moonshot scenario examples/pad_load.moon --from "Apollo 11 - 10 - PDI T-15m.scn" -o Moonshot.scn \
+    --pad REFSMMAT=refsmmat --pad nav.position=lm.position --pad nav.velocity=lm.velocity \
+    --pad nav.at=lm.time --pad site=site --pad TLAND=tland
+```
 
-Test for the generator, on the Mac: load the scenario's EMEM lines into the harness's yaAGC (an
-`inject`-style preload), run, and check the program reads back its pad load. [I]
+Each `--pad` names a pad var, or a part of one, and the Luminary quantity it loads from. Every number
+of the program's pad (`moonshot report`'s pad lines) must come from one quantity, and each quantity
+must fill the whole part it's given. It reads the LM (the vessel of class `ProjectApollo/LEM`) and
+changes only its `APOLLONO`, to `Moonshot`, and its AGC block, which it leaves as a GOJAM would:
+1. `EMEM`: every Luminary word is dropped but the hardware counters: TIME2 to CDUZ (024-034, the CDUs
+   matching the IMU's gimbals) and the PIPAs (037-041). `EMEM0005 4000`, so the program starts as
+   from a GOJAM. No word names a restart (REDOCTR), so the run starts fresh.
+2. The pad load is written at the program's addresses, every word of it, zeros too, in the program's
+   scales and units. Each number is converted exactly from the Luminary words and rounded once; one
+   out of its type's range is an error.
+3. `NEXTZ 2048` (04000); `IDXV`, `STATE2`, `VOC7` and every `VINT` 0; in `STATE`, ExtraCode, InIsr to
+   DownruptTimeValid, ParityFail and TookBZF to Trap32 cleared, AllowInterrupt set.
+4. The channels a GOJAM zeroes (5, 6, 010-014, 034, 035) lose their `VICHAN` and `OCHAN` lines, and so
+   does channel 7's `VICHAN` (the program sets its superbank); channel 033 gets bit 11 (the AGC
+   warning) set, as a GOJAM sets it. Every other `VICHAN`, `OCHAN` and line stays.
+
+The Luminary quantities, from Luminary099's symbol table (scales from its erasable assignments and
+INTEGRATION INITIALIZATION): [V the symbol table; `luminary_symbols_are_where_the_docs_say`]
+
+| Quantity | Luminary words | Scale (moon; earth) | Unit |
+|---|---|---|---|
+| `refsmmat` | REFSMMAT E3,1733: 9 dp, rows in order | B1 | none |
+| `lm.position` | RCVLEM E3,1660 + DELTALEM E3,1644 (3 dp each) | B27 + B18; B29 + B22 | m |
+| `lm.velocity` | VCVLEM E3,1666 + NUVLEM E3,1652 | B5 + B−1; B7 + B3 | m/cs |
+| `lm.time` | TETLEM E3,1642, the state vector's time | B28 | cs |
+| `site` | RLS E4,1422: 3 dp, moon-fixed | B27 | m |
+| `tland` | TLAND E5,1400 | B28 | cs |
+
+The LM's permanent state vector is a conic (RCV, VCV) plus a deviation (DELTA, NUV), both at TET;
+MOONFLAG (FLAGWRD0, 074, bit 12) says which body it is about, and so which scales apply. RN, VN and
+PIPTIME are SERVICER's and stale before ignition, so they aren't used. The times are on the
+computer's clock (TIME2/TIME1, kept), which `$clock::now()` reads, so they need no offset. The
+Apollo 11 PDI T-15m scenario decodes to a unit REFSMMAT, |r| = 1783.11 km, |v| = 1666.56 m/s, |RLS|
+= 1735.418 km and TLAND 26.4 minutes after the clock. [V]
+
+The symbol table comes from `scripts/install-agc-tools.sh`, which assembles Virtual AGC's Luminary099
+(the pinned commit) with the tools it builds and keeps the listing as `.agc-tools/bin/Luminary099.lst`;
+`--luminary FILE` or `MOONSHOT_LUMINARY` names another. That source is NASSP's rope:
+`Config/ProjectApollo/Luminary099.bin` differs from yaYUL's only in bit 0 of the low bytes, the
+parity bits, so the addresses hold for NASSP's scenarios. [V NASSP a38b8bfc against virtualagc
+0cfe36b]
+
+The test, on the Mac (`crates/moonshot/tests/scenario.rs`): a synthetic scenario in Luminary's layout
+and scales (NASSP's data is GPL and not in the repo) goes through the CLI; the test checks the block
+by the rules above, pokes its `EMEM` lines into the harness's yaAGC, runs examples/pad_load.moon and
+checks it reads back its pad and the clock. With `MOONSHOT_NASSP_SCENARIO` naming a real scenario
+(checked on Apollo 11's PDI T-15m), the same checks run on it. [V]
 
 ### Run checklist: a Windows VM on the Mac
 Untested end to end; each step is [I] unless marked.

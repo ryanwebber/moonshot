@@ -191,6 +191,28 @@ impl Unit {
             .pow(power)
             .ok_or(UnitError::TooLarge)
     }
+
+    /// A whole unit as a type writes it and [`Unit`]'s `Display` prints it, `*` and `/` read
+    /// left to right: `m/s2`, `kg*m/s2`. The empty text is [`Unit::NONE`]. Tools that read a
+    /// report's units (the scenario generator) use it.
+    pub fn parse(text: &str) -> Result<Unit, UnitError> {
+        let mut unit = Unit::NONE;
+        if text.is_empty() {
+            return Ok(unit);
+        }
+        let mut op = '*';
+        let mut rest = text;
+        loop {
+            let end = rest.find(['*', '/']).unwrap_or(rest.len());
+            let term = Unit::term(&rest[..end])?;
+            unit = if op == '*' { unit * term } else { unit / term }.ok_or(UnitError::TooLarge)?;
+            if end == rest.len() {
+                return Ok(unit);
+            }
+            op = rest.as_bytes()[end] as char;
+            rest = &rest[end + 1..];
+        }
+    }
 }
 
 impl Mul for Unit {
@@ -411,21 +433,8 @@ pub fn reduce(a: u128, b: u128) -> (u128, u128) {
 mod tests {
     use super::*;
 
-    /// A unit as a type writes it, `*` and `/` read left to right.
     fn unit(text: &str) -> Unit {
-        let mut unit = Unit::NONE;
-        let mut op = '*';
-        let mut rest = text;
-        loop {
-            let end = rest.find(['*', '/']).unwrap_or(rest.len());
-            let term = Unit::term(&rest[..end]).unwrap();
-            unit = if op == '*' { unit * term } else { unit / term }.unwrap();
-            if end == rest.len() {
-                return unit;
-            }
-            op = rest.as_bytes()[end] as char;
-            rest = &rest[end + 1..];
-        }
+        Unit::parse(text).unwrap()
     }
 
     #[test]

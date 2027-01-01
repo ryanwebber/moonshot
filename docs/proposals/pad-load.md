@@ -1,6 +1,6 @@
 # Proposal: pad load — words the ground loads
 
-Status: **implemented (1 Jan 2027)**: pieces 1 and 2 are on toolchain; piece 3 is gap 9's. Approved by the toolchain coordinator's review (m_dtb66owy08), step 10c1,
+Status: **implemented (1 Jan 2027)**: all three pieces are on toolchain (piece 3 is `moonshot scenario`, 10d2). Approved by the toolchain coordinator's review (m_dtb66owy08), step 10c1,
 with its five points folded in. It closes gap 4 of docs/nassp.md: REFSMMAT, the LM state vector,
 the landing site and TLAND come from the scenario, not from the rope, and survive every restart
 and fresh start.
@@ -182,5 +182,5 @@ would be a writer in the program, a DSKY load or an uplink job, under the one-wr
    read zeros: allowed until piece 2.
 2. **Harness** (1-2 h): patch 0024 `poke`, the `pad:` header, loading after start and `reset`,
    the missing-line error, examples/pad_load.moon (in examples/README.md) and a restart program.
-3. **Generator** (gap 9): reads `report --json`'s `pad` and writes the `EMEM` lines, converting
+3. **Generator** (gap 9, `moonshot scenario`, docs/nassp.md 4): reads the report's `pad` and writes the `EMEM` lines, converting
    from Luminary's words in the same scenario.

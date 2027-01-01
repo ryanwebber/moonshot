@@ -43,6 +43,11 @@ pub const TOOLS_DIR_ENV: &str = "MOONSHOT_AGC_TOOLS";
 /// Where `scripts/install-agc-tools.sh` puts the binaries, relative to the repository root.
 const REPO_TOOLS_DIR: &str = ".agc-tools/bin";
 
+/// Environment variable naming the yaYUL listing of Luminary099.
+pub const LUMINARY_ENV: &str = "MOONSHOT_LUMINARY";
+/// The listing's name beside the tools.
+const LUMINARY_LISTING: &str = "Luminary099.lst";
+
 #[derive(Debug, Clone)]
 pub struct Toolchain {
     pub yayul: PathBuf,
@@ -56,6 +61,13 @@ impl Toolchain {
         let yayul = locate_tool("yaYUL", YAYUL_ENV)?;
         let yaagc = locate_tool("yaAGC", YAAGC_ENV)?;
         Ok(Self { yayul, yaagc })
+    }
+
+    /// Finds the yaYUL listing of Luminary099 that `moonshot scenario` reads symbols from, as
+    /// the tools are found, through `MOONSHOT_LUMINARY` first: `scripts/install-agc-tools.sh`
+    /// assembles it beside them.
+    pub fn luminary_listing() -> anyhow::Result<PathBuf> {
+        locate_tool(LUMINARY_LISTING, LUMINARY_ENV)
     }
 
     /// Assembles `source` with yaYUL in `dir`, producing a rope. The runtime is linked into `dir`

@@ -3,6 +3,10 @@
 // it be, and so do restarts. `moonshot report` lists each one's address, E-bank, scale and
 // unit, what the ground needs to load it, and a test loads each with a `// pad:` line, a value
 // as a `var`'s first value would be written.
+// `moonshot scenario` writes it into a NASSP scenario from Luminary099's words (docs/nassp.md, 4):
+//   moonshot scenario examples/pad_load.moon --from LUMINARY.scn -o MOONSHOT.scn --pad REFSMMAT=refsmmat
+//     --pad nav.position=lm.position --pad nav.velocity=lm.velocity --pad nav.at=lm.time
+//     --pad site=site --pad TLAND=tland
 // pad: REFSMMAT = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]
 // pad: nav = NavState { position: [0.0m, 0.0m, 1_737_550.0m], velocity: [0.0m/s, 0.0m/s, -1.0m/s], at: 0cs }
 // pad: site = [0.0m, 0.0m, 1_737_400.0m]

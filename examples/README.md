@@ -26,7 +26,8 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
 - [records.moon](records.moon): records, nested, copied and written a field at a time.
 - [pad_load.moon](pad_load.moon): `pad var`, the words the ground loads (REFSMMAT, the state
   vector, the landing site and TLAND), which no fresh start or restart touches; where the build
-  report puts them; and the `// pad:` test header that loads them.
+  report puts them; and the `// pad:` test header that loads them. `moonshot scenario` loads it
+  from a NASSP scenario flown with Luminary099 (docs/nassp.md, 4).
 - [enums_and_option.moon](enums_and_option.moon): `enum`, `Option` and `match`.
 - [vectors.moon](vectors.moon): `vec` arithmetic, components, literals, `dot`, `cross`, `abs` and `unit`, on `vec<sp>` and `vec<dp>`.
 - [matrices.moon](matrices.moon): `mat`, its rows and elements, literals, `transpose`, and turning a vector with `m * v` and `transpose(m) * v`.

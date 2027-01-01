@@ -2,6 +2,8 @@
 # Builds yaYUL (assembler) and yaAGC (emulator) from the pinned Virtual AGC source into
 # .agc-tools/bin, where the moonshot test harness and `moonshot run` look for them.
 # yaAGC gets the patches in scripts/yaagc-patches/ (see docs/architecture.md, 11.4).
+# It also keeps a listing of Luminary099, assembled from the same source, whose symbol table
+# `moonshot scenario` reads (docs/nassp.md, 4).
 #
 # Usage: scripts/install-agc-tools.sh [--force] [DEST]
 #   DEST defaults to <repo>/.agc-tools. Needs curl, tar, patch, make and a C compiler.
@@ -30,9 +32,10 @@ sha256() {
 
 # The stamp names the commit and the patches, so changing either rebuilds.
 patches=$(ls "$repo"/scripts/yaagc-patches/*.patch)
-version="$VIRTUALAGC_COMMIT patches $(cat $patches | sha256)"
+version="$VIRTUALAGC_COMMIT patches $(cat $patches | sha256) luminary099"
 
 if [ "$force" = no ] && [ -x "$dest/bin/yaYUL" ] && [ -x "$dest/bin/yaAGC" ] \
+    && [ -f "$dest/bin/Luminary099.lst" ] \
     && [ "$(cat "$stamp" 2>/dev/null)" = "$version" ]; then
     echo "yaYUL and yaAGC are up to date in $dest/bin"
     exit 0
@@ -73,5 +76,12 @@ fi
 # overwriting one in place gets the new one killed (SIGKILL) the first time it runs.
 rm -f "$dest/bin/yaYUL" "$dest/bin/yaAGC"
 cp "$src/yaYUL/yaYUL" "$src/yaAGC/yaAGC" "$dest/bin/"
+
+# yaYUL writes the listing to stdout, and the rope beside MAIN.agc.
+echo "Assembling Luminary099 for its symbol table"
+if ! (cd "$src/Luminary099" && "$dest/bin/yaYUL" MAIN.agc > "$dest/bin/Luminary099.lst"); then
+    echo "yaYUL failed on Luminary099; listing in $dest/bin/Luminary099.lst" >&2
+    exit 1
+fi
 echo "$version" > "$stamp"
-echo "Installed yaYUL and yaAGC into $dest/bin"
+echo "Installed yaYUL, yaAGC and Luminary099.lst into $dest/bin"
