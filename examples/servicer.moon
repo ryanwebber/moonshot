@@ -24,7 +24,7 @@
 // PDI: 1200 ft (366 m) too high and sinking 3 m/s that the LM isn't. FLY burns the engine for a
 // minute (10 000 N, 13 000 N from 30 s); the world's PIPAs have the errors the pad says, and its
 // Moon is round. The radar's readings bring the estimate to the world: at the pass at 60 s it is
-// within 15 m and 0.4 m/s of it (it was 11 m and 0.30 m/s; the altitude within 4 m, the rest
+// within 15 m and 0.4 m/s of it (it was 11 m and 0.26 m/s; the altitude within 5 m, the rest
 // downrange, which the radar doesn't measure, from the velocity's error before the velocity
 // came in). Without the radar it is 366 m and 3 m/s off.
 
@@ -92,16 +92,33 @@ var nav: Nav = Nav {
 type Was = { v: Velocity, at: time };
 var was: Was = Was { v: [0.0m/s, 0.0m/s, 0.0m/s], at: 0cs };
 
-// Average-G: `nav` over `dt`, with the velocity change `dv` the PIPAs sensed, to the counts
-// `pipas` at `at`.
-sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) -> Nav {
+// Working memory: SERVICER's job must fit a switched erasable bank (256 words), and a sub's
+// words stack on those of every body that calls it, so the navigation is split into siblings
+// that each write `nav` and return, not one chain of big subs passing records up.
+
+// Average-G, first half: `nav` over `dt`, with the velocity change `dv` the PIPAs sensed, to the
+// counts `pipas` at `at`, with the gravity at the old position only. `settle` adds the new one.
+sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) {
     // A dp over a number is DV's sp quotient, so halve the time instead.
     let n = nav;
     let half: Step = dt / 2;
-    let r = (n.r + (n.v + dv * 0.5 + n.g * half) * dt) as Position;
-    let g = gravity(r: r);
-    let v = (n.v + dv + (n.g + g) * half) as Velocity;
-    return Nav { r: r, v: v, g: g, pipas: pipas, at: at };
+    nav = Nav {
+        r: (n.r + (n.v + dv * 0.5 + n.g * half) * dt) as Position,
+        v: (n.v + dv + n.g * half) as Velocity,
+        g: n.g, pipas: pipas, at: at,
+    };
+}
+
+// Average-G, second half: the gravity at the new position, and `half` a pass of it.
+sub settle(half: Step) {
+    let n = nav;
+    let g = gravity(r: n.r);
+    nav = Nav { r: n.r, v: (n.v + g * half) as Velocity, g: g, pipas: n.pipas, at: n.at };
+}
+
+sub integrate(dv: Velocity, dt: Step, pipas: vec<int>, at: time) {
+    advance(dv: dv, dt: dt, pipas: pipas, at: at);
+    settle(half: dt / 2);
 }
 
 // READACCS: the PIPAs' velocity change since `nav`, compensated, and the time it took.
@@ -120,25 +137,29 @@ sub sensed() -> Sensed {
     return Sensed { dv: dv, dt: dt, pipas: [p.x, p.y, p.z], at: p.at };
 }
 
-// CALCRVG: integrate `nav` up to the PIPAs. The reading is a sub of its own, so its words
-// overlay the integration's.
+// CALCRVG: integrate `nav` up to the PIPAs.
 sub navigate() {
     let s = sensed();
-    nav = advance(dv: s.dv, dt: s.dt, pipas: s.pipas, at: s.at);
+    integrate(dv: s.dv, dt: s.dt, pipas: s.pipas, at: s.at);
 }
 
 // Coasting: gravity alone, from `nav` to `to`.
 sub coast(to: time) {
-    let zero: Velocity = [0.0m/s, 0.0m/s, 0.0m/s];
     let n = nav;
-    nav = advance(dv: zero, dt: elapsed(from: n.at, to: to), pipas: n.pipas, at: to);
+    integrate(dv: [0.0m/s, 0.0m/s, 0.0m/s], dt: elapsed(from: n.at, to: to), pipas: n.pipas, at: to);
 }
 
-// The pad load's state vector, in stable-member axes, with the PIPAs' counts now.
-sub loaded() -> Nav {
-    let r = (REFSMMAT * sv.position) as Position;
+// The pad load's state vector, in stable-member axes, with the PIPAs' counts now, and the
+// gravity there.
+sub pad_loaded() {
+    let m = REFSMMAT;
+    let s = sv;
     let p = $pipa::read();
-    return Nav { r: r, v: (REFSMMAT * sv.velocity) as Velocity, g: gravity(r: r), pipas: [p.x, p.y, p.z], at: sv.at };
+    nav = Nav {
+        r: (m * s.position) as Position, v: (m * s.velocity) as Velocity, g: [0.0m/s2, 0.0m/s2, 0.0m/s2],
+        pipas: [p.x, p.y, p.z], at: s.at,
+    };
+    settle(half: 0.0s);
 }
 
 // ── Landing radar incorporation ─────────────────────────────────────────────
@@ -204,69 +225,105 @@ var velocity_in: Option<$lr::Velocity> = None;
 var range_heard: time = 0cs;
 var velocity_heard: time = 0cs;
 
-// POSUPDAT: a new altitude reading, against the estimate's altitude at the reading's time (`r`
-// and `v` at `at`), moves `r` along the vertical by W_H (1 − h / H_MAX) of the difference.
-// `gate`: past high gate, where Luminary first tests it.
-sub altitude_update(r: Position, v: Velocity, at: time, gate: bool) -> Position {
+// A reading turned to stable-member axes by the CDUs it was made at. A range reading is where
+// the beam meets the ground from the LM's reference, less the radar's offset down the LM's −X:
+// the altitude is its component along the vertical. A velocity reading is its beam's direction
+// and the speed along it.
+type Slant = { reach: vec<dp<B17, m>>, at: time };
+type Along = { beam: vec<dp<B2>>, speed: dp<B14, m/s>, at: time };
+
+// The range reading SERVICER hasn't taken in yet, if there's one, in stable-member axes.
+sub new_range() -> Option<Slant> {
+    var out: Option<Slant> = None;
     match range_in {
         Some(m) => {
-            if m.at <= range_heard {
-                return r;
+            if m.at > range_heard {
+                range_heard = m.at;
+                let smnb = $att::smnb(cdus: m.cdus);
+                let beam = transpose(smnb) * range_beam(antenna: m.antenna);
+                out = Some(Slant { reach: (smnb[0] * LR_BELOW - beam * (m.ft as dp<B17, m>)) as vec<dp<B17, m>>, at: m.at });
             }
-            range_heard = m.at;
-            let up = unit(r);
-            let h = abs(r) - MOON_R;
-            if h >= H_MAX {
-                return r;
-            }
-            // The estimate at the reading, back along the vertical rate.
-            let estimate = h + dot(up, v) * elapsed(from: at, to: m.at);
-            let smnb = $att::smnb(cdus: m.cdus);
-            let beam = transpose(smnb) * range_beam(antenna: m.antenna);
-            let measured = (m.ft as dp<B17, m>) * -dot(beam, up) + LR_BELOW * dot(smnb[0], up);
-            let dh = saturate((measured - estimate) as dp<B24, m>);
-            if gate and not altitude_reasonable(dh: dh, h: h) {
-                return r;
-            }
-            let w: sp<B0> = saturate((W_H - W_H * saturate((h / H_MAX) as sp<B1>)) as sp<B0>);
-            return (r + up * (dh * w)) as Position;
         }
-        None => {
-            return r;
+        None => {}
+    }
+    return out;
+}
+
+sub new_velocity() -> Option<Along> {
+    var out: Option<Along> = None;
+    match velocity_in {
+        Some(m) => {
+            if m.at > velocity_heard {
+                velocity_heard = m.at;
+                let beam = transpose($att::smnb(cdus: m.cdus)) * velocity_beam(antenna: m.antenna, beam: m.beam);
+                out = Some(Along { beam: beam, speed: m.fps as dp<B14, m/s>, at: m.at });
+            }
         }
+        None => {}
+    }
+    return out;
+}
+
+// POSUPDAT: the altitude reading `m`, against the estimate's altitude at the reading's time (`r`
+// and `v` at `at`), moves `r` along the vertical by W_H (1 − h / H_MAX) of the difference.
+// `gate`: past high gate, where Luminary first tests it.
+sub altitude_update(m: Slant, r: Position, v: Velocity, at: time, gate: bool) -> Position {
+    let up = unit(r);
+    let h = abs(r) - MOON_R;
+    if h >= H_MAX {
+        return r;
+    }
+    // The estimate at the reading, back along the vertical rate.
+    let estimate = h + dot(up, v) * elapsed(from: at, to: m.at);
+    let dh = saturate((dot(m.reach, up) - estimate) as dp<B24, m>);
+    if gate and not altitude_reasonable(dh: dh, h: h) {
+        return r;
+    }
+    let w: sp<B0> = saturate((W_H - W_H * saturate((h / H_MAX) as sp<B1>)) as sp<B0>);
+    return (r + up * (dh * w)) as Position;
+}
+
+// VELUPDAT: the velocity reading `m` along its beam, against the estimate's along it at the
+// reading's time (`v` at `at`, and `was`, the pass before's, in a line), moves `v` along the
+// beam by the weight: W_VF below V_F, W_V (1 − |v| / V_MAX) up to V_MAX, none above it.
+sub velocity_update(m: Along, v: Velocity, at: time) -> Velocity {
+    let before = was;
+    let now = dot(m.beam, v);
+    let earlier = dot(m.beam, before.v);
+    // The reading is at most 3 s old, a pass 2 s long.
+    let back: sp<B2> = saturate(elapsed(from: at, to: m.at) / elapsed(from: before.at, to: at));
+    let estimate = now + (now - earlier) * back;
+    let dv = saturate((m.speed - estimate) as dp<B15, m/s>);
+    let speed = abs(v);
+    if not velocity_reasonable(dv: dv, speed: speed) or speed >= V_MAX {
+        return v;
+    }
+    var w: sp<B0> = W_VF;
+    if speed >= V_F {
+        w = saturate((W_V - W_V * saturate((speed / V_MAX) as sp<B1>)) as sp<B0>);
+    }
+    return (v + m.beam * (dv * w)) as Velocity;
+}
+
+// `nav` with the LR's new readings in. `pass` turns each to stable-member axes, in a sub beside
+// these, not under them, so the attitude matrix's words and the update's overlay.
+sub correct_altitude(reading: Option<Slant>, gate: bool) {
+    match reading {
+        Some(m) => {
+            let n = nav;
+            nav = Nav { r: altitude_update(m: m, r: n.r, v: n.v, at: n.at, gate: gate), v: n.v, g: n.g, pipas: n.pipas, at: n.at };
+        }
+        None => {}
     }
 }
 
-// VELUPDAT: a new velocity reading along its beam, against the estimate's along it at the
-// reading's time (`v` at `at`, and `was`, the pass before's, in a line), moves `v` along the
-// beam by the weight: W_VF below V_F, W_V (1 − |v| / V_MAX) up to V_MAX, none above it.
-sub velocity_update(v: Velocity, at: time) -> Velocity {
-    match velocity_in {
+sub correct_velocity(reading: Option<Along>) {
+    match reading {
         Some(m) => {
-            if m.at <= velocity_heard {
-                return v;
-            }
-            velocity_heard = m.at;
-            let beam = transpose($att::smnb(cdus: m.cdus)) * velocity_beam(antenna: m.antenna, beam: m.beam);
-            let now = dot(beam, v);
-            let earlier = dot(beam, was.v);
-            // The reading is at most 3 s old, a pass 2 s long.
-            let back: sp<B2> = saturate(elapsed(from: at, to: m.at) / elapsed(from: was.at, to: at));
-            let estimate = now + (now - earlier) * back;
-            let dv = saturate(((m.fps as dp<B14, m/s>) - estimate) as dp<B15, m/s>);
-            let speed = abs(v);
-            if not velocity_reasonable(dv: dv, speed: speed) or speed >= V_MAX {
-                return v;
-            }
-            var w: sp<B0> = W_VF;
-            if speed >= V_F {
-                w = saturate((W_V - W_V * saturate((speed / V_MAX) as sp<B1>)) as sp<B0>);
-            }
-            return (v + beam * (dv * w)) as Velocity;
+            let n = nav;
+            nav = Nav { r: n.r, v: velocity_update(m: m, v: n.v, at: n.at), g: n.g, pipas: n.pipas, at: n.at };
         }
-        None => {
-            return v;
-        }
+        None => {}
     }
 }
 
@@ -275,7 +332,7 @@ const HIGH_GATE: time = 3_000cs;            // for the test: past it, the altitu
 job SERVICER (priority: 20, period: 200cs) {
     // The pad load, coasted to the first PIPA reading.
     state start () {
-        nav = loaded();
+        pad_loaded();
         let now = $clock::now();
         coast(to: now);
         goto wait_until(time: now + 200cs) then goto pass(due: now + 200cs);
@@ -287,20 +344,13 @@ job SERVICER (priority: 20, period: 200cs) {
 // less than 0.0002 m/s2 off for the ~100 m a first update moves it.
 state pass (due: time) {
     navigate();
-    correct(gate: due >= HIGH_GATE);
+    correct_altitude(reading: new_range(), gate: due >= HIGH_GATE);
+    correct_velocity(reading: new_velocity());
     if due >= 6_000cs {
         goto report;
     }
     goto wait_until(time: due + 200cs) then goto pass(due: due + 200cs);
 }
-
-// `nav` with the LR's new readings in.
-sub correct(gate: bool) {
-    let n = nav;
-    let r = altitude_update(r: n.r, v: n.v, at: n.at, gate: gate);
-    nav = Nav { r: r, v: velocity_update(v: n.v, at: n.at), g: n.g, pipas: n.pipas, at: n.at };
-}
-
 // LRHJOB and LRVJOB: each second, the reading asked for the second before, and a request for
 // the next: the range, then a velocity beam, X, Y and Z in turn, so a range and one velocity each
 // 2 s pass, as Luminary reads them. A reading lands about 9 cs after its request; one wake a

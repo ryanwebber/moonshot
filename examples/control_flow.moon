@@ -21,7 +21,7 @@
 //         state MAIN.start, dispatched         403 mct (4.72 ms)  dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
 //       job DSKY
 //         state DSKY.start, dispatched        1271 mct (14.9 ms)  dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29
-//         state DSKY.show, dispatched         3643 mct (42.7 ms)  dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 6 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+//         state DSKY.show, dispatched         3644 mct (42.7 ms)  dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
 //         state DSKY.answer, dispatched        544 mct (6.38 ms)  dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
 //         state change_program, dispatched     450 mct (5.27 ms)  dispatch 260 + 12 + OPERERR 90 + 5 + ENDOFJOB 83
 //       sub isqrt                             4326 mct (50.7 ms)  18 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 251 + 14 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
@@ -31,7 +31,7 @@
 //       sub $dsky::standard                    198 mct (2.32 ms)  13 + PINSTD 164 + 21
 //       sub $dsky::oper_err                    104 mct (1.22 ms)  9 + OPERERR 90 + 5
 //       sub $pinball::next                     839 mct (9.83 ms)  13 + PINJKEY 800 + 26
-//       sub $pinball::show                    3019 mct (35.4 ms)  14 + PINSHOW 3000 + 5
+//       sub $pinball::show                    3020 mct (35.4 ms)  14 + PINSHOW 3000 + 6
 //       sub noun                               215 mct (2.52 ms)  17 + PINSTD 164 + 34
 //       sub load                                12 mct (0.141 ms)  12
 //       sub verb                                12 mct (0.141 ms)  12

@@ -1197,11 +1197,14 @@ fn lower_body(
             dispatched.extend(blocks.iter().filter(|t| sites.len() > 1 || !sites.contains(t)));
         }
     }
-    let order: Vec<BlockId> = body
+    let mut order: Vec<BlockId> = body
         .blocks
         .ids()
         .filter(|&b| facts.live(id, b) && !dispatched.contains(&b))
         .collect();
+    if body.kind == BodyKind::Sub {
+        order = forward(body, order);
+    }
     for (i, &block) in order.iter().enumerate() {
         let next = order.get(i + 1).copied();
         l.block = block;
@@ -1259,6 +1262,42 @@ fn lower_body(
     l.items
         .retain(|item| !matches!(item, Item::Label(label @ Label::Block(..)) if !used.contains(label)));
     (l.items, l.scratch)
+}
+
+/// `order`, the blocks to lower, put so that every jump goes forward if the sub has no loop: a
+/// block after all those that jump to it, the lowest-numbered first, so an order that is already
+/// forward stays as it is. Only then can the overlay share a sub's locals by where their uses
+/// fall (rule 1b); `if not a or b` numbers a block before one that jumps to it. A sub with a loop
+/// keeps `order`.
+fn forward(body: &Body, order: Vec<BlockId>) -> Vec<BlockId> {
+    let lowered: HashSet<BlockId> = order.iter().copied().collect();
+    let mut preds: HashMap<BlockId, usize> = order.iter().map(|&b| (b, 0)).collect();
+    for &b in &order {
+        for s in body.blocks[b].term.successors() {
+            if let Some(n) = preds.get_mut(&s) {
+                *n += 1;
+            }
+        }
+    }
+    let mut ready: BTreeSet<BlockId> = order.iter().copied().filter(|b| preds[b] == 0).collect();
+    let mut sorted = Vec::with_capacity(order.len());
+    while let Some(b) = ready.pop_first() {
+        sorted.push(b);
+        for s in body.blocks[b].term.successors() {
+            if lowered.contains(&s) {
+                let n = preds.get_mut(&s).expect("every lowered block has a count");
+                *n -= 1;
+                if *n == 0 {
+                    ready.insert(s);
+                }
+            }
+        }
+    }
+    if sorted.len() == order.len() && sorted.first() == order.first() {
+        sorted
+    } else {
+        order
+    }
 }
 
 /// `operand`, `word` words further on: the other word of a `dp`.

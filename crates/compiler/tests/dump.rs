@@ -1761,13 +1761,13 @@ fn lir() {
                 EXTEND BZF i7.bb3
                 CA i7.s1
                 TC PINSHOW
-              i7.bb2:
-                EXTEND QXCH i7.ra
-                RETURN
+                TCF i7.bb2
               i7.bb3:
                 CA i7.s1
                 TC PINNOSHW
-                TCF i7.bb2
+              i7.bb2:
+                EXTEND QXCH i7.ra
+                RETURN
             i8: state DSKY.start  // body46, row 2, frame: 2 words, every instruction once: 74 MCT
               i8:
                 CCS NEWJOB
@@ -2568,25 +2568,25 @@ fn assembly() {
             		# if found {
             		CAE	FRAMES +0
             		EXTEND
-            		BZF	L0000004
+            		BZF	L0000003
             		# @asm(effect: repeatable) CA (zero);
             		CA	FRAMES +3
             		# @asm(effect: repeatable) TC PINSHOW;
             M0000018	EQUALS
             		TC	PINSHOW
-            		# }
+            		# } else {
             M0000019	EQUALS
-            L0000003	EXTEND
-            		QXCH	FRAMES +1
-            		RETURN
+            		TCF	L0000004
             		# @asm(effect: repeatable) CA (zero);
-            L0000004	CA	FRAMES +3
+            L0000003	CA	FRAMES +3
             		# @asm(effect: repeatable) TC PINNOSHW;
             M000001A	EQUALS
             		TC	PINNOSHW
             		# }
             M000001B	EQUALS
-            		TCF	L0000003
+            L0000004	EXTEND
+            		QXCH	FRAMES +1
+            		RETURN
 
             # SUB load (<stdlib>/dsky_hooks.moon:8:5)
             		# sub load(number: $dsky::NounNumber) -> bool {

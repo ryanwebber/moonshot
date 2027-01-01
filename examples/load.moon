@@ -30,12 +30,12 @@
 //     Load (worst case, of the CPU):
 //       P00: 30.6% of its load_limit 100%
 //         MAIN        job    2163 mct a start                                                              0.0%
-//         DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4749 a round each 96 cs     19.9%
+//         DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4750 a round each 96 cs     19.9%
 //         interrupts         T4RUPT, T5RUPT, counters                                                     10.8%
 //         at interrupt level: 10.8%, busy period 1444 mct
 //       P1: 49.5% of its load_limit 80%
 //         MAIN        job    2163 mct a start                                                              0.0%
-//         DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4749 a round each 96 cs     19.9%
+//         DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4750 a round each 96 cs     19.9%
 //         STEER       job    860 mct a start, 1466 mct a wake, every 50 cs                                 5.1%
 //         SAMPLE      task   658 mct every 20 cs                                                           3.9%
 //         interrupts         T4RUPT, T5RUPT, counters                                                     10.8%
@@ -43,11 +43,11 @@
 //         at interrupt level: 15.2%, busy period 4156 mct
 //       responses: blocking 1038 mct
 //         SAMPLE  run         3887 mct  within every 20 cs  TASKNEXT k=1
-//         MAIN    start      29250 mct
-//         STEER   start      29472 mct  within deadline 50 cs
-//         STEER   wake       28763 mct  within deadline 50 cs
+//         MAIN    start      29252 mct
+//         STEER   start      29473 mct  within deadline 50 cs
+//         STEER   wake       28764 mct  within deadline 50 cs
 //       rupt lock: longest stretch 922 mct of 2464, longest interrupt 1150 mct of 11861
-//       night watchman: longest run 7937 mct of 54527 (DSKY)
+//       night watchman: longest run 7938 mct of 54527 (DSKY)
 //
 // STEER passes on its third wake, once `SAMPLE` has run at least twice.
 // expect: TESTW0 = 3

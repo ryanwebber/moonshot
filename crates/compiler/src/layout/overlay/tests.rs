@@ -441,6 +441,34 @@ sub f(r: vec<dp<B24, m>>) -> vec<dp<B1, m/s2>> {
     assert!(c.overlay_errors().is_empty(), "{:?}", c.overlay_errors());
 }
 
+/// `not a or b` numbers a block before one that jumps to it; lowering puts the blocks of a sub
+/// without a loop in an order where every jump goes forward, so its temporaries still share.
+#[test]
+fn a_sub_s_temporaries_share_after_an_or() {
+    let c = compiled(
+        "
+state main () {
+    $tests::set_raw(slot: 0, value: f(n: 3));
+    done;
+}
+
+sub f(n: int) -> int {
+    let a: int = wrap(n + 1);
+    $tests::set_raw(slot: 1, value: a);
+    if not (n > 2) or a > 9 {
+        return 0;
+    }
+    let b: int = wrap(n + 2);
+    return b;
+}
+",
+        None,
+    );
+    let frame = c.lir().unwrap().instances[instance(&c, "f")].frame.words();
+    assert!(words(&c, "f").len() < frame as usize, "f's {frame} words share none");
+    assert!(c.overlay_errors().is_empty(), "{:?}", c.overlay_errors());
+}
+
 #[test]
 fn a_sub_with_a_loop_keeps_its_temporaries_apart() {
     let c = compiled(
