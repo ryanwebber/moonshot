@@ -593,8 +593,8 @@ fn report_sections(report: &str) -> Vec<String> {
 }
 
 /// A run on a pooled yaAGC, one `reset` after a run of the same rope, is the run a fresh yaAGC
-/// makes: the same values, the same cycle at EXIT and the same I/O. examples/p66 runs jobs, periodic tasks,
-/// waits and a program select against a simulated LM, so a reset that left any timer, counter or
+/// makes: the same values, the same cycle at EXIT and the same I/O. examples/p66 runs jobs,
+/// waits and a program select in the harness's world, so a reset that left any timer, counter or
 /// interrupt behind would show as a different descent.
 #[test]
 fn a_pooled_yaagc_runs_a_program_as_a_fresh_one() {

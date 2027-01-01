@@ -88,4 +88,5 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   ROD click in ATT HOLD, and every second the job moves the commanded rate by the clicks,
   navigates from the PIPA, and commands the throttle, all through the stdlib's `$lm`, `$pipa`
   and `$dps::set_thrust`; noun 60 is a `var` with a writer in each program, since they never
-  run together; flown against a simulated LM, with the crew's switches as `// input:` lines.
+  run together; flown in the harness's world, outside the rope, with the crew's switches as
+  `// input:` lines and the LM's true rate and altitude checked by `// expect-world:`.

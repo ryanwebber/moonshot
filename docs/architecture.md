@@ -923,7 +923,7 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   to the I/O log. `world` counts PIPAX-Z that many PINCs or MINCs at once and answers
   with what drained since the last one and channels 11 and 30. `reset` turns the drain off,
   which is where a run starts: the drain is on only in a run with a world, so the programs that
-  stand in for the world themselves (p66's PLANT) still read THRUST. `tests/agc/thrust.agc`
+  read THRUST back themselves (restart::throttle, abort_safe, ex16_5) still can. `tests/agc/thrust.agc`
   writes THRUST before and after it sets THRUST DRIVE, and the tests run it with and without a
   world.
 - `0026-at-cycle.patch`: `at-cycle N gojam` and `at-cycle N inject CHANNEL VALUE` queue the

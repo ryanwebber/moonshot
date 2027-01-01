@@ -1,24 +1,25 @@
-// P66 alone across restarts: examples/p66.moon's ROD, selected as P66 (Luminary's RODFLAG), with
-// the PIPA and the ROD switch stubbed as functions of the pass instead of a world that runs on
-// the clock, so a restart that makes a pass late doesn't change what it reads. ROD's state is in
-// its parameters: a restart anywhere in a pass reruns it from the same navigation, clicks seen
-// and mass, so every run ends with the values below, the switch's clicks counted once and each
-// pass's propellant burnt once. Passes are 1 cs apart; the stub calls each one 1 s of flight.
-// The throttle is $dps::set_thrust: each pass commands it, and since yaAGC drains THRUST
-// only in a world, the counter ends holding the last command, sent once. The slots are the commanded rate,
-// navigation's rate in cm/s and altitude in metres, the throttle counter in pulses and the mass
-// in kg.
-// expect: TESTW0 = -156
-// expect: TESTW1 = -134
-// expect: TESTW2 = 117
-// expect: TESTW3 = 932
-// expect: TESTW4 = 7494
+// P66 alone across restarts, in the harness's world: examples/p66.moon's ROD, selected as P66
+// (Luminary's RODFLAG), with the LM 120 m up descending at 1 m/s, the real PIPA and ROD switch,
+// and the throttle draining into the world's engine as NASSP's does. Three passes, at ROD's start
+// and at 20 and 40 cs of AGC time, and the run ends at 55 cs; the crew clicks the switch down at
+// 7 cs and 27 cs. ROD's state is in its parameters: a restart anywhere in a pass reruns it from
+// the same navigation, clicks seen and mass, reading the PIPA afresh, so `finish` finds each click
+// counted at most once and the commanded rate moved 1 ft/s for each, and the `expect-world:` line
+// holds. At most once: a GOJAM between a click and MARKRUPT's ADS RODCOUNT loses it, as on the
+// AGC, whose restart drops an interrupt waiting or in service (a window of a few ms here, at
+// 7 cs). The slots are the commanded rate and navigation's rate in cm/s, and navigation's
+// altitude in metres.
+// world: altitude 120m, velocity -1 0 0 m/s, mass 7500kg
+// expect-world: rate -1.27 .. -1.05 m/s, altitude 119.1 .. 119.6 m
+// input: 7cs 16 00100
+// input: 12cs 16 00000
+// input: 27cs 16 00100
+// input: 32cs 16 00000
 // restart-at: ROD.start.body, hit 1
 // restart-at: ROD::rodcomp.body, hit 2
 // restart-at: ROD::rodcomp.save, hit 2, after 6 cycles
-// restart-at: ROD::rodcomp.then.elapsed.body, hit 1
+// restart-at: ROD::rodcomp.then.reached.body, hit 1
 // restart-at: $program::select.save, hit 1, after 6 cycles
-// expect-timing: E1006
 
 type Rate     = sp<B9, m/s>;
 type Vel      = dp<B9, m/s>;
@@ -27,7 +28,6 @@ type Accel    = sp<B4, m/s2>;
 type Thrust   = sp<B16, N> in 4_500.0N .. 27_000.0N;
 type Mass     = sp<B15, kg>;
 type Cmd      = Rate in -10.0m/s .. 3.0m/s;
-type Frac     = sp<B0>;
 type Step     = sp<B2, s>;
 type Pass     = int in 0 .. 2;
 
@@ -38,65 +38,52 @@ const LAG_TAU:  sp<B0>      = 0.25;
 const LUNAR_G:  Accel       = ~1.62m/s2;
 const VE:       sp<B12, m/s> = 3_050.0m/s;
 const LM_MASS:  Mass        = 7_500.0kg;
-const COS_TILT: Frac        = ~0.96;
-const STEP_DT:  sp<B0, s>   = ~0.1s;
 
-type Pipa = { pulses: int, step: int };
-type Nav = { h: Altitude, hdot: Vel, pipa: Pipa };
+type Nav = { h: Altitude, hdot: Vel, pulses: int, at: time };
 
-// The stubs: the PIPA counts 150 pulses a pass (1.5 m/s along the thrust axis in 10 steps), and
-// the crew clicks the switch down once before the first pass and once before the second.
-sub pipa_at(pass: Pass) -> Pipa {
-    return Pipa { pulses: (150 * pass) as int, step: (10 * pass) as int };
+sub elapsed(from: time, to: time) -> Step {
+    return saturate(wrap(to - from) as Step);
 }
 
-sub clicks_at(pass: Pass) -> int {
-    if pass >= 2 {
-        return -2;
-    }
-    return -1;
-}
-
-sub elapsed(from: Pipa, to: Pipa) -> Step {
-    return saturate((STEP_DT * wrap(to.step - from.step)) as Step);
-}
-
-sub integrate(nav: Nav, p: Pipa) -> Nav {
-    let dv = KPIP * wrap(p.pulses - nav.pipa.pulses);
-    let dt = elapsed(from: nav.pipa, to: p);
-    let hdot = saturate(nav.hdot + dv * COS_TILT - LUNAR_G * dt);
+sub integrate(nav: Nav) -> Nav {
+    let p = $pipa::read();
+    let dv = KPIP * wrap(p.x - nav.pulses);
+    let dt = elapsed(from: nav.at, to: p.at);
+    let hdot = saturate(nav.hdot + dv - LUNAR_G * dt);
     return Nav {
-        h:    saturate(nav.h + saturate((nav.hdot + hdot) / 2) * dt),
-        hdot: hdot,
-        pipa: p,
+        h:      saturate(nav.h + saturate((nav.hdot + hdot) / 2) * dt),
+        hdot:   hdot,
+        pulses: p.x,
+        at:     p.at,
     };
 }
 
-var nav: Nav = Nav { h: 0.0m, hdot: 0.0m/s, pipa: Pipa { pulses: 0, step: 0 } };   // MAIN's, as P64
 var vdg: Rate = 0.0m/s;           // ROD's
 var hdot_shown: Rate = 0.0m/s;    // ROD's: noun 60's rate
 var h_shown: Altitude = 0.0m;     // ROD's: noun 60's altitude
 
-job ROD (priority: 22) {
-    // STARTP66: hold the rate it's descending at.
+job ROD (priority: 22, period: 20cs) {
+    // STARTP66: hold the rate it's descending at, navigation as the world starts.
     state start () {
-        let n = nav;
-        goto rodcomp(nav: n, vdgvert: saturate((n.hdot as Rate) as Cmd), clicks_seen: 0,
-            mass: LM_MASS, pass: 1);
+        $dps::engine_on();
+        goto rodcomp(nav: Nav { h: 120.0m, hdot: -1.0m/s, pulses: 0, at: 0cs }, vdgvert: -1.0m/s,
+            clicks_seen: 0, mass: LM_MASS, pass: 0);
     }
 }
 
 state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, pass: Pass) {
-    let clicks = clicks_at(pass: pass);
+    let clicks = $lm::rod_clicks();
     let cmd = saturate((vdgvert + RODSCALE * wrap(clicks - clicks_seen)) as Cmd);
 
-    let n = integrate(nav: nav, p: pipa_at(pass: pass));
-    let dt = elapsed(from: nav.pipa, to: n.pipa);
+    let n = integrate(nav: nav);
+    let dt = elapsed(from: nav.at, to: n.at);
 
-    let up  = saturate(((cmd - n.hdot) * INV_TAU) as Accel) + LUNAR_G;
-    let afc = saturate((up / COS_TILT) as Accel);
-    let measured = saturate((KPIP * wrap(n.pipa.pulses - nav.pipa.pulses) / dt) as Accel);
-    let lagged = saturate((afc + (afc - measured) * LAG_TAU) as Accel);
+    let afc = saturate(((cmd - n.hdot) * INV_TAU) as Accel) + LUNAR_G;
+    var lagged: Accel = afc;
+    if pass > 0 {
+        let measured = saturate((KPIP * wrap(n.pulses - nav.pulses) / dt) as Accel);
+        lagged = saturate((afc + (afc - measured) * LAG_TAU) as Accel);
+    }
     let f = saturate((mass * lagged) as Thrust);
     $dps::set_thrust(value: f);
     let m = saturate(mass - (f / VE * dt) as Mass);
@@ -106,22 +93,27 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, pass: Pass)
     vdg = cmd;
 
     if pass == 2 {
-        goto finish(mass: m);
+        goto finish(clicks: clicks);
     }
-    goto wait(for: 1cs) then goto rodcomp(
+    goto wait_until(time: 20cs * (pass + 1)) then goto rodcomp(
         nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, pass: saturate((pass + 1) as Pass));
 }
 
-state finish (mass: Mass) {
+state finish (clicks: int) {
+    // Each click counted at most once: a GOJAM before MARKRUPT's ADS RODCOUNT loses it,
+    // as on the AGC, but nothing counts one twice, and the command moved by each click once.
+    if clicks < -2 or clicks > -1 {
+        goto $tests::fail(code: 1);
+    }
+    // The commanded rate, in cm/s, 1 m/s down and 1 ft/s more a click, in whole 1/32 m/s.
+    let cms = (vdg * 100) as int;
+    if (clicks == -2 and cms != -156) or (clicks == -1 and cms != -128) {
+        goto $tests::fail(code: 2);
+    }
     $tests::set_raw(slot: 0, value: (vdg * 100) as int);
     $tests::set_raw(slot: 1, value: (hdot_shown * 100) as int);
     $tests::set_raw(slot: 2, value: (h_shown as sp<B14, m>) as int);
-    var pulses: int = 0;
-    @asm(effect: repeatable) CA THRUST;
-    @asm(effect: repeatable) TS (pulses);
-    $tests::set_raw(slot: 3, value: pulses);
-    $tests::set_raw(slot: 4, value: (mass as sp<B15, kg>) as int);
-    goto $tests::pass;
+    goto wait_until(time: 55cs) then goto $tests::pass;
 }
 
 job SAFING (priority: 30) {
@@ -133,8 +125,6 @@ job SAFING (priority: 30) {
 program P66 (number: 66, abort: SAFE) { ROD }
 program SAFE (number: 71) { SAFING }
 
-// P64, stubbed: navigation as P66 finds it, 120 m up and descending at 1 m/s.
 state main () {
-    nav = Nav { h: 120.0m, hdot: -1.0m/s, pipa: Pipa { pulses: 0, step: 0 } };
     goto $program::select(next: P66);
 }
