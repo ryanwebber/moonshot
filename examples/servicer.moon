@@ -50,8 +50,10 @@ const MOON_R: dp<B24, m> = 1_737_400.0m;    // the world's flat ground, from the
 // gravity at the position, and the PIPA counts and time it's valid at.
 type Nav = { r: Position, v: Velocity, g: Gravity, pipas: vec<int>, at: time };
 
+// Through sp<B14, cs> first: a dp<B28, cs> times 0.01 s/cs would keep dp<B22, s>, whose last bit
+// is 1/64 s, and lose up to that every pass.
 sub elapsed(from: time, to: time) -> Step {
-    return saturate(wrap(to - from) as Step);
+    return saturate(saturate(wrap(to - from) as sp<B14, cs>) as Step);
 }
 
 // Gravity at `r`: GM / |r|^2 towards the Moon's centre.

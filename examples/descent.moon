@@ -1,0 +1,420 @@
+// P63's descent guidance, from powered descent initiation (PDI) to low gate, after Luminary099's
+// BURN_BABY_BURN and LUNAR_LANDING_GUIDANCE_EQUATIONS.agc: ignition at a tenth of the thrust, the
+// throttle-up to the fixed throttle point (FTP) 26 s later, the throttle-down once guidance asks
+// for less than the engine can throttle to, and every 4 s an attitude command to the DAP and a
+// thrust to the throttle. Noun 63 shows the altitude and its rate on the DSKY.
+//
+// The law is simpler than Luminary's quartic: an explicit one, aimed at two targets in turn. At
+// `tgo`, the time left to a target (position `rt`, velocity `vt`, about the Moon's centre), the
+// acceleration that reaches it with a linear acceleration profile is
+//
+//     a = (6 (rt - r) / tgo - 4 v - 2 vt) / tgo
+//
+// and the engine gives `a` less gravity. The braking target is high gate, 2300 m up and 8 km
+// short of the site; 20 s before it the approach target takes over, low gate, 150 m up and 600 m
+// short, 110 s later. Guidance ends 10 s before low gate, where P64 would take over. The times
+// are from ignition, not re-solved: the ignition point is chosen so that they fit.
+//
+// The throttle: 4700 N (about 11 %) for the first 26 s, then FTP, the engine's full thrust,
+// until the thrust guidance asks for falls below 26 600 N (62 %); from then it commands what
+// guidance asks for, between 4700 N and 30 352 N, and goes back to FTP if guidance asks for more
+// (Luminary's throttling range, 10 % to 65 %, and FTP above it). The mass falls by the thrust
+// over the exhaust velocity.
+//
+// The attitude: the thrust axis, body X, along the thrust direction `u`, with the outer gimbal
+// at zero. Row 0 of SMNB is [cos y cos z, sin z, -sin y cos z], so the middle gimbal is asin u_y,
+// near zero for a descent in the stable member's X-Z plane (taken as u_y itself), and the inner
+// solves sin y u_x + cos y u_z = 0: two Newton steps from the last command, which moves a fraction
+// of a degree a pass.
+//
+// Simpler than Luminary: no landing radar, no PIPA compensation, no Moon rotation (the site is
+// fixed in stable-member axes); the state vector and the site are pad loads in stable-member
+// axes; the DAP is p66's attitude hold (tests/programs/dap_hold.moon), with no trim, so the
+// test starts the gimbal through the CoG. Guidance is its own job, every 4 s rather than
+// Luminary's 2 s: beside the DAP's 10 Hz and SERVICER's 2 s, GUIDE's response can't be shown
+// within 2 s (about 3.4 s, `moonshot report`).
+//
+// This file is the flight program; descent.test.moon is its test side (docs/testing.md).
+
+type Position = vec<dp<B24, m>>;           // ±16 777 km, to 1/16 m: Luminary's lunar R
+type Velocity = vec<dp<B13, m/s>>;         // ±8192 m/s
+type Gravity  = vec<dp<B2, m/s2>>;
+type Accel    = vec<dp<B5, m/s2>>;         // guidance's acceleration, ±32 m/s2
+type Dir      = vec<dp<B1>>;               // a unit vector
+type Step     = sp<B2, s>;                 // the time between two passes
+type DeltaV   = dp<B8, m/s>;
+type Tgo      = dp<B10, s>;                // the time left to a target
+type Mass     = dp<B15, kg>;
+type Thrust   = $dps::Thrust;
+
+// The state vector the ground loads, in stable-member axes about the Moon's centre.
+type StateVector = { position: Position, velocity: Velocity, at: time };
+
+pad var sv: StateVector;
+pad var RLS: Position;                      // the landing site, in stable-member axes
+pad var LEMMASS: Mass;                      // the LM's mass at ignition
+
+const KPIP: dp<B-6, m/s> = ~0.01m/s;        // a PIPA pulse
+const MU: dp<B43, m3/s2> = ~4_902_777_900_000.0m3/s2;
+const MOON_R: dp<B24, m> = 1_737_400.0m;
+
+// ── Navigation: SERVICER's average-G, as examples/servicer.moon's, without its compensation ──
+
+type Nav = { r: Position, v: Velocity, g: Gravity, pipas: vec<int>, at: time };
+
+// Through sp<B14, cs> first: a dp<B28, cs> times 0.01 s/cs would keep dp<B22, s>, whose last bit
+// is 1/64 s, and lose up to that every pass.
+sub elapsed(from: time, to: time) -> Step {
+    return saturate(saturate(wrap(to - from) as sp<B14, cs>) as Step);
+}
+
+sub gravity(r: Position) -> Gravity {
+    let d = abs(r);
+    let gm: dp<B22, m2/s2> = MU / d;
+    let g: dp<B2, m/s2> = gm / d;
+    return -((unit(r) * g) as Gravity);
+}
+
+// The pulses a PIPA counted from `before` to `now`, across the counter's overflow.
+sub counted(now: int, before: int) -> int {
+    let d = wrap(now - before);
+    if d > 8191 {
+        return d - 16383 - 1;
+    } else if d < -8191 {
+        return d + 16383 + 1;
+    }
+    return d;
+}
+
+var nav: Nav = Nav {
+    r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s], g: [0.0m/s2, 0.0m/s2, 0.0m/s2],
+    pipas: [0, 0, 0], at: 0cs,
+};
+
+sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) -> Nav {
+    let n = nav;
+    let half: Step = dt / 2;
+    let r = (n.r + (n.v + dv * 0.5 + n.g * half) * dt) as Position;
+    let g = gravity(r: r);
+    let v = (n.v + dv + (n.g + g) * half) as Velocity;
+    return Nav { r: r, v: v, g: g, pipas: pipas, at: at };
+}
+
+sub navigate() {
+    let n = nav;
+    let p = $pipa::read();
+    let dv: Velocity = [
+        (KPIP * counted(now: p.x, before: n.pipas[0])) as DeltaV,
+        (KPIP * counted(now: p.y, before: n.pipas[1])) as DeltaV,
+        (KPIP * counted(now: p.z, before: n.pipas[2])) as DeltaV,
+    ];
+    nav = advance(dv: dv, dt: elapsed(from: n.at, to: p.at), pipas: [p.x, p.y, p.z], at: p.at);
+}
+
+sub loaded() -> Nav {
+    let r = sv.position;
+    let p = $pipa::read();
+    return Nav { r: r, v: sv.velocity, g: gravity(r: r), pipas: [p.x, p.y, p.z], at: sv.at };
+}
+
+// Noun 63's altitude above the sphere and its rate: SERVICER's to write.
+type N63 = { hdot: dp<B14, m/s>, h: dp<B24, m> };
+var n63: N63 = N63 { hdot: 0.0m/s, h: 0.0m };
+
+job SERVICER (priority: 26, period: 200cs) {
+    // The pad load, coasted to the first PIPA reading.
+    state start () {
+        nav = loaded();
+        let now = $clock::now();
+        let zero: Velocity = [0.0m/s, 0.0m/s, 0.0m/s];
+        let n = nav;
+        nav = advance(dv: zero, dt: elapsed(from: n.at, to: now), pipas: n.pipas, at: now);
+        goto wait_until(time: now + 200cs) then goto pass(due: now + 200cs);
+    }
+}
+
+state pass (due: time) {
+    navigate();
+    let n = nav;
+    n63 = N63 { hdot: dot(unit(n.r), n.v), h: abs(n.r) - MOON_R };
+    goto wait_until(time: due + 200cs) then goto pass(due: due + 200cs);
+}
+
+// ── Guidance ────────────────────────────────────────────────────────────────
+
+// The targets, in the site's frame: up, and downrange along the orbit, from the site.
+const HG_UP:   dp<B24, m> = 2_300.0m;
+const HG_DOWN: dp<B24, m> = -8_000.0m;
+const HG_VUP:  dp<B13, m/s> = -45.0m/s;
+const HG_VDOWN: dp<B13, m/s> = 150.0m/s;
+const LG_UP:   dp<B24, m> = 150.0m;
+const LG_DOWN: dp<B24, m> = -600.0m;
+const LG_VUP:  dp<B13, m/s> = -5.0m/s;
+const LG_VDOWN: dp<B13, m/s> = 20.0m/s;
+const T_BRAKE: time = 60_000cs;             // ignition to high gate
+const T_LOW:   time = 71_000cs;             // ignition to low gate
+const SWITCH:  Tgo = 20.0s;                 // to high gate, when the approach target takes over
+const LOW_GATE: Tgo = 10.0s;                // to low gate, when guidance ends
+
+// The throttle.
+const F_IGN:  Thrust = 4_700.0N;            // ignition, and the least the engine throttles to
+const FTP:    Thrust = 42_900.0N;           // the fixed throttle point
+const F_LOW:  Thrust = 26_600.0N;           // below it, guidance throttles
+const F_HIGH: Thrust = 30_352.0N;           // the most it throttles to; above it, FTP
+const T_UP:   time = 2_600cs;               // ignition to the throttle-up
+const VE: sp<B12, m/s> = 3_050.0m/s;        // the DPS's exhaust velocity
+const PASS: sp<B3, s> = 4.0s;             // between two guidance passes
+const RAD: sp<B0, rev> = ~0.1591549rev;     // a radian
+
+// A target in stable-member axes: position about the Moon's centre, and velocity.
+type Target = { r: Position, v: Velocity };
+type Targets = { high: Target, low: Target };
+
+// GUIDE's, set at ignition.
+var targets: Targets = Targets {
+    high: Target { r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s] },
+    low: Target { r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s] },
+};
+
+// The attitude the DAP holds: GUIDE's.
+var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
+
+// A target `up` and `down` of the site, in its frame `x` (up) and `z` (downrange).
+sub target(x: Dir, z: Dir, up: dp<B24, m>, down: dp<B24, m>, vup: dp<B13, m/s>, vdown: dp<B13, m/s>) -> Target {
+    let r = (RLS + (x * up) as Position + (z * down) as Position) as Position;
+    return Target { r: r, v: ((x * vup) as Velocity + (z * vdown) as Velocity) as Velocity };
+}
+
+// The explicit law: the acceleration the engine gives to reach `t` in `tgo`, less gravity.
+sub law(n: Nav, t: Target, tgo: Tgo) -> Accel {
+    let dr: vec<dp<B20, m>> = (t.r - n.r) as vec<dp<B20, m>>;
+    let lead: vec<dp<B13, m/s>> = dr / tgo;
+    let s: vec<dp<B15, m/s>> = (lead * 6 - n.v * 4 - t.v * 2) as vec<dp<B15, m/s>>;
+    let a: Accel = s / tgo;
+    return (a - n.g) as Accel;
+}
+
+// The inner gimbal angle that puts body X along `u`, a Newton step from `y`: sin y u_x + cos y
+// u_z is zero there, and cos y u_x - sin y u_z positive.
+sub inner(y: Angle, ux: sp<B1>, uz: sp<B1>) -> Angle {
+    let s: sp<B1> = (sin(y) * ux + cos(y) * uz) as sp<B1>;
+    let c: sp<B1> = (cos(y) * ux - sin(y) * uz) as sp<B1>;
+    if c < 0.0 {
+        return wrap(wrap(y + 0.25rev) + 0.25rev);
+    }
+    return wrap(y - saturate((s * RAD) as Angle));
+}
+
+// The attitude command for thrust along `a`.
+sub attitude(a: Accel, y: Angle) -> Cdus {
+    let u = unit(a);
+    let ux: sp<B1> = u[0] as sp<B1>;
+    let uz: sp<B1> = u[2] as sp<B1>;
+    let once = inner(y: y, ux: ux, uz: uz);
+    return Cdus { x: 0.0rev, y: inner(y: once, ux: ux, uz: uz), z: saturate(((u[1] as sp<B1>) * RAD) as Angle) };
+}
+
+// The throttle: `want` is what guidance asks for, `ftp` whether the engine is at FTP.
+sub throttled(want: Thrust, ftp: bool) -> bool {
+    if ftp {
+        return want >= F_LOW;
+    }
+    return want > F_HIGH;
+}
+
+job GUIDE (priority: 25, period: 400cs) {
+    // Ignition, holding the attitude the LM has, at 4700 N. The site's frame, up through the
+    // site and downrange along the orbit, gives the targets in stable-member axes.
+    state start () {
+        let now = $clock::now();
+        $dps::engine_on();
+        $dps::set_thrust(value: F_IGN);
+        commanded = $imu::cdus();
+        let n = nav;
+        let x = unit(RLS);
+        let z = unit(cross(cross(unit(n.r), unit(n.v)), x));
+        targets = Targets {
+            high: target(x: x, z: z, up: HG_UP, down: HG_DOWN, vup: HG_VUP, vdown: HG_VDOWN),
+            low: target(x: x, z: z, up: LG_UP, down: LG_DOWN, vup: LG_VUP, vdown: LG_VDOWN),
+        };
+        goto wait_until(time: now + 220cs) then goto steer(ignition: now, mass: LEMMASS, ftp: false, f: F_IGN, due: now + 220cs);
+    }
+}
+
+// Every 4 s, a little after a SERVICER pass: the law towards high gate, then low gate; the
+// attitude to the DAP; the thrust to the throttle. `f` is the thrust commanded last pass.
+state steer (ignition: time, mass: Mass, ftp: bool, f: Thrust, due: time) {
+    let n = nav;
+    let m = saturate(mass - ((f / VE) as sp<B5, kg/s>) * PASS);
+    let braking: Tgo = (wrap(ignition + T_BRAKE - n.at)) as Tgo;
+    var a: Accel = [0.0m/s2, 0.0m/s2, 0.0m/s2];
+    if braking >= SWITCH {
+        a = law(n: n, t: targets.high, tgo: braking);
+    } else {
+        let approach: Tgo = (wrap(ignition + T_LOW - n.at)) as Tgo;
+        if approach < LOW_GATE {
+            done;
+        }
+        a = law(n: n, t: targets.low, tgo: approach);
+    }
+    commanded = attitude(a: a, y: commanded.y);
+    let want: Thrust = saturate(m * abs(a));
+    var thrust = F_IGN;
+    var full = ftp;
+    if wrap(n.at - ignition) >= T_UP {
+        full = throttled(want: want, ftp: ftp);
+        if full {
+            thrust = FTP;
+        } else {
+            thrust = want;
+            if want < F_IGN {
+                thrust = F_IGN;
+            } else if want > F_HIGH {
+                thrust = F_HIGH;
+            }
+        }
+        if not ftp and wrap(n.at - ignition) < T_UP + 400cs {
+            // The throttle-up: FTP, and noun 63 for the crew.
+            full = true;
+            thrust = FTP;
+            $dsky::display(verb: 16, noun: 63);
+        }
+    }
+    $dps::set_thrust(value: thrust);
+    goto wait_until(time: due + 400cs) then goto steer(ignition: ignition, mass: m, ftp: full, f: thrust, due: due + 400cs);
+}
+
+// ── Noun 63 ─────────────────────────────────────────────────────────────────
+
+// V16 N63: R1 the landing radar's altitude less the estimate's (no radar here: blank), R2 the
+// altitude rate in tenths of ft/s, R3 the altitude in ft.
+sub noun(number: $dsky::NounNumber) -> bool {
+    if number == 63 {
+        let n = n63;
+        let rate: dp<B14, ft/s> = n.hdot as dp<B14, ft/s>;
+        let h: dp<B24, ft> = n.h as dp<B24, ft>;
+        $dsky::set(register: 1, value: None);
+        $dsky::set(register: 2, value: Some(saturate((rate * 10 / 1ft/s) as $dsky::Digits)));
+        $dsky::set(register: 3, value: Some(saturate((h / 1ft) as $dsky::Digits)));
+        return true;
+    }
+    return $dsky::standard(number: number);
+}
+
+sub load(number: $dsky::NounNumber) -> bool {
+    return false;
+}
+
+sub verb(number: $dsky::VerbNumber) -> bool {
+    return false;
+}
+
+state change_program (number: $dsky::ProgramNumber) {
+    $dsky::oper_err();
+    done;
+}
+
+// ── The DAP: p66's attitude hold ────────────────────────────────────────────
+
+type Angle = $imu::Angle;
+type Cdus  = $imu::Cdus;
+type Turn  = sp<B-4, rev/s>;
+type Gain  = sp<B7, s2/rev>;
+type Fire  = int in -1 .. 1;
+
+const PER_CYCLE: sp<B4, Hz> = 10.0Hz;
+const LEAD:      sp<B0, s> = ~0.2s;
+const P_BAND:    Angle = ~1.0deg;
+const P_OVER:    Turn  = ~2.53deg/s;
+const P_UNDER:   Turn  = ~1.47deg/s;
+const P_BRAKE:   Gain  = ~33.6s2/rev;
+const UV_BAND:   Angle = ~0.5deg;
+const UV_OVER:   Turn  = ~2.23deg/s;
+const UV_UNDER:  Turn  = ~1.77deg/s;
+const UV_BRAKE:  Gain  = ~78.3s2/rev;
+
+var last_x: Angle = 0.0rev;   // DAP's: the last cycle's CDUs and time
+var last_y: Angle = 0.0rev;
+var last_z: Angle = 0.0rev;
+var last_at: time = 0cs;
+var fired_p: Fire = 0;        // DAP's: what each axis fired last cycle
+var fired_u: Fire = 0;
+var fired_v: Fire = 0;
+
+sub decide(e: Angle, w: Turn, over: Turn, under: Turn, brake: Gain, band: Angle) -> Fire {
+    if w > over {
+        return -1;
+    }
+    if w < -over {
+        return 1;
+    }
+    let braked = saturate(e - saturate((w * abs(w) * brake) as Angle));
+    let ahead = saturate(braked - saturate((w * LEAD) as Angle));
+    if ahead > band and w <= under {
+        return 1;
+    }
+    if ahead < -band and w >= -under {
+        return -1;
+    }
+    return 0;
+}
+
+sub torque(n: int in -2 .. 2) -> $rcs::Torque {
+    if n > 0 {
+        return $rcs::Torque::Plus;
+    }
+    if n < 0 {
+        return $rcs::Torque::Minus;
+    }
+    return $rcs::Torque::None;
+}
+
+task DAP (every: 10cs, timer: Timer::T5) {
+    sub run() {
+        let c = $imu::task_cdus();
+        let at = $clock::now();
+        let before = Cdus { x: last_x, y: last_y, z: last_z };
+        let gap = wrap(at - last_at);
+        last_x = c.x;
+        last_y = c.y;
+        last_z = c.z;
+        last_at = at;
+        if gap < 9cs or gap > 11cs {
+            fired_p = 0;
+            fired_u = 0;
+            fired_v = 0;
+            $rcs::off();
+            return;
+        }
+        let want = commanded;
+        let m = $att::gimbal_to_body(cdus: c);
+        let e = $att::to_body(m: m, d: Cdus { x: wrap(want.x - c.x), y: wrap(want.y - c.y), z: wrap(want.z - c.z) });
+        let d = $att::to_body(m: m, d: Cdus { x: wrap(c.x - before.x), y: wrap(c.y - before.y), z: wrap(c.z - before.z) });
+        var p: Fire = 0;
+        var u: Fire = 0;
+        var v: Fire = 0;
+        if fired_p == 0 {
+            p = decide(e: e.p, w: saturate((d.p * PER_CYCLE) as Turn), over: P_OVER, under: P_UNDER, brake: P_BRAKE, band: P_BAND);
+        }
+        let eu: Angle = e.q / 2 + e.r / 2;
+        let ev: Angle = e.r / 2 - e.q / 2;
+        let du: Angle = d.q / 2 + d.r / 2;
+        let dv: Angle = d.r / 2 - d.q / 2;
+        if fired_u == 0 {
+            u = decide(e: eu, w: saturate((du * PER_CYCLE) as Turn), over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        }
+        if fired_v == 0 {
+            v = decide(e: ev, w: saturate((dv * PER_CYCLE) as Turn), over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        }
+        fired_p = p;
+        fired_u = u;
+        fired_v = v;
+        $rcs::fire(yaw: torque(n: p), pitch: torque(n: clamp(u - v, lo: -2, hi: 2)), roll: torque(n: clamp(u + v, lo: -2, hi: 2)));
+    }
+}
+
+program P63 (number: 63) { SERVICER, GUIDE, DAP }
+
+state main () {
+    goto $program::select(next: P63);
+}
