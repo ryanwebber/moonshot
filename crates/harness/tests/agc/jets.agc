@@ -1,0 +1,80 @@
+# Fires the RCS jets B3A and A1F (channel 6 bits 1 and 3, a couple about body X) for the world
+# tests (patch 0028): it writes channel 6 at the start and clears it at 1 s (TIME1 = 100). Then it
+# spins, with a T3RUPT every 40 ms as spin.agc does.
+NEWJOB		=	67
+TIME1		=	25
+TIME3		=	26
+CDUX		=	32
+CDUY		=	33
+CDUZ		=	34
+
+		SETLOC	4000
+GOJAM		INHINT		# 4000, then one vector of four words per interrupt
+		TCF	START
+		NOOP
+		NOOP
+		RESUME		# T6RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# T5RUPT
+		NOOP
+		NOOP
+		NOOP
+		CAF	O37774	# T3RUPT
+		TS	TIME3
+		RESUME
+		NOOP
+		RESUME		# T4RUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# KEYRUPT1
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# KEYRUPT2
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# UPRUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# DOWNRUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# RADARUPT
+		NOOP
+		NOOP
+		NOOP
+		RESUME		# RUPT10
+		NOOP
+		NOOP
+		NOOP
+
+START		CAF	O37774
+		TS	TIME3
+		CAF	FIVE
+		EXTEND
+		WRITE	6
+		RELINT
+FIRING		CA	NEWJOB
+		CS	TIME1
+		AD	D100
+		EXTEND
+		BZMF	STOP
+		TCF	FIRING
+STOP		CAF	ZERO
+		EXTEND
+		WRITE	6
+STOPPED		CA	NEWJOB
+		TCF	STOPPED
+
+EXIT		TCF	EXIT
+
+O37774		OCT	37774
+FIVE		OCT	5
+ZERO		OCT	0
+D100		DEC	100

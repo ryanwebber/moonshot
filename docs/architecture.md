@@ -920,7 +920,7 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   `crates/harness/src/world.rs` and docs/nassp.md section 2). With `drain on`, yaAGC does as
   NASSP's does after every instruction: while channel 14 bit 4 (THRUST DRIVE) is set it outputs
   THRUST whole as channel 0142 and zeroes it, and ALTM as 0143 while bit 3 is set, logging each
-  to the I/O log. `world DX DY DZ` counts PIPAX-Z that many PINCs or MINCs at once and answers
+  to the I/O log. `world` counts PIPAX-Z that many PINCs or MINCs at once and answers
   with what drained since the last one and channels 11 and 30. `reset` turns the drain off,
   which is where a run starts: the drain is on only in a run with a world, so the programs that
   stand in for the world themselves (p66's PLANT) still read THRUST. `tests/agc/thrust.agc`
@@ -949,6 +949,10 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   injects and a T3 task, rewound against fresh at GOJAMs at, beside and between checkpoints. A
   static a checkpoint missed shows there: leaving out `TimerCycles` fails it. The whole
   `MOONSHOT_SWEEP=full` went from 353 s to 229 s under the lease (load 16 to 29).
+- `0028-world-cdus-and-jets.patch`: the rest of the world's frame. `world DX,DY,DZ CX,CY,CZ`
+  also writes CX-CZ (octal) straight into CDUX-Z before the PIPA pulses, as NASSP's IMU writes its
+  gimbal angles, and its answer adds the RCS jet channels 5 and 6. Commas, not spaces: the
+  debugger keeps only the first five words of a command.
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 

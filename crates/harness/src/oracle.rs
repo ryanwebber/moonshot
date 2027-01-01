@@ -696,9 +696,13 @@ fn run_script(
     // `world` exchange goes with the `cont` after that stop.
     let mut world = script.world.as_ref().map(World::new);
     let mut next_frame = world.as_ref().map(|_| world::FRAME);
-    let mut stepped: Option<([i32; 3], f64)> = None;
-    if let Some(lm) = &script.world {
+    let mut stepped: Option<([i32; 3], [u16; 3], f64)> = None;
+    if let (Some(lm), Some(world)) = (&script.world, &world) {
         batch.push("drain on".to_string(), "Drain on.");
+        // The gimbals are where the LM starts, before the first frame writes them.
+        for (cdu, word) in (0o32..).zip(world.cdus()) {
+            batch.push(format!("poke {cdu:o} {word:o}"), "Poked");
+        }
         if lm.armed {
             batch.push(format!("inject 30 {:o}", world::ARMED_CHANNEL30), "Injected");
         }
@@ -751,13 +755,13 @@ fn run_script(
             )
         })?;
         observation.cycles = cycle;
-        if let (Some(world), Some((pulses, thrust))) = (&mut world, stepped.take()) {
-            let (drained, channel11, channel30) = answers
+        if let (Some(world), Some((pulses, cdus, thrust))) = (&mut world, stepped.take()) {
+            let answer = answers
                 .iter()
                 .find_map(|answer| world::parse_answer(answer))
-                .context("the batch had a `world` exchange but no answer to it")?;
-            world.deca(drained, channel11, channel30);
-            observation.world.push(world.frame(pulses, thrust, drained));
+                .context("the batch had a `world` exchange but no answer to it (is .agc-tools stale?)")?;
+            world.exchange(&answer);
+            observation.world.push(world.frame(pulses, cdus, thrust, answer.thrust));
         }
         // A breakpoint and the stop cycle can fall on the same instruction: yaAGC reports both.
         let label = breakpoint_label(&answer);
@@ -809,8 +813,11 @@ fn run_script(
                 && cycle >= at
             {
                 let (pulses, thrust) = world.step(cycle);
-                batch.push(format!("world {} {} {}", pulses[0], pulses[1], pulses[2]), "World THRUST ");
-                stepped = Some((pulses, thrust));
+                let [x, y, z] = pulses;
+                let cdus = world.cdus();
+                let [cx, cy, cz] = cdus;
+                batch.push(format!("world {x},{y},{z} {cx:o},{cy:o},{cz:o}"), "World THRUST ");
+                stepped = Some((pulses, cdus, thrust));
                 next_frame = Some((cycle / world::FRAME + 1) * world::FRAME);
             }
             stop_at_next(&mut batch, next_frame);

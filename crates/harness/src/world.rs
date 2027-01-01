@@ -1,28 +1,50 @@
-//! The test world: a translational LM outside the rope, coupled to the AGC as NASSP couples them
+//! The test world: an LM outside the rope, coupled to the AGC as NASSP couples them
 //! (docs/nassp.md sections 1 and 2), so the rope a test flies here is the one that flies there.
 //!
 //! The harness runs the AGC a frame at a time, [`FRAME`] MCTs (NASSP at 60 fps), and after each
-//! one makes a single `world` exchange with yaAGC (patch 0025):
+//! one makes a single `world` exchange with yaAGC (patches 0025 and 0028):
 //!
-//! 1. The LM moves over the frame under the thrust the DECA commanded at the end of the last
-//!    one, and its PIPAs' whole pulses for the frame go into PIPAX, PIPAY and PIPAZ in one lump,
-//!    as NASSP's IMU sends them. The fraction of a pulse waits for the next frame.
+//! 1. The LM moves and turns over the frame under the thrust the DECA commanded and the jets
+//!    the ATCA sampled at the end of the last one. Its gimbal angles go into CDUX, CDUY and CDUZ
+//!    as words, and its PIPAs' whole pulses for the frame into PIPAX, PIPAY and PIPAZ in one
+//!    lump, as NASSP's IMU sends them. The fraction of a pulse waits for the next frame.
 //! 2. What the rope drained from THRUST during the frame (`drain on`: the whole counter goes out
 //!    as channel 0142 while channel 14 bit 4 is set) reaches the DECA, which adds
 //!    [`VOLTS_PER_PULSE`] a pulse to its command, clamped to 0..[`MAX_VOLTS`], and drops it to 0
 //!    whenever the engine isn't armed (channel 30 bit 3 set: the discrete is inverted).
+//! 3. The ATCA samples the jet channels 5 and 6 as they are at the frame's end ([`JETS`]).
 //!
-//! So a throttle command acts on the frame after the one it was written in, and its pulses show
-//! in the PIPAs at that frame's end, as in NASSP, where the DPS and DECA step after the IMU.
+//! So a throttle or jet command acts on the frame after the one it was written in, as in NASSP,
+//! where the DPS, the ATCA and the DECA step after the IMU.
 //!
-//! The model is a point mass in the stable member's axes, over a flat Moon: X is up (altitude),
-//! Y and Z are horizontal. Lunar gravity pulls along −X. The thrust, along [`Lm::thrust_axis`]
-//! (fixed: rotation and jets are 10c5), is the DECA's command at Luminary's own scale, a pulse
-//! being 1/BITPERF newtons, so 12 V is 42 966 N; the engine fires while the DECA's latch is on
-//! (channel 11 bit 13 latches it on, bit 14 off) and propellant is left. It burns propellant at
-//! F/(Isp·g₀), and each frame's velocity change is the rocket equation's. At X = 0 the LM is on
-//! the surface: it stops, and the PIPAs then count the ground's push as well. Left out: the
-//! DPS's minimum throttle and response lag, PIPA bias and scale errors, the RCS, and the CoG.
+//! **Translation** is a point mass in the stable member's axes, over a flat Moon: X is up
+//! (altitude), Y and Z are horizontal. Lunar gravity pulls along −X. The DPS thrusts along the
+//! body's +X, through the CoG (the gimbal doesn't trim), at the DECA's command at Luminary's own
+//! scale, a pulse being 1/BITPERF newtons, so 12 V is 42 966 N; the engine fires while the
+//! DECA's latch is on (channel 11 bit 13 latches it on, bit 14 off) and propellant is left. It
+//! burns propellant at F/(Isp·g₀), and each frame's velocity change is the rocket equation's. At
+//! X = 0 the LM is on the surface: it stops moving and turning, and the PIPAs then count the
+//! ground's push as well.
+//!
+//! **Rotation** is a rigid body with a fixed CoG, under the torque of the 16 RCS jets, which
+//! push it as well. Body axes are the LM's: X up the thrust axis, Y right, Z forward. The
+//! attitude is the navigation base's to the stable member's, and its gimbal angles are
+//! Luminary's: the stable member goes to the navigation base by the inner gimbal angle about Y
+//! (CDUY), the middle about Z (CDUZ) and the outer about X (CDUX). A CDU counts 2^15 a
+//! revolution, two's complement, as NASSP writes it (`imu.cpp` `DriveGimbal`).
+//!
+//! The jets are NASSP's (`src_lm/lemsystems.cpp` `AddRCS_LMH`, `src_lm/lmscs.cpp` `ATCA`):
+//! 444.82 N each, in four quads at ±66.1 in in Y and Z, on a plane 254 in up the LM, each jet a
+//! few inches off its quad's centre. A jet the ATCA sees requested at a frame's end is on from
+//! 19 ms after it until 15 ms after the frame it is first seen off, and on for at least 13 ms
+//! of request (NASSP's minimum impulse): so one frame's request (about 16.7 ms) is 12.7 ms of
+//! thrust, starting 19 ms late. The inertia is NASSP's descent-stage PMI (`src_lm/LEM.cpp`
+//! `CalculatePMIandCOG`), m² a kilogram, times the mass; the RCS plane is 1.05 m above the CoG,
+//! NASSP's descent-stage CoG with 500 kg of DPS propellant left in a 7 000 kg LM.
+//!
+//! Left out: the DPS's minimum throttle and response lag, gimbal trim, PIPA bias and scale
+//! errors, gyro drift, the moving CoG, RCS propellant, failed jets (channel 32), the ATCA's
+//! power and its AGS path, and gimbal lock.
 
 use crate::oracle::CYCLES_PER_SECOND;
 
@@ -48,6 +70,67 @@ const NOT_ARMED: u16 = 0o4;
 /// Channel 30 as the harness sets it for an armed engine: yaAGC's power-on 037777 with bit 3
 /// clear.
 pub const ARMED_CHANNEL30: u16 = 0o37777 & !NOT_ARMED;
+/// CDU counts a revolution.
+pub const CDU_COUNTS: f64 = 32768.0;
+/// An R-4D jet's thrust, N (NASSP's `MaxThrust`, 100 lbf).
+pub const JET_THRUST: f64 = 444.82;
+/// The ATCA's delays, s: a requested jet fires this long after the request, and stops this
+/// long after it ends; and a request lasts at least [`JET_MINIMUM`].
+pub const JET_ON_DELAY: f64 = 0.019;
+pub const JET_OFF_DELAY: f64 = 0.015;
+pub const JET_MINIMUM: f64 = 0.013;
+const INCH: f64 = 0.0254;
+
+/// One RCS jet: where it sits on its quad and which way it pushes, in body axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Jet {
+    /// Luminary's name: A or B system, quad 1-4, and the way its exhaust goes (U, D, F, A, L, R).
+    pub name: &'static str,
+    /// Its quad's corner: the signs of its Y and Z.
+    quad: [f64; 2],
+    /// Its offset from the quad's centre, inches, X Y Z.
+    offset: [f64; 3],
+    /// The direction of its push.
+    pub push: [f64; 3],
+}
+
+const fn jet(name: &'static str, quad: [f64; 2], offset: [f64; 3], push: [f64; 3]) -> Jet {
+    Jet {
+        name,
+        quad,
+        offset,
+        push,
+    }
+}
+
+/// The 16 jets in channel order: index `n` under 8 is channel 5 bit `n` + 1, and the rest are
+/// channel 6 bits 1-8 (docs/nassp.md section 2; NASSP `ATCA::ProcessLGC`). Quad 1 is front
+/// left (−Y, +Z), 2 back left, 3 back right, 4 front right. The offsets are NASSP's
+/// (`QUADTOTHRUSTER1`-`3`, `RCSOFFSET`).
+pub const JETS: [Jet; 16] = [
+    jet("B4U", [1.0, 1.0], [4.8, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+    jet("A4D", [1.0, 1.0], [-5.3, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    jet("A3U", [1.0, -1.0], [4.8, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+    jet("B3D", [1.0, -1.0], [-5.3, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    jet("B2U", [-1.0, -1.0], [4.8, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+    jet("A2D", [-1.0, -1.0], [-5.3, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    jet("A1U", [-1.0, 1.0], [4.8, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+    jet("B1D", [-1.0, 1.0], [-5.3, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    jet("B3A", [1.0, -1.0], [0.0, -4.6, -0.25], [0.0, 0.0, 1.0]),
+    jet("B4F", [1.0, 1.0], [0.0, -4.6, 0.25], [0.0, 0.0, -1.0]),
+    jet("A1F", [-1.0, 1.0], [0.0, 4.6, 0.25], [0.0, 0.0, -1.0]),
+    jet("A2A", [-1.0, -1.0], [0.0, 4.6, -0.25], [0.0, 0.0, 1.0]),
+    jet("B2L", [-1.0, -1.0], [0.0, -0.25, 4.6], [0.0, 1.0, 0.0]),
+    jet("A3R", [1.0, -1.0], [0.0, 0.25, 4.6], [0.0, -1.0, 0.0]),
+    jet("A4R", [1.0, 1.0], [0.0, 0.25, -4.6], [0.0, -1.0, 0.0]),
+    jet("B1L", [-1.0, 1.0], [0.0, -0.25, -4.6], [0.0, 1.0, 0.0]),
+];
+
+/// The bit for a jet in `channel5 | channel6 << 8`, by its name.
+#[must_use]
+pub fn jet_bit(name: &str) -> Option<u16> {
+    JETS.iter().position(|jet| jet.name == name).map(|n| 1 << n)
+}
 
 /// The LM at the start of a run: a test's `// world:` header line.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,15 +145,26 @@ pub struct Lm {
     pub propellant: Option<f64>,
     /// The DPS's specific impulse, s.
     pub isp: f64,
-    /// The thrust's direction in stable-member axes, a unit vector.
-    pub thrust_axis: [f64; 3],
     /// Whether the engine arm switch is on: the harness then clears channel 30 bit 3 at the
     /// start of the run. A test's `input:` lines can change it later.
     pub armed: bool,
+    /// The gimbal angles, rad: outer (CDUX), inner (CDUY), middle (CDUZ).
+    pub attitude: [f64; 3],
+    /// The body rates about X, Y and Z, rad/s.
+    pub rate: [f64; 3],
+    /// The principal moments of inertia about X, Y and Z, m² a kilogram of mass.
+    pub pmi: [f64; 3],
+    /// A jet's thrust, N.
+    pub jet_thrust: f64,
+    /// A quad's distance from the X axis in Y and in Z, m.
+    pub quad_arm: f64,
+    /// The RCS plane's height above the CoG, m.
+    pub rcs_height: f64,
 }
 
 impl Default for Lm {
-    /// Hovering at low gate: 150 m, still, 7 000 kg, thrusting straight up, armed.
+    /// Hovering at low gate: 150 m, still, 7 000 kg, level (the gimbals at 0, so body and
+    /// stable member agree), thrusting straight up, armed.
     fn default() -> Self {
         Self {
             altitude: 150.0,
@@ -78,8 +172,14 @@ impl Default for Lm {
             mass: 7000.0,
             propellant: None,
             isp: 311.0,
-            thrust_axis: [1.0, 0.0, 0.0],
             armed: true,
+            attitude: [0.0; 3],
+            rate: [0.0; 3],
+            // NASSP's descent stage, Orbiter's (x, y, z) taken to the LM's (Y, X, Z).
+            pmi: [2.2871, 2.5428, 2.7566],
+            jet_thrust: JET_THRUST,
+            quad_arm: 66.1 * INCH,
+            rcs_height: 1.05,
         }
     }
 }
@@ -87,7 +187,8 @@ impl Default for Lm {
 impl Lm {
     /// Reads a `// world:` line: comma-separated clauses, each optional, in any order:
     /// `altitude 150m`, `velocity -1 0 2 m/s` (X up, Y, Z), `mass 7000kg`, `propellant 300kg`,
-    /// `isp 311s`, `disarmed`.
+    /// `isp 311s`, `disarmed`, `attitude 0 10 0 deg` (CDUX, CDUY, CDUZ), `rate 0 1 0 deg/s`
+    /// (body X, Y, Z), `pmi 2.3 2.5 2.8 m2`, `jet 445N`, `quads 1.68m`, `rcs-height 1.05m`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lm = Self::default();
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
@@ -99,29 +200,147 @@ impl Lm {
                     .and_then(|number| number.trim().parse::<f64>().ok())
                     .ok_or_else(|| format!("world: `{clause}` needs a number in {unit}"))
             };
+            let three = |unit: &str| -> Result<[f64; 3], String> {
+                value
+                    .strip_suffix(unit)
+                    .and_then(|numbers| {
+                        let parts: Vec<f64> = numbers.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+                        parts.try_into().ok()
+                    })
+                    .ok_or_else(|| format!("world: `{clause}` needs three numbers in {unit}"))
+            };
             match key {
                 "altitude" => lm.altitude = number("m")?,
                 "mass" => lm.mass = number("kg")?,
                 "propellant" => lm.propellant = Some(number("kg")?),
                 "isp" => lm.isp = number("s")?,
-                "velocity" => {
-                    let parts: Vec<f64> = value
-                        .strip_suffix("m/s")
-                        .map(|numbers| numbers.split_whitespace().filter_map(|n| n.parse().ok()).collect())
-                        .unwrap_or_default();
-                    lm.velocity = parts
-                        .try_into()
-                        .map_err(|_| format!("world: `{clause}` needs three numbers in m/s"))?;
-                }
+                "velocity" => lm.velocity = three("m/s")?,
                 "disarmed" if value.is_empty() => lm.armed = false,
+                "attitude" => lm.attitude = three("deg")?.map(f64::to_radians),
+                "rate" => lm.rate = three("deg/s")?.map(f64::to_radians),
+                "pmi" => lm.pmi = three("m2")?,
+                "jet" => lm.jet_thrust = number("N")?,
+                "quads" => lm.quad_arm = number("m")?,
+                "rcs-height" => lm.rcs_height = number("m")?,
                 _ => return Err(format!("world: unknown clause `{clause}`")),
             }
         }
         Ok(lm)
     }
+
+    /// Where `jet` sits, relative to the CoG, m, body axes.
+    #[must_use]
+    pub fn jet_position(&self, jet: &Jet) -> [f64; 3] {
+        [
+            self.rcs_height + jet.offset[0] * INCH,
+            jet.quad[0] * self.quad_arm + jet.offset[1] * INCH,
+            jet.quad[1] * self.quad_arm + jet.offset[2] * INCH,
+        ]
+    }
+
+    /// The torque `jet` gives at full thrust, N·m, body axes.
+    #[must_use]
+    pub fn jet_torque(&self, jet: &Jet) -> [f64; 3] {
+        cross(self.jet_position(jet), jet.push.map(|p| p * self.jet_thrust))
+    }
 }
 
-/// The world as a run goes: the LM, the DECA and the PIPAs.
+/// A 3×3 matrix, by rows.
+pub type Matrix = [[f64; 3]; 3];
+
+/// The navigation base's axes in stable-member axes (its rows), from the gimbal angles: the
+/// frame turned by the inner angle about Y, then the middle about Z, then the outer about X.
+#[must_use]
+pub fn from_gimbals([outer, inner, middle]: [f64; 3]) -> Matrix {
+    let (so, co) = outer.sin_cos();
+    let (si, ci) = inner.sin_cos();
+    let (sm, cm) = middle.sin_cos();
+    let y = [[ci, 0.0, -si], [0.0, 1.0, 0.0], [si, 0.0, ci]];
+    let z = [[cm, sm, 0.0], [-sm, cm, 0.0], [0.0, 0.0, 1.0]];
+    let x = [[1.0, 0.0, 0.0], [0.0, co, so], [0.0, -so, co]];
+    mul(x, mul(z, y))
+}
+
+/// The gimbal angles of an attitude ([`from_gimbals`]'s inverse), rad: outer, inner, middle.
+#[must_use]
+pub fn gimbals(body: &Matrix) -> [f64; 3] {
+    let middle = body[0][1].clamp(-1.0, 1.0).asin();
+    let inner = (-body[0][2]).atan2(body[0][0]);
+    let outer = (-body[2][1]).atan2(body[1][1]);
+    [outer, inner, middle]
+}
+
+/// A gimbal angle as its CDU's word: 2^15 a revolution, truncated, two's complement.
+#[must_use]
+pub fn cdu_word(angle: f64) -> u16 {
+    let turns = (angle / std::f64::consts::TAU).rem_euclid(1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let counts = (turns * CDU_COUNTS) as u32 % 32768;
+    u16::try_from(counts).expect("under 2^15")
+}
+
+fn mul(a: Matrix, b: Matrix) -> Matrix {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+fn apply_transposed(m: &Matrix, v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| (0..3).map(|k| m[k][i] * v[k]).sum())
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The attitude after the body turns by `angle` (rad, a rotation vector in body axes).
+fn turn(body: &Matrix, angle: [f64; 3]) -> Matrix {
+    let theta = angle.iter().map(|a| a * a).sum::<f64>().sqrt();
+    if theta == 0.0 {
+        return *body;
+    }
+    let [x, y, z] = angle.map(|a| a / theta);
+    let (s, c) = theta.sin_cos();
+    let k: Matrix = [[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]];
+    let k2 = mul(k, k);
+    // Rodrigues: the body's axes turn by R in body axes, so the new rows are Rᵀ's times the old.
+    let r: Matrix =
+        std::array::from_fn(|i| std::array::from_fn(|j| f64::from(u8::from(i == j)) + s * k[i][j] + (1.0 - c) * k2[i][j]));
+    let rt: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
+    orthonormal(mul(rt, *body))
+}
+
+/// Gram-Schmidt, so rounding doesn't grow over a run.
+fn orthonormal(m: Matrix) -> Matrix {
+    let unit = |v: [f64; 3]| {
+        let n = v.iter().map(|a| a * a).sum::<f64>().sqrt();
+        v.map(|a| a / n)
+    };
+    let x = unit(m[0]);
+    let dot = x.iter().zip(&m[1]).map(|(a, b)| a * b).sum::<f64>();
+    let y = unit(std::array::from_fn(|i| m[1][i] - dot * x[i]));
+    [x, y, cross(x, y)]
+}
+
+/// A jet's firing as the ATCA times it, s since the run began.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Firing {
+    start: f64,
+    stop: Option<f64>,
+}
+
+impl Firing {
+    /// The part of `from..to` the jet thrusts in.
+    fn overlap(self, from: f64, to: f64) -> f64 {
+        let on = self.start + JET_ON_DELAY;
+        let off = self.stop.map_or(f64::INFINITY, |stop| stop + JET_OFF_DELAY);
+        (to.min(off) - from.max(on)).max(0.0)
+    }
+}
+
+/// The world as a run goes: the LM, the DECA, the ATCA and the IMU.
 #[derive(Debug, Clone)]
 pub struct World {
     /// Position, m, stable-member axes: X is the altitude.
@@ -129,12 +348,20 @@ pub struct World {
     pub velocity: [f64; 3],
     pub mass: f64,
     pub propellant: Option<f64>,
+    /// The navigation base's axes in stable-member axes, by rows ([`from_gimbals`]).
+    pub attitude: Matrix,
+    /// Body rates, rad/s.
+    pub rate: [f64; 3],
     /// The DECA's LGC thrust command, V.
     pub volts: f64,
     /// The DECA's engine latch.
     pub engine_on: bool,
     /// Whether the engine arm switch was on at the last exchange.
     pub armed: bool,
+    /// The jets the ATCA saw requested at the last exchange, as [`JETS`] bits.
+    pub jets: u16,
+    /// Each jet's firing, if it has one.
+    firings: [Option<Firing>; 16],
     /// PIPA counts not yet sent: each under a pulse.
     remainder: [f64; 3],
     lm: Lm,
@@ -151,14 +378,45 @@ pub struct Frame {
     pub thrust: f64,
     /// The pulses sent into PIPAX, PIPAY and PIPAZ.
     pub pulses: [i32; 3],
+    /// The words written into CDUX, CDUY and CDUZ.
+    pub cdus: [u16; 3],
     /// What THRUST drained during the frame, signed pulses.
     pub drained: i32,
+    /// The jets requested at the frame's end, as [`JETS`] bits.
+    pub jets: u16,
     /// The state at the frame's end.
     pub position: [f64; 3],
     pub velocity: [f64; 3],
+    pub attitude: Matrix,
+    pub rate: [f64; 3],
     pub mass: f64,
     /// The DECA's command after the frame's drain, V.
     pub volts: f64,
+}
+
+/// yaAGC's answer to `world`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Answer {
+    /// What THRUST drained since the last exchange, signed pulses.
+    pub thrust: i32,
+    pub channel5: u16,
+    pub channel6: u16,
+    pub channel11: u16,
+    pub channel30: u16,
+}
+
+impl Answer {
+    /// The jets channels 5 and 6 request, as [`JETS`] bits.
+    #[must_use]
+    pub fn jets(&self) -> u16 {
+        (self.channel5 & 0o377) | (self.channel6 & 0o377) << 8
+    }
+}
+
+fn seconds(cycle: u64) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let cycle = cycle as f64;
+    cycle / CYCLES_PER_SECOND
 }
 
 impl World {
@@ -169,9 +427,13 @@ impl World {
             velocity: lm.velocity,
             mass: lm.mass,
             propellant: lm.propellant,
+            attitude: from_gimbals(lm.attitude),
+            rate: lm.rate,
             volts: 0.0,
             engine_on: false,
             armed: lm.armed,
+            jets: 0,
+            firings: [None; 16],
             remainder: [0.0; 3],
             lm: lm.clone(),
             cycle: 0,
@@ -189,16 +451,22 @@ impl World {
         }
     }
 
-    /// Moves the LM to `cycle` under the thrust it has, and returns the PIPAs' whole pulses for
-    /// the time, with the thrust it had.
+    /// The CDUs' words for the attitude now.
+    #[must_use]
+    pub fn cdus(&self) -> [u16; 3] {
+        gimbals(&self.attitude).map(cdu_word)
+    }
+
+    /// Moves and turns the LM to `cycle` under the thrust and jets it has, and returns the
+    /// PIPAs' whole pulses for the time, with the DPS's thrust.
     pub fn step(&mut self, cycle: u64) -> ([i32; 3], f64) {
-        #[allow(clippy::cast_precision_loss)]
-        let dt = cycle.saturating_sub(self.cycle) as f64 / CYCLES_PER_SECOND;
-        self.cycle = cycle;
+        let (from, to) = (seconds(self.cycle), seconds(cycle.max(self.cycle)));
+        let dt = to - from;
+        self.cycle = cycle.max(self.cycle);
         let thrust = self.thrust();
 
-        // The velocity the thrust gives (the rocket equation: the mass falls as it burns), the
-        // specific force the PIPAs measure.
+        // The velocity the DPS gives (the rocket equation: the mass falls as it burns) along
+        // body X, and the jets' push and torque over the time each is on in it.
         let mut burn = thrust / (self.lm.isp * G0) * dt;
         if let Some(left) = self.propellant {
             burn = burn.min(left);
@@ -209,17 +477,48 @@ impl World {
         } else {
             0.0
         };
+        let mut impulse = [0.0; 3];
+        let mut angular = [0.0; 3];
+        for (jet, firing) in JETS.iter().zip(&mut self.firings) {
+            let Some(on) = firing else { continue };
+            let time = on.overlap(from, to);
+            let torque = self.lm.jet_torque(jet);
+            for axis in 0..3 {
+                impulse[axis] += jet.push[axis] * self.lm.jet_thrust * time;
+                angular[axis] += torque[axis] * time;
+            }
+            if on.stop.is_some_and(|stop| stop + JET_OFF_DELAY <= to) {
+                *firing = None;
+            }
+        }
+        let mass = self.mass;
         self.mass -= burn;
-        let mut sensed = self.lm.thrust_axis.map(|axis| axis * dv_thrust);
+        let dv_body = [dv_thrust + impulse[0] / mass, impulse[1] / mass, impulse[2] / mass];
+
+        // Euler's equations, a step over the frame, and the turn at the mean rate.
+        let inertia = self.lm.pmi.map(|k| k * mass);
+        let before = self.attitude;
+        let on_ground = self.position[0] <= 0.0;
+        if dt > 0.0 && !on_ground {
+            let momentum: [f64; 3] = std::array::from_fn(|i| inertia[i] * self.rate[i]);
+            let gyro = cross(self.rate, momentum);
+            let rate: [f64; 3] = std::array::from_fn(|i| self.rate[i] + (angular[i] - gyro[i] * dt) / inertia[i]);
+            let mean: [f64; 3] = std::array::from_fn(|i| (self.rate[i] + rate[i]) / 2.0 * dt);
+            self.attitude = turn(&self.attitude, mean);
+            self.rate = rate;
+        }
+        // What the PIPAs sense, in stable-member axes at the frame's mean attitude.
+        let mean: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| (before[i][j] + self.attitude[i][j]) / 2.0));
+        let mut sensed = apply_transposed(&mean, dv_body);
 
         let mut dv = sensed;
         dv[0] -= LUNAR_G * dt;
-        let on_ground = self.position[0] <= 0.0;
         if on_ground && self.velocity[0] + dv[0] <= 0.0 {
             // The ground holds it still, so thrust and ground together cancel gravity.
             sensed = [LUNAR_G * dt, 0.0, 0.0];
             self.velocity = [0.0; 3];
             self.position[0] = 0.0;
+            self.rate = [0.0; 3];
         } else {
             for ((position, velocity), dv) in self.position.iter_mut().zip(&mut self.velocity).zip(dv) {
                 *position += (*velocity + dv / 2.0) * dt;
@@ -229,6 +528,7 @@ impl World {
                 // Touchdown within the frame: it stops there.
                 self.position[0] = 0.0;
                 self.velocity = [0.0; 3];
+                self.rate = [0.0; 3];
             }
         }
 
@@ -241,6 +541,13 @@ impl World {
             self.remainder[axis] = counts - f64::from(whole);
         }
         (pulses, thrust)
+    }
+
+    /// The DECA and the ATCA take yaAGC's answer: what THRUST drained, the engine's channels
+    /// and the jets' as they are now.
+    pub fn exchange(&mut self, answer: &Answer) {
+        self.deca(answer.thrust, answer.channel11, answer.channel30);
+        self.atca(answer.jets());
     }
 
     /// The DECA takes what THRUST drained, with channels 11 and 30 as they are now.
@@ -259,32 +566,71 @@ impl World {
         };
     }
 
-    /// A frame's record, after [`Self::step`] and [`Self::deca`].
+    /// The ATCA samples the jet requests, as [`JETS`] bits: a jet that comes on starts a
+    /// firing now, and one that goes off ends it, at least [`JET_MINIMUM`] after its start.
+    pub fn atca(&mut self, jets: u16) {
+        let now = seconds(self.cycle);
+        for (n, firing) in self.firings.iter_mut().enumerate() {
+            let (was, is) = (self.jets & 1 << n != 0, jets & 1 << n != 0);
+            if is && !was {
+                *firing = Some(Firing { start: now, stop: None });
+            } else if was
+                && !is
+                && let Some(on) = firing
+            {
+                on.stop = Some(now.max(on.start + JET_MINIMUM));
+            }
+        }
+        self.jets = jets;
+    }
+
+    /// A frame's record, after [`Self::step`] and [`Self::exchange`].
     #[must_use]
-    pub fn frame(&self, pulses: [i32; 3], thrust: f64, drained: i32) -> Frame {
+    pub fn frame(&self, pulses: [i32; 3], cdus: [u16; 3], thrust: f64, drained: i32) -> Frame {
         Frame {
             cycle: self.cycle,
             thrust,
             pulses,
+            cdus,
             drained,
+            jets: self.jets,
             position: self.position,
             velocity: self.velocity,
+            attitude: self.attitude,
+            rate: self.rate,
             mass: self.mass,
             volts: self.volts,
         }
     }
 }
 
-/// Reads yaAGC's answer to `world`: `World THRUST T ALTM A CH11 C CH30 C`, counts in decimal
-/// and channels in octal. Returns THRUST's drain and the two channels.
-pub(crate) fn parse_answer(answer: &str) -> Option<(i32, u16, u16)> {
+/// Reads yaAGC's answer to `world`: `World THRUST T ALTM A CH5 C CH6 C CH11 C CH30 C`, counts
+/// in decimal and channels in octal.
+pub(crate) fn parse_answer(answer: &str) -> Option<Answer> {
     let line = answer.lines().find(|line| line.starts_with("World THRUST "))?;
+    let octal = |word: &str| u16::from_str_radix(word, 8).ok();
     match line.split_whitespace().collect::<Vec<_>>()[..] {
-        ["World", "THRUST", thrust, "ALTM", _, "CH11", ch11, "CH30", ch30] => Some((
-            thrust.parse().ok()?,
-            u16::from_str_radix(ch11, 8).ok()?,
-            u16::from_str_radix(ch30, 8).ok()?,
-        )),
+        [
+            "World",
+            "THRUST",
+            thrust,
+            "ALTM",
+            _,
+            "CH5",
+            ch5,
+            "CH6",
+            ch6,
+            "CH11",
+            ch11,
+            "CH30",
+            ch30,
+        ] => Some(Answer {
+            thrust: thrust.parse().ok()?,
+            channel5: octal(ch5)?,
+            channel6: octal(ch6)?,
+            channel11: octal(ch11)?,
+            channel30: octal(ch30)?,
+        }),
         _ => None,
     }
 }
@@ -294,9 +640,11 @@ mod tests {
     use super::*;
 
     fn frame_seconds() -> f64 {
-        #[allow(clippy::cast_precision_loss)]
-        let frame = FRAME as f64;
-        frame / CYCLES_PER_SECOND
+        seconds(FRAME)
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3], within: f64) -> bool {
+        a.iter().zip(&b).all(|(a, b)| (a - b).abs() < within)
     }
 
     #[test]
@@ -307,19 +655,207 @@ mod tests {
         assert_eq!(lm.mass, 7327.0);
         assert_eq!(lm.propellant, Some(300.0));
         assert!(!lm.armed);
+        let lm =
+            Lm::parse("attitude 90 0 -45 deg, rate 0 1 0 deg/s, pmi 1 2 3 m2, jet 400N, quads 1.5m, rcs-height 0.9m").unwrap();
+        assert!(close(lm.attitude, [90f64.to_radians(), 0.0, (-45f64).to_radians()], 1e-12));
+        assert!(close(lm.rate, [0.0, 1f64.to_radians(), 0.0], 1e-12));
+        assert_eq!(lm.pmi, [1.0, 2.0, 3.0]);
+        assert_eq!((lm.jet_thrust, lm.quad_arm, lm.rcs_height), (400.0, 1.5, 0.9));
         assert_eq!(Lm::parse("").unwrap(), Lm::default());
         assert!(Lm::parse("altitude 150ft").is_err());
         assert!(Lm::parse("velocity 1 2 m/s").is_err());
+        assert!(Lm::parse("attitude 1 2 x deg").is_err());
         assert!(Lm::parse("spin 3").is_err());
     }
 
     #[test]
     fn reads_the_answer() {
         assert_eq!(
-            parse_answer("World THRUST -12 ALTM 0 CH11 10000 CH30 37773\n"),
-            Some((-12, 0o10000, 0o37773))
+            parse_answer("World THRUST -12 ALTM 0 CH5 00101 CH6 00002 CH11 10000 CH30 37773\n"),
+            Some(Answer {
+                thrust: -12,
+                channel5: 0o101,
+                channel6: 0o2,
+                channel11: 0o10000,
+                channel30: 0o37773,
+            })
         );
-        assert_eq!(parse_answer("Usage: world DX DY DZ\n"), None);
+        assert_eq!(parse_answer("Usage: world DX,DY,DZ CX,CY,CZ\n"), None);
+    }
+
+    #[test]
+    fn the_jet_table_is_in_channel_order_and_balanced() {
+        assert_eq!(jet_bit("B4U"), Some(1), "channel 5 bit 1");
+        assert_eq!(jet_bit("B1D"), Some(0o200), "channel 5 bit 8");
+        assert_eq!(jet_bit("B3A"), Some(0o400), "channel 6 bit 1");
+        assert_eq!(jet_bit("B1L"), Some(0o100000), "channel 6 bit 8");
+        let lm = Lm::default();
+        // Each quad's corner holds its name's number, and its jets their names' directions.
+        for jet in &JETS {
+            let quad = match jet.quad {
+                [-1.0, 1.0] => '1',
+                [-1.0, -1.0] => '2',
+                [1.0, -1.0] => '3',
+                _ => '4',
+            };
+            assert_eq!(jet.name.chars().nth(1), Some(quad), "{jet:?}");
+            let exhaust = jet.push.map(|p| -p);
+            let way = match exhaust {
+                [1.0, _, _] => 'U',
+                [-1.0, _, _] => 'D',
+                [_, _, 1.0] => 'F',
+                [_, _, -1.0] => 'A',
+                [_, -1.0, _] => 'L',
+                _ => 'R',
+            };
+            assert_eq!(jet.name.chars().nth(2), Some(way), "{jet:?}");
+        }
+        // All 16 together push and turn nothing.
+        let torque = JETS.iter().fold([0.0; 3], |sum, jet| {
+            let t = lm.jet_torque(jet);
+            std::array::from_fn(|i| sum[i] + t[i])
+        });
+        assert!(close(torque, [0.0; 3], 1e-9), "{torque:?}");
+        // The four down-firing jets push up and turn nothing (+X translation, the ullage jets).
+        let down = ["A4D", "B3D", "A2D", "B1D"].map(|name| JETS.iter().find(|j| j.name == name).unwrap());
+        let torque = down.iter().fold([0.0; 3], |sum, jet| {
+            let t = lm.jet_torque(jet);
+            std::array::from_fn(|i| sum[i] + t[i])
+        });
+        assert!(close(torque, [0.0; 3], 1e-9), "{torque:?}");
+        // B1D and A2D push up (+X) on the left (−Y, quads 1 and 2): r × F is (0, ±a f, a f) for
+        // r = (h, −a, ±a), so together they turn the LM about +Z only.
+        let left = ["B1D", "A2D"].map(|name| JETS.iter().find(|j| j.name == name).unwrap());
+        let torque = left.iter().fold([0.0; 3], |sum, jet| {
+            let t = lm.jet_torque(jet);
+            std::array::from_fn(|i| sum[i] + t[i])
+        });
+        let arm = lm.quad_arm * lm.jet_thrust;
+        assert!(close(torque, [0.0, 0.0, 2.0 * arm], 1e-9), "{torque:?}");
+    }
+
+    #[test]
+    fn gimbal_angles_round_trip_and_turn_as_the_body_does() {
+        for angles in [[0.1, -0.7, 0.3], [2.5, 1.2, -1.0], [-3.0, 0.0, 1.4]] {
+            let back = gimbals(&from_gimbals(angles));
+            assert!(close(back, angles, 1e-12), "{angles:?} came back as {back:?}");
+        }
+        // With the inner and middle gimbals at 0, a turn about body X is the outer angle's.
+        let body = turn(&from_gimbals([0.0; 3]), [0.25, 0.0, 0.0]);
+        assert!(close(gimbals(&body), [0.25, 0.0, 0.0], 1e-12));
+        // With the outer and middle at 0, a turn about body Y is the inner angle's.
+        let body = turn(&from_gimbals([0.0; 3]), [0.0, -0.5, 0.0]);
+        assert!(close(gimbals(&body), [0.0, -0.5, 0.0], 1e-12));
+        // With the outer at 0, a turn about body Z is the middle angle's.
+        let body = turn(&from_gimbals([0.0, 0.3, 0.0]), [0.0, 0.0, 0.2]);
+        assert!(close(gimbals(&body), [0.0, 0.3, 0.2], 1e-12));
+    }
+
+    #[test]
+    fn cdu_words_count_two_to_the_fifteen_a_revolution() {
+        assert_eq!(cdu_word(0.0), 0);
+        assert_eq!(cdu_word(std::f64::consts::FRAC_PI_2), 0o20000);
+        assert_eq!(cdu_word(-std::f64::consts::FRAC_PI_2), 0o60000);
+        assert_eq!(cdu_word(-1e-9), 0o77777, "just under 0 is the last count");
+        assert_eq!(cdu_word(std::f64::consts::TAU / 32768.0 * 1.5), 1, "truncated");
+    }
+
+    #[test]
+    fn the_atca_times_a_firing_as_nassp() {
+        let (frame, one) = (frame_seconds(), jet_bit("B4U").unwrap());
+        // On at a frame's end, off at the next: thrust from 19 ms after the one until 15 ms after
+        // the other, 4 ms short of the frame.
+        let mut world = World::new(&Lm::default());
+        world.step(FRAME);
+        world.atca(one);
+        let start = seconds(FRAME);
+        let on = world.firings[0].unwrap();
+        world.step(2 * FRAME);
+        world.atca(0);
+        let off = world.firings[0].unwrap();
+        assert_eq!(off.start, start);
+        assert_eq!(off.stop, Some(start + frame));
+        let thrusting: f64 = (2..6)
+            .map(|n| off.overlap(seconds(n * FRAME), seconds((n + 1) * FRAME)))
+            .sum();
+        let shortened = frame - JET_ON_DELAY + JET_OFF_DELAY;
+        assert!((thrusting + on.overlap(start, start + frame) - shortened).abs() < 1e-12);
+        assert_eq!(on.overlap(start, start + JET_ON_DELAY), 0.0);
+        // A request shorter than 13 ms still lasts 13 ms.
+        let mut world = World::new(&Lm::default());
+        world.atca(one);
+        world.cycle = 100;
+        world.atca(0);
+        assert_eq!(world.firings[0].unwrap().stop, Some(JET_MINIMUM));
+        // And the firing is gone once its thrust has stopped.
+        for n in 1..4 {
+            world.step(n * FRAME);
+        }
+        assert_eq!(world.firings[0], None);
+    }
+
+    #[test]
+    fn a_couple_turns_the_lm_at_its_torque_over_its_inertia() {
+        // A2D pushes +X at quad 2 (−Y, −Z) and B4U −X at quad 4 (+Y, +Z): a couple that pushes
+        // nothing and turns the LM about −Y and +Z.
+        let lm = Lm::default();
+        let jets = jet_bit("B4U").unwrap() | jet_bit("A2D").unwrap();
+        let torque: [f64; 3] = {
+            let a = lm.jet_torque(&JETS[0]);
+            let b = lm.jet_torque(&JETS[5]);
+            std::array::from_fn(|i| a[i] + b[i])
+        };
+        let mut world = World::new(&lm);
+        world.atca(jets);
+        let frames = 60;
+        let mut pulses = [0; 3];
+        for n in 1..=frames {
+            let (p, _) = world.step(n * FRAME);
+            pulses = std::array::from_fn(|i| pulses[i] + p[i]);
+        }
+        let thrusting = seconds(frames * FRAME) - JET_ON_DELAY;
+        let expected: [f64; 3] = std::array::from_fn(|i| torque[i] / (lm.pmi[i] * lm.mass) * thrusting);
+        // The gyroscopic term is second order: well under 1% here.
+        for axis in 0..3 {
+            assert!(
+                (world.rate[axis] - expected[axis]).abs() <= expected[1].abs() * 0.01,
+                "{:?} against {expected:?}",
+                world.rate
+            );
+        }
+        assert!(expected[1].abs() > 0.0 && expected[2].abs() > 0.0 && expected[0] == 0.0);
+        assert_eq!(pulses, [0; 3], "a couple pushes nothing");
+        // The mass doesn't change with jets only, and the position only falls.
+        assert_eq!(world.mass, lm.mass);
+    }
+
+    #[test]
+    fn a_tilted_lm_thrusts_into_the_tilt() {
+        // Pitched 30° (inner gimbal): body X is (cos 30°, 0, sin 30°) in stable-member axes.
+        let lm = Lm {
+            attitude: [0.0, -30f64.to_radians(), 0.0],
+            ..Lm::default()
+        };
+        let mut world = World::new(&lm);
+        assert_eq!(world.cdus(), [0, cdu_word(-30f64.to_radians()), 0]);
+        world.deca(1000, ENGINE_ON, 0);
+        let mut sum = [0; 3];
+        for n in 1..=120 {
+            let (p, _) = world.step(n * FRAME);
+            sum = std::array::from_fn(|i| sum[i] + p[i]);
+        }
+        let dv = 311.0 * G0 * (lm.mass / world.mass).ln() / PIPA_PULSE;
+        let axis = world.attitude[0];
+        assert!(
+            close(axis, [30f64.to_radians().cos(), 0.0, 30f64.to_radians().sin()], 1e-12),
+            "{axis:?}"
+        );
+        for i in 0..3 {
+            assert!(
+                (f64::from(sum[i]) - dv * axis[i]).abs() <= 1.0,
+                "{sum:?} against {dv} along {axis:?}"
+            );
+        }
     }
 
     #[test]

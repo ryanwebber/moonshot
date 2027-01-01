@@ -1,0 +1,60 @@
+yaAGC: `world` also writes the CDUs and answers with channels 5 and 6.
+
+NASSP's IMU writes its gimbal angles straight into CDUX, CDUY and
+CDUZ once a frame, and its ATCA samples the RCS jet channels 5 and 6
+once a frame (docs/nassp.md section 2). `world DX,DY,DZ CX,CY,CZ`
+now does both halves of that frame's exchange: CX, CY and CZ (octal
+words) go into CDUX-Z before the PIPA pulses, and the answer adds the
+jet channels: `World THRUST T ALTM A CH5 C CH6 C CH11 C CH30 C`. The
+harness's world (crates/harness/src/world.rs) turns channels 5 and 6
+into jet firings and its attitude into the CDU words. Written from
+NASSP's behaviour, not its code.
+
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 08939be..22c33ba 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2316,26 +2316,34 @@ GdbmiHandleDrain (int i)
+ }
+ 
+ /**
+- * moonshot: world DX DY DZ (decimal). One exchange with a world outside the AGC, as NASSP's
+- * LM makes once a frame: DX, DY and DZ pulses into PIPAX, PIPAY and PIPAZ (PINC for a positive
+- * count, MINC for a negative), then the answer: what THRUST and ALTM drained since the last
+- * `world` (signed, decimal) and channels 11 and 30 (octal), as `World THRUST T ALTM A CH11 C
+- * CH30 C`.
++ * moonshot: world DX,DY,DZ CX,CY,CZ. One exchange with a world outside the AGC, as NASSP's LM
++ * makes once a frame: CX, CY and CZ (octal) straight into CDUX, CDUY and CDUZ, as NASSP's IMU
++ * writes its gimbal angles; DX, DY and DZ (decimal) pulses into PIPAX, PIPAY and PIPAZ (PINC for
++ * a positive count, MINC for a negative); then the answer: what THRUST and ALTM drained since the
++ * last `world` (signed, decimal) and channels 5, 6, 11 and 30 (octal), as `World THRUST T ALTM A
++ * CH5 C CH6 C CH11 C CH30 C`. Commas, not spaces, between the numbers: the debugger keeps
++ * only the first five words of a command (DbgNormalizeCmdString).
+  */
+ static GdbmiResult
+ GdbmiHandleWorld (int i)
+ {
+-  int Pulses[3], Axis, n;
++  int Pulses[3], Cdus[3], Axis, n;
+ 
+-  if (3 != sscanf (s + i, "%d %d %d", &Pulses[0], &Pulses[1], &Pulses[2]))
++  if (6 != sscanf (s + i, "%d,%d,%d %o,%o,%o", &Pulses[0], &Pulses[1], &Pulses[2],
++		   &Cdus[0], &Cdus[1], &Cdus[2])
++      || (Cdus[0] | Cdus[1] | Cdus[2]) & ~077777)
+     {
+-      printf ("Usage: world DX DY DZ (decimal pulses into PIPAX, PIPAY, PIPAZ).\n");
++      printf ("Usage: world DX,DY,DZ CX,CY,CZ (decimal pulses into PIPAX, PIPAY, PIPAZ; octal "
++	      "words for CDUX, CDUY, CDUZ).\n");
+       return (GdbmiCmdDone);
+     }
++  for (Axis = 0; Axis < 3; Axis++)
++    State->Erasable[0][RegCDUX + Axis] = Cdus[Axis];
+   for (Axis = 0; Axis < 3; Axis++)
+     for (n = 0; n < abs (Pulses[Axis]); n++)
+       UnprogrammedIncrement (State, RegPIPAX + Axis, Pulses[Axis] < 0 ? 2 : 0);
+-  printf ("World THRUST %d ALTM %d CH11 %05o CH30 %05o\n", DrainedThrust, DrainedAltm,
++  printf ("World THRUST %d ALTM %d CH5 %05o CH6 %05o CH11 %05o CH30 %05o\n", DrainedThrust,
++	  DrainedAltm, State->InputChannel[05] & 077777, State->InputChannel[06] & 077777,
+ 	  State->InputChannel[011] & 077777, State->InputChannel[030] & 077777);
+   DrainedThrust = 0;
+   DrainedAltm = 0;

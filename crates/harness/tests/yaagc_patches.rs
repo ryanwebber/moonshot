@@ -840,6 +840,83 @@ fn the_world_drains_thrust_and_counts_the_pipas() {
     );
 }
 
+/// Patch 28 and `harness::world`: `jets.agc` fires B3A and A1F, a couple about body X, for its
+/// first second. The world sees them on channel 6 from the first frame, fires them as NASSP's
+/// ATCA does (thrust from 19 ms after the frame that saw them to 15 ms after the one that saw
+/// them stop), and turns the LM at torque over inertia; CDUX counts the yaw it turned, worked out
+/// here from the jets' thrust, arm and the LM's inertia, and CDUY and CDUZ stay at 0.
+#[test]
+fn fired_jets_turn_the_cdus_as_the_model_says() {
+    use harness::{
+        oracle::CYCLES_PER_SECOND,
+        world::{JET_OFF_DELAY, JET_ON_DELAY, JETS, Lm, jet_bit},
+    };
+    let lm = Lm::default();
+    let script = Script::for_seconds(2.0)
+        .with_world(lm.clone())
+        .read("CDUX")
+        .read("CDUY")
+        .read("CDUZ");
+    let Some(observation) = run("jets", &script) else { return };
+    let transcript = &observation.transcript;
+    let frames = &observation.world;
+    let fired = jet_bit("B3A").unwrap() | jet_bit("A1F").unwrap();
+    assert_eq!(fired, 0o2400, "channel 6 bits 1 and 3");
+
+    // Channel 6 held the jets from the start until TIME1 reached 100, about 1 s.
+    let on: Vec<_> = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.jets != 0)
+        .map(|(n, _)| n)
+        .collect();
+    assert!(frames.iter().all(|f| f.jets == 0 || f.jets == fired), "{frames:?}");
+    assert_eq!(on[0], 0, "the first frame saw the jets");
+    let last = *on.last().unwrap();
+    assert_eq!(on.len(), last + 1, "one firing");
+    assert!((58..=61).contains(&on.len()), "{} frames", on.len());
+
+    // The couple pushes nothing and turns about X only.
+    let torque: [f64; 3] = {
+        let jets = JETS.iter().enumerate().filter(|(bit, _)| fired & 1 << bit != 0);
+        jets.fold([0.0; 3], |sum, (_, jet)| {
+            let t = lm.jet_torque(jet);
+            std::array::from_fn(|i| sum[i] + t[i])
+        })
+    };
+    assert!(
+        torque[0] > 0.0 && torque[1].abs() < 1e-9 && torque[2].abs() < 1e-9,
+        "{torque:?}"
+    );
+
+    // Thrust from 19 ms after frame 0 to 15 ms after the first frame without the jets; then the
+    // LM coasts at the rate it reached.
+    let seconds = |cycle: u64| cycle as f64 / CYCLES_PER_SECOND;
+    let start = seconds(frames[0].cycle) + JET_ON_DELAY;
+    let stop = seconds(frames[last + 1].cycle) + JET_OFF_DELAY;
+    let end = seconds(frames.last().unwrap().cycle);
+    let alpha = torque[0] / (lm.pmi[0] * lm.mass);
+    let rate = alpha * (stop - start);
+    let yaw = rate * (stop - start) / 2.0 + rate * (end - stop);
+    let model = frames.last().unwrap();
+    assert!((model.rate[0] - rate).abs() <= rate * 1e-6, "{:?} against {rate}", model.rate);
+
+    // CDUX holds the yaw (a CDU count is 2π / 2^15), CDUY and CDUZ nothing.
+    let angle = |symbol: &str| {
+        let word = i32::from(observation.value(symbol).unwrap().bits());
+        f64::from(if word >= 0o40000 { word - 0o100000 } else { word }) * std::f64::consts::TAU / 32768.0
+    };
+    let count = std::f64::consts::TAU / 32768.0;
+    assert!(
+        (angle("CDUX") - yaw).abs() <= count,
+        "CDUX {} against {yaw}\n{transcript}",
+        angle("CDUX")
+    );
+    assert!(yaw > 20.0 * count, "a yaw CDUX can see: {yaw}");
+    assert_eq!(observation.value("CDUY").unwrap().bits(), 0);
+    assert_eq!(observation.value("CDUZ").unwrap().bits(), 0);
+}
+
 /// Patch 24, `poke`: a word of erasable, at its flat address, holds what the harness pokes, as a
 /// pad load would leave it; an address outside erasable or a value wider than a word is refused.
 /// `reset_matches_a_fresh_yaagc` shows a reset undoes a poke, which is why each run pokes again.

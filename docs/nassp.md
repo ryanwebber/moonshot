@@ -187,6 +187,11 @@ Both yaAGCs model the Night Watchman, Rupt Lock and TC trap. [V]
 **Jets are frame-sampled.** NASSP looks at ch5/6 once a frame and applies a 13 ms minimum impulse.
 A jet the rope turns on and off within one AGC burst (about 16 ms at 60 fps) is never fired. Luminary's
 DAP times its jets with T6, so its shortest firings rely on this. [V code; I impact]
+The harness's world does the same: patch 0028's `world` answers with ch5/6 each frame, and
+`harness::world` fires what it sees as NASSP's ATCA does (thrust from 19 ms after the frame that saw
+a jet to 15 ms after the one that saw it stop, 13 ms at least), 444.82 N a jet. It turns the LM as a
+rigid body (NASSP's descent-stage inertia, a fixed CoG) and writes CDUX-Z from its gimbal angles each
+frame, as NASSP's IMU does. [V NASSP code; the harness's tests]
 
 ## 3. Gap list: flying P63 to touchdown on toolchain today
 
@@ -230,7 +235,7 @@ adds gap 5.
 | 4 | **Pad load and state vector**: a storage class for words the ground or scenario loads (REFSMMAT, state vector, landing site, TLAND, the throttle and guidance constants) that fresh start and PROGINIT leave alone, and that the report lists with addresses. New language surface, so a short proposal first (speed rule 2). | lang | proposal + 2-3 | yes |
 | 5 | **Descent guidance, PDI to low gate**: a simpler law than Luminary's quartic is fine. For example, an explicit two-target law (braking to a high gate state, then approach to a low gate a few hundred feet above the site), re-solved each SERVICER pass, with throttle-up from the fixed throttle point and attitude commands to the DAP. No LPD redesignation. Show at least N63-style altitude and rate on the DSKY. | program (+ stdlib) | 4-6 | no |
 | 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no PLANT task, no `$tests`, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
-| 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). Done so far (10c4): patch 0025's drain and `harness::world`, a point-mass LM in lunar gravity that turns the drained pulses into thrust through the DECA and counts the PIPAs a frame at a time. Still to do: rotation and the CDUs (10c5), p66 on the world (10c6), the restart hole. | tool + runtime | 3-4 | yes |
+| 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). Done so far: patch 0025's drain and `harness::world`, an LM in lunar gravity that turns the drained pulses into thrust through the DECA and counts the PIPAs a frame at a time (10c4); rotation, the RCS jets from ch5/6 and the CDUs (patch 0028, 10c5). Still to do: p66 on the world (10c6), the restart hole. | tool + runtime | 3-4 | yes |
 | 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. | tool | 1 | yes |
 | 9 | **Scenario AGC-block generator** (section 4). | tool | 2-3 | yes |
 | 10 | **IMU monitor**: turn-on (ch12 bit 15 after the ISS turn-on request), CDU fail and IMU fail alarms. Only needed when a scenario starts with the IMU off. | runtime | 2 | no |

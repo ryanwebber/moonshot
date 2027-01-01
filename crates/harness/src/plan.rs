@@ -47,8 +47,9 @@
 //!   E1006 to E1009 may be named, each must be found, and every other finding is still an
 //!   error. It goes with any expectation.
 //! - `// world: altitude 100m, mass 7000kg`: the run has a world (see [`crate::world`]): the LM
-//!   starts from this state, THRUST drains into its descent engine and the PIPAs count what it
-//!   senses, a frame at a time. The clauses are [`Lm::parse`]'s; several lines add up. It goes
+//!   starts from this state, THRUST drains into its descent engine, the RCS jets on channels 5
+//!   and 6 turn it, CDUX-Z hold its gimbal angles and the PIPAs count what it senses, a frame at
+//!   a time. The clauses are [`Lm::parse`]'s; several lines add up. It goes
 //!   with any expectation of a run.
 //! - `// expect-channel: CHANNEL MASK VALUE`, all octal: when the run ends, the last write to the
 //!   output channel `CHANNEL`, masked with `MASK`, is `VALUE` (+0 if nothing wrote it), as
