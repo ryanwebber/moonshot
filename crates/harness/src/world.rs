@@ -2,7 +2,7 @@
 //! (docs/nassp.md sections 1 and 2), so the rope a test flies here is the one that flies there.
 //!
 //! The harness runs the AGC a frame at a time, [`FRAME`] MCTs (NASSP at 60 fps), and after each
-//! one makes a single `world` exchange with yaAGC (patches 0025 and 0029):
+//! one makes a single `world` exchange with yaAGC (patches 0025, 0029 and 0031):
 //!
 //! 1. The LM moves and turns over the frame under the thrust the DECA commanded and the jets
 //!    the ATCA sampled at the end of the last one. Its gimbal angles go into CDUX, CDUY and CDUZ
@@ -12,14 +12,15 @@
 //!    as channel 0142 while channel 14 bit 4 is set) reaches the DECA, which adds
 //!    [`VOLTS_PER_PULSE`] a pulse to its command, clamped to 0..[`MAX_VOLTS`], and drops it to 0
 //!    whenever the engine isn't armed (channel 30 bit 3 set: the discrete is inverted).
-//! 3. The ATCA samples the jet channels 5 and 6 as they are at the frame's end ([`JETS`]).
+//! 3. The ATCA samples the jet channels 5 and 6 as they are at the frame's end ([`JETS`]), and
+//!    the DECA the trim gimbal's drive bits in channel 12 ([`TRIM_BITS`]).
 //!
 //! So a throttle or jet command acts on the frame after the one it was written in, as in NASSP,
 //! where the DPS, the ATCA and the DECA step after the IMU.
 //!
 //! **Translation** is a point mass in the stable member's axes, over a flat Moon: X is up
 //! (altitude), Y and Z are horizontal. Lunar gravity pulls along −X. The DPS thrusts along the
-//! body's +X, through the CoG (the gimbal doesn't trim), at the DECA's command at Luminary's own
+//! body's +X, tilted by the trim gimbal (below), at the DECA's command at Luminary's own
 //! scale, a pulse being 1/BITPERF newtons, so 12 V is 42 966 N; the engine fires while the
 //! DECA's latch is on (channel 11 bit 13 latches it on, bit 14 off) and propellant is left. It
 //! burns propellant at F/(Isp·g₀), and each frame's velocity change is the rocket equation's. At
@@ -43,16 +44,19 @@
 //! thrust, starting 19 ms late. The inertia is NASSP's descent-stage PMI (`src_lm/LEM.cpp`
 //! `CalculatePMIandCOG`), m² a kilogram, times the mass; the RCS plane is 1.05 m above the CoG,
 //! NASSP's descent-stage CoG with 500 kg of DPS propellant left in a 7 000 kg LM. The CoG may
-//! sit off the thrust axis (`cog`): the DPS then turns the LM as well, as it does in NASSP while
-//! nothing trims the gimbal, and the RCS must hold against it.
+//! sit off the thrust axis (`cog`), and the trim gimbal start off centre (`gimbal`): the DPS then
+//! turns the LM as well, and the RCS must hold against it until the gimbal is trimmed. The gimbal
+//! turns at [`GIMBAL_RATE`] while channel 12 drives it, up to [`GIMBAL_LIMIT`], as NASSP's
+//! DECA drives it when the PGNS has the engine; its thrust pushes at a pivot 1.49 m below the
+//! CoG. NASSP's own CoG is on the thrust axis, so there only the gimbal's angle torques.
 //!
 //! **PIPAs** count what they sense, thrust and the ground's push, with NASSP's errors if a test
 //! gives them (`imu.cpp`, `PIPA_Bias`, `PIPA_ScalePPM`): an axis counts its bias times the time
 //! plus (1 − ppm/10⁶) of what it sensed.
 //!
-//! Left out: the DPS's minimum throttle and response lag, gimbal trim, gyro drift, the moving
-//! CoG, RCS propellant, failed jets (channel 32), the ATCA's power and its AGS path, and gimbal
-//! lock.
+//! Left out: the DPS's minimum throttle and response lag, the trim gimbal's power and its ATCA
+//! path, gyro drift, the moving CoG, RCS propellant, failed jets (channel 32), the ATCA's power
+//! and its AGS path, and gimbal lock.
 //!
 //! The landing radar is NASSP's `LEM_LR` (docs/nassp.md section 2): after each frame the
 //! harness sends yaAGC (patch 0028, `radar`) the RNRAD counts the next RADARUPT loads for each
@@ -102,6 +106,15 @@ pub const JET_THRUST: f64 = 444.82;
 pub const JET_ON_DELAY: f64 = 0.019;
 pub const JET_OFF_DELAY: f64 = 0.015;
 pub const JET_MINIMUM: f64 = 0.013;
+/// The trim gimbal (NASSP's `DPSGimbalActuator`, `src_lm/lm_dps.cpp`): it turns at 0.2°/s while
+/// its drive is on, up to 6° either way, about a pivot on the DPS gimbal plane, 100 in below the
+/// RCS plane (`src_lm/lemmesh.cpp`: 154 in against 254 in).
+pub const GIMBAL_RATE: f64 = 0.2 * std::f64::consts::PI / 180.0;
+pub const GIMBAL_LIMIT: f64 = 6.0 * std::f64::consts::PI / 180.0;
+const GIMBAL_BELOW_RCS: f64 = 100.0 * INCH;
+/// Channel 12 bits 9-12: drive the gimbal for +pitch, -pitch, +roll and -roll vehicle motion
+/// (NASSP's DECA, `src_lm/lmscs.cpp`).
+pub const TRIM_BITS: [u16; 4] = [0o400, 0o1000, 0o2000, 0o4000];
 const INCH: f64 = 0.0254;
 
 /// One RCS jet: where it sits on its quad and which way it pushes, in body axes.
@@ -292,6 +305,8 @@ pub struct Lm {
     pub rcs_height: f64,
     /// The CoG's offset from the thrust axis in body Y and Z, m.
     pub cog: [f64; 2],
+    /// The DPS trim gimbal's angles, rad: pitch (about body Y) and roll (about Z).
+    pub gimbal: [f64; 2],
     /// Whether gravity is the Moon's central field rather than [`LUNAR_G`] along −X.
     pub central: bool,
     /// Each PIPA's bias, m/s², and its scale error, parts a million.
@@ -321,6 +336,7 @@ impl Default for Lm {
             quad_arm: 66.1 * INCH,
             rcs_height: 1.05,
             cog: [0.0; 2],
+            gimbal: [0.0; 2],
             central: false,
             pipa_bias: [0.0; 3],
             pipa_scale: [0.0; 3],
@@ -334,9 +350,9 @@ impl Lm {
     /// `altitude 150m`, `velocity -1 0 2 m/s` (X up, Y, Z), `mass 7000kg`, `propellant 300kg`,
     /// `isp 311s`, `disarmed`, `attitude 0 10 0 deg` (CDUX, CDUY, CDUZ), `rate 0 1 0 deg/s`
     /// (body X, Y, Z), `pmi 2.3 2.5 2.8 m2`, `jet 445N`, `quads 1.68m`, `rcs-height 1.05m`,
-    /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z),
-    /// `gravity central`, `pipa-bias 0.4 -0.3 0.5 cm/s2`, `pipa-scale 300 -200 500 ppm`.
-    /// `antenna 1` (or `2`).
+    /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z), `gimbal 1 -0.5
+    /// deg` (the trim gimbal's pitch and roll), `gravity central`, `pipa-bias 0.4 -0.3 0.5
+    /// cm/s2`, `pipa-scale 300 -200 500 ppm`, `antenna 1` (or `2`).
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lm = Self::default();
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
@@ -348,14 +364,23 @@ impl Lm {
                     .and_then(|number| number.trim().parse::<f64>().ok())
                     .ok_or_else(|| format!("world: `{clause}` needs a number in {unit}"))
             };
-            let three = |unit: &str| -> Result<[f64; 3], String> {
+            let numbers = |unit: &str| -> Option<Vec<f64>> {
                 value
-                    .strip_suffix(unit)
-                    .and_then(|numbers| {
-                        let parts: Vec<f64> = numbers.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
-                        parts.try_into().ok()
-                    })
+                    .strip_suffix(unit)?
+                    .split_whitespace()
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()
+                    .ok()
+            };
+            let three = |unit: &str| -> Result<[f64; 3], String> {
+                numbers(unit)
+                    .and_then(|parts| parts.try_into().ok())
                     .ok_or_else(|| format!("world: `{clause}` needs three numbers in {unit}"))
+            };
+            let two = |unit: &str| -> Result<[f64; 2], String> {
+                numbers(unit)
+                    .and_then(|parts| parts.try_into().ok())
+                    .ok_or_else(|| format!("world: `{clause}` needs two numbers in {unit}"))
             };
             match key {
                 "altitude" => lm.altitude = number("m")?,
@@ -370,18 +395,11 @@ impl Lm {
                 "jet" => lm.jet_thrust = number("N")?,
                 "quads" => lm.quad_arm = number("m")?,
                 "rcs-height" => lm.rcs_height = number("m")?,
+                "cog" => lm.cog = two("m")?,
+                "gimbal" => lm.gimbal = two("deg")?.map(f64::to_radians),
                 "gravity" if value == "central" => lm.central = true,
                 "pipa-bias" => lm.pipa_bias = three("cm/s2")?.map(|bias| bias / 100.0),
                 "pipa-scale" => lm.pipa_scale = three("ppm")?,
-                "cog" => {
-                    lm.cog = value
-                        .strip_suffix("m")
-                        .and_then(|numbers| {
-                            let parts: Vec<f64> = numbers.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
-                            parts.try_into().ok()
-                        })
-                        .ok_or_else(|| format!("world: `{clause}` needs two numbers in m"))?;
-                }
                 "antenna" if value == "1" => lm.antenna = Antenna::One,
                 "antenna" if value == "2" => lm.antenna = Antenna::Two,
                 _ => return Err(format!("world: unknown clause `{clause}`")),
@@ -524,6 +542,10 @@ pub struct World {
     pub jets: u16,
     /// The jets' thrusting time so far, s, summed over the jets: RCS use.
     pub jet_time: f64,
+    /// The trim gimbal's pitch and roll, rad, and the drive on each (-1, 0 or +1) from
+    /// channel 12 at the last exchange.
+    pub gimbal: [f64; 2],
+    pub trim: [f64; 2],
     /// Each jet's firing, if it has one.
     firings: [Option<Firing>; 16],
     /// The LR antenna's tilt, degrees: [`LR_POSITION1`] at position 1, 0 at position 2.
@@ -563,6 +585,8 @@ pub struct Frame {
     pub volts: f64,
     /// The jets' thrusting time so far, s, summed over the jets.
     pub jet_time: f64,
+    /// The trim gimbal's pitch and roll at the frame's end, rad.
+    pub gimbal: [f64; 2],
     /// What the landing radar answered at the frame's end, and what it saw then.
     pub radar: Radar,
     pub lr: Lr,
@@ -587,6 +611,7 @@ pub struct Answer {
     pub channel5: u16,
     pub channel6: u16,
     pub channel11: u16,
+    pub channel12: u16,
     pub channel30: u16,
 }
 
@@ -619,6 +644,8 @@ impl World {
             armed: lm.armed,
             jets: 0,
             firings: [None; 16],
+            gimbal: lm.gimbal,
+            trim: [0.0; 2],
             jet_time: 0.0,
             antenna_angle: match lm.antenna {
                 Antenna::One => LR_POSITION1,
@@ -694,13 +721,27 @@ impl World {
                 *firing = None;
             }
         }
-        // The DPS's torque about a CoG off its axis: the thrust line is at -cog from it.
+        // The trim gimbal turns the thrust, which pushes at the pivot: below the CoG, and off
+        // the CoG by -cog. A positive pitch angle tilts it toward +Z (NASSP's `SetThrusterDir`),
+        // turning the LM about +Y; a positive roll toward -Y, about +Z.
+        for (angle, drive) in self.gimbal.iter_mut().zip(self.trim) {
+            *angle = (*angle + drive * GIMBAL_RATE * dt).clamp(-GIMBAL_LIMIT, GIMBAL_LIMIT);
+        }
+        let [pitch, roll] = self.gimbal;
+        let axis = {
+            let raw = [1.0, -roll, pitch];
+            let norm = raw.iter().map(|c| c * c).sum::<f64>().sqrt();
+            raw.map(|c| c / norm)
+        };
         let [cog_y, cog_z] = self.lm.cog;
-        angular[1] -= cog_z * thrust * dt;
-        angular[2] += cog_y * thrust * dt;
+        let pivot = [self.lm.rcs_height - GIMBAL_BELOW_RCS, -cog_y, -cog_z];
+        let dps_torque = cross(pivot, axis.map(|c| c * thrust));
+        for (angular, torque) in angular.iter_mut().zip(dps_torque) {
+            *angular += torque * dt;
+        }
         let mass = self.mass;
         self.mass -= burn;
-        let dv_body = [dv_thrust + impulse[0] / mass, impulse[1] / mass, impulse[2] / mass];
+        let dv_body: [f64; 3] = std::array::from_fn(|i| axis[i] * dv_thrust + impulse[i] / mass);
 
         // Euler's equations, a step over the frame, and the turn at the mean rate.
         let inertia = self.lm.pmi.map(|k| k * mass);
@@ -763,6 +804,10 @@ impl World {
     pub fn exchange(&mut self, answer: &Answer) {
         self.deca(answer.thrust, answer.channel11, answer.channel30);
         self.atca(answer.jets());
+        self.trim = [0, 2].map(|n| {
+            let bit = |k: usize| f64::from(u8::from(answer.channel12 & TRIM_BITS[k] != 0));
+            bit(n) - bit(n + 1)
+        });
     }
 
     /// The DECA takes what THRUST drained, with channels 11 and 30 as they are now.
@@ -889,13 +934,14 @@ impl World {
             mass: self.mass,
             volts: self.volts,
             jet_time: self.jet_time,
+            gimbal: self.gimbal,
             radar: self.radar(),
             lr: self.lr(),
         }
     }
 }
 
-/// Reads yaAGC's answer to `world`: `World THRUST T ALTM A CH5 C CH6 C CH11 C CH30 C`, counts
+/// Reads yaAGC's answer to `world`: `World THRUST T ALTM A CH5 C CH6 C CH11 C CH12 C CH30 C`, counts
 /// in decimal and channels in octal.
 pub(crate) fn parse_answer(answer: &str) -> Option<Answer> {
     let line = answer.lines().find(|line| line.starts_with("World THRUST "))?;
@@ -913,6 +959,8 @@ pub(crate) fn parse_answer(answer: &str) -> Option<Answer> {
             ch6,
             "CH11",
             ch11,
+            "CH12",
+            ch12,
             "CH30",
             ch30,
         ] => Some(Answer {
@@ -920,6 +968,7 @@ pub(crate) fn parse_answer(answer: &str) -> Option<Answer> {
             channel5: octal(ch5)?,
             channel6: octal(ch6)?,
             channel11: octal(ch11)?,
+            channel12: octal(ch12)?,
             channel30: octal(ch30)?,
         }),
         _ => None,
@@ -956,6 +1005,12 @@ mod tests {
         assert_eq!((lm.jet_thrust, lm.quad_arm, lm.rcs_height), (400.0, 1.5, 0.9));
         assert_eq!(lm.cog, [0.02, -0.01]);
         assert!(Lm::parse("cog 0.02 m").is_err());
+        let lm = Lm::parse("gimbal 1 -0.5 deg").unwrap();
+        assert!(close(
+            [lm.gimbal[0], lm.gimbal[1], 0.0],
+            [1f64.to_radians(), (-0.5f64).to_radians(), 0.0],
+            1e-12
+        ));
         assert_eq!(Lm::parse("").unwrap(), Lm::default());
         assert!(Lm::parse("altitude 150ft").is_err());
         let lm = Lm::parse("gravity central, pipa-bias 0.4 -0.3 0.5 cm/s2, pipa-scale 300 -200 500 ppm").unwrap();
@@ -971,12 +1026,13 @@ mod tests {
     #[test]
     fn reads_the_answer() {
         assert_eq!(
-            parse_answer("World THRUST -12 ALTM 0 CH5 00101 CH6 00002 CH11 10000 CH30 37773\n"),
+            parse_answer("World THRUST -12 ALTM 0 CH5 00101 CH6 00002 CH11 10000 CH12 01400 CH30 37773\n"),
             Some(Answer {
                 thrust: -12,
                 channel5: 0o101,
                 channel6: 0o2,
                 channel11: 0o10000,
+                channel12: 0o1400,
                 channel30: 0o37773,
             })
         );
@@ -1161,6 +1217,77 @@ mod tests {
             );
         }
         assert_eq!(world.jet_time, 0.0);
+    }
+
+    fn trim_answer(channel12: u16) -> Answer {
+        Answer {
+            thrust: 0,
+            channel5: 0,
+            channel6: 0,
+            channel11: 0,
+            channel12,
+            channel30: ARMED_CHANNEL30,
+        }
+    }
+
+    #[test]
+    fn channel_12_drives_the_gimbal_at_its_rate_to_its_stops() {
+        let mut world = World::new(&Lm::default());
+        // +pitch and -roll for 2 s: 0.4° each way.
+        world.exchange(&trim_answer(TRIM_BITS[0] | TRIM_BITS[3]));
+        assert_eq!(world.trim, [1.0, -1.0]);
+        world.step(crate::oracle::cycles(2.0));
+        let expected = 0.4f64.to_radians();
+        assert!(
+            (world.gimbal[0] - expected).abs() < 1e-6 && (world.gimbal[1] + expected).abs() < 1e-6,
+            "{:?}",
+            world.gimbal
+        );
+        // Both of an axis's bits, or neither, hold it.
+        world.exchange(&trim_answer(TRIM_BITS[0] | TRIM_BITS[1]));
+        assert_eq!(world.trim, [0.0, 0.0]);
+        let held = world.gimbal;
+        world.step(crate::oracle::cycles(6.0));
+        assert_eq!(world.gimbal, held);
+        // -pitch for 60 s runs it to the stop, 6°.
+        world.exchange(&trim_answer(TRIM_BITS[1]));
+        world.step(crate::oracle::cycles(70.0));
+        assert!((world.gimbal[0] + GIMBAL_LIMIT).abs() < 1e-12, "{:?}", world.gimbal);
+    }
+
+    #[test]
+    fn the_gimbal_turns_the_lm_and_trims_out_a_cog_offset() {
+        let thrusting = |lm: &Lm| {
+            let mut world = World::new(lm);
+            world.deca(1000, ENGINE_ON, 0);
+            for n in 1..=60 {
+                world.step(n * FRAME);
+            }
+            world.rate
+        };
+        // +1° of pitch: the thrust tilts toward +Z below the CoG, turning the LM about +Y; +1° of
+        // roll toward -Y, about +Z.
+        let rate = thrusting(&Lm {
+            gimbal: [1f64.to_radians(), 0.0],
+            ..Lm::default()
+        });
+        assert!(rate[1] > 1e-3 && rate[0].abs() < 1e-9 && rate[2].abs() < 1e-9, "{rate:?}");
+        let rate = thrusting(&Lm {
+            gimbal: [0.0, 1f64.to_radians()],
+            ..Lm::default()
+        });
+        assert!(rate[2] > 1e-3 && rate[0].abs() < 1e-9 && rate[1].abs() < 1e-9, "{rate:?}");
+        // The CoG 2 cm toward +Y and 1 cm toward -Z, and the gimbal at cog_z/depth in pitch and
+        // -cog_y/depth in roll: the thrust line passes through the CoG and turns nothing.
+        let lm = Lm::default();
+        let depth = GIMBAL_BELOW_RCS - lm.rcs_height;
+        let (cog_y, cog_z) = (0.02, -0.01);
+        let rate = thrusting(&Lm {
+            cog: [cog_y, cog_z],
+            gimbal: [cog_z / depth, -cog_y / depth],
+            ..lm
+        });
+        assert!(rate.iter().all(|w| w.abs() < 1e-12), "{rate:?}");
     }
 
     #[test]

@@ -1,0 +1,40 @@
+yaAGC: `world` also answers with channel 12.
+
+NASSP's DECA drives the descent engine's trim gimbal from channel 12
+bits 9-12 (+/- pitch, +/- roll), read once a frame (docs/nassp.md
+section 2). The answer to `world` now carries the channel:
+`World THRUST T ALTM A CH5 C CH6 C CH11 C CH12 C CH30 C`. The harness's
+world (crates/harness/src/world.rs) moves its gimbal from those bits.
+Written from NASSP's behaviour, not its code.
+
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 1a746dd..92e7e82 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2562,9 +2562,9 @@ GdbmiHandleDrain (int i)
+  * makes once a frame: CX, CY and CZ (octal) straight into CDUX, CDUY and CDUZ, as NASSP's IMU
+  * writes its gimbal angles; DX, DY and DZ (decimal) pulses into PIPAX, PIPAY and PIPAZ (PINC for
+  * a positive count, MINC for a negative); then the answer: what THRUST and ALTM drained since the
+- * last `world` (signed, decimal) and channels 5, 6, 11 and 30 (octal), as `World THRUST T ALTM A
+- * CH5 C CH6 C CH11 C CH30 C`. Commas, not spaces, between the numbers: the debugger keeps
+- * only the first five words of a command (DbgNormalizeCmdString).
++ * last `world` (signed, decimal) and channels 5, 6, 11, 12 and 30 (octal), as `World THRUST T
++ * ALTM A CH5 C CH6 C CH11 C CH12 C CH30 C`. Commas, not spaces, between the numbers: the
++ * debugger keeps only the first five words of a command (DbgNormalizeCmdString).
+  */
+ static GdbmiResult
+ GdbmiHandleWorld (int i)
+@@ -2584,9 +2584,10 @@ GdbmiHandleWorld (int i)
+   for (Axis = 0; Axis < 3; Axis++)
+     for (n = 0; n < abs (Pulses[Axis]); n++)
+       UnprogrammedIncrement (State, RegPIPAX + Axis, Pulses[Axis] < 0 ? 2 : 0);
+-  printf ("World THRUST %d ALTM %d CH5 %05o CH6 %05o CH11 %05o CH30 %05o\n", DrainedThrust,
+-	  DrainedAltm, State->InputChannel[05] & 077777, State->InputChannel[06] & 077777,
+-	  State->InputChannel[011] & 077777, State->InputChannel[030] & 077777);
++  printf ("World THRUST %d ALTM %d CH5 %05o CH6 %05o CH11 %05o CH12 %05o CH30 %05o\n",
++	  DrainedThrust, DrainedAltm, State->InputChannel[05] & 077777,
++	  State->InputChannel[06] & 077777, State->InputChannel[011] & 077777,
++	  State->InputChannel[012] & 077777, State->InputChannel[030] & 077777);
+   DrainedThrust = 0;
+   DrainedAltm = 0;
+   return (GdbmiCmdDone);

@@ -972,6 +972,8 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   buffer. `mark-file` keeps the table it read while the file's path, inode, size and mtime (to
   the nanosecond) stay the same. restart::many_states went from 19 s to 6 s wall, and its kernel
   time from 31 s to 5 s. `a_log_in_memory_comes_back_with_reset` checks the log and the table.
+- `0031-world-channel-12.patch`: the `world` answer adds output channel 12, whose bits 9-12
+  drive the DPS trim gimbal (NASSP's DECA reads them the same way).
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 

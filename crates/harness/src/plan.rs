@@ -1214,6 +1214,7 @@ mod tests {
             velocity: [rate, 0.0, 0.0],
             attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             rate: [0.0; 3],
+            gimbal: [0.0; 2],
             mass: 7000.0,
             volts: 0.0,
             radar: Radar::default(),
@@ -1260,6 +1261,7 @@ mod tests {
                 [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
             },
             rate: [0.0; 3],
+            gimbal: [0.0; 2],
             mass: 7000.0,
             volts: 0.0,
             radar: Radar::default(),
@@ -1351,6 +1353,7 @@ mod tests {
             mass: 7000.0,
             volts: 0.0,
             jet_time: 0.0,
+            gimbal: [0.0; 2],
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
         };
