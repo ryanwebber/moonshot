@@ -676,3 +676,33 @@ fn a_breakpoint_at_a_mark_logs_it_once() {
     let observation = yaagc.run(&rope, &Script::to_exit()).unwrap();
     assert!(observation.marks.is_empty(), "{:?}", observation.marks);
 }
+
+/// Patch 21: a yaAGC whose stdin ends, with no `quit`, exits. A test process that dies leaves
+/// its yaAGCs no one to quit them; without the patch they poll the closed stdin for good.
+#[test]
+fn a_yaagc_exits_once_its_stdin_ends() {
+    let Some((toolchain, rope, _dir)) = assemble("spin") else {
+        return;
+    };
+    let mut child = std::process::Command::new(&toolchain.yaagc)
+        .current_dir(rope.path.parent().unwrap())
+        .arg("--fast")
+        .arg("--quiet")
+        .arg(format!("--port={}", harness::debugger::allocate_ports().unwrap()))
+        .arg(&rope.path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            _ = child.kill();
+            _ = child.wait();
+            panic!("yaAGC still ran 10 s after its stdin ended");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

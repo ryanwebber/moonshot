@@ -1,0 +1,42 @@
+yaAGC: exit once stdin has ended.
+
+The harness drives yaAGC through its stdin and keeps idle ones waiting at
+the prompt for the next run. When the test process dies without quitting
+them (killed, or stopped mid-sweep), stdin reaches its end and yaAGC's
+reader thread polls it every 10 ms for good: a stopped full sweep left
+~170 yaAGCs running. Now the reader, at the end of stdin, waits a second
+(long enough for a `quit` it has already read to finish its own exit) and
+then exits.
+
+A hygiene fix, not one of the features in docs/architecture.md 11.4.
+
+diff --git a/yaAGC/nbfgets.c b/yaAGC/nbfgets.c
+index 35afcc7..8a97cf7 100644
+--- a/yaAGC/nbfgets.c
++++ b/yaAGC/nbfgets.c
+@@ -66,6 +66,8 @@
+ 
+ #ifdef WIN32
+ #include <windows.h>
++#else
++#include <unistd.h>	// moonshot: _exit
+ #endif
+ 
+ #define MAX_NBFGETS 256
+@@ -259,6 +261,16 @@ static void * nbfgetsThreadFunction (void *Arg)
+ 	  Sleep (10);
+ #else
+ 	  struct timespec req, rem;
++	  // moonshot: stdin at its end means whoever drove the debugger has closed it, or died
++	  // (a killed test leaves no one to send `quit`). Give a `quit` already read a second
++	  // to finish its exit, then go, rather than run on with no one to answer to.
++	  if (feof (stdin))
++	    {
++	      req.tv_sec = 1;
++	      req.tv_nsec = 0;
++	      nanosleep (&req, &rem);
++	      _exit (0);
++	    }
+ 	  req.tv_sec = 0;
+ 	  req.tv_nsec = 10000000;
+ 	  nanosleep (&req, &rem);
