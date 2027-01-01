@@ -213,6 +213,26 @@ fn a_period_bounds_the_responses_of_jobs_that_start_each_other() {
 }
 
 #[test]
+fn a_task_that_selects_charges_the_walk_per_run() {
+    // PICK is a selector with no job row: its selects are its runs, not a job's commits.
+    let c = compiled(
+        "task PICK { sub run () { $core::select(P1); } }\n\
+         job SHOW(priority: 10) { state start () { done; } }\n\
+         program P1(number: 1) { SHOW }\n\
+         state main () { $core::arm(PICK, at: $clock::now() + 2cs); done; }\n",
+    );
+    assert!(findings(&c).is_empty(), "{:?}", findings(&c));
+    assert!(
+        c.load()
+            .unwrap()
+            .responses
+            .of
+            .iter()
+            .any(|r| c.interner.get(r.name) == "SHOW")
+    );
+}
+
+#[test]
 fn an_overload_says_by_how_much() {
     // 1 cs is 853 mct: a task every 1 cs whose run is over 1 cs can't fit.
     let c = compiled(

@@ -496,7 +496,13 @@ impl Check<'_> {
                 sum += self.job_interference(h, w, state, switch)?;
             }
             for &(x, burst) in &selectors {
-                sum += self.committed_in(x, burst, w + state.resp[x]?, state, &mut Vec::new())? * walk;
+                let window = w + state.resp[x]?;
+                let selects = if x < nj {
+                    self.committed_in(x, burst, window, state, &mut Vec::new())?
+                } else {
+                    u64::from(burst.0) * self.runs_in(x - nj, window, state)?
+                };
+                sum += selects * walk;
             }
             sum += self.interrupt_work(interface, state, &with, None, w)?;
             Some(sum + (background * w).div_ceil(100))
