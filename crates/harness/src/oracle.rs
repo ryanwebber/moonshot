@@ -198,12 +198,12 @@ impl Script {
         self
     }
 
-    /// Presses `keys` on the DSKY, from [`dsky::FIRST_KEY`] on, one every
+    /// Presses `keys` on the DSKY, from [`dsky::FIRST_KEY`] on, one every `gap` seconds, as
     /// [`dsky::KEY_INTERVAL`].
-    pub fn keys(self, keys: &[Key]) -> Self {
+    pub fn keys(self, keys: &[Key], gap: f64) -> Self {
         keys.iter().enumerate().fold(self, |script, (i, key)| {
             #[allow(clippy::cast_precision_loss)]
-            let at = cycles(dsky::FIRST_KEY + dsky::KEY_INTERVAL * i as f64);
+            let at = cycles(dsky::FIRST_KEY + gap * i as f64);
             script.at(
                 When::Cycle(at),
                 Action::Inject {

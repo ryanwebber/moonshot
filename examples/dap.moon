@@ -18,18 +18,18 @@
 // run (T5RUPT is above every other interrupt, and handlers don't nest), within its 10 cs.
 //
 //     Load (worst case, of the CPU):
-//       P00: 25.9% of its load_limit 100%
-//         MAIN        job    1524 mct a start                 0.0%
-//         DSKY        job    4499 mct a second (trusted)      5.3%
-//         DAP         task   365 mct every 10 cs              4.3%
-//         interrupts         T4RUPT, T5RUPT, counters        16.3%
+//       P00: 39.5% of its load_limit 100%
+//         MAIN        job    1524 mct a start                                                              0.0%
+//         DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4749 a round each 96 cs     19.0%
+//         DAP         task   365 mct every 10 cs                                                           4.3%
+//         interrupts         T4RUPT, T5RUPT, counters                                                     16.3%
 //         at interrupt level: 20.6%, busy period 2661 mct
 //       responses: blocking 766 mct
 //         DAP   run         1726 mct  within every 10 cs
-//         MAIN  start      10145 mct
-//         MAIN  wake       10568 mct
+//         MAIN  start      14992 mct
+//         MAIN  wake       15236 mct
 //       rupt lock: longest stretch 766 mct of 2464, longest interrupt 842 mct of 11861
-//       night watchman: longest run 6760 mct of 54527 (DSKY)
+//       night watchman: longest run 5898 mct of 54527 (DSKY)
 //
 // The examples test checks this report is still what the compiler says.
 

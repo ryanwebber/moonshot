@@ -22,7 +22,7 @@
 // record, as `descent` is, a `vec` or an `Option`, and starts at its first value.
 //
 // Here `GUIDANCE` brings the altitude down in four steps of `descent.rate`, one every 12 cs, and
-// `DISPLAY`, at a lower priority, polls it every 4 cs until it reaches 1100. The last reading is below the
+// `DISPLAY`, at a lower priority, polls it every 6 cs until it reaches 1100. The last reading is below the
 // low-altitude limit, so `DISPLAY`'s check raises 01406, and the job goes on to report it.
 //
 // `moonshot report examples/jobs.moon` shows each job's part of erasable: its workspaces, its
@@ -38,13 +38,13 @@
 //       wait:
 //         examples/jobs.moon:71:13 in GUIDANCE.descend, reads `step` in place
 //         examples/jobs.moon:86:13 in DISPLAY.show
-//     Erasable: 77 of 595 words, 96 before overlay (−20%): 33 in workspaces, 40 for the scheduler, 2 for vars and their working copies, 2 for tests
+//     Erasable: 74 of 595 words, 99 before overlay (−25%): 30 in workspaces, 40 for the scheduler, 2 for vars and their working copies, 2 for tests
 //       MAIN: 10 words: 0 in workspaces, 10 for the scheduler, 0 for working copies
-//       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
+//       DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
 //       GUIDANCE: 21 words: 12 in workspaces (states 12 of 13), 9 for the scheduler, 0 for working copies
 //       DISPLAY: 19 words: 10 in workspaces (states 10 of 10, subs 1 of 1), 9 for the scheduler, 0 for working copies
-//     Fixed: 507 of 27963 words of code, in 1 bank (05 507); 36 in bank 03 for the tables (99 left), 38 in bank 02 (25 left)
-//       bank 05: 507 of 1023: the fresh start 4, MAIN 58 (2 states), DSKY 176 (2 states, 7 subs), GUIDANCE 134 (4 states), DISPLAY 113 (4 states, 1 sub), constants 9, CADRs 13
+//     Fixed: 582 of 27948 words of code, in 1 bank (05 582); 36 in bank 03 for the tables (99 left), 38 in bank 02 (25 left)
+//       bank 05: 582 of 1023: the fresh start 4, MAIN 58 (2 states), DSKY 246 (4 states, 7 subs), GUIDANCE 134 (4 states), DISPLAY 113 (4 states, 1 sub), constants 10, CADRs 17
 //
 // The examples test checks this report is still what the compiler says.
 
@@ -83,7 +83,7 @@ job DISPLAY (priority: 10, on_error: OnError::Continue) {
     state show () {
         let h = descent.altitude;
         if h > 1100 {
-            goto wait(for: 4cs) then goto show;
+            goto wait(for: 6cs) then goto show;
         }
         advise(h: h);
         $tests::set_raw(slot: 0, value: h);

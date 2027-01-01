@@ -2,6 +2,7 @@
 // crew's V33 answers it, whether it came before the restart or after. The keys answer twice, for
 // a restart that loses the first.
 // keys: V33E V33E
+// key-gap: 6cs
 // expect: TESTW0 = 1
 // restart-at: main.entry, hit 1, after 40 cycles
 state main () {

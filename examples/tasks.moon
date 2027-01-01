@@ -39,12 +39,12 @@
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
 //         examples/tasks.moon:76:5 in main
-//     Erasable: 72 of 595 words, 97 before overlay (−26%): 26 in workspaces, 38 for the scheduler, 4 for vars and their working copies, 4 for tests
+//     Erasable: 69 of 595 words, 100 before overlay (−31%): 23 in workspaces, 38 for the scheduler, 4 for vars and their working copies, 4 for tests
 //       MAIN: 26 words: 11 in workspaces (states 11 of 15, subs 2 of 2), 15 for the scheduler, 0 for working copies
-//       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
+//       DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
 //       tasks (SAMPLE, MARK): 16 words: 4 in workspaces (runs 4 of 6), 11 for the scheduler, 1 for working copies
-//     Fixed: 551 of 27963 words of code, in 1 bank (05 551); 34 in bank 03 for the tables (101 left), 38 in bank 02 (25 left)
-//       bank 05: 551 of 1023: the fresh start 6, MAIN 264 (5 states, 1 sub), DSKY 176 (2 states, 7 subs), the tasks 80 (2 states), constants 15, CADRs 10
+//     Fixed: 626 of 27948 words of code, in 1 bank (05 626); 34 in bank 03 for the tables (101 left), 38 in bank 02 (25 left)
+//       bank 05: 626 of 1023: the fresh start 6, MAIN 264 (5 states, 1 sub), DSKY 246 (4 states, 7 subs), the tasks 80 (2 states), constants 16, CADRs 14
 //
 // The examples test checks this report is still what the compiler says.
 

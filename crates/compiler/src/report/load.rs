@@ -101,7 +101,7 @@ impl LoadSection {
                             kind: match root.kind {
                                 RootKind::Job => "job",
                                 RootKind::Slack => "slack",
-                                RootKind::Trusted => "job",
+                                RootKind::Dsky => "job",
                                 RootKind::Task => "task",
                             },
                             how: root.how.clone(),

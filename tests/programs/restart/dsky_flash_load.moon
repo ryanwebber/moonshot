@@ -2,6 +2,7 @@
 // in the middle of the crew's keys leaves digits with no sign, which R1 refuses (OPR ERR), so only
 // a whole +00005 answers it. The keys answer twice, for a restart that loses the first.
 // keys: +00005E +00005E
+// key-gap: 6cs
 // expect: TESTW0 = 3
 // expect: TESTW1 = 1
 sub noun(number: $dsky::NounNumber) -> bool {

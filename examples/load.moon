@@ -28,26 +28,26 @@
 // and how far under the alarms' bounds the program stays:
 //
 //     Load (worst case, of the CPU):
-//       P00: 16.7% of its load_limit 100%
-//         MAIN        job    2163 mct a start                                   0.0%
-//         DSKY        job    4559 mct a second (trusted)                        5.4%
-//         interrupts         T4RUPT, T5RUPT, counters                          11.4%
+//       P00: 31.2% of its load_limit 100%
+//         MAIN        job    2163 mct a start                                                              0.0%
+//         DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4749 a round each 96 cs     19.9%
+//         interrupts         T4RUPT, T5RUPT, counters                                                     11.4%
 //         at interrupt level: 11.4%, busy period 1386 mct
-//       P1: 35.6% of its load_limit 80%
-//         MAIN        job    2163 mct a start                                   0.0%
-//         DSKY        job    4559 mct a second (trusted)                        5.4%
-//         STEER       job    860 mct a start, 1466 mct a wake, every 50 cs      5.1%
-//         SAMPLE      task   658 mct every 20 cs                                3.9%
-//         interrupts         T4RUPT, T5RUPT, counters                          11.4%
-//         background         declared                                          10.0%
+//       P1: 50.1% of its load_limit 80%
+//         MAIN        job    2163 mct a start                                                              0.0%
+//         DSKY        job    1366 mct a key each 20 cs or lights each 500 cs, 4749 a round each 96 cs     19.9%
+//         STEER       job    860 mct a start, 1466 mct a wake, every 50 cs                                 5.1%
+//         SAMPLE      task   658 mct every 20 cs                                                           3.9%
+//         interrupts         T4RUPT, T5RUPT, counters                                                     11.4%
+//         background         declared                                                                     10.0%
 //         at interrupt level: 15.8%, busy period 4144 mct
 //       responses: blocking 1038 mct
 //         SAMPLE  run         3874 mct  within every 20 cs  TASKNEXT k=1
-//         MAIN    start      18228 mct
-//         STEER   start      18449 mct  within deadline 50 cs
-//         STEER   wake       16919 mct  within deadline 50 cs
+//         MAIN    start      29447 mct
+//         STEER   start      29668 mct  within deadline 50 cs
+//         STEER   wake       28934 mct  within deadline 50 cs
 //       rupt lock: longest stretch 922 mct of 2464, longest interrupt 1150 mct of 11861
-//       night watchman: longest run 9187 mct of 54527 (DSKY)
+//       night watchman: longest run 7975 mct of 54527 (DSKY)
 //
 // STEER passes on its third wake, once `SAMPLE` has run at least twice.
 // expect: TESTW0 = 3

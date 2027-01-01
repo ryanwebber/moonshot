@@ -5,7 +5,7 @@
 // expect-lights: OPRERR
 
 state main () {
-    goto wait(for: 2s) then goto finish;
+    goto wait(for: 3s) then goto finish;
 }
 
 state finish () {

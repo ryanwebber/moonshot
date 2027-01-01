@@ -62,7 +62,9 @@ var vdg: Rate = 0.0m/s;           // ROD's
 var hdot_shown: Rate = 0.0m/s;    // ROD's: noun 60's rate
 var h_shown: Altitude = 0.0m;     // ROD's: noun 60's altitude
 
-job ROD (priority: 22, period: 20cs) {
+// Above the DSKY job (24), as the crew's keys at their 20 cs would hold a wake past its 20 cs at 22
+// (examples/p66.moon's ROD, at 100 cs, can wait for them).
+job ROD (priority: 25, period: 20cs) {
     // STARTP66: hold the rate it's descending at, navigation as the world starts.
     state start () {
         $dps::engine_on();

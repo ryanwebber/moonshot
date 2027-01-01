@@ -9,7 +9,7 @@
 // expect-dsky: R1 _00000
 
 state main () {
-    goto wait(for: 3s) then goto finish;
+    goto wait(for: 5s) then goto finish;
 }
 
 state finish () {

@@ -1227,9 +1227,10 @@ fn scenarios(g: &mut Gen) {
         g.op("TS", "EBANK");
         g.code.push_str("\t\tEBANK=\tKEYQ\n");
         g.set(word, value);
-        if word == "KEYQ" {
-            g.set("KEYN", 1);
-        }
+        // A second key waiting, so that each call returns to MAIN (PJMORE) and doesn't end it, and
+        // the display slot free, so that each answer is given at once (PJSLOT).
+        g.set("KEYN", 2);
+        g.set("HVYCNT", 0);
         g.op("CAF", "ZERO");
         g.call(Symbol::Pinjkey, variant, &[], &[]);
         g.code.push_str("\t\tEBANK=\tLST1\n");
@@ -1349,7 +1350,7 @@ fn scenarios(g: &mut Gen) {
         g.op("CAF", "ZERO");
         g.call(Symbol::Pinansr, variant, &[], &[]);
     }
-    e7(g, &[("LOADSTAT", 0)]);
+    e7(g, &[("LOADSTAT", 0), ("KEYN", 0)]);
 
     // The end, with the list empty: PINJKEY with nothing due ends MAIN, and row 2, started, ends
     // the program at OTHER's `TC ENDOFJOB`.

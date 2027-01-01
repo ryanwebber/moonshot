@@ -180,7 +180,9 @@ fn channel_at_end(observation: &Observation, channel: u16) -> u16 {
 fn dspout_sends_dsptab_and_the_keys_come_in() {
     let keys = parse_keys("35E").unwrap();
     let Some(program) = Program::assemble("dsky") else { return };
-    let observation = program.run(&Script::to_exit().keys(&keys).read("SHOWN")).unwrap();
+    let observation = program
+        .run(&Script::to_exit().keys(&keys, harness::dsky::KEY_INTERVAL).read("SHOWN"))
+        .unwrap();
     assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
     assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
     assert_eq!(observation.value("SHOWN").unwrap().bits(), 1);
@@ -202,7 +204,7 @@ fn dspout_sends_dsptab_and_the_keys_come_in() {
     let observation = program
         .run(
             &Script::for_seconds(2.0)
-                .keys(&parse_keys("35EC").unwrap())
+                .keys(&parse_keys("35EC").unwrap(), harness::dsky::KEY_INTERVAL)
                 .at(When::Cycle(cycles(1.0)), Action::Gojam),
         )
         .unwrap();
@@ -226,12 +228,12 @@ fn a_restart_clears_pinballs_words() {
     ];
     let keys = parse_keys("V21N09E12").unwrap();
     let script = |gojam: bool| {
-        let script = WORDS
-            .iter()
-            .chain(&["DSPCOUNT"])
-            .fold(Script::for_seconds(1.5).keys(&keys), |script, word| script.read(*word));
+        let script = WORDS.iter().chain(&["DSPCOUNT"]).fold(
+            Script::for_seconds(2.5).keys(&keys, harness::dsky::KEY_INTERVAL),
+            |script, word| script.read(*word),
+        );
         if gojam {
-            script.at(When::Cycle(cycles(1.2)), Action::Gojam)
+            script.at(When::Cycle(cycles(2.0)), Action::Gojam)
         } else {
             script
         }
@@ -263,20 +265,23 @@ fn a_restart_clears_pinballs_words() {
 #[test]
 fn pinballs_worst_key_and_tick() {
     const KEY_MCT: u64 = 70;
-    const TICK_MCT: u64 = 70;
+    const TICK_MCT: u64 = 80;
     const JOB_MCT: u64 = 3000;
     let Some(program) = Program::assemble("pinball") else { return };
     let worst = |keys: &str, from: &str, to: &str| {
-        let script = Script::for_seconds(4.0)
-            .keys(&parse_keys(keys).unwrap())
+        // A call that answers nothing ends the job (PJMORE), where the next start calls again.
+        let ends = |label: &str| label == to || (to == "PINRTN" && label == "ENDOFJOB");
+        let script = Script::for_seconds(6.0)
+            .keys(&parse_keys(keys).unwrap(), harness::dsky::KEY_INTERVAL)
             .point(from)
-            .point(to);
+            .point(to)
+            .point("ENDOFJOB");
         let observation = program.run(&script).unwrap();
         assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
         let hits = &observation.hits;
         let spans: Vec<u64> = hits
             .windows(2)
-            .filter(|w| w[0].label == from && w[1].label == to)
+            .filter(|w| w[0].label == from && ends(&w[1].label))
             .map(|w| (w[1].cycle - w[0].cycle) - (w[1].timers - w[0].timers))
             .collect();
         assert!(!spans.is_empty(), "no {from} reached {to}: {hits:?}");
@@ -294,6 +299,46 @@ fn pinballs_worst_key_and_tick() {
     assert!(key <= KEY_MCT, "a key took {key} MCT in KEYRUPT1, more than {KEY_MCT}");
     assert!(tick <= TICK_MCT, "a tick took {tick} MCT in PINT4, more than {TICK_MCT}");
     assert!(job <= JOB_MCT, "a call took {job} MCT in the DSKY job, more than {JOB_MCT}");
+}
+
+/// A burst of ENTERs at the crew's least gap (20 cs) gets one display round per 96 cs: a key's
+/// answer takes the display slot (PJTAKE) only when no round has run in the last 96 cs, and else
+/// waits in ENTDUE for the slot's start (PJGIVE). The load check charges the DSKY job one round
+/// each slot on that (load.md 15). A round is the job's noun hook, DSKYNOUN here: pinball's own
+/// labels are in bank 40, where yaAGC's breakpoints don't stop.
+#[test]
+fn a_burst_of_enters_gets_one_display_round_each_slot() {
+    const SLOT_CS: f64 = 96.0;
+    const ENTERS: usize = 6;
+    let Some(program) = Program::assemble("pinball") else { return };
+    let keys = parse_keys("V06N36EEEEEE").unwrap();
+    let script = Script::for_seconds(7.5)
+        .point("DSKYNOUN")
+        .keys(&keys, harness::dsky::KEY_INTERVAL);
+    let observation = program.run(&script).unwrap();
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    let at: Vec<u64> = observation.hits.iter().map(|h| h.cycle).collect();
+    let gaps: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+    eprintln!("burst: rounds at {at:?} MCT, {gaps:?} apart");
+    // Each ENTER is answered with its round, the first at once.
+    assert_eq!(at.len(), ENTERS, "{:?}", observation.hits);
+    #[allow(clippy::cast_precision_loss)]
+    let last_key = cycles(harness::dsky::FIRST_KEY + harness::dsky::KEY_INTERVAL * (keys.len() - 1) as f64);
+    let first_enter = cycles(harness::dsky::FIRST_KEY + harness::dsky::KEY_INTERVAL * (keys.len() - ENTERS) as f64);
+    assert!(at[0] - first_enter < cycles(0.05), "the first ENTER waited: {at:?}");
+    // The rest come faster than the slot, so they wait for it, one round each slot.
+    assert!(at[ENTERS - 1] > last_key, "{at:?}");
+    for gap in gaps {
+        assert!(
+            gap >= cycles(SLOT_CS / 100.0),
+            "two rounds {gap} MCT apart, under {SLOT_CS} cs: {at:?}"
+        );
+        // At most a tick (12 cs) late, and the job's start after it.
+        assert!(
+            gap <= cycles((SLOT_CS + 14.0) / 100.0),
+            "a round waited {gap} MCT, over a slot and a tick: {at:?}"
+        );
+    }
 }
 
 /// The latch (adapted/latch.agc): a software restart (a 1202 through BAILOUT) re-issues the
@@ -454,7 +499,7 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
         "the runtime takes switched erasable the program has: {switched:?}"
     );
     // Pinball's words are the rest of E7.
-    assert_eq!(value("VERBREG"), "E7,1702");
+    assert_eq!(value("VERBREG"), "E7,1676");
 }
 
 /// yaAGC's alarm bits in channel 077.

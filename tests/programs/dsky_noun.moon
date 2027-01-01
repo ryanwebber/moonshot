@@ -32,7 +32,7 @@ state change_program (number: $dsky::ProgramNumber) {
 }
 
 state main () {
-    goto wait(for: 1s) then goto finish;
+    goto wait(for: 3s) then goto finish;
 }
 
 state finish () {

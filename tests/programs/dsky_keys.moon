@@ -11,7 +11,7 @@
 
 state main () {
     // Past the last key, at 0.3 s.
-    goto wait(for: 1s) then goto finish;
+    goto wait(for: 2s) then goto finish;
 }
 
 state finish () {

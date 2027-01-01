@@ -108,9 +108,10 @@ extern fn $runtime::sleep_until(t: time) {
 }
 
 // The flash's sleep ($dsky::flash): until the DSKY job wakes the job's row, when the crew answers.
+// Its wakes are at least the crew's least gap between two keys apart, 20 cs: each answer is a key.
 extern fn $runtime::sleep_for_crew() {
     label: JOBSLEEP, cost: 96mct + 52mct * interpreting, contexts: [job],
-    interrupts: releases, sleeps, writes: [A, L],
+    interrupts: releases, sleeps, writes: [A, L], gap: 20cs,
 }
 
 extern fn $runtime::end_job() {
@@ -118,15 +119,18 @@ extern fn $runtime::end_job() {
 }
 
 // The DSKY job's work (runtime/pinball/pinball.agc): one of what's due, the lights test's end, the
-// monitor's display or a queued key; it ends the job when nothing is. Its return is a bound, not a
-// measured worst: pinball has more ways than costs.rs runs. The worst the dsky program tests have
-// found, as they check every call against these bounds, is 638 mct; PINSHOW's below, 2574 mct in
-// dsky_monitor; PINNOSHW's under 700. The job is trusted to take at most one round a second: keys
-// come at a person's pace, and the display and lights at T4RUPT's (the load check lists the rate
-// as trusted).
+// monitor's display, a key's answer or a queued key; it ends the job when nothing is. Its return is
+// a bound, not a measured worst: pinball has more ways than costs.rs runs. The worst the dsky
+// program tests have found, as they check every call against these bounds, is 638 mct; PINSHOW's
+// below, 2574 mct in dsky_monitor; PINNOSHW's under 700. `items` is how often each kind comes at
+// most, which the load check charges the job at (docs/proposals/load.md 15): a key at the crew's
+// least gap, 20 cs; a round that asks the job's hooks, the monitor's or a key's answer, only in
+// the display slot, one each 96 cs (PINT4); the lights test's end each 5 s. A select's PROG and a
+// job's PINDISP or PINFLASH (`dsky_round`) are each one more, counted from what makes them.
 extern fn $runtime::dsky_work() {
-    label: PINJKEY, cost: { ret: 800mct, leave: 136mct }, contexts: [job],
-    interrupts: releases, returns_or_leaves, writes: [A, L], every: 100cs,
+    label: PINJKEY, cost: { ret: 800mct, leave: 144mct }, contexts: [job],
+    interrupts: releases, returns_or_leaves, writes: [A, L],
+    items: { key: 20cs, slot: 96cs, lights: 500cs },
 }
 
 // The DSKY job's answers to PINJKEY's keys (<stdlib>/pinball.moon, <stdlib>/dsky.moon), each a
@@ -134,8 +138,11 @@ extern fn $runtime::dsky_work() {
 // (runtime/pinball/pinball.agc). The stdlib calls them in @asm; their numbers aren't parameters
 // here. Showing a noun (PINSHOW) or refusing it (PINNOSHW) goes on with its verb, and PINSTD fills
 // the buffer for one of the runtime's nouns: the first two returns are bounds, as PINJKEY's is.
+// A job's display or flash asks the DSKY job's hooks for nothing but the noun it shows, through
+// PINSHOW (`dsky_show`): the job's other hooks answer only a key, in the display slot.
 extern fn $runtime::dsky_show() {
     label: PINSHOW, cost: 3000mct, contexts: [job], interrupts: releases, writes: [A, L],
+    dsky_show,
 }
 
 extern fn $runtime::dsky_refuse() {
@@ -143,44 +150,45 @@ extern fn $runtime::dsky_refuse() {
 }
 
 extern fn $runtime::dsky_standard() {
-    label: PINSTD, cost: 162mct, contexts: [job], interrupts: releases, writes: [A, L],
+    label: PINSTD, cost: 164mct, contexts: [job], interrupts: releases, writes: [A, L],
 }
 
 extern fn $runtime::dsky_set_decimal() {
-    label: PINSETD, cost: 91mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINSETD, cost: 93mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 extern fn $runtime::dsky_set_octal() {
-    label: PINSETO, cost: 100mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINSETO, cost: 102mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 extern fn $runtime::dsky_blank() {
-    label: PINBLANK, cost: 102mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINBLANK, cost: 104mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 extern fn $runtime::dsky_keyed() {
-    label: PINKEYED, cost: 117mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINKEYED, cost: 119mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 // A job's question to the crew ($dsky::flash) and its display ($dsky::display): each hands the
 // verb and noun to the DSKY job, which it starts, and PINANSR reads the answer the flash woke to.
-// The flash is trusted to come at most once a second, as the crew answers each.
+// Each is one of the DSKY job's rounds, whose answer may ask its hooks (`dsky_round`).
 extern fn $runtime::dsky_flash() {
-    label: PINFLASH, cost: 166mct, contexts: [job], interrupts: releases, writes: [A, L],
-    every: 100cs,
+    label: PINFLASH, cost: 168mct, contexts: [job], interrupts: releases, writes: [A, L],
+    dsky_round,
 }
 
 extern fn $runtime::dsky_display() {
-    label: PINDISP, cost: 150mct, contexts: [job], interrupts: releases, writes: [A, L],
+    label: PINDISP, cost: 152mct, contexts: [job], interrupts: releases, writes: [A, L],
+    dsky_round,
 }
 
 extern fn $runtime::dsky_answer() {
-    label: PINANSR, cost: 97mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINANSR, cost: 99mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 // The OPR ERR light, as pinball's FALTON lights it.
 extern fn $runtime::oper_err() {
-    label: OPERERR, cost: 88mct, contexts: [job], interrupts: any, writes: [A],
+    label: OPERERR, cost: 90mct, contexts: [job], interrupts: any, writes: [A],
 }
 
 extern fn $runtime::end_task() {
@@ -361,11 +369,11 @@ extern interrupt T3RUPT {
 }
 
 // T4RUPT_PROGRAM.agc sets TIME4 for 120 ms, or 20 ms while a display goes out; the cost is a
-// run of DSPOUT that sends a display word, then pinball's tick (PINT4) at its dearest: the lights
-// test's 5 s and the monitor's second both run out, and each starts the DSKY job (costs.rs
-// measures it and the 20 ms passes). It measures 166 mct, with the DSKY row in a program, which
-// can refuse the start; 9 more is for a row in none, whose start goes on to set its word
-// (sched.agc JOBSTRTA). Pinball's work is the DSKY job's.
+// run of DSPOUT that sends a display word, then pinball's tick (PINT4) at its dearest, 80 mct: the
+// lights test's 5 s and the monitor's 0.96 s both run out, and each starts the DSKY job, the second
+// as the display slot frees (costs.rs measures it and the 20 ms passes). It measures 166 mct, with
+// the DSKY row in a program, which can refuse the start; 9 more is for a row in none, whose start
+// goes on to set its word (sched.agc JOBSTRTA). Pinball's work is the DSKY job's.
 extern interrupt T4RUPT {
     cost: 175mct, every: 2cs,
 }
@@ -379,7 +387,8 @@ extern interrupt T5RUPT {
 
 // T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT and RADARUPT, which come when they come. T6RUPT's
 // run, whose lead-in is the longest, is 40 mct. KEYRUPT1 queues the key and starts the DSKY job
-// (pinball.agc): at most 70 mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 110.
+// (pinball.agc), or, with a key's answer waiting for the display slot, only queues it: at most 70
+// mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 110.
 extern interrupt stub {
     cost: 110mct,
 }

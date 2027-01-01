@@ -211,7 +211,7 @@ state main () {
     assert!(apart.is_ok(), "{apart:#?}");
     assert_refused_because(
         shared(&c, ("B.hold", slot(0)), ("main", slot(0))),
-        "row 1 and row 4 can run at once, and i18.s0 is live across a switch",
+        "row 1 and row 4 can run at once, and i20.s0 is live across a switch",
     );
 }
 
@@ -578,7 +578,7 @@ state main () {
     );
     assert_refused_because(
         shared(&c, ("B.hold", slot(0)), ("A.hold", slot(0))),
-        "row 3 and row 4 can run at once, and i12.s0 is live across a switch",
+        "row 3 and row 4 can run at once, and i14.s0 is live across a switch",
     );
 }
 

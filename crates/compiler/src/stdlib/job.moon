@@ -16,14 +16,30 @@ job MAIN(priority: 20) {
 // `change_program` (docs/proposals/dsky.md, section 5): the program's, or <stdlib>/dsky_hooks.moon's
 // if it defines none of them.
 job DSKY(priority: 24, on_error: OnError::Continue) {
+    // One item a pass: pinball ends the job when nothing more is due, so each start (a key, the
+    // display slot, a job's display or flash) runs `start` once for each item it brings. What asks
+    // the job's hooks goes to `show` or `answer`, whose costs the load check charges only at the
+    // rates that can ask them (docs/proposals/load.md 15): a noun to show comes in any round, the
+    // rest only in a key's answer, in the display slot.
     state start () {
         let request = $pinball::next();
         match request.key {
             $pinball::Key::Idle => {}
-            $pinball::Key::Display => { $pinball::show(found: noun(number: request.number)); }
+            $pinball::Key::Display => { goto show(number: request.number); }
+            _ => { goto answer(request: request); }
+        }
+        goto start;
+    }
+    state show (number: $dsky::NounNumber) {
+        $pinball::show(found: noun(number: number));
+        goto start;
+    }
+    state answer (request: $pinball::Request) {
+        match request.key {
             $pinball::Key::Load => { if not load(number: request.number) { $dsky::oper_err(); } }
             $pinball::Key::Extended => { if not verb(number: request.number) { $dsky::oper_err(); } }
             $pinball::Key::Program => { goto change_program(number: request.number); }
+            _ => {}
         }
         goto start;
     }

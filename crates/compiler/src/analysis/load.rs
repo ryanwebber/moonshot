@@ -31,10 +31,10 @@ use crate::{
     analysis::{
         ranges::Facts,
         roots::{Context, Roots, Writer},
-        wcet::{STEPS, SegmentKind, Timing},
+        wcet::{STEPS, SegmentKind, Start, Timing},
     },
     hir::{Hir, JobId, Request, TaskId},
-    interface::{Interface, Rupt},
+    interface::{Behaviour, Interface, Items, Rupt},
     lir::Lir,
     mir::{AsmOperand, BodyId, BodyKind, Const, Mir, Operand, Stmt, Terminator},
     symbol::{Interner, Symbol},
@@ -86,9 +86,9 @@ pub enum RootKind {
     /// The strictly lowest job, with a way round with no sleep: it takes the slack, and isn't in
     /// the sum.
     Slack,
-    /// A job whose code calls a runtime entry that declares `every`: at most one run each
-    /// `every`, as the runtime says (`<stdlib>`'s DSKY, load.md 15).
-    Trusted,
+    /// The job whose code calls the runtime entry with `items` (`<stdlib>`'s DSKY, load.md 15):
+    /// a pass each item, at the rates the runtime declares and its requesters'.
+    Dsky,
     Task,
 }
 
@@ -118,6 +118,21 @@ struct Makes {
     any_start: bool,
     any_arm: bool,
     select: bool,
+    /// A call of the entry that hands the DSKY job its items (`items:`).
+    items: Option<agc::runtime::Symbol>,
+    /// A call that brings the DSKY job a round (`dsky_round`).
+    dsky_round: bool,
+    /// A call that shows a noun in the DSKY job (`dsky_show`).
+    dsky_show: bool,
+}
+
+/// The DSKY job's costs, in mct, its switches and their dispatch apart: an item's, its pass and the pass that may
+/// end the job after it; a round's, which also passes each of the job's other states once.
+#[derive(Debug, Clone, Copy)]
+struct Dsky {
+    items: Items,
+    /// `Err` with why one has no bound.
+    costs: Result<(u64, u64), &'static str>,
 }
 
 struct Check<'a> {
@@ -142,9 +157,8 @@ struct Check<'a> {
     spacing: Vec<Option<u32>>,
     /// Each job's states on a cycle of its states: those off every cycle run at most once a start.
     cyclic: Vec<BTreeSet<BodyId>>,
-    /// Each job's least `every` of the runtime entries its code calls, in cs: a rate it's trusted
-    /// to keep.
-    trusted: Vec<Option<u64>>,
+    /// The DSKY job's costs, for the job whose code calls the entry with `items`.
+    dsky: Vec<Option<Dsky>>,
     /// Each job's starts a cs, worked out once: `Err(())` while it's being worked out.
     starts: BTreeMap<usize, Result<Rate, ()>>,
     tasks: BTreeMap<usize, Result<Rate, ()>>,
@@ -174,7 +188,7 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
             .collect(),
         gaps: Vec::new(),
         untimed: Vec::new(),
-        trusted: Vec::new(),
+        dsky: Vec::new(),
         sites: Vec::new(),
         spacing: Vec::new(),
         cyclic: Vec::new(),
@@ -257,6 +271,17 @@ fn makes(mir: &Mir, facts: &Facts) -> BTreeMap<BodyId, Makes> {
                         Operand::Const(Const::Task(task)) => _ = m.arms.insert(*task),
                         _ => m.any_arm = true,
                     },
+                    Stmt::Asm {
+                        operand: AsmOperand::Runtime(symbol),
+                        ..
+                    } => {
+                        let call = crate::interface::interface().call(*symbol);
+                        if call.is_some_and(|c| c.items.is_some()) {
+                            m.items = Some(*symbol);
+                        }
+                        m.dsky_round |= call.is_some_and(|c| c.dsky_round);
+                        m.dsky_show |= call.is_some_and(|c| c.dsky_show);
+                    }
                     _ => {}
                 }
             }
@@ -279,6 +304,9 @@ fn makes(mir: &Mir, facts: &Facts) -> BTreeMap<BodyId, Makes> {
             m.any_start |= made.any_start;
             m.any_arm |= made.any_arm;
             m.select |= made.select;
+            m.items = m.items.or(made.items);
+            m.dsky_round |= made.dsky_round;
+            m.dsky_show |= made.dsky_show;
             stack.extend(calls);
         }
         all.insert(id, m);
@@ -381,16 +409,25 @@ impl Check<'_> {
                 }
             }
         }
-        let sleeper = |body: BodyId| {
-            self.mir.bodies[body].blocks.iter().flat_map(|b| &b.stmts).any(|s| {
-                matches!(
-                    s,
-                    Stmt::Asm {
-                        operand: AsmOperand::Runtime(agc::runtime::Symbol::Sleepjob | agc::runtime::Symbol::Jobsleep),
-                        ..
-                    }
-                )
-            })
+        // A sleep in a body's own code: `Some` with the least gap between two wakes its entries
+        // declare (`gap:`), `Some(None)` if one declares none, `None` if it has none.
+        let sleeper = |body: BodyId| -> Option<Option<u32>> {
+            let mut found: Option<Option<u32>> = None;
+            for s in self.mir.bodies[body].blocks.iter().flat_map(|b| &b.stmts) {
+                if let Stmt::Asm {
+                    operand: AsmOperand::Runtime(symbol @ (agc::runtime::Symbol::Sleepjob | agc::runtime::Symbol::Jobsleep)),
+                    ..
+                } = s
+                {
+                    let declared = crate::interface::interface().call(*symbol).and_then(|c| c.gap);
+                    found = Some(match (found, declared) {
+                        (None, g) => g,
+                        (Some(Some(a)), Some(b)) => Some(a.min(b)),
+                        _ => None,
+                    });
+                }
+            }
+            found
         };
         for j in 0..self.lir.jobs.len() {
             let reached = &self.roots.reached(Context::Job(j)).bodies;
@@ -401,17 +438,11 @@ impl Check<'_> {
             // The least sleep of them all, and whether one has no least time.
             let mut least: Option<u32> = None;
             let mut timeless = false;
-            let trusted = reached
-                .iter()
-                .flat_map(|&body| self.mir.bodies[body].blocks.iter().flat_map(|b| &b.stmts))
-                .filter_map(|s| match s {
-                    Stmt::Asm {
-                        operand: AsmOperand::Runtime(symbol),
-                        ..
-                    } => crate::interface::interface().call(*symbol)?.every,
-                    _ => None,
-                })
-                .min();
+            // A sleep on a cycle with a declared gap wakes once a gap; one with none is untimed.
+            let mut on_cycle = |declared: Option<u32>| match declared {
+                Some(g) => gap = Some(gap.map_or(g, |d| d.min(g))),
+                None => untimed = true,
+            };
             for &body in reached {
                 // A sleep on a cycle wakes once a gap; one off them, once a start (`sites`).
                 for (block, values) in facts.waits(body) {
@@ -425,53 +456,54 @@ impl Check<'_> {
                     if !graph.goto_on_cycle(body, state) {
                         continue;
                     }
-                    match u32::try_from(values.interval.lo()) {
-                        Ok(lo) if lo >= 1 => gap = Some(gap.map_or(lo, |g| g.min(lo))),
-                        _ => untimed = true,
-                    }
+                    on_cycle(u32::try_from(values.interval.lo()).ok().filter(|&lo| lo >= 1));
                 }
                 // A goto into a sleep: its caller sleeps there, once each time it passes it.
                 for &state in &graph.gotos[&body] {
-                    if sleeper(state) {
+                    if let Some(declared) = sleeper(state) {
                         sites += 1;
                         if !waits.contains(&state) {
                             timeless = true;
-                            untimed |= graph.goto_on_cycle(body, state);
+                            if graph.goto_on_cycle(body, state) {
+                                on_cycle(declared);
+                            }
                         }
                     }
                 }
                 // A state that sleeps in its own code, which `goto`s into it don't cover.
-                if sleeper(body) && !waits.contains(&body) {
+                if let Some(declared) = sleeper(body)
+                    && !waits.contains(&body)
+                {
                     sites += 1;
                     timeless = true;
-                    untimed |= graph.on_cycle(body);
+                    if graph.on_cycle(body) {
+                        on_cycle(declared);
+                    }
                 }
             }
             if untimed {
                 let job = &self.hir.jobs[self.roots.jobs[j]];
-                match job.period() {
-                    Some(period) => gap = Some(gap.map_or(period, |g| g.min(period))),
-                    None if trusted.is_none() => {
-                        let d = Diagnostic::error(
-                            Code::PeriodNeeded,
-                            format!(
-                                "job {} sleeps for a time the compiler can't bound, so it needs a `period:`",
-                                self.job_name(j)
-                            ),
-                            job.span,
-                            "no `period:`",
-                        )
-                        .with_note("a cycle of its states passes a `wait_until`, a `wait(for:)` that can be under 1 cs, or a sleep in `@asm`, which have no gap the compiler knows")
-                        .with_help("declare `period:`, the least time between two of its releases, or wait `for:` a time of 1 cs or more");
-                        // MAIN, first in Roots::jobs, comes from the prelude and can't declare one.
-                        let d = if j == 0 {
-                            d.with_note("MAIN comes from the prelude and can't declare `period:`: move the loop into a job that declares one, and start that job from `main`")
-                        } else {
-                            d
-                        };
-                        self.findings.push(d);
-                    }
-                    None => {}
+                if let Some(period) = job.period() {
+                    gap = Some(gap.map_or(period, |g| g.min(period)));
+                } else {
+                    let d = Diagnostic::error(
+                        Code::PeriodNeeded,
+                        format!(
+                            "job {} sleeps for a time the compiler can't bound, so it needs a `period:`",
+                            self.job_name(j)
+                        ),
+                        job.span,
+                        "no `period:`",
+                    )
+                    .with_note("a cycle of its states passes a `wait_until`, a `wait(for:)` that can be under 1 cs, or a sleep in `@asm` with no `gap:`, which have no gap the compiler knows")
+                    .with_help("declare `period:`, the least time between two of its releases, or wait `for:` a time of 1 cs or more");
+                    // MAIN, first in Roots::jobs, comes from the prelude and can't declare one.
+                    let d = if j == 0 {
+                        d.with_note("MAIN comes from the prelude and can't declare `period:`: move the loop into a job that declares one, and start that job from `main`")
+                    } else {
+                        d
+                    };
+                    self.findings.push(d);
                 }
             }
             self.gaps.push(gap);
@@ -480,8 +512,105 @@ impl Check<'_> {
             self.spacing.push(if timeless { None } else { least.map(|l| l - 1) });
             self.cyclic
                 .push(reached.iter().copied().filter(|&b| graph.on_cycle(b)).collect());
-            self.trusted.push(trusted);
+            let dsky = self.dsky_costs(j, &graph, reached);
+            self.dsky.push(dsky);
         }
+    }
+
+    /// Job `j`'s costs as the DSKY job, if its code calls the entry with `items`: the longest
+    /// segment of a state that calls it, a pass; the pass after it that ends the job, which is
+    /// that pass with the entry's leave for its return; and for a round, the longest way from the
+    /// pass through the other states, each at its longest segment, back to the pass: a round that
+    /// asks the hooks is one item. No bound if those states go round without a pass, or the item's
+    /// states request anything, or the job brings itself rounds.
+    fn dsky_costs(&self, j: usize, graph: &Graph, reached: &[BodyId]) -> Option<Dsky> {
+        let states: Vec<BodyId> = reached
+            .iter()
+            .copied()
+            .filter(|b| matches!(self.mir.bodies[*b].kind, BodyKind::State | BodyKind::Run))
+            .collect();
+        let symbol = states.iter().find_map(|b| self.makes.get(b)?.items)?;
+        let call = crate::interface::interface().call(symbol)?;
+        let items = call.items?;
+        let (item, other): (Vec<BodyId>, Vec<BodyId>) = states
+            .iter()
+            .partition(|b| self.makes.get(b).is_some_and(|m| m.items.is_some()));
+        let row = self.lir.jobs[j].row;
+        // A segment from a dispatch has it, which the switch into the release carries.
+        let dispatch = self.timing.dispatch.1.get();
+        let mut longest: BTreeMap<BodyId, u64> = BTreeMap::new();
+        for s in self.timing.segments.iter() {
+            if let SegmentKind::State { job, how } = s.kind
+                && job == row
+            {
+                let own = match how {
+                    Start::Arrived => s.wcet.get(),
+                    Start::Dispatched | Start::Woken(_) => s.wcet.get().saturating_sub(dispatch),
+                };
+                let e = longest.entry(self.lir.instances[s.start.instance].body).or_default();
+                *e = (*e).max(own);
+            }
+        }
+        let pass = item.iter().map(|b| longest.get(b).copied().unwrap_or(0)).max().unwrap_or(0);
+        let end = match &call.behaviour {
+            Behaviour::ReturnsOrLeaves { ret, leave } => {
+                (pass + self.timing.at(leave).get()).saturating_sub(self.timing.at(ret).get())
+            }
+            _ => pass,
+        };
+        let requests = |m: &Makes| !m.starts.is_empty() || !m.arms.is_empty() || m.any_start || m.any_arm || m.select;
+        let costs = if item
+            .iter()
+            .any(|b| self.makes.get(b).is_some_and(|m| requests(m) || m.dsky_round))
+        {
+            Err("a state that takes its items makes a request")
+        } else if other.iter().any(|b| self.makes.get(b).is_some_and(|m| m.dsky_round)) {
+            Err("its own code brings it rounds")
+        } else if other.iter().any(|&b| {
+            // A way round the other states that passes no item's state.
+            let mut seen = BTreeSet::new();
+            let mut stack: Vec<BodyId> = graph.next.get(&b).cloned().unwrap_or_default();
+            while let Some(n) = stack.pop() {
+                if n == b {
+                    return true;
+                }
+                if !item.contains(&n) && seen.insert(n) {
+                    stack.extend(graph.next.get(&n).into_iter().flatten());
+                }
+            }
+            false
+        }) {
+            Err("its states can go round without taking an item")
+        } else {
+            // The longest way from a state through the others back to an item's: a DAG, as no
+            // way round them passes no item's state.
+            fn chain(
+                b: BodyId,
+                item: &[BodyId],
+                graph: &Graph,
+                longest: &BTreeMap<BodyId, u64>,
+                memo: &mut BTreeMap<BodyId, u64>,
+            ) -> u64 {
+                if let Some(&c) = memo.get(&b) {
+                    return c;
+                }
+                let next = graph.next.get(&b).into_iter().flatten().filter(|n| !item.contains(n));
+                let rest = next.map(|&n| chain(n, item, graph, longest, memo)).max().unwrap_or(0);
+                let c = longest.get(&b).copied().unwrap_or(0) + rest;
+                memo.insert(b, c);
+                c
+            }
+            let mut memo = BTreeMap::new();
+            let others = item
+                .iter()
+                .flat_map(|b| graph.next.get(b).into_iter().flatten())
+                .filter(|n| !item.contains(n))
+                .map(|&n| chain(n, &item, graph, &longest, &mut memo))
+                .max()
+                .unwrap_or(0);
+            Ok((pass + end, pass + others + end))
+        };
+        Some(Dsky { items, costs })
     }
 
     /// The program sets a job is in: `P00`'s (the roots in no program) and each named program's.
@@ -516,15 +645,26 @@ impl Check<'_> {
 
     /// Job `j`'s states that may commit what `makes` says, as [`Self::burst`]: those on a cycle of
     /// its states, at most once an activation, and those off every cycle, at most once a start.
+    /// The DSKY job's split by the rounds they run in instead: those that show a noun, in every
+    /// round, and the rest, which answer only a key, in the display slot.
     fn job_burst(&self, j: usize, makes: impl Fn(&Makes) -> bool) -> (u32, u32) {
         let bodies = &self.roots.reached(Context::Job(j)).bodies;
-        let (on, off): (Vec<BodyId>, Vec<BodyId>) = bodies.iter().partition(|b| self.cyclic[j].contains(b));
+        let (on, off): (Vec<BodyId>, Vec<BodyId>) = if self.dsky.get(j).is_some_and(Option::is_some) {
+            bodies.iter().partition(|b| self.makes.get(b).is_some_and(|m| m.dsky_show))
+        } else {
+            bodies.iter().partition(|b| self.cyclic[j].contains(b))
+        };
         (self.burst(&on, &makes), self.burst(&off, &makes))
     }
 
     /// What job `r` commits a cs with `burst` from [`Self::job_burst`]: its releases times the
-    /// states on a cycle, and its starts times those off them.
+    /// states on a cycle, and its starts times those off them; the DSKY job's rounds times those
+    /// that show a noun, and its display slots times the rest.
     fn committed(&mut self, r: usize, (on, off): (u32, u32)) -> Rate {
+        if let Some(d) = self.dsky[r] {
+            let rounds = if on > 0 { self.dsky_rounds(r)? } else { 0.0 };
+            return Some(f64::from(on) * rounds + f64::from(off) / f64::from(d.items.slot));
+        }
         let releases = if on > 0 { self.releases(r)? } else { 0.0 };
         let starts = if off > 0 { self.starts(r)? } else { 0.0 };
         Some(f64::from(on) * releases + f64::from(off) * starts)
@@ -616,25 +756,100 @@ impl Check<'_> {
         rate
     }
 
+    /// The DSKY job's rounds a cs, which may ask its hooks: one each display slot, and one each
+    /// call of an entry that brings one (`dsky_round`), at its callers' rates.
+    fn dsky_rounds(&mut self, j: usize) -> Rate {
+        let mut rate = Some(1.0 / f64::from(self.dsky[j]?.items.slot));
+        for r in (0..self.lir.jobs.len()).filter(|&r| r != j) {
+            let burst = self.job_burst(r, |m| m.dsky_round);
+            if burst != (0, 0) {
+                rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
+            }
+        }
+        rate
+    }
+
+    /// The DSKY job's items a cs besides its rounds: a key each least gap, the lights test's end,
+    /// and each select's PROG.
+    fn dsky_items(&mut self, j: usize) -> Rate {
+        let items = self.dsky[j]?.items;
+        let mut rate = Some(1.0 / f64::from(items.key) + 1.0 / f64::from(items.lights));
+        for r in 0..self.lir.jobs.len() {
+            let burst = self.job_burst(r, |m| m.select);
+            if burst != (0, 0) {
+                rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
+            }
+        }
+        for t in 0..self.lir.tasks.len() {
+            if self.burst(&self.roots.task_reached(t).bodies, |m| m.select) > 0 {
+                rate = rate.zip(self.task_rate(t)).map(|(a, b)| a + b);
+            }
+        }
+        rate
+    }
+
+    /// The DSKY job's load: its items' and its rounds', each with its two switches, and the
+    /// walks of the selects its rounds make (load.md 15).
+    fn dsky_job(&mut self, j: usize, d: Dsky) -> RootLoad {
+        let name = self.lir.jobs[j].name;
+        let unbounded = |how: String| RootLoad {
+            name,
+            kind: RootKind::Dsky,
+            how,
+            share: None,
+            interrupt: 0.0,
+        };
+        let (item, round) = match d.costs {
+            Ok(costs) => costs,
+            Err(why) => {
+                let span = self.hir.jobs[self.roots.jobs[j]].span;
+                let d = Diagnostic::error(
+                    Code::NeverSleeps,
+                    format!("job {}'s rounds have no bound: {why}", self.job_name(j)),
+                    span,
+                    "its rounds have no bound",
+                )
+                .with_note("each of its items is a pass of the state that takes it, and each round that asks its hooks passes each other state once");
+                self.findings.push(d);
+                return unbounded(format!("no bound: {why}"));
+            }
+        };
+        let (Some(items), Some(rounds)) = (self.dsky_items(j), self.dsky_rounds(j)) else {
+            return unbounded("no bound: what brings it items has no rate".to_string());
+        };
+        let switches = thirds(2 * (self.timing.switch.get() - self.timing.walk.get()));
+        let (on, off) = self.job_burst(j, |m| m.select);
+        let selects = f64::from(on) * rounds + f64::from(off) / f64::from(d.items.slot);
+        let walks = thirds(self.timing.walk.get()) * selects;
+        let work = (thirds(item) + switches) * items + (thirds(round) + switches) * rounds + walks;
+        let Items { key, slot, lights } = d.items;
+        let more = |n: f64, base: f64, what: &str| {
+            if n - base > 1e-12 {
+                format!(", {:.3} {what} a cs", n - base)
+            } else {
+                String::new()
+            }
+        };
+        let how = format!(
+            "{item} mct a key each {key} cs or lights each {lights} cs{}, {round} a round each {slot} cs{}",
+            more(items, 1.0 / f64::from(key) + 1.0 / f64::from(lights), "selects"),
+            more(rounds, 1.0 / f64::from(slot), "asked"),
+        );
+        RootLoad {
+            name,
+            kind: RootKind::Dsky,
+            how,
+            share: Some(work / CS),
+            interrupt: 0.0,
+        }
+    }
+
     fn job(&mut self, j: usize, interface: &Interface) -> RootLoad {
         let job = &self.lir.jobs[j];
         let name = job.name;
         let activation = self.timing.activations[j];
-        if let Some(every) = self.trusted[j] {
-            // The runtime says how often a job that calls this entry runs (DSKY's code never
-            // sleeps: its queue bounds its rounds), and the check takes its word (load.md 15).
-            let run = self.timing.runs[j].map_or(0, |r| r.get());
-            let how = match every {
-                100 => "a second".to_string(),
-                n => format!("each {n} cs"),
-            };
-            return RootLoad {
-                name,
-                kind: RootKind::Trusted,
-                how: format!("{run} mct {how} (trusted)"),
-                share: Some(thirds(run) / (every as f64 * CS)),
-                interrupt: 0.0,
-            };
+        if let Some(d) = self.dsky[j] {
+            return self.dsky_job(j, d);
         }
         let (Some(start), Some(wake)) = (activation.start, activation.wake) else {
             if self.slack[j] {

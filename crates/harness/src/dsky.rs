@@ -14,10 +14,10 @@ use crate::oracle::IoWrite;
 
 /// When a key script's first key is pressed, in seconds of AGC time: after the fresh start.
 pub const FIRST_KEY: f64 = 0.1;
-/// The time between a key script's keys, in seconds: a quick crew member's. It leaves a restart
-/// time to flash again before the next key: restart/dsky_flash_load.moon loses its second answer
-/// at 0.04 s.
-pub const KEY_INTERVAL: f64 = 0.06;
+/// The time between a key script's keys, in seconds: the crew's least gap, as the load check
+/// takes it (runtime/interface.moon, KEYRUPT1). It leaves a restart time to flash again before
+/// the next key: restart/dsky_flash_load.moon loses its second answer at 0.04 s.
+pub const KEY_INTERVAL: f64 = 0.2;
 
 /// The channel the keys come in on.
 pub const KEY_CHANNEL: u16 = 0o15;

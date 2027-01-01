@@ -1,18 +1,26 @@
 error[E1005]: task PICK can select again before its select's walk ends: it can run 2 times in a walk of 7132 mct
- --> tests/programs/err_select_storm.moon:8:1
-  |
-8 | task PICK (every: 5cs) {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^ it selects
-  |
-  = note: a select mid-walk starts the walk again, so no job would run
-  = help: run it less often, or select from a job
-
-error[E1006]: program P1's load is 101.5%, over its load_limit of 100% by 1.5%
-  --> tests/programs/err_select_storm.moon:20:1
+  --> tests/programs/err_select_storm.moon:10:1
    |
-20 | program P1(number: 1) { SHOW }
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 101.5% in the worst case
+10 | task PICK (every: 5cs) {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^ it selects
+   |
+   = note: a select mid-walk starts the walk again, so no job would run
+   = help: run it less often, or select from a job
+
+error[E1006]: program P1's load is 169.5%, over its load_limit of 100% by 69.5%
+  --> tests/programs/err_select_storm.moon:22:1
+   |
+22 | program P1(number: 1) { SHOW }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 169.5% in the worst case
    |
    = help: make the code shorter, run it less often, or raise the load_limit
 
-error: could not compile: 2 errors
+error[E1006]: program P00's load is 149.2%, over its load_limit of 100% by 49.2%
+  --> <stdlib>/job.moon:50:1
+   |
+50 | program P00(number: 0) {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ 149.2% in the worst case
+   |
+   = help: make the code shorter, run it less often, or raise the load_limit
+
+error: could not compile: 3 errors

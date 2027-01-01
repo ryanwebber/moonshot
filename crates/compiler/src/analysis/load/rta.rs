@@ -36,7 +36,7 @@
 //! only the blocking, which a lower job's run may already hold. A select that comes once, before
 //! the job's first start and its only way to start (MAIN's, in most programs), is in the start's
 //! window and none of the wakes'. What inflates a job's bound most, in a small program, is then
-//! the DSKY job's trusted round and, for a start, the walk and MAIN's run.
+//! the DSKY job's items and rounds and, for a start, the walk and MAIN's run.
 
 use super::{Check, Interface, Rupt, Writer};
 use crate::analysis::wcet::{SELSTEP_WORD, STEPS, SegmentKind};
@@ -142,6 +142,7 @@ struct Item {
 }
 
 /// What a round reads: the last round's values.
+#[derive(Clone)]
 pub(super) struct State {
     /// Each root's busy period: the longest of the sets it's in.
     busy: Vec<Option<u64>>,
@@ -184,10 +185,10 @@ impl Check<'_> {
             let deadline = job.deadline().map(Limit::Deadline);
             // A job with no bound on its activations, such as the lowest one going round without
             // sleeping, is listed only where it declares a limit, which it then can't be shown
-            // within. A trusted job declares its own rate.
+            // within. The DSKY job's items are counted where it interferes, from the rates that bring them.
             let unbounded = a.start.is_none() || a.wake.is_none();
             let declared = deadline.is_some() || job.period().is_some();
-            if self.trusted[j].is_some() || (unbounded && !declared) {
+            if self.dsky[j].is_some() || (unbounded && !declared) {
                 continue;
             }
             items.push(Item {
@@ -208,6 +209,7 @@ impl Check<'_> {
             resp: vec![Some(0); nj + nt],
             steps: vec![1; nt],
         };
+        let first = state.clone();
         let mut bounds = vec![Bound::Met(0); items.len()];
         let rounds = 4 * (nj + nt + 4);
         let mut settled = false;
@@ -238,8 +240,8 @@ impl Check<'_> {
                     next.steps[t] = next.steps[t].max(k);
                 }
             }
-            // Roots with no item (trusted, or with no bound and no limit) keep a response of 0: nothing waits
-            // on their saves' timing but their own requests, which the load bounds.
+            // Roots with no item (the DSKY job, or one with no bound and no limit) keep a response of 0:
+            // nothing waits on their saves' timing but their own requests, which the load bounds.
             let same = next.busy == state.busy && next.resp == state.resp && next.steps == state.steps;
             state = next;
             bounds = new;
@@ -255,7 +257,7 @@ impl Check<'_> {
             state.steps.fill(STEPS);
         }
         if settled {
-            self.storms(interface, &state, sets);
+            self.storms(interface, &state, &first, sets);
         }
         let alarms = self.alarms(interface, settled.then_some(&state), sets, &last_sets);
         let of: Vec<Response> = items
@@ -287,9 +289,11 @@ impl Check<'_> {
     /// E1005 for a task that can select again before a select's walk ends (load.md 5.5): a select
     /// that lands mid-walk refills it, so selects coming faster than walks would keep `CHANJOB`
     /// from ever dispatching. A walk is its steps and the interrupt-level work that comes while
-    /// they run. Only a task can select mid-walk: no job runs until the walk ends. A walk with no
-    /// bound is the busy period's E1006.
-    fn storms(&mut self, interface: &Interface, state: &State, sets: &[(Vec<usize>, u16)]) {
+    /// they run. Only a task can select mid-walk: no job runs until the walk ends. Walks that come
+    /// this often fill the CPU, so the busy period can have no bound (E1006): then the walk is
+    /// judged on `first`, the fixpoint's start, where no root has yet waited, which counts only
+    /// the interrupts that must come.
+    fn storms(&mut self, interface: &Interface, state: &State, first: &State, sets: &[(Vec<usize>, u16)]) {
         let nj = self.lir.jobs.len();
         let steps = 3 * self.timing.walk.get();
         for t in 0..self.lir.tasks.len() {
@@ -306,11 +310,14 @@ impl Check<'_> {
             }
             with.sort_unstable();
             with.dedup();
-            let walk = solve(steps, LIMIT, |w| {
-                Some(steps + self.interrupt_work(interface, state, &with, None, w)?)
-            });
-            let Bound::Met(walk) = walk else { continue };
-            let Some(runs) = self.storm_runs(t, walk, state, &mut Vec::new()) else {
+            let judge = |state: &State| {
+                let walk = solve(steps, LIMIT, |w| {
+                    Some(steps + self.interrupt_work(interface, state, &with, None, w)?)
+                });
+                let Bound::Met(walk) = walk else { return None };
+                Some((walk, self.storm_runs(t, walk, state, &mut Vec::new())?))
+            };
+            let Some((walk, runs)) = judge(state).or_else(|| judge(first)) else {
                 continue;
             };
             if runs < 2 {
@@ -684,7 +691,7 @@ impl Check<'_> {
     /// Then the select's walk ends before `j`'s first start runs, so before any wake of `j`.
     fn selects_before_start(&self, x: usize, j: usize) -> bool {
         let nj = self.lir.jobs.len();
-        if x >= nj || x == j || self.sites[x] > 0 || self.gaps[x].is_some() || self.trusted[x].is_some() {
+        if x >= nj || x == j || self.sites[x] > 0 || self.gaps[x].is_some() || self.dsky[x].is_some() {
             return false;
         }
         if self.job_burst(x, |m| m.select) != (0, 1) {
@@ -707,15 +714,55 @@ impl Check<'_> {
     }
 
     /// What higher job `h` can take from a window of `w`: each release's longest activation and
-    /// its two switches, or a trusted job's run each `every`.
+    /// its two switches, or the DSKY job's items and rounds, each with its two switches.
     fn job_interference(&self, h: usize, w: u64, state: &State, switch: u64) -> Option<u64> {
-        if let Some(every) = self.trusted[h] {
-            let run = 3 * self.timing.runs[h]?.get();
-            return Some(w.div_ceil(every * CS) * (run + 2 * switch));
+        if let Some(d) = self.dsky[h] {
+            let (item, round) = d.costs.ok()?;
+            let items = self.dsky_items_in(h, w, state)?;
+            let rounds = self.dsky_rounds_in(h, w, state, &mut Vec::new())?;
+            return Some(items * (3 * item + 2 * switch) + rounds * (3 * round + 2 * switch));
         }
         let a = self.timing.activations[h];
         let longest = 3 * a.start?.get().max(a.wake?.get());
         Some(self.releases_in(h, w, state)? * (longest + 2 * switch))
+    }
+
+    /// The DSKY job's items in a window of `w` besides its rounds: a key each least gap, the
+    /// lights test's end, and each select's PROG, counted as [`Self::committed_in`] does.
+    fn dsky_items_in(&self, j: usize, w: u64, state: &State) -> Option<u64> {
+        let items = self.dsky[j]?.items;
+        let mut n = w.div_ceil(u64::from(items.key) * CS) + w.div_ceil(u64::from(items.lights) * CS);
+        let nj = self.lir.jobs.len();
+        for r in 0..nj {
+            let burst = self.job_burst(r, |m| m.select);
+            if burst != (0, 0) {
+                n += self.committed_in(r, burst, w + state.resp[r]?, state, &mut Vec::new())?;
+            }
+        }
+        for t in 0..self.lir.tasks.len() {
+            if self.burst(&self.roots.task_reached(t).bodies, |m| m.select) > 0 {
+                n += self.runs_in(t, w + state.resp[nj + t]?, state)?;
+            }
+        }
+        Some(n)
+    }
+
+    /// The DSKY job's rounds in a window of `w`: one each display slot, and the calls that bring
+    /// one (`dsky_round`), as [`Self::committed_in`] counts them.
+    fn dsky_rounds_in(&self, j: usize, w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
+        if path.contains(&j) {
+            return None;
+        }
+        path.push(j);
+        let mut n = w.div_ceil(u64::from(self.dsky[j]?.items.slot) * CS);
+        for r in (0..self.lir.jobs.len()).filter(|&r| r != j) {
+            let burst = self.job_burst(r, |m| m.dsky_round);
+            if burst != (0, 0) {
+                n += self.committed_in(r, burst, w + state.resp[r]?, state, path)?;
+            }
+        }
+        path.pop();
+        Some(n)
     }
 
     /// A root's releases in a window of `w`: a job's starts and wakes, a task's runs.
@@ -796,10 +843,22 @@ impl Check<'_> {
     }
 
     /// What job `r` commits in a window of `w` with `burst` from `job_burst`: its releases times
-    /// the states on a cycle, its starts times those off them. `None` for a job whose releases
+    /// the states on a cycle, its starts times those off them; the DSKY job's rounds times those
+    /// that show a noun, and its display slots times the rest. `None` for a job whose releases
     /// have no bound.
     fn committed_in(&self, r: usize, (on, off): (u32, u32), w: u64, state: &State, path: &mut Vec<usize>) -> Option<u64> {
-        if self.trusted[r].is_some() || self.timing.activations[r].start.is_none() || self.timing.activations[r].wake.is_none() {
+        if let Some(d) = self.dsky[r] {
+            let rounds = if on > 0 {
+                let depth = path.len();
+                let rounds = self.dsky_rounds_in(r, w, state, path);
+                path.truncate(depth);
+                rounds?
+            } else {
+                0
+            };
+            return Some(u64::from(on) * rounds + u64::from(off) * w.div_ceil(u64::from(d.items.slot) * CS));
+        }
+        if self.timing.activations[r].start.is_none() || self.timing.activations[r].wake.is_none() {
             return None;
         }
         let starts = self.starts_in(r, w, state, path)?;

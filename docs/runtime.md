@@ -77,9 +77,9 @@ has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the
   `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`;
-- pinball's 62 words, the last of E7 (`PINE7` at 03702): it runs in the DSKY job, and KEYRUPT1
+- pinball's 66 words, the last of E7 (`PINE7` at 03676): it runs in the DSKY job, and KEYRUPT1
   and T4RUPT's tick queue keys and count there, each with `EBANK` set to E7; every restart clears
-  its first 33 (section 6).
+  its first 35 (section 6).
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
 01400: 595 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
@@ -89,7 +89,7 @@ yaYUL only warns about it and puts every word past 01377 at 01377, so nothing el
 it.
 
 The switched-erasable banks are the program's too: E3 after its first word (255 words), and E4
-to E6 (256 each) and E7 up to pinball's 62 words (194), `agc::runtime::SWITCHED_ERASABLE`. Code reaches a bank at 01400-01777 with
+to E6 (256 each) and E7 up to pinball's 66 words (190), `agc::runtime::SWITCHED_ERASABLE`. Code reaches a bank at 01400-01777 with
 `EBANK` set to it, and yaYUL checks none of it: it assembles a basic instruction's address in a
 switched bank whatever `EBANK=` says, and an `EBANK=` applies only to the next `2CADR` or
 `BBCON`. So the compiler keeps each switched word to one job's code (memory proposal, 4.6): a
@@ -265,7 +265,10 @@ The fields, each given at most once:
 | `writes` | a list of `A`, `L` | no | Registers it loses besides its result (a yield's). With `pass` and `result`, what the overlay verifier knows it reads and writes; every call writes Q. |
 | `yields`, `sleeps`, `leaves`, `returns_or_leaves`, `continues_to_entry`, `depends_on_error` | no value | no, at most one | How it goes on, if not by returning: the job gives way first and comes back (`CHANG1`); it is out until a time and comes back when its wake is due (`SLEEPJOB`); it never returns (`ENDOFJOB`, `TASKOVER`, `POODOO`); it returns or ends the job (`OWNWORD`); it goes to an entry the code before it chose (`SWRETURN`, `RESUMEGO`); it returns unless the root's `on_error` stops it (`CHKFAIL`). |
 | `a_clean_on_return` | no value | no | A holds no overflow when it returns, so an interrupt can be taken after it. |
-| `every` | a time, `Ncs` | no | A job whose code calls it runs at most once each `every`: a rate the runtime vouches for and the load check takes as given, listing it as trusted (`PINJKEY`, the DSKY job's work, one round a second). |
+| `gap` | a time, `Ncs` | no | A sleep's least time between two wakes: a job's cycle through it is woken at most once each `gap` (`JOBSLEEP`, a crew's answer, 20 cs). |
+| `items` | `{ key: Ncs, slot: Ncs, lights: Ncs }` | no | The DSKY job's work (`PINJKEY`): the least time between two keys, two display rounds and two ends of the lights test, the rates the load check charges the DSKY job at (proposal load.md section 15). |
+| `dsky_round` | no value | no | A call that asks the DSKY job for one more round (`PINDISP`, `PINFLASH`), which the load check counts at its caller's rate. |
+| `dsky_show` | no value | no | The DSKY job's call that shows a noun (`PINSHOW`): a state of the DSKY job that makes it runs each round; its others answer only a key, one each slot. |
 | `latch` | a name | outputs only | The erasable word or flag that holds the commanded value. |
 
 Every `cost` is trusted, so the report lists it, and crates/harness/tests/costs.rs measures each
@@ -338,15 +341,17 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   and 5-1 two digits' relay codes) goes out at the next T4RUPT, one entry every 20 ms, and
   `DSPTAB +11D`'s lamps with bit 15 set. Every restart blanks the digits and resends the lamps,
   keeping PROG, GIMBAL LOCK and NO ATT, as `STARTSB2` did, and clears pinball's words (verb, noun,
-  the three registers, `DSPCOUNT`, `REQRET`, `LOADSTAT`, `MONSAVE`, the key count, the flash's `CADRSTOR` and `NVDUE` and the rest: 33 words, not
+  the three registers, `DSPCOUNT`, `REQRET`, `LOADSTAT`, `MONSAVE`, the key count, the flash's `CADRSTOR` and `NVDUE`, the display slot's `ENTDUE` and `HVYCNT` and the rest: 35 words, not
   the temporaries after them); a fresh start sets `DSKYFLAG`, which Luminary's first key set.
   `runtime/pinball/pinball.agc` is Luminary's pinball (proposal dsky.md section 2) cut down:
   it runs in one job, the DSKY job (row 2, `<stdlib>/job.moon`), not a `CHARIN` job a key: `KEYRUPT1`
-  queues the key (four deep; a fifth lights OPR ERR) and starts the job, and T4RUPT's tick (`PINT4`)
-  starts it when the monitor's second (V11-V16) or the lights test's 5 s runs out, or when
+  queues the key (six deep; a seventh lights OPR ERR) and starts the job, and T4RUPT's tick (`PINT4`)
+  starts it when the monitor's 0.96 s (V11-V16) or the lights test's 5 s runs out, when the display
+  slot frees with an answer waiting, or when
   `MODREG` differs from what PROG last showed (`MMSHOWN`): a select's new program shows within a
   tick. A start or restart zeroes `MMSHOWN`, so `P00` stays blank, as Luminary's fresh start left
-  it, and starts no job. The job calls `PINJKEY`, which runs what is due and ends the job when nothing is, and
+  it, and starts no job. The job calls `PINJKEY`, which runs one thing that is due (the lights test's end, a
+  queued key, the monitor's display, a key's answer, a job's `NVDUE`) and ends the job when nothing is, and
   returns to it when the program's hooks have to answer (proposal dsky.md section 5): a
   `$pinball::Key` in A and the number in `PINARG` (`MPAC`). A display or monitor verb asks the
   noun hook first, which answers through `PINSHOW` or `PINNOSHW` (after `PINSTD`, `PINSETD`,
@@ -366,6 +371,14 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   `CADRSTOR`; `PINANSR` maps `LOADSTAT` to 1 (proceed), 2 (terminate) or 3 (entered). `PINDISP`
   leaves a verb and noun in `NVDUE` to show without flashing, as Luminary's `NVSUB`, and is dropped
   while a flash is up. The DSKY job's `PINJKEY` takes `NVDUE` before the keys queued (`PJNV2`).
+  A round that asks the program's hooks, a key's answer or the monitor's display, runs only in the
+  display slot, at most one each 96 cs: taking it sets `HVYCNT` to 9, and each tick counts it down.
+  A key's answer that finds the slot taken waits in `ENTDUE` (`PJDEFER`), the keys and displays
+  after it wait behind it, and the tick that frees the slot starts the job, which gives it
+  (`PJGIVE`). So an ENTER shows at once if no round ran in the last 96 cs, and else within 0.96 to
+  1.08 s; the load check charges the DSKY job on these rates (proposal load.md section 15).
+  `JOBSLEEP`, the flash's sleep, declares `gap: 20cs`: each wake is a crew's key, and the crew
+  keys no faster than one each 20 cs.
   Its verbs are V01-V06 and V11-V16 (display and monitor, octal or decimal), V21-V25 (load), V32
   (recycle), V33 (proceed), V34 (terminate) and V35 (lights test). They work on a three-register
   buffer (`BUFLO`, `BUFHI`, `BUFFMT`) instead of `NOUNADD`, and the nouns are the runtime's: N09
@@ -374,8 +387,9 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   `PINSTD`'s two, which the default noun hook shows. A program noun's load is decimal: a sign
   and five digits, or OPR ERR. Its work is the job's, at the
   job's priority (24): in the interrupts, held off, a key costs at most 70 MCT (`KEYRUPT1` to
-  `RESUME`) and T4RUPT's tick at most 70 more (`PINT4` to `RESUME`). A call of `PINJKEY` or `PINSHOW` is at most 3000 MCT, as their
-  interface entries say; the dearest measured is 2558 MCT (`pinballs_worst_key_and_tick` in crates/harness/tests/runtime.rs
+  `RESUME`) and T4RUPT's tick at most 80 more (`PINT4` to `RESUME`). A call of `PINJKEY` returns within 800 MCT
+  or ends the job within 144, and one of `PINSHOW` is at most 3000 MCT, as their interface entries say; the
+  dearest measured is 2626 MCT (`pinballs_worst_key_and_tick` in crates/harness/tests/runtime.rs
   measures them). The interpreter is
   Luminary's, with its `EXIT` renamed `INTEXIT` (`EXIT` is the program's end) and its fixed-fixed
   part split across banks 02 and 03.

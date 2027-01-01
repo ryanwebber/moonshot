@@ -83,7 +83,7 @@ pub enum Mutation {
     /// Every job part counts as a yield-free sub's, so jobs that run together share words their
     /// yields hold (rule 3).
     YieldLiveOverJob,
-    /// A shared sub's parts interfere with a job's only on a call chain, as if no other job
+    /// A shared sub's parts interfere with a calling job's only on a call chain, as if no other job
     /// called it while this one may switch away.
     SharedOverJob,
     /// No call chain makes two bodies interfere, so each sub can take its callers' words, on every
@@ -191,7 +191,10 @@ impl Frames {
                         on_chain(s.instance, q.instance)
                             || named.contains(&(p.instance, p.slot, q.instance))
                             || named.contains(&(q.instance, q.slot, p.instance))
-                            || mutation != Some(Mutation::SharedOverJob)
+                            // The mutation drops it only for the sub's own callers, so that what
+                            // it breaks is a job that calls it, not one that never runs it.
+                            || (mutation != Some(Mutation::SharedOverJob)
+                                || !runs_in[s.instance].contains(&Context::Job(x)))
                                 && runs_in[s.instance].iter().any(|&c| match c {
                                     Context::Job(y) if y != x => (together(x, y) || q.pinned) && !q.transient,
                                     _ => false,

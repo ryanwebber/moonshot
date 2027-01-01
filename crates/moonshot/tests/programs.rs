@@ -824,7 +824,8 @@ fn cadr_target(assembly: &str, constant: &str) -> String {
     let (pool, n) = constant
         .split_once('+')
         .filter(|(pool, _)| pool.starts_with("CADRS"))
-        .and_then(|(pool, n)| Some((pool, n.parse::<usize>().ok()?)))
+        // Past 7 the offset is decimal, `+11D` (emit.rs `address`).
+        .and_then(|(pool, n)| Some((pool, n.strip_suffix('D').unwrap_or(n).parse::<usize>().ok()?)))
         .unwrap_or_else(|| panic!("the save's CADR is {constant}, not one of a CADRS pool"));
     let table = &assembly[assembly.find(&format!("\n{pool}\t")).expect("the assembly has the pool") + 1..];
     let line = table.lines().nth(n).expect("CADRS has the entry");
@@ -1240,7 +1241,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeSwitch,
             "jobs_preempt",
-            "timing: yield LOW.start i11.bb1+1 (CHANG1 call) → wait i14.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 303 > static 0",
+            "timing: yield LOW.start i13.bb1+1 (CHANG1 call) → wait i16.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 303 > static 0",
             None,
         ),
         // The prelude's `MAIN.start`, which starts `main`: `INHINT`, then `OWNWORD`, `SAVE`,

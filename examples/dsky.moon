@@ -119,7 +119,7 @@ program P63 (number: 63) { BRAKING }
 
 state main () {
     alarm(0o4105);
-    goto wait(for: 6s) then goto finish;
+    goto wait(for: 9s) then goto finish;
 }
 
 state finish () {

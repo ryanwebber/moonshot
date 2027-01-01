@@ -117,7 +117,7 @@ fn responses(c: &Compilation) -> Vec<String> {
 #[test]
 fn a_deadline_a_higher_job_holds_up() {
     // Each activation of MID runs about 12 cs before it sleeps, and HI waits for all of it: MID's
-    // loop yields, but only to a higher job. HI also waits for DSKY's run, about 8 cs, and the
+    // loop yields, but only to a higher job. HI also waits for a DSKY round, about 6 cs, and the
     // interrupts. With MID's loop 1 round, HI is within 40 cs.
     let c = compiled(&deadline_program(500));
     let found = findings(&c);
@@ -199,7 +199,7 @@ fn responses_within_their_limits() {
             sub run () { $tests::set_raw(slot: 0, value: 1); }
         }
         job HI (priority: 20, deadline: 50cs) {
-            state start () { goto wait(for: 10cs) then goto start(); }
+            state start () { goto wait(for: 50cs) then goto start(); }
         }
         job LO (priority: 2) {
             state start () {
@@ -229,4 +229,94 @@ fn responses_within_their_limits() {
             "LO wake mct",
         ]
     );
+}
+
+/// The report's load lines for `root` (one a program it's in), as `name kind what… share`.
+fn load_lines(c: &Compilation, root: &str) -> Vec<String> {
+    let text = c.report().expect("a report").text();
+    text.lines()
+        .skip_while(|l| !l.starts_with("Load"))
+        .take_while(|l| !l.starts_with("  responses:"))
+        .filter(|l| l.split_whitespace().next() == Some(root))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+#[test]
+fn the_dsky_job_is_charged_a_key_each_gap_and_a_round_each_slot() {
+    // No job asks the DSKY anything: its keys at the crew's least gap and the lights test's end
+    // are items, the monitor's and the keys' answers one round each display slot.
+    let c = compiled("state main () { done; }\n");
+    assert_eq!(findings(&c), Vec::<String>::new());
+    let lines = load_lines(&c, "DSKY");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(line.starts_with("DSKY job "), "{line}");
+    assert!(line.contains(" mct a key each 20 cs or lights each 500 cs, "), "{line}");
+    assert!(line.contains(" a round each 96 cs "), "{line}");
+    assert!(!line.contains("trusted"), "{line}");
+}
+
+#[test]
+fn a_job_s_displays_are_more_dsky_rounds() {
+    // SHOW's display every 50 cs is one more round each.
+    let c = compiled(indoc! {"
+        state main () { $core::start(SHOW); done; }
+        job SHOW (priority: 10) {
+            state start () {
+                $dsky::display(verb: 6, noun: 36);
+                goto wait(for: 50cs) then goto start();
+            }
+        }
+    "});
+    assert_eq!(findings(&c), Vec::<String>::new());
+    let lines = load_lines(&c, "DSKY");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(" a round each 96 cs, 0.020 asked a cs "), "{}", lines[0]);
+}
+
+#[test]
+fn a_select_is_one_more_dsky_item() {
+    // Each of PICK's selects, one each 16 cs, is an item: the PROG it shows.
+    let c = compiled(indoc! {"
+        state main () { $core::arm(PICK, at: $clock::now() + 1cs); done; }
+        task PICK (every: 16cs) {
+            sub run () { $core::select(P1); }
+        }
+        job SHOW (priority: 10) {
+            state start () { $core::disarm(PICK); done; }
+        }
+        program P1 (number: 1) { SHOW }
+    "});
+    assert_eq!(findings(&c), Vec::<String>::new());
+    let lines = load_lines(&c, "DSKY");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert!(line.contains(" lights each 500 cs, 0.062 selects a cs, "), "{line}");
+    }
+}
+
+#[test]
+fn a_crew_answer_wakes_a_job_at_most_once_a_key_gap() {
+    // ASK flashes and sleeps for the crew's answer round a cycle with no other wait: the sleep's
+    // declared gap (20 cs, the crew's least between two keys) bounds its wakes, so it needs no
+    // `period:`.
+    let c = compiled(indoc! {"
+        state main () { $core::start(ASK); done; }
+        job ASK (priority: 10) {
+            state start () {
+                goto $dsky::flash(verb: 37, noun: 0) then {
+                    proceeded => { goto start(); },
+                    terminated => { goto start(); },
+                    entered(r1, r2, r3) => { goto start(); },
+                }
+            }
+        }
+    "});
+    assert_eq!(findings(&c), Vec::<String>::new());
+    let lines = load_lines(&c, "ASK");
+    assert!(!lines.is_empty(), "{lines:?}");
+    for line in &lines {
+        assert!(line.contains(" mct a wake, every 20 cs "), "{line}");
+    }
 }

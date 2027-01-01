@@ -1281,8 +1281,15 @@ The report lists each of these, and nothing checks them:
 - a program's `background`;
 - the interface's interrupt costs and `every`s (measured by costs.rs, as calls are), and a T5
   task's period;
-- an entry's `every` in the interface: a job whose code calls it runs at most once each `every`.
-  `PINJKEY`, the DSKY job's work, declares one round a second; the load lists the job as trusted;
+- an entry's `gap` and `items` in the interface. `JOBSLEEP`'s `gap: 20cs` is the crew's least gap
+  between two keys, which bounds how often a flash's answer wakes a job. `PINJKEY`'s `items` are
+  how often the DSKY job's work comes at most: a key each 20 cs, the lights test's end each 5 s,
+  and the display slot each 96 cs (PINT4). A select's PROG is one more item, and each `dsky_round`
+  call (`PINDISP`, `PINFLASH`) a job makes is one more round, at the rate of the job that makes it.
+  An item costs the job's pass through `start`; a round costs its longest chain through the
+  states after it, where `show` (a `dsky_show` call) comes in any round and
+  `answer` only in the slot. (Until 7f the job declared one round a second and was listed as
+  trusted.)
 - **a failure is not a rate**: an abort program's jobs run a bounded number of times, one per
   abort. In the same way, an abort or a restart that ends a job early isn't one of its stoppers
   (6.6, round 3, B-4): the runs it cuts short are a bounded count, not a rate, so `S(J)` leaves

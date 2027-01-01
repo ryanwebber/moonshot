@@ -5,7 +5,7 @@
 // expect-dsky: R1 +12___
 
 state main () {
-    goto wait(for: 2s) then goto finish;
+    goto wait(for: 4s) then goto finish;
 }
 
 state finish () {

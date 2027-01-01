@@ -2188,10 +2188,11 @@ The tests run it as it stands: `tests/programs/ex16_5.moon` with the crew's keys
 ROD clicks, checking N60 on the display and the throttle), and `tests/programs/restart/ex16_5.moon`
 with a restart at every instruction. Each adds `velocity_z`, standing in for `$lr::velocity_z`:
 the stdlib has no landing radar yet. The load check bounds `ROD_GUIDANCE`'s response to a wake at
-about 160 ms and to its start at about 230 ms, within the 250 ms deadline: each release counts the
+about 150 ms and to its start at about 220 ms, within the 250 ms deadline: each release counts the
 radar task's runs, T4RUPT, the 15% background and the DSKY job's run going on to its next switch
 point, and the start, whose release is P66's select, the select's walk besides. Below the DSKY
-job's priority, each release would count the DSKY job's whole trusted round too, some 70 ms more.
+job's priority, each release would count the DSKY job's keys and display rounds too, a round
+some 60 ms.
 
 What the compiler checks in this program:
 - **Units.** `CLICK * new_clicks` is m/s, `err * INV_TAU` is m/s², and `mass * a` is N.

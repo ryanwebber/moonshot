@@ -4,9 +4,9 @@ error[E0818]: the program needs 602 words of erasable, and it has 595
 303 | state s (
     |       ^ `s`'s workspace is the first that doesn't fit
     |
-    = note: 568 words in workspaces (596 before overlay), 31 for the scheduler, 2 for `var`s and their working copies, 1 for tests
+    = note: 568 words in workspaces (600 before overlay), 31 for the scheduler, 2 for `var`s and their working copies, 1 for tests
     = note: the largest workspaces: `s` 566 words, `$tests::exit_with` 2 words
-    = note: by root: `MAIN` 578 words, `DSKY` 20 words, `HELPER` 9 words
-    = note: jobs' workspaces in switched banks: E3 11 words; no other job's fits in one
+    = note: by root: `MAIN` 578 words, `DSKY` 18 words, `HELPER` 9 words
+    = note: jobs' workspaces in switched banks: E3 9 words; no other job's fits in one
 
 error: could not compile: 1 error

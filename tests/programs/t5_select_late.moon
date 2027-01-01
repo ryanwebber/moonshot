@@ -56,13 +56,13 @@ state main () {
 
 state to_two (n: Count) {
     $core::select(P2);
-    goto wait(for: 73cs) then goto to_one(n: n);
+    goto wait(for: 100cs) then goto to_one(n: n);
 }
 
 state to_one (n: Count) {
     $core::select(P1);
     if n < 3 {
-        goto wait(for: 73cs) then goto to_two(n: saturate((n + 1) as Count));
+        goto wait(for: 100cs) then goto to_two(n: saturate((n + 1) as Count));
     }
     goto last;
 }

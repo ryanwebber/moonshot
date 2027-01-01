@@ -268,9 +268,27 @@ pub struct Call {
     /// Each parameter and where its argument goes, in the order they're written.
     pub pass: Vec<(String, Place)>,
     pub result: Option<Place>,
-    /// A job that calls it takes at most one round through it each `every` centiseconds: a rate
-    /// the runtime declares and the analysis trusts. The report lists it as trusted.
-    pub every: Option<u64>,
+    /// The DSKY job's items, for the entry that hands it one a call (`items:`): how often each
+    /// kind comes at most, which the load check charges it at.
+    pub items: Option<Items>,
+    /// Each call brings the DSKY job a round that may ask its hooks (`dsky_round`): the load
+    /// check counts it as one of that job's rounds, started by the calling job.
+    pub dsky_round: bool,
+    /// The DSKY job shows a noun with it (`dsky_show`), the one thing a job's display or flash asks
+    /// the job's hooks for: the job's states that don't call it answer only a key, in the display slot.
+    pub dsky_show: bool,
+    /// For a sleep, the least time between two of its wakes, in centiseconds (`gap:`), where the
+    /// runtime knows one: the crew's pace for a sleep the DSKY job wakes.
+    pub gap: Option<u32>,
+}
+
+/// How often the DSKY job's items come at most, each in centiseconds: a key, at the crew's least
+/// gap; a round in the display slot, which may ask the hooks; the lights test's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Items {
+    pub key: u32,
+    pub slot: u32,
+    pub lights: u32,
 }
 
 /// The interrupts the runtime takes: `extern interrupt`. `Stub` is every one whose handler only
@@ -812,7 +830,10 @@ impl<'t> Parser<'t> {
             interp: entry.interp,
             pass,
             result: entry.result,
-            every: entry.every,
+            items: entry.items,
+            dsky_round: entry.dsky_round,
+            dsky_show: entry.dsky_show,
+            gap: entry.gap,
         })
     }
 
@@ -935,7 +956,10 @@ struct Entry<'t> {
     interp: bool,
     pass: Vec<(&'t str, Place)>,
     result: Option<Place>,
-    every: Option<u64>,
+    items: Option<Items>,
+    dsky_round: bool,
+    dsky_show: bool,
+    gap: Option<u32>,
 }
 
 impl<'t> Entry<'t> {
@@ -951,7 +975,10 @@ impl<'t> Entry<'t> {
             interp: false,
             pass: Vec::new(),
             result: None,
-            every: None,
+            items: None,
+            dsky_round: false,
+            dsky_show: false,
+            gap: None,
         };
         let mut seen = Vec::new();
         let mut contexts = false;
@@ -1047,10 +1074,36 @@ impl<'t> Entry<'t> {
                     }
                 }
                 "result" => entry.result = Some(place(word(&value)?)?),
-                "every" => match value {
-                    Some(Value::Centis(n)) if n > 0 => entry.every = Some(n),
-                    _ => return Err("`every` takes a time, `Ncs`".to_string()),
+                "dsky_round" if value.is_none() => entry.dsky_round = true,
+                "dsky_show" if value.is_none() => entry.dsky_show = true,
+                "gap" => match value {
+                    Some(Value::Centis(n)) if n > 0 => {
+                        entry.gap = Some(u32::try_from(n).map_err(|_| "`gap` is too long".to_string())?);
+                    }
+                    _ => return Err("`gap` takes a time, `Ncs`".to_string()),
                 },
+                "items" => {
+                    let Some(Value::Map(map)) = value else {
+                        return Err("`items` takes `{ key: Ncs, slot: Ncs, lights: Ncs }`".to_string());
+                    };
+                    let mut cs = HashMap::new();
+                    for (kind, value) in map {
+                        match (kind, value) {
+                            ("key" | "slot" | "lights", Value::Centis(n)) if n > 0 => {
+                                let n = u32::try_from(n).map_err(|_| format!("`{kind}` is too long"))?;
+                                if cs.insert(kind, n).is_some() {
+                                    return Err(format!("`{kind}` is given twice"));
+                                }
+                            }
+                            ("key" | "slot" | "lights", _) => return Err(format!("`{kind}` takes a time, `Ncs`")),
+                            _ => return Err(format!("`items` has no `{kind}`")),
+                        }
+                    }
+                    let [Some(&key), Some(&slot), Some(&lights)] = ["key", "slot", "lights"].map(|k| cs.get(k)) else {
+                        return Err("`items` takes `{ key: Ncs, slot: Ncs, lights: Ncs }`".to_string());
+                    };
+                    entry.items = Some(Items { key, slot, lights });
+                }
                 "writes" => {
                     let Some(Value::List(words)) = value else {
                         return Err("`writes` takes a list of registers".to_string());
@@ -1119,14 +1172,27 @@ mod tests {
         ));
         assert!(interface.call(Symbol::Ownword).unwrap().a_clean_on_return);
         assert_eq!(interface.call(Symbol::Failreg).map(|c| c.symbol), None);
-        assert_eq!(interface.call(Symbol::Pinjkey).unwrap().every, Some(100));
-        assert_eq!(interface.call(Symbol::Ownword).unwrap().every, None);
+        assert_eq!(
+            interface.call(Symbol::Pinjkey).unwrap().items,
+            Some(Items {
+                key: 20,
+                slot: 96,
+                lights: 500
+            })
+        );
+        assert_eq!(interface.call(Symbol::Ownword).unwrap().items, None);
+        assert!(interface.call(Symbol::Pinflash).unwrap().dsky_round);
+        assert!(!interface.call(Symbol::Pinjkey).unwrap().dsky_round);
+        assert!(interface.call(Symbol::Pinshow).unwrap().dsky_show);
+        assert!(!interface.call(Symbol::Pinflash).unwrap().dsky_show);
+        assert_eq!(interface.call(Symbol::Jobsleep).unwrap().gap, Some(20));
+        assert_eq!(interface.call(Symbol::Sleepjob).unwrap().gap, None);
     }
 
     /// The interface with `fields` in place of `$runtime::oper_err`'s.
     fn one(fields: &str) -> Result<Interface, Error> {
         parse(&SOURCE.replace(
-            "label: OPERERR, cost: 88mct, contexts: [job], interrupts: any, writes: [A],",
+            "label: OPERERR, cost: 90mct, contexts: [job], interrupts: any, writes: [A],",
             fields,
         ))
     }
@@ -1182,8 +1248,16 @@ mod tests {
                 "`7s` isn't a whole number of mct",
             ),
             (
-                "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, every: 2mct,",
-                "`every` takes a time, `Ncs`",
+                "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, gap: 2mct,",
+                "`gap` takes a time, `Ncs`",
+            ),
+            (
+                "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, items: { key: 2cs },",
+                "`items` takes `{ key: Ncs, slot: Ncs, lights: Ncs }`",
+            ),
+            (
+                "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, items: { key: 2cs, slot: 9cs, lights: 5cs, pro: 1cs },",
+                "`items` has no `pro`",
             ),
             ("label: FAILREG, contexts: any, leaves,", "isn't code"),
             ("label: NOSUCH, contexts: any, leaves,", "isn't an agc::runtime::Symbol"),
@@ -1203,7 +1277,7 @@ mod tests {
         }
         let error = parse(&SOURCE.replace("label: OPERERR", "label: PINANSR")).err().unwrap();
         assert!(error.message.contains("PINANSR is the label of two entries"), "{error}");
-        let entry = "extern fn $runtime::oper_err() {\n    label: OPERERR, cost: 88mct, contexts: [job], interrupts: any, writes: [A],\n}\n";
+        let entry = "extern fn $runtime::oper_err() {\n    label: OPERERR, cost: 90mct, contexts: [job], interrupts: any, writes: [A],\n}\n";
         assert!(SOURCE.contains(entry));
         let error = parse(&SOURCE.replace(entry, "")).err().unwrap();
         assert_eq!(error.message, "no entry for OPERERR");

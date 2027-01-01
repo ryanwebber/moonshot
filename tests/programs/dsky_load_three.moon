@@ -9,7 +9,7 @@
 // expect-alarm: 1 2 3
 
 state main () {
-    goto wait(for: 4s) then goto finish;
+    goto wait(for: 6s) then goto finish;
 }
 
 state finish () {

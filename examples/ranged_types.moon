@@ -14,11 +14,11 @@
 //     Checks remaining: 1 (5 removed)
 //       examples/ranged_types.moon:57:12 in change_unranged: overflow in `to - from` (alarm 03001)
 //         it can be -1023.9375..1023.9375, and `sp<B9>` holds -511.96875..511.96875
-//     Erasable: 42 of 595 words, 80 before overlay (−48%): 20 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
+//     Erasable: 41 of 595 words, 83 before overlay (−51%): 19 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 1 for tests
 //       MAIN: 23 words: 14 in workspaces (states 9 of 9, subs 5 of 21), 9 for the scheduler, 0 for working copies
-//       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
-//     Fixed: 381 of 27963 words of code, in 1 bank (05 381); 22 in bank 03 for the tables (113 left), 38 in bank 02 (25 left)
-//       bank 05: 381 of 1023: the fresh start 1, MAIN 191 (2 states, 5 subs), DSKY 176 (2 states, 7 subs), constants 10, CADRs 3
+//       DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
+//     Fixed: 456 of 27948 words of code, in 1 bank (05 456); 22 in bank 03 for the tables (113 left), 38 in bank 02 (25 left)
+//       bank 05: 456 of 1023: the fresh start 1, MAIN 191 (2 states, 5 subs), DSKY 246 (4 states, 7 subs), constants 11, CADRs 7
 //
 // Among the five it removed are the same subtraction in `change`, on rates the crew could
 // command, and the one in `cmd - 0.5m/s`, whose range fits a Rate. The examples test checks this report is still what the compiler says.

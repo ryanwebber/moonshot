@@ -26,7 +26,10 @@
 //!   `points` module) or a label of the runtime, such as `T3WAKE`. The GOJAM must happen.
 //!
 //! - `// keys: V35E`: DSKY keys to press while it runs, from 0.1 s of AGC time on, one every
-//!   0.06 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
+//!   0.2 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
+//! - `// key-gap: 6cs`: press them that far apart instead (`s` or `cs`): faster than the crew's least
+//!   gap, for a restart test that the sweep's budget keeps short, whose keys never wait behind a
+//!   key's answer (runtime/pinball/pinball.agc, KEYRUPT1), or the queue overflows.
 //! - `// input: AT CHANNEL VALUE`: at `AT` of AGC time (`1.5s` or `150cs`), write `VALUE` to the
 //!   input channel `CHANNEL`, both octal, as the switch or panel behind it would, raising the
 //!   interrupt that goes with it: KEYRUPT1 for 15, MARKRUPT for 16 (the ROD switch is its bits 6
@@ -75,7 +78,7 @@ use std::path::{Path, PathBuf};
 use agc::runtime::{FAILREG_WORDS, TEST_END_WORDS, TestEnd};
 
 use crate::{
-    dsky::{CHANNEL_LIGHTS, Field, Key, lamp_names, names, parse_keys, parse_lamps, parse_names},
+    dsky::{self, CHANNEL_LIGHTS, Field, Key, lamp_names, names, parse_keys, parse_lamps, parse_names},
     oracle::{Action, Observation, Script, When, cycles},
     world::{Frame, Lm},
 };
@@ -161,6 +164,8 @@ pub struct TestPlan {
     pub restarts: Vec<RestartAt>,
     /// The keys its `keys:` lines press, in order.
     pub keys: Vec<Key>,
+    /// Its `key-gap:` line: the seconds from one key to the next.
+    pub key_gap: f64,
     /// Its `input:` lines: a time in seconds, a channel and the value written to it.
     pub inputs: Vec<Input>,
     /// Its `expect-lamps:` line: the lamps the lights word must light at `EXIT`.
@@ -277,18 +282,23 @@ impl Input {
         let (Some(at), Some(channel), Some(value), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
             return Err("needs `AT CHANNEL VALUE`, as `1.5s 16 00040`".into());
         };
-        let seconds = match (at.strip_suffix("cs"), at.strip_suffix('s')) {
-            (Some(cs), _) => cs.parse::<f64>().map(|cs| cs / 100.0),
-            (None, Some(s)) => s.parse::<f64>(),
-            (None, None) => return Err(format!("`{at}` needs a unit, `s` or `cs`")),
-        }
-        .map_err(|e| format!("bad time `{at}`: {e}"))?;
+        let seconds = seconds(at)?;
         Ok(Self {
             seconds,
             channel: octal(channel, 0o777)?,
             value: octal(value, 0o77777)?,
         })
     }
+}
+
+/// A time, in `s` or `cs`, in seconds.
+fn seconds(at: &str) -> Result<f64, String> {
+    match (at.strip_suffix("cs"), at.strip_suffix('s')) {
+        (Some(cs), _) => cs.parse::<f64>().map(|cs| cs / 100.0),
+        (None, Some(s)) => s.parse::<f64>(),
+        (None, None) => return Err(format!("`{at}` needs a unit, `s` or `cs`")),
+    }
+    .map_err(|e| format!("bad time `{at}`: {e}"))
 }
 
 /// A `restart-at:` line: a GOJAM `after` MCTs past the `hit`th arrival at `point`.
@@ -352,6 +362,7 @@ impl TestPlan {
         let mut alarms = None;
         let mut restarts = Vec::new();
         let mut keys = Vec::new();
+        let mut key_gap = None;
         let mut dsky = Vec::new();
         let mut lamps = None;
         let mut inputs = Vec::new();
@@ -378,6 +389,8 @@ impl TestPlan {
                 restarts.push(RestartAt::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("keys:") {
                 keys.extend(parse_keys(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
+            } else if let Some(rest) = line.strip_prefix("key-gap:") {
+                key_gap = Some(seconds(rest.trim()).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("input:") {
                 inputs.push(Input::parse(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("expect-lamps:") {
@@ -462,6 +475,7 @@ impl TestPlan {
             alarms: alarms.unwrap_or_default(),
             restarts,
             keys,
+            key_gap: key_gap.unwrap_or(dsky::KEY_INTERVAL),
             inputs,
             lamps,
             lights,
@@ -504,15 +518,18 @@ impl TestPlan {
             Some(lm) => script.with_world(lm.clone()),
             None => script,
         };
-        let script = self.inputs.iter().fold(script.keys(&self.keys), |script, input| {
-            script.at(
-                When::Cycle(cycles(input.seconds)),
-                Action::Inject {
-                    channel: input.channel,
-                    value: input.value,
-                },
-            )
-        });
+        let script = self
+            .inputs
+            .iter()
+            .fold(script.keys(&self.keys, self.key_gap), |script, input| {
+                script.at(
+                    When::Cycle(cycles(input.seconds)),
+                    Action::Inject {
+                        channel: input.channel,
+                        value: input.value,
+                    },
+                )
+            });
         Some(script)
     }
 
@@ -1013,7 +1030,7 @@ mod tests {
                 (Field::R3, "______".to_string())
             ]
         );
-        // Each key is an inject on channel 015 at its own cycle, 0.06 s apart.
+        // Each key is an inject on channel 015 at its own cycle, 0.2 s apart.
         let script = p.script().unwrap();
         let at: Vec<u64> = script
             .events
@@ -1024,7 +1041,7 @@ mod tests {
             })
             .collect();
         assert_eq!(at[0], cycles(0.1));
-        assert_eq!(at[7], cycles(0.1 + 0.06 * 7.0));
+        assert_eq!(at[7], cycles(0.1 + 0.2 * 7.0));
 
         for bad in [
             "// keys: V3P\n",

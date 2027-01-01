@@ -5,7 +5,7 @@
 // expect-dsky: VERB 77
 
 state main () {
-    goto wait(for: 1s) then goto finish;
+    goto wait(for: 2s) then goto finish;
 }
 
 state finish () {

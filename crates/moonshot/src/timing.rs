@@ -779,14 +779,14 @@ sub test() -> int {
             include_str!("../../../tests/programs/jobs_preempt.moon"),
             crate::Options::default(),
         );
-        let (start, yields) = (mark(&c, "LOW.start i11 (start)"), mark(&c, "LOW.start i11+1 (CHANG1 call)"));
+        let (start, yields) = (mark(&c, "LOW.start i13 (start)"), mark(&c, "LOW.start i13+1 (CHANG1 call)"));
         let piece = c.timing().unwrap().pieces[&(MarkId::new(start as usize), MarkId::new(yields as usize))].get();
         let measured = check(&c, &run(vec![at(start, 100, 0, 0), at(yields, 100 + piece, 0, 0)])).unwrap();
         assert!(measured.segments.is_empty());
         assert_eq!(measured.cut_short.values().copied().collect::<Vec<_>>(), [piece]);
         assert_eq!(
             check(&c, &run(vec![at(yields, 100, 0, 0), at(start, 110, 0, 0)])),
-            Err("unknown piece LOW.start i11+1 (CHANG1 call) → LOW.start i11 (start) (measured 10)".to_string())
+            Err("unknown piece LOW.start i13+1 (CHANG1 call) → LOW.start i13 (start) (measured 10)".to_string())
         );
         // A switch to another job takes at most `Timing::switch`, and isn't the segment's.
         let switch = c.timing().unwrap().switch.get();
@@ -805,7 +805,7 @@ sub test() -> int {
         assert_eq!(
             check(&c, &run(marks)),
             Err(format!(
-                "yield LOW.start i11+1 (CHANG1 call) → LOW.start i11 (start): measured {} > static {switch}",
+                "yield LOW.start i13+1 (CHANG1 call) → LOW.start i13 (start): measured {} > static {switch}",
                 switch + 1
             ))
         );
