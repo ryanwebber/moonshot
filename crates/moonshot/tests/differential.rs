@@ -453,22 +453,34 @@ fn dp_vector(rng: &mut Rng, ty: Option<Ty>) -> [Fixed; 3] {
     }
 }
 
-/// Every program a run of the differential test has saved.
+/// Every program a run of the differential test has saved, several at once.
 #[test]
 fn saved_programs() {
     let dir = Path::new(REPO_ROOT).join(SAVED);
     let Ok(entries) = std::fs::read_dir(&dir) else { return };
-    let mut failures = Vec::new();
-    for path in entries.map(|entry| entry.unwrap().path()) {
-        if path.extension().is_none_or(|ext| ext != "moon") {
-            continue;
+    let mut paths: Vec<_> = entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "moon"))
+        .collect();
+    paths.sort();
+    let next = AtomicU64::new(0);
+    let failures = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed) as usize) {
+                    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                    let relative = format!("{SAVED}/{name}.moon");
+                    let source = std::fs::read_to_string(path).unwrap();
+                    if let Err(e) = common::check_program(&name, &relative, &source) {
+                        failures.lock().unwrap().push(format!("{relative}: {e}"));
+                    }
+                }
+            });
         }
-        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let relative = format!("{SAVED}/{name}.moon");
-        let source = std::fs::read_to_string(&path).unwrap();
-        if let Err(e) = common::check_program(&name, &relative, &source) {
-            failures.push(format!("{relative}: {e}"));
-        }
-    }
+    });
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
