@@ -6,10 +6,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -455,12 +452,11 @@ impl Oracle for YaAgc {
             );
         }
         let rewinds = script.rewinds_before();
-        let (mut debugger, mut logs, mut held) = match rope.idle.take(&self.toolchain.yaagc, rewinds.map(|(r, _)| r)) {
+        let (mut debugger, mut held) = match rope.idle.take(&self.toolchain.yaagc, rewinds.map(|(r, _)| r)) {
             Some(idle) => idle,
             None => {
-                let logs = [io_log_path(rope), io_log_path(rope)];
-                let debugger = Debugger::start(&self.toolchain.yaagc, &rope.path, Some(&logs[0]), self.wall_limit)?;
-                (debugger, logs, None)
+                let debugger = Debugger::start(&self.toolchain.yaagc, &rope.path, Some(Path::new("-")), self.wall_limit)?;
+                (debugger, None)
             }
         };
         debugger.restart_clock(self.wall_limit);
@@ -473,13 +469,7 @@ impl Oracle for YaAgc {
         let mut start = Start::PowerOn;
         if let Some((rewind, first)) = rewinds {
             if !held.as_ref().is_some_and(|held| held.of(rewind)) {
-                let (observation, log, taken) = run_once(
-                    &mut debugger,
-                    &mut logs,
-                    &rewind.base,
-                    &[],
-                    Start::Checkpointing(rewind.every),
-                )?;
+                let (observation, log, taken) = run_once(&mut debugger, &rewind.base, &[], Start::Checkpointing(rewind.every))?;
                 let taken = parse_checkpoints(&taken).context("`checkpoints` answered no list")?;
                 held = Some(Checkpoints {
                     base: rewind.base.clone(),
@@ -497,7 +487,7 @@ impl Oracle for YaAgc {
                 };
             }
         }
-        let (mut observation, mut log, _) = run_once(&mut debugger, &mut logs, script, &reads, start)?;
+        let (mut observation, mut log, _) = run_once(&mut debugger, script, &reads, start)?;
         if let (Start::Rewind { checkpoint, .. }, Some(held)) = (start, &held) {
             // A rewound run logged only what came after its checkpoint, and stopped only after
             // it: the rest is the base run's.
@@ -514,7 +504,7 @@ impl Oracle for YaAgc {
                 .copied();
             observation.restarts = restarts.chain(observation.restarts).collect();
         }
-        rope.idle.put(&self.toolchain.yaagc, debugger, logs, held);
+        rope.idle.put(&self.toolchain.yaagc, debugger, held);
         finish(observation, &log)
     }
 }
@@ -532,39 +522,43 @@ enum Start {
 
 /// One run of `script` from `start`: its observation but what the I/O log shows, the log, and
 /// with [`Start::Checkpointing`] the answer to `checkpoints`. The run ends with `reset`, which
-/// closes this run's I/O log and opens the next run's; the yaAGC then waits with the rope for
-/// that run: starting a yaAGC costs more than most runs. The two logs take turns, which costs
-/// less than making and deleting a file a run. They go with the rope's work directory.
+/// prints this run's I/O log, kept in memory (`--io-log=-`), and starts the next run's; the yaAGC
+/// then waits with the rope for that run: starting a yaAGC costs more than most runs. The log
+/// goes in the observation's transcript only as its length.
 fn run_once(
     debugger: &mut Debugger,
-    logs: &mut [PathBuf; 2],
     script: &Script,
     reads: &[String],
     start: Start,
 ) -> anyhow::Result<(Observation, String, String)> {
-    let [io_log, next_log] = &*logs;
-    let name = next_log
-        .file_name()
-        .and_then(|name| name.to_str())
-        .expect("an I/O log has a name");
     let mut last = Vec::new();
     if let Start::Checkpointing(_) = start {
         last.push("checkpoints".to_string());
     }
-    last.push(format!("reset {name}"));
+    last.push("reset -".to_string());
     let (mut observation, mut answers) = run_script(debugger, script, reads, start, &last)
         .map_err(|e| anyhow::anyhow!("{e:#}\nTranscript:\n{}", debugger.transcript()))?;
     observation.transcript = debugger.take_transcript();
     let reset = answers.pop().expect("reset answers");
-    if !reset.contains("Reset.") {
+    let Some(log) = io_log(&reset) else {
         bail!(
-            "`reset` failed: {} (is .agc-tools stale? rerun scripts/install-agc-tools.sh)",
+            "`reset -` printed no log: {} (is .agc-tools stale? rerun scripts/install-agc-tools.sh)",
             reset.trim()
         );
+    };
+    if let Some(at) = observation.transcript.rfind(log) {
+        observation.transcript.replace_range(at..at + log.len(), "");
     }
-    let log = std::fs::read_to_string(io_log).with_context(|| format!("reading {}", io_log.display()))?;
-    logs.swap(0, 1);
+    let log = log.to_string();
     Ok((observation, log, answers.pop().unwrap_or_default()))
+}
+
+/// The log in `reset -`'s answer, `Log of N bytes.`, the N bytes, then `Reset.`.
+fn io_log(reset: &str) -> Option<&str> {
+    let (_, rest) = reset.split_once("Log of ")?;
+    let (length, rest) = rest.split_once(" bytes.\n")?;
+    let log = rest.get(..length.parse().ok()?)?;
+    rest[log.len()..].contains("Reset.").then_some(log)
 }
 
 /// What `checkpoints` listed: each checkpoint's cycle and the I/O log's length then.
@@ -600,22 +594,13 @@ fn finish(mut observation: Observation, log: &str) -> anyhow::Result<Observation
     Ok(observation)
 }
 
-/// An I/O log beside the rope that no other yaAGC writes, so runs of one rope can go in parallel. The name
-/// is short: `reset` names it in a debugger command, and yaAGC reads at most 128 bytes of one.
-fn io_log_path(rope: &Rope) -> PathBuf {
-    static RUNS: AtomicUsize = AtomicUsize::new(0);
-    rope.path
-        .with_file_name(format!("io-{}.log", RUNS.fetch_add(1, Ordering::Relaxed)))
-}
-
 /// The yaAGCs that have run a rope and wait at their prompt, reset, each with its binary: a run
 /// takes one of the yaAGC it asks for. Clones share them; dropping the last stops them.
 #[derive(Clone, Default)]
 pub(crate) struct Idle(Arc<Mutex<Vec<Waiting>>>);
 
-/// A yaAGC at its prompt: its binary, and the I/O log its next run writes and the one after,
-/// and the checkpoints it holds.
-type Waiting = (PathBuf, Debugger, [PathBuf; 2], Option<Checkpoints>);
+/// A yaAGC at its prompt: its binary, and the checkpoints it holds.
+type Waiting = (PathBuf, Debugger, Option<Checkpoints>);
 
 /// The checkpoints a yaAGC took in a run of `base` (`checkpoint-every`), each its cycle and the
 /// length of the I/O log then, with that run's log and what it observed.
@@ -635,19 +620,19 @@ impl Checkpoints {
 
 impl Idle {
     /// A yaAGC of `yaagc`, one holding `rewind`'s checkpoints if one does.
-    fn take(&self, yaagc: &Path, rewind: Option<&Rewind>) -> Option<(Debugger, [PathBuf; 2], Option<Checkpoints>)> {
+    fn take(&self, yaagc: &Path, rewind: Option<&Rewind>) -> Option<(Debugger, Option<Checkpoints>)> {
         let mut idle = self.0.lock().unwrap();
         let holds = |held: &Option<Checkpoints>| held.as_ref().zip(rewind).is_some_and(|(held, rewind)| held.of(rewind));
         let at = idle
             .iter()
-            .rposition(|(binary, _, _, held)| binary == yaagc && holds(held))
+            .rposition(|(binary, _, held)| binary == yaagc && holds(held))
             .or_else(|| idle.iter().rposition(|(binary, ..)| binary == yaagc))?;
-        let (_, debugger, logs, held) = idle.swap_remove(at);
-        Some((debugger, logs, held))
+        let (_, debugger, held) = idle.swap_remove(at);
+        Some((debugger, held))
     }
 
-    fn put(&self, yaagc: &Path, debugger: Debugger, logs: [PathBuf; 2], held: Option<Checkpoints>) {
-        self.0.lock().unwrap().push((yaagc.to_owned(), debugger, logs, held));
+    fn put(&self, yaagc: &Path, debugger: Debugger, held: Option<Checkpoints>) {
+        self.0.lock().unwrap().push((yaagc.to_owned(), debugger, held));
     }
 }
 

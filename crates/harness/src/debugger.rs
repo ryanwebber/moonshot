@@ -6,22 +6,15 @@
 
 use std::{
     io::{Read, Write},
-    net::TcpListener,
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{
-        Mutex,
-        mpsc::{self, Receiver, RecvTimeoutError},
-    },
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, bail};
 
 const PROMPT: &str = "(agc) ";
-
-/// yaAGC listens on its `--port` and the nine ports after it.
-const PORTS_PER_YAAGC: u16 = 10;
 
 pub struct Debugger {
     child: Child,
@@ -34,18 +27,14 @@ pub struct Debugger {
 }
 
 impl Debugger {
-    /// Starts yaAGC on `rope` with the harness patches' options: `--fast`, its own port block,
+    /// Starts yaAGC on `rope` with the harness patches' options: `--fast`, no sockets (`--port=0`),
     /// and `--io-log` if given. Every command must answer before `wall_limit` has passed since
     /// the start; after that the process is killed. This only guards against a hung yaAGC: runs
     /// are limited in AGC time with `until-cycle`.
     pub fn start(yaagc: &Path, rope: &Path, io_log: Option<&Path>, wall_limit: Duration) -> anyhow::Result<Self> {
         let dir = rope.parent().expect("rope has a parent directory");
         let mut command = Command::new(yaagc);
-        command
-            .current_dir(dir)
-            .arg("--fast")
-            .arg("--quiet")
-            .arg(format!("--port={}", allocate_ports()?));
+        command.current_dir(dir).arg("--fast").arg("--quiet").arg("--port=0");
         if let Some(io_log) = io_log {
             command.arg(format!("--io-log={}", io_log.display()));
         }
@@ -205,37 +194,5 @@ impl Drop for Debugger {
             _ = self.child.kill();
             _ = self.child.wait();
         }
-    }
-}
-
-/// Picks the first port of a block of ten that nothing else in this process has been given and
-/// that can be bound right now, so parallel tests never share a yaAGC server.
-pub fn allocate_ports() -> anyhow::Result<u16> {
-    // Start each process in its own range, so two test binaries running at once rarely collide.
-    static NEXT: Mutex<Option<u16>> = Mutex::new(None);
-    let mut next = NEXT.lock().unwrap();
-    let first = next.get_or_insert_with(|| 20000 + (std::process::id() % 2000) as u16 * PORTS_PER_YAAGC);
-    for _ in 0..1000 {
-        let base = *first;
-        *first = if base >= 60000 { 20000 } else { base + PORTS_PER_YAAGC };
-        // Only a port in use rules a block out. Where binding isn't allowed at all (a sandbox),
-        // yaAGC can't bind either, so no test can reach another's server.
-        let in_use = |port| TcpListener::bind(("0.0.0.0", port)).is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse);
-        if !(base..base + PORTS_PER_YAAGC).any(in_use) {
-            return Ok(base);
-        }
-    }
-    bail!("found no free block of {PORTS_PER_YAAGC} ports for yaAGC")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn port_blocks_are_distinct() {
-        let a = allocate_ports().unwrap();
-        let b = allocate_ports().unwrap();
-        assert!(a.abs_diff(b) >= PORTS_PER_YAAGC, "{a} and {b} overlap");
     }
 }

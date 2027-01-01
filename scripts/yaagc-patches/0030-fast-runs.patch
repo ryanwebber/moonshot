@@ -1,0 +1,197 @@
+yaAGC: `--port=0`, an I/O log in memory, and a mark file read once.
+
+A sweep's runs were mostly kernel time, not simulation: each run
+created and wrote an I/O log file, reread and reparsed the mark file,
+and every debugger command polled ten listening sockets. With a few
+dozen yaAGCs at once the file system serialised them, so more parallel
+runs made a sweep slower.
+
+`--port=0` opens no sockets, so no peripheral can connect. An I/O log
+named `-` (`--io-log=-`, `reset -`) is kept in memory: `reset` prints
+it to stdout, `Log of N bytes.` then the N bytes, before `Reset.`. A
+log in a file is written through a buffer a run's log fits in.
+`mark-file` keeps the table it read, and reuses it while the file's
+path, size, mtime and inode are unchanged.
+
+A speed feature for the harness: see docs/architecture.md 11.4.
+
+--- a/yaAGC/SocketAPI.c
++++ b/yaAGC/SocketAPI.c
+@@ -410,8 +410,9 @@ ChannelRoutineGeneric (void *State, void (*UpdatePeripherals) (void *, Client_t
+       for (; NumServers < MAX_CLIENTS; NumServers++)
+ 	{
+ 	  Clients[NumServers].Socket = -1;
++	  // moonshot: --port=0 listens on no port, so no peripheral can connect.
+ 	  ServerSockets[NumServers] =
+-	    EstablishSocket (Portnum + NumServers, 3);
++	    Portnum == 0 ? -1 : EstablishSocket (Portnum + NumServers, 3);
+ 	}
+     }
+   for (i = 0, Client = Clients; i < MAX_CLIENTS; i++, Client++)
+--- a/yaAGC/agc_cli.c
++++ b/yaAGC/agc_cli.c
+@@ -74,6 +74,7 @@ static void CliShowUsage(void)
+ "--command=FILE           Execute AGC commands from FILE.\n"
+ "--directory=DIR          Search for source files in DIR.\n"
+ "--port=N                 Change the server port number (default=19697).\n"
++"                         0 opens no sockets (moonshot).\n"
+ "--nodebug                Disables debugging and run just the simulation\n"
+ "--interlace=N            Read the socket interface every N CPU instructions.\n"
+ "--dump-time=N            Create core image every N seconds (default = 10).\n"
+@@ -94,6 +95,7 @@ static void CliShowUsage(void)
+ "--fast                   Run as fast as possible instead of in real time.\n"
+ "--io-log=FILE            Write \"cycle channel value\" to FILE for every output\n"
+ "                         channel write (all numbers but the cycle in octal).\n"
++"                         - keeps it in memory, and `reset` prints it (moonshot).\n"
+ "--inhibit-alarms         Prevents the simulated hardware alarms (Night Watchman\n"
+ "                         Rupt Lock, and TC Trap) from causing resets.\n"
+ "--cfg=file               The name of a configuration file.  Presently, the\n"
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -516,6 +516,45 @@ unsigned IoWriteCounts[01000];
+ // For debugging the CDUX,Y,Z inputs.
+ FILE *CduLog = NULL;
+ FILE *IoLog = NULL;	// moonshot: --io-log, one line per output-channel write
++
++// moonshot: an I/O log named "-" is kept in memory, and printed to stdout when it is closed, so a
++// run costs no file. A file log has a buffer a run's log fits in, so it is written once.
++static char *IoLogMemory = NULL;
++static size_t IoLogMemorySize = 0;
++static int IoLogInMemory = 0;
++
++FILE *
++OpenIoLog (const char *Path)
++{
++  IoLogInMemory = !strcmp (Path, "-");
++  if (IoLogInMemory)
++    return (open_memstream (&IoLogMemory, &IoLogMemorySize));
++  FILE *File = fopen (Path, "w");
++  if (File != NULL)
++    setvbuf (File, NULL, _IOFBF, 1 << 20);
++  return (File);
++}
++
++void
++CloseIoLog (void)
++{
++  if (IoLog == NULL)
++    return;
++  if (IoLogInMemory)
++    {
++      fflush (IoLog);
++      printf ("Log of %lu bytes.\n", (unsigned long) IoLogMemorySize);
++      fwrite (IoLogMemory, 1, IoLogMemorySize, stdout);
++    }
++  fclose (IoLog);
++  IoLog = NULL;
++  if (IoLogInMemory)
++    {
++      free (IoLogMemory);
++      IoLogMemory = NULL;
++      IoLogMemorySize = 0;
++    }
++}
+ // moonshot: set when an instruction begins (or a GOJAM sends Z to 4000), cleared by the
+ // debugger when it reports a breakpoint, so a cycle spent only on counters or I/O, with Z
+ // where it was, doesn't report the same breakpoint again.
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -551,6 +551,8 @@ void agc_power_on (agc_t * State);             /* moonshot: see `reset` */
+ int agc_checkpoint (const agc_t * State, int Slot);
+ int agc_rewind (agc_t * State, int Slot);
+ extern FILE *IoLog;               /* moonshot: --io-log */
++FILE *OpenIoLog (const char *Path); /* moonshot: "-" keeps it in memory */
++void CloseIoLog (void);           /* moonshot: prints a log kept in memory */
+ extern int InstructionStarted;     /* moonshot: an instruction began since the last breakpoint */
+ extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments took */
+ extern uint16_t MarkTable[0200000]; /* moonshot: marks, see `mark-file` */
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -64,6 +64,7 @@
+ #include "agc_gdbmi.h"
+ #include <string.h>
+ #include <unistd.h>
++#include <sys/stat.h>
+ #ifdef WIN32
+ #include <windows.h>
+ #include <sys/time.h>
+@@ -2378,9 +2379,8 @@ GdbmiHandleReset (int i)
+   GdbmiSkipSpace ();
+   if (*sraw != 0)
+     {
+-      if (IoLog != NULL)
+-	fclose (IoLog);
+-      IoLog = fopen (sraw, "w");
++      CloseIoLog ();
++      IoLog = OpenIoLog (sraw);
+       if (IoLog == NULL)
+ 	{
+ 	  printf ("Cannot create the I/O log \"%s\".\n", sraw);
+@@ -2409,15 +2409,39 @@ GdbmiHandleReset (int i)
+  * what the M line logs. They replace any read before. A label may be an EQUALS of a place in
+  * fixed memory, so a mark can be anywhere without a label of its own in the code.
+  */
++// moonshot: the last mark file read, and the table it made (see GdbmiHandleMarkFile).
++static char MarkFilePath[1024];
++static struct stat MarkFileStat;
++static uint16_t MarkFileTable[0200000];
++static unsigned MarkFileCount;
++#ifdef __APPLE__
++#define MTIME_NS(st) ((st).st_mtimespec.tv_nsec)
++#else
++#define MTIME_NS(st) ((st).st_mtim.tv_nsec)
++#endif
++
+ static GdbmiResult
+ GdbmiHandleMarkFile (int i)
+ {
+   FILE *File;
++  struct stat Stat;
+   char Line[256], Name[129];
+   unsigned Index, Count = 0;
+ 
+   GdbmiAdjustCmdPtr (i);
+   GdbmiSkipSpace ();
++  // A sweep reads the same file before every run: a file unchanged since the last good read
++  // reuses its table instead of parsing it again. It is the same file while its path, inode,
++  // size and mtime (to the nanosecond) are.
++  if (MarkFileCount && !stat (sraw, &Stat) && !strcmp (sraw, MarkFilePath)
++      && Stat.st_size == MarkFileStat.st_size && Stat.st_mtime == MarkFileStat.st_mtime
++      && MTIME_NS (Stat) == MTIME_NS (MarkFileStat) && Stat.st_ino == MarkFileStat.st_ino)
++    {
++      memcpy (MarkTable, MarkFileTable, sizeof (MarkTable));
++      printf ("Marks: %u.\n", MarkFileCount);
++      return (GdbmiCmdDone);
++    }
++  MarkFileCount = 0;
+   File = fopen (sraw, "r");
+   if (File == NULL)
+     {
+@@ -2448,7 +2472,15 @@ GdbmiHandleMarkFile (int i)
+       Count++;
+     }
+   if (feof (File))
+-    printf ("Marks: %u.\n", Count);
++    {
++      printf ("Marks: %u.\n", Count);
++      if (Count && strlen (sraw) < sizeof (MarkFilePath) && !fstat (fileno (File), &MarkFileStat))
++	{
++	  strcpy (MarkFilePath, sraw);
++	  memcpy (MarkFileTable, MarkTable, sizeof (MarkTable));
++	  MarkFileCount = Count;
++	}
++    }
+   fclose (File);
+   return (GdbmiCmdDone);
+ }
+--- a/yaAGC/agc_simulator.c
++++ b/yaAGC/agc_simulator.c
+@@ -162,7 +162,7 @@ int SimInitialize(Options_t* Options)
+ 	/* moonshot: --io-log */
+ 	if (Options->io_log)
+ 	{
+-		IoLog = fopen (Options->io_log, "w");
++		IoLog = OpenIoLog (Options->io_log);
+ 		if (IoLog == NULL)
+ 		{
+ 			printf ("Cannot create the I/O log \"%s\".\n", Options->io_log);

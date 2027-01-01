@@ -813,7 +813,7 @@ Each patch is a few lines, and each has a harness test that would fail without i
 5. By phase 9 (decided, 26 Dec): `inject` also takes RNRAD, raising RADARUPT, so a test can play landing
    radar readings at the rates Luminary sees (about 95 ms for altitude, 500 ms for velocity).
 
-Tests also pass a distinct `--port` to every yaAGC, so a stray yaDSKY or a parallel test can't
+Tests pass `--port=0` (patch 0030), so yaAGC opens no sockets and no yaDSKY or other test can
 connect to it.
 
 **Driving the debugger: a batch of commands a stop.** yaAGC reads stdin on a background thread
@@ -953,6 +953,15 @@ Four more make a sweep's thousands of runs fast, again changing nothing a test c
   also writes CX-CZ (octal) straight into CDUX-Z before the PIPA pulses, as NASSP's IMU writes its
   gimbal angles, and its answer adds the RCS jet channels 5 and 6. Commas, not spaces: the
   debugger keeps only the first five words of a command.
+- `0030-fast-runs.patch`: a sweep run was mostly kernel time, not simulation: it created and
+  wrote an I/O log file, reparsed the mark file, and polled ten listening sockets at every
+  debugger command, and with a few dozen yaAGCs at once the file system serialised them, so more
+  parallel runs made a sweep slower. `--port=0` opens no sockets. An I/O log named `-`
+  (`--io-log=-`, `reset -`) stays in memory, and `reset` prints it, `Log of N bytes.` and the
+  bytes, before `Reset.`; the harness uses only that. A file log is written through a 1 MB
+  buffer. `mark-file` keeps the table it read while the file's path, inode, size and mtime (to
+  the nanosecond) stay the same. restart::many_states went from 19 s to 6 s wall, and its kernel
+  time from 31 s to 5 s. `a_log_in_memory_comes_back_with_reset` checks the log and the table.
 
 The harness also runs at most one yaAGC a core across the sweeps of tests running at once.
 

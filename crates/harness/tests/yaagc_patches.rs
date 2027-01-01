@@ -689,7 +689,7 @@ fn a_yaagc_exits_once_its_stdin_ends() {
         .current_dir(rope.path.parent().unwrap())
         .arg("--fast")
         .arg("--quiet")
-        .arg(format!("--port={}", harness::debugger::allocate_ports().unwrap()))
+        .arg("--port=0")
         .arg(&rope.path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -1108,4 +1108,42 @@ fn a_rewound_run_goes_on_as_the_checkpointed_one() {
             &[base_log[length..].to_string()],
         );
     }
+}
+
+/// Patch 30: an I/O log named `-` stays in memory and `reset` prints it, and `mark-file` reads a
+/// file again once it changes, though it keeps the table of one that hasn't.
+#[test]
+fn a_log_in_memory_comes_back_with_reset() {
+    let Some((toolchain, rope, _dir)) = assemble("marks") else {
+        return;
+    };
+    let marks = rope.path.with_file_name("marks.txt");
+    let mut debugger = Debugger::start(&toolchain.yaagc, &rope.path, Some(Path::new("-")), Duration::from_secs(30)).unwrap();
+    // The indices the M lines of a run logging `TOP` as `index` show.
+    let mut run = |index: u32| -> Vec<String> {
+        let answers = debugger
+            .commands(&["mark-file marks.txt", "marks on", "until-cycle 3000", "run", "reset -"])
+            .unwrap();
+        let reset = answers.last().unwrap();
+        let (length, rest) = reset
+            .split_once("Log of ")
+            .and_then(|(_, rest)| rest.split_once(" bytes.\n"))
+            .unwrap_or_else(|| panic!("no log: {reset}"));
+        let (log, after) = rest.split_at(length.parse().unwrap());
+        assert!(after.contains("Reset."), "{reset}");
+        let marks: Vec<String> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("M "))
+            .map(|m| m.split(' ').next().unwrap().to_string())
+            .collect();
+        assert!(!marks.is_empty(), "no marks logged for TOP {index}:\n{log}");
+        marks
+    };
+    std::fs::write(&marks, "TOP 1\n").unwrap();
+    assert!(run(1).iter().all(|m| m == "1"));
+    assert!(run(1).iter().all(|m| m == "1"), "the unchanged file's table");
+    // The same size, so only the mtime tells it changed; Linux stamps it a tick at a time.
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(&marks, "TOP 2\n").unwrap();
+    assert!(run(2).iter().all(|m| m == "2"), "the rewritten file's table");
 }
