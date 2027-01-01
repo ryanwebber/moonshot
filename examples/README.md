@@ -81,8 +81,9 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
 - [dsky.moon](dsky.moon): the DSKY's keys and display, through the runtime's pinball and the
   program's hooks: an alarm read with V05 N09 and cleared with a V21 load and RSET, `noun` and
   `load` for a program noun, `verb` for an extended verb, `change_program` selecting P63 on V37,
-  P63's job asking the crew with `$dsky::flash` and showing the answer with `$dsky::display`,
-  and the `keys:`, `expect-dsky:`, `expect-lamps:` and `expect-lights:` test headers.
+  P63's job asking the crew with `$dsky::flash` and showing the answer with
+  `$dsky::display` once the crew presses PRO, and the `keys:`, `expect-dsky:`, `expect-lamps:`
+  and `expect-lights:` test headers.
 - [landing_radar.moon](landing_radar.moon): the landing radar through `$lr`: the antenna moved
   to position 2 and read back, a request, the 12 cs wait for RADARUPT's reading, the range turned
   into altitude and the sink rate from velocity beam X, and asking again when a reading is None;

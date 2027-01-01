@@ -466,7 +466,7 @@ pub const SWITCHED_ERASABLE: [(u8, u16, u32); 5] = [
     (4, 0o2000, 256),
     (5, 0o2400, 256),
     (6, 0o3000, 256),
-    (7, 0o3400, 190),
+    (7, 0o3400, 189),
 ];
 
 /// The words of fixed bank `bank` yaYUL lets code use: 1024, less the word it writes after the
@@ -481,11 +481,11 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 758, 960, 907, 1020];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 778, 960, 907, 1020];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.
-pub const PINBALL_FIXED: [(u8, u32); 2] = [(0o40, 1021), (0o41, 353)];
+pub const PINBALL_FIXED: [(u8, u32); 2] = [(0o40, 1023), (0o41, 359)];
 
 /// The words of fixed bank `bank` the runtime takes: [`RUNTIME_FIXED`] for 00 to 04,
 /// [`PINBALL_FIXED`] for pinball's banks.

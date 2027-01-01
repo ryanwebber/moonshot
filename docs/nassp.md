@@ -163,7 +163,7 @@ with a world turns on (`crates/harness/src/world.rs`, a program's `// world:` he
 | Interrupt | Source in NASSP | Our runtime today |
 |---|---|---|
 | T3RUPT | engine | waitlist (tasks) |
-| T4RUPT | engine | clock and DSPOUT only; no IMU, RCS or DAP monitors |
+| T4RUPT | engine | clock, DSPOUT and pinball's 120 ms tick, which watches PRO (ch32 bit 14, `PROSEEN` for Luminary's `IMODES33`); no IMU, RCS or DAP monitors |
 | T5RUPT | engine | the program's T5 task (`timer: Timer::T5`), through T5ADR (`runtime/adapted/t5disp.agc`) |
 | T6RUPT | engine, when ch13 bit 15 is set | stub (DOT6RUPT only resumes) |
 | KEYRUPT1/2 | `SetInputChannel` on ch15/16 | DSKY keys; ROD and marks (MARKRUPT) |

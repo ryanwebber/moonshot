@@ -717,13 +717,21 @@ impl TestPlan {
         if lamps.is_some() && !matches!(expectation, Expectation::Values(_) | Expectation::Pass) {
             return Err("`expect-lamps:` needs a program that runs to `EXIT`".into());
         }
+        let key_gap = key_gap.unwrap_or(dsky::KEY_INTERVAL);
+        // PINT4 reads PRO every 120 ms, so it must see the key up between two presses.
+        if key_gap < 2.0 * dsky::PRO_HOLD && keys.windows(2).any(|w| w == [Key::Proceed, Key::Proceed]) {
+            return Err(format!(
+                "`keys:` presses PRO twice in a row, which needs a `key-gap:` of {} s or more",
+                2.0 * dsky::PRO_HOLD
+            ));
+        }
         Ok(Self {
             path: path.to_path_buf(),
             expectation,
             alarms: alarms.unwrap_or_default(),
             restarts,
             keys,
-            key_gap: key_gap.unwrap_or(dsky::KEY_INTERVAL),
+            key_gap,
             inputs,
             lamps,
             lights,
@@ -1558,8 +1566,31 @@ mod tests {
         assert_eq!(at[0], cycles(0.1));
         assert_eq!(at[7], cycles(0.1 + 0.2 * 7.0));
 
+        // PRO is channel 032's bit 14, held for 0.15 s; twice in a row needs a wider gap.
+        let p = plan("// keys: EP\n").unwrap();
+        let events: Vec<(u64, u16, u16)> = p
+            .script()
+            .unwrap()
+            .events
+            .iter()
+            .map(|e| match (e.when.clone(), e.action) {
+                (When::Cycle(c), Action::Inject { channel, value }) => (c, channel, value),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (cycles(0.1), 0o15, 0o34),
+                (cycles(0.3), 0o32, 0o57777),
+                (cycles(0.45), 0o32, 0o77777)
+            ]
+        );
+        assert!(plan("// keys: PP\n").is_err());
+        assert!(plan("// keys: PP\n// key-gap: 30cs\n").is_ok());
+
         for bad in [
-            "// keys: V3P\n",
+            "// keys: V3X\n",
             "// expect-dsky: VERB 3\n",
             "// expect-dsky: R1 00123\n",
             "// expect-dsky: R4 +00000\n",

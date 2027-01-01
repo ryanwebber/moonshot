@@ -265,8 +265,8 @@ fn a_restart_clears_pinballs_words() {
 /// makes one more must change the doc.
 #[test]
 fn pinballs_worst_key_and_tick() {
-    const KEY_MCT: u64 = 70;
-    const TICK_MCT: u64 = 80;
+    const KEY_MCT: u64 = 73;
+    const TICK_MCT: u64 = 89;
     const JOB_MCT: u64 = 3000;
     let Some(program) = Program::assemble("pinball") else { return };
     let worst = |keys: &str, from: &str, to: &str| {
@@ -500,7 +500,7 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
         "the runtime takes switched erasable the program has: {switched:?}"
     );
     // Pinball's words are the rest of E7.
-    assert_eq!(value("VERBREG"), "E7,1676");
+    assert_eq!(value("VERBREG"), "E7,1675");
 }
 
 /// yaAGC's alarm bits in channel 077.

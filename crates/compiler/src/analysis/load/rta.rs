@@ -528,7 +528,15 @@ impl Check<'_> {
         let mut sum = self.due_work(interface, state, roots, except, w)?;
         let t4 = interface.handler(Rupt::T4);
         if let Some(every) = t4.every {
-            sum += w.div_ceil(every * CS) * 3 * self.timing.at(&t4.cost).get();
+            let cost = self.timing.at(&t4.cost).get();
+            sum += match t4.tick {
+                // A run but one each tick is at most its `pass`.
+                Some(tick) => {
+                    let pass = tick.pass.get();
+                    w.div_ceil(every * CS) * 3 * pass + w.div_ceil(tick.every * CS) * 3 * cost.saturating_sub(pass)
+                }
+                None => w.div_ceil(every * CS) * 3 * cost,
+            };
         }
         let (every, cost) = self.t5rupt(interface);
         sum += w.div_ceil(every * CS) * 3 * cost;

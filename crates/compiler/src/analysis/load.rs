@@ -242,8 +242,16 @@ fn interrupts(interface: &Interface, (every, cost): (u64, u64)) -> f64 {
     for rupt in Rupt::ALL.into_iter().filter(|&r| r != Rupt::T5) {
         let handler = interface.handler(rupt);
         if let Some(every) = handler.every {
-            // Its cost at no jobs or tasks: T4RUPT's doesn't grow with them.
-            share += thirds(handler.cost.base.get()) / (every as f64 * CS);
+            // Its cost at no jobs or tasks: T4RUPT's doesn't grow with them. With a `tick`, a run
+            // but one each tick is at most its `pass`.
+            let cost = handler.cost.base.get();
+            match handler.tick {
+                Some(tick) => {
+                    share += thirds(tick.pass.get()) / (every as f64 * CS);
+                    share += thirds(cost.saturating_sub(tick.pass.get())) / (tick.every as f64 * CS);
+                }
+                None => share += thirds(cost) / (every as f64 * CS),
+            }
         }
     }
     let counters = interface.counters();

@@ -397,13 +397,18 @@ extern interrupt T3RUPT {
 }
 
 // T4RUPT_PROGRAM.agc sets TIME4 for 120 ms, or 20 ms while a display goes out; the cost is a
-// run of DSPOUT that sends a display word, then pinball's tick (PINT4) at its dearest, 80 mct: the
-// lights test's 5 s and the monitor's 0.96 s both run out, and each starts the DSKY job, the second
-// as the display slot frees (costs.rs measures it and the 20 ms passes). It measures 166 mct, with
-// the DSKY row in a program, which can refuse the start; 9 more is for a row in none, whose start
-// goes on to set its word (sched.agc JOBSTRTA). Pinball's work is the DSKY job's.
+// run of DSPOUT that sends a display word, then pinball's tick (PINT4) at its dearest, 95 mct: PRO
+// goes down (channel 32 bit 14), and the tick queues it and starts the DSKY job. Its dearest other
+// run, the lights test's 5 s and the monitor's 0.96 s both running out, each starting the job, is
+// 48 (costs.rs measures them and the 20 ms passes). It measures 221 mct, with the DSKY row in a
+// program, which can refuse the start; 9 more is for a row in none, whose start goes on to set its
+// word (sched.agc JOBSTRTA). Pinball's work is the DSKY job's. Only a tick that
+// starts the job or queues PRO costs more than `pass`, and the tick comes at most every 120 ms, so
+// `pass` is every other run at its dearest (a 120 ms send whose tick only counts the lights test
+// and the monitor down) and `tick`, 12 cs, the least time between two dear runs: the load check
+// charges `pass` every 2 cs and the rest of `cost` every 12 cs.
 extern interrupt T4RUPT {
-    cost: 175mct, every: 2cs,
+    cost: 230mct, every: 2cs, pass: 152mct, tick: 12cs,
 }
 
 // T5DISP (adapted/t5disp.agc) sets TIME5 on every run: to the T5 task's `every`, or 100 ms with
@@ -415,11 +420,11 @@ extern interrupt T5RUPT {
 
 // T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT and RADARUPT, which come when they come. T6RUPT's
 // run, whose lead-in is the longest, is 40 mct. KEYRUPT1 queues the key and starts the DSKY job
-// (pinball.agc), or, with a key's answer waiting for the display slot, only queues it: at most 70
-// mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 110.
-// RADARUPT's RADAREAD, which keeps a landing radar reading (hardware.agc), takes 49 of the 70.
+// (pinball.agc), or, with a key's answer waiting for the display slot, only queues it: at most 73
+// mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 113.
+// RADARUPT's RADAREAD, which keeps a landing radar reading (hardware.agc), takes 49 of the 73.
 extern interrupt stub {
-    cost: 110mct,
+    cost: 113mct,
 }
 
 // TIME1, TIME3, TIME4 and TIME5 each take a cycle every centisecond, and TIME1's overflow into

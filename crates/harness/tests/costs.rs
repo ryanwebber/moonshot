@@ -69,8 +69,11 @@ enum Probe {
     /// an interface cost: the WCET analysis's own figures (wcet.rs `SELSTEP_SCAN`, `SELSTEP_WORD`).
     Scan,
     /// An interrupt's whole run, from the instruction it comes in after to that instruction's
-    /// next, less the instruction's own cycles: spun for (`Gen::spin`). T3RUPT's with nothing due.
+    /// next, less the instruction's own cycles: spun for (`Gen::spin`). T3RUPT's with nothing due;
+    /// T4RUPT's with pinball's tick at its dearest.
     Rupt(Rupt),
+    /// A T4RUPT run whose pinball tick has nothing run out, or that has no tick: its `pass`.
+    T4Pass,
     /// T5RUPT's run with the T5 task's row, armed or not, less the task's own `TCF T5OVER`: in the
     /// interpreting sizes' programs, which have one (`T5ROW`); the others' T5RUPT has none.
     T5Task,
@@ -225,7 +228,7 @@ impl Span {
 
 /// The label a spin of several interrupts tells its handler's runs by.
 fn handler(probe: Probe) -> Option<&'static str> {
-    (probe == Probe::Rupt(Rupt::T4)).then_some("T4RUPT")
+    matches!(probe, Probe::Rupt(Rupt::T4) | Probe::T4Pass).then_some("T4RUPT")
 }
 
 /// The code of one measuring program, in switched banks from 05, each with its own helpers and
@@ -1074,7 +1077,7 @@ fn scenarios(g: &mut Gen) {
     g.relint();
 
     // The interrupts, each run alone. The stub's is T6RUPT's, whose lead-in is the longest.
-    g.spin(Some((Probe::Rupt(Rupt::T4), "")), 4, |g| g.overflow("TIME4"));
+    g.spin(Some((Probe::T4Pass, "")), 4, |g| g.overflow("TIME4"));
     if size.interpreting {
         t5_task(g);
     } else {
@@ -1091,7 +1094,7 @@ fn scenarios(g: &mut Gen) {
         &[("DSPCNT", 5), ("DSPTAB +5", -1), ("NOUT", 1)],
     ];
     for (variant, words) in ["two words", "one word", "120 ms send"].into_iter().zip(display) {
-        g.spin_for(2000, Some((Probe::Rupt(Rupt::T4), variant)), 12, |g| {
+        g.spin_for(2000, Some((Probe::T4Pass, variant)), 12, |g| {
             g.op("INHINT", "");
             for &(word, value) in words {
                 g.set(word, value);
@@ -1100,33 +1103,52 @@ fn scenarios(g: &mut Gen) {
             g.relint();
         });
     }
-    // The same two words with pinball's tick at its dearest: the lights test's 5 s and the
-    // monitor's second both run out, and each starts the DSKY job (row 2, here OTHER's).
-    g.spin_for(
-        2000,
-        Some((Probe::Rupt(Rupt::T4), "two words, lights test and monitor")),
-        30,
-        |g| {
+    // The same two words with pinball's tick at its dearest, T4RUPT's dearest run: the lights
+    // test's 5 s and the monitor's second both run out, and each starts the DSKY job (row 2, here
+    // OTHER's), PRO up; or PRO goes down (channel 32 bit 14 clear, after PROSEEN saw it up), a tick
+    // that only queues it. Then passes: each count counting, the display slot's too, none run out.
+    for (probe, variant, words, chan32, count) in [
+        (
+            Probe::Rupt(Rupt::T4),
+            "two words, lights test and monitor",
+            display[0],
+            0o77777,
+            1,
+        ),
+        (Probe::Rupt(Rupt::T4), "two words, PRO pressed", display[0], 0o57777, 1),
+        (Probe::T4Pass, "two words, the counts counting", display[0], 0o77777, 3),
+        (Probe::T4Pass, "120 ms send, the counts counting", display[2], 0o77777, 3),
+    ] {
+        g.spin_for(2000, Some((probe, variant)), 30, |g| {
             g.op("INHINT", "");
             g.op("CA", "EBANK");
             g.op("TS", "PSAV");
-            for &(word, value) in display[0] {
+            for &(word, value) in words {
                 g.set(word, value);
             }
             g.op("CAF", "EBANK7");
             g.op("TS", "EBANK");
             g.code.push_str("\t\tEBANK=\tKEYQ\n");
-            g.set("TSTCNT", 1);
+            g.set("TSTCNT", count);
             g.set("MONSAVE", 1);
-            g.set("MONCNT", 1);
+            g.set("MONCNT", count);
+            g.set("HVYCNT", count - 1);
+            g.set("PROSEEN", 0);
+            g.set("KEYN", 0);
+            g.set("A", chan32);
+            g.op("EXTEND", "");
+            g.op("WRITE", "CHAN32");
             g.overflow("TIME4");
             g.relint();
-        },
-    );
-    g.op("INHINT", "");
-    for word in ["TSTDUE", "MONDUE", "MONSAVE"] {
-        g.set(word, 0);
+        });
+        g.op("INHINT", "");
+        for word in ["TSTDUE", "MONDUE", "MONSAVE", "KEYN", "MMDUE", "TSTCNT", "HVYCNT"] {
+            g.set(word, 0);
+        }
     }
+    g.set("A", 0o77777);
+    g.op("EXTEND", "");
+    g.op("WRITE", "CHAN32");
     g.code.push_str("\t\tEBANK=\tLST1\n");
     g.op("CA", "PSAV");
     g.op("TS", "EBANK");
@@ -2309,6 +2331,7 @@ fn model(probe: Probe) -> Model {
         )
         | Probe::Leave(Symbol::Abtgo | Symbol::Bailout)
         | Probe::Rupt(_)
+        | Probe::T4Pass
         | Probe::T5Task => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
@@ -2609,6 +2632,7 @@ fn declared(probe: Probe) -> Cost {
         Probe::Idle => return interface.idle().clone(),
         Probe::Rupt(rupt) => return interface.handler(rupt).cost.clone(),
         Probe::T5Task => return interface.t5_task().clone(),
+        Probe::T4Pass => return Cost::fixed(interface.handler(Rupt::T4).tick.expect("T4RUPT has a `pass`").pass),
         Probe::Due(due) => {
             let per_due = interface.per_due();
             let cost = match due {
@@ -2724,6 +2748,7 @@ fn the_runtime_costs_what_the_interface_declares() {
         assert!(probes.contains(&Probe::Rupt(rupt)), "{} isn't measured", rupt.name());
     }
     assert!(probes.contains(&Probe::T5Task), "T5RUPT's task isn't measured");
+    assert!(probes.contains(&Probe::T4Pass), "T4RUPT's pass isn't measured");
     for due in [Due::Wake, Due::Disarmed, Due::Task] {
         assert!(probes.contains(&Probe::Due(due)), "per_due.{due:?} isn't measured");
     }

@@ -1,4 +1,4 @@
-// keys: V05N09E V21N09E 0E R V37E63E +00500E V33E
+// keys: V05N09E V21N09E 0E R V37E63E +00500E P
 // expect-dsky: PROG 63
 // expect-dsky: VERB 06
 // expect-dsky: NOUN 61
@@ -21,9 +21,9 @@
 //   BRAKING, asks the crew for its target: `$dsky::flash` flashes V21 N61, and BRAKING sleeps
 //   until the crew answers. `+00500E` loads R1, the answer: the flash exits `entered` with what
 //   was keyed (a decimal load is a sign and all five digits). The load hook isn't called.
-// - BRAKING flashes V06 N61, the target through `noun`, for the crew to confirm: `V33E`
-//   (proceed) exits `proceeded`, and BRAKING shows it without flashing (`$dsky::display`). V34
-//   (terminate) would exit `terminated`.
+// - BRAKING flashes V06 N61, the target through `noun`, for the crew to confirm: `P`, the PRO key
+//   (channel 32 bit 14, which pinball takes as V33, proceed), exits `proceeded`, and BRAKING
+//   shows it without flashing (`$dsky::display`). V34 (terminate) would exit `terminated`.
 //
 // Pinball's verbs are display (V01-V06), monitor (V11-V16: the display again each second), load
 // (V21-V25), V32-V34 (recycle, proceed, terminate), V35, the lights test, and V37; a load the crew
@@ -31,7 +31,7 @@
 // `verb` and `change_program` defines all four, with these signatures (E0137); one that defines
 // none gets the defaults, <stdlib>/dsky_hooks.moon. A hook that says no lights OPR ERR. `$dsky::standard` shows the runtime's nouns, 09 and 36 (the
 // clock: `V16N36E` shows it running). The test header's `keys:` presses the keys, one every
-// 0.06 s, and `expect-dsky:`, `expect-lamps:` and `expect-lights:` check what the DSKY shows at
+// 0.2 s, and `expect-dsky:`, `expect-lamps:` and `expect-lights:` check what the DSKY shows at
 // the end (docs/testing.md).
 
 type Altitude = dp<B28> in -99999 .. 99999;

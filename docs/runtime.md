@@ -78,7 +78,7 @@ has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the
   the landing radar's last reading and antenna journal (`LRSTAT` to `LRPOSJ`, runtime/hardware.agc);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`;
-- pinball's 66 words, the last of E7 (`PINE7` at 03676): it runs in the DSKY job, and KEYRUPT1
+- pinball's 67 words, the last of E7 (`PINE7` at 03675): it runs in the DSKY job, and KEYRUPT1
   and T4RUPT's tick queue keys and count there, each with `EBANK` set to E7; every restart clears
   its first 35 (section 6).
 
@@ -335,8 +335,8 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   does, but through `RSTCHK`, which keeps `RUNROOT`: the restart counts against the job, so a check
   that fails every time ends the job with 1110 instead of restarting the computer for ever.
 - **No DAP.** `DAPIDLER` is an idler, and T5RUPT dispatches to the program's T5 task
-  (`adapted/t5disp.agc`). T4RUPT keeps its clock and Luminary's `DSPOUT`; its PROCEED watch and
-  its RCS, radar, IMU and DAP monitors (`T4JUMP`) are cut.
+  (`adapted/t5disp.agc`). T4RUPT keeps its clock and Luminary's `DSPOUT`, and pinball's tick watches PRO; its RCS,
+  radar, IMU and DAP monitors (`T4JUMP`) are cut.
 - **The display and pinball.** `DSPOUT` sends `DSPTAB` to the DSKY on channel 10 as
   Luminary's did: an entry written as the complement of its relay word (bit 11 a sign, bits 10-6
   and 5-1 two digits' relay codes) goes out at the next T4RUPT, one entry every 20 ms, and
@@ -347,7 +347,9 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   `runtime/pinball/pinball.agc` is Luminary's pinball (proposal dsky.md section 2) cut down:
   it runs in one job, the DSKY job (row 2, `<stdlib>/job.moon`), not a `CHARIN` job a key: `KEYRUPT1`
   queues the key (six deep; a seventh lights OPR ERR) and starts the job, and T4RUPT's tick (`PINT4`)
-  starts it when the monitor's 0.96 s (V11-V16) or the lights test's 5 s runs out, when the display
+  queues PRO the same way when channel 32 bit 14 goes to 0 (Luminary's `PROCEEDE`, with `PROSEEN`
+  for `IMODES33`): key code 35, which no DSKY key has, and which `CHARIN` runs as V33 (`PROCKEY`).
+  A tick that sees PRO change does only that. The tick otherwise starts the job when the monitor's 0.96 s (V11-V16) or the lights test's 5 s runs out, when the display
   slot frees with an answer waiting, or when
   `MODREG` differs from what PROG last showed (`MMSHOWN`): a select's new program shows within a
   tick. A start or restart zeroes `MMSHOWN`, so `P00` stays blank, as Luminary's fresh start left
@@ -387,8 +389,9 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   and N36 the clock, `TIME2`/`TIME1` as hours, minutes and centiseconds (right below 273 hours):
   `PINSTD`'s two, which the default noun hook shows. A program noun's load is decimal: a sign
   and five digits, or OPR ERR. Its work is the job's, at the
-  job's priority (24): in the interrupts, held off, a key costs at most 70 MCT (`KEYRUPT1` to
-  `RESUME`) and T4RUPT's tick at most 80 more (`PINT4` to `RESUME`). A call of `PINJKEY` returns within 800 MCT
+  job's priority (24): in the interrupts, held off, a key costs at most 73 MCT (`KEYRUPT1` to
+  `RESUME`) and T4RUPT's tick at most 89 more (`PINT4` to `RESUME`), or 95 for a PRO press
+  (crates/harness/tests/costs.rs). A call of `PINJKEY` returns within 800 MCT
   or ends the job within 144, and one of `PINSHOW` is at most 3000 MCT, as their interface entries say; the
   dearest measured is 2626 MCT (`pinballs_worst_key_and_tick` in crates/harness/tests/runtime.rs
   measures them). The interpreter is

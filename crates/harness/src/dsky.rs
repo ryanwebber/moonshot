@@ -24,10 +24,20 @@ pub const KEY_CHANNEL: u16 = 0o15;
 /// The channel the display goes out on.
 pub const DISPLAY_CHANNEL: u16 = 0o10;
 
-/// A DSKY key that raises KEYRUPT1. PRO isn't one: it is channel 032's bit 14, which T4RUPT
-/// watched, and the runtime has no pinball to read it yet.
+/// The channel PRO is on: bit 14, inverted (clear while it is held), which T4RUPT's tick reads
+/// every 120 ms (runtime/pinball/pinball.agc, PINT4).
+pub const PRO_CHANNEL: u16 = 0o32;
+/// Channel 032 with PRO held, and released: yaAGC starts it at 077777, nothing held.
+pub const PRO_HELD: u16 = 0o57777;
+pub const PRO_RELEASED: u16 = 0o77777;
+/// How long a script holds PRO, in seconds: past one 120 ms tick, so the tick sees it.
+pub const PRO_HOLD: f64 = 0.15;
+
+/// A DSKY key. All but PRO raise KEYRUPT1 with their code on channel 015; PRO is held on
+/// channel 032 for [`PRO_HOLD`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
+    Proceed,
     Digit(u8),
     Verb,
     Noun,
@@ -40,10 +50,11 @@ pub enum Key {
 }
 
 impl Key {
-    /// Its 5-bit code on channel 015 (Luminary's `CHARIN2` table).
+    /// Its 5-bit code on channel 015 (Luminary's `CHARIN2` table); PRO has none, and gives 0.
     #[must_use]
     pub fn code(self) -> u16 {
         match self {
+            Key::Proceed => 0,
             Key::Digit(0) => 0o20,
             Key::Digit(d) => u16::from(d),
             Key::Verb => 0o21,
@@ -58,8 +69,8 @@ impl Key {
     }
 }
 
-/// Reads a key script: `V` VERB, `N` NOUN, `E` ENTR, `C` CLR, `R` RSET, `K` KEY REL, `+`, `-`
-/// and the digits, with spaces between them or not (`V35E`, `V21 N01 E 12345 E`).
+/// Reads a key script: `V` VERB, `N` NOUN, `E` ENTR, `C` CLR, `R` RSET, `K` KEY REL, `P` PRO,
+/// `+`, `-` and the digits, with spaces between them or not (`V35E`, `V21 N01 E 12345 E`).
 pub fn parse_keys(text: &str) -> Result<Vec<Key>, String> {
     text.chars()
         .filter(|c| !c.is_whitespace())
@@ -71,9 +82,10 @@ pub fn parse_keys(text: &str) -> Result<Vec<Key>, String> {
             'C' => Ok(Key::Clear),
             'R' => Ok(Key::Reset),
             'K' => Ok(Key::KeyRelease),
+            'P' => Ok(Key::Proceed),
             '+' => Ok(Key::Plus),
             '-' => Ok(Key::Minus),
-            _ => Err(format!("`{c}` isn't a key: use V N E C R K + - and digits")),
+            _ => Err(format!("`{c}` isn't a key: use V N E C R K P + - and digits")),
         })
         .collect()
 }
@@ -284,7 +296,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0o21, 2, 1, 0o37, 0o20, 1, 0o34, 0o32, 0o20, 0o36, 0o22, 0o31]
         );
-        assert!(parse_keys("V3P").is_err());
+        assert_eq!(parse_keys("V33P").unwrap()[3], Key::Proceed);
+        assert!(parse_keys("V3X").is_err());
     }
 
     #[test]

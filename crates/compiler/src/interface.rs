@@ -326,6 +326,16 @@ pub struct Handler {
     /// T5RUPT's run with the program's T5 task, the task's own code aside: `task`. `cost` is its
     /// run when the task doesn't run.
     pub task: Option<Cost>,
+    /// T4RUPT's runs but one each `tick`: each at most `pass`. `cost` is the dearest run, the one
+    /// with pinball's tick (PINT4) at its dearest, which comes at most once each `tick`.
+    pub tick: Option<Tick>,
+}
+
+/// T4RUPT's runs but one each `every` cs cost at most `pass`: [`Handler::tick`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tick {
+    pub pass: Mct,
+    pub every: u64,
 }
 
 /// What each due entry adds to a T3RUPT run, by what the entry is: a job's wake, a disarmed
@@ -483,7 +493,7 @@ pub fn parse(text: &str) -> Result<Interface, Error> {
                     }
                 }
                 Item::Interrupt(rupt, handler, due) => {
-                    if handlers.insert(rupt, handler).is_some() {
+                    if handlers.insert(rupt, *handler).is_some() {
                         return twice(format!("extern interrupt {}", rupt.name()));
                     }
                     per_due = per_due.or(due);
@@ -567,7 +577,7 @@ enum Value<'t> {
 /// An entry that isn't a call.
 enum Item<'t> {
     Path(&'t str, Cost),
-    Interrupt(Rupt, Handler, Option<PerDue>),
+    Interrupt(Rupt, Box<Handler>, Option<PerDue>),
     Counters(Counters),
 }
 
@@ -658,7 +668,7 @@ impl<'t> Parser<'t> {
             (_, Some(Rupt::T3)) => &["cost", "per_due"],
             (_, Some(Rupt::Stub)) => &["cost"],
             (_, Some(Rupt::T5)) => &["cost", "every", "task"],
-            _ => &["cost", "every"],
+            _ => &["cost", "every", "pass", "tick"],
         };
         let mut fields: HashMap<&str, Value<'t>> = HashMap::new();
         for (field, value) in self.map()? {
@@ -677,19 +687,21 @@ impl<'t> Parser<'t> {
                 return self.fail(format!("`{name}` has no `{field}`"));
             }
         }
-        let (mut cost, mut task) = (None, None);
+        let (mut cost, mut task, mut pass) = (None, None, None);
         let (mut cs, mut count, mut per_due) = (HashMap::new(), None, None);
         for (field, value) in fields {
             match (field, value) {
                 ("cost", Value::Cost(c)) => cost = Some(c),
                 ("task", Value::Cost(c)) => task = Some(c),
-                ("every" | "overflow", Value::Centis(n)) => {
+                ("pass", Value::Cost(c)) if c.terms.is_empty() && c.square.is_none() => pass = Some(c.base),
+                ("pass", _) => return self.fail("`pass` is fixed, `Nmct`"),
+                ("every" | "overflow" | "tick", Value::Centis(n)) => {
                     cs.insert(field, n);
                 }
                 ("clocks", Value::Count(n)) => count = Some(n),
                 ("per_due", Value::Map(map)) => per_due = Some(self.per_due(map)?),
                 ("cost" | "task", _) => return self.fail(format!("`{name}`'s {field} is `Nmct + …`")),
-                ("every" | "overflow", _) => return self.fail(format!("`{field}` is a time, `Ncs`")),
+                ("every" | "overflow" | "tick", _) => return self.fail(format!("`{field}` is a time, `Ncs`")),
                 ("clocks", _) => return self.fail("`clocks` is a number"),
                 _ => return self.fail("`per_due` takes `{ wake: …, disarmed: …, task: … }`"),
             }
@@ -710,11 +722,12 @@ impl<'t> Parser<'t> {
             }
             Some(rupt) => Item::Interrupt(
                 rupt,
-                Handler {
+                Box::new(Handler {
                     cost,
                     every: cs.get("every").copied(),
                     task,
-                },
+                    tick: pass.map(|pass| Tick { pass, every: cs["tick"] }),
+                }),
                 per_due,
             ),
             None => unreachable!("an interrupt has its name"),
@@ -1310,6 +1323,7 @@ mod tests {
         assert_eq!(interface.dispatch().at(|_| 3), Mct(140 + 180 + 201));
         assert_eq!(interface.handler(Rupt::T4).every, Some(2));
         assert_eq!(interface.handler(Rupt::Stub).every, None);
+        assert_eq!(interface.handler(Rupt::T4).tick.map(|t| t.every), Some(12));
         assert_eq!(interface.counters().overflow, 16384);
 
         let t4 = "extern interrupt T4RUPT {\n    cost: ";
@@ -1324,7 +1338,9 @@ mod tests {
             ),
             ("every: 2cs", "every: 2mct", "`every` is a time, `Ncs`"),
             ("every: 2cs", "every: 1.5cs", "`1.5cs` isn't a whole number"),
-            ("cost: 175mct, every: 2cs,", "cost: 175mct,", "`T4RUPT` has no `every`"),
+            ("cost: 230mct, every: 2cs,", "cost: 230mct,", "`T4RUPT` has no `every`"),
+            ("tick: 12cs", "tick: 12mct", "`tick` is a time, `Ncs`"),
+            ("pass: 1", "pass: 1mct * jobs + 1", "`pass` is fixed"),
             ("wake: ", "colour: 1mct, wake: ", "not `colour`"),
             ("disarmed: ", "wake: 1mct, disarmed: ", "not `wake`"),
             (counters, "", "no `extern counters`"),
