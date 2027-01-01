@@ -8,10 +8,13 @@ const USAGE: &str = "\
 Usage:
   moonshot <file.moon> [--dump=STAGE]
                                         Compile to yaYUL assembly on stdout
-  moonshot build <file.moon> [-o FILE] [--dump=STAGE]
-                                        Compile to yaYUL assembly (stdout unless -o). It includes
-                                        $runtime/runtime.agc: assemble it beside a runtime/ link
-                                        A summary of the checks that remain goes to stderr
+  moonshot build <file.moon> [-o FILE] [--rope FILE.bin] [--dump=STAGE]
+                                        Compile to yaYUL assembly (stdout unless -o or --rope). It
+                                        includes $runtime/runtime.agc: assemble it beside a runtime/
+                                        link. A summary of the checks that remain goes to stderr
+                                        --rope assembles it with yaYUL, as run does, and writes the
+                                        rope (the .bin yaAGC and NASSP load) and its listing beside it
+                                        (FILE.lst)
   moonshot run <file.moon> [OPTIONS]    Compile, assemble with yaYUL and run on yaAGC until EXIT.
                                         It says if the program ended in $tests::pass, and fails
                                         if it ended in $tests::fail
@@ -64,12 +67,14 @@ fn try_main(args: Vec<String>) -> anyhow::Result<()> {
 fn build(args: &[String]) -> anyhow::Result<()> {
     let mut input = None;
     let mut output = None;
+    let mut rope = None;
     let mut dump = None;
     let mut options = Options::default();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-o" | "--output" => output = Some(PathBuf::from(args.next().context("-o needs a file name")?)),
+            "--rope" => rope = Some(PathBuf::from(args.next().context("--rope needs a file name")?)),
             other if other.starts_with("--dump=") => {
                 let stage = &other["--dump=".len()..];
                 dump = Some(Stage::from_name(stage).with_context(|| format!("--dump takes hir, mir or lir, not `{stage}`"))?);
@@ -84,6 +89,10 @@ fn build(args: &[String]) -> anyhow::Result<()> {
     }
 
     let input = input.context("build needs a source file")?;
+    anyhow::ensure!(
+        dump.is_none() || rope.is_none(),
+        "--rope assembles the program: it can't be given with --dump"
+    );
     let compilation = moonshot::compile_file(&input, options)?;
     let text = match dump {
         // A layer that was built is printed even if a later phase failed: that's when it helps.
@@ -105,13 +114,30 @@ fn build(args: &[String]) -> anyhow::Result<()> {
             text
         }
     };
+    if let Some(rope) = &rope {
+        write_rope(&input, &text, rope)?;
+    }
     match output {
         Some(path) => std::fs::write(&path, text).with_context(|| format!("writing {}", path.display())),
+        None if rope.is_some() => Ok(()),
         None => {
             print!("{text}");
             Ok(())
         }
     }
+}
+
+/// Assembles `assembly` as `run` does, and copies the rope to `path` and the listing beside it,
+/// with the extension `.lst`.
+fn write_rope(input: &std::path::Path, assembly: &str, path: &std::path::Path) -> anyhow::Result<()> {
+    let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("program");
+    let mut dir = WorkDir::new(name)?;
+    let rope = Toolchain::locate()?.assemble(assembly, &dir, name).inspect_err(|_| {
+        eprintln!("Files kept in {}", dir.keep().display());
+    })?;
+    std::fs::copy(&rope.path, path).with_context(|| format!("writing {}", path.display()))?;
+    let listing = path.with_extension("lst");
+    std::fs::write(&listing, &rope.listing).with_context(|| format!("writing {}", listing.display()))
 }
 
 fn run(args: &[String]) -> anyhow::Result<()> {

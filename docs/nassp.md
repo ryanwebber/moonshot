@@ -236,7 +236,7 @@ adds gap 5.
 | 5 | **Descent guidance, PDI to low gate**: a simpler law than Luminary's quartic is fine. For example, an explicit two-target law (braking to a high gate state, then approach to a low gate a few hundred feet above the site), re-solved each SERVICER pass, with throttle-up from the fixed throttle point and attitude commands to the DAP. No LPD redesignation. Show at least N63-style altitude and rate on the DSKY. | program (+ stdlib) | 4-6 | no |
 | 6 | **Flight build without the test world**: a way to build p66 with NASSP as its world: no PLANT task, no `$tests`, no EXIT spin at program end (section 5). | lang/tool | 1-2 | yes |
 | 7 | **Harness models NASSP's counters**: a yaAGC patch that drains THRUST to an output (the 0142 burst), plus a world model outside the rope that the harness drives by `inject` (PIPA, CDU), so tests and NASSP see the same rope. Then decide the THRUST restart hole: test it, then bound it (for example, clear THRPEND before the TS). Done so far: patch 0025's drain and `harness::world`, an LM in lunar gravity that turns the drained pulses into thrust through the DECA and counts the PIPAs a frame at a time (10c4); rotation, the RCS jets from ch5/6 and the CDUs (patch 0029, 10c5). Still to do: p66 on the world (10c6), the restart hole. | tool + runtime | 3-4 | yes |
-| 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. | tool | 1 | yes |
+| 8 | **Rope `.bin` from the toolchain**: `moonshot build --rope out.bin`, the same assemble path `run --keep` uses. Done (10d1): it writes the rope and `out.lst` beside it, checked byte for byte against the harness rope (`crates/moonshot/tests/rope.rs`). | tool | 1 | yes |
 | 9 | **Scenario AGC-block generator** (section 4). | tool | 2-3 | yes |
 | 10 | **IMU monitor**: turn-on (ch12 bit 15 after the ISS turn-on request), CDU fail and IMU fail alarms. Only needed when a scenario starts with the IMU off. | runtime | 2 | no |
 | 11 | **DSKY for the crew**: V37 to select a program, V06 N60/N63 monitors, PRO (ch32 bit 14). The first show can select P66 at fresh start instead. | stdlib | 3-4 | no |
@@ -266,11 +266,11 @@ though T5RUPT, above every interrupt but T6RUPT, waits for one. [V]
 ## 4. Tools
 
 ### A rope `.bin` from the toolchain
-- Today `moonshot build` emits yaYUL source, and `run --keep` keeps the assembly, listing and rope
-  that the harness assembles in its scratch directory (`crates/harness`, `{source}.bin`). [V]
-- Needed: `moonshot build --rope Moonshot.bin` (gap 8), and the listing beside it for the generator. A
-  `--hardware` (parity) build isn't needed: NASSP checks parity only if the file has parity bits.
-  [V]
+- `moonshot build p66.moon --rope Moonshot.bin` assembles with yaYUL by the path `run` uses and writes
+  the standard yaYUL `.bin` (36 banks of 02000 words, two bytes a word, no parity) and the listing
+  beside it (`Moonshot.lst`), whose symbol table the generator reads. A test checks the file against
+  the rope the harness runs, byte for byte (`crates/moonshot/tests/rope.rs`). A `--hardware` (parity)
+  build isn't needed: NASSP checks parity only if the file has parity bits. [V]
 
 ### A generator for the scenario's AGC block
 The scenario's LM AGC block (`apolloguidance.cpp` SaveState/LoadState) is text: [V]
