@@ -1,20 +1,21 @@
 // P66 alone across restarts, in the harness's world: examples/p66.moon's ROD, selected as P66
 // (Luminary's RODFLAG), with the LM 120 m up descending at 1 m/s, the real PIPA and ROD switch,
 // and the throttle draining into the world's engine as NASSP's does. Three passes, at ROD's start
-// and at 20 and 40 cs of AGC time, and the run ends at 55 cs; the crew clicks the switch down at
-// 7 cs and 27 cs. ROD's state is in its parameters: a restart anywhere in a pass reruns it from
+// and at 15 and 30 cs of AGC time, and the run ends at 40 cs; the crew clicks the switch down at
+// 2 cs and 17 cs. ROD's state is in its parameters: a restart anywhere in a pass reruns it from
 // the same navigation, clicks seen and mass, reading the PIPA afresh, so `finish` finds each click
 // counted at most once and the commanded rate moved 1 ft/s for each, and the `expect-world:` line
 // holds. At most once: a GOJAM between a click and MARKRUPT's ADS RODCOUNT loses it, as on the
 // AGC, whose restart drops an interrupt waiting or in service (a window of a few ms here, at
-// 7 cs). The slots are the commanded rate and navigation's rate in cm/s, and navigation's
-// altitude in metres.
+// 2 and 17 cs). The passes are 15 cs apart, not examples/p66.moon's 1 s, to keep the full sweep
+// short (its cost grows with the square of the run). The slots are the commanded rate and
+// navigation's rate in cm/s, and navigation's altitude in metres.
 // world: altitude 120m, velocity -1 0 0 m/s, mass 7500kg
-// expect-world: rate -1.27 .. -1.05 m/s, altitude 119.1 .. 119.6 m
-// input: 7cs 16 00100
-// input: 12cs 16 00000
-// input: 27cs 16 00100
-// input: 32cs 16 00000
+// expect-world: rate -1.25 .. -1.05 m/s, altitude 119.4 .. 119.7 m
+// input: 2cs 16 00100
+// input: 7cs 16 00000
+// input: 17cs 16 00100
+// input: 22cs 16 00000
 // restart-at: ROD.start.body, hit 1
 // restart-at: ROD::rodcomp.body, hit 2
 // restart-at: ROD::rodcomp.save, hit 2, after 6 cycles
@@ -62,9 +63,9 @@ var vdg: Rate = 0.0m/s;           // ROD's
 var hdot_shown: Rate = 0.0m/s;    // ROD's: noun 60's rate
 var h_shown: Altitude = 0.0m;     // ROD's: noun 60's altitude
 
-// Above the DSKY job (24), as the crew's keys at their 20 cs would hold a wake past its 20 cs at 22
+// Above the DSKY job (24), as the crew's keys at their 20 cs would hold a wake past its 15 cs at 22
 // (examples/p66.moon's ROD, at 100 cs, can wait for them).
-job ROD (priority: 25, period: 20cs) {
+job ROD (priority: 25, period: 15cs) {
     // STARTP66: hold the rate it's descending at, navigation as the world starts.
     state start () {
         $dps::engine_on();
@@ -97,7 +98,7 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, pass: Pass)
     if pass == 2 {
         goto finish(clicks: clicks);
     }
-    goto wait_until(time: 20cs * (pass + 1)) then goto rodcomp(
+    goto wait_until(time: 15cs * (pass + 1)) then goto rodcomp(
         nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, pass: saturate((pass + 1) as Pass));
 }
 
@@ -115,7 +116,7 @@ state finish (clicks: int) {
     $tests::set_raw(slot: 0, value: (vdg * 100) as int);
     $tests::set_raw(slot: 1, value: (hdot_shown * 100) as int);
     $tests::set_raw(slot: 2, value: (h_shown as sp<B14, m>) as int);
-    goto wait_until(time: 55cs) then goto $tests::pass;
+    goto wait_until(time: 40cs) then goto $tests::pass;
 }
 
 job SAFING (priority: 30) {

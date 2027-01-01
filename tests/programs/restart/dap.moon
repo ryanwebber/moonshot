@@ -1,13 +1,14 @@
 // The DAP across restarts, in the harness's world: tests/programs/dap_hold.moon's DAP holding
 // the attitude the LM starts at while it turns at 3 deg/s in yaw, past the DAP's 2 deg/s limit.
-// Undisturbed, it fires the 4 yaw jets three times, a cycle apart, in the 60 cs run: once against
-// the rate, twice to brake before the error passes about 2 deg, the last cut short by the end.
-// A restart in a run drops its stores, so the next run finds the last reading 20 cs old, turns
-// the jets off and measures afresh; a restart shifts the DAP's phase, so it can cut a firing
-// short or let the last one finish. Every run ends within 2.5 deg, with 0.3 to 1.25 jet-s (one
-// jet stuck on for the run would be 0.6 more).
+// Undisturbed, in the 40 cs run, it fires the 4 yaw jets against the rate at its second cycle,
+// skips the next (a firing lasts a whole cycle) and starts to brake at the fourth, which the end
+// cuts short; tests/programs/dap_hold.moon holds the attitude for longer, without restarts. The
+// run is short because the full sweep's cost grows with the square of its length. A restart in a
+// run drops its stores, so the next run finds the last reading 20 cs old, turns the jets off and
+// measures afresh; a restart shifts the DAP's phase, so it can cut a firing short or delay one.
+// Every run stays within 1.5 deg, with 0.05 to 0.8 jet-s (one jet stuck on for the run would add 0.4).
 // world: altitude 1000m, rate 3 0 0 deg/s
-// expect-world: holds 0 0 0 deg within 2.5 deg from 0s, jet-time 0.3 .. 1.25 s
+// expect-world: holds 0 0 0 deg within 1.5 deg from 0s, jet-time 0.05 .. 0.8 s
 // restart-at: DAP.run.entry, hit 3
 // restart-at: DAP.run.body, hit 3
 // restart-at: DAP.run.save, hit 3, after 6 cycles
@@ -118,7 +119,7 @@ program P66 (number: 66) { DAP }
 state main () {
     commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
     $core::select(P66);   // which arms DAP
-    goto wait(for: 60cs) then goto check;
+    goto wait(for: 40cs) then goto check;
 }
 
 state check () {
