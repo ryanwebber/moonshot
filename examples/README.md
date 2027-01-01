@@ -84,6 +84,8 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   `goto $tests::fail(code: n)`, which the run reports, and what `// expect:` lines add.
 - [time_to_ground.moon](time_to_ground.moon): example 16.1 of the design, all of the above
   together: time to the ground, the descent phase, and a bounded loop.
+- [jets.moon](jets.moon): the RCS jets through `$rcs`: `fire` with a `Torque` an axis, Luminary's jet
+  selection, `off`, the jets as an output with one writer, and what a restart does to them.
 - [p66.moon](p66.moon): a first P66 after Luminary's RODCOMP, in scalars: P64 hands over on a
   ROD click in ATT HOLD, and every second the job moves the commanded rate by the clicks,
   navigates from the PIPA, and commands the throttle, all through the stdlib's `$lm`, `$pipa`

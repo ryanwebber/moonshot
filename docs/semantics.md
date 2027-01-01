@@ -1181,8 +1181,8 @@ task DAP (every: 10cs, timer: Timer::T5) {
     sub run() {
         let c     = $imu::cdus();                               // the gimbal angles, read together
         let error = wrap(attitude_target - [c.x, c.y, c.z]);    // CDU angles wrap; illustrative law
-        let jets  = select_jets(error: error);                  // a program sub
-        $rcs::fire(jets: jets);                                 // repeatable: sets the jet channels
+        let t     = torques(error: error);                      // a program sub: a $rcs::Torque an axis
+        $rcs::fire(yaw: t.yaw, pitch: t.pitch, roll: t.roll);  // repeatable: sets the jet channels
     }
 }
 ```
@@ -2435,7 +2435,7 @@ and line, are in [luminary-notes.md](luminary-notes.md).
 ## 18. Appendix: runtime modules used in this document
 
 Most of these signatures are illustrative, and the real set comes from the runtime work. `$pipa`,
-`$imu`, `$lm` and `$dps::set_thrust` are the stdlib's (crates/compiler/src/stdlib, designed in
+`$imu`, `$lm`, `$rcs` and `$dps::set_thrust` are the stdlib's (crates/compiler/src/stdlib, designed in
 docs/proposals/hardware.md). A `once` one is
 declared with `once` in its signature, `extern fn $imu::torque(pulses: vec<int>) once`, and called
 with `commit` (6.4).
@@ -2453,7 +2453,7 @@ with `commit` (6.4).
 | `$dps::set_thrust(value: Thrust)` | repeatable | the throttle command, absolute, 0 to 43 400 N. The runtime journals it and sends the change (section 13). |
 | `$imu::torque(pulses: vec<int>)` | once | gyro torquing pulses: incremental, so repeating them torques twice |
 | `$imu::cdus() -> Cdus` | repeatable | the gimbal angles, read together: `{ x, y, z: sp<B-1, rev> }` |
-| `$rcs::fire(jets: Jets)` | repeatable | set the RCS jet channels: an absolute command |
+| `$rcs::fire(yaw, pitch, roll: Torque)` | repeatable | the RCS jets for a torque each axis (`Minus`, `None`, `Plus`), Luminary's selection, written to channels 5 and 6 whole: an absolute command. `$rcs::off()` turns them all off. A restart turns them off, and nothing fires them again until a state does. |
 | `$task::schedule_at(which: Task, time: time)` | (saved: 17.3) | run a one-shot task once at `time`, made at the caller's next save (section 8.2) |
 | `$program::select(next: P)` | (a state: saved) | select `P`, in the caller's save (section 9.1) |
 | `alarm(code)` | repeatable | an intrinsic (section 10), listed for its effect |

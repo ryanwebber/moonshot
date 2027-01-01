@@ -1,10 +1,10 @@
 # Copyright:	Public domain.
 # Filename:	hardware.agc
 # Purpose:	The hardware modules' runtime (docs/proposals/hardware.md): the ROD
-#		switch's MARKRUPT, the ATT HOLD discrete, the staged throttle command,
-#		and their words, which FRESHGO (restart.agc) zeroes on a fresh start.
-#		The PIPAs and CDUs need no runtime code: the stdlib reads the
-#		counters with @asm.
+#		switch's MARKRUPT, the ATT HOLD discrete, the RCS jets, the staged
+#		throttle command, and their words, which FRESHGO (restart.agc)
+#		zeroes on a fresh start. The PIPAs and CDUs need no runtime code:
+#		the stdlib reads the counters with @asm.
 #
 #		MARKRUPT counts the ROD switch as Luminary's DESCBITS does
 #		(LUNAR_LANDING_GUIDANCE_EQUATIONS.agc), +1 for bit 6 of channel 16
@@ -15,6 +15,10 @@
 #		CALLING SEQUENCES
 #			TC	ATTHOLD
 #			...			(RETURNS HERE, +0 IN A IN ATT HOLD, BIT13 IN AUTO)
+#
+#			CA	CH5WORD
+#			LXCH	CH6WORD
+#			TC	SETJETS		(ANY CONTEXT, NO INHINT NEEDED)
 #
 #			CA	PULSES
 #			TC	SETTHRST	(UNDER INHINT)
@@ -51,6 +55,18 @@
 ATTHOLD		CAF	BIT13
 		EXTEND
 		RAND	CHAN31
+		TC	Q
+
+# THE RCS JETS (DOCS/PROPOSALS/HARDWARE.MD 5.1): A SET BIT FIRES A JET. CHANNEL 5 HOLDS
+# THE UP/DOWN JETS (PITCH AND ROLL), CHANNEL 6 THE FORE/AFT/SIDE ONES (YAW). THE WORDS
+# ARE WRITTEN WHOLE, SO A JET NOT NAMED IS OFF. THE SELECTION IS THE STDLIB'S ($RCS); GOJAM
+# CLEARS BOTH CHANNELS AND NOTHING WRITES THEM AGAIN BUT THE PROGRAM.
+
+SETJETS		EXTEND			# THE CHANNEL 5 WORD IN A,
+		WRITE	CHAN5
+		LXCH	A		# THE CHANNEL 6 WORD IN L.
+		EXTEND
+		WRITE	CHAN6
 		TC	Q
 
 SETTHRST	TS	THRJ		# THE JOURNAL'S NEW VALUE.

@@ -15,7 +15,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use common::{REPO_ROOT, locate_toolchain};
 use compiler::layout::overlay::Mutation;
-use harness::{Observation, Oracle, Script, TestPlan, Toolchain, WorkDir, YaAgc, plan::Expectation};
+use harness::{Action, Observation, Oracle, Script, TestPlan, Toolchain, When, WorkDir, YaAgc, plan::Expectation};
 
 fn record_cycles(name: &str, cycles: Option<u64>) {
     let Some(cycles) = cycles else { return };
@@ -1348,6 +1348,125 @@ fn a_task_run_is_cheap() {
             over <= TO_TASKOVER && resume <= TO_RESUME,
             "{name}: a run took {over} mct to TASKOVER (budget {TO_TASKOVER}) and {resume} to RESUME \
              (budget {TO_RESUME}); every run: {runs:?}"
+        );
+    }
+}
+
+/// `$rcs::fire`'s selection (docs/proposals/hardware.md 5.1), every word: `hardware_rcs.moon` fires
+/// the 27 (yaw, pitch, roll) in order, Minus, None, Plus, and then turns the jets off. Each call
+/// writes channel 5 and then channel 6, whole, and the words are the proposal's: yaw +P `00125`
+/// and −P `00252` on channel 6; on channel 5 the U and V pairs, U = Q + R and V = R − Q.
+#[test]
+fn rcs_fires_the_selection_table() {
+    let relative = "tests/programs/hardware_rcs.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let Some(observation) = common::check_program("rcs_table", relative, &source).unwrap_or_else(|e| panic!("{e}")) else {
+        return;
+    };
+    let ch6 = |yaw: i8| match yaw {
+        1 => 0o125,
+        -1 => 0o252,
+        _ => 0,
+    };
+    let ch5 = |pitch: i8, roll: i8| {
+        let (u, v) = (pitch + roll, roll - pitch);
+        let u = match u.signum() {
+            1 => 0o204,
+            -1 => 0o110,
+            _ => 0,
+        };
+        let v = match v.signum() {
+            1 => 0o041,
+            -1 => 0o022,
+            _ => 0,
+        };
+        u | v
+    };
+    let mut want: Vec<(u16, u16)> = Vec::new();
+    for yaw in [-1, 0, 1] {
+        for pitch in [-1, 0, 1] {
+            for roll in [-1, 0, 1] {
+                want.push((5, ch5(pitch, roll)));
+                want.push((6, ch6(yaw)));
+            }
+        }
+    }
+    want.extend([(5, 0), (6, 0)]);
+    // The proposal's named words: pitch alone, roll alone, and pitch with roll.
+    assert_eq!([ch5(1, 0), ch5(-1, 0), ch5(0, 1), ch5(0, -1)], [0o226, 0o151, 0o245, 0o132]);
+    assert_eq!([ch5(1, 1), ch5(-1, -1), ch5(-1, 1), ch5(1, -1)], [0o204, 0o110, 0o041, 0o022]);
+    let jets: Vec<(u16, u16)> = observation
+        .io
+        .iter()
+        .filter(|w| w.channel == 5 || w.channel == 6)
+        .map(|w| (w.channel, w.value))
+        .collect();
+    let fired = &jets[jets.len().saturating_sub(want.len())..];
+    assert_eq!(fired, &want[..], "every write to channels 5 and 6: {jets:?}");
+}
+
+/// A restart turns the jets off, and nothing but a state's `fire` turns them on again
+/// (restart/jets.moon): a GOJAM at points across the wait between its two fires clears channels 5
+/// and 6, and the next write of a jet is `last`'s own, from its SETJETS, after the wait: the wait
+/// resumes, and `start`'s roll jets stay off. Then `finish` turns them off.
+#[test]
+fn a_restart_turns_the_jets_off() {
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "jets_restart";
+    let relative = "tests/programs/restart/jets.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let compilation = moonshot::compile_source(relative, &source, header_options(relative, &source));
+    let dir = WorkDir::new(name).unwrap();
+    let script = Script::to_exit().point("SETJETS");
+    let setjets = |o: &Observation| -> Vec<u64> {
+        o.hits
+            .iter()
+            .filter(|hit| hit.label == "SETJETS")
+            .map(|hit| hit.cycle)
+            .collect()
+    };
+    let clean = run_timed(&toolchain, &compilation, &dir, name, script.clone()).unwrap_or_else(|e| panic!("{e}"));
+    let [first, second, _] = setjets(&clean)[..] else {
+        panic!("SETJETS ran {:?}", setjets(&clean))
+    };
+    let jets = |o: &Observation, from: u64| -> Vec<(u64, u16, u16)> {
+        o.io.iter()
+            .filter(|w| w.cycle >= from && (w.channel == 5 || w.channel == 6))
+            .map(|w| (w.cycle, w.channel, w.value))
+            .collect()
+    };
+    for i in 1..=4 {
+        let at = first + 50 + (second - first - 100) * i / 5;
+        let o = run_timed(
+            &toolchain,
+            &compilation,
+            &dir,
+            name,
+            script.clone().at(When::Cycle(at), Action::Gojam),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(o.exit.is_some(), "GOJAM at {at}: never reached EXIT:\n{}", o.transcript);
+        let [restart] = o.restarts[..] else {
+            panic!("GOJAM at {at}: restarts {:?}", o.restarts)
+        };
+        // GOJAM clears the channels as it comes, a cycle or two before yaAGC logs the restart.
+        let after = jets(&o, at);
+        let hits: Vec<u64> = setjets(&o).into_iter().filter(|&c| c > restart.cycle).collect();
+        let [fired, _off] = hits[..] else {
+            panic!("GOJAM at {at}: SETJETS after it {hits:?}")
+        };
+        let (cleared, rest): (Vec<_>, Vec<_>) = after.iter().partition(|(cycle, _, _)| *cycle < fired);
+        let cleared: BTreeSet<(u16, u16)> = cleared.iter().map(|&(_, ch, v)| (ch, v)).collect();
+        assert_eq!(
+            cleared,
+            BTreeSet::from([(5, 0), (6, 0)]),
+            "GOJAM at {at}: before `last` fired: {after:?}"
+        );
+        let rest: Vec<(u16, u16)> = rest.iter().map(|&(_, ch, v)| (ch, v)).collect();
+        assert_eq!(
+            rest,
+            [(5, 0o226), (6, 0o125), (5, 0), (6, 0)],
+            "GOJAM at {at}: `last`'s fire: {after:?}"
         );
     }
 }

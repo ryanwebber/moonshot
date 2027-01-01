@@ -74,6 +74,8 @@ pub enum Output {
     Engine,
     /// The throttle: `SETTHRST`, journaled in `THRJRNL`.
     Thrust,
+    /// The RCS jets: `SETJETS`, held by channels 5 and 6 alone.
+    Jets,
 }
 
 impl Output {
@@ -83,6 +85,7 @@ impl Output {
         match symbol {
             Symbol::Engineon | Symbol::Enginoff => Some(Output::Engine),
             Symbol::Setthrst => Some(Output::Thrust),
+            Symbol::Setjets => Some(Output::Jets),
             _ => None,
         }
     }
@@ -105,6 +108,7 @@ impl Output {
         match self {
             Output::Engine => "the engine (`$dps::engine_on` and `engine_off`)",
             Output::Thrust => "the throttle (`$dps::set_thrust`)",
+            Output::Jets => "the RCS jets (`$rcs::fire` and `off`)",
         }
     }
 }

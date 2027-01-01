@@ -50,6 +50,14 @@ extern output $dps::set_thrust(pulses: int) {
     interrupts: inhibited, pass: { pulses: A }, latch: THRJRNL,
 }
 
+// The RCS jets, the channel 5 word in A and the channel 6 word in L: `$rcs::fire` selects them
+// (docs/proposals/hardware.md 5.1). Nothing re-issues them on a restart: GOJAM clears both channels,
+// and the channels themselves are the latch.
+extern output $rcs::set_jets(ch5: int, ch6: int) {
+    label: SETJETS, cost: 11mct, contexts: [job, interrupt],
+    interrupts: any, pass: { ch5: A, ch6: L }, latch: CHAN5,
+}
+
 // The calling sequences lowering uses. A program can't name `$runtime::`, so none says `once`:
 // the analyses see the start, goto or done they lower, not the call.
 

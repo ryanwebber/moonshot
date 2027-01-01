@@ -615,6 +615,7 @@ fn scenarios(g: &mut Gen) {
     g.call(Symbol::Engineon, "", &[], &[]);
     g.call(Symbol::Enginoff, "", &[], &[]);
     g.call(Symbol::Setthrst, "", &[], &[]);
+    g.call(Symbol::Setjets, "", &[], &[]);
     for (variant, value) in [
         ("+ +", (5, 7)),
         ("+ -", (5, -7)),
