@@ -18,6 +18,7 @@ $runtime/luminary/ALARM_AND_ABORT.agc
 $runtime/luminary/DAPIDLER_PROGRAM.agc
 $runtime/constants.agc
 $runtime/stubs.agc
+$runtime/supcall.agc
 $runtime/pinball/pinball.agc
 $runtime/adapted/t5disp.agc
 $runtime/adapted/latch.agc

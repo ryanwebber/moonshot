@@ -5,8 +5,8 @@
 // job's PROG for each select.
 // select_task_every.moon is the same with PICK every 16 cs, which compiles and runs.
 // expect-error: 10:1 error[E1005]: task PICK can select again before its select's walk ends: it can run 2 times in a walk of 7558 mct
-// expect-error: 22:1 error[E1006]: program P1's load is 175.3%, over its load_limit of 100% by 75.3%
-// expect-error: error[E1006]: program P00's load is 154.8%, over its load_limit of 100% by 54.8%
+// expect-error: 22:1 error[E1006]: program P1's load is 176.0%, over its load_limit of 100% by 76.0%
+// expect-error: error[E1006]: program P00's load is 155.1%, over its load_limit of 100% by 55.1%
 task PICK (every: 5cs) {
     sub run () {
         $core::select(P1);

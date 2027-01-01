@@ -673,7 +673,7 @@ fn a_gojam_in_a_step_counts_against_no_root() {
 }
 
 /// Two interpretive jobs switch in the middle of interpretive code: MAIN starts INTB from an RTB,
-/// leaves through CHANG2 at the next DANZIG, and resumes through INTRSM with its own MPAC,
+/// leaves through CHANG2 at the next DANZIG, and resumes at INTPRET +3 with its own MPAC,
 /// push-down list and FIXLOC, while INTB writes its own work area. RESA and RESB are each 88 (in
 /// the low word of the double).
 #[test]

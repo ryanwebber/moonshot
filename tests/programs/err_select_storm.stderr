@@ -7,19 +7,19 @@ error[E1005]: task PICK can select again before its select's walk ends: it can r
    = note: a select mid-walk starts the walk again, so no job would run
    = help: run it less often, or select from a job
 
-error[E1006]: program P1's load is 175.3%, over its load_limit of 100% by 75.3%
+error[E1006]: program P1's load is 176.0%, over its load_limit of 100% by 76.0%
   --> tests/programs/err_select_storm.moon:22:1
    |
 22 | program P1(number: 1) { SHOW }
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 175.3% in the worst case
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 176.0% in the worst case
    |
    = help: make the code shorter, run it less often, or raise the load_limit
 
-error[E1006]: program P00's load is 154.8%, over its load_limit of 100% by 54.8%
+error[E1006]: program P00's load is 155.1%, over its load_limit of 100% by 55.1%
   --> <stdlib>/job.moon:50:1
    |
 50 | program P00(number: 0) {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^ 154.8% in the worst case
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ 155.1% in the worst case
    |
    = help: make the code shorter, run it less often, or raise the load_limit
 

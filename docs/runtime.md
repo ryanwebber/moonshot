@@ -28,6 +28,7 @@ from [architecture.md](architecture.md) section 8.
 | `pinball/` | Luminary's pinball (`PINBALL_GAME_BUTTONS_AND_LIGHTS`, `DISPLAY_INTERFACE_ROUTINES`, `KEYRUPT`), cut down and run in the DSKY job, in banks 40 and 41 (section 6). |
 | `erasable.agc` | Luminary's erasable assignments, cut to the registers the runtime uses, in Luminary's order, and the runtime's own words. |
 | `constants.agc`, `stubs.agc` | Constants Luminary kept elsewhere, and handlers for the interrupts whose Luminary programs aren't here yet (they resume). |
+| `supcall.agc` | `SUPCALL`/`SUPRTN`: a job calls a routine in banks 40 to 47 with the superbank bit set, and gets its banks back (section 2). |
 | `clock.agc` | `CLOCKNOW`, for `$clock::now`. |
 | `check.agc` | `CHKFAIL`, where compiled code goes when a runtime check fails. |
 | `abort.agc` | `ABTSTAGE`, `ABTGO` and `ABTCOMIT`: an abort that records its alarm once and selects the abort program (section 6). |
@@ -49,12 +50,30 @@ Each file's header says why Luminary's code doesn't do it, and its test in
 fixed-fixed and hold what compiled code calls or an interrupt enters, and the interpreter's
 dispatch (Luminary's `INTERPRETER.agc`), beside the program's job, task and program tables
 (section 3). Bank 00 and part of bank 01 hold the rest of the interpreter, which switches `FBANK`
-to them itself. Bank 01 also holds the scheduler's dispatch (`CHANJOB`, `JOBIN`/`JOBOUT` and the
-idle loop), the bodies of `SAVE`, `RESUMEGO`, `CHANG2`, `JOBSLEEP` and `JOBWAKE`, and T4RUPT with the display's `DSPOUT`, and bank 04 the timer list, `T3RUPT`, the select and
-its steps and row clears, the restart path, `REDOSAVS` and the DAP idler, and bank 01 the fresh start's zeroing (`FRESHGO`), reached with `POSTJUMP`; fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC
-and WAITLIST. Pinball has banks 40 and 41 to itself (`agc::runtime::PINBALL_FIXED`), reached by setting
-the superbank bit in channel 7: the DSKY job calls it through `PINJKEY` (`PINCALL`) in fixed-fixed, which
-switches to it, and `PINRTN` switches back. The program has banks 05 to 37 and what's left of 01 for its code (the runtime fills 04), and room in
+to them itself. Bank 01 also holds the interrupts (T4RUPT with the display's `DSPOUT`, the
+keys, the radar's and the downlink's), the bodies of `SAVE`, `RESUMEGO`, `CHANG2`, `JOBSLEEP`,
+`JOBWAKE` and `JOBOUT`, and the fresh start's zeroing (`FRESHGO`), reached with `POSTJUMP`; bank
+04 the timer list, `T3RUPT`, the select and its steps and row clears, the restart path, `REDOSAVS` and the DAP
+idler. Fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC and WAITLIST.
+
+The superbank bit (channel 7's 0o100) maps `FBANK` 30 to 37 to banks 40 to 47, which no program
+code is in (`agc::runtime::SUPER_FIXED` lists the runtime's words there). Interrupts don't save
+channel 7, so only job-context code goes there: one that ran with the bit set would have to put
+it back itself, as `T3RUPT` does for a task. Pinball has banks 40 and 41: the DSKY job calls it
+through `PINJKEY` (`PINCALL`) in fixed-fixed, which switches to it, and `PINRTN` switches back.
+Bank 42 holds the scheduler's dispatch (`CHANJOB1`, `JOBIN` and the idle loop), entered through
+`JOBPARK0` in fixed-fixed, which sets the bit, and the landing radar's requests (`LRREQ`,
+`LRMOVE`), called through `SUPCALL`: A holds the routine's `CADR`, L passes through to it, and it
+returns by `TC Q` to `SUPRTN`, which puts the caller's banks and superbank back. `SUPCALL` keeps
+them and the return in `BUF2`, as `BANKCALL` does, so a routine it calls can't `BANKCALL`,
+`PINCALL` or `SUPCALL`. The dispatch leaves through `SUPDXCHZ`, which sets the job's superbank, or
+`CHJGO` in fixed-fixed, which clears it before reading a resume table, and a GOJAM's restart
+clears it (`DSPRST`). A job that leaves the CPU saves its core set first (`JOBOUT`, in bank 01),
+so that the channel 7 write is paid once a switch, not on the way out too.
+After a `BANK 4x` section, the source sets `SBANK= LOWSUPER`, as yaYUL takes its superbank for
+every later `2CADR` from the last `BANK`.
+
+The program has banks 05 to 37 and what's left of 01 for its code (the runtime fills 04), and room in
 02 and 03 for `EXIT`, `AGREE`, `LIMIT` and its tables. `agc::runtime::RUNTIME_FIXED` is the runtime's words
 in banks 00 to 04, and every program test checks the compiler's count of each bank against yaYUL's
 usage table. A bank holds 1023 words, not 1024: yaYUL puts a word of its own (the bank's "bugger
@@ -230,7 +249,7 @@ extern fn $runtime::save(routine: Cadr, row: int) {
 }
 
 extern path dispatch {
-    cost: 140mct + 60mct * jobs + 67mct * interpreting,
+    cost: 146mct + 60mct * jobs + 67mct * interpreting,
 }
 ```
 

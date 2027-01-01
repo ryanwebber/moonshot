@@ -25,7 +25,8 @@ state five (start: time) {
 
 state past (later: time) {
     let again: time = $clock::now();
-    if again - later > 2cs {
+    // A time already past still sleeps to the next T3 tick, and both reads count whole cs.
+    if again - later > 3cs {
         goto $tests::fail(code: 3);
     }
     goto $tests::pass;

@@ -2,7 +2,7 @@
 // so the error lists the runtime's calls.
 // expect-error: 13:9 error[E1002]: task TICK's run: WCET 371 mct, over its budget of 1ms (85⅓ mct) by 285⅔ mct
 // expect-error: 19:5 error[E1002]: sub add: WCET 33 mct, over its budget of 10mct by 23 mct
-// expect-error: 25:11 error[E1002]: job SLOW's state start, dispatched: WCET 587 mct, over its budget of 1ms (85⅓ mct) by 501⅔ mct
+// expect-error: 25:11 error[E1002]: job SLOW's state start, dispatched: WCET 593 mct, over its budget of 1ms (85⅓ mct) by 507⅔ mct
 type Count = int in 0 .. 100;
 
 var runs: Count = 0;     // TICK's

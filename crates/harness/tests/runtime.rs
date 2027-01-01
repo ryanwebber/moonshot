@@ -131,6 +131,35 @@ fn a_t5rupt_task_runs_in_its_bank_over_a_job_in_a_superbank() {
     );
 }
 
+/// SUPCALL runs a routine in bank 43 with the superbank set and L passed on, and SUPRTN brings
+/// back its A and L with the caller's bank and superbank (tests/runtime/supcall.agc).
+#[test]
+fn supcall_runs_a_superbank_routine_and_puts_the_banks_back() {
+    let script = ["SUPBEF", "SUPIN", "SUMIN", "RETA", "RETL", "SUPAFT", "MARKAFT"]
+        .iter()
+        .fold(Script::to_exit().point("ADD43"), |script, symbol| script.read(*symbol));
+    let Some(observation) = run("supcall", &script) else { return };
+    // A breakpoint in bank 43 hits (yaAGC patch 0035).
+    assert_eq!(
+        observation.hits.iter().filter(|hit| hit.label == "ADD43").count(),
+        1,
+        "ADD43 hits"
+    );
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    let value = |symbol| observation.value(symbol).unwrap().bits();
+    assert_eq!(value("SUPIN"), 0o100, "channel 7 in the routine");
+    assert_eq!(value("SUMIN"), 0o43000 + 0o1234, "bank 43's mark plus L");
+    assert_eq!([value("RETA"), value("RETL")], [0o44234, 0o7070], "A and L back");
+    assert_eq!(
+        value("SUPBEF"),
+        0o60,
+        "channel 7 before: superbank 3, banks 30 to 37 as they are"
+    );
+    assert_eq!(value("SUPAFT"), 0o60, "channel 7 back");
+    assert_eq!(value("MARKAFT"), 0o12345, "bank 30's mark, read back in bank 30");
+}
+
 /// yaYUL takes a program label that the runtime already has (here Luminary's LOW2) without a fatal
 /// error, but then writes no line table, so the harness refuses it at assembly.
 #[test]

@@ -1,0 +1,64 @@
+yaAGC: breakpoints on labels in banks 40-47.
+
+`break LABEL` on a label in a superbank (40-47) set no breakpoint that
+could hit, and printed no "Breakpoint N at" line. DbgNativeAddr put the
+linear address's bank, 040 or more, in Address_t's 5-bit FB before it
+tested for the superbank, so 042 became 02 with the superbank bit clear;
+and GdbmiHandleAllBreak put the superbank bit at BB's 0200, where the hit
+test (DbgMonitorBreakpoints) reads it at 0100. Now the bank is worked out
+in an int and the bit goes at 0100, so a breakpoint in bank 42 hits when
+Z and BB are there and channel 7's superbank bit is set, and `info
+breakpoints` shows its address. The runtime's dispatch is in bank 42 and
+the harness's cost spans break in it (crates/harness/tests/costs.rs).
+
+--- a/yaAGC/agc_debugger.c	2027-01-01 10:26:44
++++ b/yaAGC/agc_debugger.c	2027-01-01 10:26:44
+@@ -904,15 +904,19 @@
+       agc_addr.Invalid = 0;
+       agc_addr.Fixed = 1;
+       agc_addr.Erasable = 0;
+-      agc_addr.FB = (linear_addr - 010000) / 02000;
+-      agc_addr.SReg = (linear_addr - agc_addr.FB * 02000) - 06000;
+-      if (agc_addr.FB > 037) /* Do we need to set the Extension Bit */
++      /* moonshot: the bank in an int, as FB's 5 bits would drop 040 from banks 40-47. */
++      unsigned bank = (linear_addr - 010000) / 02000;
++      agc_addr.SReg = (linear_addr - bank * 02000) - 06000;
++      if (bank > 037) /* Do we need to set the Extension Bit */
+ 	{
+-	  agc_addr.FB = agc_addr.FB - 010;
++	  agc_addr.FB = bank - 010;
+ 	  agc_addr.Super = 01;
+ 	}
+       else
+-	agc_addr.Super = 0;
++	{
++	  agc_addr.FB = bank;
++	  agc_addr.Super = 0;
++	}
+     }
+   else if (linear_addr > 03777) /* Must be Fixed Fixed */
+     {
+--- a/yaAGC/agc_gdbmi.c	2027-01-01 10:26:44
++++ b/yaAGC/agc_gdbmi.c	2027-01-01 10:27:15
+@@ -384,7 +384,8 @@
+     }
+ 
+   agc_addr = DbgNativeAddr (gdbmiAddress);
+-  vRegBB = ((agc_addr.FB << 10) | (agc_addr.Super << 7));
++  // moonshot: the superbank bit is BB's 0100, as the hit test and `info breakpoints` read it.
++  vRegBB = ((agc_addr.FB << 10) | (agc_addr.Super << 6));
+ 
+   if (Line == NULL)
+     Line = ResolveLineAGC (agc_addr.SReg, agc_addr.FB, agc_addr.Super);
+@@ -635,9 +636,8 @@
+ 	{
+ 	  int Bank;
+ 	  Bank = (vRegBB >> 10) & 037;
+-	  if (0 != (vRegBB & 0100) && Bank >= 030)
+-	    Bank += 010;
+-	  printf ("0x%04x", DbgLinearFixedAddr (Address12, Bank, 0));
++	  // moonshot: FB and the superbank bit, not the bank, which FB's 5 bits can't hold past 37.
++	  printf ("0x%04x", DbgLinearFixedAddr (Address12, Bank, 0 != (vRegBB & 0100)));
+ 	}
+ 
+       // Print out the file,line if set for the breakpoint

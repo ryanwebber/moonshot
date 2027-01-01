@@ -1,7 +1,7 @@
 # Two interpretive jobs, each with its own work area. MAIN (10) pushes 11 and 22 on its push-down
 # list and, through an RTB, starts INTB (20): the next DANZIG sees NEWJOB and leaves through
 # CHANG2, in the middle of MAIN's interpretive code. INTB writes 44 in its own 0D and 2D, adds
-# them and ends. MAIN resumes through INTRSM and adds the two words it pushed to its MPAC (22)
+# them and ends. MAIN resumes at INTPRET +3 and adds the two words it pushed to its MPAC (22)
 # and then 33: RESA is 88 if MAIN got back its MPAC, its push-down list and FIXLOC; with INTB's
 # FIXLOC, or INTB writing into MAIN's area, it would add 44s. RESB is 88.
 

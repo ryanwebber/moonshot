@@ -74,14 +74,14 @@ extern output $rcs::set_jets(ch5: int, ch6: int) {
 // The landing radar (hardware.agc): a request for the beam whose select code, with the activity
 // bit, is in A, which clears the last reading (`LRSTAT`) and returns +0 in A when one is in flight;
 // and the antenna, +0 (position 1) or BIT13 (position 2) in A, journaled in LRPOSJ. Both run in bank
-// 01 by BANKCALL, which uses BUF2: so only a job calls them.
+// 42 by SUPCALL, which uses BUF2: so only a job calls them.
 extern output $lr::request(select: int) -> int {
-    label: LRREQ, cost: 66mct, contexts: [job],
+    label: LRREQ, cost: 70mct, contexts: [job],
     interrupts: inhibited, pass: { select: A }, result: A, writes: [L], latch: LRSTAT,
 }
 
 extern output $lr::move_antenna(bits: int) {
-    label: LRMOVE, cost: 53mct, contexts: [job],
+    label: LRMOVE, cost: 60mct, contexts: [job],
     interrupts: inhibited, pass: { bits: A }, writes: [L], latch: LRPOSJ,
 }
 
@@ -402,13 +402,13 @@ extern fn $runtime::exit() {
 // resume or its wake. Its stretches are the runtime's, not the leaving job's: CHJREL comes after
 // CHANJOB's RELINT.
 extern path dispatch {
-    cost: 140mct + 60mct * jobs + 67mct * interpreting,
+    cost: 146mct + 60mct * jobs + 67mct * interpreting,
 }
 
 // The scheduler with no job ready: from its last arrival at CHANJOB, inhibited, to the idle loop's
 // RELINT.
 extern path idle {
-    cost: 83mct + 44mct * jobs,
+    cost: 88mct + 44mct * jobs,
 }
 
 // The interrupts: each run from the instruction it comes in after to that instruction's next,
