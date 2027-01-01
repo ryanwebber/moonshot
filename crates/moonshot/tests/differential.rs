@@ -24,7 +24,7 @@ use std::{
     path::Path,
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -65,27 +65,8 @@ fn env_u64(name: &str, default: u64) -> u64 {
 fn generated_programs_match_the_model() {
     let first = env_u64(SEED_ENV, 0);
     let count = env_u64(PROGRAMS_ENV, PROGRAMS);
-    let next = AtomicU64::new(first);
-    let failures = Mutex::new(Vec::new());
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                loop {
-                    let seed = next.fetch_add(1, Ordering::Relaxed);
-                    if seed >= first + count {
-                        break;
-                    }
-                    if let Err(e) = check_seed(seed) {
-                        failures.lock().unwrap().push((seed, e));
-                    }
-                }
-            });
-        }
-    });
-
-    let mut failures = failures.into_inner().unwrap();
-    failures.sort_by_key(|(seed, _)| *seed);
+    let seeds: Vec<u64> = (first..first + count).collect();
+    let failures = on_all_cores(&seeds, |&seed| check_seed(seed).err());
     if let Some((seed, error)) = failures.first() {
         let seeds: Vec<String> = failures.iter().map(|(seed, _)| seed.to_string()).collect();
         panic!(
@@ -95,6 +76,30 @@ fn generated_programs_match_the_model() {
             seeds.join(", ")
         );
     }
+}
+
+/// Checks each item on as many threads as there are cores, and returns the failures in the
+/// items' order, each with its item.
+fn on_all_cores<T: Sync, E: Send>(items: &[T], check: impl Fn(&T) -> Option<E> + Sync) -> Vec<(&T, E)> {
+    let next = AtomicUsize::new(0);
+    let failures = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    if let Some(e) = check(item) {
+                        failures.lock().unwrap().push((i, e));
+                    }
+                }
+            });
+        }
+    });
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort_by_key(|&(i, _)| i);
+    failures.into_iter().map(|(i, e)| (&items[i], e)).collect()
 }
 
 /// The program from `seed`: with fewer cases, if that's what it takes to fit in fixed memory. Its
@@ -230,19 +235,21 @@ impl VecProduct {
 fn vec_programs_match_the_model(op: VecProduct) {
     let first = env_u64(SEED_ENV, 0);
     let count = env_u64(DOT_PROGRAMS_ENV, DOT_PROGRAMS);
-    let failures: Vec<String> = (first..first + count)
-        .filter_map(|seed| {
-            let name = format!("{}_seed_{seed}", op.name());
-            let relative = format!("{SAVED}/{name}.moon");
-            let source = vec_program(op, seed);
-            common::check_program(&name, &relative, &source).err().map(|e| {
-                let path = Path::new(REPO_ROOT).join(&relative);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, &source).unwrap();
-                format!("seed {seed}, saved as {relative}:\n{e}")
-            })
+    let seeds: Vec<u64> = (first..first + count).collect();
+    let failures: Vec<String> = on_all_cores(&seeds, |&seed| {
+        let name = format!("{}_seed_{seed}", op.name());
+        let relative = format!("{SAVED}/{name}.moon");
+        let source = vec_program(op, seed);
+        common::check_program(&name, &relative, &source).err().map(|e| {
+            let path = Path::new(REPO_ROOT).join(&relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &source).unwrap();
+            format!("seed {seed}, saved as {relative}:\n{e}")
         })
-        .collect();
+    })
+    .into_iter()
+    .map(|(_, failure)| failure)
+    .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
@@ -463,24 +470,16 @@ fn saved_programs() {
         .filter(|path| path.extension().is_some_and(|ext| ext == "moon"))
         .collect();
     paths.sort();
-    let next = AtomicU64::new(0);
-    let failures = Mutex::new(Vec::new());
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed) as usize) {
-                    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-                    let relative = format!("{SAVED}/{name}.moon");
-                    let source = std::fs::read_to_string(path).unwrap();
-                    if let Err(e) = common::check_program(&name, &relative, &source) {
-                        failures.lock().unwrap().push(format!("{relative}: {e}"));
-                    }
-                }
-            });
-        }
-    });
-    let mut failures = failures.into_inner().unwrap();
-    failures.sort();
+    let failures: Vec<String> = on_all_cores(&paths, |path| {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let relative = format!("{SAVED}/{name}.moon");
+        let source = std::fs::read_to_string(path).unwrap();
+        common::check_program(&name, &relative, &source)
+            .err()
+            .map(|e| format!("{relative}: {e}"))
+    })
+    .into_iter()
+    .map(|(_, failure)| failure)
+    .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
