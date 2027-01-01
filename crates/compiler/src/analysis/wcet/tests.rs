@@ -195,7 +195,7 @@ job WORKER (priority: 10) {
 ";
 
 /// With three jobs, MAIN, DSKY and WORKER, dispatch is 140 + 3 × 60 = 320. A yield costs the
-/// segment its `CCS`, 2: when it switches, the switch, `CHANG1` 69 and the dispatch 320, is the
+/// segment its `CCS`, 2: when it switches, the switch, `CHANG1` 72 and the dispatch 320, is the
 /// released job's. The inner loop's round: its yield, `CAE; AD; TS; TCF` 7, the test 12: 21, once.
 /// Its last head run, taken out by the `BZF`: 2 + 7 + 6 + `TCF` 1 = 16. The outer round: its
 /// yield, `CAF; XCH; TCF` 5, the inner loop 21 + 16, the test 12: 56, twice.
@@ -203,7 +203,7 @@ job WORKER (priority: 10) {
 fn nested_loops_multiply_and_each_head_yields() {
     let c = compiled(NESTED);
     let start = segment(&c, "WORKER.start");
-    assert_eq!(c.timing().unwrap().switch, Mct::new(69 + 320));
+    assert_eq!(c.timing().unwrap().switch, Mct::new(72 + 320));
     let yield_ = YIELD;
     let inner = yield_ + 7 + 12;
     let outer = yield_ + 5 + inner + (yield_ + 7 + 6 + 1) + 12;
@@ -258,17 +258,17 @@ fn a_goto_saves_and_ownword_s_leave_ends_its_stretch() {
         code(YIELD + 5),
         call(Symbol::Ownword, 21),
         code(2),
-        call(Symbol::Save, 47),
+        call(Symbol::Save, 54),
         code(8),
-        call(Symbol::Swreturn, 37),
+        call(Symbol::Swreturn, 42),
         call(Symbol::Ownword, 29),
     ];
     assert_eq!(main.worst, path);
-    assert_eq!(main.wcet, Mct::new(260 + YIELD + 5 + 21 + 2 + 47 + 8 + 37 + 29));
+    assert_eq!(main.wcet, Mct::new(260 + YIELD + 5 + 21 + 2 + 54 + 8 + 42 + 29));
     let timing = c.timing().unwrap();
     let i = instance(&c, "main");
     let stretch = timing.stretches.iter().find(|s| s.start.instance == i).unwrap();
-    assert_eq!(stretch.wcet, Some(Mct::new(1 + 21 + 2 + 47 + 8 + 37 + 29)));
+    assert_eq!(stretch.wcet, Some(Mct::new(1 + 21 + 2 + 54 + 8 + 42 + 29)));
     assert_eq!(stretch.worst.last(), Some(&call(Symbol::Ownword, 29)));
 }
 
@@ -293,13 +293,13 @@ fn a_goto_to_its_own_state_ends_the_segment() {
     );
     let count = segment(&c, "count");
     assert!(!count.worst.iter().any(|s| matches!(s, WorstStep::Loop { .. })));
-    assert!(count.worst.contains(&call(Symbol::Save, 47)));
+    assert!(count.worst.contains(&call(Symbol::Save, 54)));
 }
 
 /// A sleep in a loop wakes inside it. From the wake, the rest of the round to the head: `CAE; AD`
 /// 4, `EXTEND BZF` falling through 3, `CAF; ADS; TCF` 5. Then the loop from its head, which goes
 /// round only by sleeping, so its worst is the head's yield and the body's `CAE; AD; TS; TCF` 7 to
-/// the sleep again, `TC CLOCKNOW` for its due time and `TC SLEEPJOB`, 163 + 54 for MAIN's timer
+/// the sleep again, `TC CLOCKNOW` for its due time and `TC SLEEPJOB`, 166 + 54 for MAIN's timer
 /// (DSKY's never sleeps). Each `TC`'s 1 MCT is in its call's cost.
 #[test]
 fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
@@ -336,10 +336,10 @@ fn a_sleep_in_a_loop_wakes_into_the_rest_of_the_loop() {
             DISPATCH,
             code(12 + YIELD + 7),
             call(Symbol::Clocknow, 7),
-            call(Symbol::Sleepjob, 217)
+            call(Symbol::Sleepjob, 220)
         ]
     );
-    assert_eq!(woken.wcet, Mct::new(260 + 12 + YIELD + 7 + 7 + 217));
+    assert_eq!(woken.wcet, Mct::new(260 + 12 + YIELD + 7 + 7 + 220));
 }
 
 /// `goto abort`: `INHINT` 1, `ABTSTAGE` 49 with its code word, then `ABTGO`, which leaves with its
@@ -527,8 +527,8 @@ fn piece(c: &Compilation, from: MarkId, to: MarkId) -> Option<u64> {
 /// `main`'s goto, cut at its marks: the start, its yield's call and return, its stretch's `INHINT`
 /// and `RELINT`, each runtime call and where each comes back. The pieces are its segment's path,
 /// counted as in the test above, without the dispatch: the yield's `CCS` 2, to its `TC CHANG1` or
-/// past it, `CAF; XCH` 4, `INHINT` 1, `OWNWORD` 21, `CAF` 2, `SAVE` and its routine 47 + 8,
-/// `SWRETURN` 37 back to the second `OWNWORD`, 21, then `RELINT; TCF` 2 to `second`'s start.
+/// past it, `CAF; XCH` 4, `INHINT` 1, `OWNWORD` 21, `CAF` 2, `SAVE` and its routine 54 + 8,
+/// `SWRETURN` 42 back to the second `OWNWORD`, 21, then `RELINT; TCF` 2 to `second`'s start.
 #[test]
 fn marks_cut_a_goto_into_pieces() {
     use MarkKind::{Call, Inhibit, Relint, Return, Start};
@@ -559,8 +559,8 @@ fn marks_cut_a_goto_into_pieces() {
         (m[3], m[4], 1),
         (m[4], m[5], 21),
         (m[5], m[6], 2),
-        (m[6], m[9], 47 + 8),
-        (m[9], m[7], 37),
+        (m[6], m[9], 54 + 8),
+        (m[9], m[7], 42),
         (m[7], m[8], 21),
         (m[8], second, 2),
     ];
@@ -775,5 +775,5 @@ fn a_save_tests_only_what_its_state_staged() {
     assert_eq!(main.iter().filter(|&&s| s == Symbol::Taskarm).count(), 1, "{main:?}");
     let (quiet, calls) = stretch("quiet");
     assert_eq!(calls, [Symbol::Ownword, Symbol::Save, Symbol::Swreturn, Symbol::Ownword]);
-    assert_eq!(quiet, Mct::new(1 + 21 + 2 + 47 + 4 + 37 + 29));
+    assert_eq!(quiet, Mct::new(1 + 21 + 2 + 54 + 4 + 42 + 29));
 }

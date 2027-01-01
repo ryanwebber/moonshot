@@ -252,7 +252,7 @@ fn ms(mct: Mct) -> String {
     }
 }
 
-/// A worst path as the report writes it: `dispatch 98 + 12 + 9 × 41 + SAVE 47 + 3`, then how
+/// A worst path as the report writes it: `dispatch 98 + 12 + 9 × 41 + SAVE 54 + 3`, then how
 /// many times each call in a loop runs.
 #[must_use]
 pub fn worst(steps: &[WorstStep]) -> String {

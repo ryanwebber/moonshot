@@ -1698,7 +1698,7 @@ compile time.
 
 The runtime has fixed tables. The compiler checks the worst case against each:
 - **restart points**, at most 511 per job, a bank of `2CADR`s (E0817);
-- **the fixed-fixed tables**: the job, task and program tables share what bank 03 leaves, 192
+- **the fixed-fixed tables**: the job, task and program tables share what bank 03 leaves, 173
   words (E0819);
 - **fixed memory**: each part of the code fits in one bank, and all of it in the banks the
   runtime leaves (E0819).

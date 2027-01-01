@@ -56,7 +56,7 @@
 #		The code is in two parts. In fixed-fixed: the entries above, each
 #		a stub that switches FBANK to bank 04 and back, TASKOF, TMRUNLK and
 #		the interrupt exit. The rest is in bank 04, with the restart path,
-#		to leave fixed-fixed to the interpreter.
+#		to leave fixed-fixed to the interpreter and the program's tables.
 
 		BLOCK	03
 		SETLOC	FFTAG6
@@ -155,12 +155,11 @@ TMRARG		INDEX	L
 		INCR	L
 		LXCH	TMRXRET
 		TS	TMRARMV
-TMRENTR		CA	FBANK
+TMRENTR		CAF	TMRBANK
+ENTRBANK	XCH	FBANK		# ENTRBANK: TO THE BANK IN A (JOBWAKEA'S 01).
 		TS	TMRFB
 		CAF	TMRBACKA
 		TS	TMRRET
-		CAF	TMRBANK
-		TS	FBANK
 		CA	TMRARMV
 		TC	Q
 
@@ -175,11 +174,7 @@ TMRBACK		CA	TMRFB
 SLEEPJOB	INHINT
 		DXCH	TMRDUE
 		LXCH	Q
-		CA	BBANK
-		EXTEND
-		ROR	SUPERBNK
-		XCH	L
-		DXCH	LOC		# LOC = Q, BANKSET = BBANK AND SUPERBANK.
+		TC	PARKLOC		# LOC = Q, BANKSET = BBANK AND SUPERBANK.
 		CAF	TMRBANK
 		TS	FBANK
 		TCF	SLEEPJ1

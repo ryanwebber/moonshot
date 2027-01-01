@@ -18,11 +18,11 @@
 //     Timing (MCT; 1 MCT = 11.72 µs):
 //       job MAIN
 //         state main, dispatched              3161 mct (37.0 ms)  dispatch 260 + 10 + 9 × 21 + 145 + ALARM 49 + 32 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 139 + 43 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
-//         state MAIN.start, dispatched         403 mct (4.72 ms)  dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+//         state MAIN.start, dispatched         415 mct (4.86 ms)  dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
 //       job DSKY
-//         state DSKY.start, dispatched        1271 mct (14.9 ms)  dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29
-//         state DSKY.show, dispatched         3644 mct (42.7 ms)  dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
-//         state DSKY.answer, dispatched        544 mct (6.38 ms)  dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+//         state DSKY.start, dispatched        1283 mct (15.0 ms)  dispatch 260 + 16 + PINJKEY 800 + 48 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29
+//         state DSKY.show, dispatched         3656 mct (42.8 ms)  dispatch 260 + 20 + PINSTD 164 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
+//         state DSKY.answer, dispatched        556 mct (6.52 ms)  dispatch 260 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
 //         state change_program, dispatched     450 mct (5.27 ms)  dispatch 260 + 12 + OPERERR 90 + 5 + ENDOFJOB 83
 //       sub isqrt                             4326 mct (50.7 ms)  18 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 251 + 14 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
 //       sub newton_step                        222 mct (2.60 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 18
@@ -35,12 +35,12 @@
 //       sub noun                               215 mct (2.52 ms)  17 + PINSTD 164 + 34
 //       sub load                                12 mct (0.141 ms)  12
 //       sub verb                                12 mct (0.141 ms)  12
-//       longest inhibited                      148 mct (1.73 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 47 + 11 + SWRETURN 37 + OWNWORD 29
+//       longest inhibited                      160 mct (1.88 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29
 //       inhibited, the longest in each:
-//         in MAIN.start     141 mct (1.65 ms), 27.2 ms under the rupt lock
-//         in DSKY.start     148 mct (1.73 ms), 27.1 ms under the rupt lock
-//         in DSKY.show      141 mct (1.65 ms), 27.2 ms under the rupt lock
-//         in DSKY.answer    145 mct (1.70 ms), 27.2 ms under the rupt lock
+//         in MAIN.start     153 mct (1.79 ms), 27.1 ms under the rupt lock
+//         in DSKY.start     160 mct (1.88 ms), 27.0 ms under the rupt lock
+//         in DSKY.show      153 mct (1.79 ms), 27.1 ms under the rupt lock
+//         in DSKY.answer    157 mct (1.84 ms), 27.0 ms under the rupt lock
 //
 // The examples test checks this report is still what the compiler says.
 

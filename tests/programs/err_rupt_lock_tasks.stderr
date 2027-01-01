@@ -1,4 +1,4 @@
-error[E1009]: a T3RUPT run, with every task and wake that can come due while it runs, can take at least 147.6 ms, over the Rupt Lock's 139.0 ms by 8.6 ms
+error[E1009]: a T3RUPT run, with every task and wake that can come due while it runs, can take at least 147.8 ms, over the Rupt Lock's 139.0 ms by 8.8 ms
   --> tests/programs/err_rupt_lock_tasks.moon:13:1
    |
 13 | task B (every: 100cs) {

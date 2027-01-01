@@ -50,7 +50,7 @@ fixed-fixed and hold what compiled code calls or an interrupt enters, and the in
 dispatch (Luminary's `INTERPRETER.agc`), beside the program's job, task and program tables
 (section 3). Bank 00 and part of bank 01 hold the rest of the interpreter, which switches `FBANK`
 to them itself. Bank 01 also holds the scheduler's dispatch (`CHANJOB`, `JOBIN`/`JOBOUT` and the
-idle loop) and T4RUPT with the display's `DSPOUT`, and bank 04 the timer list, `T3RUPT`, the select and
+idle loop), the bodies of `SAVE`, `RESUMEGO`, `CHANG2`, `JOBSLEEP` and `JOBWAKE`, and T4RUPT with the display's `DSPOUT`, and bank 04 the timer list, `T3RUPT`, the select and
 its steps and row clears, the restart path, `REDOSAVS` and the DAP idler, and bank 01 the fresh start's zeroing (`FRESHGO`), reached with `POSTJUMP`; fixed-fixed stubs switch `FBANK` to them, as Luminary's did for its EXEC
 and WAITLIST. Pinball has banks 40 and 41 to itself (`agc::runtime::PINBALL_FIXED`), reached by setting
 the superbank bit in channel 7: the DSKY job calls it through `PINJKEY` (`PINCALL`) in fixed-fixed, which

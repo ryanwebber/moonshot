@@ -124,19 +124,19 @@ extern fn $runtime::own_word(row: int) {
 }
 
 extern fn $runtime::save(routine: Cadr, row: int) {
-    label: SAVE, cost: 47mct, contexts: [job, interrupt, pinball],
+    label: SAVE, cost: 54mct, contexts: [job, interrupt, pinball],
     interrupts: inhibited, pass: { routine: A, row: inline },
 }
 
 // The end of a save routine, `TCF SWRETURN`: back past the save's calling sequence.
 extern fn $runtime::save_return() {
-    label: SWRETURN, cost: 37mct, contexts: [job, interrupt, pinball],
+    label: SWRETURN, cost: 42mct, contexts: [job, interrupt, pinball],
     continues_to_entry,
 }
 
 // The end of an exit's dispatch, `TCF RESUMEGO`: to the arm's entry its save committed.
 extern fn $runtime::resume_go() {
-    label: RESUMEGO, cost: 72mct, contexts: [job],
+    label: RESUMEGO, cost: 77mct, contexts: [job],
     interrupts: releases, continues_to_entry,
 }
 
@@ -144,7 +144,7 @@ extern fn $runtime::resume_go() {
 // and the dispatch cost more in a program where a job interprets (`interpreting`): that job's slot
 // keeps its interpreter state and work area too, and each switch saves or restores it.
 extern fn $runtime::yield() {
-    label: CHANG1, cost: 69mct + 52mct * interpreting, contexts: [job],
+    label: CHANG1, cost: 72mct + 52mct * interpreting, contexts: [job],
     interrupts: releases, yields, writes: [A, L],
 }
 
@@ -158,14 +158,14 @@ extern fn $runtime::interpret() {
 }
 
 extern fn $runtime::sleep_until(t: time) {
-    label: SLEEPJOB, cost: 163mct + 54mct * timers + 52mct * interpreting, contexts: [job],
+    label: SLEEPJOB, cost: 166mct + 54mct * timers + 52mct * interpreting, contexts: [job],
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
 // The flash's sleep ($dsky::flash): until the DSKY job wakes the job's row, when the crew answers.
 // Its wakes are at least the crew's least gap between two keys apart, 20 cs: each answer is a key.
 extern fn $runtime::sleep_for_crew() {
-    label: JOBSLEEP, cost: 96mct + 52mct * interpreting, contexts: [job],
+    label: JOBSLEEP, cost: 99mct + 52mct * interpreting, contexts: [job],
     interrupts: releases, sleeps, writes: [A, L], gap: 20cs,
 }
 
@@ -267,7 +267,7 @@ extern fn $runtime::job_start(row: int) {
 }
 
 extern fn $runtime::job_stop(row: int) {
-    label: JOBSTOP, cost: 178mct + 23mct * timers, contexts: [job, interrupt],
+    label: JOBSTOP, cost: 176mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
@@ -287,7 +287,7 @@ extern fn $runtime::task_again(due: time) {
 }
 
 extern fn $runtime::task_disarm(row: int) {
-    label: TASKDSRM, cost: 156mct + 23mct * timers, contexts: [job, interrupt],
+    label: TASKDSRM, cost: 154mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
@@ -311,7 +311,7 @@ extern fn $runtime::select_task(row: int) {
 
 // A periodic task's next due time, a period on from its last, into TASKNXT.
 extern fn $runtime::task_next(period: time) {
-    label: TASKNEXT, cost: 27mct + 48mct * steps, contexts: [interrupt],
+    label: TASKNEXT, cost: 25mct + 48mct * steps, contexts: [interrupt],
     interrupts: inhibited, pass: { period: AL },
 }
 
