@@ -31,7 +31,7 @@
 // `verb` and `change_program` defines all four, with these signatures (E0137); one that defines
 // none gets the defaults, <stdlib>/dsky_hooks.moon. A hook that says no lights OPR ERR. `$dsky::standard` shows the runtime's nouns, 09 and 36 (the
 // clock: `V16N36E` shows it running). The test header's `keys:` presses the keys, one every
-// 0.1 s, and `expect-dsky:`, `expect-lamps:` and `expect-lights:` check what the DSKY shows at
+// 0.06 s, and `expect-dsky:`, `expect-lamps:` and `expect-lights:` check what the DSKY shows at
 // the end (docs/testing.md).
 
 type Altitude = dp<B28> in -99999 .. 99999;

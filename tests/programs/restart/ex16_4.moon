@@ -7,8 +7,9 @@
 //   - calls `gravity`, a test sub that gives 1 m/s² down, where 16.4 calls an interpretive
 //     program sub (phase 6).
 //   - reads the counters with `pipa_counts`, a test sub, where 16.4 has `$pipa::counts()`
-//     (bindings to hardware come later). A task, PIPAS, counts x into a `var` every 1 cs, as the
-//     hardware would, and y and z stay 0. `first_interval`'s save arms it, so the first reading
+//     (bindings to hardware come later). A task, PIPAS, counts x into a `var` every 3 cs, where
+//     the hardware counts each pulse (a task run costs about 1 cs of CPU, so one every 1 cs would
+//     starve SERVICER), and y and z stay 0. `first_interval`'s save arms it, so the first reading
 //     is zero.
 //   - cycles every 2 cs, not every 2 s (`2cs` and `~0.02s` for `2s`, `~0.01s` for `1s`), so
 //     that the sweep stays short, and passes after 3 cycles, where 16.4 cycles for ever:
@@ -27,7 +28,7 @@
 // restart-at: SERVICER::integrate.entry, hit 2    # a cycle due, nav not yet written
 // restart-at: SERVICER::integrate.body, hit 2    # nav written, not yet saved
 // restart-at: SERVICER::integrate.save, hit 2, after 10 cycles    # mid save: nav and the next cycle
-// restart-at: PIPAS.run.save, hit 5    # a count mid save
+// restart-at: PIPAS.run.save, hit 2    # a count mid save
 // expect-timing: E1006
 
 type Position = vec<sp<B4, m>>;               // ±16 m
@@ -50,7 +51,7 @@ const PIPA_SCALE: sp<B-5, m/s> = 0.015625m/s;  // velocity per pulse
 
 var pipa_x: int = 0;                        // written by PIPAS
 
-task PIPAS (every: 1cs) {
+task PIPAS (every: 3cs) {
     sub run() {
         pipa_x = wrap(pipa_x + 2);
     }

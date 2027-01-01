@@ -26,7 +26,7 @@
 //!   `points` module) or a label of the runtime, such as `T3WAKE`. The GOJAM must happen.
 //!
 //! - `// keys: V35E`: DSKY keys to press while it runs, from 0.1 s of AGC time on, one every
-//!   0.1 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
+//!   0.06 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
 //! - `// input: AT CHANNEL VALUE`: at `AT` of AGC time (`1.5s` or `150cs`), write `VALUE` to the
 //!   input channel `CHANNEL`, both octal, as the switch or panel behind it would, raising the
 //!   interrupt that goes with it: KEYRUPT1 for 15, MARKRUPT for 16 (the ROD switch is its bits 6
@@ -838,7 +838,7 @@ mod tests {
                 (Field::R3, "______".to_string())
             ]
         );
-        // Each key is an inject on channel 015 at its own cycle, 0.1 s apart.
+        // Each key is an inject on channel 015 at its own cycle, 0.06 s apart.
         let script = p.script().unwrap();
         let at: Vec<u64> = script
             .events
@@ -849,7 +849,7 @@ mod tests {
             })
             .collect();
         assert_eq!(at[0], cycles(0.1));
-        assert_eq!(at[7], cycles(0.8));
+        assert_eq!(at[7], cycles(0.1 + 0.06 * 7.0));
 
         for bad in [
             "// keys: V3P\n",
