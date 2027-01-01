@@ -1,8 +1,10 @@
 // The PIPAs, the accelerometers (docs/proposals/hardware.md): PIPAX, PIPAY and PIPAZ count the
 // velocity's pulses, ±1 each. `read` reads the three and the mission clock together, under INHINT,
 // as Luminary's RODCOMP does, and zeroes nothing, so a program differences two readings:
-// `wrap(b.x - a.x)`. A counter skips one of its two zeros as it wraps, so the difference is a
-// pulse out once a wrap.
+// `wrap(b.x - a.x)`. A counter at +16383 overflows to +0 on its next pulse (yaAGC's CounterPINC,
+// as the AGC's PINC), so a difference across an overflow is 2^14 short: a program that reads
+// often enough to see fewer than 8192 pulses between readings adds it back, as
+// examples/servicer.moon's `counted` does.
 
 type Reading = { x: int, y: int, z: int, at: time };
 

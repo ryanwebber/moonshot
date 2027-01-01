@@ -99,3 +99,9 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   attitude error and rate in body axes, and fires whole 100 ms cycles of yaw, U and V jets by a
   phase-plane law, holding the attitude guidance commands against a CoG offset: `holds` and
   `jet-time` in `expect-world:` check the attitude and the RCS it used.
+- [servicer.moon](servicer.moon): SERVICER's navigation on vectors, after Luminary's: the pad
+  load's state vector turned into stable-member axes with REFSMMAT, the PIPAs read every 2 s
+  and compensated for their bias and scale factor (1/PIPA), and average-G integration with the
+  Moon's gravity, in `dp` vectors; flown for two minutes in a world with a round Moon and PIPA
+  errors, with `// expect-world: position … velocity … at …` checking the rope's estimate
+  against the world's truth, and `// max-time:` for the longer run.
