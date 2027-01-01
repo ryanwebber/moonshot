@@ -1,3 +1,7 @@
+// keys: V16N60E
+// expect-dsky: VERB 16
+// expect-dsky: NOUN 60
+// expect-dsky: PROG 66
 // world: altitude 120m, velocity -1 0 0 m/s, mass 7500kg, attitude 2 -1 0 deg, rate 0.5 0.3 -0.2 deg/s, cog 0.02 0.01 m
 // expect-world: rate -2.05 .. -1.8 m/s, altitude 104 .. 110 m, holds 0 0 0 deg within 1.2 deg from 3s, jet-time 3.5 .. 6.5 s
 // input: 10cs 31 67777
@@ -25,6 +29,11 @@
 // reading is timed by the clock, in whole cs, and the cs a job reads it in moves with how long the
 // code before took, so two builds (poisoned and not) navigate a few cm/s apart. An abort would
 // leave its alarm, which fails the test.
+//
+// The `keys:` line is the crew's V16N60E, keyed from the start, one key every 0.2 s, and
+// `expect-dsky:` checks the DSKY at the end still shows noun 60 in P66; its registers, like the
+// slots, move a little between builds, so they aren't checked (R2 -00063, -6.3 ft/s, and R3
+// +00354 ft when measured).
 
 job CHECK (priority: 10) {
     state start () {

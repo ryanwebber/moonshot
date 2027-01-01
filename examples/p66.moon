@@ -20,7 +20,7 @@
 //     axis's cosine with the vertical, and PIPA X stands for the |ΔV| Luminary measures; noun
 //     60's horizontal rate is PIPA Y's;
 //   - no landing radar update of the altitude, no MINFORCE / MAXFORCE beyond the throttle's range,
-//     no PIPA bias, and noun 60 isn't shown.
+//     and no PIPA bias.
 //
 // This file is the flight program: `moonshot build --rope p66.bin examples/p66.moon` builds the
 // rope NASSP flies, with no test code in it. Its test is p66.test.moon, the test side, which the
@@ -274,6 +274,45 @@ task DAP (every: 10cs, timer: Timer::T5) {
 program P64 (number: 64, abort: SAFE) { SERVICER, DAP }
 program P66 (number: 66, abort: SAFE) { ROD, DAP }
 program SAFE (number: 71) { SAFING }
+
+// ── The DSKY ────────────────────────────────────────────────────────────────
+
+const TENTHS_FT_S: sp<B6, s/m> = ~32.8084s/m;   // m/s to tenths of a ft/s: XXXX.X
+const FT_PER_M:    sp<B2>      = ~3.28084;      // XXXXX ft
+
+// V06 N60 and V16 N60, as Luminary's noun 60: R1 the horizontal rate, R2 the altitude rate, both
+// in tenths of a ft/s, R3 the altitude in feet. N63 is Luminary's too, less R1, the landing
+// radar's altitude less navigation's, which is blank: there's no radar update yet.
+sub noun(number: $dsky::NounNumber) -> bool {
+    let n = n60;
+    if number == 60 {
+        $dsky::set(register: 1, value: Some((n.vh * TENTHS_FT_S) as $dsky::Digits));
+    } else if number == 63 {
+        $dsky::set(register: 1, value: None);
+    } else {
+        return $dsky::standard(number: number);
+    }
+    $dsky::set(register: 2, value: Some((n.hdot * TENTHS_FT_S) as $dsky::Digits));
+    $dsky::set(register: 3, value: Some(((n.h / 1m) as sp<B14> * FT_PER_M) as $dsky::Digits));
+    return true;
+}
+
+// Noun 60 and 63 are navigation's, so the crew loads nothing.
+sub load(number: $dsky::NounNumber) -> bool {
+    return false;
+}
+
+// No extended verbs.
+sub verb(number: $dsky::VerbNumber) -> bool {
+    return false;
+}
+
+// V37: none. A select from the DSKY is charged to every program as if the crew keyed one each
+// second, which takes P66 past 100% (E1006), so V37 lights OPR ERR and `main` selects P64.
+state change_program (number: $dsky::ProgramNumber) {
+    $dsky::oper_err();
+    done;
+}
 
 state main () {
     goto $program::select(next: P64);
