@@ -58,8 +58,8 @@
 //!   a time. The clauses are [`Lm::parse`]'s; several lines add up. It goes
 //!   with any expectation of a run.
 //! - `// expect-world: rate -2.1 .. -1.9 m/s, altitude 100 .. 110 m`: with a `world:`, the LM
-//!   ends the run in these ranges (inclusive): its altitude (stable-member X) and its vertical
-//!   rate, the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`), and
+//!   ends the run in these ranges (inclusive): its altitude above the surface and its vertical
+//!   rate (stable-member X, or along the local vertical with `gravity central`), the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`), and
 //!   the trim gimbal's angles (`trim-pitch 0.5 .. 1 deg`, `trim-roll -1 .. 0 deg`);
 //!   and `holds 0 10 0 deg within 1.5 deg from 8s`, that in every frame from 8 s on each gimbal
 //!   angle is within 1.5 deg of its own; `needles 0 10 0 deg within 0.5 deg from 2s`, that in
@@ -440,8 +440,8 @@ impl WorldBounds {
         let frames = &observation.world;
         let last = frames.last().ok_or("`expect-world:`: the world never stepped")?;
         let mut mismatches: Vec<String> = [
-            ("altitude", self.altitude, last.position[0], "m"),
-            ("rate", self.rate, last.velocity[0], "m/s"),
+            ("altitude", self.altitude, last.altitude, "m"),
+            ("rate", self.rate, last.climb, "m/s"),
             ("jet time", self.jet_time, last.jet_time, "s"),
             ("trim pitch", self.trim_pitch, last.gimbal[0].to_degrees(), "deg"),
             ("trim roll", self.trim_roll, last.gimbal[1].to_degrees(), "deg"),
@@ -1270,6 +1270,7 @@ mod tests {
             jet_time: 0.0,
             position: [altitude, 0.0, 0.0],
             velocity: [rate, 0.0, 0.0],
+            altitude, climb: rate,
             attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             rate: [0.0; 3],
             gimbal: [0.0; 2],
@@ -1314,6 +1315,7 @@ mod tests {
             jet_time,
             position: [100.0, 0.0, 0.0],
             velocity: [0.0; 3],
+            altitude: 100.0, climb: 0.0,
             attitude: if tilted {
                 [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]]
             } else {
@@ -1370,6 +1372,8 @@ mod tests {
             jet_time: 0.0,
             position: [100.0, 0.0, 0.0],
             velocity: [0.0; 3],
+            altitude: 100.0,
+            climb: 0.0,
             attitude: [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]],
             rate: [0.0; 3],
             gimbal: [0.0; 2],
@@ -1458,6 +1462,7 @@ mod tests {
             jets: 0,
             position: [92.0, 30.0, -4.0],
             velocity: [-1.5, 2.0, 0.0],
+            altitude: 92.0, climb: -1.5,
             attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             rate: [0.0; 3],
             mass: 7000.0,
@@ -1552,6 +1557,7 @@ mod tests {
             jet_time: 0.0,
             position: [100.0, 0.0, 0.0],
             velocity: [0.0; 3],
+            altitude: 100.0, climb: 0.0,
             attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             rate: [0.0; 3],
             gimbal: [pitch.to_radians(), roll.to_radians()],

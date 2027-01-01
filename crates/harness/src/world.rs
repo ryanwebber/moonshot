@@ -26,8 +26,9 @@
 //! burns propellant at F/(Isp·g₀), and each frame's velocity change is the rocket equation's. At
 //! X = 0 the LM is on the surface: it stops moving and turning, and the PIPAs then count the
 //! ground's push as well. With `gravity central` gravity is instead the Moon's as the rope models
-//! it, [`MU`] over the distance squared towards a centre [`MOON_RADIUS`] below X = 0 (the
-//! surface is still the plane X = 0, a metre or two off the sphere over a few kilometres).
+//! it, [`MU`] over the distance squared towards a centre [`MOON_RADIUS`] below X = 0, and the
+//! surface is that sphere, so a descent can fly hundreds of kilometres downrange (the landing
+//! radar still sees the plane X = 0, a metre or two off the sphere over a few kilometres).
 //!
 //! **Rotation** is a rigid body with a fixed CoG, under the torque of the 16 RCS jets, which
 //! push it as well. Body axes are the LM's: X up the thrust axis, Y right, Z forward. The
@@ -612,6 +613,10 @@ pub struct Frame {
     /// The state at the frame's end.
     pub position: [f64; 3],
     pub velocity: [f64; 3],
+    /// The height above the surface, m, and the velocity along the local up, m/s: position and
+    /// velocity X over a flat Moon, over the sphere with `gravity central`.
+    pub altitude: f64,
+    pub climb: f64,
     pub attitude: Matrix,
     pub rate: [f64; 3],
     pub mass: f64,
@@ -719,6 +724,27 @@ impl World {
         from_centre.map(|x| -MU * x / distance.powi(3))
     }
 
+    /// The height above the surface, m, and the local up there: the plane X = 0 over a flat
+    /// Moon, the sphere of [`MOON_RADIUS`] with `gravity central`.
+    fn height(&self) -> (f64, [f64; 3]) {
+        if !self.lm.central {
+            return (self.position[0], [1.0, 0.0, 0.0]);
+        }
+        let from_centre = [self.position[0] + MOON_RADIUS, self.position[1], self.position[2]];
+        let distance = from_centre.iter().map(|x| x * x).sum::<f64>().sqrt();
+        (distance - MOON_RADIUS, from_centre.map(|x| x / distance))
+    }
+
+    /// Puts the LM on the surface below it, at rest.
+    fn land(&mut self) {
+        let (height, up) = self.height();
+        for (position, up) in self.position.iter_mut().zip(up) {
+            *position -= height * up;
+        }
+        self.velocity = [0.0; 3];
+        self.rate = [0.0; 3];
+    }
+
     /// The CDUs' words for the attitude now.
     #[must_use]
     pub fn cdus(&self) -> [u16; 3] {
@@ -785,7 +811,8 @@ impl World {
         // Euler's equations, a step over the frame, and the turn at the mean rate.
         let inertia = self.lm.pmi.map(|k| k * mass);
         let before = self.attitude;
-        let on_ground = self.position[0] <= 0.0;
+        let (height, up) = self.height();
+        let on_ground = height <= 0.0;
         if dt > 0.0 && !on_ground {
             let momentum: [f64; 3] = std::array::from_fn(|i| inertia[i] * self.rate[i]);
             let gyro = cross(self.rate, momentum);
@@ -802,22 +829,19 @@ impl World {
         let middle: [f64; 3] = std::array::from_fn(|i| self.position[i] + self.velocity[i] * dt / 2.0);
         let gravity = self.gravity(middle);
         let dv: [f64; 3] = std::array::from_fn(|i| sensed[i] + gravity[i] * dt);
-        if on_ground && self.velocity[0] + dv[0] <= 0.0 {
+        let rising: f64 = (0..3).map(|i| (self.velocity[i] + dv[i]) * up[i]).sum();
+        if on_ground && rising <= 0.0 {
             // The ground holds it still, so thrust and ground together cancel gravity.
             sensed = gravity.map(|g| -g * dt);
-            self.velocity = [0.0; 3];
-            self.position[0] = 0.0;
-            self.rate = [0.0; 3];
+            self.land();
         } else {
             for ((position, velocity), dv) in self.position.iter_mut().zip(&mut self.velocity).zip(dv) {
                 *position += (*velocity + dv / 2.0) * dt;
                 *velocity += dv;
             }
-            if self.position[0] < 0.0 {
+            if self.height().0 < 0.0 {
                 // Touchdown within the frame: it stops there.
-                self.position[0] = 0.0;
-                self.velocity = [0.0; 3];
-                self.rate = [0.0; 3];
+                self.land();
             }
         }
 
@@ -960,6 +984,7 @@ impl World {
     /// A frame's record, after [`Self::step`] and [`Self::exchange`].
     #[must_use]
     pub fn frame(&self, pulses: [i32; 3], cdus: [u16; 3], thrust: f64, drained: i32) -> Frame {
+        let (altitude, up) = self.height();
         Frame {
             cycle: self.cycle,
             thrust,
@@ -969,6 +994,8 @@ impl World {
             jets: self.jets,
             position: self.position,
             velocity: self.velocity,
+            altitude,
+            climb: (0..3).map(|i| self.velocity[i] * up[i]).sum(),
             attitude: self.attitude,
             rate: self.rate,
             mass: self.mass,
@@ -1484,6 +1511,28 @@ mod tests {
         let turned = -g * (20.0 * t * t / 2.0) / distance;
         assert!((world.velocity[1] - 20.0 - turned).abs() < 1e-5, "{:?}", world.velocity);
         assert!(world.velocity[1] < 20.0);
+    }
+
+    #[test]
+    fn central_gravity_lands_on_the_sphere() {
+        // At 1000 m/s along Z from 100 m up it falls for some 14 s and 14 km, where the sphere
+        // is some 55 m below the plane X = 0.
+        let lm = Lm {
+            altitude: 100.0,
+            velocity: [0.0, 0.0, 1000.0],
+            central: true,
+            ..Lm::default()
+        };
+        let mut world = World::new(&lm);
+        for frame in 1..=60 * 20 {
+            world.step(frame * FRAME);
+        }
+        assert!(world.height().0.abs() < 1e-6, "{:?}", world.position);
+        assert!(world.position[0] < -40.0, "{:?}", world.position);
+        assert_eq!(world.velocity, [0.0; 3]);
+        let position = world.position;
+        world.step(60 * 21 * FRAME);
+        assert_eq!(world.position, position, "it stays put");
     }
 
     #[test]
