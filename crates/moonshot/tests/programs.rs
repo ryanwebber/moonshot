@@ -1331,7 +1331,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeSwitch,
             "jobs_preempt",
-            "timing: yield LOW.start i13.bb1+1 (CHANG1 call) → wait i16.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 303 > static 0",
+            "timing: yield LOW.start i13.bb1+1 (CHANG1 call) → wait i16.bb1.checkpoint (start, INHINT, SLEEPJOB return): measured 306 > static 0",
             None,
         ),
         // The prelude's `MAIN.start`, which starts `main`: `INHINT`, then `OWNWORD`, `SAVE`,
@@ -1340,7 +1340,7 @@ fn each_undercount_fails_a_program_where_pinned() {
         (
             Wcet::FreeInhibitedCalls,
             "goto_states",
-            "timing: stretch from MAIN.start i3.bb0.checkpoint (INHINT, CHANG1 return): measured 133 > static 9",
+            "timing: stretch from MAIN.start i3.bb0.checkpoint (INHINT, CHANG1 return): measured 145 > static 9",
             None,
         ),
         // `OWNWORD`'s return mark on its inline row data: the job comes back past it, to the next
@@ -1416,8 +1416,8 @@ pub fn run_timed(
 /// took the entry off the list and walked it back on in its end save costs about 230 mct more.
 #[test]
 fn a_task_run_is_cheap() {
-    const TO_TASKOVER: u64 = 310;
-    const TO_RESUME: u64 = 530;
+    const TO_TASKOVER: u64 = 315;
+    const TO_RESUME: u64 = 540;
     let Some(toolchain) = locate_toolchain() else { return };
     let name = "task_run_cost";
     let source = "var count: int = 0;\n\

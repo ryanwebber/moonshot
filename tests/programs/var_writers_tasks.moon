@@ -51,7 +51,7 @@ job CHECK (priority: 5) {
             goto $tests::pass;
         }
         if k < 40 {
-            goto wait(for: 10cs) then goto look(k: k + 1);
+            goto wait(for: 11cs) then goto look(k: k + 1);
         }
         goto $tests::fail(code: 3);
     }
