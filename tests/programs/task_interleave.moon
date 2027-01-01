@@ -29,7 +29,7 @@ state watch (i: Count, last: time, flips: Count, torn: bool) {
     var bad = torn;
     var was = last;
     var changed = flips;
-    for k in 0 .. 20 {
+    for k in 0 .. 40 {
         let t = stamp;
         if t != 16383cs and t != 16384cs {
             bad = true;

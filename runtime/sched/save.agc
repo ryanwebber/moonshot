@@ -10,7 +10,7 @@
 #		writes only after an unconditional write of it, never before
 #		one, so REDOSAVS can run it again from the top after a GOJAM
 #		and get the same answer. It may call JOBSTART, JOBSTOP, JOBWAKE
-#		(sched.agc), TASKARM, TASKAT and TASKDSRM (timers.agc). A job's save that
+#		(sched.agc), TASKARM, TASKAGN and TASKDSRM (timers.agc). A job's save that
 #		completes zeroes its restart count: it is progress. A save REDOSAVS
 #		finishes doesn't.
 #

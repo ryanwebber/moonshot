@@ -3097,7 +3097,7 @@ impl<'a> Lowerer<'a> {
     ///
     /// A task's end save routine commits the working copies of the `var`s the task writes, then
     /// moves its entry to the next due time `TASKNEXT` worked out, or for a one-shot task disarms
-    /// it, and applies the requests. `TASKAT` and `TASKDSRM` write the entry whatever it held, so
+    /// it, and applies the requests. `TASKAGN` and `TASKDSRM` write the entry whatever it held, so
     /// a request of the task's own row after them tests what they wrote.
     fn save_routine(&mut self, block: BlockId) {
         let (state, args, span) = match &self.body.blocks[block].term {
@@ -3117,11 +3117,11 @@ impl<'a> Lowerer<'a> {
                 self.publish(Writer::Task(index), block, *span);
                 if task.every.is_some() {
                     self.emit(Op::Dca, Operand::Runtime(Symbol::Tasknxt), *span);
-                    self.emit(Op::Tc, Operand::Runtime(Symbol::Taskat), *span);
+                    self.emit(Op::Tc, Operand::Runtime(Symbol::Taskagn), *span);
                 } else {
                     self.emit(Op::Tc, Operand::Runtime(Symbol::Taskdsrm), *span);
+                    self.items.push(Item::Data(TaskRow::of(index).word()));
                 }
-                self.items.push(Item::Data(TaskRow::of(index).word()));
                 self.apply_requests(*span);
                 self.emit(Op::Tcf, Operand::Runtime(Symbol::Swreturn), *span);
                 return;

@@ -1241,3 +1241,55 @@ pub fn run_timed(
     moonshot::timing::check(c, &observation).map_err(|e| format!("timing: {e}\n--- debugger\n{}", observation.transcript))?;
     Ok(observation)
 }
+
+/// One task run's CPU, measured on yaAGC: each run of a task that only counts, from T3RUPT to
+/// its TASKOVER and from T3RUPT to the interrupt's RESUME (RSMGO), less the timers' increments.
+/// About half of the first is the task's own restart protocol (SAVE, its end save, SWRETURN), and
+/// TASKNEXT a fifth; after TASKOVER, the entry goes back on the list and SETT3 sets T3. A run that
+/// took the entry off the list and walked it back on in its end save costs about 230 mct more.
+#[test]
+fn a_task_run_is_cheap() {
+    const TO_TASKOVER: u64 = 310;
+    const TO_RESUME: u64 = 530;
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "task_run_cost";
+    let source = "var count: int = 0;\n\
+                  task TICK (every: 4cs) {\n\
+                  \x20   sub run() {\n\
+                  \x20       count = wrap(count + 1);\n\
+                  \x20   }\n\
+                  }\n\
+                  state main () {\n\
+                  \x20   $core::arm(TICK, at: $clock::now());\n\
+                  \x20   goto wait(for: 30cs) then goto check;\n\
+                  }\n\
+                  state check () {\n\
+                  \x20   $core::disarm(TICK);\n\
+                  \x20   goto $tests::pass;\n\
+                  }\n";
+    let compilation = moonshot::compile_source(&format!("{name}.moon"), source, moonshot::Options::default());
+    let dir = WorkDir::new(name).unwrap();
+    let script = Script::for_seconds(0.5).point("T3RUPT").point("TASKOVER").point("RSMGO");
+    let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
+    let code = |from: &harness::oracle::Hit, to: &harness::oracle::Hit| (to.cycle - from.cycle) - (to.timers - from.timers);
+    let hits = &observation.hits;
+    let runs: Vec<(u64, u64)> = hits
+        .iter()
+        .enumerate()
+        .filter(|(_, hit)| hit.label == "T3RUPT")
+        .filter_map(|(i, hit)| {
+            let after = || hits[i + 1..].iter();
+            let over = after().take_while(|h| h.label != "T3RUPT").find(|h| h.label == "TASKOVER")?;
+            let resume = after().find(|h| h.label == "RSMGO")?;
+            Some((code(hit, over), code(hit, resume)))
+        })
+        .collect();
+    assert!(runs.len() >= 5, "{name}: {} runs of TICK in 30 cs", runs.len());
+    for &(over, resume) in &runs {
+        assert!(
+            over <= TO_TASKOVER && resume <= TO_RESUME,
+            "{name}: a run took {over} mct to TASKOVER (budget {TO_TASKOVER}) and {resume} to RESUME \
+             (budget {TO_RESUME}); every run: {runs:?}"
+        );
+    }
+}

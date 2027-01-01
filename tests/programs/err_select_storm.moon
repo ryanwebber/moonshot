@@ -1,9 +1,11 @@
 // A task that selects more often than a select's walk can end (load.md 5.5): a select that lands
 // mid-walk starts the walk again, so CHANJOB would never dispatch a job. The walk is its steps, a
-// row each, with the interrupts that come while they run, PICK's own among them.
+// row each, with the interrupts that come while they run, PICK's own among them. A select every
+// 5 cs is also more than the CPU has, so P1's load is over too (E1006).
 // select_task_every.moon is the same with PICK every 8 cs, which compiles and runs.
-// expect-error: 6:1 error[E1005]: task PICK can select again before its select's walk ends: it can run 2 times in a walk of 8796 mct
-task PICK (every: 7cs) {
+// expect-error: 8:1 error[E1005]: task PICK can select again before its select's walk ends: it can run 2 times in a walk of 7128 mct
+// expect-error: 20:1 error[E1006]: program P1's load is 101.4%, over its load_limit of 100% by 1.4%
+task PICK (every: 5cs) {
     sub run () {
         $core::select(P1);
     }

@@ -1,6 +1,6 @@
 // A select whose walk takes several CHANJOB steps, with a task running in it (load.md 5.1, 5.6).
 // SEL, in P1, selects P2, which lists four tasks besides TICK, so CHANJOB steps their rows after
-// the save, and TICK, every 4 cs and in both programs, can run between the steps. Once SEL has
+// the save, and TICK, every 2 cs and in both programs, can run between the steps. Once SEL has
 // looked, each TICK run disarms OLD, P1's, and arms NEW, P2's one-shot (refused until P2 is
 // selected), so its saves catch those rows up before they change them. FIRST, P2's first job,
 // sees TICK ran between SEL's last look and its own start; NEW runs, OLD doesn't after the
@@ -63,7 +63,7 @@ job FIRST(priority: 12) {
     }
 }
 
-task TICK(every: 4cs) {
+task TICK(every: 2cs) {
     sub run () {
         ticks = saturate((ticks + 1) as Count);
         if looked == 1 and news == 0 {    // P1 refuses NEW's arm, so it tries each run

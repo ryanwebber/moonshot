@@ -1,4 +1,4 @@
-error[E1007]: job STEER's response to a start is over its deadline of 1 cs by at least 4766 mct
+error[E1007]: job STEER's response to a start is over its deadline of 1 cs by at least 4618 mct
  --> tests/programs/err_deadline.moon:8:1
   |
 8 | job STEER(priority: 15, deadline: 1cs) {
@@ -6,7 +6,7 @@ error[E1007]: job STEER's response to a start is over its deadline of 1 cs by at
   |
   = help: make the code it waits on shorter, or run it less often
 
-error[E1007]: job STEER's response to a wake is over its deadline of 1 cs by at least 5038 mct
+error[E1007]: job STEER's response to a wake is over its deadline of 1 cs by at least 4890 mct
  --> tests/programs/err_deadline.moon:8:1
   |
 8 | job STEER(priority: 15, deadline: 1cs) {

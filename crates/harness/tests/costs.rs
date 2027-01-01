@@ -688,23 +688,8 @@ fn scenarios(g: &mut Gen) {
         ("T3 soon", (1, 100), (1, 200), None),
         ("T3 at 2^14 - 1", (1, 100), (2, 99), None),
     ];
-    // TASKAT arms it armed or not, so each again with it on the list, at the end: off it first.
-    let at: Vec<_> = arms
-        .iter()
-        .flat_map(|&(variant, now, due, before)| {
-            let on: &'static str = Box::leak(format!("{variant}, on").into_boxed_str());
-            [(variant, now, due, before, false), (on, now, due, before, true)]
-        })
-        .collect();
-    let arm: Vec<_> = arms
-        .iter()
-        .map(|&(variant, now, due, before)| (variant, now, due, before, false))
-        .collect();
-    for (symbol, list, parts) in [
-        (Symbol::Taskarm, &arm, &["TMRLINK", "SETT3"][..]),
-        (Symbol::Taskat, &at, &["TMRUNLK", "TMRLINK", "SETT3"][..]),
-    ] {
-        for &(variant, now, due, before, on) in list {
+    for (symbol, list, parts) in [(Symbol::Taskarm, &arms, &["TMRLINK", "SETT3"][..])] {
+        for &(variant, now, due, before) in list {
             g.room(23 + 9 * others.len());
             g.op("INHINT", "");
             g.clean();
@@ -723,9 +708,6 @@ fn scenarios(g: &mut Gen) {
                     g.link(*last, (1, 1200));
                 }
                 _ => {}
-            }
-            if on {
-                g.link(target, (1, 1300));
             }
             g.al(due);
             g.call(symbol, variant, std::slice::from_ref(&row), parts);
@@ -777,6 +759,18 @@ fn scenarios(g: &mut Gen) {
             g.relint();
         }
     }
+
+    // A periodic task's own end save, its entry off the list.
+    g.room(12);
+    let entry = g.adres("TSK0001");
+    g.op("INHINT", "");
+    g.clean();
+    g.op("CAF", &entry);
+    g.op("TS", "T3ENTRY");
+    g.al((1, 100));
+    g.call(Symbol::Taskagn, "", &[], &[]);
+    g.clean();
+    g.relint();
 
     // A periodic task's next due time: up to 4 periods on, then now. Each variant starts with its
     // steps, which `steps` reads.
@@ -2211,7 +2205,6 @@ enum Model {
 fn model(probe: Probe) -> Model {
     match probe {
         Probe::Dispatch => Model::Line(Quantity::Jobs),
-        Probe::Call(Symbol::Taskat) => Model::Walk { parts: &[1, 2] },
         Probe::Call(Symbol::Jobstop | Symbol::Taskdsrm) | Probe::Leave(Symbol::Sleepjob) | Probe::Due(Due::Task) => {
             Model::Walk { parts: &[1] }
         }
@@ -2275,6 +2268,77 @@ fn line(q: Quantity, points: &[(u64, u64)], what: &str) -> (i64, i64) {
         );
     }
     (base, per)
+}
+
+/// A walk's cost from each variant's worst at each size, a line in the timers: a node the dearest
+/// any variant passes, and the least base that then bounds every point. A variant's nodes cost the
+/// same when its points are on a line in the timers; else they are on a plane in the jobs and the
+/// tasks, as when a wake passes other jobs' wakes due at the same time, through the armed-word
+/// compare, and tasks' due before it, without.
+fn walked(each: &[Vec<(Size, u64)>], what: &str) -> (i64, Vec<(Quantity, i64)>) {
+    let per = each
+        .iter()
+        .map(|points| walk_fit(points, what))
+        .map(|(_, per_job, per_task)| per_job.max(per_task))
+        .max()
+        .unwrap();
+    let base = each
+        .iter()
+        .flatten()
+        .map(|&(size, y)| y as i64 - per * size.timers() as i64)
+        .max()
+        .unwrap();
+    (base, vec![(Quantity::Timers, per)])
+}
+
+/// One variant's walk: `(base, per job, per task)`.
+fn walk_fit(points: &[(Size, u64)], what: &str) -> (i64, i64, i64) {
+    let at = |q: Quantity| -> Vec<(u64, u64)> { points.iter().map(|&(size, y)| (count(size, q), y)).collect() };
+    let timers = at(Quantity::Timers);
+    if let Some((base, per)) = fit(&timers) {
+        return (base, per, per);
+    }
+    let (j, t) = (at(Quantity::Jobs), at(Quantity::Tasks));
+    let p = |i: usize| (j[i].0 as i64, t[i].0 as i64, j[i].1 as i64);
+    let n = points.len();
+    let solved = (0..n)
+        .flat_map(|a| (a + 1..n).flat_map(move |b| (b + 1..n).map(move |c| (a, b, c))))
+        .find_map(|(a, b, c)| {
+            let ((x0, y0, z0), (x1, y1, z1), (x2, y2, z2)) = (p(a), p(b), p(c));
+            let det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+            if det == 0 {
+                return None;
+            }
+            let per_job = ((z1 - z0) * (y2 - y0) - (z2 - z0) * (y1 - y0)) / det;
+            let per_task = ((x1 - x0) * (z2 - z0) - (x2 - x0) * (z1 - z0)) / det;
+            Some((z0 - per_job * x0 - per_task * y0, per_job, per_task))
+        });
+    let (base, per_job, per_task) = solved.unwrap_or_else(|| panic!("{what}: {points:?} have no plane"));
+    for i in 0..n {
+        let (x, y, z) = p(i);
+        assert_eq!(
+            base + per_job * x + per_task * y,
+            z,
+            "{what}: {timers:?} aren't on a line in Timers, nor on a plane in Jobs and Tasks"
+        );
+    }
+    (base, per_job, per_task)
+}
+
+/// The line through every point, if there is one in whole mcts.
+fn fit(points: &[(u64, u64)]) -> Option<(i64, i64)> {
+    let (x0, y0) = points[0];
+    let &(x1, y1) = points.iter().find(|p| p.0 != x0)?;
+    let (x0, y0, x1, y1) = (x0 as i64, y0 as i64, x1 as i64, y1 as i64);
+    if (y1 - y0) % (x1 - x0) != 0 {
+        return None;
+    }
+    let per = (y1 - y0) / (x1 - x0);
+    let base = y0 - per * x0;
+    points
+        .iter()
+        .all(|&(x, y)| base + per * x as i64 == y as i64)
+        .then_some((base, per))
 }
 
 /// `base + per × q`, as the interface writes it.
@@ -2371,16 +2435,46 @@ fn derive_in(probe: Probe, all: &BTreeMap<Size, Vec<Measured>>) -> Option<Cost> 
                 .filter(|i| !walks.contains(i))
                 .map(|i| same(per_size.iter().map(|p| p[i]).collect(), &format!("part {i}")))
                 .sum();
-            let (base, per) = walks.iter().fold((fixed as i64, 0), |(base, per), &walk| {
-                let points: Vec<_> = all
-                    .keys()
-                    .zip(&per_size)
-                    .map(|(size, p)| (count(*size, Quantity::Timers), p[walk]))
+            let mut base = fixed as i64;
+            let mut terms: Vec<(Quantity, i64)> = Vec::new();
+            let mut variants: Vec<&str> = all
+                .values()
+                .flatten()
+                .filter(|m| m.probe == probe)
+                .map(|m| m.variant)
+                .collect();
+            variants.sort_unstable();
+            variants.dedup();
+            for &walk in walks {
+                let each: Vec<Vec<(Size, u64)>> = variants
+                    .iter()
+                    .map(|&variant| {
+                        all.keys()
+                            .map(|size| {
+                                let worst = cases(size).filter(|m| m.variant == variant).map(|m| m.parts[walk]).max();
+                                (
+                                    *size,
+                                    worst.unwrap_or_else(|| panic!("{what} {variant:?} at {size:?}: no case")),
+                                )
+                            })
+                            .collect()
+                    })
                     .collect();
-                let (b, p) = line(Quantity::Timers, &points, &format!("{what} part {walk}"));
-                (base + b, per + p)
-            });
-            Some(grows(base, Quantity::Timers, per, &what))
+                let (b, of) = walked(&each, &format!("{what} part {walk}"));
+                base += b;
+                for (q, per) in of {
+                    match terms.iter_mut().find(|(t, _)| *t == q) {
+                        Some((_, sum)) => *sum += per,
+                        None => terms.push((q, per)),
+                    }
+                }
+            }
+            let mct = |n: i64| Mct::new(n.try_into().unwrap_or_else(|_| panic!("{what}: a term below 0")));
+            Some(Cost {
+                base: mct(base),
+                terms: terms.into_iter().map(|(q, per)| (q, mct(per))).collect(),
+                square: None,
+            })
         }
         Model::Steps => {
             let at = |n: u64| {
@@ -2636,7 +2730,7 @@ fn an_undercount_fails() {
         (
             Probe::Leave(Symbol::Sleepjob),
             under(0, 1, true),
-            "Leave(Sleepjob) \"F list\" at",
+            "Leave(Sleepjob) \"E list\" at",
         ),
         (Probe::Dispatch, under(1, 0, true), "Dispatch \"started, all ready\" at"),
         (Probe::Rupt(Rupt::T3), under(1, 0, true), "Rupt(T3) \"not due\" at"),

@@ -136,7 +136,7 @@ impl TaskRow {
         self.0
     }
 
-    /// The row's number, as the word after `TC TASKARM`, `TC TASKAT` and `TC TASKDSRM`.
+    /// The row's number, as the word after `TC TASKARM` and `TC TASKDSRM`.
     #[must_use]
     pub fn word(self) -> Word {
         Word::from_bits(self.0)
@@ -648,7 +648,7 @@ pub enum Item {
     },
     /// A word of data in the code: the alarm code after `TC CHKFAIL`, `TC ALARM`, `TC ABTSTAGE`
     /// or `TC BAILOUT`, the job's row after `TC OWNWORD` or `TC SAVE` (0 for a task's), the task's
-    /// row after `TC TASKARM`, `TC TASKAT` or `TC TASKDSRM`.
+    /// row after `TC TASKARM` or `TC TASKDSRM`.
     Data(agc::Word),
     /// A word of an exit's table: the CADR of one of its save routines, which the `INDEX`ed
     /// `CAF` of the table's label loads for `TC SAVE`. The tables go after the code.
@@ -1360,7 +1360,6 @@ impl Lir {
                                             | Symbol::Jobstart
                                             | Symbol::Jobstop
                                             | Symbol::Taskarm
-                                            | Symbol::Taskat
                                             | Symbol::Taskdsrm,
                                     ),
                                     ..

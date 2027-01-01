@@ -21,10 +21,10 @@
 // due at 0, 8 and 16 cs, since the timer runs whatever is due in order of due time, however late it runs them.
 // `main` waits until both are done, and checks.
 //
-// `@budget(13ms)` before `SAMPLE`'s `run` claims each run's WCET is at most 13 ms, and the build
+// `@budget(8ms)` before `SAMPLE`'s `run` claims each run's WCET is at most 8 ms, and the build
 // fails (E1002) if it isn't. A run's WCET counts the runtime's calls too, at this program's sizes:
-// `TASKNEXT` putting the task back on its grid and `TASKAT` arming its timer are most of `SAMPLE`'s
-// 1092 mct, against the 1109 its budget allows. `moonshot report` lists each task's WCET.
+// `TASKNEXT` putting the task back on its grid and `TASKDSRM` disarming it at 5 are most of
+// `SAMPLE`'s 623 mct, against the 682⅔ its budget allows. `moonshot report` lists each task's WCET.
 //
 // `moonshot report examples/tasks.moon` shows the tasks' part of erasable on one line, since they
 // share one interrupt context: one workspace for the code they reach, whichever task reaches it,
@@ -43,8 +43,8 @@
 //       MAIN: 26 words: 11 in workspaces (states 11 of 15, subs 2 of 2), 15 for the scheduler, 0 for working copies
 //       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
 //       tasks (SAMPLE, MARK): 16 words: 4 in workspaces (runs 4 of 6), 11 for the scheduler, 1 for working copies
-//     Fixed: 552 of 27966 words of code, in 1 bank (05 552); 32 in bank 03 for the tables (123 left), 38 in bank 02 (19 left)
-//       bank 05: 552 of 1023: the fresh start 6, MAIN 264 (5 states, 1 sub), DSKY 176 (2 states, 7 subs), the tasks 81 (2 states), constants 15, CADRs 10
+//     Fixed: 551 of 27966 words of code, in 1 bank (05 551); 32 in bank 03 for the tables (124 left), 38 in bank 02 (19 left)
+//       bank 05: 551 of 1023: the fresh start 6, MAIN 264 (5 states, 1 sub), DSKY 176 (2 states, 7 subs), the tasks 80 (2 states), constants 15, CADRs 10
 //
 // The examples test checks this report is still what the compiler says.
 
@@ -54,7 +54,7 @@ var samples: Count = 0;     // SAMPLE's
 var mark: Option<Count> = None;    // MARK's: `None` until it runs
 
 task SAMPLE (every: 8cs) {
-    @budget(13ms)
+    @budget(8ms)
     sub run() {
         samples = saturate((samples + 1) as Count);
         if samples == 5 {

@@ -95,7 +95,7 @@ extern fn $runtime::interpret() {
 }
 
 extern fn $runtime::sleep_until(t: time) {
-    label: SLEEPJOB, cost: 162mct + 67mct * timers + 52mct * interpreting, contexts: [job],
+    label: SLEEPJOB, cost: 163mct + 54mct * timers + 52mct * interpreting, contexts: [job],
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
@@ -199,13 +199,15 @@ extern fn $runtime::job_stop(row: int) {
 // worst a stop walking the whole timer list then an arm at now past every other entry. Its cost
 // moves with the clock's phase as it runs, by 10 mct measured, which the base holds.
 extern fn $runtime::task_arm(due: time, row: int) {
-    label: TASKARM, cost: 448mct + 82mct * timers, contexts: [job, interrupt],
+    label: TASKARM, cost: 469mct + 65mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { due: AL, row: inline },
 }
 
-extern fn $runtime::task_at(due: time, row: int) {
-    label: TASKAT, cost: 152mct + 90mct * timers, contexts: [job, interrupt],
-    interrupts: inhibited, pass: { due: AL, row: inline },
+// A periodic task's own end save: its entry, off the list while it runs, gets the due time.
+// TASKOVER puts it back on the list, in T3RUPT's per_due.
+extern fn $runtime::task_again(due: time) {
+    label: TASKAGN, cost: 8mct, contexts: [interrupt],
+    interrupts: inhibited, pass: { due: AL },
 }
 
 extern fn $runtime::task_disarm(row: int) {
@@ -233,7 +235,7 @@ extern fn $runtime::select_task(row: int) {
 
 // A periodic task's next due time, a period on from its last, into TASKNXT.
 extern fn $runtime::task_next(period: time) {
-    label: TASKNEXT, cost: 18mct + 64mct * steps, contexts: [interrupt],
+    label: TASKNEXT, cost: 27mct + 48mct * steps, contexts: [interrupt],
     interrupts: inhibited, pass: { period: AL },
 }
 
@@ -338,8 +340,8 @@ extern path idle {
 // (crates/harness/tests/costs.rs), where the round an interrupt lands in can count 6 mct more or
 // less, so each cost is the worst seen.
 extern interrupt T3RUPT {
-    cost: 157mct,
-    per_due: { wake: 71mct, disarmed: 60mct, task: 153mct + 59mct * timers },
+    cost: 152mct,
+    per_due: { wake: 64mct, disarmed: 53mct, task: 163mct + 42mct * timers },
 }
 
 // T4RUPT_PROGRAM.agc sets TIME4 for 120 ms, or 20 ms while a display goes out; the cost is a

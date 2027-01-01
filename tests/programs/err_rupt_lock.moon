@@ -1,7 +1,7 @@
 // Interrupts are off from a state's save to its end, and the arms a state makes run in its save:
 // each walks the timer list, so four arms and a select in one state hold interrupts off past the
 // Rupt Lock's bound. rupt_lock_arms.moon makes two.
-// expect-error: 20:5 error[E1009]: interrupts are off for up to 3621 mct (42.5 ms) in main, over the Rupt Lock's bound of 2464 mct by 13.6 ms
+// expect-error: 20:5 error[E1009]: interrupts are off for up to 3365 mct (39.5 ms) in main, over the Rupt Lock's bound of 2464 mct by 10.6 ms
 task A { sub run () {} }
 
 task B { sub run () {} }

@@ -1,4 +1,4 @@
-error[E1009]: interrupts are off for up to 3621 mct (42.5 ms) in main, over the Rupt Lock's bound of 2464 mct by 13.6 ms
+error[E1009]: interrupts are off for up to 3365 mct (39.5 ms) in main, over the Rupt Lock's bound of 2464 mct by 10.6 ms
   --> tests/programs/err_rupt_lock.moon:20:5
    |
 20 |     goto $program::select(next: P1);

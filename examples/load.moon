@@ -13,10 +13,10 @@
 // CPU, with 10% of it taken by what the compiler can't see (cycle stealing by the PIPAs and CDUs,
 // downlink). Each of these is an error when it doesn't hold, and says by how much.
 //
-// A response is a bound, not a typical time. `STEER`'s own wake is 1504 mct, but its response
+// A response is a bound, not a typical time. `STEER`'s own wake is 1466 mct, but its response
 // counts, in the same window, the DSKY's job and MAIN above it, the blocking, and the interrupts
 // and the background over the window, and its start the walk of the select that starts P1 too:
-// about 24 cs, so a `deadline: 20cs` here fails (E1007).
+// about 22 cs, so a `deadline: 20cs` here fails (E1007).
 //
 // The computer restarts itself when interrupts stay off too long or a job runs too long without
 // yielding (the Rupt Lock and the Night Watchman), so those are checked too, with the background.
@@ -29,25 +29,25 @@
 //
 //     Load (worst case, of the CPU):
 //       P00: 16.7% of its load_limit 100%
-//         MAIN        job    2189 mct a start                                   0.0%
+//         MAIN        job    2159 mct a start                                   0.0%
 //         DSKY        job    4559 mct a second (trusted)                        5.4%
 //         interrupts         T4RUPT, T5RUPT, counters                          11.4%
-//         at interrupt level: 11.4%, busy period 1412 mct
-//       P1: 38.5% of its load_limit 80%
-//         MAIN        job    2189 mct a start                                   0.0%
+//         at interrupt level: 11.4%, busy period 1382 mct
+//       P1: 35.6% of its load_limit 80%
+//         MAIN        job    2159 mct a start                                   0.0%
 //         DSKY        job    4559 mct a second (trusted)                        5.4%
-//         STEER       job    898 mct a start, 1504 mct a wake, every 50 cs      5.2%
-//         SAMPLE      task   1125 mct every 20 cs                               6.6%
+//         STEER       job    860 mct a start, 1466 mct a wake, every 50 cs      5.1%
+//         SAMPLE      task   658 mct every 20 cs                                3.9%
 //         interrupts         T4RUPT, T5RUPT, counters                          11.4%
 //         background         declared                                          10.0%
-//         at interrupt level: 18.5%, busy period 5347 mct
-//       responses: blocking 1064 mct
-//         SAMPLE  run         4493 mct  within every 20 cs  TASKNEXT k=1
-//         MAIN    start      20142 mct
-//         STEER   start      20405 mct  within deadline 50 cs
-//         STEER   wake       19840 mct  within deadline 50 cs
-//       rupt lock: longest stretch 945 mct of 2464, longest interrupt 1688 mct of 11861
-//       night watchman: longest run 10495 mct of 54527 (DSKY)
+//         at interrupt level: 15.8%, busy period 4140 mct
+//       responses: blocking 1034 mct
+//         SAMPLE  run         3869 mct  within every 20 cs  TASKNEXT k=1
+//         MAIN    start      18215 mct
+//         STEER   start      18436 mct  within deadline 50 cs
+//         STEER   wake       16910 mct  within deadline 50 cs
+//       rupt lock: longest stretch 922 mct of 2464, longest interrupt 1150 mct of 11861
+//       night watchman: longest run 9187 mct of 54527 (DSKY)
 //
 // STEER passes on its third wake, once `SAMPLE` has run at least twice.
 // expect: TESTW0 = 3

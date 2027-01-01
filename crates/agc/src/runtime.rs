@@ -80,12 +80,13 @@ pub enum Symbol {
     Jobstop,
     /// A save routine's requests of tasks (runtime/sched/timers.agc), the task's row after the
     /// call: `TASKARM` arms its entry for the due time in A and L unless it's armed already,
-    /// `TASKAT` arms it for that time whether or not it is, `TASKDSRM` disarms it.
+    /// `TASKDSRM` disarms it. `TASKAGN`, with no row, is a periodic task's own end save: the
+    /// running task's entry gets the due time in A and L.
     Taskarm,
-    Taskat,
+    Taskagn,
     Taskdsrm,
     /// In a periodic task: the running task's due time plus the period in A and L, as many times
-    /// as it takes to be after now, into `TASKNXT`, which its end save gives `TASKAT`.
+    /// as it takes to be after now, into `TASKNXT`, which its end save gives `TASKAGN`.
     Tasknext,
     Tasknxt,
     /// The running job is done: its resume word 0.
@@ -198,7 +199,7 @@ impl Symbol {
         Symbol::Jobstart,
         Symbol::Jobstop,
         Symbol::Taskarm,
-        Symbol::Taskat,
+        Symbol::Taskagn,
         Symbol::Taskdsrm,
         Symbol::Tasknext,
         Symbol::Tasknxt,
@@ -271,7 +272,7 @@ impl Symbol {
             Symbol::Jobstart => "JOBSTART",
             Symbol::Jobstop => "JOBSTOP",
             Symbol::Taskarm => "TASKARM",
-            Symbol::Taskat => "TASKAT",
+            Symbol::Taskagn => "TASKAGN",
             Symbol::Taskdsrm => "TASKDSRM",
             Symbol::Tasknext => "TASKNEXT",
             Symbol::Tasknxt => "TASKNXT",
@@ -401,7 +402,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 683, 966, 868, 1017];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 683, 966, 867, 1017];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.

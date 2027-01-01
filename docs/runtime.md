@@ -426,7 +426,7 @@ with it.
 | a save routine | `TC JOBSTOP` / `DEC N` | Word and count 0, wake disarmed. |
 | a save routine | `TC JOBWAKE` / `DEC N` | Wake N if it sleeps. |
 | a save routine, `PROGINIT` | `DCA` due / `TC TASKARM` / `DEC M` | Arm task M for the due time, or now if that's before now, unless it's armed: then it does nothing, and the time it had stays. |
-| a save routine | `DCA` due / `TC TASKAT` / `DEC M` | Arm task M for the due time, armed or not: a periodic task's end save, with `TASKNXT`. |
+| a periodic task's end save | `DCA TASKNXT` / `TC TASKAGN` | Its own entry, off the list while it runs, gets its next due time; `TASKOVER` puts it back on the list. A restart empties the list before `REDOSAVS`, so a redone end save finds it off the list too. |
 | a save routine | `TC TASKDSRM` / `DEC M` | Disarm task M. |
 
 A save routine is straight-line, entered through `SWCALL` under `INHINT`, ends at `SWRETURN`, and
