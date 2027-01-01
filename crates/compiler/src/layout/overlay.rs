@@ -289,13 +289,17 @@ fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> Has
         }
         let mut of: HashMap<FrameSlot, (usize, usize)> = HashMap::new();
         for (i, item) in body.items.iter().enumerate() {
-            if let Item::Insn {
-                operand: Operand::Slot(slot),
-                ..
-            } = item
-                && slot.instance == id
-            {
-                of.entry(slot.slot).and_modify(|span| span.1 = i).or_insert((i, i));
+            let operands: Vec<&Operand> = match item {
+                Item::Insn { operand, .. } => vec![operand],
+                Item::Interp(region) => region.ops.iter().filter_map(|op| op.operand()).collect(),
+                _ => continue,
+            };
+            for operand in operands {
+                if let Operand::Slot(slot) = operand
+                    && slot.instance == id
+                {
+                    of.entry(slot.slot).and_modify(|span| span.1 = i).or_insert((i, i));
+                }
             }
         }
         for (slot, span) in of {

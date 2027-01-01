@@ -417,6 +417,30 @@ fn a_sub_s_temporaries_share_where_their_uses_don_t_meet() {
     assert!(c.overlay_errors().is_empty());
 }
 
+/// A span counts the operands of interpretive code too: `g` is last read by the `VXSC` after
+/// `unit`'s region, so `unit`'s result can't take its words.
+#[test]
+fn a_span_reaches_a_use_in_interpretive_code() {
+    let c = compiled(
+        "
+state main () {
+    let r: vec<dp<B24, m>> = [1_740_000.0m, 0.0m, 0.0m];
+    let g = f(r: r);
+    $tests::set_raw(slot: 0, value: saturate((g[0] * 1000 / 1m/s2) as int));
+    done;
+}
+
+sub f(r: vec<dp<B24, m>>) -> vec<dp<B1, m/s2>> {
+    let d = abs(r);
+    let g: dp<B1, m/s2> = ~4_902_777_900_000.0m3/s2 / d / d;
+    return (unit(r) * g) as vec<dp<B1, m/s2>>;
+}
+",
+        None,
+    );
+    assert!(c.overlay_errors().is_empty(), "{:?}", c.overlay_errors());
+}
+
 #[test]
 fn a_sub_with_a_loop_keeps_its_temporaries_apart() {
     let c = compiled(
