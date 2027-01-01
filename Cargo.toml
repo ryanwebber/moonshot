@@ -18,8 +18,20 @@ lalrpop = "0.23.2"
 lalrpop-util = { version = "0.23.2", features = ["lexer"] }
 indoc = "2.0.9"
 
+# The tests compile and run hundreds of programs, so the workspace's crates are optimised even in
+# dev builds: a compile-heavy test runs 3-4x faster, and an edit to the compiler rebuilds in about
+# 10 s instead of 2.
 [profile.dev.package.harness]
 opt-level = 2
 
 [profile.dev.package.moonshot]
+opt-level = 2
+
+[profile.dev.package.compiler]
+opt-level = 2
+
+[profile.dev.package.agc]
+opt-level = 2
+
+[profile.dev.package.syntax]
 opt-level = 2
