@@ -612,6 +612,8 @@ pub enum Rvalue {
     Neg(Operand),
     /// `abs(x)`, on a number. It always fits, for the same reason.
     Abs(Operand),
+    /// `sin(x)` or `cos(x)` of an `sp<B-1>` angle, an `sp<B0>`: `SPSIN` or `SPCOS`, under `INHINT`.
+    Trig(Trig, Operand),
     /// `+` or `-`: both operands and the result have the same number type.
     Binary {
         op: ArithOp,
@@ -674,6 +676,23 @@ pub enum Rvalue {
     Global(hir::GlobalId),
 }
 
+/// A [`Rvalue::Trig`] function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trig {
+    Sin,
+    Cos,
+}
+
+impl Trig {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Trig::Sin => "sin",
+            Trig::Cos => "cos",
+        }
+    }
+}
+
 /// A [`Rvalue::VecArith`] operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VecArith {
@@ -714,6 +733,7 @@ impl Rvalue {
             Rvalue::Global(g) => Rvalue::Global(g),
             Rvalue::Neg(x) => Rvalue::Neg(f(x)),
             Rvalue::Abs(x) => Rvalue::Abs(f(x)),
+            Rvalue::Trig(op, x) => Rvalue::Trig(op, f(x)),
             Rvalue::Binary { op, mode, l, r } => Rvalue::Binary {
                 op,
                 mode,
@@ -1192,6 +1212,7 @@ impl Mir {
                 Rvalue::Use(op) => format!("{dst} = {}", operand_text(op, Some(names))),
                 Rvalue::Neg(op) => format!("{dst} = neg {}", operand_text(op, Some(names))),
                 Rvalue::Abs(op) => format!("{dst} = abs {}", operand_text(op, Some(names))),
+                Rvalue::Trig(trig, op) => format!("{dst} = {} {}", trig.name(), operand_text(op, Some(names))),
                 Rvalue::Length(op) => format!("{dst} = length {}", operand_text(op, Some(names))),
                 Rvalue::Direction(op) => format!("{dst} = unit {}", operand_text(op, Some(names))),
                 Rvalue::Now => format!("{dst} = $clock::now"),
@@ -1691,6 +1712,12 @@ impl BodyVerifier<'_> {
                 };
                 if result.is_none_or(|t| t.precision != Precision::Double || i32::from(t.scale.exponent()) != scale) {
                     return Err(format!("the {} product into {dst} has the wrong type", op.name()));
+                }
+            }
+            Rvalue::Trig(trig, x) => {
+                let takes = agc::arith::Ty::sp(agc::arith::Scale::new(-1));
+                if self.num(x)? != takes || want.num() != Some(agc::arith::Ty::sp(agc::arith::Scale::new(0))) {
+                    return Err(format!("the {} into {dst} has the wrong type", trig.name()));
                 }
             }
             Rvalue::Length(v) => {

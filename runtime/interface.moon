@@ -310,6 +310,19 @@ extern fn $runtime::vector_agree() {
     interrupts: any, writes: [A, L], interp,
 }
 
+// Luminary's single-precision sine and cosine (SINGLE_PRECISION_SUBROUTINES.agc), which `sin` and
+// `cos` call: the angle in A scaled at π, the result in A scaled at 1. The program has them, in bank
+// 03, when it calls them. They keep their state in TEMK and SQ, so the caller holds INHINT.
+extern fn $runtime::sin(x: int) -> int {
+    label: SPSIN, cost: 54mct, contexts: any,
+    interrupts: inhibited, pass: { x: A }, result: A,
+}
+
+extern fn $runtime::cos(x: int) -> int {
+    label: SPCOS, cost: 56mct, contexts: any,
+    interrupts: inhibited, pass: { x: A }, result: A,
+}
+
 // The largest value of the sign of A (or of L when A is ±0), for a result that doesn't fit.
 extern fn $runtime::limit(value: int) -> int {
     label: LIMIT, cost: 13mct, contexts: any,

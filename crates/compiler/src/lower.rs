@@ -1961,6 +1961,7 @@ impl<'a> Lowerer<'a> {
                 self.copy(&mir::Operand::Const(Const::Num(n.abs())), to, span);
             }
             Rvalue::Abs(value) => self.abs(value, &to, span),
+            Rvalue::Trig(trig, value) => self.trig(*trig, value, &to, span),
             Rvalue::Binary { op, mode, l, r } => {
                 let guard = mode.guard().filter(|_| !proven(Check::Overflow));
                 match (self.is_double(l), guard) {
@@ -2129,6 +2130,26 @@ impl<'a> Lowerer<'a> {
         }
         self.emit(Op::Das, to.clone(), span);
         to
+    }
+
+    /// `sin(value)` or `cos(value)`: `SPSIN` or `SPCOS`, with the angle in A and the result in A.
+    /// They keep their state in `TEMK` and `SQ`, which every context's calls share, so a job's
+    /// call is under `INHINT`; a task already runs inhibited, and can't release it.
+    fn trig(&mut self, trig: mir::Trig, value: &mir::Operand, dst: &Operand, span: Span) {
+        self.load(value, span);
+        let job = matches!(self.context, Context::Job(_));
+        if job {
+            self.emit(Op::Inhint, Operand::None, span);
+        }
+        let routine = match trig {
+            mir::Trig::Sin => Symbol::Spsin,
+            mir::Trig::Cos => Symbol::Spcos,
+        };
+        self.emit(Op::Tc, Operand::Runtime(routine), span);
+        if job {
+            self.emit(Op::Relint, Operand::None, span);
+        }
+        self.emit(Op::Xch, dst.clone(), span);
     }
 
     /// `abs(value)`. `CCS` takes |value| − 1 (or +0) into A and skips by its sign; a `dp` with an

@@ -19,6 +19,12 @@ pub enum Symbol {
     /// Makes the two words of a double-length value in A and L agree in sign, keeping the value
     /// (Luminary's `ALSIGNAG`). The program defines it.
     Agree,
+    /// Luminary's single-precision sine: the sine of the angle in A, scaled at π, an `sp<B0>` in
+    /// A. It keeps its state in `TEMK` and `SQ`, so the caller holds `INHINT`. The program defines
+    /// it, when it calls it.
+    Spsin,
+    /// The cosine, `SPSIN` of the angle plus a quarter revolution. The program defines it.
+    Spcos,
     /// Makes the words of each of MPAC's three `dp`s, a vector, agree in sign: an interpretive
     /// `RTB`'s routine, which returns to the interpreter. The program defines it.
     Vagree,
@@ -168,12 +174,14 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 67] = [
+    pub const ALL: [Symbol; 69] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
         Symbol::Agree,
         Symbol::Vagree,
+        Symbol::Spsin,
+        Symbol::Spcos,
         Symbol::Limit,
         Symbol::Failreg,
         Symbol::Clocknow,
@@ -247,6 +255,8 @@ impl Symbol {
             Symbol::Assrtval => "ASSRTVAL",
             Symbol::Agree => "AGREE",
             Symbol::Vagree => "VAGREE",
+            Symbol::Spsin => "SPSIN",
+            Symbol::Spcos => "SPCOS",
             Symbol::Limit => "LIMIT",
             Symbol::Failreg => "FAILREG",
             Symbol::Clocknow => "CLOCKNOW",
@@ -320,10 +330,14 @@ impl Symbol {
     /// Whether `@asm` may name it. Not `FBANK`: the compiler places the code in banks, and makes
     /// each transfer between them far itself; a write to it from `@asm` would jump into another.
     /// Not `RESUMEGO`, which only an `exit`'s dispatch may end in. Not `INTPRET`, whose
-    /// interpretive code `@asm` can't write, nor `VAGREE`, which only interpretive code reaches.
+    /// interpretive code `@asm` can't write, nor `VAGREE`, which only interpretive code reaches,
+    /// nor `SPSIN` and `SPCOS`, which `sin` and `cos` call under the `INHINT` they need.
     #[must_use]
     pub const fn in_asm(self) -> bool {
-        !matches!(self, Symbol::Fbank | Symbol::Resumego | Symbol::Intpret | Symbol::Vagree)
+        !matches!(
+            self,
+            Symbol::Fbank | Symbol::Resumego | Symbol::Intpret | Symbol::Vagree | Symbol::Spsin | Symbol::Spcos
+        )
     }
 
     #[must_use]
@@ -356,7 +370,14 @@ impl Symbol {
     pub const fn is_the_programs(self) -> bool {
         matches!(
             self,
-            Symbol::Exit | Symbol::Assrtval | Symbol::Agree | Symbol::Vagree | Symbol::Limit | Symbol::Testend
+            Symbol::Exit
+                | Symbol::Assrtval
+                | Symbol::Agree
+                | Symbol::Vagree
+                | Symbol::Spsin
+                | Symbol::Spcos
+                | Symbol::Limit
+                | Symbol::Testend
         )
     }
 }

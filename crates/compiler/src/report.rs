@@ -726,7 +726,7 @@ impl Report {
         let e = &self.erasable;
         let _ = writeln!(
             out,
-            "Erasable: {} of {} words, {} before overlay ({}): {} in workspaces, {} for the scheduler, {} for vars and their working copies, {} for tests",
+            "Erasable: {} of {} words, {} before overlay ({}): {} in workspaces, {} for the scheduler, {} for vars and their working copies, {} for tests{}",
             e.total(),
             Erasable::AVAILABLE,
             e.unshared_total(),
@@ -734,7 +734,12 @@ impl Report {
             e.workspaces,
             e.scheduler,
             e.vars,
-            e.tests
+            e.tests,
+            if e.spsin > 0 {
+                format!(", {} for SPSIN", e.spsin)
+            } else {
+                String::new()
+            }
         );
         if !e.switched.is_empty() {
             let banks: Vec<String> = e
@@ -902,12 +907,13 @@ impl Report {
         let e = &self.erasable;
         let _ = write!(
             out,
-            "],\n  \"erasable\": {{\"workspaces\": {}, \"before_overlay\": {}, \"scheduler\": {}, \"vars\": {}, \"tests\": {}, \"available\": {}, \"switched\": [{}], \"by_root\": [",
+            "],\n  \"erasable\": {{\"workspaces\": {}, \"before_overlay\": {}, \"scheduler\": {}, \"vars\": {}, \"tests\": {}, \"spsin\": {}, \"available\": {}, \"switched\": [{}], \"by_root\": [",
             e.workspaces,
             e.unshared,
             e.scheduler,
             e.vars,
             e.tests,
+            e.spsin,
             Erasable::AVAILABLE,
             e.switched
                 .iter()

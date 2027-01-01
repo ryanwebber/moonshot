@@ -1,0 +1,25 @@
+error[E0110]: `sin` takes an `sp<B-1, rev>`
+  --> tests/programs/err_trig.moon:10:17
+   |
+10 |     let a = sin(turns);
+   |                 ^^^^^ this is `sp<B-1>`
+   |
+   = note: an angle in revolutions scaled at half a revolution, as `SPSIN` takes it: convert another with `as`
+
+error[E0110]: `cos` takes an `sp<B-1, rev>`
+  --> tests/programs/err_trig.moon:11:17
+   |
+11 |     let b = cos(wide);
+   |                 ^^^^ this is `sp<B0, rev>`
+   |
+   = note: an angle in revolutions scaled at half a revolution, as `SPSIN` takes it: convert another with `as`
+
+error[E0110]: `sin` takes an `sp<B-1, rev>`
+  --> tests/programs/err_trig.moon:12:17
+   |
+12 |     let c = sin(v);
+   |                 ^ this is `vec<sp<B-1, rev>>`
+   |
+   = note: an angle in revolutions scaled at half a revolution, as `SPSIN` takes it: convert another with `as`
+
+error: could not compile: 3 errors

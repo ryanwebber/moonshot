@@ -43,6 +43,9 @@ pub const INTERP_SLOT_WORDS: u32 = 59;
 /// A task's timer entry: due time, armed word, link and restart count (runtime/sched/timers.agc).
 pub const TASK_WORDS: u32 = 5;
 
+/// `SPSIN`'s temporaries, `TEMK` and `SQ` (`crate::emit::SPSIN_ERASABLE`).
+pub const SPSIN_ERASABLE: u32 = 2;
+
 /// What a program takes of its unswitched erasable ([`agc::runtime::PROGRAM_ERASABLE`]), in the
 /// order the template allocates it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +53,8 @@ pub struct Erasable {
     /// The test words the program's code names ([`Lir::test_words`]): none in a program that
     /// uses no `$tests`.
     pub tests: u32,
+    /// `SPSIN`'s temporaries, `TEMK` and `SQ`, in a program that calls it ([`Lir::calls_spsin`]).
+    pub spsin: u32,
     /// The scheduler's words: each job's resume word, save-pending word, restart count, slot and
     /// staged requests, each task's timer entry, the tasks' staged requests, the interrupt
     /// context's save-pending word, and the select's two row masks, `SELTODO` and `SELSTOP`.
@@ -121,6 +126,7 @@ impl Erasable {
     pub fn of(lir: &Lir, frames: &Frames) -> Self {
         Erasable {
             tests: lir.test_words().words(),
+            spsin: if lir.calls_spsin() { SPSIN_ERASABLE } else { 0 },
             scheduler: 1
                 + 2 * u32::try_from(lir.select_words()).expect("a few words")
                 + Self::by_root(lir, frames).iter().map(|root| root.scheduler).sum::<u32>(),
@@ -133,7 +139,7 @@ impl Erasable {
 
     #[must_use]
     pub fn total(&self) -> u32 {
-        self.tests + self.scheduler + self.vars + self.workspaces
+        self.tests + self.spsin + self.scheduler + self.vars + self.workspaces
     }
 
     /// What [`Erasable::total`] would be with no overlay.
@@ -238,7 +244,7 @@ impl Erasable {
     #[must_use]
     pub fn first_past_the_end(lir: &Lir, frames: &Frames) -> Option<InstanceId> {
         let before = Self::of(lir, frames);
-        let room = Self::AVAILABLE.saturating_sub(before.tests + before.scheduler + before.vars);
+        let room = Self::AVAILABLE.saturating_sub(before.tests + before.spsin + before.scheduler + before.vars);
         frames
             .workspaces
             .iter_enumerated()

@@ -343,7 +343,8 @@ S and D below stand for single and double precision. "Basic" means ordinary AGC 
 | `cross(a, b)` of two `vec`s | `vec<dp>` at B(a+b), units multiplied, as the interpreter's `VXV` gives it: each component two products differenced. A `vec<sp>` is widened to `vec<dp>` first. Checked: a component that overflows fails with 03001; under `continue` the result is what `VXV` left, the overflowed component's exact difference less one, wrapped. `saturate` doesn't apply to `dot` or `cross` (E0601). | `VLOAD`, `VXV`, `STORE`. Interp. |
 | `abs(v)` of a `vec`, its length | `dp` at the vector's scale, in its unit, as the interpreter's `ABVAL` gives it: the square root of the sum of the truncated squares, within `agc::interp::ABS_ERROR` units of its last bit of the exact length (a vector so small that its squares all truncate to zero has length 0). A `vec<sp>` is widened to `vec<dp>` first. Checked: a length of 1 or more at the scale (the squares' sum overflows) fails with 03001 and gives the largest `dp`. `saturate` doesn't apply (E0601). | `VLOAD`, `RTB VAGREE`, `ABVAL`, `STORE`. Interp. |
 | `unit(v)` of a `vec`, its direction | `vec<dp<B1>>`, dimensionless, as the interpreter's `UNIT` gives it: each component divided by the length, within `agc::interp::UNIT_ERROR` units of its last bit of the exact one for a vector of a fair size. A short vector is less accurate, as its squares' truncation is a larger part of their sum (a vector of a few hundred units of its last bit can be off in the third digit). A `vec<sp>` is widened to `vec<dp>` first. Checked: a length of 1 or more at the scale (the squares' sum overflows), or a vector too short to divide by (zero, or one whose squares sum to under 3·2^14 units of the sum's last bit), fails with 03001 and gives a zero vector. `saturate` doesn't apply (E0601). | `VLOAD`, `UNIT`, `RTB VAGREE`, `STORE`. Interp. |
-| `sqrt(x)`, `sin(x)`, `cos(x)`, `asin(x)`, `acos(x)` | `sqrt` of B2k is Bk, and a negative argument is a check failure (the interpreter's 1302). `sin` and `cos` take `rev` and give B1; `asin` and `acos` take B1 and give `rev`. | Interp |
+| `sin(x)`, `cos(x)` of an `sp<B-1, rev>` | `sp<B0>`, dimensionless: Luminary's single-precision sine and cosine, within 2 units of its last bit of the exact one (`sin_and_cos_match_known_angles`), and ±1 as 16383/16384. Another scale, a number without `rev`, or a `vec` is E0110; convert it with `as`. | `TC SPSIN` or `TC SPCOS`, under `INHINT` in a job, as the routine keeps its state in TEMK and SQ; the program has the 32-word routine, in bank 03, and the two words only when it calls them. Basic, so it runs anywhere. |
+| `sqrt(x)`, `asin(x)`, `acos(x)` | `sqrt` of B2k is Bk, and a negative argument is a check failure (the interpreter's 1302). `asin` and `acos` take B1 and give `rev`. | Interp |
 
 **The scale of a quotient** is the scale of what it's assigned or converted to: `let t: Seconds =
 h / v` divides straight into `Seconds`, and so does `(h / v) as Seconds`. That's how Luminary
@@ -494,7 +495,8 @@ operator, and any further arguments by name:
 | Intrinsic | Meaning |
 |---|---|
 | `abs(x)`, `dot(a, b)`, `cross(a, b)`, `unit(v)` | math; `dot` and `cross` take both operands positionally |
-| `sqrt(x)`, `sin(x)`, `cos(x)`, `asin(x)`, `acos(x)` | interpretive math (section 3.1) |
+| `sin(x)`, `cos(x)` | single-precision sine and cosine, basic code (section 3.1) |
+| `sqrt(x)`, `asin(x)`, `acos(x)` | interpretive math (section 3.1) |
 | `saturate(e)` | the outermost operation of `e` saturates instead of failing (section 3.2) |
 | `wrap(e)` | the outermost `+` or `-` of `e` wraps (section 3.2) |
 | `clamp(x, lo: a, hi: b)` | the result has the type of `x`, with its range narrowed to [a, b] (section 2.5). Literal bounds take the type of `x`. Constant bounds out of order are an error; bounds out of order as the program runs give `b`. |

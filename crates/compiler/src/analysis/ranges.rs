@@ -476,6 +476,8 @@ impl<'a> Analysis<'a> {
             Rvalue::Use(op) => self.operand(env, op),
             // Another job may have stored any value of its type.
             Rvalue::Global(_) => full,
+            // `SPSIN` gives any value of `sp<B0>`: ±1 at ±¼ rev is POSMAX.
+            Rvalue::Trig(..) => full,
             // TIME2 and TIME1 count up from zero, 28 bits of centiseconds.
             Rvalue::Now => Interval {
                 lo: 0,
@@ -964,6 +966,7 @@ fn checks_of(rv: &Rvalue) -> Vec<(Check, Guard)> {
         Rvalue::Use(_)
         | Rvalue::Neg(_)
         | Rvalue::Abs(_)
+        | Rvalue::Trig(..)
         | Rvalue::Mul { .. }
         | Rvalue::VecArith { op: VecArith::Scale, .. }
         | Rvalue::Now

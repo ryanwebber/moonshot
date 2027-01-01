@@ -30,6 +30,7 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
 - [enums_and_option.moon](enums_and_option.moon): `enum`, `Option` and `match`.
 - [vectors.moon](vectors.moon): `vec` arithmetic, components, literals, `dot`, `cross`, `abs` and `unit`, on `vec<sp>` and `vec<dp>`.
 - [matrices.moon](matrices.moon): `mat`, its rows and elements, literals, `transpose`, and turning a vector with `m * v` and `transpose(m) * v`.
+- [trig.moon](trig.moon): `sin` and `cos` of an `sp<B-1, rev>` angle, Luminary's single-precision `SPSIN` and `SPCOS` in basic code.
 - [checks_and_alarms.moon](checks_and_alarms.moon): checked arithmetic, `saturate`, `wrap`,
   `check`, `alarm`, and a job with `on_error: OnError::Continue`.
 - [ranged_types.moon](ranged_types.moon): ranged types, `clamp`, and the checks range analysis

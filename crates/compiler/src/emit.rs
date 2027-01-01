@@ -299,6 +299,8 @@ pub fn emit(
         job_tables = job_tables,
         code = code,
         vagree = if lir.calls_vagree() { VAGREE } else { "" },
+        spsin = if lir.calls_spsin() { SPSIN } else { "" },
+        spsin_erasable = if lir.calls_spsin() { SPSIN_ERASABLE } else { "" },
     )
 }
 
@@ -534,13 +536,20 @@ const MAX_LINE: usize = 254;
 
 /// The program template [`emit`] fills: `{njobs}`, `{ntasks}`, `{nprogs}`, `{nselw}`, `{test_words}`,
 /// `{job_words}`, `{data}`,
-/// `{job_tables}` and `{code}`. The harness fills it by hand to measure the runtime's costs in the
+/// `{job_tables}`, `{code}`, and `{vagree}`, `{spsin}` and `{spsin_erasable}` for a program that calls them. The harness fills it by hand to measure the runtime's costs in the
 /// erasable and tables a compiled program has.
 pub const TEMPLATE: &str = include_str!("program.agc.in");
 
 /// `VAGREE`, which the template has in bank 02 only for a program that calls it
 /// ([`Lir::calls_vagree`]): [`crate::banks::VAGREE_WORDS`] words.
 pub const VAGREE: &str = include_str!("vagree.agc");
+
+/// `SPSIN` and `SPCOS`, which the template has in bank 03 after the tables only for a program that
+/// calls them ([`Lir::calls_spsin`]): [`crate::banks::SPSIN_WORDS`] words.
+pub const SPSIN: &str = include_str!("spsin.agc");
+
+/// Their two temporaries, in the program's erasable: [`crate::layout::Erasable::spsin`].
+pub const SPSIN_ERASABLE: &str = "TEMK\t\tERASE\t\t\t# THE ANGLE, DOUBLED, THEN THE RESULT.\nSQ\t\tERASE\t\t\t# ITS SQUARE.\n";
 
 /// Ends the line that starts at `out[start..]`, cutting it to [`MAX_LINE`] bytes. Only a comment
 /// may be cut: yaYUL ignores everything from the first `#`. Every line with a name or source text
@@ -831,7 +840,7 @@ fn address(base: &str, offset: usize) -> String {
 mod tests {
     use agc::runtime::{Symbol, SymbolKind};
 
-    use super::{TEMPLATE, VAGREE};
+    use super::{SPSIN, SPSIN_ERASABLE, TEMPLATE, VAGREE};
 
     /// The labels a line of yaYUL defines: the first field, when the line doesn't start blank.
     fn defined_labels(text: &str) -> Vec<&str> {
@@ -931,7 +940,12 @@ mod tests {
     /// The template's lines don't go through `end_line`, so they're checked here.
     #[test]
     fn the_templates_lines_fit() {
-        for line in TEMPLATE.lines().chain(VAGREE.lines()) {
+        for line in TEMPLATE
+            .lines()
+            .chain(VAGREE.lines())
+            .chain(SPSIN.lines())
+            .chain(SPSIN_ERASABLE.lines())
+        {
             assert!(line.len() <= super::MAX_LINE, "{line}");
         }
     }
@@ -996,7 +1010,7 @@ mod tests {
             slots: crate::TEST_WORDS,
             end: true,
         };
-        let source = format!("{TEMPLATE}{VAGREE}{}", super::test_words(all));
+        let source = format!("{TEMPLATE}{VAGREE}{SPSIN}{SPSIN_ERASABLE}{}", super::test_words(all));
         let template = defined_labels(&source);
         let erasable: Vec<&str> = source
             .lines()

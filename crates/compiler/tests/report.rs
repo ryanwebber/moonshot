@@ -201,7 +201,7 @@ fn json() {
           "removed": 5,
           "returns": [],
           "quiet_loops": [],
-          "erasable": {"workspaces": 20, "before_overlay": 50, "scheduler": 21, "vars": 0, "tests": 1, "available": 595, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}, {"root": "DSKY", "ebank": null, "workspaces": 11, "states": {"words": 6, "before_overlay": 6}, "subs": {"words": 6, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
+          "erasable": {"workspaces": 20, "before_overlay": 50, "scheduler": 21, "vars": 0, "tests": 1, "spsin": 0, "available": 595, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}, {"root": "DSKY", "ebank": null, "workspaces": 11, "states": {"words": 6, "before_overlay": 6}, "subs": {"words": 6, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
           "pad": [],
           "fixed": {"banks": [{"bank": "05", "words": 349, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 166, "states": 2, "subs": 2}, {"part": "DSKY", "words": 176, "states": 2, "subs": 7}], "constants": 3, "cadrs": 3, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 22, "tables_left": 113, "bank02": 38, "bank02_left": 25, "available": 27972},
           "interpreter": {"regions": 0, "deepest": 0, "limit": 34, "at": null},

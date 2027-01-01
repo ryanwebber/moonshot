@@ -697,8 +697,13 @@ fn run(c: &mut Compilation, entry: FileId, options: Options) {
                 format!("`{}`'s workspace is the first that doesn't fit", c.interner.get(body.name)),
             )
             .with_note(format!(
-                "{} words in workspaces ({} before overlay), {} for the scheduler, {} for `var`s and their working copies, {} for tests",
-                erasable.workspaces, erasable.unshared, erasable.scheduler, erasable.vars, erasable.tests
+                "{} words in workspaces ({} before overlay), {} for the scheduler, {} for `var`s and their working copies, {} for tests{}",
+                erasable.workspaces,
+                erasable.unshared,
+                erasable.scheduler,
+                erasable.vars,
+                erasable.tests,
+                if erasable.spsin > 0 { format!(", {} for SPSIN", erasable.spsin) } else { String::new() }
             ))
             .with_note(format!("the largest workspaces: {}", largest_workspaces(&lir, &frames, &c.interner)))
             .with_note(format!(

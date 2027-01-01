@@ -3628,6 +3628,8 @@ impl<'ast> Resolver<'_, 'ast> {
             let intrinsic = match (path.module.as_ref().map(|m| m.name.as_str()), path.name.name.as_str()) {
                 (None, "abs") => Some(Intrinsic::Abs),
                 (None, "unit") => Some(Intrinsic::Unit),
+                (None, "sin") => Some(Intrinsic::Trig(UnOp::Sin)),
+                (None, "cos") => Some(Intrinsic::Trig(UnOp::Cos)),
                 (None, "transpose") => Some(Intrinsic::Transpose),
                 (None, "dot") => Some(Intrinsic::VecProduct(VecProduct::Dot)),
                 (None, "cross") => Some(Intrinsic::VecProduct(VecProduct::Cross)),
@@ -4585,6 +4587,13 @@ impl<'ast> Resolver<'_, 'ast> {
                 },
                 Err(reported) => ExprKind::Error(reported),
             },
+            Intrinsic::Trig(op) => match self.only_arg(scope, op.symbol(), "x", args, span) {
+                Ok(operand) => ExprKind::Unary {
+                    op,
+                    operand: Box::new(operand),
+                },
+                Err(reported) => ExprKind::Error(reported),
+            },
             Intrinsic::Transpose => match self.only_arg(scope, "transpose", "m", args, span) {
                 Ok(operand) => ExprKind::Unary {
                     op: UnOp::Transpose,
@@ -5157,6 +5166,8 @@ enum Intrinsic {
     Unit,
     /// `transpose(m)`.
     Transpose,
+    /// `sin(x)` or `cos(x)`.
+    Trig(UnOp),
     /// `dot(a, b)` or `cross(a, b)`.
     VecProduct(VecProduct),
     /// `saturate(e)`: `e`'s outermost operation saturates.

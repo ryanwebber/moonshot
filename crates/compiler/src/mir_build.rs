@@ -1327,6 +1327,8 @@ impl Builder<'_> {
             }
             ExprKind::Unary { op: UnOp::Abs, operand } => Rvalue::Abs(self.value(operand)),
             ExprKind::Unary { op: UnOp::Unit, operand } => Rvalue::Direction(self.value(operand)),
+            ExprKind::Unary { op: UnOp::Sin, operand } => Rvalue::Trig(mir::Trig::Sin, self.value(operand)),
+            ExprKind::Unary { op: UnOp::Cos, operand } => Rvalue::Trig(mir::Trig::Cos, self.value(operand)),
             ExprKind::Now => Rvalue::Now,
             ExprKind::Global(g) => Rvalue::Global(*g),
             ExprKind::Mul { lhs, rhs } => {

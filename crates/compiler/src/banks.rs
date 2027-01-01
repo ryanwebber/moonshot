@@ -53,6 +53,9 @@ pub const TEMPLATE_BANK02: u32 = 38;
 /// `VAGREE`'s words (vagree.agc), in bank 02 after the template's when the program calls it.
 pub const VAGREE_WORDS: u32 = 17;
 
+/// `SPSIN` and `SPCOS`'s words (spsin.agc), in bank 03 after the tables when the program calls them.
+pub const SPSIN_WORDS: u32 = 32;
+
 /// The order spreading takes the banks in: the banks the runtime shares first, so that a program
 /// of a few units still uses them.
 const SPREAD_BANKS: [Bank; 29] = {
@@ -325,13 +328,14 @@ fn insn_words(op: Op) -> u32 {
 /// The words the tables in bank 03 take (emit.rs): `DSKYROW`, `T5ROW` and `T5SET`; per job its row of `JOBTAB` (5), `JOBPOL` and
 /// `JOBPRGS`; per task its row of `TASKTAB` (3), `TASKPOL`, `TASKPRGS` and `TASKPER`; per program
 /// `PROGNUM`, `PROGBIT` and `PROGABT`; and the select's row masks, `SELALL` and each program's
-/// `LISTED`, [`Lir::select_words`] each.
+/// `LISTED`, [`Lir::select_words`] each; and `SPSIN`'s code, if the program calls it.
 #[must_use]
 pub fn table_words(lir: &Lir) -> u32 {
     3 + JOB_TABLE_WORDS * count(lir.jobs.len())
         + TASK_TABLE_WORDS * count(lir.tasks.len())
         + PROGRAM_TABLE_WORDS * count(lir.programs.len())
         + count(lir.select_words()) * (1 + count(lir.programs.len()))
+        + if lir.calls_spsin() { SPSIN_WORDS } else { 0 }
 }
 
 /// The words of bank 03's tables a job takes ([`table_words`]).

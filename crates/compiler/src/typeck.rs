@@ -907,6 +907,13 @@ impl Checker<'_> {
                 self.transpose(operand, span)
             }
             ExprKind::Unary {
+                op: op @ (UnOp::Sin | UnOp::Cos),
+                operand,
+            } => {
+                let operand = self.value(*operand, Hint::Num(angle()));
+                self.trig(op, operand, span)
+            }
+            ExprKind::Unary {
                 op: op @ (UnOp::Neg | UnOp::Abs),
                 operand,
             } => {
@@ -1630,6 +1637,41 @@ impl Checker<'_> {
                 operand: Box::new(operand),
             },
             ty: self.lanes_ty(Num::new(arith::Ty::dp(arith::Scale::new(1)), Unit::NONE), true),
+            span,
+        }
+    }
+
+    /// `sin(x)` or `cos(x)`: an `sp<B0>`, on `SPSIN` or `SPCOS`, which take an angle in A scaled
+    /// at π, an `sp<B-1, rev>` (vectors-and-maths.md 3.2). Only that type for now: a `rev` at
+    /// another scale converts to it with `as`.
+    fn trig(&mut self, op: UnOp, operand: Expr, span: Span) -> Expr {
+        if let ExprKind::Error(reported) = operand.kind {
+            return error_expr(reported, span);
+        }
+        let takes = angle();
+        if self
+            .lanes(operand.ty)
+            .is_none_or(|(num, vector)| vector || num.base() != takes)
+        {
+            let shown = self.types.display(operand.ty);
+            let name = op.symbol();
+            let reported = self.error(
+                Diagnostic::error(
+                    Code::TypeMismatch,
+                    format!("`{name}` takes an `sp<B-1, rev>`"),
+                    operand.span,
+                    format!("this is `{shown}`"),
+                )
+                .with_note("an angle in revolutions scaled at half a revolution, as `SPSIN` takes it: convert another with `as`"),
+            );
+            return error_expr(reported, span);
+        }
+        Expr {
+            kind: ExprKind::Unary {
+                op,
+                operand: Box::new(operand),
+            },
+            ty: self.lanes_ty(Num::new(arith::Ty::sp(arith::Scale::new(0)), Unit::NONE), false),
             span,
         }
     }
@@ -2636,4 +2678,9 @@ fn const_bool(e: &Expr) -> Option<bool> {
         }
         _ => None,
     }
+}
+
+/// What `sin` and `cos` take: an angle in revolutions at B-1, `SPSIN`'s argument scaled at π.
+fn angle() -> Num {
+    Num::new(arith::Ty::sp(arith::Scale::new(-1)), Unit::base(crate::units::Base::Rev))
 }

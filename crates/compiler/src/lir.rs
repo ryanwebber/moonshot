@@ -459,6 +459,22 @@ impl Lir {
         })
     }
 
+    /// Whether code calls `SPSIN` or `SPCOS` (`sin`, `cos`), which the program then has.
+    #[must_use]
+    pub fn calls_spsin(&self) -> bool {
+        self.instances.iter().any(|body| {
+            body.items.iter().any(|item| {
+                matches!(
+                    item,
+                    Item::Insn {
+                        operand: Operand::Runtime(agc::runtime::Symbol::Spsin | agc::runtime::Symbol::Spcos),
+                        ..
+                    }
+                )
+            })
+        })
+    }
+
     /// The subs `id`'s code calls directly, near or far.
     #[must_use]
     pub fn calls(&self, id: InstanceId) -> BTreeSet<InstanceId> {

@@ -999,6 +999,10 @@ pub enum UnOp {
     Unit,
     /// `transpose(m)`, on a `mat`: its columns as rows, an 18-word move.
     Transpose,
+    /// `sin(x)`, on an `Angle`: `SPSIN`, an `sp<B0>`.
+    Sin,
+    /// `cos(x)`, on an `Angle`: `SPCOS`, an `sp<B0>`.
+    Cos,
     /// `not b`, on a `bool`.
     Not,
 }
@@ -1120,6 +1124,8 @@ impl UnOp {
             UnOp::Abs => "abs",
             UnOp::Unit => "unit",
             UnOp::Transpose => "transpose",
+            UnOp::Sin => "sin",
+            UnOp::Cos => "cos",
         }
     }
 }
@@ -1578,7 +1584,7 @@ impl Dumper<'_> {
                 self.args(*callee, args);
             }
             ExprKind::Unary {
-                op: op @ (UnOp::Abs | UnOp::Unit | UnOp::Transpose),
+                op: op @ (UnOp::Abs | UnOp::Unit | UnOp::Transpose | UnOp::Sin | UnOp::Cos),
                 operand,
             } => {
                 self.out.push_str(op.symbol());
@@ -2271,13 +2277,27 @@ impl Verifier<'_> {
                 }
                 self.expr(f, operand)
             }
+            // `sin` and `cos` take an `sp<B-1>` and give an `sp<B0>`.
+            ExprKind::Unary {
+                op: op @ (UnOp::Sin | UnOp::Cos),
+                operand,
+            } => {
+                let (lane, vector) = lanes(operand)?;
+                let (Some(num), false) = (self.num(e.ty), vector) else {
+                    return Err(format!("`{}` has the wrong types", op.symbol()));
+                };
+                if lane != agc::arith::Ty::sp(Scale::new(-1)) || num != agc::arith::Ty::sp(Scale::new(0)) {
+                    return Err(format!("`{}` has the wrong types", op.symbol()));
+                }
+                self.expr(f, operand)
+            }
             ExprKind::Unary { op, operand } => {
                 let fits = match op {
                     UnOp::Neg => self.lanes(operand.ty).is_some(),
                     UnOp::Abs => self.num(operand.ty).is_some(),
                     UnOp::Not => operand.ty == TyId::BOOL,
                     UnOp::Transpose => matches!(self.types.get(operand.ty), Ty::Mat(_)),
-                    UnOp::Unit => unreachable!("matched above"),
+                    UnOp::Unit | UnOp::Sin | UnOp::Cos => unreachable!("matched above"),
                 };
                 if !fits || operand.ty != e.ty {
                     return Err(format!("`{}` has the wrong types", op.symbol().trim()));

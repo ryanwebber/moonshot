@@ -616,6 +616,27 @@ fn scenarios(g: &mut Gen) {
     g.call(Symbol::Enginoff, "", &[], &[]);
     g.call(Symbol::Setthrst, "", &[], &[]);
     g.call(Symbol::Setjets, "", &[], &[]);
+    // SPSIN and SPCOS on each path: either side of every quarter turn, where DOUBLE and TS
+    // overflow and ARG90 takes the limit, halfway between, and −0.
+    let mut angles = vec![("-0".to_string(), "OCT\t77777".to_string())];
+    for quarter in -2..=2 {
+        for delta in [-1, 0, 1] {
+            let angle: i32 = (quarter * 8192 + delta).clamp(-16383, 16383);
+            angles.push((angle.to_string(), format!("DEC\t{angle}")));
+        }
+    }
+    for angle in [-16382, -12288, -4096, 4096, 12288, 16382] {
+        angles.push((angle.to_string(), format!("DEC\t{angle}")));
+    }
+    for (variant, word) in angles {
+        let variant: &'static str = Box::leak(variant.into_boxed_str());
+        g.room(8);
+        for symbol in [Symbol::Spsin, Symbol::Spcos] {
+            let word = g.constant(word.clone());
+            g.op("CAF", &word);
+            g.call(symbol, variant, &[], &[]);
+        }
+    }
     for (variant, value) in [
         ("+ +", (5, 7)),
         ("+ -", (5, -7)),
@@ -2155,7 +2176,9 @@ fn program(size: Size) -> (String, Vec<Span>) {
         )
         .replace("{job_tables}", &tables)
         .replace("{code}", &g.code)
-        .replace("{vagree}", compiler::emit::VAGREE);
+        .replace("{vagree}", compiler::emit::VAGREE)
+        .replace("{spsin}", compiler::emit::SPSIN)
+        .replace("{spsin_erasable}", compiler::emit::SPSIN_ERASABLE);
     (source, g.spans)
 }
 
