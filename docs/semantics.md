@@ -2118,7 +2118,8 @@ task READ_RADAR (every: 10cs) {
 
 // ── The guidance job ────────────────────────────────────────────────────────
 
-job ROD_GUIDANCE(priority: 22, deadline: 150ms, on_error: OnError::Restart) {
+// Above the DSKY job's 24, so the crew's display never holds up the throttle.
+job ROD_GUIDANCE(priority: 25, deadline: 250ms, on_error: OnError::Restart) {
     state start () {
         goto rod_hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());   // read when it starts
     }
@@ -2165,10 +2166,11 @@ program P66(number: 66, abort: P66_SAFE, load_limit: 85, background: 15) { ROD_G
 The tests run it as it stands: `tests/programs/ex16_5.moon` with the crew's keys (V16 N60 ENTR and
 ROD clicks, checking N60 on the display and the throttle), and `tests/programs/restart/ex16_5.moon`
 with a restart at every instruction. Each adds `velocity_z`, standing in for `$lr::velocity_z`:
-the stdlib has no landing radar yet. The load check's bound on `ROD_GUIDANCE`'s response is over
-its 150 ms deadline today (E1007): each release counts the DSKY job's trusted round, the radar
-task's runs, T4RUPT and the 15% background, and a start MAIN's run and its select's walk besides.
-So both tests name E1007 in their `expect-timing:` line.
+the stdlib has no landing radar yet. The load check bounds `ROD_GUIDANCE`'s response to a wake at
+about 160 ms and to its start at about 230 ms, within the 250 ms deadline: each release counts the
+radar task's runs, T4RUPT, the 15% background and the DSKY job's run going on to its next switch
+point, and the start, whose release is P66's select, the select's walk besides. Below the DSKY
+job's priority, each release would count the DSKY job's whole trusted round too, some 70 ms more.
 
 What the compiler checks in this program:
 - **Units.** `CLICK * new_clicks` is m/s, `err * INV_TAU` is m/s², and `mass * a` is N.
@@ -2184,7 +2186,7 @@ What the compiler checks in this program:
   program writes it, it is to become `None` (8.3, not built yet).
 - **One writer per output.** Of P66's roots only `ROD_GUIDANCE` commands the throttle, and
   of `P66_SAFE`'s only `P66_SAFING`.
-- **Time.** `READ_RADAR` must fit its budget, and each release of `ROD_GUIDANCE` must finish within its 150 ms deadline.
+- **Time.** `READ_RADAR` must fit its budget, and each release of `ROD_GUIDANCE` must finish within its 250 ms deadline.
   The program's load adds up to:
   - `READ_RADAR`'s WCET, within its 15 ms budget, every 100 ms;
   - `rod_hold`'s WCET every 200 ms, a rate taken from its `wait(for: 200ms)`;

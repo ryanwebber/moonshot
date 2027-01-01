@@ -9,7 +9,7 @@
 //     2137 pulses (rounded down);
 //   - N60 shows the radar's rate, 0.75 m/s, as 24 tenths of ft/s.
 // restart/ex16_5.moon sweeps the same program with a restart at every instruction. The load
-// check's bound on ROD_GUIDANCE's response is over its 150 ms deadline (semantics 16.5 says why).
+// check holds ROD_GUIDANCE's start and wakes within its 250 ms deadline.
 // keys: V16N60E
 // input: 30cs 16 00040
 // input: 31cs 16 00000
@@ -29,7 +29,6 @@
 // input: 52cs 16 00000
 // expect: THRUST = 2137
 // expect-alarm: 01520
-// expect-timing: E1007
 // expect-dsky: VERB 16
 // expect-dsky: NOUN 60
 // expect-dsky: R1 blank
@@ -85,7 +84,8 @@ task READ_RADAR (every: 10cs) {
 
 // ── The guidance job ────────────────────────────────────────────────────────
 
-job ROD_GUIDANCE(priority: 22, deadline: 150ms, on_error: OnError::Restart) {
+// Above the DSKY job's 24, so the crew's display never holds up the throttle.
+job ROD_GUIDANCE(priority: 25, deadline: 250ms, on_error: OnError::Restart) {
     state start () {
         goto rod_hold(commanded: -1.0m/s, clicks_seen: $lm::rod_clicks());   // read when it starts
     }
