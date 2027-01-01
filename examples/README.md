@@ -107,7 +107,10 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   side that `--test` builds in (docs/testing.md).
 - [servicer.moon](servicer.moon): SERVICER's navigation on vectors, after Luminary's: the pad
   load's state vector turned into stable-member axes with REFSMMAT, the PIPAs read every 2 s
-  and compensated for their bias and scale factor (1/PIPA), and average-G integration with the
-  Moon's gravity, in `dp` vectors; flown for two minutes in a world with a round Moon and PIPA
-  errors, with `// expect-world: position … velocity … at …` checking the rope's estimate
-  against the world's truth, and `// max-time:` for the longer run.
+  and compensated for their bias and scale factor (1/PIPA), average-G integration with the
+  Moon's gravity, in `dp` vectors, and the landing radar's altitude and velocity readings
+  (`$lr`, turned to stable-member axes with `$att::smnb`) weighted in and tested for
+  reasonableness as POSUPDAT and VELUPDAT do; a second job, LRREAD, reads the radar. The pad
+  state vector is 1200 ft high and 3 m/s off; flown for a minute in a world with a round Moon
+  and PIPA errors, with `// expect-world: position … velocity … at …` checking that the radar
+  brought the rope's estimate to the world's truth, and `// max-time:` for the longer run.

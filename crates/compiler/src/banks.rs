@@ -687,6 +687,17 @@ impl Placement {
                     Unit::Instance(id) => {
                         for item in &lir.instances[id].items {
                             match item {
+                                // An interpretive region's constants are the bank's too.
+                                Item::Interp(region) => {
+                                    for op in &region.ops {
+                                        if let Some(Operand::Const(k)) = op.operand()
+                                            && !code.consts.contains(k)
+                                            && runtime_constant(lir, *k).is_none()
+                                        {
+                                            code.consts.push(*k);
+                                        }
+                                    }
+                                }
                                 Item::Insn {
                                     operand: Operand::Const(k),
                                     ..
@@ -853,6 +864,16 @@ pub fn least(lir: &Lir) -> u32 {
                         operand: Operand::Cadr(l),
                         ..
                     } if cadrs.insert(*l) => words += 1,
+                    Item::Interp(region) => {
+                        for op in &region.ops {
+                            if let Some(Operand::Const(k)) = op.operand()
+                                && runtime_constant(lir, *k).is_none()
+                                && consts.insert(*k)
+                            {
+                                words += const_words(lir, *k);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }

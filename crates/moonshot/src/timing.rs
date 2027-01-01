@@ -19,7 +19,9 @@
 //!   intervals (or, from the first job mark after a restart, since the restart): an interrupt's select that stops the job sends its `RESUME` to `OWNEND` (`RSMEND`),
 //!   which yaAGC logs as an arrival at the mark the job was interrupted before. A job may also
 //!   give way inside interpretive code (between two ops, at `DANZIG`): from its `INTPRET` call
-//!   to the next job's first mark takes at most the call's piece and the switch.
+//!   to the next job's first mark takes at most the call's piece and the switch. It may also
+//!   give way to itself: a wake sets `NEWJOB` whatever the woken job's priority, so its piece may
+//!   take a switch more (two with an interrupt in it), which isn't the segment's.
 //! - A segment's measure is the sum of its job's intervals from its start to where it ends: the
 //!   next start, or a switch to another job. It must take at most the segment's WCET. One a restart
 //!   or the run's end cuts short is listed apart, and isn't measured.
@@ -308,13 +310,24 @@ impl Checker<'_> {
         if from == to {
             if let Some(&bound) = self.timing.pieces.get(&(a, b)) {
                 let bound = bound.get();
-                if time > bound {
-                    return Err(format!("piece {} → {}: measured {time} > static {bound}", name(a), name(b)));
+                // A wake sets NEWJOB, whatever the woken job's priority, and the first DANZIG
+                // after it yields: the scheduler may pick this job again, with no other job's
+                // mark between. That yield is a switch, the woken job's (as a `CHANG1` back to its
+                // own return), not the segment's: one for a wake before the region, and one more
+                // for an interrupt in it.
+                let yields = if self.calls(a)?.iter().any(|(_, c)| c.interp) {
+                    1 + u64::from(interrupted)
+                } else {
+                    0
+                };
+                let most = bound + yields * self.timing.switch.get();
+                if time > most {
+                    return Err(format!("piece {} → {}: measured {time} > static {most}", name(a), name(b)));
                 }
                 let most = self.measured.pieces.entry((a, b)).or_default();
-                *most = (*most).max(time);
+                *most = (*most).max(time.min(bound));
                 if let Some(open) = self.open.get_mut(&from) {
-                    open.sum += time;
+                    open.sum += time.min(bound);
                 }
                 return Ok(());
             }
@@ -768,6 +781,49 @@ sub test() -> int {
             )
         );
         assert!(check(&c, &run(vec![at(start, 100, 0, 0), Mark { isr: 5, ..other }])).is_ok());
+    }
+
+    /// A piece that calls the interpreter may take one switch more, or two with an interrupt in
+    /// it: a wake sets NEWJOB whatever the woken job's priority, and the first DANZIG yields, maybe
+    /// back to this job with no mark between. It counts only its bound.
+    #[test]
+    fn an_interpretive_piece_may_take_the_yield_a_wake_makes() {
+        let c = crate::compile_source(
+            "interp.moon",
+            "
+var v: vec<dp<B10>> = [1.0, 2.0, 3.0];
+
+state main () {
+    $tests::exit_with(value: length());
+    done;
+}
+
+sub length() -> int {
+    let w = v;
+    return saturate(abs(w) as int);
+}
+",
+            crate::Options::default(),
+        );
+        let timing = c.timing().unwrap();
+        let (&(a, b), bound) = timing
+            .pieces
+            .iter()
+            .find(|((a, _), _)| c.mark_name(*a).contains("(INTPRET call)"))
+            .expect("a piece from an INTPRET call");
+        let (bound, switch) = (bound.get(), timing.switch.get());
+        let (a, b) = (u32::try_from(a.index()).unwrap(), u32::try_from(b.index()).unwrap());
+        // Taking `time`, past `isr` cycles of interrupts.
+        let piece = |time, isr| run(vec![at(a, 100, 0, 0), at(b, 100 + time + isr, 0, isr)]);
+        let measured = check(&c, &piece(bound + switch, 0)).unwrap();
+        assert_eq!(measured.pieces.values().copied().collect::<Vec<_>>(), [bound]);
+        let over = check(&c, &piece(bound + switch + 1, 0)).unwrap_err();
+        assert!(
+            over.ends_with(&format!("measured {} > static {}", bound + switch + 1, bound + switch)),
+            "{over}"
+        );
+        assert!(check(&c, &piece(bound + 2 * switch, 50)).is_ok());
+        assert!(check(&c, &piece(bound + 2 * switch + 1, 50)).is_err());
     }
 
     /// A yield comes back to its return: a run that ends there cut its segment short, and a
