@@ -23,7 +23,7 @@
 //
 //     Trusted (semantics 12.5):
 //       from Luminary 099: 8 files copied (TAGS_FOR_RELATIVE_SETLOC_AND_BLANK_BANK_CARDS, INTERRUPT_LEAD_INS, T4RUPT_PROGRAM, INTER-BANK_COMMUNICATION, FIXED-FIXED_CONSTANT_POOL, ALARM_AND_ABORT, DAPIDLER_PROGRAM, INTERPRETER), 3 adapted (pinball, t5disp, latch)
-//       runtime calls, each repeatable, in mct: dispatch 140 + 60 × jobs + 67 × interpreting = 260 · EXIT, leaves · AGREE 20 · LIMIT 13 · CLOCKNOW 7 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · CHANG1 69 + 52 × interpreting = 69 · SLEEPJOB 162 + 67 × timers + 52 × interpreting = 229 · ENDOFJOB 83 · PINJKEY 3000, leaves 127 · PINSHOW 3000 · PINNOSHW 3000 · PINSTD 158 · OPERERR 84 · CHKFAIL 60
+//       runtime calls, each repeatable, in mct: dispatch 140 + 60 × jobs + 67 × interpreting = 260 · EXIT, leaves · AGREE 20 · LIMIT 13 · CLOCKNOW 7 · SAVE 47 · SWRETURN 37 · OWNWORD 21, leaves 29 · CHANG1 69 + 52 × interpreting = 69 · SLEEPJOB 162 + 67 × timers + 52 × interpreting = 229 · ENDOFJOB 83 · PINJKEY 3000, leaves 136 · PINSHOW 3000 · PINNOSHW 3000 · PINSTD 162 · OPERERR 88 · CHKFAIL 60
 //       @asm: 8 blocks
 //         examples/restart_safety.moon:44:9 in fire_jets: CA n, TS n; once
 //         <stdlib>/tests.moon:3:5 in $tests::exit_with: CAE value, XCH ASSRTVAL, TC EXIT; repeatable

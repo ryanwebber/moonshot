@@ -161,7 +161,7 @@ fn the_program_must_fit_in_fixed_memory() {
     assert_eq!(
         render(&heavy_chain(110, |i| 24 + (i * 5) % 17)),
         indoc! {"
-            error[E0819]: the program's code needs at least 30874 words of fixed memory, and it has 28040
+            error[E0819]: the program's code needs at least 30874 words of fixed memory, and it has 28038
                 --> main.moon:3034:7
                  |
             3034 | state s85 (a: int) {
@@ -218,7 +218,7 @@ fn the_tables_must_fit_in_fixed_fixed() {
     assert_eq!(
         render(&text),
         indoc! {"
-            error[E0819]: too many jobs, tasks and programs: their tables take 234 words of fixed-fixed memory, and there are 88
+            error[E0819]: too many jobs, tasks and programs: their tables take 234 words of fixed-fixed memory, and there are 85
               --> main.moon:12:16
                |
             12 | task T11 { sub run() { } }

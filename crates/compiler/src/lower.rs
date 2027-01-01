@@ -770,14 +770,17 @@ fn shared_subs(
 }
 
 /// Whether code neither yields nor saves (the overlay's rule 3): it has no checkpoint or save
-/// routine, and goes to none of `CHANG1`, `SLEEPJOB` and `INTPRET`.
+/// routine, and goes to none of `CHANG1`, `SLEEPJOB`, `JOBSLEEP` and `INTPRET`.
 fn yield_free(items: &[Item]) -> bool {
     !items.iter().any(|item| match item {
         Item::Label(label) => matches!(label, Label::Checkpoint(..) | Label::Save(..)),
         Item::Insn {
             operand: Operand::Runtime(symbol),
             ..
-        } => matches!(symbol, Symbol::Chang1 | Symbol::Sleepjob | Symbol::Intpret | Symbol::Newjob),
+        } => matches!(
+            symbol,
+            Symbol::Chang1 | Symbol::Sleepjob | Symbol::Jobsleep | Symbol::Intpret | Symbol::Newjob
+        ),
         _ => false,
     })
 }

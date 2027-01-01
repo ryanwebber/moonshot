@@ -20,17 +20,17 @@
 //         state main, dispatched              3161 mct (37.0 ms)  dispatch 260 + 10 + 9 × 21 + 145 + ALARM 49 + 32 + AGREE 20 + 33 + AGREE 20 + 26 + 16 × 139 + 43 + AGREE 20 + 15 + LIMIT 13 + 2 + CHKFAIL 60 (1 ALARM, 35 AGREE, 1 LIMIT, 1 CHKFAIL)
 //         state MAIN.start, dispatched         403 mct (4.72 ms)  dispatch 260 + 3 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
 //       job DSKY
-//         state DSKY.start, dispatched        6697 mct (78.5 ms)  dispatch 260 + 16 + PINJKEY 3000 + 63 + PINSTD 158 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
-//         state change_program, dispatched     444 mct (5.20 ms)  dispatch 260 + 12 + OPERERR 84 + 5 + ENDOFJOB 83
+//         state DSKY.start, dispatched        6701 mct (78.5 ms)  dispatch 260 + 16 + PINJKEY 3000 + 63 + PINSTD 162 + 53 + PINSHOW 3000 + 7 + OWNWORD 21 + 2 + SAVE 47 + 4 + SWRETURN 37 + OWNWORD 29
+//         state change_program, dispatched     448 mct (5.25 ms)  dispatch 260 + 12 + OPERERR 88 + 5 + ENDOFJOB 83
 //       sub isqrt                             4326 mct (50.7 ms)  18 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 251 + 14 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
 //       sub newton_step                        222 mct (2.60 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 18
 //       sub rate_limit                          25 mct (0.293 ms)  25
 //       sub $tests::exit_with                    8 mct (0.094 ms)  8
-//       sub $dsky::standard                    192 mct (2.25 ms)  13 + PINSTD 158 + 21
-//       sub $dsky::oper_err                     98 mct (1.15 ms)  9 + OPERERR 84 + 5
+//       sub $dsky::standard                    196 mct (2.30 ms)  13 + PINSTD 162 + 21
+//       sub $dsky::oper_err                    102 mct (1.20 ms)  9 + OPERERR 88 + 5
 //       sub $pinball::next                    3039 mct (35.6 ms)  13 + PINJKEY 3000 + 26
 //       sub $pinball::show                    3019 mct (35.4 ms)  14 + PINSHOW 3000 + 5
-//       sub noun                               209 mct (2.45 ms)  17 + PINSTD 158 + 34
+//       sub noun                               213 mct (2.50 ms)  17 + PINSTD 162 + 34
 //       sub load                                12 mct (0.141 ms)  12
 //       sub verb                                12 mct (0.141 ms)  12
 //       longest inhibited                      145 mct (1.70 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 47 + 8 + SWRETURN 37 + OWNWORD 29

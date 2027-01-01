@@ -1279,7 +1279,7 @@ is never in two jobs' calls at once.
 ## 9. Programs, nouns and verbs (the DSKY)
 
 Programs (9.1) follow docs/proposals/jobs-and-scheduler.md, its step 4, and the DSKY (9.2 to
-9.4) docs/proposals/dsky.md; crew dialogue (9.4) isn't built yet.
+9.4) docs/proposals/dsky.md.
 
 ### 9.1 Programs (major modes)
 
@@ -1385,10 +1385,60 @@ up is the program's `verb` hook. examples/dsky.moon shows all four hooks.
 
 ### 9.4 Crew dialogue
 
-**Open** (docs/proposals/restart-model.md, section 8). Flashing a verb and noun and waiting for a
-response can.t happen in the middle of a body: a state waits only between runs, in a `goto`. Crew dialogue needs a `goto` whose argument arrives later, for
-example `goto answered(key: wait $dsky::flash(verb: 99, noun: N62))`, with the request flashed
-again after a restart. Nothing is built for it before phase 7.
+A job asks the crew with `$dsky::flash` (`<stdlib>/dsky.moon`), a state with exits (section 7):
+
+```moonshot
+var target: Altitude = 0;    // BRAKING's
+
+job BRAKING (priority: 25) {
+    state start () {
+        goto $dsky::flash(verb: 21, noun: 61) then {     // V21 N61 flashing: key R1
+            entered(r1, r2, r3) => {
+                match r1 {
+                    Some(v) => { target = v; }
+                    None => {}
+                }
+                goto confirm;
+            },
+            proceeded => { goto confirm; },              // V33: keep the old target
+            terminated => { done; },                     // V34
+        }
+    }
+
+    state confirm () {
+        goto $dsky::flash(verb: 6, noun: 61) then {      // the target, through `noun`
+            proceeded => {
+                $dsky::display(verb: 6, noun: 61);       // shown, not flashing
+                done;
+            },
+            terminated => { done; },
+            entered(r1, r2, r3) => { done; },
+        }
+    }
+}
+```
+
+- **`$dsky::flash(verb:, noun:)`**, with the exits `proceeded`, `terminated` and
+  `entered(r1, r2, r3: Option<Digits>)`, flashes the verb and noun and puts the job to sleep, with
+  no deadline, until the crew answers: V33 is `proceeded`, V34 `terminated`, and ENTER on a flashed load verb's data, V32 or a please
+  verb (V50-V54, V97, V99) `entered`, with what the load verb asked for of each register (`None`
+  for the rest). A load the crew keys for a flash answers it; the `load` hook isn't called. The
+  job stores what it keeps in its own vars, at its own save.
+- **One question at a time.** A flash while another is up raises alarm 01502 and aborts (section
+  10.2), as a second flash does in Luminary; there is no queue. An abort stops only the jobs
+  some program lists, so a job in no program stays asleep on its question, and the crew can still
+  answer it. The `DSKY` job can't flash: its hooks are subs, and `change_program`'s flash is
+  refused with 01502.
+- **A restart asks again.** The flash is dropped, with a half-keyed verb or noun and a monitor,
+  and the state runs again from the top, so it flashes again; an answer the crew gave after the
+  last save is lost and they answer again (tests/programs/restart/dsky_flash.moon and
+  dsky_flash_load.moon).
+- **`$dsky::display(verb:, noun:)`** shows a verb and noun without flashing, as if the crew had
+  keyed them (Luminary's `NVSUB`): a display verb's noun goes to `noun`, and V16 starts a
+  monitor. It is a repeatable write. The `DSKY` job shows it after what is due before it; while a
+  flash is up it is dropped, so that the crew sees the question.
+
+examples/dsky.moon runs this dialogue.
 
 ## 10. Alarms and error policy
 
@@ -1839,8 +1889,8 @@ state spin () {
 ### 16.2 States: parameters, a self-goto that waits, and done
 
 Checkpoint D runs this in its phase-3 form, `tests/programs/restart/ex16_2.moon`: `MAIN` for its
-job, no shared data and no DSKY, and a 2 cs tick; its header lists each change. The full form
-comes with phase 4 step 2 (starting jobs, shared data) and phase 7 (nouns, the DSKY).
+job, no shared data and no DSKY, and a 2 cs tick; its header lists each change. The `noun` hook
+and `$dsky::display` are section 9.2's.
 
 ```moonshot
 // Count down on the DSKY once a second, then finish.
@@ -1848,13 +1898,26 @@ comes with phase 4 step 2 (starting jobs, shared data) and phase 7 (nouns, the D
 //   - The state goes to itself: the arguments are worked out from the old parameters, then the
 //     save replaces them.
 
-var display_value: int = 0;                // written only by job `COUNTER`
+var display_value: int = 0;               // written only by job `COUNTER`
 
-noun N91 { r1: display(display_value, fmt: "xxxxx") }
+// N91 shows the count in R1: the DSKY job calls this for V06 N91, and each second for V16 N91.
+sub noun(number: $dsky::NounNumber) -> bool {
+    if number == 91 {
+        $dsky::set(register: 1, value: Some(display_value as $dsky::Digits));
+        $dsky::set(register: 2, value: None);
+        $dsky::set(register: 3, value: None);
+        return true;
+    }
+    return $dsky::standard(number: number);
+}
+
+sub load(number: $dsky::NounNumber) -> bool { return false; }
+sub verb(number: $dsky::VerbNumber) -> bool { return false; }
+state change_program (number: $dsky::ProgramNumber) { $dsky::oper_err(); done; }
 
 job COUNTER(priority: 10) {
     state start () {
-        $dsky::show(verb: 16, noun: N91);     // monitor N91; repeatable
+        $dsky::display(verb: 16, noun: 91);   // monitor N91; repeatable
         goto countdown(remaining: 10, tick_at: $clock::now() + 1s);
     }
 }
@@ -1869,6 +1932,11 @@ state countdown (remaining: int, tick_at: time) {
         remaining: remaining - 1,
         tick_at: tick_at + 1s,
     );
+}
+
+state main () {
+    $core::start(COUNTER);
+    done;
 }
 ```
 
@@ -1993,8 +2061,19 @@ const LUNAR_G: Accel       = ~1.62m/s2;      // illustrative: the real law uses 
 var altitude_rate: Option<Rate> = None;    // written by the READ_RADAR task
 var lm_mass: sp<B15, kg> = 15_000.0kg;     // written by a mass-estimation job (not shown)
 
-noun N60 {
-    r2: display(altitude_rate, fmt: "xxxx.x", unit: ft/s),   // blank when None
+// V16 N60: the altitude rate in R2, in tenths of ft/s, blank when None (section 9.2's hooks; `load`, `verb` and
+// `change_program` refuse, as in 16.2).
+sub noun(number: $dsky::NounNumber) -> bool {
+    if number != 60 {
+        return $dsky::standard(number: number);
+    }
+    $dsky::set(register: 1, value: None);
+    match altitude_rate {
+        Some(v) => { $dsky::set(register: 2, value: Some(saturate((v * 10 / CLICK) as $dsky::Digits))); }
+        None => { $dsky::set(register: 2, value: None); }
+    }
+    $dsky::set(register: 3, value: None);
+    return true;
 }
 
 // ── Interrupt level ─────────────────────────────────────────────────────────

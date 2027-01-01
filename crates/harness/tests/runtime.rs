@@ -441,7 +441,7 @@ fn the_programs_erasable_is_what_the_runtime_leaves() {
         "the runtime takes switched erasable the program has: {switched:?}"
     );
     // Pinball's words are the rest of E7.
-    assert_eq!(value("VERBREG"), "E7,1704");
+    assert_eq!(value("VERBREG"), "E7,1702");
 }
 
 /// yaAGC's alarm bits in channel 077.

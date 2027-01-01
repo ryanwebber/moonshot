@@ -77,9 +77,9 @@ has at most 511 restart points, a bank's worth of 2CADRs (E0817).
   words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`;
-- pinball's 60 words, the last of E7 (`PINE7` at 03704): it runs in the DSKY job, and KEYRUPT1
+- pinball's 62 words, the last of E7 (`PINE7` at 03702): it runs in the DSKY job, and KEYRUPT1
   and T4RUPT's tick queue keys and count there, each with `EBANK` set to E7; every restart clears
-  its first 31 (section 6).
+  its first 33 (section 6).
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
 01400: 592 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
@@ -89,7 +89,7 @@ yaYUL only warns about it and puts every word past 01377 at 01377, so nothing el
 it.
 
 The switched-erasable banks are the program's too: E3 after its first word (255 words), and E4
-to E6 (256 each) and E7 up to pinball's 60 words (196), `agc::runtime::SWITCHED_ERASABLE`. Code reaches a bank at 01400-01777 with
+to E6 (256 each) and E7 up to pinball's 62 words (194), `agc::runtime::SWITCHED_ERASABLE`. Code reaches a bank at 01400-01777 with
 `EBANK` set to it, and yaYUL checks none of it: it assembles a basic instruction's address in a
 switched bank whatever `EBANK=` says, and an `EBANK=` applies only to the next `2CADR` or
 `BBCON`. So the compiler keeps each switched word to one job's code (memory proposal, 4.6): a
@@ -334,7 +334,7 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   and 5-1 two digits' relay codes) goes out at the next T4RUPT, one entry every 20 ms, and
   `DSPTAB +11D`'s lamps with bit 15 set. Every restart blanks the digits and resends the lamps,
   keeping PROG, GIMBAL LOCK and NO ATT, as `STARTSB2` did, and clears pinball's words (verb, noun,
-  the three registers, `DSPCOUNT`, `REQRET`, `LOADSTAT`, `MONSAVE`, the key count and the rest: 31 words, not
+  the three registers, `DSPCOUNT`, `REQRET`, `LOADSTAT`, `MONSAVE`, the key count, the flash's `CADRSTOR` and `NVDUE` and the rest: 33 words, not
   the temporaries after them); a fresh start sets `DSKYFLAG`, which Luminary's first key set.
   `runtime/pinball/pinball.agc` is Luminary's pinball (proposal dsky.md section 2) cut down:
   it runs in one job, the DSKY job (row 2, `<stdlib>/job.moon`), not a `CHARIN` job a key: `KEYRUPT1`
@@ -351,8 +351,17 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   change_program hook; a refusal calls `OPERERR`. Every call is entered with +0 in A and its
   arguments in `PINARG` and `PINVAL` (`MPAC`, `MPAC +1` and `+2`). The entries in fixed-fixed are a
   chain of `AD ONE` words falling into `PINCALL`, which so counts which was called, from 0
-  (`PINJKEY`) to 8 (`OPERERR`): a word an entry, since bank 03's room is shared with the program's
+  (`PINJKEY`) to 11 (`PINANSR`): a word an entry, since bank 03's room is shared with the program's
   tables; `PINJAD` and `PINRTN` are in bank 02 for the same reason, which leaves bank 02 2 words. `PINCALL` switches to bank 40 (superbank 0o100); `CHJSTART` and `DSPRST` write the superbank back to 0, since the job can end inside pinball, and `PJFAR` takes the calls whose code is in bank 41 there.
+  A job asks the crew (proposal dsky.md section 5, semantics 9.4) with `PINFLASH`, the verb in
+  `PINARG` and the noun in `PINVAL`: it returns +0 if a flash is up already or the DSKY job asks
+  (`$dsky::flash` raises 01502), else sets `CADRSTOR` to the running job's row, leaves the verb
+  and noun in `NVDUE` for the DSKY job, starts it, and returns 1; the job then sleeps on
+  `JOBSLEEP`. The crew's V33, V34, or ENTER on the flashed load, V32 or a please verb writes
+  `LOADSTAT` and `PJRECAL` (Luminary's `RECALTST`) wakes the row with `JOBWAKEA` and clears
+  `CADRSTOR`; `PINANSR` maps `LOADSTAT` to 1 (proceed), 2 (terminate) or 3 (entered). `PINDISP`
+  leaves a verb and noun in `NVDUE` to show without flashing, as Luminary's `NVSUB`, and is dropped
+  while a flash is up. The DSKY job's `PINJKEY` takes `NVDUE` before the keys queued (`PJNV2`).
   Its verbs are V01-V06 and V11-V16 (display and monitor, octal or decimal), V21-V25 (load), V32
   (recycle), V33 (proceed), V34 (terminate) and V35 (lights test). They work on a three-register
   buffer (`BUFLO`, `BUFHI`, `BUFFMT`) instead of `NOUNADD`, and the nouns are the runtime's: N09

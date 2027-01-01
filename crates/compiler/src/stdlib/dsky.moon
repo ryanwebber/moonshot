@@ -76,3 +76,48 @@ sub oper_err() {
     @asm(effect: repeatable) CA (zero);
     @asm(effect: repeatable) TC OPERERR;
 }
+
+// Shows `verb` and `noun` without flashing, as if the crew keyed them: a display verb's noun goes
+// to `noun`, V16 starts a monitor (Luminary's NVSUB). The DSKY job shows it, after what is due
+// before it; while a flash is up it is dropped, so that the crew sees the question.
+sub display(verb: VerbNumber, noun: NounNumber) {
+    var zero: int = 0;
+    @asm(effect: repeatable) CA (verb);
+    @asm(effect: repeatable) TS PINARG;
+    @asm(effect: repeatable) CA (noun);
+    @asm(effect: repeatable) TS PINVAL;
+    @asm(effect: repeatable) CA (zero);
+    @asm(effect: repeatable) TC PINDISP;
+}
+
+// Asks the crew (docs/proposals/dsky.md, section 5): flashes `verb` and `noun` and sleeps until
+// they answer. V33 proceeds, V34 terminates; ENTER on a load verb's data, V32 or a please verb
+// (V50-V54, V97, V99) is entered, with what the load verb asked for of each register. One
+// question at a time: a flash while another is up is alarm 01502, and the program aborts. A
+// restart while the crew answers asks again.
+state flash (verb: VerbNumber, noun: NounNumber)
+exits { proceeded, terminated, entered(r1: Option<Digits>, r2: Option<Digits>, r3: Option<Digits>,), } {
+    var zero: int = 0;
+    var answer: int = 0;
+    @asm(effect: repeatable) CA (verb);
+    @asm(effect: repeatable) TS PINARG;
+    @asm(effect: repeatable) CA (noun);
+    @asm(effect: repeatable) TS PINVAL;
+    @asm(effect: repeatable) CA (zero);
+    @asm(effect: repeatable) TC PINFLASH;
+    @asm(effect: repeatable) TS (answer);
+    if answer == 0 {
+        goto abort(alarm: 0o1502);
+    }
+    @asm(effect: repeatable) TC JOBSLEEP;
+    @asm(effect: repeatable) CA (zero);
+    @asm(effect: repeatable) TC PINANSR;
+    @asm(effect: repeatable) TS (answer);
+    if answer == 1 {
+        exit proceeded;
+    }
+    if answer == 2 {
+        exit terminated;
+    }
+    exit entered(r1: keyed(register: 1), r2: keyed(register: 2), r3: keyed(register: 3));
+}

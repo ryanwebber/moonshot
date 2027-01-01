@@ -971,6 +971,23 @@ fn scenarios(g: &mut Gen) {
         g.relint();
     }
 
+    // JOBSLEEP, a flash's sleep: its own path doesn't touch the list. Here MAIN's wake entry is
+    // already linked, so the clock wakes it as a JOBWAKE would.
+    g.quiet();
+    g.room(30);
+    g.op("INHINT", "");
+    g.clean();
+    g.link(Entry::Wake(1), (1, 104));
+    g.op("TC", "BANKCALL");
+    g.op("CADR", "SETT3");
+    g.relint();
+    let back = g.label();
+    let from = g.span(Probe::Leave(Symbol::Jobsleep), "", "CHJREL", &[]);
+    g.line(&from, "TC", "JOBSLEEP");
+    g.line(&back, "INHINT", "");
+    g.clean();
+    g.relint();
+
     // The idle path: MAIN sleeps with every other job asleep, so the dispatch scans each row and
     // finds none ready.
     let others: Vec<Entry> = (2..=size.jobs).map(Entry::Wake).collect();
@@ -1195,10 +1212,29 @@ fn scenarios(g: &mut Gen) {
         }
     }
 
-    // The hooks' displays, R1 to R3: a decimal and an octal word, a blank, and what was keyed.
+    // The hooks' displays, R1 to R3: a decimal and an octal word, a blank, and what was keyed,
+    // the last after a load verb (V25) and after another (V06).
     for (register, name) in [(1, "R1"), (2, "R2"), (3, "R3")] {
-        for symbol in [Symbol::Pinsetd, Symbol::Pinseto, Symbol::Pinblank, Symbol::Pinkeyed] {
+        let calls = [
+            (Symbol::Pinsetd, 0),
+            (Symbol::Pinseto, 0),
+            (Symbol::Pinblank, 0),
+            (Symbol::Pinkeyed, 25),
+            (Symbol::Pinkeyed, 6),
+        ];
+        for (symbol, verb) in calls {
             g.quiet();
+            if verb != 0 {
+                g.op("CA", "EBANK");
+                g.op("TS", "PSAV");
+                g.op("CAF", "EBANK7");
+                g.op("TS", "EBANK");
+                g.code.push_str("\t\tEBANK=\tKEYQ\n");
+                g.set("VERBSAVE", -verb);
+                g.code.push_str("\t\tEBANK=\tLST1\n");
+                g.op("CA", "PSAV");
+                g.op("TS", "EBANK");
+            }
             g.set("MPAC", register);
             g.set("MPAC +1", 1);
             g.set("MPAC +2", 0);
@@ -1209,6 +1245,66 @@ fn scenarios(g: &mut Gen) {
     g.quiet();
     g.op("CAF", "ZERO");
     g.call(Symbol::Opererr, "", &[], &[]);
+
+    // The dialogue ($dsky::flash, $dsky::display): refused with a flash up, or set with the DSKY
+    // job (row 2, here in the selected program) started, or already running; then the answer.
+    let e7 = |g: &mut Gen, words: &[(&str, i32)]| {
+        g.op("CA", "EBANK");
+        g.op("TS", "PSAV");
+        g.op("CAF", "EBANK7");
+        g.op("TS", "EBANK");
+        g.code.push_str("\t\tEBANK=\tKEYQ\n");
+        for &(word, value) in words {
+            g.set(word, value);
+        }
+        g.code.push_str("\t\tEBANK=\tLST1\n");
+        g.op("CA", "PSAV");
+        g.op("TS", "EBANK");
+    };
+    for symbol in [Symbol::Pinflash, Symbol::Pindisp] {
+        for (variant, up, word) in [("busy", 1, 0), ("started", 0, 0), ("running", 0, 1)] {
+            g.quiet();
+            g.room(60);
+            g.op("INHINT", "");
+            g.set("SELPROG", 2);
+            g.set("J0002", word);
+            e7(g, &[("CADRSTOR", up), ("NVDUE", 0)]);
+            g.relint();
+            g.set("MPAC", 6);
+            g.set("MPAC +1", 36);
+            g.op("CAF", "ZERO");
+            g.call(symbol, variant, &[], &[]);
+            g.op("INHINT", "");
+            e7(g, &[("CADRSTOR", 0), ("NVDUE", 0)]);
+            g.set("J0002", 0);
+            g.set("NEWJOB", 0);
+            g.clean();
+            g.relint();
+        }
+    }
+    for (variant, status) in [("V33", 1), ("V34", -1), ("none", 0), ("loaded", -0x4000)] {
+        g.quiet();
+        g.room(30);
+        match status {
+            // -0: CS ZERO.
+            -0x4000 => {
+                g.op("CA", "EBANK");
+                g.op("TS", "PSAV");
+                g.op("CAF", "EBANK7");
+                g.op("TS", "EBANK");
+                g.code.push_str("\t\tEBANK=\tKEYQ\n");
+                g.op("CS", "ZERO");
+                g.op("TS", "LOADSTAT");
+                g.code.push_str("\t\tEBANK=\tLST1\n");
+                g.op("CA", "PSAV");
+                g.op("TS", "EBANK");
+            }
+            _ => e7(g, &[("LOADSTAT", status)]),
+        }
+        g.op("CAF", "ZERO");
+        g.call(Symbol::Pinansr, variant, &[], &[]);
+    }
+    e7(g, &[("LOADSTAT", 0)]);
 
     // The end, with the list empty: PINJKEY with nothing due ends MAIN, and row 2, started, ends
     // the program at OTHER's `TC ENDOFJOB`.

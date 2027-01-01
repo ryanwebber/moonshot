@@ -346,3 +346,23 @@ Where piece 3 differs from sections 3 to 6:
   restart P00 stays blank.
 - **The job can end inside pinball** with the superbank set, so `CHJSTART` resets it: +3 MCT a
   dispatch (137 to 140).
+
+## 11. As built (piece 4, 31 Dec 2026)
+
+Where piece 4 differs from section 5:
+- **`flash` and `display` are in `<stdlib>/dsky.moon`**, over four runtime calls: `PINFLASH`,
+  `PINDISP`, `PINANSR` and `JOBSLEEP`. Pinball doesn't show the verb and noun itself: it leaves
+  them in `NVDUE` and starts the `DSKY` job, which shows them before the keys queued, so the
+  asking job never runs pinball's code.
+- **The `DSKY` job can't flash**: `PINFLASH` refuses its own flash (01502), since it would sleep
+  on a question only it could take the answer to.
+- **A display while a flash is up is dropped**, so that the flash stays what the crew sees.
+- **A load during a flash answers it**: ENTER on the flashed load's data exits `entered`, and the
+  `load` hook isn't called. V32 and the please verbs (V50-V54, V97, V99) exit `entered` too, with
+  what was keyed (`None` for a please verb).
+- **An abort leaves a job in no program asleep on its question**: the abort stops only the jobs
+  some program lists, and the crew can still answer it (tests/programs/dsky_flash_busy.moon).
+- **`$dsky::flash` is trusted at `every: 100cs`**, as `PINJKEY` is: the load check counts a
+  question a second.
+- **The build report lists a state with exits only where something enters it**, so the stdlib's
+  `flash` isn't in every report's Returns.

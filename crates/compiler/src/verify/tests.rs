@@ -1324,7 +1324,13 @@ fn lir_only_the_writer_uses_a_working_copy() {
 fn lir_interrupt_code_never_yields() {
     let what = "interrupt code yields";
     use agc::runtime::Symbol;
-    for symbol in [Symbol::Newjob, Symbol::Chang1, Symbol::Sleepjob, Symbol::Endofjob] {
+    for symbol in [
+        Symbol::Newjob,
+        Symbol::Chang1,
+        Symbol::Sleepjob,
+        Symbol::Jobsleep,
+        Symbol::Endofjob,
+    ] {
         lir_breaks(Some(MAIN), what, |l| {
             l.instances[InstanceId::new(MAIN)].context = lir::Context::Interrupt;
             insert(l, agc::Op::Tc, Operand::Runtime(symbol));

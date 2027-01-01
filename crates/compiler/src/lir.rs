@@ -1517,11 +1517,11 @@ impl Lir {
             // Interrupt code never yields (semantics 8.2): T3RUPT can't be left for a job.
             let yields = body.items.iter().any(|item| {
                 matches!(item, Item::Insn { operand: Operand::Runtime(s), .. }
-                    if matches!(s, Symbol::Chang1 | Symbol::Newjob | Symbol::Sleepjob | Symbol::Endofjob | Symbol::Intpret))
+                    if matches!(s, Symbol::Chang1 | Symbol::Newjob | Symbol::Sleepjob | Symbol::Jobsleep | Symbol::Endofjob | Symbol::Intpret))
             });
             if body.context == Context::Interrupt && yields {
                 errors.push(fail(
-                    "interrupt code yields: it reads `NEWJOB` or goes to `CHANG1`, `SLEEPJOB`, `ENDOFJOB` or `INTPRET`",
+                    "interrupt code yields: it reads `NEWJOB` or goes to `CHANG1`, `SLEEPJOB`, `JOBSLEEP`, `ENDOFJOB` or `INTPRET`",
                 ));
             }
             // A shared sub holds its words only during a call: a yield would let another job in.

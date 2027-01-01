@@ -371,7 +371,7 @@ impl Check<'_> {
                 matches!(
                     s,
                     Stmt::Asm {
-                        operand: AsmOperand::Runtime(agc::runtime::Symbol::Sleepjob),
+                        operand: AsmOperand::Runtime(agc::runtime::Symbol::Sleepjob | agc::runtime::Symbol::Jobsleep),
                         ..
                     }
                 )

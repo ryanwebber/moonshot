@@ -71,6 +71,9 @@ pub enum Symbol {
     /// Sleeps the running job until the due time in A and L, a `time`, against the mission clock:
     /// what a wait does.
     Sleepjob,
+    /// Sleeps the running job until a `JOBWAKE` of its row: what `$dsky::flash` does while the
+    /// crew answers.
+    Jobsleep,
     /// A save routine's requests (docs/runtime.md, the scheduler): `JOBSTART` puts the job of
     /// the row after the call at its start unless it's running already, `JOBSTOP` ends it.
     Jobstart,
@@ -108,6 +111,13 @@ pub enum Symbol {
     Pinstd,
     /// The OPR ERR light.
     Opererr,
+    /// A job's verb (`PINARG`) and noun (`PINVAL`) for the DSKY job to flash (`PINFLASH`), or to
+    /// show (`PINDISP`). `PINFLASH` returns +0 when a flash is up already, and 1 when the job is to
+    /// sleep (`JOBSLEEP`) until the crew answers; `PINANSR` then returns the answer: 1 proceed,
+    /// 2 terminate, 3 entered.
+    Pinflash,
+    Pindisp,
+    Pinansr,
     /// What pinball's calls take and give besides A and L (`MPAC`).
     Pinarg,
     /// The value a register of the program's noun is set to, two words (`MPAC +1`).
@@ -154,7 +164,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 63] = [
+    pub const ALL: [Symbol; 67] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -184,6 +194,7 @@ impl Symbol {
         Symbol::Chang1,
         Symbol::Newjob,
         Symbol::Sleepjob,
+        Symbol::Jobsleep,
         Symbol::Jobstart,
         Symbol::Jobstop,
         Symbol::Taskarm,
@@ -201,6 +212,9 @@ impl Symbol {
         Symbol::Pinkeyed,
         Symbol::Pinstd,
         Symbol::Opererr,
+        Symbol::Pinflash,
+        Symbol::Pindisp,
+        Symbol::Pinansr,
         Symbol::Pinarg,
         Symbol::Pinval,
         Symbol::Taskover,
@@ -253,6 +267,7 @@ impl Symbol {
             Symbol::Chang1 => "CHANG1",
             Symbol::Newjob => "NEWJOB",
             Symbol::Sleepjob => "SLEEPJOB",
+            Symbol::Jobsleep => "JOBSLEEP",
             Symbol::Jobstart => "JOBSTART",
             Symbol::Jobstop => "JOBSTOP",
             Symbol::Taskarm => "TASKARM",
@@ -270,6 +285,9 @@ impl Symbol {
             Symbol::Pinkeyed => "PINKEYED",
             Symbol::Pinstd => "PINSTD",
             Symbol::Opererr => "OPERERR",
+            Symbol::Pinflash => "PINFLASH",
+            Symbol::Pindisp => "PINDISP",
+            Symbol::Pinansr => "PINANSR",
             Symbol::Pinarg => "PINARG",
             Symbol::Pinval => "PINVAL",
             Symbol::Taskover => "TASKOVER",
@@ -368,7 +386,7 @@ pub const SWITCHED_ERASABLE: [(u8, u16, u32); 5] = [
     (4, 0o2000, 256),
     (5, 0o2400, 256),
     (6, 0o3000, 256),
-    (7, 0o3400, 196),
+    (7, 0o3400, 194),
 ];
 
 /// The words of fixed bank `bank` yaYUL lets code use: 1024, less the word it writes after the
@@ -383,11 +401,11 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 605, 966, 935, 1021];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 607, 966, 938, 1021];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.
-pub const PINBALL_FIXED: [(u8, u32); 2] = [(0o40, 1023), (0o41, 108)];
+pub const PINBALL_FIXED: [(u8, u32); 2] = [(0o40, 1020), (0o41, 263)];
 
 /// The words of fixed bank `bank` the runtime takes: [`RUNTIME_FIXED`] for 00 to 04,
 /// [`PINBALL_FIXED`] for pinball's banks.

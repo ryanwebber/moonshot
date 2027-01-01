@@ -169,12 +169,12 @@ fn forbidden_in_abort(forbidden: Forbidden, at: Span, job: &str, program: &str) 
         })
 }
 
-/// Whether `stmt` puts the job to sleep: a wait's `@asm TC SLEEPJOB`.
+/// Whether `stmt` puts the job to sleep: a wait's `@asm TC SLEEPJOB`, or a flash's `TC JOBSLEEP`.
 fn sleeps(stmt: &Stmt) -> bool {
     matches!(
         stmt,
         Stmt::Asm {
-            operand: AsmOperand::Runtime(Symbol::Sleepjob),
+            operand: AsmOperand::Runtime(Symbol::Sleepjob | Symbol::Jobsleep),
             ..
         }
     )

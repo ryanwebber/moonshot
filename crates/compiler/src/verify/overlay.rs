@@ -22,10 +22,10 @@
 //! - a task can interrupt a job anywhere, so a task's word and a job's never share;
 //! - two jobs both in programs, which no program lists both of, never run together; their words
 //!   may share if neither is live at its job's start, the only place a job can begin;
-//! - two other jobs switch only where one yields (`CHANG1`, `SLEEPJOB`) or restarts, so their
-//!   words may share if neither is live across a switch: after a yield, or where a restart
-//!   resumes. A job whose words another context's code touches is never let share with another
-//!   job;
+//! - two other jobs switch only where one yields (`CHANG1`, `SLEEPJOB`, `JOBSLEEP`) or restarts,
+//!   so their words may share if neither is live across a switch: after a yield, or where a
+//!   restart resumes. A job whose words another context's code touches is never let share with
+//!   another job;
 //! - a shared sub's word (one copy for every job that calls it) must not be live across a switch,
 //!   and shares a job's word as each of the sub's other calling jobs would.
 //!
@@ -366,7 +366,7 @@ struct Node {
     writes: Vec<usize>,
     /// Exchanges, as copies both ways.
     swaps: Vec<(usize, usize)>,
-    /// A yield: `TC CHANG1` or `TC SLEEPJOB`.
+    /// A yield: `TC CHANG1`, `TC SLEEPJOB` or `TC JOBSLEEP`.
     yields: bool,
     /// For `TS` of a resume word: the restart points the save commits.
     commits: Option<BTreeSet<NodeId>>,

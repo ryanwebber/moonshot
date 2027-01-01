@@ -459,12 +459,13 @@ fn location(sources: &SourceMap, span: Span) -> Location {
     }
 }
 
-/// The returns of a program: each state with exits, and its sites.
+/// The returns of a program: each state with exits that some `goto … then` enters, and its sites.
+/// One nothing enters, like a stdlib state the program doesn't use, has no return to report.
 #[must_use]
 pub fn returns(hir: &Hir, returns: &Returns, interner: &Interner, sources: &SourceMap) -> Vec<ReturnArea> {
     hir.fns
         .iter_enumerated()
-        .filter(|(_, f)| !f.exits.is_empty())
+        .filter(|&(id, f)| !f.exits.is_empty() && !returns.sites(id).is_empty())
         .map(|(id, _)| {
             let sites = returns
                 .sites(id)

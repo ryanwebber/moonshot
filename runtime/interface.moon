@@ -99,6 +99,12 @@ extern fn $runtime::sleep_until(t: time) {
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
+// The flash's sleep ($dsky::flash): until the DSKY job wakes the job's row, when the crew answers.
+extern fn $runtime::sleep_for_crew() {
+    label: JOBSLEEP, cost: 96mct + 52mct * interpreting, contexts: [job],
+    interrupts: releases, sleeps, writes: [A, L],
+}
+
 extern fn $runtime::end_job() {
     label: ENDOFJOB, cost: 83mct, contexts: [job, pinball], leaves,
 }
@@ -110,7 +116,7 @@ extern fn $runtime::end_job() {
 // trusted to take at most one round a second: keys come at a person's pace, and the display and
 // lights at T4RUPT's (the load check lists the rate as trusted).
 extern fn $runtime::dsky_work() {
-    label: PINJKEY, cost: { ret: 3000mct, leave: 127mct }, contexts: [job],
+    label: PINJKEY, cost: { ret: 3000mct, leave: 136mct }, contexts: [job],
     interrupts: releases, returns_or_leaves, writes: [A, L], every: 100cs,
 }
 
@@ -128,28 +134,44 @@ extern fn $runtime::dsky_refuse() {
 }
 
 extern fn $runtime::dsky_standard() {
-    label: PINSTD, cost: 158mct, contexts: [job], interrupts: releases, writes: [A, L],
+    label: PINSTD, cost: 162mct, contexts: [job], interrupts: releases, writes: [A, L],
 }
 
 extern fn $runtime::dsky_set_decimal() {
-    label: PINSETD, cost: 87mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINSETD, cost: 91mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 extern fn $runtime::dsky_set_octal() {
-    label: PINSETO, cost: 96mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINSETO, cost: 100mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 extern fn $runtime::dsky_blank() {
-    label: PINBLANK, cost: 98mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINBLANK, cost: 102mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 extern fn $runtime::dsky_keyed() {
-    label: PINKEYED, cost: 103mct, contexts: [job], interrupts: any, writes: [A, L],
+    label: PINKEYED, cost: 117mct, contexts: [job], interrupts: any, writes: [A, L],
+}
+
+// A job's question to the crew ($dsky::flash) and its display ($dsky::display): each hands the
+// verb and noun to the DSKY job, which it starts, and PINANSR reads the answer the flash woke to.
+// The flash is trusted to come at most once a second, as the crew answers each.
+extern fn $runtime::dsky_flash() {
+    label: PINFLASH, cost: 166mct, contexts: [job], interrupts: releases, writes: [A, L],
+    every: 100cs,
+}
+
+extern fn $runtime::dsky_display() {
+    label: PINDISP, cost: 150mct, contexts: [job], interrupts: releases, writes: [A, L],
+}
+
+extern fn $runtime::dsky_answer() {
+    label: PINANSR, cost: 97mct, contexts: [job], interrupts: any, writes: [A, L],
 }
 
 // The OPR ERR light, as pinball's FALTON lights it.
 extern fn $runtime::oper_err() {
-    label: OPERERR, cost: 84mct, contexts: [job], interrupts: any, writes: [A],
+    label: OPERERR, cost: 88mct, contexts: [job], interrupts: any, writes: [A],
 }
 
 extern fn $runtime::end_task() {
