@@ -270,7 +270,8 @@ of work, step by step, with what each step built.
 - Waits (`wait` and `wait_until`, states since phase 3) for several jobs at once, on the timer
   list.
 - `task`: periodic on its grid from nominal time, or one-shot with `schedule_at`, armed in a save
-  and re-armed after a restart. Its `timer:` argument (T5RUPT) waits for phase 9's DAP.
+  and re-armed after a restart. With `timer: Timer::T5`, one task a build runs from T5RUPT, every
+  10 cs at most, beside the timer list (examples/dap.moon).
 - Module-level `var`: one writer in each program (E0905), the writers' one working copy, published by
   each save; a task's stores staged and published by its end save; first values that can be
   records, `vec`s and `Option`s. A `var` a task writes is at most two words (E0919), read untorn

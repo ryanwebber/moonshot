@@ -163,7 +163,7 @@ with a world turns on (`crates/harness/src/world.rs`, a program's `// world:` he
 |---|---|---|
 | T3RUPT | engine | waitlist (tasks) |
 | T4RUPT | engine | clock and DSPOUT only; no IMU, RCS or DAP monitors |
-| T5RUPT | engine | through T5ADR (`runtime/adapted/t5disp.agc`) |
+| T5RUPT | engine | the program's T5 task (`timer: Timer::T5`), through T5ADR (`runtime/adapted/t5disp.agc`) |
 | T6RUPT | engine, when ch13 bit 15 is set | stub (DOT6RUPT only resumes) |
 | KEYRUPT1/2 | `SetInputChannel` on ch15/16 | DSKY keys; ROD and marks (MARKRUPT) |
 | RADARUPT | engine: about 90 ms after ch13 bit 4 is set (RadarGateCounter on TIME5 ticks reaches 9), clears bit 4, puts the reading in RNRAD | stub (RADAREAD only resumes) |
@@ -249,10 +249,14 @@ pitch and roll jets keep firing on, 1-2 pieces of 1b) comes before the full land
 Whole-cycle firings hold attitude with a wider limit cycle and more RCS use; T6 waits until that is
 measured to be too costly. [I]
 
-**Known costs that may bite** (from 9a's list): erasable (605 words, E0818), fixed memory 3-4× Luminary
-before 8d, the 72.7 ms INHINT on select (5b-sel). A DAP on T5 makes the INHINT one a hard limit: a
-72 ms window holds up the 100 ms DAP cycle. [I] This is a constraint on 5b-sel's follow-ups: set the
-next bound on select's INHINT with the DAP's 100 ms cycle in mind.
+**Known costs that may bite** (from 9a's list): erasable (595 words, E0818), fixed memory 3-4× Luminary
+before 8d, and select's INHINT (5b-sel). A select now steps its rows with interrupts on between
+steps, so a T5 task waits for at most one interrupts-off stretch (under 28.9 ms, by the Rupt Lock check) or
+one other handler's run: 10c8 measured its worst lateness at 2.5 ms over 9 selects, against
+30.4 ms, the longest of either in that program (programs.rs, `the_t5_task_waits_for_at_most_one_interrupts_off_stretch`).
+[V] What may bite instead is the load check's response bound for a task, which adds every interrupt
+due while it waits: with a select between programs it puts the T5 task over its 10 cs (E1008),
+though T5RUPT, above every interrupt but T6RUPT, waits for one. [V]
 
 ## 4. Tools
 

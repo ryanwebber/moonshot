@@ -121,8 +121,9 @@ pub struct Responses {
     /// Each task's run, then each job's start and wake, for the jobs whose activations have a
     /// bound or that declare a limit.
     pub of: Vec<Response>,
-    /// `TASKNEXT`'s steps, 1 to 4, for each task in `Lir::tasks` order (8.4).
-    pub steps: Vec<u8>,
+    /// `TASKNEXT`'s steps, 1 to 4, for each task in `Lir::tasks` order (8.4): `None` for the T5
+    /// task, which T5RUPT runs without `TASKNEXT`.
+    pub steps: Vec<Option<u8>>,
     /// The hardware alarms' checks (load.md 9).
     pub alarms: super::Alarms,
 }
@@ -270,7 +271,9 @@ impl Check<'_> {
             blocking,
             busy: last_sets,
             of,
-            steps: state.steps.iter().map(|&k| u8::try_from(k).expect("1 to 4")).collect(),
+            steps: (self.lir.tasks.iter().zip(&state.steps))
+                .map(|(t, &k)| (t.timer == Timer::T3).then(|| u8::try_from(k).expect("1 to 4")))
+                .collect(),
             alarms,
         }
     }

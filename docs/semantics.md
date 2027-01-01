@@ -1169,16 +1169,15 @@ counted twice.
 
 [examples/tasks.moon](../examples/tasks.moon) has a periodic and a one-shot task.
 
-**The digital autopilot will be a task too.** The DAP is the LM's attitude control: about ten
+**The digital autopilot is a task too.** The DAP is the LM's attitude control: about ten
 times a second it compares the LM's attitude with the commanded one, fires RCS jets, and trims the
 descent engine's gimbal. Like the rest of the flight software, the program writes it. Luminary
 runs it from its own timer interrupt (T5RUPT) rather than the Waitlist, its T3 timer list, so its
-timing doesn't depend on what else is queued. In Moonshot it's a task like any other, which
-phase 9 gives a `timer:` argument that runs it from T5RUPT instead of the timer list (jobs
-proposal, section 10):
+timing doesn't depend on what else is queued. In Moonshot it's a task like any other, with
+`timer: Timer::T5` to run it from T5RUPT instead of the timer list:
 
 ```moonshot
-task DAP (every: 10cs) {
+task DAP (every: 10cs, timer: Timer::T5) {
     sub run() {
         let c     = $imu::cdus();                               // the gimbal angles, read together
         let error = wrap(attitude_target - [c.x, c.y, c.z]);    // CDU angles wrap; illustrative law
@@ -1188,10 +1187,18 @@ task DAP (every: 10cs) {
 }
 ```
 
-It follows every task rule, and its stores are all or nothing. The runtime only owns the T5RUPT
-dispatch (runtime/adapted/t5disp.agc), which calls it each period and re-establishes it after a
-restart. Guidance commands the DAP through shared data, such as `attitude_target`, which a job
-writes and the DAP reads untorn.
+It follows every task rule, and its stores are all or nothing. `$core::arm` and `$core::disarm`
+arm and disarm it, but no timer entry is linked: while it's armed, every T5RUPT runs it, whatever
+T3 has due, from the next one on (its `at:` doesn't move that). Its `every` is T5's period, at
+most 10 cs, since the Rupt Lock check counts on T5RUPT that often, and a build has one T5 task at
+most (E0924): T5 has one period and one handler. The runtime
+only owns the T5RUPT dispatch (runtime/adapted/t5disp.agc), which sets TIME5 again each time and
+runs the task while its entry is armed. A restart keeps the entry armed and leaves it off the T3
+list, and T5 comes back with the restart, so the task runs again from its next period. For the
+load check it is an interrupt: its run and T5RUPT's are one handler run, under the Rupt Lock, and
+its share comes every period. [examples/dap.moon](../examples/dap.moon) has one. Guidance commands
+the DAP through shared data, such as `attitude_target`, which a job writes and the DAP reads
+untorn.
 
 ### 8.3 Shared data
 
@@ -1656,7 +1663,8 @@ the program to two of them, each an error:
   as T5RUPT comes due, up to 100 ms after the last interrupt, so it must end within 2464 mct (28.9
   ms), with the program's `background`. An interrupt's run must end within 139 ms: T3RUPT's with
   every task and wake that can come due while it runs. A stretch that never ends (a loop with
-  interrupts off) is an error too, and so is an `@asm` that starts a T5 task;
+  interrupts off) is an error too. The T5 task's run, with its T5RUPT's, is one interrupt's run,
+  and must end within 139 ms too;
 - the Night Watchman (E1010), when 640 ms pass without a job reaching a switch point: a yield, a
   sleep or its end. Each job's longest run between them, with the interrupts that come in it
   and the `background`, must end within 639 ms. A loop has a yield, unless it runs after a
@@ -2360,8 +2368,8 @@ Each decision is reflected in the sections given.
    repeat once" class was considered and dropped: restarts can come in bursts, so it would mean
    nothing. A separate `pure` class was dropped too: the optimiser doesn't move reads, so nothing
    needed it.
-3. **The DAP** (8.2). Written by the program, like all flight software: an ordinary task, which phase 9
-   runs from T5RUPT. The runtime owns only the T5RUPT dispatch. Principle 7 draws the line:
+3. **The DAP** (8.2). Written by the program, like all flight software: an ordinary task, with
+   `timer: Timer::T5` to run it from T5RUPT. The runtime owns only the T5RUPT dispatch. Principle 7 draws the line:
    the runtime is the scheduler, restarts, alarms, interpreter, pinball and hardware
    access; everything that flies is the program's.
 4. **Pinball** (9). Pinball's code is Luminary's, with two small changes. The language declares

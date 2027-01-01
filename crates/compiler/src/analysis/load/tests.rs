@@ -122,7 +122,7 @@ fn a_task_s_starts_come_at_its_rate_and_bring_a_wake_each() {
         .find(|s| s.kind == crate::analysis::wcet::SegmentKind::Task(lir.tasks[0].row))
         .unwrap();
     // At the `TASKNEXT` steps its response gives it: one, as it's within its `every`.
-    assert_eq!(c.load().unwrap().responses.steps, [1]);
+    assert_eq!(c.load().unwrap().responses.steps, [Some(1)]);
     let each =
         run.wcet_at(1).get() + timing.at(&i.handler(crate::interface::Rupt::T3).cost).get() + timing.at(&i.per_due().task).get();
     assert!((share(&c, "KICK") - each as f64 * 3.0 / 2560.0 / 20.0).abs() < 1e-9);

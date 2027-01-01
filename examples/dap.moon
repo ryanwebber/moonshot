@@ -1,0 +1,59 @@
+// A T5 task: T5RUPT runs it every 10 cs, beside the T3 timer list, as Luminary's DAP runs.
+//
+// `task NAME (every: 10cs, timer: Timer::T5) { … }` puts a periodic task on T5 instead of the
+// T3 list. It's armed and disarmed like any task, with `$core::arm` and `$core::disarm`, but its
+// run doesn't wait for T3: every T5RUPT, whatever T3 has due, runs it while it's armed. A build
+// has at most one T5 task, and its `every`, which is T5's period, is at most 10 cs (E0924). A restart keeps it armed
+// and T5 comes back with it, so it runs again from its next period.
+//
+// Here `DAP` counts its runs into `cycles`, from when `main` arms it, and disarms itself at 4:
+// `main` waits 60 cs and checks it got there. The load check counts `DAP` as an interrupt: its
+// run and T5RUPT's together must end within the Rupt Lock's 139 ms (E1009), and each 10 cs it
+// takes its WCET from every job, which `moonshot report` shows in the load timing.
+//
+// `moonshot report examples/dap.moon` shows it in the load, as a root of its own, beside the
+// interrupts: T5RUPT's share there is its own, with the task run apart. Its response is its
+// run with T5RUPT's, whatever interrupts come while it waits, within its 10 cs.
+//
+//     Load (worst case, of the CPU):
+//       P00: 25.9% of its load_limit 100%
+//         MAIN        job    1524 mct a start                 0.0%
+//         DSKY        job    4499 mct a second (trusted)      5.3%
+//         DAP         task   365 mct every 10 cs              4.3%
+//         interrupts         T4RUPT, T5RUPT, counters        16.3%
+//         at interrupt level: 20.6%, busy period 2661 mct
+//       responses: blocking 766 mct
+//         DAP   run         2768 mct  within every 10 cs
+//         MAIN  start      10145 mct
+//         MAIN  wake       10568 mct
+//       rupt lock: longest stretch 766 mct of 2464, longest interrupt 842 mct of 11861
+//       night watchman: longest run 6760 mct of 54527 (DSKY)
+//
+// The examples test checks this report is still what the compiler says.
+
+type Count = int in 0 .. 10;
+
+var cycles: Count = 0;      // DAP's
+
+task DAP (every: 10cs, timer: Timer::T5) {
+    sub run() {
+        cycles = saturate((cycles + 1) as Count);
+        if cycles == 4 {
+            $core::disarm(DAP);
+        }
+    }
+}
+
+state main () {
+    $core::arm(DAP, at: $clock::now());
+    goto wait(for: 60cs) then goto check;
+}
+
+state check () {
+    let n = cycles;
+    $tests::set_raw(slot: 0, value: n as int);
+    if n == 4 {
+        goto $tests::pass;
+    }
+    goto $tests::fail(code: 1);
+}

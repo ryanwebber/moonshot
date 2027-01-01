@@ -37,7 +37,7 @@ The source is virtualagc's `Luminary099`, at the commit `scripts/install-agc-too
 
 | File | What it changes |
 |---|---|
-| `adapted/t5disp.agc` | `T5START`/`T5STOP`: a program task on T5RUPT that survives a restart. |
+| `adapted/t5disp.agc` | `T5DISP`: T5RUPT runs the program's T5 task (`T5ROW`) every `T5SET`, while its entry is armed, and on after a restart. |
 | `adapted/latch.agc` | `ENGINEON`/`ENGINOFF` latch the engine discretes, and every restart path re-issues them (`RELATCH`). |
 
 Each file's header says why Luminary's code doesn't do it, and its test in
@@ -73,8 +73,8 @@ has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the
 
 **Erasable memory.** The runtime takes:
 - unswitched erasable from 0 up to `END-UE` (0255 today): the hardware registers, the interrupt
-  temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table, the T5
-  words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
+  temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table,
+  `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
   `EBANK=`;
 - pinball's 62 words, the last of E7 (`PINE7` at 03702): it runs in the DSKY job, and KEYRUPT1
@@ -166,7 +166,7 @@ between its own banks the compiler uses a far transfer (section 2). yaYUL accept
 without a word: it lands at the same address in the caller's bank.
 
 **Interrupts.** A routine either needs `INHINT` and leaves it (`SAVE`, `OWNWORD`, `ABTSTAGE`,
-`ENGINEON`, `T5START`), doesn't care (`CLOCKNOW`, `T5STOP`), or returns with interrupts enabled
+`ENGINEON`), doesn't care (`CLOCKNOW`), or returns with interrupts enabled
 (`ALARM`, `SLEEPJOB`, `CHKFAIL`). Inside an interrupt none of this matters: the hardware holds off
 interrupts until `RESUME` whatever `RELINT` does.
 
@@ -195,9 +195,14 @@ the middle of a `BANKCALL`, whose return is in `BUF2`, and the routine is called
 `SWCALL`, which uses `BUF2` too. `SAVE` keeps the job's `BUF2` across the routine (in `SAVBUF`),
 so the job doesn't return into `SAVE`.
 
-**T5RUPT.** A program task on T5RUPT is started with `T5START` (A holds the period as a TIME5
-setting, 40000 minus centiseconds, and a `2CADR` of the task follows) and stopped with `T5STOP`.
-The task runs in the interrupt, with its 2CADR's BBANK, and ends with `TCF RESUME`.
+**T5RUPT.** The program's T5 task, if it has one, is a row of `TASKTAB` like any task's, named by
+`T5ROW` in the program's tables (0 for none), and `T5SET` is what `T5DISP` sets TIME5 to as each
+T5RUPT starts: 40000 octal minus the task's `every` in centiseconds, or 10 cs with none. `TASKARM`
+and `TASKDSRM` arm and disarm its entry as any task's, but `TMRLNK5`, which `TASKSET` and the
+restart's relinking call, leaves an entry armed `-T5ROW` off the T3 list. Each T5RUPT runs the task
+through `T3TASK` while the entry is armed, in the interrupt, and its end save goes to
+`T5OVER` (`$runtime::end_t5_task`), which puts the job's banks back and ends with `TCF RESUME`.
+`T5DISP` skips it in the restart window, while `T3SEEN` is +0.
 
 **Outputs.** `ENGINEON` and `ENGINOFF` set the engine discretes and their latch, `ENGONFLG`,
 together. Every restart re-issues the latch.
@@ -283,8 +288,7 @@ back to the caller.
 not the runtime, and get entries all the same.
 
 Types the language doesn't have are the interface's own: `Cadr` (a save routine), `Double`. The
-`Task` of the dormant `$runtime::t5_start` is a T5RUPT task's `2CADR`, not the language's `Task`,
-until phase 9 gives a task a `timer:`. The compiler reads the file with a parser of its own
+compiler reads the file with a parser of its own
 (crates/compiler/src/interface.rs), since programs can't write `extern`; the overlay verifier, the
 instruction graph, `$clock::now` and the timing analysis (`analysis::wcet`, which takes each cost at
 the program's jobs, tasks and timers) go through it.
@@ -326,7 +330,7 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   Under `OnError::Restart` a failed check records its code and restarts as Luminary's `BAILOUT`
   does, but through `RSTCHK`, which keeps `RUNROOT`: the restart counts against the job, so a check
   that fails every time ends the job with 1110 instead of restarting the computer for ever.
-- **No DAP.** `DAPIDLER` is an idler, and T5RUPT dispatches to the program's task
+- **No DAP.** `DAPIDLER` is an idler, and T5RUPT dispatches to the program's T5 task
   (`adapted/t5disp.agc`). T4RUPT keeps its clock and Luminary's `DSPOUT`; its PROCEED watch and
   its RCS, radar, IMU and DAP monitors (`T4JUMP`) are cut.
 - **The display and pinball.** `DSPOUT` sends `DSPTAB` to the DSKY on channel 10 as
@@ -541,8 +545,8 @@ tasks armed, a GOJAM to dispatch is about 1440 MCT, 17 ms, and a task due in tha
 late.
 
 **Not yet.** The idle loop ends the run at `EXIT` when no job is ready and the timer list is
-empty, without looking at the T5RUPT task (`T5PROG`): nothing arms one until the DAP does, in
-phase 9, which must add it to the test. Escalation counts only GOJAMs and failed checks under
+empty, without looking at the T5 task's entry: a program whose T5 task is still armed when
+everything else has ended ends there all the same. Escalation counts only GOJAMs and failed checks under
 `Restart`; a software restart (`ENEMA`) counts nothing.
 
 ### Memory
@@ -556,8 +560,8 @@ words are the program's (section 3).
 ## 8. Tests
 
 `tests/runtime/` holds one assembly program per test, each on the scheduler with a job table of
-its own. `crates/harness/tests/runtime.rs` runs the runtime's own: the T5RUPT task across a
-restart, the engine latch across a software restart, failed checks under `Abort` and `Continue`, a label
+its own. `crates/harness/tests/runtime.rs` runs the runtime's own: the T5 task across a
+restart and in a superbank, the engine latch across a software restart, failed checks under `Abort` and `Continue`, a label
 the runtime defines failing to assemble in a program, and the interface check.
 
 The scheduler's programs are `tests/runtime/jobs-*.agc`, run by

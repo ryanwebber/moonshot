@@ -134,7 +134,7 @@ impl LoadSection {
                 },
                 over: matches!(r.bound, Bound::Over(_)),
                 limit: r.limit.map(|l| format!("{} {} cs", l.name(), l.cs())),
-                steps: (r.root >= nj).then(|| load.responses.steps[r.root - nj]),
+                steps: (r.root >= nj).then(|| load.responses.steps[r.root - nj]).flatten(),
             })
             .collect();
         let alarms = &load.responses.alarms;

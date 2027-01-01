@@ -195,7 +195,7 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
     let responses = c.responses(interface, &sets);
     let nj = lir.jobs.len();
     for t in 0..lir.tasks.len() {
-        loads[nj + t] = c.task(t, interface, u64::from(responses.steps[t]));
+        loads[nj + t] = c.task(t, interface, responses.steps[t].map_or(1, u64::from));
     }
     let programs = c.programs(&loads, interrupts);
     c.misses(&responses);

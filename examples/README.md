@@ -59,6 +59,9 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   with `$core::arm` that counts into a module-level `var` and disarms itself, a one-shot one
   scheduled with `$task::schedule_at` that stores an `Option`, the order they run in, the two
   words a task's `var` can be, a `@budget` on a run, and the tasks' part of erasable.
+- [dap.moon](dap.moon): a T5 task, which T5RUPT runs every 10 cs beside the T3 timer list, as
+  Luminary's DAP runs: armed with `$core::arm`, counting its runs and disarming itself, and
+  what the load check counts for it.
 - [programs.moon](programs.moon): programs, which jobs run together: P63 and P64 with a select
   between them, the engine as an output with one writer in each, and an abort into a `SAFE`
   program whose job shuts the engine down and selects `P00`; jobs of programs that never run

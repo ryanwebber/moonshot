@@ -934,6 +934,64 @@ fn a_run_s_responses_are_within_their_bounds() {
     }
 }
 
+/// How late T5RUPT runs the T5 task while MAIN selects (docs/nassp.md section 3, Known costs):
+/// t5_select_late.moon's DAP runs every 10 cs while MAIN selects between P1 and P2, with two
+/// jobs asleep and two T3 tasks armed. T5DISP sets TIME5 again as it starts, so a run's gap from
+/// the one before, less the 10 cs, is how late that T5RUPT was taken (give or take TIME5's 10 ms
+/// tick). T5RUPT is above every other interrupt the AGC takes, so it waits for at most one
+/// stretch with interrupts off: the longest of the job code's and of the other handlers' runs.
+/// (The load check's response bound for a task sums every interrupt due in the window instead,
+/// which over-counts a T5 task: that program gets E1008.)
+#[test]
+fn the_t5_task_waits_for_at_most_one_interrupts_off_stretch() {
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "t5_select_late";
+    let relative = "tests/programs/t5_select_late.moon";
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let compilation = moonshot::compile_source(relative, &source, header_options(relative, &source));
+    let responses = &compilation.load().expect("the load check ran").responses;
+    let handler = responses.alarms.handler.expect("the handlers' runs have a bound");
+    let bound = responses.blocking.max(handler).div_ceil(3);
+    let point = compilation
+        .restart_points()
+        .iter()
+        .find(|point| point.name == "DAP.run.entry");
+    let entry = point.expect("DAP's run has an entry").labels[0].clone();
+    let dir = WorkDir::new(name).unwrap();
+    let script = Script::to_exit().point(&entry).point("SELECTP");
+    let observation = run_timed(&toolchain, &compilation, &dir, name, script).unwrap_or_else(|e| panic!("{e}"));
+    assert!(observation.exit.is_some(), "never reached EXIT:\n{}", observation.transcript);
+    let at = |label: &str| -> Vec<u64> {
+        observation
+            .hits
+            .iter()
+            .filter(|h| h.label == label)
+            .map(|h| h.cycle)
+            .collect()
+    };
+    let (runs, selects) = (at(&entry), at("SELECTP"));
+    assert!(selects.len() >= 9, "{} selects", selects.len());
+    let period = harness::oracle::cycles(0.1);
+    let late: Vec<(u64, bool)> = runs
+        .windows(2)
+        .map(|w| {
+            let select = selects.iter().any(|&s| w[0] < s && s < w[1]);
+            ((w[1] - w[0]).saturating_sub(period), select)
+        })
+        .collect();
+    let worst = late.iter().map(|l| l.0).max().expect("DAP ran twice");
+    let worst_select = late.iter().filter(|l| l.1).map(|l| l.0).max().unwrap_or(0);
+    eprintln!(
+        "{} runs, {} selects: worst lateness {worst} mct, {worst_select} mct with a select between, against the longest stretch, {bound}",
+        runs.len(),
+        selects.len()
+    );
+    assert!(
+        worst <= bound,
+        "a T5 run {worst} mct late, over the longest interrupts-off stretch, {bound}: {late:?}"
+    );
+}
+
 /// For code with no branches or calls (so `wrap`, which has no check) but the yield at entry, the LIR's static cost
 /// (each instruction once, as the `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
 /// against yaAGC: from `main`'s entry to `ENDOFJOB`, where its `done` goes, is `main`.
