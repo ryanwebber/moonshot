@@ -496,7 +496,7 @@ impl Lir {
                 } => Some(*t),
                 _ => None,
             })
-            .filter(|&t| self.instances[t].kind == BodyKind::Sub)
+            .filter(|&t| self.instances.get(t).is_some_and(|b| b.kind == BodyKind::Sub))
             .collect()
     }
 
@@ -1384,6 +1384,7 @@ impl Lir {
                 }
             }
         }
+        let runs_in = self.runs_in();
         for (whose, body) in self.instances.iter_enumerated() {
             let items = &body.items[..];
             for (i, item) in items.iter().enumerate() {
@@ -1482,11 +1483,12 @@ impl Lir {
                             errors.push(fail(format!("`{op} {operand}`, another context's requests")));
                         }
                         // A `var` changes only at its writer's saves, from the working copy only
-                        // its writers' contexts have.
+                        // its writers' contexts have: for a shared sub, every job that calls it.
                         let writes = |g: &GlobalId| {
-                            self.globals
-                                .get(*g)
-                                .is_some_and(|g| g.writers.iter().any(|w| w.context() == body.context))
+                            self.globals.get(*g).is_some_and(|g| {
+                                !runs_in[whose].is_empty()
+                                    && runs_in[whose].iter().all(|&c| g.writers.iter().any(|w| w.context() == c))
+                            })
                         };
                         if let Operand::WorkingCopy { global, .. } = operand
                             && !writes(global)
@@ -1617,7 +1619,13 @@ impl Lir {
                 ));
             }
             // A shared sub holds its words only during a call: a yield would let another job in.
-            if body.context == Context::Shared && yields {
+            // `ENDOFJOB` isn't one: the job that called it never comes back to them (a trap's end
+            // under `--verify-analyses`, lower.rs `end_root`).
+            let lets_another_in = body.items.iter().any(|item| {
+                matches!(item, Item::Insn { operand: Operand::Runtime(s), .. }
+                    if matches!(s, Symbol::Chang1 | Symbol::Newjob | Symbol::Sleepjob | Symbol::Jobsleep | Symbol::Intpret))
+            });
+            if body.context == Context::Shared && lets_another_in {
                 errors.push(fail("a shared sub yields"));
             }
             for l in &body.loops {

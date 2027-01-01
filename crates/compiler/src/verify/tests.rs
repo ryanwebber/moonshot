@@ -1358,6 +1358,30 @@ fn lir_a_shared_sub_names_only_shared_words() {
     });
 }
 
+/// Makes TWICE, which MAIN calls, a shared sub that reads the working copy of a `var` `writer`
+/// stores to.
+fn shared_reads_copy(l: &mut Lir, writer: lir::Writer) {
+    let g = add_lir_global(l, Some(writer));
+    l.instances[InstanceId::new(TWICE)].context = lir::Context::Shared;
+    let span = l.instances[InstanceId::new(TWICE)].span;
+    let op = agc::Op::Ca;
+    let operand = Operand::WorkingCopy { global: g, word: 0 };
+    items(l, TWICE).insert(1, Item::Insn { op, operand, span });
+}
+
+#[test]
+fn lir_a_shared_sub_uses_a_working_copy_only_if_each_caller_writes_it() {
+    // Every job that calls it writes the var: their copy is its own (10e8's p66 valves()).
+    let mut lir = compiled().lir.unwrap();
+    shared_reads_copy(&mut lir, lir::Writer::Job(Row::MAIN));
+    // (The fixture's TWICE names MAIN's own words, which a shared sub can't: only the copy matters.)
+    assert!(!lir.verify().iter().any(|e| e.what.contains("working copy")));
+    // MAIN calls it, and only DSKY writes the var.
+    lir_breaks(Some(TWICE), "+0`, another context's working copy", |l| {
+        shared_reads_copy(l, lir::Writer::Job(Row::DSKY));
+    });
+}
+
 #[test]
 fn lir_a_shared_sub_never_yields() {
     lir_breaks(Some(TWICE), "a shared sub yields", |l| {
@@ -1373,6 +1397,24 @@ fn lir_a_shared_sub_never_yields() {
             },
         );
     });
+}
+
+#[test]
+fn lir_a_shared_sub_may_end_its_job() {
+    // A trap's end under --verify-analyses: the job never comes back to the sub's words.
+    let mut lir = compiled().lir.unwrap();
+    lir.instances[InstanceId::new(TWICE)].context = lir::Context::Shared;
+    let span = lir.instances[InstanceId::new(TWICE)].span;
+    let end = Operand::Runtime(agc::runtime::Symbol::Endofjob);
+    items(&mut lir, TWICE).insert(
+        1,
+        Item::Insn {
+            op: agc::Op::Tcf,
+            operand: end,
+            span,
+        },
+    );
+    assert!(!lir.verify().iter().any(|e| e.what.contains("yields")));
 }
 
 #[test]
