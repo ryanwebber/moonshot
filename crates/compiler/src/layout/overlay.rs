@@ -260,7 +260,8 @@ impl Frames {
 /// The items from the first use to the last of each local and temporary of a sub whose code
 /// jumps only forward (rule 1b): every path from a write to a read stays between the two, so no
 /// value of the slot lives outside them. A part another body's code names (a slot a callee reads
-/// by reference) gets no span, nor does any of a sub with a loop.
+/// by reference) gets no span, nor does any of a sub with a loop. The poison's writes at the entry
+/// (`LirBody::poisoned`) aren't uses: they go where the words hold nothing yet.
 fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> HashMap<(InstanceId, FrameSlot), (usize, usize)> {
     let mut spans = HashMap::new();
     for (id, body) in lir.instances.iter_enumerated() {
@@ -289,6 +290,9 @@ fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> Has
         }
         let mut of: HashMap<FrameSlot, (usize, usize)> = HashMap::new();
         for (i, item) in body.items.iter().enumerate() {
+            if body.poisoned.contains(&i) {
+                continue;
+            }
             let operands: Vec<&Operand> = match item {
                 Item::Insn { operand, .. } => vec![operand],
                 Item::Interp(region) => region.ops.iter().filter_map(|op| op.operand()).collect(),

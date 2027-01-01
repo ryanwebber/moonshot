@@ -77,7 +77,7 @@ pub fn lower(
     let Analyses { facts, roots, yields } = analyses;
     let copies = match mutation {
         Some(Mutation::StoreInPlace) => Copies::none(),
-        None => Copies::find(mir),
+        Some(Mutation::ReadBeforeWrite(_)) | None => Copies::find(mir),
     };
     let mut pool = Pool::default();
     let shared = shared_subs(mir, types, facts, (roots, yields, &copies, mutation), verify, &pool);
@@ -201,7 +201,7 @@ pub fn lower(
                 .collect(),
         })
         .collect();
-    let instances = instance_of
+    let mut instances: IndexVec<InstanceId, LirBody> = instance_of
         .0
         .iter()
         .enumerate()
@@ -231,9 +231,13 @@ pub fn lower(
                     })
                     .collect(),
                 span: body.span,
+                poisoned: 0..0,
             }
         })
         .collect();
+    if let Some(Mutation::ReadBeforeWrite(sub)) = mutation {
+        read_before_write(&mut instances, sub, interner);
+    }
     Ok(Lir {
         instances,
         jobs,
@@ -811,6 +815,27 @@ pub enum Mutation {
     /// the save ([`Copies::none`]): a restart between the store and the save keeps what it
     /// should drop. The LIR verifier lets the stores through.
     StoreInPlace,
+    /// The named sub's first store to a local is dropped, so the local is read before it is
+    /// written: it reads what its words held, which, where another call's frame shares them, is
+    /// what that call left. The overlay verifier refuses it; a poisoned run reads poison.
+    ReadBeforeWrite(&'static str),
+}
+
+/// [`Mutation::ReadBeforeWrite`]'s change: drops `sub`'s first `TS` of one of its locals.
+fn read_before_write(instances: &mut IndexVec<InstanceId, LirBody>, sub: &str, interner: &Interner) {
+    for id in instances.ids() {
+        let body = &mut instances[id];
+        if body.kind != BodyKind::Sub || interner.get(body.name) != sub {
+            continue;
+        }
+        let frame = &body.frame;
+        let store = body.items.iter().position(|item| {
+            matches!(item, Item::Insn { op: Op::Ts, operand: Operand::Slot(at), .. }
+                if at.instance == id
+                    && matches!(at.slot, FrameSlot::Mir(s) if matches!(frame.slots[s].what, SlotUse::Local(_))))
+        });
+        body.items.remove(store.expect("a store to a local"));
+    }
 }
 
 /// Each root's row, the value of its name: a job's in the job table, a task's in the task table.

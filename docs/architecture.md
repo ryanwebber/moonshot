@@ -652,7 +652,7 @@ removes something or claims something has a dynamic counterpart that the test su
 | range analysis removed a check | **verification mode** (`--verify-analyses`): removed checks are compiled as traps that raise a distinctive alarm. Every test runs in this mode too; a trap firing is a compiler bug. |
 | WCET bound | every program test's run logs yaAGC's arrivals at the build's marks; a step between marks, a segment or a yield over its bound fails the test (testing.md) |
 | one writer, contexts | in verification mode, writes to shared data and outputs go through a tagged path that records the context; the harness checks the log against the writer table |
-| overlay is safe | the overlay verifier proves it in every build; tests also run poisoned (`--poison`): each body's entry writes a poison value over the workspace words not live there, so a word wrongly shared reads as poison |
+| overlay is safe | the overlay verifier proves it in every build; tests also run poisoned (`--poison`): each body's entry writes a poison value over its workspace words that hold no input, so a word wrongly shared, or read before it is written, reads as poison |
 | a save is atomic | the restart sweep (section 11) |
 | a runtime cost declaration | measured on yaAGC by a harness test |
 
@@ -671,8 +671,11 @@ build, release too, after the workspaces get their offsets in `FRAMES`: it works
 final LIR alone which workspace words are live where, counting what a restart, a save routine or
 a yield reads, and refuses two words at one offset that are live at once, or in different
 contexts. `Options::poison` (`--poison`) writes `52525` at each body's entry over each word of its
-workspace not live there; it runs before placement, which counts its code, so it can move the
-overlay: where it does, the programs test runs, and sweeps, the unpoisoned build as well. The programs test runs
+workspace that holds no input: a sub's parameters, or what is live at a state's entry. The
+allocator doesn't count those writes, so the overlay shares words as in the flight build. Poison
+runs before placement, which counts its code, so a call can be far in one build and near in the
+other, which changes its return address's size and can move the overlay: where it does, the
+programs test runs, and sweeps, the unpoisoned build as well. The programs test runs
 every program poisoned, and its restart sweeps too; under `MOONSHOT_SWEEP=full` it also runs every
 program unpoisoned.
 

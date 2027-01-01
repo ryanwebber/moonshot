@@ -587,6 +587,13 @@ with tests of their own.
 every run and sweep. It poisons every word of a workspace not live at the body's entry, shared or
 not, which costs two instructions a word: the differential test sizes its programs poisoned.
 
+*As built (10c17):* the allocator doesn't count the poison's writes as uses (`LirBody::poisoned`),
+so a poisoned build shares the words a flight build shares; before, a sub's locals could no longer
+share with each other, and servicer.moon needed 576 words poisoned against 544. A sub's poison
+covers every word but its parameters, live at its entry or not: a local read before it is written
+reads poison, not what the call before it left in the words it shares
+(`lower::Mutation::ReadBeforeWrite`, tests/programs/overlay_sibling_frames.moon).
+
 *As built (4m-2, 4m-3):* `Options::mutation` (`layout::overlay::Mutation`) has nine mutations:
 `ParamToTemporary`, `SaveInputToTarget`, `CaptureToSub`, `TaskOverJob`, `JobOverJob` (two jobs in
 programs share words as if no program listed both, rule 5), `YieldLiveOverJob` (every job part

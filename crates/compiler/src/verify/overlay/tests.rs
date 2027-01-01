@@ -654,3 +654,42 @@ fn an_interpretive_op_reads_every_word_at_its_address() {
     frames.workspaces[f].move_part(FrameSlot::Scratch, to);
     assert_refused(check(c.lir().unwrap(), &frames), "i0.s3+12");
 }
+
+/// Poison doesn't count as a use of the words it writes, so the poisoned build shares the words
+/// the flight build shares: `first`'s `a` and its temporary one word (rule 1b), and `second`'s
+/// frame `first`'s words.
+#[test]
+fn poison_keeps_the_flight_build_s_overlay() {
+    const SIBLINGS: &str = "
+sub first(n: int) -> int {
+    let a = n + 1;
+    return a + a;
+}
+
+sub second(n: int) -> int {
+    let b = n + 1;
+    return b;
+}
+
+state main () {
+    let x = first(n: 4);
+    let y = second(n: 4);
+    $tests::exit_with(value: x + y);
+    done;
+}
+";
+    let flight = compiled(SIBLINGS);
+    let c = compiled_with(
+        SIBLINGS,
+        Options {
+            poison: true,
+            ..Options::default()
+        },
+    );
+    assert_eq!(c.frames(), flight.frames());
+    let frames = c.frames().unwrap();
+    let at = |name: &str, slot| frames.workspaces[instance(&c, name)].offset(slot);
+    assert_eq!(at("first", self::slot(1)), at("first", self::slot(2)));
+    assert_eq!(at("first", self::slot(1)), at("second", self::slot(1)));
+    assert_eq!(poisoned(&c, "first"), ["i0.rv", "i0.s1", "i0.s2"]);
+}

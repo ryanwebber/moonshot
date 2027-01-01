@@ -223,6 +223,7 @@ pub fn check_split_program(
     // program runs unpoisoned too, so that the layout that ships is run. Under
     // `MOONSHOT_SWEEP=full` it always does.
     let poisoned = compile(moonshot::Options { poison: true, ..options });
+    poisoned_as_flown(&compilation, &poisoned).map_err(|e| format!("{relative}: {e}"))?;
     if poisoned.frames() != compilation.frames() || std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full") {
         run_checked("-unpoisoned", &compilation, &script, &|o| plan.check_run(o))?;
     }
@@ -296,4 +297,34 @@ fn coverage(name: &str, json: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir)
         .and_then(|()| std::fs::write(dir.join(format!("{name}.json")), json))
         .map_err(|e| format!("writing timing coverage to {}: {e}", dir.display()))
+}
+
+/// The poisoned build lays the overlay out as the flight build does (memory.md 5): poison goes
+/// only where the words hold nothing yet, and the allocator doesn't count it. Its code can move
+/// the banks so that a sub's calls are far in one build and near in the other, which gives its
+/// return address a word more or less; that alone may move the words, by at most a word a sub.
+fn poisoned_as_flown(flight: &Compilation, poisoned: &Compilation) -> Result<(), String> {
+    let (Some(flown), Some(frames)) = (flight.frames(), poisoned.frames()) else {
+        return Ok(());
+    };
+    if flown == frames {
+        return Ok(());
+    }
+    let ret = |c: &Compilation| -> Vec<u8> {
+        let lir = c.lir().expect("laid out");
+        lir.instances
+            .iter()
+            .map(|body| body.frame.header.map_or(0, |h| h.ret_address_words()))
+            .collect()
+    };
+    let moved = ret(flight).iter().zip(ret(poisoned)).filter(|&(a, b)| *a != b).count();
+    let words = |f: &compiler::layout::Frames| f.words + f.switched.values().sum::<u32>();
+    if moved == 0 || words(frames).abs_diff(words(flown)) > u32::try_from(moved).unwrap() {
+        return Err(format!(
+            "poison laid the overlay out another way: {} words of workspaces, {} in the flight build, with {moved} return addresses of another size",
+            words(frames),
+            words(flown)
+        ));
+    }
+    Ok(())
 }

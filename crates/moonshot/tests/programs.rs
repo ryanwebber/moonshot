@@ -360,9 +360,9 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &[&str]) -> bool {
 /// word `mix` keeps its return address in, and MAIN hangs instead of failing.
 #[test]
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
-    // Poison lays it out another way, so the unpoisoned run comes first: SAMPLE's temporaries and
-    // MAIN's share words, MAIN's writes overflow SAMPLE's sums (alarm 3001), and its count never
-    // gets to the 12 that `check` waits for, or a sum reads -1 where 0 is expected. Where the restarts land moves with every cycle the
+    // SAMPLE's temporaries and MAIN's share words: MAIN's writes overflow SAMPLE's sums (alarm
+    // 3001), and its count never gets to the 12 that `check` waits for, or a sum reads what
+    // SAMPLE's temporaries left (-1 or 8 where 0 is expected). Where the restarts land moves with every cycle the
     // interrupts and the restart path take, and some timings leave MAIN short of EXIT instead, or
     // have every `mix` read its clobbered sum as no sample taken, so `spin` fails with code 1.
     overlay_case_fails(
@@ -371,6 +371,7 @@ fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
         &[
             "TESTW1 = 0 (octal 00000), expected 12",
             "TESTW0 = -1 (octal 77776), expected 0",
+            "TESTW0 = 8 (octal 00010), expected 0",
             "didn't reach EXIT",
             "goto $tests::fail(code: 1)",
         ],
@@ -1781,4 +1782,40 @@ fn exact(value: f64, bits: u32, max: i64) -> String {
     } else {
         format!("{sign}{whole}.{fraction}")
     }
+}
+
+/// Poison goes at each frame's entry (memory.md 5), so a sub that reads a local before writing it
+/// reads poison, not what the call before it left in the words it shares. In
+/// overlay_sibling_frames, `second`'s frame takes `first`'s words; under
+/// [`ReadBeforeWrite`](compiler::lower::Mutation::ReadBeforeWrite) it reads `b` before writing it.
+/// The overlay verifier refuses that; unpoisoned, `b` reads `first`'s `a`, the same 5, and the run
+/// passes; poisoned, laid out as the flight build is, it reads poison and fails.
+#[test]
+fn a_frame_read_before_it_is_written_reads_poison() {
+    let relative = "tests/programs/overlay_sibling_frames.moon";
+    let path = Path::new(REPO_ROOT).join(relative);
+    let source = std::fs::read_to_string(&path).unwrap();
+    let build = |poison| {
+        let options = moonshot::Options {
+            lower_mutation: Some(compiler::lower::Mutation::ReadBeforeWrite("second")),
+            poison,
+            ..moonshot::Options::default()
+        };
+        moonshot::compile_source(relative, &source, options)
+    };
+    let (flight, poisoned) = (build(false), build(true));
+    assert!(
+        !flight.overlay_errors().is_empty(),
+        "the overlay verifier let the read through"
+    );
+    assert_eq!(poisoned.frames(), flight.frames(), "poison laid the overlay out another way");
+    let Some(toolchain) = locate_toolchain() else { return };
+    let plan = TestPlan::parse(&path, &source).unwrap();
+    let dir = WorkDir::new("read-before-write").unwrap();
+    let run = |c: &moonshot::Compilation, name: &str| {
+        run_timed(&toolchain, c, &dir, name, plan.script().unwrap()).and_then(|o| plan.check_run(&o))
+    };
+    run(&flight, "unpoisoned").unwrap_or_else(|e| panic!("unpoisoned, it should read `first`'s 5: {e}"));
+    let failed = run(&poisoned, "poisoned").expect_err("poisoned, it read something other than poison");
+    assert!(failed.contains("ASSRTVAL"), "it failed another way: {failed}");
 }

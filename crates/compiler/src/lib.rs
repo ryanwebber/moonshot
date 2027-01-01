@@ -100,8 +100,9 @@ pub struct Options {
     /// For tests: every program then runs with jobs in switched banks.
     pub spread_ebanks: bool,
     /// Poisons the workspaces (`verify::overlay::poison`): each body's entry writes a poison
-    /// value over the words of its workspace that aren't live there. For tests: a broken overlay
-    /// then reads poison at once. The test suite runs every program this way.
+    /// value over the words of its workspace that hold no input, and the overlay is laid out as
+    /// without it. For tests: a broken overlay, or a word read before it is written, then reads
+    /// poison at once. The test suite runs every program this way.
     pub poison: bool,
     /// Breaks one rule of the overlay on purpose, and makes the overlay verifier's errors
     /// [`Compilation::overlay_errors`] instead of a panic. For the tests that show a broken
@@ -172,6 +173,12 @@ impl Options {
         return self.mutation;
         #[cfg(not(any(test, feature = "mutation")))]
         None
+    }
+
+    /// Whether a mutation breaks what the overlay verifier checks, so that its errors are
+    /// collected, not a compiler bug.
+    fn overlay_broken(&self) -> bool {
+        self.mutation().is_some() || matches!(self.lower_mutation(), Some(lower::Mutation::ReadBeforeWrite(_)))
     }
 }
 
@@ -779,7 +786,7 @@ fn run(c: &mut Compilation, entry: FileId, test: Option<FileId>, options: Option
     // A failure in code an `@asm` is in is the `@asm`'s (E0307); any other is a compiler bug.
     if let Err(errors) = verify::overlay::check(&lir, &frames) {
         let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        if options.mutation().is_none() {
+        if !options.overlay_broken() {
             let Some(blamed) = asm_blamed(mir, &lir, &errors) else {
                 panic!("compiler bug: the overlay is wrong:\n  {}", list.join("\n  "));
             };

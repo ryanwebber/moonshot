@@ -676,6 +676,10 @@ pub struct LirBody {
     /// The bound of each loop in the code.
     pub loops: Vec<LoopBound>,
     pub span: Span,
+    /// The items `--poison`'s code is (`verify::overlay::poison`), right past the prologue: writes
+    /// of poison, which the allocator doesn't count as uses, so a poisoned build shares words as
+    /// the flight build does. Empty unless poisoned.
+    pub poisoned: std::ops::Range<usize>,
 }
 
 /// A loop's bound, carried from MIR (`mir::LoopBound`): at most `back_edges` jumps back to `head`

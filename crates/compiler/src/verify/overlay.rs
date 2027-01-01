@@ -45,7 +45,7 @@ use crate::{
     interface::{Behaviour, Reg, interface},
     layout::{Frames, frame_parts, overlay::crosses, pool_label_of},
     lir::{
-        Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef,
+        Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Row, SlotRef, SlotUse,
         flow::{self, Edge, NodeId, entry_of},
     },
     mir::BodyKind,
@@ -177,10 +177,15 @@ const _: () = assert!(crate::lir::REQUEST_BITS < 15);
 pub const POISON: u16 = 0o52525;
 
 /// Poisons the workspaces, for tests (memory.md 5): each body's entry (past a sub's prologue)
-/// writes [`POISON`] over each word of its frame that isn't live there, so that a word another
-/// owner sharing it still needed reads as poison at once. It runs before the banks are placed,
-/// which its code counts towards. A program the overlay verifier can't follow is left as it is:
-/// [`check`] reports it.
+/// writes [`POISON`] over each word of its frame that holds no input, so that a word read before
+/// this body writes it reads as poison at once, not as what another owner sharing it left there.
+/// A sub's inputs are its parameters; a state's, what is live at its entry (its parameters, and
+/// what a restart there may read). Any other word live at a sub's entry is read before it is
+/// written, and is poisoned too. The allocator doesn't count the poison as uses of the words
+/// ([`LirBody::poisoned`](crate::lir::LirBody::poisoned)), so a poisoned build shares words as
+/// the flight build does: the poison goes only where the words hold nothing yet. It runs before
+/// the banks are placed, which its code counts towards. A program the overlay verifier can't
+/// follow is left as it is: [`check`] reports it.
 pub fn poison(lir: &mut Lir) {
     let frames = Frames::sequential(lir);
     let owners = Owners::new(lir, &frames);
@@ -213,14 +218,16 @@ pub fn poison(lir: &mut Lir) {
         let body = &mut lir.instances[id];
         let span = body.span;
         let mut code = Vec::new();
-        for (slot, words) in frame_parts(&body.frame).filter(|&(slot, _)| slot != FrameSlot::ReturnAddress) {
+        let param = |slot| matches!(slot, FrameSlot::Mir(s) if matches!(body.frame.slots[s].what, SlotUse::Param(_)));
+        for (part, words) in frame_parts(&body.frame).filter(|&(slot, _)| slot != FrameSlot::ReturnAddress) {
             for word in 0..words {
                 let slot = SlotRef {
                     instance: id,
-                    slot,
+                    slot: part,
                     word,
                 };
-                if owners.of_slot(slot, 0).is_some_and(|o| !live.has(o)) {
+                let input = |o| live.has(o) && (body.kind != BodyKind::Sub || param(part));
+                if owners.of_slot(slot, 0).is_some_and(|o| !input(o)) {
                     code.push(Item::Insn {
                         op: Op::Caf,
                         operand: Operand::Const(poison),
@@ -235,6 +242,7 @@ pub fn poison(lir: &mut Lir) {
             }
         }
         let at = at(body);
+        body.poisoned = at..at + code.len();
         body.items.splice(at..at, code);
     }
 }

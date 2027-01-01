@@ -44,7 +44,7 @@ bank in one, the next bank in turn: for testing switched erasable.
 --verify-analyses (build, run, report) compiles the checks range analysis removed anyway, and the
 branches it decided, raising alarm 03077 if the analysis was wrong: a compiler bug.
 --poison (build, run, report) writes 52525 at each state's, sub's and run's entry over the words of its
-workspace that aren't live there: for testing the overlay.
+workspace that hold no input: for testing the overlay, which it lays out as the flight build does.
 
 Options for run:
   --print SYMBOL     Print an erasable symbol's value at EXIT (repeatable; default ASSRTVAL, if it has one)
