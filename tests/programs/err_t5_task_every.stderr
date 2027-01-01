@@ -1,0 +1,11 @@
+error[E0924]: `SLOW` is on T5 every 20cs, over T5's 10cs
+ --> tests/programs/err_t5_task_every.moon:4:19
+  |
+4 | task SLOW (every: 20cs, timer: Timer::T5) {
+  |                   ^^^^ too long for T5
+  |                                --------- on T5
+  |
+  = note: T5RUPT comes at least every 100 ms, which the Rupt Lock check counts on
+  = help: put it on `Timer::T3`, or shorten its `every`
+
+error: could not compile: 1 error

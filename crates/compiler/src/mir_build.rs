@@ -79,6 +79,7 @@ pub fn build(hir: &Hir, returns: &Returns, types: &Types, interner: &mut Interne
             name: task.name,
             every: task.every(),
             on_error: task.on_error(),
+            timer: task.timer(),
             run: body_of[task.run],
         })
         .collect();

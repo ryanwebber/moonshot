@@ -31,14 +31,14 @@
 //         examples/erasable_banks.moon:60:9 in TRACKER.start, reads `log` in place
 //         examples/erasable_banks.moon:75:9 in RECORDER.start, reads `log` in place
 //         examples/erasable_banks.moon:90:9 in SURVEYOR.start, reads `log` in place
-//     Erasable: 543 of 592 words, 920 before overlay (−15%): 491 in workspaces, 49 for the scheduler, 0 for vars and their working copies, 3 for tests
+//     Erasable: 543 of 595 words, 920 before overlay (−15%): 491 in workspaces, 49 for the scheduler, 0 for vars and their working copies, 3 for tests
 //     Switched erasable, for jobs' workspaces: E3 240 of 255 words
 //       MAIN: 10 words: 0 in workspaces, 10 for the scheduler, 0 for working copies
 //       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
 //       TRACKER: 249 words: 240 in workspaces in E3 (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       RECORDER: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
 //       SURVEYOR: 249 words: 240 in workspaces (states 240 of 280), 9 for the scheduler, 0 for working copies
-//     Fixed: 1766 of 27965 words of code, in 2 banks (05 758, 06 1008); 41 in bank 03 for the tables (115 left), 38 in bank 02 (19 left)
+//     Fixed: 1766 of 27972 words of code, in 2 banks (05 758, 06 1008); 43 in bank 03 for the tables (95 left), 38 in bank 02 (25 left)
 //       bank 05: 758 of 1023: the fresh start 1, MAIN 68 (2 states), DSKY 176 (2 states, 7 subs), TRACKER 500 (4 states), constants 6, CADRs 7
 //       bank 06: 1008 of 1023: RECORDER 500 (4 states), SURVEYOR 496 (4 states), constants 6, CADRs 6
 //

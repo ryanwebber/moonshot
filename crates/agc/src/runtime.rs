@@ -127,8 +127,8 @@ pub enum Symbol {
     Taskover,
     /// The end of a task with no end save: its entry disarmed, then `TASKOVER`.
     Taskend,
-    T5start,
-    T5stop,
+    /// The end of the T5 task, after its end save: T5RUPT ends.
+    T5over,
     Poodoo,
     /// `goto restart`: records the code after the call, then restarts the computer.
     Bailout,
@@ -165,7 +165,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 67] = [
+    pub const ALL: [Symbol; 66] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -220,8 +220,7 @@ impl Symbol {
         Symbol::Pinval,
         Symbol::Taskover,
         Symbol::Taskend,
-        Symbol::T5start,
-        Symbol::T5stop,
+        Symbol::T5over,
         Symbol::Poodoo,
         Symbol::Bailout,
         Symbol::Chkfail,
@@ -293,8 +292,7 @@ impl Symbol {
             Symbol::Pinval => "PINVAL",
             Symbol::Taskover => "TASKOVER",
             Symbol::Taskend => "TASKEND",
-            Symbol::T5start => "T5START",
-            Symbol::T5stop => "T5STOP",
+            Symbol::T5over => "T5OVER",
             Symbol::Poodoo => "POODOO",
             Symbol::Bailout => "BAILOUT",
             Symbol::Chkfail => "CHKFAIL",
@@ -374,7 +372,7 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
-pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o260..0o1400;
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o255..0o1400;
 
 /// The switched erasable banks a program's workspaces can go in (proposal memory, 4.6): each
 /// bank, the yaYUL address of the first of its words the program has, and how many it has. That
@@ -402,7 +400,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 684, 966, 867, 1017];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 677, 960, 885, 1017];
 
 /// The banks pinball's code is in (runtime/pinball/pinball.agc), and the words of each it takes.
 /// They need the superbank bit, so they are in no program's banks.

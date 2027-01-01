@@ -1,5 +1,5 @@
-# A T5RUPT task in bank 30 comes while a job runs in bank 42, with the superbank set, as the DSKY
-# job runs pinball. T5DISP clears the superbank for the task, as T3RUPT does, and T5DONE puts the
+# The T5 task, in bank 30, comes while a job runs in bank 42, with the superbank set, as the DSKY
+# job runs pinball. T5DISP clears the superbank, T3TASK sets the task's, and T5DONE puts the
 # job's back. MAIN spins about 19 ms at a time in bank 42 (SPIN), so most of the task's runs
 # land there; with the superbank left set the task would run bank 40's words at its address, and
 # with it not put back the spin would go on in bank 32's. MAIN yields forever, so the run never
@@ -9,7 +9,7 @@ $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1
-NTASKS		EQUALS	0
+NTASKS		EQUALS	1
 NPROGS		EQUALS	1
 NSELW		EQUALS	1		# WORDS A SELECT MASK TAKES (SCHED/SELECT.AGC).
 
@@ -20,6 +20,7 @@ JWORD		ERASE
 JSAVE		ERASE	+1
 JCOUNT		ERASE
 SLOT1		ERASE	+5
+T1ENT		ERASE	+4
 T5RUNS		ERASE
 SPINN		ERASE
 
@@ -36,16 +37,19 @@ JOBTAB		DEC	20		# MAIN.
 		DEC	6
 JOBPOL		DEC	0		# EACH ROW'S ON_ERROR: ABORT.
 
-TASKTAB		EQUALS
-TASKPOL		EQUALS
+TASKTAB		2CADR	T5TASK
+		ADRES	T1ENT
+TASKPOL		DEC	0		# EACH TASK ROW'S ON_ERROR: ABORT.
 
 # THE PROGRAM TABLE: P00 ONLY, SO NO ROW IS IN A PROGRAM (SCHED/SELECT.AGC).
 PROGNUM		DEC	0
 PROGBIT		OCT	0
 PROGABT		DEC	0
 JOBPRGS		OCT	0
-TASKPRGS	EQUALS
-TASKPER		EQUALS
+TASKPRGS	OCT	0
+TASKPER		DEC	1
+T5ROW		DEC	1		# T5TASK (ADAPTED/T5DISP.AGC).
+T5SET		OCT	37776		# 20 MS: TIME5 OVERFLOWS IN 2 COUNTS OF 10 MS.
 SELALL		OCT	0		# THE SELECT'S MASKS: NO PROGRAM LISTS A ROW.
 LISTED		OCT	0
 
@@ -72,17 +76,17 @@ BACK40		CAF	ZERO		# THE SPIN'S END: THE SUPERBANK OFF AGAIN.
 		EBANK=	LST1
 RT1		2CADR	MAIN
 
-PROGINIT	CAF	MS20
-		TC	T5START
-		EBANK=	LST1
-		2CADR	T5TASK
+PROGINIT	EXTEND
+		DCA	TIME2
+		TC	TASKARM
+		DEC	1
 		TCF	SWRETURN
 
 		BANK	30
 		COUNT*	$$/TEST
 
 T5TASK		INCR	T5RUNS
-		TCF	T5DONE
+		TCF	T5OVER
 
 		BANK	42
 		COUNT*	$$/TEST
@@ -104,5 +108,3 @@ SPINS		DEC	400		# 4 MCT A ROUND: ABOUT 19 MS.
 
 EXIT		CA	NEWJOB
 		TCF	EXIT
-
-MS20		OCT	37776		# TIME5 OVERFLOWS IN 2 COUNTS OF 10 MS.

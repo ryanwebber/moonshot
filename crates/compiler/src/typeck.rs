@@ -20,8 +20,8 @@ use crate::{
     TEST_WORDS,
     hir::{
         Arg, ArithMode, ArithOp, Arm, Block, CmpOp, ConstDef, ConstDefId, Conversion, ExitIdx, Expr, ExprKind, Field, FieldValue,
-        FnId, Function, GlobalId, Guard, Hir, Local, LocalId, LocalKind, LogicOp, Pattern, PatternKind, Stmt, StmtKind, UnOp,
-        VecProduct,
+        FnId, Function, GlobalId, Guard, Hir, Local, LocalId, LocalKind, LogicOp, Pattern, PatternKind, Stmt, StmtKind, Timer,
+        UnOp, VecProduct,
     },
     literal::{self, Literal},
     pattern,
@@ -108,7 +108,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             [
                 (Field::Every, task.every.as_mut()),
                 (Field::OnError, task.on_error.as_mut()),
-                (Field::Every, None),
+                (Field::Timer, task.timer.as_mut()),
                 (Field::Every, None),
             ],
         )
@@ -167,6 +167,7 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
             );
         }
     }
+    t5_tasks(hir, interner, diagnostics);
     // A program's background load leaves room for its jobs and tasks only below its load limit.
     for program in hir.programs.iter() {
         let (Some(background), limit) = (&program.background, &program.load_limit) else {
@@ -233,6 +234,58 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
         f.requires = requires;
     }
     check_sizes(hir, interner, types, diagnostics);
+}
+
+/// Reports each task on `Timer::T5` that T5RUPT can't run (E0924): one with no `every`, one whose
+/// `every` is over [`Timer::T5_EVERY`], and each after the first, since T5RUPT has one period and
+/// the runtime one T5 task (runtime/adapted/t5disp.agc).
+fn t5_tasks(hir: &Hir, interner: &Interner, diagnostics: &mut Diagnostics) {
+    let mut first: Option<&crate::hir::Task> = None;
+    for task in hir.tasks.iter().filter(|task| task.timer() == Timer::T5) {
+        let name = interner.get(task.name);
+        let at = task.timer.as_ref().expect("a T5 task's header names its timer").value.span;
+        if let Some(first) = first {
+            let first_at = first.timer.as_ref().expect("a T5 task's header names its timer").value.span;
+            diagnostics.emit(
+                Diagnostic::error(
+                    Code::T5Task,
+                    format!("`{name}` is a second task on T5"),
+                    at,
+                    "a second T5 task",
+                )
+                .with_secondary(first_at, format!("`{}` is on T5 already", interner.get(first.name)))
+                .with_note("T5RUPT runs one task, every its period")
+                .with_help("put one of them on `Timer::T3`, or do both tasks' work in one"),
+            );
+            continue;
+        }
+        first = Some(task);
+        match &task.every {
+            None => {
+                diagnostics.emit(
+                    Diagnostic::error(Code::T5Task, format!("`{name}` is on T5 with no `every`"), at, "on T5")
+                        .with_note("T5RUPT runs its task every period, so a T5 task is periodic")
+                        .with_help(format!("give it an `every` of at most {}cs", Timer::T5_EVERY)),
+                );
+            }
+            Some(every) => {
+                let ExprKind::Num(cs) = every.value.kind else { continue };
+                if cs.units() > Timer::T5_EVERY {
+                    diagnostics.emit(
+                        Diagnostic::error(
+                            Code::T5Task,
+                            format!("`{name}` is on T5 every {}cs, over T5's {}cs", cs.units(), Timer::T5_EVERY),
+                            every.value.span,
+                            "too long for T5",
+                        )
+                        .with_secondary(at, "on T5")
+                        .with_note("T5RUPT comes at least every 100 ms, which the Rupt Lock check counts on")
+                        .with_help("put it on `Timer::T3`, or shorten its `every`"),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The most words a value may take: the MIR and LIR address a value's words with a byte.

@@ -71,6 +71,9 @@ enum Probe {
     /// An interrupt's whole run, from the instruction it comes in after to that instruction's
     /// next, less the instruction's own cycles: spun for (`Gen::spin`). T3RUPT's with nothing due.
     Rupt(Rupt),
+    /// T5RUPT's run with the T5 task's row, armed or not, less the task's own `TCF T5OVER`: in the
+    /// interpreting sizes' programs, which have one (`T5ROW`); the others' T5RUPT has none.
+    T5Task,
     /// What one entry due adds to a T3RUPT run: from `T3NEXT` to the next `T3NEXT`, less a task's
     /// own code (its second part).
     Due(Due),
@@ -562,6 +565,33 @@ impl Gen {
     }
 }
 
+/// T5RUPT's runs with the T5 task's row: disarmed, armed (T5RUN's way in, T3TASK's and T5OVER's),
+/// and armed with its row's step pending.
+fn t5_task(g: &mut Gen) {
+    g.spin(Some((Probe::T5Task, "disarmed")), 4, |g| g.overflow("TIME5"));
+    let armed = -i32::try_from(g.size.tasks + 1).expect("rows fit");
+    g.spin(Some((Probe::T5Task, "armed")), 6, |g| {
+        g.set("TSKT5 +2", armed);
+        g.overflow("TIME5");
+    });
+    g.set("TSKT5 +2", 0);
+    // And with its row's step pending, a select's stop then start: TASKDSRA, then TASKNOW's arm.
+    let row = g.size.jobs + g.size.tasks;
+    let word = format!("+{}", row / 14);
+    g.spin(Some((Probe::T5Task, "armed, its step pending")), 14, |g| {
+        g.set("TSKT5 +2", armed);
+        g.set("SELPEND", 1);
+        let bit = g.dec(1 << (13 - row % 14));
+        g.op("CAF", &bit);
+        g.op("TS", &format!("SELTODO {word}"));
+        g.op("TS", &format!("SELSTOP {word}"));
+        g.overflow("TIME5");
+    });
+    g.set("TSKT5 +2", 0);
+    g.set(&format!("SELTODO {word}"), 0);
+    g.set(&format!("SELSTOP {word}"), 0);
+}
+
 /// The scenarios, in MAIN's code. Each timer scenario runs under INHINT from a clean list.
 fn scenarios(g: &mut Gen) {
     let size = g.size;
@@ -585,10 +615,6 @@ fn scenarios(g: &mut Gen) {
     g.call(Symbol::Engineon, "", &[], &[]);
     g.call(Symbol::Enginoff, "", &[], &[]);
     g.call(Symbol::Setthrst, "", &[], &[]);
-    let period = g.constant("OCT\t37776".into());
-    g.op("CAF", &period);
-    g.call(Symbol::T5start, "", &["2CADR\tT5TASK".into()], &[]);
-    g.call(Symbol::T5stop, "", &[], &[]);
     for (variant, value) in [
         ("+ +", (5, 7)),
         ("+ -", (5, -7)),
@@ -1013,8 +1039,11 @@ fn scenarios(g: &mut Gen) {
     g.relint();
 
     // The interrupts, each run alone. The stub's is T6RUPT's, whose lead-in is the longest.
-    for (rupt, counter) in [(Rupt::T4, "TIME4"), (Rupt::T5, "TIME5")] {
-        g.spin(Some((Probe::Rupt(rupt), "")), 4, |g| g.overflow(counter));
+    g.spin(Some((Probe::Rupt(Rupt::T4), "")), 4, |g| g.overflow("TIME4"));
+    if size.interpreting {
+        t5_task(g);
+    } else {
+        g.spin(Some((Probe::Rupt(Rupt::T5), "")), 4, |g| g.overflow("TIME5"));
     }
     // T4RUPT's DSPOUT (T4RUPT_PROGRAM.agc), each run measured. The lamps and two DSPTAB words to
     // send: the 120 ms run that sends the lamps, then the 20 ms passes, each word's send, the
@@ -1997,6 +2026,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
     for row in 1..=tasks {
         writeln!(words, "TSK{row:04}\t\t{}", erase(5)).unwrap();
     }
+    writeln!(words, "TSKT5\t\t{}", erase(5)).unwrap();
     let nselw = (jobs + tasks).div_ceil(14).max(1);
     writeln!(words, "SELTODO\t\t{}", erase(nselw)).unwrap();
     writeln!(words, "SELSTOP\t\t{}", erase(nselw)).unwrap();
@@ -2044,14 +2074,27 @@ fn program(size: Size) -> (String, Vec<Span>) {
         let label = if row == 1 { "TASKTAB" } else { "" };
         writeln!(tables, "{label}\t\t2CADR\tTASKX\n\t\tADRES\tTSK{row:04}").unwrap();
     }
+    // The T5 task's row, in the interpreting sizes, past the others so that no scenario of theirs
+    // meets it: T5RUPT runs it while its entry is armed.
+    let t5 = if size.interpreting { tasks + 1 } else { 0 };
+    if t5 > 0 {
+        writeln!(tables, "\t\t2CADR\tT5TASK\n\t\tADRES\tTSKT5").unwrap();
+    }
     column(&mut tables, "TASKPOL", tasks, "DEC\t1");
+    writeln!(tables, "T5ROW\t\tDEC\t{t5}\nT5SET\t\tOCT\t37766").unwrap();
     // P00, P01 with every task and P02 with every job.
     tables.push_str("PROGNUM\t\tDEC\t0\n\t\tDEC\t1\n\t\tDEC\t2\n");
     tables.push_str("PROGBIT\t\tOCT\t0\n\t\tOCT\t1\n\t\tOCT\t2\n");
     tables.push_str("PROGABT\t\tDEC\t0\n\t\tDEC\t0\n\t\tDEC\t0\n");
     column(&mut tables, "JOBPRGS", jobs, "OCT\t2");
     column(&mut tables, "TASKPRGS", tasks, "OCT\t1");
+    if t5 > 0 {
+        tables.push_str("\t\tOCT\t1\n"); // The T5 task's row, in P01 too.
+    }
     column(&mut tables, "TASKPER", tasks, "DEC\t1");
+    if t5 > 0 {
+        tables.push_str("\t\tDEC\t1\n");
+    }
     // The select's masks: row R in word R / 14 at BIT(14 - R MOD 14), the jobs' rows first.
     let mask = |rows: std::ops::Range<usize>| {
         let mut words = vec![0u16; nselw];
@@ -2093,7 +2136,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
     g.op("INDEX", "T3ENTRY");
     g.op("DXCH", "0");
     g.op("TCF", "TASKOVER");
-    g.line("T5TASK", "TCF", "T5DONE");
+    g.line("T5TASK", "TCF", "T5OVER");
     g.line("SAVRTN", "TCF", "SWRETURN");
     scenarios(&mut g);
 
@@ -2227,7 +2270,8 @@ fn model(probe: Probe) -> Model {
             Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt | Symbol::Pinjkey | Symbol::Pinshow | Symbol::Pinnoshw,
         )
         | Probe::Leave(Symbol::Abtgo | Symbol::Bailout)
-        | Probe::Rupt(_) => Model::Bound,
+        | Probe::Rupt(_)
+        | Probe::T5Task => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
         // DOT's dearest path is the dearest case's, plus what it could take that none does.
@@ -2526,6 +2570,7 @@ fn declared(probe: Probe) -> Cost {
     match probe {
         Probe::Idle => return interface.idle().clone(),
         Probe::Rupt(rupt) => return interface.handler(rupt).cost.clone(),
+        Probe::T5Task => return interface.t5_task().clone(),
         Probe::Due(due) => {
             let per_due = interface.per_due();
             let cost = match due {
@@ -2640,6 +2685,7 @@ fn the_runtime_costs_what_the_interface_declares() {
     for rupt in Rupt::ALL {
         assert!(probes.contains(&Probe::Rupt(rupt)), "{} isn't measured", rupt.name());
     }
+    assert!(probes.contains(&Probe::T5Task), "T5RUPT's task isn't measured");
     for due in [Due::Wake, Due::Disarmed, Due::Task] {
         assert!(probes.contains(&Probe::Due(due)), "per_due.{due:?} isn't measured");
     }

@@ -9,7 +9,7 @@ use syntax::{SourceMap, Span, index::Idx};
 use crate::{
     analysis::wcet::{At, MarkId, Timing},
     banks::{Bank, Placement, Unit},
-    hir::GlobalId,
+    hir::{GlobalId, Timer},
     layout::{FRAMES, Layout, TASK_WORDS, pool_label, pool_label_of},
     lir::{
         self, Context, FrameSlot, InstanceId, Item, Label, Lir, Operand, Requested, Row, SlotUse, Staging, TaskRow, Writer,
@@ -260,6 +260,18 @@ pub fn emit(
         line(&mut task_tables, Some("TASKTAB"), "EQUALS");
         line(&mut task_tables, Some("TASKPOL"), "EQUALS");
     }
+    // The T5 task's row, 0 for none, and what T5DISP sets TIME5 to each run: its `every`
+    // before TIME5 overflows, or 100 ms with none.
+    let t5 = lir.tasks.iter().find(|t| t.timer == Timer::T5);
+    let (row, every) = t5.map_or((0, 10), |t| {
+        (t.row.number(), t.every.expect("a T5 task has an `every` (E0924)"))
+    });
+    line(&mut task_tables, Some("T5ROW"), &format!("DEC\t{row}"));
+    line(
+        &mut task_tables,
+        Some("T5SET"),
+        &format!("OCT\t{:05o}\t\t# {every} CS", 0o40000 - every),
+    );
     job_tables.push_str(&task_tables);
     program_tables(&mut job_tables, lir, interner);
     let mut code = String::new();

@@ -29,10 +29,10 @@
 // report gives what the overlay saved:
 //
 //     Checks remaining: 0 (0 removed)
-//     Erasable: 39 of 592 words, 106 before overlay (−63%): 16 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 2 for tests
+//     Erasable: 39 of 595 words, 106 before overlay (−63%): 16 in workspaces, 21 for the scheduler, 0 for vars and their working copies, 2 for tests
 //       MAIN: 19 words: 10 in workspaces (states 3 of 48, subs 7 of 7), 9 for the scheduler, 0 for working copies
 //       DSKY: 20 words: 11 in workspaces (states 6 of 6, subs 6 of 22), 9 for the scheduler, 0 for working copies
-//     Fixed: 1392 of 27965 words of code, in 2 banks (05 994, 06 398); 20 in bank 03 for the tables (136 left), 38 in bank 02 (19 left)
+//     Fixed: 1392 of 27972 words of code, in 2 banks (05 994, 06 398); 22 in bank 03 for the tables (116 left), 38 in bank 02 (25 left)
 //       bank 05: 994 of 1023: the fresh start 1, MAIN 913 (15 states), constants 61, CADRs 15, far pairs 4
 //       bank 06: 398 of 1023: MAIN 195 (3 states, 1 sub), DSKY 176 (2 states, 7 subs), constants 19, CADRs 4, far pairs 4
 //       far transfers: 48 calls, 2 gotos

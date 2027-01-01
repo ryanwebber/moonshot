@@ -347,6 +347,8 @@ pub struct Task {
     pub every: Option<u32>,
     /// What a failed check in its code does: its row of `TASKPOL`, `Abort` or `Continue`.
     pub on_error: hir::OnError,
+    /// What runs it: T3RUPT from the timer list, or T5RUPT.
+    pub timer: hir::Timer,
     /// Its `run`'s instance, which T3RUPT enters.
     pub run: InstanceId,
 }

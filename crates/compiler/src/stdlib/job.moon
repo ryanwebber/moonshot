@@ -32,3 +32,7 @@ job DSKY(priority: 24, on_error: OnError::Continue) {
 // The idle program: a fresh start selects it, and it's every program's `abort` unless its header
 // names another. It lists nothing, so selecting it stops every root some program lists.
 program P00(number: 0) {}
+
+// What runs a task (proposal jobs-and-scheduler, 2.2 and 10): T3RUPT from the timer list, or T5RUPT
+// every `every`: at most one T5 task a build (E0924).
+enum Timer { T3, T5 }

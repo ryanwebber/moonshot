@@ -182,7 +182,7 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
     c.slack = (0..lir.jobs.len()).map(|j| c.is_slack(j)).collect();
     let mut loads: Vec<RootLoad> = (0..lir.jobs.len()).map(|j| c.job(j, interface)).collect();
     loads.extend((0..lir.tasks.len()).map(|t| c.task(t, interface, STEPS)));
-    let interrupts = interrupts(interface);
+    let interrupts = interrupts(interface, c.t5rupt(interface));
     // The program sets first, for the responses; then each task's load at the `TASKNEXT` steps
     // they give it (8.4), and the programs' loads with those.
     let found = c.findings.len();
@@ -208,13 +208,15 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
     }
 }
 
-/// The share of the interrupts that always come, and of the counters.
-fn interrupts(interface: &Interface) -> f64 {
-    let mut share = 0.0;
-    for rupt in Rupt::ALL {
+/// The share of the interrupts that always come, T5RUPT's at its period and run `t5`, and of the
+/// counters.
+#[expect(clippy::cast_precision_loss, reason = "a period is far below 2^52 cs")]
+fn interrupts(interface: &Interface, (every, cost): (u64, u64)) -> f64 {
+    let mut share = thirds(cost) / (every as f64 * CS);
+    for rupt in Rupt::ALL.into_iter().filter(|&r| r != Rupt::T5) {
         let handler = interface.handler(rupt);
         if let Some(every) = handler.every {
-            // Its cost at no jobs or tasks: T4RUPT's and T5RUPT's don't grow with them.
+            // Its cost at no jobs or tasks: T4RUPT's doesn't grow with them.
             share += thirds(handler.cost.base.get()) / (every as f64 * CS);
         }
     }
@@ -724,8 +726,7 @@ impl Check<'_> {
             .iter()
             .find(|s| s.kind == SegmentKind::Task(task.row))
             .map_or(0, |s| s.wcet_at(steps).get());
-        let t3 = interface.handler(Rupt::T3);
-        let each = run + self.timing.at(&t3.cost).get() + self.timing.at(&interface.per_due().task).get();
+        let each = run + self.task_entry(interface, t);
         let rate = self.task_rate(t);
         let how = match (task.every, rate) {
             (Some(e), Some(r)) if (r - 1.0 / f64::from(e)).abs() < 1e-12 => format!("{each} mct every {e} cs"),

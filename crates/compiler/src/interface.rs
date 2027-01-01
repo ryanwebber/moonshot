@@ -305,6 +305,9 @@ pub struct Handler {
     pub cost: Cost,
     /// The longest time between two of it, in centiseconds, when it always comes: `every`.
     pub every: Option<u64>,
+    /// T5RUPT's run with the program's T5 task, the task's own code aside: `task`. `cost` is its
+    /// run when the task doesn't run.
+    pub task: Option<Cost>,
 }
 
 /// What each due entry adds to a T3RUPT run, by what the entry is: a job's wake, a disarmed
@@ -377,6 +380,15 @@ impl Interface {
     #[must_use]
     pub fn handler(&self, rupt: Rupt) -> &Handler {
         &self.handlers[&rupt]
+    }
+
+    /// T5RUPT's `task`: its run with the T5 task, the task's own code aside.
+    #[must_use]
+    pub fn t5_task(&self) -> &Cost {
+        self.handlers[&Rupt::T5]
+            .task
+            .as_ref()
+            .expect("T5RUPT has a `task`, or it wasn't read")
     }
 
     /// T3RUPT's `per_due`.
@@ -627,6 +639,7 @@ impl<'t> Parser<'t> {
             ("counters", _) => &["cost", "every", "clocks", "overflow"],
             (_, Some(Rupt::T3)) => &["cost", "per_due"],
             (_, Some(Rupt::Stub)) => &["cost"],
+            (_, Some(Rupt::T5)) => &["cost", "every", "task"],
             _ => &["cost", "every"],
         };
         let mut fields: HashMap<&str, Value<'t>> = HashMap::new();
@@ -646,17 +659,18 @@ impl<'t> Parser<'t> {
                 return self.fail(format!("`{name}` has no `{field}`"));
             }
         }
-        let mut cost = None;
+        let (mut cost, mut task) = (None, None);
         let (mut cs, mut count, mut per_due) = (HashMap::new(), None, None);
         for (field, value) in fields {
             match (field, value) {
                 ("cost", Value::Cost(c)) => cost = Some(c),
+                ("task", Value::Cost(c)) => task = Some(c),
                 ("every" | "overflow", Value::Centis(n)) => {
                     cs.insert(field, n);
                 }
                 ("clocks", Value::Count(n)) => count = Some(n),
                 ("per_due", Value::Map(map)) => per_due = Some(self.per_due(map)?),
-                ("cost", _) => return self.fail(format!("`{name}`'s cost is `Nmct + …`")),
+                ("cost" | "task", _) => return self.fail(format!("`{name}`'s {field} is `Nmct + …`")),
                 ("every" | "overflow", _) => return self.fail(format!("`{field}` is a time, `Ncs`")),
                 ("clocks", _) => return self.fail("`clocks` is a number"),
                 _ => return self.fail("`per_due` takes `{ wake: …, disarmed: …, task: … }`"),
@@ -681,6 +695,7 @@ impl<'t> Parser<'t> {
                 Handler {
                     cost,
                     every: cs.get("every").copied(),
+                    task,
                 },
                 per_due,
             ),
@@ -1108,17 +1123,20 @@ mod tests {
         assert_eq!(interface.call(Symbol::Ownword).unwrap().every, None);
     }
 
-    /// The interface with `fields` in place of `$runtime::t5_stop`'s.
+    /// The interface with `fields` in place of `$runtime::oper_err`'s.
     fn one(fields: &str) -> Result<Interface, Error> {
-        parse(&SOURCE.replace("label: T5STOP, cost: 7mct, contexts: any,\n    interrupts: any,", fields))
+        parse(&SOURCE.replace(
+            "label: OPERERR, cost: 88mct, contexts: [job], interrupts: any, writes: [A],",
+            fields,
+        ))
     }
 
     #[test]
     fn costs_read_their_terms() {
         let interface =
-            one("label: T5STOP, cost: 31mct + 24mct * jobs + 2mct * timers * timers + 1mct, contexts: any, interrupts: any,")
+            one("label: OPERERR, cost: 31mct + 24mct * jobs + 2mct * timers * timers + 1mct, contexts: any, interrupts: any,")
                 .unwrap();
-        let Behaviour::Returns(cost) = &interface.call(Symbol::T5stop).unwrap().behaviour else {
+        let Behaviour::Returns(cost) = &interface.call(Symbol::Opererr).unwrap().behaviour else {
             panic!()
         };
         assert_eq!(
@@ -1136,35 +1154,35 @@ mod tests {
     fn mistakes_are_refused() {
         let cases = [
             (
-                "label: T5STOP, cost: 7mct, contexts: any,",
+                "label: OPERERR, cost: 7mct, contexts: any,",
                 "returns, so it needs `interrupts`",
             ),
             (
-                "label: T5STOP, contexts: any, interrupts: any,",
+                "label: OPERERR, contexts: any, interrupts: any,",
                 "only an entry that leaves may have none",
             ),
             (
-                "label: T5STOP, cost: { ret: 1mct, leave: 2mct }, contexts: any, interrupts: any,",
+                "label: OPERERR, cost: { ret: 1mct, leave: 2mct }, contexts: any, interrupts: any,",
                 "`{ ret, leave }` is the cost of one that returns or leaves",
             ),
             (
-                "label: T5STOP, cost: { ret: 1mct }, contexts: any, interrupts: any,",
+                "label: OPERERR, cost: { ret: 1mct }, contexts: any, interrupts: any,",
                 "`cost` takes `{ ret: Nmct, leave: Nmct }`",
             ),
             (
-                "label: T5STOP, contexts: any, interrupts: any, colour: red,",
+                "label: OPERERR, contexts: any, interrupts: any, colour: red,",
                 "no field `colour`",
             ),
             (
-                "label: T5STOP, contexts: any, leaves, yields,",
+                "label: OPERERR, contexts: any, leaves, yields,",
                 "`yields` and another of how it goes on",
             ),
             (
-                "label: T5STOP, cost: 7s, contexts: any, interrupts: any,",
+                "label: OPERERR, cost: 7s, contexts: any, interrupts: any,",
                 "`7s` isn't a whole number of mct",
             ),
             (
-                "label: T5STOP, cost: 7mct, contexts: any, interrupts: any, every: 2mct,",
+                "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, every: 2mct,",
                 "`every` takes a time, `Ncs`",
             ),
             ("label: FAILREG, contexts: any, leaves,", "isn't code"),
@@ -1174,7 +1192,7 @@ mod tests {
                 "CLOCKNOW is the label of two entries",
             ),
             (
-                "label: T5STOP, cost: 7mct, contexts: any, interrupts: any, pass: { x: A },",
+                "label: OPERERR, cost: 7mct, contexts: any, interrupts: any, pass: { x: A },",
                 "has no parameter `x`",
             ),
             ("contexts: any, leaves,", "it has no label"),
@@ -1183,12 +1201,12 @@ mod tests {
             let error = one(fields).err().unwrap_or_else(|| panic!("{fields} was accepted"));
             assert!(error.message.contains(message), "{fields}: {error}");
         }
-        let error = parse(&SOURCE.replace("label: T5STOP", "label: T5START")).err().unwrap();
-        assert!(error.message.contains("T5START is the label of two entries"), "{error}");
-        let entry = "extern fn $runtime::t5_stop() {\n    label: T5STOP, cost: 7mct, contexts: any,\n    interrupts: any,\n}\n";
+        let error = parse(&SOURCE.replace("label: OPERERR", "label: PINANSR")).err().unwrap();
+        assert!(error.message.contains("PINANSR is the label of two entries"), "{error}");
+        let entry = "extern fn $runtime::oper_err() {\n    label: OPERERR, cost: 88mct, contexts: [job], interrupts: any, writes: [A],\n}\n";
         assert!(SOURCE.contains(entry));
         let error = parse(&SOURCE.replace(entry, "")).err().unwrap();
-        assert_eq!(error.message, "no entry for T5STOP");
+        assert_eq!(error.message, "no entry for OPERERR");
         let path = "extern path dispatch {
     cost: 140mct + 60mct * jobs + 67mct * interpreting,
 }

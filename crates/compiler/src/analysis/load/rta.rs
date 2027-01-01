@@ -34,6 +34,7 @@
 
 use super::{Check, Interface, Rupt, Writer};
 use crate::analysis::wcet::{SELSTEP_WORD, STEPS, SegmentKind};
+use crate::hir::Timer;
 use crate::symbol::Symbol;
 use syntax::{Code, Diagnostic};
 
@@ -466,12 +467,12 @@ impl Check<'_> {
         w: u64,
     ) -> Option<u64> {
         let mut sum = self.due_work(interface, state, roots, except, w)?;
-        for rupt in [Rupt::T4, Rupt::T5] {
-            let h = interface.handler(rupt);
-            if let Some(every) = h.every {
-                sum += w.div_ceil(every * CS) * 3 * self.timing.at(&h.cost).get();
-            }
+        let t4 = interface.handler(Rupt::T4);
+        if let Some(every) = t4.every {
+            sum += w.div_ceil(every * CS) * 3 * self.timing.at(&t4.cost).get();
         }
+        let (every, cost) = self.t5rupt(interface);
+        sum += w.div_ceil(every * CS) * 3 * cost;
         sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
         Some(sum + counters_in(interface, w))
     }
@@ -489,20 +490,41 @@ impl Check<'_> {
         let nj = self.lir.jobs.len();
         let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
         let per_due = interface.per_due();
-        let (wake, task) = (
-            3 * self.timing.at(&per_due.wake).get(),
-            3 * self.timing.at(&per_due.task).get(),
-        );
+        let wake = 3 * self.timing.at(&per_due.wake).get();
         let mut sum = 0;
         for &r in roots.iter().filter(|&&r| Some(r) != except) {
             if r < nj {
                 sum += self.wakes_in(r, w, state)? * (t3 + wake);
             } else {
                 let t = r - nj;
-                sum += self.runs_in(t, w, state)? * (self.task_run(t, state.steps[t]) + t3 + task);
+                sum += self.runs_in(t, w, state)? * (self.task_run(t, state.steps[t]) + 3 * self.task_entry(interface, t));
             }
         }
         Some(sum)
+    }
+
+    /// T5RUPT's period, in centiseconds, and its run, in mct: with the T5 task, armed or not, its
+    /// `every` and its `task` run, less the task's code; with none, 10 cs and its `cost`.
+    pub(super) fn t5rupt(&self, interface: &Interface) -> (u64, u64) {
+        let h = interface.handler(Rupt::T5);
+        match self.lir.tasks.iter().find(|t| t.timer == Timer::T5) {
+            Some(t) => (
+                u64::from(t.every.expect("a T5 task has an `every` (E0924)")),
+                self.timing.at(interface.t5_task()).get(),
+            ),
+            None => (h.every.expect("T5RUPT always comes"), self.timing.at(&h.cost).get()),
+        }
+    }
+
+    /// What a run of task `t` costs besides its own code, in mct: T3RUPT's and its due entry's. A
+    /// T5 task's is T5RUPT's, which comes whether the task runs or not ([`Self::t5rupt`]).
+    pub(super) fn task_entry(&self, interface: &Interface, t: usize) -> u64 {
+        match self.lir.tasks[t].timer {
+            Timer::T3 => {
+                self.timing.at(&interface.handler(Rupt::T3).cost).get() + self.timing.at(&interface.per_due().task).get()
+            }
+            Timer::T5 => 0,
+        }
     }
 
     /// Task `t`'s run at `steps` of `TASKNEXT`, in thirds.
@@ -548,10 +570,13 @@ impl Check<'_> {
         };
         if item.root >= nj {
             let t = item.root - nj;
-            let own = self.task_run(t, state.steps[t]) + {
-                let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
-                t3 + 3 * self.timing.at(&interface.per_due().task).get()
+            // A T5 task's own T5RUPT, besides those that come in the window.
+            let t5 = if self.lir.tasks[t].timer == Timer::T5 {
+                self.t5rupt(interface).1
+            } else {
+                0
             };
+            let own = self.task_run(t, state.steps[t]) + 3 * (self.task_entry(interface, t) + t5);
             return solve(start, limit, |w| {
                 let others = self.interrupt_work(interface, state, &with, Some(item.root), w)?;
                 Some(blocking + own + others + (background * w).div_ceil(100))

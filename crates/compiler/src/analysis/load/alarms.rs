@@ -25,8 +25,8 @@
 use super::rta::{State, counters_in, solve};
 use super::{Bound, Check, Interface, Rupt};
 use crate::analysis::wcet::Stretch;
+use crate::hir::Timer;
 use crate::lir::Item;
-use crate::mir::{AsmOperand, Stmt};
 use syntax::{Code, Diagnostic, Span};
 
 /// Thirds of an MCT in a millisecond, and in a centisecond.
@@ -89,7 +89,6 @@ impl Check<'_> {
     ) -> Alarms {
         let background = sets.iter().map(|&(_, b)| u64::from(b)).max().unwrap_or(0);
         let stretch = self.stretches(interface, background);
-        self.t5_tasks();
         let handler = state.and_then(|state| self.handler_runs(interface, state, sets, busy, background));
         let watch = (0..self.lir.jobs.len())
             .map(|j| state.and_then(|state| self.watch_run(interface, state, sets, j)))
@@ -178,13 +177,41 @@ impl Check<'_> {
     ) -> Option<u64> {
         let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
         let wake = 3 * self.timing.at(&interface.per_due().wake).get();
-        let task = 3 * self.timing.at(&interface.per_due().task).get();
         let nj = self.lir.jobs.len();
         let mut longest = [Rupt::T4, Rupt::T5, Rupt::Stub]
             .into_iter()
             .map(|r| 3 * self.timing.at(&interface.handler(r).cost).get())
             .max()
             .unwrap_or(0);
+        // The T5 task runs in T5RUPT, on its own: no other interrupt comes in it, but the counters
+        // do.
+        let t5 = (0..self.lir.tasks.len()).find(|&t| self.lir.tasks[t].timer == Timer::T5);
+        if let Some(t) = t5 {
+            let own = self.task_run(t, state.steps[t]) + 3 * self.t5rupt(interface).1;
+            match solve(own, HANDLER, |b| {
+                Some(at_background(own + counters_in(interface, b), background))
+            }) {
+                Bound::Met(b) => longest = longest.max(b),
+                Bound::Unbounded => return None,
+                Bound::Over(b) => {
+                    let d = Diagnostic::error(
+                        Code::RuptLock,
+                        format!(
+                            "a T5RUPT run of its task can take at least {}, over the Rupt Lock's {} by {}",
+                            ms(b),
+                            ms(HANDLER + 1),
+                            ms(b - HANDLER)
+                        ),
+                        self.hir.tasks[self.roots.tasks[t]].span,
+                        "the T5 task",
+                    )
+                    .with_note("yaAGC restarts the computer when one interrupt runs 140 ms without reaching its RESUME")
+                    .with_help("make the task shorter, or move work from it to a job");
+                    self.findings.push(d);
+                    return None;
+                }
+            }
+        }
         for ((roots, _), busy) in sets.iter().zip(busy) {
             // At interrupt-level load of 100% or more it's E1006, not this (load.md 9.1).
             if busy.is_none() {
@@ -198,12 +225,17 @@ impl Check<'_> {
                 .filter(|&&j| j < nj && (self.sites[j] > 0 || self.gaps[j].is_some() || self.untimed[j]))
                 .count();
             let wakes = u64::try_from(woken).expect("rows fit") * (t3 + wake);
-            let tasks: Vec<usize> = roots.iter().filter(|&&r| r >= nj).map(|&r| r - nj).collect();
+            let tasks: Vec<usize> = roots
+                .iter()
+                .filter(|&&r| r >= nj)
+                .map(|&r| r - nj)
+                .filter(|&t| Some(t) != t5)
+                .collect();
             let batch = solve(t3, HANDLER, |b| {
                 let mut work = t3 + wakes + counters_in(interface, b);
                 for &t in &tasks {
                     let runs = self.batch_runs(t, &tasks, b, &mut Vec::new())?;
-                    work += runs * (self.task_run(t, state.steps[t]) + t3 + task);
+                    work += runs * (self.task_run(t, state.steps[t]) + 3 * self.task_entry(interface, t));
                 }
                 Some(at_background(work, background))
             });
@@ -258,34 +290,6 @@ impl Check<'_> {
         }
         path.pop();
         Some(runs)
-    }
-
-    /// No `@asm` starts a T5 task: nothing would bound its period or its run.
-    fn t5_tasks(&mut self) {
-        let spans: Vec<Span> = self
-            .mir
-            .bodies
-            .iter()
-            .flat_map(|b| b.blocks.iter().flat_map(|b| &b.stmts))
-            .filter_map(|s| match s {
-                Stmt::Asm {
-                    operand: AsmOperand::Runtime(agc::runtime::Symbol::T5start),
-                    span,
-                    ..
-                } => Some(*span),
-                _ => None,
-            })
-            .collect();
-        for span in spans {
-            let d = Diagnostic::error(
-                Code::RuptLock,
-                "this `@asm` starts a T5 task, so the Rupt Lock can't be checked",
-                span,
-                "a T5 task",
-            )
-            .with_note("the compiler sees neither the task's period nor its run, so it can bound neither the gap between two interrupts nor T5RUPT's run");
-            self.findings.push(d);
-        }
     }
 
     /// E1010: job `j`'s longest run between switch points, with the interrupt-level work and the

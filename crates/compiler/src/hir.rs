@@ -110,17 +110,18 @@ pub enum Field {
     Deadline,
     LoadLimit,
     Background,
+    Timer,
 }
 
 impl Field {
     /// A job's fields.
     pub const JOB: [Field; 4] = [Field::Priority, Field::OnError, Field::Period, Field::Deadline];
     /// A task's fields.
-    pub const TASK: [Field; 2] = [Field::Every, Field::OnError];
+    pub const TASK: [Field; 3] = [Field::Every, Field::OnError, Field::Timer];
     /// A program's fields.
     pub const PROGRAM: [Field; 4] = [Field::Number, Field::Abort, Field::LoadLimit, Field::Background];
     /// Every field, each at its index.
-    pub const ALL: [Field; 9] = [
+    pub const ALL: [Field; 10] = [
         Field::Priority,
         Field::OnError,
         Field::Every,
@@ -130,6 +131,7 @@ impl Field {
         Field::Deadline,
         Field::LoadLimit,
         Field::Background,
+        Field::Timer,
     ];
 
     /// Its name, as a header writes it.
@@ -145,6 +147,7 @@ impl Field {
             Field::Deadline => "deadline",
             Field::LoadLimit => "load_limit",
             Field::Background => "background",
+            Field::Timer => "timer",
         }
     }
 }
@@ -205,10 +208,12 @@ impl Program {
     }
 }
 
-/// `task NAME(every: t, on_error: e) { … }`: code that T3RUPT runs at interrupt level, from its
-/// block's `sub run()` to its end, when its timer entry is due (proposal jobs-and-scheduler, 2.2
-/// and 4.3). Its subs are functions with it as their `owner`. With `every` it's periodic: each run
-/// moves its entry on by `every`. Without, it's one-shot: each run disarms it.
+/// `task NAME(every: t, on_error: e, timer: Timer::T3) { … }`: code that runs at interrupt level,
+/// from its block's `sub run()` to its end (proposal jobs-and-scheduler, 2.2 and 4.3). On T3, the
+/// default, T3RUPT runs it when its timer entry is due: with `every` it's periodic, and each run
+/// moves its entry on by `every`; without, it's one-shot, and each run disarms it. On T5, T5RUPT
+/// runs it every `every` while it's armed, and its entry stays off T3's list. Its subs are
+/// functions with it as their `owner`.
 pub struct Task {
     pub name: Symbol,
     pub module: ModuleId,
@@ -217,6 +222,8 @@ pub struct Task {
     pub every: Option<HeaderValue>,
     /// An `OnError`, `Abort` or `Continue`; `Abort` when the header leaves it out.
     pub on_error: Option<HeaderValue>,
+    /// A `Timer`; `T3` when the header leaves it out.
+    pub timer: Option<HeaderValue>,
     pub span: Span,
 }
 
@@ -240,6 +247,16 @@ impl Task {
     #[must_use]
     pub fn on_error(&self) -> OnError {
         on_error(self.on_error.as_ref())
+    }
+
+    /// What runs it: `T3` when the header leaves it out.
+    #[must_use]
+    pub fn timer(&self) -> Timer {
+        match self.timer.as_ref().map(|t| &t.value.kind) {
+            None => Timer::T3,
+            Some(ExprKind::Variant { variant, .. }) => Timer::ALL[variant.index()],
+            Some(_) => unreachable!("resolve allows only a variant of `Timer`"),
+        }
     }
 }
 
@@ -339,6 +356,24 @@ impl OnError {
             OnError::Continue => "Continue",
         }
     }
+}
+
+/// What runs a task (proposal jobs-and-scheduler, 2.2 and 10): `<stdlib>/job.moon`'s `Timer`,
+/// whose variants are in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timer {
+    /// T3RUPT, from the timer list.
+    T3,
+    /// T5RUPT, every `every`: one task a program, the runtime's T5 dispatch (runtime/adapted/t5disp.agc).
+    T5,
+}
+
+impl Timer {
+    pub const ALL: [Timer; 2] = [Timer::T3, Timer::T5];
+
+    /// The T5 task's longest period, in centiseconds: T5RUPT comes at least every 100 ms, as the
+    /// load check's rupt-lock bound counts on (analysis/load/alarms.rs).
+    pub const T5_EVERY: i32 = 10;
 }
 
 /// `const NAME: T = value;`. `resolve` allows a literal, another `const`, or minus either as the
@@ -1226,7 +1261,7 @@ impl Hir {
         }
         for (id, task) in self.tasks.iter_enumerated() {
             let _ = write!(d.out, "{id}: task {}(", interner.get(task.name));
-            let fields = [("every", &task.every), ("on_error", &task.on_error)];
+            let fields = [("every", &task.every), ("on_error", &task.on_error), ("timer", &task.timer)];
             for (i, (field, value)) in fields.into_iter().filter_map(|(f, v)| Some((f, v.as_ref()?))).enumerate() {
                 let _ = write!(d.out, "{}{field}: ", if i > 0 { ", " } else { "" });
                 d.expr(&value.value);
@@ -1758,7 +1793,7 @@ impl Hir {
                     ),
                 );
             }
-            let fields = task.every.iter().chain(&task.on_error);
+            let fields = task.every.iter().chain(&task.on_error).chain(&task.timer);
             if fields
                 .into_iter()
                 .any(|h| !matches!(h.value.kind, ExprKind::Num(_) | ExprKind::Variant { .. }) || h.value.ty != h.ty)

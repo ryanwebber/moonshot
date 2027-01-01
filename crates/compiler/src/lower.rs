@@ -38,7 +38,7 @@ use crate::{
         yields::Yields,
     },
     copies::Copies,
-    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, SiteIdx, TaskId, VecProduct},
+    hir::{ArithOp, CmpOp, GlobalId, Guard, JobId, ProgramId, RuntimeState, SiteIdx, TaskId, Timer, VecProduct},
     lir::{
         self, CallHeader, ConstId, Frame, FrameSlot, FrameSlotInfo, InstanceId, Interpretive, Item, Job, Label, Lir, LirBody,
         Operand, ProgramRow, Region, Requested, ResumeTable, Row, SlotRef, SlotUse, Staging, TaskRow,
@@ -139,6 +139,7 @@ pub fn lower(
                 row: TaskRow::of(i),
                 every: task.every,
                 on_error: task.on_error,
+                timer: task.timer,
                 run: instance_of.of(Context::Interrupt, task.run),
             }
         })
@@ -665,13 +666,13 @@ fn save(routine: Label, row: Row, then: Operand, span: Span) -> [Item; 10] {
 
 /// A task's end save (proposal jobs-and-scheduler, 4.3): already in an interrupt, so with no
 /// `INHINT` and no own word to test, `SAVE` marks the interrupt context's save pending, `JSAVE
-/// +0`, runs `routine` and clears it. Then `TASKOVER` ends the run.
-fn end_save(routine: Label, span: Span) -> [Item; 4] {
+/// +0`, runs `routine` and clears it. Then `TASKOVER` ends the run, or the T5 task's `T5OVER`.
+fn end_save(routine: Label, over: Symbol, span: Span) -> [Item; 4] {
     [
         insn(Op::Caf, Operand::Cadr(routine), span),
         insn(Op::Tc, Operand::Runtime(Symbol::Save), span),
         Item::Data(Word::PLUS_ZERO),
-        insn(Op::Tcf, Operand::Runtime(Symbol::Taskover), span),
+        insn(Op::Tcf, Operand::Runtime(over), span),
     ]
 }
 
@@ -1149,8 +1150,9 @@ fn lower_body(
         l.yield_here(body.span);
     }
     // A periodic task works out its next due time first, from the one it ran for, so that a
-    // restart running it again works out the same.
+    // restart running it again works out the same. The T5 task's due time is T5RUPT's.
     if body.kind == BodyKind::Run
+        && l.task().1.timer == Timer::T3
         && let Some(every) = l.task().1.every
     {
         // Centiseconds, as TIME2 and TIME1 count them.
@@ -2990,7 +2992,12 @@ impl<'a> Lowerer<'a> {
                 // disarms its entry, and applies its requests.
                 self.place(Label::Checkpoint(self.instance, self.block));
                 self.gotos.push(self.block);
-                self.items.extend(end_save(Label::Save(self.instance, self.block), *span));
+                let over = match self.task().1.timer {
+                    Timer::T3 => Symbol::Taskover,
+                    Timer::T5 => Symbol::T5over,
+                };
+                self.items
+                    .extend(end_save(Label::Save(self.instance, self.block), over, *span));
             }
             Terminator::Return { value, span } => {
                 if let Some(value) = value {
@@ -3149,7 +3156,9 @@ impl<'a> Lowerer<'a> {
                 let (index, task) = self.task();
                 self.place(Label::Save(self.instance, block));
                 self.publish(Writer::Task(index), block, *span);
-                if task.every.is_some() {
+                if task.timer == Timer::T5 {
+                    // T5RUPT runs it again, armed as it is.
+                } else if task.every.is_some() {
                     self.emit(Op::Dca, Operand::Runtime(Symbol::Tasknxt), *span);
                     self.emit(Op::Tc, Operand::Runtime(Symbol::Taskagn), *span);
                 } else {

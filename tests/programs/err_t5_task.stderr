@@ -1,0 +1,22 @@
+error[E0924]: `LOOSE` is on T5 with no `every`
+ --> tests/programs/err_t5_task.moon:5:20
+  |
+5 | task LOOSE (timer: Timer::T5) {
+  |                    ^^^^^^^^^ on T5
+  |
+  = note: T5RUPT runs its task every period, so a T5 task is periodic
+  = help: give it an `every` of at most 10cs
+
+error[E0924]: `DAP` is a second task on T5
+ --> tests/programs/err_t5_task.moon:9:31
+  |
+5 | task LOOSE (timer: Timer::T5) {
+  |                    --------- `LOOSE` is on T5 already
+...
+9 | task DAP (every: 10cs, timer: Timer::T5) {
+  |                               ^^^^^^^^^ a second T5 task
+  |
+  = note: T5RUPT runs one task, every its period
+  = help: put one of them on `Timer::T3`, or do both tasks' work in one
+
+error: could not compile: 2 errors

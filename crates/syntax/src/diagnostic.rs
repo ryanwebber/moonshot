@@ -293,6 +293,8 @@ codes! {
     /// An interpretive region that pushes more than the 34 words of push-down list the
     /// interpreter leaves in a job's work area.
     PushDownTooDeep = "E0923",
+    /// A task on `Timer::T5` with no `every`, or one over 10 cs, or a second one.
+    T5Task = "E0924",
 
     // Timing: budgets, periods, deadlines and load (semantics 12.2).
     /// An annotation that isn't `@budget` with one positive constant duration, once, on a sub or
@@ -313,8 +315,7 @@ codes! {
     DeadlineMissed = "E1007",
     /// A task's response over its `every`, or a job's over its `period:` with no `deadline:`.
     PeriodOverrun = "E1008",
-    /// An interrupts-off stretch or a handler run the Rupt Lock would restart the computer on, or
-    /// an `@asm` T5 task it can't be checked with.
+    /// An interrupts-off stretch or a handler run the Rupt Lock would restart the computer on.
     RuptLock = "E1009",
     /// A job run with no switch point long enough for the Night Watchman to restart the computer.
     NightWatchman = "E1010",

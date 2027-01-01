@@ -60,8 +60,8 @@ fn run(name: &str, script: &Script) -> Option<Observation> {
     }
 }
 
-/// T5 dispatch (adapted/t5disp.agc): the program's T5RUPT task runs every period, and on after a
-/// restart. Luminary's restart hands T5RUPT back to DAPIDLER, which only idles.
+/// T5 dispatch (adapted/t5disp.agc): the T5 task, T5ROW, runs every T5SET, and on after a restart,
+/// which leaves its entry armed. Luminary's restart hands T5RUPT back to DAPIDLER, which only idles.
 #[test]
 fn the_t5rupt_task_runs_on_after_a_restart() {
     let gojam = cycles(0.2);
@@ -75,14 +75,27 @@ fn the_t5rupt_task_runs_on_after_a_restart() {
         .map(|hit| hit.cycle)
         .collect();
     let (before, after) = runs.iter().partition::<Vec<u64>, _>(|cycle| **cycle < gojam);
-    // Every 20 ms: about 10 runs before the GOJAM, and about 15 in the 0.3 s after it.
-    assert!(before.len() >= 9, "{} runs before the GOJAM", before.len());
+    // Every 20 ms, after the restart window of the start and of the GOJAM: about 9 runs before
+    // the GOJAM, and about 14 in the 0.3 s after it. Each 20 ms apart, give or take the round
+    // T5RUPT lands in, and the first after the GOJAM within 50 ms of it.
+    for pair in runs.windows(2).filter(|p| !(p[0] < gojam && p[1] > gojam)) {
+        assert!(
+            pair[1] - pair[0] <= cycles(0.022),
+            "runs at {pair:?}, over 22 ms apart: {runs:?}"
+        );
+    }
+    assert!(
+        after[0] - gojam <= cycles(0.05),
+        "first run {} after the GOJAM",
+        after[0] - gojam
+    );
+    assert!(before.len() >= 8, "{} runs before the GOJAM", before.len());
     assert!(after.len() >= 13, "{} runs after the GOJAM", after.len());
 }
 
-/// A T5RUPT task in bank 30 runs, and the job it came in on goes on, when the job was in bank 42
-/// with the superbank set (tests/runtime/t5-superbank.agc): T5DISP clears it and T5DONE puts it
-/// back.
+/// The T5 task in bank 30 runs, and the job it came in on goes on, when the job was in bank 42
+/// with the superbank set (tests/runtime/t5-superbank.agc): T5DISP clears it, T3TASK
+/// sets the task's and T5DONE puts the job's back.
 #[test]
 fn a_t5rupt_task_runs_in_its_bank_over_a_job_in_a_superbank() {
     let script = Script::for_seconds(0.3).point("T5TASK").point("MAIN").point("BACK40");

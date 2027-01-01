@@ -184,6 +184,11 @@ extern fn $runtime::end_task_disarmed() {
     label: TASKEND, contexts: [interrupt], leaves,
 }
 
+// The T5 task's end, after its end save: T5RUPT ends, its entry left armed.
+extern fn $runtime::end_t5_task() {
+    label: T5OVER, contexts: [interrupt], leaves,
+}
+
 // A save routine's requests (docs/runtime.md, the scheduler), each of the row after the call.
 extern fn $runtime::job_start(row: int) {
     label: JOBSTART, cost: 41mct, contexts: [job, interrupt],
@@ -199,7 +204,7 @@ extern fn $runtime::job_stop(row: int) {
 // worst a stop walking the whole timer list then an arm at now past every other entry. Its cost
 // moves with the clock's phase as it runs, by 10 mct measured, which the base holds.
 extern fn $runtime::task_arm(due: time, row: int) {
-    label: TASKARM, cost: 469mct + 65mct * timers, contexts: [job, interrupt],
+    label: TASKARM, cost: 473mct + 65mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { due: AL, row: inline },
 }
 
@@ -237,16 +242,6 @@ extern fn $runtime::select_task(row: int) {
 extern fn $runtime::task_next(period: time) {
     label: TASKNEXT, cost: 27mct + 48mct * steps, contexts: [interrupt],
     interrupts: inhibited, pass: { period: AL },
-}
-
-extern fn $runtime::t5_start(task: Task, period: int) {
-    label: T5START, cost: 27mct, contexts: any,
-    interrupts: inhibited, pass: { period: A, task: inline2 },
-}
-
-extern fn $runtime::t5_stop() {
-    label: T5STOP, cost: 7mct, contexts: any,
-    interrupts: any,
 }
 
 // An abort: ABTSTAGE works out what FAILREG will hold with the code and the program the abort
@@ -354,10 +349,11 @@ extern interrupt T4RUPT {
     cost: 175mct, every: 2cs,
 }
 
-// T5DISP sets TIME5 on every run: to the program's T5 task's period, or 100 ms with none. The cost
-// is a run with none; a program's own T5 task is its `@asm`'s.
+// T5DISP (adapted/t5disp.agc) sets TIME5 on every run: to the T5 task's `every`, or 100 ms with
+// none. `cost` is a run with no T5 task; `task` one with it, armed or not, less the task's own code:
+// at its dearest, its row's step left pending by a select, a disarm then an arm (costs.rs).
 extern interrupt T5RUPT {
-    cost: 54mct, every: 10cs,
+    cost: 54mct, every: 10cs, task: 472mct,
 }
 
 // T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT, DOWNRUPT and RADARUPT, which come when they come. T6RUPT's

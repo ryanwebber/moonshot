@@ -87,6 +87,7 @@ pub struct Task {
     pub every: Option<u32>,
     /// `Abort` or `Continue`.
     pub on_error: hir::OnError,
+    pub timer: hir::Timer,
     /// A `BodyKind::Run`.
     pub run: BodyId,
 }

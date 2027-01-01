@@ -249,7 +249,7 @@ pub fn resolve<'ast>(
     }
     let mut tasks = IndexVec::new();
     for (decl, header) in cx.tasks.iter().zip(task_headers) {
-        let (Some(run), Some((every, on_error))) = (decl.run, header) else {
+        let (Some(run), Some(TaskHeader { every, on_error, timer })) = (decl.run, header) else {
             continue;
         };
         tasks.push(Task {
@@ -258,6 +258,7 @@ pub fn resolve<'ast>(
             run,
             every,
             on_error,
+            timer,
             span: decl.span,
         });
     }
@@ -317,6 +318,14 @@ struct JobHeader {
     period: Option<HeaderValue>,
     deadline: Option<HeaderValue>,
 }
+
+/// What a task's header gives: every field is optional.
+struct TaskHeader {
+    every: Option<HeaderValue>,
+    on_error: Option<HeaderValue>,
+    timer: Option<HeaderValue>,
+}
+
 /// A `task` item, its header resolved once every `const` is.
 struct TaskDecl<'ast> {
     module: ModuleId,
@@ -1315,11 +1324,11 @@ impl<'ast> Resolver<'_, 'ast> {
     }
 
     /// The values `id`'s header gives its fields: a named argument each, neither required.
-    fn task_header(&mut self, id: TaskId) -> Option<(Option<HeaderValue>, Option<HeaderValue>)> {
+    fn task_header(&mut self, id: TaskId) -> Option<TaskHeader> {
         let TaskDecl {
             module, name, header, ..
         } = self.tasks[id];
-        let [_, on_error, every, ..] = self.header(module, name, header, &Field::TASK)?;
+        let [_, on_error, every, .., timer] = self.header(module, name, header, &Field::TASK)?;
         if let Some(value) = &on_error
             && let ExprKind::Variant { variant, .. } = value.value.kind
             && OnError::ALL[variant.index()] == OnError::Restart
@@ -1338,7 +1347,7 @@ impl<'ast> Resolver<'_, 'ast> {
             );
             return None;
         }
-        Some((every, on_error))
+        Some(TaskHeader { every, on_error, timer })
     }
 
     /// The values `header` gives `fields`, the fields of `name`'s declaration, each where its
@@ -1474,15 +1483,19 @@ impl<'ast> Resolver<'_, 'ast> {
                     value,
                 })
             }
-            Field::OnError => {
-                let on_error = self.interner.intern("OnError");
-                let Some(&Def::Type(of)) = self.defs.get(&(ModuleId::ENTRY, on_error)) else {
-                    unreachable!("<stdlib>/job.moon defines `OnError`");
+            Field::OnError | Field::Timer => {
+                let (name, help) = match field {
+                    Field::OnError => ("OnError", "write `OnError::Restart`, `OnError::Abort` or `OnError::Continue`"),
+                    _ => ("Timer", "write `Timer::T3` or `Timer::T5`"),
+                };
+                let symbol = self.interner.intern(name);
+                let Some(&Def::Type(of)) = self.defs.get(&(ModuleId::ENTRY, symbol)) else {
+                    unreachable!("<stdlib>/job.moon defines `OnError` and `Timer`");
                 };
                 let ty = self.type_of(of, None);
                 let kind = match &e.kind {
-                    ast::ExprKind::Name(path) if path.module.as_ref().is_some_and(|m| m.name == "OnError") => {
-                        match self.variant(ModuleId::ENTRY, path).expect("`OnError` is a type") {
+                    ast::ExprKind::Name(path) if path.module.as_ref().is_some_and(|m| m.name == name) => {
+                        match self.variant(ModuleId::ENTRY, path).expect("it's a type") {
                             Ok((of, variant)) => ExprKind::Variant { of, variant },
                             Err(reported) => return Err(reported),
                         }
@@ -1491,11 +1504,11 @@ impl<'ast> Resolver<'_, 'ast> {
                         return Err(self.error(
                             Diagnostic::error(
                                 Code::BadConstValue,
-                                format!("{what}'s `on_error` must be a variant of `OnError`"),
+                                format!("{what}'s `{}` must be a variant of `{name}`", field.name()),
                                 e.span,
-                                "not `OnError::…`",
+                                format!("not `{name}::…`"),
                             )
-                            .with_help("write `OnError::Restart`, `OnError::Abort` or `OnError::Continue`"),
+                            .with_help(help),
                         ));
                     }
                 };

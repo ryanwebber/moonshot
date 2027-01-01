@@ -1,14 +1,14 @@
-# The program's T5RUPT task keeps running across a restart. PROGINIT starts T5TASK every 20 ms
-# through T5START, and the test forces a GOJAM 0.2 s in. T5TASK counts its runs in T5RUNS; the
-# test checks when they come. Luminary's restart sets T5RUPT back to DAPIDLER, which only idles,
-# so without the adaptation the task stops at the GOJAM. MAIN yields forever, so the run never
+# The program's T5 task keeps running across a restart. Task row 1, T5TASK, is T5ROW, every 20 ms
+# (T5SET); PROGINIT arms it, and the test forces a GOJAM 0.2 s in. T5TASK counts its runs in
+# T5RUNS; the test checks when they come. Its entry stays armed across the restart, and the
+# restart sets T5RUPT back to T5DISP, so the task runs on. MAIN yields forever, so the run never
 # ends: the test runs for a fixed time.
 
 $runtime/runtime.agc
 
 RSTLIMIT	EQUALS	3
 NJOBS		EQUALS	1
-NTASKS		EQUALS	0
+NTASKS		EQUALS	1
 NPROGS		EQUALS	1
 NSELW		EQUALS	1		# WORDS A SELECT MASK TAKES (SCHED/SELECT.AGC).
 
@@ -19,6 +19,7 @@ JWORD		ERASE
 JSAVE		ERASE	+1
 JCOUNT		ERASE
 SLOT1		ERASE	+5
+T1ENT		ERASE	+4
 T5RUNS		ERASE
 
 		BLOCK	03
@@ -34,16 +35,19 @@ JOBTAB		DEC	20		# MAIN.
 		DEC	6
 JOBPOL		DEC	0		# EACH ROW'S ON_ERROR: ABORT.
 
-TASKTAB		EQUALS
-TASKPOL		EQUALS
+TASKTAB		2CADR	T5TASK
+		ADRES	T1ENT
+TASKPOL		DEC	0		# EACH TASK ROW'S ON_ERROR: ABORT.
 
 # THE PROGRAM TABLE: P00 ONLY, SO NO ROW IS IN A PROGRAM (SCHED/SELECT.AGC).
 PROGNUM		DEC	0
 PROGBIT		OCT	0
 PROGABT		DEC	0
 JOBPRGS		OCT	0
-TASKPRGS	EQUALS
-TASKPER		EQUALS
+TASKPRGS	OCT	0
+TASKPER		DEC	1
+T5ROW		DEC	1		# T5TASK (ADAPTED/T5DISP.AGC).
+T5SET		OCT	37776		# 20 MS: TIME5 OVERFLOWS IN 2 COUNTS OF 10 MS.
 SELALL		OCT	0		# THE SELECT'S MASKS: NO PROGRAM LISTS A ROW.
 LISTED		OCT	0
 
@@ -54,17 +58,17 @@ LISTED		OCT	0
 		EBANK=	LST1
 RT1		2CADR	MAIN
 
-PROGINIT	CAF	MS20
-		TC	T5START
-		EBANK=	LST1
-		2CADR	T5TASK
+PROGINIT	EXTEND
+		DCA	TIME2
+		TC	TASKARM
+		DEC	1
 		TCF	SWRETURN
 
 MAIN		TC	CHANG1
 		TCF	MAIN
 
 T5TASK		INCR	T5RUNS
-		TCF	T5DONE
+		TCF	T5OVER
 
 # EXIT, IN FIXED-FIXED: THE RUNTIME ENDS THE RUN WITH TCF EXIT.
 
@@ -76,4 +80,3 @@ T5TASK		INCR	T5RUNS
 EXIT		CA	NEWJOB
 		TCF	EXIT
 
-MS20		OCT	37776		# TIME5 OVERFLOWS IN 2 COUNTS OF 10 MS.

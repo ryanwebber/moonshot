@@ -1236,7 +1236,7 @@ job COUNTER (priority: 5) {
   records, `vec`s and `mat`s of them, since the ground can load any word (E0141). Otherwise it
   is a `var`: one writer, stores at the save, a working copy loaded from it at each entry. A read
   of one is its type's full range, whatever its writer stores. Pad vars are the first of the
-  program's erasable, at `END-UE` (0260), in declaration order, and the build report's Pad load
+  program's erasable, at `END-UE` (0255), in declaration order, and the build report's Pad load
   section (`--json`'s `pad`) gives each number's address, E-bank, scale and unit. A constant the
   ground never changes is a `const` (docs/proposals/pad-load.md).
 - **Writes are transactional.** A store to a `var` takes effect at the writer's next save (a

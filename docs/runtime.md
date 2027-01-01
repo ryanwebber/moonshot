@@ -72,7 +72,7 @@ any bank. A program that doesn't fit is E0819, from the compiler, with its large
 has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the tightest: the report's `Fixed:` line gives the words its tables have left, and bank 02's, and a program past either is E0819 too.
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0260 today): the hardware registers, the interrupt
+- unswitched erasable from 0 up to `END-UE` (0255 today): the hardware registers, the interrupt
   temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table, the T5
   words, `SAVE`'s words and the fresh-start count, `ABTREG`, and the scheduler's words (section 7);
 - `LST1`, the first word of E3, which the interrupt lead-ins and the restart path name as their
@@ -82,7 +82,7 @@ has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the
   its first 33 (section 6).
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
-01400: 592 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
+01400: 595 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
 The compiler allocates the test words, each job's words (resume word, save word, count and slot)
 and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
 yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
