@@ -1071,6 +1071,21 @@ fn fixed_full(c: &mut Compilation, lir: &Lir, full: banks::Full) {
             )
             .with_note(largest())
         }
+        banks::Full::Jobs => {
+            let name = lir.jobs[crate::emit::READY_BITS].name;
+            let job = mir.jobs.iter().find(|job| job.name == name).expect("each row is a MIR job");
+            Diagnostic::error(
+                Code::TooManyJobs,
+                format!(
+                    "the program starts {} jobs, with `MAIN` and `DSKY`, but at most {}",
+                    lir.jobs.len(),
+                    crate::emit::READY_BITS
+                ),
+                mir.bodies[job.start].span,
+                format!("`{}` is the first past them", c.interner.get(name)),
+            )
+            .with_note("the scheduler finds the job to run in one word, a bit for each job")
+        }
         banks::Full::Tables { words } => {
             // Jobs, then programs, then tasks: the first that takes the tables past their room.
             // The rows LIR has, as [`banks::table_words`] counts them: a job, task or program that

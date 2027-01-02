@@ -1,8 +1,8 @@
 // A job's response must be within its deadline, counting what can run first: STEER wakes every
 // 10 cs with a 1 cs deadline, and LOW's long state, below it, runs on to its next switch point
 // first.
-// expect-error: 8:1 error[E1007]: job STEER's response to a start is over its deadline of 1 cs by at least 3938 mct
-// expect-error: 8:1 error[E1007]: job STEER's response to a wake is over its deadline of 1 cs by at least 4234 mct
+// expect-error: 8:1 error[E1007]: job STEER's response to a start is over its deadline of 1 cs by at least 2643 mct
+// expect-error: 8:1 error[E1007]: job STEER's response to a wake is over its deadline of 1 cs by at least 2939 mct
 type Count = int in 0 .. 100;
 
 job STEER(priority: 15, deadline: 1cs) {

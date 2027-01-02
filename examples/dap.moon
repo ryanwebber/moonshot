@@ -21,19 +21,19 @@
 // doesn't select, so its T5RUPT runs are the armed run alone.
 //
 //     Load (worst case, of the CPU):
-//       P00: 29.2% of its load_limit 100%
-//         MAIN        job    1576 mct a start                                                                            0.0%
-//         DSKY        job    1296 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, 4492 a round each 96 cs      9.1%
+//       P00: 28.6% of its load_limit 100%
+//         MAIN        job    1471 mct a start                                                                            0.0%
+//         DSKY        job    1305 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, 4501 a round each 96 cs      8.6%
 //         DAP         task   375 mct every 10 cs                                                                         4.4%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         15.7%
-//         at interrupt level: 20.1%, busy period 2615 mct
+//         at interrupt level: 20.1%, busy period 2643 mct
 //       responses: blocking 778 mct
-//         DAP   run         1575 mct  within every 10 cs
-//         MAIN  start      14722 mct
-//         MAIN  wake       14966 mct
+//         DAP   run         1588 mct  within every 10 cs
+//         MAIN  start      13984 mct
+//         MAIN  wake       14241 mct
 //       rupt lock: longest stretch 778 mct of 2464, longest interrupt 582 mct of 11861
-//       night watchman: longest run 5714 mct of 54527 (DSKY)
-//       latency: T5RUPT 912 mct, T3RUPT 1494 mct of 10240, T4RUPT 1912 mct of 10240, DOWNRUPT 2244 mct (over its 1706: word pairs lost)
+//       night watchman: longest run 5632 mct of 54527 (DSKY)
+//       latency: T5RUPT 925 mct, T3RUPT 1507 mct of 10240, T4RUPT 1940 mct of 10240, DOWNRUPT 2272 mct (over its 1706: word pairs lost)
 //
 // The examples test checks this report is still what the compiler says.
 

@@ -136,7 +136,7 @@ extern fn $runtime::save_return() {
 
 // The end of an exit's dispatch, `TCF RESUMEGO`: to the arm's entry its save committed.
 extern fn $runtime::resume_go() {
-    label: RESUMEGO, cost: 77mct, contexts: [job],
+    label: RESUMEGO, cost: 73mct, contexts: [job],
     interrupts: releases, continues_to_entry,
 }
 
@@ -144,7 +144,7 @@ extern fn $runtime::resume_go() {
 // and the dispatch cost more in a program where a job interprets (`interpreting`): that job's slot
 // keeps its interpreter state and work area too, and each switch saves or restores it.
 extern fn $runtime::yield() {
-    label: CHANG1, cost: 72mct + 52mct * interpreting, contexts: [job],
+    label: CHANG1, cost: 68mct + 52mct * interpreting, contexts: [job],
     interrupts: releases, yields, writes: [A, L],
 }
 
@@ -160,19 +160,19 @@ extern fn $runtime::interpret() {
 // costs.rs measures it in programs with a task; with no task its path can be 12 mct more, which
 // no test shows yet (docs/hand-count.md).
 extern fn $runtime::sleep_until(t: time) {
-    label: SLEEPJOB, cost: 185mct + 54mct * timers + 52mct * interpreting, contexts: [job],
+    label: SLEEPJOB, cost: 190mct + 54mct * timers + 52mct * interpreting, contexts: [job],
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
 // The flash's sleep ($dsky::flash): until the DSKY job wakes the job's row, when the crew answers.
 // Its wakes are at least the crew's least gap between two keys apart, 20 cs: each answer is a key.
 extern fn $runtime::sleep_for_crew() {
-    label: JOBSLEEP, cost: 99mct + 52mct * interpreting, contexts: [job],
+    label: JOBSLEEP, cost: 102mct + 52mct * interpreting, contexts: [job],
     interrupts: releases, sleeps, writes: [A, L], gap: 20cs,
 }
 
 extern fn $runtime::end_job() {
-    label: ENDOFJOB, cost: 83mct, contexts: [job, pinball], leaves,
+    label: ENDOFJOB, cost: 92mct, contexts: [job, pinball], leaves,
 }
 
 // The DSKY job's work (runtime/pinball/pinball.agc): one of what's due, the lights test's end, the
@@ -188,7 +188,7 @@ extern fn $runtime::end_job() {
 // select's PROG and a job's PINDISP or PINFLASH (`dsky_round`) are each one more, counted from
 // what makes them.
 extern fn $runtime::dsky_work() {
-    label: PINJKEY, cost: { ret: 700mct, leave: 150mct }, contexts: [job],
+    label: PINJKEY, cost: { ret: 700mct, leave: 159mct }, contexts: [job],
     interrupts: releases, returns_or_leaves, writes: [A, L],
     items: { key: 20cs, refill: 100cs, burst: 8, slot: 96cs, lights: 500cs, select: 3000cs },
 }
@@ -233,12 +233,12 @@ extern fn $runtime::dsky_keyed() {
 // verb and noun to the DSKY job, which it starts, and PINANSR reads the answer the flash woke to.
 // Each is one of the DSKY job's rounds, whose answer may ask its hooks (`dsky_round`).
 extern fn $runtime::dsky_flash() {
-    label: PINFLASH, cost: 168mct, contexts: [job], interrupts: releases, writes: [A, L],
+    label: PINFLASH, cost: 181mct, contexts: [job], interrupts: releases, writes: [A, L],
     dsky_round,
 }
 
 extern fn $runtime::dsky_display() {
-    label: PINDISP, cost: 152mct, contexts: [job], interrupts: releases, writes: [A, L],
+    label: PINDISP, cost: 165mct, contexts: [job], interrupts: releases, writes: [A, L],
     dsky_round,
 }
 
@@ -267,12 +267,12 @@ extern fn $runtime::end_t5_task() {
 
 // A save routine's requests (docs/runtime.md, the scheduler), each of the row after the call.
 extern fn $runtime::job_start(row: int) {
-    label: JOBSTART, cost: 41mct, contexts: [job, interrupt],
+    label: JOBSTART, cost: 54mct, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
 extern fn $runtime::job_stop(row: int) {
-    label: JOBSTOP, cost: 176mct + 23mct * timers, contexts: [job, interrupt],
+    label: JOBSTOP, cost: 185mct + 23mct * timers, contexts: [job, interrupt],
     interrupts: inhibited, pass: { row: inline },
 }
 
@@ -334,7 +334,7 @@ extern fn $runtime::abort() {
     // and SELECTP's cost added for the select (costs.rs measures both and the sum). A mct a row
     // for the select masks' word of a row past the 14th. A select cut by a GOJAM (SELBUSY) is the
     // restart's, not this; with no root running (PROGINIT) it is BAILOUT's path, which costs less.
-    label: ABTGO, cost: 534mct + 3mct * jobs + 3mct * tasks + 46mct * timers,
+    label: ABTGO, cost: 543mct + 3mct * jobs + 3mct * tasks + 46mct * timers,
     contexts: [job, interrupt], leaves,
 }
 
@@ -407,13 +407,13 @@ extern fn $runtime::exit() {
 // resume or its wake. Its stretches are the runtime's, not the leaving job's: CHJREL comes after
 // CHANJOB's RELINT.
 extern path dispatch {
-    cost: 146mct + 60mct * jobs + 67mct * interpreting,
+    cost: 156mct + 67mct * interpreting,
 }
 
 // The scheduler with no job ready: from its last arrival at CHANJOB, inhibited, to the idle loop's
 // RELINT.
 extern path idle {
-    cost: 88mct + 44mct * jobs,
+    cost: 84mct,
 }
 
 // The interrupts: each run from the instruction it comes in after to that instruction's next,
@@ -432,7 +432,7 @@ extern path idle {
 // a word pair is lost, telemetry not flight, so the report says so and nothing fails.
 extern interrupt T3RUPT {
     cost: 175mct,
-    per_due: { wake: 64mct, disarmed: 53mct, task: 163mct + 42mct * timers },
+    per_due: { wake: 79mct, disarmed: 53mct, task: 163mct + 42mct * timers },
     late: 12cs,
 }
 
@@ -524,10 +524,10 @@ extern downlist {
 // T6RUPT, KEYRUPT1/2, MARKRUPT, UPRUPT and RADARUPT, which come when they come. T6RUPT's
 // run, whose lead-in is the longest, is 40 mct. KEYRUPT1 queues the key and starts the DSKY job
 // (pinball.agc), or, with a key's answer waiting for the display slot or the key bucket full, only
-// queues it: at most 85 mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 125.
+// queues it: at most 98 mct more, KEYRUPT1 to RESUME (runtime.rs measures it), so 138.
 // RADARUPT's RADAREAD, which keeps a landing radar reading (hardware.agc), takes 49 of the 73.
 extern interrupt stub {
-    cost: 125mct,
+    cost: 138mct,
 }
 
 // TIME1, TIME3, TIME4 and TIME5 each take a cycle every centisecond, and TIME1's overflow into

@@ -291,6 +291,8 @@ codes! {
     AlwaysRefused = "E0918",
     /// A module-level `var` over two words that a task stores to: a job's read of it could tear.
     TaskVarTooLong = "E0919",
+    /// More jobs started than the scheduler's ready word has bits for.
+    TooManyJobs = "E0920",
     /// An interpretive operation (`dp * dp`) in code a task reaches.
     InterpreterInInterrupt = "E0921",
     /// An interpretive operation after a committed action, before the save, in a job another

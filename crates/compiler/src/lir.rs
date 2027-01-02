@@ -104,7 +104,7 @@ pub struct PadNumber {
     pub num: crate::types::Num,
 }
 
-/// A job's row in the job table, from 1: `JOBTAB +5(N-1)`. It numbers the job's words too: its
+/// A job's row in the job table, from 1: `JOBTAB +4(N-1)`. It numbers the job's words too: its
 /// resume word, `JWORD +N-1`, and its save-pending word, `JSAVE +N`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Row(u16);
@@ -546,6 +546,19 @@ impl Lir {
     #[must_use]
     pub fn select_words(&self) -> usize {
         (self.jobs.len() + self.tasks.len()).div_ceil(14).max(1)
+    }
+
+    /// The job rows by rank, the dispatch's order: the highest priority first, the earlier row
+    /// first on a tie. Rank `k` is bit `k` of the ready word.
+    #[must_use]
+    pub fn ranks(&self) -> Vec<Row> {
+        let mut rows: Vec<_> = self
+            .jobs
+            .iter()
+            .map(|job| (std::cmp::Reverse(job.priority), job.row.number(), job.row))
+            .collect();
+        rows.sort_unstable();
+        rows.into_iter().map(|(.., row)| row).collect()
     }
 
     /// The words `staging` takes: each kind of request it makes, and its due times.

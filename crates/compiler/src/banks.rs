@@ -110,7 +110,7 @@ pub struct Placement {
     resume: Vec<Bank>,
 }
 
-/// Why the program doesn't fit in fixed memory (E0819).
+/// Why the program doesn't fit in fixed memory (E0819), or has more jobs than the dispatch finds (E0920).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Full {
     /// A unit bigger than a bank: `words`, as placement sizes it.
@@ -119,6 +119,8 @@ pub enum Full {
     Banks { unit: Unit },
     /// The tables in bank 03 take `words`, more than the runtime leaves there.
     Tables { words: u32 },
+    /// More job rows than the dispatch's ready word has bits for ([`crate::emit::READY_BITS`]).
+    Jobs,
 }
 
 /// What a unit needs of a bank: its code's words, with the transfers [`Far`] says are far sized
@@ -341,8 +343,8 @@ fn insn_words(op: Op) -> u32 {
     1 + u32::from(op.is_extended())
 }
 
-/// The words the tables in bank 03 take (emit.rs): `DSKYROW`, `T5ROW` and `T5SET`; per job its row of `JOBTAB` (5), `JOBPOL` and
-/// `JOBPRGS`; per task its row of `TASKTAB` (3), `TASKPOL`, `TASKPRGS` and `TASKPER`; per program
+/// The words the tables in bank 03 take (emit.rs): `DSKYROW`, `T5ROW` and `T5SET`; per job its
+/// row of `JOBTAB` (4), `RDYMASK`, `JOBPOL` and `JOBPRGS`; per task its row of `TASKTAB` (3), `TASKPOL`, `TASKPRGS` and `TASKPER`; per program
 /// `PROGNUM`, `PROGBIT` and `PROGABT`; and the select's row masks, `SELALL` and each program's
 /// `LISTED`, [`Lir::select_words`] each; the downlist's stubs (emit's `downlist_stubs`); and
 /// `SPSIN`'s code, if the program calls it.
@@ -529,6 +531,9 @@ fn needs(lir: &Lir, unit: Unit, far: &Far) -> Needs {
 /// next bank after the last one's that has room, so that nearly every goto and call is far and
 /// the resume tables are in banks of their own.
 pub fn place(lir: &Lir, spread: bool) -> Result<Placement, Full> {
+    if lir.jobs.len() > crate::emit::READY_BITS {
+        return Err(Full::Jobs);
+    }
     let words = table_words(lir);
     if words > table_room() {
         return Err(Full::Tables { words });
@@ -766,10 +771,14 @@ impl Placement {
 
     /// The words of each bank the compiled program has, as yaYUL's usage table counts them less
     /// the runtime's ([`runtime::RUNTIME_FIXED`]): the template's code in bank 02, the tables in
-    /// bank 03, then each bank placement filled. In bank order.
+    /// bank 03 and the dispatch's in bank 42, then each bank placement filled. In bank order.
     #[must_use]
     pub fn used(&self, lir: &Lir) -> Vec<(Bank, u32)> {
-        let mut used = vec![(0o02, bank02_words(lir)), (0o03, table_words(lir))];
+        let mut used = vec![
+            (0o02, bank02_words(lir)),
+            (0o03, table_words(lir)),
+            (0o42, crate::emit::READY_TABLE_WORDS),
+        ];
         used.extend(self.banks.iter().map(|code| (code.bank, Self::bank_words(lir, code))));
         used.sort_unstable();
         used

@@ -1,8 +1,8 @@
-error[E1010]: job FIRE can run for at least 1078.8 ms without a switch point, over the Night Watchman's 639.0 ms by 439.8 ms
+error[E1010]: job FIRE can run for at least 1076.3 ms without a switch point, over the Night Watchman's 639.0 ms by 437.3 ms
  --> tests/programs/err_night_watchman.moon:5:1
   |
 5 | job FIRE (priority: 5) {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^ its longest run is 80492 mct, with the interrupts that come in it
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ its longest run is 80271 mct, with the interrupts that come in it
   |
   = note: yaAGC restarts the computer when 640 ms pass with no access to NEWJOB, which a job makes where it yields, sleeps or ends
   = help: split the work across states, or wait in it: a restartable job's loops after an action have no yield (W0008)

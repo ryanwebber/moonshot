@@ -129,7 +129,9 @@ and then defines:
 |---|---|
 | `NJOBS`, `NTASKS` | `EQUALS`: how many job rows and task rows. Row 1 is `MAIN`. `NTASKS` may be 0, with a bare `TASKTAB EQUALS` to give the table its label. |
 | `RSTLIMIT` | An `EQUALS`: how many GOJAMs a root (a job or a task) may have with no save of its own in between before it is ended with alarm 1110 (semantics 10.3). 3 unless the program says otherwise. |
-| `JOBTAB` | The job table, in fixed-fixed: 5 words a row, row N at `JOBTAB +5(N-1)`: the priority (`DEC`, 1 to 31, higher runs first; a job's header can't give another, E0208), the slot (`ADRES`), the number of restart points (`DEC`), the resume table (`CADR`), which can be in any bank, and the slot's size (`DEC`, 6 or 59). |
+| `JOBTAB` | The job table, in fixed-fixed: 4 words a row, row N at `JOBTAB +4(N-1)`: the slot (`ADRES`), the number of restart points (`DEC`), the resume table (`CADR`), which can be in any bank, and the slot's size (`DEC`, 6 or 59). |
+| `RDYMASK` | In fixed-fixed: a word a job row, row N at `RDYMASK +(N-1)`: its bit of the ready word `RDYW`, one bit a rank. The compiler ranks the rows by priority (1 to 31, higher runs first; a job's header can't give another, E0208), the earlier row first on a tie, and gives rank 0 `BIT1`. A word has 14 bits besides its sign, so a program has at most 14 jobs, `MAIN` and `DSKY` among them (E0920). |
+| `WINROW` | In bank 42, beside the dispatch: 16 words, the row for each ready bit. `CHANJOB1` isolates the lowest bit set in `RDYW`, 2^J, multiplies it by `CHJMULT` (9912) and masks the result's low 4 bits, a window different for each J from 0 to 13; `WINROW` at that window holds the row, 0 where no bit lands. |
 | `JOBPOL` | In fixed-fixed: a word a job row, row N at `JOBPOL +(N-1)`: what `CHKFAIL` does with a failed check's code in that job, its `on_error`. 0 (`Abort`) aborts the root, as `goto abort` does; 1 (`Continue`) records the code and returns past it; 2 (`Restart`) records the code and restarts as a GOJAM in the job would (`RSTCHK`, section 7). A failed check with no root running (`PROGINIT`) aborts. |
 | resume tables | One per job, in one bank, any but fixed-fixed: a `2CADR` per restart point, point k at `+2(k-1)`. Point 1 is the job's start. The 2CADR's EBANK is the one the job runs with. The scheduler reads one with `RESUMEAT`, which switches to its bank and back. |
 | `TASKTAB` | The task table, in fixed-fixed: 3 words a row: the task's `2CADR`, then its timer entry (`ADRES`). |
@@ -144,6 +146,7 @@ and then defines:
 | `PROGNUM`, `PROGBIT`, `PROGABT` | The program table, in fixed-fixed: a word a program row in each, row P at `+P`: the number PROG shows (`MODREG`); the program's bit of the membership masks, 0 for `P00` and `1 << (P-1)` for the rest; and the row an abort while it's selected selects, + 1, or +0 for an abort program, which keeps the selection (section 7). |
 | `JOBPRGS`, `TASKPRGS` | In fixed-fixed: a word a job row and a task row, the membership mask: the `PROGBIT`s of the programs that list it, 0 for a root in no program. With no tasks, a bare `TASKPRGS EQUALS`. |
 | `NSELW`, `SELALL`, `LISTED` | The select's masks, one bit a row: job row N is row R = N - 1 and task row M is R = `NJOBS` + M - 1, in word R / 14 at `BIT(14 - R mod 14)`. `NSELW` is an `EQUALS`, the words a mask takes, 1 at least. In fixed-fixed: `SELALL`, the rows some program lists; `LISTED`, `NSELW` words a program row, the rows it lists. |
+| `RDYW` | A word of unswitched erasable: the ready word, a row's `RDYMASK` bit set while its resume word isn't 0 and its wake entry isn't armed (section 7). |
 | `SELTODO`, `SELSTOP` | `NSELW` words each of unswitched erasable: the rows a select has still to step, and those to stop first, because a select since their last step didn't list them (section 7). |
 | `TASKPER` | In fixed-fixed: a word a task row, 1 for a periodic task and 0 for a one-shot one: a select arms a periodic task it lists at now, and leaves a one-shot one for its arm. With no tasks, a bare `TASKPER EQUALS`. |
 | `EXIT` | Where the run ends, with no job ready, the timer list empty and the T5 task, if any, disarmed. The harness stops there. The rope goes on to P00, as Luminary's `GOTOPOOH` does: `EXIT` selects row 0 (unless P00 is selected already), so PROG shows 00, and goes back to the idle loop through `CHANJOB`, where the DSKY job still takes keys; the idle loop comes back to `EXIT` each time round. In fixed-fixed: the idle loop ends with `TCF EXIT`, and so does compiled code from any bank. |
@@ -249,7 +252,7 @@ extern fn $runtime::save(routine: Cadr, row: int) {
 }
 
 extern path dispatch {
-    cost: 146mct + 60mct * jobs + 67mct * interpreting,
+    cost: 156mct + 67mct * interpreting,
 }
 ```
 
@@ -417,7 +420,7 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   and N36 the clock, `TIME2`/`TIME1` as hours, minutes and centiseconds (right below 273 hours):
   `PINSTD`'s two, which the default noun hook shows. A program noun's load is decimal: a sign
   and five digits, or OPR ERR. Its work is the job's, at the
-  job's priority (24): in the interrupts, held off, a key costs at most 85 MCT (`KEYRUPT1` to
+  job's priority (24): in the interrupts, held off, a key costs at most 98 MCT (`KEYRUPT1` to
   `RESUME`) and T4RUPT's tick at most 89 more (`PINT4` to `RESUME`); T4RUPT's dearest run, the 120 ms
   one with the lights test and a monitor due as it sends the lamps, is 254 MCT in all, a
   relays-off run 69 and a send 164
@@ -450,6 +453,7 @@ calling sequences compiled code uses.
 | resume word (`JWORD +N-1`) | 0: ended or never started. 1 to the job's number of points: resume there after a restart. `JSNEW` (`BIT14`): started, not yet entered; `CHANJOB` enters it at point 1, writing 1 first. |
 | save-pending word | 0, or the CADR of the save routine under way. |
 | slot | +0, +1: `LOC` and `BANKSET`. +2 to +5: the job's wake entry, the first 4 words of a timer entry. In a 59-word slot only, +6 to +13D: `MPAC` to `MPAC +7` (`MODE` last), +14D, +15D: the `PUSHLOC` pair, with `OVFIND` in `PUSHLOC`'s sign, and +16D to +58D: the job's 43-word interpretive work area, where `FIXLOC` points while it runs. `JOBIN` and `JOBOUT` copy what the row's size says; a start and a restart give the area an empty push-down list (`JOBVAC`). |
+| ready word (`RDYW`) | A bit a job row, its `RDYMASK` word: set while the row's resume word isn't 0 and its wake entry isn't armed. Each routine that changes either changes the bit under the same `INHINT` (`RDYSET`, `RDYCLR`; `T3RUPT`'s wake sets it too), so `CHANJOB1` runs the lowest bit set without walking the rows: 156 MCT however many jobs there are. A GOJAM between the two writes leaves them apart, so a restart sets every bit again before it dispatches (`RDYALL1`). |
 | timer entry | +0, +1: the due time, absolute, as `TIME2`, `TIME1`. +2, armed: 0 disarmed, N a job row's wake, -M task row M's. +3, link: 0 off the list, else the next entry, or -1 at the end. A task's entry only: +4, its GOJAMs as the running root since its last run ended. |
 
 A save routine sets a job's restart point by writing its resume word (`CAF TWO` / `TS JWORD +N-1`).
@@ -522,7 +526,8 @@ A GOJAM enters `GOPROG`; `BAILOUT` and an abort's restart enter `ENEMA`; a faile
 7. walks the jobs: a word of 1 to the number of points puts that point's 2CADR in the slot; `JSNEW`
    and 0 are left as they are;
 8. walks the tasks, relinking each armed entry;
-9. sets T3 and dispatches.
+9. sets T3, sets the ready word again from the resume words and the wake entries (`RDYALL1`), and
+   dispatches.
 
 A word out of range, an entry armed as another's, or more than one pending save is corruption:
 alarm 1107 and a fresh start, counted in `FSTRTPND` before the alarm, so a GOJAM in it makes the

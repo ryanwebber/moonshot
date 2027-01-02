@@ -1,8 +1,9 @@
-# A job's own word, tested at each place: OWNWORD before a save (J2, whose word is zeroed by
-# hand to stand for a stop), OWNWORD after a save that stops its own job (J3) or restarts it (J4,
-# once), SLEEPJOB (J5, its word zeroed by hand), and an interrupt's exit, for a task that stops
-# the running job (TASK1 stops J6) or restarts it (TASK2 restarts J7, once). PROGINIT starts them
-# all; each outranks the next, and MAIN comes last. No BADn label is ever reached.
+# A job's own word, tested at each place: OWNWORD before a save (J2, whose word and ready bit
+# are zeroed by hand to stand for a stop), OWNWORD after a save that stops its own job (J3) or
+# restarts it (J4, once), SLEEPJOB (J5, its word and bit zeroed by hand), and an interrupt's exit,
+# for a task that stops the running job (TASK1 stops J6) or restarts it (TASK2 restarts J7, once).
+# PROGINIT starts them all; each outranks the next, and MAIN comes last. No BADn label is ever
+# reached.
 
 $runtime/runtime.agc
 $runtime/downlist-none.agc
@@ -16,6 +17,7 @@ NSELW		EQUALS	1		# WORDS A SELECT MASK TAKES (SCHED/SELECT.AGC).
 		SETLOC	END-UE
 SELTODO		ERASE			# THE SELECT'S ROW MASKS.
 SELSTOP		ERASE
+RDYW		ERASE		# THE READY ROWS, A BIT EACH.
 JWORD		ERASE	+6
 JSAVE		ERASE	+7
 JCOUNT		ERASE	+6
@@ -38,41 +40,41 @@ STGDUE		ERASE	+1
 		COUNT*	$$/TEST
 
 DSKYROW		DEC	0		# NO DSKY JOB: KEYRUPT1 DROPS THE KEYS.
-JOBTAB		DEC	10
-		ADRES	SLOT1
+JOBTAB		ADRES	SLOT1
 		DEC	1
 		CADR	RT1
 		DEC	6
-		DEC	60
 		ADRES	SLOT2
 		DEC	1
 		CADR	RT2
 		DEC	6
-		DEC	50
 		ADRES	SLOT3
 		DEC	1
 		CADR	RT3
 		DEC	6
-		DEC	40
 		ADRES	SLOT4
 		DEC	1
 		CADR	RT4
 		DEC	6
-		DEC	30
 		ADRES	SLOT5
 		DEC	1
 		CADR	RT5
 		DEC	6
-		DEC	25
 		ADRES	SLOT6
 		DEC	1
 		CADR	RT6
 		DEC	6
-		DEC	22
 		ADRES	SLOT7
 		DEC	1
 		CADR	RT7
 		DEC	6
+RDYMASK		OCT	00100		# ROW 1: PRIORITY 10, RANK 6
+		OCT	00001		# ROW 2: PRIORITY 60, RANK 0
+		OCT	00002		# ROW 3: PRIORITY 50, RANK 1
+		OCT	00004		# ROW 4: PRIORITY 40, RANK 2
+		OCT	00010		# ROW 5: PRIORITY 30, RANK 3
+		OCT	00020		# ROW 6: PRIORITY 25, RANK 4
+		OCT	00040		# ROW 7: PRIORITY 22, RANK 5
 JOBPOL		DEC	0		# EACH ROW'S ON_ERROR: ABORT.
 		DEC	0
 		DEC	0
@@ -142,6 +144,8 @@ MAIN		TC	ENDOFJOB
 J2		INHINT
 		CAF	ZERO
 		TS	JWORD	+1
+		CAF	TWO
+		TC	RDYCLR
 		TC	OWNWORD
 		DEC	2
 BAD2		TC	ENDOFJOB
@@ -185,6 +189,8 @@ SAV4ADR		CADR	SAV4
 J5		INHINT
 		CAF	ZERO
 		TS	JWORD	+4
+		CAF	D5
+		TC	RDYCLR
 		EXTEND
 		DCA	TIME2
 		TC	SLEEPJOB
@@ -278,3 +284,27 @@ SAVT2ADR	CADR	SAVT2
 
 EXIT		CA	NEWJOB
 		TCF	EXIT
+
+# THE DISPATCH'S ROW FOR EACH READY BIT (SCHED/SCHED.AGC), IN BANK 42.
+
+		BANK	42
+		SETLOC	JOBCODE
+		BANK
+		COUNT*	$$/TEST
+WINROW		DEC	2
+		DEC	3
+		DEC	4
+		DEC	7
+		DEC	5
+		DEC	0
+		DEC	1
+		DEC	0
+		DEC	0
+		DEC	6
+		DEC	0
+		DEC	0
+		DEC	0
+		DEC	0
+		DEC	0
+		DEC	0
+		SBANK=	LOWSUPER

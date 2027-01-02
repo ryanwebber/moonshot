@@ -2523,7 +2523,7 @@ fn lir() {
     );
 }
 
-/// The code the compiler generates: the three `CODE GENERATION` sections of the output, which hold
+/// The code the compiler generates: the four `CODE GENERATION` sections of the output, which hold
 /// the workspace (erasable) and the code, start code and constants (fixed). The runtime around
 /// them is `crates/compiler/src/program.agc.in`, copied as it is.
 #[test]
@@ -2539,7 +2539,7 @@ fn assembly() {
         .skip(1)
         .map(|section| section.split(END).next().unwrap().trim_matches('\n'))
         .collect();
-    assert_eq!(sections.len(), 3, "{assembly}");
+    assert_eq!(sections.len(), 4, "{assembly}");
     assert_eq!(
         sections.join("\n\n# ...\n\n") + "\n",
         indoc! {"
@@ -2552,6 +2552,7 @@ fn assembly() {
             SLOT0002	ERASE	+5D		# DSKY'S SLOT
             SELTODO		ERASE		# ROWS A SELECT HAS STILL TO STEP
             SELSTOP		ERASE		# ROWS TO STOP FIRST
+            RDYW		ERASE		# THE READY JOB ROWS, A BIT EACH BY RANK
 
             FRAMES		ERASE	+10D		# EVERY WORKSPACE: 11 WORDS
 
@@ -2630,16 +2631,16 @@ fn assembly() {
 
             DSKYROW		DEC	2		# DSKY'S ROW
             JOBTAB		EQUALS
-            		DEC	20		# ROW 1: MAIN
-            		ADRES	SLOT0001
+            		ADRES	SLOT0001	# ROW 1: MAIN
             		DEC	2
             		CADR	R0001
             		DEC	6
-            		DEC	24		# ROW 2: DSKY
-            		ADRES	SLOT0002
+            		ADRES	SLOT0002	# ROW 2: DSKY
             		DEC	4
             		CADR	R0002
             		DEC	6
+            RDYMASK		OCT	00002		# ROW 1: PRIORITY 20, RANK 1
+            		OCT	00001		# ROW 2: PRIORITY 24, RANK 0
             JOBPOL		DEC	0		# ROW 1: ABORT
             		DEC	1		# ROW 2: CONTINUE
             TASKTAB		EQUALS
@@ -2655,6 +2656,25 @@ fn assembly() {
             SELALL		OCT	00000
             LISTED		OCT	00000		# PROGRAM ROW 0, WORD 0
             TASKPER		EQUALS
+
+            # ...
+
+            WINROW		DEC	2		# WINDOW 0
+            		DEC	1		# WINDOW 1
+            		DEC	0		# WINDOW 2
+            		DEC	0		# WINDOW 3
+            		DEC	0		# WINDOW 4
+            		DEC	0		# WINDOW 5
+            		DEC	0		# WINDOW 6
+            		DEC	0		# WINDOW 7
+            		DEC	0		# WINDOW 8
+            		DEC	0		# WINDOW 9
+            		DEC	0		# WINDOW 10
+            		DEC	0		# WINDOW 11
+            		DEC	0		# WINDOW 12
+            		DEC	0		# WINDOW 13
+            		DEC	0		# WINDOW 14
+            		DEC	0		# WINDOW 15
 
             # ...
 

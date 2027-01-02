@@ -156,6 +156,11 @@ pub fn emit(
         Some("SELSTOP"),
         &format!("{}\t\t# ROWS TO STOP FIRST", erase(nselw)),
     );
+    line(
+        &mut job_words,
+        Some("RDYW"),
+        "ERASE\t\t# THE READY JOB ROWS, A BIT EACH BY RANK",
+    );
     // What each context stages for its saves.
     let contexts = lir
         .jobs
@@ -203,15 +208,28 @@ pub fn emit(
     for job in &lir.jobs {
         let row = job.row.number();
         let name = interner.get(job.name);
-        line(
-            &mut job_tables,
-            None,
-            &format!("DEC\t{}\t\t# ROW {row}: {name}", job.priority),
-        );
-        line(&mut job_tables, None, &format!("ADRES\tSLOT{row:04}"));
+        line(&mut job_tables, None, &format!("ADRES\tSLOT{row:04}\t# ROW {row}: {name}"));
         line(&mut job_tables, None, &format!("DEC\t{}", job.resume.count()));
         line(&mut job_tables, None, &format!("CADR\tR{row:04}"));
         line(&mut job_tables, None, &format!("DEC\t{}", lir.slot_words(job.row)));
+    }
+    // Each row's ready bit, by its rank (Lir::ranks), and the dispatch's table of the row for each
+    // bit (ready_table).
+    let ranks = lir.ranks();
+    let rank_of = |row: Row| ranks.iter().position(|&r| r == row).expect("every row has a rank");
+    for job in &lir.jobs {
+        let first = (job.row == Row::MAIN).then_some("RDYMASK");
+        let rank = rank_of(job.row);
+        line(
+            &mut job_tables,
+            first,
+            &format!(
+                "OCT\t{:05o}\t\t# ROW {}: PRIORITY {}, RANK {rank}",
+                1 << rank,
+                job.row.number(),
+                job.priority
+            ),
+        );
     }
     // Each row's `on_error`, for CHKFAIL: 0 abort, 1 continue, 2 restart.
     for job in &lir.jobs {
@@ -294,6 +312,7 @@ pub fn emit(
         ntasks = lir.tasks.len(),
         nprogs = lir.programs.len(),
         nselw = lir.select_words(),
+        ready_table = ready_table(&ranks.iter().map(|r| r.number()).collect::<Vec<_>>()),
         downlist = downlist(&lir.downlist),
         pad_words = pad_words,
         test_words = test_words(lir.test_words()),
@@ -305,6 +324,42 @@ pub fn emit(
         spsin = if lir.calls_spsin() { SPSIN } else { "" },
         spsin_erasable = if lir.calls_spsin() { SPSIN_ERASABLE } else { "" },
     )
+}
+
+/// `WINROW`, the dispatch's table in bank 42 (runtime/sched/sched.agc): 16 words, the row of the
+/// ready bit whose window of `CHJMULT` is the word's place, 0 for none. `ranks` holds the rows'
+/// numbers, highest priority first: at most [`READY_BITS`], the bits of a word besides its sign
+/// (E0920 refuses a 15th job).
+#[must_use]
+pub fn ready_table(ranks: &[u16]) -> String {
+    assert!(ranks.len() <= READY_BITS, "E0920 keeps a program to {READY_BITS} jobs");
+    let mut rows = [0; READY_TABLE_WORDS as usize];
+    for (bit, row) in ranks.iter().enumerate() {
+        rows[usize::from(ready_window(bit))] = *row;
+    }
+    let mut table = String::new();
+    for (window, row) in rows.iter().enumerate() {
+        let first = (window == 0).then_some("WINROW");
+        line(&mut table, first, &format!("DEC\t{row}\t\t# WINDOW {window}"));
+    }
+    table
+}
+
+/// The ready word's bits, a job row each.
+pub const READY_BITS: usize = 14;
+
+/// The words of bank 42 [`ready_table`] takes.
+pub const READY_TABLE_WORDS: u32 = 16;
+
+/// The dispatch's `CHJMULT`: for each bit `j` of the ready word, 0 to 13, bits 14 to 17 of
+/// `2^j × READY_MULT` differ.
+pub const READY_MULT: u32 = 9912;
+
+/// The window of `READY_MULT` the dispatch finds for ready bit `bit`: bits 14 to 17 of
+/// `2^bit × READY_MULT`.
+#[must_use]
+pub fn ready_window(bit: usize) -> u8 {
+    u8::try_from(((READY_MULT << bit) >> 14) & 0o17).expect("four bits")
 }
 
 /// The test words `used` says the program's code names, each by the label the harness reads.
@@ -987,6 +1042,17 @@ mod tests {
             .filter(|l| !l.starts_with([' ', '\t', '#', '$']))
             .filter_map(|l| l.split_whitespace().next())
             .collect()
+    }
+
+    /// Each ready bit has its own window of `CHJMULT`, and each window is a word of the table.
+    #[test]
+    fn each_ready_bit_has_its_own_window() {
+        let windows: Vec<u8> = (0..super::READY_BITS).map(super::ready_window).collect();
+        let mut distinct = windows.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), super::READY_BITS, "{windows:?}");
+        assert!(windows.iter().all(|&w| u32::from(w) < super::READY_TABLE_WORDS));
     }
 
     /// A program that uses no `$tests` has no test words, and one that does has only those its

@@ -1,7 +1,7 @@
 // A job must reach a switch point (a yield, a sleep, its end) within the Night Watchman's 640 ms.
 // FIRE's loop runs after a committed action in a job RETRY can restart, so it has no yield
 // (W0008), and its 5000 rounds take a second. night_watchman_loop.moon's take 400 ms.
-// expect-error: 5:1 error[E1010]: job FIRE can run for at least 1078.8 ms without a switch point, over the Night Watchman's 639.0 ms by 439.8 ms
+// expect-error: 5:1 error[E1010]: job FIRE can run for at least 1076.3 ms without a switch point, over the Night Watchman's 639.0 ms by 437.3 ms
 job FIRE (priority: 5) {
     state start () {
         commit pulse();

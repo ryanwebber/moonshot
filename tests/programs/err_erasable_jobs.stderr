@@ -1,10 +1,10 @@
-error[E0818]: the program needs 590 words of erasable, and it has 584
+error[E0818]: the program needs 591 words of erasable, and it has 584
    --> tests/programs/err_erasable_jobs.moon:297:7
     |
 297 | state s (
     |       ^ `s`'s workspace is the first that doesn't fit
     |
-    = note: 556 words in workspaces (590 before overlay), 31 for the scheduler, 2 for `var`s and their working copies, 1 for tests
+    = note: 556 words in workspaces (590 before overlay), 32 for the scheduler, 2 for `var`s and their working copies, 1 for tests
     = note: the largest workspaces: `s` 554 words, `$tests::exit_with` 2 words
     = note: by root: `MAIN` 566 words, `DSKY` 18 words, `HELPER` 9 words
     = note: jobs' workspaces in switched banks: E3 9 words; no other job's fits in one

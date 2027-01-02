@@ -57,7 +57,8 @@ pub struct Erasable {
     pub spsin: u32,
     /// The scheduler's words: each job's resume word, save-pending word, restart count, slot and
     /// staged requests, each task's timer entry, the tasks' staged requests, the interrupt
-    /// context's save-pending word, and the select's two row masks, `SELTODO` and `SELSTOP`.
+    /// context's save-pending word, the select's two row masks, `SELTODO` and `SELSTOP`, and the ready
+    /// word, `RDYW`.
     pub scheduler: u32,
     /// Every state's and sub's workspace, arms' and waits' too: the words of `FRAMES`.
     pub workspaces: u32,
@@ -127,7 +128,7 @@ impl Erasable {
         Erasable {
             tests: lir.test_words().words(),
             spsin: if lir.calls_spsin() { SPSIN_ERASABLE } else { 0 },
-            scheduler: 1
+            scheduler: 2
                 + 2 * u32::try_from(lir.select_words()).expect("a few words")
                 + Self::by_root(lir, frames).iter().map(|root| root.scheduler).sum::<u32>(),
             workspaces: frames.words,

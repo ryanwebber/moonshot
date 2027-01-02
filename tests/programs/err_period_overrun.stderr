@@ -1,7 +1,7 @@
-error[E1008]: job STEER's response to a wake is over its period of 4 cs by at least 603 mct
+error[E1008]: job STEER's response to a wake is over its period of 3 cs by at least 878 mct
  --> tests/programs/err_period_overrun.moon:5:1
   |
-5 | job STEER(priority: 15, period: 4cs) {
+5 | job STEER(priority: 15, period: 3cs) {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ past its limit
   |
   = help: make the code it waits on shorter, or run it less often

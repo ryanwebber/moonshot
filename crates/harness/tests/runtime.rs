@@ -308,7 +308,7 @@ fn a_restart_clears_pinballs_words() {
 /// makes one more must change the doc.
 #[test]
 fn pinballs_worst_key_and_tick() {
-    const KEY_MCT: u64 = 85;
+    const KEY_MCT: u64 = 98;
     const TICK_MCT: u64 = 89;
     const JOB_MCT: u64 = 2800;
     let Some(program) = Program::assemble("pinball") else { return };

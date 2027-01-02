@@ -38,6 +38,18 @@ PROGLITE	EQUALS	DSPTAB +11D	# THE CAUTION AND STATUS LIGHTS, SO A TEST CAN SEE P
 {job_tables}
 # ****************** END CODE GENERATION ******************
 {spsin}
+
+# THE DISPATCH'S TABLE OF ROWS, IN ITS BANK, 42 (SCHED.AGC).
+
+		BANK	42
+		SETLOC	JOBCODE
+		BANK
+		COUNT*	$$/PROG
+# ***************** BEGIN CODE GENERATION *****************
+{ready_table}
+# ****************** END CODE GENERATION ******************
+		SBANK=	LOWSUPER
+
 # THE PROGRAM'S CODE, IN THE BANKS PLACEMENT GAVE IT, EACH BANK'S POOLS AFTER ITS CODE.
 
 # ***************** BEGIN CODE GENERATION *****************

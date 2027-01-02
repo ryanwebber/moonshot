@@ -1511,7 +1511,7 @@ impl<'a> Analysis<'a> {
         let call = self.call(n);
         // A call that leaves the job ends the stretch too: its cost runs to the scheduler's
         // `CHJREL`, after its `RELINT`. The dispatch is a stretch of the runtime's own, at most
-        // its cost (140 + 60 a job, and 67 where a job interprets), far under any bound, and it enters a job released.
+        // its cost (156, and 67 where a job interprets), far under any bound, and it enters a job released.
         let release_in = |s: Symbol, cost: Mct| {
             if self.mutation == Some(Mutation::FreeInhibitedCalls) {
                 return Release::At(base.clone());

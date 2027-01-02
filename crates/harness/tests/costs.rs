@@ -334,6 +334,18 @@ impl Gen {
         }
     }
 
+    /// Waits, under INHINT, for TIME3's next count: the code after it has most of a cs before
+    /// the one after. TIME3 is well short of its overflow (quiet() zeroes it).
+    fn tick(&mut self) {
+        let wait = self.label();
+        self.op("CA", "TIME3");
+        self.op("TS", "WCNT");
+        self.line(&wait, "CS", "TIME3");
+        self.op("AD", "WCNT");
+        self.op("EXTEND", "");
+        self.op("BZF", &wait);
+    }
+
     fn label(&mut self) -> String {
         self.labels += 1;
         format!("V{:04}", self.labels)
@@ -385,6 +397,8 @@ impl Gen {
         self.op("CA", "WENT");
         self.op("TC", "BANKCALL"); // TMRLINK and SETT3 are in bank 04.
         self.op("CADR", "TMRLINK");
+        let ready = self.helper("READY");
+        self.op("TC", &ready);
         self.op("TC", "WQ");
         let clean = self.helper("CLEAN");
         self.line(&clean, "CA", "Q");
@@ -411,7 +425,31 @@ impl Gen {
         self.clock((1, 100));
         self.op("TC", "BANKCALL");
         self.op("CADR", "SETT3");
+        self.op("TC", &ready);
         self.op("TC", "CLNQ");
+        // READY sets the ready word from the job words and armed words, as RDYALL does: the
+        // scenarios set those words directly.
+        self.line(&ready, "CA", "Q");
+        self.op("TS", "RDQ");
+        self.op("CAF", "ZERO");
+        self.op("TS", "RDYW");
+        for row in 1..=self.size.jobs {
+            let next = format!("RD{:02o}{row:03}", self.bank);
+            let bit = self.dec(1 << (row - 1));
+            let word = "RDYW";
+            self.op("CA", &format!("J{row:04}"));
+            self.op("EXTEND", "");
+            self.op("BZF", &next);
+            self.op("CA", &format!("SLOT{row:04} +4"));
+            self.op("EXTEND", "");
+            self.op("BZF", "+2");
+            self.op("TCF", &next);
+            self.op("CA", word);
+            self.op("AD", &bit);
+            self.op("TS", word);
+            self.line(&next, "NOOP", "");
+        }
+        self.op("TC", "RDQ");
     }
 
     /// Ends the bank with its constants if `words` more wouldn't fit, and goes on in the next.
@@ -462,6 +500,15 @@ impl Gen {
             }
         }
         self.op("TS", word);
+        if word.starts_with("J0") || word.starts_with("SLOT") {
+            self.ready();
+        }
+    }
+
+    /// The ready word again, after a job word or armed word set directly.
+    fn ready(&mut self) {
+        let ready = self.helper("READY");
+        self.op("TC", &ready);
     }
 
     /// Puts `entry` on the timer list, due at `due`.
@@ -542,6 +589,7 @@ impl Gen {
             self.op("CAF", word);
             self.op("TS", &format!("J{row:04}"));
         }
+        self.ready();
     }
 
     /// With interrupts on, `trigger` (at most `words` long) and then a loop of 5 mct a round for 600 rounds, 35 ms, which
@@ -1040,8 +1088,10 @@ fn scenarios(g: &mut Gen) {
         ("N list", (1, 100), (1, 104), (1, 103)),
         ("F list", (0, 50), (0, 54), (16383, 16000)),
     ] {
+        // The other jobs asleep: woken before MAIN (N, F), each starts and ends at once (OTHER).
+        g.jobs_ready("BIT14");
         g.quiet();
-        g.room(20 + 9 * others.len());
+        g.room(26 + 9 * others.len());
         g.op("INHINT", "");
         g.clean();
         g.clock(now);
@@ -1053,7 +1103,11 @@ fn scenarios(g: &mut Gen) {
             };
             g.link(entry, node);
         }
-        // The links take a few cs at the larger sizes: now again, so the wake is still ahead.
+        // The links take a few cs at the larger sizes: now again, so the wake is still ahead. F's
+        // others are due: SETT3 brings T3RUPT in at the next tick, so the span starts at one.
+        if variant == "F list" {
+            g.tick();
+        }
         g.clock(now);
         g.al(due);
         let back = g.label();
@@ -1062,6 +1116,7 @@ fn scenarios(g: &mut Gen) {
         g.line(&from, "TC", "SLEEPJOB");
         g.line(&back, "INHINT", "");
         g.clean();
+        g.jobs_ready("ZERO");
         g.relint();
     }
 
@@ -1556,6 +1611,7 @@ fn scenarios(g: &mut Gen) {
     g.quiet();
     g.op("CAF", "BIT14");
     g.op("TS", "J0002");
+    g.ready();
     let from = g.span(Probe::Leave(Symbol::Pinjkey), "nothing due", "CHJREL", &[]);
     g.spans.push(Span {
         probe: Probe::Leave(Symbol::Endofjob),
@@ -2249,6 +2305,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
     let nselw = (jobs + tasks).div_ceil(14).max(1);
     writeln!(words, "SELTODO\t\t{}", erase(nselw)).unwrap();
     writeln!(words, "SELSTOP\t\t{}", erase(nselw)).unwrap();
+    writeln!(words, "RDYW\t\tERASE").unwrap();
     for (name, n) in [
         ("STEP", 1),
         ("IVA", 2),
@@ -2263,6 +2320,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         ("WENT", 1),
         ("WQ", 1),
         ("CLNQ", 1),
+        ("RDQ", 1),
         ("WCNT", 1),
         ("WTASK", 1),
         ("WRST", 1),
@@ -2276,7 +2334,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         let (points, table) = if row == 1 { (2, "R0001") } else { (1, "ROTHER") };
         writeln!(
             tables,
-            "\t\tDEC\t20\n\t\tADRES\tSLOT{row:04}\n\t\tDEC\t{points}\n\t\tCADR\t{table}\n\t\tDEC\t{}",
+            "\t\tADRES\tSLOT{row:04}\n\t\tDEC\t{points}\n\t\tCADR\t{table}\n\t\tDEC\t{}",
             slot_words(size, row)
         )
         .unwrap();
@@ -2287,6 +2345,11 @@ fn program(size: Size) -> (String, Vec<Span>) {
             writeln!(out, "{label}\t\t{word}").unwrap();
         }
     };
+    // Every job has the same priority, so the rows rank in order: row R's ready bit is 2^(R - 1).
+    for row in 1..=jobs {
+        let label = if row == 1 { "RDYMASK" } else { "" };
+        writeln!(tables, "{label}\t\tOCT\t{:05o}", 1 << (row - 1)).unwrap();
+    }
     // Every row continues on an error, so CHKFAIL returns.
     column(&mut tables, "JOBPOL", jobs, "DEC\t1");
     for row in 1..=tasks {
@@ -2364,6 +2427,7 @@ fn program(size: Size) -> (String, Vec<Span>) {
         .replace("{ntasks}", &tasks.to_string())
         .replace("{nprogs}", "3")
         .replace("{nselw}", &nselw.to_string())
+        .replace("{ready_table}", &compiler::emit::ready_table(&(1..=jobs as u16).collect::<Vec<_>>()))
         .replace("{downlist}", &compiler::emit::downlist(&[]))
         .replace("{pad_words}", "")
         .replace("{test_words}", "")
@@ -2461,8 +2525,6 @@ fn measure_size(toolchain: &Toolchain, size: Size) -> Vec<Measured> {
 enum Model {
     /// The worst case, the same at every size.
     Fixed,
-    /// A line in a quantity through the worst case at each size.
-    Line(Quantity),
     /// Each part's worst, the same at every size, but for the parts that walk the timer list: for
     /// each, a line in the timers through its worst at each size.
     Walk { parts: &'static [usize] },
@@ -2484,11 +2546,10 @@ enum Model {
 
 fn model(probe: Probe) -> Model {
     match probe {
-        Probe::Dispatch => Model::Line(Quantity::Jobs),
+        Probe::Dispatch | Probe::Idle => Model::Fixed,
         Probe::Call(Symbol::Jobstop | Symbol::Taskdsrm) | Probe::Leave(Symbol::Sleepjob) | Probe::Due(Due::Task) => {
             Model::Walk { parts: &[1] }
         }
-        Probe::Idle => Model::Line(Quantity::Jobs),
         Probe::Call(Symbol::Tasknext) => Model::Steps,
         Probe::Call(
             Symbol::Taskarm | Symbol::Selectp | Symbol::Selectt | Symbol::Pinjkey | Symbol::Pinshow | Symbol::Pinnoshw,
@@ -2708,11 +2769,6 @@ fn derive_in(probe: Probe, all: &BTreeMap<Size, Vec<Measured>>) -> Option<Cost> 
     };
     match model(probe) {
         Model::Fixed => Some(Cost::fixed(Mct::new(same(all.keys().map(worst).collect(), "the worst")))),
-        Model::Line(q) => {
-            let points: Vec<_> = all.keys().map(|size| (count(*size, q), worst(size))).collect();
-            let (base, per) = line(q, &points, &what);
-            Some(grows(base, q, per, &what))
-        }
         Model::Walk { parts: walks } => {
             let per_size: Vec<Vec<u64>> = all.keys().map(parts).collect();
             let fixed: u64 = (0..per_size[0].len())
@@ -3034,7 +3090,7 @@ fn an_undercount_fails() {
         (Probe::Dispatch, under(1, 0, true), "Dispatch \"started, all ready\" at"),
         (Probe::Rupt(Rupt::T3), under(1, 0, true), "Rupt(T3) \"not due, wrapped\" at"),
         (Probe::Due(Due::Task), under(0, 1, true), "Due(Task): measured"),
-        (Probe::Idle, under(0, 1, true), "Idle: measured"),
+        (Probe::Idle, under(1, 0, true), "Idle: measured"),
         // T5RUPT's armed run, and its step: `task` and `step` are each the worst measured.
         (Probe::T5Task, under(1, 0, true), "T5Task \"armed\" at"),
         (Probe::T5Step, under(1, 0, true), "T5Step \"armed, its step pending\" at"),

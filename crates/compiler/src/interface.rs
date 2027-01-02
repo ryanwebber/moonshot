@@ -112,7 +112,7 @@ impl fmt::Display for Quantity {
     }
 }
 
-/// As the interface file writes it, in MCT: `98 + 60 × jobs`.
+/// As the interface file writes it, in MCT: `185 + 23 × timers`.
 impl fmt::Display for Cost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.base.get())?;
@@ -1508,7 +1508,7 @@ mod tests {
         let error = parse(&SOURCE.replace(entry, "")).err().unwrap();
         assert_eq!(error.message, "no entry for OPERERR");
         let path = "extern path dispatch {
-    cost: 146mct + 60mct * jobs + 67mct * interpreting,
+    cost: 156mct + 67mct * interpreting,
 }
 ";
         assert!(SOURCE.contains(path));
@@ -1533,7 +1533,7 @@ mod tests {
             assert!(error.message.contains(message), "{text}: {error}");
         }
         let interface = parse(SOURCE).unwrap();
-        assert_eq!(interface.dispatch().at(|_| 3), Mct(146 + 180 + 201));
+        assert_eq!(interface.dispatch().at(|_| 3), Mct(156 + 201));
         assert_eq!(interface.handler(Rupt::T4).every, Some(2));
         assert_eq!(interface.handler(Rupt::Stub).every, None);
         assert_eq!(interface.handler(Rupt::Down).every, Some(2));

@@ -1,0 +1,9 @@
+error[E0920]: the program starts 15 jobs, with `MAIN` and `DSKY`, but at most 14
+  --> tests/programs/err_too_many_jobs.moon:77:11
+   |
+77 |     state start () {
+   |           ^^^^^ `J13` is the first past them
+   |
+   = note: the scheduler finds the job to run in one word, a bit for each job
+
+error: could not compile: 1 error
