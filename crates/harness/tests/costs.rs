@@ -1026,10 +1026,13 @@ fn scenarios(g: &mut Gen) {
     g.jobs_ready("ZERO");
 
     // A sleep of MAIN, its wake entry after the others: due just before (N), across the clock's
-    // wrap (F), or at the same time from a higher row (E: the other jobs').
+    // wrap (F), or at the same time from a higher row (E: the other jobs'). E again with the wake
+    // in the next upper word, the difference folded: SETT3's longest way, as TASKARM's
+    // "T3 in 2^14 - 600, folded" takes it.
     let target = Entry::Wake(1);
     let others = g.others(&[target]);
     for (variant, now, due, before) in [
+        ("E list, wrapped", (16383, 16380), (0, 2), (0, 2)),
         ("E list", (1, 100), (1, 104), (1, 104)),
         ("N list", (1, 100), (1, 104), (1, 103)),
         ("F list", (0, 50), (0, 54), (16383, 16000)),
@@ -1042,6 +1045,7 @@ fn scenarios(g: &mut Gen) {
         for &entry in &others {
             let node = match (variant, entry) {
                 ("E list", Entry::Task(_)) => (1, 103),
+                ("E list, wrapped", Entry::Task(_)) => (0, 1),
                 _ => before,
             };
             g.link(entry, node);
@@ -1299,12 +1303,18 @@ fn scenarios(g: &mut Gen) {
         g.op("EXTEND", "");
         g.op("WOR", "CHAN13");
     });
-    // T3RUPT with nothing due: the list empty, its head due later, or far.
-    for (variant, head) in [("empty", None), ("not due", Some((1, 150))), ("far", Some((3, 100)))] {
+    // T3RUPT with nothing due: the list empty, its head due later, later in the next upper word (the
+    // difference folded: SETT3's longest way), or far.
+    for (variant, now, head) in [
+        ("empty", (1, 110), None),
+        ("not due", (1, 110), Some((1, 150))),
+        ("not due, wrapped", (16383, 16380), Some((0, 20))),
+        ("far", (1, 110), Some((3, 100))),
+    ] {
         g.spin(Some((Probe::Rupt(Rupt::T3), variant)), 30, |g| {
             g.op("INHINT", "");
             g.clean();
-            g.clock((1, 110));
+            g.clock(now);
             if let Some(due) = head {
                 g.link(Entry::Wake(2), due);
             }
@@ -3007,10 +3017,10 @@ fn an_undercount_fails() {
         (
             Probe::Leave(Symbol::Sleepjob),
             under(0, 1, true),
-            "Leave(Sleepjob) \"E list\" at",
+            "Leave(Sleepjob) \"E list, wrapped\" at",
         ),
         (Probe::Dispatch, under(1, 0, true), "Dispatch \"started, all ready\" at"),
-        (Probe::Rupt(Rupt::T3), under(1, 0, true), "Rupt(T3) \"not due\" at"),
+        (Probe::Rupt(Rupt::T3), under(1, 0, true), "Rupt(T3) \"not due, wrapped\" at"),
         (Probe::Due(Due::Task), under(0, 1, true), "Due(Task): measured"),
         (Probe::Idle, under(0, 1, true), "Idle: measured"),
     ];

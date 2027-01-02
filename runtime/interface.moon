@@ -158,7 +158,7 @@ extern fn $runtime::interpret() {
 }
 
 extern fn $runtime::sleep_until(t: time) {
-    label: SLEEPJOB, cost: 166mct + 54mct * timers + 52mct * interpreting, contexts: [job],
+    label: SLEEPJOB, cost: 185mct + 54mct * timers + 52mct * interpreting, contexts: [job],
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
 }
 
@@ -422,7 +422,7 @@ extern path idle {
 // (crates/harness/tests/costs.rs), where the round an interrupt lands in can count 6 mct more or
 // less, so each cost is the worst seen.
 extern interrupt T3RUPT {
-    cost: 152mct,
+    cost: 175mct,
     per_due: { wake: 64mct, disarmed: 53mct, task: 163mct + 42mct * timers },
 }
 

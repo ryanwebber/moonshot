@@ -25,7 +25,7 @@ state await_lock (tries: int, limit: int)
     locked(alt: int),
     timed_out(tries: int),
   } {
-    goto wait(for: 4cs) then {
+    goto wait(for: 5cs) then {
         elapsed => {
             if tries >= limit {
                 exit timed_out(tries: tries);

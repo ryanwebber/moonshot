@@ -19,17 +19,17 @@
 //
 //     Load (worst case, of the CPU):
 //       P00: 32.4% of its load_limit 100%
-//         MAIN        job    1557 mct a start                                                                            0.0%
+//         MAIN        job    1576 mct a start                                                                            0.0%
 //         DSKY        job    1296 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, 4492 a round each 96 cs      9.1%
 //         DAP         task   375 mct every 10 cs                                                                         4.4%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         18.9%
-//         at interrupt level: 23.3%, busy period 2862 mct
+//         at interrupt level: 23.3%, busy period 2885 mct
 //       responses: blocking 778 mct
 //         DAP   run         1935 mct  within every 10 cs
-//         MAIN  start      15220 mct
-//         MAIN  wake       15642 mct
+//         MAIN  start      15262 mct
+//         MAIN  wake       15665 mct
 //       rupt lock: longest stretch 778 mct of 2464, longest interrupt 852 mct of 11861
-//       night watchman: longest run 5961 mct of 54527 (DSKY)
+//       night watchman: longest run 5988 mct of 54527 (DSKY)
 //
 // The examples test checks this report is still what the compiler says.
 

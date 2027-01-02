@@ -1,5 +1,5 @@
 // A program within its load limit: a task every 10 cs and a job that polls every 5 cs, with the
-// DSKY, come to under 96%. POLL passes on its fifth wake.
+// DSKY, come to under 97%. POLL passes on its fifth wake.
 // expect: TESTW0 = 5
 type Count = int in 0 .. 5;
 
@@ -26,7 +26,7 @@ job POLL(priority: 12) {
     }
 }
 
-program P1(number: 1, load_limit: 96) { TICK, POLL }
+program P1(number: 1, load_limit: 97) { TICK, POLL }
 
 state main () {
     $core::arm(TICK, at: $clock::now());
