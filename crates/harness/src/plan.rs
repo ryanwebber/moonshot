@@ -28,6 +28,10 @@
 //! - `// max-time: 130s`: a run that ends at `EXIT` may take up to this much AGC time, rather
 //!   than 10 s, before it fails for not reaching it: for a flight. It goes with `expect:` lines
 //!   or none.
+//! - `// sweep-allowance: 3.6x # why`: the restart sweep (`tests/programs/restart/`) may cost this
+//!   many times its budgets, in cycles run, for a program whose runs after a GOJAM must go on far
+//!   longer than the undisturbed run, for a reason the line gives. Give the least that passes, so
+//!   that any more growth still fails.
 //! - `// keys: V35E`: DSKY keys to press while it runs, from 0.1 s of AGC time on, one every
 //!   0.2 s (see [`crate::dsky`] for the key letters). Several lines press their keys in turn.
 //!   `// keys: at 35s +00500E` presses its keys from that time on instead, for a key the crew
@@ -218,6 +222,9 @@ pub struct TestPlan {
     pub pad: Vec<(String, String)>,
     /// Its `max-time:` line: the AGC seconds a run to `EXIT` may take.
     pub max_seconds: Option<f64>,
+    /// Its `sweep-allowance:` line: how many times the restart sweep's budgets this program may
+    /// spend, 1 without one.
+    pub sweep_allowance: f64,
 }
 
 /// An `expect-channel:` line: the last write to `channel`, masked with `mask`, is `value`.
@@ -724,6 +731,7 @@ impl TestPlan {
         let mut errors = Vec::new();
         let mut timeout = None;
         let mut max_seconds = None;
+        let mut sweep_allowance = None;
         let mut alarms = None;
         let mut restarts = Vec::new();
         let mut keys = Vec::new();
@@ -757,6 +765,14 @@ impl TestPlan {
                     .and_then(|s| s.parse::<f64>().ok())
                     .filter(|s| *s > 0.0);
                 max_seconds = Some(seconds.ok_or_else(|| format!("bad `{line}`: needs seconds, as `130s`"))?);
+            } else if let Some(rest) = line.strip_prefix("sweep-allowance:") {
+                let times = rest
+                    .split(" #")
+                    .next()
+                    .and_then(|times| times.trim().strip_suffix('x'))
+                    .and_then(|times| times.parse::<f64>().ok())
+                    .filter(|times| *times > 1.0);
+                sweep_allowance = Some(times.ok_or_else(|| format!("bad `{line}`: needs a factor over 1, as `2.5x`"))?);
             } else if let Some(rest) = line.strip_prefix("expect-alarm:") {
                 alarms = Some(parse_alarms(rest).map_err(|e| format!("bad `{line}`: {e}"))?);
             } else if let Some(rest) = line.strip_prefix("restart-at:") {
@@ -889,6 +905,7 @@ impl TestPlan {
             radar,
             pad,
             max_seconds,
+            sweep_allowance: sweep_allowance.unwrap_or(1.0),
         })
     }
 
@@ -1641,6 +1658,19 @@ mod tests {
         let p = plan("// world: altitude 100m\n// expect-world: needles 0 60 0 deg within 0.3 deg from 1s\n").unwrap();
         run.world = vec![frame(1.5, [0, 384, 0])];
         p.check_run(&run).unwrap();
+    }
+
+    #[test]
+    fn a_sweep_allowance_is_a_factor_over_1() {
+        assert_eq!(plan("").unwrap().sweep_allowance, 1.0);
+        assert_eq!(plan("// sweep-allowance: 3.6x # keys wait\n").unwrap().sweep_allowance, 3.6);
+        for bad in [
+            "// sweep-allowance: 3.6\n",
+            "// sweep-allowance: 0.5x\n",
+            "// sweep-allowance: x\n",
+        ] {
+            assert!(plan(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

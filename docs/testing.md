@@ -29,6 +29,7 @@ cargo test
   | `// expect-channel: 11 30000 20000` | At the end of the run, the last write to this output channel, masked, must be the value (all octal; +0 if nothing wrote it): here the descent engine off, bit 14 of channel 011 and not bit 13. Repeat the line for more channels or bits. |
   | `// pad: TLAND = 60_000cs` | Load the pad var `TLAND` before every run, as the ground would (docs/proposals/pad-load.md): the value is written as the var's first value would be, and the compiler turns it into words at the report's addresses, which the harness pokes (yaAGC patch 0024) at the start and after each `reset`. A program that runs needs a line for each of its pad vars; a missing one fails the test, naming the var. |
   | `// restart-at: count.body, hit 3` | A restart test (semantics 16.6): besides the normal run, run once more with a GOJAM forced the 3rd time the program reaches the point, and still meet the `expect:` lines. `, after 200 cycles` puts the GOJAM that many MCTs later (into a wait, or the middle of a save routine). The GOJAM must happen. Repeat the line for more runs, one GOJAM each; ` # text` after it is a comment. Points are below. |
+  | `// sweep-allowance: 3.6x # why` | The restart sweep may spend this many times its budgets, for a program whose runs after a GOJAM must go far past the undisturbed run's `EXIT` (a load keyed again waits on the key bucket). Say why after ` #`, and give the least that passes, so that more growth still fails. |
 
   Whatever the header says, a run that ends in `goto $tests::fail(code: n)` fails the test, and
   the failure says `ended in `goto $tests::fail(code: n)``. The `restart-at:` runs and the
@@ -54,7 +55,7 @@ cargo test
   every layout: placed as it is, spread over the banks (`--spread-banks`) so GOJAMs land in far transfers and far
   returns, and unpoisoned where poisoning moved the overlay. A sampled sweep sweeps one layout, picked by the
   program's name. Keep restart programs short in cycles: a full sweep is a run per instruction, each to `EXIT`, so
-  its cost grows with the square of the program's length, and a program over the sweep's budget fails. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
+  its cost grows with the square of the program's length, and a program over the sweep's budget fails: before the runs, on the undisturbed run's length, and after them, on the cycles they ran, a sampled sweep's scaled to the full one it stands for. `the_sweep_fails_a_runtime_that_forgets_pending_saves` sweeps
   `ex16_6` against a runtime without the save-pending check, and must see it fail, its own
   mid-save `restart-at:` line included (Checkpoint D).
 

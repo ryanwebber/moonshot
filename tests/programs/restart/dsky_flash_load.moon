@@ -3,6 +3,9 @@
 // a whole +00005 answers it. The keys answer twice, for a restart that loses the first.
 // keys: +00005E +00005E
 // key-gap: 6cs
+// sweep-allowance: 3.6x # a GOJAM before the first ENTR needs the second 7 keys, past the key
+// bucket's burst of 8, so each waits 1.08 s on the bucket (a restart keeps its debt): half the runs
+// go to cycle 560k, the undisturbed run to 42k.
 // expect: TESTW0 = 3
 // expect: TESTW1 = 1
 sub noun(number: $dsky::NounNumber) -> bool {

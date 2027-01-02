@@ -1,6 +1,12 @@
 //! The restart sweep of a program (implementation plan, Checkpoint D), for `programs.rs`.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use harness::{Action, CompileOutcome, Observation, Oracle, Script, TestPlan, When, WorkDir, sweep};
 
@@ -47,41 +53,73 @@ impl Swept {
     }
 }
 
-/// What a full sweep of one program may cost, in instructions swept times cycles to `EXIT`: each
-/// instruction is a run, and each run goes to `EXIT`, so the cost grows with the square of the
-/// program's length. At about 0.1 µs a cycle on a loaded Mac this is some 3 CPU-minutes for each
-/// layout a program is swept in; the largest now is ex16_5, at 1.6e9, then dsky_flash_load,
-/// many_states and overlay_programs, at about 1e9.
+/// What a full sweep of one program may cost, in cycles run: each instruction is a run, and each
+/// run goes to `EXIT`, so the cost grows with the square of the program's length. At about 0.1 µs
+/// a cycle on a loaded Mac this is some 3 CPU-minutes for each layout a program is swept in; the
+/// largest now is ex16_5, at 1.6e9, then many_states and overlay_programs, at about 1e9.
 const SWEEP_BUDGET: u64 = 2_000_000_000;
 
 /// What a sampled sweep, the default suite's, may cost in the same units: the largest now is
-/// many_states, at 2.6e8. Many programs near it would still make a slow default suite, so keep the
+/// many_states, at 2.9e8. Many programs near it would still make a slow default suite, so keep the
 /// rest well under it.
 const SAMPLE_BUDGET: u64 = 300_000_000;
 
+const ADVICE: &str = "the cost grows with the square of the program's length, so shorten it (fewer \
+                      samples, longer task periods, shorter waits) or split it";
+
 /// Fails when a program's full sweep would cost more than [`SWEEP_BUDGET`], which every mode
 /// checks, so that a program that grows fails the default suite too, not only a slow full sweep,
-/// or when its sampled sweep, of `sampled` runs, would cost more than [`SAMPLE_BUDGET`].
-fn check_budget(relative: &str, instructions: usize, sampled: usize, end: u64) -> Result<(), String> {
-    let advice = "the cost grows with the square of the program's length, so shorten it (fewer \
-                  samples, longer task periods, shorter waits) or split it";
+/// or when its sampled sweep, of `sampled` runs, would cost more than [`SAMPLE_BUDGET`]: each run
+/// taken to go as far as the undisturbed one, to `end`. Both budgets are `allowance` times over
+/// (the header's `sweep-allowance:`).
+fn check_budget(relative: &str, instructions: usize, sampled: usize, end: u64, allowance: f64) -> Result<(), String> {
     let cost = instructions as u64 * end;
-    if cost > SWEEP_BUDGET {
+    if cost as f64 > SWEEP_BUDGET as f64 * allowance {
         return Err(format!(
             "{relative}: a full sweep would run {instructions} times to EXIT at cycle {end}, \
-             {cost:.1e} cycles against a budget of {SWEEP_BUDGET:.0e}: {advice}",
+             {cost:.1e} cycles against a budget of {budget:.1e}: {ADVICE}",
             cost = cost as f64,
-            SWEEP_BUDGET = SWEEP_BUDGET as f64,
+            budget = SWEEP_BUDGET as f64 * allowance,
         ));
     }
     let cost = sampled as u64 * end;
-    if cost > SAMPLE_BUDGET {
+    if cost as f64 > SAMPLE_BUDGET as f64 * allowance {
         return Err(format!(
             "{relative}: a sampled sweep would run {sampled} times to EXIT at cycle {end}, \
-             {cost:.1e} cycles against a budget of {SAMPLE_BUDGET:.0e}: {advice}",
+             {cost:.1e} cycles against a budget of {budget:.1e}: {ADVICE}",
             cost = cost as f64,
-            SAMPLE_BUDGET = SAMPLE_BUDGET as f64,
+            budget = SAMPLE_BUDGET as f64 * allowance,
         ));
+    }
+    Ok(())
+}
+
+/// [`check_budget`] again once the runs are done, on what they cost: `spent`, each run's last
+/// cycle summed, and `longest`, the GOJAM's cycle and the last of the run that went furthest. A
+/// GOJAM can make a run go far past the undisturbed run's `EXIT` (a load keyed again waits on the
+/// key bucket), which the estimate can't see. A sampled sweep's cost a run, times every
+/// instruction, is what its full sweep would cost.
+fn check_spent(relative: &str, sweep: &sweep::Sweep, spent: u64, longest: (u64, u64), allowance: f64) -> Result<(), String> {
+    let runs = sweep.cycles.len().max(1) as f64;
+    let (gojam, last) = longest;
+    let full = match sweep.mode {
+        sweep::Mode::Full => spent as f64,
+        sweep::Mode::Sample(_) => spent as f64 / runs * sweep.instructions as f64,
+    };
+    let over = |what: &str, cost: f64, budget: u64| {
+        format!(
+            "{relative}: {what} costs {cost:.1e} cycles against a budget of {budget:.1e}, at {per:.0} \
+             cycles a run; the longest, a GOJAM at cycle {gojam}, ran to cycle {last}: {ADVICE}, or \
+             shorten what a restart makes it wait for",
+            per = spent as f64 / runs,
+            budget = budget as f64 * allowance,
+        )
+    };
+    if full > SWEEP_BUDGET as f64 * allowance {
+        return Err(over("a full sweep", full, SWEEP_BUDGET));
+    }
+    if matches!(sweep.mode, sweep::Mode::Sample(_)) && spent as f64 > SAMPLE_BUDGET as f64 * allowance {
+        return Err(over("the sampled sweep", spent as f64, SAMPLE_BUDGET));
     }
     Ok(())
 }
@@ -181,13 +219,23 @@ pub fn sweep_program(
         sweep::Mode::Full => 0,
         sweep::Mode::Sample(_) => sweep.cycles.len(),
     };
-    check_budget(relative, sweep.instructions, sampled, end)?;
+    check_budget(relative, sweep.instructions, sampled, end, plan.sweep_allowance)?;
     // Each run is the undisturbed one until its GOJAM, so it starts at the last checkpoint
     // before it (see `Script::rewinding`): at most 64 of them, one every `end / 63` cycles.
     let script = script.rewinding(end / 63 + 1);
+    // What the runs cost: each one's last cycle, summed, and the furthest, with its GOJAM's cycle.
+    let spent = AtomicU64::new(0);
+    let longest = Mutex::new((0, 0));
     let failures: Vec<(u64, String)> = sweep::each(&sweep.cycles, |cycle| {
         let script = script.clone().at(When::Cycle(cycle), Action::Gojam);
         let observation = oracle.run(&rope, &script).map_err(|e| format!("{e:#}"))?;
+        spent.fetch_add(observation.cycles, Ordering::Relaxed);
+        {
+            let mut longest = longest.lock().unwrap_or_else(PoisonError::into_inner);
+            if observation.cycles > longest.1 {
+                *longest = (cycle, observation.cycles);
+            }
+        }
         match observation.restarts.len() {
             1 => plan.check_run(&observation).and_then(|()| timed(&observation)),
             _ => Err(format!("restarts {:?}", observation.restarts)),
@@ -198,6 +246,9 @@ pub fn sweep_program(
     .collect();
     if !failures.is_empty() {
         eprintln!("{name}: files kept in {}", dir.keep().display());
+    } else {
+        let longest = longest.into_inner().unwrap_or_else(PoisonError::into_inner);
+        check_spent(relative, &sweep, spent.into_inner(), longest, plan.sweep_allowance)?;
     }
     Ok(Some(Swept {
         sweep,
@@ -208,11 +259,37 @@ pub fn sweep_program(
 
 #[test]
 fn a_program_past_the_sweep_budget_fails() {
-    assert!(check_budget("fits.moon", 30_000, 3_000, 50_000).is_ok());
-    let e = check_budget("long.moon", 54_000, 0, 96_000).unwrap_err();
+    assert!(check_budget("fits.moon", 30_000, 3_000, 50_000, 1.0).is_ok());
+    let e = check_budget("long.moon", 54_000, 0, 96_000, 1.0).unwrap_err();
     assert!(e.contains("long.moon") && e.contains("full sweep"), "{e}");
-    let e = check_budget("looped.moon", 20_000, 8_000, 60_000).unwrap_err();
+    let e = check_budget("looped.moon", 20_000, 8_000, 60_000, 1.0).unwrap_err();
     assert!(e.contains("looped.moon") && e.contains("sampled sweep"), "{e}");
+    assert!(check_budget("looped.moon", 20_000, 8_000, 60_000, 2.0).is_ok());
+}
+
+/// A sweep whose runs go on past the undisturbed run's `EXIT` fails on what they spent, though
+/// its estimate fits: a sampled one as the full sweep it stands for.
+#[test]
+fn a_sweep_whose_runs_go_long_fails() {
+    let sampled = |runs: usize, instructions| sweep::Sweep {
+        mode: sweep::Mode::Sample(1),
+        cycles: (1..=runs as u64).collect(),
+        instructions,
+        places: runs,
+        range: 1..50_000,
+    };
+    // 2,000 runs of 3,000 instructions, each to cycle 50,000: 1e8 sampled, 1.5e8 in full.
+    assert!(check_spent("fits.moon", &sampled(2_000, 3_000), 100_000_000, (10, 50_000), 1.0).is_ok());
+    // Half of them keyed again, to cycle 550,000: 6e8 sampled, over its budget.
+    let e = check_spent("keyed.moon", &sampled(2_000, 3_000), 600_000_000, (10, 550_000), 1.0).unwrap_err();
+    assert!(
+        e.contains("keyed.moon") && e.contains("sampled sweep") && e.contains("cycle 550000"),
+        "{e}"
+    );
+    // 2,000 runs of 30,000 instructions at 3e5 a run: 6e8 sampled, 9e9 in full.
+    let e = check_spent("long.moon", &sampled(2_000, 30_000), 600_000_000, (10, 550_000), 2.5).unwrap_err();
+    assert!(e.contains("long.moon") && e.contains("full sweep"), "{e}");
+    assert!(check_spent("long.moon", &sampled(2_000, 30_000), 600_000_000, (10, 550_000), 4.6).is_ok());
 }
 
 /// A rewound run is the fresh one (`Script::rewinding`): 16.5 with the crew's keys, the ROD
