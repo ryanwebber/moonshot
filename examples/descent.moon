@@ -1,8 +1,11 @@
-// P63's descent guidance, from powered descent initiation (PDI) to low gate, after Luminary099's
-// BURN_BABY_BURN and LUNAR_LANDING_GUIDANCE_EQUATIONS.agc: ignition at a tenth of the thrust, the
-// throttle-up to the fixed throttle point (FTP) 26 s later, the throttle-down once guidance asks
-// for less than the engine can throttle to, and every 4 s an attitude command to the DAP and a
-// thrust to the throttle. Noun 63 shows the altitude and its rate on the DSKY.
+// A lunar descent, from powered descent initiation (PDI) to P66, after Luminary099's
+// BURN_BABY_BURN and LUNAR_LANDING_GUIDANCE_EQUATIONS.agc. P63, braking: ignition at a tenth of
+// the thrust, the throttle-up to the fixed throttle point (FTP) 26 s later, the throttle-down once
+// guidance asks for less than the engine can throttle to, and every 4 s an attitude command to the
+// DAP and a thrust to the throttle; noun 63 shows the altitude and its rate on the DSKY. P64,
+// approach, from low gate: the same law aimed at a point 30 m over the site, descending at 1 m/s,
+// with noun 64 (the time left to it, the rate, the altitude; no LPD redesignation). P66, rate of
+// descent, 4 s short of that point: p66.moon's ROD holds the rate it finds.
 //
 // The law is simpler than Luminary's quartic: an explicit one, aimed at two targets in turn. At
 // `tgo`, the time left to a target (position `rt`, velocity `vt`, about the Moon's centre), the
@@ -12,8 +15,14 @@
 //
 // and the engine gives `a` less gravity. The braking target is high gate, 2300 m up and 8 km
 // short of the site; 20 s before it the approach target takes over, low gate, 150 m up and 600 m
-// short, 110 s later. Guidance ends 10 s before low gate, where P64 would take over. The times
-// are from ignition, not re-solved: the ignition point is chosen so that they fit.
+// short, 110 s later. 10 s before low gate GUIDE selects P64 and aims at the site's point, 30 m
+// up, at 770 s from ignition; 4 s before it, it selects P66, which doesn't list GUIDE, and ROD
+// takes over. The times are from ignition, not re-solved: the ignition point is chosen so that
+// they fit.
+//
+// The programs share the jobs and their words: P63 and P64 list SERVICER, GUIDE and the DAP, so
+// GUIDE goes on through the select at low gate with its workspaces; P66 lists SERVICER, ROD and
+// the DAP.
 //
 // The throttle: 4700 N (about 11 %) for the first 26 s, then FTP, the engine's full thrust,
 // until the thrust guidance asks for falls below 26 600 N (62 %); from then it commands what
@@ -27,7 +36,8 @@
 // solves sin y u_x + cos y u_z = 0: two Newton steps from the last command, which moves a fraction
 // of a degree a pass.
 //
-// Simpler than Luminary: no landing radar, no PIPA compensation, no Moon rotation (the site is
+// Simpler than Luminary: no landing radar (so navigation's altitude drifts 10 to 20 m by the
+// handover), no PIPA compensation, no Moon rotation (the site is
 // fixed in stable-member axes); the state vector and the site are pad loads in stable-member
 // axes; the DAP is p66's attitude hold (tests/programs/dap_hold.moon), with no trim, so the
 // test starts the gimbal through the CoG. Guidance is its own job, every 4 s rather than
@@ -68,11 +78,12 @@ sub elapsed(from: time, to: time) -> Step {
     return saturate(saturate(wrap(to - from) as sp<B14, cs>) as Step);
 }
 
-sub gravity(r: Position) -> Gravity {
-    let d = abs(r);
-    let gm: dp<B22, m2/s2> = MU / d;
-    let g: dp<B2, m/s2> = gm / d;
-    return -((unit(r) * g) as Gravity);
+// With the reciprocal of |r|, `inv`: multiplies are cheaper than dividing, and advance's noun 63
+// reuses it.
+sub gravity(r: Position, inv: dp<B-20, 1/m>) -> Gravity {
+    let gm: dp<B22, m2/s2> = (MU * inv) as dp<B22, m2/s2>;
+    let k: dp<B-18, 1/s2> = (gm * inv * inv) as dp<B-18, 1/s2>;
+    return -((r * k) as Gravity);
 }
 
 // The pulses a PIPA counted from `before` to `now`, across the counter's overflow.
@@ -91,12 +102,19 @@ var nav: Nav = Nav {
     pipas: [0, 0, 0], at: 0cs,
 };
 
+// Noun 63's altitude above the sphere and its rate: SERVICER's to write, in advance.
+type N63 = { hdot: dp<B14, m/s>, h: dp<B24, m> };
+var n63: N63 = N63 { hdot: 0.0m/s, h: 0.0m };
+
 sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) -> Nav {
     let n = nav;
     let half: Step = dt / 2;
     let r = (n.r + (n.v + dv * 0.5 + n.g * half) * dt) as Position;
-    let g = gravity(r: r);
+    let d = abs(r);
+    let inv: dp<B-20, 1/m> = saturate(1.0 / d);
+    let g = gravity(r: r, inv: inv);
     let v = (n.v + dv + (n.g + g) * half) as Velocity;
+    n63 = N63 { hdot: saturate((dot(r, v) * inv) as dp<B14, m/s>), h: d - MOON_R };
     return Nav { r: r, v: v, g: g, pipas: pipas, at: at };
 }
 
@@ -114,12 +132,9 @@ sub navigate() {
 sub loaded() -> Nav {
     let r = sv.position;
     let p = $pipa::read();
-    return Nav { r: r, v: sv.velocity, g: gravity(r: r), pipas: [p.x, p.y, p.z], at: sv.at };
+    let g = gravity(r: r, inv: saturate(1.0 / abs(r)));
+    return Nav { r: r, v: sv.velocity, g: g, pipas: [p.x, p.y, p.z], at: sv.at };
 }
-
-// Noun 63's altitude above the sphere and its rate: SERVICER's to write.
-type N63 = { hdot: dp<B14, m/s>, h: dp<B24, m> };
-var n63: N63 = N63 { hdot: 0.0m/s, h: 0.0m };
 
 job SERVICER (priority: 26, period: 200cs) {
     // The pad load, coasted to the first PIPA reading.
@@ -135,8 +150,6 @@ job SERVICER (priority: 26, period: 200cs) {
 
 state pass (due: time) {
     navigate();
-    let n = nav;
-    n63 = N63 { hdot: dot(unit(n.r), n.v), h: abs(n.r) - MOON_R };
     goto wait_until(time: due + 200cs) then goto pass(due: due + 200cs);
 }
 
@@ -151,10 +164,14 @@ const LG_UP:   dp<B24, m> = 150.0m;
 const LG_DOWN: dp<B24, m> = -600.0m;
 const LG_VUP:  dp<B13, m/s> = -5.0m/s;
 const LG_VDOWN: dp<B13, m/s> = 20.0m/s;
+const SITE_UP: dp<B24, m> = 30.0m;          // P64's target: over the site
+const SITE_VUP: dp<B13, m/s> = -1.0m/s;
 const T_BRAKE: time = 60_000cs;             // ignition to high gate
 const T_LOW:   time = 71_000cs;             // ignition to low gate
+const T_SITE:  time = 77_000cs;             // ignition to P64's target
 const SWITCH:  Tgo = 20.0s;                 // to high gate, when the approach target takes over
-const LOW_GATE: Tgo = 10.0s;                // to low gate, when guidance ends
+const LOW_GATE: Tgo = 10.0s;                // to low gate, when P64 takes over
+const HANDOVER: Tgo = 4.0s;                 // to P64's target, when P66 takes over
 
 // The throttle.
 const F_IGN:  Thrust = 4_700.0N;            // ignition, and the least the engine throttles to
@@ -176,7 +193,8 @@ var targets: Targets = Targets {
     low: Target { r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s] },
 };
 
-// The time left to the gate guidance steers to: GUIDE's, for the downlist.
+// The time left to the target guidance steers to (a gate, or the point over the site): GUIDE's,
+// for the downlist.
 var ttf: Tgo = 0.0s;
 
 // The attitude the DAP holds: GUIDE's.
@@ -188,20 +206,24 @@ sub target(x: Dir, z: Dir, up: dp<B24, m>, down: dp<B24, m>, vup: dp<B13, m/s>, 
     return Target { r: r, v: ((x * vup) as Velocity + (z * vdown) as Velocity) as Velocity };
 }
 
-// The explicit law: the acceleration the engine gives to reach `t` in `tgo`, less gravity.
+// The explicit law: the acceleration the engine gives to reach `t` in `tgo`, less gravity, with
+// `k` = 1/tgo, as one divide and then multiplies cost less than dividing each component.
 sub law(n: Nav, t: Target, tgo: Tgo) -> Accel {
+    let k: dp<B-1, Hz> = saturate(1.0 / tgo);
     let dr: vec<dp<B20, m>> = (t.r - n.r) as vec<dp<B20, m>>;
-    let lead: vec<dp<B13, m/s>> = dr / tgo;
+    let lead: vec<dp<B13, m/s>> = (dr * k) as vec<dp<B13, m/s>>;
     let s: vec<dp<B15, m/s>> = (lead * 6 - n.v * 4 - t.v * 2) as vec<dp<B15, m/s>>;
-    let a: Accel = s / tgo;
+    let a: Accel = (s * k) as Accel;
     return (a - n.g) as Accel;
 }
 
 // The inner gimbal angle that puts body X along `u`, a Newton step from `y`: sin y u_x + cos y
 // u_z is zero there, and cos y u_x - sin y u_z positive.
 sub inner(y: Angle, ux: sp<B1>, uz: sp<B1>) -> Angle {
-    let s: sp<B1> = (sin(y) * ux + cos(y) * uz) as sp<B1>;
-    let c: sp<B1> = (cos(y) * ux - sin(y) * uz) as sp<B1>;
+    let sy = sin(y);
+    let cy = cos(y);
+    let s: sp<B1> = (sy * ux + cy * uz) as sp<B1>;
+    let c: sp<B1> = (cy * ux - sy * uz) as sp<B1>;
     if c < 0.0 {
         return wrap(wrap(y + 0.25rev) + 0.25rev);
     }
@@ -223,6 +245,33 @@ sub throttled(want: Thrust, ftp: bool) -> bool {
         return want >= F_LOW;
     }
     return want > F_HIGH;
+}
+
+// The throttle's range, 4700 N to 30 352 N: what's commanded for `want` below FTP.
+sub ranged(want: Thrust) -> Thrust {
+    if want < F_IGN {
+        return F_IGN;
+    } else if want > F_HIGH {
+        return F_HIGH;
+    }
+    return want;
+}
+
+// The thrust for `want`, `since` ignition, with the engine at FTP last pass if `ftp`: 4700 N
+// until the throttle-up, when it goes to FTP and noun 63 shows; then FTP or the throttle's range.
+// The engine is at FTP after it just when the thrust is FTP.
+sub thrust_for(want: Thrust, ftp: bool, since: time) -> Thrust {
+    if since < T_UP {
+        return F_IGN;
+    }
+    if not ftp and since < T_UP + 400cs {
+        $dsky::display(verb: 16, noun: 63);
+        return FTP;
+    }
+    if throttled(want: want, ftp: ftp) {
+        return FTP;
+    }
+    return ranged(want: want);
 }
 
 job GUIDE (priority: 25, period: 400cs) {
@@ -255,50 +304,160 @@ state steer (ignition: time, mass: Mass, ftp: bool, f: Thrust, due: time) {
         ttf = braking;
         a = law(n: n, t: targets.high, tgo: braking);
     } else {
-        let approach: Tgo = (wrap(ignition + T_LOW - n.at) as dp<B17, cs>) as Tgo;
-        if approach < LOW_GATE {
-            done;
+        let low: Tgo = (wrap(ignition + T_LOW - n.at) as dp<B17, cs>) as Tgo;
+        if low < LOW_GATE {
+            goto low_gate(ignition: ignition, mass: mass, f: f, due: due);
         }
-        ttf = approach;
-        a = law(n: n, t: targets.low, tgo: approach);
+        ttf = low;
+        a = law(n: n, t: targets.low, tgo: low);
     }
     commanded = attitude(a: a, y: commanded.y);
-    let want: Thrust = saturate(m * abs(a));
-    var thrust = F_IGN;
-    var full = ftp;
-    if wrap(n.at - ignition) >= T_UP {
-        full = throttled(want: want, ftp: ftp);
-        if full {
-            thrust = FTP;
-        } else {
-            thrust = want;
-            if want < F_IGN {
-                thrust = F_IGN;
-            } else if want > F_HIGH {
-                thrust = F_HIGH;
-            }
-        }
-        if not ftp and wrap(n.at - ignition) < T_UP + 400cs {
-            // The throttle-up: FTP, and noun 63 for the crew.
-            full = true;
-            thrust = FTP;
-            $dsky::display(verb: 16, noun: 63);
-        }
-    }
+    let thrust = thrust_for(want: saturate(m * abs(a)), ftp: ftp, since: wrap(n.at - ignition));
+    let full = thrust == FTP;
     $dps::set_thrust(value: thrust);
     goto wait_until(time: due + 400cs) then goto steer(ignition: ignition, mass: m, ftp: full, f: thrust, due: due + 400cs);
 }
 
-// ── Noun 63 ─────────────────────────────────────────────────────────────────
+// ── P64: the approach ───────────────────────────────────────────────────────
+
+// P64's display, noun 64's R1: the seconds left to the target over the site. Luminary shows the
+// LPD's time and angle there; there's no redesignation here, so no angle.
+var left: int = 0;                        // GUIDE's
+
+// P66's start, at the handover: the mass, and the site's up in sp, for ROD's vertical rate.
+type Up = { x: sp<B1>, y: sp<B1>, z: sp<B1> };
+type Handover = { mass: Mass, up: Up };
+// P64's target, over the site, set at low gate rather than with the others so that GUIDE's start
+// stays short: it's the longest run SERVICER's wake may wait behind.
+var site: Target = Target { r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s] };   // GUIDE's
+
+var handover: Handover = Handover { mass: 0.0kg, up: Up { x: 0.0, y: 0.0, z: 0.0 } };   // GUIDE's
+
+// Low gate: P64, which lists GUIDE, so GUIDE goes on, into the approach next pass. Its own
+// state, off the passes' cycle, so the load check charges its select once a start of GUIDE;
+// and a pass without the law, so that no wake of GUIDE runs more than a pass's law or passes
+// both selects (the load check charges a wake one activation's selects).
+state low_gate (ignition: time, mass: Mass, f: Thrust, due: time) {
+    $core::select(P64);
+    $dsky::display(verb: 6, noun: 64);
+    let x = unit(RLS);
+    site = Target { r: (RLS + (x * SITE_UP) as Position) as Position, v: (x * SITE_VUP) as Velocity };
+    let m = saturate(mass - ((f / VE) as sp<B5, kg/s>) * PASS);
+    goto wait_until(time: due + 400cs) then goto approach(ignition: ignition, mass: m, f: f, due: due + 400cs);
+}
+
+// The handover: the attitude that thrusts along the site's up, which P66 holds, and P66, which
+// doesn't list GUIDE, so GUIDE ends. Not `goto $program::select`, whose state the load check
+// can't tell from the one that selects P64 and so starts GUIDE again.
+state to_p66 (mass: Mass) {
+    let x = unit(RLS);
+    commanded = attitude(a: (x * 1.0m/s2) as Accel, y: commanded.y);
+    handover = Handover { mass: mass, up: Up { x: x[0] as sp<B1>, y: x[1] as sp<B1>, z: x[2] as sp<B1> } };
+    $core::select(P66);
+    done;
+}
+
+// Every 4 s from low gate: 4 s short of the target 30 m over the site, P66; until then, a pass
+// of the approach.
+state approach (ignition: time, mass: Mass, f: Thrust, due: time) {
+    if ((wrap(ignition + T_SITE - nav.at) as dp<B17, cs>) as Tgo) < HANDOVER {
+        goto to_p66(mass: saturate(mass - ((f / VE) as sp<B5, kg/s>) * PASS));
+    }
+    goto glide(ignition: ignition, mass: mass, f: f, due: due);
+}
+
+// A pass of the approach: the law towards the target over the site, descending at 1 m/s, with
+// the throttle in its range.
+state glide (ignition: time, mass: Mass, f: Thrust, due: time) {
+    let n = nav;
+    let m = saturate(mass - ((f / VE) as sp<B5, kg/s>) * PASS);
+    let tgo: Tgo = (wrap(ignition + T_SITE - n.at) as dp<B17, cs>) as Tgo;
+    ttf = tgo;
+    let a = law(n: n, t: site, tgo: tgo);
+    commanded = attitude(a: a, y: commanded.y);
+    let want: Thrust = saturate(m * abs(a));
+    let thrust = ranged(want: want);
+    $dps::set_thrust(value: thrust);
+    left = saturate((tgo / 1s) as int);
+    goto wait_until(time: due + 400cs) then goto approach(ignition: ignition, mass: m, f: thrust, due: due + 400cs);
+}
+
+// ── P66: rate of descent ────────────────────────────────────────────────────
+
+// examples/p66.moon's ROD, on this flight's navigation: every second it integrates the vertical
+// rate from the PIPAs along the site's up, moves the commanded rate 1 ft/s for each click of the
+// ROD switch, and throttles to bring the rate to it in TAUROD, with the engine's lag
+// compensated. The attitude is GUIDE's last, thrust along the up; navigation goes on in SERVICER.
+
+type Rate   = sp<B9, m/s>;
+type Vel    = dp<B9, m/s>;
+type Lift   = sp<B4, m/s2>;
+type Cmd    = Rate in -10.0m/s .. 3.0m/s;   // the commanded rate's limits
+type Kg     = sp<B15, kg>;
+
+const RODSCALE: sp<B0, m/s> = ~0.3048m/s;   // 1 ft/s a click
+const INV_TAU:  sp<B0, Hz>  = ~0.6667Hz;    // 1 / TAUROD, 1.5 s
+const LAG_TAU:  sp<B0>      = 0.25;         // the engine's lag over the response time
+const LUNAR_G:  Lift        = ~1.62m/s2;
+
+var vdg: Rate = 0.0m/s;                     // ROD's: VDGVERT, the commanded rate
+
+// The velocity along the site's up the PIPAs counted from `before` to `now`.
+sub lifted(up: Up, now: $pipa::Reading, before: vec<int>) -> Rate {
+    let x = counted(now: now.x, before: before[0]);
+    let y = counted(now: now.y, before: before[1]);
+    let z = counted(now: now.z, before: before[2]);
+    return saturate((KPIP * (up.x * x + up.y * y + up.z * z)) as Rate);
+}
+
+job ROD (priority: 27, period: 100cs) {
+    // STARTP66: hold the rate SERVICER last had, from its PIPA reading on.
+    state start () {
+        let n = nav;
+        let rate = saturate(n63.hdot as Rate);
+        goto rodcomp(hdot: rate as Vel, pipas: n.pipas, at: n.at, vdgvert: saturate(rate as Cmd),
+            clicks_seen: $lm::rod_clicks(), mass: saturate(handover.mass as Kg), due: $clock::now() + 100cs);
+    }
+}
+
+// RODCOMP, every second.
+state rodcomp (hdot: Vel, pipas: vec<int>, at: time, vdgvert: Cmd, clicks_seen: int, mass: Kg, due: time) {
+    let clicks = $lm::rod_clicks();
+    let cmd = saturate((vdgvert + RODSCALE * wrap(clicks - clicks_seen)) as Cmd);
+
+    let p = $pipa::read();
+    let dv = lifted(up: handover.up, now: p, before: pipas);
+    let dt = elapsed(from: at, to: p.at);
+    let rate: Vel = saturate(hdot + dv - LUNAR_G * dt);
+
+    let afc = saturate(((cmd - rate) * INV_TAU) as Lift) + LUNAR_G;
+    let measured = saturate((dv / dt) as Lift);
+    let lagged = saturate((afc + (afc - measured) * LAG_TAU) as Lift);
+    let want: Thrust = saturate(mass * lagged);
+    let f = ranged(want: want);
+    $dps::set_thrust(value: f);
+    let m = saturate(mass - (f / VE * dt) as Kg);
+    vdg = cmd;
+
+    goto wait_until(time: due) then goto rodcomp(hdot: rate, pipas: [p.x, p.y, p.z], at: p.at,
+        vdgvert: cmd, clicks_seen: clicks, mass: m, due: due + 100cs);
+}
+
+// ── Nouns 63 and 64 ─────────────────────────────────────────────────────────
 
 // V16 N63: R1 the landing radar's altitude less the estimate's (no radar here: blank), R2 the
-// altitude rate in tenths of ft/s, R3 the altitude in ft.
+// altitude rate in tenths of ft/s, R3 the altitude in ft. V06 N64, P64's: R1 the seconds left to
+// the target over the site, R2 and R3 as N63's.
 sub noun(number: $dsky::NounNumber) -> bool {
-    if number == 63 {
+    if number == 63 or number == 64 {
         let n = n63;
         let rate: dp<B16, ft/s> = n.hdot as dp<B16, ft/s>;
         let h: dp<B26, ft> = n.h as dp<B26, ft>;
-        $dsky::set(register: 1, value: None);
+        if number == 64 {
+            $dsky::set(register: 1, value: Some(left as $dsky::Digits));
+        } else {
+            $dsky::set(register: 1, value: None);
+        }
         $dsky::set(register: 2, value: Some(saturate((rate * 10 / 1ft/s) as $dsky::Digits)));
         $dsky::set(register: 3, value: Some(saturate((h / 1ft) as $dsky::Digits)));
         return true;
@@ -434,7 +593,12 @@ downlist {
 }
 
 program P63 (number: 63) { SERVICER, GUIDE, DAP }
+program P64 (number: 64) { SERVICER, GUIDE, DAP }
+program P66 (number: 66) { SERVICER, ROD, DAP }
 
+// Not `goto $program::select`, whose target the load check can't see: selected by name, P63 is
+// one of the programs that all list SERVICER, so no select after it starts SERVICER again.
 state main () {
-    goto $program::select(next: P63);
+    $core::select(P63);
+    done;
 }

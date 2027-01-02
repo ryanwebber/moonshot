@@ -61,7 +61,8 @@
 //!   with any expectation of a run.
 //! - `// expect-world: rate -2.1 .. -1.9 m/s, altitude 100 .. 110 m`: with a `world:`, the LM
 //!   ends the run in these ranges (inclusive): its altitude above the surface and its vertical
-//!   rate (stable-member X, or along the local vertical with `gravity central`), the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`), and
+//!   rate (stable-member X, or along the local vertical with `gravity central`), its speed across
+//!   that vertical (`horizontal 0 .. 1 m/s`), the jets' thrusting time over the run, summed over the jets (`jet-time 2 .. 4 s`), and
 //!   the trim gimbal's angles (`trim-pitch 0.5 .. 1 deg`, `trim-roll -1 .. 0 deg`);
 //!   and `holds 0 10 0 deg within 1.5 deg from 8s`, that in every frame from 8 s on each gimbal
 //!   angle is within 1.5 deg of its own; `turns 2 0 0 deg/s within 0.5 deg/s from 5s to 7s`, that
@@ -257,6 +258,8 @@ pub struct WorldBounds {
     pub altitude: Option<(f64, f64)>,
     /// The vertical rate, m/s: the velocity's X.
     pub rate: Option<(f64, f64)>,
+    /// The speed across the vertical, m/s.
+    pub horizontal: Option<(f64, f64)>,
     /// The trim gimbal's pitch and roll angles, deg.
     pub trim_pitch: Option<(f64, f64)>,
     pub trim_roll: Option<(f64, f64)>,
@@ -274,6 +277,12 @@ pub struct WorldBounds {
     /// The word holding the time the estimate is for, cs, and the seconds it counts from; the
     /// end without it.
     pub at: Option<(String, f64)>,
+}
+
+/// A frame's speed across the local vertical, m/s.
+fn horizontal(frame: &Frame) -> f64 {
+    let speed2: f64 = frame.velocity.iter().map(|v| v * v).sum();
+    (speed2 - frame.climb * frame.climb).max(0.0).sqrt()
 }
 
 /// Three words holding the rope's estimate of a world vector, and how far off it may be.
@@ -417,11 +426,12 @@ fn cycle_seconds(cycle: u64) -> f64 {
 }
 
 impl WorldBounds {
-    /// Comma-separated clauses, `altitude LO .. HI m`, `rate LO .. HI m/s`, `jet-time LO .. HI s`,
-    /// `trim-pitch LO .. HI deg`, `trim-roll LO .. HI deg`, `isolated-requests LO .. HI`, `holds X
-    /// Y Z deg within D deg from T s [to U s]`, `turns P Q R deg/s within D deg/s from T s [to U
-    /// s]`, `needles X Y Z deg within D deg from T s`, `position A B C m within N m`, `velocity A
-    /// B C cm/s within N m/s` and `at WORD cs`; several lines add up.
+    /// Comma-separated clauses, `altitude LO .. HI m`, `rate LO .. HI m/s`, `horizontal LO .. HI
+    /// m/s`, `jet-time LO .. HI s`, `trim-pitch LO .. HI deg`, `trim-roll LO .. HI deg`,
+    /// `isolated-requests LO .. HI`, `holds X Y Z deg within D deg from T s [to U s]`, `turns P Q
+    /// R deg/s within D deg/s from T s [to U s]`, `needles X Y Z deg within D deg from T s`,
+    /// `position A B C m within N m`, `velocity A B C cm/s within N m/s` and `at WORD cs`; several
+    /// lines add up.
     fn parse(&mut self, text: &str) -> Result<(), String> {
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
             let (key, value) = clause.split_once(' ').unwrap_or((clause, ""));
@@ -475,6 +485,7 @@ impl WorldBounds {
             let (slot, unit) = match key {
                 "altitude" => (&mut self.altitude, "m"),
                 "rate" => (&mut self.rate, "m/s"),
+                "horizontal" => (&mut self.horizontal, "m/s"),
                 "jet-time" => (&mut self.jet_time, "s"),
                 "trim-pitch" => (&mut self.trim_pitch, "deg"),
                 "trim-roll" => (&mut self.trim_roll, "deg"),
@@ -503,6 +514,7 @@ impl WorldBounds {
         let mut mismatches: Vec<String> = [
             ("altitude", self.altitude, last.altitude, "m"),
             ("rate", self.rate, last.climb, "m/s"),
+            ("horizontal speed", self.horizontal, horizontal(last), "m/s"),
             ("jet time", self.jet_time, last.jet_time, "s"),
             ("trim pitch", self.trim_pitch, last.gimbal[0].to_degrees(), "deg"),
             ("trim roll", self.trim_roll, last.gimbal[1].to_degrees(), "deg"),
@@ -1390,6 +1402,60 @@ mod tests {
         );
         run.world.push(frame(92.0, -1.7));
         p.check_run(&run).unwrap();
+    }
+
+    #[test]
+    fn checks_the_horizontal_speed() {
+        let p = plan(
+            "// world: gravity central, altitude 100m
+// expect-world: horizontal 0 .. 1 m/s
+",
+        )
+        .unwrap();
+        assert_eq!(p.world_end.as_ref().unwrap().horizontal, Some((0.0, 1.0)));
+        assert!(
+            plan(
+                "// world: mass 7000kg
+// expect-world: horizontal 1 m/s
+"
+            )
+            .is_err()
+        );
+        let run = |velocity: [f64; 3], climb| Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .collect(),
+            world: vec![Frame {
+                cycle: 0,
+                thrust: 0.0,
+                pulses: [0; 3],
+                cdus: [0; 3],
+                drained: 0,
+                jets: 0,
+                isolated_requests: 0,
+                jet_time: 0.0,
+                position: [1_737_500.0, 0.0, 0.0],
+                velocity,
+                altitude: 100.0,
+                climb,
+                attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                rate: [0.0; 3],
+                gimbal: [0.0; 2],
+                mass: 7000.0,
+                volts: 0.0,
+                radar: Radar::default(),
+                lr: crate::world::Lr::default(),
+                needles: [0; 3],
+            }],
+            ..Observation::default()
+        };
+        // Along the local up, whichever way it points: the rest of the speed is across it.
+        p.check_run(&run([-1.0, 0.0, 0.5], -1.0)).unwrap();
+        let err = p.check_run(&run([-1.0, 1.2, 1.6], -1.0)).unwrap_err();
+        assert!(err.contains("horizontal speed at the end is 2.000 m/s"), "{err}");
     }
 
     #[test]
