@@ -17,11 +17,24 @@
 // was read, `$lr` for the radar, `$lm` for the ROD switch, ATT HOLD and the RHC, `$rcs` for the
 // jets and the isolation valves, and `$dps` for the engine and the throttle.
 //
+// It uses the language where the real P66 needs it. LRREAD's `heard` asks `read_beam`, a state
+// with exits (docs/semantics.md 6.7), for the last reading by its kind, and handles each in an
+// arm of `goto … then`, as Luminary's LRHJOB and LRVJOB are two paths; the range's arm passes
+// `next` on unchanged with `..`. ROD's rodcomp `requires` the mass above DRY_MASS (6.5): each
+// pass's goto checks it, and `else` aborts to P71 (`goto abort`, 6.6), which SAFE stands in for
+// (p66_aborts_when_rods_mass_runs_out). The DAP's tasks share what DAPREAD found as an enum,
+// `Mode`. Left out, as P66 has no use for them: `once` and `commit` (6.4), as all it drives is
+// set outright each time (the throttle, the trim drive, the jets each cycle); `goto restart`, as
+// no fault it finds is one a rerun clears; phases (6.3), as each job's steps are states of their
+// own; `$dsky::flash` (9.4), as P66 asks the crew nothing; `alarm` and `check` (10.1), as its
+// only failure of its own is the abort.
+//
 // Simplified against Luminary, until the language and the test world have what they need:
 //   - the thrust axis is vertical, stable-member X, as the harness's world flies it at the site:
 //     ROD takes PIPA X for the vertical between SERVICER's passes, and the DAP holds the attitude
 //     at zero gimbal angles;
-//   - no MINFORCE / MAXFORCE beyond the throttle's range, and the LM's mass a constant at P66;
+//   - no MINFORCE / MAXFORCE beyond the throttle's range, and P66 starts from a constant mass,
+//     LM_MASS, not P64's;
 //   - SERVICER's simplifications, listed in examples/servicer.moon; here the altitude reading is
 //     always tested for reasonableness, as Luminary does past high gate, which is before P64;
 //   - the GTS trim is simpler than Luminary's, which works out the gimbal from the DAP's
@@ -44,66 +57,66 @@
 // drain and RADARUPT, the DAP holding the attitude, SERVICER on the PIPAs and the radar, and the
 // crew's clicks taking P66 down at 1 m/s to touchdown at about 59 s, 1.0 m/s down and 0.6 m/s
 // sideways. tests/programs/restart/p66_touchdown.moon flies the touchdown across restarts. The
-// selects (P64's start, the handover to P66 and SAFE's) run with interrupts off for at most 440
-// mct (5.2 ms) in that flight, and DAPREAD's 100 ms cycle runs at most 278 mct (3.3 ms) late,
-// 99 of it across a select (p66_selects_hold_the_dap_at_most_one_stretch in
+// selects (P64's start, the handover to P66 and SAFE's) run with interrupts off for at most 441
+// mct (5.2 ms) in that flight, and DAPREAD's 100 ms cycle runs at most 351 mct (4.1 ms) late,
+// 89 of it across a select (p66_selects_hold_the_dap_at_most_one_stretch in
 // crates/moonshot/tests/programs.rs): within the load check's longest stretch, 1428 mct in the
 // test build, and DAPREAD's response below. The downlist loses no word pair in flight
 // (p66_downlist_loses_no_pair_in_flight), though the load check's bound on DOWNRUPT's latency,
 // below, says one may be lost. `moonshot report examples/p66.moon`, the flight build:
 //
-//     Erasable: 563 of 582 words, 2812 before overlay (−67%): 150 in workspaces, 186 for the scheduler, 225 for vars and their working copies, 0 for tests, 2 for SPSIN
+//     Erasable: 563 of 582 words, 2820 before overlay (−67%): 149 in workspaces, 186 for the scheduler, 226 for vars and their working copies, 0 for tests, 2 for SPSIN
 //     Switched erasable, for jobs' workspaces: E3 210 of 255, E4 165 of 256 words
 //       MAIN: 11 words: 1 in workspaces (states 1 of 1), 10 for the scheduler, 0 for working copies
 //       DSKY: 40 words: 30 in workspaces (states 5 of 10, subs 30 of 61), 10 for the scheduler, 0 for working copies
 //       SERVICER: 300 words: 188 in workspaces in E4 (states 33 of 33, subs 182 of 1049), 62 for the scheduler, 50 for working copies
-//       LRREAD: 315 words: 228 in workspaces in E3 (states 114 of 218, subs 209 of 562), 62 for the scheduler, 25 for working copies
+//       LRREAD: 317 words: 228 in workspaces in E3 (states 112 of 195, subs 209 of 583), 62 for the scheduler, 27 for working copies
 //       GUILD: 56 words: 46 in workspaces (states 18 of 29, subs 32 of 94), 10 for the scheduler, 0 for working copies
-//       ROD: 91 words: 82 in workspaces (states 49 of 119, subs 39 of 174), 9 for the scheduler, 0 for working copies
+//       ROD: 91 words: 82 in workspaces (states 49 of 128, subs 39 of 174), 9 for the scheduler, 0 for working copies
 //       SAFING: 15 words: 6 in workspaces (subs 6 of 7), 9 for the scheduler, 0 for working copies
-//       tasks (DAPREAD, DAPFIRE): 70 words: 60 in workspaces (runs 50 of 98, subs 28 of 112), 10 for the scheduler, 0 for working copies
-//       program P64 (SERVICER, LRREAD, GUILD): 423 words in workspaces, 1967 before overlay (−78%), 46 of them shared with other programs' jobs
-//       program P66 (SERVICER, LRREAD, ROD): 457 words in workspaces, 2082 before overlay (−78%), 44 of them shared with other programs' jobs
+//       tasks (DAPREAD, DAPFIRE): 69 words: 59 in workspaces (runs 49 of 98, subs 28 of 112), 10 for the scheduler, 0 for working copies
+//       program P64 (SERVICER, LRREAD, GUILD): 423 words in workspaces, 1965 before overlay (−78%), 46 of them shared with other programs' jobs
+//       program P66 (SERVICER, LRREAD, ROD): 457 words in workspaces, 2089 before overlay (−78%), 44 of them shared with other programs' jobs
 //       program SAFE (SAFING): 6 words in workspaces, 7 before overlay (−14%), 6 of them shared with other programs' jobs
-//     Fixed: 9558 of 27696 words of code, in 11 banks (05 1006, 06 868, 07 815, 10 946, 11 853, 12 905, 13 994, 14 945, 15 994, 16 615, 17 617); 120 in bank 03 for the tables (9 left), 60 in bank 02 (7 left)
-//       bank 05: 1006 of 1023: the fresh start 187, MAIN 64 (3 states), DSKY 473 (5 states, 8 subs), the jobs' shared subs 253 (5 subs), constants 16, CADRs 13
+//     Fixed: 9558 of 27696 words of code, in 11 banks (05 1004, 06 868, 07 815, 10 946, 11 853, 12 943, 13 949, 14 932, 15 1004, 16 625, 17 619); 120 in bank 03 for the tables (9 left), 60 in bank 02 (7 left)
+//       bank 05: 1004 of 1023: the fresh start 185, MAIN 64 (3 states), DSKY 473 (5 states, 8 subs), the jobs' shared subs 253 (5 subs), constants 16, CADRs 13
 //       bank 06: 868 of 1023: the jobs' shared subs 248 (6 subs), SERVICER 585 (6 states), constants 11, CADRs 6, far pairs 18
 //       bank 07: 815 of 1023: SERVICER 801 (5 subs), constants 6, far pairs 8
 //       bank 10: 946 of 1023: SERVICER 932 (6 subs), constants 6, far pairs 8
 //       bank 11: 853 of 1023: SERVICER 837 (5 subs), constants 12, far pairs 4
-//       bank 12: 905 of 1023: SERVICER 531 (2 subs), LRREAD 347 (3 states), constants 14, CADRs 3, far pairs 10
-//       bank 13: 994 of 1023: LRREAD 958 (5 states, 7 subs), constants 10, CADRs 6, far pairs 20
-//       bank 14: 945 of 1023: LRREAD 916 (8 subs), constants 21, far pairs 8
-//       bank 15: 994 of 1023: LRREAD 93 (1 sub), GUILD 290 (5 states, 2 subs), ROD 542 (3 states), constants 40, CADRs 9, far pairs 20
-//       bank 16: 615 of 1023: ROD 144 (1 state, 1 sub), SAFING 10 (1 state), the tasks 442 (1 state, 4 subs), constants 7, CADRs 4, far pairs 8
-//       bank 17: 617 of 1023: the tasks 595 (1 state, 8 subs), constants 20, CADRs 2
-//       far transfers: 68 calls, 5 gotos
+//       bank 12: 943 of 1023: SERVICER 531 (2 subs), LRREAD 377 (5 states), constants 15, CADRs 6, far pairs 14
+//       bank 13: 949 of 1023: LRREAD 922 (2 states, 9 subs), constants 9, CADRs 2, far pairs 16
+//       bank 14: 932 of 1023: LRREAD 905 (8 subs), constants 21, far pairs 6
+//       bank 15: 1004 of 1023: LRREAD 93 (1 sub), GUILD 290 (5 states, 2 subs), ROD 552 (3 states), constants 40, CADRs 9, far pairs 20
+//       bank 16: 625 of 1023: ROD 157 (1 state, 1 sub), SAFING 10 (1 state), the tasks 438 (1 state, 4 subs), constants 8, CADRs 4, far pairs 8
+//       bank 17: 619 of 1023: the tasks 597 (1 state, 8 subs), constants 20, CADRs 2
+//       far transfers: 59 calls, 6 gotos
 //     Load (worst case, of the CPU):
 //       P00: 26.7% of its load_limit 100%
 //         MAIN        job    1780 mct a start                                                                                                                     0.0%
 //         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4935 a round each 96 cs     10.1%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  16.6%
 //         at interrupt level: 16.6%, busy period 2156 mct
-//       P64: 81.4% of its load_limit 100%
+//       P64: 81.1% of its load_limit 100%
 //         MAIN        job    1780 mct a start                                                                                                                     0.0%
 //         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4935 a round each 96 cs     10.1%
 //         SERVICER    job    18621 mct a start, 21135 mct a wake, every 200 cs                                                                                   13.6%
-//         LRREAD      job    4702 mct a start, 10710 mct a wake, every 100 cs                                                                                    13.6%
+//         LRREAD      job    4535 mct a start, 10486 mct a wake, every 100 cs                                                                                    13.4%
 //         GUILD       job    3016 mct a start, 2993 mct a wake, every 200 cs                                                                                      2.6%
-//         DAPREAD     task   1139 mct every 10 cs                                                                                                                13.4%
-//         DAPFIRE     task   997 mct every 10 cs                                                                                                                 11.7%
+//         DAPREAD     task   1135 mct every 10 cs                                                                                                                13.4%
+//         DAPFIRE     task   998 mct every 10 cs                                                                                                                 11.7%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  16.6%
-//         at interrupt level: 42.2%, busy period 6125 mct
-//       P66: 84.7% of its load_limit 100%
+//         at interrupt level: 42.2%, busy period 6122 mct
+//       P66: 84.4% of its load_limit 100%
 //         MAIN        job    1780 mct a start                                                                                                                     0.0%
 //         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4935 a round each 96 cs     10.1%
 //         SERVICER    job    18621 mct a start, 21135 mct a wake, every 200 cs                                                                                   13.6%
-//         LRREAD      job    4702 mct a start, 10710 mct a wake, every 100 cs                                                                                    13.6%
-//         ROD         job    4503 mct a start, 3947 mct a wake, every 100 cs                                                                                      5.9%
-//         DAPREAD     task   1139 mct every 10 cs                                                                                                                13.4%
-//         DAPFIRE     task   997 mct every 10 cs                                                                                                                 11.7%
+//         LRREAD      job    4535 mct a start, 10486 mct a wake, every 100 cs                                                                                    13.4%
+//         ROD         job    4525 mct a start, 3965 mct a wake, every 100 cs                                                                                      5.9%
+//         DAPREAD     task   1135 mct every 10 cs                                                                                                                13.4%
+//         DAPFIRE     task   998 mct every 10 cs                                                                                                                 11.7%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  16.6%
-//         at interrupt level: 42.4%, busy period 6125 mct
+//         at interrupt level: 42.3%, busy period 6122 mct
 //       SAFE: 26.7% of its load_limit 100%
 //         MAIN        job    1780 mct a start                                                                                                                     0.0%
 //         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4935 a round each 96 cs     10.1%
@@ -111,21 +124,21 @@
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  16.6%
 //         at interrupt level: 16.6%, busy period 2156 mct
 //       responses: blocking 1363 mct
-//         DAPREAD   run         2967 mct  within every 10 cs
-//         DAPFIRE   run         2825 mct  within every 10 cs
-//         MAIN      start     457230 mct
-//         SERVICER  start     124859 mct
-//         SERVICER  wake      127635 mct  within period 200 cs
-//         LRREAD    start     456181 mct
-//         LRREAD    wake      464697 mct
-//         GUILD     start      63995 mct
-//         GUILD     wake       63972 mct  within period 200 cs
-//         ROD       start      55101 mct
-//         ROD       wake       54291 mct  within period 100 cs
+//         DAPREAD   run         2963 mct  within every 10 cs
+//         DAPFIRE   run         2826 mct  within every 10 cs
+//         MAIN      start     457666 mct
+//         SERVICER  start     125070 mct
+//         SERVICER  wake      127846 mct  within period 200 cs
+//         LRREAD    start     456028 mct
+//         LRREAD    wake      464484 mct
+//         GUILD     start      63971 mct
+//         GUILD     wake       63948 mct  within period 200 cs
+//         ROD       start      55102 mct
+//         ROD       wake       54288 mct  within period 100 cs
 //         SAFING    start      14302 mct
-//       rupt lock: longest stretch 1235 mct of 2464, longest interrupt 1286 mct of 11861
-//       night watchman: longest run 33568 mct of 54527 (SERVICER)
-//       latency: T5RUPT 1382 mct, T3RUPT 2676 mct of 10240, T4RUPT 3617 mct of 10240, DOWNRUPT 4113 mct (over its 1706: word pairs lost)
+//       rupt lock: longest stretch 1235 mct of 2464, longest interrupt 1282 mct of 11861
+//       night watchman: longest run 33556 mct of 54527 (SERVICER)
+//       latency: T5RUPT 1382 mct, T3RUPT 2672 mct of 10240, T4RUPT 3613 mct of 10240, DOWNRUPT 4109 mct (over its 1706: word pairs lost)
 
 type Rate     = sp<B9, m/s>;                  // HDOTDISP, VDGVERT
 type Vel      = dp<B9, m/s>;                  // the vertical rate ROD works with
@@ -142,6 +155,8 @@ const LAG_TAU:  sp<B0>      = 0.25;           // LAG/TAU: the engine's lag over 
 const LUNAR_G:  Accel       = ~1.62m/s2;
 const VE:       sp<B12, m/s> = 3_050.0m/s;    // the DPS's exhaust velocity
 const LM_MASS:  Mass        = 7_500.0kg;
+const DRY_MASS: Mass        = 6_750.0kg;      // the descent stage's tanks dry, the ascent stage's full
+const ALM_NO_FUEL: int      = 0o1410;         // ours: ROD's mass says the descent propellant is gone
 
 // ── Navigation: SERVICER ────────────────────────────────────────────────────
 
@@ -541,76 +556,61 @@ job LRREAD (priority: 19) {
     }
 }
 
-// One sleep for the start and each second: the load check counts a wake for each sleep a start
-// can reach.
+// Each second: noun 60's horizontal rate and the GTS trim (below), a second's sleep, and the
+// reading `asked` for, which read_beam hands back by its kind. The range's arm asks for the
+// velocity beam `next` and the velocity's for the range, so a range and one velocity each 2 s.
+// One sleep for the start and every second, as the load check counts a wake for each sleep a
+// start can reach. Each arm turns its reading to stable-member axes in a run of its own: in
+// read_beam's run, ground() or along() would make it too long for SERVICER's wake (E1008).
 state heard (asked: $lr::Beam, next: $lr::Beam) {
     let n = nav;
     let up = vert.up;
     vh = saturate(abs(n.v - up * dot(up, n.v)) as Rate);
-    goto trimmed(asked: asked, next: next);
-}
-
-// The GTS trim (below), past a switch point: in heard's run it would hold SERVICER's wake (E1008).
-state trimmed (asked: $lr::Beam, next: $lr::Beam) {
-    let u = wrap(shots_u - seen_u);
-    let v = wrap(shots_v - seen_v);
-    seen_u = shots_u;
-    seen_v = shots_v;
-    if drove {
-        drove = false;
-        $dps::trim(pitch: $dps::Drive::Hold, roll: $dps::Drive::Hold);
-    } else {
-        net_p = wrap(net_p + u - v);
-        net_r = wrap(net_r + u + v);
-        let pitch = drive(n: net_p);
-        let roll = drive(n: net_r);
-        if pitch != $dps::Drive::Hold {
-            net_p = 0;
-            drove = true;
-        }
-        if roll != $dps::Drive::Hold {
-            net_r = 0;
-            drove = true;
-        }
-        $dps::trim(pitch: pitch, roll: roll);
+    trim();
+    goto wait(for: 100cs) then {
+        elapsed => {
+            goto read_beam(asked: asked) then {
+                range(m) => {
+                    $lr::request(beam: next);
+                    match m {
+                        Some(m) => { range_in = Some(ground(m: m)); }
+                        None => { range_in = None; }
+                    }
+                    goto heard(asked: next, ..);
+                },
+                velocity(m) => {
+                    $lr::request(beam: $lr::Beam::Range);
+                    match m {
+                        Some(m) => { velocity_in = Some(along(m: m)); }
+                        None => { velocity_in = None; }
+                    }
+                    goto heard(asked: $lr::Beam::Range, next: following(beam: asked));
+                },
+            }
+        },
     }
-    goto wait(for: 100cs) then goto listen(asked: asked, next: next);
 }
 
-// `asked` is the beam the last request asked for, `next` the velocity beam to ask for next.
-// The reading turns to the ground's axes past a switch point: in one run with it, ground() or
-// along() would hold SERVICER's wake (E1008).
-state listen (asked: $lr::Beam, next: $lr::Beam) {
+// The reading of the beam `asked`, the last request's, by its kind.
+state read_beam (asked: $lr::Beam) exits {
+    range(m: Option<$lr::Range>),
+    velocity(m: Option<$lr::Velocity>),
+} {
     if asked == $lr::Beam::Range {
-        let m = $lr::range();
-        $lr::request(beam: next);
-        goto ranged(m: m, asked: next, next: next);
+        exit range(m: $lr::range());
     }
-    let m = $lr::velocity();
-    var after = $lr::Beam::VelX;
-    if asked == $lr::Beam::VelX {
-        after = $lr::Beam::VelY;
-    } else if asked == $lr::Beam::VelY {
-        after = $lr::Beam::VelZ;
-    }
-    $lr::request(beam: $lr::Beam::Range);
-    goto sped(m: m, next: after);
+    exit velocity(m: $lr::velocity());
 }
 
-state ranged (m: Option<$lr::Range>, asked: $lr::Beam, next: $lr::Beam) {
-    match m {
-        Some(m) => { range_in = Some(ground(m: m)); }
-        None => { range_in = None; }
+// The velocity beams in turn: X, Y, Z.
+sub following(beam: $lr::Beam) -> $lr::Beam {
+    if beam == $lr::Beam::VelX {
+        return $lr::Beam::VelY;
     }
-    goto heard(asked: asked, next: next);
-}
-
-state sped (m: Option<$lr::Velocity>, next: $lr::Beam) {
-    match m {
-        Some(m) => { velocity_in = Some(along(m: m)); }
-        None => { velocity_in = None; }
+    if beam == $lr::Beam::VelY {
+        return $lr::Beam::VelZ;
     }
-    goto heard(asked: $lr::Beam::Range, next: next);
+    return $lr::Beam::VelX;
 }
 
 // ── P64, stubbed: the switch to P66 ─────────────────────────────────────────
@@ -672,7 +672,16 @@ job ROD (priority: 27, period: 100cs) {
 
 // RODCOMP, every second. `pulses` and `at` are the PIPA X count and time of the last pass's
 // reading.
-state rodcomp (vdgvert: Cmd, clicks_seen: int, mass: Mass, pulses: int, at: time, due: time) {
+state rodcomp (
+    vdgvert: Cmd,
+    clicks_seen: int,
+    mass: Mass,
+    pulses: int,
+    at: time,
+    due: time,
+) requires {
+    mass > DRY_MASS,
+} {
     // The crew's clicks since the last pass move the commanded rate.
     let clicks = $lm::rod_clicks();
     let cmd = saturate((vdgvert + RODSCALE * wrap(clicks - clicks_seen)) as Cmd);
@@ -699,8 +708,17 @@ state rodcomp (vdgvert: Cmd, clicks_seen: int, mass: Mass, pulses: int, at: time
     jets6 = open.ch6;
     gp = $att::gimbal_to_body(cdus: $imu::cdus());
 
-    goto wait_until(time: due + 100cs) then goto rodcomp(
-        vdgvert: cmd, clicks_seen: clicks, mass: m, pulses: p.x, at: p.at, due: due + 100cs);
+    // Out of propellant, by the mass, P66 can't go on: the crew would abort on the ascent engine,
+    // P71, and the rope does it for them.
+    goto wait_until(time: due + 100cs) then {
+        reached => {
+            goto rodcomp(
+                vdgvert: cmd, clicks_seen: clicks, mass: m, pulses: p.x, at: p.at, due: due + 100cs,
+            ) else {
+                goto abort(alarm: ALM_NO_FUEL);
+            }
+        },
+    }
 }
 
 // The abort program, which a failed check in P64 or P66 selects: it holds the throttle at about
@@ -761,8 +779,11 @@ var last_x: Angle = 0.0rev;   // DAPREAD's: this cycle's CDUs and time
 var last_y: Angle = 0.0rev;
 var last_z: Angle = 0.0rev;
 var last_at: time = 0cs;
-var steady: bool = false;     // DAPREAD's: whether this cycle came 9 to 11 cs after the last
-var steering: bool = false;   // DAPREAD's: whether the RHC is out of detent this cycle
+// What DAPREAD found this cycle, for DAPFIRE: the crew steering, the RHC out of detent; the
+// attitude error to hold; or no rates, as the cycle didn't come 9 to 11 cs after the last (the
+// first, or after a restart), so DAPFIRE fires nothing.
+enum Mode { Steering, Holding, Unsteady }
+var mode: Mode = Mode::Unsteady;   // DAPREAD's
 var ep: Angle = 0.0rev;       // DAPREAD's: the attitude error in body axes, P, U and V
 var eu: Angle = 0.0rev;
 var ev: Angle = 0.0rev;
@@ -841,8 +862,8 @@ task DAPREAD (every: 10cs, timer: Timer::T5) {
         last_z = c.z;
         last_at = at;
         let now_steady = gap >= 9cs and gap <= 11cs;
-        steady = now_steady;
         if not now_steady {
+            mode = Mode::Unsteady;
             return;
         }
         let m = gp;
@@ -851,14 +872,14 @@ task DAPREAD (every: 10cs, timer: Timer::T5) {
         rate_q = saturate((d.q * PER_CYCLE) as Turn);
         rate_r = saturate((d.r * PER_CYCLE) as Turn);
         if $lm::rhc_out() {
-            steering = true;
+            mode = Mode::Steering;
             hold_x = c.x;
             hold_y = c.y;
             hold_z = c.z;
             manual = true;
             return;
         }
-        steering = false;
+        mode = Mode::Holding;
         var want = commanded;
         if manual {
             want = Cdus { x: hold_x, y: hold_y, z: hold_z };
@@ -874,7 +895,7 @@ task DAPREAD (every: 10cs, timer: Timer::T5) {
 
 task DAPFIRE (every: 10cs, timer: Timer::T5) {
     sub run() {
-        if not steady {
+        if mode == Mode::Unsteady {
             fired_p = Fire::None;
             fired_u = Fire::None;
             fired_v = Fire::None;
@@ -889,7 +910,7 @@ task DAPFIRE (every: 10cs, timer: Timer::T5) {
         var p = Fire::None;
         var u = Fire::None;
         var v = Fire::None;
-        if steering {
+        if mode == Mode::Steering {
             let s = $lm::rhc();
             if fired_p == Fire::None {
                 p = chase(w: wp, n: s.yaw, rate: P_RHC, slack: P_SLACK);
@@ -961,6 +982,33 @@ sub drive(n: int) -> $dps::Drive {
         return $dps::Drive::Minus;
     }
     return $dps::Drive::Hold;
+}
+
+// Each second, in LRREAD: the last second's U and V firings into each axis's net, and a drive
+// of the axes past GTS_NET, or, the pass after a drive, the stop.
+sub trim() {
+    let u = wrap(shots_u - seen_u);
+    let v = wrap(shots_v - seen_v);
+    seen_u = shots_u;
+    seen_v = shots_v;
+    if drove {
+        drove = false;
+        $dps::trim(pitch: $dps::Drive::Hold, roll: $dps::Drive::Hold);
+        return;
+    }
+    net_p = wrap(net_p + u - v);
+    net_r = wrap(net_r + u + v);
+    let pitch = drive(n: net_p);
+    let roll = drive(n: net_r);
+    if pitch != $dps::Drive::Hold {
+        net_p = 0;
+        drove = true;
+    }
+    if roll != $dps::Drive::Hold {
+        net_r = 0;
+        drove = true;
+    }
+    $dps::trim(pitch: pitch, roll: roll);
 }
 
 program P64 (number: 64, abort: SAFE) { SERVICER, LRREAD, GUILD, DAPREAD, DAPFIRE }

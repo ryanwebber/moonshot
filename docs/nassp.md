@@ -238,14 +238,15 @@ attitude, and SERVICER on the PIPAs and the LR: the crew's ROD clicks take it do
 12 m and 0.3 m/s of the world's, and the crew stops the engine as on the LM after the contact light.
 restart::p66_touchdown flies the touchdown, ROD and the DAP in P66, across restarts and is swept
 green. The flight build's memory and load reports, quoted in examples/p66.moon, are within their
-limits: 570 of 582 words of erasable, 86% load in P66. p66 trims the GTS (10d5, 1b below). What it
-leaves out, in the program's header: P66's horizontal nulling, which the crew does on the RHC, and the
-landing displays. Trimmed, a CoG off the thrust axis still drifts the LM sideways: the thrust passes
-through the CoG, tilted from the attitude the DAP holds, and with the CoG 3.6 cm off it lands 3.8 m/s
-sideways left alone (on the axis 0.5). The harness's world can fly the crew's nulling on the RHC
-(`crew-nulls`, 10d8): with it, that flight lands 0.49 m/s sideways. DOWNRUPT's worst-case latency in p66, 5288 mct, is over
-its 20 ms, so the load check says word pairs may be lost from the downlist; in yaAGC 4% are (gap 12).
-Not yet flown in NASSP.
+limits: 563 of 582 words of erasable, 84.4% load in P66. p66 trims the GTS (10d5, 1b below), reads the
+LR through a state with exits, and aborts to P71 when rodcomp's `requires` finds the propellant gone
+(10f1). What it leaves out, in the program's header: P66's horizontal nulling, which the crew does on
+the RHC, and the landing displays. Trimmed, a CoG off the thrust axis still drifts the LM sideways: the
+thrust passes through the CoG, tilted from the attitude the DAP holds, and with the CoG 3.6 cm off it
+lands 3.8 m/s sideways left alone (on the axis 0.5). The harness's world can fly the crew's nulling on
+the RHC (`crew-nulls`, 10d8): with it, that flight lands 0.49 m/s sideways. DOWNRUPT's worst-case
+latency in p66, 4109 mct, is over its 20 ms, so the load check says word pairs may be lost from the
+downlist; in yaAGC none is in flight (gap 12). Not yet flown in NASSP.
 
 | # | Gap | Tag | Pieces | P66 |
 |---|---|---|---|---|
@@ -261,7 +262,7 @@ Not yet flown in NASSP.
 | 9 | **Scenario AGC-block generator** (section 4). Done (10d2): `moonshot scenario` turns a Luminary099 scenario into ours, with the pad load converted from Luminary's REFSMMAT, LM state vector, RLS and TLAND; a test flies examples/pad_load.moon on its block in the harness (`crates/moonshot/tests/scenario.rs`). | tool | 2-3 | yes |
 | 10 | **IMU monitor**: turn-on (ch12 bit 15 after the ISS turn-on request), CDU fail and IMU fail alarms. Only needed when a scenario starts with the IMU off; none does (PDI T-15m and low gate both start with it on), so not built (10e6). NASSP never sets the CDU fail bit, and sets IMU fail only when the IMU loses power. | runtime | 2 | no |
 | 11 | **DSKY for the crew**: V37 to select a program, V06 N60/N63 monitors, PRO (ch32 bit 14). The first show can select P66 at fresh start instead. Done but V37 in p66 (10e3): pinball's 120 ms tick polls PRO (ch32 bit 14, `PROSEEN` for Luminary's `IMODES33`) and queues it as V33, the harness keys it as `P`; examples/p66.moon shows N60 and N63 with the `noun` hook (+0.5% DSKY load), checked by p66.test.moon's `keys: V16N60E`. V37 works (examples/dsky.moon), but its select charge takes P66 to 101% load, so p66 refuses it and selects P64 at fresh start. | stdlib | 3-4 | no |
-| 12 | **Downlist**: ch34/35 words on DOWNRUPT, so NASSP's telemetry and the ground displays show our state. Done (10e4): runtime/downlink.agc sends Luminary's LM descent list (LMDSASDL, ID 77773) a pair each DOWNRUPT, word order in ch13 bit 7, with the runtime's words in their slots (REDOCTR, FAILREG, the CDUs, STATE, DSPTAB, TIME2/TIME1, channels 11-14 and 30-33) and zeros in the rest; patch 0034 raises DOWNRUPT every 20 ms as NASSP does, and `harness::downlist` decodes it. The load check charges DOWNRUPT 86 mct every 20 ms (5% of the CPU). A program fills the slots for its own words (RN, VN, RGU, TTF/8…) with a `downlist` block (10e10, semantics 9.5); examples/descent.moon sends its state vector, site, mass and time to go; the DAP's single-word slots (CDUXD…, OMEGAP…) are filled a word at a time (10e11), and examples/p66.moon sends them. A DOWNRUPT request that comes while a T5 task longer than its 1706 mct period runs merges with the next, and loses a pair: p66's DAP as one task (up to 2276 mct) lost 131 of 3258 pairs over its flight (10d6). Since 10d7 it is two T5 tasks, which the T5 round runs 5 cs apart: DAPREAD reads the CDUs and works out the rates and the errors (1139 mct), DAPFIRE picks and fires the jets (997), once the inline task end save and the LIR peephole made each task cheaper. p66 loses no pair in flight (programs.rs's `p66_downlist_loses_no_pair_in_flight`: worst latency 1297 mct), only two periods during the fresh start's INHINT; the test build's SERVICER wake is 161250 of its 170667 mct (200 cs), and the DAP looks 0.3 s ahead rather than 0.2 for the 5 cs between reading and firing. The load check's static bound on DOWNRUPT's latency (4113 mct) still says a pair can be lost. | runtime | 2 | yes |
+| 12 | **Downlist**: ch34/35 words on DOWNRUPT, so NASSP's telemetry and the ground displays show our state. Done (10e4): runtime/downlink.agc sends Luminary's LM descent list (LMDSASDL, ID 77773) a pair each DOWNRUPT, word order in ch13 bit 7, with the runtime's words in their slots (REDOCTR, FAILREG, the CDUs, STATE, DSPTAB, TIME2/TIME1, channels 11-14 and 30-33) and zeros in the rest; patch 0034 raises DOWNRUPT every 20 ms as NASSP does, and `harness::downlist` decodes it. The load check charges DOWNRUPT 86 mct every 20 ms (5% of the CPU). A program fills the slots for its own words (RN, VN, RGU, TTF/8…) with a `downlist` block (10e10, semantics 9.5); examples/descent.moon sends its state vector, site, mass and time to go; the DAP's single-word slots (CDUXD…, OMEGAP…) are filled a word at a time (10e11), and examples/p66.moon sends them. A DOWNRUPT request that comes while a T5 task longer than its 1706 mct period runs merges with the next, and loses a pair: p66's DAP as one task (up to 2276 mct) lost 131 of 3258 pairs over its flight (10d6). Since 10d7 it is two T5 tasks, which the T5 round runs 5 cs apart: DAPREAD reads the CDUs and works out the rates and the errors (1135 mct), DAPFIRE picks and fires the jets (998), once the inline task end save and the LIR peephole made each task cheaper. p66 loses no pair in flight (programs.rs's `p66_downlist_loses_no_pair_in_flight`: worst latency 1355 mct), only two periods during the fresh start's INHINT; the test build's SERVICER wake is 161497 of its 170667 mct (200 cs), and the DAP looks 0.3 s ahead rather than 0.2 for the 5 cs between reading and firing. The load check's static bound on DOWNRUPT's latency (4109 mct) still says a pair can be lost. | runtime | 2 | yes |
 | 13 | **FDAI needles**: attitude errors to 0174-0176 with ch12 bit 6. Done (10e5): `$fdai::show`, NEEDLER's sequence through the runtime's channel routines (NEEDSET, which is the trim's SETTRIM, NEEDBIT and NEEDGO: 8 words of bank 03); patch 0033 counts the pulses the harness's world reads, as NASSP does, only while bit 6 is set and bit 4 clear, and `needles` in `expect-world:` checks them; examples/fdai.moon and tests/programs/dap_hold.moon. p66 doesn't show them: its ROD job's response is too near its limit for the 300 mct a DAP cycle. | stdlib | 1 | no |
 
 Total about 40-48 pieces; the P66 milestone is about 25. The landing-radar gap stays even with simple guidance: the state vector from PDI is off by thousands of feet in altitude, and only the LR corrects it. [I]
@@ -307,8 +308,8 @@ one other handler's run: 10c8 measured its worst lateness at 2.5 ms over 9 selec
 other handler's run (T5RUPT is above every interrupt but T6RUPT's stub), then its run, so an
 autopilot that runs beside program selects passes it (`t5_select_late.moon`; `err_t5_select_miss.moon`
 truly misses). [V] In p66's flight to touchdown (10c14), its three selects run with interrupts off
-for at most 389 mct (4.6 ms), and the DAP's 100 ms cycle runs at most 259 mct (3.0 ms) late, against
-the test build's longest stretch, 1363 mct (programs.rs, `p66_selects_hold_the_dap_at_most_one_stretch`). [V]
+for at most 441 mct (5.2 ms), and the DAP's 100 ms cycle runs at most 351 mct (4.1 ms) late, against
+the test build's longest stretch, 1428 mct (programs.rs, `p66_selects_hold_the_dap_at_most_one_stretch`). [V]
 
 ## 4. Tools
 

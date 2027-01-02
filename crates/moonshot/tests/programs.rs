@@ -1103,7 +1103,7 @@ fn the_t5_task_waits_for_at_most_one_interrupts_off_stretch() {
 /// (`crew-nulls`, harness::world::World::crew): they lean the LM against the drift with the
 /// stick's rate command, and it lands within the on-axis test's 1.2 m/s sideways (0.49 measured)
 /// and its touchdown time and rate. Steering, the LM turns, so `turns` checks it has stopped only
-/// until 8 s, and the jets fire for 21-23 s over the flight, by build. The trim bounds are wide:
+/// until 8 s, and the jets fire for 17-34 s over the flight, by build. The trim bounds are wide:
 /// they are read at the end of the flight, and the jets firing through the landing keep the trim
 /// driving after touchdown.
 #[test]
@@ -1120,8 +1120,10 @@ fn p66_trims_an_off_axis_cog() {
             "turns 0 0 0 deg/s within 1.2 deg/s from 7.5s",
             "turns 0 0 0 deg/s within 1.2 deg/s from 7.5s to 8s",
         ),
-        // Code layout moves jet-time (21.1 to 23.0 s measured, by build): the flight is chaotic.
-        ("jet-time 5 .. 15 s", "jet-time 10 .. 25 s"),
+        // Code layout moves jet-time (17.6 to 34.0 s measured, by build; reordering p66's `Mode`
+        // alone took the verified build from 34.0 to 18.5 s, and its trim pitch from -0.05 to
+        // -0.68 deg): the flight is chaotic.
+        ("jet-time 5 .. 15 s", "jet-time 10 .. 40 s"),
         ("trim-pitch -0.3 .. 0.3 deg", "trim-pitch -1.1 .. -0.1 deg"),
         ("trim-roll -0.3 .. 0.3 deg", "trim-roll -1.7 .. -0.4 deg"),
     ] {
@@ -1130,6 +1132,41 @@ fn p66_trims_an_off_axis_cog() {
     }
     let options = moonshot::Options::default();
     if let Err(e) = common::check_split_program("p66_off_axis", relative, &source, Some((test_relative, &test)), options) {
+        panic!("{e}");
+    }
+}
+
+/// examples/p66's ROD out of propellant: with DRY_MASS raised to 7484 kg, ROD's mass, 7500 kg at
+/// P66's start and some 4 kg less each pass, fails rodcomp's `requires` a few passes in, and the
+/// `else` aborts to P71 with ALM_NO_FUEL: SAFE's SAFING holds the hover thrust and ends, and with
+/// every job ended the run stops at EXIT. The flight is p66.test.moon's up to the ROD click that
+/// enters P66, with its world and pad.
+#[test]
+fn p66_aborts_when_rods_mass_runs_out() {
+    let (relative, test_relative) = ("examples/p66.moon", "examples/p66.test.moon");
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let full = "const DRY_MASS: Mass        = 6_750.0kg;";
+    assert!(source.contains(full), "{relative} no longer says `{full}`");
+    let source = source.replacen(full, "const DRY_MASS: Mass        = 7_484.0kg;", 1);
+    let flight = std::fs::read_to_string(Path::new(REPO_ROOT).join(test_relative)).unwrap();
+    let mut test = String::from("// expect-alarm: 01410\n// max-time: 15s\n");
+    for line in flight.lines() {
+        let kept = [
+            "// world:",
+            "// pad:",
+            "// input: 0cs ",
+            "// input: 10cs ",
+            "// input: 120cs ",
+            "// input: 125cs ",
+        ];
+        if kept.iter().any(|k| line.starts_with(k)) {
+            test.push_str(line);
+            test.push('\n');
+        }
+    }
+    test.push_str("\nstate test () {\n    goto main;\n}\n");
+    let options = moonshot::Options::default();
+    if let Err(e) = common::check_split_program("p66_dry", relative, &source, Some((test_relative, &test)), options) {
         panic!("{e}");
     }
 }

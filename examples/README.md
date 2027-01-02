@@ -130,6 +130,11 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   the side they net to once a second, which `trim-pitch` and `trim-roll` check. A `downlist` block
   sends the DAP's words, each a word of a slot: the attitude it holds (CDUXD, CDUYD, CDUZD)
   and the body rates (OMEGAP, OMEGAQ, OMEGAR), two of them through a stub the compiler writes.
+  LRREAD reads each radar beam through a state with exits, `read_beam`, whose arms of `goto …
+  then` handle a range and a velocity apart, the range's passing a parameter on with `..`;
+  ROD's rodcomp `requires` the mass above the dry mass, and the `else` of each pass's goto
+  aborts to P71 (`goto abort`) once the propellant is gone; the DAP's tasks share an enum,
+  `Mode`. The header lists the features P66 has no use for, and why.
   It is the flight program alone, with no test code in its rope; its test is
   [p66.test.moon](p66.test.moon), the test side that `--test` builds in (docs/testing.md).
 - [servicer.moon](servicer.moon): SERVICER's navigation on vectors, after Luminary's: the pad

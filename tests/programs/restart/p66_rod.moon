@@ -5,11 +5,13 @@
 // 2 cs and 17 cs. ROD's state is in its parameters: a restart anywhere in a pass reruns it from
 // the same navigation, clicks seen and mass, reading the PIPA afresh, so `finish` finds each click
 // counted at most once and the commanded rate moved 1 ft/s for each, and the `expect-world:` line
-// holds. At most once: a GOJAM between a click and MARKRUPT's ADS RODCOUNT loses it, as on the
-// AGC, whose restart drops an interrupt waiting or in service (a window of a few ms here, at
-// 2 and 17 cs). The passes are 15 cs apart, not examples/p66.moon's 1 s, to keep the full sweep
-// short (its cost grows with the square of the run). The slots are the commanded rate and
-// navigation's rate in cm/s, and navigation's altitude in metres.
+// holds. As in examples/p66.moon, rodcomp requires ROD's mass above DRY_MASS, checked in the arm
+// after each wait, which a restart runs again on the same saved mass. At most once: a GOJAM
+// between a click and MARKRUPT's ADS RODCOUNT loses it, as on the AGC, whose restart drops an
+// interrupt waiting or in service (a window of a few ms here, at 2 and 17 cs). The passes are
+// 15 cs apart, not examples/p66.moon's 1 s, to keep the full sweep short (its cost grows with the
+// square of the run). The slots are the commanded rate and navigation's rate in cm/s, and
+// navigation's altitude in metres.
 // world: altitude 120m, velocity -1 0 0 m/s, mass 7500kg
 // expect-world: rate -1.25 .. -1.05 m/s, altitude 119.4 .. 119.7 m
 // input: 2cs 16 00100
@@ -39,6 +41,8 @@ const LAG_TAU:  sp<B0>      = 0.25;
 const LUNAR_G:  Accel       = ~1.62m/s2;
 const VE:       sp<B12, m/s> = 3_050.0m/s;
 const LM_MASS:  Mass        = 7_500.0kg;
+const DRY_MASS: Mass        = 6_750.0kg;
+const ALM_NO_FUEL: int      = 0o1410;
 
 type Nav = { h: Altitude, hdot: Vel, pulses: int, at: time };
 
@@ -74,7 +78,15 @@ job ROD (priority: 25, period: 15cs) {
     }
 }
 
-state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, pass: Pass) {
+state rodcomp (
+    nav: Nav,
+    vdgvert: Cmd,
+    clicks_seen: int,
+    mass: Mass,
+    pass: Pass,
+) requires {
+    mass > DRY_MASS,
+} {
     let clicks = $lm::rod_clicks();
     let cmd = saturate((vdgvert + RODSCALE * wrap(clicks - clicks_seen)) as Cmd);
 
@@ -98,8 +110,15 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, pass: Pass)
     if pass == 2 {
         goto finish(clicks: clicks);
     }
-    goto wait_until(time: 15cs * (pass + 1)) then goto rodcomp(
-        nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, pass: saturate((pass + 1) as Pass));
+    goto wait_until(time: 15cs * (pass + 1)) then {
+        reached => {
+            goto rodcomp(
+                nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, pass: saturate((pass + 1) as Pass),
+            ) else {
+                goto abort(alarm: ALM_NO_FUEL);
+            }
+        },
+    }
 }
 
 state finish (clicks: int) {
