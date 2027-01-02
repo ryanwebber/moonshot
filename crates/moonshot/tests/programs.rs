@@ -1103,9 +1103,9 @@ fn the_t5_task_waits_for_at_most_one_interrupts_off_stretch() {
 /// (`crew-nulls`, harness::world::World::crew): they lean the LM against the drift with the
 /// stick's rate command, and it lands within the on-axis test's 1.2 m/s sideways (0.49 measured)
 /// and its touchdown time and rate. Steering, the LM turns, so `turns` checks it has stopped only
-/// until 8 s, and the jets fire for 19-21 s over the flight (16-18 with no crew, 33-43
-/// untrimmed). The trim bounds are wide: they are read at the end of the flight, and the jets
-/// firing through the landing keep the trim driving after touchdown.
+/// until 8 s, and the jets fire for 21-23 s over the flight, by build. The trim bounds are wide:
+/// they are read at the end of the flight, and the jets firing through the landing keep the trim
+/// driving after touchdown.
 #[test]
 fn p66_trims_an_off_axis_cog() {
     let (relative, test_relative) = ("examples/p66.moon", "examples/p66.test.moon");
@@ -1120,6 +1120,7 @@ fn p66_trims_an_off_axis_cog() {
             "turns 0 0 0 deg/s within 1.2 deg/s from 7.5s",
             "turns 0 0 0 deg/s within 1.2 deg/s from 7.5s to 8s",
         ),
+        // Code layout moves jet-time (21.1 to 23.0 s measured, by build): the flight is chaotic.
         ("jet-time 5 .. 15 s", "jet-time 10 .. 25 s"),
         ("trim-pitch -0.3 .. 0.3 deg", "trim-pitch -1.1 .. -0.1 deg"),
         ("trim-roll -0.3 .. 0.3 deg", "trim-roll -1.7 .. -0.4 deg"),
@@ -1135,10 +1136,10 @@ fn p66_trims_an_off_axis_cog() {
 
 /// P66's selects against its DAP, measured over examples/p66's whole flight in its test build:
 /// P64's start, the handover to P66 and SAFE's at the end each run with interrupts off
-/// (runtime/sched/select.agc, SELECTP to SELBACK), and the DAP runs every 10 cs on T5RUPT. Each
-/// select's run, and the lateness of a DAP run with a select between it and the last, must stay
-/// within the load check's longest interrupts-off stretch, and every DAP run within DAP's response
-/// bound. examples/p66.moon quotes what it measures.
+/// (runtime/sched/select.agc, SELECTP to SELBACK), and the DAP's DAPREAD runs every 10 cs on
+/// T5RUPT. Each select's run, and the lateness of a DAPREAD run with a select between it and the
+/// last, must stay within the load check's longest interrupts-off stretch, and every DAPREAD run
+/// within its response bound. examples/p66.moon quotes what it measures.
 #[test]
 fn p66_selects_hold_the_dap_at_most_one_stretch() {
     let Some(toolchain) = locate_toolchain() else { return };
@@ -1162,8 +1163,8 @@ fn p66_selects_hold_the_dap_at_most_one_stretch() {
     let point = compilation
         .restart_points()
         .iter()
-        .find(|point| point.name == "DAP.run.entry");
-    let entry = point.expect("DAP's run has an entry").labels[0].clone();
+        .find(|point| point.name == "DAPREAD.run.entry");
+    let entry = point.expect("DAPREAD's run has an entry").labels[0].clone();
     let dir = WorkDir::new(name).unwrap();
     let pad = compilation.pad_load(&plan.pad).unwrap();
     let script = plan
@@ -1226,14 +1227,13 @@ fn p66_selects_hold_the_dap_at_most_one_stretch() {
 /// DOWNRUPT over examples/p66's whole flight in its test build: yaAGC requests it every 20 ms
 /// (1706 mct, from cycle 0), and a request still pending when the next comes merges with it, so
 /// that period's word pair is never written and NASSP's telemetry sends the last one again. The
-/// DAP is one T5 task of up to 2276 mct, longer than the period, so a request that comes as it
-/// starts is lost: 131 of 3258 periods (4%), every 5th period (the DAP's 10 cs) from 14 s to 26 s
-/// as their phases drift, and a few elsewhere. The load check's bound (over 20 ms) says this can
-/// happen; this test bounds how much: at most 5% of the periods, no two within 5 periods (100 ms)
-/// of each other, and every pair that is sent within the load check's latency bound.
-/// docs/nassp.md's gap 12 has the cause and what cutting it would cost.
+/// DAP is two T5 tasks, DAPREAD and DAPFIRE, 5 cs apart, each shorter than the period, so no
+/// request waits past the next: the flight loses no pair. Only the fresh start, which runs under
+/// INHINT for some 4300 mct (FRESHGO, runtime/sched/restart.agc), loses the first periods' (1
+/// and 2). The load check's bound still says a pair can be lost, as it counts the longest stretch
+/// with interrupts off anywhere; docs/nassp.md's gap 12 has the history.
 #[test]
-fn p66_downlist_loses_at_most_one_pair_in_five() {
+fn p66_downlist_loses_no_pair_in_flight() {
     use compiler::analysis::load::Bound;
     let Some(toolchain) = locate_toolchain() else { return };
     let name = "p66_downrupt";
@@ -1283,16 +1283,15 @@ fn p66_downlist_loses_at_most_one_pair_in_five() {
         sorted[sorted.len() / 2],
         sorted[sorted.len() * 99 / 100]
     );
+    // The fresh start's INHINT is over by period 5 (100 ms); from then on, every request is
+    // answered within its period.
+    let start = 5;
+    let flight: Vec<u64> = lost.iter().copied().filter(|&k| k >= start).collect();
+    assert!(flight.is_empty(), "periods with no word pair in flight: {flight:?}");
+    let late = runs.iter().filter(|r| r.0 >= start).map(|r| r.1).max().unwrap();
     assert!(
-        lost.len() * 20 <= runs.len(),
-        "{} of {} periods with no word pair: {lost:?}",
-        lost.len(),
-        runs.len()
-    );
-    let close = lost.windows(2).find(|w| w[1] - w[0] < 5);
-    assert!(
-        close.is_none(),
-        "word pairs lost in periods {close:?}, within 5 of each other: {lost:?}"
+        late < period,
+        "a DOWNRUPT {late} mct late in flight, over its period {period}"
     );
     assert!(
         worst <= bound,

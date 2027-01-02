@@ -59,8 +59,8 @@
 // load's state vector puts it 30 m (100 ft) higher, descending at the same rate, with the PIPA
 // errors it compensates; SERVICER's landing radar updates bring navigation to the world's. The
 // DAP holds the LM level within 1.2 deg from 3.5 s to 5 s, with 5 to 15 jet-s of RCS over the
-// flight (7.8 to 13.4 measured, by build). The flight is chaotic, so code layout moves jet-time:
-// a few mct anywhere in the program change it by seconds.
+// flight (7.4 to 9.9 measured, by build; 13.4 with the one-task DAP). The flight is chaotic, so
+// code layout moves jet-time: a few mct anywhere in the program change it by seconds.
 //
 // The CoG is on the thrust axis here, so p66's GTS trim (examples/p66.moon) has nothing to trim
 // and `trim-pitch`/`trim-roll` check it leaves the gimbal near 0 (0.02 deg measured).
